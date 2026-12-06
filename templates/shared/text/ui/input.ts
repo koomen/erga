@@ -6,21 +6,11 @@ import * as M from "../../../../shared/manuscript";
 import { escapeAttr, escapeHtmlText } from "../../../../shared/html";
 import { TEXT_ATTR } from "../../../../shared/page-html";
 import { followMod, isMac } from "../../../../shared/browser/app-keys";
-import type { HeldInput, ImageSpot, TextHalf } from "../../../../contracts/page/editor";
-import {
-  contentIn,
-  encodeInsert,
-  exitAnchorEnd,
-  findDiff,
-  mergeSpaceChanges,
-  norm,
-  placeholderBr,
-  setChecked,
-  textIn,
-} from "../../../../contracts/page/source";
+import type { EditorHost, HeldInput, ImageSpot, TextHalf } from "../../../../contracts/page/editor";
+import { contentIn, exitAnchorEnd, findDiff, norm, placeholderBr, same, setChecked, textIn } from "../../../../contracts/page/source";
 import * as MD from "../api/markdown";
 import { clickBelow, documentEnd, leaveCode } from "../api/blocks";
-import { blockRange, editableAt, placeholderDrops } from "../api/rules";
+import { blockRange, editableAt, placeholderDrops, rules } from "../api/rules";
 import { deleteChar, enter, indentItem, insertText, page, replaceRange, selectAll, take, type TextState } from "./edit";
 import { clearStyles, styleKey } from "./format";
 import { tableRow } from "./markdown";
@@ -54,6 +44,12 @@ export function bind(ts: TextState): void {
     if (h.readOnly) return e.preventDefault();
     if (!holdKey(ts, e, { input: e.inputType, data: e.data })) beforeinput(ts, e as InputEvent);
   });
+  // Reconciles native DOM mutations the editor couldn't prevent (non-cancelable beforeinput, macOS inline predictive
+  // text, autocorrect, Safari composition commit events, or direct browser replacements).
+  on("input", (e) => {
+    if (h.readOnly || h.composing || h.rendering) return;
+    reconcileInput(ts, e as InputEvent);
+  });
   on("keydown", (e) => {
     if (h.readOnly) return;
     if (!holdKey(ts, e, { key: e.key, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey })) keydown(ts, e);
@@ -65,6 +61,10 @@ export function bind(ts: TextState): void {
     const sel = h.currentSelection();
     if (M.unitAt(h.units, sel.from) != M.unitAt(h.units, sel.to)) replaceRange(ts, sel.from, sel.to, "", "delete");
     h.composing = true;
+    ts.pendingInputEl = null;
+    const node = h.doc?.getSelection()?.anchorNode;
+    const u = (node ? h.unitOf(node) : null) ?? M.unitAt(h.units, h.state.selection.main.head);
+    ts.composeEl = (u && h.elOf(u)) ?? null;
   });
   // The composed letters are in the page before they are in the source: a block that was empty shows them, and no
   // longer what the page says of an empty block (its grey hint: render.ts, erga-composing).
@@ -72,10 +72,14 @@ export function bind(ts: TextState): void {
     // (The block by the page's own selection: the editor's stays where it was until the composition's end.)
     const node = ours(ts, e) ? h.doc?.getSelection()?.anchorNode : null;
     const u = node ? h.unitOf(node) : null;
-    if (u) h.elOf(u)?.classList.toggle("erga-composing", !!(e as CompositionEvent).data);
+    const el = u ? h.elOf(u) : null;
+    if (el) {
+      ts.composeEl ??= el;
+      el.classList.toggle("erga-composing", !!(e as CompositionEvent).data);
+    }
   });
   on("compositionend", (e) => {
-    if (ours(ts, e)) compositionend(ts, (e as CompositionEvent).data);
+    if (h.composing || ours(ts, e)) compositionend(ts, (e as CompositionEvent).data);
   });
   on("selectionchange", () => selectionchange(ts));
   // The page's window has the focus again (the shell closed a card): the text that had it takes it at once, before
@@ -565,7 +569,7 @@ export function takeHeld(ts: TextState): HeldInput[] {
 /** Applies a held key or input as if it came now, in the unit with the caret: the editor's own keys, else what the browser does with it. */
 function replay(ts: TextState, held: HeldInput): void {
   const h = ts.host;
-  const base = () => ({ target: h.host ?? h.doc!.body, isComposing: false, preventDefault() {}, stopPropagation() {} });
+  const base = () => ({ target: h.host ?? h.doc!.body, cancelable: true, isComposing: false, preventDefault() {}, stopPropagation() {} });
   const input = (inputType: string, data: string | null) =>
     beforeinput(ts, { ...base(), inputType, data, dataTransfer: null, getTargetRanges: () => [] } as unknown as InputEvent);
   if ("input" in held) {
@@ -675,20 +679,45 @@ function beforeinput(ts: TextState, e: InputEvent): void {
   const h = ts.host;
   if (!ours(ts, e)) return;
   const type = e.inputType;
-  if (type == "insertCompositionText" || (h.composing && e.isComposing)) return;
+  if (
+    h.composing &&
+    (e.isComposing || type == "insertCompositionText" || type == "deleteCompositionText" || type == "insertFromComposition")
+  )
+    return;
   if (h.rendering) {
     e.preventDefault();
     return;
   }
-  // Never fall back to the model's caret when the browser's can't be mapped: that caret is somewhere else, maybe the
-  // top of the page, and the edit would land there.
-  if (!type.startsWith("history") && !h.readSelection()) {
-    e.preventDefault();
-    // In a locked unit the key is dropped: its text can't be edited on the page.
-    const u = h.unitOf(e.target as Node);
-    if (!u || h.verify(u))
-      h.config.onNotice?.("Can't tell where the caret is in the file, so that wasn't typed. Click into the text again.");
+  // A non-cancelable browser input (macOS inline predictive text, autocorrect, Safari insertFromComposition /
+  // deleteCompositionText / non-cancelable insertReplacementText) will mutate the DOM regardless of preventDefault():
+  // applying it here would double-apply it. Record the unit and reconcile from the DOM on the matching `input` event.
+  if (e.cancelable === false) {
+    const r = e.getTargetRanges?.()[0];
+    const node = r?.startContainer ?? h.doc?.getSelection()?.anchorNode ?? (e.target as Node);
+    const u = node ? h.unitOf(node) : null;
+    ts.pendingInputEl = (u && h.elOf(u)) ?? null;
     return;
+  }
+  // Never fall back to the model's caret when the browser's can't be mapped: that caret is somewhere else, maybe the
+  // top of the page, and the edit would land there. If the caret is inside an unlocked unit whose DOM drifted (e.g.
+  // split text nodes after a browser edit), recover that unit first so typing keeps working.
+  if (!type.startsWith("history") && !h.readSelection()) {
+    const sel = h.doc?.getSelection?.();
+    const node = sel?.focusNode ?? (e.target as Node);
+    const u = node ? h.unitOf(node) : null;
+    const el = u ? h.elOf(u) : null;
+    if (u && el && !el.classList.contains("erga-locked")) {
+      const pos = approxPos(h, u, el, sel?.focusNode ?? null, sel?.focusOffset ?? 0);
+      if (pos != null) h.setSelection(EditorSelection.single(pos));
+      if (h.verify(u)) h.syncDOMSelection(true);
+    }
+    if (!h.readSelection()) {
+      e.preventDefault();
+      // In a locked unit the key is dropped: its text can't be edited on the page.
+      if (!u || h.verify(u))
+        h.config.onNotice?.("Can't tell where the caret is in the file, so that wasn't typed. Click into the text again.");
+      return;
+    }
   }
   switch (type) {
     case "historyUndo":
@@ -703,7 +732,8 @@ function beforeinput(ts: TextState, e: InputEvent): void {
     case "insertReplacementText":
     case "insertFromYank": {
       e.preventDefault();
-      const text = (type == "insertFromYank" ? ts.killed : e.data) ?? e.dataTransfer?.getData("text/plain") ?? "";
+      const raw = type == "insertFromYank" ? ts.killed : e.data;
+      const text = (raw || e.dataTransfer?.getData("text/plain")) ?? "";
       insertText(ts, text, targetRange(ts, e));
       return;
     }
@@ -763,16 +793,63 @@ function targetRange(ts: TextState, e: InputEvent): { from: number; to: number }
   return { from: Math.min(from, to), to: Math.max(from, to) };
 }
 
+/** Approximate source position inside `u` from a DOM point when its text nodes have drifted from the binding. */
+function approxPos(h: EditorHost, u: M.Unit, el: Element, node: Node | null, offset: number): number | null {
+  if (!node || !el.contains(node) || !h.doc?.createRange) return null;
+  const r = h.doc.createRange();
+  r.setStart(el, 0);
+  try {
+    r.setEnd(node, offset);
+  } catch {
+    return M.textStart(u);
+  }
+  let len = r.toString().length;
+  for (const run of u.runs) {
+    if (len <= run.text.length) return M.runPos(run, len);
+    len -= run.text.length;
+  }
+  return M.textEnd(u);
+}
+
+/** Reconciles an uncanceled native browser edit (`input` event) back into the model so DOM and model never diverge. */
+function reconcileInput(ts: TextState, e: InputEvent): void {
+  const h = ts.host;
+  const pending = ts.pendingInputEl;
+  ts.pendingInputEl = null;
+  const selNode = h.doc?.getSelection?.()?.anchorNode ?? null;
+  const fromPending = pending?.isConnected ? (h.unitForEl(pending) ?? null) : null;
+  const u =
+    (fromPending && h.units[fromPending.id] == fromPending ? fromPending : null) ??
+    (selNode ? h.unitOf(selNode) : null) ??
+    (e.target ? h.unitOf(e.target as Node) : null);
+  if (!u) return;
+  const el = h.elOf(u);
+  if (!el || el.classList.contains("erga-locked")) return;
+  const live = h.runNodes(u);
+  const all = h.textNodes(el);
+  const bound = new Set(live);
+  const extra = live.some((n) => !n || !el.contains(n)) || all.some((n) => !bound.has(n));
+  const matches = !extra && u.runs.every((r, i) => !live[i] || same(live[i]!.nodeValue!, r.text));
+  if (matches) return;
+  const userEvent = e.inputType?.startsWith("delete") ? "delete.backward" : "input.type";
+  readBack(ts, u, userEvent, !selNode || h.unitOf(selNode) == u);
+}
+
 function compositionend(ts: TextState, word: string): void {
   const h = ts.host;
   h.composing = false;
-  const node = h.doc?.getSelection?.()?.anchorNode;
-  const u = node ? h.unitOf(node) : null;
+  const startedEl = ts.composeEl;
+  ts.composeEl = null;
+  const selNode = h.doc?.getSelection?.()?.anchorNode ?? null;
+  const selUnit = selNode ? h.unitOf(selNode) : null;
+  const startedUnit = startedEl?.isConnected ? (h.unitForEl(startedEl) ?? null) : null;
+  const u = startedUnit && h.units[startedUnit.id] == startedUnit ? startedUnit : selUnit;
   for (const el of h.doc?.querySelectorAll(".erga-composing") ?? []) {
     el.classList.remove("erga-composing");
     if (!el.classList.length) el.removeAttribute("class");
   }
   if (!u) return;
+  const focusedHere = !!selNode && selUnit == u;
   // A style that waits for the next letters (⌘B at a caret; Bold in a phone's row of tools, whose keyboard composes
   // each word) takes the composed word as it takes typed letters: the block is drawn as the text has it, without the
   // word, and the editor types the word there. Only where the word is all that the composition changed.
@@ -780,25 +857,41 @@ function compositionend(ts: TextState, word: string): void {
     el = h.elOf(u);
   const shown = el ? h.textNodes(el).reduce((n, t) => n + t.nodeValue!.length, 0) : -1;
   const had = u.runs.reduce((n, r) => n + r.text.length, 0);
-  if (word && el && s && s.at == h.state.selection.main.head && s.doc == h.state.doc && shown == had + word.length) {
+  if (focusedHere && word && el && s && s.at == h.state.selection.main.head && s.doc == h.state.doc && shown == had + word.length) {
     h.redraw(u, el);
     h.syncDOMSelection(true);
     insertText(ts, word, null);
     return;
   }
-  readBack(ts, u, "input.type.compose");
+  readBack(ts, u, "input.type.compose", focusedHere);
 }
 
 /** Folds what the browser changed in a unit's text into the model. */
-function readBack(ts: TextState, u: M.Unit, userEvent: string): void {
+function readBack(ts: TextState, u: M.Unit, userEvent: string, syncFocus = true): void {
   const h = ts.host;
   const el = h.elOf(u);
-  if (!el) return;
+  if (!el || el.classList.contains("erga-locked")) return;
+  const sel = h.doc?.getSelection?.();
+  const restore =
+    !syncFocus && sel?.anchorNode && sel.focusNode && !el.contains(sel.anchorNode)
+      ? { aNode: sel.anchorNode, aOff: sel.anchorOffset, fNode: sel.focusNode, fOff: sel.focusOffset }
+      : null;
+  const restoreSel = () => {
+    if (!restore || !sel || !restore.aNode.isConnected || !restore.fNode.isConnected) return;
+    sel.setBaseAndExtent(restore.aNode, restore.aOff, restore.fNode, restore.fOff);
+    const mapped = h.readSelection();
+    if (mapped) h.setSelection(mapped);
+  };
   const all = h.textNodes(el);
   if (!u.runs.length && all.length) {
     // An empty block: what the browser put there is all new, and takes the place of a placeholder <br>.
     const text = norm(all.map((n) => n.nodeValue!).join(""));
-    if (!text) return;
+    if (!text) {
+      h.redraw(u, el);
+      if (syncFocus) h.syncDOMSelection(true);
+      else restoreSel();
+      return;
+    }
     const htmlSrc = h.src(),
       br = placeholderBr(htmlSrc, u);
     const head = h.state.selection.main.head;
@@ -813,7 +906,8 @@ function readBack(ts: TextState, u: M.Unit, userEvent: string): void {
     const now = h.unitForEl(el);
     if (now && h.units[now.id] == now) {
       h.redraw(now, el);
-      h.syncDOMSelection(true);
+      if (syncFocus) h.syncDOMSelection(true);
+      else restoreSel();
     }
     return;
   }
@@ -822,6 +916,7 @@ function readBack(ts: TextState, u: M.Unit, userEvent: string): void {
   const live = h.runNodes(u);
   const bound = new Set(live);
   const own = live.some((n) => !n || !el.contains(n)) || all.some((n) => !bound.has(n));
+  const perRunDrift = !own && u.runs.some((r, i) => live[i] && !same(live[i]!.nodeValue!, r.text));
   const before = u.runs.map((r) => r.text).join("");
   const after = norm(all.map((n) => n.nodeValue!).join(""));
   // Offsets in the concatenated text -> source positions.
@@ -843,27 +938,32 @@ function readBack(ts: TextState, u: M.Unit, userEvent: string): void {
   const diff = findDiff(norm(before), after, hintK);
   let moved = false;
   if (diff) {
-    let from = toPos(diff.from),
+    const from = toPos(diff.from),
       to = toPos(diff.toA);
     const rawInsert = after.slice(diff.from, diff.toB);
-    if (from == to && rawInsert) {
-      const out = exitAnchorEnd(h.src(), u, from);
-      if (out != from) {
-        from = to = out;
-        moved = true;
+    if (from == to && rawInsert && exitAnchorEnd(h.src(), u, from) != from) moved = true;
+    // Go through `rules` (not raw dispatch) so a replacement across inline tags closes and reopens them cleanly.
+    const step = rules(
+      { ...page(ts), editable: (x) => !h.elOf(x)?.classList.contains("erga-locked") },
+      { anchor: from, head: to },
+      { kind: "type", from, to, text: rawInsert, userEvent }
+    );
+    if (step && step != "stay") {
+      take(ts, step);
+      if (/[ \u00a0]$/.test(rawInsert)) {
+        const link = MD.linkRule(page(ts), h.state.selection.main.head, h.typedSpan);
+        if (link) take(ts, link);
       }
     }
-    const encoded = encodeInsert(h.src(), u, from, to, rawInsert);
-    const { changes, leftShift } = mergeSpaceChanges({ from, to, insert: encoded.insert }, encoded.leftRevert, encoded.rightRevert);
-    h.dispatch({ changes, selection: { anchor: from + leftShift + encoded.insert.length }, userEvent });
-    if (/[ \u00a0]$/.test(rawInsert)) {
-      const link = MD.linkRule(page(ts), h.state.selection.main.head, h.typedSpan);
-      if (link) take(ts, link);
-    }
   }
-  const now = (own || moved) && h.unitForEl(el);
+  const now = (own || moved || (!diff && perRunDrift)) && h.unitForEl(el);
   if (now && h.units[now.id] == now) {
     h.redraw(now, el);
+    if (syncFocus) h.syncDOMSelection(true);
+    else restoreSel();
+  } else if (!syncFocus) {
+    restoreSel();
+  } else if (!diff) {
     h.syncDOMSelection(true);
-  } else if (!diff) h.syncDOMSelection(true);
+  }
 }

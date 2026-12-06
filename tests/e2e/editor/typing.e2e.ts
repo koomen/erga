@@ -73,6 +73,20 @@ journey("typing on a page", () => {
     expect(await ed.frame<string>(`${F}.getSelection().focusNode.parentElement.closest("[data-erga-text]").innerHTML`)).toBe("仮名");
   });
 
+  // A browser DOM drift (macOS inline predictive text / autocorrect) used to make verify() silently lock the paragraph.
+  test("a browser DOM text drift in an editable paragraph recovers in place instead of locking it", async () => {
+    await ed.frame(
+      `(() => { const p = ${F}.querySelectorAll("p.lede")[1]; p.firstChild.nodeValue += " ghost"; ${F}.getSelection().collapse(p.firstChild, p.firstChild.nodeValue.length); return true; })()`
+    );
+    await ed.type("!");
+    await expect.poll(() => ed.source()).toMatch(/<\/p>\s*<p class="lede">仮名!<\/p>/);
+    expect(
+      await ed.frame<boolean>(
+        `(() => { const p = ${F}.querySelectorAll("p.lede")[1]; return !p.classList.contains("erga-locked") && p.textContent == "仮名!" && p.contains(${F}.getSelection().focusNode); })()`
+      )
+    ).toBe(true);
+  });
+
   // The X typed right after Tab was lost, or went in the wrong place, while the page drew the nested list.
   test("Tab nests a list item, and typing at once goes at the start of its text", async () => {
     // Three items in a row first, from the page's two.

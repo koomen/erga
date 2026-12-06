@@ -23,6 +23,7 @@ import {
   runNodes,
   shows,
   src,
+  syncDOMSelection,
   textNodes,
   updateEmpty,
   type EditorCore,
@@ -134,7 +135,7 @@ function attach(ed: EditorCore, html: string, onBind?: () => void, onReady?: () 
   }
   makeHost(ed);
   // Verified, never guessed: a unit whose DOM text doesn't match the source is locked now, not when someone tries to type into it.
-  for (const u of ed.units) if (verify(ed, u)) showSpaces(ed, u, html);
+  for (const u of ed.units) if (verify(ed, u, true)) showSpaces(ed, u, html);
   updateEmpty(ed);
   // Start with the caret in the manuscript: when scrolled down, pick the first visible editable block so entering Edit
   // never jumps back to the top of the page.
@@ -326,27 +327,52 @@ function textTop(ed: EditorCore, pos: number): number | null {
   return rects.length ? rects[at.offset < len ? 0 : rects.length - 1].top : null;
 }
 
-/** The unit's DOM text still matches the source; otherwise lock it. In headless mode without a DOM, every unit is editable. */
-export function verify(ed: EditorCore, unit: M.Unit): boolean {
+/**
+ * The unit's DOM text still matches the source; otherwise recover it from the model in place (`initial`: lock instead
+ * when DOM text differs, so text a page script changed on load isn't overwritten). In headless mode without a DOM,
+ * every unit is editable.
+ */
+export function verify(ed: EditorCore, unit: M.Unit, initial = false): boolean {
   if (ed.headless && !ed.doc) return !!unit;
   const el = elOf(ed, unit);
   if (!el || el.classList.contains("erga-locked")) return false;
   let ok = shows(ed, unit, el);
-  // Others took our text nodes out and put theirs in (the same text): the unit is drawn again from its HTML, and
-  // their nodes go with it (ownership: we only preserve nodes we drew). An element of theirs around our node is no matter.
-  if (
-    !ok &&
-    unit.contentTo == unit.node.closeFrom &&
-    ed.doc?.createTreeWalker &&
-    same(
-      textNodes(ed, el)
-        .map((n) => n.nodeValue)
-        .join(""),
-      unit.runs.map((r) => r.text).join("")
-    )
-  )
-    ok = redraw(ed, unit, el);
-  if (!ok) lock(ed, unit, el);
+  if (!ok && ed.doc?.createTreeWalker) {
+    if (initial) {
+      // Others took our text nodes out and put theirs in (the same text): redraw from HTML, keeping script-changed text locked.
+      if (
+        unit.contentTo == unit.node.closeFrom &&
+        same(
+          textNodes(ed, el)
+            .map((n) => n.nodeValue)
+            .join(""),
+          unit.runs.map((r) => r.text).join("")
+        )
+      )
+        ok = redraw(ed, unit, el);
+    } else {
+      // After load, recover a verified block whose DOM drifted (predictive text, autocorrect, non-cancelable input,
+      // composition quirk) instead of locking it silently.
+      if (unit.contentTo == unit.node.closeFrom) {
+        ok = redraw(ed, unit, el);
+      } else if (readsAsParsed(ed, unit)) {
+        const live = runNodes(ed, unit);
+        if (live.every((n) => n && el.contains(n))) {
+          setTexts(ed, unit, src(ed));
+          ok = shows(ed, unit, el);
+        }
+      }
+      if (ok) {
+        changed(ed);
+        syncDOMSelection(ed, false);
+      }
+    }
+  }
+  if (!ok) {
+    lock(ed, unit, el);
+    if (!initial)
+      ed.config.onNotice?.("This block can't be edited right now because its HTML doesn't match the page. Reload the page to try again.");
+  }
   return ok;
 }
 
@@ -443,7 +469,7 @@ function recheck(ed: EditorCore, changes: ChangeSet, markup: boolean): void {
       prepareUnit(ed, el);
     }
     if (markup && !readsAsParsed(ed, u)) lock(ed, u, el);
-    else verify(ed, u);
+    else verify(ed, u, true);
   }
 }
 
@@ -540,7 +566,7 @@ function reconcile(ed: EditorCore, changes: ChangeSet, oldUnits: M.Unit[], oldSr
     ids.add(u.id);
     el.classList.remove("erga-locked");
     prepareUnit(ed, el);
-    if (verify(ed, u)) showSpaces(ed, u, html);
+    if (verify(ed, u, true)) showSpaces(ed, u, html);
   }
   updateEmpty(ed, ids);
   // The region's new parts that hold no text are islands (core.ts): only those the change touched.
@@ -694,11 +720,15 @@ function showSpaces(ed: EditorCore, u: M.Unit, html: string): void {
   });
 }
 
-/** Sets each run's bound text node to the run's text; a unit whose nodes others took is drawn again (redraw). */
+/** Sets each run's bound text node to the run's text; a unit whose nodes others took or split is drawn again (redraw). */
 function setTexts(ed: EditorCore, u: M.Unit, html: string): void {
   const el = elOf(ed, u)!;
   const live = runNodes(ed, u);
-  if (live.some((n) => !n || !el.contains(n))) {
+  const bound = new Set(live);
+  if (
+    live.some((n) => !n || !el.contains(n)) ||
+    (u.contentTo == u.node.closeFrom && ed.doc?.createTreeWalker && textNodes(ed, el).some((n) => !bound.has(n) && n.nodeValue))
+  ) {
     redraw(ed, u, el);
     return;
   }

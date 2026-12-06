@@ -21,6 +21,10 @@ export interface TextState {
   holding: boolean;
   /** The text the last Ctrl+K deleted, for Ctrl+Y (input.ts). */
   killed: string;
+  /** Element of the unit where an IME composition started, so blur or clicking elsewhere still reconciles it. */
+  composeEl: Element | null;
+  /** Element of the unit targeted by a non-cancelable beforeinput, reconciled when the matching input event fires. */
+  pendingInputEl: Element | null;
 }
 
 /** The page as the editing rules know it (rules.ts): its HTML, its text blocks, and what the page says about them. */
