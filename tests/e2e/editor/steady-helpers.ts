@@ -202,3 +202,67 @@ export const IMG = (path: string) =>
   `<img style="max-width: 100%; height: auto" src="${path}" width="200" height="150" alt="${path.slice(path.lastIndexOf("/") + 1)}">`;
 /** An image dropped between blocks, as the source has it: centred, a paragraph of its own. */
 export const CENTRED = (path: string) => `<p style="text-align: center">${IMG(path)}</p>`;
+
+/**
+ * Checks that selecting inside `data-erga-noedit` (block `<figure><span>` and inline `<span>`) after real text never
+ * shows the style bar, link bar, slash menu, or comment composer, while preserving the browser selection and letting
+ * real text show the bar again.
+ */
+export async function checkNoEditControls(ed: Editor) {
+  const fmtHidden = () => ed.controls<boolean>(`C.getElementById("fmt").hidden`);
+  const styleBar = () => ed.controls<boolean>(`!C.getElementById("fmt").hidden && !C.getElementById("style").hidden`);
+  const linkBar = () => ed.controls<boolean>(`!C.getElementById("fmt").hidden && !C.getElementById("link").hidden`);
+  const slashOpen = () => ed.frame<boolean>(`!${F}.querySelector("erga-slash")?.shadowRoot?.getElementById("menu")?.hidden`);
+  const domSel = () => ed.frame<string>(`String(${F}.getSelection())`);
+  const frame = () => ed.frame(`new Promise((r) => requestAnimationFrame(() => r(true)))`);
+  /** Double-clicks the first word of `selector` (real mouse selection, faster than an 8-step drag). */
+  const dbl = async (selector: string) => {
+    await ed.frame(`${F}.querySelector(${JSON.stringify(selector)}).scrollIntoView({ block: "center" })`);
+    const at = await ed.charAt(selector, 1);
+    await ed.click(at.x, at.y, { clickCount: 2 });
+  };
+
+  // 1. Select real text -> style bar shows; drag inside block data-erga-noedit -> bar hides, browser selection stays.
+  await dbl("#target");
+  await expect.poll(styleBar).toBe(true);
+  await ed.selectChars(".diagram span", 7);
+  await expect.poll(domSel).toBe("Diagram");
+  await frame();
+  expect(await fmtHidden(), "style bar stays hidden on block data-erga-noedit").toBe(true);
+  expect(await domSel(), "browser selection stays for copying").toBe("Diagram");
+  expect(await ed.frame<boolean>(`ergaFrame.page.state.selection.main.empty`), "editor model selection collapsed").toBe(true);
+
+  // 2. Comment shortcut (⌘⌥M) with data-erga-noedit selected does not comment on stale text.
+  await ed.press("ControlOrMeta+Alt+m");
+  await frame();
+  expect(await ed.comments<number>(`C.querySelectorAll(".card.th").length`)).toBe(0);
+
+  // 3. Inline data-erga-noedit inside an editable paragraph gets no style bar either.
+  await dbl(".count");
+  await expect.poll(domSel).toBe("42");
+  await frame();
+  expect(await fmtHidden(), "style bar stays hidden on inline data-erga-noedit").toBe(true);
+
+  // 4. Link bar hides when selection moves from a link into data-erga-noedit.
+  const inLink = await ed.charAt("#linked a", 2);
+  await ed.click(inLink.x, inLink.y);
+  await expect.poll(linkBar).toBe(true);
+  await dbl(".diagram span");
+  await expect.poll(domSel).toBe("Diagram");
+  await frame();
+  expect(await fmtHidden(), "link bar hides on data-erga-noedit").toBe(true);
+
+  // 5. Slash menu closes when selection moves from "/" into data-erga-noedit.
+  await ed.clickEnd("#linked");
+  await ed.press("Enter");
+  await ed.type("/");
+  await expect.poll(slashOpen).toBe(true);
+  await dbl(".diagram span");
+  await expect.poll(domSel).toBe("Diagram");
+  await frame();
+  expect(await slashOpen(), "slash menu closes on data-erga-noedit").toBe(false);
+
+  // 6. Real text still gets the style bar afterwards.
+  await dbl("#target");
+  await expect.poll(styleBar).toBe(true);
+}

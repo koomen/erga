@@ -8,7 +8,13 @@ import { enter, insertText, page, replaceRange, take, type TextState } from "./e
 
 /** The "/" menu (slash.ts): what the caret's paragraph holds after "/" at its end, else null. */
 export function slashText(ts: TextState): string | null {
-  return MD.slashText(page(ts), ts.host.state.selection.main);
+  const h = ts.host;
+  let sel = h.state.selection.main;
+  if (h.doc) {
+    if (!h.inText() || !h.readSelection()) return null;
+    sel = h.currentSelection();
+  }
+  return MD.slashText(page(ts), sel);
 }
 
 /**

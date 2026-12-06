@@ -20,6 +20,7 @@ import {
   agentBox,
   agentPlays,
   CENTRED,
+  checkNoEditControls,
   clickBadge,
   DRAWN_PAGE,
   fixButton,
@@ -118,6 +119,10 @@ journey("a page with parts of its own: keys go where the caret is", () => {
     await ed.clickEnd("#last");
     await ed.type("!");
     await expect.poll(() => ed.source()).toContain("Last paragraph.123456!</p>");
+  });
+
+  test("selecting inside data-erga-noedit shows no style bar, link bar, slash menu or comment, keeps browser selection, and real text still gets the bar", async () => {
+    await checkNoEditControls(ed);
   });
 
   test("Enter at the end of a block with an id: the new block has its class but not its id, and typing goes in it", async () => {

@@ -106,9 +106,13 @@ function applyFormat(ts: TextState, r: { changes: Change[] } | { why: string }):
 /** The link the selection or caret is in, if any (for the link bar): its address, text and rectangle in the frame. */
 export function linkAt(ts: TextState): LinkInfo | null {
   const h = ts.host;
-  const sel = h.state.selection.main;
+  let sel = h.state.selection.main;
+  if (h.doc && !h.doc.activeElement?.localName.startsWith("erga-")) {
+    if (!h.readSelection()) return null;
+    sel = h.currentSelection();
+  }
   const at = F.linkOf(page(ts), sel.from, sel.to);
-  if (!at) return null;
+  if (!at || !h.verify(at.u)) return null;
   const { u, el } = at;
   const open = h.state.doc.sliceString(el.from, el.openTo);
   let rect: DOMRect | null = null;
@@ -181,14 +185,15 @@ export function selectedText(ts: TextState): string {
   return textIn(h.units, sel.from, sel.to).replace(/\s+/g, " ").trim();
 }
 
-/** The selection's rectangle in the frame's coordinates, if there is a non-empty one in the page. */
+/** The selection's rectangle in the frame's coordinates, if there is a non-empty one in editable text. */
 export function selectionRect(ts: TextState): DOMRect | null {
   const h = ts.host;
   const sel = h.doc?.getSelection?.();
-  const main = h.state.selection.main;
-  if (!sel || sel.isCollapsed || !sel.rangeCount || main.empty) return null;
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+  const live = h.readSelection()?.main;
+  if (!live || live.empty) return null;
   // (From the end of a block to the start of the next, as a double-click beside a line gives: no text is selected.)
-  if (M.unitAt(h.units, main.from) != M.unitAt(h.units, main.to) && !textIn(h.units, main.from, main.to)) return null;
+  if (M.unitAt(h.units, live.from) != M.unitAt(h.units, live.to) && !textIn(h.units, live.from, live.to)) return null;
   const r = sel.getRangeAt(0).getBoundingClientRect();
   return r.width || r.height ? r : null;
 }

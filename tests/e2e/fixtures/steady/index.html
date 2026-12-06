@@ -12,6 +12,7 @@
 <section class="fixed" data-erga-noedit>
   <p>The agent keeps this in step with the data.</p>
 </section>
+<figure class="diagram" data-erga-noedit><span>Diagram label</span></figure>
 <div class="demo" data-erga-noedit>
   <p>Presses: <span id="presses">0</span></p>
   <div class="press">Press</div>
@@ -22,6 +23,7 @@
 <div class="typo">
   <p>This paragraph ends with the wrong tag.</h2>
 </div>
+<p id="linked">See <a href="https://example.com">the docs</a>.</p>
 <p id="last">Last paragraph.</p>
 <script>document.querySelector(".press").addEventListener("click", () => document.getElementById("presses").textContent++);</script>
 <script>document.getElementById("now").textContent = "Sunny, 21 degrees";</script>

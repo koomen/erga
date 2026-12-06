@@ -353,6 +353,7 @@ export function posFromDOM(ed: EditorCore, node: Node, offset: number): number |
   const u = unitOf(ed, node);
   if (!u) return null;
   const el = elOf(ed, u)!;
+  if (el.classList.contains("erga-locked")) return null;
   const nodes = runNodes(ed, u);
   if (node.nodeType == 3) {
     const i = nodes.indexOf(node as Text);
@@ -482,12 +483,26 @@ export function posNear(ed: EditorCore, node: Node, offset: number, after: boole
   return null;
 }
 
+/** The outermost `data-erga-noedit` element containing `node`, or null. */
+function noEditRoot(node: Node): Element | null {
+  let top: Element | null = null;
+  for (
+    let el = (node.nodeType == 1 ? (node as Element) : node.parentElement)?.closest(`[${M.NO_EDIT_ATTR}]`) ?? null;
+    el;
+    el = el.parentElement?.closest(`[${M.NO_EDIT_ATTR}]`) ?? null
+  )
+    top = el;
+  return top;
+}
+
 /** The DOM selection as a model selection, if it lies in manuscript (or, across units, starts and ends near it). */
 export function readSelection(ed: EditorCore): EditorSelection | null {
   // While a render is in flight the page on screen is the old one, its units no longer ed.units: its selection says nothing.
   if (ed.rendering) return null;
   const sel = ed.doc?.getSelection?.();
   if (!sel || !sel.anchorNode || !sel.focusNode) return null;
+  const noA = noEditRoot(sel.anchorNode);
+  if (noA && noA == noEditRoot(sel.focusNode)) return null;
   let anchor = posFromDOM(ed, sel.anchorNode, sel.anchorOffset);
   let head = posFromDOM(ed, sel.focusNode, sel.focusOffset);
   if (anchor == null || head == null) {
@@ -501,6 +516,28 @@ export function readSelection(ed: EditorCore): EditorSelection | null {
     if (anchor != null && head != null && forward != anchor <= head) return null;
   }
   if (anchor == null || head == null) return null;
+  // A non-empty selection covering only non-editable runs (e.g. an inline `data-erga-noedit` span bracketed by its
+  // neighbours) has no editable text to act on.
+  if (anchor != head) {
+    const from = Math.min(anchor, head),
+      to = Math.max(anchor, head);
+    let any = false,
+      hasEditable = false;
+    for (const u of ed.units) {
+      if (u.to <= from) continue;
+      if (u.from >= to) break;
+      for (const r of u.runs) {
+        if (r.to <= from || r.from >= to) continue;
+        any = true;
+        if (r.editable) {
+          hasEditable = true;
+          break;
+        }
+      }
+      if (hasEditable) break;
+    }
+    if (any && !hasEditable) return null;
+  }
   return EditorSelection.single(anchor, head);
 }
 

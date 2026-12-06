@@ -1,6 +1,7 @@
 // The page editor's events: the keys, input, composition, the pointer and the selection, turned into edits; and the
 // keys held while the editor can't take them.
 
+import { EditorSelection } from "@codemirror/state";
 import * as M from "../../../../shared/manuscript";
 import { escapeAttr, escapeHtmlText } from "../../../../shared/html";
 import { TEXT_ATTR } from "../../../../shared/page-html";
@@ -96,7 +97,10 @@ export function bind(ts: TextState): void {
     if (e.target != h.host) return;
     focused = false;
     setTimeout(() => {
-      if (!focused && h.doc?.hasFocus()) h.editable(false);
+      if (!focused && h.doc?.hasFocus()) {
+        h.editable(false);
+        if (!inOwnControls(h.doc)) h.notify({ docChanged: false, selectionSet: true, rendered: false, changes: null, remote: false });
+      }
     });
   });
   on("paste", (e) => {
@@ -235,7 +239,12 @@ function ours(ts: TextState, e: Event): boolean {
 
 /** Whether an element is in an island of the editing host, or is a control of its own, or a box the page edits itself. */
 function inIsland(ts: TextState, el: Element): boolean {
-  return !!el.closest('[contenteditable="false"], input, textarea, select') || ts.host.pageOwnBox(el);
+  return !!el.closest(`[contenteditable="false"], [${M.NO_EDIT_ATTR}], input, textarea, select`) || ts.host.pageOwnBox(el);
+}
+
+/** Whether focus is in Erga's own page controls (link bar, type menu, comments), which act on the editor's selection. */
+function inOwnControls(doc: Document): boolean {
+  return !!doc.activeElement?.localName.startsWith("erga-");
 }
 
 /**
@@ -459,10 +468,18 @@ function tick(ts: TextState, e: MouseEvent): void {
 
 function selectionchange(ts: TextState): void {
   const h = ts.host;
-  if (h.writingSelection || h.composing || !h.doc) return;
+  if (h.writingSelection || h.composing || h.rendering || !h.doc) return;
   const sel = h.readSelection();
-  if (!sel) return;
   const main = h.state.selection.main;
+  if (!sel) {
+    // Keep the model's selection while focus is in the editor's own bar/menu, or left the frame without selecting
+    // elsewhere on the page; otherwise collapse any stale range so bars and menus hide while keeping the DOM selection.
+    if (inOwnControls(h.doc)) return;
+    if (!h.doc.getSelection?.()?.anchorNode && !h.doc.hasFocus()) return;
+    if (!main.empty) h.setSelection(EditorSelection.single(main.head));
+    h.notify({ docChanged: false, selectionSet: true, rendered: false, changes: null, remote: false });
+    return;
+  }
   // Already the model's (currentSelection reads the DOM's first, for the shell's snapshot say), but maybe not told yet.
   if (sel.main.anchor == main.anchor && sel.main.head == main.head) {
     if (!h.told?.eq(main)) h.notify({ docChanged: false, selectionSet: true, rendered: false, changes: null, remote: false });

@@ -15,6 +15,7 @@
 // A mouse that rests on a link in the text gets the link's tooltip: its address, and the click that follows it.
 
 import type { BlockType, InlineStyle } from "../../../../contracts/page/source";
+import { NO_EDIT_ATTR } from "../../../../shared/manuscript";
 import { safeLink, UNSAFE_LINK } from "../api/format";
 import type { Controls, ControlsPage } from "../../../../contracts/page/editor";
 import type { Place } from "../../../../contracts/page/reader";
@@ -791,7 +792,7 @@ export function mountControls(
   const tipMove = (e: Event) => {
     const p = e as PointerEvent,
       a = p.pointerType == "mouse" ? (p.target as Element).closest?.<HTMLAnchorElement>("a[href]") : null,
-      link = a?.isContentEditable ? a : null;
+      link = a?.isContentEditable && !a.closest(`[${NO_EDIT_ATTR}]`) ? a : null;
     if (link == tipLink) return;
     tipLink = link;
     tipOff();

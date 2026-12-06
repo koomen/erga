@@ -58,6 +58,10 @@ export function createTextEditor(host: EditorHost): TextEditor & { readonly ts: 
     coordsAtPos: (pos: number) => host.coordsAtPos(pos),
     textRanges: (from: number, to: number) => host.textRanges(from, to),
     selectionNow: () => {
+      if (host.doc) {
+        const sel = host.readSelection()?.main;
+        return sel ? { from: sel.from, to: sel.to } : { from: 0, to: 0 };
+      }
       const { from, to } = host.currentSelection();
       return { from, to };
     },
