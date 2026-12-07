@@ -18,7 +18,7 @@ export const PAGE_SETTINGS = {
   /** Sign-in: how long a sign-in lasts (after the row of how a new account gets its username: ./auth.ts, usernamesRow). */
   auth: ["sign_in_days"],
   /** Documents: new documents, and the files' limits. */
-  documents: ["delete_docs_after_hours", "max_file_mb", "max_project_gb"],
+  documents: ["delete_docs_after_hours", "max_file_mb", "max_project_gb", "parent_fetch_frames"],
   /** Agents and models: the agents on the server's keys, then the Document LLM API: its switch, and what shows while it's on. */
   agents: ["agent_daily_tokens"],
   llmApi: ["document_llm_api"],

@@ -125,9 +125,12 @@ const TITLE_NOT_SAVED = {
       (r) => r.status == 404,
       () => false
     );
+  const parentFetch = !!document.querySelector('meta[name="erga-parent-fetch"]');
   const socket = new ShellRoom({
-    url: () => `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${BASE}/api/room?events=1&shell=1`)}`,
+    url: () =>
+      `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${BASE}/api/room?events=1&shell=1${parentFetch ? "&relay=1&comments=1" : ""}`)}`,
     early,
+    relay: parentFetch,
     // (Kept in this browser, as this person: the shell opens from its cached hello with no connection.)
     keep: `${BASE}${as}`,
     onEvent: (msg) => {
@@ -294,7 +297,8 @@ const TITLE_NOT_SAVED = {
   shell.editor = mountEditor(
     shell,
     document.body.classList.contains("erga-editing"),
-    document.documentElement.classList.contains("erga-full")
+    document.documentElement.classList.contains("erga-full"),
+    parentFetch
   );
   shell.naming = mountNaming(shell);
   shell.room = mountRoom(shell);
@@ -337,7 +341,15 @@ const TITLE_NOT_SAVED = {
     origin: pagesOrigin,
     files: pagesUrl,
     told: () => shell.editor.state.told,
-    edit: (key) => ({ doc: `${location.origin}${BASE}`, key, me, path: shell.pagePath, tab }),
+    edit: (key) => ({
+      doc: `${location.origin}${BASE}`,
+      key,
+      ...(parentFetch ? { relay: true as const } : {}),
+      me,
+      path: shell.pagePath,
+      tab,
+    }),
+    ...(parentFetch ? { onRoomPort: (port: MessagePort) => socket.attachRoomPort(port) } : {}),
     here: () => (document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content || shell.info.path) == shell.pagePath,
     onKey: (keys) => {
       appShortcut(keys, true);

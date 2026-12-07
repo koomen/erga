@@ -54,6 +54,7 @@ import { baseName, encodePath } from "../../document/model/pages";
 import { assets, authors, files, stamp } from "../../document/model/content";
 import { colorFor, type Author } from "../../shared/author";
 import type { UploadsMessage } from "../../contracts/room/socket";
+import { callCommentOp, makePortSocket, startRoomFetch } from "./port-socket";
 import { sourceNear } from "../../shared/feedback-context";
 import { sourceDigest } from "../../shared/page-html";
 import { sleep } from "../../shared/time";
@@ -308,13 +309,7 @@ const scriptsRan = () =>
 /** Into the editor: once the page has loaded (its scripts have built what they build on load). */
 async function start(run: number) {
   performance.mark("erga:init");
-  const m = editing()!;
-  // On this page's own origin (a document's page calls no other): the document's address there, /d/<id>.
-  const here = location.origin + new URL(m.doc).pathname;
-  roomStart = fetch(`${here}/api/start?${new URLSearchParams({ key: m.key })}`).then(
-    (r) => (r.ok ? r.arrayBuffer() : null),
-    () => null
-  );
+  roomStart = startRoomFetch(editing()!);
   // Erga's worker on this origin, for a reload offline (only an origin of this document's own has it: never a shared
   // host; and not where the server says a worker can't work: server/documents/pages-origin.ts, workerFor).
   const offline = reader.worker ? keepOffline(null) : Promise.resolve(false);
@@ -362,8 +357,10 @@ function join(run: number) {
   // On this page's own origin (a document's page calls no other): the document's address there, /d/<id>.
   const here = location.origin + new URL(m.doc).pathname;
   const room = `${here.replace(/^http/, "ws")}/api/room`;
+  const relayPort = m.relay ? (window.__ergaReader?.roomPort ?? null) : null;
   const c = (collab = new Collab({
     start: roomStart,
+    ...(relayPort ? { createSocket: makePortSocket(relayPort) } : {}),
     // (Only the room: the person's events, the agent's asks among them, are the viewer's to hear.)
     // (comments=1: it hears that the document's comments changed, and reads them again: comments.ts.)
     url: (q) => `${room}?${new URLSearchParams({ key: editing()?.key ?? m.key, comments: "1", ...Object.fromEntries(q) })}`,
@@ -776,20 +773,8 @@ function person(login: string) {
  * origin with the edit key, which names the person (server/api.ts, keyedComment). On this page, of this document. (A
  * comment, a reply and an edit go from the viewer's box, with the person's session: client/common/comment-box.ts.)
  */
-async function commentOp(op: "comment" | "comments", args: Record<string, unknown>) {
-  const m = editing();
-  if (!m) throw new Error("The editor stopped.");
-  const url = new URL(m.doc),
-    id = url.pathname.split("/").pop()!;
-  const r = await fetch(`/api/tools/${op}?${new URLSearchParams({ doc: id, key: m.key })}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ ...args, document: id, page: m.path }),
-  }).catch(() => null);
-  const answer = (await r?.json().catch(() => null)) as { ok?: boolean; result?: unknown; error?: string } | null;
-  if (!answer?.ok) throw new Error(answer?.error ?? "The server didn't answer. Check the connection, and try again.");
-  return answer.result as Awaited<ReturnType<Parameters<typeof mountComments>[2]["call"]>>;
-}
+const commentOp = (op: "comment" | "comments", args: Record<string, unknown>) =>
+  callCommentOp(editing(), op, args) as Promise<Awaited<ReturnType<Parameters<typeof mountComments>[2]["call"]>>>;
 
 /**
  * The page made again from its files, for a change it can't show in place (another file of the folder, a script).

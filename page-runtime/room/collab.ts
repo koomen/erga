@@ -117,6 +117,8 @@ export interface CollabOptions {
   start?: Promise<ArrayBuffer | null>;
   /** The socket the page opened as it parsed, if it did (it's taken over, with what came on it before). */
   early?: EarlySocket;
+  /** Optional socket factory (parent-fetch relay mode wraps the shell's MessagePort instead of opening a WebSocket). */
+  createSocket?: (url: string) => WebSocket;
   /**
    * The name this replica is kept under in this browser (kept.ts): it opens from there when the room can't be reached,
    * and what it held that the room hadn't (a tab closed offline) goes to the room once it can.
@@ -487,7 +489,7 @@ export class Collab {
 
   private connect(early?: EarlySocket): void {
     const adopted = !!early && early.readyState < WebSocket.CLOSING && !this.epoch;
-    const ws: EarlySocket = adopted ? early! : new WebSocket(this.url());
+    const ws: EarlySocket = adopted ? early! : (this.opts.createSocket ?? ((u) => new WebSocket(u)))(this.url());
     if (early && !adopted) early.close();
     ws.binaryType = "arraybuffer";
     this.ws = ws;

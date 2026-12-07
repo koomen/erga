@@ -37,6 +37,8 @@ declare global {
       patchPage?(page: string, files?: string): Promise<"patched" | "reload">;
       /** The viewer's last word on editing (erga-mode), which the editor reads as it loads, and hears after. */
       mode?: unknown;
+      /** MessagePort carrying Yjs sync and awareness to the viewer shell when parent_fetch_frames is enabled. */
+      roomPort?: MessagePort;
       /** The viewer's last word on the zoom (erga-zoomed), which the editor reads as it loads, and hears after. */
       zoomed?: unknown;
       /** The viewer's last word on comments (erga-comments: shown or hidden), for the editor as it loads. */

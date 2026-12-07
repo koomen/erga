@@ -50,10 +50,15 @@ export interface ShellRoomOptions {
   createSocket?: (url: string) => WebSocket;
   /** Optional reload handler on 4403 (defaults to location.reload()). */
   onReload?: () => void;
+  /** Parent-fetch prototype: carry binary Yjs sync/awareness frames over this socket and relay to an attached MessagePort. */
+  relay?: boolean;
 }
 
-/** 4404: deleted. 4403: unshared (reload). 4408: role changed (reconnects). Never connected: refused on 3rd failure. */
-const roomStep = socketStep({ final: { 4404: "gone", 4403: "reload" }, refuseAfter: 2 });
+/** 4404: deleted. 4403: unshared (reload). 4409: stale epoch in relay mode (reload). 4408: role changed (reconnects). */
+const roomStep = socketStep({ final: { 4404: "gone", 4403: "reload", 4409: "reload" }, refuseAfter: 2 });
+/** Wire tags (contracts/room/yjs.ts) kept as plain constants so the shell bundle stays free of yjs. */
+const MSG_QUERY_AWARENESS = 3;
+const MSG_STORED = 4;
 const waitFor = (tries: number) => Math.min(2500, 100 * 2 ** tries) * (0.75 + Math.random() * 0.5);
 const statusOf = (p: SocketPhase): RoomStatus => (p.at == "open" ? "up" : p.at == "ended" && p.why == "gone" ? "gone" : "down");
 
@@ -75,6 +80,9 @@ export class ShellRoom {
   private cached: Hello | null = null;
   private titleSeq = 0;
   private titleWaits = new Map<number, (ok: boolean) => void>();
+  private roomPort: MessagePort | null = null;
+  private earlyBinary: ArrayBuffer[] = [];
+  private lastStored: ArrayBuffer | null = null;
   private readonly listening = new AbortController();
   private gotHello!: (h: Hello) => void;
   private noHello!: (e: Error) => void;
@@ -154,7 +162,54 @@ export class ShellRoom {
   close(): void {
     this.listening.abort();
     this.failTitleWaits();
+    if (this.roomPort) {
+      this.roomPort.onmessage = null;
+      this.roomPort.close();
+      this.roomPort = null;
+    }
     this.go({ type: "stop" });
+  }
+
+  /** Attaches the frame editor's MessagePort so binary Yjs sync/awareness frames relay over this shell's socket. */
+  attachRoomPort(port: MessagePort): void {
+    if (this.roomPort && this.roomPort != port) {
+      this.roomPort.onmessage = null;
+      this.roomPort.close();
+    }
+    this.roomPort = port;
+    const sendOpen = () => {
+      if (this.ws?.readyState != 1 || this.roomPort != port) return;
+      port.postMessage({ type: "open" });
+      if (this.earlyBinary.length) {
+        for (const buf of this.earlyBinary.splice(0)) port.postMessage(buf, [buf]);
+      } else {
+        if (this.lastStored) {
+          const copy = this.lastStored.slice(0);
+          port.postMessage(copy, [copy]);
+        }
+        try {
+          this.ws.send(new Uint8Array([MSG_QUERY_AWARENESS]));
+        } catch {}
+      }
+    };
+    port.onmessage = (e) => {
+      if (this.roomPort != port) return;
+      const d = e.data;
+      if (d instanceof ArrayBuffer) {
+        if (this.ws?.readyState == 1) {
+          try {
+            this.ws.send(d);
+          } catch {}
+        }
+        return;
+      }
+      if (d?.type == "attach") sendOpen();
+      else if (d?.type == "detach") {
+        port.onmessage = null;
+        this.roomPort = null;
+      }
+    };
+    if (this.ws?.readyState == 1) sendOpen();
   }
 
   /** Sends a title rename over the shell socket (handled by document/room/participants.ts). */
@@ -234,6 +289,7 @@ export class ShellRoom {
         clearInterval(this.pinger);
         clearTimeout(this.ponger);
         this.pinger = setInterval(() => this.ping(), PING_EVERY);
+        if (this.roomPort) this.roomPort.postMessage({ type: "open" });
         return this.opts.onStatus("up");
       case "down":
         if (f.open) this.opts.onStatus("down");
@@ -269,7 +325,13 @@ export class ShellRoom {
 
   private connect(early?: EarlySocket): void {
     const adopted = !!early && early.readyState < 2;
-    const ws: EarlySocket = adopted ? early! : (this.opts.createSocket ?? ((u) => new WebSocket(u)))(this.opts.url());
+    let url = this.opts.url();
+    if (!adopted && this.opts.relay && this.lastHello?.epoch) {
+      const sep = url.includes("?") ? "&" : "?";
+      url += `${sep}epoch=${encodeURIComponent(this.lastHello.epoch)}`;
+    }
+    const ws: EarlySocket = adopted ? early! : (this.opts.createSocket ?? ((u) => new WebSocket(u)))(url);
+    if (this.opts.relay) ws.binaryType = "arraybuffer";
     if (early && !adopted) {
       try {
         early.close();
@@ -297,6 +359,8 @@ export class ShellRoom {
     clearInterval(this.pinger);
     clearTimeout(this.ponger);
     this.failTitleWaits();
+    this.earlyBinary = [];
+    if (this.roomPort) this.roomPort.postMessage({ type: "close", code });
     if (this.presence.length) {
       this.presence = [];
       this.opts.onPresence();
@@ -333,11 +397,22 @@ export class ShellRoom {
 
   private receive(data: unknown): void {
     this.answered = true;
+    if (data instanceof ArrayBuffer) {
+      if (!this.opts.relay) return;
+      if (new Uint8Array(data)[0] == MSG_STORED) this.lastStored = data.slice(0);
+      if (this.roomPort) this.roomPort.postMessage(data, [data]);
+      else if (this.earlyBinary.length < 128) this.earlyBinary.push(data);
+      return;
+    }
     if (typeof data != "string" || data == PONG) return;
     let msg: SocketEvent;
     try {
       msg = JSON.parse(data);
     } catch {
+      return;
+    }
+    if (this.opts.relay && msg?.type == "comments" && this.roomPort) {
+      this.roomPort.postMessage({ type: "text", data });
       return;
     }
     const list = (msg as { list?: unknown }).list;

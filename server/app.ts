@@ -115,6 +115,8 @@ import {
   serveBridgeBundle,
   serveBridgeInstaller,
   serveBridgeLatest,
+  serveParentFetchLoader,
+  serveParentFetchWorker,
   serveWorker,
   serveClear,
   CLEAR_PATH,
@@ -127,6 +129,7 @@ import { HttpServerResponse } from "effect/http";
 import { call, fromWeb, html, platform, redirect, text, toWeb, webRequest, type Needs, type Route } from "./http.ts";
 import { AGENT_SIGN_IN, DEV, routeAt, routeFor, SECRET, SIGN_IN, type RouteRow } from "../contracts/http/index.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
+import { isLocal } from "../shared/http.ts";
 import { githubRepo } from "../shared/release-run.ts";
 
 /** The routes that live outside the app (on Cloudflare, or in the dev server): the answer, or null for a path that isn't theirs. */
@@ -348,26 +351,48 @@ const route = (url: URL, outside: Outside): Route =>
       p = yield* platform;
     const path = url.pathname;
     const assets = isAsset(path);
+    const pagesSite = isPagesSite(url, p);
+    const parentFetch = pagesSite ? yield* call(() => p.directory.config.get("parent_fetch_frames")) : false;
     // Erga's service worker (pages/worker.ts), on the app's origin and on a document's own pages origin: never on a
-    // shared pages host, where the origin isn't one document's.
-    if (path == WORKER_PATH && (request.method == "GET" || request.method == "HEAD"))
-      return workerHere(url, p) ? serveWorker(isPagesSite(url, p), isCrossSitePages(url, p)) : text("Not found", 404);
+    // shared pages host, where the origin isn't one document's (except in parent-fetch prototype mode, where the SW
+    // holds no cache and relays every request through the opening shell's MessagePort).
+    if (path == WORKER_PATH && (request.method == "GET" || request.method == "HEAD")) {
+      if (parentFetch) return serveParentFetchWorker();
+      return workerHere(url, p) ? serveWorker(pagesSite, isCrossSitePages(url, p)) : text("Not found", 404);
+    }
     // A pages origin's page that deletes its offline copies and expires its pass cookies: sign-out frames it (client/inline/sign-out.ts).
-    if (path == CLEAR_PATH && request.method == "GET" && isPagesSite(url, p)) return serveClear(clearPassCookies(request, url, p));
+    if (path == CLEAR_PATH && request.method == "GET" && pagesSite) return serveClear(clearPassCookies(request, url, p));
     // A page of the documents' site with nothing on it: the list of documents frames it, so that a gate in front runs
     // its hand-off there before the person's first document (server/identity/caller.ts, handOff).
-    if (path == WARM_PATH && request.method == "GET" && isPagesSite(url, p)) return html("", 200, { "Cache-Control": "no-store" });
+    if (path == WARM_PATH && request.method == "GET" && pagesSite) return html("", 200, { "Cache-Control": "no-store" });
     // A document's pages origin serves its page and files, and nothing of this site's.
     // No service worker of a document's there: one would outlive the page that registered it, in the browser of whoever
     // viewed it, and answer for the document's files after its authors had changed them. Only Erga's own, above.
-    if (isPagesSite(url, p) && request.headers.get("service-worker") == "script")
+    if (pagesSite && request.headers.get("service-worker") == "script")
       return text("A document's page can't register a service worker.", 403);
     // And what its page calls, all on its own origin (the gate in front checks one cookie for each origin): the
     // editor's files and libraries, as on the app's origin, and the comment ops with the page's edit key.
-    if (isPagesSite(url, p)) {
+    if (pagesSite) {
       if (isAssetPath(path)) return yield* serveAsset;
       const part = sharedPathOf(path);
       if (part != null && (request.method == "GET" || request.method == "HEAD")) return yield* serveShared(part);
+      if (parentFetch) {
+        // Parent-fetch mode: the pages origin holds no credentials and serves no document content. Navigations get one
+        // public loader page (identical bytes for every document); direct file requests without the SW get 403.
+        const dest = request.headers.get("sec-fetch-dest") ?? "";
+        const nav =
+          request.method == "GET" &&
+          (path == "/erga-loader" || request.headers.get("sec-fetch-mode") == "navigate" || /^(iframe|frame|document)$/.test(dest));
+        if (nav) {
+          const app = p.deploy.app ? `https://${p.deploy.app}` : null;
+          const localPort = !app && isLocal(url) && url.port ? `:${url.port}` : null;
+          return yield* call(() => serveParentFetchLoader(app, localPort));
+        }
+        return text("Forbidden: document files require Erga's viewer.", 403, {
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+      }
       if (isKeyedOp(url)) return yield* serverApi;
       // A tab that opened an address here (not the viewer's frame): on to the app's host, where the address is Erga's.
       const tab = tabAddress(request, url, p);

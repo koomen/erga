@@ -82,7 +82,17 @@ export async function gated(platform: Platform, request: Request, erga: (request
   }
   const sso = signIn.mode == "gate" ? signIn.sso : null;
   const mount: Mount = {
-    config: (r) => gateConfig(platform, new URL(r.url)),
+    config: async (r) => {
+      const url = new URL(r.url);
+      const cfg = await gateConfig(platform, url);
+      // In parent-fetch mode, content hosts serve only the public loader, Erga's SW and static assets (no document
+      // content or credentials), so members-only SSO needs no cross-site gate hand-off there.
+      if (sso && url.host.toLowerCase().endsWith(`.${cfg.content}`)) {
+        const pf = await platform.directory.config.get("parent_fetch_frames").catch(() => false);
+        if (pf === true) return { ...cfg, open: true };
+      }
+      return cfg;
+    },
     // The deny list, where only members come in: Erga's directory.
     port: sso ? { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(request.url)) } : webPort,
     exchange: sso

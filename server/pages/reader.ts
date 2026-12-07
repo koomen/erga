@@ -72,7 +72,7 @@ const bootScript = (calls: string[]) => calls.map((call) => `try{${call}}catch(e
  */
 export function readerPage(
   html: string,
-  o: { shell: string; prefix: string; address: string; src: string; editor: boolean; worker: boolean }
+  o: { shell: string; prefix: string; address: string; src: string; editor: boolean; worker: boolean; parentFetch?: boolean }
 ): string {
   // Room sync loads with the pencil, and the text editor with it unless the page has an editor of its own: the page's
   // script says so as it runs (ergaEditor.register), which only the page knows (page-runtime/reader/reader.ts, load).
@@ -84,6 +84,7 @@ export function readerPage(
     src: o.src,
     address: o.address,
     worker: o.worker,
+    ...(o.parentFetch ? { parentFetch: true } : {}),
     ...(editor ? { editor } : {}),
   });
   const head =

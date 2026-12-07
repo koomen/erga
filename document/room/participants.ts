@@ -162,8 +162,10 @@ export type Tab = {
   events: boolean;
   /** A viewer's page: it hears what every tab hears, first the version to show, and never joins the room. */
   watch?: boolean;
-  /** The editor's shell (?shell=1): hears hello, events, and JSON presence — never joins Yjs sync. */
+  /** The editor's shell (?shell=1): hears hello, events, and JSON presence — never joins Yjs sync unless `relay` is set. */
   shell?: boolean;
+  /** Parent-fetch prototype (?shell=1&relay=1): shell socket also joins Yjs sync and relays binary frames to the frame's MessagePort. */
+  relay?: boolean;
   who?: Asker;
   /** It hears that the document's comments changed (?comments=1: the page's editor, page-runtime/room/comments.ts). */
   comments?: boolean;
@@ -310,8 +312,8 @@ export class Participants<S extends TabSocket = TabSocket> {
       this.host.greet((msg) => json({ type: "view", ...msg }));
       return true;
     }
-    // The editor's shell (?shell=1): hears hello, its user's events, and JSON presence — never joins Yjs sync.
-    if (tab.shell) {
+    // The editor's shell (?shell=1): hears hello, its user's events, and JSON presence — never joins Yjs sync unless relay=1.
+    if (tab.shell && !tab.relay) {
       this.of(tab.person, null, this.mine(tab.person.id).length ? undefined : !tab.readOnly);
       if (tab.events) {
         void this.host.hello(tab.person, !tab.readOnly).then(json, () => {});
@@ -329,6 +331,7 @@ export class Participants<S extends TabSocket = TabSocket> {
       void this.host.hello(tab.person, !tab.readOnly).then(json, () => {});
       this.host.joined(json);
     }
+    if (tab.shell) json({ type: "presence", list: presenceOf(room.awareness) });
     const conn = room.connect(e, send, { epoch: tab.epoch, readOnly: tab.readOnly });
     if (!conn) return false;
     // From now on it holds this history: after a sleep, it may only join this epoch again.
@@ -394,8 +397,8 @@ export class Participants<S extends TabSocket = TabSocket> {
         }
         return;
       }
-      // A watcher or shell tab only listens.
-      if (tab.watch || tab.shell) return;
+      // A watcher or non-relay shell tab only listens.
+      if (tab.watch || (tab.shell && !tab.relay)) return;
       let conn = self.connOf(tab);
       if (!conn) {
         // Presence while the document is closed: to the other tabs, with the name of its socket, and nothing opens.
@@ -535,7 +538,7 @@ export class Participants<S extends TabSocket = TabSocket> {
     for (const socket of this.sockets.all()) {
       if (socket === from) continue;
       const tab = this.sockets.tabOf(socket);
-      if (tab && tab.id != id && !tab.watch && !tab.shell) quietly(() => socket.send(data));
+      if (tab && tab.id != id && !tab.watch && (!tab.shell || tab.relay)) quietly(() => socket.send(data));
     }
   }
 

@@ -10,6 +10,110 @@ import { initial, step, WAIT_MS, type SwapEvent } from "../common/frame-swap";
 
 export default function viewerFrames(pages: string): void {
   const frame = () => document.getElementById("frame") as HTMLIFrameElement | null;
+  const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]')?.content ?? "";
+  const parentFetch = meta("erga-parent-fetch") == "1";
+  const docId = meta("erga-doc");
+  const userParam = new URLSearchParams(location.search).get("user");
+  const userQuery = userParam ? "?user=" + encodeURIComponent(userParam) : "";
+  const pfPorts = new Set<MessagePort>();
+  const PF_HEADERS = [
+    "content-type",
+    "content-range",
+    "accept-ranges",
+    "content-length",
+    "content-disposition",
+    "etag",
+    "last-modified",
+    "cache-control",
+    "referrer-policy",
+    "x-content-type-options",
+  ];
+  const badRel = (rel: string): boolean => {
+    if (!rel) return false;
+    if (/[\\\x00-\x1f\x7f]/.test(rel)) return true;
+    const check = (s: string) => s.split("/").some((seg) => seg == ".." || seg == ".");
+    if (check(rel)) return true;
+    try {
+      const dec = decodeURIComponent(rel);
+      return /[\\\x00-\x1f\x7f]/.test(dec) || check(dec);
+    } catch {
+      return true;
+    }
+  };
+  async function serveParentFetch(
+    port: MessagePort,
+    msg: { id: number; path?: unknown; method?: unknown; range?: unknown; navigate?: unknown; pageHeader?: unknown }
+  ): Promise<void> {
+    const id = msg.id;
+    try {
+      port.postMessage({ type: "erga-pf-ack", id });
+    } catch {
+      return;
+    }
+    const fail = (status: number, text: string) => {
+      const body = new TextEncoder().encode(text).buffer;
+      try {
+        port.postMessage({ id, status, statusText: text, headers: [["content-type", "text/plain; charset=utf-8"]], body }, [body]);
+      } catch {}
+    };
+    const method = msg.method == "HEAD" ? "HEAD" : msg.method == "GET" ? "GET" : null;
+    if (!method) return fail(405, "Method not allowed");
+    if (typeof msg.path != "string" || !docId) return fail(400, "Bad request");
+    let prefix = "/";
+    try {
+      prefix = new URL(meta("erga-pages"), location.href).pathname;
+    } catch {}
+    if (!prefix.endsWith("/")) prefix += "/";
+    if (msg.path == prefix.slice(0, -1)) {
+      try {
+        port.postMessage({ id, redirect: prefix });
+      } catch {}
+      return;
+    }
+    if (!msg.path.startsWith(prefix)) return fail(404, "Not found");
+    const rel = msg.path.slice(prefix.length);
+    if (badRel(rel)) return fail(403, "Forbidden");
+    const headers: Record<string, string> = { "X-Erga-Parent-Fetch": "1" };
+    if (msg.navigate === true || msg.pageHeader === true) headers["X-Erga-Page"] = "1";
+    const range = typeof msg.range == "string" && msg.range ? msg.range : null;
+    if (range) headers.Range = range;
+    try {
+      const res = await fetch(`${location.origin}/d/${encodeURIComponent(docId)}/files/${rel}${userQuery}`, {
+        method,
+        credentials: "same-origin",
+        cache: range ? "no-store" : "no-cache",
+        headers,
+      });
+      const redir = res.headers.get("x-erga-redirect");
+      if (redir != null) {
+        port.postMessage({ id, redirect: redir });
+        return;
+      }
+      const outHeaders: [string, string][] = [];
+      for (const h of PF_HEADERS) {
+        const v = res.headers.get(h);
+        if (v != null) outHeaders.push([h, v]);
+      }
+      const frameCsp = res.headers.get("x-erga-frame-csp");
+      if (frameCsp) outHeaders.push(["content-security-policy", frameCsp]);
+      const noBody = method == "HEAD" || res.status == 204 || res.status == 304;
+      const body = noBody ? null : await res.arrayBuffer();
+      port.postMessage({ id, status: res.status, statusText: res.statusText, headers: outHeaders, body }, body ? [body] : []);
+    } catch {
+      fail(502, "Parent fetch failed");
+    }
+  }
+  if (parentFetch) {
+    addEventListener("pagehide", () => {
+      for (const p of pfPorts) {
+        try {
+          p.postMessage({ type: "erga-pf-bye" });
+          p.close();
+        } catch {}
+      }
+      pfPorts.clear();
+    });
+  }
   // Frames that have already spoken from `pages` (their page is up there: never postMessage to about:blank, a gate
   // hand-off step on another origin, or an error page).
   // Trap: keep a WeakSet, never a single `up` frame. On a reload swap the new frame sends `erga-nav` before
@@ -39,10 +143,7 @@ export default function viewerFrames(pages: string): void {
     },
     // The address of the page the frame shows: the document's files (meta erga-pages) and the page (meta erga-page,
     // which client/viewer/nav.ts moves as a link in the frame goes to another page).
-    src: () => {
-      const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]')?.content ?? "";
-      return meta("erga-pages") + meta("erga-page").split("/").map(encodeURIComponent).join("/");
-    },
+    src: () => meta("erga-pages") + meta("erga-page").split("/").map(encodeURIComponent).join("/"),
     scale: () => {
       const f = frame(),
         w = f && f.offsetWidth;
@@ -125,6 +226,28 @@ export default function viewerFrames(pages: string): void {
     });
   });
   addEventListener("message", (e) => {
+    if (parentFetch && e.data?.type == "erga-pf-ready") {
+      const cur = frame();
+      const fromOwn = !!e.source && e.origin == pages && ((cur && e.source == cur.contentWindow) || (old && e.source == old.contentWindow));
+      if (!fromOwn) return;
+      const ch = new MessageChannel();
+      if (pfPorts.size >= 4) {
+        const oldest = pfPorts.values().next().value;
+        if (oldest) {
+          pfPorts.delete(oldest);
+          try {
+            oldest.postMessage({ type: "erga-pf-bye" });
+            oldest.close();
+          } catch {}
+        }
+      }
+      pfPorts.add(ch.port1);
+      ch.port1.onmessage = (ev) => {
+        if (ev.data?.type == "erga-pf-fetch" && typeof ev.data.id == "number") void serveParentFetch(ch.port1, ev.data);
+      };
+      (e.source as Window).postMessage({ type: "erga-pf-port" }, pages, [ch.port2]);
+      return;
+    }
     if (!window.ergaFrames.from(e)) return;
     spoke.add(frame()!);
     if (e.data?.type == "erga-hello") {

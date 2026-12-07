@@ -231,6 +231,13 @@ export const SETTINGS = {
     default: MODELS_OFF_AT_FIRST,
     parse: modelList,
   }),
+  parent_fetch_frames: setting<boolean>({
+    label: "Parent-fetch document frames",
+    description:
+      "Prototype: load document frames via a service worker that fetches files through the viewer shell, with no pages-origin cookies or edit keys.",
+    default: false,
+    parse: boolean,
+  }),
 };
 
 /**

@@ -31,6 +31,7 @@ const LOCAL: Record<string, string> = {
   GITHUB_CLIENT_ID: "ERGA_GITHUB_CLIENT_ID",
   SERVER_CONFIG: "ERGA_SERVER_CONFIG",
   GATE_KEY: "ERGA_GATE_KEY",
+  PAGES_HOST: "ERGA_PAGES_HOST",
   ...Object.fromEntries(
     [
       "ERGA_WRITE_DELAY_MS",
