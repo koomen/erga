@@ -769,4 +769,58 @@ journey("the band over a page whose text starts at its top edge", () => {
     await expect.poll(said).toContain("#part-2");
     await atRest();
   });
+
+  // A dropped connection to the pages origin (net::ERR_CONNECTION_CLOSED) used to swap Chrome's error page over a
+  // working frame on reload, or leave an initial load stuck on Chrome's error page until a manual reload.
+  test("a closed connection to the pages origin recovers on reload and shows Erga's own Try again on initial load", async ({ tab }) => {
+    const fastTimers = () => {
+      const real = window.setTimeout;
+      window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) =>
+        real(fn, ms == 600 || ms == 1400 ? 20 : ms, ...args)) as typeof setTimeout;
+    };
+    await page.addInitScript(fastTimers);
+    await page.evaluate(fastTimers);
+
+    let mode: "pass" | "dropOnce" | "dropAll" = "pass";
+    let hits = 0;
+    await page.route(/\.localhost:\d+\/.*index\.html/, (route) => {
+      if (mode == "pass") return route.continue();
+      hits++;
+      if (mode == "dropOnce") {
+        mode = "pass";
+        return route.abort("connectionclosed");
+      }
+      return route.abort("connectionclosed");
+    });
+
+    // 1. Live reload: a single closed connection retries automatically and loads the updated frame.
+    mode = "dropOnce";
+    await page.evaluate(() => (window as any).ergaFrames.reload("?erga-v=retry1"));
+    await expect.poll(() => hits).toBe(1);
+    await expect.poll(() => page.frames().filter((f) => f != page.mainFrame()).length).toBe(1);
+    await expect.poll(() => docFrame(page)?.url() ?? "").toContain("erga-v=retry1");
+
+    // 2. Live reload with persistent closed connections: aborts swap and keeps the working frame intact.
+    hits = 0;
+    mode = "dropAll";
+    await page.evaluate(() => (window as any).ergaFrames.reload("?erga-v=dead"));
+    await expect.poll(() => hits).toBe(3);
+    await expect.poll(() => page.frames().filter((f) => f != page.mainFrame()).length).toBe(1);
+    expect(docFrame(page)?.url()).toContain("erga-v=retry1");
+
+    // 3. Initial boot with persistent closed connections: shows Erga's own recovery alert (never Chrome's error page),
+    //    and clicking Try again once the connection returns loads the document.
+    const here = page.url().split("#")[0];
+    await page.goto(here);
+    const alert = page.locator(".erga-frame-failed");
+    await expect.poll(() => alert.isVisible()).toBe(true);
+    expect(await page.evaluate(() => getComputedStyle(document.getElementById("frame")!).opacity)).toBe("0");
+    mode = "pass";
+    await alert.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => alert.count()).toBe(0);
+    await expect.poll(() => inDoc<string>(page, `document.body?.innerText ?? ""`)).toBeTruthy();
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById("frame")!).opacity)).toBe("1");
+
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/ERR_CONNECTION_CLOSED|ERR_FAILED/.test(e)));
+  });
 });

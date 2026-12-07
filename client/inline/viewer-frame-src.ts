@@ -5,8 +5,7 @@
 // person loads the tab again, or comes back to it (Back), the page opens with the view it had (?erga-keep).
 
 export default function viewerFrameSrc(editing: boolean): void {
-  const f = document.getElementById("frame") as HTMLIFrameElement,
-    pass = document.querySelector<HTMLMetaElement>('meta[name="erga-pass"]'),
+  const pass = document.querySelector<HTMLMetaElement>('meta[name="erga-pass"]'),
     offline = document.querySelector<HTMLMetaElement>('meta[name="erga-offline"]'),
     token = pass?.content ?? "",
     how = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type,
@@ -18,5 +17,5 @@ export default function viewerFrameSrc(editing: boolean): void {
     ];
   pass?.remove();
   offline?.remove();
-  f.src = window.ergaFrames.src() + (query.length ? "?" + query.join("&") : "") + location.hash;
+  window.ergaFrames.boot(window.ergaFrames.src() + (query.length ? "?" + query.join("&") : "") + location.hash);
 }

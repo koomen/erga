@@ -11,6 +11,8 @@ interface ErgaFrames {
   src(): string;
   /** How much larger than its own size the frame shows (the editor's zoom: client/viewer/zoom.ts). */
   scale(): number;
+  /** Starts the frame's initial load at `url` (viewer-frame-src.ts), watched for silent network errors. */
+  boot(url: string): void;
   /** Loads the page again at `query` ("" or "?..."), with its view kept: the old page shows until the new one has it. */
   reload(query: string): void;
 }

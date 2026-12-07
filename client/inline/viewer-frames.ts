@@ -4,11 +4,12 @@
 //
 // Trap: #frame is not one element for the tab's life. `reload` loads the page again in a new frame, which is #frame
 // from that moment (every script talks to the new page), under the old one, which shows until the new page has the
-// same view (client/common/frame-swap.ts). Code asks `ergaFrames.frame` each time, and keeps no copy of the element.
+// same view (client/common/frame-swap.ts). A failed load (`retry`) also replaces #frame with a fresh clone. Code asks
+// `ergaFrames.frame` each time, and keeps no copy of the element.
 
-import { initial, step, WAIT_MS, type SwapEvent } from "../common/frame-swap";
+import { initial, RETRY_MS, step, WAIT_MS, type SwapEvent } from "../common/frame-swap";
 
-export default function viewerFrames(pages: string): void {
+export default function viewerFrames(pages: string, handOff = false): void {
   const frame = () => document.getElementById("frame") as HTMLIFrameElement | null;
   // Frames that have already spoken from `pages` (their page is up there: never postMessage to about:blank, a gate
   // hand-off step on another origin, or an error page).
@@ -16,6 +17,67 @@ export default function viewerFrames(pages: string): void {
   // `erga-hello`; a single variable is overwritten on `erga-nav`, so `erga-hello` no longer sees that `old` had
   // spoken and skips `erga-leave`, losing keys typed while the page loads again.
   const spoke = new WeakSet<HTMLIFrameElement>();
+  const sameOrigin = (el: HTMLIFrameElement) => {
+    const w = el.contentWindow;
+    if (!w) return false;
+    try {
+      void w.location.href;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearRetry = () => {
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+  };
+  const clearFailed = () => document.querySelector(".erga-frame-failed")?.remove();
+  /** Watches a frame's `load` for a silent cross-origin error page (e.g. ERR_CONNECTION_CLOSED). */
+  const watchLoad = (el: HTMLIFrameElement) => {
+    el.addEventListener("load", () => {
+      if (el != frame()) return;
+      // Same-origin load (initial about:blank, or a gate /_edge/vouch hop): cancel any pending retry wait.
+      if (sameOrigin(el)) {
+        clearRetry();
+        return;
+      }
+      if (!spoke.has(el)) act({ type: "silent", n: swap.n });
+    });
+  };
+  /** Replaces `f` with a fresh clone pointing at `url` (clears any dead chrome-error:// state and spoke membership). */
+  const cloneTo = (f: HTMLIFrameElement, url: string, hide: boolean) => {
+    const to = f.cloneNode(false) as HTMLIFrameElement;
+    if (hide) to.style.cssText = "opacity: 0";
+    watchLoad(to);
+    f.replaceWith(to);
+    to.src = url;
+    return to;
+  };
+  const showFailed = () => {
+    const cur = frame();
+    if (!cur || swap.at != "failed") return;
+    cur.style.opacity = "0";
+    clearFailed();
+    const note = Object.assign(document.createElement("div"), { className: "erga-refused erga-frame-failed" });
+    note.setAttribute("role", "alert");
+    const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Try again" });
+    again.addEventListener("click", () => {
+      clearFailed();
+      if (bootedAt && lastUrl.includes("erga-pass=") && Date.now() - bootedAt > 45_000) location.reload();
+      else act({ type: "again" });
+    });
+    note.append(
+      Object.assign(document.createElement("p"), {
+        textContent: "Erga couldn\u2019t load this page. Check your connection and try again.",
+      }),
+      again
+    );
+    document.body.append(note);
+  };
+
   window.ergaFrames = {
     pages,
     get frame() {
@@ -28,13 +90,7 @@ export default function viewerFrames(pages: string): void {
     send: (m) => {
       const f = frame(),
         w = f && f.contentWindow;
-      if (!w || !spoke.has(f)) return;
-      try {
-        void w.location.href;
-        return;
-      } catch {
-        /* the page's own origin */
-      }
+      if (!w || !spoke.has(f) || sameOrigin(f)) return;
       w.postMessage(m, pages);
     },
     // The address of the page the frame shows: the document's files (meta erga-pages) and the page (meta erga-page,
@@ -48,27 +104,77 @@ export default function viewerFrames(pages: string): void {
         w = f && f.offsetWidth;
       return f && w ? f.getBoundingClientRect().width / w || 1 : 1;
     },
+    boot: (url) => {
+      const f = frame();
+      if (!f) return;
+      lastUrl = url;
+      bootedAt = Date.now();
+      clearFailed();
+      act({ type: "boot" });
+      watchLoad(f);
+      f.src = url;
+    },
     reload: (query) => {
       key = swap.n + "-" + Date.now().toString(36);
-      act({ type: "reload", deep }, window.ergaFrames.src() + query + (query ? "&" : "?") + "erga-keep=" + key + location.hash);
+      lastUrl = window.ergaFrames.src() + query + (query ? "&" : "?") + "erga-keep=" + key + location.hash;
+      act({ type: "reload", deep }, lastUrl);
     },
   };
   // The page loads again with its view kept (erga-keep: page-runtime/reader/reader.ts), as frame-swap.ts says.
   let swap = initial,
     // The page's frame has entries of its own in the tab's history, as the page says when it is up.
     deep = false,
-    // The frame that still shows while the new one loads, and the new load's key, which its page says back.
+    // The frame that still shows while the new one loads, its prior inline style, and the load's key/url.
     old: HTMLIFrameElement | null = null,
-    key = "";
-  function act(e: SwapEvent, url = "") {
+    oldCss = "",
+    key = "",
+    lastUrl = "",
+    bootedAt = 0;
+  function act(e: SwapEvent, url = lastUrl) {
     const next = step(swap, e);
+    if (next.state != swap) clearRetry();
     swap = next.state;
     for (const effect of next.effects) {
       const f = frame()!;
-      if (effect == "replace") f.contentWindow!.location.replace(url);
-      else if (effect == "wait") {
+      if (effect == "replace") {
+        clearFailed();
+        if (old) cloneTo(f, url, true);
+        else if (deep) {
+          spoke.delete(f);
+          f.contentWindow!.location.replace(url);
+        } else cloneTo(f, url, false);
+      } else if (effect == "wait") {
         const n = swap.n;
         setTimeout(() => act({ type: "timeout", n }), WAIT_MS);
+      } else if (effect == "backoff") {
+        clearRetry();
+        const n = swap.n;
+        const base = RETRY_MS[Math.min(swap.tries, RETRY_MS.length - 1)];
+        const delay = handOff && !old ? Math.max(base, 1500) : base;
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          act({ type: "retry", n });
+        }, delay);
+      } else if (effect == "retry") {
+        cloneTo(f, lastUrl, true);
+      } else if (effect == "abort") {
+        if (old) {
+          const keep = old;
+          old = null;
+          f.remove();
+          keep.id = "frame";
+          keep.style.cssText = oldCss;
+          if (spoke.has(keep) && !sameOrigin(keep)) keep.contentWindow?.postMessage({ type: "erga-reload-stop" }, pages);
+        }
+      } else if (effect == "fail") {
+        // On a cross-site gate (handOff), WebKit's script-free "unsupported browser" 400 page also loads silently.
+        // Probe the URL (no-cors): a real connection failure rejects; a server HTTP answer resolves so the frame stays visible.
+        if (handOff && typeof fetch == "function") {
+          void fetch(lastUrl, { mode: "no-cors", cache: "no-store" }).then(() => {
+            const cur = frame();
+            if (cur && swap.at == "failed") cur.style.opacity = "";
+          }, showFailed);
+        } else showFailed();
       } else if (effect == "mount") {
         // The frame that shows stays where it is on the screen, without its id: the styles and the scripts have the new
         // one, in the same place under it, unseen (a page with no background would show through).
@@ -90,20 +196,25 @@ export default function viewerFrames(pages: string): void {
             visibility: cs.visibility,
             transition: "none",
           };
+        oldCss = f.style.cssText;
         Object.assign(f.style, fixed);
         f.removeAttribute("id");
         to.style.cssText = "opacity: 0";
-        // (A page that says nothing, an error's, is up when its frame's load ends.)
-        to.addEventListener("load", () => act({ type: "up", n: swap.n }));
+        watchLoad(to);
         to.src = url;
         f.before(to);
         old = f;
-      } else if (old) {
-        const focused = document.activeElement == old;
-        old.remove();
-        old = null;
-        f.style.opacity = "";
-        if (focused) f.focus();
+      } else if (effect == "show") {
+        clearFailed();
+        if (old) {
+          const focused = document.activeElement == old;
+          old.remove();
+          old = null;
+          f.style.opacity = "";
+          if (focused) f.focus();
+        } else {
+          f.style.opacity = "";
+        }
       }
     }
   }
@@ -127,6 +238,7 @@ export default function viewerFrames(pages: string): void {
   addEventListener("message", (e) => {
     if (!window.ergaFrames.from(e)) return;
     spoke.add(frame()!);
+    clearRetry();
     if (e.data?.type == "erga-hello") {
       deep = e.data.deep === true;
       // The frame has the focus, and a page came in it: the page takes it (page-runtime/reader/reader.ts). The frame took the
@@ -135,12 +247,15 @@ export default function viewerFrames(pages: string): void {
       if (document.activeElement == frame()) window.ergaFrames.send({ type: "erga-focus" });
       // The new page is up: the keys are its own from now on, and the old page hands over what it holds (its editor's
       // keys typed meanwhile: page-runtime/room/frame.ts).
-      if (!old) return;
-      if (spoke.has(old)) old.contentWindow?.postMessage({ type: "erga-leave" }, pages);
-      if (document.activeElement == old) frame()!.focus();
+      if (old) {
+        if (spoke.has(old)) old.contentWindow?.postMessage({ type: "erga-leave" }, pages);
+        if (document.activeElement == old) frame()!.focus();
+      }
       // (From now on the viewer's wait for its view runs: the old page, with its editor, stayed for as long as the load took.)
       act({ type: "up", n: swap.n });
     } else if (e.data?.type == "erga-placed" && e.data.keep === key) act({ type: "placed", n: swap.n });
+    else if (e.data?.type == "erga-missing" || e.data?.type == "erga-unavailable" || (e.data?.type == "erga-refused" && !old))
+      act({ type: "settled", n: swap.n });
   });
   window.ergaEditAddress = () => /[?&]edit(=|&|$)/.test(location.search);
   window.ergaWithEdit = (path, on) => {

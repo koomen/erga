@@ -50,7 +50,7 @@ export const EDITING_BODY = inlineCall("viewer-editing-body");
 export const frameSrc = (editing: boolean) => inlineCall("viewer-frame-src", editing);
 
 /** The document's frame and the address with ?edit or without, for every script on the page (client/inline/viewer-frames.ts). */
-export const framesScript = (pages: string) => inlineCall("viewer-frames", pages);
+export const framesScript = (pages: string, handOff = false) => inlineCall("viewer-frames", pages, handOff);
 
 /** The frame's page was refused (its pass ended): the viewer gets a new page, or says that it has none (client/inline/viewer-refused.ts). */
 const REFUSED_SCRIPT = inlineCall("viewer-refused");
@@ -130,6 +130,8 @@ export function viewerPage(o: {
   tree?: { address: string };
   /** A scratch document, for its owner, who may save it: unsaved, it goes `hours` after it's made (null: never). */
   scratch?: { hours: number | null };
+  /** A gate in front hands the frame's first request across sites (server/identity, handOff). */
+  handOff?: boolean;
 }): { before: string; after: string } {
   // Opened with ?edit, for whoever may edit: the page is the editor's from its first moment (editingHead, EDITING_BODY),
   // the page in the frame starts on its half of the editor at once (frameSrc), and the editor's files are fetched as the
@@ -162,7 +164,7 @@ export function viewerPage(o: {
 ${headTags(o.head, o.title, o.file, o.iconFiles, o.imageFiles)}
 <link rel="preconnect" href="${esc(o.pages)}">${viewerPreloads}
 <meta name="erga-doc" content="${esc(o.docId)}">
-${o.meta}<script>${framesScript(o.pages)}</script><script>${REFUSED_SCRIPT}</script>${backdrop}${crumbsFont(session, true)}${style}<style>${BAND_STYLE}</style>${editing ? opening : ""}
+${o.meta}<script>${framesScript(o.pages, !!o.handOff)}</script><script>${REFUSED_SCRIPT}</script>${backdrop}${crumbsFont(session, true)}${style}<style>${BAND_STYLE}</style>${editing ? opening : ""}
 <body>${o.agent ? `<script>${AGENT_LAYOUT}</script>` : ""}${editing ? editingBody : ""}
 <div class="erga-canvas" aria-hidden="true"><div></div></div>${frame}<script>${frameSrc(editing)}</script>`;
   const bars = barsHtml({

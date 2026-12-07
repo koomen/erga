@@ -408,7 +408,8 @@ function missingPage(shell: string, prefix: string, cookie?: string): Response {
   return new Response(
     `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page not found</title>` +
       `<style>body{margin:0;padding:96px 24px;font:15px/1.5 system-ui,sans-serif;background:#fff;color:#1c1c1f}main{max-width:440px;margin:0 auto}h1{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 16px;color:#52525b}a{color:#0066cc;text-decoration:none}a:hover{text-decoration:underline}@media(prefers-color-scheme:dark){body{background:#111113;color:#f4f4f5}p{color:#a1a1aa}a{color:#60a5fa}}</style>` +
-      `<main><h1>Page not found</h1><p>This document has no page here.</p><a href="${esc(prefix)}index.html">Open index.html</a></main>`,
+      `<main><h1>Page not found</h1><p>This document has no page here.</p><a href="${esc(prefix)}index.html">Open index.html</a></main>` +
+      `<script>if(parent!=window)parent.postMessage({type:"erga-missing"},${JSON.stringify(shell).replace(/</g, "\\u003c")})</script>`,
     { status: 404, headers }
   );
 }

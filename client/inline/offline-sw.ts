@@ -120,7 +120,8 @@ export default function offlineWorker(pages = false, crossSite = false): void {
       '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Erga</title>' +
         '<body style="margin:0;padding:96px 24px;font:15px/1.5 system-ui,sans-serif;background:#fff;color:#1c1c1f">' +
         "<p>Erga couldn\u2019t reach the server to load this page.</p>" +
-        '<p><a href="" style="color:inherit">Try again</a></p>',
+        '<p><a href="" style="color:inherit">Try again</a></p>' +
+        '<script>if(parent!=window)parent.postMessage({type:"erga-unavailable"},"*")</script>',
       { status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } }
     );
   }

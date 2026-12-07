@@ -445,6 +445,7 @@ async function render(
     imageFiles,
     docId: d.id,
     pages: origin,
+    handOff: !!handOff(platform, url),
     meta,
     session,
     editable: canEdit,

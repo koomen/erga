@@ -245,12 +245,17 @@ defineOracle<ReleaseHistory, ReleasePlan, ReturnType<typeof runRelease>>({
 const SwapHistorySchema = Schema.Struct({
   events: Schema.Array(
     Schema.Union([
+      Schema.Struct({ type: Schema.Literal("boot") }),
       Schema.Struct({ type: Schema.Literal("reload"), deep: Schema.Boolean }),
       Schema.Struct({ type: Schema.Literal("up"), nDelta: Schema.Literals([-1, 0, 1]) }),
       Schema.Struct({ type: Schema.Literal("placed"), nDelta: Schema.Literals([-1, 0, 1]) }),
+      Schema.Struct({ type: Schema.Literal("settled"), nDelta: Schema.Literals([-1, 0, 1]) }),
+      Schema.Struct({ type: Schema.Literal("silent"), nDelta: Schema.Literals([-1, 0, 1]) }),
+      Schema.Struct({ type: Schema.Literal("retry"), nDelta: Schema.Literals([-1, 0, 1]) }),
       Schema.Struct({ type: Schema.Literal("timeout"), nDelta: Schema.Literals([-1, 0, 1]) }),
+      Schema.Struct({ type: Schema.Literal("again") }),
     ])
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(14)),
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(18)),
 });
 type SwapHistory = typeof SwapHistorySchema.Type;
 
@@ -258,16 +263,14 @@ function runSwap(plan: SwapHistory, init: Swap, stepFn: typeof swapStep, observe
   let s = init;
   const steps: { ev: SwapEvent; state: Swap; effects: SwapEffect[] }[] = [];
   for (const raw of plan.events) {
-    const ev: SwapEvent = raw.type === "reload" ? raw : { type: raw.type, n: s.n + raw.nDelta };
+    const ev: SwapEvent =
+      raw.type === "reload" || raw.type === "boot" || raw.type === "again" ? raw : { type: raw.type, n: s.n + raw.nDelta };
     const r = stepFn(s, ev);
     s = r.state;
     steps.push({ ev, state: r.state, effects: r.effects });
     if (observe) {
-      if (r.effects.includes("mount")) observe("reach", "mount");
-      if (r.effects.includes("replace")) observe("reach", "replace");
-      if (r.effects.includes("wait")) observe("reach", "wait");
-      if (r.effects.includes("show")) observe("reach", "show");
-      if (raw.type !== "reload" && raw.nDelta !== 0) observe("reach", "stale-n");
+      for (const eff of r.effects) observe("reach", eff);
+      if ("nDelta" in raw && raw.nDelta !== 0) observe("reach", "stale-n");
     }
   }
   if (observe) observe("steps", steps);
@@ -280,13 +283,13 @@ defineOracle<SwapHistory, SwapHistory, ReturnType<typeof runSwap>>({
   law: {
     id: "client.common.frame-swap.law",
     statement:
-      "Load counter n is monotonic, stale load events are ignored, deep reloads stay in one frame, and timeout never shows before up.",
+      "Load counter n is monotonic, stale load events are ignored, deep reloads stay in one frame, timeout never shows before up, and silent network failures retry up to MAX_RETRIES before aborting a swap (keeping old) or failing a boot (showing Erga recovery UI).",
     authority: "client/common/frame-swap.ts",
   },
   arbitrary: Arbitrary.schema(SwapHistorySchema),
   histories: {
     fixedSeeds: [11, 22],
-    runs: 30,
+    runs: 40,
     fixed: [
       {
         name: "full-swap-lifecycle",
@@ -294,7 +297,7 @@ defineOracle<SwapHistory, SwapHistory, ReturnType<typeof runSwap>>({
         history: {
           events: [
             { type: "reload", deep: true },
-            { type: "placed", nDelta: 0 },
+            { type: "up", nDelta: 0 },
             { type: "reload", deep: false },
             { type: "timeout", nDelta: 0 },
             { type: "up", nDelta: 0 },
@@ -308,9 +311,46 @@ defineOracle<SwapHistory, SwapHistory, ReturnType<typeof runSwap>>({
           ],
         },
       },
+      {
+        name: "silent-failures-retry-abort-and-boot-fail",
+        enters: ["mount", "backoff", "retry", "abort", "fail", "show", "replace"],
+        history: {
+          events: [
+            { type: "reload", deep: false },
+            { type: "up", nDelta: 0 },
+            { type: "placed", nDelta: 0 },
+            { type: "reload", deep: false },
+            { type: "up", nDelta: 0 },
+            { type: "settled", nDelta: 0 },
+            { type: "reload", deep: false },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "boot" },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "reload", deep: false },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "silent", nDelta: 0 },
+            { type: "retry", nDelta: 0 },
+            { type: "again" },
+            { type: "settled", nDelta: 0 },
+          ],
+        },
+      },
     ],
   },
-  states: ["mount", "replace", "wait", "show", "stale-n"],
+  states: ["mount", "replace", "wait", "show", "backoff", "retry", "abort", "fail", "stale-n"],
   model: (p) => runSwap(p, TOY_SWAP_INITIAL, toySwapStep),
   targets: [
     { name: "real", kind: "real", drive: (p, obs) => void runSwap(p, swapInitial, swapStep, obs) },

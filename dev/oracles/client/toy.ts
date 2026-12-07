@@ -100,18 +100,36 @@ export function toyReloadStep(s: ReloadState, e: ReloadEvent): { state: ReloadSt
 
 // --- 2. Frame swap (client/common/frame-swap.ts) ---
 
-export const TOY_SWAP_INITIAL: Swap = { at: "one", n: 0 };
+export const TOY_SWAP_INITIAL: Swap = { at: "one", n: 0, tries: 0 };
 
 export function toySwapStep(s: Swap, e: SwapEvent): { state: Swap; effects: SwapEffect[] } {
+  if (e.type === "boot") return { state: { at: "booting", n: s.n + 1, tries: 0 }, effects: [] };
   if (e.type === "reload") {
-    if (s.at !== "one") return { state: { at: "loading", n: s.n + 1 }, effects: ["replace"] };
-    return e.deep
-      ? { state: { at: "one", n: s.n + 1 }, effects: ["replace"] }
-      : { state: { at: "loading", n: s.n + 1 }, effects: ["mount"] };
+    if (s.at === "loading" || s.at === "placing") return { state: { at: "loading", n: s.n + 1, tries: 0 }, effects: ["replace"] };
+    if (e.deep || s.at === "booting" || s.at === "failed") return { state: { at: "booting", n: s.n + 1, tries: 0 }, effects: ["replace"] };
+    return { state: { at: "loading", n: s.n + 1, tries: 0 }, effects: ["mount"] };
   }
-  if (e.type === "up" && s.at === "loading" && e.n === s.n) return { state: { at: "placing", n: s.n }, effects: ["wait"] };
-  if (e.type === "placed" && s.at !== "one" && e.n === s.n) return { state: { at: "one", n: s.n }, effects: ["show"] };
-  if (e.type === "timeout" && s.at === "placing" && e.n === s.n) return { state: { at: "one", n: s.n }, effects: ["show"] };
+  if (e.type === "up" && e.n === s.n) {
+    if (s.at === "loading") return { state: { at: "placing", n: s.n, tries: 0 }, effects: ["wait"] };
+    if (s.at === "booting") return { state: { at: "one", n: s.n, tries: 0 }, effects: ["show"] };
+  }
+  if (e.type === "placed" && (s.at === "loading" || s.at === "placing") && e.n === s.n)
+    return { state: { at: "one", n: s.n, tries: 0 }, effects: ["show"] };
+  if (e.type === "settled" && (s.at === "loading" || s.at === "placing" || s.at === "booting") && e.n === s.n)
+    return { state: { at: "one", n: s.n, tries: 0 }, effects: ["show"] };
+  if (e.type === "timeout" && s.at === "placing" && e.n === s.n) return { state: { at: "one", n: s.n, tries: 0 }, effects: ["show"] };
+  if (e.type === "silent" && (s.at === "loading" || s.at === "booting") && e.n === s.n) return { state: s, effects: ["backoff"] };
+  if (e.type === "retry" && e.n === s.n) {
+    if (s.at === "loading")
+      return s.tries < 2
+        ? { state: { at: "loading", n: s.n, tries: s.tries + 1 }, effects: ["retry"] }
+        : { state: { at: "one", n: s.n, tries: 0 }, effects: ["abort"] };
+    if (s.at === "booting")
+      return s.tries < 2
+        ? { state: { at: "booting", n: s.n, tries: s.tries + 1 }, effects: ["retry"] }
+        : { state: { at: "failed", n: s.n, tries: 0 }, effects: ["fail"] };
+  }
+  if (e.type === "again" && s.at === "failed") return { state: { at: "booting", n: s.n + 1, tries: 0 }, effects: ["retry"] };
   return { state: s, effects: [] };
 }
 
