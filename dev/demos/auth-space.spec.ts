@@ -646,37 +646,37 @@ export default defineDemo({
   },
   nodes: {
     sshell: {
-      title: "Browser · Shell tab",
+      title: "Erga app tab",
       zone: "browser",
       bindsTo: { files: ["client/shell/main.ts", "client/inline/viewer-frames.ts", "client/inline/sign-out.ts"] },
     },
     sframe: {
-      title: "Browser · Document iframe",
+      title: "Document iframe",
       zone: "browser",
       bindsTo: { files: ["page-runtime/reader/reader.ts", "page-runtime/room/frame.ts", "page-runtime/room/collab.ts"] },
     },
     sagent: {
-      title: "External Agent / Bridge / MCP",
+      title: "External agents and local bridge",
       zone: "browser",
       bindsTo: { files: ["bridge/core/auth.ts", "bridge/core/bridge-client.ts", "bridge/core/mcp-server.ts"] },
     },
     visitor: {
-      title: "Public Visitor",
+      title: "Published site visitor",
       zone: "browser",
       bindsTo: { files: ["server/sites/serve.ts", "server/identity/domain-pass.ts"] },
     },
     ops: {
-      title: "Deployer / Health Check",
+      title: "Health check",
       zone: "ops",
       bindsTo: { files: ["worker/deploy-routes.ts", "deploy/hosts/aws/machine.ts"] },
     },
     provider: {
-      title: "Identity Provider",
+      title: "Sign-in provider",
       zone: "idp",
       bindsTo: { files: ["gate/oidc.ts", "gate/access.ts", "server/identity/providers.ts"] },
     },
     edge: {
-      title: "Gate (Edge / Worker)",
+      title: "Front edge and gate",
       zone: "gate",
       bindsTo: {
         files: [
@@ -700,7 +700,7 @@ export default defineDemo({
       },
     },
     worker: {
-      title: "Erga Origin (Worker / EC2 celld)",
+      title: "Erga server (Worker or EC2)",
       zone: "origin",
       bindsTo: {
         files: [
@@ -717,23 +717,23 @@ export default defineDemo({
       },
     },
     model: {
-      title: "Model Provider (Direct / Private)",
+      title: "AI model provider",
       zone: "out",
       bindsTo: { files: ["agents/models.ts", "agents/person/routes.ts"] },
     },
   },
   wires: {
-    shell: { from: "sshell", to: "edge", proto: "http", protos: ["http", "ws"], label: "HTTPS · WS (shell)" },
-    frame: { from: "sframe", to: "edge", proto: "http", protos: ["http", "ws"], label: "HTTPS · WS (pages)" },
-    vouch: { from: "sframe", to: "edge", proto: "http", label: "/_edge/vouch" },
-    agent: { from: "sagent", to: "edge", proto: "http", protos: ["http", "ws"], label: "HTTPS · WS (agent)" },
-    site: { from: "visitor", to: "edge", proto: "http", label: "HTTPS (custom site)" },
-    ops: { from: "ops", to: "edge", proto: "http", label: "Health check" },
-    ops_local: { from: "ops", to: "worker", proto: "http", label: "SSM loopback + GATE_KEY" },
-    idp: { from: "sshell", to: "provider", proto: "http", label: "OIDC / OAuth redirect" },
-    ex: { from: "edge", to: "provider", proto: "http", label: "Token exchange / JWKS" },
-    origin: { from: "edge", to: "worker", proto: "http", protos: ["http", "ws"], label: "x-erga-caller (+ GATE_KEY)" },
-    llm: { from: "worker", to: "model", proto: "http", label: "Outbound model API" },
+    shell: { from: "sshell", to: "edge", proto: "http", protos: ["http", "ws"], label: "App and live edits" },
+    frame: { from: "sframe", to: "edge", proto: "http", protos: ["http", "ws"], label: "Document pages and live edits" },
+    vouch: { from: "sframe", to: "edge", proto: "http", label: "Cross-site hand-off check" },
+    agent: { from: "sagent", to: "edge", proto: "http", protos: ["http", "ws"], label: "External agent calls" },
+    site: { from: "visitor", to: "edge", proto: "http", label: "Published custom domain" },
+    ops: { from: "ops", to: "edge", proto: "http", label: "Public health check" },
+    ops_local: { from: "ops", to: "worker", proto: "http", label: "Local health check (AWS remote command)" },
+    idp: { from: "sshell", to: "provider", proto: "http", label: "Sign-in redirect" },
+    ex: { from: "edge", to: "provider", proto: "http", label: "Sign-in code exchange" },
+    origin: { from: "edge", to: "worker", proto: "http", protos: ["http", "ws"], label: "Verified caller to Erga server" },
+    llm: { from: "worker", to: "model", proto: "http", label: "Outbound AI model API" },
   },
   scenes: SCENES,
 });
