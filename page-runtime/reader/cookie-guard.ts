@@ -1,7 +1,10 @@
-// Blocked-cookie detector for a document frame that bootstrapped via ?erga-pass= (page-runtime/reader/reader.ts).
-// If the browser blocked the third-party partitioned cookie, the initial HTML loads (200) while every same-origin
-// document subresource fails with 403. On the first same-origin document resource error, probes once to distinguish
-// a blocked cookie (403) from a genuinely missing file (404), and renders a clear recovery card when blocked.
+// Cookie-presence probe and pass-relay bridge for a document frame (page-runtime/reader/reader.ts).
+// If the browser blocked the third-party partitioned cookie (Safari < 26.2, ITP, WebKit), an early same-origin probe
+// (/erga-cookie-check) catches it immediately — even on canvas documents with no per-document subresources — and asks
+// the viewer to arm the partitioned /erga-sw.js?pass=1 fallback via /erga-boot. Also relays `erga-need-pass` from the
+// service worker back to the viewer so SW restarts and >1 h sessions renew transparently.
+
+import { COOKIE_CHECK_PATH } from "../../shared/offline";
 
 /** Strips ?erga-pass= (and ?erga-offline) synchronously before <body> or page scripts parse; returns true when this load bootstrapped online. */
 export function stripBootstrapPass(): boolean {
@@ -17,10 +20,49 @@ export function stripBootstrapPass(): boolean {
   return boot;
 }
 
-export function watchCookieBlocked(prefix: () => string): void {
+export function watchCookieBlocked(prefix: () => string, shell: string, bootstrapped: boolean): void {
+  const tell = (m: unknown) => {
+    try {
+      parent.postMessage(m, shell);
+    } catch {}
+  };
+  let notified = false;
+  const notifyNoCookie = () => {
+    if (notified) return;
+    notified = true;
+    try {
+      sessionStorage.removeItem("erga:cookie");
+    } catch {}
+    tell({ type: "erga-no-cookie" });
+  };
+  // Relay pass-refresh requests from /erga-sw.js?pass=1 (when Safari kills an idle SW or a 1-hour pass expires).
+  navigator.serviceWorker?.addEventListener("message", (e) => {
+    if (e.data?.type == "erga-need-pass") tell({ type: "erga-need-pass" });
+  });
+  addEventListener("message", (e) => {
+    if (e.source == parent && e.origin == shell && e.data?.type == "erga-sw-failed") showCard();
+  });
+  if (!bootstrapped) return;
+  let cookieOk = false;
+  try {
+    cookieOk = sessionStorage.getItem("erga:cookie") == "ok";
+  } catch {}
+  if (!cookieOk) {
+    void fetch(`${COOKIE_CHECK_PATH}?at=${encodeURIComponent(prefix())}`, { credentials: "same-origin", cache: "no-store" })
+      .then((r) => {
+        if (r.status == 204) {
+          try {
+            sessionStorage.setItem("erga:cookie", "ok");
+          } catch {}
+        } else if (r.status == 401) {
+          notifyNoCookie();
+        }
+      })
+      .catch(() => {});
+  }
   let probed = false;
   const onError = (e: Event) => {
-    if (probed) return;
+    if (probed || notified) return;
     const el = e.target;
     if (!(el instanceof Element)) return;
     const raw = el.getAttribute("href") || el.getAttribute("src");
@@ -36,7 +78,7 @@ export function watchCookieBlocked(prefix: () => string): void {
     document.removeEventListener("error", onError, true);
     void fetch(target.href, { credentials: "same-origin", cache: "no-store" })
       .then((r) => {
-        if (r.status == 403) showCard();
+        if (r.status == 403) notifyNoCookie();
       })
       .catch(() => {});
   };

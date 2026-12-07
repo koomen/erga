@@ -9,6 +9,8 @@ export { makeHome } from "./landing.ts";
 export { makeDoc, startingFiles } from "./make.ts";
 export {
   BOOT_TTL,
+  bootPagesFrame,
+  checkPagesCookie,
   clearPassCookies,
   COOKIE_TTL,
   isCrossSitePages,

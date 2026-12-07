@@ -9,7 +9,21 @@ import { agentPrompt } from "../../../client/common/agent-prompt";
 import { newToken } from "../helpers/new-token";
 import { runTool, textOf } from "../helpers/tools";
 import { diff, layout, layoutOk, type Layout } from "./band";
-import { bars, docFrame, docShows, editorUp, GLASS, inDoc, openViewer, site, styled, viewing, where, type Box } from "./viewer";
+import {
+  bars,
+  docFrame,
+  docShows,
+  dropFrameCookies,
+  editorUp,
+  GLASS,
+  inDoc,
+  openViewer,
+  site,
+  styled,
+  viewing,
+  where,
+  type Box,
+} from "./viewer";
 import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
 import { pagesFetch } from "../helpers/pages-fetch";
 
@@ -686,6 +700,44 @@ journey("a reader opens a document with several pages", () => {
     }
     // Clear the intentional 404 console error from navigating to no-such-page.html.
     tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
+  });
+
+  test("without third-party frame cookies, /erga-boot and /erga-sw.js?pass=1 keep styles, links, and reloads working", async () => {
+    const ctx = await page.context().browser()!.newContext();
+    try {
+      const p = await ctx.newPage();
+      await dropFrameCookies(ctx);
+      await p.goto(`${doc.address}/blog/spring-migration`);
+      await expect
+        .poll(() =>
+          inDoc(
+            p,
+            `(() => { const h = document.querySelector("h1"); return document.readyState == "complete" && h ? { h1: h.textContent, color: getComputedStyle(h).color, width: getComputedStyle(document.body).maxWidth, passSw: !!navigator.serviceWorker?.controller?.scriptURL.includes("/erga-sw.js?pass=1") } : null; })()`
+          )
+        )
+        .toEqual({ h1: "Spring migration", color: "rgb(180, 40, 30)", width: "608px", passSw: true });
+      expect(await p.locator(".erga-refused").count()).toBe(0);
+      expect(await inDoc<string>(p, "location.href")).not.toContain("erga-pass");
+      await inDoc(p, `(window.__mark = 1)`);
+      await p.evaluate(() => (window as unknown as { ergaFrames: { reload(q: string): void } }).ergaFrames.reload(""));
+      await expect
+        .poll(() =>
+          inDoc(
+            p,
+            `(() => { const h = document.querySelector("h1"); return h ? { mark: window.__mark ?? 0, color: getComputedStyle(h).color } : null; })()`
+          )
+        )
+        .toEqual({ mark: 0, color: "rgb(180, 40, 30)" });
+      await clickInPage(p, p.frameLocator("#frame").getByRole("link", { name: "Blog", exact: true }));
+      await expect.poll(async () => (await styled(p))?.h1).toBe("The blog");
+      expect([
+        (await styled(p))?.color,
+        await p.locator(".erga-refused").count(),
+        await p.evaluate(() => sessionStorage.getItem("erga:no-cookie")),
+      ]).toEqual(["rgb(180, 40, 30)", 0, "1"]);
+    } finally {
+      await ctx.close();
+    }
   });
 });
 

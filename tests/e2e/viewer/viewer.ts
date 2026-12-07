@@ -2,8 +2,9 @@
 // The tab holds Erga's two bars and the document's frame (#frame): the page on the document's own origin, viewing
 // and editing alike (the editor runs in it). `inDoc` evaluates in that page.
 
-import type { Frame, Page } from "playwright-core";
+import type { BrowserContext, Frame, Page } from "playwright-core";
 import { agentClosed, until, type Server } from "../helpers/fixtures";
+import { pagesFetch } from "../helpers/pages-fetch";
 import { idOf, runTool } from "../helpers/tools";
 
 /** Opens `url` in the tab at this size, as someone who keeps the agent pane closed unless `agent`. */
@@ -13,6 +14,37 @@ export async function openViewer(page: Page, url: string, opts: { width?: number
   await page.goto(url);
 }
 
+/** Drops Cookie and Set-Cookie on every *.localhost pages-origin request (reproduces Safari/iOS third-party cookie blocking). */
+export function dropFrameCookies(ctx: BrowserContext) {
+  return ctx.route(
+    (u) => u.hostname.endsWith(".localhost"),
+    async (route) => {
+      const req = route.request();
+      const headers = { ...(await req.allHeaders()) };
+      delete headers.cookie;
+      delete headers["accept-encoding"];
+      let frame: ReturnType<typeof req.frame> | null = null;
+      try {
+        frame = req.frame();
+      } catch {
+        /* service worker fetch */
+      }
+      if (req.isNavigationRequest() && frame?.parentFrame()) {
+        headers["sec-fetch-dest"] = "iframe";
+        headers["sec-fetch-site"] = frame.url().startsWith(new URL(req.url()).origin) ? "same-origin" : "cross-site";
+      } else {
+        headers["sec-fetch-site"] = "same-origin";
+      }
+      const res = await pagesFetch(req.url(), headers);
+      const resHeaders: Record<string, string> = {};
+      res.headers.forEach((v, k) => {
+        if (k != "set-cookie") resHeaders[k] = v;
+      });
+      await route.fulfill({ status: res.status, headers: resHeaders, body: Buffer.from(await res.arrayBuffer()) });
+    }
+  );
+}
+
 /** The document's page: the tab's frame on the document's own origin; null while it loads. */
 export const docFrame = (page: Page): Frame | null => {
   const shell = page.url().startsWith("http") ? new URL(page.url()).origin : "";
@@ -20,7 +52,7 @@ export const docFrame = (page: Page): Frame | null => {
     page.frames().find((f) => {
       if (f.parentFrame() != page.mainFrame() || !f.url().startsWith("http")) return false;
       const u = new URL(f.url());
-      return u.origin != shell && !u.pathname.startsWith("/_erga/") && u.pathname != "/erga-clear";
+      return u.origin != shell && !u.pathname.startsWith("/_erga/") && u.pathname != "/erga-clear" && u.pathname != "/erga-boot";
     }) ?? null
   );
 };

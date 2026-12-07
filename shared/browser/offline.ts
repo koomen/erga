@@ -23,7 +23,11 @@ export async function keepOffline(page: string | null): Promise<boolean> {
   await (signedIn = offlineEvent("sign-in"));
   const sw = navigator.serviceWorker;
   if (!sw) return false;
-  const got = await sw.register(WORKER_PATH, { scope: "/" }).catch(() => sw.getRegistration("/"));
+  // On a pages origin already running /erga-sw.js?pass=1 (cookie-less fallback), keep its pass-relay registration.
+  const existing = page == null ? await sw.getRegistration("/").catch(() => undefined) : undefined;
+  const existingUrl = existing ? (existing.active ?? existing.waiting ?? existing.installing)?.scriptURL : undefined;
+  const keepPass = !!existingUrl && isWorkerUrl(existingUrl) && new URL(existingUrl).searchParams.has("pass");
+  const got = keepPass ? existing : await sw.register(WORKER_PATH, { scope: "/" }).catch(() => sw.getRegistration("/"));
   if (!got) return false;
   if (page == null) {
     const keep = () => void keepWindowFiles();
@@ -35,6 +39,15 @@ export async function keepOffline(page: string | null): Promise<boolean> {
   return true;
 }
 
+/** Whether a service worker scriptURL is Erga's worker (/erga-sw.js, with or without ?pass=1). */
+function isWorkerUrl(url: string): boolean {
+  try {
+    return new URL(url).pathname == WORKER_PATH;
+  } catch {
+    return false;
+  }
+}
+
 /** Caches this frame's loaded subresources directly from the window into OFFLINE_CACHE (respecting sign-out via keepWrite). */
 async function keepWindowFiles(): Promise<void> {
   if (typeof caches == "undefined") return;
@@ -43,7 +56,8 @@ async function keepWindowFiles(): Promise<void> {
       try {
         const u = new URL(url);
         const same = u.origin == location.origin;
-        if (same && /^\/(api|auth|mcp|oauth|tokens|__erga|_edge)(\/|$)|^\/erga-(sw\.js|clear|warm)$/.test(u.pathname)) return;
+        if (same && /^\/(api|auth|mcp|oauth|tokens|__erga|_edge)(\/|$)|^\/erga-(sw\.js|boot|clear|warm|cookie-check)$/.test(u.pathname))
+          return;
         if (await caches.match(url, { cacheName: OFFLINE_CACHE })) return;
         const res = await fetch(url, {
           credentials: "same-origin",
@@ -122,7 +136,19 @@ const EFFECTS: Partial<Record<OfflineEffect, () => Promise<unknown>>> = {
       navigator.serviceWorker
         ?.getRegistrations()
         .then((rs) =>
-          Promise.all(rs.filter((r) => (r.active ?? r.waiting ?? r.installing)?.scriptURL.endsWith(WORKER_PATH)).map((r) => r.unregister()))
+          Promise.all(
+            rs
+              .filter((r) => {
+                const u = (r.active ?? r.waiting ?? r.installing)?.scriptURL;
+                return !!u && isWorkerUrl(u);
+              })
+              .map((r) => {
+                try {
+                  r.active?.postMessage({ type: "erga-clear-pass" });
+                } catch {}
+                return r.unregister();
+              })
+          )
         )
         .catch(() => null),
     ]);

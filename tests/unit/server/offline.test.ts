@@ -5,7 +5,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
 import offlineWorker from "../../../client/inline/offline-sw.ts";
 import { headIn, pageAgain, sourceDigest } from "../../../shared/page-html.ts";
-import { keptAddress, PAGE_HEADER, pencilAddress } from "../../../shared/offline.ts";
+import { keptAddress, PAGE_HEADER, PASS_HEADER, pencilAddress } from "../../../shared/offline.ts";
 import type { AssetManifest } from "../../../shared/assets.ts";
 import { useAssets } from "../../../server/pages/index.ts";
 import { inlineCall } from "../../../server/pages/inline.ts";
@@ -122,7 +122,15 @@ function runWorker(
   origin: string,
   pages: boolean,
   fetcher: (r: Request) => Promise<Response>,
-  opts: { crossSite?: boolean; onLine?: boolean; cached?: Record<string, Response> } = {}
+  opts: {
+    crossSite?: boolean;
+    shared?: boolean;
+    scriptUrl?: string;
+    onLine?: boolean;
+    cached?: Record<string, Response>;
+    clients?: Record<string, { url: string; posted: unknown[] }>;
+    onCacheOpen?: () => void;
+  } = {}
 ) {
   const listeners = new Map<string, ((e: any) => void)[]>();
   const saved = {
@@ -132,24 +140,36 @@ function runWorker(
     caches: (globalThis as any).caches,
     navigator: globalThis.navigator,
   };
+  const clientMap = opts.clients ?? {};
   const swSelf = {
     addEventListener(type: string, fn: (e: any) => void) {
       (listeners.get(type) ?? (listeners.set(type, []), listeners.get(type)!)).push(fn);
     },
     skipWaiting: async () => {},
-    clients: { claim: async () => {} },
+    clients: {
+      claim: async () => {},
+      get: async (id: string) => {
+        const c = clientMap[id];
+        return c ? { url: c.url, postMessage: (m: unknown) => c.posted.push(m) } : undefined;
+      },
+      matchAll: async () => Object.values(clientMap).map((c) => ({ url: c.url, postMessage: (m: unknown) => c.posted.push(m) })),
+    },
   };
   let online = opts.onLine ?? true;
-  Object.defineProperty(globalThis, "self", { value: swSelf, configurable: true });
-  Object.defineProperty(globalThis, "location", { value: new URL(origin), configurable: true });
-  Object.defineProperty(globalThis, "fetch", { value: fetcher, configurable: true });
+  Object.defineProperty(globalThis, "self", { value: swSelf, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "location", { value: new URL(opts.scriptUrl ?? origin), configurable: true, writable: true });
+  Object.defineProperty(globalThis, "fetch", { value: fetcher, configurable: true, writable: true });
   Object.defineProperty(globalThis, "caches", {
     value: {
       match: async (k: string) => opts.cached?.[k]?.clone(),
-      open: async () => ({ match: async () => undefined, put: async () => {}, keys: async () => [], delete: async () => false }),
+      open: async () => {
+        opts.onCacheOpen?.();
+        return { match: async () => undefined, put: async () => {}, keys: async () => [], delete: async () => false };
+      },
       delete: async () => false,
     },
     configurable: true,
+    writable: true,
   });
   Object.defineProperty(globalThis, "navigator", {
     value: {
@@ -158,9 +178,10 @@ function runWorker(
       },
     },
     configurable: true,
+    writable: true,
   });
-  offlineWorker(pages, opts.crossSite ?? false);
-  const dispatchFetch = (req: Partial<Request> & { url: string }) => {
+  offlineWorker(pages, opts.crossSite ?? false, opts.shared ?? false);
+  const dispatchFetch = (req: Partial<Request> & { url: string; clientId?: string }) => {
     const fakeReq = {
       url: req.url,
       method: req.method ?? "GET",
@@ -169,6 +190,7 @@ function runWorker(
       destination: req.destination ?? "",
       cache: req.cache ?? "default",
       credentials: req.credentials ?? "same-origin",
+      redirect: req.redirect ?? "follow",
       referrerPolicy: req.referrerPolicy ?? "",
     } as unknown as Request;
     let responded: Promise<Response> | null = null as Promise<Response> | null;
@@ -176,6 +198,7 @@ function runWorker(
     for (const fn of listeners.get("fetch") ?? [])
       fn({
         request: fakeReq,
+        clientId: req.clientId ?? "",
         respondWith(p: Promise<Response>) {
           responded = p;
         },
@@ -185,13 +208,20 @@ function runWorker(
       });
     return { responded: responded as Promise<Response> | null, waited };
   };
-  const dispatchMessage = async (data: unknown) => {
+  const dispatchMessage = async (data: unknown, extra: { sourceUrl?: string; reply?: (m: unknown) => void } = {}) => {
     const waited: Promise<unknown>[] = [];
-    for (const fn of listeners.get("message") ?? []) fn({ data, waitUntil: (p: Promise<unknown>) => waited.push(p) });
+    const ports = extra.reply ? [{ postMessage: extra.reply }] : [];
+    for (const fn of listeners.get("message") ?? [])
+      fn({
+        data,
+        source: extra.sourceUrl ? { url: extra.sourceUrl } : null,
+        ports,
+        waitUntil: (p: Promise<unknown>) => waited.push(p),
+      });
     await Promise.all(waited);
   };
   const restore = () => {
-    for (const [k, v] of Object.entries(saved)) Object.defineProperty(globalThis, k, { value: v, configurable: true });
+    for (const [k, v] of Object.entries(saved)) Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true });
   };
   return {
     dispatchFetch,
@@ -351,5 +381,107 @@ test("pages-origin service worker rewrites cookie iframe navigations with x-erga
     expect(crossFetched).toEqual([]);
   } finally {
     cross.restore();
+  }
+});
+
+test("pages-origin pass-relay worker (/erga-sw.js?pass=1) accepts passes only from /erga-boot, relays X-Erga-Pass in same-origin mode, isolates prefixes on shared hosts without caching, and recovers on 403/restart", async () => {
+  const origin = "https://pages.erga.example";
+  const fetched: Request[] = [];
+  let cacheOpens = 0;
+  let validToken = "tok-v1";
+  const clients: Record<string, { url: string; posted: unknown[] }> = {
+    docA: { url: `${origin}/ada/notes/index.html`, posted: [] },
+    docB: { url: `${origin}/bob/other/index.html`, posted: [] },
+  };
+  const w = runWorker(
+    origin,
+    true,
+    async (r) => {
+      fetched.push(r);
+      const tok = r.headers.get(PASS_HEADER);
+      if (tok == validToken) return new Response("ok:" + tok, { status: 200 });
+      return new Response("expired", { status: 403 });
+    },
+    {
+      crossSite: true,
+      shared: true,
+      scriptUrl: `${origin}/erga-sw.js?pass=1`,
+      clients,
+      onCacheOpen: () => {
+        cacheOpens++;
+      },
+    }
+  );
+  try {
+    // Document page cannot forge erga-pass into worker memory (silently ignored); only /erga-boot is accepted.
+    const replies: unknown[] = [];
+    await w.dispatchMessage(
+      { type: "erga-pass", prefix: "/ada/notes/", token: "forged" },
+      { sourceUrl: `${origin}/ada/notes/index.html`, reply: (m) => replies.push(m) }
+    );
+    expect(replies).toEqual([]);
+    await w.dispatchMessage(
+      { type: "erga-pass", prefix: "/ada/notes/", token: "tok-v1" },
+      { sourceUrl: `${origin}/erga-boot?erga-pass=boot`, reply: (m) => replies.push(m) }
+    );
+    expect(replies).toEqual([{ ok: true }]);
+
+    // Top-level document tabs bypass the pass-relay worker so the server redirects to the app origin.
+    expect(w.dispatchFetch({ url: `${origin}/ada/notes/index.html`, mode: "navigate", destination: "document" }).responded).toBeNull();
+
+    // Subresource in no-cors mode (like <link rel="stylesheet">) is upgraded to mode: same-origin with X-Erga-Pass.
+    const css = w.dispatchFetch({
+      url: `${origin}/ada/notes/style.css`,
+      mode: "no-cors",
+      destination: "style",
+      clientId: "docA",
+    });
+    expect(css.responded).not.toBeNull();
+    expect(await (await css.responded!).text()).toBe("ok:tok-v1");
+    expect(fetched.at(-1)!.mode).toBe("same-origin");
+    expect(fetched.at(-1)!.headers.get(PASS_HEADER)).toBe("tok-v1");
+
+    // Iframe navigation adds X-Erga-Page: 1 and strips ?erga-pass= from forwarded URL.
+    const nav = w.dispatchFetch({
+      url: `${origin}/ada/notes/other.html?erga-pass=stale`,
+      mode: "navigate",
+      destination: "iframe",
+      clientId: "docA",
+    });
+    expect(await (await nav.responded!).text()).toBe("ok:tok-v1");
+    expect(fetched.at(-1)!.headers.get(PAGE_HEADER)).toBe("1");
+    expect(fetched.at(-1)!.url).toBe(`${origin}/ada/notes/other.html`);
+
+    // Shared host isolation: doc B's frame requesting doc A's CSS does NOT get doc A's X-Erga-Pass attached.
+    const crossDoc = w.dispatchFetch({
+      url: `${origin}/ada/notes/style.css`,
+      mode: "no-cors",
+      destination: "style",
+      clientId: "docB",
+    });
+    expect((await crossDoc.responded!).status).toBe(403);
+    expect(fetched.at(-1)!.headers.has(PASS_HEADER)).toBe(false);
+
+    // 403 expired pass triggers erga-need-pass to docA, waits for /erga-boot to hand in tok-v2, and retries transparently.
+    validToken = "tok-v2";
+    const retry = w.dispatchFetch({
+      url: `${origin}/ada/notes/app.js`,
+      mode: "no-cors",
+      destination: "script",
+      clientId: "docA",
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(clients.docA.posted).toEqual([{ type: "erga-need-pass", prefix: "/ada/notes/" }]);
+    await w.dispatchMessage(
+      { type: "erga-pass", prefix: "/ada/notes/", token: "tok-v2" },
+      { sourceUrl: `${origin}/erga-boot?erga-pass=boot2&silent=1` }
+    );
+    expect(await (await retry.responded!).text()).toBe("ok:tok-v2");
+
+    // erga-clear-pass clears in-memory passes; shared host never touches CacheStorage.
+    await w.dispatchMessage({ type: "erga-clear-pass" });
+    expect(cacheOpens).toBe(0);
+  } finally {
+    w.restore();
   }
 });

@@ -6,14 +6,16 @@
 // copy). So the request has X-Erga-Check, which the worker leaves to the network, and the old copy goes before the
 // reload.
 
-import { keptAddress, OFFLINE_CACHE } from "../../shared/offline";
+import { keptAddress, OFFLINE_CACHE, pencilAddress } from "../../shared/offline";
 import { type Refused, type RefusedEffect, type RefusedEvent, step } from "../common/pass-refused";
 
 export default function viewerRefused(): void {
-  /** When this tab last loaded a new page for a refusal (sessionStorage): one that is refused too is not loaded again. */
-  const KEY = "erga:refused",
+  /** When this tab last loaded a new page for a refusal (sessionStorage, per document): one that is refused too is not loaded again. */
+  const docId = document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')?.content ?? "",
+    KEY = "erga:refused" + (docId ? ":" + docId : ""),
     AGAIN_MS = 30_000;
-  let state: Refused = "ok";
+  let state: Refused = "ok",
+    recoveredAt = 0;
   const run: Record<RefusedEffect, () => void> = {
     ask: () => {
       document.querySelector(".erga-refused")?.remove();
@@ -32,7 +34,11 @@ export default function viewerRefused(): void {
       void (async () => {
         try {
           // (A read never makes the copy: caches.open would, after sign-out.)
-          if (await caches.has(OFFLINE_CACHE)) await (await caches.open(OFFLINE_CACHE)).delete(keptAddress(location.href));
+          if (await caches.has(OFFLINE_CACHE)) {
+            const c = await caches.open(OFFLINE_CACHE);
+            const at = keptAddress(location.href);
+            await Promise.all([c.delete(at), c.delete(pencilAddress(at))]);
+          }
         } catch {
           /* no copy */
         }
@@ -63,8 +69,7 @@ export default function viewerRefused(): void {
     state = next.state;
     for (const effect of next.effects) run[effect]();
   }
-  addEventListener("message", (e) => {
-    if (!window.ergaFrames.from(e) || e.data?.type != "erga-refused") return;
+  const escalate = () => {
     let last = 0;
     try {
       last = Number(sessionStorage.getItem(KEY)) || 0;
@@ -72,5 +77,20 @@ export default function viewerRefused(): void {
       /* private mode */
     }
     act({ type: "refused", again: Date.now() - last < AGAIN_MS });
+  };
+  addEventListener("message", (e) => {
+    if (!window.ergaFrames.from(e) || e.data?.type != "erga-refused") return;
+    // Live viewer (not served from offline SW cache): mint a fresh pass and re-open the refused frame in place once.
+    if (!window.ergaFrames.wasOffline && Date.now() - recoveredAt >= AGAIN_MS) {
+      recoveredAt = Date.now();
+      const path = typeof e.data?.path == "string" ? e.data.path : undefined;
+      void window.ergaFrames.recover(path).then((res) => {
+        if (res == "recovered") return;
+        if (res == "reload") run.load();
+        else escalate();
+      });
+      return;
+    }
+    escalate();
   });
 }

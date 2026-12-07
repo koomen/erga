@@ -44,13 +44,13 @@
 
 import * as Effect from "effect/Effect";
 import { adminRoutes, isAdminPath } from "../admin/index.ts";
-import { ID, type ListView, OWNER, type Route, type Who } from "../directory/index.ts";
+import { ID, type ListView, OWNER, roleMay, type Route, type Who } from "../directory/index.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
-import { HOME_OWNER, HOME_SLUG } from "../../document/model/names.ts";
+import { addressOf, HOME_OWNER, HOME_SLUG } from "../../document/model/names.ts";
 import { NO_WAIT } from "../../document/api/waits.ts";
 import { handOff } from "../identity/index.ts";
 import { newDoc, scratchDoc } from "./make.ts";
-import { isSharedPagesHost, pagesHost, pagesOrigin, pagesRoutes } from "./pages-origin.ts";
+import { BOOT_TTL, isSharedPagesHost, pagesHost, pagesOrigin, pagesRoutes, pagesToken } from "./pages-origin.ts";
 import { editKey, type KeyPerson, keyWho, readEditKey } from "./edit-key.ts";
 import { locating, viewAddress, viewPublic } from "./view.ts";
 import { documentsPage, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
@@ -164,7 +164,22 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
       return plainJson({ ok: false, error: NO_WAIT }, 404, { "Cache-Control": "no-store" });
     return fromWeb(yield* call(() => platform.docs.fetch(route, forwardedAs(request, url, rest, null, null))));
   }
-  if (!session) return text("Sign in first", 401);
+  if (!session) {
+    if (request.method == "POST" && rest == "/api/pass") {
+      if (request.headers.get("origin") != url.origin) return text("Not allowed", 403);
+      const doc = yield* call(() => platform.directory.get(route.id));
+      if (!doc || (doc.owner != HOME_OWNER && !(yield* call(() => platform.directory.isPublic(route.id)))))
+        return text("Sign in first", 401);
+      const answer = yield* call(() => platform.docs.view(route.id, null, { page: "", anyone: true }));
+      if (!answer) return text("Sign in first", 401);
+      const now = Date.now();
+      const pass = yield* call(() =>
+        pagesToken(platform.secret, doc.owner, route.id, url.origin, addressOf(doc), now, { shares: answer.shares })
+      );
+      return plainJson({ pass, expires: now + BOOT_TTL * 1000 }, 200, { "Cache-Control": "no-store" });
+    }
+    return text("Sign in first", 401);
+  }
   const own = routeFor(ROUTES, request.method, `/d/${route.id}${rest}`);
   if (own) return yield* own.route.run({ request, url, platform, session, id: route.id });
   // The document's sockets (its room, its events) are opened by this site's own pages: a page of another origin, even
@@ -301,6 +316,35 @@ export const ROUTES: readonly RouteRow<(a: Asked) => HttpRoute>[] = [
     action: "The edit key the page's editor opens its socket with, on the pages origin (editor)",
     domain: "document",
     exempt: `${SECRET}: a key that opens the document as the person, which only their own viewer holds`,
+  },
+  {
+    method: "POST",
+    path: "/d/<id>/api/pass",
+    // A fresh 60-second frame bootstrap pass for the viewer (pages-origin.ts): lets an open viewer refresh its frame
+    // cookie or pass-relay service worker without reloading the tab (after >1 h, background resume, or dropped cookies).
+    run: (a) =>
+      Effect.gen(function* () {
+        const { request, url, platform, session, id } = a;
+        if (session.agent || request.headers.get("origin") != url.origin) return text("Not allowed", 403);
+        const answer = yield* call(() => platform.docs.view(id, whoOf(session), { page: "" }));
+        if (!answer?.role) return text("Not allowed", 403);
+        const doc = answer.name ?? (yield* call(() => platform.directory.get(id)));
+        if (!doc) return text("No such document", 404);
+        const canEdit = roleMay(answer.role, "edit");
+        const canComment = !canEdit && roleMay(answer.role, "comment");
+        const now = Date.now();
+        const pass = yield* call(() =>
+          pagesToken(platform.secret, doc.owner, id, url.origin, addressOf(doc), now, {
+            ...(canEdit || canComment ? { edit: true } : {}),
+            shares: answer.shares,
+            login: session.login,
+          })
+        );
+        return plainJson({ pass, expires: now + BOOT_TTL * 1000 }, 200, { "Cache-Control": "no-store" });
+      }),
+    action: "A fresh bootstrap pass for the viewer's document frame on its pages origin",
+    domain: "document",
+    exempt: `${SECRET}: a frame pass that opens this document on its pages origin, which only its viewer holds`,
   },
 ];
 

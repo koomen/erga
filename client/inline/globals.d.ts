@@ -5,14 +5,21 @@
 interface ErgaFrames {
   pages: string;
   readonly frame: HTMLIFrameElement;
+  readonly wasOffline: boolean;
   from(e: MessageEvent): boolean;
   send(m: unknown): void;
   /** The address of the page the frame shows, on its pages origin (the metas erga-pages and erga-page). */
   src(): string;
   /** How much larger than its own size the frame shows (the editor's zoom: client/viewer/zoom.ts). */
   scale(): number;
+  /** Initial frame load from viewer-frame-src.ts (with fresh-pass check and cookie-less /erga-boot routing). */
+  boot(token: string, editing: boolean, offline: boolean): void;
   /** Loads the page again at `query` ("" or "?..."), with its view kept: the old page shows until the new one has it. */
   reload(query: string): void;
+  /** Replaces the frame's location with `url` (refreshing the pass first when stale or in cookie-less mode). */
+  open(url: string): void;
+  /** Recovers a live viewer whose frame got 403 (refused): mints a fresh pass and re-opens `path` without reloading the tab. */
+  recover(path?: string): Promise<"recovered" | "reload" | "offline">;
 }
 
 /** What the editor kept for its reload, as the page opens with it (viewer-editing-head.ts; client/shell/main.ts keeps it). */

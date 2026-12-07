@@ -30,7 +30,7 @@ import {
 import { respond } from "../../../server/http.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { pageToken } from "../../../server/sites/llm-token.ts";
-import { PAGE_HEADER } from "../../../shared/offline.ts";
+import { PAGE_HEADER, PASS_HEADER } from "../../../shared/offline.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import {
   toyClearPassCookies,
@@ -665,6 +665,8 @@ const PagesAuthPlanSchema = Schema.Struct({
     "postMethod404",
     "badPath404",
     "pageHeaderFetch",
+    "passHeaderValidSubresource",
+    "passHeaderCrossSiteRejected",
   ]),
   edit: Schema.Boolean,
   shared: Schema.Boolean,
@@ -684,6 +686,7 @@ interface PagesAuthObs {
   readonly readerEditor: boolean;
   readonly forwardedNoCookie: boolean;
   readonly forwardedNoPass: boolean;
+  readonly forwardedNoPassHeader: boolean;
   readonly forwardedShares: string | null;
   readonly fileRegexOk: boolean;
 }
@@ -749,6 +752,20 @@ defineOracle<PagesAuthPlan, PagesAuthPlan, null>({
       con("post-method-404", () => ({ scenario: "postMethod404", edit: false, shared: false, shares: 0, login: null })),
       con("bad-path-404", () => ({ scenario: "badPath404", edit: false, shared: false, shares: 0, login: null })),
       con("page-header-gets-reader", () => ({ scenario: "pageHeaderFetch", edit: false, shared: false, shares: 0, login: null })),
+      con("pass-header-valid-subresource", () => ({
+        scenario: "passHeaderValidSubresource",
+        edit: false,
+        shared: true,
+        shares: 3,
+        login: "bea",
+      })),
+      con("pass-header-cross-site-rejected", () => ({
+        scenario: "passHeaderCrossSiteRejected",
+        edit: false,
+        shared: false,
+        shares: 0,
+        login: "bea",
+      })),
     ],
   },
   model: () => null,
@@ -866,6 +883,14 @@ defineOracle<PagesAuthPlan, PagesAuthPlan, null>({
           headers.Cookie = `${cookieName}=${cookieTok}`;
           headers["Sec-Fetch-Site"] = "same-origin";
           headers[PAGE_HEADER] = "1";
+        } else if (p.scenario === "passHeaderValidSubresource") {
+          path = "/ada/notes/style.css";
+          headers[PASS_HEADER] = cookieTok;
+          headers["Sec-Fetch-Site"] = "same-origin";
+        } else if (p.scenario === "passHeaderCrossSiteRejected") {
+          path = "/ada/notes/style.css";
+          headers[PASS_HEADER] = cookieTok;
+          headers["Sec-Fetch-Site"] = "cross-site";
         }
 
         const res = await respond(
@@ -880,11 +905,12 @@ defineOracle<PagesAuthPlan, PagesAuthPlan, null>({
           hasSetCookie: res.headers.getSetCookie().length > 0,
           csp: res.headers.get("content-security-policy"),
           referrerPolicy: res.headers.get("referrer-policy"),
-          hasRefusedPostMessage: body.includes('postMessage({ type: "erga-refused" }'),
+          hasRefusedPostMessage: body.includes('postMessage({ type: "erga-refused"'),
           hasReader: body.includes("erga-hello"),
           readerEditor: body.includes('<script type="importmap" data-erga>'),
           forwardedNoCookie: !forwardedReq || !(forwardedReq as Request).headers.has("cookie"),
           forwardedNoPass: !forwardedReq || !new URL((forwardedReq as Request).url).searchParams.has("erga-pass"),
+          forwardedNoPassHeader: !forwardedReq || !(forwardedReq as Request).headers.has(PASS_HEADER),
           forwardedShares: forwardedReq ? (forwardedReq as Request).headers.get("x-erga-shares") : null,
           fileRegexOk: FILE.test("img/a.png") && !FILE.test("index.html") && !FILE.test("a.htm"),
         } satisfies PagesAuthObs);
@@ -903,6 +929,8 @@ defineOracle<PagesAuthPlan, PagesAuthPlan, null>({
       return violation("pages-origin-auth", "forwarded-cookie", "Cookie header leaked to DO", { actual: o, expected: true });
     if (!o.forwardedNoPass)
       return violation("pages-origin-auth", "forwarded-pass", "?erga-pass leaked to DO", { actual: o, expected: true });
+    if (!o.forwardedNoPassHeader)
+      return violation("pages-origin-auth", "forwarded-pass-header", "X-Erga-Pass leaked to DO", { actual: o, expected: true });
 
     const expect403 = [
       "bootWrongDest",
@@ -910,6 +938,7 @@ defineOracle<PagesAuthPlan, PagesAuthPlan, null>({
       "bootExpired",
       "cookieCrossSiteSubresource",
       "cookieShareRevoked403",
+      "passHeaderCrossSiteRejected",
       ...(p.login ? ["cookieRemovedUser"] : []),
     ].includes(p.scenario);
     if (expect403 && o.status !== 403)
@@ -945,6 +974,11 @@ defineOracle<PagesAuthPlan, PagesAuthPlan, null>({
       return violation("pages-origin-auth", "doc-302", "302 boot must set cookie and no-store", { actual: o, expected: 302 });
     if (p.scenario === "pageHeaderFetch" && (o.status !== 200 || !o.hasReader))
       return violation("pages-origin-auth", "page-header", "x-erga-page fetch must return reader HTML", { actual: o, expected: 200 });
+    if (p.scenario === "passHeaderValidSubresource" && (o.status !== 200 || o.hasSetCookie))
+      return violation("pages-origin-auth", "pass-header", "same-origin X-Erga-Pass subresource must return 200 without Set-Cookie", {
+        actual: o,
+        expected: 200,
+      });
     if ((p.scenario === "wrongRouteOwner404" || p.scenario === "postMethod404" || p.scenario === "badPath404") && o.status !== 404)
       return violation("pages-origin-auth", "404", `expected 404, got ${o.status}`, { actual: o.status, expected: 404 });
     return pass;

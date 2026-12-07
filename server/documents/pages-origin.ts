@@ -26,8 +26,8 @@ import { handOff } from "../identity/index.ts";
 import type { Platform } from "../platform.ts";
 import { forwarded } from "./routes.ts";
 import { sourceDigest } from "../../shared/page-html.ts";
-import { readerPage, readerVersion } from "../pages/index.ts";
-import { PAGE_HEADER } from "../../shared/offline.ts";
+import { readerPage, readerVersion, serveBoot } from "../pages/index.ts";
+import { PAGE_HEADER, PASS_HEADER } from "../../shared/offline.ts";
 
 const PAGES_LABEL = /^([a-z0-9]{8})-([a-z0-9-]{1,39})$/;
 
@@ -390,9 +390,110 @@ function refused(page: boolean): Response {
   const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
   if (!page) return new Response(said, { status: 403, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } });
   return new Response(
-    `<!doctype html><meta charset="utf-8"><title>Erga</title><body style="margin: 0; padding: 96px 24px; font: 15px/1.4 system-ui, sans-serif; background: #fff; color: #1c1c1f">${said}<script>parent.postMessage({ type: "erga-refused" }, "*")</script>`,
+    `<!doctype html><meta charset="utf-8"><title>Erga</title><body style="margin: 0; padding: 96px 24px; font: 15px/1.4 system-ui, sans-serif; background: #fff; color: #1c1c1f">${said}<script>parent.postMessage({ type: "erga-refused", path: location.pathname + location.search + location.hash }, "*")</script>`,
     { status: 403, headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } }
   );
+}
+
+/**
+ * Same-origin probe (/erga-cookie-check?at=<prefix>) checking whether this browser stored and sends a valid pass cookie
+ * on this pages origin (204) or dropped it (401). Zero D1/DO calls.
+ */
+export async function checkPagesCookie(request: Request, url: URL, platform: Platform): Promise<Response> {
+  const headers = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+  if (request.headers.get("sec-fetch-site") != "same-origin") return new Response("Forbidden", { status: 403, headers });
+  const pages = pagesHost(url, platform);
+  const shared = !pages && isSharedPagesHost(url, platform);
+  if (!pages && !shared) return new Response("Not found", { status: 404, headers });
+  const cookieHeader = request.headers.get("cookie");
+  const at = url.searchParams.get("at");
+  const candidates: string[] = [];
+  if (pages) {
+    candidates.push(...readCookies(cookieHeader, passCookieName(url, pages.id, false)));
+  } else if (cookieHeader) {
+    const pfx = `${isSecureOrigin(url) ? "__Host-" : ""}erga-p-`;
+    for (const part of cookieHeader.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq < 0) continue;
+      const name = part.slice(0, eq).trim();
+      if (name.startsWith(pfx) && ID.test(name.slice(pfx.length))) candidates.push(part.slice(eq + 1).trim());
+    }
+  }
+  for (const val of candidates) {
+    const c = await PagesCookieToken.open(platform.secret, val);
+    if (!c) continue;
+    if (pages && c.d != `${pages.owner.toLowerCase()}/${pages.id}`) continue;
+    if (at && `${c.a}/` != at) continue;
+    return new Response(null, { status: 204, headers });
+  }
+  return new Response(null, { status: 401, headers });
+}
+
+/**
+ * Erga-only bootstrap page (/erga-boot?erga-pass=<60s>&to=<path>|&silent=1) on a pages origin: exchanges a 60-second
+ * iframe bootstrap pass for a 1-hour pass token handed directly into /erga-sw.js?pass=1 private memory (and also sets
+ * the standard pass cookie so CHIPS browsers renew their sliding cookie on silent refresh).
+ */
+export async function bootPagesFrame(request: Request, url: URL, platform: Platform): Promise<Response> {
+  const dest = request.headers.get("sec-fetch-dest") ?? "";
+  if (request.method != "GET" || (dest != "iframe" && dest != "frame")) return refused(true);
+  const pages = pagesHost(url, platform);
+  const shared = !pages && isSharedPagesHost(url, platform);
+  if (!pages && !shared)
+    return new Response("Not found", {
+      status: 404,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
+    });
+  const bootParam = url.searchParams.get("erga-pass");
+  if (!bootParam) return refused(true);
+  const raw = await PagesBootToken.open(platform.secret, bootParam);
+  if (!raw) return refused(true);
+  let doc: { owner: string; id: string };
+  if (pages) {
+    doc = pages;
+  } else {
+    const slash = raw.d.indexOf("/");
+    const owner = slash > 0 ? raw.d.slice(0, slash) : "";
+    const id = slash > 0 ? raw.d.slice(slash + 1) : "";
+    if (!((owner == HOME_OWNER || OWNER.test(owner)) && ID.test(id))) return refused(true);
+    doc = { owner, id };
+  }
+  const claims = await decodeClaims(platform.secret, raw, doc.owner, doc.id);
+  if (!claims) return refused(true);
+  const [route, allowed] = await Promise.all([
+    platform.directory.route(doc.id),
+    claims.login ? platform.directory.users.allowed(claims.login) : true,
+  ]);
+  if (!route || route.owner != doc.owner.toLowerCase())
+    return new Response("Not found", {
+      status: 404,
+      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" },
+    });
+  if (!allowed) return refused(true);
+  const cookieVal = await pagesCookieToken(platform.secret, doc.owner, doc.id, claims.shell, claims.address, Date.now(), {
+    ...(claims.edit ? { edit: true } : {}),
+    shares: claims.shares,
+    ...(claims.login ? { login: claims.login } : {}),
+  });
+  const setCookie = passSetCookie(url, claims.shell, doc.id, shared, cookieVal);
+  const prefix = `${claims.address}/`;
+  const silent = url.searchParams.get("silent") == "1";
+  const sw = !(silent && url.searchParams.get("cookie") == "1");
+  let to: string | null = null;
+  if (!silent) {
+    const rawTo = url.searchParams.get("to") ?? "";
+    if (rawTo.startsWith("/") && !rawTo.startsWith("//") && !/[\\\x00-\x1f\x7f]/.test(rawTo)) {
+      try {
+        const parsedTo = new URL(rawTo, url.origin);
+        parsedTo.searchParams.delete("erga-pass");
+        if (parsedTo.origin == url.origin && parsedTo.pathname.startsWith(prefix)) to = parsedTo.pathname + parsedTo.search;
+      } catch {
+        /* fallback below */
+      }
+    }
+    to ??= `${prefix}index.html`;
+  }
+  return serveBoot({ prefix, token: sw ? cookieVal : "", shell: claims.shell, to, silent, sw }, setCookie);
 }
 
 /** A styled 404 page shown when a frame navigates to a missing page inside an authorized document. */
@@ -446,7 +547,7 @@ async function pageFile(
     if (claims) bootstrapped = true;
   }
   if (!claims) {
-    // Normal cookie auth: non-frame subresources must originate from this same pages origin.
+    // Normal cookie auth (or same-origin pass-relay header from /erga-sw.js?pass=1 when the browser drops third-party cookies).
     if (!isFrameDest && site != "same-origin") return refused(page);
     const name = passCookieName(url, doc.id, !!doc.shared);
     for (const value of readCookies(request.headers.get("cookie"), name)) {
@@ -456,6 +557,10 @@ async function pageFile(
         break;
       }
     }
+    if (!claims && site == "same-origin") {
+      const passHdr = request.headers.get(PASS_HEADER);
+      if (passHdr) claims = await readPagesCookie(platform.secret, passHdr, doc.owner, doc.id);
+    }
   }
   if (!claims) return refused(page);
   const shell = claims.shell;
@@ -464,8 +569,9 @@ async function pageFile(
   // checked against the file's: the file's own (stripped of ours) goes to the document.
   const ours = `.${readerVersion()}${claims.edit ? "w" : ""}`;
   const asked = new Headers(request.headers);
-  // Cookies from the browser (including any tossed domain cookie if pagesDomain is not on the PSL) never reach the document.
+  // Cookies and pass headers from the browser/SW never reach the document.
   asked.delete("cookie");
+  asked.delete(PASS_HEADER);
   asked.delete("x-erga-ver");
   const inm = asked.get("if-none-match");
   if (page && inm) {

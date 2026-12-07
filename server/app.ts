@@ -64,14 +64,16 @@ import { agentApi, isAgentPath } from "../agents/person/routes.ts";
 import { DOMAIN_LLM_PATH, domainLlmApi, isPageLlmPath, pageLlmApi } from "../agents/page-llm.ts";
 import { serverApi, unauthorized } from "./api.ts";
 import {
+  bootPagesFrame,
+  checkPagesCookie,
   clearPassCookies,
   documentRoutes,
   ergaAddress,
   isCrossSitePages,
   isKeyedOp,
   isPagesSite,
+  isSharedPagesHost,
   tabAddress,
-  workerHere,
 } from "./documents/index.ts";
 import { domainOf, ERGA, LIVE_FILES, liveDoc, nothing, serveDomain, serveLiveFile, serveRoot, serveSitePath } from "./sites/index.ts";
 import { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL } from "../gate/core.ts";
@@ -117,7 +119,9 @@ import {
   serveBridgeLatest,
   serveWorker,
   serveClear,
+  BOOT_PATH,
   CLEAR_PATH,
+  COOKIE_CHECK_PATH,
   withAccount,
   WORKER_PATH,
 } from "./pages/index.ts";
@@ -348,10 +352,19 @@ const route = (url: URL, outside: Outside): Route =>
       p = yield* platform;
     const path = url.pathname;
     const assets = isAsset(path);
-    // Erga's service worker (pages/worker.ts), on the app's origin and on a document's own pages origin: never on a
-    // shared pages host, where the origin isn't one document's.
-    if (path == WORKER_PATH && (request.method == "GET" || request.method == "HEAD"))
-      return workerHere(url, p) ? serveWorker(isPagesSite(url, p), isCrossSitePages(url, p)) : text("Not found", 404);
+    // Erga's service worker (pages/worker.ts), on the app's origin and on pages origins (shared pages hosts run in
+    // pass-relay-only mode with no CacheStorage/IndexedDB, for browsers that drop third-party Partitioned cookies).
+    if (path == WORKER_PATH && (request.method == "GET" || request.method == "HEAD")) {
+      const pages = isPagesSite(url, p);
+      const shared = pages && isSharedPagesHost(url, p);
+      if (shared && !url.searchParams.has("pass")) return fromWeb(nothing());
+      return serveWorker(pages, pages ? isCrossSitePages(url, p) : false, shared);
+    }
+    // Cookie-presence probe and Erga-only SW bootstrap page on pages origins (pages-origin.ts).
+    if (path == COOKIE_CHECK_PATH && request.method == "GET" && isPagesSite(url, p))
+      return fromWeb(yield* call(() => checkPagesCookie(request, url, p)));
+    if (path == BOOT_PATH && request.method == "GET" && isPagesSite(url, p))
+      return fromWeb(yield* call(() => bootPagesFrame(request, url, p)));
     // A pages origin's page that deletes its offline copies and expires its pass cookies: sign-out frames it (client/inline/sign-out.ts).
     if (path == CLEAR_PATH && request.method == "GET" && isPagesSite(url, p)) return serveClear(clearPassCookies(request, url, p));
     // A page of the documents' site with nothing on it: the list of documents frames it, so that a gate in front runs

@@ -98,7 +98,9 @@ export type FromPage =
   | { type: "erga-lived"; id: number; result: unknown }
   | { type: "erga-files-done"; id: number; result: "skip" | "restyled" | "reload" }
   | { type: "erga-patch-done"; id: number; result: "patched" | "reload" }
-  | { type: "erga-refused" };
+  | { type: "erga-refused"; path?: string }
+  | { type: "erga-no-cookie" }
+  | { type: "erga-need-pass" };
 
 /** Messages sent from the viewer/editor shell to a document iframe. */
 export type ToPage =
@@ -403,7 +405,16 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       if (num(raw.id)) return { type: "erga-patch-done", id: raw.id, result: raw.result === "patched" ? "patched" : "reload" };
       return null;
     case "erga-refused":
-      return { type: "erga-refused" };
+      return {
+        type: "erga-refused",
+        ...(typeof raw.path == "string" && raw.path.startsWith("/") && !raw.path.startsWith("//") && raw.path.length <= 2000
+          ? { path: raw.path }
+          : {}),
+      };
+    case "erga-no-cookie":
+      return { type: "erga-no-cookie" };
+    case "erga-need-pass":
+      return { type: "erga-need-pass" };
     default:
       return null;
   }

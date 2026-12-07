@@ -24,11 +24,13 @@ const CookieHistorySchema = Schema.Struct({
     "?erga-offline=1",
     "?my-erga-pass=1",
   ]),
+  checkStatus: Schema.Literals([204, 401]),
   probeStatus: Schema.Literals([403, 404, 200]),
   sameOrigin: Schema.Boolean,
   underPrefix: Schema.Boolean,
   dark: Schema.Boolean,
   errorCount: Schema.Literals([1, 3]),
+  swFailed: Schema.Boolean,
 });
 type CookieHistory = typeof CookieHistorySchema.Type;
 
@@ -38,7 +40,7 @@ defineOracle<CookieHistory, CookieHistory, null>({
   law: {
     id: "page-runtime.reader.cookie-guard.law",
     statement:
-      "stripBootstrapPass strips erga-pass/erga-offline cleanly and returns true iff erga-pass without erga-offline; watchCookieBlocked probes at most once with same-origin/no-store for matching same-origin prefix resources and renders an accessible recovery card only on 403.",
+      "stripBootstrapPass strips erga-pass/erga-offline cleanly and returns true iff erga-pass without erga-offline; watchCookieBlocked probes /erga-cookie-check and matching same-origin prefix resource errors at most once on online bootstrap, notifies parent erga-no-cookie once on 401/403, relays erga-need-pass from SW, and renders an accessible recovery card only on parent erga-sw-failed.",
     authority: "page-runtime/reader/cookie-guard.ts",
   },
   arbitrary: Arbitrary.schema(CookieHistorySchema),
@@ -51,11 +53,27 @@ defineOracle<CookieHistory, CookieHistory, null>({
         enters: ["boot-online", "probed-403"],
         history: {
           search: "?foo=1&erga-pass=tok&bar=2",
+          checkStatus: 204,
           probeStatus: 403,
           sameOrigin: true,
           underPrefix: true,
           dark: false,
           errorCount: 3,
+          swFailed: true,
+        },
+      },
+      {
+        name: "early-401-notifies-parent-and-dark-card",
+        enters: ["boot-online", "check-401"],
+        history: {
+          search: "?erga-pass=tok",
+          checkStatus: 401,
+          probeStatus: 403,
+          sameOrigin: true,
+          underPrefix: true,
+          dark: true,
+          errorCount: 1,
+          swFailed: true,
         },
       },
       {
@@ -63,16 +81,18 @@ defineOracle<CookieHistory, CookieHistory, null>({
         enters: ["boot-offline", "probed-404"],
         history: {
           search: "?erga-pass=tok&erga-offline=1",
+          checkStatus: 204,
           probeStatus: 404,
           sameOrigin: true,
           underPrefix: true,
           dark: true,
           errorCount: 1,
+          swFailed: false,
         },
       },
     ],
   },
-  states: ["boot-online", "boot-offline", "probed-403", "probed-404"],
+  states: ["boot-online", "boot-offline", "check-401", "probed-403", "probed-404"],
   model: () => null,
   targets: [
     {
@@ -86,10 +106,40 @@ defineOracle<CookieHistory, CookieHistory, null>({
           origDoc = g.document,
           origEl = g.Element,
           origFetch = g.fetch,
-          origMM = g.matchMedia;
+          origMM = g.matchMedia,
+          origParent = g.parent,
+          origAdd = g.addEventListener,
+          origNav = g.navigator,
+          origSS = g.sessionStorage;
+        const SHELL = "https://app.example.com";
         try {
           let replacedUrl: string | null = null;
           let reloaded = false;
+          const posted: { msg: unknown; origin: string }[] = [];
+          const winListeners = new Map<string, ((e: unknown) => void)[]>();
+          const swListeners = new Map<string, ((e: unknown) => void)[]>();
+          const ss = new Map<string, string>();
+          g.sessionStorage = {
+            getItem: (k: string) => ss.get(k) ?? null,
+            setItem: (k: string, v: string) => ss.set(k, v),
+            removeItem: (k: string) => ss.delete(k),
+          };
+          const fakeParent = {
+            postMessage(msg: unknown, origin: string) {
+              posted.push({ msg, origin });
+            },
+          };
+          g.parent = fakeParent;
+          g.addEventListener = (t: string, fn: (e: unknown) => void) => {
+            winListeners.set(t, [...(winListeners.get(t) ?? []), fn]);
+          };
+          g.navigator = {
+            serviceWorker: {
+              addEventListener(t: string, fn: (e: unknown) => void) {
+                swListeners.set(t, [...(swListeners.get(t) ?? []), fn]);
+              },
+            },
+          };
           g.location = {
             href: `https://pages.example.com/d/1/index.html${plan.search}#h`,
             origin: "https://pages.example.com",
@@ -129,14 +179,22 @@ defineOracle<CookieHistory, CookieHistory, null>({
               );
             },
           };
+          let checkCalls = 0;
           let probes = 0;
           let fetchInit: Record<string, unknown> | null = null;
-          g.fetch = async (_url: string, init?: Record<string, unknown>) => {
+          g.fetch = async (url: string, init?: Record<string, unknown>) => {
+            if (url.startsWith("/erga-cookie-check")) {
+              checkCalls++;
+              return new Response(null, { status: plan.checkStatus });
+            }
             probes++;
             fetchInit = init ?? null;
             return new Response("", { status: plan.probeStatus });
           };
-          watchCookieBlocked(() => "/d/1/");
+          watchCookieBlocked(() => "/d/1/", SHELL, boot);
+          await Promise.resolve();
+          await Promise.resolve();
+          if (boot && plan.checkStatus === 401) obs("reach", "check-401");
           // Non-Element and attr-less elements must be ignored before probing
           for (const l of [...(docListeners.get("error") ?? [])]) {
             l.fn({ target: {} });
@@ -153,16 +211,27 @@ defineOracle<CookieHistory, CookieHistory, null>({
           }
           await Promise.resolve();
           await Promise.resolve();
+          // SW erga-need-pass relays to parent unconditionally.
+          for (const fn of swListeners.get("message") ?? []) fn({ data: { type: "erga-need-pass" } });
+          // Wrong origin erga-sw-failed must be ignored.
+          for (const fn of winListeners.get("message") ?? [])
+            fn({ source: fakeParent, origin: "https://evil.example", data: { type: "erga-sw-failed" } });
+          if (plan.swFailed) {
+            for (const fn of winListeners.get("message") ?? []) fn({ source: fakeParent, origin: SHELL, data: { type: "erga-sw-failed" } });
+          }
           const card = doc.getElementById("erga-cookie-blocked");
           if (card) card.querySelector("button")?.dispatch("click");
           if (probes === 1 && plan.probeStatus === 403) obs("reach", "probed-403");
-          if (probes === 1 && plan.probeStatus === 404) obs("reach", "probed-404");
+          if (!boot && plan.probeStatus === 404) obs("reach", "probed-404");
           obs("out", {
             boot,
             replacedUrl,
+            checkCalls,
             probes,
             fetchInit,
             removedCapture,
+            noCookieCount: posted.filter((p) => (p.msg as { type?: string })?.type === "erga-no-cookie" && p.origin === SHELL).length,
+            needPassCount: posted.filter((p) => (p.msg as { type?: string })?.type === "erga-need-pass" && p.origin === SHELL).length,
             hasCard: card !== null,
             cardRole: card?.getAttribute("role") ?? null,
             cardErga: card?.hasAttribute("data-erga") ?? false,
@@ -177,6 +246,10 @@ defineOracle<CookieHistory, CookieHistory, null>({
           g.Element = origEl;
           g.fetch = origFetch;
           g.matchMedia = origMM;
+          g.parent = origParent;
+          g.addEventListener = origAdd;
+          g.navigator = origNav;
+          g.sessionStorage = origSS;
         }
       },
     },
@@ -185,9 +258,12 @@ defineOracle<CookieHistory, CookieHistory, null>({
     const out = obsOf(trace, "out") as {
       boot: boolean;
       replacedUrl: string | null;
+      checkCalls: number;
       probes: number;
       fetchInit: Record<string, unknown> | null;
       removedCapture: boolean | null;
+      noCookieCount: number;
+      needPassCount: number;
       hasCard: boolean;
       cardRole: string | null;
       cardErga: boolean;
@@ -204,7 +280,12 @@ defineOracle<CookieHistory, CookieHistory, null>({
         expected: "stripped",
       });
     }
-    const wantProbe = plan.sameOrigin && plan.underPrefix ? 1 : 0;
+    if (out.checkCalls !== (wantBoot ? 1 : 0))
+      return violation("page-runtime.reader.cookie-guard.law", "out", "cookie-check count mismatch", {
+        actual: out.checkCalls,
+        expected: wantBoot ? 1 : 0,
+      });
+    const wantProbe = wantBoot && plan.checkStatus === 204 && plan.sameOrigin && plan.underPrefix ? 1 : 0;
     if (out.probes !== wantProbe)
       return violation("page-runtime.reader.cookie-guard.law", "out", "probe count mismatch", { actual: out.probes, expected: wantProbe });
     if (wantProbe === 1) {
@@ -215,13 +296,23 @@ defineOracle<CookieHistory, CookieHistory, null>({
         });
       }
     }
-    const wantCard = wantProbe === 1 && plan.probeStatus === 403;
-    if (out.hasCard !== wantCard)
+    const wantNoCookie = wantBoot && (plan.checkStatus === 401 || (wantProbe === 1 && plan.probeStatus === 403)) ? 1 : 0;
+    if (out.noCookieCount !== wantNoCookie)
+      return violation("page-runtime.reader.cookie-guard.law", "out", "erga-no-cookie count mismatch", {
+        actual: out.noCookieCount,
+        expected: wantNoCookie,
+      });
+    if (out.needPassCount !== 1)
+      return violation("page-runtime.reader.cookie-guard.law", "out", "erga-need-pass relay missing", {
+        actual: out.needPassCount,
+        expected: 1,
+      });
+    if (out.hasCard !== plan.swFailed)
       return violation("page-runtime.reader.cookie-guard.law", "out", "card visibility mismatch", {
         actual: out.hasCard,
-        expected: wantCard,
+        expected: plan.swFailed,
       });
-    if (wantCard && (out.cardRole !== "alert" || !out.cardErga || out.cardDarkBg !== plan.dark || !out.reloaded)) {
+    if (plan.swFailed && (out.cardRole !== "alert" || !out.cardErga || out.cardDarkBg !== plan.dark || !out.reloaded)) {
       return violation("page-runtime.reader.cookie-guard.law", "out", "recovery card attrs/theme/reload mismatch", {
         actual: out,
         expected: "alert, data-erga, theme match, reload",

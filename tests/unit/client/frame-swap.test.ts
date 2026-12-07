@@ -85,9 +85,15 @@ interface FakeFrame {
   cloneNode(): FakeFrame;
 }
 
-function withViewerFrames(
+async function withViewerFrames(
   pages: string,
-  body: (env: { frames: FakeFrame[]; emit: (from: FakeFrame, data: unknown, origin?: string) => void }) => void
+  body: (env: {
+    frames: FakeFrame[];
+    appended: FakeFrame[];
+    ss: Map<string, string>;
+    setFetch: (fn: (url: string, init?: RequestInit) => Promise<Response>) => void;
+    emit: (from: FakeFrame, data: unknown, origin?: string) => void;
+  }) => void | Promise<void>
 ) {
   const frames: FakeFrame[] = [];
   const makeFrame = (id: string): FakeFrame => {
@@ -143,51 +149,95 @@ function withViewerFrames(
   const listeners = new Map<string, ((e: unknown) => void)[]>();
   const timers: ReturnType<typeof setTimeout>[] = [];
   const g = globalThis as Record<string, unknown>;
-  const keys = ["window", "document", "location", "getComputedStyle", "addEventListener", "setTimeout"] as const;
+  const keys = [
+    "window",
+    "document",
+    "location",
+    "getComputedStyle",
+    "addEventListener",
+    "removeEventListener",
+    "setTimeout",
+    "fetch",
+    "sessionStorage",
+    "performance",
+  ] as const;
   const saved = Object.fromEntries(keys.map((k) => [k, g[k]]));
   const realSetTimeout = globalThis.setTimeout;
   const win: Record<string, unknown> = {};
-  const metas: Record<string, string> = { "erga-pages": `${pages}/t/tok/`, "erga-page": "index.html" };
+  const metas: Record<string, string> = { "erga-doc": "abcd1234", "erga-pages": `${pages}/ada/notes/`, "erga-page": "index.html" };
+  const ss = new Map<string, string>();
+  const appended: FakeFrame[] = [];
+  let fetchHandler: (url: string, init?: RequestInit) => Promise<Response> = async () =>
+    Response.json({ pass: "fresh-pass-token" }, { status: 200 });
 
-  g.window = win;
-  g.document = {
+  const setG = (k: string, value: unknown) => Object.defineProperty(g, k, { value, configurable: true, writable: true });
+  setG("window", win);
+  setG("sessionStorage", {
+    getItem: (k: string) => ss.get(k) ?? null,
+    setItem: (k: string, v: string) => ss.set(k, v),
+    removeItem: (k: string) => ss.delete(k),
+  });
+  setG("performance", { getEntriesByType: () => [{ type: "navigate" }] });
+  setG("fetch", (url: string, init?: RequestInit) => fetchHandler(url, init));
+  setG("document", {
     activeElement: null,
+    hidden: false,
+    body: {
+      append(el: FakeFrame) {
+        appended.push(el);
+      },
+    },
+    createElement: () => {
+      const el = makeFrame("");
+      return Object.assign(el, { hidden: false, setAttribute() {} });
+    },
     getElementById: (id: string) => frames.find((f) => f.id == id) ?? null,
     querySelector: (sel: string) => {
       const m = /meta\[name="([^"]+)"\]/.exec(sel);
       return m ? { content: metas[m[1]] ?? "" } : null;
     },
-  };
-  g.location = { hash: "", search: "?edit" };
-  g.getComputedStyle = () => ({ transform: "none", transformOrigin: "0 0", clipPath: "none", zIndex: "auto", visibility: "visible" });
-  g.addEventListener = (type: string, fn: (e: unknown) => void) => {
+  });
+  setG("location", { hash: "", search: "?edit" });
+  setG("getComputedStyle", () => ({ transform: "none", transformOrigin: "0 0", clipPath: "none", zIndex: "auto", visibility: "visible" }));
+  setG("addEventListener", (type: string, fn: (e: unknown) => void) => {
     const list = listeners.get(type) ?? [];
     list.push(fn);
     listeners.set(type, list);
-  };
-  g.setTimeout = ((fn: () => void, ms?: number) => {
+  });
+  setG("removeEventListener", (type: string, fn: (e: unknown) => void) => {
+    listeners.set(
+      type,
+      (listeners.get(type) ?? []).filter((x) => x != fn)
+    );
+  });
+  setG("setTimeout", ((fn: () => void, ms?: number) => {
     const id = realSetTimeout(fn, ms);
     timers.push(id);
     return id;
-  }) as typeof setTimeout;
+  }) as typeof setTimeout);
 
   try {
     viewerFrames(pages);
-    body({
+    await body({
       frames,
+      appended,
+      ss,
+      setFetch: (fn: (url: string, init?: RequestInit) => Promise<Response>) => {
+        fetchHandler = fn;
+      },
       emit: (from, data, origin = pages) => {
         for (const fn of listeners.get("message") ?? []) fn({ source: from.contentWindow, origin, data });
       },
     });
   } finally {
     for (const id of timers) clearTimeout(id);
-    for (const k of keys) g[k] = saved[k];
+    for (const k of keys) setG(k, saved[k]);
   }
 }
 
-test("viewerFrames blocks postMessage until a frame speaks from pages, and sends erga-leave to old after erga-nav then erga-hello", () => {
+test("viewerFrames blocks postMessage until a frame speaks from pages, and sends erga-leave to old after erga-nav then erga-hello", async () => {
   const PAGES = "https://doc1-ada.pages.example.net";
-  withViewerFrames(PAGES, ({ frames, emit }) => {
+  await withViewerFrames(PAGES, ({ frames, emit }) => {
     const old = frames[0];
     // Before old has spoken from pages (e.g. still on about:blank or another origin's login page): never postMessage.
     window.ergaFrames.send({ type: "erga-mode", mode: "edit" });
@@ -228,14 +278,72 @@ test("viewerFrames blocks postMessage until a frame speaks from pages, and sends
   });
 });
 
-test("viewerFrames skips erga-leave on reload when the old frame never spoke from pages", () => {
+test("viewerFrames skips erga-leave on reload when the old frame never spoke from pages", async () => {
   const PAGES = "https://doc1-ada.pages.example.net";
-  withViewerFrames(PAGES, ({ frames, emit }) => {
+  await withViewerFrames(PAGES, ({ frames, emit }) => {
     const old = frames[0];
     window.ergaFrames.reload("?erga-edit");
     const next = frames[0];
     emit(next, { type: "erga-nav", path: "" });
     emit(next, { type: "erga-hello", deep: false });
     expect(old.posted).toEqual([]);
+  });
+});
+
+test("viewerFrames handles erga-no-cookie via /erga-boot, refreshes expired boot passes, handles erga-need-pass from old swap frame, and recovers refused paths", async () => {
+  const PAGES = "https://doc1-ada.pages.example.net";
+  const makePass = (expSec: number) => `${Buffer.from(JSON.stringify({ e: expSec })).toString("base64url")}.sig`;
+  const freshTok = makePass(Math.floor(Date.now() / 1000) + 60);
+  const staleTok = makePass(Math.floor(Date.now() / 1000) - 10);
+  let passCalls = 0;
+
+  // Test 1: expired boot pass (e.g. Speculation Rules prefetch) fetches fresh pass before booting frame.
+  await withViewerFrames(PAGES, async ({ frames, setFetch }) => {
+    setFetch(async (url) => {
+      passCalls++;
+      expect(url).toBe("/d/abcd1234/api/pass");
+      return Response.json({ pass: freshTok });
+    });
+    window.ergaFrames.boot(staleTok, true, false);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(passCalls).toBe(1);
+    expect(frames[0].src).toBe(`${PAGES}/ada/notes/index.html?erga-pass=${encodeURIComponent(freshTok)}&erga-edit`);
+  });
+
+  // Test 2: erga-no-cookie boots /erga-boot with the valid initial pass, sets sessionStorage, and recover() re-opens the refused path.
+  await withViewerFrames(PAGES, async ({ frames, appended, ss, emit, setFetch }) => {
+    setFetch(async () => Response.json({ pass: makePass(Math.floor(Date.now() / 1000) + 60) }));
+    window.ergaFrames.boot(freshTok, true, false);
+    emit(frames[0], { type: "erga-no-cookie" });
+    expect(ss.get("erga:no-cookie")).toBe("1");
+    expect(frames[0].src).toBe(
+      `${PAGES}/erga-boot?erga-pass=${encodeURIComponent(freshTok)}&to=${encodeURIComponent("/ada/notes/index.html?erga-edit=")}`
+    );
+    emit(frames[0], { type: "erga-hello", deep: false });
+
+    // During a reload swap, erga-need-pass from the outgoing `old` frame still triggers silent /erga-boot refresh.
+    const old = frames[0];
+    window.ergaFrames.reload("?erga-edit");
+    emit(old, { type: "erga-need-pass" });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(appended).toHaveLength(1);
+    expect(appended[0].src).toContain(`${PAGES}/erga-boot?erga-pass=`);
+    expect(appended[0].src).toContain("&silent=1");
+    emit(appended[0], { type: "erga-boot-ready" });
+    expect(appended[0].removed).toBe(true);
+
+    // recover(path) re-opens the refused document path via /erga-boot and ignores out-of-prefix paths.
+    expect(await window.ergaFrames.recover("/ada/notes/other.html?erga-edit")).toBe("recovered");
+    expect(frames[0].src).toContain(encodeURIComponent("/ada/notes/other.html?erga-edit="));
+    expect(await window.ergaFrames.recover("/bob/other/secret.html")).toBe("recovered");
+    expect(frames[0].src).toContain(encodeURIComponent("/ada/notes/index.html?erga-edit="));
+
+    // 401/403 from /api/pass escalates to reload; network error escalates to offline.
+    setFetch(async () => new Response("nope", { status: 403 }));
+    expect(await window.ergaFrames.recover()).toBe("reload");
+    setFetch(async () => {
+      throw new TypeError("offline");
+    });
+    expect(await window.ergaFrames.recover()).toBe("offline");
   });
 });

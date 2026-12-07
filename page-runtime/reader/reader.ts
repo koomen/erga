@@ -64,7 +64,7 @@ export default function reader(C: ReaderConfig): void {
     () => C.address || "",
     () => page || "index.html"
   );
-  if (bootstrapped) watchCookieBlocked(() => C.prefix);
+  watchCookieBlocked(() => C.prefix, C.shell, bootstrapped);
   function tell(m: unknown) {
     try {
       P.postMessage(m, C.shell);

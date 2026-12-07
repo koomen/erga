@@ -16,9 +16,9 @@
 // a cancel at the issuer, a removed member, and the hand-off of a document's frame (verify's journeys say how each
 // browser passes it).
 //
-// Trap: Playwright's WebKit keeps no cookie that a frame on another site sets (deploy/verify/journeys.ts): where the
-// documents are on another site, it gets the gate's page for an unsupported browser, and that is its pass; and a
-// frame's second request (a link in it) has no pass, where the first one had it in its address.
+// Trap: Playwright's WebKit keeps no cookie that a frame on another site sets (deploy/verify/journeys.ts): on a
+// members-only instance behind the Edge Gate it gets the gate's page for an unsupported browser, and that is its pass;
+// on open instances Erga's pass-relay worker (/erga-sw.js?pass=1) must keep styles, links, PDFs, and reloads working.
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -136,7 +136,7 @@ async function newDoc(run: Run, page: Page, what: string): Promise<{ address: st
     title: marker,
     files: {
       "index.html": `<!doctype html><link rel="stylesheet" href="style.css"><h1>${marker}</h1><p><a id="next" href="other.html">Other page</a> <a id="pdf" href="file.pdf">PDF</a></p>`,
-      "other.html": `<!doctype html><h1>Other ${marker}</h1>`,
+      "other.html": `<!doctype html><link rel="stylesheet" href="style.css"><h1>Other ${marker}</h1><p><a id="pdf" href="file.pdf">PDF</a></p>`,
       "style.css": "h1 { color: teal }",
       "file.pdf": pdf,
     },
@@ -257,31 +257,70 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
     }
   });
 
-  await check("frames", "A document's frame: a link's address, that address in a new profile, and a PDF", async () => {
+  await check("frames", "A document's frame: styles, reload, link navigation, copied address, and a PDF", async () => {
     const d = await adaDoc();
     const page = await ada.newPage();
     await page.goto(run.origin + d.address);
     const opened = await frameOpens(run, name, page, d.marker);
     // (WebKit, members only: the gate's page, and no document, in the frame: frameOpens's pass, and all there is.)
-    const frame = opened.ok === true ? await docFrame(page, d.marker, 2000) : null;
+    let frame = opened.ok === true ? await docFrame(page, d.marker, 2000) : null;
     if (!frame) return opened;
+    // Stylesheet must load in every browser (including WebKit via the pass-relay worker when third-party cookies are dropped).
+    const styled = await until(async () => {
+      const f = await docFrame(page, d.marker, 500);
+      if (!f) return null;
+      const color = await f.$eval("h1", (el) => getComputedStyle(el).color).catch(() => "");
+      return color == "rgb(0, 128, 128)" ? f : null;
+    }, WAIT);
+    if (!styled) return fail("style.css did not apply to the document frame (third-party cookie/pass-relay failed)");
+    frame = styled;
+    if ((await page.locator(".erga-refused").count()) > 0) return fail("viewer showed .erga-refused banner after opening document");
+    if ((await frame.locator("#erga-cookie-blocked").count()) > 0) return fail("frame showed #erga-cookie-blocked card");
     // What a person copies from a link (its href, as the browser resolves it): the page's own address, with no pass.
     const href = await frame.$eval("#next", (a) => (a as HTMLAnchorElement).href);
     const pdfHref = await frame.$eval("#pdf", (a) => (a as HTMLAnchorElement).href);
     if (/\/t\/|erga-pass/.test(href)) return fail(`the link's address carries a pass: ${href}`);
-    // The PDF: a click on its link in the frame loads it there; and at the document's own address, it is inline.
-    // (Playwright's WebKit keeps no cookie that a frame on another site sets: the frame's next request has none, so
-    // the click is not checked there. The top of this file says so; a real Safari keeps it.)
-    const noCookie = name == "webkit" && new URL(href).host != new URL(run.origin).host;
-    const inFrame = noCookie
-      ? null
-      : await Promise.all([page.waitForResponse((r) => r.url() == pdfHref, { timeout: WAIT }), frame.click("#pdf")]).then(async ([r]) => ({
-          status: r.status(),
-          type: (await r.allHeaders())["content-type"] ?? "",
-        }));
+    // Reloading the frame in place (no ?erga-pass=) must stay styled with no 403 / .erga-refused banner.
+    await frame.evaluate(() => {
+      (window as unknown as { __beforeReload?: boolean }).__beforeReload = true;
+    });
+    await page.evaluate(() => (window as unknown as { ergaFrames: { reload(q: string): void } }).ergaFrames.reload(""));
+    const reloaded = await until(async () => {
+      const kids = page.frames().filter((f) => f != page.mainFrame());
+      if (kids.length != 1) return null;
+      const f = kids[0];
+      const done = await f
+        .evaluate(
+          (m) =>
+            document.body?.innerText.includes(m) &&
+            !(window as unknown as { __beforeReload?: boolean }).__beforeReload &&
+            getComputedStyle(document.querySelector("h1")!).color == "rgb(0, 128, 128)",
+          d.marker
+        )
+        .catch(() => false);
+      return done ? f : null;
+    }, WAIT);
+    if (!reloaded) return fail("in-frame reload failed to re-render styled document");
+    if ((await page.locator(".erga-refused").count()) > 0) return fail("viewer showed .erga-refused banner after frame reload");
+    // In-frame link navigation to another page and then a PDF must work in every browser (including WebKit).
+    await reloaded.click("#next");
+    const nextFrame = await until(async () => {
+      const f = await docFrame(page, `Other ${d.marker}`, 500);
+      if (!f) return null;
+      const color = await f.$eval("h1", (el) => getComputedStyle(el).color).catch(() => "");
+      return color == "rgb(0, 128, 128)" ? f : null;
+    }, WAIT);
+    if (!nextFrame) return fail("clicking #next did not load styled other.html in the frame");
+    if ((await page.locator(".erga-refused").count()) > 0) return fail("viewer showed .erga-refused banner after clicking #next");
+    const inFrame = await Promise.all([page.waitForResponse((r) => r.url() == pdfHref, { timeout: WAIT }), nextFrame.click("#pdf")]).then(
+      async ([r]) => ({
+        status: r.status(),
+        type: (await r.allHeaders())["content-type"] ?? "",
+      })
+    );
     const own = await ada.request.get(`${run.origin}${d.address}/file.pdf`, { headers: { "Sec-Fetch-Dest": "iframe" } });
     const h = own.headers();
-    if (inFrame && (inFrame.status != 200 || !inFrame.type.includes("application/pdf")))
+    if (inFrame.status != 200 || !inFrame.type.includes("application/pdf"))
       return fail(`the PDF's link in the frame answers ${JSON.stringify(inFrame)}`);
     if (
       own.status() != 200 ||
@@ -301,7 +340,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
       const plain = await fetch(href, { redirect: "manual" });
       if (plain.status == 200) return fail(`a request with no cookie gets ${href}`);
       return pass(
-        `the link copies as ${new URL(href).host}${new URL(href).pathname}, which asks a new profile to sign in (a bare request: ${plain.status}); the PDF ${noCookie ? "is not clicked in the frame (Playwright's WebKit keeps no frame's cookie)" : "opens in the frame"}, and inline at the document's address`
+        `styled frame, reload, #next, and PDF open in the frame; copied link ${new URL(href).host}${new URL(href).pathname} asks a new profile to sign in (bare request: ${plain.status}), and PDF is inline at the document's address`
       );
     } finally {
       await context.close();
@@ -331,7 +370,10 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
 
 /** Whether the document opens in `page`'s frame; in a browser that keeps no frame's cookie, the gate's page for it. */
 async function frameOpens(run: Run, name: string, page: Page, marker: string): Promise<Ok> {
-  if (await docFrame(page, marker)) return pass();
+  if (await docFrame(page, marker)) {
+    if ((await page.locator(".erga-refused").count()) > 0) return fail("viewer showed .erga-refused banner");
+    return pass();
+  }
   const unsupported = run.l.mode == "members" && name == "webkit";
   const says = await Promise.all(page.frames().map((f) => f.innerText("body").catch(() => "")));
   if (unsupported && says.some((s) => s.includes("This browser can't open documents on this server")))

@@ -248,7 +248,7 @@ export function mountPageFrame(c: PageFrameConfig) {
      */
     load(path: string) {
       reloads = stepReload(reloads, { type: "reset" }).state;
-      c.frame().contentWindow?.location.replace(c.files + path.split("/").map(encodeURIComponent).join("/"));
+      window.ergaFrames.open(c.files + path.split("/").map(encodeURIComponent).join("/"));
     },
     focus() {
       c.frame().focus();
