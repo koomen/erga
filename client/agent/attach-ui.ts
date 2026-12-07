@@ -38,6 +38,38 @@ export interface Attachments {
   restore(files: Attachment[]): void;
 }
 
+/** Whether a drag carries files (from `files`, `items`, or `types`). */
+export function hasDraggedFiles(dt: Pick<DataTransfer, "types" | "items" | "files"> | null | undefined): boolean {
+  if (!dt) return false;
+  if (dt.files?.length) return true;
+  if ([...(dt.items ?? [])].some((i) => i.kind == "file")) return true;
+  return [...(dt.types ?? [])].includes("Files");
+}
+
+/** A dropEffect compatible with the drag source's effectAllowed (forcing "copy" on a move-only or link-only drag refuses it). */
+export function dropEffectFor(allowed: string | undefined): DataTransfer["dropEffect"] {
+  if (!allowed || allowed == "all" || allowed == "uninitialized" || /copy/i.test(allowed)) return "copy";
+  if (/move/i.test(allowed)) return "move";
+  if (/link/i.test(allowed)) return "link";
+  return "copy";
+}
+
+/** Whether `(x, y)` lies strictly inside `r` (false for `(0, 0)` synthetic/out-of-window leaves). */
+export function pointInRect(x: number, y: number, r: { left: number; right: number; top: number; bottom: number }): boolean {
+  return x > r.left && x < r.right && y > r.top && y < r.bottom;
+}
+
+/** Whether `target` is inside `pane`, walking out of shadow roots (e.g. a textarea's inner editor). */
+function inPane(pane: Node, target: EventTarget | null): boolean {
+  let n = target instanceof Node ? target : null;
+  while (n) {
+    if (pane.contains(n)) return true;
+    const root = n.getRootNode();
+    n = root instanceof ShadowRoot ? root.host : null;
+  }
+  return false;
+}
+
 const dataUrl = (blob: Blob) =>
   new Promise<string>((ok, fail) => {
     const r = new FileReader();
@@ -213,34 +245,56 @@ export function attachments(o: AttachOptions): Attachments {
     );
   }
 
-  // Dropping: the panel lights up while files are dragged over it. Drags that aren't files (text, a link) are left
-  // alone. Lit while dragover comes (the browser sends one every few ms, even with the pointer still): a count of
-  // dragenter and dragleave goes wrong when the browser sends a stray dragleave between the panel's parts.
+  // Dropping: the whole open panel is one drop target (captured before any child control can intercept or cancel it)
+  // with one indicator. Drags that aren't files (text, a link) are left alone. Lit while dragover arrives (watchdog >
+  // HTML spec's 350 ms dragover heartbeat clears it if the drag leaves without a dragleave, e.g. into a cross-origin
+  // iframe). A stray dragleave with relatedTarget=null (WebKit child transitions, shadow DOM) keeps the indicator lit
+  // while the pointer stays inside the pane.
   let unlight = 0;
-  const isFiles = (e: DragEvent) => [...(e.dataTransfer?.types ?? [])].includes("Files");
+  const card = pane.querySelector<HTMLElement>(".agent-card");
+  const isOpen = () => !card?.inert;
+  const isFiles = (e: DragEvent) => hasDraggedFiles(e.dataTransfer);
   const light = (on: boolean) => {
     clearTimeout(unlight);
     pane.classList.toggle("agent-drop", on);
-    if (on) unlight = window.setTimeout(() => light(false), 300);
+    if (on) unlight = window.setTimeout(() => light(false), 450);
   };
-  for (const type of ["dragenter", "dragover"])
-    pane.addEventListener(type, (e) => {
-      if (!isFiles(e as DragEvent)) return;
+  for (const type of ["dragenter", "dragover"] as const)
+    pane.addEventListener(
+      type,
+      (e) => {
+        if (!isOpen() || !isFiles(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = dropEffectFor(e.dataTransfer.effectAllowed);
+        light(true);
+      },
+      true
+    );
+  pane.addEventListener(
+    "dragleave",
+    (e) => {
+      if (!isOpen() || !isFiles(e)) return;
+      if (e.relatedTarget != null) {
+        if (!inPane(pane, e.relatedTarget)) light(false);
+      } else if (!pointInRect(e.clientX, e.clientY, pane.getBoundingClientRect())) {
+        light(false);
+      }
+    },
+    true
+  );
+  pane.addEventListener(
+    "drop",
+    (e) => {
+      if (!isOpen() || !isFiles(e)) return;
       e.preventDefault();
-      (e as DragEvent).dataTransfer!.dropEffect = "copy";
-      light(true);
-    });
-  pane.addEventListener("dragleave", (e) => {
-    if (isFiles(e) && !pane.contains(e.relatedTarget as Node | null)) light(false);
-  });
-  pane.addEventListener("drop", (e) => {
-    if (!isFiles(e)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    light(false);
-    add([...e.dataTransfer!.files]);
-    input.focus();
-  });
+      e.stopPropagation();
+      light(false);
+      add([...e.dataTransfer!.files]);
+      input.focus();
+    },
+    true
+  );
   // Pasting files (a screenshot from the clipboard) attaches them; pasting text types it, as ever.
   input.addEventListener("paste", (e) => {
     const pasted = [...(e.clipboardData?.files ?? [])];

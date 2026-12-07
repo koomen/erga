@@ -9,6 +9,7 @@ import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { hold } from "../helpers/hold";
 import { runTool } from "../helpers/tools";
 import { runLocalBridgeChecks } from "./bridge-journey";
+import { checkAgentPaneDropGrid, setupAttachFiles } from "./drop-grid";
 import {
   agentOn,
   answered,
@@ -219,6 +220,10 @@ journey("a turn of the agent in the editor", () => {
     await turnEnded(page, sent);
   });
 
+  test("an image dropped anywhere on the agent pane attaches to the composer", async () => {
+    await checkAgentPaneDropGrid(page);
+  });
+
   /** The chips that are read and wait above the box, by their titles. */
   const chips = () =>
     ada.eval<string[]>(`[...document.querySelectorAll(".agent-attachments .file-chip:not(.reading)")].map((c) => c.title)`);
@@ -230,18 +235,7 @@ journey("a turn of the agent in the editor", () => {
 
   test("files dragged over the panel light it up; a dropped CSV waits as a chip; a PDF and a too-big file are refused, each a problem with why and a way on", async () => {
     // Files made in the tab: __dt(...names) holds them, as a drop, a paste or the file picker gives them.
-    await ada.eval(`(async () => {
-      const pic = async (w, h, colour) => { const c = document.createElement("canvas"); c.width = w; c.height = h; const g = c.getContext("2d"); g.fillStyle = colour; g.fillRect(0, 0, w, h); g.fillStyle = "#fff"; g.font = "bold " + (h / 4) + "px sans-serif"; g.fillText("Hi", w / 8, h / 2); return new Promise((r) => c.toBlob(r, "image/png")); };
-      window.__files = {
-        shot: new File([await pic(1200, 800, "#3a6ff0")], "image.png", { type: "image/png" }),
-        big: new File([await pic(3000, 2000, "#e0623a")], "wide.png", { type: "image/png" }),
-        csv: new File(["city,people\\nOslo,709000\\nBergen,291000\\n"], "data.csv", { type: "text/csv" }),
-        pdf: new File(["%PDF-1.4"], "report.pdf", { type: "application/pdf" }),
-        huge: new File(["x".repeat(300 * 1024)], "huge.json", { type: "application/json" }),
-      };
-      window.__dt = (...names) => { const dt = new DataTransfer(); for (const n of names) dt.items.add(window.__files[n]); return dt; };
-      return true;
-    })()`);
+    await setupAttachFiles(ada);
     await drag("dragenter", "csv");
     // (Chrome can send a dragleave as the pointer moves between the panel's parts: the drag goes on.)
     await drag("dragleave", "csv");

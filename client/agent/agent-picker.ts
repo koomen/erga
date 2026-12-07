@@ -176,15 +176,16 @@ export function mountPicker(h: PickerHost) {
     e.preventDefault();
     next.focus();
   });
-  // A press anywhere else closes it.
-  document.addEventListener(
-    "pointerdown",
-    (e) => {
-      const path = e.composedPath();
-      if (state.open && !path.includes(menu) && !path.includes(button)) apply({ t: "close" });
-    },
-    true
-  );
+  // A press or focus move anywhere else (including dropping a file, which focuses the composer) closes it.
+  for (const type of ["pointerdown", "focusin"] as const)
+    document.addEventListener(
+      type,
+      (e) => {
+        const path = e.composedPath();
+        if (state.open && !path.includes(menu) && !path.includes(button)) apply({ t: "close" });
+      },
+      true
+    );
 
   return {
     render(next: PickerView) {

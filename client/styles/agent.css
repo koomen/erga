@@ -314,9 +314,9 @@ body:not(.agent-open) .agent-fab-voice[data-voice-on="true"] { opacity: 1; trans
 .msg-user > .msg-files:not(:first-child) { margin-top: 6px; }
 .msg-files .file-chip.image { height: 96px; }
 .msg-files .file-chip.image img { max-width: 220px; }
-/* Files dragged over the panel (attach-ui.ts): the whole open panel lights up, with what a drop does in its middle. */
+/* Files dragged over the panel (attach-ui.ts): the whole open panel lights up, with what a drop does in its middle (over the model picker menu too). */
 .agent-drop .agent-card::after {
-  content: "Drop files to attach them"; position: absolute; inset: 6px; z-index: 5; display: grid; place-items: center; border-radius: 13px;
+  content: "Drop files to attach them"; position: absolute; inset: 6px; z-index: 20; display: grid; place-items: center; border-radius: 13px;
   background: color-mix(in srgb, var(--caret) 9%, transparent); outline: 2px dashed color-mix(in srgb, var(--caret) 70%, transparent); outline-offset: -2px;
   color: var(--fg-strong); font: 600 13px var(--font-text); pointer-events: none;
 }
