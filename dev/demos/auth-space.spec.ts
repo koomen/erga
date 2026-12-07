@@ -188,7 +188,7 @@ const SCENES: readonly DemoScene[] = [
             to: "edge",
             proto: "http",
             planned: true,
-            label: "Proposed: pages origin serves public loader + /erga-sw.js (0 doc bytes, 0 cookies)",
+            label: "Proposed: pages origin serves inline loader + /erga-sw.js (7 KB CloudFront Fn on AWS, 0 S3, 0 cookies)",
           },
           {
             kind: "hop",
@@ -494,8 +494,7 @@ const SCENES: readonly DemoScene[] = [
                     via: "edge",
                     proto: "http",
                     planned: true,
-                    label:
-                      "Proposed (bridge-only): SSO-authenticated browser approval mints revocable Bearer (a.) for localhost bridge (0 open /oauth/*)",
+                    label: "Proposed (bridge): reuses existing POST /tokens/new grant approval (works locally & over SSH; 0 open /oauth/*)",
                     effects: { gain: ["c-tok"] },
                   },
                   {
@@ -541,7 +540,8 @@ const SCENES: readonly DemoScene[] = [
                         to: "edge",
                         proto: "http",
                         planned: true,
-                        label: "Proposed: OIDC public client -> edge exchanges IdP token for short-lived Erga token",
+                        label:
+                          "Proposed (idp): OIDC PKCE (/bridge/done) -> header-only POST /_edge/exchange on regional Lambda -> 15-min token",
                       },
                     ]
                   ),
@@ -572,18 +572,34 @@ const SCENES: readonly DemoScene[] = [
           },
         ],
         [
-          {
-            kind: "hop",
-            wire: "ops",
-            from: "ops",
-            to: "worker",
-            via: "edge",
-            proto: "http",
-            method: "GET",
-            path: "/api/health",
-            host: "shell",
-            label: "GET /api/health -> passes as nobody (Worker Config.health / ACCESS_OPEN)",
-          },
+          branch(
+            (c) => isAccess(c) && isParentFetch(c),
+            [
+              {
+                kind: "hop",
+                wire: "ops_local",
+                from: "ops",
+                to: "worker",
+                proto: "http",
+                planned: true,
+                label: "Proposed (Access + parent-fetch): Bypass app deleted; health uses D1 1-min row & Service Binding",
+              },
+            ],
+            [
+              {
+                kind: "hop",
+                wire: "ops",
+                from: "ops",
+                to: "worker",
+                via: "edge",
+                proto: "http",
+                method: "GET",
+                path: "/api/health",
+                host: "shell",
+                label: "GET /api/health -> passes as nobody (Worker Config.health / ACCESS_OPEN)",
+              },
+            ]
+          ),
         ]
       ),
       branch(
@@ -639,6 +655,8 @@ export default defineDemo({
       // Access disables Erga-signed Bearer tokens & Erga's OAuth server; Open GitHub/Google mode has no IdP MCP token issuer.
       if (c.mode == "access" && (c.agents == "erga-oauth" || c.agents == "bridge-only")) return false;
       if (c.mode == "oauth" && c.agents == "idp-oauth") return false;
+      // AWS SSO CloudFront Functions exceed the 10 KB cap (10,622 B) if full OAuth 2.1 is compiled in.
+      if (c.cloud == "aws" && c.mode == "sso" && c.agents == "erga-oauth") return false;
       // SW pass-relay (ios-frame-expired) only applies to Open cross-site/shared; SSO cross-site blocks at Edge Gate first.
       if (c.frame == "sw-relay" && (c.mode != "oauth" || c.site == "same")) return false;
       return true;
