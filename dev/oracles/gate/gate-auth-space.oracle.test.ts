@@ -9,7 +9,10 @@ import {
   ACCESS_OPEN,
   after,
   type Config,
+  DEVICE_AUTH,
+  DEVICE_POLL,
   FRONT,
+  GATE_COOKIES,
   gate,
   HEALTH,
   RESOURCE,
@@ -19,12 +22,16 @@ import {
   SIGN_IN_DAYS,
   SIGNED_OUT_AT,
 } from "../../../gate/core.ts";
+import { buildFunction, FUNCTION_MAX, PARTS } from "../../../gate/build.ts";
 import { fromFront } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { gateSettings } from "../../../deploy/hosts/aws/gate.ts";
 import { stackTemplate, type GateCode } from "../../../deploy/hosts/aws/template.ts";
 import { defaultsOf, noAnswers, pagesProblem, type Answers } from "../../../deploy/own/plan.ts";
+import { anyoneAccess, sharingOn } from "../../../server/directory/access.ts";
+import { editKey, readEditKey } from "../../../server/documents/edit-key.ts";
 import { isSameSite, workerFor } from "../../../server/documents/pages-origin.ts";
+import { isKeyedOp } from "../../../server/documents/routes.ts";
 import { acceptOrigin, gateConfig } from "../../../server/identity/caller.ts";
 import type { Platform } from "../../../server/platform.ts";
 import AUTH_SPACE_SPEC from "../../demos/auth-space.spec.ts";
@@ -236,19 +243,32 @@ const MatrixCaseSchema = Schema.Literals([
   "custom-domains-sso-and-aws-gap",
   "safari-pre-chips-blocked-at-accept",
   "aws-template-front-key-and-gate-origin",
-  "auth-space-spec-verifies-all-50-combos",
+  "cloudfront-four-functions-near-limit",
+  "members-only-erga-oauth-via-anyone-none",
+  "gate-cookies-and-access-open-inventory",
+  "device-flow-bridge-and-edit-key-inventory",
+  "auth-space-spec-verifies-all-combos",
 ]);
 type MatrixCase = typeof MatrixCaseSchema.Type;
 
 defineOracle<MatrixCase, MatrixCase, { ok: true }>({
   id: "gate.auth-space-matrix-invariants",
-  owns: ["gate/core.ts", "gate/mounts/web.ts", "deploy/hosts/aws/gate.ts", "deploy/hosts/aws/template.ts", "dev/demos/auth-space.spec.ts"],
+  owns: [
+    "gate/core.ts",
+    "gate/build.ts",
+    "gate/mounts/web.ts",
+    "deploy/hosts/aws/gate.ts",
+    "deploy/hosts/aws/template.ts",
+    "server/directory/access.ts",
+    "server/documents/edit-key.ts",
+    "dev/demos/auth-space.spec.ts",
+  ],
   law: {
     id: "gate.auth-space-matrix",
     statement:
-      "Real gate(), after(), fromFront(), gateConfig(), gateSettings(), stackTemplate(), and auth-space.spec.ts uphold every verified claim in the auth-space diagram, including current gaps (oauth:false still allowing Bearer/pasted tokens, OIDC /auth/signed-out reaching origin with hardcoded post_logout_redirect_uri, AWS omitting external health & custom sites, and pre-CHIPS Safari blocked at accept with 400).",
+      "Real gate(), after(), fromFront(), buildFunction(), gateConfig(), gateSettings(), stackTemplate(), access.ts, edit-key.ts, and auth-space.spec.ts uphold every verified baseline fact and current gap in the auth-space diagram.",
     authority:
-      "gate/core.ts, deploy/hosts/aws/gate.ts, deploy/hosts/aws/template.ts, server/identity/caller.ts, dev/demos/auth-space.spec.ts",
+      "gate/core.ts, gate/build.ts, deploy/hosts/aws/gate.ts, deploy/hosts/aws/template.ts, server/directory/access.ts, server/documents/edit-key.ts, server/identity/caller.ts, dev/demos/auth-space.spec.ts",
   },
   histories: {
     enumerated: [
@@ -258,7 +278,11 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
       { name: "custom-domains-sso-and-aws-gap", history: "custom-domains-sso-and-aws-gap" },
       { name: "safari-pre-chips-blocked-at-accept", history: "safari-pre-chips-blocked-at-accept" },
       { name: "aws-template-front-key-and-gate-origin", history: "aws-template-front-key-and-gate-origin" },
-      { name: "auth-space-spec-verifies-all-50-combos", history: "auth-space-spec-verifies-all-50-combos" },
+      { name: "cloudfront-four-functions-near-limit", history: "cloudfront-four-functions-near-limit" },
+      { name: "members-only-erga-oauth-via-anyone-none", history: "members-only-erga-oauth-via-anyone-none" },
+      { name: "gate-cookies-and-access-open-inventory", history: "gate-cookies-and-access-open-inventory" },
+      { name: "device-flow-bridge-and-edit-key-inventory", history: "device-flow-bridge-and-edit-key-inventory" },
+      { name: "auth-space-spec-verifies-all-combos", history: "auth-space-spec-verifies-all-combos" },
     ],
   },
   states: [
@@ -268,7 +292,11 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
     "custom-domains-sso-and-aws-gap",
     "safari-pre-chips-blocked-at-accept",
     "aws-template-front-key-and-gate-origin",
-    "auth-space-spec-verifies-all-50-combos",
+    "cloudfront-four-functions-near-limit",
+    "members-only-erga-oauth-via-anyone-none",
+    "gate-cookies-and-access-open-inventory",
+    "device-flow-bridge-and-edit-key-inventory",
+    "auth-space-spec-verifies-all-combos",
   ],
   determinism: true,
   model: () => ({ ok: true as const }),
@@ -501,10 +529,85 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
             );
             break;
           }
-          case "auth-space-spec-verifies-all-50-combos": {
+          case "cloudfront-four-functions-near-limit": {
+            // Proves why CloudFront currently splits into 4 functions: edge, request, and response all sit > 9,500 B
+            // out of CloudFront's 10,240 B limit, largely because of cross-site handoff & member-cookie logic.
+            const { key: _k, ...cfgNoKey } = oidcCfg({ hours: SIGN_IN_DAYS * 24 });
+            const sizes: Record<string, number> = {};
+            for (const part of PARTS) {
+              const code = await buildFunction(part, cfgNoKey, false);
+              sizes[part] = new TextEncoder().encode(code).length;
+            }
+            observe(
+              "ok",
+              PARTS.length === 4 &&
+                Object.values(sizes).every((n) => n > 0 && n <= FUNCTION_MAX) &&
+                sizes.edge > 9500 &&
+                sizes.request > 9500 &&
+                sizes.response > 9500 &&
+                sizes.agents < 9000
+            );
+            break;
+          }
+          case "members-only-erga-oauth-via-anyone-none": {
+            // Members-only with Erga's own sign-in is Open gate + Anyone=none in server/directory/access.ts,
+            // not a separate gate mode: anyoneAccess("none") == "none" and public sharing stays off.
+            const ok =
+              anyoneAccess("none") === "none" &&
+              anyoneAccess("public") === "none" &&
+              anyoneAccess("read") === "read" &&
+              anyoneAccess("write") === "write" &&
+              sharingOn("none", true) === false &&
+              sharingOn("public", true) === true;
+            observe("ok", ok);
+            break;
+          }
+          case "gate-cookies-and-access-open-inventory": {
+            // Verifies exact cookie & ACCESS_OPEN footprint today before parent-fetch deletes __Host-vouch/member/nonce.
+            const oidcCookies = GATE_COOKIES(oidcCfg());
+            const accessCookies = GATE_COOKIES(oidcCfg({ idp: "access" }));
+            observe(
+              "ok",
+              ACCESS_OPEN.length === 2 &&
+                ACCESS_OPEN.includes("/_edge/vouch") &&
+                ACCESS_OPEN.includes(HEALTH) &&
+                oidcCookies.length === 6 &&
+                oidcCookies.includes("__Host-erga") &&
+                oidcCookies.includes("__Host-vouch") &&
+                oidcCookies.includes("member") &&
+                oidcCookies.includes("nonce") &&
+                accessCookies.length === 9 &&
+                accessCookies.includes("CF_Authorization")
+            );
+            break;
+          }
+          case "device-flow-bridge-and-edit-key-inventory": {
+            // Verifies today's RFC 8628 device-flow & bridge routes in gate() plus 15-min edit-key & keyed ops.
+            const cfg = oidcCfg({ oauth: true });
+            const devStart = await gate(makeReq({ host: cfg.shell, method: "POST", path: DEVICE_AUTH }), cfg, webPort);
+            const devPoll = await gate(makeReq({ host: cfg.shell, method: "POST", path: DEVICE_POLL }), cfg, webPort);
+            const bridgeSh = await gate(makeReq({ host: cfg.shell, method: "GET", path: "/bridge/install.sh" }), cfg, webPort);
+            const made = await editKey(TEST_KEY, "ada", "doc12345", { login: "ada", name: "Ada" }, BASE_NOW_MS);
+            const opened = await readEditKey(TEST_KEY, made.key, "ada", "doc12345", BASE_NOW_MS + 1000);
+            const wrongDoc = await readEditKey(TEST_KEY, made.key, "ada", "other999", BASE_NOW_MS + 1000);
+            observe(
+              "ok",
+              devStart.do === "forward" &&
+                devStart.caller.kind === "none" &&
+                devPoll.do === "forward" &&
+                devPoll.caller.kind === "none" &&
+                bridgeSh.do === "forward" &&
+                opened?.login === "ada" &&
+                wrongDoc === null &&
+                isKeyedOp(new URL("https://doc12345-ada.example-pages.com/api/tools/comments?doc=doc12345&key=x")) === true &&
+                isKeyedOp(new URL("https://doc12345-ada.example-pages.com/api/tools/comments?doc=doc12345")) === false
+            );
+            break;
+          }
+          case "auth-space-spec-verifies-all-combos": {
             const combos = expandMatrix(AUTH_SPACE_SPEC.matrix);
             const ledger = await verifyDemoSpec(AUTH_SPACE_SPEC, { trace: false });
-            observe("ok", combos.length === 50 && ledger.ok === true && ledger.issues.length === 0 && ledger.gateChecks > 200);
+            observe("ok", combos.length === 67 && ledger.ok === true && ledger.issues.length === 0 && ledger.gateChecks > 300);
             break;
           }
         }
@@ -517,7 +620,7 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
     {
       name: "catches-broken-auth-space-spec-or-gap",
       law: "gate.auth-space-matrix",
-      history: "auth-space-spec-verifies-all-50-combos",
+      history: "auth-space-spec-verifies-all-combos",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
     },
   ],

@@ -17,6 +17,7 @@ const isOther = (c: Combo) => c.site == "other";
 const isParentFetch = (c: Combo) => c.frame == "parent-fetch";
 const isSwRelay = (c: Combo) => c.frame == "sw-relay";
 const agentsErga = (c: Combo) => c.agents == "erga-oauth";
+const agentsBridge = (c: Combo) => c.agents == "bridge-only";
 const agentsOff = (c: Combo) => c.agents == "off";
 
 const branch = (when: (c: Combo) => boolean, steps: readonly DemoStep[], otherwise?: readonly DemoStep[]): DemoStep => ({
@@ -483,8 +484,20 @@ const SCENES: readonly DemoScene[] = [
             ],
             [
               branch(
-                isAccess,
+                agentsBridge,
                 [
+                  {
+                    kind: "hop",
+                    wire: "shell",
+                    from: "sshell",
+                    to: "worker",
+                    via: "edge",
+                    proto: "http",
+                    planned: true,
+                    label:
+                      "Proposed (bridge-only): SSO-authenticated browser approval mints revocable Bearer (a.) for localhost bridge (0 open /oauth/*)",
+                    effects: { gain: ["c-tok"] },
+                  },
                   {
                     kind: "hop",
                     wire: "agent",
@@ -496,20 +509,42 @@ const SCENES: readonly DemoScene[] = [
                     path: "/mcp",
                     host: "shell",
                     authHeader: "agent",
+                    requires: { holds: ["c-tok"] },
                     gateExpect: { do: "forward", caller: "agent" },
-                    label: "Access Managed OAuth JWT (oauth.client_id) -> Worker verifies RS256 + D1 grant",
+                    label: "Bridge requests carry Bearer (a.) verified at edge gate + D1 agent_grants (0 unauth origin hits)",
                   },
                 ],
                 [
-                  {
-                    kind: "hop",
-                    wire: "agent",
-                    from: "sagent",
-                    to: "edge",
-                    proto: "http",
-                    planned: true,
-                    label: "Proposed: OIDC public client -> edge exchanges IdP token for short-lived Erga token",
-                  },
+                  branch(
+                    isAccess,
+                    [
+                      {
+                        kind: "hop",
+                        wire: "agent",
+                        from: "sagent",
+                        to: "worker",
+                        via: "edge",
+                        proto: "http",
+                        method: "POST",
+                        path: "/mcp",
+                        host: "shell",
+                        authHeader: "agent",
+                        gateExpect: { do: "forward", caller: "agent" },
+                        label: "Access Managed OAuth JWT (oauth.client_id) -> Worker verifies RS256 + D1 grant",
+                      },
+                    ],
+                    [
+                      {
+                        kind: "hop",
+                        wire: "agent",
+                        from: "sagent",
+                        to: "edge",
+                        proto: "http",
+                        planned: true,
+                        label: "Proposed: OIDC public client -> edge exchanges IdP token for short-lived Erga token",
+                      },
+                    ]
+                  ),
                 ]
               ),
             ]
@@ -590,7 +625,7 @@ export default defineDemo({
     axes: {
       cloud: ["cloudflare", "aws"],
       mode: ["oauth", "sso", "access"],
-      agents: ["erga-oauth", "idp-oauth", "off"],
+      agents: ["erga-oauth", "bridge-only", "idp-oauth", "off"],
       site: ["same", "other", "shared"],
       frame: ["pass-chips", "sw-relay", "parent-fetch"],
     },
@@ -601,8 +636,8 @@ export default defineDemo({
       if (c.site == "shared" && (c.cloud != "cloudflare" || c.mode != "oauth")) return false;
       // Open mode rejects same-site pages (multi-author untrusted JS must not share shell site).
       if (c.mode == "oauth" && c.site == "same") return false;
-      // Access disables Erga's OAuth server; Open GitHub/Google mode has no IdP MCP token issuer.
-      if (c.mode == "access" && c.agents == "erga-oauth") return false;
+      // Access disables Erga-signed Bearer tokens & Erga's OAuth server; Open GitHub/Google mode has no IdP MCP token issuer.
+      if (c.mode == "access" && (c.agents == "erga-oauth" || c.agents == "bridge-only")) return false;
       if (c.mode == "oauth" && c.agents == "idp-oauth") return false;
       // SW pass-relay (ios-frame-expired) only applies to Open cross-site/shared; SSO cross-site blocks at Edge Gate first.
       if (c.frame == "sw-relay" && (c.mode != "oauth" || c.site == "same")) return false;
