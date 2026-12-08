@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, mock, test } from "bun:test";
 import { buildFunction, buildLambda, FUNCTION_MAX, type Part, PARTS, refused } from "../../../gate/build.ts";
-import { ASK, CALLER, type Caller, type Config, open, PATTERNS, seal, TOKEN } from "../../../gate/core.ts";
+import { ASK, CALLER, type Caller, type Config, FRONT, open, PATTERNS, seal, TOKEN } from "../../../gate/core.ts";
+import type { UrlEvent, UrlResponse } from "../../../gate/mounts/aws/lambda.ts";
 import { webPort as port } from "../../../gate/port.ts";
 import { hopOf } from "../../helpers/gate.ts";
 import { CONTENT, IDP, ISSUER, issuer, KEY, PAGE, SHELL } from "../../helpers/gate-mounts.ts";
@@ -23,12 +24,15 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     redirects: [],
   };
   type Handler = (event: unknown) => Promise<Record<string, any>>;
-  const fn = {} as Record<Part, Handler>;
-  let lambda: (
-    event: unknown,
+  type LambdaFn = (
+    event: UrlEvent,
     context?: unknown,
-    o?: unknown
-  ) => Promise<{ status: string; headers: Record<string, { value: string }[]>; body?: string }>;
+    o?: { fetch?: typeof fetch; secret?: (name: string) => Promise<string>; frontSecret?: () => Promise<string> }
+  ) => Promise<UrlResponse>;
+  const fn = {} as Record<Part, Handler>;
+  let lambda: LambdaFn;
+  let oauthLambda: LambdaFn;
+  const FRONT_KEY = "f".repeat(64);
   const denied = new Set<string>();
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "erga-gate-"));
   /** A function as built for a deploy's settings, loaded. */
@@ -44,9 +48,20 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
       default: { kvs: () => ({ get: async (k: string) => (k == "key" ? KEY : null), exists: async (k: string) => denied.has(k) }) },
     }));
     for (const part of PARTS) fn[part] = await load(part, settings);
-    const file = join(dir, "lambda.mjs");
-    writeFileSync(file, await buildLambda({ shell: SHELL, region: "us-east-1", idp: { sso: { ...IDP, secret: "/erga/idp-secret" } } }));
-    lambda = (await import(file)).handler;
+    const cbFile = join(dir, "lambda.mjs");
+    writeFileSync(
+      cbFile,
+      await buildLambda({
+        shell: SHELL,
+        region: "us-west-2",
+        idp: { sso: { ...IDP, secret: "/erga/idp-secret" } },
+        oauth: false,
+      })
+    );
+    lambda = (await import(cbFile)).handler;
+    const oaFile = join(dir, "lambda-oauth.mjs");
+    writeFileSync(oaFile, await buildLambda({ shell: SHELL, region: "us-west-2", idp: {}, oauth: true }));
+    oauthLambda = (await import(oaFile)).handler;
   });
 
   test("each function is under CloudFront's 10 KB, in syntax that its runtime takes, with a handler by that name and no export", async () => {
@@ -90,7 +105,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
    */
   async function posted(path: string, body: string | undefined, headers: Record<string, string> = {}, lost = false) {
     const first = await fn.agents(event(`https://${SHELL}${path}`, { method: "POST", dest: "empty", headers }));
-    if (first.statusCode) return { status: String(first.statusCode), body: first.body.data as string, headers: {}, asked: 0, first };
+    if (first.statusCode) return { statusCode: first.statusCode, body: first.body.data as string, headers: {}, asked: 0, first };
     let asked = 0;
     const again = (async (url: string, init: RequestInit) => {
       asked++;
@@ -103,18 +118,19 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
       const out = Object.fromEntries(Object.entries(answer.headers as Record<string, { value: string }>).map(([k, v]) => [k, v.value]));
       return new Response(answer.body.data, { status: answer.statusCode, headers: { ...out, "x-cache": "Miss from cloudfront" } });
     }) as unknown as typeof fetch;
-    // (The distribution passes the Lambda one header of the request: deploy/hosts/aws/template.ts, GateOriginPolicy.)
-    const sentOn = first.headers["x-erga-exchange"] ? { "x-erga-exchange": [first.headers["x-erga-exchange"]] } : {};
-    const request = {
-      method: "POST",
-      uri: path,
+    // (The distribution passes the Lambda one viewer header, x-erga-exchange, plus its OriginCustomHeader x-erga-front.)
+    const sentOn: Record<string, string> = { [FRONT]: FRONT_KEY };
+    if (first.headers["x-erga-exchange"]) sentOn["x-erga-exchange"] = first.headers["x-erga-exchange"].value;
+    const urlEvent: UrlEvent = {
+      rawPath: path,
+      requestContext: { http: { method: "POST" } },
       headers: sentOn,
-      ...(body != null ? { body: { data: Buffer.from(body).toString("base64"), encoding: "base64" } } : {}),
+      ...(body != null ? { body: Buffer.from(body).toString("base64"), isBase64Encoded: true } : {}),
     };
-    return { ...(await lambda({ Records: [{ cf: { request } }] }, null, { fetch: again })), asked, first };
+    return { ...(await oauthLambda(urlEvent, null, { fetch: again, frontSecret: async () => FRONT_KEY })), asked, first };
   }
 
-  /** A whole sign-in: the request function, the Lambda, the response function. The cookies it set. */
+  /** A whole sign-in: the request function, the regional callback Lambda, the response function. The cookies it set. */
   async function signIn() {
     const start = await viewer(event(`https://${SHELL}/_edge/sign-in?next=/documents`));
     expect(start.statusCode).toBe(302);
@@ -129,17 +145,9 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     expect(onward.headers["x-erga-identity"]).toBeUndefined();
     const fromLambda = await lambda(
       {
-        Records: [
-          {
-            cf: {
-              request: {
-                method: "GET",
-                uri: onward.uri,
-                headers: { "x-erga-exchange": [{ value: onward.headers["x-erga-exchange"].value }] },
-              },
-            },
-          },
-        ],
+        rawPath: onward.uri,
+        requestContext: { http: { method: "GET" } },
+        headers: { "x-erga-exchange": onward.headers["x-erga-exchange"].value },
       },
       null,
       {
@@ -147,10 +155,10 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
         secret: async (name: string) => (name == "/erga/idp-secret" ? "idp-secret" : "wrong"),
       }
     );
-    expect(fromLambda.status).toBe("200");
+    expect(fromLambda.statusCode).toBe(200);
     const response = {
       statusCode: 200,
-      headers: { "x-erga-identity": { value: fromLambda.headers["x-erga-identity"][0].value } },
+      headers: { "x-erga-identity": { value: fromLambda.headers["x-erga-identity"] } },
       cookies: {},
     };
     const done = await fn.response({ ...event(`https://${SHELL}/_edge/callback?code=good&state=${state}`, { cookies }), response });
@@ -232,7 +240,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     expect(elsewhere.cookies).toEqual({});
   });
 
-  test("the Lambda holds no key and names nobody for a code the issuer refuses, or for another path", async () => {
+  test("the Lambda holds no key and names nobody for a code the issuer refuses, or for another path; the OAuth Lambda refuses calls without CloudFront's origin secret", async () => {
     const x = Buffer.from(
       JSON.stringify({
         do: "exchange",
@@ -245,21 +253,40 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     ).toString("base64url");
     const o = { fetch: issuer(), secret: async () => "idp-secret" };
     const refused = await lambda(
-      { Records: [{ cf: { request: { method: "GET", uri: "/_edge/callback", headers: { "x-erga-exchange": [{ value: x }] } } } }] },
+      { rawPath: "/_edge/callback", requestContext: { http: { method: "GET" } }, headers: { "x-erga-exchange": x } },
       null,
       o
     );
     expect(refused.headers["x-erga-identity"]).toBeUndefined();
     // (As a Worker's gate answers a sign-in that did not work: a 400.)
-    expect([refused.status, refused.body]).toEqual(["400", "Sign-in didn't work. Try again."]);
+    expect([refused.statusCode, refused.body]).toEqual([400, "Sign-in didn't work. Try again."]);
+    expect(refused.cookies).toEqual(["__Host-signin=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"]);
     const other = await lambda(
-      { Records: [{ cf: { request: { method: "GET", uri: "/documents", headers: { "x-erga-exchange": [{ value: x }] } } } }] },
+      { rawPath: "/documents", requestContext: { http: { method: "GET" } }, headers: { "x-erga-exchange": x } },
       null,
       o
     );
     expect(other.headers["x-erga-identity"]).toBeUndefined();
-    expect(other.status).toBe("404");
-    expect(await buildLambda({ shell: SHELL, region: "us-east-1", idp: {} })).not.toContain(KEY);
+    expect(other.statusCode).toBe(404);
+    // Callback Lambda rejects /oauth/token (built with oauth: false), and OAuth Lambda rejects missing/wrong x-erga-front.
+    expect((await lambda({ rawPath: "/oauth/token", requestContext: { http: { method: "POST" } }, headers: {} }, null, o)).statusCode).toBe(
+      404
+    );
+    expect(
+      (
+        await oauthLambda({ rawPath: "/oauth/token", requestContext: { http: { method: "POST" } }, headers: {} }, null, {
+          frontSecret: async () => FRONT_KEY,
+        })
+      ).statusCode
+    ).toBe(403);
+    expect(
+      (
+        await oauthLambda({ rawPath: "/oauth/token", requestContext: { http: { method: "POST" } }, headers: { [FRONT]: "wrong" } }, null, {
+          frontSecret: async () => FRONT_KEY,
+        })
+      ).statusCode
+    ).toBe(403);
+    expect(await buildLambda({ shell: SHELL, region: "us-west-2", idp: {} })).not.toContain(KEY);
   });
 
   test("a signed-in request goes on with the caller's header and without the gate's cookies; no proof gets a 401", async () => {
@@ -416,14 +443,14 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     }).toString();
     const answer = await posted("/oauth/token", form, { "content-type": "application/x-www-form-urlencoded" });
     expect(answer.asked).toBe(1);
-    expect(answer.status).toBe("200");
+    expect(answer.statusCode).toBe(200);
     // The function's answer goes back as it is: a page of any origin may read it (CORS), and no cache keeps it.
     expect(answer.headers).toEqual({
-      "cache-control": [{ value: "no-store" }],
-      "content-type": [{ value: "application/json" }],
-      "referrer-policy": [{ value: "no-referrer" }],
-      "x-content-type-options": [{ value: "nosniff" }],
-      "access-control-allow-origin": [{ value: "*" }],
+      "cache-control": "no-store",
+      "content-type": "application/json",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+      "access-control-allow-origin": "*",
     });
     const tokens = JSON.parse(answer.body!);
     const mcp = await viewer(
@@ -477,7 +504,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     for (const body of [undefined, "", " "])
       for (const lost of [false, true]) {
         const answer = await posted("/oauth/token", body, form, lost);
-        expect([answer.status, JSON.parse(answer.body!), answer.asked]).toEqual(["400", { error: "unsupported_grant_type" }, 1]);
+        expect([answer.statusCode, JSON.parse(answer.body!), answer.asked]).toEqual([400, { error: "unsupported_grant_type" }, 1]);
       }
   });
 
@@ -485,7 +512,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     const client = { client_name: "Claude Code (erga) é", redirect_uris: ["http://localhost:51234/callback"] };
     for (const body of [JSON.stringify(client), JSON.stringify(client, null, 2), `${JSON.stringify(client)}\r\n`]) {
       const answer = await posted("/oauth/register", body, { "content-type": "application/json" });
-      expect(answer.status).toBe("201");
+      expect(answer.statusCode).toBe(201);
       expect(JSON.parse(answer.body!)).toMatchObject({ client_name: client.client_name, redirect_uris: client.redirect_uris });
     }
   });
@@ -495,22 +522,22 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     const json = { "content-type": "application/json" };
     const none = async (path: string, body: string, headers: Record<string, string>) => {
       const answer = await posted(path, body, headers);
-      return [answer.status, JSON.parse(answer.body!).error];
+      return [answer.statusCode, JSON.parse(answer.body!).error];
     };
     expect(await none("/oauth/register", JSON.stringify(client), { "content-type": "text/plain" })).toEqual([
-      "400",
+      400,
       "invalid_client_metadata",
     ]);
-    expect(await none("/oauth/register", JSON.stringify(client), {})).toEqual(["400", "invalid_client_metadata"]);
+    expect(await none("/oauth/register", JSON.stringify(client), {})).toEqual([400, "invalid_client_metadata"]);
     expect(await none("/oauth/register", JSON.stringify({ ...client, more: "x".repeat(9000) }), json)).toEqual([
-      "400",
+      400,
       "invalid_client_metadata",
     ]);
     const refresh = "grant_type=refresh_token&refresh_token=r.x.y&client_id=claude-code";
-    expect(await none("/oauth/token", refresh, { "content-type": "text/plain" })).toEqual(["400", "unsupported_grant_type"]);
+    expect(await none("/oauth/token", refresh, { "content-type": "text/plain" })).toEqual([400, "unsupported_grant_type"]);
     expect(
       await none("/oauth/token", `${refresh}&more=${"x".repeat(9000)}`, { "content-type": "application/x-www-form-urlencoded" })
-    ).toEqual(["400", "unsupported_grant_type"]);
+    ).toEqual([400, "unsupported_grant_type"]);
     // A client's own header under the form's name, with a pass of its own making or with none: the function reads
     // neither, and sends the request on for its body without them.
     for (const pass of [
@@ -527,9 +554,9 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
       expect(answer.asked).toBe(1);
       expect(answer.first.headers["x-erga-form"]).toBeUndefined();
       expect(answer.first.headers["x-erga-exchange"].value).not.toBe(pass);
-      expect([answer.status, JSON.parse(answer.body!).error]).toEqual(["400", "invalid_client_metadata"]);
+      expect([answer.statusCode, JSON.parse(answer.body!).error]).toEqual([400, "invalid_client_metadata"]);
       const plain = await posted("/oauth/register", "", { ...own, "x-erga-form": JSON.stringify(client) });
-      expect([plain.asked, plain.status]).toEqual([1, "400"]);
+      expect([plain.asked, plain.statusCode]).toEqual([1, 400]);
     }
   });
 

@@ -41,17 +41,13 @@ export const BUGS: Bug[] = [
     id: "aws-agents-404",
     severity: "low",
     title:
-      "CloudFront answers 404 where the Worker goes on: the agents' paths on other hosts, unknown /.well-known/oauth- paths, and with the OAuth server off",
-    what: "CloudFront gives the paths /.well-known/oauth-*, /oauth/token and /oauth/register to the agents' function on every host, and that function answers 404 when agents() has no answer. The Worker goes on to the rest of the gate: a custom domain's site (200 as nobody), a document's host, the sign-in. 1,296 of 11,398 requests differ this way.",
+      "CloudFront answers 404 where the Worker goes on: the agents' paths on other hosts and unknown /.well-known/oauth- paths (when OAuth is on)",
+    what: "When OAuth is on, CloudFront gives the paths /.well-known/oauth-*, /oauth/token and /oauth/register to the agents' function on every host, and that function answers 404 when agents() has no answer. The Worker goes on to the rest of the gate: a custom domain's site (200 as nobody), a document's host, the sign-in.",
     repro: "On CloudFront: GET https://<custom domain>/.well-known/oauth-protected-resource: 404; the Worker: 200 as nobody.",
     where: "gate/mounts/aws/cloudfront.ts:146-148 (the function's own 404, which its comment calls intended); gate/core.ts PATTERNS",
     fix: "When agents() gives null, let the function fall through to pass() as the Worker's gate() does.",
     found: { "neon-1": "F5", "neon-2": "CF-8", "neon-3": "CF5", "neon-4": "F8" },
-    by: [
-      "parity:mounts~the agents' addresses on a host that is not the shell",
-      "parity:mounts~an unknown /.well-known/oauth- path",
-      "parity:mounts~no OAuth server",
-    ],
+    by: ["parity:mounts~the agents' addresses on a host that is not the shell", "parity:mounts~an unknown /.well-known/oauth- path"],
     accepted:
       "Accepted on 4 December 2026 (AWS only: a published site or a document can serve no file at those three paths). The fix does not fit: with the rest of the gate in it, the agents' function is 14,152 bytes of CloudFront's 10,240. gate/core.ts says so at PATTERNS.",
   },

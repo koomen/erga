@@ -676,13 +676,14 @@ async function remove(host: string, yes: boolean) {
     // The deployer first: its role names the machine and the bucket of the stack that goes.
     if (await (await import("../hosts/aws/deployer")).removeDeployer(aws, name, (line) => say(`  ${line}`)))
       pass(`stack ${name}-deployer deleted`);
-    // Trap: with the gate in front, CloudFront keeps copies of the Lambda@Edge function for a time after its
-    // distributions are gone, and refuses to delete the function until then. The us-east-1 stack is tried again each
-    // two minutes, for half an hour; after that the secrets go all the same, and the command says what is left.
+    const edgeWhere = { ...where, region: CERT_REGION };
+    const edgeAws = awsCli(edgeWhere);
+    // Only legacy Lambda@Edge stacks (which export EdgeVersion) need replica-drain retries on us-east-1 stack deletion.
+    const legacyEdge = !!(await stackState(edgeAws, `${name}-certs`)).outputs.EdgeVersion;
     let left = "";
     for (const [w, s, tries] of [
       [where, name, 1],
-      [{ ...where, region: CERT_REGION }, `${name}-certs`, entry.aws.gate ? 15 : 1],
+      [edgeWhere, `${name}-certs`, legacyEdge ? 15 : 1],
     ] as const) {
       const cli = awsCli(w);
       for (let i = 0; i < tries && (await stackState(cli, s)).status; i++) {
@@ -700,11 +701,13 @@ async function remove(host: string, yes: boolean) {
         ?.Parameters ?? [];
     for (const p of params) await aws("ssm", "delete-parameter", "--name", p.Name);
     if (params.length) pass(`${params.length} secrets deleted from Parameter Store`);
-    if (entry.aws.gate)
-      await awsCli({ ...where, region: CERT_REGION })("ssm", "delete-parameter", "--name", idpSecretParam(name)).then(
+    if (entry.aws.gate) {
+      await aws("ssm", "delete-parameter", "--name", idpSecretParam(name)).then(
         () => pass("the sign-in's client secret deleted from Parameter Store"),
         () => {}
       );
+      if (where.region != CERT_REGION) await edgeAws("ssm", "delete-parameter", "--name", idpSecretParam(name)).catch(() => {});
+    }
     if (left) say(`NOTE  The stack ${left} is still there. Run the command again later: it deletes what is left.`);
     if (bucket)
       say(

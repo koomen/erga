@@ -3,9 +3,9 @@
 // the machine. Nothing is changed at run time: no template is edited, and the machine gets no program but setup's.
 // Three units:
 //
-//   5       SSO: the gate in front, on CloudFront (four Functions, their KeyValueStore, Lambda@Edge), with celld in a
-//           private subnet behind a VPC origin. The organization's sign-in is the suite's test issuer (idp.ts, a
-//           Worker on workers.dev), found by its discovery document as setup finds a real one
+//   5       SSO: the gate in front, on CloudFront (CloudFront Functions, their KeyValueStore, regional Lambda Function
+//           URLs), with celld in a private subnet behind a VPC origin. The organization's sign-in is the suite's test
+//           issuer (idp.ts, a Worker on workers.dev), found by its discovery document as setup finds a real one
 //   6       OAuth: no gate in front; the gate runs inside Erga, on celld
 //   celld   the same deploy as 6, with one journey
 //
@@ -368,8 +368,11 @@ export async function removeOnAws(unit: AwsUnit): Promise<void> {
   if (await removeDeployer(aws, stack, log)) log(`the deployer's stack ${stack}-deployer is gone`);
   rmSync(join(suiteDir(), "deploys-aws"), { recursive: true, force: true });
   // (The web ACL goes after the distributions that name it.)
+  const legacyEdge = !!(await stackState(edge, `${stack}-certs`)).outputs.EdgeVersion;
   const gone =
-    (await deleteStack(aws, stack)) && (await deleteStack(edge, `${stack}-certs`, 15)) && (await deleteStack(edge, onlyHereStack(stack)));
+    (await deleteStack(aws, stack)) &&
+    (await deleteStack(edge, `${stack}-certs`, legacyEdge ? 15 : 1)) &&
+    (await deleteStack(edge, onlyHereStack(stack)));
   if (gone) log(`the stacks ${stack}, ${stack}-certs and ${onlyHereStack(stack)} are gone`);
   // The run's file stays while the bucket does: it alone names the bucket when the stack is gone.
   const kept =
@@ -382,7 +385,9 @@ export async function removeOnAws(unit: AwsUnit): Promise<void> {
   for (const [cli, name] of [
     ...params.map((p) => [aws, p.Name] as const),
     [aws, liveParam(stack)] as const,
-    ...(unit == "5" ? [[edge, idpSecretParam(stack)] as const] : []),
+    ...(unit == "5"
+      ? [[aws, idpSecretParam(stack)] as const, ...(REGION != CERT_REGION ? [[edge, idpSecretParam(stack)] as const] : [])]
+      : []),
   ])
     await cli("ssm", "delete-parameter", "--name", name).then(
       () => log(`the parameter ${name} is gone`),

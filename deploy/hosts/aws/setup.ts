@@ -2,12 +2,13 @@
 //
 //   1. What setup observes: the AWS CLI's profiles and login, the account's Route 53 zones, the stack, and the server.
 //   2. The plan: the templates into .erga/aws/, from the answers (the review shows their resources).
-//   3. The build: AWS's change sets, applied (the certificates first, in us-east-1); the entry from the stack's
-//      outputs; the secrets into Parameter Store (encrypted with the stack's key); the programs into the bucket and
-//      onto the machine (`prepareMachine`); then `bun erga deploy`'s code, with the first rows. With the
-//      organization's sign-in, the gate is in front (deploy/hosts/aws/gate.ts): the sign-in's endpoints come from its
-//      issuer, its client's secret is in Parameter Store in us-east-1 (the page that setup opens puts it there:
-//      deploy/own/browser.ts), and the gate's edge key goes into its store after the stack.
+//   3. The build: AWS's change sets, applied (us-east-1 certificates/functions first on create, or main first when
+//      retiring outputs from us-east-1); the entry from the stack's outputs; the secrets into Parameter Store
+//      (encrypted with the stack's key); the programs into the bucket and onto the machine (`prepareMachine`); then
+//      `bun erga deploy`'s code, with the first rows. With the organization's sign-in, the gate is in front
+//      (deploy/hosts/aws/gate.ts): the sign-in's endpoints come from its issuer, its client's secret is in Parameter
+//      Store in the instance's region (the page that setup opens puts it there: deploy/own/browser.ts), and the gate's
+//      edge key goes into its store after the us-east-1 stack.
 
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,6 +31,7 @@ import {
   cloudFrontPrefixList,
   type Planned,
   planStack,
+  stackMigrationOrder,
   stackState,
   templatePath,
   writeTemplates,
@@ -99,7 +101,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
             stack,
             domains,
             { ...(await discoverOidc(a.issuer, net)), clientId: a.client },
-            CERT_REGION,
+            whereOf(a).region,
             Number(a.signInDays) || undefined
           ),
         }
@@ -200,31 +202,33 @@ function resourcesOf(file: string): string[] {
   }
 }
 
-/** The AWS CLI where the gate's Lambda@Edge function reads the sign-in's client secret: us-east-1 (template.ts, idpSecretParam). */
+/** The AWS CLI for us-east-1 (ACM certificates, CloudFront Functions and KeyValueStore). */
 const edgeCli = (a: Answers) => awsCli({ ...whereOf(a), region: CERT_REGION });
 
-/** Whether Parameter Store has the sign-in's client secret (its description only: never its value). */
-const idpSecretThere = (a: Answers) =>
-  edgeCli(a)<{ Parameters: unknown[] }>(
-    "ssm",
-    "describe-parameters",
-    "--parameter-filters",
-    `Key=Name,Values=${idpSecretParam(stackOf(a))}`
-  ).then(
+/** Whether Parameter Store in `cli`'s region has the sign-in's client secret (its description only: never its value). */
+const hasIdpSecretIn = (cli: Aws, stack: string) =>
+  cli<{ Parameters: unknown[] }>("ssm", "describe-parameters", "--parameter-filters", `Key=Name,Values=${idpSecretParam(stack)}`).then(
     (r) => r.Parameters.length > 0,
     () => false
   );
 
+/** Whether Parameter Store has the sign-in's client secret (in the instance's region, or in us-east-1 for a pre-migration stack). */
+const idpSecretThere = async (a: Answers) => {
+  const stack = stackOf(a);
+  if (await hasIdpSecretIn(awsCli(whereOf(a)), stack)) return true;
+  return whereOf(a).region != CERT_REGION && hasIdpSecretIn(edgeCli(a), stack);
+};
+
 /**
- * The client secret of the organization's sign-in, from setup's page into Parameter Store (a SecureString), where the
- * gate's Lambda@Edge function reads it by its name. It goes through a file of this user's only, never a command line,
- * and the file goes at once.
+ * The client secret of the organization's sign-in, from setup's page into Parameter Store (a SecureString) in the
+ * instance's own region, where the gate's regional callback Lambda reads it by its name. It goes through a file of
+ * this user's only, never a command line, and the file goes at once.
  */
 export async function putOidcSecret(a: Answers, value: string, dir = DIR) {
   const file = join(dir, `oidc-${process.pid}.tmp`);
   writeFileSync(file, value, { mode: 0o600 });
   try {
-    await edgeCli(a)(
+    await awsCli(whereOf(a))(
       "ssm",
       "put-parameter",
       "--name",
@@ -246,47 +250,109 @@ export async function putOidcSecret(a: Answers, value: string, dir = DIR) {
 export const writePlan = async (dir: string, a: Answers) => writeTemplates(dir, await shapeOf(a));
 
 /**
- * The stacks, after the user's yes: each change set, shown in the log and applied. The us-east-1 stack comes first
- * (the main one takes its certificates' ARNs, and with the gate in front its functions' and its Lambda's). With the
- * gate, its edge key goes into its store between the two: before a distribution runs a function that reads it. The
+ * The stacks, after the user's yes: each change set, shown in the log and applied. On create or additive updates the
+ * us-east-1 stack comes first (the main one takes its certificates' ARNs, and with the gate in front its functions'
+ * ARNs). When migrating an existing stack and retiring us-east-1 outputs (such as EdgeVersion or GateAgents), the main
+ * stack updates first so CloudFront releases those references before us-east-1 deletes them, and rollback of the main
+ * stack leaves us-east-1 untouched. With the gate, its edge key goes into its store before the main stack runs. The
  * result: the main stack's outputs. `vet` sees each change set before AWS applies it, and throws to stop there.
  */
 export async function applyStacks(dir: string, a: Answers, log: (l: string) => void, vet: (plan: Planned) => void = () => {}) {
   const stack = stackOf(a);
   const where = whereOf(a);
-  const params: Record<string, string> = {};
-  if (sso(a) && !(await idpSecretThere(a)))
-    throw new Error(
-      `The sign-in's client secret isn't in Parameter Store (${CERT_REGION}) as ${idpSecretParam(stack)}: setup's page puts it there.`
-    );
-  const apply = async (w: Where, name: string, file: string, title: string) => {
+  const edgeWhere: Where = { ...where, region: CERT_REGION };
+  const mainAws = awsCli(where);
+  const edgeAws = awsCli(edgeWhere);
+  if (sso(a)) {
+    const inRegion = await hasIdpSecretIn(mainAws, stack);
+    if (!inRegion) {
+      // Migrating an existing stack from Lambda@Edge (us-east-1 secret) to regional Lambda: copy the secret into the
+      // instance's region first and keep the us-east-1 copy until the old Lambda@Edge is gone, so rollback stays live.
+      if (where.region != CERT_REGION && (await hasIdpSecretIn(edgeAws, stack))) {
+        const got = await edgeAws<{ Parameter: { Value: string } }>(
+          "ssm",
+          "get-parameter",
+          "--name",
+          idpSecretParam(stack),
+          "--with-decryption"
+        );
+        await putOidcSecret(a, got.Parameter.Value, dir);
+        log(`Copied the sign-in's client secret from ${CERT_REGION} to ${where.region}.`);
+      } else {
+        throw new Error(
+          `The sign-in's client secret isn't in Parameter Store (${where.region}) as ${idpSecretParam(stack)}: setup's page puts it there.`
+        );
+      }
+    }
+  }
+  const certsFile = templatePath(dir, stack, true);
+  const mainFile = templatePath(dir, stack);
+  const certsDoc = JSON.parse(readFileSync(certsFile, "utf8")) as { Outputs?: Record<string, unknown> };
+  const mainDoc = JSON.parse(readFileSync(mainFile, "utf8")) as { Parameters?: Record<string, unknown> };
+  const certParamKeys = new Set<string>(["AppCertificate", "PagesCertificate", ...Object.values(GATE_FUNCTIONS)]);
+  const wantedCertOutputs = Object.keys(certsDoc.Outputs ?? {});
+  const neededParams = Object.keys(mainDoc.Parameters ?? {}).filter((k) => certParamKeys.has(k));
+
+  const [existingCerts, existingMain] = await Promise.all([stackState(edgeAws, `${stack}-certs`), stackState(mainAws, stack)]);
+  const migration = stackMigrationOrder({
+    mainExists: !!existingMain.status && existingMain.status != "REVIEW_IN_PROGRESS",
+    existingCertOutputs: existingCerts.outputs,
+    wantedCertOutputs,
+    neededParams,
+  });
+
+  const apply = async (w: Where, name: string, file: string, title: string, p: Record<string, string> = {}) => {
     log(`${title}...`);
-    const plan = await planStack(w, name, file, params);
+    const plan = await planStack(w, name, file, p);
     for (const l of changeLines(plan)) log(`  ${l}`);
     vet(plan);
     const st = await applyStack(plan, log);
     log(`${title}: done`);
     return st;
   };
-  const edge = await apply(
-    { ...where, region: CERT_REGION },
-    `${stack}-certs`,
-    templatePath(dir, stack, true),
-    sso(a) ? "The certificates, validated by DNS, and the gate's code" : "The certificates, validated by DNS"
-  );
-  for (const name of ["AppCertificate", "PagesCertificate", ...(sso(a) ? ["EdgeVersion", ...Object.values(GATE_FUNCTIONS)] : [])]) {
-    if (!edge.outputs[name]) throw new Error(`The stack ${stack}-certs has no output ${name}.`);
-    params[name] = edge.outputs[name];
-  }
-  if (sso(a))
+  const paramsFrom = (outputs: Record<string, string>) => {
+    const p: Record<string, string> = {};
+    for (const name of neededParams) {
+      if (!outputs[name]) throw new Error(`The stack ${stack}-certs has no output ${name}.`);
+      p[name] = outputs[name];
+    }
+    return p;
+  };
+  const certsTitle = sso(a) ? "The certificates, validated by DNS, and the gate's code" : "The certificates, validated by DNS";
+  const mainTitle = "The stack: network, machine, bucket and addresses";
+  const ensureEdgeKey = async (store: string | undefined) => {
+    if (!sso(a)) return;
+    if (!store) throw new Error(`The stack ${stack}-certs has no output Store.`);
     log(
-      (await putEdgeKey(edgeCli(a), edge.outputs.Store))
+      (await putEdgeKey(edgeAws, store))
         ? "The gate's edge key is in its store: a new one."
         : "The gate's edge key is in its store already."
     );
-  const outputs = (await apply(where, stack, templatePath(dir, stack), "The stack: network, machine, bucket and addresses")).outputs;
+  };
+
+  let outputs: Record<string, string>;
+  if (migration.order == "main-first") {
+    log(`Migrating ${stack}: updating the main stack before ${stack}-certs so CloudFront detaches ${migration.retired.join(", ")} first.`);
+    await ensureEdgeKey(existingCerts.outputs.Store);
+    outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(existingCerts.outputs))).outputs;
+    try {
+      await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
+    } catch (e) {
+      if (migration.retired.includes("EdgeVersion") && /replicated function/i.test((e as Error).message))
+        throw new Error(
+          `${stack} is now on the regional Lambda, but CloudFront is still draining old Lambda@Edge replicas in ${CERT_REGION}. Wait ~20 minutes and run setup again to finish cleaning up ${stack}-certs. (${(e as Error).message})`
+        );
+      throw e;
+    }
+    if (sso(a) && migration.retired.includes("EdgeVersion") && where.region != CERT_REGION)
+      await edgeAws("ssm", "delete-parameter", "--name", idpSecretParam(stack)).catch(() => {});
+  } else {
+    const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
+    await ensureEdgeKey(edge.outputs.Store);
+    outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(edge.outputs))).outputs;
+  }
   // Which gate the stacks have now: the deployer in the cloud deploys only a release with this gate (deploy/hosts/aws/gate.ts).
-  if (sso(a)) await putGateHash(awsCli(where), stack);
+  if (sso(a)) await putGateHash(mainAws, stack);
   return outputs;
 }
 

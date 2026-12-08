@@ -9,7 +9,7 @@ import { liveOnAws } from "../../../deploy/hosts/aws/deploy";
 import { gateCode, gateSettings, INLINE_MAX, putEdgeKey } from "../../../deploy/hosts/aws/gate";
 import { deployScript, factsScript, healthScript, provisionScript, putObject, sqlScript } from "../../../deploy/hosts/aws/machine";
 import { ADMIN_SQL, adminIn, awsEntry, discoverOidc, firstSql } from "../../../deploy/hosts/aws/setup";
-import { changeSetKind, writeTemplates } from "../../../deploy/hosts/aws/stack";
+import { changeSetKind, stackMigrationOrder, writeTemplates } from "../../../deploy/hosts/aws/stack";
 import {
   type AwsShape,
   certificatesTemplate,
@@ -135,64 +135,130 @@ const oidc = {
   clientId: "client-1",
 };
 const domains = { app: "erga.example.com", appZone: "Z1", pages: "example-pages.com", pagesZone: "Z2" };
-const code: GateCode = { functions: { edge: "E()", agents: "A()", request: "R()", response: "S()" }, lambda: "exports.handler=h;" };
+const code: GateCode = {
+  functions: { edge: "E()", agents: "A()", request: "R()", response: "S()" },
+  lambda: "exports.handler=h;",
+  oauthLambda: "exports.handler=o;",
+};
+const codeNoOauth: GateCode = {
+  functions: { edge: "E()", request: "R()", response: "S()" },
+  lambda: "exports.handler=h;",
+};
 const gated: AwsShape = {
   stack: "erga-example-com",
   egress: { kind: "nat-instance" },
   domains,
   edge: { kind: "gate", prefixList: "pl-82a045eb", code },
 };
+const gatedNoOauth: AwsShape = {
+  ...gated,
+  edge: { kind: "gate", prefixList: "pl-82a045eb", code: codeNoOauth },
+};
 type Behavior = {
   PathPattern?: string;
+  TargetOriginId: string;
   CachePolicyId: unknown;
+  OriginRequestPolicyId: unknown;
   FunctionAssociations: { EventType: string; FunctionARN: { Ref: string } }[];
-  LambdaFunctionAssociations?: { EventType: string; LambdaFunctionARN: unknown; IncludeBody: boolean }[];
+  LambdaFunctionAssociations?: unknown[];
 };
-/** A distribution's behaviors by path ("*": the default), each with its viewer-request function and whether the Lambda is its origin request. */
+/** A distribution's behaviors by path ("*": the default), each with its viewer-request/response functions and target origin. */
 const behaviorsOf = (d: { Properties: Record<string, any> }) =>
   Object.fromEntries(
     [d.Properties.DistributionConfig.DefaultCacheBehavior, ...(d.Properties.DistributionConfig.CacheBehaviors ?? [])].map((b: Behavior) => [
       b.PathPattern ?? "*",
       {
+        target: b.TargetOriginId,
         request: b.FunctionAssociations.find((f) => f.EventType == "viewer-request")!.FunctionARN.Ref,
         response: b.FunctionAssociations.find((f) => f.EventType == "viewer-response")?.FunctionARN.Ref,
-        lambda: b.LambdaFunctionAssociations?.map((l) => `${l.EventType}${l.IncludeBody ? " with the body" : ""}`).join() ?? null,
       },
     ])
   );
 
-test("the gate in front: its four functions on both distributions, and the key that only CloudFront and the machine know", () => {
+test("the gate in front: separate CloudFront Functions, regional Lambda Function URLs with OAC, and no Lambda@Edge or dummy S3 bucket", () => {
   const r = resources(gated);
   // The machine is as private as without the gate: CloudFront's prefix list only, a VPC origin, no public address.
   expect(r.Firewall.Properties.SecurityGroupIngress).toEqual([
     { IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, SourcePrefixListId: "pl-82a045eb", Description: "CloudFront" },
   ]);
   expect(r.Machine.Properties.SubnetId).toEqual({ Ref: "PrivateSubnet" });
-  // The gate's code is the us-east-1 stack's: this stack has none of it, and takes each function's ARN as a parameter.
+  // No CloudFront Functions or KeyValueStore in the main stack, and no dummy S3 bucket or Lambda@Edge associations.
   expect(Object.values(r).filter((x) => x.Type == "AWS::CloudFront::Function" || x.Type == "AWS::CloudFront::KeyValueStore")).toEqual([]);
+  expect(r.GateOrigin).toBeUndefined();
   expect(JSON.stringify(stackTemplate(gated))).not.toContain("E()");
-  // The app's distribution: each part of the gate on its own paths; the Lambda only where the gate needs the network
-  // (the callback) or a body (the token endpoint). The response function is on every behavior: it signs, and it
-  // removes Erga's headers to the gate.
+  // The app's distribution: separate CloudFront Functions per behavior; regional Lambda Function URLs for callback (OAC) and OAuth.
   expect(behaviorsOf(r.AppDistribution)).toEqual({
-    "*": { request: "GateRequest", response: "GateResponse", lambda: null },
-    "/_edge/*": { request: "GateEdge", response: "GateResponse", lambda: "origin-request" },
-    "/oauth/token": { request: "GateAgents", response: "GateResponse", lambda: "origin-request with the body" },
-    "/oauth/register": { request: "GateAgents", response: "GateResponse", lambda: "origin-request with the body" },
-    "/.well-known/oauth-*": { request: "GateAgents", response: "GateResponse", lambda: null },
+    "*": { target: "machine", request: "GateRequest", response: "GateResponse" },
+    "/_edge/*": { target: "gate", request: "GateEdge", response: "GateResponse" },
+    "/oauth/token": { target: "gate-oauth", request: "GateAgents", response: "GateResponse" },
+    "/oauth/register": { target: "gate-oauth", request: "GateAgents", response: "GateResponse" },
+    "/.well-known/oauth-*": { target: "machine", request: "GateAgents", response: "GateResponse" },
   });
-  // The pages' distribution (each document's host, and the accept host): no callback and no token endpoint there.
+  // The pages' distribution: no callback or OAuth origin there.
   expect(behaviorsOf(r.PagesDistribution)).toEqual({
-    "*": { request: "GateRequest", response: "GateResponse", lambda: null },
-    "/_edge/*": { request: "GateEdge", response: "GateResponse", lambda: null },
+    "*": { target: "machine", request: "GateRequest", response: "GateResponse" },
+    "/_edge/*": { target: "machine", request: "GateEdge", response: "GateResponse" },
   });
-  // No cache keeps one of the gate's own answers; Erga's answers are the origin's to decide, as without the gate.
+  // No cache keeps one of the gate's own answers, and no behavior uses Lambda@Edge.
   const app = r.AppDistribution.Properties.DistributionConfig;
   expect(app.CacheBehaviors.map((b: Behavior) => b.CachePolicyId)).toEqual(Array(4).fill("4135ea2d-6df8-44a3-9df3-4b5a84be39ad"));
   expect(app.DefaultCacheBehavior.CachePolicyId).toEqual({ Ref: "CachePolicy" });
-  expect(app.CacheBehaviors[0].LambdaFunctionAssociations[0].LambdaFunctionARN).toEqual({ Ref: "EdgeVersion" });
-  // The key that proves the gate to Erga: AWS makes it; both distributions send it with each request to the machine,
-  // read by CloudFormation from the secret (a reference: no value in the template); the machine's role reads it.
+  for (const b of [app.DefaultCacheBehavior, ...app.CacheBehaviors] as Behavior[]) expect(b.LambdaFunctionAssociations).toBeUndefined();
+  // Regional callback Lambda Function URL with CloudFront OAC (AuthType AWS_IAM) scoped to AppDistribution.
+  const gateOrigin = app.Origins.find((o: any) => o.Id == "gate");
+  expect(gateOrigin.OriginAccessControlId).toEqual({ "Fn::GetAtt": ["GateLambdaOac", "Id"] });
+  expect(gateOrigin.OriginCustomHeaders).toBeUndefined();
+  expect(r.GateLambdaOac.Properties.OriginAccessControlConfig).toEqual({
+    Name: "erga-example-com-lambda",
+    OriginAccessControlOriginType: "lambda",
+    SigningBehavior: "always",
+    SigningProtocol: "sigv4",
+  });
+  expect(r.GateLambda.Properties).toMatchObject({
+    Runtime: "nodejs22.x",
+    Architectures: ["arm64"],
+    Handler: "index.handler",
+    Code: { ZipFile: code.lambda },
+  });
+  expect(r.GateLambdaUrl.Properties).toEqual({ TargetFunctionArn: { "Fn::GetAtt": ["GateLambda", "Arn"] }, AuthType: "AWS_IAM" });
+  expect(r.GateLambdaRole.Properties.AssumeRolePolicyDocument.Statement[0].Principal.Service).toBe("lambda.amazonaws.com");
+  expect(r.GateLambdaRole.Properties.Policies[0].PolicyDocument.Statement).toEqual([
+    {
+      Effect: "Allow",
+      Action: "ssm:GetParameter",
+      Resource: {
+        "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/erga-gate/erga-example-com/idp-secret",
+      },
+    },
+  ]);
+  expect(r.GateLambdaUrlPermission.Properties).toMatchObject({
+    Action: "lambda:InvokeFunctionUrl",
+    Principal: "cloudfront.amazonaws.com",
+    SourceArn: { "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${AppDistribution}" },
+  });
+  expect(r.GateLambdaInvokePermission.Properties).toMatchObject({
+    Action: "lambda:InvokeFunction",
+    Principal: "cloudfront.amazonaws.com",
+    InvokedViaFunctionUrl: true,
+    SourceArn: { "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${AppDistribution}" },
+  });
+  // Regional OAuth Lambda (only when OAuth is on): no SSM access, verifies x-erga-front against GateKey.
+  const oauthOrigin = app.Origins.find((o: any) => o.Id == "gate-oauth");
+  expect(oauthOrigin.OriginCustomHeaders).toEqual([
+    { HeaderName: "x-erga-front", HeaderValue: { "Fn::Sub": "{{resolve:secretsmanager:${GateKey}:SecretString}}" } },
+  ]);
+  expect(r.GateOauthLambda.Properties).toMatchObject({
+    Runtime: "nodejs22.x",
+    Architectures: ["arm64"],
+    Environment: { Variables: { ERGA_FRONT_SECRET: { Ref: "GateKey" } } },
+    Code: { ZipFile: code.oauthLambda },
+  });
+  expect(r.GateOauthRole.Properties.Policies[0].PolicyDocument.Statement).toEqual([
+    { Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: { Ref: "GateKey" } },
+  ]);
+  expect(JSON.stringify(r.GateOauthRole)).not.toContain("ssm:");
+  expect(idpSecretParam("erga-example-com").startsWith(paramPath("erga-example-com"))).toBe(false);
+  // The key that proves the gate to Erga: AWS makes it; both distributions send it with each request to the machine.
   expect(r.GateKey).toMatchObject({ Type: "AWS::SecretsManager::Secret", Properties: { GenerateSecretString: { PasswordLength: 64 } } });
   expect(r.GateKey.Properties.Name).toBeUndefined();
   for (const d of [r.AppDistribution, r.PagesDistribution]) {
@@ -204,23 +270,60 @@ test("the gate in front: its four functions on both distributions, and the key t
   }
   const role = r.Role.Properties.Policies[0].PolicyDocument.Statement;
   expect(role).toContainEqual({ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: { Ref: "GateKey" } });
-  // Without the gate: no such header, no such permission, no secret.
+  // Without the gate: no such header, no such permission, no secret, no gate Lambdas.
   const plain = resources({ ...gated, edge: { kind: "cloudfront", prefixList: "pl-82a045eb" } });
   expect(plain.AppDistribution.Properties.DistributionConfig.Origins[0].OriginCustomHeaders).toBeUndefined();
   expect(JSON.stringify(plain)).not.toContain("secretsmanager");
   expect(plain.GateKey).toBeUndefined();
-  // The stack takes the Lambda's version and the functions from the us-east-1 stack, and says where the machine finds the key.
+  expect(plain.GateLambda).toBeUndefined();
+  // The stack takes the certificates and CloudFront Functions from us-east-1 (no EdgeVersion parameter).
   const t = stackTemplate(gated) as { Parameters: Record<string, unknown>; Outputs: Record<string, unknown> };
   expect(Object.keys(t.Parameters)).toEqual(
-    expect.arrayContaining(["AppCertificate", "PagesCertificate", "EdgeVersion", "GateEdge", "GateAgents", "GateRequest", "GateResponse"])
+    expect.arrayContaining(["AppCertificate", "PagesCertificate", "GateEdge", "GateAgents", "GateRequest", "GateResponse"])
   );
+  expect(t.Parameters.EdgeVersion).toBeUndefined();
   expect(t.Outputs).toMatchObject({ GateKey: { Value: { Ref: "GateKey" } } });
   expect(t.Outputs.Store).toBeUndefined();
   // The gate's functions hold the app's host: no gate on CloudFront's own names.
   expect(() => stackTemplate({ ...gated, domains: null })).toThrow("needs domains");
 });
 
-test("the gate's code is in us-east-1's stack, with the certificates: the four functions and their key store, and the Lambda", () => {
+test("with OAuth off: no GateAgents function, no GateOauthLambda, and no /oauth/* or /.well-known/oauth-* behaviors", () => {
+  const r = resources(gatedNoOauth);
+  expect(behaviorsOf(r.AppDistribution)).toEqual({
+    "*": { target: "machine", request: "GateRequest", response: "GateResponse" },
+    "/_edge/*": { target: "gate", request: "GateEdge", response: "GateResponse" },
+  });
+  expect(r.AppDistribution.Properties.DistributionConfig.Origins.map((o: any) => o.Id)).toEqual(["machine", "gate"]);
+  expect(r.GateLambda).toBeDefined();
+  expect(r.GateOauthLambda).toBeUndefined();
+  expect(r.GateOauthRole).toBeUndefined();
+  expect(r.GateOauthUrl).toBeUndefined();
+  const mainParams = Object.keys((stackTemplate(gatedNoOauth) as { Parameters: Record<string, unknown> }).Parameters);
+  expect(mainParams).not.toContain("GateAgents");
+  const certs = certificatesTemplate("erga-example-com", domains, codeNoOauth) as {
+    Resources: Record<string, unknown>;
+    Outputs: Record<string, unknown>;
+  };
+  expect(Object.keys(certs.Resources).sort()).toEqual([
+    "AppCertificate",
+    "GateEdge",
+    "GateRequest",
+    "GateResponse",
+    "PagesCertificate",
+    "Store",
+  ]);
+  expect(Object.keys(certs.Outputs).sort()).toEqual([
+    "AppCertificate",
+    "GateEdge",
+    "GateRequest",
+    "GateResponse",
+    "PagesCertificate",
+    "Store",
+  ]);
+});
+
+test("the us-east-1 stack holds only certificates, CloudFront Functions and their KeyValueStore — zero Lambda@Edge resources", () => {
   const t = certificatesTemplate("erga-example-com", domains, code) as {
     Resources: Record<string, { Type: string; Properties: Record<string, any> }>;
     Outputs: Record<string, { Value: { Ref: string } }>;
@@ -244,42 +347,18 @@ test("the gate's code is in us-east-1's stack, with the certificates: the four f
   }
   expect(t.Resources.Store.Type).toBe("AWS::CloudFront::KeyValueStore");
   expect(t.Outputs.Store).toEqual({ Value: { "Fn::GetAtt": ["Store", "Arn"] } } as never);
-  expect(t.Resources.Edge.Properties).toMatchObject({ Runtime: "nodejs22.x", Handler: "index.handler", Code: { ZipFile: code.lambda } });
-  // Lambda@Edge has no environment: its settings are in its code.
-  expect(t.Resources.Edge.Properties.Environment).toBeUndefined();
-  expect(t.Resources.EdgeRole.Properties.AssumeRolePolicyDocument.Statement[0].Principal.Service).toEqual([
-    "lambda.amazonaws.com",
-    "edgelambda.amazonaws.com",
-  ]);
-  // It reads the sign-in's client secret, and nothing else. That parameter is not in the machine's folder.
-  expect(t.Resources.EdgeRole.Properties.Policies[0].PolicyDocument.Statement).toEqual([
-    {
-      Effect: "Allow",
-      Action: "ssm:GetParameter",
-      Resource: {
-        "Fn::Sub": "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/erga-gate/erga-example-com/idp-secret",
-      },
-    },
-  ]);
-  expect(idpSecretParam("erga-example-com").startsWith(paramPath("erga-example-com"))).toBe(false);
-  // A distribution names a version. Another build is another resource, so CloudFormation makes its version.
-  const version = t.Outputs.EdgeVersion.Value.Ref;
-  expect(t.Resources[version]).toEqual({
-    Type: "AWS::Lambda::Version",
-    DeletionPolicy: "Retain",
-    Properties: { FunctionName: { Ref: "Edge" } },
-  } as never);
-  const next = certificatesTemplate("erga-example-com", domains, { ...code, lambda: "exports.handler=other;" }) as typeof t;
-  expect(next.Outputs.EdgeVersion.Value.Ref).not.toBe(version);
+  // Zero Lambda or IAM resources in us-east-1.
+  expect(Object.values(t.Resources).filter((x) => x.Type.startsWith("AWS::Lambda::") || x.Type.startsWith("AWS::IAM::"))).toEqual([]);
+  expect(t.Outputs.EdgeVersion).toBeUndefined();
   // Without the gate: the certificates only.
   expect(Object.keys((certificatesTemplate("erga", domains) as typeof t).Resources)).toEqual(["AppCertificate", "PagesCertificate"]);
 });
 
-test("the gate's code is built for the instance: its hosts and its issuer in the functions, the secret's name in the Lambda, no secret's value", async () => {
-  const built = await gateCode("erga-example-com", domains, oidc, "us-east-1");
+test("the gate's code is built for the instance: functions under 10 KB, regional Lambdas under 4 KB, and OAuth optional", async () => {
+  const built = await gateCode("erga-example-com", domains, oidc, "us-west-2");
   for (const part of GATE_PARTS) {
     // Each one under CloudFront's 10 KB (gate/build.ts refuses a larger one), and a script: CloudFront calls `handler`.
-    expect(built.functions[part].length).toBeLessThan(10 * 1024);
+    expect(new TextEncoder().encode(built.functions[part]!).length).toBeLessThanOrEqual(10 * 1024);
     expect(built.functions[part]).toContain("function handler(");
     expect(built.functions[part]).toContain('shell:"erga.example.com"');
     expect(built.functions[part]).toContain('content:"example-pages.com"');
@@ -294,11 +373,16 @@ test("the gate's code is built for the instance: its hosts and its issuer in the
     oauth: true,
     hours: 30 * 24,
   });
+  expect(gateSettings(domains, oidc, 30, { oauth: false }).oauth).toBe(false);
+  // OAuth off builds only 3 CloudFront Functions and only the callback Lambda.
+  const noOauth = await gateCode("erga-example-com", domains, oidc, "us-west-2", 30, { oauth: false });
+  expect(Object.keys(noOauth.functions).sort()).toEqual(["edge", "request", "response"]);
+  expect(noOauth.oauthLambda).toBeUndefined();
+  expect(noOauth.lambda.length).toBeLessThanOrEqual(INLINE_MAX);
   // A sign-in lasts 30 days, or the days that the deploy says (--sign-in-days): in the code of the function that signs.
   expect(built.functions.response).toContain("hours:720");
   expect(gateSettings(domains, oidc, 7).hours).toBe(7 * 24);
-  // The issuer's own sign-out, where its document names one: the gate's to know, and only the function that sends a
-  // sign-out's tab there carries it.
+  // The issuer's own sign-out, where its document names one: only the response function carries it.
   const end = "https://sign-in.example.com/logout";
   expect(gateSettings(domains, { ...oidc, end }).idp).toEqual({
     sso: {
@@ -308,37 +392,107 @@ test("the gate's code is built for the instance: its hosts and its issuer in the
       end,
     },
   });
-  const ended = await gateCode("erga-example-com", domains, { ...oidc, end }, "us-east-1");
-  for (const part of GATE_PARTS) expect(ended.functions[part].includes(end)).toBe(part == "response");
-  expect((await gateCode("erga-example-com", domains, oidc, "us-east-1", 7)).functions.response).toContain("hours:168");
-  // The Lambda: a script that CloudFormation takes inline, with where the client's secret is, and the token endpoint.
+  const ended = await gateCode("erga-example-com", domains, { ...oidc, end }, "us-west-2");
+  for (const part of GATE_PARTS) expect(ended.functions[part]!.includes(end)).toBe(part == "response");
+  expect((await gateCode("erga-example-com", domains, oidc, "us-west-2", 7)).functions.response).toContain("hours:168");
+  // Regional Lambdas: each fits inline in CloudFormation, carries the instance's region (not us-east-1), and splits callback vs OAuth.
   expect(built.lambda.length).toBeLessThanOrEqual(INLINE_MAX);
   expect(built.lambda).toMatch(/exports\.handler=[\w$]+;$/);
   expect(built.lambda).toContain("/erga-gate/erga-example-com/idp-secret");
+  expect(built.lambda).toContain("us-west-2");
   expect(built.lambda).toContain(oidc.token);
-  // The us-east-1 stack written to disk carries the code, within the size that CloudFormation takes from a command.
+  expect(built.lambda).not.toContain("/oauth/register");
+  expect(built.oauthLambda!.length).toBeLessThanOrEqual(INLINE_MAX);
+  expect(built.oauthLambda).toMatch(/exports\.handler=[\w$]+;$/);
+  expect(built.oauthLambda).toContain("/oauth/register");
+  expect(built.oauthLambda).not.toContain("idp-secret");
+  // Both templates written to disk fit well under CloudFormation's 51,200-byte limit.
   const dir = mkdtempSync(join(tmpdir(), "erga-gate-"));
   try {
     const shape: AwsShape = { ...gated, edge: { kind: "gate", prefixList: "pl-1", code: built } };
     const [certs, main] = writeTemplates(dir, shape);
     const edge = JSON.parse(readFileSync(certs, "utf8"));
-    expect(edge.Resources.Edge.Properties.Code.ZipFile).toBe(built.lambda);
+    const stack = JSON.parse(readFileSync(main, "utf8"));
+    expect(stack.Resources.GateLambda.Properties.Code.ZipFile).toBe(built.lambda);
+    expect(stack.Resources.GateOauthLambda.Properties.Code.ZipFile).toBe(built.oauthLambda);
     expect(edge.Resources.GateRequest.Properties.FunctionCode).toBe(built.functions.request);
     for (const file of [certs, main]) expect(readFileSync(file).length).toBeLessThan(TEMPLATE_MAX);
-    // Four functions at CloudFront's own limit (10 KB each) still fit (here with no character that JSON escapes).
+    // Four functions at CloudFront's own limit (10 KB each) still fit in us-east-1, and two 4 KB Lambdas fit in main.
     const full = "x".repeat(10 * 1024);
-    const most = { functions: { edge: full, agents: full, request: full, response: full }, lambda: "y".repeat(INLINE_MAX) };
-    expect(readFileSync(writeTemplates(dir, { ...shape, edge: { kind: "gate", prefixList: "pl-1", code: most } })[0]).length).toBeLessThan(
-      TEMPLATE_MAX
-    );
+    const most: GateCode = {
+      functions: { edge: full, agents: full, request: full, response: full },
+      lambda: "y".repeat(INLINE_MAX),
+      oauthLambda: "z".repeat(INLINE_MAX),
+    };
+    const [maxCerts, maxMain] = writeTemplates(dir, { ...shape, edge: { kind: "gate", prefixList: "pl-1", code: most } });
+    expect(readFileSync(maxCerts).length).toBeLessThan(TEMPLATE_MAX);
+    expect(readFileSync(maxMain).length).toBeLessThan(TEMPLATE_MAX);
     // A template over the limit fails here, with its size: not at AWS.
-    const over = { ...most, lambda: "y".repeat(8000) };
+    const over: GateCode = { ...most, functions: { ...most.functions, edge: "x".repeat(25_000) } };
     expect(() => writeTemplates(dir, { ...shape, edge: { kind: "gate", prefixList: "pl-1", code: over } })).toThrow(
       "CloudFormation takes 51200"
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("stack migration update order detaches retired us-east-1 outputs from the main stack before deleting them", () => {
+  const baseOutputs = {
+    AppCertificate: "arn:cert:app",
+    PagesCertificate: "arn:cert:pages",
+    Store: "arn:kvs",
+    GateEdge: "arn:fn:edge",
+    GateRequest: "arn:fn:request",
+    GateResponse: "arn:fn:response",
+  };
+  const baseWanted = Object.keys(baseOutputs);
+  const baseParams = ["AppCertificate", "PagesCertificate", "GateEdge", "GateRequest", "GateResponse"];
+  // Fresh create: certs first.
+  expect(
+    stackMigrationOrder({
+      mainExists: false,
+      existingCertOutputs: {},
+      wantedCertOutputs: [...baseWanted, "GateAgents"],
+      neededParams: [...baseParams, "GateAgents"],
+    })
+  ).toEqual({ order: "certs-first", retired: [], added: [...baseParams, "GateAgents"] });
+  // Migrating from Lambda@Edge (retiring EdgeVersion) on an existing stack: main first, so rollback keeps EdgeVersion alive.
+  expect(
+    stackMigrationOrder({
+      mainExists: true,
+      existingCertOutputs: { ...baseOutputs, GateAgents: "arn:fn:agents", EdgeVersion: "arn:lambda:v1" },
+      wantedCertOutputs: [...baseWanted, "GateAgents"],
+      neededParams: [...baseParams, "GateAgents"],
+    })
+  ).toEqual({ order: "main-first", retired: ["EdgeVersion"], added: [] });
+  // Turning OAuth off (retiring GateAgents) on an existing stack: main first so CloudFront detaches GateAgents before deletion.
+  expect(
+    stackMigrationOrder({
+      mainExists: true,
+      existingCertOutputs: { ...baseOutputs, GateAgents: "arn:fn:agents" },
+      wantedCertOutputs: baseWanted,
+      neededParams: baseParams,
+    })
+  ).toEqual({ order: "main-first", retired: ["GateAgents"], added: [] });
+  // Turning OAuth on (adding GateAgents) on an existing stack: certs first so GateAgents exists before main references it.
+  expect(
+    stackMigrationOrder({
+      mainExists: true,
+      existingCertOutputs: baseOutputs,
+      wantedCertOutputs: [...baseWanted, "GateAgents"],
+      neededParams: [...baseParams, "GateAgents"],
+    })
+  ).toEqual({ order: "certs-first", retired: [], added: ["GateAgents"] });
+  // In-place function code update (same outputs): certs first.
+  expect(
+    stackMigrationOrder({
+      mainExists: true,
+      existingCertOutputs: { ...baseOutputs, GateAgents: "arn:fn:agents" },
+      wantedCertOutputs: [...baseWanted, "GateAgents"],
+      neededParams: [...baseParams, "GateAgents"],
+    })
+  ).toEqual({ order: "certs-first", retired: [], added: [] });
 });
 
 test("the gate's edge key goes into its store one time: a store that has one keeps it", async () => {
@@ -656,23 +810,18 @@ test("on the machine: a release's deploy facts for bun erga register, and setup'
   }
 });
 
-test("the gate in front: no behavior with the Lambda goes to the VPC origin, which CloudFront refuses", () => {
-  const r = resources(gated);
-  for (const d of [r.AppDistribution, r.PagesDistribution]) {
-    const c = d.Properties.DistributionConfig;
-    const vpc = new Set(c.Origins.filter((o: any) => o.VpcOriginConfig).map((o: any) => o.Id));
-    for (const b of [c.DefaultCacheBehavior, ...(c.CacheBehaviors ?? [])])
-      if (b.LambdaFunctionAssociations?.some((l: any) => l.EventType.startsWith("origin-"))) expect(vpc.has(b.TargetOriginId)).toBe(false);
-    // The other origin gets no key of the machine's.
-    for (const o of c.Origins.filter((o: any) => !o.VpcOriginConfig)) expect(o.OriginCustomHeaders).toBeUndefined();
-  }
-  expect(r.GateOrigin.Type).toBe("AWS::S3::Bucket");
-});
-
-test("the gate in front: a behavior with the Lambda passes it only the header it reads, never the all-viewer policy", () => {
+test("the gate in front: Lambda Function URL behaviors target Lambda origins (never VPC origins), and pass only x-erga-exchange", () => {
   const r = resources(gated);
   const c = r.AppDistribution.Properties.DistributionConfig;
-  for (const b of c.CacheBehaviors.filter((b: any) => b.LambdaFunctionAssociations))
+  const vpc = new Set(c.Origins.filter((o: any) => o.VpcOriginConfig).map((o: any) => o.Id));
+  const lambdaBehaviors = c.CacheBehaviors.filter((b: Behavior) => b.TargetOriginId == "gate" || b.TargetOriginId == "gate-oauth");
+  expect(lambdaBehaviors.map((b: Behavior) => b.PathPattern)).toEqual(["/_edge/*", "/oauth/token", "/oauth/register"]);
+  for (const b of lambdaBehaviors) {
+    expect(vpc.has(b.TargetOriginId)).toBe(false);
     expect(b.OriginRequestPolicyId).toEqual({ Ref: "GateOriginPolicy" });
+  }
   expect(r.GateOriginPolicy.Properties.OriginRequestPolicyConfig.HeadersConfig.Headers).toEqual(["x-erga-exchange"]);
+  // Callback Lambda uses OAC (no OriginCustomHeaders); OAuth Lambda gets x-erga-front only.
+  expect(c.Origins.find((o: any) => o.Id == "gate").OriginCustomHeaders).toBeUndefined();
+  expect(r.GateOrigin).toBeUndefined();
 });

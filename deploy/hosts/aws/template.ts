@@ -10,11 +10,12 @@
 //     machine as its VPC origin. With domains, a second stack in us-east-1 holds the ACM certificates, where CloudFront
 //     needs them (certificatesTemplate). One of two:
 //       cloudfront   nothing in front of Erga: the gate runs inside it (OAuth mode);
-//       gate         the gate in front, with the organization's OIDC sign-in (SSO: gate/mounts/aws/cloudfront.ts): its four
-//                    CloudFront Functions on each distribution, and the key that only the distributions and the
-//                    machine know (GATE_KEY: the origin's header). The gate's code is in the us-east-1 stack: the
-//                    four functions, their KeyValueStore (the edge key), and the Lambda@Edge function, which
-//                    CloudFront takes only from there. It needs domains: the functions hold the app's host;
+//       gate         the gate in front, with the organization's OIDC sign-in (SSO: gate/mounts/aws/cloudfront.ts):
+//                    separate CloudFront Functions per behavior (sign-in, request check, response signer, and OAuth
+//                    when enabled) with their KeyValueStore in the us-east-1 stack, and a regional Lambda Function URL
+//                    with Origin Access Control in the main stack (replacing Lambda@Edge and the dummy S3 origin), plus
+//                    the key that only the distributions and the machine know (GATE_KEY: the origin's header). It needs
+//                    domains: the functions hold the app's host;
 //   - with domains: the Route 53 records of the app's name and the pages' wildcard name.
 //
 // The structure follows the answers (the way out, the domains); the sizes and the machine image are the template's
@@ -48,24 +49,29 @@ export interface Oidc {
   clientId: string;
 }
 
-/** The gate's four CloudFront Functions, by the part of the gate each is (gate/build.ts). */
+/** The gate's CloudFront Functions, by the part of the gate each is (gate/build.ts). `agents` is only deployed when OAuth is on. */
 export const GATE_PARTS = ["edge", "agents", "request", "response"] as const;
+export type GatePart = (typeof GATE_PARTS)[number];
 /** Each one's name in the us-east-1 stack, and of the main stack's parameter that takes its ARN. */
 export const GATE_FUNCTIONS = { edge: "GateEdge", agents: "GateAgents", request: "GateRequest", response: "GateResponse" } as const;
 /**
  * CloudFormation's limit on a template that a command sends (--template-body). The gate's code is most of the
- * us-east-1 stack's template: four functions of 10 KB at most each. So that template is written with no indentation.
+ * us-east-1 stack's template: up to four functions of 10 KB at most each. So templates with gate code are written
+ * with no indentation.
  */
 export const TEMPLATE_MAX = 51_200;
 /**
- * The gate's code for one instance (deploy/hosts/aws/gate.ts builds it: the settings are in the code, since nothing at the
- * edge has environment variables): each CloudFront Function, and the Lambda@Edge function as CloudFormation takes it
- * inline.
+ * The gate's code for one instance (deploy/hosts/aws/gate.ts builds it: the settings are in the code, since CloudFront
+ * Functions have no environment variables): each CloudFront Function, the regional callback Lambda Function URL code,
+ * and (when OAuth is enabled) the regional OAuth Lambda Function URL code.
  */
 export interface GateCode {
-  functions: Record<(typeof GATE_PARTS)[number], string>;
+  functions: { edge: string; request: string; response: string; agents?: string };
   lambda: string;
+  oauthLambda?: string;
 }
+/** Which CloudFront Function parts are present in `code`. */
+export const gatePartsOf = (code: GateCode): GatePart[] => GATE_PARTS.filter((part) => code.functions[part] != null);
 
 /** The port celld answers on, on the machine. Only the edge reaches it. */
 export const CELLD_PORT = 8080;
@@ -77,9 +83,9 @@ export const paramPath = (stack: string) => `/erga/${stack}/`;
  */
 export const paramFolder = (stack: string) => paramPath(stack).slice(0, -1);
 /**
- * The parameter (Parameter Store, a SecureString, in us-east-1) that holds the secret of Erga's client at the
- * organization's sign-in: the user who has the secret stores it there (setup's page), and only the gate's
- * Lambda@Edge function reads it. It is never in a file, a template or a chat. Trap: it is not in the stack's folder
+ * The parameter (Parameter Store, a SecureString, in the instance's region) that holds the secret of Erga's client at
+ * the organization's sign-in: the user who has the secret stores it there (setup's page), and only the gate's regional
+ * callback Lambda reads it. It is never in a file, a template or a chat. Trap: it is not in the stack's folder
  * (paramFolder): the machine loads every parameter of that folder into the Worker's settings, and Erga never holds
  * this secret.
  */
@@ -246,44 +252,46 @@ const ALL_METHODS = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"]
 const functionArn = (name: string) => att(name, "FunctionMetadata.FunctionARN");
 
 /**
- * A behavior of a distribution with the gate in front: `request` is the gate's function on its viewer request (the
- * main stack's parameter with its ARN), and the gate's response function is on every viewer response (it signs, and
- * it removes Erga's own headers to the gate).
- * `own`: one of the gate's own paths, whose answers no cache keeps. `lambda`: the Lambda@Edge function is its origin
- * request (the callback's code exchange; with `body`, the token endpoint's form).
- * Trap: CloudFront refuses an origin-request Lambda@Edge on a behavior whose origin is a VPC origin ("VPC origin with an
- * origin Lambda@Edge association is not supported"). A behavior with the Lambda goes to the "gate" origin instead: an
- * empty, private bucket that no request reaches, since the Lambda and the gate's functions answer each one. It never
- * gets the machine's key (the origin's header).
+ * A behavior of a distribution with the gate in front: `part` is the gate's CloudFront Function on its viewer request
+ * (the main stack's parameter with its ARN), and the gate's response function is on every viewer response (it signs,
+ * and removes Erga's own headers to the gate). `own`: one of the gate's own paths, whose answers no cache keeps.
+ * `target`: "machine" (VPC origin), "gate" (regional callback Lambda Function URL with OAC), or "gate-oauth"
+ * (regional OAuth Lambda Function URL, only when OAuth is enabled).
  */
-const gated = (part: "edge" | "agents" | "request", o: { own?: boolean; lambda?: boolean; body?: boolean } = {}): Json => ({
-  TargetOriginId: o.lambda ? "gate" : "machine",
-  ViewerProtocolPolicy: "redirect-to-https",
-  AllowedMethods: ALL_METHODS,
-  CachedMethods: ["GET", "HEAD"],
-  Compress: !o.own,
-  CachePolicyId: o.own ? NO_CACHE : ref("CachePolicy"),
-  // (CloudFront refuses the all-viewer policy for a bucket origin: the Lambda gets only the header it reads.)
-  OriginRequestPolicyId: o.lambda ? ref("GateOriginPolicy") : ALL_VIEWER,
-  FunctionAssociations: [
-    { EventType: "viewer-request", FunctionARN: ref(GATE_FUNCTIONS[part]) },
-    { EventType: "viewer-response", FunctionARN: ref(GATE_FUNCTIONS.response) },
-  ],
-  ...(o.lambda
-    ? { LambdaFunctionAssociations: [{ EventType: "origin-request", LambdaFunctionARN: ref("EdgeVersion"), IncludeBody: !!o.body }] }
-    : {}),
-});
+const gated = (part: "edge" | "agents" | "request", o: { own?: boolean; target?: "machine" | "gate" | "gate-oauth" } = {}): Json => {
+  const target = o.target ?? "machine";
+  return {
+    TargetOriginId: target,
+    ViewerProtocolPolicy: "redirect-to-https",
+    AllowedMethods: ALL_METHODS,
+    CachedMethods: ["GET", "HEAD"],
+    Compress: !o.own,
+    CachePolicyId: o.own ? NO_CACHE : ref("CachePolicy"),
+    // Regional Lambda Function URL origins receive only x-erga-exchange (never the viewer's Host, cookies or query).
+    OriginRequestPolicyId: target == "machine" ? ALL_VIEWER : ref("GateOriginPolicy"),
+    FunctionAssociations: [
+      { EventType: "viewer-request", FunctionARN: ref(GATE_FUNCTIONS[part]) },
+      { EventType: "viewer-response", FunctionARN: ref(GATE_FUNCTIONS.response) },
+    ],
+  };
+};
+
+/** Extracts the hostname from a Lambda Function URL (`https://<id>.lambda-url.<region>.on.aws/`). */
+const urlDomain = (urlResource: string) => ({ "Fn::Select": [2, { "Fn::Split": ["/", att(urlResource, "FunctionUrl")] }] });
 
 /**
  * A distribution for the machine: the app's (its name, or CloudFront's own), or the pages' (a wildcard, or one shared
- * name). `gate`: with the gate in front. Each of its parts has its own paths (gate/mounts/aws/cloudfront.ts); the token
- * endpoint and the callback are the app's only, and so is the Lambda. Each request that goes on to the machine
- * carries the key that only the distributions and the machine know (the origin's header, which replaces any header
- * of that name from a viewer): CloudFormation reads it from the stack's secret, and it is in no file.
+ * name). `gate`: with the gate in front. Each of its parts has its own paths (gate/mounts/aws/cloudfront.ts); the
+ * callback and (when OAuth is enabled) the OAuth endpoints are the app's only, routed to regional Lambda Function URLs.
+ * Each request that goes on to the machine carries the key that only the distributions and the machine know (the
+ * origin's header, which replaces any header of that name from a viewer): CloudFormation reads it from the stack's
+ * secret, and it is in no file.
  */
 function distribution(s: AwsShape, which: "App" | "Pages", gate: boolean): Json {
   const alias = s.domains ? (which == "App" ? s.domains.app : `*.${s.domains.pages}`) : null;
   const app = which == "App";
+  const hasOauth = s.edge.kind == "gate" && !!s.edge.code.functions.agents && !!s.edge.code.oauthLambda;
+  const frontHeader = [{ HeaderName: FRONT, HeaderValue: sub("{{resolve:secretsmanager:${GateKey}:SecretString}}") }];
   return {
     Type: "AWS::CloudFront::Distribution",
     Properties: {
@@ -308,12 +316,27 @@ function distribution(s: AwsShape, which: "App" | "Pages", gate: boolean): Json 
             Id: "machine",
             DomainName: att("Machine", "PrivateDnsName"),
             VpcOriginConfig: { VpcOriginId: att("Origin", "Id"), OriginReadTimeout: 60, OriginKeepaliveTimeout: 5 },
-            ...(gate
-              ? { OriginCustomHeaders: [{ HeaderName: FRONT, HeaderValue: sub("{{resolve:secretsmanager:${GateKey}:SecretString}}") }] }
-              : {}),
+            ...(gate ? { OriginCustomHeaders: frontHeader } : {}),
           },
           ...(gate && app
-            ? [{ Id: "gate", DomainName: att("GateOrigin", "RegionalDomainName"), S3OriginConfig: { OriginAccessIdentity: "" } }]
+            ? [
+                {
+                  Id: "gate",
+                  DomainName: urlDomain("GateLambdaUrl"),
+                  OriginAccessControlId: att("GateLambdaOac", "Id"),
+                  CustomOriginConfig: { OriginProtocolPolicy: "https-only", HTTPSPort: 443 },
+                },
+                ...(hasOauth
+                  ? [
+                      {
+                        Id: "gate-oauth",
+                        DomainName: urlDomain("GateOauthUrl"),
+                        CustomOriginConfig: { OriginProtocolPolicy: "https-only", HTTPSPort: 443 },
+                        OriginCustomHeaders: frontHeader,
+                      },
+                    ]
+                  : []),
+              ]
             : []),
         ],
         ...(gate
@@ -321,12 +344,12 @@ function distribution(s: AwsShape, which: "App" | "Pages", gate: boolean): Json 
               DefaultCacheBehavior: gated("request"),
               // Each part's paths are the gate's own to say (gate/core.ts, PATTERNS): no path is named here.
               CacheBehaviors: [
-                ...PATTERNS.edge.map((PathPattern) => ({ PathPattern, ...gated("edge", { own: true, lambda: app }) })),
-                ...(app
+                ...PATTERNS.edge.map((PathPattern) => ({ PathPattern, ...gated("edge", { own: true, target: app ? "gate" : "machine" }) })),
+                ...(app && hasOauth
                   ? [
                       ...PATTERNS.forms.map((PathPattern) => ({
                         PathPattern,
-                        ...gated("agents", { own: true, lambda: true, body: true }),
+                        ...gated("agents", { own: true, target: "gate-oauth" }),
                       })),
                       ...PATTERNS.fixed.map((PathPattern) => ({ PathPattern, ...gated("agents", { own: true }) })),
                     ]
@@ -431,37 +454,7 @@ export function stackTemplate(s: AwsShape): Json {
         Tags: [{ Key: "erga", Value: s.stack }],
       },
     },
-    ...(s.edge.kind == "gate"
-      ? {
-          // What the behaviors with the Lambda pass it: only what the viewer-request function wrote for it (gate/core.ts,
-          // EXCHANGE: the callback's code, or a body's pass); the token endpoint's form is the request's body.
-          GateOriginPolicy: {
-            Type: "AWS::CloudFront::OriginRequestPolicy",
-            Properties: {
-              OriginRequestPolicyConfig: {
-                Name: `${s.stack}-gate`,
-                HeadersConfig: { HeaderBehavior: "whitelist", Headers: [EXCHANGE] },
-                CookiesConfig: { CookieBehavior: "none" },
-                QueryStringsConfig: { QueryStringBehavior: "none" },
-              },
-            },
-          },
-          // The origin of the behaviors with the Lambda (gated): empty, private, and reached by no request.
-          GateOrigin: {
-            Type: "AWS::S3::Bucket",
-            Properties: {
-              PublicAccessBlockConfiguration: {
-                BlockPublicAcls: true,
-                IgnorePublicAcls: true,
-                BlockPublicPolicy: true,
-                RestrictPublicBuckets: true,
-              },
-              OwnershipControls: { Rules: [{ ObjectOwnership: "BucketOwnerEnforced" }] },
-              Tags: [{ Key: "erga", Value: s.stack }],
-            },
-          },
-        }
-      : {}),
+    ...(s.edge.kind == "gate" ? gateLambdaResources(s.stack, s.edge.code) : {}),
     // Only the machine reads what is in it: the documents, the database, the secrets in a release's settings.
     BucketPolicy: {
       Type: "AWS::S3::BucketPolicy",
@@ -675,6 +668,7 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
           },
         };
   }
+  const parts = s.edge.kind == "gate" ? gatePartsOf(s.edge.code) : [];
   return {
     ingress: { SourcePrefixListId: prefixList, Description: "CloudFront" },
     // The machine reads the gate's key at each deploy (deploy/hosts/aws/machine.ts, deployScript), for Erga's GATE_KEY.
@@ -687,17 +681,12 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
             PagesCertificate: { Type: "String", Description: `The ACM certificate of *.${s.domains.pages}, in us-east-1` },
           }
         : {}),
-      ...(gate
-        ? {
-            EdgeVersion: { Type: "String", Description: "The gate's Lambda@Edge function, in us-east-1: its version's ARN" },
-            ...Object.fromEntries(
-              GATE_PARTS.map((part) => [
-                GATE_FUNCTIONS[part],
-                { Type: "String", Description: `The gate's ${part} function (CloudFront Functions), of the us-east-1 stack: its ARN` },
-              ])
-            ),
-          }
-        : {}),
+      ...Object.fromEntries(
+        parts.map((part) => [
+          GATE_FUNCTIONS[part],
+          { Type: "String", Description: `The gate's ${part} function (CloudFront Functions), of the us-east-1 stack: its ARN` },
+        ])
+      ),
     },
     outputs: {
       AppHost: { Value: s.domains ? s.domains.app : att("AppDistribution", "DomainName") },
@@ -709,26 +698,182 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
 }
 
 /**
- * The gate's code, in the us-east-1 stack:
- *   - its four CloudFront Functions, as built, each with the KeyValueStore. The edge key is not here: CloudFormation
- *     can't write a store's key, so the deploy puts it there after this stack, before a distribution exists
- *     (deploy/hosts/aws/gate.ts, putEdgeKey);
- *   - its Lambda@Edge function (gate/mounts/aws/lambda.ts), which CloudFront takes only from us-east-1: its role, the
- *     function, and one version of it (a distribution names a version). The version's name in the template has the
- *     code's hash: CloudFormation makes a new version only for a new resource. The role reads the one secret
- *     (idpSecretParam).
+ * The gate's regional Lambda Function URLs in the main stack (replacing Lambda@Edge and the dummy S3 origin):
+ *   - GateLambda: /_edge/callback (GET), AuthType AWS_IAM with CloudFront OAC (only AppDistribution may invoke it),
+ *     reads only the instance's OIDC client secret in this region's Parameter Store (idpSecretParam);
+ *   - GateOauthLambda (only when OAuth is enabled): /oauth/register and /oauth/token (POST), AuthType NONE because
+ *     CloudFront OAC requires viewer-computed x-amz-content-sha256 on POST bodies; has no SSM access and verifies
+ *     CloudFront's x-erga-front origin custom header against GateKey in constant time.
  */
-function gateCodeResources(stack: string, code: GateCode): { resources: Json; version: string } {
-  const version = `EdgeVersion${new Bun.CryptoHasher("sha256").update(code.lambda).digest("hex").slice(0, 12)}`;
+function gateLambdaResources(stack: string, code: GateCode): Json {
+  const distributionArn = sub("arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${AppDistribution}");
+  const lambdaAssume = {
+    Version: "2012-10-17",
+    Statement: [{ Effect: "Allow", Principal: { Service: "lambda.amazonaws.com" }, Action: "sts:AssumeRole" }],
+  };
+  const basic = [sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole")];
+  const hasOauth = !!code.functions.agents && !!code.oauthLambda;
   return {
-    version,
+    // What the Lambda behaviors pass: only x-erga-exchange written by the viewer-request function (no viewer Host/cookies/query).
+    GateOriginPolicy: {
+      Type: "AWS::CloudFront::OriginRequestPolicy",
+      Properties: {
+        OriginRequestPolicyConfig: {
+          Name: `${stack}-gate`,
+          HeadersConfig: { HeaderBehavior: "whitelist", Headers: [EXCHANGE] },
+          CookiesConfig: { CookieBehavior: "none" },
+          QueryStringsConfig: { QueryStringBehavior: "none" },
+        },
+      },
+    },
+    GateLambdaOac: {
+      Type: "AWS::CloudFront::OriginAccessControl",
+      Properties: {
+        OriginAccessControlConfig: {
+          Name: `${stack}-lambda`,
+          OriginAccessControlOriginType: "lambda",
+          SigningBehavior: "always",
+          SigningProtocol: "sigv4",
+        },
+      },
+    },
+    GateLambdaRole: {
+      Type: "AWS::IAM::Role",
+      Properties: {
+        AssumeRolePolicyDocument: lambdaAssume,
+        ManagedPolicyArns: basic,
+        Policies: [
+          {
+            PolicyName: "secret",
+            PolicyDocument: {
+              Version: "2012-10-17",
+              Statement: [
+                {
+                  Effect: "Allow",
+                  Action: "ssm:GetParameter",
+                  Resource: sub(`arn:\${AWS::Partition}:ssm:\${AWS::Region}:\${AWS::AccountId}:parameter${idpSecretParam(stack)}`),
+                },
+              ],
+            },
+          },
+        ],
+        Tags: [{ Key: "erga", Value: stack }],
+      },
+    },
+    GateLambda: {
+      Type: "AWS::Lambda::Function",
+      Properties: {
+        Description: `Erga ${stack}: the gate's regional sign-in callback Lambda`,
+        Runtime: "nodejs22.x",
+        Architectures: ["arm64"],
+        Handler: "index.handler",
+        Timeout: 10,
+        MemorySize: 128,
+        Role: att("GateLambdaRole", "Arn"),
+        Code: { ZipFile: code.lambda },
+        Tags: [{ Key: "erga", Value: stack }],
+      },
+    },
+    GateLambdaUrl: {
+      Type: "AWS::Lambda::Url",
+      Properties: { TargetFunctionArn: att("GateLambda", "Arn"), AuthType: "AWS_IAM" },
+    },
+    GateLambdaUrlPermission: {
+      Type: "AWS::Lambda::Permission",
+      Properties: {
+        FunctionName: ref("GateLambda"),
+        Action: "lambda:InvokeFunctionUrl",
+        Principal: "cloudfront.amazonaws.com",
+        SourceArn: distributionArn,
+      },
+    },
+    GateLambdaInvokePermission: {
+      Type: "AWS::Lambda::Permission",
+      Properties: {
+        FunctionName: ref("GateLambda"),
+        Action: "lambda:InvokeFunction",
+        Principal: "cloudfront.amazonaws.com",
+        SourceArn: distributionArn,
+        InvokedViaFunctionUrl: true,
+      },
+    },
+    ...(hasOauth
+      ? {
+          GateOauthRole: {
+            Type: "AWS::IAM::Role",
+            Properties: {
+              AssumeRolePolicyDocument: lambdaAssume,
+              ManagedPolicyArns: basic,
+              Policies: [
+                {
+                  PolicyName: "front",
+                  PolicyDocument: {
+                    Version: "2012-10-17",
+                    Statement: [{ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: ref("GateKey") }],
+                  },
+                },
+              ],
+              Tags: [{ Key: "erga", Value: stack }],
+            },
+          },
+          GateOauthLambda: {
+            Type: "AWS::Lambda::Function",
+            Properties: {
+              Description: `Erga ${stack}: the gate's regional OAuth Lambda`,
+              Runtime: "nodejs22.x",
+              Architectures: ["arm64"],
+              Handler: "index.handler",
+              Timeout: 10,
+              MemorySize: 128,
+              Role: att("GateOauthRole", "Arn"),
+              Environment: { Variables: { ERGA_FRONT_SECRET: ref("GateKey") } },
+              Code: { ZipFile: code.oauthLambda },
+              Tags: [{ Key: "erga", Value: stack }],
+            },
+          },
+          GateOauthUrl: {
+            Type: "AWS::Lambda::Url",
+            Properties: { TargetFunctionArn: att("GateOauthLambda", "Arn"), AuthType: "NONE" },
+          },
+          GateOauthUrlPermission: {
+            Type: "AWS::Lambda::Permission",
+            Properties: {
+              FunctionName: ref("GateOauthLambda"),
+              Action: "lambda:InvokeFunctionUrl",
+              Principal: "*",
+              FunctionUrlAuthType: "NONE",
+            },
+          },
+          GateOauthInvokePermission: {
+            Type: "AWS::Lambda::Permission",
+            Properties: {
+              FunctionName: ref("GateOauthLambda"),
+              Action: "lambda:InvokeFunction",
+              Principal: "*",
+              InvokedViaFunctionUrl: true,
+            },
+          },
+        }
+      : {}),
+  };
+}
+
+/**
+ * The gate's CloudFront Functions and KeyValueStore, in the us-east-1 stack:
+ * each active function (edge, request, response; plus agents when OAuth is on) associated with the one KeyValueStore.
+ * The edge key is written to the store after this stack, before a distribution exists (deploy/hosts/aws/gate.ts).
+ */
+function gateCodeResources(stack: string, code: GateCode): { resources: Json; parts: GatePart[] } {
+  const parts = gatePartsOf(code);
+  return {
+    parts,
     resources: {
       Store: {
         Type: "AWS::CloudFront::KeyValueStore",
         Properties: { Name: stack, Comment: "Erga: the gate's edge key, and its deny list" },
       },
       ...Object.fromEntries(
-        GATE_PARTS.map((part) => [
+        parts.map((part) => [
           GATE_FUNCTIONS[part],
           {
             Type: "AWS::CloudFront::Function",
@@ -745,58 +890,14 @@ function gateCodeResources(stack: string, code: GateCode): { resources: Json; ve
           },
         ])
       ),
-      EdgeRole: {
-        Type: "AWS::IAM::Role",
-        Properties: {
-          AssumeRolePolicyDocument: {
-            Version: "2012-10-17",
-            Statement: [
-              { Effect: "Allow", Principal: { Service: ["lambda.amazonaws.com", "edgelambda.amazonaws.com"] }, Action: "sts:AssumeRole" },
-            ],
-          },
-          ManagedPolicyArns: [sub("arn:${AWS::Partition}:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole")],
-          Policies: [
-            {
-              PolicyName: "secret",
-              PolicyDocument: {
-                Version: "2012-10-17",
-                Statement: [
-                  {
-                    Effect: "Allow",
-                    Action: "ssm:GetParameter",
-                    Resource: sub(`arn:\${AWS::Partition}:ssm:\${AWS::Region}:\${AWS::AccountId}:parameter${idpSecretParam(stack)}`),
-                  },
-                ],
-              },
-            },
-          ],
-          Tags: [{ Key: "erga", Value: stack }],
-        },
-      },
-      Edge: {
-        Type: "AWS::Lambda::Function",
-        Properties: {
-          Description: `Erga ${stack}: the gate's Lambda@Edge function (the sign-in's code exchange, the token endpoint's form)`,
-          Runtime: "nodejs22.x",
-          Handler: "index.handler",
-          Timeout: 10,
-          MemorySize: 128,
-          Role: att("EdgeRole", "Arn"),
-          Code: { ZipFile: code.lambda },
-          Tags: [{ Key: "erga", Value: stack }],
-        },
-      },
-      // (Kept when a new build replaces it: the distributions still name it until the main stack has the new one,
-      // and Lambda refuses to delete a version that CloudFront uses. It goes with the function.)
-      [version]: { Type: "AWS::Lambda::Version", DeletionPolicy: "Retain", Properties: { FunctionName: ref("Edge") } },
     },
   };
 }
 
 /**
  * The us-east-1 stack (CloudFront's region): the certificates of the app's name and the pages' wildcard, checked in
- * Route 53; and, with the gate in front, the gate's code (`gate`). The main stack takes its outputs as parameters;
- * `Store` is where the deploy writes the edge key.
+ * Route 53; and, with the gate in front, its CloudFront Functions and KeyValueStore (`gate`). The main stack takes
+ * its outputs as parameters; `Store` is where the deploy writes the edge key.
  */
 export function certificatesTemplate(stack: string, d: NonNullable<AwsShape["domains"]>, gate?: GateCode): Json {
   const edge = gate ? gateCodeResources(stack, gate) : null;
@@ -811,16 +912,15 @@ export function certificatesTemplate(stack: string, d: NonNullable<AwsShape["dom
   });
   return {
     AWSTemplateFormatVersion: "2010-09-09",
-    Description: `Erga ${stack}: the certificates CloudFront serves${edge ? ", and the gate's code" : ""} (written by bun erga setup)`,
+    Description: `Erga ${stack}: the certificates CloudFront serves${edge ? ", and the gate's CloudFront Functions" : ""} (written by bun erga setup)`,
     Resources: { AppCertificate: cert(d.app, d.appZone), PagesCertificate: cert(`*.${d.pages}`, d.pagesZone), ...edge?.resources },
     Outputs: {
       AppCertificate: { Value: ref("AppCertificate") },
       PagesCertificate: { Value: ref("PagesCertificate") },
       ...(edge
         ? {
-            EdgeVersion: { Value: ref(edge.version) },
             Store: { Value: att("Store", "Arn") },
-            ...Object.fromEntries(GATE_PARTS.map((part) => [GATE_FUNCTIONS[part], { Value: functionArn(GATE_FUNCTIONS[part]) }])),
+            ...Object.fromEntries(edge.parts.map((part) => [GATE_FUNCTIONS[part], { Value: functionArn(GATE_FUNCTIONS[part]) }])),
           }
         : {}),
     },

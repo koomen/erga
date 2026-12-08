@@ -17,8 +17,9 @@
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildFunction, buildLambda, type Part, PARTS } from "../../../../gate/build.ts";
+import { buildFunction, buildLambda, type Part, partsFor } from "../../../../gate/build.ts";
 import { type Config, EXCHANGE, FRONT, PATTERNS } from "../../../../gate/core.ts";
+import type { UrlEvent, UrlResponse } from "../../../../gate/mounts/aws/lambda.ts";
 import { KEY } from "./situations.ts";
 import { IDP, type World } from "./world.ts";
 
@@ -43,10 +44,10 @@ interface CfResponse {
 }
 type Handler = (event: { context: { requestId: string }; request: CfRequest; response?: CfResponse }) => Promise<CfRequest | CfResponse>;
 type Lambda = (
-  event: unknown,
+  event: UrlEvent,
   context: unknown,
-  o: { fetch: typeof fetch; secret: (name: string) => Promise<string> }
-) => Promise<{ status: string; headers: Record<string, { value: string }[]>; body?: string }>;
+  o: { fetch: typeof fetch; secret?: (name: string) => Promise<string>; frontSecret?: () => Promise<string> }
+) => Promise<UrlResponse>;
 
 const store = globalThis as { __gateStore?: { key: string; denied: (sub: string) => boolean } };
 let made = 0;
@@ -104,22 +105,33 @@ function originRequest(r: CfRequest, was: Request, body: string | undefined): Re
   });
 }
 
-/** The built functions and the Lambda, by the settings: a build for each world would take a second. */
-const BUILT: Record<string, Promise<{ fn: Record<Part, Handler>; lambda: Lambda }>> = {};
+/** The built functions and regional Lambdas, by the settings: a build for each world would take a second. */
+const BUILT: Record<string, Promise<{ fn: Partial<Record<Part, Handler>>; lambda: Lambda; oauthLambda?: Lambda }>> = {};
 async function build(dir: string, settings: Omit<Config, "key">, n: number) {
-  const fn = {} as Record<Part, Handler>;
-  for (const part of PARTS) {
+  const fn: Partial<Record<Part, Handler>> = {};
+  for (const part of partsFor(settings.oauth)) {
     const file = join(dir, `${part}-${n}.mjs`);
     writeFileSync(file, await buildFunction(part, settings, true));
     fn[part] = (await import(file)).handler;
   }
-  const file = join(dir, `lambda-${n}.mjs`);
+  const cbFile = join(dir, `lambda-${n}.mjs`);
   writeFileSync(
-    file,
-    await buildLambda({ shell: settings.shell, region: "us-east-1", idp: { sso: { ...IDP, secret: "/erga/idp-secret" } } })
+    cbFile,
+    await buildLambda({
+      shell: settings.shell,
+      region: "us-west-2",
+      idp: { sso: { ...IDP, secret: "/erga/idp-secret" } },
+      oauth: false,
+    })
   );
-  const lambda: Lambda = (await import(file)).handler;
-  return { fn, lambda };
+  const lambda: Lambda = (await import(cbFile)).handler;
+  let oauthLambda: Lambda | undefined;
+  if (settings.oauth) {
+    const oaFile = join(dir, `lambda-oauth-${n}.mjs`);
+    writeFileSync(oaFile, await buildLambda({ shell: settings.shell, region: "us-west-2", idp: {}, oauth: true }));
+    oauthLambda = (await import(oaFile)).handler;
+  }
+  return { fn, lambda, oauthLambda };
 }
 
 /** The world's gate, as a distribution: every request through the functions. */
@@ -134,7 +146,7 @@ export async function distribution(world: World): Promise<(request: Request) => 
   );
   const { key: _key, ...settings } = world.c;
   const built = (BUILT[JSON.stringify(settings)] ??= build(dir, settings as Omit<Config, "key">, made++));
-  const { fn, lambda } = await built;
+  const { fn, lambda, oauthLambda } = await built;
   const n = made++;
 
   let id = 0;
@@ -144,8 +156,12 @@ export async function distribution(world: World): Promise<(request: Request) => 
     const path = new URL(request.url).pathname;
     const body = request.method == "GET" || request.method == "HEAD" ? undefined : await request.text();
     const event = eventOf(request, `cf-${n}-${id++}`);
-    const part: Part = fits(path, PATTERNS.edge) ? "edge" : fits(path, [...PATTERNS.forms, ...PATTERNS.fixed]) ? "agents" : "request";
-    const first = await fn[part](event);
+    const part: Part = fits(path, PATTERNS.edge)
+      ? "edge"
+      : world.c.oauth && fits(path, [...PATTERNS.forms, ...PATTERNS.fixed])
+        ? "agents"
+        : "request";
+    const first = await fn[part]!(event);
     if (isResponse(first)) return responseOf(first);
     let fromOrigin: CfResponse;
     if (part == "request") {
@@ -166,24 +182,18 @@ export async function distribution(world: World): Promise<(request: Request) => 
       }
       fromOrigin = { statusCode: answer.status, statusDescription: answer.statusText, headers, cookies, body: await answer.text() };
     } else {
-      // The Lambda, as the origin request. Its call back to the shell is a real fetch's: a header's value with a line
-      // break is refused there (the Fetch standard), which `new Request` does here.
-      const headers: Record<string, { value: string }[]> = {};
-      if (first.headers[EXCHANGE]) headers[EXCHANGE] = [{ value: first.headers[EXCHANGE].value }];
-      const got = await lambda(
+      // Regional Lambda Function URL origin (callback with OAC, or OAuth with x-erga-front). Its call back to the shell
+      // is a real fetch's: a header's value with a line break is refused there (the Fetch standard), which `new Request` does.
+      const headers: Record<string, string> = {};
+      if (first.headers[EXCHANGE]) headers[EXCHANGE] = first.headers[EXCHANGE].value;
+      if (part == "agents") headers[FRONT] = KEY;
+      const target = part == "agents" ? oauthLambda! : lambda;
+      const got = await target(
         {
-          Records: [
-            {
-              cf: {
-                request: {
-                  method: first.method,
-                  uri: first.uri,
-                  headers,
-                  ...(body != null ? { body: { data: Buffer.from(body).toString("base64"), encoding: "base64" } } : {}),
-                },
-              },
-            },
-          ],
+          rawPath: first.uri,
+          requestContext: { http: { method: first.method } },
+          headers,
+          ...(body != null ? { body: Buffer.from(body).toString("base64"), isBase64Encoded: true } : {}),
         },
         null,
         {
@@ -193,31 +203,27 @@ export async function distribution(world: World): Promise<(request: Request) => 
             return front(new Request(url, init));
           }) as typeof fetch,
           secret: async () => "idp-secret",
+          ...(part == "agents" ? { frontSecret: async () => KEY } : {}),
         }
       );
       const out: Record<string, Value> = {};
+      for (const [k, v] of Object.entries(got.headers)) out[k] = { value: v };
       const cookies: Record<string, Value> = {};
-      for (const [k, v] of Object.entries(got.headers)) {
-        if (k == "set-cookie") {
-          for (const item of v) {
-            const at = item.value.indexOf("="),
-              end = item.value.indexOf("; ");
-            cookies[item.value.slice(0, at)] = {
-              value: item.value.slice(at + 1, end < 0 ? undefined : end),
-              attributes: end < 0 ? "" : item.value.slice(end + 2),
-            };
-          }
-        } else {
-          out[k] = { value: v[0].value };
-        }
+      for (const line of got.cookies ?? []) {
+        const at = line.indexOf("="),
+          end = line.indexOf("; ");
+        cookies[line.slice(0, at)] = {
+          value: line.slice(at + 1, end < 0 ? undefined : end),
+          attributes: end < 0 ? "" : line.slice(end + 2),
+        };
       }
-      fromOrigin = { statusCode: Number(got.status), headers: out, cookies, body: got.body ?? "" };
+      fromOrigin = { statusCode: got.statusCode, headers: out, cookies, body: got.body };
     }
     // Real CloudFront skips viewer-response on origin 4xx/5xx responses (server/identity/admit.ts).
     if (fromOrigin.statusCode >= 400) return responseOf(fromOrigin);
     // The viewer response: with the request as the viewer-request function left it.
     store.__gateStore = { key: KEY, denied: (sub) => !!world.o.denyList && world.removed.has(sub) };
-    const last = (await fn.response({ context: event.context, request: first, response: fromOrigin })) as CfResponse;
+    const last = (await fn.response!({ context: event.context, request: first, response: fromOrigin })) as CfResponse;
     return responseOf(last);
   };
   return front;

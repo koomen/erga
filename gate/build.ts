@@ -1,8 +1,9 @@
-// Builds the gate's AWS functions, each one file with the deploy's settings in it (none has environment variables at
-// the edge): the CloudFront Functions (mounts/cloudfront.ts) and the Lambda@Edge function (mounts/lambda.ts). A
-// CloudFront Function must stay under CloudFront's 10 KB, in the syntax that cloudfront-js-2.0 takes: the gate is
-// written in CloudFront-compatible JS directly, bundled with syntax minification off (so Bun does not synthesize
-// destructuring or move awaits into call arguments), and checked here with Vite's parseAst (`refused`).
+// Builds the gate's AWS functions, each one file with the deploy's settings in it (CloudFront Functions have no
+// environment variables at the edge): the CloudFront Functions (mounts/aws/cloudfront*.ts) and the regional Lambda
+// Function URL handler (mounts/aws/lambda.ts). A CloudFront Function must stay under CloudFront's 10 KB, in the
+// syntax that cloudfront-js-2.0 takes: the gate is written in CloudFront-compatible JS directly, bundled with syntax
+// minification off (so Bun does not synthesize destructuring or move awaits into call arguments), and checked here
+// with Vite's parseAst (`refused`).
 
 import { join } from "node:path";
 import { parseAst } from "vite";
@@ -100,9 +101,11 @@ const build = async (
   return out.outputs[0].text();
 };
 
-/** The gate's four CloudFront Functions (mounts/aws/cloudfront.ts). */
+/** The gate's CloudFront Functions (mounts/aws/cloudfront*.ts): `agents` is only built when OAuth is enabled. */
 export const PARTS = ["edge", "agents", "request", "response"] as const;
 export type Part = (typeof PARTS)[number];
+/** The CloudFront Function parts needed for a deploy's OAuth setting. */
+export const partsFor = (oauth: boolean): readonly Part[] => (oauth ? PARTS : ["edge", "request", "response"]);
 
 const withoutEnd = (idp: Record<string, Idp>) =>
   Object.fromEntries(Object.entries(idp).map(([name, i]) => [name, { ...i, end: undefined }]));
@@ -137,6 +140,20 @@ export async function buildFunction(part: Part, config: Omit<Config, "key">, mod
   return code;
 }
 
-/** The Lambda@Edge function's code: the issuers, and the name of each one's client secret in Systems Manager. */
-export const buildLambda = (settings: { shell: string; region: string; idp: Record<string, Omit<Oidc, "secret"> & { secret: string }> }) =>
-  build("mounts/aws/lambda.ts", { GATE_LAMBDA: JSON.stringify(settings) }, ["@aws-sdk/client-ssm"], "node");
+/** The regional Lambda Function URL handler's code: the issuers, where each client secret is in SSM, and whether OAuth is on. */
+export const buildLambda = (settings: {
+  shell: string;
+  region: string;
+  idp: Record<string, Omit<Oidc, "secret"> & { secret: string }>;
+  oauth?: boolean;
+}) =>
+  build(
+    "mounts/aws/lambda.ts",
+    {
+      GATE_LAMBDA: JSON.stringify(settings),
+      GATE_LAMBDA_OAUTH: JSON.stringify(settings.oauth !== false),
+      GATE_LAMBDA_OIDC: JSON.stringify(Object.keys(settings.idp).length > 0),
+    },
+    ["@aws-sdk/client-ssm", "@aws-sdk/client-secrets-manager"],
+    "node"
+  );

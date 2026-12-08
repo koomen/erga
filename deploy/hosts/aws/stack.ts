@@ -2,14 +2,14 @@
 // answers, its page shows their resources, and after the person's yes a change set shows what AWS will make or
 // change, and applies it (deploy/hosts/aws/setup.ts).
 //
-//   .erga/aws/<stack>.json          the main stack, in the instance's region
+//   .erga/aws/<stack>.json          the main stack, in the instance's region (with the gate: its regional Lambda URL(s) too)
 //   .erga/aws/<stack>-certs.json    with domains: the ACM certificates, in us-east-1 (CloudFront's region); with the
-//                                   gate in front, its Lambda@Edge function too
+//                                   gate in front, its CloudFront Functions and KeyValueStore too
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Aws, awsCli, pause, type Where } from "./cli";
-import { type AwsShape, certificatesTemplate, stackTemplate, TEMPLATE_MAX } from "./template";
+import { type AwsShape, certificatesTemplate, GATE_FUNCTIONS, stackTemplate, TEMPLATE_MAX } from "./template";
 
 /** CloudFront takes certificates only from this region. */
 export const CERT_REGION = "us-east-1";
@@ -24,11 +24,12 @@ export const templatePath = (dir: string, stack: string, certs = false) => join(
 export function writeTemplates(dir: string, shape: AwsShape): string[] {
   mkdirSync(templatesDir(dir), { recursive: true });
   const gate = shape.edge.kind == "gate" ? shape.edge.code : undefined;
-  const out: [string, string][] = [[templatePath(dir, shape.stack), `${JSON.stringify(stackTemplate(shape), null, 2)}\n`]];
+  const indent = gate ? 0 : 2;
+  const out: [string, string][] = [[templatePath(dir, shape.stack), `${JSON.stringify(stackTemplate(shape), null, indent)}\n`]];
   if (shape.domains)
     out.unshift([
       templatePath(dir, shape.stack, true),
-      `${JSON.stringify(certificatesTemplate(shape.stack, shape.domains, gate), null, gate ? 0 : 2)}\n`,
+      `${JSON.stringify(certificatesTemplate(shape.stack, shape.domains, gate), null, indent)}\n`,
     ]);
   for (const [path, text] of out) {
     const size = Buffer.byteLength(text);
@@ -96,6 +97,40 @@ export interface Planned {
   where: Where;
   changeSet: string | null;
   changes: Change[];
+}
+
+export interface StackMigration {
+  /** Which stack updates first: "certs-first" for creates/additive updates; "main-first" when retiring certs outputs still referenced by main. */
+  order: "certs-first" | "main-first";
+  /** Outputs currently on <stack>-certs that the new <stack>-certs template removes (e.g. EdgeVersion, GateAgents). */
+  retired: string[];
+  /** Outputs the new main stack needs that <stack>-certs does not yet export. */
+  added: string[];
+}
+
+/** Outputs of <stack>-certs that the main stack's CloudFront distributions may reference (and must detach before deletion). */
+const CERT_REF_OUTPUTS = new Set<string>(["AppCertificate", "PagesCertificate", "Store", "EdgeVersion", ...Object.values(GATE_FUNCTIONS)]);
+
+/**
+ * Decides the safe CloudFormation update order between <stack>-certs (us-east-1) and <stack> (instance region).
+ *
+ * When <stack> already exists and <stack>-certs retires an output that <stack> may still reference (such as
+ * EdgeVersion when migrating from Lambda@Edge to a regional Lambda Function URL, or GateAgents when turning OAuth
+ * off), updating <stack> first detaches CloudFront's reference before <stack>-certs deletes the resource. If <stack>
+ * fails and rolls back, <stack>-certs is untouched so rollback leaves the instance working.
+ */
+export function stackMigrationOrder(o: {
+  mainExists: boolean;
+  existingCertOutputs: Record<string, string>;
+  wantedCertOutputs: readonly string[];
+  neededParams: readonly string[];
+}): StackMigration {
+  const existing = Object.keys(o.existingCertOutputs);
+  const wanted = new Set(o.wantedCertOutputs);
+  const retired = existing.filter((k) => CERT_REF_OUTPUTS.has(k) && !wanted.has(k));
+  const added = o.neededParams.filter((k) => !o.existingCertOutputs[k]);
+  if (o.mainExists && retired.length > 0 && added.length == 0) return { order: "main-first", retired, added };
+  return { order: "certs-first", retired, added };
 }
 
 /** A stack that a failed first creation left: AWS can only delete it. */

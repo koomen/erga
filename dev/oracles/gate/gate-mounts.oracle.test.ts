@@ -335,9 +335,10 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
           case "lambdaTokenAndRegister": {
             (globalThis as Record<string, unknown>).GATE_LAMBDA = {
               shell: cfg.shell,
-              region: "us-east-1",
+              region: "us-west-2",
               idp: { sso: { issuer: "https://idp.example.com", token: "https://idp.example.com/token", client: "cid", secret: "/ssm/s" } },
             };
+            const frontKey = "f".repeat(32);
             let gotForm = "";
             let gotEx = "";
             let gotMethod = "";
@@ -352,55 +353,58 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               });
             }) as unknown as typeof fetch;
             const raw = '{"redirect_uris":["http://localhost:8080/cb"]}';
-            const res = await lambdaMod.handler(
+            const rNoFront = await lambdaMod.handler(
               {
-                Records: [
-                  {
-                    cf: {
-                      request: {
-                        method: "POST",
-                        uri: "/oauth/register",
-                        headers: { [EXCHANGE]: [{ value: "pass-1" }] },
-                        body: {
-                          data: plan.variant % 2 === 0 ? Buffer.from(raw).toString("base64") : raw,
-                          encoding: plan.variant % 2 === 0 ? "base64" : "text",
-                        },
-                      },
-                    },
-                  },
-                ],
+                rawPath: "/oauth/register",
+                requestContext: { http: { method: "POST" } },
+                headers: { [EXCHANGE]: "pass-1" },
+                body: raw,
               },
               null,
-              { fetch: fakeFetch }
+              { fetch: fakeFetch, frontSecret: async () => frontKey }
+            );
+            const res = await lambdaMod.handler(
+              {
+                rawPath: "/oauth/register",
+                requestContext: { http: { method: "POST" } },
+                headers: { [EXCHANGE]: "pass-1", [FRONT]: frontKey },
+                body: plan.variant % 2 === 0 ? Buffer.from(raw).toString("base64") : raw,
+                isBase64Encoded: plan.variant % 2 === 0,
+              },
+              null,
+              { fetch: fakeFetch, frontSecret: async () => frontKey }
             );
             const firstForm = gotForm;
             const firstEx = gotEx;
             const rTokEmpty = await lambdaMod.handler(
               {
-                Records: [{ cf: { request: { method: "POST", uri: "/oauth/token", headers: { [EXCHANGE]: [{ value: "pass-2" }] } } } }],
+                rawPath: "/oauth/token",
+                requestContext: { http: { method: "POST" } },
+                headers: { [EXCHANGE]: "pass-2", [FRONT]: frontKey },
               },
               null,
-              { fetch: fakeFetch }
+              { fetch: fakeFetch, frontSecret: async () => frontKey }
             );
             observe(
               "ok",
-              res.status === "201" &&
+              rNoFront.statusCode === 403 &&
+                res.statusCode === 201 &&
                 Buffer.from(firstForm, "base64url").toString() === raw &&
                 firstEx === "pass-1" &&
                 gotMethod === "POST" &&
-                rTokEmpty.status === "201" &&
+                rTokEmpty.statusCode === 201 &&
                 gotForm === "" &&
                 gotEx === "pass-2" &&
                 res.headers["x-cache"] === undefined &&
                 res.headers["cache-control"] === undefined &&
-                res.headers["content-type"]?.[0]?.value === "application/json"
+                res.headers["content-type"] === "application/json"
             );
             break;
           }
           case "lambdaCallbackOkAndFail": {
             (globalThis as Record<string, unknown>).GATE_LAMBDA = {
               shell: cfg.shell,
-              region: "us-east-1",
+              region: "us-west-2",
               idp: { sso: { issuer: "https://idp.example.com", token: "https://idp.example.com/token", client: "cid", secret: "/ssm/s" } },
             };
             const ex = b64u({
@@ -414,7 +418,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             });
             const jwt = `${b64u({ alg: "RS256" })}.${b64u({ iss: "https://idp.example.com", aud: "cid", sub: "ada", email: "ada@example.com", email_verified: true, exp: nowS + 600 })}.sig`;
             const rOk = await lambdaMod.handler(
-              { Records: [{ cf: { request: { method: "GET", uri: CALLBACK, headers: { [EXCHANGE]: [{ value: ex }] } } } }] },
+              { rawPath: CALLBACK, requestContext: { http: { method: "GET" } }, headers: { [EXCHANGE]: ex } },
               null,
               {
                 secret: async () => "sec",
@@ -422,40 +426,33 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               }
             );
             const rFail = await lambdaMod.handler(
-              { Records: [{ cf: { request: { method: "GET", uri: CALLBACK, headers: { [EXCHANGE]: [{ value: ex }] } } } }] },
+              { rawPath: CALLBACK, requestContext: { http: { method: "GET" } }, headers: { [EXCHANGE]: ex } },
               null,
               { secret: async () => "sec", fetch: (async () => new Response("err", { status: 400 })) as unknown as typeof fetch }
             );
             const rBadJson = await lambdaMod.handler(
-              { Records: [{ cf: { request: { method: "GET", uri: CALLBACK, headers: { [EXCHANGE]: [{ value: b64u("{bad") }] } } } }] },
+              { rawPath: CALLBACK, requestContext: { http: { method: "GET" } }, headers: { [EXCHANGE]: b64u("{bad") } },
               null,
               { secret: async () => "sec" }
             );
-            const r404 = await lambdaMod.handler({ Records: [{ cf: { request: { method: "GET", uri: "/other", headers: {} } } }] }, null);
-            const rCbNoEx = await lambdaMod.handler(
-              { Records: [{ cf: { request: { method: "GET", uri: CALLBACK, headers: {} } } }] },
-              null
-            );
-            const clearsOnFail = (rFail.headers["set-cookie"] ?? []).some(
-              (h) => h.value.startsWith("__Host-signin=;") && h.value.includes("Max-Age=0")
-            );
-            const clearsOnBadJson = (rBadJson.headers["set-cookie"] ?? []).some(
-              (h) => h.value.startsWith("__Host-signin=;") && h.value.includes("Max-Age=0")
-            );
+            const r404 = await lambdaMod.handler({ rawPath: "/other", requestContext: { http: { method: "GET" } }, headers: {} }, null);
+            const rCbNoEx = await lambdaMod.handler({ rawPath: CALLBACK, requestContext: { http: { method: "GET" } }, headers: {} }, null);
+            const clearsOnFail = (rFail.cookies ?? []).some((c) => c.startsWith("__Host-signin=;") && c.includes("Max-Age=0"));
+            const clearsOnBadJson = (rBadJson.cookies ?? []).some((c) => c.startsWith("__Host-signin=;") && c.includes("Max-Age=0"));
             observe(
               "ok",
-              rOk.status === "200" &&
-                !!rOk.headers[IDENTITY]?.[0]?.value &&
-                rOk.headers["cache-control"]?.[0]?.value === "no-store" &&
-                rOk.headers["content-type"]?.[0]?.value === "text/plain; charset=utf-8" &&
-                rFail.status === "400" &&
+              rOk.statusCode === 200 &&
+                !!rOk.headers[IDENTITY] &&
+                rOk.headers["cache-control"] === "no-store" &&
+                rOk.headers["content-type"] === "text/plain; charset=utf-8" &&
+                rFail.statusCode === 400 &&
                 rFail.body === "Sign-in didn't work. Try again." &&
                 clearsOnFail &&
-                rBadJson.status === "400" &&
+                rBadJson.statusCode === 400 &&
                 clearsOnBadJson &&
-                r404.status === "404" &&
+                r404.statusCode === 404 &&
                 r404.body === "Not found" &&
-                rCbNoEx.status === "404"
+                rCbNoEx.statusCode === 404
             );
             break;
           }
