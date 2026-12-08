@@ -3,11 +3,14 @@
 // returns 403 for direct non-navigation file requests and rogue service-worker scripts, and stays under 10,240 B.
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
-import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
+import { gateHash, gateInputPaths } from "../../../deploy/release.ts";
+import { ROOT } from "../../../deploy/root.ts";
+import { buildFunction, buildLambda, buildPagesFunction, FUNCTION_MAX, PARTS, refused } from "../../../gate/build.ts";
+import PAGES_INLINE from "../../../gate/inputs.json";
 import { SHELL } from "../../helpers/gate-mounts.ts";
 
 test("inline GatePages CloudFront Function serves loader and /erga-sw.js with zero cookies, valid CSP, and 403 for direct files", async () => {
@@ -74,5 +77,81 @@ test("inline GatePages CloudFront Function serves loader and /erga-sw.js with ze
     expect(handler(req("/ada/notes/index.html", "POST", { "sec-fetch-mode": "navigate" })).statusCode).toBe(403);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("gateHash covers every repo file actually loaded by gate/build.ts (CloudFront Functions, Lambda, and GatePages)", async () => {
+  const loaded = new Set<string>();
+  const origBuild = Bun.build;
+  (Bun as unknown as { build: typeof Bun.build }).build = (async (opts: Parameters<typeof Bun.build>[0]) => {
+    const res = await origBuild({ ...opts, metafile: true } as Parameters<typeof Bun.build>[0]);
+    const meta = (res as { metafile?: { inputs?: Record<string, unknown> } }).metafile;
+    for (const p of Object.keys(meta?.inputs ?? {})) {
+      const rel = relative(ROOT, resolve(process.cwd(), p)).split("\\").join("/");
+      if (!rel.startsWith("..") && !rel.startsWith("/") && !rel.includes("node_modules/")) loaded.add(rel);
+    }
+    return res;
+  }) as typeof Bun.build;
+  try {
+    const cfg = {
+      shell: SHELL,
+      content: "pages.example.net",
+      https: true,
+      open: false,
+      idp: { sso: { authorize: "https://idp.example.com/auth", client: "c", scope: "openid" } },
+      agents: "oauth" as const,
+    };
+    for (const part of PARTS) await buildFunction(part, cfg, false, () => {});
+    await buildLambda({
+      shell: cfg.shell,
+      region: "us-west-2",
+      idp: { sso: { issuer: "https://idp.example.com", token: "https://idp.example.com/token", client: "c", secret: "/p" } },
+      oauth: true,
+    });
+    await buildPagesFunction(cfg, false, () => {});
+  } finally {
+    (Bun as unknown as { build: typeof Bun.build }).build = origBuild;
+  }
+
+  expect(loaded.has(PAGES_INLINE.loader)).toBe(true);
+  expect(loaded.has(PAGES_INLINE.sw)).toBe(true);
+  const hashed = new Set(gateInputPaths());
+  const missing = [...loaded].filter((p) => !hashed.has(p)).sort();
+  expect(missing).toEqual([]);
+});
+
+test("changing either inlined pages script or a transitive shared import changes gateHash", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "erga-gate-inputs-"));
+  try {
+    const inputs = gateInputPaths();
+    for (const rel of inputs) {
+      const dst = join(tmp, rel);
+      mkdirSync(dirname(dst), { recursive: true });
+      cpSync(join(ROOT, rel), dst);
+    }
+    const gateDir = join(tmp, "gate");
+    const base = gateHash(gateDir, tmp);
+    expect(base).toBe(gateHash());
+
+    for (const rel of [PAGES_INLINE.loader, PAGES_INLINE.sw, "shared/offline.ts"]) {
+      const file = join(tmp, rel);
+      const orig = readFileSync(file, "utf8");
+      writeFileSync(file, `${orig}\n// gate-hash-probe\n`);
+      expect(gateHash(gateDir, tmp)).not.toBe(base);
+      writeFileSync(file, orig);
+      expect(gateHash(gateDir, tmp)).toBe(base);
+    }
+
+    // Adding a new transitive relative import inside an inline script is picked up automatically without editing deploy/release.ts.
+    const extra = join(tmp, "shared/extra-edge-probe.ts");
+    writeFileSync(extra, "export const PROBE = 1;\n");
+    const loaderPath = join(tmp, PAGES_INLINE.loader);
+    writeFileSync(loaderPath, `import { PROBE } from "../../shared/extra-edge-probe";\nvoid PROBE;\n${readFileSync(loaderPath, "utf8")}`);
+    expect(gateInputPaths(gateDir, tmp)).toContain("shared/extra-edge-probe.ts");
+    const withExtra1 = gateHash(gateDir, tmp);
+    writeFileSync(extra, "export const PROBE = 2;\n");
+    expect(gateHash(gateDir, tmp)).not.toBe(withExtra1);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

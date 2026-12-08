@@ -1,0 +1,4 @@
+{
+  "loader": "client/inline/parent-fetch-loader.ts",
+  "sw": "client/inline/parent-fetch-sw.ts"
+}

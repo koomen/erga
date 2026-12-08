@@ -17,7 +17,7 @@
 
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import type { ReleaseIndex } from "./deployer/release-format.ts";
 import { releaseBindings } from "./hosts/cloudflare/deployer/bindings.ts";
 import { type LargeFile, largeHash, megabytes, STATIC_MAX } from "./deployer/large.ts";
@@ -44,19 +44,79 @@ function files(dir: string): string[] {
   return out.sort();
 }
 
+const TS_SCANNER = new Bun.Transpiler({ loader: "ts" });
+
+/** Resolves a relative import specifier from `fromFile` inside `root` to an existing source file, or null. */
+function resolveRelative(fromFile: string, specifier: string, root: string): string | null {
+  const base = resolve(dirname(fromFile), specifier);
+  const candidates = /\.[a-z0-9]+$/i.test(base)
+    ? base.endsWith(".js")
+      ? [base, `${base.slice(0, -3)}.ts`]
+      : [base]
+    : [base, `${base}.ts`, `${base}.json`, `${base}.jsonc`, join(base, "index.ts")];
+  for (const candidate of candidates) {
+    if (!existsSync(candidate) || !statSync(candidate).isFile()) continue;
+    const rel = relative(root, candidate).split("\\").join("/");
+    if (rel.startsWith("..") || rel.startsWith("/") || rel.includes("node_modules/")) continue;
+    return candidate;
+  }
+  return null;
+}
+
 /**
- * The SHA-256 of the gate's source in this checkout (every file of gate/, by its path): which gate a commit has. The
- * release carries it, and setup on AWS records the one that it installed (deploy/hosts/aws/gate.ts, putGateHash). The source,
- * not the build: the same commit gives the same hash on every machine, whatever its Bun.
- * Trap: this file imports nothing of the gate's build (gate/build.ts needs Babel): a release's build stays small.
+ * Every source file that goes into the AWS edge build, relative to `root` (sorted): every file under `dir` (`gate/`),
+ * every external inline entrypoint listed in `<dir>/inputs.json` (which `gate/build.ts` compiles directly), and every
+ * relative import reachable transitively from either.
  */
-export function gateHash(dir = join(ROOT, "gate")): string {
+export function gateInputPaths(dir = join(ROOT, "gate"), root?: string): string[] {
+  const gateDir = resolve(dir);
+  const manifestPath = join(gateDir, "inputs.json");
+  const hasManifest = existsSync(manifestPath);
+  const baseRoot = resolve(root ?? (gateDir == resolve(join(ROOT, "gate")) ? ROOT : gateDir));
+  const queue: string[] = [];
+  for (const entry of (readdirSync(gateDir, { recursive: true }) as string[]).map((p) => p.split("\\").join("/")).sort()) {
+    if (/\.(ts|jsonc?)$/.test(entry)) queue.push(join(gateDir, entry));
+  }
+  if (hasManifest) {
+    const entries = Object.values(JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, string>);
+    for (const entry of entries) {
+      const abs = resolve(baseRoot, entry);
+      if (!existsSync(abs) || !statSync(abs).isFile())
+        throw new Error(`Edge build input "${entry}" (gate/inputs.json) is missing under ${baseRoot}.`);
+      queue.push(abs);
+    }
+  }
+  const seen = new Set<string>();
+  while (queue.length) {
+    const file = resolve(queue.pop()!);
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (!file.endsWith(".ts")) continue;
+    const src = readFileSync(file, "utf8").replace(/^#!.*/, "");
+    for (const { path: spec } of TS_SCANNER.scanImports(src)) {
+      if (!spec.startsWith(".")) continue;
+      const target = resolveRelative(file, spec, baseRoot);
+      if (target && !seen.has(target)) queue.push(target);
+    }
+  }
+  return [...seen].map((abs) => relative(baseRoot, abs).split("\\").join("/")).sort();
+}
+
+/**
+ * The SHA-256 of every source file that goes into the AWS edge build (`gateInputPaths`: `gate/`, `gate/inputs.json`'s
+ * external inline entrypoints, and their transitive relative imports). The release carries it, and setup on AWS records
+ * the one that it installed (deploy/hosts/aws/gate.ts, putGateHash). The source, not the build: the same commit gives
+ * the same hash on every machine, whatever its Bun.
+ * Trap: this file imports nothing from gate/ (gate/build.ts needs Vite): a release's build stays small.
+ */
+export function gateHash(dir = join(ROOT, "gate"), root?: string): string {
+  const gateDir = resolve(dir);
+  const baseRoot = resolve(root ?? (gateDir == resolve(join(ROOT, "gate")) ? ROOT : gateDir));
   const hash = createHash("sha256");
-  const paths = (readdirSync(dir, { recursive: true }) as string[]).map((p) => p.split("\\").join("/")).sort();
-  for (const path of paths.filter((p) => /\.(ts|jsonc?)$/.test(p)))
+  for (const rel of gateInputPaths(gateDir, baseRoot))
     hash
-      .update(`${path}\0`)
-      .update(readFileSync(join(dir, path)))
+      .update(`${rel}\0`)
+      .update(readFileSync(join(baseRoot, rel)))
       .update("\0");
   return hash.digest("hex");
 }

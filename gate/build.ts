@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { parseAst } from "vite";
 import { PAGES_VARY, parentFetchLoaderCsp, parentFetchLoaderHtml } from "../shared/offline.ts";
 import { allowedRedirect, type AgentMode, type Config, type Idp } from "./core.ts";
+import PAGES_INLINE from "./inputs.json";
 import type { Oidc } from "./oidc.ts";
 
 /** CloudFront's limit on a function's code. */
@@ -274,10 +275,10 @@ const jsonInScript = (v: unknown) =>
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
 
-let pagesInlineCache: Promise<{ loaderFn: string; swScript: string }> | null = null;
-/** Compiles client/inline/parent-fetch-loader.ts and parent-fetch-sw.ts directly (never touches .build/ so bun erga runs in a fresh clone). */
+let pagesInlineCache: { build: typeof Bun.build; value: Promise<{ loaderFn: string; swScript: string }> } | null = null;
+/** Compiles PAGES_INLINE (gate/inputs.json) directly (never touches .build/ so bun erga runs in a fresh clone). */
 function loadPagesInline(): Promise<{ loaderFn: string; swScript: string }> {
-  if (!pagesInlineCache) {
+  if (!pagesInlineCache || pagesInlineCache.build != Bun.build) {
     const root = resolve(import.meta.dir, "..");
     const compile = async (rel: string, define?: Record<string, string>) => {
       const res = await Bun.build({
@@ -299,15 +300,20 @@ function loadPagesInline(): Promise<{ loaderFn: string; swScript: string }> {
       } catch {}
       return { body, name: m[1], alone };
     };
-    pagesInlineCache = Promise.all([
-      compile("client/inline/parent-fetch-loader.ts", { __ERGA_FIXED_ORIGIN__: "true" }),
-      compile("client/inline/parent-fetch-sw.ts"),
-    ]).then(([loader, sw]) => ({
-      loaderFn: (loader.alone ? `(${loader.body})` : `(()=>{${loader.body};return ${loader.name}})()`).replace(/<\/script/gi, "<\\/script"),
-      swScript: sw.alone ? `(${sw.body})();` : `(()=>{${sw.body};${sw.name}()})();`,
-    }));
+    pagesInlineCache = {
+      build: Bun.build,
+      value: Promise.all([compile(PAGES_INLINE.loader, { __ERGA_FIXED_ORIGIN__: "true" }), compile(PAGES_INLINE.sw)]).then(
+        ([loader, sw]) => ({
+          loaderFn: (loader.alone ? `(${loader.body})` : `(()=>{${loader.body};return ${loader.name}})()`).replace(
+            /<\/script/gi,
+            "<\\/script"
+          ),
+          swScript: sw.alone ? `(${sw.body})();` : `(()=>{${sw.body};${sw.name}()})();`,
+        })
+      ),
+    };
   }
-  return pagesInlineCache;
+  return pagesInlineCache.value;
 }
 
 /**
