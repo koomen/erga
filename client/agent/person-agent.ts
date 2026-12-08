@@ -28,6 +28,7 @@ import { backoff, live, transient } from "../live/client";
 import { liveSocket } from "../live/socket";
 import { restoredFor } from "../live/restore";
 import { sleep } from "../../shared/time";
+import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer } from "../../shared/coalesce";
 import { AGENT_CONNECTED, CONNECT_AGENT } from "../common/agent-prompt";
 import { asUser } from "../common/tools";
 import {
@@ -234,6 +235,7 @@ function showHint(text: string, sticky = false, error = false) {
 }
 function hideHint() {
   clearTimeout(hintTimer);
+  if (hint.hidden && !hint.dataset.off && !hint.dataset.voice) return;
   delete hint.dataset.off;
   delete hint.dataset.voice;
   hint.hidden = true;
@@ -311,6 +313,24 @@ const gate = (path: SendPath, text: string) =>
   canSend(path, { off, disconnected: disconnectedReason(), reading: att.reading, text, files: att.files.length });
 /** Why Send can't send right now, or null if it can. */
 const blocker = () => gate("box", input.value);
+let lastSendDisabled = "";
+let lastSendTitle = "";
+let lastFabBusy: boolean | null = null;
+let lastPlaceholder = "";
+/** Updates only the Send button's disabled state and tooltip (called on every keystroke without scanning `log.items`). */
+function renderSend(busy = log.busy || talk.sending(), disc = disconnectedReason()) {
+  const why = off ?? disc ?? blocker();
+  const disabled = String(!!why);
+  const title = why ?? (busy ? "Send (Enter); the agent will take it into account as it works" : "Send (Enter)");
+  if (disabled != lastSendDisabled) {
+    lastSendDisabled = disabled;
+    send.setAttribute("aria-disabled", disabled);
+  }
+  if (title != lastSendTitle) {
+    lastSendTitle = title;
+    send.title = title;
+  }
+}
 function renderBusy() {
   busyChanged();
   // At work: as the server says, or a message of this tab's on its way to it.
@@ -323,11 +343,16 @@ function renderBusy() {
   const disc = disconnectedReason();
   // The button is always Send, never Stop: a second click of a double-click meets an empty box, and does nothing. A
   // message is the way to change what the agent does: it steers the turn that runs.
-  const why = off ?? disc ?? blocker();
-  send.setAttribute("aria-disabled", String(!!why));
-  send.title = why ?? (busy ? "Send (Enter); the agent will take it into account as it works" : "Send (Enter)");
-  $("agent-fab").classList.toggle("busy", busy);
-  input.placeholder = off ? "The agent is off" : disc ? disc : busy ? "Add to this turn…" : "Ask the agent…";
+  renderSend(busy, disc);
+  if (busy != lastFabBusy) {
+    lastFabBusy = busy;
+    $("agent-fab").classList.toggle("busy", busy);
+  }
+  const placeholder = off ? "The agent is off" : disc ? disc : busy ? "Add to this turn…" : "Ask the agent…";
+  if (placeholder != lastPlaceholder) {
+    lastPlaceholder = placeholder;
+    input.placeholder = placeholder;
+  }
   // (Drawn again only when it changed: the key field below it keeps what's typed.)
   if (off) {
     if (hint.dataset.off != off || hint.hidden) {
@@ -458,7 +483,7 @@ function sizeInput() {
       input.style.height = input.scrollHeight + 2 + "px";
     }
   }
-  renderBusy();
+  renderSend();
 }
 // Persistent Voice Mode (client/agent/voice.ts): waveform button, Web Speech dictation, "send prompt" trigger, and queue.
 voice = mountVoice({
@@ -494,15 +519,35 @@ new ResizeObserver(() =>
 ).observe(input);
 
 // A message half typed is its session's own: this person's thread with one agent, on this document (draftStep,
-// client/common/agent-panel.ts). The box shows the one of the thread that the panel is on (onThread).
+// client/common/agent-panel.ts). Writes to localStorage coalesce via shared/coalesce.ts so rapid typing never triggers
+// per-keystroke synchronous storage writes or cross-tab storage event storms, flushing immediately on blur, hide, send,
+// or thread switch.
 const DRAFTS = draftScope(DOC, $("agent").dataset.person ?? "");
+const pendingDrafts = new Map<string, string | null>();
+const draftWriter = createCoalescer({
+  debounceMs: COALESCE_DEBOUNCE_MS,
+  maxWaitMs: COALESCE_MAX_WAIT_MS,
+  immediate: () => document.hidden,
+  write: () => {
+    for (const [k, v] of pendingDrafts) store.set(k, v);
+    pendingDrafts.clear();
+  },
+});
+const flushDrafts = () => void draftWriter.flush();
+window.addEventListener("pagehide", flushDrafts);
+window.addEventListener("blur", flushDrafts);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) flushDrafts();
+});
 let drafted: DraftState = null;
 function draft(ev: DraftEvent) {
   const r = draftStep(drafted, ev);
   drafted = r.state;
   for (const e of r.effects) {
-    if (e.t == "keep") store.set(e.key, e.text);
-    else {
+    if (e.t == "keep") {
+      pendingDrafts.set(e.key, e.text);
+      draftWriter.dirty(ev.t != "typed" || !e.text);
+    } else {
       input.value = e.text;
       sizeInput();
       voice?.inputEdited(e.text);
@@ -511,13 +556,16 @@ function draft(ev: DraftEvent) {
 }
 input.addEventListener("input", () => {
   if (voice?.writing) return;
-  if (!hint.classList.contains("sticky")) hideHint();
+  if (!hint.hidden && !hint.classList.contains("sticky")) hideHint();
   sizeInput();
   draft({ t: "typed", text: input.value });
   voice?.inputEdited(input.value);
 });
 window.addEventListener("storage", (e) => {
-  if (e.storageArea == localStorage && e.key) draft({ t: "kept", key: e.key, text: e.newValue });
+  if (e.storageArea == localStorage && e.key) {
+    pendingDrafts.delete(e.key);
+    draft({ t: "kept", key: e.key, text: e.newValue });
+  }
 });
 input.addEventListener("keydown", (e) => {
   if (e.key == "Enter" && !e.shiftKey && !e.isComposing) {
@@ -558,6 +606,7 @@ let activeThread: string | null = null;
 function onThread(thread: string | null) {
   activeThread = thread;
   if (!thread) return;
+  flushDrafts();
   $("agent").dataset.thread = thread;
   draft({ t: "session", key: DRAFTS + thread, box: input.value, kept: store.get(DRAFTS + thread) });
 }
@@ -778,7 +827,7 @@ const events = liveSocket({
       }
       onThread(step.thread);
       talk.apply(m.ev);
-      renderBusy();
+      if (m.ev.t != "text" && m.ev.t != "thinking") renderBusy();
       // The agent stopped on an error, with its panel closed: in the editor, an alert says so (client/shell/alerts.ts).
       if (m.ev.t == "error" && !document.body.classList.contains("agent-open"))
         window.ergaAlerts?.raise(

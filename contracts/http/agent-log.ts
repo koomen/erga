@@ -146,30 +146,76 @@ export interface Stretch {
   ms: number | null;
 }
 
-export function stretches(log: Log): Stretch[] {
+/**
+ * Computes every item's role in one O(N) reverse pass (identical to calling `role(log, i)` for every `i`, without
+ * O(N²) forward scans when failed tool calls are present).
+ */
+export function planRoles(log: Log): ("line" | "step" | "none")[] {
+  const items = log.items;
+  const out = new Array<"line" | "step" | "none">(items.length);
+  const doneByPath = new Map<string | null, Set<string>>();
+  const writeByPath = new Set<string | null>();
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    if (item.kind == "thinking") {
+      out[i] = item.text.trim() ? "step" : "none";
+    } else if (item.kind != "tool" || item.status == "asking") {
+      out[i] = "line";
+    } else if (item.status == "error") {
+      const seen = doneByPath.get(item.path);
+      out[i] = writeByPath.has(item.path) || seen?.has(item.name) ? "step" : "line";
+    } else {
+      out[i] = "step";
+      if (item.status == "done") {
+        if (item.name == "write") writeByPath.add(item.path);
+        let s = doneByPath.get(item.path);
+        if (!s) {
+          s = new Set();
+          doneByPath.set(item.path, s);
+        }
+        s.add(item.name);
+      }
+    }
+  }
+  return out;
+}
+
+export function stretches(log: Log, precomputed?: readonly ("line" | "step" | "none")[]): Stretch[] {
+  const roles = precomputed ?? planRoles(log);
   const out: Stretch[] = [];
   let cur: Stretch | null = null;
   const close = (next: LogItem | undefined) => {
     if (!cur) return;
-    const steps = log.items.slice(cur.from, cur.to).filter((_, offset) => role(log, cur!.from + offset) != "none");
-    const first = steps[0].at;
-    const last = Math.max(...steps.map((x) => (x.kind == "tool" ? x.end : undefined) ?? x.at ?? Number.NaN));
+    let first: number | undefined;
+    let last = Number.NaN;
+    let waited = 0;
+    for (let j = cur.from; j < cur.to; j++) {
+      if (roles[j] == "none") continue;
+      const x = log.items[j];
+      if (first === undefined) first = x.at;
+      const t = (x.kind == "tool" ? x.end : undefined) ?? x.at;
+      if (t != null && (Number.isNaN(last) || t > last)) last = t;
+      if (x.kind == "tool" && x.waited) waited += x.waited;
+    }
     const end = (next && next.kind != "user" ? next.at : undefined) ?? (Number.isNaN(last) ? undefined : last);
-    const waited = steps.reduce((n, x) => n + ((x.kind == "tool" && x.waited) || 0), 0);
     cur.live = !next && log.busy;
     cur.ms = cur.live || first == null || end == null ? null : Math.max(0, end - first - waited);
     out.push(cur);
     cur = null;
   };
-  log.items.forEach((item, i) => {
-    const r = role(log, i);
-    if (r == "line") return close(item);
-    if (r == "none") return;
+  for (let i = 0; i < log.items.length; i++) {
+    const item = log.items[i];
+    const r = roles[i];
+    if (r == "line") {
+      close(item);
+      continue;
+    }
+    if (r == "none") continue;
     cur ??= { from: i, to: i, steps: 0, calls: 0, live: false, ms: null };
     cur.to = i + 1;
     cur.steps++;
     if (item.kind == "tool") cur.calls++;
-  });
+  }
   close(undefined);
   return out;
 }
@@ -201,13 +247,15 @@ const dayOf = (at: number): number => new Date(at).setHours(0, 0, 0, 0);
  * The items that start a day, each with its day: for a thread with a line from before today, the first item of each
  * day. A thread that is all from today (or has no times) names no day.
  */
-export function dayStarts(log: Log, now: number): { i: number; day: number }[] {
+export function dayStarts(log: Log, now: number, precomputed?: readonly ("line" | "step" | "none")[]): { i: number; day: number }[] {
+  const roles = precomputed ?? planRoles(log);
   const out: { i: number; day: number }[] = [];
-  log.items.forEach((item, i) => {
-    if (item.at == null || role(log, i) == "none") return;
+  for (let i = 0; i < log.items.length; i++) {
+    const item = log.items[i];
+    if (item.at == null || roles[i] == "none") continue;
     const day = dayOf(item.at);
     if (day != out.at(-1)?.day) out.push({ i, day });
-  });
+  }
   return out.some((d) => d.day != dayOf(now)) ? out : [];
 }
 

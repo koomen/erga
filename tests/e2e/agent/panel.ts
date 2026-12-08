@@ -163,7 +163,7 @@ export async function halfInSecondTab(page: Page) {
   await phone.goto(page.url());
   await phone.click("#agent-fab");
   await agentOn(phone);
-  expect(await typed(phone)).toBe(half);
+  await expect.poll(() => typed(phone)).toBe(half);
   await phone.click("#agent-input");
   await phone.keyboard.type(", and more");
   await expect.poll(() => typed(page)).toBe(`${half}, and more`);

@@ -1,9 +1,11 @@
-// Coalescing scheduler for kept replicas (page-runtime/room/keeper-state.ts): bursts of edits while typing merge into
-// one IndexedDB write after a short debounce (or at the max-wait ceiling during steady typing), while hidden tabs,
-// pagehide, base writes, and stop(true) flush immediately without losing edits.
+// Shared write-coalescing state machine & timer owner (shared/coalesce.ts), used by kept replicas in IndexedDB
+// (page-runtime/room/kept.ts), agent draft persistence in localStorage (client/agent/person-agent.ts), and
+// remote-to-disk mirroring in the bridge (bridge/core/yjs-sync.ts).
 
 import { describe, expect, test } from "bun:test";
-import { coalesceStep, type CoalesceEvent, type CoalesceState } from "../../../page-runtime/room/keeper-state";
+import { coalesceStep, createCoalescer, type CoalesceEvent, type CoalesceState } from "../../../shared/coalesce.ts";
+import { textHash } from "../../../page-runtime/room/kept.ts";
+import { until } from "../../helpers/until.ts";
 
 function run(events: CoalesceEvent[], initial: CoalesceState = { at: "idle" }) {
   let state = initial;
@@ -73,14 +75,11 @@ describe("coalesceStep", () => {
   });
 
   test("flush (pagehide / hidden / stop(true)) flushes waiting writes immediately and upgrades in-flight dirty to urgent", () => {
-    // From idle: nothing to write.
     expect(run([{ type: "flush" }])).toEqual([{ state: { at: "idle" }, effects: [] }]);
 
-    // From waiting: clears timers and writes at once.
     const fromWaiting = run([{ type: "dirty", now: false }, { type: "flush" }, { type: "done", hidden: false }]);
     expect(fromWaiting[1]).toEqual({ state: { at: "flushing", more: "none" }, effects: ["clearTimers", "write"] });
 
-    // From flushing with queued edits: flushes immediately on done even when visible.
     const fromFlushing = run([
       { type: "dirty", now: true },
       { type: "dirty", now: false },
@@ -93,7 +92,7 @@ describe("coalesceStep", () => {
     expect(fromFlushing[4]).toEqual({ state: { at: "idle" }, effects: [] });
   });
 
-  test("urgent dirty (base write or hidden edit) while waiting flushes immediately; discard clears timers and drops queued edits", () => {
+  test("urgent dirty while waiting flushes immediately; discard clears timers and drops queued edits", () => {
     const urgent = run([
       { type: "dirty", now: false },
       { type: "dirty", now: true },
@@ -113,5 +112,99 @@ describe("coalesceStep", () => {
     ]);
     expect(discardedFlushing[2]).toEqual({ state: { at: "idle" }, effects: [] });
     expect(discardedFlushing[3]).toEqual({ state: { at: "idle" }, effects: [] });
+  });
+});
+
+describe("createCoalescer", () => {
+  test("coalesces synchronous writes and flushes inline on flush() (localStorage / pagehide)", () => {
+    let writes = 0;
+    let latest = "";
+    let persisted = "";
+    const c = createCoalescer({
+      debounceMs: 500,
+      maxWaitMs: 2000,
+      write: () => {
+        writes++;
+        persisted = latest;
+      },
+    });
+    for (let i = 1; i <= 25; i++) {
+      latest = `key-${i}`;
+      c.dirty();
+    }
+    expect(writes).toBe(0);
+    expect(c.idle).toBe(false);
+    // Synchronous write finishes before flush() even yields.
+    void c.flush();
+    expect(writes).toBe(1);
+    expect(persisted).toBe("key-25");
+    expect(c.idle).toBe(true);
+  });
+
+  test("coalesces async writes during flight and drains on flush() without losing edits", async () => {
+    const releases: (() => void)[] = [];
+    let latest = 0;
+    const written: number[] = [];
+    const c = createCoalescer({
+      debounceMs: 20,
+      maxWaitMs: 200,
+      write: () =>
+        new Promise<void>((resolve) => {
+          written.push(latest);
+          releases.push(resolve);
+        }),
+    });
+
+    latest = 1;
+    c.dirty(true);
+    expect(written).toEqual([1]);
+
+    // Rapid edits while write 1 is in flight coalesce into a single follow-up write.
+    for (let i = 2; i <= 20; i++) {
+      latest = i;
+      c.dirty();
+    }
+    const flushed = c.flush();
+    expect(written).toEqual([1]);
+
+    releases.shift()!();
+    await until(() => written.length == 2);
+    expect(written).toEqual([1, 20]);
+
+    releases.shift()!();
+    await flushed;
+    expect(c.idle).toBe(true);
+  });
+
+  test("flushes automatically after debounceMs and honours immediate() when hidden", async () => {
+    let writes = 0;
+    let hidden = false;
+    const c = createCoalescer({
+      debounceMs: 15,
+      maxWaitMs: 200,
+      immediate: () => hidden,
+      write: () => {
+        writes++;
+      },
+    });
+    c.dirty();
+    c.dirty();
+    expect(writes).toBe(0);
+    await until(() => writes == 1);
+    expect(c.idle).toBe(true);
+
+    hidden = true;
+    c.dirty();
+    expect(writes).toBe(2);
+    expect(c.idle).toBe(true);
+  });
+});
+
+describe("textHash", () => {
+  test("produces stable fingerprints and distinguishes single-character edits", () => {
+    const base = "<h1>Hello</h1>".repeat(500);
+    expect(textHash(base)).toBe(textHash(base));
+    expect(textHash(base)).not.toBe(textHash(`${base}!`));
+    expect(textHash(base)).not.toBe(textHash(base.replace("Hello", "Hallo")));
   });
 });

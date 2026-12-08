@@ -457,12 +457,13 @@ export class PersonAgents {
     return log;
   }
 
-  private saveLocalLog(login: string, doc: string | null, bridgeId: string, threadId: string, log: Log): void {
+  private saveLocalLog(login: string, doc: string | null, bridgeId: string, threadId: string, log: Log, from = 0): void {
     const scope = localScopeOf(login, doc, bridgeId, threadId);
     this.localLogs.set(scope, log);
+    const start = Math.max(0, Math.min(from, log.items.length));
     this.chats.save(scope, {
       messages: { from: 0, items: [] },
-      log: { from: 0, items: log.items },
+      log: { from: start, items: start == 0 ? log.items : log.items.slice(start) },
       state: {
         running: false,
         queued: [],
@@ -480,7 +481,7 @@ export class PersonAgents {
     const log = this.localLogOf(login, doc, bridgeId, threadId);
     if (!log.busy) return;
     reduce(log, { t: "busy", busy: false });
-    this.saveLocalLog(login, doc, bridgeId, threadId, log);
+    this.saveLocalLog(login, doc, bridgeId, threadId, log, log.items.length);
   }
 
   private disconnectBridge(login: string, bridgeId: string, sockId?: string, code?: number, reason?: string): Promise<void> {
@@ -1069,8 +1070,9 @@ export class PersonAgents {
       const log = this.localLogOf(info.login, msg.doc, bridgeId, tid);
       // The time of each line is the time at which this server had it, never the bridge's own clock.
       const ev = stamp(log, msg.ev);
-      reduce(log, ev);
-      this.saveLocalLog(info.login, msg.doc, bridgeId, tid, log);
+      const touched = reduce(log, ev);
+      const from = ev.t == "reset" ? 0 : touched >= 0 ? touched : log.items.length;
+      this.saveLocalLog(info.login, msg.doc, bridgeId, tid, log, from);
       if (activeBridge(bState, msg.doc)?.id == bridgeId) {
         this.event({ type: "agent", thread: localThreadKey(bridgeId, tid), ev }, info.login, scopeOf(info.login, msg.doc));
       }

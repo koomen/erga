@@ -535,6 +535,49 @@ test("PersonAgents disconnects an agent from the page: its bridge is told, the t
   expect(st.enabled).toBe(false);
 });
 
+test("PersonAgents persists streaming bridge events incrementally instead of rewriting the whole transcript in SQLite", async () => {
+  const platform = fakePlatform({
+    agentSettings: async () => ({ missing: "no API keys configured" }),
+    directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
+  });
+  const baseSql = sqliteChat();
+  let inserts = 0;
+  const sql = {
+    exec: <T = Record<string, unknown>>(q: string, ...params: (string | number | null)[]): T[] => {
+      if (q.startsWith("INSERT INTO chat_parts")) inserts++;
+      return baseSql.exec<T>(q, ...params);
+    },
+    transaction: <T>(f: () => T): T => baseSql.transaction(f),
+  };
+  const agents = new PersonAgents({ sql, platform });
+  const b = agents.joinBridge(
+    { login: "ada", grantId: "g1", label: "Bridge", onlyDoc: null, origin: "http://localhost:4400" },
+    () => {},
+    () => {}
+  );
+  await b.message(JSON.stringify({ type: "hello", id: "b1", agent: "claude-code", label: "Claude", doc: "doc1" }));
+  // Seed a 200-item transcript.
+  const seed = Array.from({ length: 200 }, (_, i) => ({
+    kind: i % 2 == 0 ? "user" : "assistant",
+    text: `Message ${i}`,
+    at: 1_700_000_000_000 + i * 1000,
+  }));
+  await b.message(JSON.stringify({ type: "log", doc: "doc1", log: { items: seed, busy: true, undoable: 0 } }));
+
+  // Stream 20 text deltas into the last item: each delta writes only the changed tail item + state row (2 inserts),
+  // never deleting and re-inserting all 200 items (~4,000 inserts).
+  inserts = 0;
+  for (let i = 0; i < 20; i++) {
+    await b.message(JSON.stringify({ type: "event", doc: "doc1", ev: { t: "text", delta: ` chunk${i}` } }));
+  }
+  await b.message(JSON.stringify({ type: "event", doc: "doc1", ev: { t: "busy", busy: false } }));
+  expect(inserts).toBeLessThanOrEqual(50);
+
+  const st = await agents.agentState("ada", "doc1", "http://localhost:4400", "Ada");
+  expect(st.enabled && st.log.items.length).toBe(200);
+  expect(st.enabled && st.log.items[199].kind == "assistant" && st.log.items[199].text).toContain("chunk19");
+});
+
 // ---------------------------------------------------------------- 3. Yjs room `via` attribution
 
 test("Yjs room WebSocket preserves via attribution for local agent edits", async () => {
@@ -699,6 +742,105 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
     await sync.flush();
     await until(() => uploaded.has("logo.png"));
     expect(files(serverDoc).has(".DS_Store")).toBe(false);
+  } finally {
+    await sync.stop();
+    server.stop(true);
+    serverDoc.destroy();
+    rmSync(syncRoot, { recursive: true, force: true });
+  }
+});
+
+test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewriting disk on every keystroke", async () => {
+  const serverDoc = new Y.Doc();
+  const block = "<section><p>Paragraph with text for measuring bridge write coalescing on a large page.</p></section>\n";
+  const initialHtml = `<!doctype html><html><body><p id="t">Start: </p>${block.repeat(Math.ceil(105_000 / block.length))}</body></html>`;
+  serverDoc.transact(() => {
+    roomInfo(serverDoc).set("epoch", "ep-1");
+    const t = new Y.Text();
+    t.insert(0, initialHtml);
+    files(serverDoc).set("index.html", t);
+    for (let i = 0; i < 20; i++) {
+      const n = new Y.Text();
+      n.insert(0, `# Note ${i}\n${"body text\n".repeat(100)}`);
+      files(serverDoc).set(`notes/n${i}.md`, n);
+    }
+  });
+
+  const sockets = new Set<Bun.ServerWebSocket<unknown>>();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, srv) {
+      const url = new URL(req.url);
+      if (url.pathname == "/d/doc1/api/start")
+        return new Response(new Uint8Array(encodeStart({ type: "hello", epoch: "ep-1" }, Y.encodeStateAsUpdate(serverDoc))));
+      if (url.pathname == "/d/doc1/api/room" && srv.upgrade(req)) return undefined;
+      return new Response("not found", { status: 404 });
+    },
+    websocket: {
+      open(ws) {
+        sockets.add(ws);
+        const e = new Encoder();
+        e.writeUint(0);
+        writeSyncStep1(e, serverDoc);
+        ws.send(e.toBytes());
+      },
+      message(ws, data) {
+        if (typeof data == "string") return;
+        const d = new Decoder(new Uint8Array(data));
+        if (d.readUint() != 0) return;
+        const reply = new Encoder();
+        reply.writeUint(0);
+        readSyncMessage(d, reply, serverDoc, ws);
+        if (reply.length > 1) ws.send(reply.toBytes());
+      },
+      close(ws) {
+        sockets.delete(ws);
+      },
+    },
+  });
+  serverDoc.on("update", (u: Uint8Array, origin: unknown) => {
+    const e = new Encoder();
+    e.writeUint(0);
+    writeUpdate(e, u);
+    const bytes = e.toBytes();
+    for (const s of sockets) if (s !== origin) s.send(bytes);
+  });
+
+  const syncRoot = mkdtempSync(join(tmpdir(), "erga-yjs-coalesce-"));
+  const dir = join(syncRoot, "doc");
+  const sync = new YjsDiskSync({
+    origin: `http://127.0.0.1:${server.port}`,
+    docId: "doc1",
+    dir,
+    base: join(syncRoot, "synced"),
+    token: async () => "test-token",
+  });
+  try {
+    await sync.start();
+    let remoteWrites = 0;
+    const priv = sync as unknown as { writeRemoteTexts: (p: Set<string>) => Promise<void> };
+    const orig = priv.writeRemoteTexts.bind(sync);
+    priv.writeRemoteTexts = async (paths) => {
+      remoteWrites++;
+      return orig(paths);
+    };
+
+    const sample = "The quick brown fox jumps over the lazy dog 12345.";
+    const insertAt = initialHtml.indexOf("Start: ") + "Start: ".length;
+    for (let i = 0; i < sample.length; i++) {
+      serverDoc.transact(() => {
+        files(serverDoc)
+          .get("index.html")!
+          .insert(insertAt + i, sample[i]!);
+      }, "browser");
+    }
+    await until(() => files(sync.doc).get("index.html")?.toString().includes(`Start: ${sample}`));
+    await sync.flush();
+
+    expect(readFileSync(join(dir, "index.html"), "utf8")).toContain(`Start: ${sample}`);
+    expect(remoteWrites).toBeGreaterThanOrEqual(1);
+    expect(remoteWrites).toBeLessThanOrEqual(5);
   } finally {
     await sync.stop();
     server.stop(true);

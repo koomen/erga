@@ -1,40 +1,53 @@
 // A replica of the room, kept in this browser (IndexedDB), so a tab can open the document with no connection and no
 // edit is lost when the tab closes before its edits reach the room (collab.ts, `keep`). Updates while typing are
-// coalesced briefly (keeper-state.ts, coalesceStep) so each burst becomes one merged write, and flushed at once when
-// the tab is hidden or goes; reading the replica merges them into one again. A merge of the same update twice changes
-// nothing, so a replica that two tabs keep under one name stays whole.
+// coalesced briefly (shared/coalesce.ts, createCoalescer) so each burst becomes one merged write, and flushed at once
+// when the tab is hidden or goes; reading the replica merges them into one again. A merge of the same update twice
+// changes nothing, so a replica that two tabs keep under one name stays whole.
 //
 // Beside it, in a separate object store (`bases`, one row per file), the text of each file as the room's files last had
 // it (`base`): if the room loses its history (a new epoch), the replica can't merge into it, and its files' text goes
 // in as edits instead, against that base (collab.ts, `adopt`). Keeping `bases` apart from `rooms` means per-edit writes
-// only read the tiny room record and never deserialize every file in the document.
+// only read the tiny room record; keeping a compact hash index at `[name, ""]` means normal matching-epoch loads never
+// read all `bases` rows (only `claimKept` reads them on an epoch reset).
 //
 // One database per origin: the viewer's (the app's) keeps the shell's replica, a document's pages origin its page's.
 // Sign-out deletes it, and nothing opens it again until the next sign-in (shared/browser/offline.ts, keepWrite).
 
 import * as Y from "yjs";
+import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer } from "../../shared/coalesce";
 import { KEPT_DB } from "../../shared/offline";
 import { deleteKept, keepWrite } from "../../shared/browser/offline";
 import { ms } from "../../shared/browser/timescale";
-import { coalesceStep, keepStep, type CoalesceEvent, type CoalesceState, type Keeping } from "./keeper-state";
+import { keepStep, type Keeping } from "./keeper-state";
 
 /** What the browser keeps of a replica: the room's history it is of (its epoch), and everything in it. */
 export interface Kept {
   epoch: string;
   update: Uint8Array;
+  /** State vector of `update`, so a reload of the same epoch writes only the delta since what is already in IDB. */
+  sv: Uint8Array;
   /** What the replica's owner keeps beside it (the shell: the host's hello). */
   extra?: unknown;
-  /** Each file's text as the room's files last had it, if it was ever written. */
-  base?: Record<string, string>;
+  /** Compact hash of each file's stored base text (`textHash`), so matching-epoch reloads skip reading or rewriting `bases`. */
+  baseHashes?: Record<string, string>;
 }
 
-/** How long to coalesce typing updates before writing to IndexedDB, and the ceiling during continuous typing. */
-export const KEEP_DEBOUNCE_MS = 250;
-export const KEEP_MAX_WAIT_MS = 1000;
+/** Fast fingerprint (length + two 32-bit FNV-1a passes) used to skip rewriting unchanged base files on reload. */
+export function textHash(text: string): string {
+  let h1 = 0x811c9dc5,
+    h2 = 0x9e3779b1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+  }
+  return `${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
 
 const ROOMS = "rooms",
   UPDATES = "updates",
-  BASES = "bases";
+  BASES = "bases",
+  HASH_PATH = "";
 
 let opened: Promise<IDBDatabase | null> | null = null;
 function db(): Promise<IDBDatabase | null> {
@@ -56,7 +69,12 @@ function db(): Promise<IDBDatabase | null> {
               if (!c) return;
               const val = c.value as Room & { base?: Record<string, string> };
               if (val.base) {
-                for (const [path, text] of Object.entries(val.base)) bases.put({ name: val.name, path, text });
+                const hashes: Record<string, string> = {};
+                for (const [path, text] of Object.entries(val.base)) {
+                  bases.put({ name: val.name, path, text });
+                  hashes[path] = textHash(text);
+                }
+                bases.put({ name: val.name, path: HASH_PATH, hashes });
                 const { base: _dropped, ...slim } = val;
                 c.update(slim);
               }
@@ -93,7 +111,7 @@ const result = <T>(r: IDBRequest<T>) =>
   });
 
 type Room = { name: string; epoch: string; extra?: unknown; at: number };
-type BaseRow = { name: string; path: string; text: string };
+type BaseRow = { name: string; path: string; text?: string; hashes?: Record<string, string> };
 
 /** `f` on the database, while signed in (else, or if it fails: null). */
 async function withDb<T>(f: (d: IDBDatabase) => Promise<T>): Promise<T | null> {
@@ -105,7 +123,7 @@ async function withDb<T>(f: (d: IDBDatabase) => Promise<T>): Promise<T | null> {
   return got;
 }
 
-/** The replica kept under `name`, its updates merged into one (and kept so), or null. */
+/** The replica kept under `name`, its updates merged into one (and kept so), or null. Reads only the tiny hash index from `bases`, never full file texts. */
 export function readKept(name: string): Promise<Kept | null> {
   return withDb(async (d) => {
     const tx = d.transaction([ROOMS, UPDATES, BASES], "readwrite");
@@ -115,7 +133,7 @@ export function readKept(name: string): Promise<Kept | null> {
     const room = (await result(rooms.get(name))) as Room | undefined;
     const keys = await result(updates.index("name").getAllKeys(name));
     const parts = ((await result(updates.index("name").getAll(name))) as { update: Uint8Array }[]).map((u) => u.update);
-    const baseRows = (await result(bases.index("name").getAll(name))) as BaseRow[];
+    const indexRow = (await result(bases.get([name, HASH_PATH]))) as BaseRow | undefined;
     if (!room || !parts.length) return null;
     const update = parts.length == 1 ? parts[0] : Y.mergeUpdates(parts);
     if (parts.length > 1) {
@@ -123,25 +141,29 @@ export function readKept(name: string): Promise<Kept | null> {
       updates.add({ name, update });
     }
     await done(tx);
-    const base = baseRows.length ? Object.fromEntries(baseRows.map((b) => [b.path, b.text])) : undefined;
-    return { epoch: room.epoch, update, extra: room.extra, base };
+    return { epoch: room.epoch, update, sv: Y.encodeStateVectorFromUpdate(update), extra: room.extra, baseHashes: indexRow?.hashes };
   });
 }
 
 /**
  * Takes the replica kept under `name` of history `epoch` out of the browser, for this tab alone to merge (another tab
- * that asks after gets false): whether this tab has it.
+ * that asks after gets null): returns each file's stored base text (empty object if none), or null if another tab
+ * claimed it or the epoch no longer matches.
  */
-export async function claimKept(name: string, epoch: string): Promise<boolean> {
-  return !!(await withDb(async (d) => {
+export async function claimKept(name: string, epoch: string): Promise<Record<string, string> | null> {
+  return withDb(async (d) => {
     const tx = d.transaction([ROOMS, UPDATES, BASES], "readwrite");
     const room = (await result(tx.objectStore(ROOMS).get(name))) as Room | undefined;
-    if (room?.epoch != epoch) return (await done(tx)) && false;
+    if (room?.epoch != epoch) return (await done(tx), null);
+    const baseRows = (await result(tx.objectStore(BASES).index("name").getAll(name))) as BaseRow[];
     tx.objectStore(ROOMS).delete(name);
     for (const k of await result(tx.objectStore(UPDATES).index("name").getAllKeys(name))) tx.objectStore(UPDATES).delete(k);
     for (const k of await result(tx.objectStore(BASES).index("name").getAllKeys(name))) tx.objectStore(BASES).delete(k);
-    return await done(tx);
-  }));
+    if (!(await done(tx))) return null;
+    const base: Record<string, string> = {};
+    for (const b of baseRows) if (b.path != HASH_PATH && b.text != null) base[b.path] = b.text;
+    return base;
+  });
 }
 
 /** What keeps a replica: `base` writes changed files' texts (`null`: deleted) as the room's files hold them; `stop` ends it (`save`: with what waits). */
@@ -151,36 +173,42 @@ export interface Keeper {
 }
 
 /**
- * Keeps `doc` under `name` from now on, as a replica of history `epoch`: its whole state now, then coalesced updates
- * as they come. A replica of another history kept there before is replaced; if another replaces this one, it stops
- * (keeper-state.ts).
+ * Keeps `doc` under `name` from now on, as a replica of history `epoch`: its whole state (or only the delta since
+ * `initialSv` when IDB already holds `epoch`), then coalesced updates as they come. A replica of another history kept
+ * there before is replaced; if another replaces this one, it stops (keeper-state.ts).
  */
-export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unknown): Keeper {
-  let pending: Uint8Array[] = [Y.encodeStateAsUpdate(doc)],
+export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unknown, initialSv?: Uint8Array): Keeper {
+  let pending: Uint8Array[] = [],
     pendingBase: Record<string, string | null> | null = null,
-    state: Keeping = "fresh",
-    sched: CoalesceState = { at: "idle" },
-    debounceTimer: ReturnType<typeof setTimeout> | undefined,
-    maxWaitTimer: ReturnType<typeof setTimeout> | undefined;
-  const waiters: (() => void)[] = [];
+    state: Keeping = "fresh";
   const isHidden = () => typeof document != "undefined" && document.hidden;
-  const clearTimers = () => {
-    clearTimeout(debounceTimer);
-    clearTimeout(maxWaitTimer);
-    debounceTimer = maxWaitTimer = undefined;
-  };
+
   const write = async () => {
-    const parts = pending,
-      texts = pendingBase;
-    pending = [];
+    const fresh = state == "fresh";
+    const parts = fresh ? null : pending;
+    const texts = pendingBase;
+    if (!fresh) pending = [];
     pendingBase = null;
+    if (!fresh && !parts?.length && !texts) return;
     await withDb(async (d) => {
-      const touchBases = state == "fresh" || !!texts;
+      const touchBases = fresh || !!texts;
       const tx = d.transaction(touchBases ? [ROOMS, UPDATES, BASES] : [ROOMS, UPDATES], "readwrite");
       const rooms = tx.objectStore(ROOMS),
         updates = tx.objectStore(UPDATES);
       const was = (await result(rooms.get(name))) as Room | undefined;
       const step = keepStep(state, epoch, was?.epoch ?? null, !!texts);
+      let cleared = false;
+      let toAdd: Uint8Array | null = null;
+      if (fresh) {
+        // Capture the doc's state synchronously right after checking `was`: any edits during the tx go into `pending`.
+        cleared = step.effects.includes("clear");
+        pending = [];
+        const encoded = cleared || !initialSv ? Y.encodeStateAsUpdate(doc) : Y.encodeStateAsUpdate(doc, initialSv);
+        // Empty Yjs update is 2 zero bytes: skip writing a redundant empty row when IDB already holds this epoch.
+        if (cleared || !initialSv || encoded.length > 2) toAdd = encoded;
+      } else if (parts?.length) {
+        toAdd = parts.length == 1 ? parts[0] : Y.mergeUpdates(parts);
+      }
       for (const effect of step.effects) {
         if (effect == "clear") {
           for (const k of await result(updates.index("name").getAllKeys(name))) updates.delete(k);
@@ -191,49 +219,44 @@ export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unk
           rooms.put({ name, epoch, extra, at: Date.now() });
           if (texts) {
             const bases = tx.objectStore(BASES);
+            const idx = cleared ? undefined : ((await result(bases.get([name, HASH_PATH]))) as BaseRow | undefined);
+            const hashes: Record<string, string> = idx?.hashes ? { ...idx.hashes } : {};
             for (const [path, text] of Object.entries(texts)) {
-              if (text == null) bases.delete([name, path]);
-              else bases.put({ name, path, text });
+              if (text == null) {
+                bases.delete([name, path]);
+                delete hashes[path];
+              } else {
+                bases.put({ name, path, text });
+                hashes[path] = textHash(text);
+              }
             }
+            bases.put({ name, path: HASH_PATH, hashes });
           }
         }
-        if (effect == "add" && parts.length) updates.add({ name, update: parts.length == 1 ? parts[0] : Y.mergeUpdates(parts) });
+        if (effect == "add" && toAdd) updates.add({ name, update: toAdd });
       }
       // (Storage full or off: the replica stays in this tab only.)
       if (await done(tx)) state = step.state;
     });
     if (state == "refused") stopKeeping();
   };
-  const runWrite = async () => {
-    try {
-      if (pending.length || pendingBase) await write();
-    } finally {
-      send({ type: "done", hidden: isHidden() });
-    }
-  };
-  const send = (event: CoalesceEvent) => {
-    const next = coalesceStep(sched, event);
-    sched = next.state;
-    for (const fx of next.effects) {
-      if (fx == "clearTimers") clearTimers();
-      else if (fx == "startDebounce") {
-        clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => send({ type: "debounce" }), ms(KEEP_DEBOUNCE_MS));
-      } else if (fx == "startMaxWait") {
-        clearTimeout(maxWaitTimer);
-        maxWaitTimer = setTimeout(() => send({ type: "maxWait" }), ms(KEEP_MAX_WAIT_MS));
-      } else if (fx == "write") void runWrite();
-    }
-    if (sched.at == "idle" && waiters.length) for (const r of waiters.splice(0)) r();
-  };
+
+  const coalescer = createCoalescer({
+    debounceMs: COALESCE_DEBOUNCE_MS,
+    maxWaitMs: COALESCE_MAX_WAIT_MS,
+    delay: ms,
+    immediate: isHidden,
+    write,
+  });
+
   const onUpdate = (u: Uint8Array) => {
     pending.push(u);
-    send({ type: "dirty", now: isHidden() });
+    coalescer.dirty();
   };
   // (The tab going away or hidden: what waits goes now; IndexedDB finishes a transaction it has begun.)
-  const away = () => send({ type: "flush" });
+  const away = () => void coalescer.flush();
   const onVis = () => {
-    if (isHidden()) send({ type: "flush" });
+    if (isHidden()) void coalescer.flush();
   };
   const detach = () => {
     doc.off("update", onUpdate);
@@ -244,27 +267,25 @@ export function keepReplica(name: string, doc: Y.Doc, epoch: string, extra?: unk
     detach();
     pending = [];
     pendingBase = null;
-    send({ type: "discard" });
+    coalescer.discard();
   };
   doc.on("update", onUpdate);
   addEventListener("pagehide", away);
   if (typeof document != "undefined") document.addEventListener("visibilitychange", onVis);
-  send({ type: "dirty", now: true });
+  coalescer.dirty(true);
   return {
     base(texts) {
-      if (state == "refused") return;
       pendingBase = pendingBase ? { ...pendingBase, ...texts } : { ...texts };
-      send({ type: "dirty", now: true });
+      coalescer.dirty(true);
     },
     async stop(save = true) {
       detach();
       if (save) {
-        send({ type: "flush" });
-        if (sched.at != "idle") await new Promise<void>((r) => waiters.push(r));
+        await coalescer.flush();
       } else {
         pending = [];
         pendingBase = null;
-        send({ type: "discard" });
+        coalescer.discard();
       }
     },
   };

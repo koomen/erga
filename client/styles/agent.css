@@ -109,7 +109,8 @@ body.layout-dragging, body.layout-dragging * { cursor: grabbing !important; user
   .agent-menu .row .dc.sure { height: 34px; padding: 0 12px 0 9px; font-size: 13.5px; }
   .agent-menu .dc[data-tip]::after { display: none; }
 }
-.agent-log { flex: 1; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.agent-log { flex: 1; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; contain: layout style; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 10px; }
+.msg-spacer { flex: none; pointer-events: none; }
 .agent-log:empty[data-thread-note]::before {
   content: attr(data-thread-note); margin: auto 8px; text-align: center; font-size: 12.5px; line-height: 1.45; color: var(--soft);
   padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, #12a594 8%, transparent); border: 1px dashed color-mix(in srgb, #12a594 35%, transparent);
@@ -446,6 +447,8 @@ html.page-dark body .agent .agent-glass {
   box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 8px rgba(0, 0, 0, 0.4);
 }
 body.agent-open .agent-glass { width: 100%; height: 100%; border-radius: 18px; }
+/* Docked side-by-side on desktop, the open panel sits over solid --band: skip full-height backdrop blur readback. */
+body.agent-open:not(.layout-narrow) .agent-glass { -webkit-backdrop-filter: none; backdrop-filter: none; }
 /* Right of the page, it grows out of the lower-right corner. */
 body.agent-right :is(.agent-glass, .agent-card, .agent-fab) { left: auto; right: 0; }
 .agent-card {

@@ -295,6 +295,7 @@ export class Participants<S extends TabSocket = TabSocket> {
     }
     this.all.clear();
     this.open = null;
+    this.lastShellPresence = "";
   }
 
   /**
@@ -544,10 +545,17 @@ export class Participants<S extends TabSocket = TabSocket> {
     this.sendShellPresence(presenceFromStates(entries));
   }
 
+  private lastShellPresence = "";
+
   private sendShellPresence(list: ShellPresence[]): void {
     const shells = this.sockets.all().filter((s) => this.sockets.tabOf(s)?.shell);
-    if (!shells.length) return;
+    if (!shells.length) {
+      this.lastShellPresence = "";
+      return;
+    }
     const text = JSON.stringify({ type: "presence", list });
+    if (text == this.lastShellPresence) return;
+    this.lastShellPresence = text;
     for (const socket of shells) quietly(() => socket.send(text));
   }
 

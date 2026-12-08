@@ -58,7 +58,7 @@ import { changesBetween, rebaseOnce } from "../../document/model/merge";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket";
 import { base64, fromBase64 } from "../../shared/bytes";
 import { sleep } from "../../shared/time";
-import { claimKept, keepReplica, readKept, type Keeper, type Kept } from "./kept";
+import { claimKept, keepReplica, readKept, textHash, type Keeper, type Kept } from "./kept";
 import { afterPause } from "./pause";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
 import { holdsState, replicaStep, STARTING, type Replica, type ReplicaEvent } from "./replica-state";
@@ -180,7 +180,8 @@ export class Collab {
    */
   private readonly base: Y.Doc | null;
   private readonly baseDirty = new Set<string>();
-  private keptBase: Record<string, string> | null = null;
+  private keptBaseHashes: Record<string, string> | null = null;
+  private keptSv: Uint8Array | null = null;
   private readonly stored = new Map<number, number>();
   private unstored: { update: Uint8Array; to: Map<number, number> }[] = [];
   /** The host's last hello, kept with the replica. */
@@ -292,7 +293,8 @@ export class Collab {
     const k = this.kept!;
     this.kept = null;
     if (k.epoch == epoch) {
-      if (k.base) this.keptBase = k.base;
+      this.keptSv = k.sv;
+      if (k.baseHashes) this.keptBaseHashes = k.baseHashes;
       Y.applyUpdate(this.doc, k.update, "kept");
     } else await this.adopt(k);
   }
@@ -305,12 +307,13 @@ export class Collab {
    * rebaseOnce). One tab takes it (claimKept), so they go in once.
    */
   private async adopt(k: Kept): Promise<void> {
-    if (!k.base || !this.opts.keep || !(await claimKept(this.opts.keep, k.epoch))) return;
+    const bases = this.opts.keep ? await claimKept(this.opts.keep, k.epoch) : null;
+    if (!bases) return;
     const was = new Y.Doc();
     Y.applyUpdate(was, k.update);
     this.doc.transact(() => {
       for (const [path, text] of files(was)) {
-        const base = k.base![path],
+        const base = bases[path],
           ours = text.toString(),
           t = files(this.doc).get(path);
         if (base == null || ours == base || !t) continue;
@@ -324,13 +327,13 @@ export class Collab {
   private keepBase(): void {
     if (!this.keeping || !this.baseDirty.size) return;
     const f = files(this.base!);
-    const prev = this.keptBase;
-    this.keptBase = null;
+    const prev = this.keptBaseHashes;
+    this.keptBaseHashes = null;
     const patch: Record<string, string | null> = {};
     let any = false;
     for (const p of this.baseDirty) {
       const text = f.get(p)?.toString() ?? null;
-      if (prev && text != null && prev[p] === text) continue;
+      if (prev && text != null && prev[p] === textHash(text)) continue;
       patch[p] = text;
       any = true;
     }
@@ -357,7 +360,8 @@ export class Collab {
   private openKept(): void {
     const k = this.kept!;
     this.kept = null;
-    if (k.base) this.keptBase = k.base;
+    this.keptSv = k.sv;
+    if (k.baseHashes) this.keptBaseHashes = k.baseHashes;
     Y.applyUpdate(this.doc, k.update, "kept");
     this.startEpoch = k.epoch;
     const hello = k.extra as Hello | undefined;
@@ -429,7 +433,8 @@ export class Collab {
     this.live = true;
     this.bind();
     if (this.opts.keep && this.epoch && !this.keeping) {
-      this.keeping = keepReplica(this.opts.keep, this.doc, this.epoch, this.lastHello ?? undefined);
+      this.keeping = keepReplica(this.opts.keep, this.doc, this.epoch, this.lastHello ?? undefined, this.keptSv ?? undefined);
+      this.keptSv = null;
       this.keepBase();
     }
     if (!this.text) throw new Error(`${this.path} isn't in the room`);

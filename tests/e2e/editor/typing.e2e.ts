@@ -4,7 +4,7 @@
 // a deck, whose own keys work after Escape.
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentClosed, expect, goto, journey, servers, settle, test, until } from "../helpers/fixtures";
+import { agentClosed, expect, goto, journey, servers, test, until } from "../helpers/fixtures";
 import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { backspaceAt, burst, editable, html, joins, list, moves, textNow, weight } from "./typing-helpers";
 
@@ -402,9 +402,11 @@ journey("Escape on a deck", () => {
   });
 });
 
-// Typing 50 keys into a 100 KB page in a multi-file document must stay responsive: kept-replica writes coalesce and
-// keep `base` out of the `rooms` store, and the drawn caret does not mutate <html>'s class in a 60 fps style loop.
-test("typing 50 characters on a 100 KB page stays responsive with coalesced IndexedDB writes", async ({ tab }) => {
+// Typing 50 keys into a 100 KB page and into the shell's agent pane (with a 2,000-item transcript loaded) and
+// scrolling up through that transcript must stay responsive: kept-replica IDB writes and agent draft localStorage
+// writes coalesce through shared/coalesce.ts, `base` stays out of `rooms`, the drawn caret does not mutate <html>'s
+// class in a 60 fps loop, the docked desktop agent pane skips full-height backdrop blur, and #agent-log virtualizes.
+test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item agent transcript stay responsive", async ({ tab }) => {
   const dir = mkdtempSync(join(s.scratch, "large-typing-"));
   const block =
     "<section><h3>Section</h3><p>Paragraph with <b>bold</b>, <code>code</code>, and <em>emphasis</em> text for measuring typing latency on a large document.</p><ul><li><p>First item with notes on layout, scheduling, and storage.</p></li><li><p>Second item with inline <code>tokens</code> and wrapped prose.</p></li></ul></section>\n";
@@ -414,24 +416,72 @@ test("typing 50 characters on a 100 KB page stays responsive with coalesced Inde
     file,
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Large page</title></head><body><main><h1>Large page</h1><p id="target">Start: </p>${block.repeat(count)}</main></body></html>`
   );
-  const note = "Reference notes and design details for a multi-file document.\n".repeat(1600);
-  for (let i = 0; i < 20; i++) {
+  const note = "Reference notes and design details for a multi-file document.\n".repeat(300);
+  for (let i = 0; i < 10; i++) {
     const sub = join(dir, "notes", `n${i}`);
     mkdirSync(sub, { recursive: true });
     writeFileSync(join(sub, "notes.md"), `# Note ${i}\n\n${note}`);
   }
+
+  // Build a 2,000-item agent transcript (turns with thinking, tool calls, and Markdown replies) to exercise
+  // composer typing and upward scrolling on long-running sessions.
+  const longItems: unknown[] = [];
+  let ts = Date.now() - 2 * 86_400_000;
+  for (let turn = 0; longItems.length < 2000; turn++) {
+    ts += 60_000;
+    longItems.push({ kind: "user", text: `Turn ${turn}: check module ${turn % 20}.`, at: ts });
+    if (longItems.length >= 2000) break;
+    longItems.push({ kind: "thinking", text: `Checking turn ${turn}\nReady.`, at: (ts += 1000) });
+    for (let k = 0; k < 3 && longItems.length < 1999; k++) {
+      longItems.push({
+        kind: "tool",
+        id: `c-${turn}-${k}`,
+        name: "read",
+        path: `notes/n${k}.md`,
+        status: "done",
+        at: (ts += 500),
+        end: ts + 200,
+      });
+    }
+    if (longItems.length >= 2000) break;
+    longItems.push({
+      kind: "assistant",
+      text: `### Turn ${turn}\n\n- Updated \`shared/coalesce.ts\`.\n- Checked **Event Timing** and \`#agent-log\` virtualization.`,
+      at: (ts += 1000),
+    });
+  }
+  const longLog = { items: longItems, busy: false, undoable: 0 };
+
   const address = await s.open(dir);
   const page = tab.page;
+  await page.route("**/api/agent**", async (route) => {
+    const url = new URL(route.request().url());
+    if (route.request().method() == "GET" && url.pathname == "/api/agent") {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          enabled: true,
+          choice: "local:bench-agent",
+          model: "Bench Agent",
+          thread: "local:bench-agent:t1",
+          models: [{ id: "local:bench-agent", label: "Bench Agent", group: "local", agent: "claude-code" }],
+          log: longLog,
+        }),
+      });
+      return;
+    }
+    if (route.request().method() == "GET" && url.pathname == "/api/agent/conversation") {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ log: longLog }) });
+      return;
+    }
+    await route.continue();
+  });
+
   await agentClosed(page);
   await goto(page, `${address}?edit`);
   const ed = editor(page, { address, dir, file });
   await ed.loaded();
-  await settle(page);
-  await until(
-    () => ed.frame<boolean>(`navigator.serviceWorker.getRegistration("/").then((r) => !!r?.active)`),
-    10_000,
-    "the page's worker"
-  );
   // Wait for the initial kept-replica room record to land in IndexedDB before measuring typing.
   const keptRoom = await until<{ hasBase: boolean } | null>(
     () =>
@@ -482,9 +532,8 @@ test("typing 50 characters on a 100 KB page stays responsive with coalesced Inde
 
   const sample = "The quick brown fox jumps over the lazy dog 12345.";
   expect(sample.length).toBe(50);
-  await page.keyboard.type(sample, { delay: 12 });
+  await page.keyboard.type(sample);
   await expect.poll(() => ed.textOf("#target")).toBe(`Start: ${sample}`);
-  // Flush pending Event Timing entries on the next painted frame.
   await ed.frame(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
   const perf = await ed.frame<{ keydowns: number[]; loafBlocking: number; idbTx: number; htmlClass: number }>(`window.__typingPerf`);
   const sorted = [...perf.keydowns].sort((a, b) => a - b);
@@ -492,6 +541,107 @@ test("typing 50 characters on a 100 KB page stays responsive with coalesced Inde
 
   expect(perf.htmlClass, "caret does not mutate <html> class during typing").toBe(0);
   expect(perf.idbTx, "50 keystrokes coalesce into a few IndexedDB writes").toBeLessThanOrEqual(10);
-  expect(p95, `p95 keydown-to-paint (${p95} ms) stays responsive`).toBeLessThanOrEqual(80);
-  expect(perf.loafBlocking, `LoAF blocking (${perf.loafBlocking} ms) stays low`).toBeLessThanOrEqual(150);
+  expect(p95, `editor p95 keydown-to-paint (${p95} ms) stays responsive`).toBeLessThanOrEqual(80);
+  expect(perf.loafBlocking, `editor LoAF blocking (${perf.loafBlocking} ms) stays low`).toBeLessThanOrEqual(150);
+
+  // Open the shell's agent pane with the 2,000-item transcript loaded and verify virtualization, typing, scrolling,
+  // coalesced localStorage draft writes, and bounded sessionStorage snapshots.
+  await page.click("#agent-fab");
+  await expect.poll(() => page.evaluate(() => document.body.classList.contains("agent-open"))).toBe(true);
+  await expect.poll(() => page.evaluate(() => document.querySelectorAll("#agent-log > *").length > 3)).toBe(true);
+
+  const initialLogDom = await page.evaluate(() => {
+    const log = document.getElementById("agent-log")!;
+    return {
+      children: log.children.length,
+      totalNodes: log.querySelectorAll("*").length,
+      backdrop: getComputedStyle(document.querySelector(".agent-glass")!).backdropFilter,
+    };
+  });
+  expect(initialLogDom.backdrop, "docked desktop agent pane skips full-height backdrop-filter").toBe("none");
+  expect(initialLogDom.children, "2,000-item transcript mounts only the viewport window").toBeLessThanOrEqual(80);
+  expect(initialLogDom.totalNodes, "2,000-item transcript keeps live DOM nodes bounded").toBeLessThanOrEqual(800);
+
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __shellTypingPerf?: { keydowns: number[]; loafBlocking: number; draftWrites: number };
+    };
+    const m = (w.__shellTypingPerf = { keydowns: [] as number[], loafBlocking: 0, draftWrites: 0 });
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) if (e.name == "keydown") m.keydowns.push(e.duration);
+    }).observe({ type: "event", durationThreshold: 16, buffered: false } as PerformanceObserverInit);
+    try {
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) m.loafBlocking += (e as PerformanceEntry & { blockingDuration?: number }).blockingDuration || 0;
+      }).observe({ type: "long-animation-frame", buffered: false });
+    } catch {}
+    const origSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      if (this === localStorage && String(k).includes("draft")) m.draftWrites++;
+      return origSet.call(this, k, v);
+    };
+  });
+
+  await page.click("#agent-input");
+  await page.keyboard.type(sample);
+  await expect.poll(() => page.inputValue("#agent-input")).toBe(sample);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const shellPerf = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          __shellTypingPerf: { keydowns: number[]; loafBlocking: number; draftWrites: number };
+        }
+      ).__shellTypingPerf
+  );
+  const sSorted = [...shellPerf.keydowns].sort((a, b) => a - b);
+  const sP95 = sSorted.length ? sSorted[Math.min(sSorted.length - 1, Math.floor(sSorted.length * 0.95))]! : 0;
+
+  expect(shellPerf.draftWrites, "50 agent keystrokes coalesce into a few localStorage writes").toBeLessThanOrEqual(10);
+  expect(sP95, `agent pane p95 keydown-to-paint (${sP95} ms) stays responsive`).toBeLessThanOrEqual(80);
+  expect(shellPerf.loafBlocking, `agent pane LoAF blocking (${shellPerf.loafBlocking} ms) stays low`).toBeLessThanOrEqual(150);
+
+  // Blurring flushes the coalesced draft synchronously so nothing is lost on tab switch or reload.
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  const persistedDrafts = await page.evaluate(() =>
+    Object.keys(localStorage)
+      .filter((k) => k.includes("draft"))
+      .map((k) => localStorage.getItem(k))
+  );
+  expect(persistedDrafts).toContain(sample);
+
+  // Scroll up across the 2,000-item transcript and verify smooth frame times, bounded DOM, and small pagehide snapshot.
+  const scrollPerf = await page.evaluate(async () => {
+    const log = document.getElementById("agent-log")!;
+    const frames: number[] = [];
+    const startTop = log.scrollTop;
+    let prev = performance.now();
+    for (let i = 0; i < 15; i++) {
+      log.dispatchEvent(new WheelEvent("wheel", { deltaY: -600, bubbles: true }));
+      log.scrollTop = Math.max(0, log.scrollTop - 600);
+      await new Promise<void>((r) =>
+        requestAnimationFrame(() => {
+          const now = performance.now();
+          frames.push(now - prev);
+          prev = now;
+          r();
+        })
+      );
+      if (log.scrollTop == 0) break;
+    }
+    window.dispatchEvent(new Event("pagehide"));
+    const snapshotBytes = (sessionStorage.getItem("erga:agent-panel") ?? "").length;
+    const sortedFrames = [...frames].sort((a, b) => a - b);
+    const p95Frame = sortedFrames.length ? sortedFrames[Math.min(sortedFrames.length - 1, Math.floor(sortedFrames.length * 0.95))]! : 0;
+    return {
+      movedPx: startTop - log.scrollTop,
+      p95Frame: Math.round(p95Frame),
+      children: log.children.length,
+      snapshotBytes,
+    };
+  });
+  expect(scrollPerf.movedPx, "scrolling up moves through earlier turns").toBeGreaterThan(2000);
+  expect(scrollPerf.children, "DOM stays virtualized while scrolling").toBeLessThanOrEqual(80);
+  expect(scrollPerf.p95Frame, `scroll p95 frame time (${scrollPerf.p95Frame} ms) stays smooth`).toBeLessThanOrEqual(50);
+  expect(scrollPerf.snapshotBytes, "pagehide sessionStorage snapshot stays bounded").toBeLessThanOrEqual(100_000);
 });

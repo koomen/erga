@@ -25,6 +25,7 @@ import { applyChanges, assets, files, folders, isTextPath, roomInfo } from "../.
 import { rebase, rebaseOnce } from "../../document/model/merge.ts";
 import { cleanPath, ignored } from "../../document/model/pages.ts";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
+import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
 import {
   Awareness,
   Decoder,
@@ -148,6 +149,9 @@ export class YjsDiskSync {
   private remoteAssetHashes = new Map<string, string>();
   /** Relative paths queued by fs.watch or poll. */
   private dirty = new Set<string>();
+  /** Remote Yjs text paths waiting for a coalesced disk write (shared/coalesce.ts). */
+  private remoteDirty = new Set<string>();
+  private readonly remoteCoalescer: Coalescer;
   private rescan = false;
   /** File stamps (mtimeMs:size) for fallback polling. */
   private stamps = new Map<string, string>();
@@ -164,6 +168,17 @@ export class YjsDiskSync {
 
   constructor(private readonly opts: YjsSyncOptions) {
     this.awareness.setLocalState(null);
+    this.remoteCoalescer = createCoalescer({
+      debounceMs: COALESCE_DEBOUNCE_MS,
+      maxWaitMs: COALESCE_MAX_WAIT_MS,
+      write: () =>
+        this.enqueue(async () => {
+          if (!this.remoteDirty.size) return;
+          const paths = new Set(this.remoteDirty);
+          this.remoteDirty.clear();
+          await this.writeRemoteTexts(paths);
+        }),
+    });
   }
 
   private log(msg: string): void {
@@ -200,8 +215,9 @@ export class YjsDiskSync {
     return [...new Set([...files(this.doc).keys(), ...assets(this.doc).keys()])].sort();
   }
 
-  /** Forces any pending local disk edits to flush into Yjs right now (useful in tests & before close). */
+  /** Forces any pending remote writes and local disk edits to flush right now (useful in tests & before close). */
   async flush(): Promise<void> {
+    await this.remoteCoalescer.flush();
     if (this.debounce) {
       clearTimeout(this.debounce);
       this.debounce = null;
@@ -214,6 +230,8 @@ export class YjsDiskSync {
     if (this.closed) return;
     this.closed = true;
     this.setStatus("closed");
+    this.remoteCoalescer.discard();
+    this.remoteDirty.clear();
     if (this.debounce) clearTimeout(this.debounce);
     if (this.poller) clearInterval(this.poller);
     if (this.pinger) clearInterval(this.pinger);
@@ -273,16 +291,20 @@ export class YjsDiskSync {
       this.sendBytes(e.toBytes());
     });
     files(doc).observeDeep((events) => {
-      const touched = new Set<string>();
+      let any = false;
       for (const ev of events) {
         if (ev.transaction.origin === this.LOCAL) continue;
         if (ev.target === files(doc)) {
-          for (const k of (ev as Y.YMapEvent<Y.Text>).keysChanged) touched.add(k);
+          for (const k of (ev as Y.YMapEvent<Y.Text>).keysChanged) {
+            this.remoteDirty.add(k);
+            any = true;
+          }
         } else if (ev.path.length && typeof ev.path[0] == "string") {
-          touched.add(ev.path[0]);
+          this.remoteDirty.add(ev.path[0]);
+          any = true;
         }
       }
-      if (touched.size) void this.enqueue(() => this.writeRemoteTexts(touched));
+      if (any) this.remoteCoalescer.dirty();
     });
     assets(doc).observe((ev) => {
       if (ev.transaction.origin === this.LOCAL) return;
@@ -429,6 +451,8 @@ export class YjsDiskSync {
       try {
         const { hello, state } = await this.askStart();
         if (this.closed) return;
+        this.remoteCoalescer.discard();
+        this.remoteDirty.clear();
         const oldTexts = new Map<string, string>();
         for (const [p, t] of files(this.doc)) oldTexts.set(p, t.toString());
         const oldRemoteBase = new Map(this.remoteBase);

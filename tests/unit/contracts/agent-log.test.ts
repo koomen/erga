@@ -9,6 +9,7 @@ import {
   dayName,
   dayStarts,
   emptyLog,
+  planRoles,
   reduce,
   role,
   showsWork,
@@ -106,6 +107,7 @@ test("a call or a thought is a step; a message, an error, and a call that waits 
     "thinking none",
   ]);
   expect(roles(call("5", "delete_document", "running"))[7]).toBe("delete_document running step");
+  expect(planRoles(l)).toEqual(l.items.map((_, i) => role(l, i)));
 });
 
 test("a stretch of calls that ended has one line: how long it took, to the reply, and its steps", () => {

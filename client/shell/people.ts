@@ -18,6 +18,7 @@ export function mountPeople(shell: Shell) {
   phone.addEventListener("change", () => renderPeople());
   const people = $("people"),
     meSlot = $("me");
+  let lastRender = "";
   function renderPeople() {
     const SHOWN = shown();
     // One avatar per person: everyone else in a stack left of the buttons' bar, you
@@ -44,6 +45,16 @@ export function mountPeople(shell: Shell) {
           here: false,
         });
     }
+    const key =
+      `${SHOWN}|${shell.pagePath}|` +
+      all
+        .map(({ p, here }) => {
+          const a = agents.get(p.user.user);
+          return `${p.client}:${p.user.user}:${p.user.name}:${p.user.color}:${p.user.avatar ?? ""}:${here}:${shell.socket.hasCaret(p, shell.pagePath)}:${a ? `${a.user.name}:${a.user.color}:${!!a.busy}:${a.activity ?? ""}:${shell.socket.hasCaret(a, shell.pagePath)}` : ""}`;
+        })
+        .join(";");
+    if (key == lastRender) return;
+    lastRender = key;
     people.textContent = meSlot.textContent = "";
     for (const { p, here } of all) {
       const wrap = document.createElement("span");

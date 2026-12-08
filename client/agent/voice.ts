@@ -247,11 +247,16 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
     }
   }
 
+  let lastRender = "";
   function render() {
     const armed = isArmed(state.phase);
     const busy = state.agentBusy || state.agentAsking;
     const speaking = armed && state.speaking;
     const isErr = state.phase == "error";
+    const head = state.queue[0];
+    const renderKey = `${state.phase}|${busy}|${speaking}|${state.agentOff ?? ""}|${state.agentAsking}|${state.agentBusy}|${state.lastError ?? ""}|${state.retries >= 2}|${state.readingFiles > 0}|${state.queue.length}|${head?.text ?? ""}`;
+    if (renderKey == lastRender) return;
+    lastRender = renderKey;
     if (isErr != iconError) {
       iconError = isErr;
       btn.innerHTML = isErr ? WAVE_ERR_ICON : WAVE_ICON;
@@ -331,6 +336,7 @@ export function mountVoice(o: VoiceOptions): VoiceControl {
       dispatch({ t: "agent-status", ...status });
     },
     inputEdited(value) {
+      if (!isArmed(state.phase)) return;
       dispatch({ t: "input-edited", value });
     },
     manualSend() {
