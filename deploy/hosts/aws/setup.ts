@@ -88,6 +88,12 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
   const stack = stackOf(a);
   const domains = { app: a.host, appZone: app.id, pages: pagesOf(a), pagesZone: pages.id };
   const prefixList = await cloudFrontPrefixList(aws);
+  let privateAgent: AwsShape["privateAgent"];
+  if (a.privateMcp) {
+    const privZone = await zoneOf(aws, a.privateMcp);
+    if (!privZone) throw new Error(`${a.privateMcp} has no Route 53 hosted zone in this account.`);
+    privateAgent = { host: a.privateMcp, zone: privZone.id, principals: a.privatePrincipals };
+  }
   return {
     stack,
     egress: vpcId ? { kind: "vpc", vpcId, subnetId } : { kind: a.egress as "nat-instance" | "nat-gateway" },
@@ -107,6 +113,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
           ),
         }
       : { kind: "cloudfront", prefixList },
+    ...(privateAgent ? { privateAgent } : {}),
   };
 }
 
@@ -321,21 +328,24 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
   };
   const certsTitle = sso(a) ? "The certificates, validated by DNS, and the gate's code" : "The certificates, validated by DNS";
   const mainTitle = "The stack: network, machine, bucket and addresses";
+  const sync = a.privateMcp ? { aws: mainAws, stack } : undefined;
   const ensureEdgeKey = async (store: string | undefined) => {
     if (!sso(a)) return;
     if (!store) throw new Error(`The stack ${stack}-certs has no output Store.`);
+    const created = await putEdgeKey(edgeAws, store, sync);
     log(
-      (await putEdgeKey(edgeAws, store))
-        ? "The gate's edge key is in its store: a new one."
-        : "The gate's edge key is in its store already."
+      `${created ? "The gate's edge key is in its store: a new one." : "The gate's edge key is in its store already."}${sync ? " Synced to Parameter Store for the private agent listener." : ""}`
     );
   };
 
   let outputs: Record<string, string>;
+  let storeArn: string | undefined;
   if (migration.order == "main-first") {
     log(`Migrating ${stack}: updating the main stack before ${stack}-certs so CloudFront detaches ${migration.retired.join(", ")} first.`);
-    await ensureEdgeKey(existingCerts.outputs.Store);
+    storeArn = existingCerts.outputs.Store;
+    if (!sync) await ensureEdgeKey(storeArn);
     outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(existingCerts.outputs))).outputs;
+    if (sync) await ensureEdgeKey(storeArn);
     try {
       await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
     } catch (e) {
@@ -349,12 +359,51 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
       await edgeAws("ssm", "delete-parameter", "--name", idpSecretParam(stack)).catch(() => {});
   } else {
     const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
-    await ensureEdgeKey(edge.outputs.Store);
+    storeArn = edge.outputs.Store;
+    // Before the main stack exists, alias/erga-<stack> KMS key isn't created yet: write KVS first, then sync SSM after main.
+    if (sso(a)) {
+      if (!storeArn) throw new Error(`The stack ${stack}-certs has no output Store.`);
+      log(
+        (await putEdgeKey(edgeAws, storeArn))
+          ? "The gate's edge key is in its store: a new one."
+          : "The gate's edge key is in its store already."
+      );
+    }
     outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(edge.outputs))).outputs;
+    if (sync) await ensureEdgeKey(storeArn);
   }
+  if (a.privateMcp && outputs.PrivateEndpointServiceId)
+    await verifyPrivateDns(mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log);
   // Which gate the stacks have now: the deployer in the cloud deploys only a release with this gate (deploy/hosts/aws/gate.ts).
   if (sso(a)) await putGateHash(mainAws, stack);
   return outputs;
+}
+
+/**
+ * Publishes the Route 53 TXT ownership record for a PrivateLink VPC Endpoint Service's PrivateDnsName and starts
+ * verification if not already verified. Safe to run repeatedly.
+ */
+export async function verifyPrivateDns(aws: Aws, host: string, serviceId: string, log: (l: string) => void): Promise<void> {
+  const cfg = (
+    await aws<{
+      ServiceConfigurations?: { PrivateDnsNameConfiguration?: { State?: string; Name?: string; Value?: string; Type?: string } }[];
+    }>("ec2", "describe-vpc-endpoint-service-configurations", "--service-ids", serviceId)
+  ).ServiceConfigurations?.[0]?.PrivateDnsNameConfiguration;
+  if (!cfg || cfg.State == "verified" || !cfg.Name || !cfg.Value) return;
+  const zone = await zoneOf(aws, host);
+  if (!zone) throw new Error(`${host} has no Route 53 hosted zone in this account.`);
+  const recordName = cfg.Name.includes(".") ? cfg.Name : `${cfg.Name}.${host}`;
+  const batch = {
+    Changes: [
+      {
+        Action: "UPSERT",
+        ResourceRecordSet: { Name: recordName, Type: cfg.Type || "TXT", TTL: 60, ResourceRecords: [{ Value: JSON.stringify(cfg.Value) }] },
+      },
+    ],
+  };
+  await aws("route53", "change-resource-record-sets", "--hosted-zone-id", zone.id, "--change-batch", JSON.stringify(batch));
+  await aws("ec2", "start-vpc-endpoint-service-private-dns-verification", "--service-id", serviceId).catch(() => {});
+  log(`Published PrivateLink DNS verification TXT record ${recordName} and started verification for ${serviceId}.`);
 }
 
 // ------------------------------------------------------------------ the first deploy
@@ -375,6 +424,16 @@ export function awsEntry(a: Answers, account: string, outputs: Record<string, st
       app: outputs.AppHost,
       // With the gate in front: where the machine reads the key that the gate sends it (the stack's secret).
       ...(outputs.GateKey ? { gate: outputs.GateKey } : {}),
+      // Optional PrivateLink agent listener: its host, secret ARN (PRIVATE_AGENT_KEY), and endpoint service name.
+      ...(outputs.PrivateHost && outputs.PrivateAgentKey
+        ? {
+            privateAgent: {
+              host: outputs.PrivateHost,
+              key: outputs.PrivateAgentKey,
+              ...(outputs.PrivateEndpointService ? { service: outputs.PrivateEndpointService } : {}),
+            },
+          }
+        : {}),
       pages: { kind: "domain", domain: pagesOf(a) },
     },
     vars: varsOf(a, github),
@@ -443,7 +502,20 @@ export async function prepareMachine(entry: AwsEntry, secrets: Record<string, st
   await putPrograms(aws, entry.aws.bucket, print);
   await untilReachable(aws, entry.aws.machine, print);
   print(
-    `the machine: ${(await onMachine(aws, entry.aws.machine, provisionScript({ bucket: entry.aws.bucket, region: entry.aws.region }))).trim().split("\n").at(-1)}`
+    `the machine: ${(
+      await onMachine(
+        aws,
+        entry.aws.machine,
+        provisionScript({
+          bucket: entry.aws.bucket,
+          region: entry.aws.region,
+          ...(entry.aws.privateAgent ? { privateAgent: { host: entry.aws.privateAgent.host, key: entry.aws.privateAgent.key } } : {}),
+        })
+      )
+    )
+      .trim()
+      .split("\n")
+      .at(-1)}`
   );
   print("The machine's secrets and programs: done");
 }

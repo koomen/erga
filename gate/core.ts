@@ -343,6 +343,8 @@ export const ACCESS_OPEN = [VOUCH, HEALTH];
 
 /** The header a gate in front proves itself to Erga with: the key that the deploy gave both. Never from outside. */
 export const FRONT = "x-erga-front";
+/** The header the EC2 private agent listener proves itself to Erga with (AWS PrivateLink). Never from outside. */
+export const PRIVATE = "x-erga-private";
 /**
  * The headers between the parts of a gate in front (gate/mounts/aws): the caller, sealed, for the response function;
  * what a function gives the Lambda (the callback: what to trade; a body's address: a pass, which comes back with the
@@ -361,6 +363,7 @@ export const GATE_HEADERS = [
   "x-erga-form",
   "x-erga-token",
   "x-erga-front",
+  "x-erga-private",
   "x-erga-wire",
   "x-erga-exchange",
   "x-erga-identity",

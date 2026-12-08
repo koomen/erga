@@ -15,6 +15,7 @@ import {
   IDENTITY,
   open,
   PATTERNS,
+  PRIVATE,
   seal,
   TOKEN,
   WIRE,
@@ -47,7 +48,7 @@ describe("MCP's authorization server", () => {
   test("the paths and headers that are written as plain text are the constants' (a function's bytes: core.ts, PATTERNS, GATE_HEADERS)", () => {
     expect(PATTERNS.forms).toEqual([TOKEN_PATH, REGISTER]);
     expect(DEVICE_POLL).toBe(`${DEVICE_AUTH}/poll`);
-    expect(GATE_HEADERS).toEqual([CALLER, ASK, FORM, TOKEN, FRONT, WIRE, EXCHANGE, IDENTITY]);
+    expect(GATE_HEADERS).toEqual([CALLER, ASK, FORM, TOKEN, FRONT, PRIVATE, WIRE, EXCHANGE, IDENTITY]);
   });
 
   test("the metadata is fixed JSON, open, and names the registration endpoint", async () => {

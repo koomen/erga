@@ -12,6 +12,16 @@ import type { Oidc } from "./oidc.ts";
 
 /** CloudFront's limit on a function's code. */
 export const FUNCTION_MAX = 10 * 1024;
+/** Warn at build time when a CloudFront Function has less than this much headroom below FUNCTION_MAX. */
+export const FUNCTION_WARN_HEADROOM = 512;
+
+/** Returns a build-time warning when a CloudFront Function has less than `warnBelow` bytes of headroom, or null. */
+export function functionHeadroomWarning(part: string, size: number, max = FUNCTION_MAX, warnBelow = FUNCTION_WARN_HEADROOM): string | null {
+  const headroom = max - size;
+  if (headroom >= 0 && headroom < warnBelow)
+    return `WARN  CloudFront Function "${part}" is ${size} bytes (${headroom} B headroom below ${max} B limit; warn threshold ${warnBelow} B).`;
+  return null;
+}
 
 type AstNode = { type: string; [key: string]: unknown };
 
@@ -161,7 +171,12 @@ function settingsFor(part: Part, config: Omit<Config, "key">) {
  * One CloudFront Function's code for a deploy's settings (the key is not among them: it is in the KeyValueStore).
  * `module`: with its export kept, for the tests to load; CloudFront takes none, and calls `handler` by its name.
  */
-export async function buildFunction(part: Part, config: Omit<Config, "key">, module = false): Promise<string> {
+export async function buildFunction(
+  part: Part,
+  config: Omit<Config, "key">,
+  module = false,
+  onWarn?: (warning: string) => void
+): Promise<string> {
   const settings = settingsFor(part, config);
   // Trap: syntax minification stays off — Bun's syntax minifier synthesizes destructuring and moves awaits into call arguments.
   const built = await build(
@@ -183,6 +198,8 @@ export async function buildFunction(part: Part, config: Omit<Config, "key">, mod
     throw new Error(`The gate's CloudFront Function "${part}" is ${size} bytes: CloudFront takes ${FUNCTION_MAX} at most.`);
   const syntax = refused(code);
   if (syntax.length) throw new Error(`The gate's CloudFront Function "${part}" has syntax that CloudFront refuses: ${syntax.join(", ")}.`);
+  const warning = !module ? functionHeadroomWarning(part, size) : null;
+  if (warning) (onWarn ?? console.warn)(warning);
   return code;
 }
 

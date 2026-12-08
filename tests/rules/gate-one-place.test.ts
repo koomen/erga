@@ -9,7 +9,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
-import { ACCESS_OPEN, CALLER, FRONT, PATTERNS } from "../../gate/core.ts";
+import { ACCESS_OPEN, CALLER, FRONT, PATTERNS, PRIVATE } from "../../gate/core.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 /** The app and its deploy. (dev/, deploy/verify/, deploy/live/ and tests/ check the gate from outside, by its addresses.) */
@@ -27,7 +27,7 @@ const FOLDERS = [
   "templates/shared/steps",
 ];
 /** The gate's own: its paths, Access's proof (its header and its cookie), and the gate's two headers to Erga. */
-const OWN = ["/_edge/", ...PATTERNS.forms, "/.well-known/oauth-", "cf-access-jwt-assertion", "CF_Authorization", FRONT, CALLER];
+const OWN = ["/_edge/", ...PATTERNS.forms, "/.well-known/oauth-", "cf-access-jwt-assertion", "CF_Authorization", FRONT, PRIVATE, CALLER];
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

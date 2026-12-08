@@ -6,7 +6,16 @@ import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, mock, test } from "bun:test";
-import { buildFunction, buildLambda, FUNCTION_MAX, type Part, PARTS, refused } from "../../../gate/build.ts";
+import {
+  buildFunction,
+  buildLambda,
+  FUNCTION_MAX,
+  FUNCTION_WARN_HEADROOM,
+  functionHeadroomWarning,
+  type Part,
+  PARTS,
+  refused,
+} from "../../../gate/build.ts";
 import { ASK, CALLER, type Caller, type Config, FRONT, open, PATTERNS, seal, TOKEN } from "../../../gate/core.ts";
 import type { UrlEvent, UrlResponse } from "../../../gate/mounts/aws/lambda.ts";
 import { webPort as port } from "../../../gate/port.ts";
@@ -64,10 +73,17 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     oauthLambda = (await import(oaFile)).handler;
   });
 
-  test("each function is under CloudFront's 10 KB, in syntax that its runtime takes, with a handler by that name and no export", async () => {
+  test("each function is under CloudFront's 10 KB, in syntax that its runtime takes, with a handler by that name and no export; warns below 512 B headroom", async () => {
+    expect(FUNCTION_WARN_HEADROOM).toBe(512);
+    expect(functionHeadroomWarning("response", FUNCTION_MAX - 512)).toBeNull();
+    expect(functionHeadroomWarning("response", FUNCTION_MAX - 511)).toContain("511 B headroom");
+    expect(functionHeadroomWarning("response", FUNCTION_MAX + 1)).toBeNull();
+    const warned: string[] = [];
     for (const part of PARTS) {
-      const code = await buildFunction(part, settings);
-      expect(new TextEncoder().encode(code).length).toBeLessThan(FUNCTION_MAX);
+      const code = await buildFunction(part, settings, false, (w) => warned.push(w));
+      const size = new TextEncoder().encode(code).length;
+      expect(size).toBeLessThanOrEqual(FUNCTION_MAX);
+      expect(warned.some((w) => w.includes(`"${part}"`))).toBe(FUNCTION_MAX - size < FUNCTION_WARN_HEADROOM);
       // (tests/unit/gate/gate-lower.test.ts: what the runtime refuses, and that the lowering keeps what the code does.)
       expect(refused(code)).toEqual([]);
       expect(code).toMatch(/function handler\(e\)\{return [\w$]+\(e\)\}$/);
@@ -562,7 +578,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
 
   test("no header of the gate's own goes on as a client wrote it", async () => {
     const { done } = await signIn();
-    const names = ["caller", "gate", "form", "token", "front", "wire", "exchange", "identity"].map((n) => `x-erga-${n}`);
+    const names = ["caller", "gate", "form", "token", "front", "private", "wire", "exchange", "identity"].map((n) => `x-erga-${n}`);
     const headers = Object.fromEntries(names.map((n) => [n, "written-by-the-client"]));
     const cookies = { "__Host-erga": done.cookies["__Host-erga"].value };
     for (const e of [

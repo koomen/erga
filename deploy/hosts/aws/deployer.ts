@@ -46,6 +46,8 @@ export interface DeployerShape {
   key: string;
   /** With the gate in front: the stack's secret that holds the key the gate sends the machine. */
   gateKey?: string;
+  /** With the optional private agent listener: the stack's secret that proves the local listener to Erga. */
+  privateAgentKey?: string;
 }
 
 /**
@@ -70,7 +72,13 @@ export function documentContent(o: DeployerShape): Json {
         name: "run",
         inputs: {
           timeoutSeconds: "720",
-          runCommand: documentScript({ bucket: o.bucket, region: o.region, stack: o.stack, gateKey: o.gateKey }).split("\n"),
+          runCommand: documentScript({
+            bucket: o.bucket,
+            region: o.region,
+            stack: o.stack,
+            gateKey: o.gateKey,
+            privateAgentKey: o.privateAgentKey,
+          }).split("\n"),
         },
       },
     ],
@@ -272,7 +280,15 @@ export async function installDeployer(
   const key = (await stackState(aws, stack)).outputs.Key;
   if (!key) throw new Error(`The stack ${stack} has no output Key (its KMS key): is it the instance's stack, made by bun erga setup?`);
   const name = deployerName(stack);
-  const shape = { stack, region: entry.aws.region, bucket: entry.aws.bucket, machine: entry.aws.machine, key, gateKey: entry.aws.gate };
+  const shape = {
+    stack,
+    region: entry.aws.region,
+    bucket: entry.aws.bucket,
+    machine: entry.aws.machine,
+    key,
+    gateKey: entry.aws.gate,
+    privateAgentKey: entry.aws.privateAgent?.key,
+  };
   mkdirSync(templatesDir(dir), { recursive: true });
   const template = join(templatesDir(dir), `${name}.json`);
   writeFileSync(template, `${JSON.stringify(deployerTemplate(shape), null, 2)}\n`);

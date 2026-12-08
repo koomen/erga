@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Entry, entryOf, readConfig, withEntry, writeConfig } from "../../../deploy/cli/config.ts";
 import { flagsOf, refusalOf } from "../../../deploy/cli/flags.ts";
+import { checkAwsEdgeRefusal, evaluatePrivateProbe, privateListenerProbeScript } from "../../../deploy/live/aws.ts";
 import { CHECKS, liveChecks } from "../../../deploy/live/checks.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
 import { signInOf } from "../../../server/identity/mode.ts";
@@ -96,5 +97,102 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   expect(setupLine(l, "pages.example.com")).toBe(
     `bun erga setup staging-members.example.com --host cloudflare --deploys cloud --auto-deploy commits --sign-in sso --issuer ${issuer.url} --client erga-live --pages pages.example.com`
   );
+  // AWS live setupLine includes profile and optional --private-mcp / --private-principal.
+  expect(
+    setupLine(
+      {
+        host: "staging-aws.example.com",
+        issuer,
+        client: "erga-live",
+        where: "aws",
+        aws: { profile: "erga", region: "us-west-2", stack: "staging-aws-example-com", privateMcp: "mcp.staging-aws.example.com" },
+      },
+      "aws.pages.example.net",
+      { principals: ["111122223333"] }
+    )
+  ).toBe(
+    `bun erga setup staging-aws.example.com --host aws --profile erga --deploys cloud --auto-deploy commits --sign-in sso --issuer ${issuer.url} --client erga-live --pages aws.pages.example.net --private-mcp mcp.staging-aws.example.com --private-principal 111122223333`
+  );
   expect(CHECKS).toContain("removal");
+  expect(CHECKS).toContain("private-agent");
+});
+
+test("AWS live checks: edge refusal and private agent listener probe evaluation", async () => {
+  const okNet = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname == "/documents") return new Response(null, { status: 302, headers: { location: "/_edge/sign-in" } });
+    return new Response("Sign in", { status: 401 });
+  }) as unknown as typeof fetch;
+  expect((await checkAwsEdgeRefusal("https://staging-aws.example.com", okNet)).problems).toEqual([]);
+
+  const leakyHealth = (async (input: RequestInfo | URL) => {
+    const url = new URL(String(input));
+    if (url.pathname == "/documents") return new Response(null, { status: 302 });
+    if (url.pathname == "/api/health") return new Response('{"ok":true}', { status: 200 });
+    return new Response("Sign in", { status: 401 });
+  }) as unknown as typeof fetch;
+  expect((await checkAwsEdgeRefusal("https://staging-aws.example.com", leakyHealth)).problems.join("\n")).toContain("/api/health");
+
+  const goodProbe = {
+    via: "privatelink-tls",
+    refused: {
+      "/": 404,
+      "/documents": 404,
+      "/admin": 404,
+      "/api/health": 404,
+      "/_edge/sign-in": 404,
+      "/oauth/authorize": 404,
+      "/tokens/new": 404,
+    },
+    mcpUnauth: 401,
+    mcpForged: 401,
+    resourceStatus: 200,
+    resourceBody: JSON.stringify({
+      resource: "https://mcp.staging-aws.example.com/mcp",
+      authorization_servers: ["https://mcp.staging-aws.example.com"],
+    }),
+    serverStatus: 200,
+    serverBody: JSON.stringify({
+      issuer: "https://mcp.staging-aws.example.com",
+      authorization_endpoint: "https://staging-aws.example.com/oauth/authorize",
+    }),
+  };
+  const evaluated = evaluatePrivateProbe(goodProbe, "staging-aws.example.com", "mcp.staging-aws.example.com");
+  expect(evaluated.problems).toEqual([]);
+  expect(evaluated.note).toContain("via privatelink-tls");
+
+  const badResProbe = {
+    ...goodProbe,
+    resourceBody: JSON.stringify({ resource: "https://staging-aws.example.com/mcp", authorization_servers: [] }),
+  };
+  expect(evaluatePrivateProbe(badResProbe, "staging-aws.example.com", "mcp.staging-aws.example.com").problems.length).toBe(2);
+
+  const leakyProbe = { ...goodProbe, refused: { ...goodProbe.refused, "/admin": 200 } };
+  expect(evaluatePrivateProbe(leakyProbe, "staging-aws.example.com", "mcp.staging-aws.example.com").problems).toEqual([
+    "private listener /admin answered 200, expected 404",
+  ]);
+  expect(privateListenerProbeScript("mcp.staging-aws.example.com")).toContain("127.0.0.1:8082");
+  expect(
+    refusalOf(
+      "live",
+      flagsOf("live", [
+        "setup",
+        "staging-aws.example.com",
+        "--host",
+        "aws",
+        "--profile",
+        "erga",
+        "--region",
+        "us-west-2",
+        "--members",
+        "--pages",
+        "aws.pages.example.net",
+        "--private-mcp",
+        "mcp.staging-aws.example.com",
+        "--private-principal",
+        "111122223333",
+        "--test-instance",
+      ])
+    )
+  ).toBeNull();
 });

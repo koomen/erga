@@ -23,7 +23,10 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type Browser, type BrowserContext, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
+import { type AwsEntry, entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
+import { ROOT } from "../root.ts";
 import { attachSelf } from "./attach.ts";
+import { checkAwsEdgeRefusal, checkAwsPrivateAgent, checkAwsSsmHealth } from "./aws.ts";
 import { type Live, loadLive, PEOPLE, type Person, refusal } from "./setup.ts";
 
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
@@ -38,6 +41,7 @@ export const CHECKS = [
   "settings",
   "approval-words",
   "gate-answers",
+  "private-agent",
   "attach",
   "cancel",
 ];
@@ -60,6 +64,7 @@ class Report {
 /** One instance's run: its file, its addresses, and what the run made. */
 interface Run {
   l: Live;
+  aws: AwsEntry | null;
   origin: string;
   issuer: string;
   report: Report;
@@ -291,10 +296,23 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
     const href = await frame.$eval("#next", (a) => (a as HTMLAnchorElement).href);
     const pdfHref = await frame.$eval("#pdf", (a) => (a as HTMLAnchorElement).href);
     if (/\/t\/|erga-pass/.test(href)) return fail(`the link's address carries a pass: ${href}`);
+    // Verify subresource file (style.css) actually loaded inside the frame, and check frame-origin cookies.
+    const frameOrigin = new URL(href).origin;
+    const h1Color = await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => "");
+    if (h1Color && h1Color != "rgb(0, 128, 128)") return fail(`style.css did not apply in frame (h1 color: ${h1Color})`);
+    const frameCookies = await ada.cookies(frameOrigin);
+    const parentFetchActive = await frame
+      .evaluate(() => !!navigator.serviceWorker?.controller?.scriptURL.endsWith("/erga-sw.js"))
+      .catch(() => false);
+    if (parentFetchActive && frameOrigin != run.origin && frameCookies.length > 0)
+      return fail(
+        `parent-fetch frame set ${frameCookies.length} cookie(s) on ${frameOrigin}: ${frameCookies.map((c) => c.name).join(", ")}`
+      );
+    const cookieNote = `${frameCookies.length} frame cookie${frameCookies.length == 1 ? "" : "s"}${parentFetchActive ? " (parent-fetch)" : ""}`;
     // The PDF: a click on its link in the frame loads it there; and at the document's own address, it is inline.
     // (Playwright's WebKit keeps no cookie that a frame on another site sets: the frame's next request has none, so
     // the click is not checked there. The top of this file says so; a real Safari keeps it.)
-    const noCookie = name == "webkit" && new URL(href).host != new URL(run.origin).host;
+    const noCookie = name == "webkit" && !parentFetchActive && new URL(href).host != new URL(run.origin).host;
     const inFrame = noCookie
       ? null
       : await Promise.all([page.waitForResponse((r) => r.url() == pdfHref, { timeout: WAIT }), frame.click("#pdf")]).then(async ([r]) => ({
@@ -323,7 +341,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
       const plain = await fetch(href, { redirect: "manual" });
       if (plain.status == 200) return fail(`a request with no cookie gets ${href}`);
       return pass(
-        `the link copies as ${new URL(href).host}${new URL(href).pathname}, which asks a new profile to sign in (a bare request: ${plain.status}); the PDF ${noCookie ? "is not clicked in the frame (Playwright's WebKit keeps no frame's cookie)" : "opens in the frame"}, and inline at the document's address`
+        `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, CSS ok), asks a new profile to sign in (a bare request: ${plain.status}); the PDF ${noCookie ? "is not clicked in the frame (Playwright's WebKit keeps no frame's cookie)" : "opens in the frame"}, and inline at the document's address`
       );
     } finally {
       await context.close();
@@ -413,14 +431,36 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
         await tool(run, adaPage, "set_user", { action: "role", login: "bob", role: "write" });
         if (closed == null) return fail(`20 s after the removal, ${at} still shows bob the document: ${said}`);
         const back = await fresh();
+        let disabledNote = "";
         try {
           const again = (await signIn(run, back, "bob", d.address)).page;
           const reopened = await loadsUntil(again, at, async () => !!(await docFrame(again, d.marker, 5000)));
-          return reopened != null
-            ? pass(
-                `removed, the next load ${closed ? `${closed} s later` : "at once"} ${run.l.mode == "open" ? "asks bob to sign in" : "tells bob their access was removed"} ("${said.slice(0, 60)}"); added back, it opens`
-              )
-            : fail("added back, the document did not open");
+          if (reopened == null) return fail("added back, the document did not open");
+          // If the server exposes POST /api/admin/offboard (users.disabled), verify a disabled user is stopped too.
+          const off = await adaPage.request.post(`${run.origin}/api/admin/offboard`, {
+            headers: { Origin: run.origin, "Content-Type": "application/json" },
+            data: { login: "bob" },
+          });
+          if (off.status() == 200) {
+            const stopped = await loadsUntil(
+              again,
+              at,
+              async () =>
+                !(await docFrame(again, d.marker, 2000)) &&
+                ((await asksSignIn(run, again)) || /refused|removed|disabled/i.test(await again.innerText("body").catch(() => "")))
+            );
+            const apiCheck = await again.request.post(`${run.origin}/api/tools/whoami`, {
+              headers: { Origin: run.origin },
+              data: {},
+            });
+            await tool(run, adaPage, "set_user", { action: "role", login: "bob", role: "write" }).catch(() => null);
+            if (stopped == null) return fail("offboarded (disabled) bob still sees the document");
+            if (apiCheck.ok()) return fail(`offboarded (disabled) bob's API call answered ${apiCheck.status()}`);
+            disabledNote = `; offboarded (disabled) stopped (${stopped} s, API ${apiCheck.status()})`;
+          }
+          return pass(
+            `removed, the next load ${closed ? `${closed} s later` : "at once"} ${run.l.mode == "open" ? "asks bob to sign in" : "tells bob their access was removed"} ("${said.slice(0, 60)}"); added back, it opens${disabledNote}`
+          );
         } finally {
           await back.close();
         }
@@ -440,6 +480,7 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "Erga live check", code_challenge: "x".repeat(43), code_challenge_method: "S256" }),
     });
+    if (r.status == 401 || r.status == 404) return { ok: null, note: `public device OAuth is off (${r.status})` };
     const body = (await r.json().catch(() => ({}))) as { user_code?: string; verification_uri_complete?: string };
     if (!body.verification_uri_complete) return fail(`the device sign-in did not start: ${r.status}`);
     await adaPage.goto(body.verification_uri_complete);
@@ -450,24 +491,35 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
 
   await check(
     "gate-answers",
-    "The gate's answers: HEAD as GET, a method it takes not, the app's other address, a frame on another site",
+    run.aws
+      ? "AWS edge refusal of unauthenticated requests, /api/health refused outside and healthy via SSM, frame elsewhere empty"
+      : "The gate's answers: HEAD as GET, a method it takes not, the app's other address, a frame on another site",
     async () => {
-      const head = await fetch(`${run.origin}/api/health`, { method: "HEAD" });
-      const get = await fetch(`${run.origin}/api/health`);
-      const del = await fetch(`${run.origin}/.well-known/oauth-authorization-server`, { method: "DELETE" });
       const problems: string[] = [];
-      if (head.status != get.status) problems.push(`HEAD /api/health ${head.status}, GET ${get.status}`);
-      if (del.status != 405) problems.push(`DELETE of the metadata: ${del.status}`);
-      // The app's workers.dev address, where it has a domain: the gate's 404, or none at all (workers.dev off).
-      const sub = new URL(run.l.issuer.url).host.split(".").slice(-3, -2)[0];
-      const other = await fetch(`https://${workerName(run)}.${sub}.workers.dev/`).catch(() => null);
-      const otherText = other ? await other.text() : "";
-      const otherSaid = !other
-        ? "no answer"
-        : otherText.startsWith("<!DOCTYPE")
-          ? `${other.status} (Cloudflare's own page: the address is off)`
-          : `${other.status} ${otherText.slice(0, 40).trim()}`;
-      if (other && other.status != 404) problems.push(`the app's workers.dev address answers ${otherSaid}`);
+      let detail = "";
+      if (run.aws) {
+        const edge = await checkAwsEdgeRefusal(run.origin);
+        const ssm = await checkAwsSsmHealth(run.aws);
+        problems.push(...edge.problems, ...ssm.problems);
+        detail = `${edge.summary}; ${ssm.summary}`;
+      } else {
+        const head = await fetch(`${run.origin}/api/health`, { method: "HEAD" });
+        const get = await fetch(`${run.origin}/api/health`);
+        const del = await fetch(`${run.origin}/.well-known/oauth-authorization-server`, { method: "DELETE" });
+        if (head.status != get.status) problems.push(`HEAD /api/health ${head.status}, GET ${get.status}`);
+        if (del.status != 405) problems.push(`DELETE of the metadata: ${del.status}`);
+        // The app's workers.dev address, where it has a domain: the gate's 404, or none at all (workers.dev off).
+        const sub = new URL(run.l.issuer.url).host.split(".").slice(-3, -2)[0];
+        const other = await fetch(`https://${workerName(run)}.${sub}.workers.dev/`).catch(() => null);
+        const otherText = other ? await other.text() : "";
+        const otherSaid = !other
+          ? "no answer"
+          : otherText.startsWith("<!DOCTYPE")
+            ? `${other.status} (Cloudflare's own page: the address is off)`
+            : `${other.status} ${otherText.slice(0, 40).trim()}`;
+        if (other && other.status != 404) problems.push(`the app's workers.dev address answers ${otherSaid}`);
+        detail = `HEAD ${head.status} as GET, DELETE 405, the workers.dev address ${otherSaid}`;
+      }
       // A document's address in a frame on another site stays empty.
       const d = await newDoc(run, adaPage, "framed");
       const page = await ada.newPage();
@@ -479,11 +531,16 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
       const seen = await Promise.all(page.frames().map((f) => f.innerText("body").catch(() => "")));
       if (seen.some((s) => s.includes(d.marker))) problems.push("a frame on another site shows the document");
       await page.close();
-      return problems.length
-        ? fail(problems.join("; "))
-        : pass(`HEAD ${head.status} as GET, DELETE 405, the workers.dev address ${otherSaid}, the frame elsewhere empty`);
+      return problems.length ? fail(problems.join("; ")) : pass(`${detail}, the frame elsewhere empty`);
     }
   );
+
+  if (run.aws)
+    await check(
+      "private-agent",
+      "AWS private agent listener: unreachable outside, non-agent paths 404, agent paths over private listener only",
+      () => checkAwsPrivateAgent(run.aws!)
+    );
 
   if (only("attach"))
     await attachSelf({
@@ -539,6 +596,9 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
 
 /** An app approved by ada, its token's scope changed in Settings and revoked there. */
 async function settings(run: Run, page: Page): Promise<Ok> {
+  const metaRes = await fetch(`${run.origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
+  if (!metaRes.ok) return { ok: null, note: `public OAuth is off (${metaRes.status}); agent auth checked via private-agent/bridge` };
+  const meta = (await metaRes.json()) as Record<string, string>;
   const heard: URLSearchParams[] = [];
   const app = createServer((req, res) => {
     if (req.url!.startsWith("/callback")) heard.push(new URL(req.url!, "http://127.0.0.1").searchParams);
@@ -547,7 +607,6 @@ async function settings(run: Run, page: Page): Promise<Ok> {
   await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
   try {
     const redirect = `http://127.0.0.1:${(app.address() as AddressInfo).port}/callback`;
-    const meta = (await (await fetch(`${run.origin}/.well-known/oauth-authorization-server`)).json()) as Record<string, string>;
     const registered = await fetch(meta.registration_endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -635,8 +694,11 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
   if (bad.length) throw new Error(`No such browser: ${bad.join(", ")} (${BROWSERS.join(", ")}).`);
   const unknown = (o.only ?? []).filter((c) => !CHECKS.includes(c));
   if (unknown.length) throw new Error(`No such check: ${unknown.join(", ")} (${CHECKS.join(", ")}).`);
+  const cfgEntry = entryOf(readConfig(dir ?? ergaDir(ROOT)), host);
+  const aws = cfgEntry && isAws(cfgEntry) ? cfgEntry : null;
   const run: Run = {
     l,
+    aws,
     origin: `https://${host}`,
     issuer: l.issuer.url,
     report: new Report(),

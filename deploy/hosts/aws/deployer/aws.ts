@@ -23,6 +23,7 @@ export function awsVars(target: AwsTarget, settings: Record<string, string>, ver
     ERGA_VERSION: version,
     ERGA_DEPLOY: JSON.stringify({ aws, vars: settings }),
     ...(aws.pages.kind == "domain" ? { PAGES_DOMAIN: aws.pages.domain } : { PAGES_HOST: aws.pages.host }),
+    ...(aws.privateAgent ? { PRIVATE_AGENT_HOST: aws.privateAgent.host } : {}),
     ERGA_CHROME: `http://${CHROME_DEVTOOLS}`,
   };
 }

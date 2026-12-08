@@ -22,10 +22,14 @@ export interface Answers {
   where: Where | "";
   /** Cloudflare: the account that holds the host's domain: its id, or its name (found; asked only when two accounts hold it). */
   account: string;
-  /** AWS: the AWS CLI's profile (asked only with more than one), its region, and the machine's way out to the internet. */
+  /** AWS: the AWS CLI's profile (asked only with more than one), its region, custom stack name, and egress. */
   profile: string;
   region: string;
+  stack: string;
   egress: string;
+  /** AWS SSO: optional private AWS PrivateLink agent listener host (--private-mcp) and allowed consumer AWS account IDs (--private-principal). */
+  privateMcp: string;
+  privatePrincipals: string[];
   /** --sign-in sso: the organization's single sign-on, at the gate. "": the OAuth providers that the user sets up on the setup page. */
   signIn: "sso" | "";
   /** sso on Cloudflare, with Cloudflare Access in front: the Zero Trust team's name, and the Access application's audience tag. */
@@ -71,7 +75,7 @@ export interface Keep {
 }
 
 /** The answers that an option gives as text. */
-export type TextAnswer = Exclude<keyof Answers, "remote" | "keep" | "given">;
+export type TextAnswer = Exclude<keyof Answers, "remote" | "keep" | "privatePrincipals" | "given">;
 
 export const noAnswers = (host: string): Answers => ({
   host,
@@ -81,7 +85,10 @@ export const noAnswers = (host: string): Answers => ({
   account: "",
   profile: "",
   region: "",
+  stack: "",
   egress: "nat-instance",
+  privateMcp: "",
+  privatePrincipals: [],
   signIn: "",
   team: "",
   aud: "",
@@ -137,6 +144,14 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
       return is(/^[\w.+@-]{1,64}$/.test(v), v, `"${v}" isn't an AWS CLI profile's name.`);
     case "region":
       return is(/^[a-z]{2}(-[a-z]+)+-\d$/.test(low), low, `"${v}" isn't an AWS region like us-east-1.`);
+    case "stack":
+      return is(
+        /^[A-Za-z][A-Za-z0-9-]{0,53}$/.test(v),
+        v,
+        `"${v}" isn't a CloudFormation stack name (letters, digits, dashes, up to 54 chars).`
+      );
+    case "privateMcp":
+      return is(HOST.test(low), low, `"${v}" isn't a hostname like mcp.erga.example.com.`);
     case "egress":
       return is(
         low == "nat-instance" || low == "nat-gateway" || /^vpc-[0-9a-f]+\/subnet-[0-9a-f]+$/.test(low),
@@ -178,6 +193,12 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
     case "pages":
       return is(low == "shared" || HOST.test(low), low, "pages is shared, or a domain.");
   }
+}
+
+/** Reads one --private-principal as a 12-digit AWS account ID. */
+export function parsePrincipal(raw: string): { value: string } | { problem: string } {
+  const v = raw.trim();
+  return /^[0-9]{12}$/.test(v) ? { value: v } : { problem: `"${raw}" isn't a 12-digit AWS account ID.` };
 }
 
 /** Reads one --keep as the user gave it: <username>=<address>. */
@@ -366,8 +387,8 @@ export function namesOf(
   return { worker, database: entry?.database ?? worker, bucket: `${worker}-files`, pagesWorker: `${worker}-pages` };
 }
 
-/** The stack's name of the instance on AWS. */
-export const stackOf = (a: Answers) => namesOf(a.host).worker;
+/** The stack's name of the instance on AWS (custom --stack if given, else derived from host). */
+export const stackOf = (a: Answers) => a.stack || namesOf(a.host).worker;
 
 export const callbackOf = (host: string) => `https://${host}${CALLBACK}`;
 

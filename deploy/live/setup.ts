@@ -27,10 +27,13 @@
 import * as Effect from "effect/Effect";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type CloudflareEntry, ergaDir, entryOf, isAws, readConfig, writeConfig } from "../cli/config.ts";
+import { type AwsEntry, type CloudflareEntry, ergaDir, entryOf, isAws, readConfig, writeConfig } from "../cli/config.ts";
+import { putOidcSecret } from "../hosts/aws/setup.ts";
+import { idpSecretParam } from "../hosts/aws/template.ts";
 import { Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api.ts";
 import { machineCredential } from "../local-credential.ts";
 import { queryOf } from "../own/first.ts";
+import { noAnswers, stackOf } from "../own/plan.ts";
 import { putSecret, SSO_SECRET } from "../own/store.ts";
 import { ROOT } from "../root.ts";
 import { CALLBACK } from "../../gate/core.ts";
@@ -49,6 +52,10 @@ export interface Live {
   host: string;
   /** open: the issuer beside the instance's own sign-in; members: the issuer is its only sign-in (SSO). */
   mode: "open" | "members";
+  /** Where the instance runs (omitted in older files: cloudflare). */
+  where?: "cloudflare" | "aws";
+  /** AWS test instances: profile, region, stack, and optional private MCP host. */
+  aws?: { profile?: string; region: string; stack: string; privateMcp?: string };
   account: string;
   issuer: { worker: string; url: string };
   client: string;
@@ -92,8 +99,19 @@ export const providerSetting = (l: Pick<Live, "issuer" | "client">) =>
   });
 
 /** `bun erga setup`'s command for a members-only test instance with the issuer as its sign-in. */
-export const setupLine = (l: Live, pages: string) =>
-  `bun erga setup ${l.host} --host cloudflare --deploys cloud --auto-deploy commits --sign-in sso --issuer ${l.issuer.url} --client ${l.client} --pages ${pages}`;
+export const setupLine = (
+  l: Pick<Live, "host" | "issuer" | "client" | "where" | "aws">,
+  pages: string,
+  o: { principals?: readonly string[] } = {}
+) => {
+  if (l.where == "aws") {
+    const profile = l.aws?.profile ? ` --profile ${l.aws.profile}` : "";
+    const priv = l.aws?.privateMcp ? ` --private-mcp ${l.aws.privateMcp}` : "";
+    const principals = (o.principals ?? []).map((p) => ` --private-principal ${p}`).join("");
+    return `bun erga setup ${l.host} --host aws${profile} --deploys cloud --auto-deploy commits --sign-in sso --issuer ${l.issuer.url} --client ${l.client} --pages ${pages}${priv}${principals}`;
+  }
+  return `bun erga setup ${l.host} --host cloudflare --deploys cloud --auto-deploy commits --sign-in sso --issuer ${l.issuer.url} --client ${l.client} --pages ${pages}`;
+};
 
 function cloudflare(): Cloudflare {
   const c = machineCredential();
@@ -153,46 +171,98 @@ function entryAt(host: string, dir: string): CloudflareEntry {
   return e;
 }
 
+export interface SetupOptions {
+  members: boolean;
+  pages?: string;
+  mark: boolean;
+  where?: "cloudflare" | "aws";
+  profile?: string;
+  region?: string;
+  privateMcp?: string;
+  privatePrincipals?: string[];
+}
+
 /**
- * `bun erga live setup <host> [--test-instance] [--members]`: the issuer, and the instance's side of it. The lines it
- * prints. `mark` (--test-instance) says that the host is a test instance: without it, only a marked one is set up.
+ * `bun erga live setup <host> [--test-instance] [--members --pages <domain>] [--host aws --profile <p> --region <r>]`:
+ * the issuer, and the instance's side of it. The lines it prints. `mark` (--test-instance) says that the host is a
+ * test instance: without it, only a marked one is set up.
  */
-export async function setup(host: string, o: { members: boolean; pages?: string; mark: boolean }, dir = ergaDir(ROOT)): Promise<string[]> {
+export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)): Promise<string[]> {
   const no = o.mark ? null : refusal(host, dir);
   if (no) throw new Error(no);
   const cf = cloudflare();
   const had = loadLive(host, dir);
+  const existing = entryOf(readConfig(dir), host);
+  const where: "cloudflare" | "aws" = o.where ?? (existing && isAws(existing) ? "aws" : (had?.where ?? "cloudflare"));
   const entry = o.members ? null : entryAt(host, dir);
-  if (o.members && entryOf(readConfig(dir), host) && !had)
-    throw new Error(`${host} is registered already: a members-only test instance is made new, by setup's command.`);
-  // A new members-only instance: the account of a test instance that there is.
+  if (o.members && existing && !had) {
+    if (where == "aws" && !isAws(existing)) throw new Error(`${host} is registered on Cloudflare, not AWS.`);
+    if (where != "aws") throw new Error(`${host} is registered already: a members-only test instance is made new, by setup's command.`);
+  }
+  // A new members-only instance (or AWS instance using Cloudflare for the test OIDC issuer Worker): pick Cloudflare account.
   const registered = readConfig(dir).instances.find((e): e is CloudflareEntry => !!e.live && !isAws(e));
   const account = entry?.account ?? had?.account ?? registered?.account;
   if (!account) throw new Error("No Cloudflare account: set up the open test instance first.");
-  const worker = entry?.worker ?? host.replace(/\./g, "-");
+  const existingAws = existing && isAws(existing) ? (existing as AwsEntry) : null;
+  const worker = entry?.worker ?? existingAws?.aws.stack ?? host.replace(/\./g, "-");
   const pair = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
     ["sign", "verify"]
   );
-  const base = had ?? {
-    host,
-    mode: o.members ? ("members" as const) : ("open" as const),
-    account,
-    client: "erga-live",
-    secret: random(),
-    password: random(18),
-    key: random(),
-    signingKey: { ...(await crypto.subtle.exportKey("jwk", pair.privateKey)), kid: "live" },
-  };
+  const awsMeta =
+    where == "aws"
+      ? {
+          profile: o.profile ?? existingAws?.profile ?? had?.aws?.profile,
+          region: o.region ?? existingAws?.aws.region ?? had?.aws?.region ?? "us-west-2",
+          stack: existingAws?.aws.stack ?? had?.aws?.stack ?? stackOf(noAnswers(host)),
+          ...((o.privateMcp ?? existingAws?.aws.privateAgent?.host ?? had?.aws?.privateMcp)
+            ? { privateMcp: o.privateMcp ?? existingAws?.aws.privateAgent?.host ?? had?.aws?.privateMcp }
+            : {}),
+        }
+      : undefined;
+  const base = had
+    ? { ...had, where, ...(awsMeta ? { aws: awsMeta } : {}) }
+    : {
+        host,
+        mode: o.members ? ("members" as const) : ("open" as const),
+        where,
+        ...(awsMeta ? { aws: awsMeta } : {}),
+        account,
+        client: "erga-live",
+        secret: random(),
+        password: random(18),
+        key: random(),
+        signingKey: { ...(await crypto.subtle.exportKey("jwk", pair.privateKey)), kid: "live" },
+      };
   const name = `erga-live-${worker}`;
   const url = await deployIssuer(cf, base, name, `https://${host}${CALLBACK}`);
   const l: Live = { ...base, issuer: { worker: name, url } };
   saveLive(l, dir);
   const lines = [`PASS  The test issuer runs at ${url}, for ${host}: its people sign in there as ada, bob and cy.`];
+  if (where == "aws") {
+    const ans = {
+      ...noAnswers(host),
+      where: "aws" as const,
+      profile: awsMeta!.profile ?? "default",
+      region: awsMeta!.region,
+      stack: awsMeta!.stack,
+    };
+    await putOidcSecret(ans, l.secret, dir);
+    lines.push(`PASS  The client's secret is in AWS Parameter Store (${awsMeta!.region}) as ${idpSecretParam(awsMeta!.stack)}.`);
+    if (existing) {
+      mark(host, true, dir);
+      return [...lines, `PASS  ${host}'s entry has the mark of a test instance: bun erga live ${host}`];
+    }
+    return [
+      ...lines,
+      `NEXT  ${setupLine(l, o.pages ?? "<pages domain>", { principals: o.privatePrincipals })}`,
+      `NEXT  Then this command again: it marks the new instance's entry as a test instance.`,
+    ];
+  }
   if (o.members) {
     putSecret(host, SSO_SECRET, l.secret, dir);
-    if (entryOf(readConfig(dir), host)) {
+    if (existing) {
       mark(host, true, dir);
       return [...lines, `PASS  ${host}'s entry has the mark of a test instance: bun erga live ${host}`];
     }

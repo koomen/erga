@@ -40,6 +40,9 @@
 //                                          already (it can repeat): the person with that address at the
 //                                          organization's sign-in keeps that account, with its documents
 //       --egress <way>         AWS: nat-instance (the default), nat-gateway, or <vpc id>/<private subnet id>
+//       --stack <name>         AWS: custom CloudFormation stack name (default: derived from host)
+//       --private-mcp <host>   AWS SSO: optional PrivateLink agent host (internal NLB + ACM cert + VPC endpoint service)
+//       --private-principal <id>  AWS SSO with --private-mcp (repeatable): consumer AWS account ID allowed on the endpoint service
 //       --no-tests             the build runs no tests
 //       --remote               the user is at another computer (on by itself over SSH): no browser opens here. The
 //                              setup page's link shows on the user's terminal, and they open it in their own browser.
@@ -102,7 +105,7 @@ import {
   type State,
   step,
 } from "./flow";
-import { type Answers, type Keep, noAnswers, parseAnswer, parseKeep, sso, type TextAnswer } from "./plan";
+import { type Answers, type Keep, noAnswers, parseAnswer, parseKeep, parsePrincipal, sso, type TextAnswer } from "./plan";
 import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from "./store";
 
 /** How long one run waits for the user: under the ten minutes that an agent's command may take. */
@@ -123,7 +126,9 @@ const OPTIONS: Record<string, TextAnswer> = {
   "--sign-in-days": "signInDays",
   "--agents": "agents",
   "--pages": "pages",
+  "--stack": "stack",
   "--egress": "egress",
+  "--private-mcp": "privateMcp",
   "--deploys": "deploys",
   "--auto-deploy": "auto",
 };
@@ -750,33 +755,39 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
   const rest: string[] = [];
   const given: TextAnswer[] = [];
   const keep: Keep[] = [];
+  const privatePrincipals: string[] = [];
   const flags = new Set<string>();
+  const REPEATABLE = new Set(["--keep", "--private-principal"]);
   for (let i = 0; i < args.length; i++) {
     const x = args[i];
     const key = Object.hasOwn(OPTIONS, x) ? OPTIONS[x] : undefined;
-    if (key || x == "--keep") {
+    if (key || REPEATABLE.has(x)) {
       const raw = args[++i];
-      if (raw == undefined || Object.hasOwn(OPTIONS, raw) || raw == "--keep" || FLAGS.includes(raw)) {
+      if (raw == undefined || Object.hasOwn(OPTIONS, raw) || REPEATABLE.has(raw) || FLAGS.includes(raw)) {
         problems.push(`${x} needs a value.`);
         // The next word is an option of its own.
         if (raw != undefined) i--;
-      } else if (!key) {
+      } else if (x == "--keep") {
         const r = parseKeep(raw);
         if ("problem" in r) problems.push(`--keep: ${r.problem}`);
         else keep.push(r.value);
-      } else if (given.includes(key)) problems.push(`${x} is there 2 times: give it one time.`);
+      } else if (x == "--private-principal") {
+        const r = parsePrincipal(raw);
+        if ("problem" in r) problems.push(`--private-principal: ${r.problem}`);
+        else if (!privatePrincipals.includes(r.value)) privatePrincipals.push(r.value);
+      } else if (given.includes(key!)) problems.push(`${x} is there 2 times: give it one time.`);
       else {
-        given.push(key);
-        const r = parseAnswer(key, raw);
+        given.push(key!);
+        const r = parseAnswer(key!, raw);
         if ("problem" in r) problems.push(`${x}: ${r.problem}`);
-        else answers = { ...answers, [key]: r.value };
+        else answers = { ...answers, [key!]: r.value };
       }
     } else if (x.startsWith("-") && !FLAGS.includes(x)) problems.push(`${x} isn't an option of bun erga setup.`);
     else if (!x.startsWith("-")) rest.push(x);
     else if (flags.has(x)) problems.push(`${x} is there 2 times: give it one time.`);
     else flags.add(x);
   }
-  return { answers: { ...answers, keep, given }, problems, rest };
+  return { answers: { ...answers, keep, privatePrincipals, given }, problems, rest };
 }
 
 /**

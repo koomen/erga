@@ -78,8 +78,64 @@ test("each answer is an option of the command; a bad one, or an unknown one, say
     ["region", "west"],
     ["aud", "short"],
     ["host", "erga"],
+    ["stack", "1bad"],
+    ["privateMcp", "not-a-host"],
   ] as const)
     expect("problem" in parseAnswer(key, bad)).toBe(true);
+  // AWS optional --stack, --private-mcp, and repeatable --private-principal.
+  const priv = options(
+    "--host",
+    "aws",
+    "--deploys",
+    "local",
+    "--sign-in",
+    "sso",
+    "--issuer",
+    "https://idp.example.com",
+    "--client",
+    "c1",
+    "--stack",
+    "erga-custom",
+    "--private-mcp",
+    "mcp.erga.example.com",
+    "--private-principal",
+    "111122223333",
+    "--private-principal",
+    "444455556666",
+    "--private-principal",
+    "111122223333"
+  );
+  expect(priv.problems).toEqual([]);
+  expect([priv.answers.stack, priv.answers.privateMcp, priv.answers.privatePrincipals]).toEqual([
+    "erga-custom",
+    "mcp.erga.example.com",
+    ["111122223333", "444455556666"],
+  ]);
+  expect(options("--private-principal", "not-12-digits").problems).toEqual([
+    '--private-principal: "not-12-digits" isn\'t a 12-digit AWS account ID.',
+  ]);
+  expect(missing(options("--host", "cloudflare", "--deploys", "local", "--stack", "s1").answers).join("\n")).toContain("--stack");
+  expect(
+    missing(options("--host", "aws", "--deploys", "local", "--pages", "p.example.net", "--private-mcp", "mcp.example.com").answers)
+  ).toContain("--private-mcp is only for --sign-in sso on AWS: leave it out.");
+  expect(
+    missing(
+      options(
+        "--host",
+        "aws",
+        "--deploys",
+        "local",
+        "--sign-in",
+        "sso",
+        "--issuer",
+        "https://idp.example.com",
+        "--client",
+        "c1",
+        "--private-principal",
+        "111122223333"
+      ).answers
+    )
+  ).toContain("--private-principal goes with --private-mcp only: leave it out.");
 });
 
 test("the command says each option it still needs, before it looks at anything", () => {

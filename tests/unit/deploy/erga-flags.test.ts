@@ -94,7 +94,7 @@ test("no command ignores an argument: a flag it does not take, an option with no
     }
   }
   // Each option that can repeat is one whose every value the command applies.
-  expect(Object.values(TAKES).flatMap((t) => t.many ?? [])).toEqual(["-m", "--domain", "--remove-domain"]);
+  expect(Object.values(TAKES).flatMap((t) => t.many ?? [])).toEqual(["-m", "--domain", "--remove-domain", "--private-principal"]);
   // merge: a branch has one text.
   expect(mergeProblem(["a", "-m", "one", "b", "-m", "two"])).toBeNull();
   expect(mergeProblem(["-m", "one", "a", "b", "-m", "two"])).toBeNull();

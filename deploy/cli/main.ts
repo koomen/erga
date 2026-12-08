@@ -533,22 +533,39 @@ export async function main(argv: string[]) {
     }
     case "live": {
       const live = await import("../live/setup");
+      const setupOnly = [
+        ...["--members", "--test-instance"].filter((f) => flag(f)),
+        ...["--pages", "--host", "--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o)),
+      ];
       if (plain[0] == "setup" || plain[0] == "remove") {
         if (!plain[1]) return fail(`Name the test instance: bun erga live ${plain[0]} <host>.`);
-        if (plain[0] == "remove" && (flag("--members") || opt("--pages") || flag("--test-instance")))
-          return fail("remove takes no --members, --pages or --test-instance.");
+        if (plain[0] == "remove" && setupOnly.length) return fail(`remove takes no ${setupOnly.join(", ")}.`);
+        const where = opt("--host");
+        if (where && where != "cloudflare" && where != "aws") return fail(`--host is cloudflare or aws, not ${where}.`);
+        const awsOpts = ["--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o));
+        if (where == "cloudflare" && awsOpts.length) return fail(`${awsOpts.join(", ")} go with --host aws only.`);
+        if (where == "aws" && !flag("--members")) return fail("--host aws live test instances use --members --pages <domain>.");
         if (!!opt("--pages") != flag("--members"))
           return fail("--members and --pages <domain> go together: a members-only instance's pages.");
+        const principals = rest.flatMap((x, i) => (rest[i - 1] == "--private-principal" ? [x] : []));
         const lines = await (plain[0] == "setup"
-          ? live.setup(plain[1], { members: flag("--members"), pages: opt("--pages"), mark: flag("--test-instance") })
+          ? live.setup(plain[1], {
+              members: flag("--members"),
+              pages: opt("--pages"),
+              mark: flag("--test-instance"),
+              where: where as "cloudflare" | "aws" | undefined,
+              profile: opt("--profile"),
+              region: opt("--region"),
+              privateMcp: opt("--private-mcp"),
+              privatePrincipals: principals,
+            })
           : live.remove(plain[1])
         ).catch((e: Error) => fail(e.message));
         for (const line of lines) say(line);
         return;
       }
       if (!plain[0] || plain[1]) return fail("bun erga live <host>, or bun erga live setup|remove <host>.");
-      if (flag("--members") || opt("--pages") || flag("--test-instance"))
-        return fail("--members, --pages and --test-instance are for bun erga live setup.");
+      if (setupOnly.length) return fail(`${setupOnly.join(", ")} are for bun erga live setup.`);
       const { BROWSERS, liveChecks } = await import("../live/checks");
       const list = (v: string | undefined) =>
         v

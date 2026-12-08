@@ -78,7 +78,13 @@ export async function factsOnAws(
  */
 export function awsApi(e: AwsEntry, first?: { version: string; sql: string }): AwsApi {
   const aws = awsOf(e);
-  const where = { bucket: e.aws.bucket, region: e.aws.region, stack: e.aws.stack, gateKey: e.aws.gate };
+  const where = {
+    bucket: e.aws.bucket,
+    region: e.aws.region,
+    stack: e.aws.stack,
+    gateKey: e.aws.gate,
+    privateAgentKey: e.aws.privateAgent?.key,
+  };
   return {
     putRelease: (r, vars) => Effect.flatMap(celldTgz(r, vars), (tgz) => tried(() => putRelease(aws, e.aws.bucket, tgz, r.version))),
     deployed: tried(async () => (await onMachine(aws, e.aws.machine, deployedScript(), 60)).split("\n").filter(Boolean)),

@@ -63,6 +63,14 @@ export const AwsFacts = Schema.Struct({
     app: Schema.String,
     /** With the gate in front: the stack's secret (its ARN) that holds the key the gate sends the machine (GATE_KEY). */
     gate: Schema.optionalKey(Schema.String),
+    /** Optional PrivateLink agent listener: its hostname, Secrets Manager secret ARN (PRIVATE_AGENT_KEY), and VPC endpoint service name. */
+    privateAgent: Schema.optionalKey(
+      Schema.Struct({
+        host: Schema.String,
+        key: Schema.String,
+        service: Schema.optionalKey(Schema.String),
+      })
+    ),
     /** Documents' pages: one shared CloudFront name, or an origin each under a domain. */
     pages: Schema.Union([
       Schema.Struct({ kind: Schema.Literal("shared"), host: Schema.String }),

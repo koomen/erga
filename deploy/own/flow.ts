@@ -219,6 +219,8 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   account: "--account",
   profile: "--profile",
   region: "(the profile's region)",
+  stack: "--stack",
+  privateMcp: "--private-mcp",
   team: "--team",
   aud: "--aud",
   issuer: "--issuer",
@@ -259,6 +261,8 @@ export function missing(a: Answers): string[] {
   if (issuer && !access && !a.client) need.push("--client <ID>: Erga's client ID at the organization's sign-in.");
   if (a.signInDays && !(sso(a) && aws))
     need.push("--sign-in-days is only for --sign-in sso on AWS: leave it out. An admin sets it on the server's Settings page.");
+  if (a.privateMcp && !(sso(a) && aws)) need.push("--private-mcp is only for --sign-in sso on AWS: leave it out.");
+  if (a.privatePrincipals.length && !a.privateMcp) need.push("--private-principal goes with --private-mcp only: leave it out.");
   if (aws && !pagesOf(a)) need.push("--pages <domain>: a second Route 53 domain of the account, for the documents' pages.");
   if (sso(a) && !aws && !pagesOf(a))
     need.push("--pages <domain>: a second domain of the Cloudflare account, for the documents' pages (with single sign-on they need one).");
@@ -271,7 +275,7 @@ export function missing(a: Answers): string[] {
   };
   if (!sso(a)) idle(["team", "aud", "issuer", "client"], "with --sign-in sso only");
   if (aws) idle(["account", "team", "aud"], "with --host cloudflare only");
-  if (a.where == "cloudflare") idle(["profile", "egress"], "with --host aws only");
+  if (a.where == "cloudflare") idle(["profile", "stack", "egress", "privateMcp"], "with --host aws only");
   if (a.keep.length && aws) need.push("--keep goes with --host cloudflare only: leave it out.");
   if (a.where && !a.deploys)
     need.push("--deploys cloud or --deploys local: who deploys each new release: a deployer in your account, or you with bun erga deploy.");
@@ -415,6 +419,15 @@ function blocked(a: Answers, s: Seen): State | null {
   if (s.taken) return { at: "stop", why: `${a.host} is in use: ${s.taken}. Free it, ${another}.` };
   const pages = pagesProblem(a, s.zones);
   if (pages) return { at: "stop", why: `${pages} Give another --pages.` };
+  if (a.privateMcp) {
+    if (!zoneOf(a.privateMcp, s.zones))
+      return {
+        at: "stop",
+        why: `${a.privateMcp} isn't on a Route 53 hosted zone of this AWS account (${s.zones.join(", ") || "it has none"}). Give another --private-mcp.`,
+      };
+    if (a.privateMcp == a.host || a.privateMcp == pagesOf(a))
+      return { at: "stop", why: `--private-mcp (${a.privateMcp}) must be a different host than the app and pages domains.` };
+  }
   // (An instance with an admin, and no option of the sign-in in the run: its issuer is no answer of this run.)
   if (s.oidc && "why" in s.oidc && !(s.admin && !signInGiven(a))) return { at: "stop", why: `${s.oidc.why} Give another --issuer.` };
   return null;

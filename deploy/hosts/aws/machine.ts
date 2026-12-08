@@ -11,11 +11,11 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FRONT } from "../../../gate/core.ts";
+import { FRONT, GATE_HEADERS, PATTERNS, PRIVATE, REFRESH } from "../../../gate/core.ts";
 import { CHROME_DEVTOOLS } from "./deployer/aws";
 import { DEPLOYER } from "./deployer/aws-cloud";
 import { type Aws, pause } from "./cli";
-import { CELLD_PORT, paramFolder } from "./template";
+import { CELLD_PORT, paramFolder, PRIVATE_AGENT_PORT } from "./template";
 
 /** celld (Deno, Apache-2.0) for Linux ARM64, at a fixed version. */
 export const CELLD = {
@@ -131,10 +131,100 @@ export async function untilReachable(aws: Aws, machine: string, log: (l: string)
   }
 }
 
-/** The machine's setup: celld and Chrome from the bucket, and their services. Each part only when it isn't done. */
-export function provisionScript(o: { bucket: string; region: string }): string {
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const patternRe = (p: string) => (p.endsWith("*") ? escRe(p.slice(0, -1)) : `${escRe(p)}$`);
+/** Nginx location regex allowing only the gate's agent paths plus /mcp on the private listener. */
+export const PRIVATE_AGENT_LOCATIONS = `^(${[...PATTERNS.fixed, ...PATTERNS.forms, REFRESH].map(patternRe).join("|")}|/mcp($|/))`;
+
+/**
+ * Nginx config for the optional EC2 private agent listener (PRIVATE_AGENT_PORT -> 127.0.0.1:CELLD_PORT):
+ *   - dedicated config file so Amazon Linux's default port-80 nginx config never runs;
+ *   - allows only agent paths (every other path gets 404 before reaching celld);
+ *   - strips every gate header, sets X-Forwarded-Host and Host to `host`, and injects PRIVATE from tmpfs secret.conf;
+ *   - disables response buffering so Streamable HTTP / SSE over /mcp streams cleanly.
+ */
+export function privateAgentNginxConf(host: string): string {
+  const strip = GATE_HEADERS.filter((h) => h != PRIVATE)
+    .map((h) => `      proxy_set_header ${h} "";`)
+    .join("\n");
+  return `user nginx;
+worker_processes auto;
+pid /run/erga-private-agent/nginx.pid;
+error_log stderr notice;
+events { worker_connections 1024; }
+http {
+  access_log off;
+  server_tokens off;
+  merge_slashes on;
+  underscores_in_headers off;
+  client_max_body_size 10m;
+  server {
+    listen 0.0.0.0:${PRIVATE_AGENT_PORT};
+    location ~ ${PRIVATE_AGENT_LOCATIONS} {
+      proxy_pass http://127.0.0.1:${CELLD_PORT};
+      proxy_http_version 1.1;
+      proxy_buffering off;
+      proxy_read_timeout 300s;
+      proxy_set_header Connection "";
+      proxy_set_header Host ${host};
+      proxy_set_header X-Forwarded-Host ${host};
+${strip}
+      include /run/erga-private-agent/secret.conf;
+    }
+    location / {
+      default_type text/plain;
+      return 404 "Not found";
+    }
+  }
+}
+`;
+}
+
+/** The machine's setup: celld, Chrome, and (when enabled) the private agent listener from the bucket/repos. Each part only when it isn't done. */
+export function provisionScript(o: { bucket: string; region: string; privateAgent?: { host: string; key: string } }): string {
   const chromeDir = `/opt/chrome-${CHROME.revision}`;
   const [host, port] = CHROME_DEVTOOLS.split(":");
+  const privateBlock = o.privateAgent
+    ? `if ! command -v nginx >/dev/null 2>&1; then
+  dnf install -y -q nginx >/dev/null
+fi
+cat > /etc/nginx/erga-private-agent.conf <<'NGINXEOF'
+${privateAgentNginxConf(o.privateAgent.host).trimEnd()}
+NGINXEOF
+cat > /usr/local/bin/erga-private-agent-secret <<'SECRETEOF'
+#!/bin/bash
+set -euo pipefail
+export AWS_REGION=${o.region}
+key=$(aws secretsmanager get-secret-value --secret-id '${o.privateAgent.key}' --query SecretString --output text)
+[[ "$key" =~ ^[A-Za-z0-9_-]{32,128}$ ]] || { echo "invalid private agent key" >&2; exit 1; }
+install -d -m 700 /run/erga-private-agent
+umask 077
+printf 'proxy_set_header ${PRIVATE} "%s";\\n' "$key" > /run/erga-private-agent/secret.conf
+SECRETEOF
+chmod 700 /usr/local/bin/erga-private-agent-secret
+cat > /etc/systemd/system/erga-private-agent.service <<EOF
+[Unit]
+Description=Erga private agent listener (AWS PrivateLink)
+After=network-online.target celld.service
+[Service]
+RuntimeDirectory=erga-private-agent
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/local/bin/erga-private-agent-secret
+ExecStart=/usr/sbin/nginx -c /etc/nginx/erga-private-agent.conf -g 'daemon off;'
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable erga-private-agent >/dev/null 2>&1
+systemctl restart erga-private-agent
+priv_listens() { ss -ltn | grep -q ':${PRIVATE_AGENT_PORT} '; }
+for i in $(seq 1 30); do priv_listens && break; sleep 1; done
+priv_listens || { echo "erga-private-agent doesn't start: $(journalctl -u erga-private-agent -n 20 --no-pager -o cat)" >&2; exit 1; }`
+    : `if systemctl list-unit-files erga-private-agent.service >/dev/null 2>&1; then
+  systemctl disable --now erga-private-agent >/dev/null 2>&1 || true
+fi`;
   return `set -euo pipefail
 export AWS_REGION=${o.region}
 cloud-init status --wait >/dev/null || true
@@ -190,6 +280,7 @@ listens() { ss -ltn | grep -q ':${CELLD_PORT} '; }
 for i in $(seq 1 30); do listens && break; sleep 1; done
 listens || { echo "celld doesn't start: $(journalctl -u celld -n 20 --no-pager -o cat | grep -m1 Error)" >&2; exit 1; }
 for i in $(seq 1 30); do curl -fsS http://${CHROME_DEVTOOLS}/json/version >/dev/null 2>&1 && break; sleep 1; done
+${privateBlock}
 echo "celld $(/usr/local/bin/celld --version | head -1); $(curl -fsS http://${CHROME_DEVTOOLS}/json/version | grep -o '"Browser": "[^"]*"')"
 `;
 }
@@ -197,6 +288,9 @@ echo "celld $(/usr/local/bin/celld --version | head -1); $(curl -fsS http://${CH
 /** The stack's secret that holds the gate's key (GATE_KEY), into the shell's GATE_KEY: the machine's role may read it. */
 const gateKeyOf = (secret: string) =>
   `GATE_KEY=$(aws secretsmanager get-secret-value --secret-id '${secret}' --query SecretString --output text)`;
+/** The stack's secret that holds the private agent listener's key (PRIVATE_AGENT_KEY). */
+const privateKeyOf = (secret: string) =>
+  `PRIVATE_AGENT_KEY=$(aws secretsmanager get-secret-value --secret-id '${secret}' --query SecretString --output text)`;
 
 /**
  * The machine's own request to its server's health check, on the loopback. With the gate in front (`gate`), Erga
@@ -236,6 +330,7 @@ export function deployScript(o: {
   version: string;
   first?: string;
   gateKey?: string;
+  privateAgentKey?: string;
 }): string {
   return loadScript(
     o,
@@ -255,7 +350,7 @@ const KEPT = "/var/lib/erga/healthy.tgz";
  * last of the machine's own list, never a caller's word. A machine whose last healthy load was before it kept one
  * takes the bucket's object of that name.
  */
-export function backScript(o: { bucket: string; region: string; stack: string; gateKey?: string }): string {
+export function backScript(o: { bucket: string; region: string; stack: string; gateKey?: string; privateAgentKey?: string }): string {
   return loadScript(
     o,
     `version=$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)
@@ -272,7 +367,10 @@ const bashDoubleQuote = (s: string) => s.replace(/[\\"$`]/g, "\\$&");
  * One load on the machine. `from`: shell lines that export the release's name as `version` and put its packed
  * project at "$packed".
  */
-function loadScript(o: { bucket: string; region: string; stack: string; first?: string; gateKey?: string }, from: string): string {
+function loadScript(
+  o: { bucket: string; region: string; stack: string; first?: string; gateKey?: string; privateAgentKey?: string },
+  from: string
+): string {
   return `set -euo pipefail
 export AWS_REGION=${o.region}
 upload=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
@@ -292,10 +390,18 @@ test -n "$GATE_KEY"
 export GATE_KEY`
     : "unset GATE_KEY"
 }
+${
+  o.privateAgentKey
+    ? `${privateKeyOf(o.privateAgentKey)}
+test -n "$PRIVATE_AGENT_KEY"
+export PRIVATE_AGENT_KEY`
+    : "unset PRIVATE_AGENT_KEY"
+}
 aws ssm get-parameters-by-path --path ${paramFolder(o.stack)} --with-decryption --output json | python3 -c 'import json, os, sys
 c = json.load(open("wrangler.json"))
 c["vars"].update({p["Name"].rsplit("/", 1)[1]: p["Value"] for p in json.load(sys.stdin)["Parameters"]})
 if "GATE_KEY" in os.environ: c["vars"]["GATE_KEY"] = os.environ["GATE_KEY"]
+if "PRIVATE_AGENT_KEY" in os.environ: c["vars"]["PRIVATE_AGENT_KEY"] = os.environ["PRIVATE_AGENT_KEY"]
 c["vars"]["ERGA_UPLOAD"] = os.environ["upload"]
 json.dump(c, open("wrangler.json", "w"))'
 quiet() { grep -v 'jemalloc\\|allocator' || true; }
@@ -390,7 +496,7 @@ export const deployedScript = () => "cat /var/lib/erga/deployed 2>/dev/null || t
  *
  * Trap: an agent older than 3.3.2746.0 gives no such variable: the script stops at its second line, and runs nothing.
  */
-export function documentScript(o: { bucket: string; region: string; stack: string; gateKey?: string }): string {
+export function documentScript(o: { bucket: string; region: string; stack: string; gateKey?: string; privateAgentKey?: string }): string {
   const body = (script: string) => script.trim().replace(/^set -euo pipefail\n/, "");
   return `set -euo pipefail
 : "\${SSM_action:?The Systems Manager agent of the machine gave the script no parameter. It must be 3.3.2746.0 or newer.}"
