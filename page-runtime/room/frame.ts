@@ -1044,7 +1044,7 @@ function watchPage() {
       if (page && d.getSelection()?.isCollapsed === false) controls?.queue();
     })
   );
-  on(d, "selectionchange", () => (controls?.queue(), comments?.queue(), keyed && caretAcross(), sendContext()));
+  on(d, "selectionchange", () => (controls?.queue(), comments?.queue(), keyed && caretAcross(), queueContext()));
   // (A key moved it: the caret the editor puts as it starts, or a click's, moves nothing.)
   on(d, "keydown", () => ((keyed = true), win.setTimeout(() => (keyed = false), 300)), { capture: true });
   on(win, "resize", () => (controls?.queue(), comments?.queue()));

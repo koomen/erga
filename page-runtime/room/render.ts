@@ -401,7 +401,7 @@ export function applyChanges(ed: EditorCore, tr: { changes: ChangeSet }, oldUnit
     if (ed.rendering) ed.units = analyze(ed, src(ed)).units;
     else follow(ed, tr.changes, remote);
   }
-  showChecks(ed);
+  if (how != "text") showChecks(ed);
 }
 
 /**

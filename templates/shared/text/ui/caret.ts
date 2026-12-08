@@ -235,10 +235,15 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
   function colorOf(el: Element): string {
     let color = colors.get(el);
     if (color) return color;
-    html.classList.remove(DRAWN);
+    // Disable our stylesheet instead of toggling html.classList: mutating <html>'s class fires our theme observer,
+    // watchMoves and reader.ts, which wiped `colors` and forced full-document style recalcs on every frame.
+    const sheet = style.sheet;
+    if (sheet) sheet.disabled = true;
+    else html.classList.remove(DRAWN);
     const cs = win.getComputedStyle(el);
     color = cs.caretColor == "auto" ? cs.color : cs.caretColor;
-    html.classList.add(DRAWN);
+    if (sheet) sheet.disabled = false;
+    else html.classList.add(DRAWN);
     colors.set(el, color);
     return color;
   }
@@ -278,8 +283,23 @@ function attach(doc: Document, win: Window & typeof globalThis, zoomOf: () => nu
       queue();
     };
   dark.addEventListener("change", recolor);
-  // (And the page's own switch of theme: a class, a style or data-theme on <html> or <body>.)
-  const themed = new win.MutationObserver(recolor);
+  // (And the page's own switch of theme: a class, a style or data-theme on <html> or <body>, ignoring our own DRAWN class.)
+  const ownless = (c: string) =>
+    c
+      .replace(/\berga-caret-drawn\b/g, "")
+      .trim()
+      .replace(/\s+/g, " ");
+  let htmlClass = ownless(html.className);
+  const themed = new win.MutationObserver((records) => {
+    const changed = records.some((r) => {
+      if (r.target != html || r.attributeName != "class") return true;
+      const next = ownless(html.className);
+      if (next == htmlClass) return false;
+      htmlClass = next;
+      return true;
+    });
+    if (changed) recolor();
+  });
   themed.observe(html, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
   if (doc.body) themed.observe(doc.body, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
   // The text around the caret can move without the selection changing: someone else's edit above it, an image that loads, a font.

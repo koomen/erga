@@ -156,8 +156,11 @@ async function agent(room: Room) {
   return (after: string, text: string) => t.insert(t.toString().indexOf(after) + after.length, text);
 }
 
-/** The page's base: its text as the room's files hold it, as far as the page knows (collab.ts, baseTexts). */
-const base = (c: Collab) => (c as unknown as { baseTexts(): Record<string, string> }).baseTexts()[PAGE];
+/** The page's base: its text as the room's files hold it, as far as the page knows (collab.ts, base). */
+const base = (c: Collab) =>
+  files((c as unknown as { base: Y.Doc }).base)
+    .get(PAGE)
+    ?.toString() ?? "";
 const file = (s: MemoryStorage) => s.get<Uint8Array>(KEYS.file + PAGE).then((b) => new TextDecoder().decode(b));
 const store = (room: Room) => Effect.runPromise(room.flush);
 

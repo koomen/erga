@@ -179,6 +179,8 @@ export class Collab {
    * stores it, and may never store it.
    */
   private readonly base: Y.Doc | null;
+  private readonly baseDirty = new Set<string>();
+  private keptBase: Record<string, string> | null = null;
   private readonly stored = new Map<number, number>();
   private unstored: { update: Uint8Array; to: Map<number, number> }[] = [];
   /** The host's last hello, kept with the replica. */
@@ -186,7 +188,19 @@ export class Collab {
 
   constructor(private opts: CollabOptions) {
     this.base = opts.keep ? new Y.Doc() : null;
-    if (this.base) this.baseLater = afterPause(() => this.keepBase());
+    if (this.base) {
+      this.baseLater = afterPause(() => this.keepBase());
+      files(this.base).observeDeep((events) => {
+        for (const e of events) {
+          if (e.target === files(this.base!)) {
+            for (const k of (e as Y.YMapEvent<Y.Text>).keysChanged) this.baseDirty.add(k);
+          } else if (e.target instanceof Y.Text) {
+            const item = e.target._item;
+            if (item?.parentSub) this.baseDirty.add(item.parentSub);
+          }
+        }
+      });
+    }
     this.hello.catch(() => {});
     this.awareness.on("change", ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
       // This tab's own cursor moving is no news to it.
@@ -198,6 +212,8 @@ export class Collab {
         this.unstored.push({ update, to: Y.parseUpdateMeta(update).to });
         // (What the room sends may be in its files already. An edit of this tab's is not.)
         if (origin === this) this.nowStored();
+        // While this tab is actively typing, defer any pending base write until typing pauses.
+        else if (this.baseDirty.size) this.baseLater?.ask();
       }
       if (origin === this) return;
       const e = new Encoder();
@@ -274,8 +290,11 @@ export class Collab {
    */
   private async mergeKept(epoch: string | undefined): Promise<void> {
     const k = this.kept!;
-    if (k.epoch == epoch) Y.applyUpdate(this.doc, k.update, "kept");
-    else await this.adopt(k);
+    this.kept = null;
+    if (k.epoch == epoch) {
+      if (k.base) this.keptBase = k.base;
+      Y.applyUpdate(this.doc, k.update, "kept");
+    } else await this.adopt(k);
   }
 
   /**
@@ -301,14 +320,22 @@ export class Collab {
     was.destroy();
   }
 
-  /** Each file's text as the room's files hold it: what this browser keeps beside the replica (`base`). */
-  private baseTexts(): Record<string, string> {
-    return Object.fromEntries([...files(this.base!)].map(([p, t]) => [p, t.toString()]));
-  }
-
-  /** The base's texts go beside the kept replica, once it has any: before that, what was kept there stays. */
+  /** Changed files' base texts go beside the kept replica, once it has any: unchanged files stay as kept. */
   private keepBase(): void {
-    if (this.keeping && files(this.base!).size) this.keeping.base(this.baseTexts());
+    if (!this.keeping || !this.baseDirty.size) return;
+    const f = files(this.base!);
+    const prev = this.keptBase;
+    this.keptBase = null;
+    const patch: Record<string, string | null> = {};
+    let any = false;
+    for (const p of this.baseDirty) {
+      const text = f.get(p)?.toString() ?? null;
+      if (prev && text != null && prev[p] === text) continue;
+      patch[p] = text;
+      any = true;
+    }
+    this.baseDirty.clear();
+    if (any) this.keeping.base(patch);
   }
 
   /** The files hold more, or the room sent an update: each update that the files hold whole goes into the base. */
@@ -329,6 +356,8 @@ export class Collab {
    */
   private openKept(): void {
     const k = this.kept!;
+    this.kept = null;
+    if (k.base) this.keptBase = k.base;
     Y.applyUpdate(this.doc, k.update, "kept");
     this.startEpoch = k.epoch;
     const hello = k.extra as Hello | undefined;

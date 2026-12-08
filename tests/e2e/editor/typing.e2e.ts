@@ -2,8 +2,10 @@
 // disk agree, no key is lost, and undo gives the text back. Five journeys, each on one page: a page of every kind of
 // content (tests/e2e/fixtures/page), a page of plain blocks (editing), two pages of blocks to join (join, join-cases), and
 // a deck, whose own keys work after Escape.
-import { expect, journey, servers, test } from "../helpers/fixtures";
-import { F, openEditor, type Editor } from "../helpers/editor";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { agentClosed, expect, goto, journey, servers, settle, test, until } from "../helpers/fixtures";
+import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { backspaceAt, burst, editable, html, joins, list, moves, textNow, weight } from "./typing-helpers";
 
 const s = await servers.main();
@@ -398,4 +400,98 @@ journey("Escape on a deck", () => {
     `);
     expect(await ed.source()).toContain("<h1>Third slide!</h1>");
   });
+});
+
+// Typing 50 keys into a 100 KB page in a multi-file document must stay responsive: kept-replica writes coalesce and
+// keep `base` out of the `rooms` store, and the drawn caret does not mutate <html>'s class in a 60 fps style loop.
+test("typing 50 characters on a 100 KB page stays responsive with coalesced IndexedDB writes", async ({ tab }) => {
+  const dir = mkdtempSync(join(s.scratch, "large-typing-"));
+  const block =
+    "<section><h3>Section</h3><p>Paragraph with <b>bold</b>, <code>code</code>, and <em>emphasis</em> text for measuring typing latency on a large document.</p><ul><li><p>First item with notes on layout, scheduling, and storage.</p></li><li><p>Second item with inline <code>tokens</code> and wrapped prose.</p></li></ul></section>\n";
+  const count = Math.ceil(105_000 / block.length);
+  const file = join(dir, "index.html");
+  writeFileSync(
+    file,
+    `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Large page</title></head><body><main><h1>Large page</h1><p id="target">Start: </p>${block.repeat(count)}</main></body></html>`
+  );
+  const note = "Reference notes and design details for a multi-file document.\n".repeat(1600);
+  for (let i = 0; i < 20; i++) {
+    const sub = join(dir, "notes", `n${i}`);
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(sub, "notes.md"), `# Note ${i}\n\n${note}`);
+  }
+  const address = await s.open(dir);
+  const page = tab.page;
+  await agentClosed(page);
+  await goto(page, `${address}?edit`);
+  const ed = editor(page, { address, dir, file });
+  await ed.loaded();
+  await settle(page);
+  await until(
+    () => ed.frame<boolean>(`navigator.serviceWorker.getRegistration("/").then((r) => !!r?.active)`),
+    10_000,
+    "the page's worker"
+  );
+  // Wait for the initial kept-replica room record to land in IndexedDB before measuring typing.
+  const keptRoom = await until<{ hasBase: boolean } | null>(
+    () =>
+      ed.frame<{ hasBase: boolean } | null>(`(async () => {
+        const dbs = await indexedDB.databases().catch(() => []);
+        if (!dbs.some((d) => d.name == "erga-replicas")) return null;
+        return await new Promise((resolve) => {
+          const r = indexedDB.open("erga-replicas");
+          r.onsuccess = () => {
+            const db = r.result;
+            if (!db.objectStoreNames.contains("rooms")) { db.close(); return resolve(null); }
+            const q = db.transaction("rooms").objectStore("rooms").getAll();
+            q.onsuccess = () => {
+              const rows = q.result;
+              db.close();
+              resolve(rows.length ? { hasBase: "base" in rows[0] } : null);
+            };
+            q.onerror = () => { db.close(); resolve(null); };
+          };
+          r.onerror = () => resolve(null);
+        });
+      })()`),
+    10_000,
+    "the kept replica in IndexedDB"
+  );
+  expect(keptRoom?.hasBase, "rooms record keeps no inline base blob").toBe(false);
+
+  await ed.clickEnd("#target");
+  await ed.frame(`(() => {
+    const m = (window.__typingPerf = { keydowns: [], loafBlocking: 0, idbTx: 0, htmlClass: 0 });
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) if (e.name == "keydown") m.keydowns.push(e.duration);
+    }).observe({ type: "event", durationThreshold: 16, buffered: false });
+    try {
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) m.loafBlocking += e.blockingDuration || 0;
+      }).observe({ type: "long-animation-frame", buffered: false });
+    } catch {}
+    const origTx = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (names, mode) {
+      if (this.name == "erga-replicas" && mode == "readwrite") m.idbTx++;
+      return origTx.apply(this, arguments);
+    };
+    new MutationObserver((rs) => {
+      if (rs.some((r) => r.attributeName == "class")) m.htmlClass++;
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  })()`);
+
+  const sample = "The quick brown fox jumps over the lazy dog 12345.";
+  expect(sample.length).toBe(50);
+  await page.keyboard.type(sample, { delay: 12 });
+  await expect.poll(() => ed.textOf("#target")).toBe(`Start: ${sample}`);
+  // Flush pending Event Timing entries on the next painted frame.
+  await ed.frame(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+  const perf = await ed.frame<{ keydowns: number[]; loafBlocking: number; idbTx: number; htmlClass: number }>(`window.__typingPerf`);
+  const sorted = [...perf.keydowns].sort((a, b) => a - b);
+  const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]! : 0;
+
+  expect(perf.htmlClass, "caret does not mutate <html> class during typing").toBe(0);
+  expect(perf.idbTx, "50 keystrokes coalesce into a few IndexedDB writes").toBeLessThanOrEqual(10);
+  expect(p95, `p95 keydown-to-paint (${p95} ms) stays responsive`).toBeLessThanOrEqual(80);
+  expect(perf.loafBlocking, `LoAF blocking (${perf.loafBlocking} ms) stays low`).toBeLessThanOrEqual(150);
 });
