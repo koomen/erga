@@ -398,12 +398,13 @@ async function render(
   const canComment = !canEdit && !!session && !session.agent && roleMay(d.role, "comment");
   // Send feedback, in the menu on the avatar: while the setting is on.
   const accessMode = isAccessMode(platform.signIn);
+  const gated = platform.signIn?.mode == "gate";
   const [admin, feedback, feedbackContext, repo] = session
     ? await Promise.all([
         dir.users.isAdmin(whoOf(session)),
         dir.config.get("feedback"),
         dir.config.get("feedback_context"),
-        accessMode ? dir.deploys.repo().catch(() => null) : Promise.resolve(null),
+        gated ? dir.deploys.repo().catch(() => null) : Promise.resolve(null),
       ])
     : [false, false, false, null];
   const slug = repo ? githubRepo(repo) : null;

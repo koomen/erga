@@ -141,13 +141,14 @@ async function controlsOf(request: Request, platform: Platform, page: LivePage, 
   const dir = platform.directory;
   const inPerson = !!session && !session.agent;
   const accessMode = isAccessMode(platform.signIn);
+  const gated = platform.signIn?.mode == "gate";
   // Someone signed out asks the database nothing.
   const [admin, doc, feedback, repo] = inPerson
     ? await Promise.all([
         actingAdmin(dir.users, session),
         dir.route(page.docId),
         dir.config.get("feedback"),
-        accessMode ? dir.deploys.repo().catch(() => null) : Promise.resolve(null),
+        gated ? dir.deploys.repo().catch(() => null) : Promise.resolve(null),
       ])
     : [false, null, false, null];
   const slug = repo ? githubRepo(repo) : null;

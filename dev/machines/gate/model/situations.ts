@@ -793,7 +793,7 @@ export function givesOf(
   );
   const list = <T>(key: string, v: T[]) => (v.length ? { [key]: v } : {});
   if ("do" in a && a.do == "forward") return { forward: a.caller.kind, ...list("sets", sets), ...list("ends", ends) };
-  if ("do" in a && (a.do == "exchange" || a.do == "body")) return { ask: a.do };
+  if ("do" in a && (a.do == "exchange" || a.do == "body" || a.do == "refresh")) return { ask: a.do };
   const r = a as { status?: number; headers: Record<string, string>; body?: string };
   const hop = r.status == 200 && r.headers["content-type"]?.startsWith("text/html") ? hopOf(r.body ?? "") : "";
   const to = r.headers.location ?? hop;

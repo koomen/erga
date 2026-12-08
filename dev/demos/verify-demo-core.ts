@@ -71,7 +71,7 @@ const ROUTE_FILES = [
   "agents/person/routes.ts",
 ];
 
-/** Exact open paths handled or forwarded without proof by gate/core.ts when OAuth is enabled. */
+/** Exact open paths handled or forwarded without proof by gate/core.ts behind SSO when OAuth is enabled. */
 export const GATE_OPEN_PATHS: readonly string[] = [
   SIGN_IN,
   CALLBACK,
@@ -84,10 +84,6 @@ export const GATE_OPEN_PATHS: readonly string[] = [
   DEVICE_POLL,
   SIGNED_OUT_AT,
   HEALTH,
-  "/llms.txt",
-  "/bridge/install.sh",
-  "/bridge/latest.json",
-  "/bridge/bridge.js",
 ];
 
 export const GATE_ALL_ROUTES: readonly { method: string; path: string }[] = [

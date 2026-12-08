@@ -20,7 +20,7 @@
 // The browser's cookie rules are RFC 6265bis and CHIPS: host-only and Domain cookies, Path, the __Host- prefix,
 // SameSite, Partitioned (kept by the top-level site), and a script's document.cookie (never HttpOnly).
 
-import { ACCESS_OPEN, ASK, CALLER, type Caller, type Config, type Identity, type Port } from "../../../../gate/core.ts";
+import { ACCESS_OPEN, ASK, CALLER, type Caller, type Config, type Identity, type Port, REFRESH } from "../../../../gate/core.ts";
 import { handle, type Mount } from "../../../../gate/mounts/web.ts";
 import { oidcExchange } from "../../../../gate/oidc.ts";
 import { webPort } from "../../../../gate/port.ts";
@@ -75,6 +75,8 @@ export class World {
   readonly mount: "worker" | "cloudfront";
   /** The people an admin removed from Erga. */
   readonly removed = new Set<string>();
+  /** The agent grants revoked in Erga. */
+  readonly revokedGrants = new Set<string>();
   /** What the provider answers a sign-in with. */
   idp: "code" | "error" | "badcode" = "code";
   /** The seconds that a person takes at the provider's page. */
@@ -163,6 +165,10 @@ export class World {
     if (caller.kind == "person" && caller.i == null) return answer(this.removed.has(caller.sub) ? 403 : 200);
     const sub = caller.kind == "person" || caller.kind == "agent" ? caller.sub : undefined;
     if (sub != null && this.removed.has(sub)) return answer(401, caller.kind == "person" ? "out" : undefined);
+    if (url.pathname == REFRESH && request.method == "POST") {
+      if (caller.kind != "agent" || this.revokedGrants.has(caller.g)) return answer(401);
+      return answer(200, "refresh");
+    }
     if (url.pathname == "/auth/sign-out") return answer(200, "out");
     // The page where a sign-out ends: on the tab's way there (?end), by the provider's own sign-out first.
     if (url.pathname == "/auth/signed-out" && request.method == "GET") return answer(200, url.searchParams.has("end") ? "end" : undefined);

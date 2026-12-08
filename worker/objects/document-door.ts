@@ -23,6 +23,7 @@ export const CALLS = [
   "setPermissions",
   "view",
   "comments",
+  "evict",
 ] as const;
 export type Call = (typeof CALLS)[number];
 

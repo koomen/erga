@@ -91,6 +91,9 @@ export function req(
     host: u.host,
     path: u.pathname,
     query: parseForm(u.search.slice(1)),
+    id: "req-1",
+    now: NOW,
+    ...o,
     headers: {
       ...(o.dest ? { "sec-fetch-dest": o.dest } : {}),
       ...(o.mode ? { "sec-fetch-mode": o.mode } : {}),
@@ -99,11 +102,9 @@ export function req(
       ...(o.site ? { "sec-fetch-site": o.site } : {}),
       ...(o.origin ? { origin: o.origin } : {}),
       ...(o.form != null ? { [FORM]: o.form } : {}),
+      ...o.headers,
     },
     cookies,
-    id: "req-1",
-    now: NOW,
-    ...o,
   };
 }
 

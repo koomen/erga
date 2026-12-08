@@ -750,29 +750,33 @@ defineOracle<DeviceHandoffPlan, DeviceHandoffPlan, { ok: true }>({
         observe("reach", plan.scenario);
         const { db, grants } = makeGrantsEnv({ isAdmin: false, docReadable: false });
         const t0 = BASE_NOW_MS;
+        const secret = "test-device-secret";
 
         switch (plan.scenario) {
           case "deviceHappyAndSingleConsume": {
             const norm = normalizeUserCode("bcdf-ghjk ");
             const fmt = formatUserCode("bcdfghjk");
             const fmtShort = formatUserCode("bcdf");
-            const s = await grants.startDevice("Erga-Bridge", "c".repeat(43), t0);
-            const found = await grants.findDevice(s.userCode.toLowerCase(), t0 + 1000);
-            const pend = await grants.pollDevice(s.deviceCode, "Erga-Bridge", t0 + 1000);
-            const wrongCid = await grants.pollDevice(s.deviceCode, "Other", t0 + 1000);
+            const s = await grants.startDevice(secret, "Erga-Bridge", "c".repeat(43), t0);
+            const rowsBeforeApprove = (db.query("SELECT COUNT(*) AS n FROM device_codes").get() as { n: number }).n;
+            const found = await grants.findDevice(secret, s.verifyCode, t0 + 1000);
+            const pend = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", t0 + 1000);
+            const wrongCid = await grants.pollDevice(secret, s.deviceCode, "Other", t0 + 1000);
             const c1 =
               found?.state === "pending"
-                ? await grants.completeDevice(found.approveState, { ok: true, code: "gate-code-1" }, t0 + 2000)
+                ? await grants.completeDevice(secret, found.approveState, { ok: true, code: "gate-code-1" }, t0 + 2000)
                 : null;
-            const c2 = found?.state === "pending" ? await grants.completeDevice(found.approveState, { ok: false }, t0 + 3000) : null;
-            const p1 = await grants.pollDevice(s.deviceCode, "Erga-Bridge", t0 + 4000);
-            const p2 = await grants.pollDevice(s.deviceCode, "Erga-Bridge", t0 + 5000);
-            const foundAfter = await grants.findDevice(s.userCode, t0 + 6000);
+            const c2 =
+              found?.state === "pending" ? await grants.completeDevice(secret, found.approveState, { ok: false }, t0 + 3000) : null;
+            const p1 = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", t0 + 4000);
+            const p2 = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", t0 + 5000);
+            const foundAfter = await grants.findDevice(secret, s.verifyCode, t0 + 6000);
             observe(
               "ok",
               norm === "BCDFGHJK" &&
                 fmt === "BCDF-GHJK" &&
                 fmtShort === "BCDF" &&
+                rowsBeforeApprove === 0 &&
                 s.expiresIn === DEVICE_TTL_MS / 1000 &&
                 s.interval === DEVICE_INTERVAL_S &&
                 found?.state === "pending" &&
@@ -788,24 +792,31 @@ defineOracle<DeviceHandoffPlan, DeviceHandoffPlan, { ok: true }>({
             break;
           }
           case "deviceDeniedAndMissing": {
-            const s = await grants.startDevice("Erga-Bridge", "c".repeat(43), t0);
-            const found = await grants.findDevice(s.userCode, t0 + 1000);
-            const comp = found?.state === "pending" ? await grants.completeDevice(found.approveState, { ok: false }, t0 + 2000) : null;
-            const poll = await grants.pollDevice(s.deviceCode, "Erga-Bridge", t0 + 3000);
-            const missFind = await grants.findDevice("   ", t0);
-            const missComp = await grants.completeDevice("no-such-state", { ok: true, code: "x" }, t0);
+            const s = await grants.startDevice(secret, "Erga-Bridge", "c".repeat(43), t0);
+            const found = await grants.findDevice(secret, s.verifyCode, t0 + 1000);
+            const comp =
+              found?.state === "pending" ? await grants.completeDevice(secret, found.approveState, { ok: false }, t0 + 2000) : null;
+            const poll = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", t0 + 3000);
+            const missFind = await grants.findDevice(secret, "   ", t0);
+            const missComp = await grants.completeDevice(secret, "no-such-state", { ok: true, code: "x" }, t0);
             observe("ok", comp?.outcome === "denied" && poll.status === "denied" && missFind === null && missComp.outcome === "missing");
             break;
           }
           case "deviceExactExpiryCleanup": {
-            const s = await grants.startDevice("Erga-Bridge", "c".repeat(43), t0);
+            const s = await grants.startDevice(secret, "Erga-Bridge", "c".repeat(43), t0);
             const tExp = t0 + DEVICE_TTL_MS;
-            const fExp = await grants.findDevice(s.userCode, tExp);
-            const pExp = await grants.pollDevice(s.deviceCode, "Erga-Bridge", tExp);
-            // Starting a new device at exact expiry tExp must clean up the expired row (<= not <)
-            await grants.startDevice("Erga-Bridge", "d".repeat(43), tExp);
-            const count = (db.query("SELECT COUNT(*) AS n FROM device_codes").get() as { n: number }).n;
-            observe("ok", fExp?.state === "expired" && pExp.status === "expired" && count === 1);
+            const fExp = await grants.findDevice(secret, s.verifyCode, tExp);
+            const pExp = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", tExp);
+            // Starting a new device writes 0 rows; completing an approved one at tExp cleans expired rows (<= not <).
+            const s0 = await grants.startDevice(secret, "Erga-Bridge", "a".repeat(43), t0);
+            const f0 = await grants.findDevice(secret, s0.verifyCode, t0 + 1000);
+            if (f0?.state === "pending") await grants.completeDevice(secret, f0.approveState, { ok: true, code: "old-code" }, t0 + 2000);
+            const s2 = await grants.startDevice(secret, "Erga-Bridge", "d".repeat(43), tExp);
+            const countAfterStart = (db.query("SELECT COUNT(*) AS n FROM device_codes").get() as { n: number }).n;
+            const f2 = await grants.findDevice(secret, s2.verifyCode, tExp);
+            if (f2?.state === "pending") await grants.completeDevice(secret, f2.approveState, { ok: true, code: "new-code" }, tExp);
+            const countAfterComplete = (db.query("SELECT COUNT(*) AS n FROM device_codes").get() as { n: number }).n;
+            observe("ok", fExp?.state === "expired" && pExp.status === "expired" && countAfterStart === 1 && countAfterComplete === 1);
             break;
           }
           case "handoffExactExpiryAndReplay": {

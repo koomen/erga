@@ -19,7 +19,7 @@ const ROWS = [...GATE, ...SIGNED, ...AFTER];
 test("the table answers every situation of every deployment, and every row answers some", async () => {
   const { conform } = await suite();
   expect(conform.situations).toBe(869_728);
-  expect([conform.taken, conform.rows]).toEqual([104, 104]);
+  expect([conform.taken, conform.rows]).toEqual([101, 101]);
   expect(conform.same + conform.offWhole + conform.offDecision).toBe(conform.situations);
 }, 120_000);
 

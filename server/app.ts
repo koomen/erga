@@ -74,8 +74,9 @@ import {
   workerHere,
 } from "./documents/index.ts";
 import { domainOf, ERGA, LIVE_FILES, liveDoc, nothing, serveDomain, serveLiveFile, serveRoot, serveSitePath } from "./sites/index.ts";
-import { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL } from "../gate/core.ts";
+import { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, REFRESH } from "../gate/core.ts";
 import {
+  asking,
   authorize,
   chooseSignIn,
   deviceDone,
@@ -124,7 +125,7 @@ import {
 import { whoOf } from "./platform.ts";
 import { withSecurity } from "./security.ts";
 import { HttpServerResponse } from "effect/http";
-import { call, fromWeb, html, platform, redirect, text, toWeb, webRequest, type Needs, type Route } from "./http.ts";
+import { call, ctx, fromWeb, html, NO_STORE, platform, redirect, text, toWeb, webRequest, type Needs, type Route } from "./http.ts";
 import { AGENT_SIGN_IN, DEV, routeAt, routeFor, SECRET, SIGN_IN, type RouteRow } from "../contracts/http/index.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
 import { githubRepo } from "../shared/release-run.ts";
@@ -176,10 +177,11 @@ export const app = (outside: Outside): Route =>
           if (!session) return null;
           const dir = p.directory;
           const accessMode = isAccessMode(p.signIn);
+          const gated = p.signIn?.mode == "gate";
           const [admin, feedback, repo] = await Promise.all([
             dir.users.isAdmin(whoOf(session)),
             dir.config.get("feedback"),
-            accessMode ? dir.deploys.repo().catch(() => null) : Promise.resolve(null),
+            gated ? dir.deploys.repo().catch(() => null) : Promise.resolve(null),
           ]);
           const slug = repo ? githubRepo(repo) : null;
           return accountOf(session, admin, feedback, {
@@ -315,6 +317,19 @@ export const ROUTES: readonly RouteRow<Route>[] = [
     action: "Complete an agent's device-code approval after the gate signs its code",
     domain: "none",
     exempt: `${SECRET} (it hands a new token to an outside agent)`,
+  },
+  {
+    method: "POST",
+    path: REFRESH,
+    run: Effect.gen(function* () {
+      const { request, platform } = yield* ctx;
+      const session = yield* call(() => platform.sessionOf(request));
+      if (!session?.agent) return text("Sign in first", 401, NO_STORE);
+      return asking(text("", 200, NO_STORE), "refresh");
+    }),
+    action: "The gate checks that an agent grant is still live before refreshing its token",
+    domain: "none",
+    exempt: AGENT_SIGN_IN,
   },
   {
     method: "GET",

@@ -104,13 +104,14 @@
 // each bundle with Vite's parseAst): no spread, destructuring, default params, ?., ??, for...of, bare catch {}, or
 // unsettled await.
 
-import { agents, asked, DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, FORM, RESOURCE, SERVER } from "./agents.ts";
+import { agents, asked, DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, FORM, REFRESH, RESOURCE, SERVER } from "./agents.ts";
 import {
   acceptHost,
   B64,
   cookie,
   each,
   elsewhere,
+  EXCHANGE,
   formOf,
   forward,
   framed,
@@ -144,9 +145,9 @@ import {
   withQuery,
 } from "./http.ts";
 
-export { acceptHost, formOf, front, GATE_COOKIES, isPage, open, parseForm, sameSite, seal, typed };
+export { acceptHost, EXCHANGE, formOf, front, GATE_COOKIES, isPage, open, parseForm, sameSite, seal, typed };
 export { agents, clientLabel } from "./agents.ts";
-export { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, FORM, RESOURCE, SERVER };
+export { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, FORM, REFRESH, RESOURCE, SERVER };
 
 /** The gate's tools, from where it runs. Each text result is base64url. */
 export interface Port {
@@ -274,7 +275,9 @@ export type Answer =
    */
   | { do: "exchange"; idp: string; code: string; verifier: string; redirect: string; next: string; x: string; iss?: string }
   /** /oauth/token and /oauth/register: the mount copies the body into x-erga-form, and asks again. */
-  | { do: "body" };
+  | { do: "body" }
+  /** /oauth/token refresh: the mount checks the grant is still live at Erga (POST REFRESH), then asks again with the signed pass. */
+  | { do: "refresh"; agent: { p: string; sub: string; g: string; x?: string } };
 
 /** The headers of a request that the gate reads (Req.headers), besides the body's (FORM): a mount copies these. */
 export const READ = ["authorization", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "origin", "accept"];
@@ -334,7 +337,6 @@ export const FRONT = "x-erga-front";
  * body); and who the Lambda says signed in. The distribution passes the Lambda only EXCHANGE (deploy/hosts/aws).
  */
 export const WIRE = "x-erga-wire";
-export const EXCHANGE = "x-erga-exchange";
 export const IDENTITY = "x-erga-identity";
 /**
  * Every header of the gate's own. A mount drops each of them from a request that goes on, whoever wrote it, and
@@ -397,6 +399,7 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   if (who == "gone") return respond(401, GONE, {}, c.idp == "access" ? [endMember(c)] : [cookie(c, SHELL(c), "", 0, "Lax"), endMember(c)]);
   if (who == "bad") return unauthorized(c, BEARER.test(q.headers.authorization || ""));
   const ergaOauth = c.oauth && c.idp != "access";
+  if (ergaOauth && q.method == "POST" && q.path == REFRESH) return who.kind == "agent" ? forward(who) : unauthorized(c);
   if (ergaOauth && q.method == "POST" && (q.path == DEVICE_AUTH || q.path == DEVICE_POLL)) return forward(NOBODY);
   // A person's cookie goes with a request from any page of the shell's site: a document's script there is not them.
   if (who.kind == "person" && elsewhere(q, c)) return respond(403, "Only this site's own pages may do this.");
@@ -408,7 +411,6 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
     if (who.kind != "person") return isPage(q) ? toSignIn(q, c) : unauthorized(c);
     return asked(q, c) ? forward(who) : respond(400, "This authorization request isn't valid.");
   }
-  if (ergaOauth && q.method == "GET" && /^\/(llms\.txt|bridge\/(install\.sh|latest\.json|bridge\.js))$/.test(q.path)) return forward(who);
   // Where a sign-out ends: Erga's page, for nobody too. Behind Access, Access's own sign-out is last (it ends Access's
   // sign-in in this browser: without it the next page comes with Access's proof again).
   if (q.method == "GET" && q.path == SIGNED_OUT_AT) {
@@ -471,7 +473,8 @@ export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promis
   } else if (BEARER.test(auth)) {
     const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
     if (!m) return "bad";
-    const a = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, "a", m[1], t);
+    const kind = c.oauth && q.method == "POST" && q.path == REFRESH ? "q" : "a";
+    const a = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, kind, m[1], t);
     if (!a) return "bad";
     who = { kind: "agent", p: a.p, sub: a.sub, g: a.g, x: a.x };
   } else {
@@ -810,6 +813,12 @@ export async function after(
       headers: Object.assign({ location: withQuery(end, { client_id: idps[names[0]].client, post_logout_redirect_uri: back }) }, NO_STORE),
       cookies: [],
     };
+  }
+  if (verb == "refresh" && c.oauth && c.idp != "access" && who.kind == "agent" && q.method == "POST" && q.path == REFRESH) {
+    const rGone = await gone(p, who);
+    if (rGone) return null;
+    const v = await seal(p, c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60);
+    return { headers: Object.assign({ [TOKEN]: v }, NO_STORE), cookies: [] };
   }
   // (And only for the shell's own page: a credential is never made for another origin's request. Nor for a person
   // whom only a member cookie names, with no `i`: they did not sign in here.)

@@ -206,7 +206,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           llmsPost: tagOf(rLlmsPost),
         });
         if (ergaOauth && rDev.do === "forward") observe("reach", "device-post-nobody");
-        if (ergaOauth && rBridge.do === "forward") observe("reach", "bridge-public-get");
+        if (ergaOauth && rBridge.do === "respond" && rBridge.status === 401) observe("reach", "bridge-sso-blocked");
         return;
       }
 
@@ -402,7 +402,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           refresh_token: tkJson.refresh_token,
           client_id: clientId,
         }).toString();
-        const rRef = await engine.gate(
+        let rRef = await engine.gate(
           makeReq({
             host: cfg.shell,
             path: "/oauth/token",
@@ -414,8 +414,28 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           cfg,
           denied
         );
+        const askedRefresh = rRef.do === "refresh";
+        if (rRef.do === "refresh") {
+          const vPass = await engine.seal(cfg.key, "v", rRef.agent, Math.floor((BASE_NOW_MS + 60_000) / 1000) + 60);
+          rRef = await engine.gate(
+            makeReq({
+              host: cfg.shell,
+              path: "/oauth/token",
+              method: "POST",
+              headers: { "x-erga-form": rForm, "x-erga-exchange": vPass },
+              now: BASE_NOW_MS + 60_000,
+              id: "ref-1",
+            }),
+            cfg,
+            denied
+          );
+        }
         const refJson = rRef.do === "respond" && rRef.body.startsWith("{") ? JSON.parse(rRef.body) : null;
-        observe("refresh", { status: rRef.do === "respond" ? rRef.status : null, hasAccess: typeof refJson?.access_token === "string" });
+        observe("refresh", {
+          askedRefresh,
+          status: rRef.do === "respond" ? rRef.status : null,
+          hasAccess: typeof refJson?.access_token === "string",
+        });
         if (rRef.do === "respond" && rRef.status === 200) observe("reach", "token-refresh-ok");
         if (rRef.do === "respond" && rRef.status === 400 && plan.scenario === "tokenRefreshDenied") observe("reach", "token-denied-400");
         if (plan.scenario === "tokenRefreshDenied") {

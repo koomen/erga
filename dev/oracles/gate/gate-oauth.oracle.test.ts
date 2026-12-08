@@ -82,7 +82,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
       ),
       con("pasted-token-ok", ["after-token-ok"], () => mkOAuth({ scenario: "pastedTokenOk" })),
       con("pasted-token-agent-rejected", ["after-token-rejected"], () => mkOAuth({ scenario: "pastedTokenAgent" })),
-      con("device-and-bridge-public", ["device-post-nobody", "bridge-public-get"], () =>
+      con("device-and-bridge-public", ["device-post-nobody", "bridge-sso-blocked"], () =>
         mkOAuth({ scenario: "deviceAndBridge", redirectKind: "deviceDone" })
       ),
       con("device-and-bridge-oauth-off", [], () => mkOAuth({ oauth: false, scenario: "deviceAndBridge", redirectKind: "deviceDone" })),
@@ -113,7 +113,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     "agent-bearer-ok",
     "agent-bearer-denied",
     "device-post-nobody",
-    "bridge-public-get",
+    "bridge-sso-blocked",
   ],
   targets: ENGINES.map(driveOAuth),
   model: (plan) => ({
@@ -175,8 +175,8 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
           differs("gate.oauth-grants", "dev.post", p?.dev, "none") ??
           differs("gate.oauth-grants", "dev.get", p?.devGet, 401) ??
           differs("gate.oauth-grants", "poll.post", p?.poll, "none") ??
-          differs("gate.oauth-grants", "bridge.get", p?.bridge, "none") ??
-          differs("gate.oauth-grants", "llms.get", p?.llms, "none") ??
+          differs("gate.oauth-grants", "bridge.get", p?.bridge, 401) ??
+          differs("gate.oauth-grants", "llms.get", p?.llms, 401) ??
           differs("gate.oauth-grants", "llms.post", p?.llmsPost, 401) ??
           pass
         );
@@ -203,8 +203,11 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
         return violation("gate.oauth-grants", "token", "valid PKCE exchange must mint valid token");
       if (use?.do !== "forward" || use?.caller?.kind !== "agent" || use?.caller?.g !== "g42" || !use?.caller?.hasX)
         return violation("gate.oauth-grants", "useBearer", "minted access_token must authenticate as agent grant with exchange id");
-      if (plan.scenario === "tokenRefreshOk" && (byName("refresh")?.status !== 200 || !byName("refresh")?.hasAccess))
-        return violation("gate.oauth-grants", "refresh", "valid refresh_token must mint new access_token");
+      if (
+        plan.scenario === "tokenRefreshOk" &&
+        (!byName("refresh")?.askedRefresh || byName("refresh")?.status !== 200 || !byName("refresh")?.hasAccess)
+      )
+        return violation("gate.oauth-grants", "refresh", "valid refresh_token must verify at origin then mint new access_token");
     }
     if (
       (plan.scenario === "tokenWrongVerifier" ||

@@ -423,9 +423,9 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: "Erga live check", code_challenge: "x".repeat(43), code_challenge_method: "S256" }),
     });
-    const body = (await r.json().catch(() => ({}))) as { user_code?: string };
-    if (!body.user_code) return fail(`the device sign-in did not start: ${r.status}`);
-    await adaPage.goto(`${run.origin}/oauth/device?user_code=${encodeURIComponent(body.user_code)}`);
+    const body = (await r.json().catch(() => ({}))) as { user_code?: string; verification_uri_complete?: string };
+    if (!body.verification_uri_complete) return fail(`the device sign-in did not start: ${r.status}`);
+    await adaPage.goto(body.verification_uri_complete);
     const card = await adaPage.innerText(".approve").catch(() => "");
     const want = "An app that calls itself Erga live check wants to act for you: reading and editing your documents.";
     return card.includes(want) ? pass("device page (not approved)") : fail(`the device page says: ${card.slice(0, 200)}`);

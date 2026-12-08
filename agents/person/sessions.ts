@@ -80,13 +80,14 @@ export type AgentSocketAttachment = PanelSocketAttachment | BridgeSocketAttachme
 
 export interface PanelSocketEntry extends PanelSocketAttachment {
   send(text: string): void;
+  close?(code?: number, reason?: string): void;
 }
 
 export interface BridgeSocketEntry {
   readonly sockId: string;
   readonly info: BridgeInfo;
   send(text: string): void;
-  close(): void;
+  close(code?: number, reason?: string): void;
 }
 
 /** Hibernatable WebSockets owned by the host (Cloudflare DO `ctx.getWebSockets()` + attachments). */
@@ -148,7 +149,7 @@ interface BridgeSocket {
   id: string;
   sockId: string;
   send(text: string): void;
-  close(): void;
+  close(code?: number, reason?: string): void;
   info: BridgeInfo;
 }
 
@@ -182,6 +183,10 @@ export class PersonAgents {
     // The bridges a person disconnected from the page (bridge.ts, dismissed), in the order they did.
     deps.sql.exec(
       "CREATE TABLE IF NOT EXISTS bridge_dismissed (login TEXT NOT NULL, bridge_id TEXT NOT NULL, PRIMARY KEY (login, bridge_id))"
+    );
+    // Open document rooms for this person (grant_id = "" for human browser tabs): evicted immediately on grant revoke or user removal.
+    deps.sql.exec(
+      "CREATE TABLE IF NOT EXISTS open_rooms (login TEXT NOT NULL, doc_id TEXT NOT NULL, grant_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (login, doc_id, grant_id))"
     );
     this.settings = Effect.runSync(
       Cache.makeWith((login: string) => Effect.tryPromise({ try: () => deps.platform.agentSettings(login), catch: (e) => e }), {
@@ -475,7 +480,7 @@ export class PersonAgents {
     this.saveLocalLog(login, doc, bridgeId, threadId, log);
   }
 
-  private disconnectBridge(login: string, bridgeId: string, sockId?: string): Promise<void> {
+  private disconnectBridge(login: string, bridgeId: string, sockId?: string, code?: number, reason?: string): Promise<void> {
     this.ensureBridges();
     const key = bridgeKey(login, bridgeId);
     const current = this.bridgeSockets.get(key);
@@ -483,7 +488,7 @@ export class PersonAgents {
     this.bridgeSockets.delete(key);
     if (current) this.sockToBridge.delete(current.sockId);
     try {
-      current?.close();
+      current?.close(code, reason);
     } catch {
       /* already closed */
     }
@@ -800,6 +805,96 @@ export class PersonAgents {
     return { ok: true as const, ...(await this.panelState(login, doc, this.originOf(login))) };
   }
 
+  // -- live room registry & revocation eviction
+
+  /** Records an open document room WebSocket for `login` (and `grantId`, or null for human tabs). */
+  trackRoom(login: string, docId: string, grantId: string | null): void {
+    this.deps.sql.exec(
+      "INSERT OR REPLACE INTO open_rooms (login, doc_id, grant_id, at) VALUES (?, ?, ?, ?)",
+      login.toLowerCase(),
+      docId,
+      grantId ?? "",
+      Date.now()
+    );
+  }
+
+  /** Removes a closed document room entry once the last socket for `(login, grantId)` leaves `docId`. */
+  untrackRoom(login: string, docId: string, grantId: string | null): void {
+    this.deps.sql.exec("DELETE FROM open_rooms WHERE login = ? AND doc_id = ? AND grant_id = ?", login.toLowerCase(), docId, grantId ?? "");
+  }
+
+  /** Distinct document ids with tracked room sockets for `login` (all grants + human tabs if `grantId` omitted). */
+  openRooms(login: string, grantId?: string): string[] {
+    const who = login.toLowerCase();
+    const rows =
+      grantId == null
+        ? this.deps.sql.exec<{ doc_id: string }>("SELECT DISTINCT doc_id FROM open_rooms WHERE login = ?", who)
+        : this.deps.sql.exec<{ doc_id: string }>("SELECT DISTINCT doc_id FROM open_rooms WHERE login = ? AND grant_id = ?", who, grantId);
+    return rows.map((r) => r.doc_id);
+  }
+
+  /** Clears evicted document room entries after their DocumentObjects have been notified. */
+  clearRooms(login: string, docIds: readonly string[], grantId?: string): void {
+    if (!docIds.length) return;
+    const who = login.toLowerCase();
+    this.deps.sql.transaction(() => {
+      for (const docId of docIds) {
+        if (grantId == null) this.deps.sql.exec("DELETE FROM open_rooms WHERE login = ? AND doc_id = ?", who, docId);
+        else this.deps.sql.exec("DELETE FROM open_rooms WHERE login = ? AND doc_id = ? AND grant_id = ?", who, docId, grantId);
+      }
+    });
+  }
+
+  /**
+   * Evicts live and hibernated bridge sockets (and panel sockets when `grantId` is omitted, i.e. person removed)
+   * with close code 4401 ("revoked"). Returns the number of closed sockets.
+   */
+  async evict(login: string, grantId?: string): Promise<number> {
+    this.ensureBridges();
+    const who = login.toLowerCase();
+    const matches = (info: BridgeInfo) => info.login.toLowerCase() == who && (grantId == null || info.grantId == grantId);
+    const closedSocks = new Set<string>();
+    const tasks: Promise<void>[] = [];
+    for (const sock of [...this.bridgeSockets.values()]) {
+      if (!matches(sock.info)) continue;
+      closedSocks.add(sock.sockId);
+      tasks.push(this.disconnectBridge(sock.info.login, sock.id, sock.sockId, 4401, "revoked"));
+    }
+    if (this.deps.sockets) {
+      for (const b of this.deps.sockets.bridges()) {
+        if (closedSocks.has(b.sockId) || !matches(b.info)) continue;
+        closedSocks.add(b.sockId);
+        try {
+          b.close(4401, "revoked");
+        } catch {
+          /* already closed */
+        }
+      }
+      if (grantId == null) {
+        for (const p of this.deps.sockets.panels()) {
+          if (p.login.toLowerCase() != who) continue;
+          try {
+            p.close?.(4401, "revoked");
+          } catch {
+            /* already closed */
+          }
+        }
+      }
+    }
+    await Promise.all(tasks);
+    return closedSocks.size;
+  }
+
+  private async bridgeAllowed(info: BridgeInfo): Promise<boolean> {
+    if (info.grantId && this.platform.grants?.live) {
+      if (!(await this.platform.grants.live(info.login, info.grantId).catch(() => false))) return false;
+    }
+    if (this.platform.directory?.users?.allowed) {
+      if (!(await this.platform.directory.users.allowed(info.login).catch(() => false))) return false;
+    }
+    return true;
+  }
+
   // -- local agent bridge sockets (/api/agent/bridge)
 
   /** Attachment metadata for a hibernatable panel WebSocket (/api/agent/events). */
@@ -809,6 +904,24 @@ export class PersonAgents {
 
   /** Handles one frame from a local bridge WebSocket (works identically before and after DO hibernation). */
   bridgeMessage(entry: BridgeSocketEntry, raw: string): Promise<void> {
+    if (typeof this.platform.grants?.live == "function" || typeof this.platform.directory?.users?.allowed == "function") {
+      return this.bridgeAllowed(entry.info).then(async (allowed) => {
+        if (!allowed) {
+          try {
+            entry.close(4401, "revoked");
+          } catch {
+            /* already closed */
+          }
+          await this.evict(entry.info.login, entry.info.grantId || undefined);
+          return;
+        }
+        return this.handleBridgeFrame(entry, raw);
+      });
+    }
+    return this.handleBridgeFrame(entry, raw);
+  }
+
+  private handleBridgeFrame(entry: BridgeSocketEntry, raw: string): Promise<void> {
     this.ensureBridges();
     const { info, sockId, send, close } = entry;
     if (info.origin) this.origins.set(info.login, info.origin);
@@ -985,11 +1098,15 @@ export class PersonAgents {
   }
 
   /** In-memory bridge join helper (unit tests). */
-  joinBridge(info: BridgeInfo, send: (text: string) => void, close: () => void): { message(text: string): void; close(): void } {
+  joinBridge(
+    info: BridgeInfo,
+    send: (text: string) => void,
+    close: (code?: number, reason?: string) => void
+  ): { message(text: string): Promise<void>; close(): Promise<void> } {
     const entry: BridgeSocketEntry = { sockId: crypto.randomUUID(), info, send, close };
     return {
-      message: (raw: string) => void this.bridgeMessage(entry, raw),
-      close: () => void this.bridgeClosed(entry.sockId),
+      message: (raw: string) => this.bridgeMessage(entry, raw),
+      close: () => this.bridgeClosed(entry.sockId),
     };
   }
 
@@ -1031,8 +1148,12 @@ export class PersonAgents {
 
 export type PersonAgentObject = Pick<
   PersonAgents,
-  "agentState" | "agentPrompt" | "agentControl" | "disconnectAgent" | "conversation" | "clearConversation"
-> & { fetch(request: Request): Promise<Response> };
+  "agentState" | "agentPrompt" | "agentControl" | "disconnectAgent" | "conversation" | "clearConversation" | "evict"
+> & {
+  trackRoom(login: string, docId: string, grantId: string | null): Promise<void>;
+  untrackRoom(login: string, docId: string, grantId: string | null): Promise<void>;
+  fetch(request: Request): Promise<Response>;
+};
 
 declare module "../../server/platform.ts" {
   interface Platform {

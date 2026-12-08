@@ -59,7 +59,8 @@ export async function guideFor(caller: Caller): Promise<string> {
   const { dir, who, name, origin } = caller;
   const admin = (await dir.users.actsAsAdmin(who)) ? true : (await dir.users.isAdmin(who)) ? "locked" : false;
   const accessMode = caller.platform ? isAccessMode(caller.platform.signIn) : false;
-  const repo = origin && accessMode ? await dir.deploys?.repo?.().catch(() => null) : null;
+  const gated = caller.platform?.signIn?.mode == "gate";
+  const repo = origin && gated ? await dir.deploys?.repo?.().catch(() => null) : null;
   const installUrl = origin ? bridgeInstallUrl(origin, repo ? githubRepo(repo) : null) : "";
   return [
     `Erga${origin ? ` (${origin})` : ""} as ${name ?? who.login} (${who.login}): their documents, and any document they may edit`,

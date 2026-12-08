@@ -159,6 +159,8 @@ export type Tab = {
   person: Person;
   /** How the user acts when this socket belongs to a shared agent (x-erga-via): attributes its Yjs edits and presence. */
   via?: string;
+  /** The grant id (x-erga-grant) that opened this socket, if any: used to evict its live sockets on revoke. */
+  grant?: string;
   events: boolean;
   /** A viewer's page: it hears what every tab hears, first the version to show, and never joins the room. */
   watch?: boolean;
@@ -479,6 +481,24 @@ export class Participants<S extends TabSocket = TabSocket> {
       checked.add(e.act.login);
     }
     this.tellAll({ type: "access" });
+  }
+
+  /**
+   * Closes every live or hibernated socket for `login` (or only those carrying `grant`, when given) with 4403
+   * ("revoked"), detaching them from the room right away without opening a closed document. Returns how many closed.
+   */
+  evict(login: string, grant?: string): number {
+    const who = login.toLowerCase();
+    let count = 0;
+    for (const socket of this.sockets.all()) {
+      const tab = this.sockets.tabOf(socket);
+      if (!tab || (tab.who?.login ?? tab.person.id).toLowerCase() != who) continue;
+      if (grant != null && tab.grant != grant) continue;
+      this.closed(socket);
+      quietly(() => socket.close(4403, "revoked"));
+      count++;
+    }
+    return count;
   }
 
   /** A message for every tab that hears events, whoever's (a new version, a rename, its publishing state). Opens nothing. */

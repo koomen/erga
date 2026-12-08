@@ -22,11 +22,12 @@
 //
 // The client secret is in Systems Manager (the parameter GATE_LAMBDA.secret names), read once for each instance.
 
-import { type Answer, EXCHANGE, FORM, formOf, IDENTITY, type Identity } from "../../core.ts";
+import { type Answer, EXCHANGE, FORM, formOf, IDENTITY, type Identity, REFRESH, TOKEN } from "../../core.ts";
 import { type Oidc, oidcExchange } from "../../oidc.ts";
 
 /** The deploy's settings, put here by the build: the issuers by name, and where each one's client secret is. */
 declare const GATE_LAMBDA: { shell: string; idp: Record<string, Omit<Oidc, "secret"> & { secret: string }>; region: string };
+const cfg = () => GATE_LAMBDA;
 
 interface Header {
   key?: string;
@@ -53,7 +54,7 @@ const secretOf = (name: string): Promise<string> => {
       // The Lambda runtime's own SDK.
       const sdk = "@aws-sdk/client-ssm";
       const { SSMClient, GetParameterCommand } = await import(sdk);
-      const got = await new SSMClient({ region: GATE_LAMBDA.region }).send(new GetParameterCommand({ Name: name, WithDecryption: true }));
+      const got = await new SSMClient({ region: cfg().region }).send(new GetParameterCommand({ Name: name, WithDecryption: true }));
       return got.Parameter.Value as string;
     })();
     secrets.set(name, s);
@@ -81,6 +82,7 @@ export async function handler(
   o: { fetch?: typeof fetch; secret?: (name: string) => Promise<string> } = {}
 ): Promise<LambdaResponse> {
   const request = event.Records[0].cf.request;
+  const c = cfg();
   const ask = o.fetch ?? fetch;
   if (request.uri == "/oauth/token" || request.uri == "/oauth/register") {
     const body = request.body
@@ -88,10 +90,22 @@ export async function handler(
         ? Buffer.from(request.body.data, "base64").toString()
         : request.body.data
       : "";
-    const answer = await ask(`https://${GATE_LAMBDA.shell}${request.uri}`, {
-      method: "POST",
-      headers: { [FORM]: b64(formOf(true, body)), [EXCHANGE]: request.headers[EXCHANGE]?.[0]?.value ?? "" },
-    });
+    const form = b64(formOf(true, body));
+    const post = (pass: string) => ask(`https://${c.shell}${request.uri}`, { method: "POST", headers: { [FORM]: form, [EXCHANGE]: pass } });
+    let answer = await post(request.headers[EXCHANGE]?.[0]?.value ?? "");
+    const check = answer.headers.get(EXCHANGE);
+    if (check) {
+      const ok = await ask(`https://${c.shell}${REFRESH}`, { method: "POST", headers: { authorization: `Bearer ${check}` } });
+      const v = ok.status == 200 ? ok.headers.get(TOKEN) : null;
+      if (!v)
+        return said(400, '{"error":"invalid_grant"}', {
+          "content-type": [{ value: "application/json" }],
+          "access-control-allow-origin": [{ value: "*" }],
+          "x-content-type-options": [{ value: "nosniff" }],
+          "referrer-policy": [{ value: "no-referrer" }],
+        });
+      answer = await post(v);
+    }
     const headers: Record<string, Header[]> = {};
     for (const name of KEPT) {
       const value = answer.headers.get(name);
@@ -106,7 +120,7 @@ export async function handler(
   try {
     x = JSON.parse(Buffer.from(wrote, "base64url").toString()) as Extract<Answer, { do: "exchange" }>;
   } catch {}
-  const idp = x && Object.prototype.hasOwnProperty.call(GATE_LAMBDA.idp, x.idp) ? GATE_LAMBDA.idp[x.idp] : null;
+  const idp = x && Object.prototype.hasOwnProperty.call(c.idp, x.idp) ? c.idp[x.idp] : null;
   const identity: Identity | null = idp
     ? await oidcExchange(x!.idp, { ...idp, secret: await (o.secret ?? secretOf)(idp.secret) }, x!, ask)
     : null;

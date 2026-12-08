@@ -38,6 +38,7 @@ export const DOC_HEADERS = {
   who: "x-erga-who",
   via: "x-erga-via",
   turn: "x-erga-turn",
+  grant: "x-erga-grant",
   checked: "x-erga-checked",
   access: "x-erga-access",
   shares: "x-erga-shares",

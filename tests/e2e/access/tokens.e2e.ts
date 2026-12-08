@@ -226,7 +226,7 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
       expect(plain).not.toContain("Documents only");
 
       // Revoke (Settings' button runs this operation): the app's next request is refused, with the 401 that makes it
-      // sign in again; its refresh grant gives a token that the server refuses too.
+      // sign in again; its refresh grant is refused at the gate too (invalid_grant), minting no new token.
       const revoked = await fetch(`${root}/api/tools/revoke`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: root },
@@ -238,7 +238,8 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
         refresh_token: fresh.body.refresh_token!,
         client_id: client,
       });
-      for (const t of [first, token, later.body.access_token!]) {
+      expect([later.status, later.body.error]).toEqual([400, "invalid_grant"]);
+      for (const t of [first, token]) {
         const refused = await mcp(root, t, "tools/list");
         expect([refused.status, refused.auth]).toEqual([401, expect.stringContaining('error="invalid_token"')]);
       }

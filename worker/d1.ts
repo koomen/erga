@@ -106,6 +106,11 @@ export function directoryOf(env: Env): Directory {
       news: async (news) => {
         await env.NEWS?.getByName("news").publish(news);
       },
+      // A removed user loses live bridge, panel, and document room sockets right away.
+      userRemoved: async (login) => {
+        const who = login.toLowerCase();
+        await env.AGENTS?.getByName(who).evict(who);
+      },
       credentialSecret: secretsKey(env),
       fallback: (name) => !!String((env as unknown as Record<string, unknown>)[name] ?? "").trim(),
       // A new API key is checked with its provider; locally (the tests), with the dev server's stand-in for the four.
@@ -125,5 +130,11 @@ export function secretsKey(env: Env): string | null {
   return env.ERGA_LINK_SECRET && env.DEV_LOGIN ? `local:${env.SESSION_SECRET}` : null;
 }
 
-/** The agents' grants, on the same database. */
-export const grantsOf = (env: Env): Grants => new Grants(sqlOn(env.DB), directoryOf(env));
+/** The agents' grants, on the same database: revoking a grant evicts its live bridge and room sockets right away. */
+export const grantsOf = (env: Env): Grants =>
+  new Grants(sqlOn(env.DB), directoryOf(env), {
+    revoked: async (login, id) => {
+      const who = login.toLowerCase();
+      await env.AGENTS?.getByName(who).evict(who, id);
+    },
+  });

@@ -420,18 +420,31 @@ export const ARCH_MASTER_SCENES: readonly DemoScene[] = [
     steps: [
       only("bridge", [
         {
-          kind: "hop",
-          wire: "curl",
-          from: "sagent",
-          to: "worker",
-          via: "edge",
-          proto: "http",
-          method: "GET",
-          path: "/bridge/install.sh",
-          authHeader: "none",
-          label: "GET /bridge/install.sh",
-          gateExpect: { do: "forward", caller: "none" },
-          effects: { setState: { sbridge: "installed" } },
+          kind: "branch",
+          when: noMember,
+          steps: [
+            {
+              kind: "hop",
+              wire: "curl",
+              from: "sagent",
+              to: "worker",
+              via: "edge",
+              proto: "http",
+              method: "GET",
+              path: "/bridge/install.sh",
+              authHeader: "none",
+              label: "GET /bridge/install.sh",
+              gateExpect: { do: "forward", caller: "none" },
+              effects: { setState: { sbridge: "installed" } },
+            },
+          ],
+          otherwise: [
+            {
+              kind: "state",
+              label: "Install erga-bridge from GitHub Releases (SHA-256 verified)",
+              effects: { setState: { sbridge: "installed" } },
+            },
+          ],
         },
         {
           kind: "hop",

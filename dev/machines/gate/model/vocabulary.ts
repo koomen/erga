@@ -191,8 +191,8 @@ export interface Gives {
   forward?: "none" | "person" | "agent";
   /** The gate's own answer. */
   status?: number;
-  /** The platform does it and asks again: reads the body, or trades the code. */
-  ask?: "body" | "exchange";
+  /** The platform does it and asks again: reads the body, trades the code, or confirms a refresh grant with Erga. */
+  ask?: "body" | "exchange" | "refresh";
   /**
    * Where the client goes next (a 302, or a hand-off's page). idp: the provider. sign-in: the gate's sign-in or the
    * chooser, to come back. return: where the sign-in started. home: the start page. vouch, accept: the hand-off's

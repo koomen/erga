@@ -64,12 +64,12 @@ const page = (session: Parameters<typeof pageBars>[0], body: string) =>
 
 const codeForm = (value = "", error = "") => {
   const notice = error ? `<p class="notice error">${esc(error)}</p>` : "";
-  return `${notice}<section class="card approve"><h2>Enter the code shown in your terminal</h2>
-<p>Sign in to an agent by entering its 8-character code.</p>
-<form method="get" action="/oauth/device"><label class="field"><span>Code</span><input type="text" name="user_code" value="${esc(value)}" placeholder="XXXX-XXXX" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore required autofocus></label><div class="buttons"><button class="new" type="submit">Continue</button></div></form></section>`;
+  return `${notice}<section class="card approve"><h2>Open the sign-in link from your terminal</h2>
+<p>To approve an agent, open the full verification URL printed in your terminal.</p>
+<form method="get" action="/oauth/device"><label class="field"><span>Verification code</span><input type="text" name="code" value="${esc(value)}" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore required autofocus></label><div class="buttons"><button class="new" type="submit">Continue</button></div></form></section>`;
 };
 
-/** POST /oauth/device_authorization: starts a remote device-code sign-in. */
+/** POST /oauth/device_authorization: starts a remote device-code sign-in (stateless: zero DB writes). */
 export const deviceStart: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
   if (isAccessMode(platform.signIn)) return text("Not found", 404, NO_STORE);
@@ -86,14 +86,14 @@ export const deviceStart: Route = Effect.gen(function* () {
   if (!client_id || client_id.length > 200 || !B64_CHALLENGE.test(code_challenge)) {
     return json({ error: "invalid_request", error_description: "Invalid client_id or S256 code_challenge." }, 400, NO_STORE);
   }
-  const started = yield* call(() => platform.grants.startDevice(client_id, code_challenge));
+  const started = yield* call(() => platform.grants.startDevice(platform.secret, client_id, code_challenge));
   const verificationUri = `${url.origin}/oauth/device`;
   return json(
     {
       device_code: started.deviceCode,
       user_code: started.userCode,
       verification_uri: verificationUri,
-      verification_uri_complete: `${verificationUri}?user_code=${encodeURIComponent(started.userCode)}`,
+      verification_uri_complete: `${verificationUri}?code=${encodeURIComponent(started.verifyCode)}`,
       expires_in: started.expiresIn,
       interval: started.interval,
     },
@@ -111,7 +111,7 @@ export const devicePoll: Route = Effect.gen(function* () {
   if (!parsed || parsed._tag != "Some" || !parsed.value.device_code || !parsed.value.client_id) {
     return json({ error: "invalid_request" }, 400, NO_STORE);
   }
-  const polled = yield* call(() => platform.grants.pollDevice(parsed.value.device_code, parsed.value.client_id));
+  const polled = yield* call(() => platform.grants.pollDevice(platform.secret, parsed.value.device_code, parsed.value.client_id));
   if (polled.status == "approved") {
     return json({ code: polled.code, redirect_uri: `${url.origin}${DEVICE_DONE}` }, 200, NO_STORE);
   }
@@ -126,7 +126,7 @@ export const devicePoll: Route = Effect.gen(function* () {
   return json({ error }, 400, NO_STORE);
 });
 
-/** GET /oauth/device[?user_code=...]: the human verifies the code and approves or denies via /oauth/authorize. */
+/** GET /oauth/device[?code=...]: the human verifies the code and approves or denies via /oauth/authorize. */
 export const devicePage: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
   if (isAccessMode(platform.signIn)) return text("Not found", 404, NO_STORE);
@@ -135,11 +135,11 @@ export const devicePage: Route = Effect.gen(function* () {
   const who = yield* makerOf;
   if (!who) return text("Only a user, signed in as themselves, can let an app act for them.", 403);
 
-  const askedCode = url.searchParams.get("user_code")?.trim() ?? "";
+  const askedCode = url.searchParams.get("code")?.trim() || url.searchParams.get("user_code")?.trim() || "";
   if (!askedCode) return html(page(session, codeForm()), 200, NO_STORE);
 
   const now = Date.now();
-  const found = yield* call(() => platform.grants.findDevice(askedCode, now));
+  const found = yield* call(() => platform.grants.findDevice(platform.secret, askedCode, now));
   if (!found) {
     return html(page(session, codeForm(askedCode, "That code is invalid or expired. Start sign-in again.")), 200, NO_STORE);
   }
@@ -212,7 +212,7 @@ ${cmdBox(code)}
 
   const done =
     state && (code || err)
-      ? yield* call(() => platform.grants.completeDevice(state, !err && code ? { ok: true, code } : { ok: false }))
+      ? yield* call(() => platform.grants.completeDevice(platform.secret, state, !err && code ? { ok: true, code } : { ok: false }))
       : { outcome: "missing" as const };
 
   if (done.outcome == "approved") {

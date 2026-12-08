@@ -127,6 +127,8 @@ export class Users {
    * of their rows ("user:<login>"): the directory tells the open pages (server/news/). The other parts call it too.
    */
   pagesChanged: (keys: string[]) => Promise<void> = async () => {};
+  /** Called after `remove()` when the user no longer has server access: closes their live sockets. */
+  userRemoved: (login: string) => Promise<void> = async () => {};
   private seenAt = new Map<string, number>();
 
   /** `admins`: the bootstrap admins (locally, DEV_LOGIN), always admins and always allowed in. */
@@ -393,6 +395,7 @@ export class Users {
     this.known.delete(login);
     this.accessChanged();
     await this.pagesChanged([`user:${login}`]);
+    if (!(await this.allowed(login))) await this.userRemoved(login);
   }
 
   /** Throws NotAllowed if `login` is the server's last admin (bootstrap admins count, signed in or not). */

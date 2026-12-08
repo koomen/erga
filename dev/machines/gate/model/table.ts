@@ -213,33 +213,6 @@ const APP = share({ for: { idp: "oidc" }, on: { host: "shell", route: GUARDED } 
     sure: "sure",
   },
   {
-    id: "public.agent",
-    at: { bearer: "good" },
-    on: { route: "public", method: "GET" },
-    do: { forward: "agent" },
-    intent:
-      "The public files (the agents' manual, the bridge's installer) are for everyone, also where only members may come in. From an agent: as the agent.",
-    req: ["R11"],
-    sure: "sure",
-  },
-  {
-    id: "public.person",
-    at: { person: true },
-    on: { route: "public", method: "GET" },
-    do: { forward: "person" },
-    intent: "A public file, from a signed-in person: as the person.",
-    req: ["R11"],
-    sure: "sure",
-  },
-  {
-    id: "public.nobody",
-    on: { route: "public", method: "GET" },
-    do: { forward: "none" },
-    intent: "A public file, from anyone else: as nobody. An app must read them before it has a token.",
-    req: ["R11"],
-    sure: "likely",
-  },
-  {
     id: "shell.agent",
     at: { bearer: "good" },
     do: { forward: "agent" },
@@ -777,10 +750,10 @@ const AGENT = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
   {
     id: "token.refresh",
     on: { route: "token", form: "refresh" },
-    to: { sends: ["token", "refresh"] },
-    do: { status: 200 },
-    intent: "An app trades a refresh grant for a fresh token, so that a 1-hour token renews without the person.",
-    req: ["R11"],
+    do: { ask: "refresh" },
+    intent:
+      "An app trades a refresh grant: the gate asks Erga to confirm the grant is still live before minting a fresh token, so revoked grants cannot refresh.",
+    req: ["R4", "R11"],
     sure: "sure",
   },
   {

@@ -3,7 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { DEVICE_AUTH, DEVICE_POLL, REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
-import { type Config, open, PATTERNS, seal, TOKEN } from "../../../gate/core.ts";
+import { type Answer, type Config, EXCHANGE, open, PATTERNS, seal, TOKEN } from "../../../gate/core.ts";
 import {
   after,
   forged,
@@ -268,7 +268,31 @@ describe("MCP's authorization server", () => {
     expect(x2).toMatch(/^[A-Za-z0-9_-]{16}$/);
     expect(x2).not.toBe(x1);
     expect([await markOf("r", one.refresh_token), await markOf("r", two.refresh_token)]).toEqual([x1, x2]);
-    const next = await tradeAs("req-c", { grant_type: "refresh_token", client_id: "claude-code", refresh_token: one.refresh_token });
+    const nextAsk = await gate(
+      req("https://erga.example.com/oauth/token", {
+        method: "POST",
+        form: form({ grant_type: "refresh_token", client_id: "claude-code", refresh_token: one.refresh_token }),
+        id: "req-c",
+      }),
+      sso,
+      port
+    );
+    expect(nextAsk.do).toBe("refresh");
+    const vPass = await seal(port, KEY, "v", (nextAsk as Extract<Answer, { do: "refresh" }>).agent, now + 60);
+    const next = JSON.parse(
+      responded(
+        await gate(
+          req("https://erga.example.com/oauth/token", {
+            method: "POST",
+            form: form({ grant_type: "refresh_token", client_id: "claude-code", refresh_token: one.refresh_token }),
+            headers: { [EXCHANGE]: vPass },
+            id: "req-c",
+          }),
+          sso,
+          port
+        )
+      ).body
+    );
     expect([await markOf("a", next.access_token), await markOf("r", next.refresh_token)]).toEqual([x1, x1]);
     // A token made on the page is of no exchange.
     const q = req("https://erga.example.com/tokens/new", { method: "POST", cookie: { "__Host-erga": await shellCookie(sso) } });
@@ -308,13 +332,23 @@ describe("MCP's authorization server", () => {
     expect(JSON.parse(responded(await trade({ grant_type: "password" })).body)).toEqual({ error: "unsupported_grant_type" });
   });
 
-  test("the refresh grant gives new tokens until the grant's end, to its client only; a token or a code is no refresh grant", async () => {
+  test("the refresh grant asks origin to verify then gives new tokens until the grant's end, to its client only; a token or a code is no refresh grant", async () => {
     const { code } = await approved();
     const first = JSON.parse(responded(await trade({ ...CODE, code })).body);
+    const verifiedRefresh = async (o: Record<string, string>, at: number) => {
+      const ask = await trade(o, sso, at);
+      expect(ask.do).toBe("refresh");
+      const vPass = await seal(port, KEY, "v", (ask as Extract<Answer, { do: "refresh" }>).agent, Math.floor(at / 1000) + 60);
+      return responded(
+        await gate(
+          req("https://erga.example.com/oauth/token", { method: "POST", form: form(o), headers: { [EXCHANGE]: vPass }, now: at }),
+          sso,
+          port
+        )
+      );
+    };
     const later = NOW + 20 * 86400_000;
-    const a = responded(
-      await trade({ grant_type: "refresh_token", client_id: "claude-code", refresh_token: first.refresh_token }, sso, later)
-    );
+    const a = await verifiedRefresh({ grant_type: "refresh_token", client_id: "claude-code", refresh_token: first.refresh_token }, later);
     expect(a.status).toBe(200);
     const body = JSON.parse(a.body);
     expect((await open(port, KEY, "a", body.access_token, later / 1000))?.e).toBe(later / 1000 + 3600);
@@ -322,10 +356,9 @@ describe("MCP's authorization server", () => {
     expect((await open(port, KEY, "r", body.refresh_token, later / 1000))?.e).toBe(now + 30 * 86400);
     // The last hour's token ends with the grant.
     const last = JSON.parse(
-      responded(
-        await trade(
+      (
+        await verifiedRefresh(
           { grant_type: "refresh_token", client_id: "claude-code", refresh_token: first.refresh_token },
-          sso,
           NOW + 30 * 86400_000 - 60_000
         )
       ).body

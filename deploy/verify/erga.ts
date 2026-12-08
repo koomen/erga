@@ -317,10 +317,7 @@ const cookiePair = (jar: Jar, host: string, name: string) =>
 
 /** Paths the gate intentionally forwards to Erga as nobody on the shell (gate/core.ts). */
 const shellOpen = (method: string, path: string, includeHealth: boolean) =>
-  (includeHealth && method == "GET" && path == HEALTH) ||
-  (method == "POST" && (path == DEVICE_AUTH || path == DEVICE_POLL)) ||
-  (method == "GET" &&
-    (path == "/llms.txt" || path == "/bridge/install.sh" || path == "/bridge/latest.json" || path == "/bridge/bridge.js"));
+  (includeHealth && method == "GET" && path == HEALTH) || (method == "POST" && (path == DEVICE_AUTH || path == DEVICE_POLL));
 
 /** The checks with requests alone: Erga behind the gate, as the people of the seed. */
 export async function ergaChecks(run: Run, report: Report): Promise<void> {

@@ -22,6 +22,7 @@ import {
   CALLER,
   type Config,
   endState,
+  EXCHANGE,
   FORM,
   FRONT,
   formOf,
@@ -33,7 +34,9 @@ import {
   parseForm,
   type Port,
   READ,
+  REFRESH,
   type Req,
+  seal,
   signedIn,
   typed,
 } from "../core.ts";
@@ -119,6 +122,28 @@ export async function handle(request: Request, m: Mount): Promise<Response> {
     const ok = typed(request.headers.get("content-type"));
     q.headers[FORM] = formOf(ok, ok ? await request.text() : "");
     a = await gate(q, c, m.port);
+  }
+  if (a.do == "refresh") {
+    const check = new Request(new URL(REFRESH, request.url), {
+      method: "POST",
+      headers: { [CALLER]: writeCaller({ kind: "agent", ...a.agent }, m.port) },
+    });
+    const verified = await m.upstream(check);
+    if (verified.status == 200 && verified.headers.get(ASK)?.split(" ")[0] == "refresh") {
+      q.headers[EXCHANGE] = await seal(m.port, c.key, "v", a.agent, Math.floor(q.now / 1000) + 60);
+      a = await gate(q, c, m.port);
+    } else {
+      return new Response(JSON.stringify({ error: "invalid_grant" }), {
+        status: 400,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          "access-control-allow-origin": "*",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+        },
+      });
+    }
   }
   if (a.do == "exchange") {
     const x = await m.exchange(a, request);

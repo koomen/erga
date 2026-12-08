@@ -221,6 +221,11 @@ export abstract class Document<O extends Open> {
     return this.info;
   }
 
+  /** This document's id, without opening the room (null if none). */
+  async docId(): Promise<string | null> {
+    return (await this.readInfo())?.id ?? null;
+  }
+
   /**
    * The one way to change its record: `change` gets the latest one (null: no document) and returns the next (null: it
    * goes; the same object: no write). One change at a time, each after the last; the cached record changes only once

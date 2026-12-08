@@ -20,8 +20,10 @@ import {
 } from "../../agents/person/sessions.ts";
 import { PING, PONG } from "../../contracts/room/socket.ts";
 import { blobsOf } from "../blobs";
+import { directoryOf } from "../d1";
 import type { Env } from "../env";
 import { platform } from "../platform";
+import { documentOf } from "./document-stub";
 
 const dec = new TextDecoder();
 
@@ -45,7 +47,9 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
         panels: () =>
           this.ctx.getWebSockets().flatMap((ws): PanelSocketEntry[] => {
             const att = ws.deserializeAttachment() as AgentSocketAttachment | null;
-            return att?.kind == "panel" ? [{ ...att, send: (text) => ws.send(text) }] : [];
+            return att?.kind == "panel"
+              ? [{ ...att, send: (text) => ws.send(text), close: (code, reason) => this.closeSocket(ws, code, reason) }]
+              : [];
           }),
         bridges: () =>
           this.ctx.getWebSockets().flatMap((ws): BridgeSocketEntry[] => {
@@ -69,7 +73,7 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
       sockId,
       info,
       send: (text) => ws.send(text),
-      close: () => this.closeSocket(ws),
+      close: (code, reason) => this.closeSocket(ws, code, reason),
     };
   }
 
@@ -100,6 +104,39 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
   }
   clearConversation(login: string, doc: string | null) {
     return this.agents.clearConversation(login, doc);
+  }
+  async trackRoom(login: string, docId: string, grantId: string | null): Promise<void> {
+    this.agents.trackRoom(login, docId, grantId);
+  }
+  async untrackRoom(login: string, docId: string, grantId: string | null): Promise<void> {
+    this.agents.untrackRoom(login, docId, grantId);
+  }
+  /** Evicts live bridge, panel (on removal), and tracked document room sockets for `login` (or one `grantId`). */
+  async evict(login: string, grantId?: string): Promise<number> {
+    const who = login.toLowerCase();
+    if (grantId == null) {
+      const dir = directoryOf(this.env);
+      dir.users.forget(who);
+      dir.forgetAccess(who);
+    }
+    let closed = await this.agents.evict(who, grantId);
+    const docs = this.agents.openRooms(who, grantId);
+    const done: string[] = [];
+    await Promise.all(
+      docs.map(async (docId) => {
+        for (let tries = 0; tries < 2; tries++) {
+          try {
+            closed += await documentOf(this.env, docId).evict(who, grantId);
+            done.push(docId);
+            return;
+          } catch {
+            /* retry once on transient RPC failure */
+          }
+        }
+      })
+    );
+    this.agents.clearRooms(who, done, grantId);
+    return closed;
   }
   /** The panel's events or a local agent bridge socket (both hibernatable WebSockets). */
   async fetch(request: Request): Promise<Response> {

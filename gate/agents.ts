@@ -4,12 +4,14 @@
 // no spread, destructuring, default params, ?., ??, for...of, bare catch {}, or unsettled await (see core.ts).
 
 import type { Answer, Config, Port, Req } from "./core.ts";
-import { B64, gone, HOUR, json, open, parseForm, respond, same, scheme, seal } from "./http.ts";
+import { B64, EXCHANGE, gone, HOUR, json, open, parseForm, respond, same, scheme, seal } from "./http.ts";
 
 /** The header /oauth/token's and /oauth/register's body comes in. */
 export const FORM = "x-erga-form";
 export const TOKEN_PATH = "/oauth/token";
 export const REGISTER = "/oauth/register";
+/** Internal route the gate calls on Erga to confirm a grant is still live before refreshing its token. */
+export const REFRESH = "/oauth/refresh";
 /** Device authorization for remote or headless agents (RFC 8628): start and poll are POST-only; browser approves at /oauth/device. */
 export const DEVICE_AUTH = "/oauth/device_authorization";
 export const DEVICE_POLL = "/oauth/device_authorization/poll";
@@ -223,6 +225,10 @@ async function token(q: Req, c: Config, p: Port, now: number): Promise<Answer> {
   const isGone = await gone(p, g);
   if (isGone) return bad();
   const who = { p: g.p, sub: g.sub, g: g.g, x: g.x };
+  if (f.grant_type == "refresh_token") {
+    const v = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, "v", q.headers[EXCHANGE], now);
+    if (!v || v.p != g.p || v.sub != g.sub || v.g != g.g || v.x != g.x) return { do: "refresh", agent: who };
+  }
   const e = Math.min(now + HOUR, g.u);
   const accessToken = await seal(p, c.key, "a", who, e);
   const refreshToken = await seal(p, c.key, "r", Object.assign({}, who, { k: g.k, u: g.u }), g.u);

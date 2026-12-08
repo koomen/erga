@@ -139,6 +139,8 @@ export class Directory {
   private readonly permissionsChanged: (id: string, permissions: Permission[]) => Promise<void>;
   /** Tells the open pages that show these rows (the platform's news hub: server/news/); none: nobody listens. */
   private readonly news: ((news: News[]) => Promise<void>) | null;
+  /** Evicts a removed person's live sockets (bridge, panel, document rooms). */
+  private readonly onUserRemoved: ((login: string) => Promise<void>) | null;
 
   /** Local development, where everyone may sign in while the access rules let in accounts one by one (accounts.ts, mayJoin). */
   private readonly local: boolean;
@@ -158,10 +160,12 @@ export class Directory {
       keyCheck?: KeyCheck;
       permissionsChanged?: (id: string, permissions: Permission[]) => Promise<void>;
       news?: (news: News[]) => Promise<void>;
+      userRemoved?: (login: string) => Promise<void>;
     } = {}
   ) {
     this.permissionsChanged = opts.permissionsChanged ?? (async () => {});
     this.news = opts.news ?? null;
+    this.onUserRemoved = opts.userRemoved ?? null;
     this.local = !!opts.local;
     this.users = new Users(sql, opts.admins);
     this.identities = new Identities(sql, this.users);
@@ -175,6 +179,7 @@ export class Directory {
     this.users.gate = async (user) => (await this.accessOf(user)) != "none";
     this.users.accessChanged = () => this.rules.forget();
     this.users.pagesChanged = (keys) => this.adminChanged(keys);
+    this.users.userRemoved = (login) => this.evictRemovedUser(login);
     this.credentials = new Credentials(sql, this.users, opts.credentialSecret ?? null, opts.fallback, opts.keyCheck);
     this.personKeys = new PersonKeys(sql, opts.credentialSecret ?? null, opts.keyCheck);
     this.pageLlm = new PageLlm(sql);
@@ -903,6 +908,17 @@ export class Directory {
             `couldn't tell the open pages of ${news.map((n) => n.key).join(", ")}: ${e.cause instanceof Error ? e.cause.message : e.cause}`
           )
         )
+      )
+    );
+  }
+
+  /** Evicts a removed user's live sockets; a failure is logged so removal still succeeds. */
+  private async evictRemovedUser(login: string): Promise<void> {
+    if (!this.onUserRemoved) return;
+    await Effect.runPromise(
+      Effect.tryPromise(() => this.onUserRemoved!(login)).pipe(
+        Effect.retry({ times: 1 }),
+        Effect.catch((e) => Effect.log(`couldn't evict live sockets for ${login}: ${e.cause instanceof Error ? e.cause.message : e.cause}`))
       )
     );
   }

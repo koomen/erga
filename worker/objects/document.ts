@@ -34,7 +34,7 @@ import { sandboxOf } from "../sandbox";
 import type { Act } from "../../shared/attribution";
 import type { RestoreResult, VersionsState } from "../../document/history/versions";
 import { CommentTables, placeQuote, type CommentAnswer, type CommentCall } from "../../document/api/comments";
-import { directoryOf } from "../d1";
+import { directoryOf, grantsOf } from "../d1";
 import { forgetDecisions } from "../../server/documents/index.ts";
 import { platform, siteOf } from "../platform";
 import { domainsOf } from "../../server/sites/index.ts";
@@ -58,6 +58,8 @@ const run = Effect.runPromise;
 export class DocumentObject extends DurableObject<Env> {
   /** The dev server's sockets (ordinary ones): a document on disk. */
   private mirrors = new Set<WebSocket>();
+  /** Per-(login, grant) last-verified timestamp (ms) to throttle defense-in-depth D1 checks on room frames. */
+  private checkedAt = new Map<string, number>();
   /** A document on disk: its files, through the dev server. */
   private disk = new DiskLink({
     changed: (path) => {
@@ -219,6 +221,19 @@ export class DocumentObject extends DurableObject<Env> {
     // The open tabs: one whose person may no longer do what it does closes; the rest hear it.
     await this.tabs.permissionsChanged((who) => run(this.document.roleOf(who)));
   }
+  /** Evicts live and hibernated room sockets for `login` (or only `grant`, when given) on revoke or user removal. */
+  async evict(login: string, grant?: string): Promise<number> {
+    const who = login.toLowerCase();
+    for (const k of [...this.checkedAt.keys()]) {
+      if (grant != null ? k == `g:${who}:${grant}` : k == `u:${who}` || k.startsWith(`g:${who}:`)) this.checkedAt.delete(k);
+    }
+    if (grant == null) {
+      const dir = directoryOf(this.env);
+      dir.users.forget(who);
+      dir.forgetAccess(who);
+    }
+    return this.tabs.evict(who, grant);
+  }
   /** Its comments: a list, or a change (server/operations/comments.ts checked what the person may do). */
   async comments(call: CommentCall): Promise<CommentAnswer> {
     // An agent's add names its text by a quote: the page's text in the room gives it positions.
@@ -254,12 +269,14 @@ export class DocumentObject extends DurableObject<Env> {
     const opened = watch ? null : await run(this.document.admit(request));
     if (!watch && !opened) return new Response("No such document", { status: 404 });
     const via = viaOf(request.headers.get(DOC_HEADERS.via));
+    const grant = request.headers.get(DOC_HEADERS.grant) || undefined;
     const tab: Tab = {
       id: crypto.randomUUID(),
       readOnly: request.headers.get(DOC_HEADERS.access) != "edit",
       epoch: shell ? null : url.searchParams.get("epoch") || null,
       person: personOf(request.headers),
       ...(via ? { via } : {}),
+      ...(grant ? { grant } : {}),
       events: url.searchParams.get("events") == "1" || watch || shell,
       // Whom it's for, as the app said: when the permissions change, whether they may still (Participants.permissionsChanged).
       ...(askerFrom(request.headers) ? { who: askerFrom(request.headers)! } : {}),
@@ -293,11 +310,14 @@ export class DocumentObject extends DurableObject<Env> {
 
   /** A tab's message (it may wake the object: the document then opens again from storage). */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (!(await this.stillAllowed(ws))) return;
     await run(this.tabs.message(ws, typeof message == "string" ? message : bytesOf(message)));
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    const tab = ws.deserializeAttachment() as Tab | null;
     this.tabs.closed(ws);
+    if (tab) this.maybeUntrack(ws, tab);
     try {
       ws.close(code, reason);
     } catch {
@@ -306,7 +326,56 @@ export class DocumentObject extends DurableObject<Env> {
   }
 
   async webSocketError(ws: WebSocket): Promise<void> {
+    const tab = ws.deserializeAttachment() as Tab | null;
     this.tabs.closed(ws);
+    if (tab) this.maybeUntrack(ws, tab);
+  }
+
+  /** Defense-in-depth check (throttled to 3s per login/grant) so a revoked grant or removed user stops accepting frames even if a push missed. */
+  private async stillAllowed(ws: WebSocket): Promise<boolean> {
+    const tab = ws.deserializeAttachment() as Tab | null;
+    if (!tab?.who) return true;
+    const who = tab.who.login.toLowerCase();
+    const key = tab.grant ? `g:${who}:${tab.grant}` : `u:${who}`;
+    const now = Date.now();
+    if (now - (this.checkedAt.get(key) ?? 0) < 3_000) return true;
+    if (
+      tab.grant &&
+      !(await grantsOf(this.env)
+        .live(who, tab.grant, now)
+        .catch(() => true))
+    ) {
+      this.checkedAt.delete(key);
+      this.tabs.evict(who, tab.grant);
+      return false;
+    }
+    const dir = directoryOf(this.env);
+    if (!(await dir.users.allowed(who).catch(() => true))) {
+      this.checkedAt.delete(key);
+      this.tabs.evict(who);
+      return false;
+    }
+    if (this.checkedAt.size > 1_000) this.checkedAt.clear();
+    this.checkedAt.set(key, now);
+    return true;
+  }
+
+  /** Untracks this document from PersonAgent when the last socket for `(login, grant)` disconnects. */
+  private maybeUntrack(closed: WebSocket, tab: Tab): void {
+    if (!tab.who) return;
+    const who = tab.who.login.toLowerCase();
+    const grant = tab.grant ?? null;
+    for (const other of this.ctx.getWebSockets()) {
+      if (other === closed) continue;
+      const ot = other.deserializeAttachment() as Tab | null;
+      if (ot?.who && ot.who.login.toLowerCase() == who && (ot.grant ?? null) == grant) return;
+    }
+    this.ctx.waitUntil(
+      this.document
+        .docId()
+        .then((id) => (id ? this.env.AGENTS?.getByName(who).untrackRoom(who, id, grant) : undefined))
+        .catch(() => {})
+    );
   }
 
   /** The dev server's socket to the files of a document on disk (the app checked its secret; so does this). */

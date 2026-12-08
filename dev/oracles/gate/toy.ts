@@ -274,8 +274,12 @@ function toyAgents(q: Req, c: Config, env: ToyEnv, now: number, o: string): Answ
   } else if (f.grant_type === "refresh_token") g = toyOpen(c.key, "r", f.refresh_token, now);
   else return json(400, { error: "unsupported_grant_type" });
   if (!g || g.k !== f.client_id || !(g.u > now) || gone(env, g)) return json(400, { error: "invalid_grant" });
-  const e = Math.min(now + HOUR, g.u);
   const who = { p: g.p, sub: g.sub, g: g.g, x: g.x };
+  if (f.grant_type === "refresh_token") {
+    const v = toyOpen<{ p: string; sub: string; g: string; x?: string }>(c.key, "v", q.headers["x-erga-exchange"], now);
+    if (!v || v.p !== g.p || v.sub !== g.sub || v.g !== g.g || v.x !== g.x) return { do: "refresh", agent: who };
+  }
+  const e = Math.min(now + HOUR, g.u);
   return json(200, {
     access_token: toySeal(c.key, "a", who, e),
     token_type: "Bearer",
@@ -409,7 +413,6 @@ export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
     if (who.kind !== "person") return isPage(q) ? toIn(q, c) : unauth(c);
     return asked(q, c) ? fwd(who) : res(400, "invalid");
   }
-  if (oauth && q.method === "GET" && /^\/(llms\.txt|bridge\/(install\.sh|latest\.json|bridge\.js))$/.test(q.path)) return fwd(who);
   if (q.method === "GET" && q.path === "/auth/signed-out") {
     if (c.idp === "access") return to("/cdn-cgi/access/logout");
     if (who.kind === "none") return fwd(who);

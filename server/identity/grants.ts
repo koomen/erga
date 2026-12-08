@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import { randomString } from "../../shared/bytes.ts";
 import { ALPHABET, type Directory, type Sql } from "../directory/index.ts";
+import { signed } from "../signed.ts";
 
 export type Scope = "document" | "documents" | "admin";
 export const SCOPES: readonly Scope[] = ["document", "documents", "admin"];
@@ -53,6 +54,19 @@ async function sha256Url(text: string): Promise<string> {
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
+
+/** Signed tokens for the stateless device-code flow (no DB writes until an authenticated person approves or denies). */
+const DevicePoll = signed("device-poll", Schema.Struct({ i: Schema.String, c: Schema.String, ex: Schema.Finite }), DEVICE_TTL_MS / 1000);
+const DeviceVerify = signed(
+  "device-verify",
+  Schema.Struct({ h: Schema.String, u: Schema.String, c: Schema.String, ch: Schema.String, ex: Schema.Finite }),
+  DEVICE_TTL_MS / 1000
+);
+const DeviceApprove = signed(
+  "device-approve",
+  Schema.Struct({ h: Schema.String, u: Schema.String, c: Schema.String, ch: Schema.String, ex: Schema.Finite }),
+  DEVICE_TTL_MS / 1000
+);
 
 export type DeviceLookup =
   | { state: "pending"; userCode: string; approveState: string; clientId: string; challenge: string; expires: number }
@@ -137,11 +151,16 @@ const fromRow = (r: Row): Grant => ({
 const LIVE = "revoked IS NULL AND expires > ?2";
 
 export class Grants {
+  private readonly onRevoked?: (login: string, id: string) => Promise<void>;
+
   /** `dir` checks who may have which scope: admin for admins only, a document grant for a document the person may open. */
   constructor(
     private sql: Sql,
-    private dir: Directory
-  ) {}
+    private dir: Directory,
+    opts: { revoked?: (login: string, id: string) => Promise<void> } = {}
+  ) {
+    this.onRevoked = opts.revoked;
+  }
 
   /**
    * Checks what someone asks a grant to be (throws ScopeError, saying why): a scope there is, admin only for an admin,
@@ -195,6 +214,18 @@ export class Grants {
   /** Their open Settings shows this grant as it is now, or without it (server/news/). */
   private changed(login: string, id: string): Promise<void> {
     return this.dir.publish([{ key: `token:${id}`, to: [login] }]);
+  }
+
+  /** Lightweight read-only check: whether `id` is still a live, unrevoked grant belonging to `login`. */
+  async live(login: string, id: string, now = Date.now()): Promise<boolean> {
+    if (!id) return false;
+    const rows = await this.sql.all<{ id: string }>(
+      `SELECT id FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`,
+      id,
+      now,
+      login.toLowerCase()
+    );
+    return rows.length > 0;
   }
 
   /**
@@ -344,101 +375,112 @@ export class Grants {
     await this.changed(login, id);
     // The changelog's new line, on the open admin pages.
     await this.dir.users.pagesChanged([]);
+    // Evict live bridge and document room WebSockets bound to this grant right away.
+    await this.onRevoked?.(login, id).catch(() => {});
     return true;
   }
 
-  // ---------------------------------------------------------------- remote device-code sign-in (device_codes)
+  // ---------------------------------------------------------------- remote device-code sign-in (stateless until approved)
 
-  /** Starts a pending device-code sign-in bound to `clientId` and PKCE `challenge` (S256). */
+  /**
+   * Starts a device-code sign-in bound to `clientId` and PKCE `challenge` (S256). Purely stateless (signed with
+   * `secret`): writes nothing to the database so unauthenticated callers cannot fill `device_codes`. Only an
+   * authenticated person approving or denying at `/oauth/device/done` (`completeDevice`) writes a row.
+   */
   async startDevice(
+    secret: string,
     clientId: string,
     challenge: string,
     now = Date.now()
-  ): Promise<{ deviceCode: string; userCode: string; expiresIn: number; interval: number }> {
-    await this.sql.run("DELETE FROM device_codes WHERE expires <= ?1", now);
-    const deviceCode = randomString(32, ALPHABET);
+  ): Promise<{ deviceCode: string; verifyCode: string; userCode: string; expiresIn: number; interval: number }> {
+    const id = randomString(32, ALPHABET);
     const userCode = randomString(8, USER_ALPHABET);
-    const approveState = randomString(32, ALPHABET);
-    const deviceHash = await sha256Url(deviceCode);
+    const deviceHash = await sha256Url(id);
     const expires = now + DEVICE_TTL_MS;
-    await this.sql.run(
-      "INSERT INTO device_codes (device_hash, user_code, approve_state, client_id, challenge, status, code, expires, created) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', NULL, ?6, ?7)",
-      deviceHash,
-      userCode,
-      approveState,
-      clientId,
-      challenge,
-      expires,
-      now
-    );
-    return { deviceCode, userCode: formatUserCode(userCode), expiresIn: DEVICE_TTL_MS / 1000, interval: DEVICE_INTERVAL_S };
+    const until = Math.ceil(expires / 1000);
+    const [deviceCode, verifyCode] = await Promise.all([
+      DevicePoll.seal(secret, { i: id, c: clientId, ex: expires }, { now, until }),
+      DeviceVerify.seal(secret, { h: deviceHash, u: userCode, c: clientId, ch: challenge, ex: expires }, { now, until }),
+    ]);
+    return { deviceCode, verifyCode, userCode: formatUserCode(userCode), expiresIn: DEVICE_TTL_MS / 1000, interval: DEVICE_INTERVAL_S };
   }
 
-  /** Looks up a device-code sign-in by its short human code, including pending, expired, or already-answered states. */
-  async findDevice(rawUserCode: string, now = Date.now()): Promise<DeviceLookup | null> {
-    const clean = normalizeUserCode(rawUserCode);
-    if (!clean) return null;
-    const [row] = await this.sql.all<{
-      user_code: string;
-      approve_state: string;
-      client_id: string;
-      challenge: string;
-      status: string;
-      expires: number;
-    }>(
-      "SELECT user_code, approve_state, client_id, challenge, status, expires FROM device_codes WHERE user_code = ?1 ORDER BY created DESC LIMIT 1",
-      clean
-    );
-    if (!row) return null;
-    const expires = Number(row.expires);
-    if (row.status == "approved" || row.status == "consumed") return { state: "approved", clientId: row.client_id };
-    if (row.status == "denied") return { state: "denied", clientId: row.client_id };
-    if (expires <= now) return { state: "expired", clientId: row.client_id };
+  /** Verifies a signed device verification code (from `verification_uri_complete`) without writing to the database. */
+  async findDevice(secret: string, rawCode: string, now = Date.now()): Promise<DeviceLookup | null> {
+    const parsed = await DeviceVerify.read(secret, rawCode.trim(), now);
+    if (!parsed) return null;
+    const { h, u, c, ch, ex } = parsed.value;
+    const [row] = await this.sql.all<{ status: string }>("SELECT status FROM device_codes WHERE device_hash = ?1", h);
+    if (row?.status == "approved" || row?.status == "consumed") return { state: "approved", clientId: c };
+    if (row?.status == "denied") return { state: "denied", clientId: c };
+    if (parsed.expired || ex <= now) return { state: "expired", clientId: c };
+    const approveState = await DeviceApprove.seal(secret, { h, u, c, ch, ex }, { now, until: Math.ceil(ex / 1000) });
     return {
       state: "pending",
-      userCode: row.user_code,
-      approveState: row.approve_state,
-      clientId: row.client_id,
-      challenge: row.challenge,
-      expires,
+      userCode: u,
+      approveState,
+      clientId: c,
+      challenge: ch,
+      expires: ex,
     };
   }
 
-  /** Attaches the gate-signed PKCE authorization code (or denial) to a pending device-code sign-in. Safe on reload. */
+  /**
+   * Records an authenticated person's approval (the gate-signed PKCE authorization code) or denial for a device-code
+   * sign-in. First write to `device_codes` in the flow; safe on reload.
+   */
   async completeDevice(
+    secret: string,
     approveState: string,
     result: { ok: true; code: string } | { ok: false },
     now = Date.now()
   ): Promise<DeviceCompleteResult> {
+    const parsed = await DeviceApprove.read(secret, approveState, now);
+    if (!parsed) return { outcome: "missing" };
+    const { h, u, c, ch, ex } = parsed.value;
+    const readExisting = async (): Promise<DeviceCompleteResult | null> => {
+      const [existing] = await this.sql.all<{ status: string }>("SELECT status FROM device_codes WHERE device_hash = ?1", h);
+      if (!existing) return null;
+      if (existing.status == "approved" || existing.status == "consumed") return { outcome: "approved", clientId: c };
+      if (existing.status == "denied") return { outcome: "denied", clientId: c };
+      return { outcome: "expired", clientId: c };
+    };
+    const prior = await readExisting();
+    if (prior) return prior;
+    if (parsed.expired || ex <= now) return { outcome: "expired", clientId: c };
     const status = result.ok ? "approved" : "denied";
-    const updated = await this.sql.all<{ client_id: string }>(
-      "UPDATE device_codes SET status = ?3, code = ?4 WHERE approve_state = ?1 AND status = 'pending' AND expires > ?2 RETURNING client_id",
-      approveState,
-      now,
+    await this.sql.run("DELETE FROM device_codes WHERE expires <= ?1", now);
+    const inserted = await this.sql.all<{ client_id: string }>(
+      `INSERT INTO device_codes (device_hash, user_code, approve_state, client_id, challenge, status, code, expires, created)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+       ON CONFLICT(device_hash) DO NOTHING RETURNING client_id`,
+      h,
+      `${u}:${h.slice(0, 12)}`,
+      h,
+      c,
+      ch,
       status,
-      result.ok ? result.code : null
+      result.ok ? result.code : null,
+      ex,
+      now
     );
-    if (updated.length) return { outcome: status, clientId: updated[0].client_id };
-    const [existing] = await this.sql.all<{ client_id: string; status: string }>(
-      "SELECT client_id, status FROM device_codes WHERE approve_state = ?1",
-      approveState
-    );
-    if (!existing) return { outcome: "missing" };
-    if (existing.status == "approved" || existing.status == "consumed") return { outcome: "approved", clientId: existing.client_id };
-    if (existing.status == "denied") return { outcome: "denied", clientId: existing.client_id };
-    return { outcome: "expired", clientId: existing.client_id };
+    if (inserted.length) return { outcome: status, clientId: c };
+    return (await readExisting()) ?? { outcome: "expired", clientId: c };
   }
 
-  /** Polls a device-code sign-in by its secret `deviceCode` and consumes an approved code atomically once. */
-  async pollDevice(deviceCode: string, clientId: string, now = Date.now()): Promise<DevicePollResult> {
-    const deviceHash = await sha256Url(deviceCode);
-    const [row] = await this.sql.all<{ client_id: string; status: string; code: string | null; expires: number }>(
-      "SELECT client_id, status, code, expires FROM device_codes WHERE device_hash = ?1",
+  /** Polls a device-code sign-in by its signed `deviceCode` and consumes an approved code atomically once. */
+  async pollDevice(secret: string, deviceCode: string, clientId: string, now = Date.now()): Promise<DevicePollResult> {
+    const parsed = await DevicePoll.read(secret, deviceCode, now);
+    if (!parsed || parsed.value.c != clientId) return { status: "invalid" };
+    const { i, ex } = parsed.value;
+    if (parsed.expired || ex <= now) return { status: "expired" };
+    const deviceHash = await sha256Url(i);
+    const [row] = await this.sql.all<{ status: string; code: string | null; expires: number }>(
+      "SELECT status, code, expires FROM device_codes WHERE device_hash = ?1",
       deviceHash
     );
-    if (!row || row.client_id != clientId) return { status: "invalid" };
+    if (!row) return { status: "pending" };
     if (Number(row.expires) <= now) return { status: "expired" };
-    if (row.status == "pending") return { status: "pending" };
     if (row.status == "denied") return { status: "denied" };
     if (row.status == "approved" && row.code) {
       const taken = await this.sql.all<{ device_hash: string }>(

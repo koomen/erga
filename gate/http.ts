@@ -54,6 +54,9 @@ export async function each<T = Record<string, unknown>>(p: Port, key: string, ki
   return null;
 }
 
+/** The header used internally between gate mounts and functions (body pass, refresh check/verify pass). */
+export const EXCHANGE = "x-erga-exchange";
+
 export const HOUR = 3600;
 export const B64 = /^[A-Za-z0-9_-]+$/;
 

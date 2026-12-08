@@ -135,7 +135,11 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
     const from = request.headers.get("origin");
     if (!doc || url.origin != origin || (from != null && from != origin)) return text("Not from this document's page", 403);
     const person = yield* call(() => readEditKey(platform.secret, key, doc.owner, doc.id));
-    if (!person) return text("This key has expired: reload the page.", 403);
+    if (
+      !person ||
+      (!platform.dev(url) && platform.directory.users?.allowed && !(yield* call(() => platform.directory.users.allowed(person.login))))
+    )
+      return text("This key has expired: reload the page.", 403);
     const headers = new Headers(request.headers);
     headers.delete("cookie");
     const inner = new URL(url);
@@ -152,6 +156,16 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
         )
       )
     );
+    if (answer.status == 101 && rest.startsWith("/api/room")) {
+      const login = person.login.toLowerCase();
+      yield* call(
+        () =>
+          platform
+            .personAgent?.(login)
+            ?.trackRoom?.(login, route.id, null)
+            .catch(() => {}) ?? Promise.resolve()
+      );
+    }
     return fromWeb(answer);
   }
   // A pages origin has nothing else of the document's host: its files, and those two.
@@ -174,7 +188,19 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
     return text("Not from this site", 403);
   // Who's asking: the document decides what they may do (document/life/document.ts, authorize), and refuses the rest.
   const answer = yield* call(() => platform.docs.fetch(route, forwarded(request, url, rest, session)));
-  if (answer.status == 101) return fromWeb(answer);
+  if (answer.status == 101) {
+    if (rest.startsWith("/api/room")) {
+      const login = session.login.toLowerCase();
+      yield* call(
+        () =>
+          platform
+            .personAgent?.(login)
+            ?.trackRoom?.(login, route.id, session.agent?.id ?? null)
+            .catch(() => {}) ?? Promise.resolve()
+      );
+    }
+    return fromWeb(answer);
+  }
   // A document's files (an HTML page, an SVG) are its authors' code. Here, on this site's own origin, they run in a
   // sandbox of their own (an opaque origin, no scripts): opened at this address, a page's script would otherwise act as
   // whoever opened it, with their session. Pages run on their pages origin (pagesRoutes), never here.
@@ -404,7 +430,7 @@ export function forwarded(request: Request, url: URL, rest: string, session: Ses
     name: session.name,
     ...(session.avatar ? { avatar: session.avatar } : {}),
   };
-  return forwardedAs(request, url, rest, person, session && whoOf(session), checked);
+  return forwardedAs(request, url, rest, person, session && whoOf(session), checked, session?.agent?.id ?? null);
 }
 
 /**
@@ -419,7 +445,8 @@ export function forwardedAs(
   rest: string,
   person: { login: string; name: string; avatar?: string } | null,
   who: Who | null,
-  checked?: "files"
+  checked?: "files",
+  grant?: string | null
 ): Request {
   const inner = new URL(rest + url.search, url.origin);
   const headers = new Headers(request.headers);
@@ -431,6 +458,7 @@ export function forwardedAs(
     );
   if (who) headers.set(DOC_HEADERS.who, ascii(JSON.stringify(who)));
   if (checked) headers.set(DOC_HEADERS.checked, checked);
+  if (grant) headers.set(DOC_HEADERS.grant, grant);
   // An agent's request says so, with how the person acts through it (JSON: a header is ASCII).
   if (who?.via) {
     headers.set(DOC_HEADERS.via, ascii(JSON.stringify(who.via)));

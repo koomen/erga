@@ -651,4 +651,34 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     expect(out.cookies).toEqual({});
     expect(out.headers[ASK]).toBeUndefined();
   });
+
+  test("SSO blocks unauthenticated /llms.txt and /bridge/* and refuses direct /oauth/refresh without a gate check pass", async () => {
+    const { done } = await signIn();
+    const shell = { "__Host-erga": done.cookies["__Host-erga"].value };
+    for (const p of ["/llms.txt", "/bridge/install.sh", "/bridge/latest.json", "/bridge/bridge.js"]) {
+      expect((await viewer(event(`https://${SHELL}${p}`, { dest: "empty" }))).statusCode).toBe(401);
+      expect((await viewer(event(`https://${SHELL}${p}`, { dest: "document" }))).statusCode).toBe(302);
+    }
+    const bearer = await seal(port, KEY, "a", { p: "sso", sub: "sub-ada", g: "g1" }, Math.floor(Date.now() / 1000) + 60);
+    // Neither an agent Bearer token nor a browser shell cookie may hit POST /oauth/refresh directly.
+    expect(
+      (
+        await viewer(
+          event(`https://${SHELL}/oauth/refresh`, { method: "POST", dest: "empty", headers: { authorization: `Bearer ${bearer}` } })
+        )
+      ).statusCode
+    ).toBe(401);
+    expect((await viewer(event(`https://${SHELL}/oauth/refresh`, { method: "POST", dest: "empty", cookies: shell }))).statusCode).toBe(401);
+    // A gate-sealed "q" pass is refused everywhere except POST /oauth/refresh.
+    const qPass = await seal(port, KEY, "q", { p: "sso", sub: "sub-ada", g: "g1" }, Math.floor(Date.now() / 1000) + 60);
+    expect(
+      (await viewer(event(`https://${SHELL}/mcp`, { method: "POST", dest: "empty", headers: { authorization: `Bearer ${qPass}` } })))
+        .statusCode
+    ).toBe(401);
+    const okRefresh = await viewer(
+      event(`https://${SHELL}/oauth/refresh`, { method: "POST", dest: "empty", headers: { authorization: `Bearer ${qPass}` } })
+    );
+    expect(okRefresh.statusCode).toBeUndefined();
+    expect(callerIn(okRefresh)).toEqual({ kind: "agent", p: "sso", sub: "sub-ada", g: "g1" });
+  });
 });

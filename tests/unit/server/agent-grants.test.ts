@@ -8,7 +8,7 @@ import { serverApi } from "../../../server/api";
 import { Directory } from "../../../server/directory/index.ts";
 import { respond } from "../../../server/http";
 import { Grants, sessionOf } from "../../../server/identity/index.ts";
-import { GRANT_DAYS, type Maker, NOT_FOR_AGENTS, ScopeError } from "../../../server/identity/grants";
+import { DEVICE_TTL_MS, GRANT_DAYS, type Maker, NOT_FOR_AGENTS, ScopeError } from "../../../server/identity/grants";
 import type { Platform } from "../../../server/platform";
 import { VIA } from "../../../shared/attribution";
 import { calling, freshLogin, mcp, mint, ROOT, server as app, signedOut, signIn, tool } from "../../helpers/app";
@@ -389,6 +389,12 @@ test("MCP's sign-in: the 401 names the gate's metadata; the person approves on E
     // Whatever it asks: a public address too.
     expect((await s.fetch("/llms.txt", { headers: { Authorization: `Bearer ${token}` } })).status).toBe(401);
   }
+  // Revoked grant also cannot refresh at /oauth/token (no new access tokens minted).
+  for (const rt of [got.refresh_token, again.refresh_token]) {
+    const r = await trade({ grant_type: "refresh_token", refresh_token: rt, client_id: "claude-code" });
+    expect(r.status).toBe(400);
+    expect(await r.json()).toEqual({ error: "invalid_grant" });
+  }
   // A token that the gate did not sign never reaches the app, and its 401 marks the token invalid.
   const bad = await mcp(s, `${got.access_token}x`, { jsonrpc: "2.0", id: 1, method: "ping" });
   expect([bad.status, bad.auth]).toEqual([401, expect.stringContaining('error="invalid_token"')]);
@@ -603,7 +609,9 @@ test("device-code sign-in for remote agents: start, approve in any browser, poll
   };
   expect(started.user_code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   expect(started.verification_uri).toBe(`${ROOT}/oauth/device`);
-  expect(started.verification_uri_complete).toBe(`${ROOT}/oauth/device?user_code=${encodeURIComponent(started.user_code)}`);
+  expect(started.verification_uri_complete.startsWith(`${ROOT}/oauth/device?code=`)).toBe(true);
+  // Stateless start: zero rows written to device_codes before an authenticated person approves or denies.
+  expect((await s.sql.all("SELECT device_hash FROM device_codes")).length).toBe(0);
 
   const poll = (device_code = started.device_code, client_id = "Antigravity") =>
     s.fetch("/oauth/device_authorization/poll", {
@@ -612,13 +620,16 @@ test("device-code sign-in for remote agents: start, approve in any browser, poll
       body: JSON.stringify({ device_code, client_id }),
     });
 
-  // Before human approval: authorization_pending.
+  // Before human approval: authorization_pending (still zero DB rows).
   const pending = await poll();
   expect(pending.status).toBe(400);
   expect(await pending.json()).toEqual({ error: "authorization_pending" });
+  expect((await s.sql.all("SELECT device_hash FROM device_codes")).length).toBe(0);
+
+  const verifyPath = new URL(started.verification_uri_complete).pathname + new URL(started.verification_uri_complete).search;
 
   // Signed-out browser goes to sign-in first.
-  const signedOutPage = await s.fetch(`/oauth/device?user_code=${encodeURIComponent(started.user_code)}`, {
+  const signedOutPage = await s.fetch(verifyPath, {
     headers: { ...PAGE, ...signedOut() },
   });
   expect(signedOutPage.status).toBe(302);
@@ -627,10 +638,10 @@ test("device-code sign-in for remote agents: start, approve in any browser, poll
   // Blank /oauth/device shows the code-entry form.
   const entry = await s.fetch("/oauth/device", { headers: { ...PAGE, Cookie: cookie } });
   expect(entry.status).toBe(200);
-  expect(await entry.text()).toContain('name="user_code"');
+  expect(await entry.text()).toContain('name="code"');
 
   // Opening verification_uri_complete shows the app name, code, countdown, and Approve form posting to /oauth/authorize.
-  const verifyPage = await s.fetch(`/oauth/device?user_code=${encodeURIComponent(started.user_code.toLowerCase().replace("-", " "))}`, {
+  const verifyPage = await s.fetch(verifyPath, {
     headers: { ...PAGE, Cookie: cookie },
   });
   expect(verifyPage.status).toBe(200);
@@ -672,8 +683,8 @@ test("device-code sign-in for remote agents: start, approve in any browser, poll
   expect(doneReload.status).toBe(200);
   expect(await doneReload.text()).toContain("<h2>Connected</h2>");
 
-  // Going Back to /oauth/device?user_code=... shows Already approved with no Approve button.
-  const backVerify = await s.fetch(`/oauth/device?user_code=${encodeURIComponent(started.user_code)}`, {
+  // Going Back to verification_uri_complete shows Already approved with no Approve button.
+  const backVerify = await s.fetch(verifyPath, {
     headers: { ...PAGE, Cookie: cookie },
   });
   expect(backVerify.status).toBe(200);
@@ -701,9 +712,8 @@ test("device-code sign-in for remote agents: start, approve in any browser, poll
       body: JSON.stringify({ client_id: "Antigravity", code_challenge: challenge, code_challenge_method: "S256" }),
     })
   ).json()) as typeof started;
-  const page2 = await (
-    await s.fetch(`/oauth/device?user_code=${encodeURIComponent(d2.user_code)}`, { headers: { ...PAGE, Cookie: cookie } })
-  ).text();
+  const d2Path = new URL(d2.verification_uri_complete).pathname + new URL(d2.verification_uri_complete).search;
+  const page2 = await (await s.fetch(d2Path, { headers: { ...PAGE, Cookie: cookie } })).text();
   const action2 = /<form method="post" action="([^"]+)"/.exec(page2)![1].replace(/&amp;/g, "&");
   const denied = await s.fetch(action2, {
     ...formOf({ answer: "deny" }),
@@ -736,8 +746,9 @@ test("device-code expiry and /oauth/authorize single-use handoff: countdown, lat
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ client_id: "Erga-Bridge", code_challenge: challenge, code_challenge_method: "S256" }),
     })
-  ).json()) as { user_code: string };
-  const devRes = await s.fetch(`/oauth/device?user_code=${encodeURIComponent(bridgeStart.user_code)}`, {
+  ).json()) as { user_code: string; verification_uri_complete: string };
+  const bridgeVerifyPath = new URL(bridgeStart.verification_uri_complete).pathname + new URL(bridgeStart.verification_uri_complete).search;
+  const devRes = await s.fetch(bridgeVerifyPath, {
     headers: { ...PAGE, Cookie: cookie },
   });
   expect(devRes.status).toBe(200);
@@ -749,8 +760,8 @@ test("device-code expiry and /oauth/authorize single-use handoff: countdown, lat
   expect(devHtml).not.toContain("--local");
 
   // 2. Expired device code: GET /oauth/device shows Sign-in timed out with `erga-bridge login` and no Approve button.
-  await s.sql.run("UPDATE device_codes SET expires = ?1", Date.now() - 5_000);
-  const expDev = await s.fetch(`/oauth/device?user_code=${encodeURIComponent(bridgeStart.user_code)}`, {
+  const expiredStart = await s.platform.grants.startDevice(s.platform.secret, "Erga-Bridge", challenge, Date.now() - DEVICE_TTL_MS - 5_000);
+  const expDev = await s.fetch(`/oauth/device?code=${encodeURIComponent(expiredStart.verifyCode)}`, {
     headers: { ...PAGE, Cookie: cookie },
   });
   expect(expDev.status).toBe(200);

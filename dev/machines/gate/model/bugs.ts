@@ -460,8 +460,8 @@ export const VERDICTS: Verdict[] = [
   {
     agents: { "neon-3": "Q6" },
     title: "The public files are open behind a members-only gate",
-    verdict: "by design",
-    why: "An agent's app reads the manual before it has a token. 9 of 9 tables.",
+    verdict: "changed by today's merges",
+    why: "Fixed: behind a members-only gate, /llms.txt and /bridge/* require sign-in; gated deployments serve the bridge installer from public GitHub Releases.",
   },
 ];
 

@@ -6,6 +6,7 @@ import {
   after,
   callerOf,
   type Config,
+  EXCHANGE,
   gate,
   type Identity,
   open,
@@ -297,7 +298,7 @@ defineOracle<string>({
           makePort(new Set(["sso:u1"]))
         );
         const tokGoodBodyParsed = tokGood?.do === "respond" ? JSON.parse(tokGood.body) : null;
-        const tokRefresh = await agents(
+        const tokRefreshAsk = await agents(
           makeReq({
             method: "POST",
             host: cfg.shell,
@@ -309,6 +310,22 @@ defineOracle<string>({
           cfg,
           port
         );
+        const tokRefresh =
+          tokRefreshAsk?.do === "refresh"
+            ? await agents(
+                makeReq({
+                  method: "POST",
+                  host: cfg.shell,
+                  path: TOKEN_PATH,
+                  headers: {
+                    [FORM]: `grant_type=refresh_token&refresh_token=${encodeURIComponent(tokGoodBodyParsed?.refresh_token ?? "")}&client_id=cid`,
+                    [EXCHANGE]: await seal(port, cfg.key, "v", tokRefreshAsk.agent, now + 60),
+                  },
+                }),
+                cfg,
+                port
+              )
+            : null;
         const openedAccess = await open(port, cfg.key, "a", tokGoodBodyParsed?.access_token, now);
         const openedRefresh = await open(port, cfg.key, "r", tokGoodBodyParsed?.refresh_token, now);
         observe("reach", "agents-wire-exact");
@@ -405,6 +422,7 @@ defineOracle<string>({
             JSON.parse(tokShort.body).expires_in === 600 &&
             openedAccess !== null &&
             openedRefresh !== null &&
+            tokRefreshAsk?.do === "refresh" &&
             tokRefresh?.do === "respond" &&
             tokRefresh.status === 200 &&
             tokUnsupported?.do === "respond" &&

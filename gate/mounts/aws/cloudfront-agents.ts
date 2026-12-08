@@ -12,7 +12,12 @@ export async function handler(event: CfEvent): Promise<CfRequest | CfResponse> {
   // A POST's body comes here only from the Lambda (lambda.ts), with the pass that this function gave it (below). A
   // header under the form's name with no pass is a client's own: nothing. With the pass there is a body, even when
   // the form's header got lost on the way (an empty one): so a request never goes round between the two.
-  const pass = await open(port, c.key, "f", h[EXCHANGE] && h[EXCHANGE].value, now);
+  const xh = h[EXCHANGE] && h[EXCHANGE].value;
+  let pass = await open(port, c.key, "f", xh, now);
+  if (!pass) {
+    pass = await open(port, c.key, "v", xh, now);
+    if (pass) q.headers[EXCHANGE] = xh;
+  }
   if (pass) q.headers[FORM] = (h[FORM] && port.dec(h[FORM].value)) || "";
   // A body of another kind than a form or JSON is none, as in a Worker (the core's `formOf`): the Lambda hears no
   // Content-Type, so this function reads it.
@@ -24,6 +29,10 @@ export async function handler(event: CfEvent): Promise<CfRequest | CfResponse> {
     const sealed = await seal(port, c.key, "f", {}, now + 60);
     r.headers[EXCHANGE] = { value: sealed };
     return r;
+  }
+  if (a && a.do == "refresh") {
+    const check = await seal(port, c.key, "q", a.agent, now + 60);
+    return { statusCode: 202, statusDescription: "Accepted", headers: { [EXCHANGE]: { value: check } }, cookies: {} };
   }
   return responseOf(a);
 }

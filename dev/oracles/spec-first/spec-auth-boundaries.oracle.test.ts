@@ -12,6 +12,7 @@ import {
   ASK,
   CALLER,
   type Config,
+  EXCHANGE,
   FORM,
   gate,
   after,
@@ -409,13 +410,13 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           authCode.startsWith("c.");
 
         // 5. Happy token exchange (twice with different req IDs -> distinct exchange tags) + refresh preserves exchange tag
-        const exchange = async (id: string, form: Record<string, string>, tMs = nowMs) =>
+        const exchange = async (id: string, form: Record<string, string>, tMs = nowMs, extraHeaders: Record<string, string> = {}) =>
           gate(
             makeReq({
               method: "POST",
               path: "/oauth/token",
               id,
-              headers: { [FORM]: new URLSearchParams(form).toString() },
+              headers: { [FORM]: new URLSearchParams(form).toString(), ...extraHeaders },
               now: tMs,
             }),
             cfg,
@@ -439,13 +440,26 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         const tok2 = ex2.do === "respond" && ex2.status === 200 ? JSON.parse(ex2.body) : null;
         const claims1 = tok1 ? await open<{ x?: string }>(port, cfg.key, "a", tok1.access_token, nowSec) : null;
         const claims2 = tok2 ? await open<{ x?: string }>(port, cfg.key, "a", tok2.access_token, nowSec) : null;
-        const refRes = tok1
+        const refAsk = tok1
           ? await exchange("ref-1", {
               grant_type: "refresh_token",
               refresh_token: tok1.refresh_token,
               client_id: clientId,
             })
           : null;
+        const refRes =
+          tok1 && refAsk?.do === "refresh"
+            ? await exchange(
+                "ref-1",
+                {
+                  grant_type: "refresh_token",
+                  refresh_token: tok1.refresh_token,
+                  client_id: clientId,
+                },
+                nowMs,
+                { [EXCHANGE]: await seal(port, cfg.key, "v", refAsk.agent, nowSec + 60) }
+              )
+            : null;
         const refTok = refRes?.do === "respond" && refRes.status === 200 ? JSON.parse(refRes.body) : null;
         const refClaims = refTok ? await open<{ x?: string }>(port, cfg.key, "a", refTok.access_token, nowSec) : null;
         const happyExchangeAndRefreshOk =
@@ -453,6 +467,8 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           tok1.token_type === "Bearer" &&
           claims1 != null &&
           typeof claims1.x === "string" &&
+          refAsk?.do === "refresh" &&
+          refAsk.agent.x === claims1.x &&
           refClaims != null &&
           refClaims.x === claims1.x;
         const distinctExchangeTags = claims1?.x != null && claims2?.x != null && claims1.x !== claims2.x;
@@ -933,17 +949,18 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const c2 = await grants.claimHandoff("ch-1", "http://127.0.0.1:4000/cb", "st-1", plan.handoffSecond, now + 100);
         const handoffSingleUse = c1.claimed === true && c2.claimed === false && c2.outcome === plan.handoffFirst;
 
-        const dev = await grants.startDevice("Bridge.abc123", "A".repeat(43), now);
-        const foundDev = await grants.findDevice(dev.userCode, now);
+        const devSecret = "spec-device-secret";
+        const dev = await grants.startDevice(devSecret, "Bridge.abc123", "A".repeat(43), now);
+        const foundDev = await grants.findDevice(devSecret, dev.verifyCode, now);
         const approved =
           foundDev?.state === "pending"
-            ? await grants.completeDevice(foundDev.approveState, { ok: true, code: "c.signed.code" }, now)
+            ? await grants.completeDevice(devSecret, foundDev.approveState, { ok: true, code: "c.signed.code" }, now)
             : null;
         const wrongClientPoll = plan.wrongDeviceClient
-          ? await grants.pollDevice(dev.deviceCode, "Other.zzz999", now)
+          ? await grants.pollDevice(devSecret, dev.deviceCode, "Other.zzz999", now)
           : { status: "invalid" as const };
-        const firstPoll = await grants.pollDevice(dev.deviceCode, "Bridge.abc123", now);
-        const replayPoll = await grants.pollDevice(dev.deviceCode, "Bridge.abc123", now + 10);
+        const firstPoll = await grants.pollDevice(devSecret, dev.deviceCode, "Bridge.abc123", now);
+        const replayPoll = await grants.pollDevice(devSecret, dev.deviceCode, "Bridge.abc123", now + 10);
         const devicePollSingleUseAndClientBound =
           approved?.outcome === "approved" &&
           wrongClientPoll.status === "invalid" &&

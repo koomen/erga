@@ -304,3 +304,45 @@ test("replacement bridge socket across hibernation closes the old socket without
   expect(await inst2.agentPrompt("ada", "https://erga.example", "Still connected", null, [], "doc1", "Ada")).toEqual({ ok: true });
   expect(newBr.json().some((m) => m.type == "prompt" && m.text == "Still connected")).toBe(true);
 });
+
+test("evict closes hibernated bridge and panel sockets and tracks open rooms by grant or person", async () => {
+  const sql = objectSql();
+  const pool = socketPool();
+  const platform = makePlatform({ enabled: false });
+  const g1: BridgeInfo = { login: "ada", grantId: "g1", label: "Bridge 1", onlyDoc: null, origin: "https://erga.example" };
+  const g2: BridgeInfo = { login: "ada", grantId: "g2", label: "Bridge 2", onlyDoc: null, origin: "https://erga.example" };
+
+  // Instance 1: connect two bridge sockets (g1 sent hello, g2 still pre-hello) + track open rooms.
+  const inst1 = new PersonAgents({ sql, platform, sockets: pool.sockets });
+  const br1 = pool.addBridge(g1);
+  const br2 = pool.addBridge(g2);
+  let panelClosed = false;
+  const panelAtt = inst1.panelAttachment(
+    new Request("https://erga.example/api/agent/events?doc=doc1", { headers: { "x-erga-login": "ada" } })
+  );
+  const rawPanel = { ...panelAtt, send: () => {}, close: () => void (panelClosed = true) };
+  const customSockets: AgentSockets = {
+    panels: () => [rawPanel],
+    bridges: () => [...pool.sockets.bridges()],
+  };
+  await inst1.bridgeMessage(br1.entry, JSON.stringify({ type: "hello", id: "b1", agent: "claude", label: "B1", doc: "doc1" }));
+  inst1.trackRoom("ada", "doc1", "g1");
+  inst1.trackRoom("ada", "doc2", "g2");
+  inst1.trackRoom("ada", "doc3", null);
+
+  // Simulate hibernation: fresh instance wakes on evict("ada", "g1").
+  const inst2 = new PersonAgents({ sql, platform, sockets: customSockets });
+  expect(await inst2.evict("ada", "g1")).toBe(1);
+  expect(br1.isClosed()).toBe(true);
+  expect(br2.isClosed()).toBe(false);
+  expect(panelClosed).toBe(false);
+  expect(inst2.openRooms("ada", "g1")).toEqual(["doc1"]);
+  inst2.clearRooms("ada", ["doc1"], "g1");
+  expect(inst2.openRooms("ada", "g1")).toEqual([]);
+
+  // Person removal: evict("ada") closes remaining pre-hello hibernated bridge socket AND panel socket AND lists all remaining rooms.
+  expect(await inst2.evict("ada")).toBe(1);
+  expect(br2.isClosed()).toBe(true);
+  expect(panelClosed).toBe(true);
+  expect(inst2.openRooms("ada").sort()).toEqual(["doc2", "doc3"]);
+});

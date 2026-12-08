@@ -123,10 +123,6 @@ export default defineDemo({
         ],
       },
       openPaths: [
-        "/bridge/install.sh",
-        "/bridge/latest.json",
-        "/bridge/bridge.js",
-        "/llms.txt",
         "/oauth/device_authorization",
         "/oauth/device_authorization/poll",
         "/oauth/token",

@@ -703,9 +703,9 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
           sessionOf: async () => session,
           directory: { users: { isAdmin: async (l: string) => l === "ada", allowed: async () => true } },
           grants: {
-            startDevice: async () => ({ deviceCode: "dc-1", userCode: "ABCD-EFGH", expiresIn: 600, interval: 5 }),
-            findDevice: async (code: string) => {
-              if (code !== "ABCD-EFGH") return null;
+            startDevice: async () => ({ deviceCode: "dc-1", verifyCode: "vc-1", userCode: "ABCD-EFGH", expiresIn: 600, interval: 5 }),
+            findDevice: async (_secret: string, code: string) => {
+              if (code !== "vc-1" && code !== "ABCD-EFGH") return null;
               return {
                 clientId: "Erga-Bridge.1",
                 userCode: "ABCDEFGH",
@@ -715,7 +715,7 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
                 state: deviceState,
               };
             },
-            completeDevice: async (state: string, res: { ok: true; code: string } | { ok: false }) => {
+            completeDevice: async (_secret: string, state: string, res: { ok: true; code: string } | { ok: false }) => {
               if (state !== "st-dev-1") return { outcome: "missing" as const };
               if (plan.doneKind === "expiredDevice") {
                 deviceState = "expired";
@@ -729,7 +729,7 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
               deviceState = "denied";
               return { outcome: "denied" as const, clientId: "Erga-Bridge.1" };
             },
-            pollDevice: async (dc: string, cid: string) => {
+            pollDevice: async (_secret: string, dc: string, cid: string) => {
               if (dc !== "dc-1" || cid !== "Erga-Bridge.1") return { status: "invalid" as const };
               if (deviceState === "approved") return { status: "approved" as const, code: deviceCodeVal || "pkce-code" };
               return { status: deviceState };
@@ -805,7 +805,7 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
             sJson.device_code !== "dc-1" ||
             sJson.user_code !== "ABCD-EFGH" ||
             sJson.verification_uri !== `${ORIGIN}/oauth/device` ||
-            sJson.verification_uri_complete !== `${ORIGIN}/oauth/device?user_code=ABCD-EFGH` ||
+            sJson.verification_uri_complete !== `${ORIGIN}/oauth/device?code=vc-1` ||
             sJson.expires_in !== 600 ||
             sJson.interval !== 5 ||
             sResp.headers.get("cache-control") !== "no-store"
@@ -846,7 +846,7 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
                   ? "approve-form"
                   : pText.includes("invalid or expired")
                     ? "invalid-code"
-                    : pText.includes("Enter the code")
+                    : pText.includes("Open the sign-in link")
                       ? "code-form"
                       : pText.includes("Sign-in timed out")
                         ? "expired-card"

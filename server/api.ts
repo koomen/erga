@@ -420,7 +420,7 @@ export const ROUTES: readonly RouteRow<(a: Asked, params: Record<string, string>
       Effect.gen(function* () {
         const p = yield* currentPlatform;
         const accessMode = isAccessMode(p.signIn);
-        const repo = accessMode ? yield* call(() => p.directory.deploys.repo().catch(() => null)) : null;
+        const repo = p.signIn?.mode == "gate" ? yield* call(() => p.directory.deploys.repo().catch(() => null)) : null;
         const installUrl = bridgeInstallUrl(origin, repo ? githubRepo(repo) : null);
         return HttpServerResponse.text(llmsTxt(origin, installUrl, !accessMode), {
           contentType: "text/markdown; charset=utf-8",
