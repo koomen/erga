@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { parseAst } from "vite";
+import { PAGES_VARY, parentFetchLoaderCsp, parentFetchLoaderHtml } from "../shared/offline.ts";
 import { allowedRedirect, type AgentMode, type Config, type Idp } from "./core.ts";
 import type { Oidc } from "./oidc.ts";
 
@@ -323,16 +324,13 @@ export async function buildPagesFunction(
   const appOrigin = `${config.https ? "https" : "http"}://${config.shell}`;
   const script = `${loaderFn}(${jsonInScript(appOrigin)},"");`;
   const hash = createHash("sha256").update(script).digest("base64");
-  const csp = `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; worker-src 'self'; frame-ancestors ${appOrigin}`;
-  const html =
-    `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Erga</title>` +
-    `<style>:root{color-scheme:light dark}body{margin:0;padding:96px 24px;font:15px/1.5 system-ui}#pf{max-width:440px;margin:auto}h1{margin:0 0 8px;font-size:18px}p{margin:0 0 16px;opacity:.7}a{color:#06c;text-decoration:none}a:hover{text-decoration:underline}</style>` +
-    `<main id=pf></main><script>${script}</script>`;
+  const csp = parentFetchLoaderCsp(hash, appOrigin);
+  const html = parentFetchLoaderHtml(script);
   const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await caches.keys())await caches.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},"*")})()</script>`;
   // Written directly in cloudfront-js-2.0-safe ES5 so no origin is ever contacted and size stays under 10,240 B.
   const body =
     `var H=${jsSingleQuote(html)},S=${jsSingleQuote(swScript)};` +
-    `function f(c,t,k,b,x){var h={'content-type':{value:'text/'+t+';charset=utf-8'},'cache-control':{value:k},'x-content-type-options':{value:'nosniff'}},o={statusCode:c,headers:h};if(x)for(var i in x)h[i]={value:x[i]};if(b)o.body={encoding:'text',data:b};return o}` +
+    `function f(c,t,k,b,x){var h={'content-type':{value:'text/'+t+';charset=utf-8'},'cache-control':{value:k},'x-content-type-options':{value:'nosniff'},vary:{value:${jsSingleQuote(PAGES_VARY)}}},o={statusCode:c,headers:h};if(x)for(var i in x)h[i]={value:x[i]};if(b)o.body={encoding:'text',data:b};return o}` +
     `var F=f(403,'plain','no-store','Forbidden');` +
     `function handler(e){var r=e.request,u=r.uri,m=r.method,h=r.headers,w=h['service-worker'],n=h['sec-fetch-mode'],d=h['sec-fetch-dest'];` +
     `if(u=='/erga-sw.js'&&(m=='GET'||m=='HEAD'))return f(200,'javascript','no-cache',m=='HEAD'?'':S,{'service-worker-allowed':'/'});` +

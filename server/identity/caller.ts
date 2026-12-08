@@ -169,9 +169,9 @@ export function acceptOrigin(platform: Pick<Platform, "pagesDomain" | "pagesShar
  * people in: the gate's last steps (gate/core.ts, sign-out's order), which end at the page that says so. A page of
  * the app would sign the person in again at once. Where anyone may come in: home. `url`: an address of the app's host.
  */
-export function signedOutAt(platform: Pick<Platform, "pagesDomain" | "pagesShared" | "signIn">, url: URL): string {
+export function signedOutAt(platform: Pick<Platform, "pagesDomain" | "pagesShared" | "signIn">, url: URL, parentFetch = false): string {
   if (platform.signIn.mode != "gate") return "/";
-  const accept = acceptOrigin(platform, url);
+  const accept = parentFetch ? null : acceptOrigin(platform, url);
   return accept ? `${accept}${SIGN_OUT}` : `${SIGNED_OUT_AT}?end`;
 }
 

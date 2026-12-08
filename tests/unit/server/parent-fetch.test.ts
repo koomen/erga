@@ -6,6 +6,8 @@
 import { expect, test } from "bun:test";
 import { app } from "../../../server/app.ts";
 import { respond } from "../../../server/http.ts";
+import { signedOutAt } from "../../../server/identity/caller.ts";
+import { afterSignOut } from "../../../server/identity/domain-pass.ts";
 import { gated } from "../../../server/identity/index.ts";
 import { useAssets } from "../../../server/pages/index.ts";
 import { SETTINGS } from "../../../server/directory/index.ts";
@@ -1067,4 +1069,61 @@ test("gated() passes SSO pages-origin loader and /erga-sw.js through with zero c
   expect(await loader.text()).toContain("erga-pf-boot");
   expect(await legacy.text()).toContain("/_edge/vouch");
   expect(legacy.headers.getSetCookie().length).toBeGreaterThan(0);
+});
+
+test("sign-out behind a gate skips accept.<pages> when parent_fetch_frames is enabled", async () => {
+  const Effect = await import("effect/Effect");
+  const url = new URL("https://erga.example/auth/logout");
+  const gatePlatform = {
+    pagesDomain: () => "erga-pages.example",
+    signIn: { mode: "gate" as const, at: "front" as const, key: "k", devLogin: null, encryptionKey: null },
+  };
+  expect(signedOutAt(gatePlatform, url, false)).toBe("https://accept.erga-pages.example/_edge/sign-out");
+  expect(signedOutAt(gatePlatform, url, true)).toBe("/auth/signed-out?end");
+  const baseP = {
+    ...makePlatform({ parentFetch: true }),
+    signIn: gatePlatform.signIn,
+    pagesDomain: () => "erga-pages.example",
+  } as unknown as Platform;
+  expect(afterSignOut(baseP, url, false)).toBe("https://accept.erga-pages.example/_edge/sign-out");
+  expect(afterSignOut(baseP, url, true)).toBe("/auth/signed-out?end");
+
+  const runLogout = async (parentFetch: boolean) => {
+    const p = {
+      ...makePlatform({ parentFetch }),
+      signIn: gatePlatform.signIn,
+      pagesDomain: () => "erga-pages.example",
+    };
+    const res = await respond(
+      app(() => Effect.succeed(null)),
+      new Request("https://erga.example/auth/logout", { headers: { "sec-fetch-site": "same-origin" } }),
+      p as unknown as Platform
+    );
+    return await res.text();
+  };
+
+  const pfHtml = await runLogout(true);
+  expect(pfHtml).toContain('"/auth/signed-out?end"');
+  expect(pfHtml).not.toContain("accept.erga-pages.example");
+
+  const cookieHtml = await runLogout(false);
+  expect(cookieHtml).toContain("https://accept.erga-pages.example/_edge/sign-out");
+
+  // Custom-domain sign-out chain also skips accept.<pages> when parent_fetch_frames is enabled.
+  const runDomainSignOut = async (parentFetch: boolean) => {
+    const p = {
+      ...makePlatform({ parentFetch }),
+      signIn: gatePlatform.signIn,
+      pagesDomain: () => "erga-pages.example",
+      deploy: { app: "erga.example", domains: ["site.example"] },
+    };
+    const res = await respond(
+      app(() => Effect.succeed(null)),
+      new Request("https://site.example/_erga/sign-out"),
+      p as unknown as Platform
+    );
+    return res.headers.get("location");
+  };
+  expect(await runDomainSignOut(true)).toBe("https://erga.example/auth/signed-out?end");
+  expect(await runDomainSignOut(false)).toBe("https://accept.erga-pages.example/_edge/sign-out");
 });

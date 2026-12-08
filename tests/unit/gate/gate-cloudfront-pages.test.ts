@@ -36,6 +36,7 @@ test("inline GatePages CloudFront Function serves loader and /erga-sw.js with ze
     expect(sw.statusCode).toBe(200);
     expect(sw.headers["content-type"].value).toContain("text/javascript");
     expect(sw.headers["service-worker-allowed"].value).toBe("/");
+    expect(sw.headers.vary.value).toBe("Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker");
     expect(sw.cookies).toBeUndefined();
     expect(sw.body.data).toContain("erga-pf-loader-v1");
     const swHead = handler(req("/erga-sw.js", "HEAD"));
@@ -44,6 +45,7 @@ test("inline GatePages CloudFront Function serves loader and /erga-sw.js with ze
     // Rogue service-worker script registration (including mixed case / /erga-clear): 403.
     const rogue = handler(req("/ada/notes/sw.js", "GET", { "service-worker": "script", "sec-fetch-mode": "navigate" }));
     expect(rogue.statusCode).toBe(403);
+    expect(rogue.headers.vary.value).toBe("Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker");
     expect(handler(req("/erga-clear", "GET", { "service-worker": " Script " })).statusCode).toBe(403);
 
     // /erga-clear (GET): 200 HTML with no-store, clears SW/caches and posts erga-cleared to parent; zero cookies.
@@ -64,6 +66,7 @@ test("inline GatePages CloudFront Function serves loader and /erga-sw.js with ze
     const hash = createHash("sha256").update(scriptBody).digest("base64");
     expect(nav.headers["content-security-policy"].value).toContain(`script-src 'sha256-${hash}'`);
     expect(nav.headers["content-security-policy"].value).toContain(`frame-ancestors https://${SHELL}`);
+    expect(nav.headers.vary.value).toBe("Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker");
 
     // Direct non-navigation file requests and POST: 403, never forwarded to an origin.
     expect(handler(req("/ada/notes/style.css", "GET", { "sec-fetch-dest": "style", "sec-fetch-mode": "no-cors" })).statusCode).toBe(403);

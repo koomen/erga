@@ -230,10 +230,11 @@ export const signOut: Route = Effect.gen(function* () {
   // now, this one too.
   if (session && who.kind == "person") yield* call(() => platform.directory.users.endSessions(session.login, Math.max(Date.now(), who.i)));
   // A page, not a redirect: it deletes the editor's offline copies in this browser first, then goes on (client/inline/sign-out.ts).
-  // Where the documents are on another site, the page loads the gate's sign-out there too, in a hidden frame. Then it
-  // goes on: to the custom domains' sign-out, then to where a sign-out ends (caller.ts, signedOutAt).
-  const accept = acceptOrigin(platform, url);
-  const to = afterSignOut(platform, url);
+  // Where the documents are on another site (and cookie-based, not parent-fetch), the page loads the gate's sign-out
+  // there too, in a hidden frame. Then it goes on: to the custom domains' sign-out, then to where a sign-out ends (caller.ts, signedOutAt).
+  const parentFetch = yield* call(() => platform.directory.config.get("parent_fetch_frames"));
+  const accept = parentFetch ? null : acceptOrigin(platform, url);
+  const to = afterSignOut(platform, url, parentFetch);
   const out = asking(
     page("Signing out", `<p>Signing out…</p>${inlineScript("sign-out", { to, gate: accept && `${accept}${SIGN_OUT}` })}`, 200),
     "out"
