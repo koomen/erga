@@ -223,7 +223,33 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     expect(await typed()).toBe("");
     await tab.page.keyboard.type("for the second thread");
 
-    // Disconnect: must stay on the disconnected local agent (never auto-switch), keep its transcript,
+    // New thread (#agent-reset) rotates the server threadId and sends it to the bridge. Even if a mid-turn WS drop
+    // happens and the bridge reconnects with a diverged sessionId, the reset thread and its in-flight reply survive.
+    plain = true;
+    received.length = 0;
+    await page.click("#agent-reset");
+    await until(() => received.some((m) => m.type == "reset"), 5_000, "reset frame reaches bridge");
+    const resetFrame = received.find((m): m is Extract<ToBridge, { type: "reset" }> => m.type == "reset")!;
+    expect(typeof resetFrame.threadId == "string" && resetFrame.threadId.length > 0).toBe(true);
+    const resetThread = `local:e2e-antigravity:${resetFrame.threadId}`;
+    await until(
+      () => ed.eval<boolean>(`document.getElementById("agent").dataset.thread == ${JSON.stringify(resetThread)}`),
+      5_000,
+      "panel switches to reset thread"
+    );
+    received.length = 0;
+    await say(tab.page, "Any reason we didn't use an alb?");
+    await until(() => received.some((m) => m.type == "prompt"), 5_000, "question reaches bridge after reset");
+    bridge.sendEvent(docId, { t: "busy", busy: true });
+    bridge.sendEvent(docId, { t: "text", delta: "Checking the proxy config." });
+    bridge.sendEvent(docId, { t: "tool", id: "alb-tool", name: "bash", path: "deploy/caddy", status: "running" });
+    bridge.sendEvent(docId, { t: "tool", id: "alb-tool", name: "bash", path: "deploy/caddy", status: "done" });
+    await expect.poll(() => answers(tab.page)).toEqual(["Checking the proxy config."]);
+    await tab.page.focus("#agent-input");
+    await tab.page.keyboard.type("for the reset thread");
+    plain = false;
+
+    // Disconnect mid-turn: must stay on the disconnected local agent (never auto-switch), keep its transcript,
     // show #agent-banner.disconnected directly above #agent-form, and disable Send.
     bridge.stop();
     await until(
@@ -243,7 +269,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       5_000,
       "disconnect notice directly above input without auto-switch"
     );
-    expect(await answers(tab.page)).toEqual(["Fresh thread."]);
+    expect(await answers(tab.page)).toEqual(["Checking the proxy config."]);
     expect(await ed.eval<string>(`document.getElementById("agent-banner").innerText`)).toContain('Disconnected from Antigravity ("repo")');
     expect(await ed.eval<string>(`document.getElementById("agent-input").placeholder`)).toBe('Antigravity ("repo") is disconnected');
     // In the menu, the agent that dropped has Remove where a connected one has Disconnect.
@@ -256,7 +282,8 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     ]);
     await page.click("#agent-model-btn");
 
-    // Reconnect: same bridge resumes seamlessly, shows green reconnected notice, and keeps the same thread.
+    // Reconnect with a diverged sessionId: same bridge resumes seamlessly, preserves the reset thread, and
+    // delivers the rest of the interrupted turn.
     const told: string[] = [];
     const bridge2 = new ErgaBridgeClient({
       origin: off.root,
@@ -269,8 +296,8 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       onMessage: (msg) => void told.push(msg.type),
     });
     try {
+      bridge2.bind(docId, { label: 'Antigravity ("repo")', sessionId: "e2e-s-diverged" }, { reconnect: true });
       await bridge2.start();
-      bridge2.bind(docId, { label: 'Antigravity ("repo")', sessionId: "e2e-s2" });
       await until(
         () =>
           ed.eval<boolean>(
@@ -284,7 +311,14 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
         5_000,
         "reconnect notice and cleared disconnect chrome"
       );
-      expect(await answers(tab.page)).toEqual(["Fresh thread."]);
+      expect(await ed.eval<string>(`document.getElementById("agent").dataset.thread`)).toBe(resetThread);
+      expect(await answers(tab.page)).toEqual(["Checking the proxy config."]);
+      bridge2.sendEvent(docId, { t: "busy", busy: true });
+      bridge2.sendEvent(docId, { t: "text", delta: "We dropped the load balancer because it stayed simpler." });
+      bridge2.sendEvent(docId, { t: "busy", busy: false });
+      bridge2.turnDone(docId);
+      await answered(tab.page, "We dropped the load balancer because it stayed simpler.", 5_000);
+      expect(await answers(tab.page)).toEqual(["Checking the proxy config.", "We dropped the load balancer because it stayed simpler."]);
 
       // Disconnect, from the menu. The agent is at work: the first press asks ("Stop and disconnect"), the second one
       // disconnects. Its bridge is told; the agent leaves the list; with no other agent and no key, the panel is off,

@@ -69,7 +69,7 @@ export const ToFrameSpec = Schema.Union([
     withFiles: Schema.Boolean,
     id: OptStr,
   }),
-  Schema.Struct({ kind: Schema.Literal("to_reset"), doc: OptDoc }),
+  Schema.Struct({ kind: Schema.Literal("to_reset"), doc: OptDoc, threadId: OptStr }),
   Schema.Struct({
     kind: Schema.Literal("to_answer"),
     doc: OptDoc,
@@ -201,8 +201,10 @@ export function buildToFrame(spec: ToFrame): { raw: string; expected: ToBridge; 
       });
       return { raw: JSON.stringify(clean), expected: clean as unknown as ToBridge, reach: "to-prompt" };
     }
-    case "to_reset":
-      return { raw: JSON.stringify({ type: "reset", doc: spec.doc }), expected: { type: "reset", doc: spec.doc }, reach: "to-reset" };
+    case "to_reset": {
+      const clean = stripUndefined({ type: "reset", doc: spec.doc, threadId: spec.threadId });
+      return { raw: JSON.stringify(clean), expected: clean as unknown as ToBridge, reach: "to-reset" };
+    }
     case "to_answer": {
       const clean = stripUndefined({ type: "answer", doc: spec.doc, id: spec.id, approve: spec.approve, choice: spec.choice });
       return { raw: JSON.stringify(clean), expected: clean as unknown as ToBridge, reach: "to-answer" };

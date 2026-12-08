@@ -379,12 +379,25 @@ export function chat(opts: ChatOptions): Chat {
   );
 
   let prevH = logEl.clientHeight;
+  let prevW = logEl.clientWidth;
   new ResizeObserver(() => {
     const h = logEl.clientHeight;
+    const w = logEl.clientWidth;
+    const widthChanged = prevW > 0 && w > 0 && Math.abs(w - prevW) > 1;
+    if (widthChanged) {
+      heights.clear();
+      if (win.virtualized) {
+        for (const [key, el] of mounted) {
+          if (el.isConnected && !el.hidden && el.offsetHeight > 0) heights.set(key, el.offsetHeight);
+        }
+        metrics = computeOffsets(rows, log.items, heights);
+      }
+    }
     if (isFollowing()) pin();
     else if (prevH > 0 && h < prevH) setScrollTop(logEl.scrollTop + (prevH - h));
-    if (win.virtualized && Math.abs(h - prevH) > 40) reconcile();
+    if (win.virtualized && (Math.abs(h - prevH) > 40 || widthChanged)) reconcile();
     prevH = h;
+    prevW = w;
   }).observe(logEl);
   logEl.addEventListener("load", () => pin(), true);
   jump.addEventListener("click", () => follow(true));

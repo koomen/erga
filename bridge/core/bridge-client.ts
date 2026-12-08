@@ -2,6 +2,10 @@
 // Keeps one persistent connection per connected standalone agent, reconnects
 // with backoff, replays document bindings with `reconnect: true`, streams
 // chat-native LogEvents, and dispatches incoming prompt/reset/answer/update frames.
+//
+// Trap: keep mid-turn `event`/`turn_done` frames buffered across transient disconnects and
+// flush `{ t: "busy", busy: true }` + queued frames only after `hello` and `bind` on open;
+// clear the queue on `reset`/`unbind` so frames from a previous thread never leak into a new one.
 
 import type { LogEvent } from "../../contracts/http/agent-log.ts";
 import { parseToBridge, type FromBridge, type ToBridge } from "../../contracts/bridge/protocol.ts";
@@ -9,6 +13,30 @@ import { PING, PONG } from "../../contracts/room/socket.ts";
 import { BRIDGE_VERSION } from "./updater.ts";
 
 const PING_MS = 15_000;
+const MAX_QUEUED_FRAMES = 512;
+
+export type OutboundBridgeFrame = Extract<FromBridge, { type: "event" | "turn_done" }>;
+
+/** Appends one outbound event/turn_done frame to a bounded reconnect queue, coalescing adjacent text/thinking deltas. */
+export function enqueueBridgeFrame(
+  queue: readonly OutboundBridgeFrame[],
+  frame: OutboundBridgeFrame,
+  max = MAX_QUEUED_FRAMES
+): OutboundBridgeFrame[] {
+  if (frame.type == "event" && (frame.ev.t == "text" || frame.ev.t == "thinking")) {
+    const last = queue.at(-1);
+    if (last?.type == "event" && last.doc == frame.doc && last.ev.t == frame.ev.t) {
+      const merged: OutboundBridgeFrame = {
+        type: "event",
+        doc: last.doc,
+        ev: { ...last.ev, delta: last.ev.delta + frame.ev.delta },
+      };
+      return [...queue.slice(0, -1), merged];
+    }
+  }
+  const next = [...queue, frame];
+  return next.length > max ? next.slice(next.length - max) : next;
+}
 
 export interface BridgeBinding {
   label?: string;
@@ -46,6 +74,12 @@ export class ErgaBridgeClient {
   private closed = false;
   /** Active document bindings replayed automatically on every reconnect. */
   private bindings = new Map<string, BridgeBinding>();
+  /** Outbound event/turn_done frames buffered across transient disconnects and flushed after hello + bind. */
+  private queued: OutboundBridgeFrame[] = [];
+  /** Docs currently in an active turn (by `doc ?? ""`), used to restore server busy state after a mid-turn drop. */
+  private busyDocs = new Set<string>();
+  /** Docs that were busy when the socket dropped and need `{ t: "busy", busy: true }` replayed on reconnect. */
+  private reconnectBusyDocs = new Set<string>();
 
   constructor(private readonly opts: BridgeClientOptions) {}
 
@@ -82,16 +116,68 @@ export class ErgaBridgeClient {
   }
 
   unbind(doc: string): void {
+    this.clearQueued(doc);
     this.bindings.delete(doc);
     this.send({ type: "unbind", doc });
   }
 
+  /** Drops buffered events and busy tracking for `doc` (used on reset/unbind so old frames never cross into a new thread). */
+  clearQueued(doc: string | null): void {
+    const key = doc ?? "";
+    this.busyDocs.delete(key);
+    this.reconnectBusyDocs.delete(key);
+    this.queued = this.queued.filter((f) => (f.doc ?? "") != key);
+  }
+
   sendEvent(doc: string | null, ev: LogEvent): boolean {
-    return this.send({ type: "event", doc, ev });
+    if (this.closed || !this.hasConnected) return false;
+    const key = doc ?? "";
+    const wasBusy = this.busyDocs.has(key);
+    if (ev.t == "busy") {
+      if (ev.busy) this.busyDocs.add(key);
+      else this.busyDocs.delete(key);
+    }
+    return this.sendOrQueue({ type: "event", doc, ev }, wasBusy);
   }
 
   turnDone(doc: string | null): boolean {
-    return this.send({ type: "turn_done", doc });
+    if (this.closed || !this.hasConnected) return false;
+    const key = doc ?? "";
+    const wasBusy = this.busyDocs.has(key);
+    this.busyDocs.delete(key);
+    return this.sendOrQueue({ type: "turn_done", doc }, wasBusy);
+  }
+
+  private sendOrQueue(msg: OutboundBridgeFrame, wasBusy: boolean): boolean {
+    if (this.ws?.readyState == WebSocket.OPEN && this.queued.length == 0 && this.reconnectBusyDocs.size == 0) {
+      if (this.send(msg)) return true;
+      if (wasBusy) this.reconnectBusyDocs.add(msg.doc ?? "");
+      for (const k of this.busyDocs) this.reconnectBusyDocs.add(k);
+    }
+    this.queued = enqueueBridgeFrame(this.queued, msg);
+    return true;
+  }
+
+  private flushQueued(reconnect: boolean): void {
+    const out: OutboundBridgeFrame[] = [];
+    if (reconnect && this.reconnectBusyDocs.size) {
+      for (const key of this.reconnectBusyDocs) {
+        const doc = key || null;
+        const firstForDoc = this.queued.find((f) => (f.doc ?? "") == key);
+        if (!(firstForDoc?.type == "event" && firstForDoc.ev.t == "busy" && firstForDoc.ev.busy)) {
+          out.push({ type: "event", doc, ev: { t: "busy", busy: true } });
+        }
+      }
+    }
+    this.reconnectBusyDocs.clear();
+    out.push(...this.queued);
+    this.queued = [];
+    for (let i = 0; i < out.length; i++) {
+      if (!this.send(out[i])) {
+        this.queued = out.slice(i);
+        break;
+      }
+    }
   }
 
   send(msg: FromBridge): boolean {
@@ -106,6 +192,9 @@ export class ErgaBridgeClient {
 
   stop(): void {
     this.closed = true;
+    this.queued = [];
+    this.busyDocs.clear();
+    this.reconnectBusyDocs.clear();
     if (this.pinger) {
       clearInterval(this.pinger);
       this.pinger = null;
@@ -169,6 +258,7 @@ export class ErgaBridgeClient {
         for (const [doc, info] of this.bindings) {
           this.send({ type: "bind", doc, ...info, ...(reconnect ? { reconnect: true } : {}) });
         }
+        this.flushQueued(reconnect);
         if (this.pinger) clearInterval(this.pinger);
         this.pinger = setInterval(() => {
           try {
@@ -204,7 +294,12 @@ export class ErgaBridgeClient {
             clearInterval(this.pinger);
             this.pinger = null;
           }
-          if (opened) this.opts.onStatus?.(false);
+          if (opened) {
+            if (!this.closed) {
+              for (const k of this.busyDocs) this.reconnectBusyDocs.add(k);
+            }
+            this.opts.onStatus?.(false);
+          }
         }
         if (!settled) {
           if (this.closed) finish(resolve);

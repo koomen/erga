@@ -49,8 +49,18 @@ const RawBridgeOpSchema = Schema.Union([
     onlyDoc: NullableDoc,
     reconnect: Schema.Boolean,
     attached: Schema.Boolean,
+    sessionId: Schema.optionalKey(Schema.NullOr(Schema.Literals(["s1", "s2"]))),
+    threadId: Schema.optionalKey(Schema.NullOr(Schema.Literals(["th1", "th2"]))),
   }),
-  Schema.Struct({ on: Schema.Literal("bind"), id: BridgeId, doc: DocId, reconnect: Schema.Boolean, customLabel: Schema.Boolean }),
+  Schema.Struct({
+    on: Schema.Literal("bind"),
+    id: BridgeId,
+    doc: DocId,
+    reconnect: Schema.Boolean,
+    customLabel: Schema.Boolean,
+    sessionId: Schema.optionalKey(Schema.NullOr(Schema.Literals(["s1", "s2"]))),
+    threadId: Schema.optionalKey(Schema.NullOr(Schema.Literals(["th1", "th2"]))),
+  }),
   Schema.Struct({ on: Schema.Literal("unbind"), id: BridgeId, doc: DocId }),
   Schema.Struct({ on: Schema.Literal("reset"), id: BridgeId, doc: NullableDoc }),
   Schema.Struct({ on: Schema.Literal("disconnect"), id: BridgeId }),
@@ -75,7 +85,8 @@ function toBridgeEvent(op: RawBridgeOp, idx: number): BridgeEvent {
           grantId: `g-${op.id}`,
           onlyDoc: op.onlyDoc,
           doc: op.doc,
-          sessionId: idx === 0 && op.attached ? `sess-${idx}` : null,
+          sessionId: op.sessionId !== undefined ? op.sessionId : idx === 0 && op.attached ? `sess-${idx}` : null,
+          ...(op.threadId !== undefined ? { threadId: op.threadId } : {}),
           cwd: null,
           ...(op.attached ? { attached: true } : {}),
           connectedAt: idx + 1,
@@ -87,6 +98,8 @@ function toBridgeEvent(op: RawBridgeOp, idx: number): BridgeEvent {
         id: op.id,
         doc: op.doc,
         fallbackThreadId: `tb-${idx}`,
+        ...(op.sessionId !== undefined ? { sessionId: op.sessionId } : {}),
+        ...(op.threadId !== undefined ? { threadId: op.threadId } : {}),
         ...(op.customLabel ? { label: `Label ${op.doc}` } : {}),
         ...(op.reconnect ? { reconnect: true } : {}),
       };
@@ -218,6 +231,15 @@ function driveBridge(
     if (raw.on === "connect" && raw.reconnect && !res.ok && before.dismissed.includes(raw.id)) {
       observe("reach", "dismissed-reconnect-refused");
     }
+    if (raw.on === "bind" && raw.reconnect && res.ok && afterBridge) {
+      const priorTid =
+        beforeBridge?.docThreads[raw.doc] ??
+        (before.disconnected[raw.doc]?.id === raw.id ? before.disconnected[raw.doc]?.threadId : undefined);
+      if (priorTid && (raw.sessionId || raw.threadId)) {
+        observe("reach", "reconnect-preserves-thread");
+        observe("check-reconnect-thread", { preserved: api.threadId(afterBridge, raw.doc) === priorTid });
+      }
+    }
   }
 }
 
@@ -314,9 +336,36 @@ defineOracle<readonly RawBridgeOp[]>({
           { on: "select", doc: "doc2", choice: "sonnet" },
         ],
       },
+      {
+        name: "reset-then-reconnect-preserves-thread",
+        enters: ["disconnected", "reconnect-preserves-thread"],
+        build: () => [
+          { on: "connect", id: "b1", doc: null, onlyDoc: null, reconnect: false, attached: false, sessionId: "s1", threadId: "th1" },
+          { on: "bind", id: "b1", doc: "doc1", reconnect: false, customLabel: false, sessionId: "s1", threadId: "th1" },
+          { on: "bind", id: "b1", doc: "doc2", reconnect: false, customLabel: false, sessionId: "s1", threadId: "th1" },
+          { on: "reset", id: "b1", doc: "doc1" },
+          { on: "reset", id: "b1", doc: "doc2" },
+          // Live socket replacement without prior disconnect preserves docThreads via prev.docThreads.
+          { on: "connect", id: "b1", doc: null, onlyDoc: null, reconnect: true, attached: false, sessionId: "s2", threadId: "th2" },
+          { on: "bind", id: "b1", doc: "doc1", reconnect: true, customLabel: false, sessionId: "s2", threadId: "th2" },
+          { on: "bind", id: "b1", doc: "doc2", reconnect: true, customLabel: false, sessionId: "s2", threadId: "th2" },
+          // Reconnect bound to doc1 then bind doc2 preserves doc2's thread via disconnected[doc2].
+          { on: "disconnect", id: "b1" },
+          { on: "connect", id: "b1", doc: "doc1", onlyDoc: null, reconnect: true, attached: false, sessionId: "s2", threadId: "th2" },
+          { on: "bind", id: "b1", doc: "doc2", reconnect: true, customLabel: false, sessionId: "s2", threadId: "th2" },
+        ],
+      },
     ],
   },
-  states: ["global-to-bind", "unbind-last-doc", "global-reset-null", "disconnected", "dismissed", "dismissed-reconnect-refused"],
+  states: [
+    "global-to-bind",
+    "unbind-last-doc",
+    "global-reset-null",
+    "disconnected",
+    "dismissed",
+    "dismissed-reconnect-refused",
+    "reconnect-preserves-thread",
+  ],
   model: (ops) => {
     const expected: unknown[] = [];
     driveBridge(TOY_BRIDGE_API, ops, (cp, v) => {
@@ -363,6 +412,15 @@ defineOracle<readonly RawBridgeOp[]>({
           return violation("AGENTS-BRIDGE-01", "check-global-reset", "reset(doc:null) mutated unbound doc thread without notify", {
             actual: v,
             expected: { isolatedOrNotified: true },
+          });
+        }
+      }
+      if (o.checkpoint === "check-reconnect-thread") {
+        const v = o.value as { preserved: boolean };
+        if (!v.preserved) {
+          return violation("AGENTS-BRIDGE-01", "check-reconnect-thread", "reconnect bind overwrote prior server thread", {
+            actual: v,
+            expected: { preserved: true },
           });
         }
       }

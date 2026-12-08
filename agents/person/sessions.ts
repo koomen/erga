@@ -700,9 +700,10 @@ export class PersonAgents {
       const lScope = localScopeOf(login, doc, active.id, tid);
       this.localLogs.set(lScope, emptyLog());
       this.chats.clear(lScope);
-      const res = bridgeStep(bState, { on: "reset", id: active.id, doc, nextThreadId: crypto.randomUUID() });
+      const nextThreadId = crypto.randomUUID();
+      const res = bridgeStep(bState, { on: "reset", id: active.id, doc, nextThreadId });
       this.setBridgeState(login, res.state);
-      this.sendBridge(login, active.id, { type: "reset", doc });
+      this.sendBridge(login, active.id, { type: "reset", doc, threadId: nextThreadId });
       this.event({ type: "agent", thread: localThreadKey(active.id, tid), ev: { t: "reset" } }, login, scopeOf(login, doc));
       if (res.notify) void this.notifyPanels(login, res.notify);
       return emptyLog();

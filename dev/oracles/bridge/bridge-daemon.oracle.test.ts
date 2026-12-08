@@ -36,7 +36,9 @@ import {
   toyClientBind,
   toyClientDrop,
   toyClientOpen,
+  toyClientSendEvent,
   toyClientStop,
+  toyClientTurnDone,
   toyClientUnbind,
   toyClientUpdateSession,
 } from "./toy.ts";
@@ -53,6 +55,7 @@ const ClientOpSchema = Schema.Union([
     doc: Schema.Literals(["d1", "d2"]),
   }),
   Schema.Struct({ op: Schema.Literal("drop_and_reconnect") }),
+  Schema.Struct({ op: Schema.Literal("mid_turn_drop_and_reconnect"), doc: Schema.Literals(["d1", "d2"]) }),
 ]);
 
 const ClientHistorySchema = Schema.Struct({
@@ -69,6 +72,7 @@ function projectSent(frames: readonly Record<string, unknown>[]) {
     sessionId: f.sessionId ?? null,
     threadId: f.threadId ?? null,
     reconnect: Boolean(f.reconnect),
+    ...(f.type === "event" ? { ev: f.ev } : {}),
   }));
 }
 
@@ -82,7 +86,7 @@ defineOracle({
     authority: "bridge/core/bridge-client.ts",
   },
   arbitrary: Arbitrary.schema(ClientHistorySchema),
-  states: ["bind-reconnect", "update-session-replayed", "unbind"],
+  states: ["bind-reconnect", "update-session-replayed", "unbind", "mid-turn-buffered"],
   histories: {
     fixedSeeds: [0, 1],
     runs: 20,
@@ -94,11 +98,12 @@ defineOracle({
           ops: [
             { op: "bind", doc: "d1", reconnect: true },
             { op: "update_session", sessionId: "s2", threadId: "t2", doc: "d1" },
+            { op: "mid_turn_drop_and_reconnect", doc: "d1" },
             { op: "drop_and_reconnect" },
             { op: "unbind", doc: "d1" },
           ],
         },
-        enters: ["bind-reconnect", "update-session-replayed", "unbind"],
+        enters: ["bind-reconnect", "update-session-replayed", "unbind", "mid-turn-buffered"],
       },
     ],
   },
@@ -144,6 +149,16 @@ defineOracle({
                     hub.last()?.serverClose(1006, "drop");
                     timers.fireAll();
                     await flushTurns(4);
+                  } else if (op.op === "mid_turn_drop_and_reconnect") {
+                    observe("reach", "mid-turn-buffered");
+                    client.sendEvent(op.doc, { t: "busy", busy: true });
+                    hub.last()?.serverClose(1006, "drop");
+                    client.sendEvent(op.doc, { t: "text", delta: "part 1 " });
+                    client.sendEvent(op.doc, { t: "text", delta: "part 2" });
+                    client.sendEvent(op.doc, { t: "busy", busy: false });
+                    client.turnDone(op.doc);
+                    timers.fireAll();
+                    await flushTurns(4);
                   }
                 }
                 observe("sent", projectSent(sentAll));
@@ -181,6 +196,15 @@ defineOracle({
           } else if (op.op === "drop_and_reconnect") {
             toyClientDrop(c);
             toyClientOpen(c);
+          } else if (op.op === "mid_turn_drop_and_reconnect") {
+            observe("reach", "mid-turn-buffered");
+            toyClientSendEvent(c, op.doc, { t: "busy", busy: true });
+            toyClientDrop(c);
+            toyClientSendEvent(c, op.doc, { t: "text", delta: "part 1 " });
+            toyClientSendEvent(c, op.doc, { t: "text", delta: "part 2" });
+            toyClientSendEvent(c, op.doc, { t: "busy", busy: false });
+            toyClientTurnDone(c, op.doc);
+            toyClientOpen(c);
           }
         }
         toyClientStop(c);
@@ -192,9 +216,14 @@ defineOracle({
     let sessionId = "s1";
     let threadId = "t1";
     const bindings = new Map<string, { sessionId: string; threadId: string }>();
-    const out: Array<{ type: string; doc: string | null; sessionId: string | null; threadId: string | null; reconnect: boolean }> = [
-      { type: "hello", doc: null, sessionId, threadId, reconnect: h.initialReconnect },
-    ];
+    const out: Array<{
+      type: string;
+      doc: string | null;
+      sessionId: string | null;
+      threadId: string | null;
+      reconnect: boolean;
+      ev?: unknown;
+    }> = [{ type: "hello", doc: null, sessionId, threadId, reconnect: h.initialReconnect }];
     for (const op of h.ops) {
       if (op.op === "bind") {
         bindings.set(op.doc, { sessionId: "s1", threadId: "t1" });
@@ -211,6 +240,23 @@ defineOracle({
         for (const [doc, info] of bindings) {
           out.push({ type: "bind", doc, sessionId: info.sessionId, threadId: info.threadId, reconnect: true });
         }
+      } else if (op.op === "mid_turn_drop_and_reconnect") {
+        out.push({ type: "event", doc: op.doc, sessionId: null, threadId: null, reconnect: false, ev: { t: "busy", busy: true } });
+        out.push({ type: "hello", doc: null, sessionId, threadId, reconnect: true });
+        for (const [doc, info] of bindings) {
+          out.push({ type: "bind", doc, sessionId: info.sessionId, threadId: info.threadId, reconnect: true });
+        }
+        out.push({ type: "event", doc: op.doc, sessionId: null, threadId: null, reconnect: false, ev: { t: "busy", busy: true } });
+        out.push({
+          type: "event",
+          doc: op.doc,
+          sessionId: null,
+          threadId: null,
+          reconnect: false,
+          ev: { t: "text", delta: "part 1 part 2" },
+        });
+        out.push({ type: "event", doc: op.doc, sessionId: null, threadId: null, reconnect: false, ev: { t: "busy", busy: false } });
+        out.push({ type: "turn_done", doc: op.doc, sessionId: null, threadId: null, reconnect: false });
       }
     }
     return out;
@@ -522,7 +568,7 @@ defineOracle({
                         } else if (scenario === "reset-reconnect-session") {
                           await daemon.connectAgent({ id: "c1", document: `${origin}/ada/notes`, agent: "stub" });
                           const ws1 = bridgeSockets[0]!;
-                          ws1.serverSendText(JSON.stringify({ type: "reset", doc: "doc-1" }));
+                          ws1.serverSendText(JSON.stringify({ type: "reset", doc: "doc-1", threadId: "srv-t2" }));
                           await flushTurns(6);
                           ws1.serverClose(1006, "drop");
                           fireTimers?.();
@@ -535,6 +581,8 @@ defineOracle({
                             newHandleSessionId: stub.handles[1]?.sessionId ?? null,
                             replayedHelloSessionId: hello2?.sessionId ?? null,
                             replayedBindSessionId: bind2?.sessionId ?? null,
+                            replayedHelloThreadId: hello2?.threadId ?? null,
+                            replayedBindThreadId: bind2?.threadId ?? null,
                           });
                         } else {
                           await daemon.connectAgent({ id: "c1", document: `${origin}/ada/notes`, agent: "stub" });
@@ -566,7 +614,13 @@ defineOracle({
       case "reconnect-bind-flag":
         return { helloReconnect: true, bindReconnect: true };
       case "reset-reconnect-session":
-        return { newHandleSessionId: "sess-2", replayedHelloSessionId: "sess-2", replayedBindSessionId: "sess-2" };
+        return {
+          newHandleSessionId: "sess-2",
+          replayedHelloSessionId: "sess-2",
+          replayedBindSessionId: "sess-2",
+          replayedHelloThreadId: "srv-t2",
+          replayedBindThreadId: "srv-t2",
+        };
       case "attached-pane-busy-update":
         return { activeTurnsDuringTurn: 1, restartedMidTurn: false, updateAt: "pending_restart" };
       case "model-frame-forwarded":

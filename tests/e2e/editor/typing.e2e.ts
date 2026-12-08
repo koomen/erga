@@ -638,6 +638,16 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
     .toBe(true);
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
 
+  // Wait for the panel glass to finish expanding over `#agent-log` before sending a pointer wheel at its center.
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const g = document.querySelector(".agent-glass")!.getBoundingClientRect();
+        const l = document.getElementById("agent-log")!.getBoundingClientRect();
+        return g.top <= l.top + 1 && g.bottom >= l.bottom - 1;
+      })
+    )
+    .toBe(true);
   const logBox = (await page.locator("#agent-log").boundingBox())!;
   const beforeScrollUp = await page.evaluate(() => {
     const l = document.getElementById("agent-log")!;
@@ -756,4 +766,42 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
     )
     .toBe(true);
   pushAgent({ t: "busy", busy: false });
+
+  // Phone-sized pane (~499x510): ResizeObserver invalidates stale row heights on width change, and scrolling
+  // all the way up from the bottom reaches Turn 0 cleanly at scrollTop 0 without getting stuck.
+  const prevViewport = page.viewportSize();
+  await page.setViewportSize({ width: 499, height: 510 });
+  try {
+    await expect.poll(() => page.evaluate(() => document.getElementById("agent-log")!.clientWidth)).toBeLessThanOrEqual(499);
+    const phoneBox = (await page.locator("#agent-log").boundingBox())!;
+    await page.mouse.move(phoneBox.x + phoneBox.width / 2, phoneBox.y + phoneBox.height / 2);
+    await page.mouse.wheel(0, -300);
+    const phoneTop = await page.evaluate(async () => {
+      const log = document.getElementById("agent-log")!;
+      let steps = 0;
+      while (log.scrollTop > 0 && steps < 30) {
+        const delta = Math.max(3000, Math.ceil(log.scrollTop / 3));
+        log.dispatchEvent(new WheelEvent("wheel", { deltaY: -delta, bubbles: true }));
+        log.scrollTop = Math.max(0, log.scrollTop - delta);
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        steps++;
+      }
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      const first = log.querySelector<HTMLElement>(".msg-user");
+      return {
+        scrollTop: Math.round(log.scrollTop),
+        firstText: first?.textContent ?? "",
+        firstVisible: !!first && first.getBoundingClientRect().top >= log.getBoundingClientRect().top - 2,
+        children: log.children.length,
+        hasTopSpacer: !!log.querySelector(".msg-spacer[data-side='top']"),
+      };
+    });
+    expect(phoneTop.scrollTop, "phone-sized long thread scrolls cleanly to scrollTop 0").toBe(0);
+    expect(phoneTop.firstText, "Turn 0 is rendered at the top of the phone-sized thread").toContain("Turn 0: check module 0.");
+    expect(phoneTop.firstVisible, "Turn 0 is visible inside the scroll viewport").toBe(true);
+    expect(phoneTop.hasTopSpacer, "no top spacer remains at scrollTop 0").toBe(false);
+    expect(phoneTop.children, "phone-sized pane keeps DOM virtualized").toBeLessThanOrEqual(80);
+  } finally {
+    if (prevViewport) await page.setViewportSize(prevViewport);
+  }
 });

@@ -6,6 +6,11 @@
 // embedded agent's, and stay selected (never auto-switching) when disconnected.
 // The person can disconnect one from the page (`dismiss`): it leaves the list, and
 // its bridge, which is told to end the session and forget it, is not let back in.
+//
+// Trap: on `reconnect: true`, preserve the server's prior `docThreads[d]` / disconnected
+// `threadId` before `incomingThreadId` or `sessionId`. A server `reset` rotates the threadId
+// independently of an older bridge's cached sessionId, so preferring incoming IDs on reconnect
+// wipes the active conversation into an empty thread.
 
 import {
   bridgeIdOf,
@@ -244,17 +249,17 @@ export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResul
       const prevGlobalDisc = prevDiscFor("*") ?? prevDiscFor("");
       const docs = doc ? [doc] : rest.onlyDoc ? [rest.onlyDoc] : [];
       const threadId =
-        rest.sessionId ||
-        incomingThreadId ||
         (ev.reconnect ? (prev?.threadId ?? prevGlobalDisc?.threadId) : undefined) ||
+        incomingThreadId ||
+        rest.sessionId ||
         ev.fallbackThreadId;
       const docThreads: Record<string, string> = ev.reconnect && prev ? { ...prev.docThreads } : {};
       for (const d of docs) {
         const k = threadKey(d);
         docThreads[d] =
-          rest.sessionId ||
-          incomingThreadId ||
           (ev.reconnect ? ((prev ? own(prev.docThreads, d) : undefined) ?? prevDiscFor(k)?.threadId) : undefined) ||
+          incomingThreadId ||
+          rest.sessionId ||
           threadId;
       }
       const bridge: ConnectedBridge = {
@@ -302,9 +307,9 @@ export function bridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepResul
       const docs = target.docs.includes(ev.doc) ? target.docs : [...target.docs, ev.doc];
       const docLabels = ev.label ? { ...target.docLabels, [ev.doc]: ev.label } : target.docLabels;
       const nextThread =
-        ev.sessionId ||
-        ev.threadId ||
         (ev.reconnect ? (own(target.docThreads, ev.doc) ?? prevDisc?.threadId) : undefined) ||
+        ev.threadId ||
+        ev.sessionId ||
         ev.fallbackThreadId;
       const docThreads = { ...target.docThreads, [ev.doc]: nextThread };
       const wasGlobal = target.global;

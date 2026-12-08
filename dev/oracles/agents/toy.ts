@@ -326,12 +326,12 @@ export function toyBridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepRe
       const prevGlobalDisc = prevDiscFor("*") ?? prevDiscFor("");
       const docs = doc ? [doc] : rest.onlyDoc ? [rest.onlyDoc] : [];
       const threadId =
-        rest.sessionId || incomingTid || (ev.reconnect ? (prev?.threadId ?? prevGlobalDisc?.threadId) : undefined) || ev.fallbackThreadId;
+        (ev.reconnect ? (prev?.threadId ?? prevGlobalDisc?.threadId) : undefined) || incomingTid || rest.sessionId || ev.fallbackThreadId;
       const docThreads: Record<string, string> = ev.reconnect && prev ? { ...prev.docThreads } : {};
       for (const d of docs) {
         const k = toyKey(d);
         docThreads[d] =
-          rest.sessionId || incomingTid || (ev.reconnect ? (prev?.docThreads[d] ?? prevDiscFor(k)?.threadId) : undefined) || threadId;
+          (ev.reconnect ? (prev?.docThreads[d] ?? prevDiscFor(k)?.threadId) : undefined) || incomingTid || rest.sessionId || threadId;
       }
       const bridge: ConnectedBridge = { ...rest, global: docs.length === 0, docs, docLabels: prev?.docLabels ?? {}, docThreads, threadId };
       const bridges = [...state.bridges.filter((b) => b.id !== bridge.id), bridge];
@@ -365,9 +365,9 @@ export function toyBridgeStep(state: BridgeState, ev: BridgeEvent): BridgeStepRe
       const docs = target.docs.includes(ev.doc) ? target.docs : [...target.docs, ev.doc];
       const docLabels = ev.label ? { ...target.docLabels, [ev.doc]: ev.label } : target.docLabels;
       const nextThread =
-        ev.sessionId ||
-        ev.threadId ||
         (ev.reconnect ? (target.docThreads[ev.doc] ?? prevDisc?.threadId) : undefined) ||
+        ev.threadId ||
+        ev.sessionId ||
         ev.fallbackThreadId;
       const docThreads = { ...target.docThreads, [ev.doc]: nextThread };
       const wasGlobal = target.global;

@@ -211,7 +211,8 @@ defineOracle({
           ...base,
           toFrames: [
             { kind: "to_prompt", doc: "d1", docAddress: "d1", text: "hello", context: null, withFiles: true, id: "v1" },
-            { kind: "to_reset", doc: null },
+            { kind: "to_reset", doc: null, threadId: undefined },
+            { kind: "to_reset", doc: "d1", threadId: "v1" },
             { kind: "to_answer", doc: "d1", id: "call-1", approve: true, choice: "ch-1" },
             { kind: "to_model", doc: null, model: "opus" },
             { kind: "to_disconnect" },

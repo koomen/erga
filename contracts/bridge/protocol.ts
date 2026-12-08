@@ -104,7 +104,7 @@ const ToBridge = Schema.Union([
     files: opt(Schema.Array(objectAs<Attachment>())),
     id: opt(Str),
   }),
-  Struct({ type: Literal("reset"), doc }),
+  Struct({ type: Literal("reset"), doc, threadId: opt(Str) }),
   Struct({ type: Literal("answer"), doc, id: Str, approve: Bool, choice: opt(Str) }),
   Struct({ type: Literal("model"), doc, model: Str }),
   Struct({ type: Literal("disconnect") }),

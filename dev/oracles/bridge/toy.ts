@@ -7,7 +7,8 @@
 
 import { createHash } from "node:crypto";
 import type { WaiterEffect, WaiterEvent, WaiterState } from "../../../bridge/attach/driver.ts";
-import type { BridgeBinding } from "../../../bridge/core/bridge-client.ts";
+import type { BridgeBinding, OutboundBridgeFrame } from "../../../bridge/core/bridge-client.ts";
+import type { LogEvent } from "../../../contracts/http/agent-log.ts";
 import type { UpdateEffect, UpdateEvent, UpdateState } from "../../../bridge/core/updater.ts";
 import type { AcpTurnEffect, AcpTurnEvent } from "../../../bridge/drivers/turn.ts";
 import type { FromBridge, ToBridge } from "../../../contracts/bridge/protocol.ts";
@@ -58,7 +59,7 @@ const FROM_SPECS: Readonly<Record<string, Spec>> = {
 
 const TO_SPECS: Readonly<Record<string, Spec>> = {
   prompt: { req: { doc: isDoc, text: isStr, context: isDoc }, opt: { docAddress: isDoc, files: isObjArr, id: isStr } },
-  reset: { req: { doc: isDoc } },
+  reset: { req: { doc: isDoc }, opt: { threadId: isStr } },
   answer: { req: { doc: isDoc, id: isStr, approve: isBool }, opt: { choice: isStr } },
   model: { req: { doc: isDoc, model: isStr } },
   disconnect: {},
@@ -245,6 +246,9 @@ export interface ToyBridgeClientState {
   hasConnected: boolean;
   closed: boolean;
   readonly bindings: Map<string, BridgeBinding>;
+  queued: OutboundBridgeFrame[];
+  readonly busyDocs: Set<string>;
+  readonly reconnectBusyDocs: Set<string>;
   readonly sent: FromBridge[];
 }
 
@@ -269,6 +273,9 @@ export function createToyBridgeClient(opts: {
     hasConnected: false,
     closed: false,
     bindings: new Map(),
+    queued: [],
+    busyDocs: new Set(),
+    reconnectBusyDocs: new Set(),
     sent: [],
   };
 }
@@ -291,6 +298,18 @@ export function toyClientOpen(c: ToyBridgeClientState): void {
   for (const [doc, info] of c.bindings) {
     c.sent.push({ type: "bind", doc, ...info, ...(reconnect ? { reconnect: true } : {}) });
   }
+  if (reconnect && c.reconnectBusyDocs.size) {
+    for (const key of c.reconnectBusyDocs) {
+      const doc = key || null;
+      const first = c.queued.find((f) => (f.doc ?? "") === key);
+      if (!(first?.type === "event" && first.ev.t === "busy" && first.ev.busy)) {
+        c.sent.push({ type: "event", doc, ev: { t: "busy", busy: true } });
+      }
+    }
+  }
+  c.reconnectBusyDocs.clear();
+  for (const f of c.queued) c.sent.push(f);
+  c.queued = [];
 }
 
 export function toyClientBind(c: ToyBridgeClientState, doc: string, info: BridgeBinding, reconnect = false): void {
@@ -298,7 +317,43 @@ export function toyClientBind(c: ToyBridgeClientState, doc: string, info: Bridge
   if (c.connected) c.sent.push({ type: "bind", doc, ...info, ...(reconnect ? { reconnect: true } : {}) });
 }
 
+export function toyClientClearQueued(c: ToyBridgeClientState, doc: string | null): void {
+  const key = doc ?? "";
+  c.busyDocs.delete(key);
+  c.reconnectBusyDocs.delete(key);
+  c.queued = c.queued.filter((f) => (f.doc ?? "") !== key);
+}
+
+export function toyClientSendEvent(c: ToyBridgeClientState, doc: string | null, ev: LogEvent): void {
+  if (c.closed || !c.hasConnected) return;
+  const key = doc ?? "";
+  if (ev.t === "busy") {
+    if (ev.busy) c.busyDocs.add(key);
+    else c.busyDocs.delete(key);
+  }
+  const frame: OutboundBridgeFrame = { type: "event", doc, ev };
+  if (c.connected && c.queued.length === 0 && c.reconnectBusyDocs.size === 0) {
+    c.sent.push(frame);
+    return;
+  }
+  const last = c.queued.at(-1);
+  if ((ev.t === "text" || ev.t === "thinking") && last?.type === "event" && last.doc === doc && last.ev.t === ev.t) {
+    c.queued = [...c.queued.slice(0, -1), { type: "event", doc, ev: { ...last.ev, delta: last.ev.delta + ev.delta } }];
+    return;
+  }
+  c.queued = [...c.queued, frame];
+}
+
+export function toyClientTurnDone(c: ToyBridgeClientState, doc: string | null): void {
+  if (c.closed || !c.hasConnected) return;
+  c.busyDocs.delete(doc ?? "");
+  const frame: OutboundBridgeFrame = { type: "turn_done", doc };
+  if (c.connected && c.queued.length === 0 && c.reconnectBusyDocs.size === 0) c.sent.push(frame);
+  else c.queued = [...c.queued, frame];
+}
+
 export function toyClientUnbind(c: ToyBridgeClientState, doc: string): void {
+  toyClientClearQueued(c, doc);
   c.bindings.delete(doc);
   if (c.connected) c.sent.push({ type: "unbind", doc });
 }
@@ -323,9 +378,13 @@ export function toyClientUpdateSession(
 
 export function toyClientDrop(c: ToyBridgeClientState): void {
   c.connected = false;
+  if (!c.closed) for (const k of c.busyDocs) c.reconnectBusyDocs.add(k);
 }
 
 export function toyClientStop(c: ToyBridgeClientState): void {
   c.closed = true;
   c.connected = false;
+  c.queued = [];
+  c.busyDocs.clear();
+  c.reconnectBusyDocs.clear();
 }

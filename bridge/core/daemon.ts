@@ -848,9 +848,10 @@ export class ErgaDaemon {
     if (msg.type == "reset") {
       this.event("reset", conn);
       if (!conn.docId) conn.activeDocId = msg.doc;
+      conn.client.clearQueued(conn.docId ?? msg.doc);
       if (conn.attached || !conn.driver) {
         // Attached live sessions keep their running terminal alive; only rotate the pane's threadId.
-        conn.threadId = crypto.randomUUID();
+        conn.threadId = msg.threadId || crypto.randomUUID();
         conn.client.updateSession({ threadId: conn.threadId }, conn.docId);
         this.persistBindings();
         return;
@@ -873,7 +874,7 @@ export class ErgaDaemon {
         mcpServers,
       });
       conn.handle = fresh;
-      conn.threadId = fresh.sessionId || crypto.randomUUID();
+      conn.threadId = msg.threadId || fresh.sessionId || crypto.randomUUID();
       conn.client.updateSession({ sessionId: fresh.sessionId, threadId: conn.threadId, model: fresh.model }, conn.docId);
       this.wireHandle(conn);
       this.persistBindings();
