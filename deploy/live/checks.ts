@@ -27,6 +27,7 @@ import { type AwsEntry, entryOf, ergaDir, isAws, readConfig } from "../cli/confi
 import { ROOT } from "../root.ts";
 import { attachSelf } from "./attach.ts";
 import { checkAwsEdgeRefusal, checkAwsPrivateAgent, checkAwsSsmHealth } from "./aws.ts";
+import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
 import { type Live, loadLive, PEOPLE, type Person, refusal } from "./setup.ts";
 
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
@@ -37,6 +38,8 @@ export const CHECKS = [
   "cold-link",
   "frames",
   "two-tabs",
+  "edit-comments",
+  "offline",
   "removal",
   "settings",
   "approval-words",
@@ -189,7 +192,7 @@ async function tool<T = Record<string, unknown>>(run: Run, page: Page, name: str
   return body.result as T;
 }
 
-/** A document of `page`'s person, with a page that links another, a stylesheet and a PDF: its address and id. */
+/** A document of `page`'s person, with an editable paragraph, an image, a stylesheet, a linked page and a PDF: its address and id. */
 async function newDoc(run: Run, page: Page, what: string): Promise<{ address: string; id: string; marker: string }> {
   const marker = `Live check ${what} ${run.stamp}`;
   const pdf =
@@ -197,9 +200,10 @@ async function newDoc(run: Run, page: Page, what: string): Promise<{ address: st
   const made = await tool<{ id: string; address: string }>(run, page, "create_document", {
     title: marker,
     files: {
-      "index.html": `<!doctype html><link rel="stylesheet" href="style.css"><h1>${marker}</h1><p><a id="next" href="other.html">Other page</a> <a id="pdf" href="file.pdf">PDF</a></p>`,
+      "index.html": `<!doctype html><link rel="stylesheet" href="style.css"><h1>${marker}</h1><p id="body">Ready to edit.</p><p><img id="img" src="dot.svg" width="24" height="24" alt="dot"> <a id="next" href="other.html">Other page</a> <a id="pdf" href="file.pdf">PDF</a></p>`,
       "other.html": `<!doctype html><h1>Other ${marker}</h1>`,
       "style.css": "h1 { color: teal }",
+      "dot.svg": `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="teal"/></svg>`,
       "file.pdf": pdf,
     },
   });
@@ -333,66 +337,112 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
     }
   });
 
-  await check("frames", "A document's frame: a link's address, that address in a new profile, and a PDF", async () => {
+  await check("frames", "A document's frame: a link's address, that address in a new profile, images, and a PDF", async () => {
     const d = await adaDoc();
     const page = await ada.newPage();
     await gotoPage(page, run.origin + d.address);
     const opened = await frameOpens(run, name, page, d.marker);
-    // (WebKit, members only: the gate's page, and no document, in the frame: frameOpens's pass, and all there is.)
+    // (WebKit, members only, legacy mode: the gate's page, and no document, in the frame: frameOpens's pass, and all there is.)
     const frame = opened.ok === true ? await docFrame(page, d.marker, 2000) : null;
     if (!frame) return opened;
+    const isPf = (await page.locator('meta[name="erga-parent-fetch"]').count()) > 0;
+    const frameOrigin = new URL(frame.url()).origin;
     // What a person copies from a link (its href, as the browser resolves it): the page's own address, with no pass.
     const href = await frame.$eval("#next", (a) => (a as HTMLAnchorElement).href);
     const pdfHref = await frame.$eval("#pdf", (a) => (a as HTMLAnchorElement).href);
     if (/\/t\/|erga-pass/.test(href)) return fail(`the link's address carries a pass: ${href}`);
-    // Verify subresource file (style.css) actually loaded inside the frame, and check frame-origin cookies.
-    const frameOrigin = new URL(href).origin;
     const crossSite = new URL(href).host != new URL(run.origin).host;
     const frameCookies = await ada.cookies(frameOrigin);
-    const parentFetchActive = await frame
-      .evaluate(() => !!navigator.serviceWorker?.controller?.scriptURL.endsWith("/erga-sw.js"))
-      .catch(() => false);
-    const h1Color = await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => "");
-    const css = frameCssResult({ browser: name, parentFetch: parentFetchActive, crossSite, h1Color });
+    if (isPf) {
+      const frameSrc = (await page.getAttribute("#frame", "src")) ?? "";
+      if (/erga-pass/.test(frameSrc)) return fail(`#frame src carries a pass: ${maskUrl(frameSrc)}`);
+      const docCookie = await frame.evaluate(() => document.cookie).catch(() => "");
+      if (frameCookies.length || docCookie)
+        return fail(`parent-fetch frame holds cookies: ${frameCookies.map((c) => c.name).join(",") || docCookie}`);
+    }
+    const cookieNote = `${frameCookies.length} frame cookie${frameCookies.length == 1 ? "" : "s"}${isPf ? " (parent-fetch)" : ""}`;
+    const noCookie = !isPf && name == "webkit" && crossSite;
+    const h1Color =
+      (await until(() => frame.$eval("h1", (el) => getComputedStyle(el).color).then((c) => (c == "rgb(0, 128, 128)" ? c : null)), 5000)) ??
+      (await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => ""));
+    const css = frameCssResult({ browser: name, parentFetch: isPf, crossSite, h1Color });
     if (!css.ok) return fail(css.error);
-    if (parentFetchActive && frameOrigin != run.origin && frameCookies.length > 0)
-      return fail(
-        `parent-fetch frame set ${frameCookies.length} cookie(s) on ${frameOrigin}: ${frameCookies.map((c) => c.name).join(", ")}`
+    if (!noCookie) {
+      const imgOk = await until(
+        () =>
+          frame.evaluate(() => {
+            const img = document.getElementById("img") as HTMLImageElement | null;
+            return img?.complete && (img?.naturalWidth ?? 0) > 0 ? img.naturalWidth : null;
+          }),
+        WAIT
       );
-    const cookieNote = `${frameCookies.length} frame cookie${frameCookies.length == 1 ? "" : "s"}${parentFetchActive ? " (parent-fetch)" : ""}`;
-    // The PDF: a click on its link in the frame loads it there; and at the document's own address, it is inline.
-    // (Playwright's WebKit keeps no cookie that a frame on another site sets: the frame's next request has none, so
-    // the click is not checked there. The top of this file says so; a real Safari keeps it.)
-    const noCookie = name == "webkit" && !parentFetchActive && crossSite;
-    const inFrame = noCookie
-      ? null
-      : await Promise.all([page.waitForResponse((r) => r.url() == pdfHref, { timeout: WAIT }), frame.click("#pdf")]).then(async ([r]) => ({
-          status: r.status(),
-          type: (await r.allHeaders())["content-type"] ?? "",
-        }));
+      if (!imgOk) return fail("image dot.svg failed to load in frame");
+    }
+    // The PDF: under parent-fetch, verify Range 206 + full 200 application/pdf through the frame's SW; in legacy mode,
+    // click the link in the frame. Always verify inline serving at the document's app address.
+    const inFrame = isPf
+      ? await frame.evaluate(async (u: string) => {
+          const r206 = await fetch(u, { headers: { Range: "bytes=0-15" } });
+          const b206 = await r206.text();
+          const r200 = await fetch(u);
+          const b200 = await r200.text();
+          return {
+            status: r200.status,
+            type: r200.headers.get("content-type") ?? "",
+            ok200: b200.startsWith("%PDF-1.1"),
+            rangeStatus: r206.status,
+            rangeHeader: r206.headers.get("content-range") ?? "",
+            ok206: b206.startsWith("%PDF-1.1"),
+          };
+        }, pdfHref)
+      : noCookie
+        ? null
+        : await Promise.all([page.waitForResponse((r) => r.url() == pdfHref, { timeout: WAIT }), frame.click("#pdf")]).then(
+            async ([r]) => ({
+              status: r.status(),
+              type: (await r.allHeaders())["content-type"] ?? "",
+              ok200: true,
+              rangeStatus: 206,
+              rangeHeader: "n/a",
+              ok206: true,
+            })
+          );
     const own = await ada.request.get(`${run.origin}${d.address}/file.pdf`, { headers: { "Sec-Fetch-Dest": "iframe" } });
     const h = own.headers();
-    if (inFrame && (inFrame.status != 200 || !inFrame.type.includes("application/pdf")))
-      return fail(`the PDF's link in the frame answers ${JSON.stringify(inFrame)}`);
+    if (
+      inFrame &&
+      (inFrame.status != 200 ||
+        !inFrame.type.includes("application/pdf") ||
+        !inFrame.ok200 ||
+        inFrame.rangeStatus != 206 ||
+        !inFrame.rangeHeader ||
+        !inFrame.ok206)
+    )
+      return fail(`the PDF in the frame answers ${JSON.stringify(inFrame)}`);
     if (
       own.status() != 200 ||
       !/inline/.test(h["content-disposition"] ?? "") ||
       !/default-src 'none'; frame-ancestors 'self'/.test(h["content-security-policy"] ?? "")
     )
       return fail(`${d.address}/file.pdf answers ${own.status()} ${h["content-disposition"]} / ${h["content-security-policy"]}`);
-    // The copied address, in a new profile: it asks for a sign-in, and shows nothing of the document.
+    // The copied address, in a new profile: shows nothing of the document and leads to sign-in.
     const context = await fresh();
     try {
       const other = await context.newPage();
       await gotoPage(other, href);
       const said = await other.innerText("body").catch(() => "");
       if (said.includes(d.marker)) return fail(`a new profile sees the document at ${href}`);
+      if (isPf) {
+        if (!said.includes("Open this document in Erga"))
+          return fail(`a new profile at ${href} did not show loader redirect: ${said.slice(0, 140)}`);
+        await other.click("#pf a");
+      }
       if (!(await until(() => asksSignIn(run, other), 5000)))
         return fail(`a new profile at ${href} ends at ${other.url()}: ${said.slice(0, 120)}`);
       const plain = await fetch(href, { redirect: "manual" });
       if (plain.status == 200) return fail(`a request with no cookie gets ${href}`);
       return pass(
-        `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, ${css.note}), asks a new profile to sign in (a bare request: ${plain.status}); the PDF ${noCookie ? "is not clicked in the frame (Playwright's WebKit keeps no frame's cookie)" : "opens in the frame"}, and inline at the document's address`
+        `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, ${css.note}${noCookie ? "" : ", image ok"}${isPf ? ", PDF 206+200" : ""}), asks a new profile to sign in (a bare request: ${plain.status}); the PDF ${noCookie ? "is not clicked in the frame (Playwright's WebKit keeps no frame's cookie)" : "opens in the frame"}, and inline at the document's address`
       );
     } finally {
       await context.close();
@@ -420,10 +470,11 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
   await ada.close();
 }
 
-/** Whether the document opens in `page`'s frame; in a browser that keeps no frame's cookie, the gate's page for it. */
+/** Whether the document opens in `page`'s frame; in legacy mode on a browser that keeps no frame's cookie, the gate's page for it. */
 async function frameOpens(run: Run, name: string, page: Page, marker: string): Promise<Ok> {
-  if (await docFrame(page, marker)) return pass();
-  const unsupported = run.l.mode == "members" && name == "webkit";
+  const isPf = (await page.locator('meta[name="erga-parent-fetch"]').count()) > 0;
+  if (await docFrame(page, marker)) return pass(isPf ? "parent-fetch" : "");
+  const unsupported = !isPf && run.l.mode == "members" && name == "webkit";
   const says = await Promise.all(page.frames().map((f) => f.innerText("body").catch(() => "")));
   if (unsupported && says.some((s) => s.includes("This browser can't open documents on this server")))
     return pass("WebKit gets the gate's page for a browser that keeps no frame's cookie (verify's journeys)");
@@ -455,6 +506,31 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
     for (const p of ["bob", "cy"] as const)
       await tool(run, adaPage, "set_user", { action: "add", provider: "sso", handle: PEOPLE[p].email, role: "write" }).catch(() => null);
   }
+
+  const frameDeps: FrameCheckDeps = {
+    origin: run.origin,
+    stamp: run.stamp,
+    waitMs: WAIT,
+    ada,
+    adaPage,
+    fresh,
+    signIn: (ctx, who, next) => signIn(run, ctx, who, next),
+    newDoc: (what) => newDoc(run, adaPage, what),
+    tool: (name, args) => tool(run, adaPage, name, args),
+    gotoPage,
+    docFrame,
+    frameOpens: (p, m) => frameOpens(run, "chromium", p, m),
+    describeFrames,
+    until,
+  };
+
+  await check(
+    "edit-comments",
+    "Editing and comments: real typing saves across reload, a comment adds and resolves, with no edit key under parent-fetch",
+    () => checkEditComments(frameDeps)
+  );
+
+  await check("offline", "Offline reload: a document's frame shows its last copy with no network", () => checkOffline(frameDeps));
 
   await check(
     "removal",

@@ -63,9 +63,12 @@ export default function offlineWorker(pages = false, crossSite = false): void {
     // Erga's public shared libraries (/erga/*) need no pass cookie and can always be cached by the SW.
     if (same && u.pathname.startsWith("/erga/")) return "file";
     // Parent-fetch document files fetched by the app-origin viewer shell (/d/<id>/files/*): cache on the app origin,
-    // separating wrapped HTML pages (X-Erga-Page: 1 -> keptAddress) from raw file reads.
-    if (!pages && same && r.headers.get(PF_HEADER) == "1" && /^\/d\/[^/]+\/files\//.test(u.pathname))
+    // separating wrapped HTML pages (X-Erga-Page: 1 -> keptAddress) from raw file reads. Requests without
+    // X-Erga-Parent-Fetch: 1 never read or write this cache.
+    if (!pages && same && /^\/d\/[^/]+\/files\//.test(u.pathname)) {
+      if (r.headers.get(PF_HEADER) != "1") return null;
       return r.headers.get(PAGE_HEADER) == "1" ? "pf-page" : "file";
+    }
     if (r.mode == "navigate") {
       if (pages ? r.destination == "document" : r.destination != "document") return null;
       // On a pages origin: an online frame navigation without erga-offline bypasses the SW so the browser sends

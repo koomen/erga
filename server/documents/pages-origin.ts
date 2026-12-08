@@ -562,7 +562,7 @@ async function pageFile(
   );
 }
 
-const PF_VARY = "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie";
+const PF_VARY = "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie, Authorization, Sec-Fetch-Site, Sec-Fetch-Dest, Service-Worker";
 
 /**
  * App-origin file endpoint for parent-fetch frames and in-process rendering (`GET|HEAD /d/<id>/files/<rel>`):

@@ -115,6 +115,8 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   );
   expect(CHECKS).toContain("removal");
   expect(CHECKS).toContain("private-agent");
+  expect(CHECKS).toContain("edit-comments");
+  expect(CHECKS).toContain("offline");
 });
 
 test("AWS live checks: edge refusal and private agent listener probe evaluation", async () => {

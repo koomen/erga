@@ -6,6 +6,7 @@ import * as Base64 from "effect/encoding/Base64";
 import { HttpServerResponse } from "effect/http";
 import { fromWeb } from "../http.ts";
 import { sha256 } from "../../shared/bytes.ts";
+import { PAGES_VARY, parentFetchLoaderCsp, parentFetchLoaderHtml } from "../../shared/offline.ts";
 import { inlineCall, inlineFunction } from "./inline.ts";
 
 export { CLEAR_PATH, WORKER_PATH } from "../../shared/offline.ts";
@@ -17,14 +18,19 @@ export { CLEAR_PATH, WORKER_PATH } from "../../shared/offline.ts";
 export const serveWorker = (pages: boolean, crossSite = false) =>
   HttpServerResponse.text(`(${inlineFunction("offline-sw")})(${pages},${crossSite});\n`, {
     contentType: "text/javascript; charset=utf-8",
-    headers: { "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff" },
+    headers: { "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff", Vary: "Service-Worker" },
   });
 
 /** Erga's parent-fetch service worker (client/inline/parent-fetch-sw.ts), for pages origins when parent_fetch_frames is on. */
 export const serveParentFetchWorker = () =>
   HttpServerResponse.text(`(${inlineFunction("parent-fetch-sw")})();\n`, {
     contentType: "text/javascript; charset=utf-8",
-    headers: { "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff", "Service-Worker-Allowed": "/" },
+    headers: {
+      "Cache-Control": "no-cache",
+      "X-Content-Type-Options": "nosniff",
+      "Service-Worker-Allowed": "/",
+      Vary: "Service-Worker",
+    },
   });
 
 const loaderCache = new Map<string, Promise<{ html: string; csp: string }>>();
@@ -43,12 +49,7 @@ export async function serveParentFetchLoader(appOrigin: string | null, localPort
       const script = inlineCall("parent-fetch-loader", app, port);
       const hash = Base64.encode(await sha256(script));
       const ancestors = app || `http://localhost${port} http://127.0.0.1${port}`;
-      const csp = `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; worker-src 'self'; frame-ancestors ${ancestors}`;
-      const html =
-        `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Erga</title>` +
-        `<style>body{margin:0;padding:96px 24px;font:15px/1.5 system-ui,sans-serif;background:#fff;color:#1c1c1f}#pf{max-width:440px;margin:0 auto}h1{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 16px;color:#52525b}a{color:#0066cc;text-decoration:none}a:hover{text-decoration:underline}@media(prefers-color-scheme:dark){body{background:#111113;color:#f4f4f5}p{color:#a1a1aa}a{color:#60a5fa}}</style>` +
-        `<main id="pf"></main><script>${script}</script>`;
-      return { html, csp };
+      return { html: parentFetchLoaderHtml(script), csp: parentFetchLoaderCsp(hash, ancestors) };
     })();
     if (loaderCache.size > 16) loaderCache.clear();
     loaderCache.set(key, entry);
@@ -63,6 +64,7 @@ export async function serveParentFetchLoader(appOrigin: string | null, localPort
         "Content-Security-Policy": csp,
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
+        Vary: PAGES_VARY,
       },
     })
   );

@@ -38,20 +38,10 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
     }
     const rawPath = location.pathname;
     const path = rawPath.startsWith("/") && !rawPath.startsWith("//") && rawPath != "/erga-loader" ? rawPath : "/";
-    const q = location.search
-      .slice(1)
-      .split("&")
-      .filter((pair) => {
-        if (!pair) return false;
-        const k = pair.split("=")[0];
-        if (k.startsWith("erga-")) return false;
-        try {
-          return !decodeURIComponent(k.replace(/\+/g, " ")).startsWith("erga-");
-        } catch {
-          return true;
-        }
-      });
-    return `${origin}${path}${q.length ? `?${q.join("&")}` : ""}${location.hash}`;
+    const q = new URLSearchParams(location.search);
+    for (const k of [...q.keys()]) if (k.startsWith("erga-")) q.delete(k);
+    const qs = q.toString();
+    return `${origin}${path}${qs ? `?${qs}` : ""}${location.hash}`;
   };
 
   if (!framed) {
@@ -64,19 +54,19 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
 
   // Check value, not `in`: page-in-process stubs navigator.serviceWorker to undefined.
   const swc = navigator.serviceWorker;
-  if (!swc) return fail("Service workers are required to open documents here.");
+  if (!swc) return fail("Service workers are required.");
 
   // Guard against an infinite reload loop if the browser drops SW control on every reload.
   const LOOP_KEY = "erga:pf-loop";
   try {
-    const prev = JSON.parse(sessionStorage.getItem(LOOP_KEY) || "null") as { url?: string; at?: number; n?: number } | null;
+    const [u, at, n] = JSON.parse(sessionStorage.getItem(LOOP_KEY) || "[]") as [string?, number?, number?];
     const now = Date.now();
-    const recent = prev && prev.url == location.href && now - (prev.at ?? 0) < 5000 ? (prev.n ?? 0) : 0;
+    const recent = u == location.href && now - (at || 0) < 5000 ? n || 0 : 0;
     if (recent >= 4) {
       sessionStorage.removeItem(LOOP_KEY);
-      return fail("The document service worker could not take control of this frame.");
+      return fail("The service worker could not take control.");
     }
-    sessionStorage.setItem(LOOP_KEY, JSON.stringify({ url: location.href, at: now, n: recent + 1 }));
+    sessionStorage.setItem(LOOP_KEY, JSON.stringify([location.href, now, recent + 1]));
   } catch {}
 
   const allowedParent = (origin: string): boolean => {
@@ -112,13 +102,13 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
   void (async () => {
     let sw: ServiceWorker | null = null;
     try {
-      sw = await waitActive(await swc.register("/erga-sw.js", { scope: "/" }));
+      sw = await waitActive(await swc.register("/erga-sw.js"));
     } catch {
       // Offline: register() fails when /erga-sw.js cannot be fetched; reuse existing controller or active registration.
       sw = swc.controller || (await swc.getRegistration("/").catch(() => undefined))?.active || null;
-      if (!sw) return fail("This browser blocked the document service worker.");
+      if (!sw) return fail("The service worker was blocked.");
     }
-    if (!sw) return fail("The document service worker failed to activate.");
+    if (!sw) return fail("The service worker failed to activate.");
     let portSentTo: ServiceWorker | null = null;
     let reloading = false;
     const announce = () => {

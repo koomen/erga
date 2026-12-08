@@ -132,6 +132,7 @@ import { call, ctx, fromWeb, html, NO_STORE, platform, redirect, text, toWeb, we
 import { AGENT_SIGN_IN, DEV, routeAt, routeFor, SECRET, SIGN_IN, type RouteRow } from "../contracts/http/index.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
 import { isLocal } from "../shared/http.ts";
+import { PAGES_VARY } from "../shared/offline.ts";
 import { githubRepo } from "../shared/release-run.ts";
 
 /** The routes that live outside the app (on Cloudflare, or in the dev server): the answer, or null for a path that isn't theirs. */
@@ -154,6 +155,22 @@ export const app = (outside: Outside): Route =>
     // Under /_erga/ only, Erga's: the Document LLM API (window.ergaLLM) and signing in for it (identity/domain-pass.ts);
     // not while nothing is published there.
     const domain = domainOf(p, url);
+    // No document, published site, or arbitrary app route may register a service worker — only Erga's own /erga-sw.js
+    // on the app and pages origins (GET/HEAD). Enforced here before custom domains, pages routes, and 404/error paths.
+    if (
+      request.headers.get("service-worker")?.trim().toLowerCase() == "script" &&
+      !(
+        domain == ERGA &&
+        (!p.deploy.app || url.hostname == p.deploy.app || isPagesSite(url, p)) &&
+        url.pathname == WORKER_PATH &&
+        (request.method == "GET" || request.method == "HEAD")
+      )
+    )
+      return text("A document's page can't register a service worker.", 403, {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        Vary: "Service-Worker",
+      });
     if (domain != ERGA) {
       // Erga's shared parts, which a published page links as any page does (/erga/<path>: pages/shared.ts).
       const part = request.method == "GET" || request.method == "HEAD" ? sharedPathOf(url.pathname) : null;
@@ -380,11 +397,6 @@ const route = (url: URL, outside: Outside): Route =>
       if (parentFetch) return serveParentFetchWorker();
       return workerHere(url, p) ? serveWorker(pagesSite, isCrossSitePages(url, p)) : text("Not found", 404);
     }
-    // No service worker of a document's on a pages origin: one would outlive the page that registered it, in the
-    // browser of whoever viewed it, and answer for the document's files after its authors had changed them. Only Erga's
-    // own, above.
-    if (pagesSite && request.headers.get("service-worker")?.trim().toLowerCase() == "script")
-      return text("A document's page can't register a service worker.", 403);
     // A pages origin's page that deletes its offline copies and expires its pass cookies: sign-out frames it (client/inline/sign-out.ts).
     if (path == CLEAR_PATH && request.method == "GET" && pagesSite) return serveClear(clearPassCookies(request, url, p));
     // A page of the documents' site with nothing on it: the list of documents frames it, so that a gate in front runs
@@ -412,6 +424,7 @@ const route = (url: URL, outside: Outside): Route =>
         return text("Forbidden: document files require Erga's viewer.", 403, {
           "Cache-Control": "no-store",
           "X-Content-Type-Options": "nosniff",
+          Vary: PAGES_VARY,
         });
       }
       if (isKeyedOp(url)) return yield* serverApi;

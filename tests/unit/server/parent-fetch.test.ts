@@ -6,6 +6,7 @@
 import { expect, test } from "bun:test";
 import { app } from "../../../server/app.ts";
 import { respond } from "../../../server/http.ts";
+import { gated } from "../../../server/identity/index.ts";
 import { useAssets } from "../../../server/pages/index.ts";
 import { SETTINGS } from "../../../server/directory/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
@@ -121,8 +122,8 @@ function makePlatform(opts: {
   } as unknown as Platform;
 }
 
-async function waitFor(ok: () => boolean) {
-  for (let i = 0; i < 50 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
+async function waitFor(ok: () => boolean | Promise<boolean>) {
+  for (let i = 0; i < 50 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 5));
 }
 
 test("parent_fetch_frames setting defaults to false", () => {
@@ -160,20 +161,42 @@ test("pages origin serves identical public loader for all navigations, 403 for d
   expect(b1).not.toContain("Hello");
   expect(doc1.headers.get("set-cookie")).toBeNull();
   expect(doc1.headers.get("content-security-policy")).toContain("frame-ancestors https://erga.example");
+  expect(doc1.headers.get("vary")).toBe("Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker");
 
   const css = await run("https://abcd1234-ada.erga-pages.example/ada/notes/style.css", { "Sec-Fetch-Dest": "style" });
   const raw = await run("https://abcd1234-ada.erga-pages.example/ada/notes/index.html");
   expect([css.status, raw.status]).toEqual([403, 403]);
+  expect(css.headers.get("vary")).toBe("Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker");
 
   const sw = await run("https://abcd1234-ada.erga-pages.example/erga-sw.js", { "Service-Worker": "script" });
+  const appSw = await run("https://erga.example/erga-sw.js", { "Service-Worker": "script" });
   const rogue = await run("https://abcd1234-ada.erga-pages.example/ada/notes/evil-sw.js", { "Service-Worker": "script" });
   const rogueCase = await run("https://abcd1234-ada.erga-pages.example/erga-clear", { "Service-Worker": "Script" });
-  expect([sw.status, rogue.status, rogueCase.status]).toEqual([200, 403, 403]);
+  const rogueApp = await run("https://erga.example/documents", { "Service-Worker": "script" });
+  const rogue404 = await run("https://erga.example/no-such-route.js", { "Service-Worker": "script" });
+  const rogueCustom = await run("https://blog.custom.example/erga-sw.js", { "Service-Worker": "script" });
+  const roguePost = await respond(
+    app(() => Effect.succeed(null)),
+    new Request("https://erga.example/erga-sw.js", { method: "POST", headers: { "Service-Worker": "script" } }),
+    p
+  );
+  expect([
+    sw.status,
+    appSw.status,
+    rogue.status,
+    rogueCase.status,
+    rogueApp.status,
+    rogue404.status,
+    rogueCustom.status,
+    roguePost.status,
+  ]).toEqual([200, 200, 403, 403, 403, 403, 403, 403]);
   expect(sw.headers.get("content-type")).toContain("text/javascript");
   expect(sw.headers.get("service-worker-allowed")).toBe("/");
-  // AWS CloudFront Function single-file cap (10,240 B): full loader HTML + full SW script must leave room for edge routing.
+  expect(sw.headers.get("vary")).toBe("Service-Worker");
+  // AWS CloudFront Function single-file cap (10,240 B): JSON-escaped loader HTML + SW JS must leave room for edge routing & headers.
   const swText = await sw.text();
-  expect(Buffer.byteLength(b1) + Buffer.byteLength(swText)).toBeLessThanOrEqual(9800);
+  expect(Buffer.byteLength(b1) + Buffer.byteLength(swText)).toBeLessThanOrEqual(9200);
+  expect(Buffer.byteLength(JSON.stringify(b1)) + Buffer.byteLength(JSON.stringify(swText))).toBeLessThanOrEqual(9400);
 });
 
 test("GET /d/<id>/files/<path> enforces setting, headers, Vary, auth, sandbox CSP, worker flag, Range, PDF, and redirects", async () => {
@@ -235,7 +258,9 @@ test("GET /d/<id>/files/<path> enforces setting, headers, Vary, auth, sandbox CS
   expect(pageRes.status).toBe(200);
   expect(pageRes.headers.get("content-security-policy")).toContain("sandbox");
   expect(pageRes.headers.get("x-erga-frame-csp")).toBe("frame-ancestors https://erga.example");
-  expect(pageRes.headers.get("vary")).toBe("X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie");
+  expect(pageRes.headers.get("vary")).toBe(
+    "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie, Authorization, Sec-Fetch-Site, Sec-Fetch-Dest, Service-Worker"
+  );
   const html = await pageRes.text();
   expect(html).toContain('"parentFetch":true');
   expect(html).toContain('"worker":true');
@@ -257,7 +282,9 @@ test("GET /d/<id>/files/<path> enforces setting, headers, Vary, auth, sandbox CS
   expect(pdfRange.headers.get("content-type")).toBe("application/pdf");
   expect(pdfRange.headers.get("content-disposition")).toBe("inline");
   expect(pdfRange.headers.get("content-range")).toMatch(/^bytes 0-7\//);
-  expect(pdfRange.headers.get("vary")).toBe("X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie");
+  expect(pdfRange.headers.get("vary")).toBe(
+    "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie, Authorization, Sec-Fetch-Site, Sec-Fetch-Dest, Service-Worker"
+  );
   expect(await pdfRange.text()).toBe("%PDF-1.4");
 
   // Relative redirect from DO -> 204 + X-Erga-Redirect.
@@ -342,7 +369,11 @@ test("narrow comment bridge and offline snapshot decoders reject unauthorized op
 function runSw(
   origin: string,
   start: () => void,
-  opts: { fetcher: (r: Request) => Promise<Response>; onLine?: boolean; clients?: { id: string; posted: unknown[] }[] }
+  opts: {
+    fetcher: (r: Request, init?: RequestInit) => Promise<Response>;
+    onLine?: boolean;
+    clients?: { id: string; url?: string; posted: unknown[] }[];
+  }
 ) {
   const listeners = new Map<string, ((e: any) => void)[]>();
   const store = new Map<string, Map<string, Response>>();
@@ -359,16 +390,21 @@ function runSw(
       claim: async () => {},
       get: async (id: string) => {
         const c = clients.find((x) => x.id == id);
-        return c ? { id: c.id, postMessage: (m: unknown) => c.posted.push(m) } : undefined;
+        return c ? { id: c.id, url: c.url, postMessage: (m: unknown) => c.posted.push(m) } : undefined;
       },
-      matchAll: async () => clients.map((c) => ({ id: c.id, postMessage: (m: unknown) => c.posted.push(m) })),
+      matchAll: async () => clients.map((c) => ({ id: c.id, url: c.url, postMessage: (m: unknown) => c.posted.push(m) })),
     },
   };
   Object.defineProperty(globalThis, "self", { value: swSelf, configurable: true, writable: true });
   Object.defineProperty(globalThis, "location", { value: new URL(origin), configurable: true, writable: true });
   Object.defineProperty(globalThis, "fetch", {
     value: (input: RequestInfo | URL, init?: RequestInit) =>
-      opts.fetcher(input instanceof Request ? input : new Request(new URL(String(input), origin), init)),
+      opts.fetcher(
+        typeof input == "object" && input != null && "url" in input && !(input instanceof URL)
+          ? (input as Request)
+          : new Request(new URL(String(input), origin), init),
+        init
+      ),
     configurable: true,
     writable: true,
   });
@@ -412,7 +448,9 @@ function runSw(
     for (const fn of listeners.get(type) ?? []) fn({ ...extra, waitUntil: (p: Promise<unknown>) => waited.push(p) });
     await Promise.all(waited);
   };
-  const dispatchFetch = (req: Omit<Partial<Request>, "headers"> & { url: string; headers?: HeadersInit; clientId?: string }) => {
+  const dispatchFetch = (
+    req: Omit<Partial<Request>, "headers"> & { url: string; headers?: HeadersInit; clientId?: string; resultingClientId?: string }
+  ) => {
     const fakeReq = {
       url: req.url,
       method: req.method ?? "GET",
@@ -429,6 +467,7 @@ function runSw(
       fn({
         request: fakeReq,
         clientId: req.clientId ?? "",
+        resultingClientId: req.resultingClientId ?? "",
         respondWith(p: Promise<Response> | Response) {
           responded = p;
         },
@@ -504,6 +543,10 @@ test("app-origin offline-sw caches parent-fetch /d/<id>/files/* cleanly (page vs
 
     const cssRes = await w.dispatchFetch({ url: cssUrl, headers: { [PF_HEADER]: "1" } }).responded!;
     expect(await cssRes.text()).toBe("h1{color:teal}");
+
+    // Requests to /d/<id>/files/* WITHOUT X-Erga-Parent-Fetch: 1 are never served from OFFLINE_CACHE (navigation or subresource).
+    expect(w.dispatchFetch({ url: pageUrl, mode: "navigate", destination: "document" }).responded).toBeNull();
+    expect(w.dispatchFetch({ url: cssUrl }).responded).toBeNull();
   } finally {
     w.restore();
   }
@@ -633,6 +676,114 @@ test("parent-fetch-sw caches /erga-loader offline, broadcasts need-port on activ
     expect(w.store.has(LOADER_CACHE)).toBe(false);
     ch.port1.close();
     ack.port1.close();
+  } finally {
+    w.restore();
+  }
+});
+
+test("parent-fetch-sw isolates documents on a shared pages host and enforces cross-origin credentials: omit", async () => {
+  const origin = "https://shared-pages.erga.example";
+  const winA = { id: "win-a", url: `${origin}/ada/doc-a/index.html`, posted: [] as unknown[] };
+  const winB = { id: "win-b", url: `${origin}/ada/doc-b/index.html`, posted: [] as unknown[] };
+  const crossCalls: { url: string; credentials: RequestCredentials | undefined }[] = [];
+  const w = runSw(origin, parentFetchWorker, {
+    clients: [winA, winB],
+    fetcher: async (r, init) => {
+      if (new URL(r.url).pathname == "/erga-loader")
+        return new Response("<!doctype html><title>Loader</title>", { status: 200, headers: { "content-type": "text/html" } });
+      crossCalls.push({ url: r.url, credentials: init?.credentials });
+      const res = new Response("cross-ok", { status: 200, headers: { "x-from": "cross" } });
+      if (r.url.endsWith("/redir")) Object.defineProperty(res, "redirected", { value: true });
+      return res;
+    },
+  });
+  try {
+    await w.fire("install");
+    const makeShell = (label: string) => {
+      const ch = new MessageChannel();
+      const paths: string[] = [];
+      ch.port1.onmessage = (ev) => {
+        const m = ev.data;
+        if (m?.type != "erga-pf-fetch") return;
+        paths.push(m.path);
+        ch.port1.postMessage({ type: "erga-pf-ack", id: m.id });
+        const body = new TextEncoder().encode(`${label}:${m.path}`).buffer;
+        ch.port1.postMessage({ id: m.id, status: 200, statusText: "OK", headers: [["content-type", "text/plain"]], body }, [body]);
+      };
+      return { ch, paths };
+    };
+    const shellA = makeShell("A");
+    const shellB = makeShell("B");
+    await w.fire("message", { data: { type: "erga-pf-port" }, ports: [shellA.ch.port2], source: winA });
+    await w.fire("message", { data: { type: "erga-pf-port" }, ports: [shellB.ch.port2], source: winB });
+
+    // Unbound Doc C navigation gets the public loader, NEVER falling back to Doc A or Doc B's port.
+    const docC = await w.dispatchFetch({ url: `${origin}/ada/doc-c/index.html`, mode: "navigate", destination: "iframe" }).responded!;
+    expect(await docC.text()).toContain("<title>Loader</title>");
+    expect(shellA.paths).toEqual([]);
+    expect(shellB.paths).toEqual([]);
+
+    // Subresource fetch from Doc A asking for Doc B's path is refused 403 and never touches Doc B's port.
+    const crossDoc = await w.dispatchFetch({ url: `${origin}/ada/doc-b/secret.txt`, clientId: "win-a" }).responded!;
+    expect(crossDoc.status).toBe(403);
+    expect(shellA.paths).toEqual([]);
+    expect(shellB.paths).toEqual([]);
+
+    // Navigation inside Doc A binds resultingClientId to Doc A's port so /_erga/* routes strictly to Doc A.
+    const navA = await w.dispatchFetch({
+      url: `${origin}/ada/doc-a/other.html`,
+      mode: "navigate",
+      destination: "iframe",
+      resultingClientId: "win-a2",
+    }).responded!;
+    expect(await navA.text()).toBe("A:/ada/doc-a/other.html");
+    const runtimeA = await w.dispatchFetch({ url: `${origin}/_erga/chunk.js`, clientId: "win-a2" }).responded!;
+    expect(await runtimeA.text()).toBe("A:/_erga/chunk.js");
+    expect(shellB.paths).toEqual([]);
+
+    // Closing Doc A's port drops Doc A (never asking Doc B's window) while leaving Doc B intact.
+    shellA.ch.port1.postMessage({ type: "erga-pf-bye" });
+    await new Promise((r) => setImmediate(r));
+    const navA2 = await w.dispatchFetch({ url: `${origin}/ada/doc-a/index.html`, mode: "navigate", destination: "iframe" }).responded!;
+    expect(await navA2.text()).toContain("<title>Loader</title>");
+    expect(winB.posted).toEqual([]);
+    const navB = await w.dispatchFetch({ url: `${origin}/ada/doc-b/index.html`, mode: "navigate", destination: "iframe" }).responded!;
+    expect(await navB.text()).toBe("B:/ada/doc-b/index.html");
+
+    // Cross-origin subresources force credentials: "omit" and unwrap redirected non-opaque responses (Firefox);
+    // cross-origin navigate and non-http(s) bypass SW.
+    const xRes = await w.dispatchFetch({
+      url: "https://cdn.other.example/lib.js",
+      mode: "cors",
+      credentials: "include",
+      clientId: "win-b",
+    }).responded!;
+    expect(await xRes.text()).toBe("cross-ok");
+    const xRedir = await w.dispatchFetch({
+      url: "https://cdn.other.example/redir",
+      mode: "cors",
+      credentials: "include",
+      clientId: "win-b",
+    }).responded!;
+    expect(xRedir.redirected).toBe(false);
+    expect(await xRedir.text()).toBe("cross-ok");
+    expect(crossCalls).toEqual([
+      { url: "https://cdn.other.example/lib.js", credentials: "omit" },
+      { url: "https://cdn.other.example/redir", credentials: "omit" },
+    ]);
+    expect(w.dispatchFetch({ url: "https://cdn.other.example/embed", mode: "navigate" }).responded).toBeNull();
+    expect(w.dispatchFetch({ url: "data:text/plain,hi" }).responded).toBeNull();
+
+    // Case-insensitive Service-Worker: Script inside SW is refused 403.
+    const swRogue = await w.dispatchFetch({
+      url: `${origin}/ada/doc-b/sw.js`,
+      headers: { "Service-Worker": "Script" },
+      clientId: "win-b",
+    }).responded!;
+    expect(swRogue.status).toBe(403);
+
+    shellA.ch.port1.close();
+    shellB.ch.port1.close();
   } finally {
     w.restore();
   }
@@ -871,4 +1022,49 @@ test("viewerFrames streams >256 KiB files over MessagePort with backpressure, ab
       else delete (globalThis as Record<string, unknown>)[k];
     }
   }
+});
+
+test("gated() passes SSO pages-origin loader and /erga-sw.js through with zero cookies when parent_fetch_frames is on", async () => {
+  const Effect = await import("effect/Effect");
+  const ssoSignIn = {
+    mode: "gate" as const,
+    at: "inside" as const,
+    sso: {
+      idp: { sso: { authorize: "https://idp.example/auth", client: "c1", scope: "openid email" } },
+      exchange: async () => null,
+    },
+    devLogin: null,
+    encryptionKey: null,
+  };
+  const runGated = (parentFetch: boolean, req: Request) => {
+    const p = { ...makePlatform({ parentFetch }), signIn: ssoSignIn } as unknown as Platform;
+    return gated(p, req, (r) =>
+      respond(
+        app(() => Effect.succeed(null)),
+        r,
+        p
+      )
+    );
+  };
+  const navReq = () =>
+    new Request("https://abcd1234-ada.erga-pages.example/ada/notes/index.html", {
+      headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
+    });
+  const loader = await runGated(true, navReq());
+  const sw = await runGated(
+    true,
+    new Request("https://abcd1234-ada.erga-pages.example/erga-sw.js", { headers: { "Service-Worker": "script" } })
+  );
+  const direct = await runGated(
+    true,
+    new Request("https://abcd1234-ada.erga-pages.example/ada/notes/style.css", { headers: { "Sec-Fetch-Dest": "style" } })
+  );
+  const legacy = await runGated(false, navReq());
+  expect([loader.status, sw.status, direct.status, legacy.status]).toEqual([200, 200, 403, 200]);
+  expect(loader.headers.getSetCookie()).toEqual([]);
+  expect(sw.headers.getSetCookie()).toEqual([]);
+  expect(direct.headers.getSetCookie()).toEqual([]);
+  expect(await loader.text()).toContain("erga-pf-boot");
+  expect(await legacy.text()).toContain("/_edge/vouch");
+  expect(legacy.headers.getSetCookie().length).toBeGreaterThan(0);
 });

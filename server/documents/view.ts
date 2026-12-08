@@ -230,6 +230,7 @@ async function serveRawFile(
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("Cache-Control", "private, no-cache");
+  headers.set("Vary", "Cookie, Authorization, Range");
   headers.set(OWN_ACCOUNT, "1");
   if (isPdf) {
     headers.set("Content-Disposition", "inline");

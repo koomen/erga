@@ -48,10 +48,13 @@ export async function keepOffline(page: string | null): Promise<boolean> {
     void sw.ready.then(keep);
     if (document.readyState != "complete") addEventListener("load", keep, { once: true });
   } else {
-    void sw.ready.then((r) => {
-      const pf = (window as { ergaFrames?: { pfFetched?: { url: string; page: boolean }[] } }).ergaFrames?.pfFetched;
-      r.active?.postMessage({ type: "erga-keep", urls: loaded(), page, ...(pf?.length ? { pf } : {}) });
-    });
+    const keep = () =>
+      void sw.ready.then((r) => {
+        const pf = (window as { ergaFrames?: { pfFetched?: { url: string; page: boolean }[] } }).ergaFrames?.pfFetched;
+        r.active?.postMessage({ type: "erga-keep", urls: loaded(), page, ...(pf?.length ? { pf } : {}) });
+      });
+    keep();
+    if (document.readyState != "complete") addEventListener("load", keep, { once: true });
   }
   return true;
 }

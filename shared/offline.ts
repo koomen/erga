@@ -49,6 +49,19 @@ export function pencilAddress(kept: string): string {
   return u.href;
 }
 
+/** Vary header for pages-origin loader & direct-file responses (nav vs subresource vs rogue SW). */
+export const PAGES_VARY = "Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker";
+
+/** Builds the strict SHA-256 CSP for the public parent-fetch loader page. */
+export const parentFetchLoaderCsp = (scriptSha256Base64: string, frameAncestors: string) =>
+  `default-src 'none'; script-src 'sha256-${scriptSha256Base64}'; style-src 'unsafe-inline'; worker-src 'self'; frame-ancestors ${frameAncestors}`;
+
+/** Wraps the inline parent-fetch loader script in its minimal public HTML shell (shared by Worker and AWS GatePages). */
+export const parentFetchLoaderHtml = (script: string) =>
+  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Erga</title>` +
+  `<style>body{margin:0;padding:96px 24px;font:15px/1.5 system-ui;color-scheme:light dark}#pf{max-width:440px;margin:0 auto}h1{margin:0 0 8px;font:600 18px/1.3 system-ui}a{color:#06c}</style>` +
+  `<main id="pf"></main><script>${script}</script>`;
+
 /** Whether a document-relative file path contains traversal segments, backslashes, or control characters (raw or percent-decoded). */
 export function badRel(rel: string): boolean {
   if (!rel) return false;
