@@ -41,6 +41,7 @@ import { domainsOf } from "../../server/sites/index.ts";
 import { DiskLink } from "../../document/store/disk";
 import type { Env } from "../env";
 import { CALLS, throughDoor, type CallAnswer } from "./document-door";
+import { RoomSocketQueue } from "./room-socket-queue";
 import { blobsOf } from "../blobs";
 import { renderer } from "../app";
 import { safeAvatar } from "../../shared/avatars";
@@ -58,10 +59,14 @@ const run = Effect.runPromise;
 export class DocumentObject extends DurableObject<Env> {
   /** The dev server's sockets (ordinary ones): a document on disk. */
   private mirrors = new Set<WebSocket>();
-  /** Per-(login, grant) last-verified timestamp (ms) to throttle defense-in-depth D1 checks on room frames. */
-  private checkedAt = new Map<string, number>();
-  /** Per-socket FIFO chain so frames never overtake each other across async D1 checks or room wakes. */
-  private wsQueues = new WeakMap<WebSocket, Promise<void>>();
+  /** Per-socket FIFO chain, 3 s throttled revocation checks, and eviction tombstones for room WebSockets. */
+  private wsQueue = new RoomSocketQueue<WebSocket>({
+    grantLive: (who, grant, now) => grantsOf(this.env).live(who, grant, now),
+    userAllowed: (who) => directoryOf(this.env).users.allowed(who),
+    onRevoked: (who, grant) => {
+      void this.evict(who, grant);
+    },
+  });
   /** A document on disk: its files, through the dev server. */
   private disk = new DiskLink({
     changed: (path) => {
@@ -226,9 +231,11 @@ export class DocumentObject extends DurableObject<Env> {
   /** Evicts live and hibernated room sockets for `login` (or only `grant`, when given) on revoke or user removal. */
   async evict(login: string, grant?: string): Promise<number> {
     const who = login.toLowerCase();
-    for (const k of [...this.checkedAt.keys()]) {
-      if (grant != null ? k == `g:${who}:${grant}` : k == `u:${who}` || k.startsWith(`g:${who}:`)) this.checkedAt.delete(k);
-    }
+    const matching = this.ctx.getWebSockets().filter((ws) => {
+      const tab = ws.deserializeAttachment() as Tab | null;
+      return tab != null && (tab.who?.login ?? tab.person.id).toLowerCase() == who && (grant == null || tab.grant == grant);
+    });
+    this.wsQueue.markEvicted(who, grant, matching);
     if (grant == null) {
       const dir = directoryOf(this.env);
       dir.users.forget(who);
@@ -310,23 +317,18 @@ export class DocumentObject extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  private enqueueSocket(ws: WebSocket, work: () => Promise<void>): Promise<void> {
-    const prev = this.wsQueues.get(ws) ?? Promise.resolve();
-    const next = prev.catch(() => {}).then(work);
-    this.wsQueues.set(ws, next);
-    return next;
-  }
-
   /** A tab's message (it may wake the object: the document then opens again from storage). */
   webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    return this.enqueueSocket(ws, async () => {
-      if (!(await this.stillAllowed(ws))) return;
-      await run(this.tabs.message(ws, typeof message == "string" ? message : bytesOf(message)));
-    });
+    const payload = typeof message == "string" ? message : bytesOf(message);
+    return this.wsQueue.message(
+      ws,
+      () => ws.deserializeAttachment() as Tab | null,
+      () => run(this.tabs.message(ws, payload))
+    );
   }
 
   webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    return this.enqueueSocket(ws, async () => {
+    return this.wsQueue.enqueue(ws, async () => {
       const tab = ws.deserializeAttachment() as Tab | null;
       this.tabs.closed(ws);
       if (tab) this.maybeUntrack(ws, tab);
@@ -339,40 +341,11 @@ export class DocumentObject extends DurableObject<Env> {
   }
 
   webSocketError(ws: WebSocket): Promise<void> {
-    return this.enqueueSocket(ws, async () => {
+    return this.wsQueue.enqueue(ws, async () => {
       const tab = ws.deserializeAttachment() as Tab | null;
       this.tabs.closed(ws);
       if (tab) this.maybeUntrack(ws, tab);
     });
-  }
-
-  /** Defense-in-depth check (throttled to 3s per login/grant) so a revoked grant or removed user stops accepting frames even if a push missed. */
-  private async stillAllowed(ws: WebSocket): Promise<boolean> {
-    const tab = ws.deserializeAttachment() as Tab | null;
-    if (!tab?.who) return true;
-    const who = tab.who.login.toLowerCase();
-    const key = tab.grant ? `g:${who}:${tab.grant}` : `u:${who}`;
-    const now = Date.now();
-    if (now - (this.checkedAt.get(key) ?? 0) < 3_000) return true;
-    if (
-      tab.grant &&
-      !(await grantsOf(this.env)
-        .live(who, tab.grant, now)
-        .catch(() => true))
-    ) {
-      this.checkedAt.delete(key);
-      this.tabs.evict(who, tab.grant);
-      return false;
-    }
-    const dir = directoryOf(this.env);
-    if (!(await dir.users.allowed(who).catch(() => true))) {
-      this.checkedAt.delete(key);
-      this.tabs.evict(who);
-      return false;
-    }
-    if (this.checkedAt.size > 1_000) this.checkedAt.clear();
-    this.checkedAt.set(key, now);
-    return true;
   }
 
   /** Untracks this document from PersonAgent when the last socket for `(login, grant)` disconnects. */

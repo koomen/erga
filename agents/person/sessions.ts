@@ -810,7 +810,6 @@ export class PersonAgents {
 
   // -- live room registry & revocation eviction
 
-  /** Records an open document room WebSocket for `login` (and `grantId`, or null for human tabs). */
   trackRoom(login: string, docId: string, grantId: string | null): void {
     this.deps.sql.exec(
       "INSERT OR REPLACE INTO open_rooms (login, doc_id, grant_id, at) VALUES (?, ?, ?, ?)",
@@ -821,12 +820,10 @@ export class PersonAgents {
     );
   }
 
-  /** Removes a closed document room entry once the last socket for `(login, grantId)` leaves `docId`. */
   untrackRoom(login: string, docId: string, grantId: string | null): void {
     this.deps.sql.exec("DELETE FROM open_rooms WHERE login = ? AND doc_id = ? AND grant_id = ?", login.toLowerCase(), docId, grantId ?? "");
   }
 
-  /** Distinct document ids with tracked room sockets for `login` (all grants + human tabs if `grantId` omitted). */
   openRooms(login: string, grantId?: string): string[] {
     const who = login.toLowerCase();
     const rows =
@@ -836,7 +833,6 @@ export class PersonAgents {
     return rows.map((r) => r.doc_id);
   }
 
-  /** Clears evicted document room entries after their DocumentObjects have been notified. */
   clearRooms(login: string, docIds: readonly string[], grantId?: string): void {
     if (!docIds.length) return;
     const who = login.toLowerCase();
@@ -848,10 +844,11 @@ export class PersonAgents {
     });
   }
 
-  /**
-   * Evicts live and hibernated bridge sockets (and panel sockets when `grantId` is omitted, i.e. person removed)
-   * with close code 4401 ("revoked"). Returns the number of closed sockets.
-   */
+  private clearLiveBridgeChecks(): void {
+    for (const [k, at] of this.bridgeCheckedAt) if (at >= 0) this.bridgeCheckedAt.delete(k);
+  }
+
+  /** Evicts live and hibernated bridge (and, on removal, panel) sockets with 4401 ("revoked"). */
   async evict(login: string, grantId?: string): Promise<number> {
     this.ensureBridges();
     const who = login.toLowerCase();
@@ -880,7 +877,7 @@ export class PersonAgents {
         }
       }
     }
-    for (const [k, at] of this.bridgeCheckedAt) if (at >= 0) this.bridgeCheckedAt.delete(k);
+    this.clearLiveBridgeChecks();
     for (const sockId of closedSocks) this.bridgeCheckedAt.set(sockId, -1);
     await Promise.all(tasks);
     return closedSocks.size;
@@ -942,7 +939,8 @@ export class PersonAgents {
           await this.evict(entry.info.login, entry.info.grantId || undefined);
           return { done: Promise.resolve() };
         }
-        if (this.bridgeCheckedAt.size > 1_000) this.bridgeCheckedAt.clear();
+        if (this.bridgeCheckedAt.get(entry.sockId) === -1) return { done: Promise.resolve() };
+        if (this.bridgeCheckedAt.size > 1_000) this.clearLiveBridgeChecks();
         this.bridgeCheckedAt.set(entry.sockId, now);
       }
       return { done: this.handleBridgeFrame(entry, raw, parsed) };

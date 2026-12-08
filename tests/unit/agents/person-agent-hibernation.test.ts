@@ -346,3 +346,117 @@ test("evict closes hibernated bridge and panel sockets and tracks open rooms by 
   expect(panelClosed).toBe(true);
   expect(inst2.openRooms("ada").sort()).toEqual(["doc2", "doc3"]);
 });
+
+test("rapid streamed bridge deltas stay in exact FIFO order under shuffled D1 delays, and push evict during in-flight auth never resurrects a bridge", async () => {
+  const sql = objectSql();
+  const pool = socketPool();
+  const pending: (() => void)[] = [];
+  let grantLive = true;
+  let d1Calls = 0;
+  const defer = <T>(val: () => T) =>
+    new Promise<T>((resolve) => {
+      d1Calls++;
+      pending.push(() => resolve(val()));
+    });
+  let seed = 0x51a7_c0de;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  const drainUntil = async <T>(p: Promise<T>): Promise<T> => {
+    let done = false;
+    const tracked = p.finally(() => {
+      done = true;
+    });
+    while (!done) {
+      if (pending.length > 0) {
+        const batch = pending.splice(0);
+        for (let i = batch.length - 1; i > 0; i--) {
+          const j = nextRand() % (i + 1);
+          [batch[i], batch[j]] = [batch[j]!, batch[i]!];
+        }
+        for (const fn of batch) fn();
+      }
+      await Promise.resolve();
+    }
+    return tracked;
+  };
+
+  const base = makePlatform({ enabled: true });
+  const platform = {
+    ...base,
+    directory: { ...base.directory, users: { ...base.directory.users, allowed: () => defer(() => true) } },
+    grants: { live: () => defer(() => grantLive) },
+  } as unknown as Platform;
+
+  const info: BridgeInfo = { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin: "https://erga.example" };
+  const inst1 = new PersonAgents({ sql, platform, sockets: pool.sockets });
+  const br = pool.addBridge(info);
+  await drainUntil(
+    inst1.bridgeMessage(br.entry, JSON.stringify({ type: "hello", id: "b1", agent: "claude", label: "Bridge 1", doc: "doc1" }))
+  );
+
+  // Cold wake after hibernation: 35 rapid text deltas arrive concurrently while the first frame awaits D1.
+  const inst2 = new PersonAgents({ sql, platform, sockets: pool.sockets });
+  const panel = pool.addPanel(inst2, "https://erga.example/api/agent/events?doc=doc1", "ada");
+  d1Calls = 0;
+  const expected =
+    "It means Erga runs its own sign-in, Cloudflare doing what each layer is for, and who can see what is set by the server's access settings.";
+  const chunks = expected.match(/.{1,4}/g)!;
+  expect(chunks.length).toBeGreaterThan(30);
+  await drainUntil(
+    Promise.all(
+      chunks.map((delta) => inst2.bridgeMessage(br.entry, JSON.stringify({ type: "event", doc: "doc1", ev: { t: "text", delta } })))
+    )
+  );
+
+  const panelText = panel.received
+    .filter((m) => m.type == "agent" && (m.ev as { t?: string })?.t == "text")
+    .map((m) => (m.ev as { delta?: string }).delta ?? "")
+    .join("");
+  const savedText = (await inst2.conversation("ada", "doc1")).items
+    .filter((i): i is { kind: "assistant"; text: string } => i.kind == "assistant")
+    .map((i) => i.text)
+    .join("");
+  expect(panelText).toBe(expected);
+  expect(savedText).toBe(expected);
+  expect(d1Calls).toBe(2);
+
+  // Revocation via bridgeAllowed=false drops all queued frames behind it.
+  grantLive = false;
+  const inst3 = new PersonAgents({ sql, platform, sockets: pool.sockets });
+  panel.received.length = 0;
+  await drainUntil(
+    Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        inst3.bridgeMessage(br.entry, JSON.stringify({ type: "event", doc: "doc1", ev: { t: "text", delta: `LEAK_${i}` } }))
+      )
+    )
+  );
+  expect(br.isClosed()).toBe(true);
+  expect(panel.received.filter((m) => m.type == "agent")).toEqual([]);
+
+  // Push evict() while pre-hello bridgeAllowed() is in flight (pre-revoke read resolving `true`) must NOT clobber -1 or register the bridge.
+  grantLive = true;
+  const br2 = pool.addBridge({ ...info, grantId: "g2" });
+  const hello2 = inst3.bridgeMessage(
+    br2.entry,
+    JSON.stringify({ type: "hello", id: "b2", agent: "claude", label: "Bridge 2", doc: "doc1" })
+  );
+  const queuedEvent = inst3.bridgeMessage(
+    br2.entry,
+    JSON.stringify({ type: "event", doc: "doc1", ev: { t: "text", delta: "MUST_NOT_LEAK" } })
+  );
+  while (pending.length === 0) await Promise.resolve();
+  const inflightGrantLive = pending.splice(0);
+  expect(inflightGrantLive.length).toBe(1);
+
+  expect(await inst3.evict("ada", "g2")).toBe(1);
+  expect(br2.isClosed()).toBe(true);
+
+  for (const fn of inflightGrantLive) fn();
+  await drainUntil(Promise.all([hello2, queuedEvent]));
+  const st = await inst3.agentState("ada", "doc1", "https://erga.example");
+  expect(st.enabled && st.models.some((m) => m.id == localChoice("b2") && !m.disconnected)).toBe(false);
+  expect(panel.received.filter((m) => m.type == "agent")).toEqual([]);
+});
