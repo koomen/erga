@@ -10,9 +10,11 @@ import { Schema } from "effect";
 import {
   ACCESS_OPEN,
   after,
+  agents,
   type Config,
   DEVICE_AUTH,
   DEVICE_POLL,
+  FORM,
   FRONT,
   GATE_COOKIES,
   gate,
@@ -635,6 +637,27 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
               .then(() => false)
               .catch(() => true);
             const noForkFile = !existsSync(resolve(import.meta.dir, "../../../server/identity/agent-service.ts"));
+            // Option C OAuth DCR + Config.redirects check: external agent callback URI is refused until listed in Config.redirects.
+            const extCb = "https://agent.example.com/v1/connectors/oauth/erga/callback";
+            const dcrBody = JSON.stringify({
+              client_name: "External Agent",
+              redirect_uris: [extCb],
+              grant_types: ["authorization_code", "refresh_token"],
+              response_types: ["code"],
+              token_endpoint_auth_method: "none",
+            });
+            const dcrReq = makeReq({ method: "POST", host: "erga.example.com", path: "/oauth/register", headers: { [FORM]: dcrBody } });
+            const baseOauthCfg: Config = {
+              shell: "erga.example.com",
+              content: "example-pages.com",
+              https: true,
+              open: false,
+              oauth: true,
+              key: TEST_KEY,
+              idp: { sso: { authorize: "https://idp.example.com/auth", client: "cid", scope: "openid email" } },
+            };
+            const dcrRejected = await agents(dcrReq, baseOauthCfg, webPort);
+            const dcrAllowed = await agents(dcrReq, { ...baseOauthCfg, redirects: [extCb] }, webPort);
             observe(
               "ok",
               SCOPES.includes("document") &&
@@ -646,7 +669,11 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
                 adminBlocked &&
                 byLine("ada", "External Agent") === "ada, via External Agent" &&
                 byLine("ada", VIA.token("External Agent")) === "ada, via a shared agent (External Agent)" &&
-                noForkFile
+                noForkFile &&
+                dcrRejected?.do === "respond" &&
+                dcrRejected.status === 400 &&
+                dcrAllowed?.do === "respond" &&
+                dcrAllowed.status === 201
             );
             break;
           }
