@@ -172,6 +172,20 @@ async function newDoc(run: Run, page: Page, what: string): Promise<{ address: st
   return { address: new URL(made.address, run.origin).pathname, id: made.id, marker };
 }
 
+/** Pure decision for the frame stylesheet check: WebKit keeps no third-party cookie in cookie-based frames, but must pass with parent-fetch. */
+export function frameCssResult(o: {
+  browser: string;
+  parentFetch: boolean;
+  crossSite: boolean;
+  h1Color: string;
+}): { ok: true; note: string } | { ok: false; error: string } {
+  const noCookie = o.browser == "webkit" && !o.parentFetch && o.crossSite;
+  if (noCookie) return { ok: true, note: "CSS not checked (WebKit keeps no third-party frame cookie)" };
+  if (o.h1Color != "rgb(0, 128, 128)")
+    return { ok: false, error: `style.css did not apply in frame (h1 color: ${o.h1Color || "missing"})` };
+  return { ok: true, note: "CSS ok" };
+}
+
 /** The frame of a document's page in `page` (the viewer's), once it shows `text`; or null. */
 const docFrame = (page: Page, text: string, ms = WAIT) =>
   until(async () => {
@@ -298,12 +312,14 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
     if (/\/t\/|erga-pass/.test(href)) return fail(`the link's address carries a pass: ${href}`);
     // Verify subresource file (style.css) actually loaded inside the frame, and check frame-origin cookies.
     const frameOrigin = new URL(href).origin;
-    const h1Color = await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => "");
-    if (h1Color && h1Color != "rgb(0, 128, 128)") return fail(`style.css did not apply in frame (h1 color: ${h1Color})`);
+    const crossSite = new URL(href).host != new URL(run.origin).host;
     const frameCookies = await ada.cookies(frameOrigin);
     const parentFetchActive = await frame
       .evaluate(() => !!navigator.serviceWorker?.controller?.scriptURL.endsWith("/erga-sw.js"))
       .catch(() => false);
+    const h1Color = await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => "");
+    const css = frameCssResult({ browser: name, parentFetch: parentFetchActive, crossSite, h1Color });
+    if (!css.ok) return fail(css.error);
     if (parentFetchActive && frameOrigin != run.origin && frameCookies.length > 0)
       return fail(
         `parent-fetch frame set ${frameCookies.length} cookie(s) on ${frameOrigin}: ${frameCookies.map((c) => c.name).join(", ")}`
@@ -312,7 +328,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
     // The PDF: a click on its link in the frame loads it there; and at the document's own address, it is inline.
     // (Playwright's WebKit keeps no cookie that a frame on another site sets: the frame's next request has none, so
     // the click is not checked there. The top of this file says so; a real Safari keeps it.)
-    const noCookie = name == "webkit" && !parentFetchActive && new URL(href).host != new URL(run.origin).host;
+    const noCookie = name == "webkit" && !parentFetchActive && crossSite;
     const inFrame = noCookie
       ? null
       : await Promise.all([page.waitForResponse((r) => r.url() == pdfHref, { timeout: WAIT }), frame.click("#pdf")]).then(async ([r]) => ({
@@ -341,7 +357,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
       const plain = await fetch(href, { redirect: "manual" });
       if (plain.status == 200) return fail(`a request with no cookie gets ${href}`);
       return pass(
-        `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, CSS ok), asks a new profile to sign in (a bare request: ${plain.status}); the PDF ${noCookie ? "is not clicked in the frame (Playwright's WebKit keeps no frame's cookie)" : "opens in the frame"}, and inline at the document's address`
+        `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, ${css.note}), asks a new profile to sign in (a bare request: ${plain.status}); the PDF ${noCookie ? "is not clicked in the frame (Playwright's WebKit keeps no frame's cookie)" : "opens in the frame"}, and inline at the document's address`
       );
     } finally {
       await context.close();

@@ -94,7 +94,7 @@ export async function checkAwsSsmHealth(entry: AwsEntry): Promise<{ problems: st
  */
 export function privateListenerProbeScript(privateHost: string): string {
   return `python3 - <<'PY'
-import json, socket, urllib.request, urllib.error
+import json, socket, time, urllib.request, urllib.error
 
 HOST = ${JSON.stringify(privateHost)}
 LOCAL = "http://127.0.0.1:${PRIVATE_AGENT_PORT}"
@@ -110,14 +110,18 @@ def req(path, method="GET", headers=None, body=None):
     h = {"Host": HOST} if VIA == "loopback" else {}
     if headers:
         h.update(headers)
-    r = urllib.request.Request(BASE + path, data=body, headers=h, method=method)
-    try:
-        with urllib.request.urlopen(r, timeout=5) as resp:
-            return resp.status, resp.read(2048).decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read(2048).decode("utf-8", "replace")
-    except Exception as e:
-        return 0, str(e)
+    for attempt in range(2):
+        r = urllib.request.Request(BASE + path, data=body, headers=h, method=method)
+        try:
+            with urllib.request.urlopen(r, timeout=5) as resp:
+                return resp.status, resp.read(2048).decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(2048).decode("utf-8", "replace")
+        except Exception as e:
+            if attempt == 0:
+                time.sleep(0.5)
+                continue
+            return 0, str(e)
 
 refused = {}
 for p in ["/", "/documents", "/admin", "/api/health", "/_edge/sign-in", "/oauth/authorize", "/tokens/new"]:
