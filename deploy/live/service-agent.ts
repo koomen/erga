@@ -224,24 +224,41 @@ export async function startFakeQuartermaster(allowedOrigin: string) {
   };
 }
 
+export interface ServiceSettingRow {
+  key: string;
+  value: unknown;
+  default: unknown;
+  source?: string;
+  locked?: boolean;
+}
+
 const KEYS = ["embedded_agent", "agent_service_kind", "agent_service_url", "agent_service_name", "agent_service_logo"] as const;
+
+/** Extracts the embedded-agent settings from the unwrapped `settings` tool response and builds restore payloads. */
+export function serviceSettingsFrom(listed: { settings?: readonly ServiceSettingRow[] } | null | undefined) {
+  const rows = listed?.settings ?? [];
+  const saved = new Map<string, ServiceSettingRow>();
+  for (const k of KEYS) {
+    const r = rows.find((x) => x.key == k);
+    if (r) saved.set(k, r);
+  }
+  return saved;
+}
+
+/** `set_setting` arguments to restore `key` back to its prior `prev` state. */
+export function restoreSettingArgs(key: string, prev: ServiceSettingRow | undefined): Record<string, unknown> {
+  return !prev || prev.source == "default" || prev.value === prev.default ? { key, reset: true } : { key, value: prev.value };
+}
 
 export async function checkServiceAgent(o: {
   origin: string;
   context: BrowserContext;
   adminPage: Page;
-  tool: (name: string, args?: Record<string, unknown>) => Promise<unknown>;
+  tool: <T = Record<string, unknown>>(name: string, args: Record<string, unknown>) => Promise<T>;
   until: <T>(ready: () => T | Promise<T>, ms?: number) => Promise<T | null>;
 }): Promise<LiveOk> {
-  const before = (await o.tool("settings").catch(() => null)) as {
-    result?: { settings?: { key: string; value: unknown; default: unknown; locked?: boolean }[] };
-  } | null;
-  const rows = before?.result?.settings ?? [];
-  const saved = new Map<string, { value: unknown; default: unknown; locked: boolean }>();
-  for (const k of KEYS) {
-    const r = rows.find((x) => x.key == k);
-    if (r) saved.set(k, { value: r.value, default: r.default, locked: !!r.locked });
-  }
+  const listed = await o.tool<{ settings?: ServiceSettingRow[] }>("settings", {}).catch(() => null);
+  const saved = serviceSettingsFrom(listed);
   if ([...saved.values()].some((s) => s.locked)) {
     return { ok: null, note: "embedded agent settings are deploy-locked on this instance" };
   }
@@ -252,9 +269,8 @@ export async function checkServiceAgent(o: {
   const fake = await startFakeQuartermaster(o.origin);
   const changed: string[] = [];
   const set = async (key: string, value: unknown) => {
-    const r = (await o.tool("set_setting", { key, value })) as { ok?: boolean; error?: string };
-    if (!r?.ok) throw new Error(`set_setting ${key}: ${r?.error ?? "failed"}`);
-    changed.push(key);
+    if (!changed.includes(key)) changed.push(key);
+    await o.tool("set_setting", { key, value });
   };
 
   let tab: Page | null = null;
@@ -266,18 +282,30 @@ export async function checkServiceAgent(o: {
     await set("embedded_agent", "service");
 
     // 1. Open /documents, verify custom logo, custom name, and live SSE streaming.
+    // On multi-isolate deploys (Cloudflare Workers), another isolate may hold server_config for up to 5 s;
+    // reload once if the initial GET /api/agent hit a warm isolate before the setting change propagated.
+    const fakeLog: string[] = [];
+    // Chromium 142+ gates https:// -> http://127.0.0.1 requests behind the Local Network Access permission.
+    await o.context.grantPermissions?.(["local-network-access"], { origin: o.origin }).catch(() => null);
     tab = await o.context.newPage();
+    tab.on("console", (m) => {
+      if (m.type() == "error" || m.type() == "warning") fakeLog.push(`${m.type()}: ${m.text()}`);
+    });
+    tab.on("requestfailed", (req) => fakeLog.push(`reqfailed ${req.url()}: ${req.failure()?.errorText ?? ""}`));
     await tab.goto(`${o.origin}/documents`);
-    const loadedBrand = await o.until(
-      async () =>
-        await tab!.evaluate(() => {
+    const waitForBrand = async (p: Page) => {
+      const ready = () =>
+        p.evaluate(() => {
           const logo = document.querySelector<HTMLImageElement>("#agent-fab img.agent-logo");
           const model = document.getElementById("agent-model")?.textContent?.trim() ?? "";
-          return !!logo && model.includes("Fake Quartermaster");
-        }),
-      15_000
-    );
-    if (!loadedBrand) return fail("custom service logo or display name did not render in the sidebar pane");
+          const sendTitle = document.getElementById("agent-send")?.title ?? "";
+          return !!logo && model.includes("Fake Quartermaster") && !sendTitle.includes("is disconnected");
+        });
+      if (await o.until(ready, 6_000)) return true;
+      await p.reload();
+      return !!(await o.until(ready, 12_000));
+    };
+    if (!(await waitForBrand(tab))) return fail("custom service logo or display name did not render in the sidebar pane");
 
     const openPane = async (p: Page) => {
       const isOpen = await p.evaluate(() => document.body.classList.contains("agent-open"));
@@ -286,8 +314,19 @@ export async function checkServiceAgent(o: {
     };
     await openPane(tab);
 
-    const placeholder = await tab.locator("#agent-input").getAttribute("placeholder");
-    if (placeholder != "Ask Fake Quartermaster…") return fail(`unexpected placeholder: ${JSON.stringify(placeholder)}`);
+    const readyPlaceholder = await o.until(async () => {
+      const ph = await tab!.locator("#agent-input").getAttribute("placeholder");
+      return ph == "Ask Fake Quartermaster…" ? ph : null;
+    }, 6_000);
+    if (!readyPlaceholder) {
+      const ph = await tab.locator("#agent-input").getAttribute("placeholder");
+      const hint =
+        (await tab
+          .locator("#agent-hint")
+          .innerText()
+          .catch(() => "")) ?? "";
+      return fail(`unexpected placeholder: ${JSON.stringify(ph)} (hint: ${JSON.stringify(hint)}; log: ${fakeLog.slice(-4).join(" | ")})`);
+    }
 
     await tab.locator("#agent-input").fill("Run background check");
     await tab.locator("#agent-send").click();
@@ -314,6 +353,7 @@ export async function checkServiceAgent(o: {
 
     tab = await o.context.newPage();
     await tab.goto(`${o.origin}/documents`);
+    if (!(await waitForBrand(tab))) return fail("reopened tab did not load external agent service pane");
     await openPane(tab);
     const restored = await o.until(async () => {
       const text =
@@ -362,10 +402,7 @@ export async function checkServiceAgent(o: {
   } finally {
     await tab?.close().catch(() => null);
     for (const k of [...new Set(changed)].reverse()) {
-      const prev = saved.get(k);
-      await o
-        .tool("set_setting", !prev || prev.value === prev.default ? { key: k, reset: true } : { key: k, value: prev.value })
-        .catch(() => null);
+      await o.tool("set_setting", restoreSettingArgs(k, saved.get(k))).catch(() => null);
     }
     await fake.close().catch(() => null);
   }

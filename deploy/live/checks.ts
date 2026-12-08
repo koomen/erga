@@ -684,7 +684,7 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
         origin: run.origin,
         context: ada,
         adminPage: adaPage,
-        tool: (name, args) => tool(run, adaPage, name, args ?? {}),
+        tool: (name, args) => tool(run, adaPage, name, args),
         until,
       })
   );

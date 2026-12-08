@@ -13,6 +13,7 @@ import { flagsOf, refusalOf } from "../../../deploy/cli/flags.ts";
 import { extractTokenExpSec, trustedRedirectLocation, trustedRedirectsOf, verifyGrantCapExpiry } from "../../../deploy/live/agents.ts";
 import { checkAwsEdgeRefusal, evaluatePrivateProbe, privateListenerProbeScript } from "../../../deploy/live/aws.ts";
 import { BROWSER_PERSON, BROWSERS, CHECKS, frameCssResult, liveChecks } from "../../../deploy/live/checks.ts";
+import { checkServiceAgent, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
 import { signInOf } from "../../../server/identity/mode.ts";
 
@@ -336,4 +337,56 @@ test("AWS live checks: edge refusal and private agent listener probe evaluation"
       ])
     )
   ).toBeNull();
+});
+
+test("service-agent live check reads unwrapped tool() settings, skips only when locked/missing, and restores changed settings on failure", async () => {
+  const rows = [
+    { key: "embedded_agent", value: "builtin", default: "builtin", source: "default", locked: false },
+    { key: "agent_service_kind", value: "quartermaster", default: "quartermaster", source: "default", locked: false },
+    { key: "agent_service_url", value: "https://prior.example.com", default: "", source: "set", locked: false },
+    { key: "agent_service_name", value: "Prior Agent", default: "", source: "set", locked: false },
+    { key: "agent_service_logo", value: "", default: "", source: "default", locked: false },
+  ];
+  const saved = serviceSettingsFrom({ settings: rows });
+  expect(saved.has("embedded_agent")).toBe(true);
+  expect(restoreSettingArgs("embedded_agent", saved.get("embedded_agent"))).toEqual({ key: "embedded_agent", reset: true });
+  expect(restoreSettingArgs("agent_service_url", saved.get("agent_service_url"))).toEqual({
+    key: "agent_service_url",
+    value: "https://prior.example.com",
+  });
+
+  // Unwrapped tool() returning { settings } must NOT skip; on a failure after setting keys, all touched keys are restored in reverse order.
+  const calls: { name: string; args: Record<string, unknown> }[] = [];
+  const res = await checkServiceAgent({
+    origin: "https://staging.example.com",
+    context: {
+      newPage: async () => {
+        throw new Error("simulated browser error");
+      },
+    } as never,
+    adminPage: {} as never,
+    tool: (async (name: string, args: Record<string, unknown>) => {
+      calls.push({ name, args });
+      if (name == "settings") return { settings: rows };
+      return { key: args.key, value: args.value };
+    }) as never,
+    until: async () => null,
+  });
+  expect(res).toEqual({ ok: false, note: "simulated browser error" });
+  const setCalls = calls.filter((c) => c.name == "set_setting").map((c) => c.args);
+  // First 5 calls configure the fake service; last 5 restore in reverse order (embedded_agent first).
+  expect(setCalls.slice(0, 5).map((a) => a.key)).toEqual([
+    "agent_service_kind",
+    "agent_service_url",
+    "agent_service_name",
+    "agent_service_logo",
+    "embedded_agent",
+  ]);
+  expect(setCalls.slice(5)).toEqual([
+    { key: "embedded_agent", reset: true },
+    { key: "agent_service_logo", reset: true },
+    { key: "agent_service_name", value: "Prior Agent" },
+    { key: "agent_service_url", value: "https://prior.example.com" },
+    { key: "agent_service_kind", reset: true },
+  ]);
 });

@@ -350,3 +350,15 @@ test("a message half typed is its session's own: another session's box shows tha
     g.localStorage = was;
   }
 });
+
+test("switching from a disconnected local bridge to external service mode clears the connection state", () => {
+  const disc = connectionStep(IDLE_CONNECTION, {
+    t: "sync",
+    choice: "local:bridge-1",
+    label: "Erga live check",
+    disconnected: true,
+  });
+  expect(disc.state).toEqual({ at: "disconnected", choice: "local:bridge-1", label: "Erga live check", dismissed: false });
+  const cleared = connectionStep(disc.state, { t: "sync", choice: null, label: null, disconnected: false });
+  expect(cleared).toEqual({ state: IDLE_CONNECTION, effect: null });
+});

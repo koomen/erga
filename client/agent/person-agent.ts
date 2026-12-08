@@ -264,7 +264,7 @@ let conn: ConnectionState = IDLE_CONNECTION;
 let connTimer = 0;
 let hasEmbeddedModels = false;
 const RECONNECTED_MS = 3_000;
-const disconnectedReason = (): string | null => (conn.at == "disconnected" ? `${conn.label} is disconnected` : null);
+const disconnectedReason = (): string | null => (!service && conn.at == "disconnected" ? `${conn.label} is disconnected` : null);
 function renderBanner() {
   $("agent-fab").classList.toggle("disconnected", conn.at == "disconnected");
   const isDisc = conn.at == "disconnected" && !conn.dismissed;
@@ -839,6 +839,8 @@ async function load(tries = 0, fresh = false): Promise<void> {
   down = 0;
   if (a.service) {
     events.stop();
+    syncConnection({ t: "sync", choice: null, label: null, disconnected: false });
+    updateThreadChrome(null, null, false);
     showLogo(a.logo ?? null);
     showName(a.service.name);
     const nextKey = `${a.service.kind}\n${a.service.url}\n${a.service.name}`;
@@ -937,6 +939,7 @@ const events = liveSocket({
   ping: true,
   up: () => void load(),
   message(e) {
+    if (service) return;
     let m: { type?: string; ev?: LogEvent } & Partial<AgentState>;
     try {
       m = JSON.parse(String(e.data));
