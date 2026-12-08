@@ -39,6 +39,8 @@ export interface Version {
   at: string;
   /** Who edited since the version before: logins, and agents ("koomen’s agent"). */
   authors: string[];
+  /** Grant IDs of any external agents whose edits went into this version, beside `authors`. */
+  grantIds?: string[];
   /** Five words on what changed, from the model (null until it answers), or the fallback. */
   description: string | null;
 }
@@ -82,6 +84,7 @@ export const publicVersion = (v: StoredVersion): Version => ({
   n: v.n,
   at: v.at,
   authors: v.authors,
+  ...(v.grantIds?.length ? { grantIds: v.grantIds } : {}),
   description: v.description,
 });
 
@@ -124,7 +127,8 @@ export class Versions {
     index: string,
     authors: string[],
     description: string | null = null,
-    folders: string[] = []
+    folders: string[] = [],
+    grantIds: readonly string[] = []
   ): Effect.Effect<{ version: StoredVersion; previous: StoredVersion | null } | null, StoreError> {
     const self = this;
     return Effect.gen(function* () {
@@ -166,11 +170,13 @@ export class Versions {
       const entries = Object.entries(missing);
       for (let i = 0; i < entries.length; i += BATCH) yield* io(() => self.kv.put(Object.fromEntries(entries.slice(i, i + BATCH))));
       const n = (previous?.n ?? 0) + 1;
+      const grants = [...new Set(grantIds.filter(Boolean))].sort();
       const version: StoredVersion = {
         id: versionId(n),
         n,
         at: new Date(self.now()).toISOString(),
         authors: [...new Set(authors)].sort(),
+        ...(grants.length ? { grantIds: grants } : {}),
         description,
         files: manifest,
         index,

@@ -4,7 +4,7 @@
 
 import { Database } from "bun:sqlite";
 import { createHash, createHmac } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { opsOf, toolsFor } from "../../../agents/tools.ts";
@@ -32,10 +32,11 @@ import { type Platform, whoOf } from "../../../server/platform.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
-const MIGRATION_SQL = [
-  readFileSync(resolve(ROOT, "server/migrations/0001_erga.sql"), "utf8"),
-  readFileSync(resolve(ROOT, "server/migrations/0002_access_agent_grants.sql"), "utf8"),
-];
+const MIGRATIONS_DIR = resolve(ROOT, "server/migrations");
+const MIGRATION_SQL = readdirSync(MIGRATIONS_DIR)
+  .filter((f) => f.endsWith(".sql"))
+  .sort()
+  .map((f) => readFileSync(resolve(MIGRATIONS_DIR, f), "utf8"));
 
 const b64u = (buf: Uint8Array | Buffer): string => Buffer.from(buf).toString("base64url");
 

@@ -170,7 +170,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       edited: (author, paths, by) => {
         this.lastAuthor = author;
         this.views.changed(paths);
-        history.noteEdit(author);
+        history.noteEdit(author, by?.grant ?? null);
         const edit = this.problems.onEdit(info.id, by, paths, (p) => openRef?.room.text(p) ?? null);
         if (edit.external) {
           this.participants.tellAll({ type: "file-edit", paths, external: true, broken: edit.broken });

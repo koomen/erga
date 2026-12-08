@@ -421,7 +421,7 @@ export class Uploads {
           failStatus = check.status;
           continue;
         }
-        const by = opened.participants.of({ id: w.who.login, name: w.name }, w.who.via, true);
+        const by = opened.participants.of({ id: w.who.login, name: w.name }, w.who.via, true, w.who.grant);
         if (bytes) {
           const r = await self.addBytes(opened, path, bytes, by);
           if (!r.ok) refused.push({ path, why: r.error });

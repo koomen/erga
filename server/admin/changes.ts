@@ -28,9 +28,11 @@ const CHANGES = 50;
  * Who made a version, and how: the person's login, and, when they
  * acted through an agent, "via …" beside it. Never the agent alone.
  */
-function byHtml(by: string, via: string | null | undefined, avatars: Record<string, string>): string {
+function byHtml(by: string, via: string | null | undefined, avatars: Record<string, string>, grantId?: string | null): string {
   const chip = via ? viaChip(via) : null;
-  return `<span class="who">${avatarHtml(by, avatars[by.toLowerCase()])}<span class="by">${esc(byLine(by))}</span>${chip ? ` <span class="via" data-via="${esc(via!)}" title="${esc(chip.title)}">${esc(chip.text)}</span>` : ""}</span>`;
+  const title = chip ? (grantId ? `${chip.title} · grant ${grantId}` : chip.title) : "";
+  const grantAttr = grantId ? ` data-grant="${esc(grantId)}"` : "";
+  return `<span class="who">${avatarHtml(by, avatars[by.toLowerCase()])}<span class="by">${esc(byLine(by))}</span>${chip ? ` <span class="via" data-via="${esc(via!)}"${grantAttr} title="${esc(title)}">${esc(chip.text)}</span>` : ""}</span>`;
 }
 
 /** A via as a short chip, with more on hover: "admin agent", "token" (its name on hover). */
@@ -111,7 +113,7 @@ function changeRow(v: SettingsVersion, settings: Settings, avatars: Record<strin
     )
     .join("");
   return `  <li class="change" data-n="${v.n}" data-live="change:${v.n}" data-sort="${v.n}">
-    ${byHtml(v.by, v.via, avatars)}<ul class="what">${what}</ul><time datetime="${at}" title="${at.slice(0, 16).replace("T", " ")} UTC">${at.slice(0, 16).replace("T", " ")}</time>
+    ${byHtml(v.by, v.via, avatars, v.grantId)}<ul class="what">${what}</ul><time datetime="${at}" title="${at.slice(0, 16).replace("T", " ")} UTC">${at.slice(0, 16).replace("T", " ")}</time>
   </li>`;
 }
 

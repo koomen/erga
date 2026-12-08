@@ -1,4 +1,9 @@
-// Device authorization for CLI and bridge sign-in (RFC 8628 over Erga's PKCE OAuth flow):
+// Device authorization for CLI and bridge sign-in (RFC 8628 over Erga's PKCE OAuth flow).
+//
+// DEPRECATION PLAN: RFC 8628 device flow (/oauth/device_authorization, /oauth/device_authorization/poll, /oauth/device,
+// and the non-Access branch of /oauth/device/done) is kept working for one release with a deprecation notice in
+// `erga-bridge`, then scheduled for deletion in the release after (replacing with standard PKCE loopback / paste-token
+// login). Keep `GET /oauth/device/done` for Cloudflare Access remote PKCE sign-in when deleting the device flow.
 //
 //   POST /oauth/device_authorization       an unauthenticated client starts a sign-in with its client_id and
 //                                          PKCE challenge, getting a short user_code and verification URL
@@ -16,7 +21,7 @@ import { esc } from "../../shared/html.ts";
 import { call, ctx, html, json, NO_STORE, type Route, text } from "../http.ts";
 import { appPage, inlineScript, inlineStyle, pageBars, signInFirst } from "../pages/index.ts";
 import { alreadyUsedCard, cmdBox, formatCountdown, isBridgeClient, timedOutCard } from "./authorize.ts";
-import { formatUserCode, GRANT_DAYS } from "./grants.ts";
+import { formatUserCode } from "./grants.ts";
 import { agentModeOf, isAccessMode } from "./mode.ts";
 import { makerOf } from "./tokens-page.ts";
 
@@ -152,6 +157,8 @@ export const devicePage: Route = Effect.gen(function* () {
   }
 
   const admin = yield* call(() => platform.directory.users.isAdmin(session.login));
+  const maxDays = yield* call(() => platform.grants.maxDays());
+  const daysText = `${maxDays} ${maxDays == 1 ? "day" : "days"} from now`;
   const formatted = formatUserCode(found.userCode);
   const remainingMs = Math.max(0, found.expires - now);
   const action = `/oauth/authorize?${new URLSearchParams({
@@ -171,7 +178,7 @@ export const devicePage: Route = Effect.gen(function* () {
   const countdownRow = `<dt>Closes in</dt><dd id="handoff-left"${remainingMs <= 30_000 ? ' class="low"' : ""}>${esc(formatCountdown(remainingMs))}</dd>`;
   const countdownTail = `<template id="handoff-expired">${timedOutCard(label, bridge)}</template>${inlineScript("authorize", { remainingMs })}`;
   const card = `<section class="card approve"><h2>An app that calls itself <b>${esc(label)}</b> wants to act for you: reading and editing your documents.</h2>
-<dl class="grant"><dt>Code</dt><dd><span class="code">${esc(formatted)}</span></dd>${admin ? "" : `<dt>Scope</dt><dd class="scope-documents">All my documents</dd>`}<dt>Expires</dt><dd>${GRANT_DAYS} days from now</dd>${countdownRow}</dl>
+<dl class="grant"><dt>Code</dt><dd><span class="code">${esc(formatted)}</span></dd>${admin ? "" : `<dt>Scope</dt><dd class="scope-documents">All my documents</dd>`}<dt>Expires</dt><dd>${daysText}</dd>${countdownRow}</dl>
 <p>Confirm that the code above matches your terminal before you approve. You can revoke access at any time in Settings (the menu at your picture).</p>
 <form method="post" action="${esc(action)}">${choice}<div class="buttons"><button class="new" name="answer" value="approve">Approve</button><button class="deny" name="answer" value="deny">Deny</button></div></form></section>${countdownTail}`;
   return html(page(session, card), 200, NO_STORE);

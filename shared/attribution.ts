@@ -36,19 +36,21 @@ export function byLine(by: string | null | undefined, via?: string | null): stri
   return via ? `${by}, via ${via}` : by;
 }
 
-/** The statement that adds an entry to the changelog (server_config_versions, server/directory/settings.ts): `changes` (SettingChange[]), by `by`, via `via`. */
+/** The statement that adds an entry to the changelog (server_config_versions, server/directory/settings.ts): `changes` (SettingChange[]), by `by`, via `via`, and optional `grantId`. */
 export function changeLogEntry(
   at: number,
   by: string,
   via: string | null | undefined,
-  changes: object[]
-): [string, number, string, string, string | null] {
+  changes: object[],
+  grantId?: string | null
+): [string, number, string, string, string | null, string | null] {
   return [
-    "INSERT INTO server_config_versions (at, by, changes, via) VALUES (?1, ?2, ?3, ?4)",
+    "INSERT INTO server_config_versions (at, by, changes, via, grant_id) VALUES (?1, ?2, ?3, ?4, ?5)",
     at,
     by.toLowerCase(),
     JSON.stringify(changes),
     via ?? null,
+    grantId ?? null,
   ];
 }
 

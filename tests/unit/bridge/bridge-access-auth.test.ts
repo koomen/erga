@@ -8,14 +8,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   cachedToken,
+  clientIdFromLabel,
+  DEVICE_FLOW_DEPRECATION,
   discoverAuth,
   ergaFetch,
   type Fetch,
+  grantLabelFor,
+  login,
   oauthAccessRemote,
   oauthRefresh,
   saveToken,
   startAccessLoopback,
 } from "../../../bridge/core/auth.ts";
+import { clientLabel } from "../../../gate/core.ts";
 import { normalizeUpdateSource, pinnedUrl, readPinnedOrigin, sha256Hex, writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { bridgePrompt } from "../../../client/common/connect-dialog.ts";
 import { packBridgeRelease } from "../../../deploy/pipeline/bridge-release.ts";
@@ -303,6 +308,73 @@ describe("GitHub Releases installer, updater pinning, release packer, and connec
     expect(script).toContain(`BUNDLE_URL="${base}/bridge.js"`);
     expect(script).toContain("shasum");
     expect(script).toContain("sha256sum");
+  });
+
+  test("bridge registers '<client> · <host>' grant names, logs device-flow deprecation notice while keeping it working, and supports pasted tokens", async () => {
+    tempHome();
+    const label = grantLabelFor("Erga Bridge", { host: "dev-box.example.local" });
+    expect(label).toBe("Erga Bridge · dev-box");
+    expect(clientLabel(clientIdFromLabel(label))).toBe("Erga Bridge · dev-box");
+    expect(grantLabelFor("Erga Bridge", { grantName: "Custom Laptop" })).toBe("Custom Laptop");
+
+    // Pasted token login saves directly with authKind: "pasted".
+    const pasted = await login("https://bridge-only.example.com", "Erga Bridge", {
+      token: "a.pasted.token",
+      grantName: "Erga Bridge · work-mac",
+    });
+    expect(pasted).toMatchObject({
+      origin: "https://bridge-only.example.com",
+      clientName: "Erga Bridge",
+      grantName: "Erga Bridge · work-mac",
+      accessToken: "a.pasted.token",
+      authKind: "pasted",
+    });
+
+    // Device flow still succeeds for one release, registers `<client>~<host>`, and logs a deprecation notice.
+    const logs: string[] = [];
+    let seenClientId = "";
+    const deviceFetch: Fetch = async (url, init) => {
+      if (url.endsWith("/.well-known/oauth-authorization-server")) {
+        return Response.json({
+          issuer: "https://oauth.example.com",
+          authorization_endpoint: "https://oauth.example.com/oauth/authorize",
+          device_authorization_endpoint: "https://oauth.example.com/oauth/device_authorization",
+          token_endpoint: "https://oauth.example.com/oauth/token",
+          registration_endpoint: "https://oauth.example.com/oauth/register",
+        });
+      }
+      if (url.endsWith("/oauth/device_authorization")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { client_id?: string };
+        seenClientId = body.client_id ?? "";
+        return Response.json({
+          device_code: "dc-1",
+          user_code: "BCDF-GHJK",
+          verification_uri: "https://oauth.example.com/oauth/device",
+          verification_uri_complete: "https://oauth.example.com/oauth/device?code=v1",
+          expires_in: 600,
+          interval: 1,
+        });
+      }
+      if (url.endsWith("/oauth/device_authorization/poll")) {
+        return Response.json({ code: "code-1", redirect_uri: "https://oauth.example.com/oauth/device/done" });
+      }
+      if (url.endsWith("/oauth/token")) {
+        return Response.json({ access_token: "a.dev.tok", refresh_token: "r.dev.tok", expires_in: 3600 });
+      }
+      return new Response("not found", { status: 404 });
+    };
+    const logged = await login("https://oauth.example.com", "Erga Bridge", {
+      open: false,
+      host: "work-mac.local",
+      pollMs: 10,
+      fetch: deviceFetch,
+      log: (line) => logs.push(line),
+    });
+    expect(seenClientId).toBe("Erga-Bridge~work-mac");
+    expect(clientLabel(seenClientId)).toBe("Erga Bridge · work-mac");
+    expect(logged.grantName).toBe("Erga Bridge · work-mac");
+    expect(logged.authKind).toBe("device");
+    expect(logs).toContain(DEVICE_FLOW_DEPRECATION);
   });
 
   test("updater preserves full HTTPS GitHub Releases path and refuses non-HTTPS remote origins", () => {

@@ -5,7 +5,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { DEVICE_DONE } from "../../gate/core.ts";
@@ -13,6 +13,8 @@ import { DEVICE_DONE } from "../../gate/core.ts";
 export interface StoredToken {
   origin: string;
   clientName: string;
+  /** Human-readable grant label registered on the server (`<client> · <host>` or explicit `--name`). */
+  grantName?: string;
   clientId: string;
   accessToken: string;
   refreshToken?: string;
@@ -20,8 +22,41 @@ export interface StoredToken {
   expiresAt: number;
   /** OAuth token endpoint recorded at sign-in (Cloudflare Access's team endpoint, or Erga's /oauth/token). */
   tokenEndpoint?: string;
-  /** Sign-in mode used when this token was minted ("device" on standard Erga, "access" behind Cloudflare Access). */
-  authKind?: "device" | "access";
+  /** Sign-in mode used when this token was minted ("device" on standard Erga, "access" behind Cloudflare Access, "pasted" from Settings). */
+  authKind?: "device" | "access" | "pasted";
+}
+
+/** Deprecation notice printed by erga-bridge when falling back to RFC 8628 device flow (kept for one release). */
+export const DEVICE_FLOW_DEPRECATION =
+  "Note: device-code sign-in is deprecated and will be removed in the next release. Use browser OAuth or paste a token from Settings (`erga-bridge login --token <token>`).";
+
+/** Short, filesystem/URL-safe host label (strips domain suffix, falls back to "local"). */
+export function shortHostname(raw = hostname()): string {
+  const clean = raw
+    .trim()
+    .split(".")[0]
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return clean || "local";
+}
+
+/** Per-machine grant label registered with the server: `<client> · <host>` unless explicitly overridden or already qualified. */
+export function grantLabelFor(clientName: string, opts: { host?: string; grantName?: string } = {}): string {
+  const explicit = opts.grantName?.trim();
+  if (explicit) return explicit.slice(0, 80);
+  const base = clientName.trim() || "Erga Bridge";
+  if (base.includes("·")) return base.slice(0, 80);
+  return `${base} · ${shortHostname(opts.host)}`.slice(0, 80);
+}
+
+/** Encodes a grant label (`<client> · <host>`) into a gate client_id (`<client>~<host>`) that `clientLabel()` restores cleanly. */
+export function clientIdFromLabel(label: string): string {
+  const seg = (s: string) => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const parts = label.replace(/\s*\(.*$/, "").split("·");
+  const head = seg(parts[0]);
+  const host = parts.length > 1 ? seg(parts.slice(1).join("-")) : "";
+  return (host ? `${head ? `${head.slice(0, 26)}~` : ""}${host.slice(0, 22)}` : head.slice(0, 40)) || "Agent";
 }
 
 interface AuthFile {
@@ -144,6 +179,7 @@ export type AuthServer =
 export interface PendingAccessLoopback {
   origin: string;
   clientName: string;
+  grantName?: string;
   clientId: string;
   authUrl: string;
   redirectUri: string;
@@ -155,6 +191,7 @@ export interface PendingAccessLoopback {
 export interface PendingDeviceAuth {
   origin: string;
   clientName: string;
+  grantName?: string;
   clientId: string;
   verifier: string;
   deviceCode: string;
@@ -357,11 +394,11 @@ async function refresh(entry: StoredToken, fetchFn?: Fetch): Promise<StoredToken
   return updated;
 }
 
-/** Starts an RFC 8628 device-code sign-in. */
+/** Starts an RFC 8628 device-code sign-in (deprecated; kept for one release). */
 export async function startDeviceLogin(
   rawOrigin: string,
   clientName: string,
-  opts: { fetch?: Fetch; strictDiscovery?: boolean } = {}
+  opts: { fetch?: Fetch; strictDiscovery?: boolean; grantName?: string; host?: string } = {}
 ): Promise<PendingDeviceAuth> {
   const fetchFn = opts.fetch ?? globalThis.fetch;
   const origin = normalizeOrigin(rawOrigin);
@@ -369,11 +406,8 @@ export async function startDeviceLogin(
   const deviceEndpoint = meta.device_authorization_endpoint;
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
-  const clientId =
-    clientName
-      .replace(/[^A-Za-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 40) || "Agent";
+  const grantName = grantLabelFor(clientName, opts);
+  const clientId = clientIdFromLabel(grantName);
 
   const res = await fetchFn(deviceEndpoint, {
     method: "POST",
@@ -396,6 +430,7 @@ export async function startDeviceLogin(
   return {
     origin,
     clientName,
+    grantName,
     clientId,
     verifier,
     deviceCode: data.device_code,
@@ -450,6 +485,7 @@ export async function pollDeviceOnce(
   const entry: StoredToken = {
     origin: pending.origin,
     clientName: pending.clientName,
+    ...(pending.grantName ? { grantName: pending.grantName } : {}),
     clientId: pending.clientId,
     accessToken: tok.access_token,
     refreshToken: tok.refresh_token,
@@ -507,10 +543,17 @@ export async function oauthDevice(
     save?: boolean;
     signal?: AbortSignal;
     handleSignals?: boolean;
+    grantName?: string;
+    host?: string;
     show: (url: string, code: string) => void | Promise<void>;
   }
 ): Promise<StoredToken> {
-  const pending = await startDeviceLogin(rawOrigin, clientName, { fetch: opts.fetch, strictDiscovery: opts.strictDiscovery });
+  const pending = await startDeviceLogin(rawOrigin, clientName, {
+    fetch: opts.fetch,
+    strictDiscovery: opts.strictDiscovery,
+    grantName: opts.grantName,
+    host: opts.host,
+  });
 
   const ac = new AbortController();
   const onAbort = () => ac.abort(opts.signal?.reason ?? new LoginCancelledError());
@@ -564,7 +607,7 @@ export async function exchangeAccessCode(
   origin: string,
   clientName: string,
   meta: Extract<AuthServer, { kind: "access" }>,
-  params: { clientId: string; redirectUri: string; code: string; verifier: string },
+  params: { clientId: string; redirectUri: string; code: string; verifier: string; grantName?: string },
   opts: { fetch?: Fetch; save?: boolean } = {}
 ): Promise<StoredToken> {
   const fetchFn = opts.fetch ?? globalThis.fetch;
@@ -587,6 +630,7 @@ export async function exchangeAccessCode(
   const entry: StoredToken = {
     origin,
     clientName,
+    ...(params.grantName ? { grantName: params.grantName } : {}),
     clientId: params.clientId,
     accessToken: tok.access_token,
     refreshToken: tok.refresh_token,
@@ -615,11 +659,20 @@ export async function startAccessLoopback(
   rawOrigin: string,
   clientName: string,
   meta: Extract<AuthServer, { kind: "access" }>,
-  opts: { fetch?: Fetch; timeoutMs?: number; save?: boolean; signal?: AbortSignal; handleSignals?: boolean } = {}
+  opts: {
+    fetch?: Fetch;
+    timeoutMs?: number;
+    save?: boolean;
+    signal?: AbortSignal;
+    handleSignals?: boolean;
+    grantName?: string;
+    host?: string;
+  } = {}
 ): Promise<PendingAccessLoopback> {
   const origin = normalizeOrigin(rawOrigin);
   const fetchFn = opts.fetch ?? globalThis.fetch;
   const timeoutMs = opts.timeoutMs ?? 600_000;
+  const grantName = grantLabelFor(clientName, opts);
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
   const state = b64url(randomBytes(24));
@@ -688,11 +741,11 @@ export async function startAccessLoopback(
           origin,
           clientName,
           meta,
-          { clientId, redirectUri, code, verifier },
+          { clientId, redirectUri, code, verifier, grantName },
           { fetch: fetchFn, save: opts.save }
         );
         finishOk(entry);
-        return loopbackPage("Connected", `${clientName} is signed in. You can close this tab.`);
+        return loopbackPage("Connected", `${grantName} is signed in. You can close this tab.`);
       } catch (e) {
         const error = e instanceof Error ? e : new Error(String(e));
         finishErr(error);
@@ -703,7 +756,7 @@ export async function startAccessLoopback(
 
   try {
     redirectUri = `http://127.0.0.1:${server.port}/callback`;
-    clientId = await registerAccessClient(meta, clientName, redirectUri, fetchFn);
+    clientId = await registerAccessClient(meta, grantName, redirectUri, fetchFn);
   } catch (e) {
     cleanup();
     throw e;
@@ -728,6 +781,7 @@ export async function startAccessLoopback(
   return {
     origin,
     clientName,
+    grantName,
     clientId,
     authUrl,
     redirectUri,
@@ -767,17 +821,20 @@ export async function oauthAccessRemote(
     save?: boolean;
     signal?: AbortSignal;
     handleSignals?: boolean;
+    grantName?: string;
+    host?: string;
     show: (url: string) => void | Promise<void>;
     readCode?: (signal: AbortSignal) => Promise<string>;
   }
 ): Promise<StoredToken> {
   const origin = normalizeOrigin(rawOrigin);
   const fetchFn = opts.fetch ?? globalThis.fetch;
+  const grantName = grantLabelFor(clientName, opts);
   const redirectUri = `${origin}${DEVICE_DONE}`;
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
   const state = b64url(randomBytes(24));
-  const clientId = await registerAccessClient(meta, clientName, redirectUri, fetchFn);
+  const clientId = await registerAccessClient(meta, grantName, redirectUri, fetchFn);
   const authUrl = `${meta.authorization_endpoint}?${new URLSearchParams({
     response_type: "code",
     client_id: clientId,
@@ -806,7 +863,7 @@ export async function oauthAccessRemote(
       origin,
       clientName,
       meta,
-      { clientId, redirectUri, code, verifier },
+      { clientId, redirectUri, code, verifier, grantName },
       { fetch: fetchFn, save: opts.save }
     );
   } finally {
@@ -817,8 +874,9 @@ export async function oauthAccessRemote(
 
 /**
  * Signs in to `rawOrigin`:
+ * - Explicit pasted token (`opts.token`): saves the token directly (for `agents: "bridge"` servers).
  * - Behind Cloudflare Access: Managed OAuth PKCE (local 127.0.0.1 callback on desktops; /oauth/device/done code paste on remote machines).
- * - Outside Access: RFC 8628 device-code sign-in, unchanged.
+ * - Outside Access: RFC 8628 device-code sign-in (deprecated — kept for one release with a deprecation notice).
  */
 export async function login(
   rawOrigin: string,
@@ -835,10 +893,27 @@ export async function login(
     handleSignals?: boolean;
     env?: Record<string, string | undefined>;
     platform?: NodeJS.Platform;
+    grantName?: string;
+    host?: string;
+    token?: string;
   } = {}
 ): Promise<StoredToken> {
   const origin = normalizeOrigin(rawOrigin);
   const log = opts.log ?? ((s) => console.error(s));
+  const grantName = grantLabelFor(clientName, opts);
+  if (opts.token?.trim()) {
+    const entry: StoredToken = {
+      origin,
+      clientName,
+      grantName,
+      clientId: clientIdFromLabel(grantName),
+      accessToken: opts.token.trim(),
+      expiresAt: Date.now() + 30 * 86_400_000,
+      authKind: "pasted",
+    };
+    saveToken(entry);
+    return entry;
+  }
   const remote = opts.remote === true || isRemoteSession(opts.env, opts.platform);
   const willOpen = !remote && shouldOpenBrowser({ open: opts.open, env: opts.env, platform: opts.platform });
   const browser = opts.openBrowser ?? openBrowser;
@@ -850,6 +925,7 @@ export async function login(
         fetch: opts.fetch,
         handleSignals: opts.handleSignals ?? true,
         readCode: opts.readCode,
+        grantName,
         show: async (url) => {
           log(
             `Open this URL in your browser to sign in to ${origin}:\n  ${url}\nApprove access, then paste the one-time code shown on the page.`
@@ -861,17 +937,20 @@ export async function login(
       fetch: opts.fetch,
       timeoutMs: opts.timeoutMs,
       handleSignals: opts.handleSignals ?? true,
+      grantName,
     });
     log(`${willOpen ? "Opening browser to sign in" : "Open this URL to sign in"} to ${origin}:\n  ${pending.authUrl}`);
     if (willOpen) await browser(pending.authUrl);
     return await pending.wait();
   }
 
+  log(DEVICE_FLOW_DEPRECATION);
   return oauthDevice(origin, clientName, {
     fetch: opts.fetch,
     timeoutMs: opts.timeoutMs,
     pollMs: opts.pollMs,
     handleSignals: opts.handleSignals ?? true,
+    grantName,
     show: async (url, code) => {
       log(`${willOpen ? "Opening browser to sign in" : "Open this URL to sign in"} to ${origin}:\n  ${url}\nCode: ${code}`);
       if (willOpen) await browser(url);

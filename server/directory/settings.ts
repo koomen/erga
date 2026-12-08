@@ -195,7 +195,7 @@ export const SETTINGS = {
     label: "A sign-in lasts",
     description:
       "How long a person stays signed in. A change applies to new sign-ins. With single sign-on on AWS, the gate's deploy sets it instead; behind Cloudflare Access, Access's own session sets it.",
-    values: `Days, from 1 to ${SIGN_IN_DAYS_MAX}. A person who is signed in keeps the end they have. An agent's grant is apart: 30 days.`,
+    values: `Days, from 1 to ${SIGN_IN_DAYS_MAX}. A person who is signed in keeps the end they have. Agent grants are capped at this length too (at most 30 days).`,
     default: SIGN_IN_DAYS,
     parse: integer(1, SIGN_IN_DAYS_MAX),
   }),
@@ -360,6 +360,8 @@ export interface SettingsVersion {
   by: string;
   /** How they did it, when not in person: "their agent", "a shared agent (label)". */
   via?: string;
+  /** The acting agent's grant id, when changed via a token. */
+  grantId?: string;
   changes: SettingChange[];
 }
 
@@ -491,7 +493,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     } catch (e) {
       throw new ConfigError({ message: `${key} ${(e as Error).message}.` });
     }
-    await this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null);
+    await this.write(key, JSON.stringify(parsed), by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
     this.rows = null;
     await this.tell(key, by);
     return this.entry(key);
@@ -511,7 +513,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       throw new NotAllowed({
         message: `${key} is fixed by the deploy (its SERVER_CONFIG), so it can't be changed here: it stays ${JSON.stringify(this.locked[key])}.`,
       });
-    await this.write(key, null, by.login.toLowerCase(), by.via ?? null);
+    await this.write(key, null, by.login.toLowerCase(), by.via ?? null, by.grant ?? null);
     this.rows = null;
     await this.tell(key, by);
     return this.entry(key);
@@ -528,7 +530,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
     const limit = Math.max(1, Math.min(Math.floor(rawLimit), 1000));
     const before = typeof opts.before == "number" && Number.isFinite(opts.before) ? opts.before : Number.MAX_SAFE_INTEGER;
     const [rows, [count]] = await Promise.all([
-      this.sql.all<{ n: number; at: number; by: string; via?: string | null; changes: string }>(
+      this.sql.all<{ n: number; at: number; by: string; via?: string | null; grant_id?: string | null; changes: string }>(
         "SELECT * FROM server_config_versions WHERE n < ?1 ORDER BY n DESC LIMIT ?2",
         before,
         limit
@@ -544,7 +546,8 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       }
       // Before #69 a version's via was on its change.
       const via = r.via ?? changes.find((c) => c.via)?.via;
-      return { n: Number(r.n), at: Number(r.at), by: r.by, ...(via ? { via } : {}), changes };
+      const grantId = r.grant_id ?? null;
+      return { n: Number(r.n), at: Number(r.at), by: r.by, ...(via ? { via } : {}), ...(grantId ? { grantId } : {}), changes };
     });
     return { versions, total: Number(count?.total ?? 0) };
   }
@@ -556,14 +559,21 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    * person. No check here: the caller made the change
    * already, as `by`.
    */
-  async record(by: string, changes: SettingChange[], at = Date.now(), via: string | null = null): Promise<void> {
+  async record(
+    by: string,
+    changes: SettingChange[],
+    at = Date.now(),
+    via: string | null = null,
+    grantId: string | null = null
+  ): Promise<void> {
     if (!changes.length) return;
     await this.sql.run(
-      "INSERT INTO server_config_versions (at, by, changes, via) VALUES (?1, ?2, ?3, ?4)",
+      "INSERT INTO server_config_versions (at, by, changes, via, grant_id) VALUES (?1, ?2, ?3, ?4, ?5)",
       at,
       by.toLowerCase(),
       JSON.stringify(changes),
-      via
+      via,
+      grantId
     );
     // The open admin pages: the changelog's new line, and the sign-in page's cards for a change to sign-in.
     await this.users.pagesChanged(changes.some((c) => c.signIn) ? ["auth:github", "auth:google"] : []);
@@ -594,7 +604,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
    * admins), each version says truly what it changed, and none is recorded
    * twice. If another write came in between, it reads again and tries again.
    */
-  private async write(key: string, json: string | null, by: string, via: string | null): Promise<void> {
+  private async write(key: string, json: string | null, by: string, via: string | null, grantId: string | null = null): Promise<void> {
     const once = async () => {
       const before = await this.stored(key),
         at = Date.now();
@@ -604,13 +614,14 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
         ...(change
           ? [
               [
-                `INSERT INTO server_config_versions (at, by, changes, via) SELECT ?3, ?4, ?5, ?6 WHERE ${still}`,
+                `INSERT INTO server_config_versions (at, by, changes, via, grant_id) SELECT ?3, ?4, ?5, ?6, ?7 WHERE ${still}`,
                 key,
                 before,
                 at,
                 by,
                 JSON.stringify([json == null ? { ...change, reset: true } : change]),
                 via,
+                grantId,
               ] as Statement,
             ]
           : []),

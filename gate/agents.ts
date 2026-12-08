@@ -111,15 +111,15 @@ async function register(q: Req, c: Config, p: Port, now: number): Promise<Answer
   if (m!.token_endpoint_auth_method != null && m!.token_endpoint_auth_method != "none")
     return bad("token_endpoint_auth_method: none only (a public client)");
   const name = typeof m!.client_name == "string" ? m!.client_name : "";
-  // (The app's name, before any part in brackets: Claude Code names itself "Claude Code (<the server's name>)".)
+  // (The app's name, before any part in brackets: Claude Code names itself "Claude Code (<the server's name>)".
+  //  A middle dot separates `<client> · <host>`, encoded as `~` so the host survives in the client ID.)
   // Trap: no String.normalize here. CloudFront Functions' runtime has none: the function stopped, and a registration
   // got a 503 (seen on a real distribution, 2026-11-21). gate/build.ts refuses it in a build.
-  const label =
-    name
-      .replace(/\s*\(.*$/, "")
-      .replace(/[^A-Za-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 40) || "app";
+  const seg = (s: string) => s.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const parts = name.replace(/\s*\(.*$/, "").split("·");
+  const head = seg(parts[0]);
+  const host = parts.length > 1 ? seg(parts.slice(1).join("-")) : "";
+  const label = (host ? `${head ? `${head.slice(0, 26)}~` : ""}${host.slice(0, 22)}` : head.slice(0, 40)) || "app";
   const rawTail = await p.hmac(c.key, `client.${q.id}`);
   const tail = rawTail
     .replace(/[^A-Za-z0-9]/g, "")
@@ -137,12 +137,13 @@ async function register(q: Req, c: Config, p: Port, now: number): Promise<Answer
   return json(201, out);
 }
 
-/** A client ID as a person reads it: the app's name that it carries (register), with no random tail or dashes. */
-export const clientLabel = (clientId: string) =>
-  clientId
-    .replace(/\.[a-z0-9]{6}$/, "")
-    .replace(/-/g, " ")
-    .slice(0, 80);
+/** A client ID as a person reads it: the app's name that it carries (register), with no random tail (`~` -> ` · `). */
+export function clientLabel(clientId: string): string {
+  const base = clientId.replace(/\.[a-z0-9]{6}$/, "");
+  const at = base.indexOf("~");
+  const out = at < 0 ? base.replace(/-/g, " ") : `${base.slice(0, at).replace(/-/g, " ")} · ${base.slice(at + 1)}`;
+  return out.slice(0, 80);
+}
 
 /** The metadata an agent's app reads before it has a token: fixed JSON. */
 function metadata(q: Req, c: Config): Answer | null {

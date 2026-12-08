@@ -452,7 +452,7 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
       code TEXT, expires INTEGER NOT NULL, created INTEGER NOT NULL
     );
     CREATE TABLE oauth_handoffs (handoff_hash TEXT PRIMARY KEY, outcome TEXT NOT NULL, expires INTEGER NOT NULL, created INTEGER NOT NULL);
-    CREATE TABLE server_config_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, changes TEXT NOT NULL, via TEXT);
+    CREATE TABLE server_config_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, changes TEXT NOT NULL, via TEXT, grant_id TEXT);
   `);
   const sql: Sql = {
     all: async <T = Record<string, unknown>>(q: string, ...p: unknown[]) => db.query(q).all(...(p as any[])) as T[],
@@ -471,6 +471,7 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
         events.push("pagesChanged");
       },
     },
+    config: { get: async () => GRANT_DAYS },
     find: async (id: string) => (id === "doc-1" ? { id: "doc-1" } : null),
     access: async () => opts.docReadable,
     publish: async (items: { key: string }[]) => {
@@ -499,7 +500,7 @@ defineOracle<GrantsScenarioPlan, GrantsScenarioPlan, { ok: true }>({
   law: {
     id: "identity.grants",
     statement:
-      "Grants enforce admin/doc/expiry boundaries, forbid agents from creating or widening grants, lock OAuth exchanges to first `x` and auto-revoke on second `x`, never recreate revoked/expired Access client grants, and keep list/revoke consistent.",
+      "Grants enforce admin/doc/expiry boundaries, forbid agents from creating or widening grants, lock OAuth exchanges to first `x` and auto-revoke on second `x`, renew naturally expired unrevoked Access client grants while permanently refusing revoked ones, and keep list/revoke consistent.",
     authority: "server/identity/grants.ts, AGENTS.md rule 1, RFC 6749 §4.1.2",
   },
   arbitrary: Arbitrary.schema(GrantsScenarioSchema),
@@ -632,7 +633,12 @@ defineOracle<GrantsScenarioPlan, GrantsScenarioPlan, { ok: true }>({
             const wrongLogin = await grants.forAccessClient({ p: "access", sub: "s1", c: "cid-1" }, "Bob", "Other", now + 1000);
             const atExactExp = await grants.forAccessClient({ p: "access", sub: "s1", c: "cid-1" }, "Ada", "Claude", created!.expires);
             await grants.revoke("ada", created!.id);
-            const afterRevoke = await grants.forAccessClient({ p: "access", sub: "s1", c: "cid-1" }, "Ada", "Claude", now + 2000);
+            const afterRevoke = await grants.forAccessClient(
+              { p: "access", sub: "s1", c: "cid-1" },
+              "Ada",
+              "Claude",
+              created!.expires + 2000
+            );
             observe(
               "ok",
               blank === null &&
@@ -642,7 +648,9 @@ defineOracle<GrantsScenarioPlan, GrantsScenarioPlan, { ok: true }>({
                 again.lastUsed === now &&
                 touched?.lastUsed === now + 5 * 60_000 + 1 &&
                 wrongLogin === null &&
-                atExactExp === null &&
+                atExactExp !== null &&
+                atExactExp.id === created.id &&
+                atExactExp.expires === created.expires + GRANT_DAYS * 86_400_000 &&
                 afterRevoke === null
             );
             break;

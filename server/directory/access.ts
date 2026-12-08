@@ -245,4 +245,4 @@ const logged = (
   by: Actor,
   at: number,
   access: { event: "added" | "changed" | "removed"; kind: RuleKind; value: string; access: Access; from?: Access }
-) => changeLogEntry(at, by.login, by.via, [{ key: "access", from: null, to: null, access }]);
+) => changeLogEntry(at, by.login, by.via, [{ key: "access", from: null, to: null, access }], by.grant);

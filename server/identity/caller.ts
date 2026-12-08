@@ -7,9 +7,9 @@
 //
 // Trap: the caller's header counts only because nothing reaches the app but through the gate. worker/index.ts
 // passes every request through `gated` (mount.ts), and nothing else may call the app with an outside request.
-// Trap: the gate's settings (gateConfig) read the database only on the sign-in's callback. Each request passes here
-// before the app, and a new server's first ones come before its database has a table (worker/dev.ts,
-// /__erga/migrate): a read on every path stops them all.
+// Trap: the gate's settings (gateConfig) read the database only where the gate signs a session or agent credential
+// (the callback, /oauth/authorize, and /tokens/new). Each request passes here before the app, and a new server's first
+// ones come before its database has a table (worker/dev.ts, /__erga/migrate): a read on every path stops them all.
 
 import {
   ASK,
@@ -131,6 +131,7 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
   const issuer = platform.signIn.mode == "oauth" ? platform.signIn.issuer : null;
   if (asked == OIDC && issuer) Object.assign(idp, issuer.idp);
   const app = platform.deploy.app ? platform.deploy.app + portOf(url) : "";
+  const needsHours = url.pathname == CALLBACK || url.pathname == "/oauth/authorize" || url.pathname == "/tokens/new";
   return {
     key: await edgeKey(platform.secret),
     shell: apart ? app : app || host,
@@ -143,7 +144,7 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
     // in, the report goes on as every path does.)
     ...(sso ? { health: HEALTH } : { chooser: "/auth/sign-in" }),
     agents: agentModeOf(platform),
-    ...(url.pathname == CALLBACK ? { hours: (await platform.directory.config.get("sign_in_days")) * 24 } : {}),
+    ...(needsHours ? { hours: (await platform.directory.config.get("sign_in_days")) * 24 } : {}),
     grantDays: GRANT_DAYS,
     tag: portOf(url).replace(":", "_"),
   };

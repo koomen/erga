@@ -58,6 +58,8 @@ export interface Who {
   onlyDoc?: string;
   /** How they act, when not in person: through one of their agents. Recorded beside their login. */
   via?: string;
+  /** The acting agent's grant id, when acting with a token. Recorded beside `via` in history and changelogs. */
+  grant?: string;
 }
 /** What making a document answers someone the write rule (/admin/access) leaves out. */
 export const NO_WRITE =

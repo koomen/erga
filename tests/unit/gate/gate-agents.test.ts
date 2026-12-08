@@ -2,7 +2,7 @@
 // sides of every check, with forged, expired and swapped values. (The rest: tests/unit/gate/gate-core.test.ts.)
 
 import { describe, expect, test } from "bun:test";
-import { DEVICE_AUTH, DEVICE_POLL, REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
+import { clientLabel, DEVICE_AUTH, DEVICE_POLL, REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
 import {
   type Answer,
   ASK,
@@ -83,6 +83,12 @@ describe("MCP's authorization server", () => {
       grant_types: ["authorization_code", "refresh_token"],
     });
     expect(made.client_id).toMatch(/^Claude-Code\.[a-z0-9]{6}$/);
+    // A per-machine label ("<client> · <host>") survives registration and clientLabel() with host hyphens intact.
+    const hostReg = JSON.parse(
+      responded(await asks({ client_name: "Erga Bridge · petes-mac", redirect_uris: ["http://127.0.0.1:9/cb"] }, "req-host")).body
+    ).client_id as string;
+    expect(hostReg).toMatch(/^Erga-Bridge~petes-mac\.[a-z0-9]{6}$/);
+    expect(clientLabel(hostReg)).toBe("Erga Bridge · petes-mac");
     // Another request: another client ID; no name: "app".
     const other = JSON.parse(responded(await asks({ redirect_uris: ["http://127.0.0.1:9/cb"] }, "req-2")).body).client_id;
     expect(other).toMatch(/^app\.[a-z0-9]{6}$/);

@@ -418,12 +418,15 @@ defineOracle<AttributionPlan, AttributionPlan, { ok: true }>({
         const byLineOk = line === (via ? `${actor}, via ${via}` : actor);
 
         const entry = changeLogEntry(123, plan.by || "Ada", via ?? undefined, [{ k: 1 }]);
+        const entryWithGrant = changeLogEntry(123, plan.by || "Ada", via ?? undefined, [{ k: 1 }], "grant-1");
         const logOk =
-          entry[0] === "INSERT INTO server_config_versions (at, by, changes, via) VALUES (?1, ?2, ?3, ?4)" &&
+          entry[0] === "INSERT INTO server_config_versions (at, by, changes, via, grant_id) VALUES (?1, ?2, ?3, ?4, ?5)" &&
           entry[1] === 123 &&
           entry[2] === (plan.by || "Ada").toLowerCase() &&
           entry[3] === '[{"k":1}]' &&
-          entry[4] === (via ?? null);
+          entry[4] === (via ?? null) &&
+          entry[5] === null &&
+          entryWithGrant[5] === "grant-1";
 
         const act = plan.activity || null;
         const lbl = agentLabel({ name: line, via }, act, plan.many);

@@ -35,6 +35,7 @@ import { detectAgents, resolveAgentPreset } from "../drivers/presets.ts";
 import type { AgentDriver, AgentHandle, DriverEvent, McpServerSpec } from "../drivers/stdio.ts";
 import {
   defaultOrigin,
+  DEVICE_FLOW_DEPRECATION,
   discoverAuth,
   ergaFetch,
   ergaHome,
@@ -1263,6 +1264,7 @@ export class ErgaDaemon {
 
     let pending = this.pendingAuth.get(origin);
     if (!pending || pending.expiresAt <= Date.now() + 15_000) {
+      this.log(DEVICE_FLOW_DEPRECATION);
       pending = await startDeviceLogin(origin, CLIENT_NAME);
       this.pendingAuth.set(origin, pending);
       void waitForDeviceLogin(pending)

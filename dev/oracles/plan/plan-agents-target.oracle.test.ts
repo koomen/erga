@@ -3,10 +3,10 @@
 //   2. Grant lifetime strictly capped at the server's sign-in length (`signInDays`).
 //   3. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
 //
-// Oracle 1 (three-way agents switch) is active on real Erga today (Worker + CloudFront). Oracles 2-3 pass and
-// are calibrated against the independent spec model (`toy`), and run against real Erga marked `expectFailureOn: ["real"]`
-// until their remaining Phase 4 branches land. (Offboarding and the re-add callback race live in
-// `plan-offboard-readd-target.oracle.test.ts`.)
+// Oracles 1 & 2 (three-way agents switch; grant cap at sign-in length) are active on real Erga today.
+// Oracle 3 passes and is calibrated against the independent spec model (`toy`), and runs against real Erga
+// marked `expectFailureOn: ["real"]` until its Phase 4 branch lands. (Offboarding and the re-add callback
+// race live in `plan-offboard-readd-target.oracle.test.ts`.)
 
 import { Arbitrary, Schema } from "effect";
 import { after, gate, open, seal, SERVER, TOKEN } from "../../../gate/core.ts";
@@ -326,7 +326,6 @@ interface GrantCapObs {
 defineOracle<GrantCap, GrantCap, GrantCapObs>({
   id: "plan.phase4.grants.capped-at-sign-in-length",
   owns: ["gate/core.ts", "server/identity/grants.ts", "server/identity/caller.ts"],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE4.GRANTS_CAPPED_AT_SIGNIN_LENGTH",
     statement:

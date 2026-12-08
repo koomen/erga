@@ -81,7 +81,7 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
     h.edited(by ? byLine(by.login, by.via) : by === null ? (info.disk ? "on disk" : "files uploaded") : byLine(SYSTEM), paths, by ?? null);
   });
   /** The participant that a call of the server's own names: it checked that they may edit. */
-  const who = (by: Act) => participants.of({ id: by.login, name: by.login }, by.via, true);
+  const who = (by: Act) => participants.of({ id: by.login, name: by.login }, by.via, true, by.grant);
   const paths = () => new Set([...texts(room.doc).keys(), ...assets(room.doc).keys()]);
 
   return {

@@ -75,6 +75,8 @@ export interface Actor {
   admin?: boolean;
   /** How they act, when not in person: through one of their agents. What they change is recorded under their login, with this. */
   via?: string;
+  /** The acting agent's grant id, when acting with a token. Recorded beside `via` in the changelog. */
+  grant?: string;
 }
 
 // Each failure a call refuses with carries the HTTP status it answers (`status`): the words of its message can
@@ -411,7 +413,7 @@ export class Users {
 
   /** The changelog's entry for a change to a user, under the admin who made it and how. */
   private logged(by: Actor, at: number, user: { login: string; event: "added" | "role" | "removed"; role?: string }): Statement {
-    return changeLogEntry(at, by.login, by.via, [{ key: "user", from: null, to: null, user }]);
+    return changeLogEntry(at, by.login, by.via, [{ key: "user", from: null, to: null, user }], by.grant);
   }
 
   /** Throws NotAllowed unless `by` is an admin with admin power (actsAsAdmin). */

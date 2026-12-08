@@ -849,7 +849,8 @@ export async function after(
   // A removed person makes no credential.
   const isGone = await gone(p, who);
   if (isGone) return null;
-  const days = now + (c.grantDays != null ? c.grantDays : 30) * 24 * HOUR;
+  const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
+  const days = now + maxH * HOUR;
   const a = c.agents == "oauth" && q.path == "/oauth/authorize" ? asked(q, c) : null;
   // The answer to the app names its issuer, this server (RFC 9207), as the metadata says it does.
   const back = (o: Record<string, string>) => ({

@@ -17,15 +17,17 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { clientLabel } from "../../gate/core.ts";
+import { addressOf, UNTITLED } from "../../document/model/names.ts";
 import { esc } from "../../shared/html.ts";
 import { call, ctx, Field, form, html, NO_STORE, type Route, text } from "../http.ts";
 import { appPage, inlineScript, inlineStyle, pageBars, signInFirst } from "../pages/index.ts";
+import { whoOf } from "../platform.ts";
 import { asking } from "./caller.ts";
-import { GRANT_DAYS, ScopeError } from "./grants.ts";
+import { ScopeError } from "./grants.ts";
 import { agentModeOf, isAccessMode } from "./mode.ts";
 import { makerOf } from "./tokens-page.ts";
 
-const ApproveForm = Schema.Struct({ answer: Field, scope: Field });
+const ApproveForm = Schema.Struct({ answer: Field, scope: Field, doc: Field, label: Field });
 const COPY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
 const BRIDGE_RETRY_CMD = "erga-bridge login";
 
@@ -49,7 +51,17 @@ export function formatCountdown(ms: number): string {
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
 }
 
-export const isBridgeClient = (clientId: string, label: string) => label == "Erga Bridge" || /^Erga-Bridge(?:\.|$)/i.test(clientId);
+export const isBridgeClient = (clientId: string, label: string) =>
+  /^Erga Bridge(?:\s*·|$)/i.test(label) || /^Erga-Bridge(?:[.~]|$)/i.test(clientId);
+
+/** Extracts an explicitly requested single-document reference from `?scope=document&doc=<ref>` or `?scope=document:<ref>`. */
+export function requestedDocumentRef(params: URLSearchParams): string | null {
+  const scope = (params.get("scope") ?? "").trim();
+  const doc = (params.get("doc") ?? "").trim();
+  if (scope.startsWith("document:")) return scope.slice("document:".length).trim() || null;
+  if (scope == "document" || doc) return doc || null;
+  return null;
+}
 
 export const cmdBox = (cmd: string) =>
   `<div class="cmd-box"><code>${esc(cmd)}</code><button type="button" class="copy-cmd" data-cmd="${esc(cmd)}">${COPY_ICON}<span>Copy</span></button></div>`;
@@ -103,6 +115,21 @@ export const authorize: Route = Effect.gen(function* () {
   }
 
   const admin = yield* call(() => platform.directory.users.isAdmin(session.login));
+  const askedScope = (url.searchParams.get("scope") ?? "").trim();
+  const askedDocRef = requestedDocumentRef(url.searchParams);
+  const singleDocRequested = askedScope == "document" || askedScope.startsWith("document:") || askedDocRef != null;
+  const scopedDoc = askedDocRef
+    ? yield* call(async () => {
+        const d = await platform.directory.find(askedDocRef);
+        return d && (await platform.directory.access(whoOf(session), d)) ? d : null;
+      })
+    : null;
+  if (singleDocRequested && !scopedDoc) {
+    return html(page(session, `<p class="notice error">That document wasn't found or you don't have access to it.</p>`), 403, NO_STORE);
+  }
+  const maxDays = yield* call(() => platform.grants.maxDays());
+  const daysText = `${maxDays} ${maxDays == 1 ? "day" : "days"} from now`;
+
   if (post) {
     const f = yield* form(ApproveForm).pipe(Effect.catchTag("BadInput", () => Effect.succeed(null)));
     if (!f) return text("Bad request", 400);
@@ -118,9 +145,15 @@ export const authorize: Route = Effect.gen(function* () {
     const done = (line: string) =>
       html(appPage("Approve an agent", inlineStyle("tokens"), `<main><p class="notice">${line}</p></main>`), 200, NO_STORE);
     if (outcome == "denied") return asking(done("Denied. Go back to the app."), "deny");
-    // Admin power only when the person chose it on the page: any other approval gives documents only.
+    const chosenLabel = f.label.trim() || label;
+    // Single-document requests never widen to documents or admin; admin power only when an admin explicitly chose it.
+    const ask = scopedDoc
+      ? { scope: "document" as const, docId: scopedDoc.id }
+      : f.scope == "document" && f.doc.trim()
+        ? { scope: "document" as const, docId: f.doc.trim() }
+        : { scope: (admin && f.scope == "admin" ? "admin" : "documents") as "admin" | "documents" };
     const made = yield* Effect.tryPromise({
-      try: () => platform.grants.make(who, label, { scope: admin && f.scope == "admin" ? "admin" : "documents" }),
+      try: () => platform.grants.make(who, chosenLabel, ask),
       catch: (e) => e,
     }).pipe(
       Effect.catchIf(
@@ -133,12 +166,20 @@ export const authorize: Route = Effect.gen(function* () {
     return asking(done("Approved. Go back to the app."), `code ${made.id}`);
   }
 
-  // An admin chooses documents only (the default) or admin power, on purpose.
-  const choice = admin
-    ? `<fieldset class="choice"><legend>Give it</legend>
+  // Single-document authorize locks scope to that document; otherwise an admin chooses documents only (default) or admin power.
+  const docLabel = scopedDoc ? `${scopedDoc.title || UNTITLED} (${addressOf(scopedDoc)})` : "";
+  const scopeRow = scopedDoc
+    ? `<dt>Scope</dt><dd class="scope-document">One document: <b>${esc(docLabel)}</b></dd>`
+    : admin
+      ? ""
+      : `<dt>Scope</dt><dd class="scope-documents">All my documents</dd>`;
+  const choice = scopedDoc
+    ? `<input type="hidden" name="scope" value="document"><input type="hidden" name="doc" value="${esc(scopedDoc.id)}">`
+    : admin
+      ? `<fieldset class="choice"><legend>Give it</legend>
 <label><input type="radio" name="scope" value="documents" checked><span><b>Documents only</b>: all your documents, but no admin power</span></label>
 <label><input type="radio" name="scope" value="admin"><span><b>Admin power</b>: all your documents, and the server's settings, users and sign-in</span></label></fieldset>`
-    : "";
+      : "";
   const remainingMs = deadlineMs != null ? Math.max(0, deadlineMs - now) : null;
   const countdownRow =
     remainingMs != null
@@ -148,8 +189,11 @@ export const authorize: Route = Effect.gen(function* () {
     remainingMs != null
       ? `<template id="handoff-expired">${timedOutCard(label, bridge)}</template>${inlineScript("authorize", { remainingMs })}`
       : "";
-  const card = `<section class="card approve"><h2>An app that calls itself <b>${esc(label)}</b> wants to act for you: reading and editing your documents.</h2>
-<dl class="grant">${admin ? "" : `<dt>Scope</dt><dd class="scope-documents">All my documents</dd>`}<dt>Expires</dt><dd>${GRANT_DAYS} days from now</dd>${countdownRow}</dl>
+  const summary = scopedDoc
+    ? `wants to act for you on <b>${esc(scopedDoc.title || UNTITLED)}</b> only.`
+    : "wants to act for you: reading and editing your documents.";
+  const card = `<section class="card approve"><h2>An app that calls itself <b>${esc(label)}</b> ${summary}</h2>
+<dl class="grant">${scopeRow}<dt>Expires</dt><dd>${daysText}</dd>${countdownRow}</dl>
 <p>Approve only if you just added Erga to this app. Approve sends you back to <b>${esc(whereBack(redirectUri))}</b>. You can revoke it at any time in Settings (the menu at your picture).</p>
 <form method="post" action="${esc(url.pathname + url.search)}">${choice}<div class="buttons"><button class="new" name="answer" value="approve">Approve</button><button class="deny" name="answer" value="deny">Deny</button></div></form></section>${countdownTail}`;
   return html(page(session, card), 200, NO_STORE);

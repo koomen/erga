@@ -142,10 +142,10 @@ export class History {
    *
    * A cut that finds nothing changed since the latest version makes none.
    */
-  noteEdit(author: string | null): void {
+  noteEdit(author: string | null, grant: string | null = null): void {
     this.host.activity();
     // The first of a burst is noted in storage, so a document stopped before it cut the version cuts it as it opens again.
-    void this.step({ on: "edit", author });
+    void this.step({ on: "edit", author, grant });
   }
 
   /** Notes in its record whether it has edits no version holds yet (only when that changes). */
@@ -165,13 +165,17 @@ export class History {
   }
 
   /** Cuts a version of what the document holds now (after any cut under way); the new version, or null if nothing changed. */
-  cutSoon(reason: string, as?: { authors: string[]; description: string }): Promise<StoredVersion | null> {
+  cutSoon(reason: string, as?: { authors: string[]; description: string; grantIds?: string[] }): Promise<StoredVersion | null> {
     const run = this.cutting.then(() => Effect.runPromise(this.cutVersion(as)));
     this.cutting = run.catch((e) => this.host.deps.log(`couldn't cut a version (${reason}): ${e instanceof Error ? e.stack : e}`));
     return run;
   }
 
-  private cutVersion(as?: { authors: string[]; description: string }): Effect.Effect<StoredVersion | null, StoreError> {
+  private cutVersion(as?: {
+    authors: string[];
+    description: string;
+    grantIds?: string[];
+  }): Effect.Effect<StoredVersion | null, StoreError> {
     const self = this;
     return Effect.gen(function* () {
       const opened = self.host.opened();
@@ -180,12 +184,13 @@ export class History {
       yield* Effect.promise(() => self.step({ on: "cut" }));
       const c = self.cuts as Extract<Cuts, { is: "cutting" }>;
       const authors = as?.authors ?? [...(c.taken ?? [])];
+      const grantIds = as?.grantIds ?? [...(c.takenGrants ?? [])];
       // Its edits stay pending until the version is stored: a cut that fails gives them back.
       const r = yield* Effect.gen(function* () {
         const entries = yield* Effect.promise(() => opened.entries());
         const first = (yield* self.versions.head) == 0;
         const description = as?.description ?? (first ? "First version" : null);
-        return yield* self.versions.cut(entries, info.index, authors, description, opened.folders());
+        return yield* self.versions.cut(entries, info.index, authors, description, opened.folders(), grantIds);
       }).pipe(Effect.onExit((exit) => Effect.promise(() => self.step({ on: "cut-ended", ok: Exit.isSuccess(exit) }))));
       // At a version, a long log becomes a snapshot: the next open reads less.
       yield* opened.settle();
@@ -306,10 +311,13 @@ export class History {
       });
       const write = (put: Record<string, FileData>, remove: string[]) =>
         Effect.catchTag(self.host.write(put, remove, by), "NoSuchDocument", () => Effect.succeed(gone(put, remove)));
+      const restoreGrants = by.grant ? { grantIds: [by.grant] } : {};
       if (path != null) {
         const out = yield* write({ [path]: files.get(path)! }, []);
         if (out.refused.length) return { ok: false, status: 409, error: `Couldn't restore ${path}: ${out.refused[0].why}.` } as const;
-        const made = yield* io(() => self.cutSoon("restored", { authors: [author], description: `Restored ${path} from version ${v.n}` }));
+        const made = yield* io(() =>
+          self.cutSoon("restored", { authors: [author], description: `Restored ${path} from version ${v.n}`, ...restoreGrants })
+        );
         return { ok: true, current: publicVersion(made ?? (yield* self.versions.latest)!), from: v.id, files: [path] } as const;
       }
       const { opened } = r;
@@ -330,7 +338,9 @@ export class History {
       const out = yield* write(putObj, restRemove);
       for (const d of v.folders ?? []) if (!opened.isFolder(d)) yield* Effect.ignore(opened.makeFolder(d, by));
       if (out.refused.length) self.host.deps.log(`restoring ${v.id}: ${out.refused.map((x) => `${x.path} (${x.why})`).join(", ")}`);
-      const made = yield* io(() => self.cutSoon("restored", { authors: [author], description: `Restored version ${v.n}` }));
+      const made = yield* io(() =>
+        self.cutSoon("restored", { authors: [author], description: `Restored version ${v.n}`, ...restoreGrants })
+      );
       return {
         ok: true,
         current: publicVersion(made ?? (yield* self.versions.latest)!),

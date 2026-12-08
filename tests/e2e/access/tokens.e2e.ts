@@ -21,7 +21,9 @@ import { getter, mint, signIn, soon, tool, unique, upload } from "./access";
 import { markOf, markSaved } from "../helpers/save-mark";
 import { watchCalls } from "../agent/panel";
 import { runTool } from "../helpers/tools";
+import { clientIdFromLabel, grantLabelFor } from "../../../bridge/core/auth";
 import { ENDED, NO_ADMIN, readTokens, tokensPath, watchFeedback } from "../../../deploy/cli/feedback";
+import { clientLabel } from "../../../gate/agents";
 
 const [s, own] = await Promise.all([servers.main(), servers.of("tokens")]);
 
@@ -267,12 +269,13 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
       });
     const says = (text: string) => until(() => said.some((line) => line.includes(text)), 10_000, `the watch says "${text}"`);
     /** The person opens the device approval page that the command showed, sees the code and countdown, and answers. */
+    const watchLabel = clientLabel(clientIdFromLabel(grantLabelFor("Erga feedback watch")));
     const answer = async (i: number, click: (page: Page) => Promise<void>) => {
       const target = await until(() => shown[i], 10_000, "the approval page's address");
       expect(new URL(target.url).pathname).toBe("/oauth/device");
       expect(target.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
       await page.goto(target.url);
-      expect(await page.textContent(".approve h2")).toContain("Erga feedback watch wants to act for you");
+      expect(await page.textContent(".approve h2")).toContain(`${watchLabel} wants to act for you`);
       expect(await page.textContent(".approve .code")).toBe(target.code);
       expect(await page.textContent("#handoff-left")).toMatch(/^\d+:\d{2}$/);
       await click(page);
@@ -287,7 +290,7 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
     let watch = run();
     expect(await answer(0, (p) => p.click("button[value=approve]"))).toEqual({
       heading: "Connected",
-      body: "Erga feedback watch is signed in. You can close this tab.",
+      body: `${watchLabel} is signed in. You can close this tab.`,
     });
     await says(NO_ADMIN);
     expect(
@@ -297,7 +300,7 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
       })
     ).toEqual({
       heading: "Connected",
-      body: "Erga feedback watch is signed in. You can close this tab.",
+      body: `${watchLabel} is signed in. You can close this tab.`,
     });
     // The feedback that waits, then one that arrives while it watches.
     await says("unresolved now. New ones print as they arrive.");
@@ -320,7 +323,7 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
     // The person revokes it in Settings: the next read is refused, also with a token new from the refresh grant. The
     // command says that the sign-in ended, drops it, and asks again. Deny on the page stops the command.
     const me = await whoami(root, readTokens(path)!.access);
-    expect(me).toMatchObject({ adminPower: true, token: { scope: "admin", label: "Erga feedback watch" } });
+    expect(me).toMatchObject({ adminPower: true, token: { scope: "admin", label: watchLabel } });
     expect((await runTool(root, "revoke", { token: me.token.id })).status).toBe(200);
     tick();
     await says(ENDED);
@@ -331,7 +334,7 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
     );
     expect(await answer(2, (p) => p.click("button[value=deny]"))).toEqual({
       heading: "Denied",
-      body: "Erga feedback watch was not signed in. You can close this tab.",
+      body: `${watchLabel} was not signed in. You can close this tab.`,
     });
     expect(await stopped).toBe("Denied on the page: not signed in.");
   });

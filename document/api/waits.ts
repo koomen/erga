@@ -27,8 +27,8 @@ export const NO_WAIT = `No write waits for these bytes here. Write the file firs
 
 /** Who wrote: as the document asks what they may do when the bytes come, their name, and the server they wrote on. */
 export interface Writer {
-  /** The directory's Who (how they act, `via`, too). */
-  who: Asker & { via?: string };
+  /** The directory's Who (how they act, `via`, and optional `grant` too). */
+  who: Asker & { via?: string; grant?: string };
   name: string;
   /** The server's origin: a copy of the document on another server takes no bytes for it. */
   origin: string;

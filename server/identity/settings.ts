@@ -65,7 +65,8 @@ const contextOf = (platform: SignInPlatform, provider: Provider): AppContext => 
         by.login,
         [{ key: "sign-in", from: null, to: null, signIn: change }],
         Date.now(),
-        by.via ?? null
+        by.via ?? null,
+        by.grant ?? null
       );
     } catch (e) {
       console.log(`couldn't write the changelog: ${e}`);

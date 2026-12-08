@@ -3,7 +3,7 @@
 // data/sites, in-memory/storage agreement across restart) and multi-tenant isolation laws.
 
 import { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Arbitrary, Effect, Schema } from "effect";
 import { type BlobBody, type BlobStore, refOf } from "../../../document/store/blobs.ts";
@@ -16,10 +16,11 @@ import { defineOracle, differs, pass } from "../index.ts";
 const servedOf = (ans: Answer): Served | null => (ans && !ans.same ? (ans.served as Served) : null);
 
 const ROOT = resolve(import.meta.dir, "../../..");
-const MIGRATION_SQL = [
-  readFileSync(resolve(ROOT, "server/migrations/0001_erga.sql"), "utf8"),
-  readFileSync(resolve(ROOT, "server/migrations/0002_access_agent_grants.sql"), "utf8"),
-];
+const MIGRATIONS_DIR = resolve(ROOT, "server/migrations");
+const MIGRATION_SQL = readdirSync(MIGRATIONS_DIR)
+  .filter((f) => f.endsWith(".sql"))
+  .sort()
+  .map((f) => readFileSync(resolve(MIGRATIONS_DIR, f), "utf8"));
 
 /** Independent in-memory Storage with deterministic N-th write fault injection. */
 class FaultyStorage implements Storage {

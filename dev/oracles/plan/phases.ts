@@ -180,7 +180,7 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     id: "plan.phase4.grants.capped-at-sign-in-length",
     area: "grants",
     phase: "Phase 4",
-    activeToday: false,
+    activeToday: true,
     file: "plan-agents-target.oracle.test.ts",
     summary: "Agent grants, OAuth codes, refresh tokens, and pasted tokens are strictly capped at the server's sign-in length.",
   },

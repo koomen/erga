@@ -162,13 +162,18 @@ export class Grants {
     this.onRevoked = opts.revoked;
   }
 
+  /** Longest lifetime (in days) any new grant may have: capped at both GRANT_DAYS and the server's sign_in_days. */
+  async maxDays(): Promise<number> {
+    return Math.min(GRANT_DAYS, await this.dir.config.get("sign_in_days"));
+  }
+
   /**
    * Checks what someone asks a grant to be (throws ScopeError, saying why): a scope there is, admin only for an admin,
-   * a document they may open, and an end in the future. Returns it tidied: its end is GRANT_DAYS from now at most.
+   * a document they may open, and an end in the future. Returns it tidied: its end is maxDays() from now at most.
    */
   async check(who: { login: string }, ask: Ask, now = Date.now()): Promise<Required<Ask> & { expires: number }> {
     if (!SCOPES.includes(ask.scope)) throw new ScopeError({ message: `"${ask.scope}" isn't a scope: document, documents or admin.` });
-    const most = now + GRANT_DAYS * 86_400_000;
+    const most = now + (await this.maxDays()) * 86_400_000;
     const expires = ask.expires == null ? most : Math.min(Number(ask.expires), most);
     if (!(expires > now)) throw new ScopeError({ message: "The expiry must be in the future." });
     if (ask.scope == "admin" && !(await this.dir.users.isAdmin(who.login)))
@@ -260,8 +265,9 @@ export class Grants {
 
   /**
    * Resolves (or on first call, auto-creates with safe default scope `documents`) a grant for a Cloudflare Access
-   * Managed OAuth client (`oauth_client_id`). Access's consent screen is the single approval; a revoked or expired
-   * client_id is never auto-recreated and returns null immediately.
+   * Managed OAuth client (`oauth_client_id`). Access's consent screen is the single approval: a revoked client_id is
+   * never auto-recreated and returns null immediately; a naturally expired, unrevoked client_id renews in place capped
+   * at `maxDays()` (so natural expiry never permanently locks out that client_id).
    */
   async forAccessClient(
     agent: { p: string; sub: string; c: string },
@@ -283,7 +289,7 @@ export class Grants {
     if (!row) {
       const id = randomString(16, ALPHABET);
       const cleanLabel = clip(label);
-      const expires = now + GRANT_DAYS * 86_400_000;
+      const expires = now + (await this.maxDays()) * 86_400_000;
       const inserted = await this.sql.all<{ id: string }>(
         "INSERT INTO agent_grants (id, login, provider, subject, label, scope, doc_id, expires, created, last_used, oauth_client_id) VALUES (?1, ?2, ?3, ?4, ?5, 'documents', NULL, ?6, ?7, ?7, ?8) ON CONFLICT(provider, subject, oauth_client_id) WHERE oauth_client_id IS NOT NULL DO NOTHING RETURNING id",
         id,
@@ -301,8 +307,24 @@ export class Grants {
       }
       [row] = await find();
     }
-    if (!row || row.revoked != null || Number(row.expires) <= now || row.login != acct || !SCOPES.includes(row.scope as Scope)) return null;
-    if (row.last_used == null || now - Number(row.last_used) > TOUCH_MS) {
+    if (!row || row.revoked != null || row.login != acct || !SCOPES.includes(row.scope as Scope)) return null;
+    if (Number(row.expires) <= now) {
+      const expires = now + (await this.maxDays()) * 86_400_000;
+      const renewed = await this.sql.all<Row>(
+        "UPDATE agent_grants SET expires = ?2, last_used = ?3 WHERE id = ?1 AND revoked IS NULL AND expires <= ?3 RETURNING *",
+        row.id,
+        expires,
+        now
+      );
+      if (renewed.length) {
+        row = renewed[0];
+        await this.changed(acct, row.id);
+      } else {
+        [row] = await find();
+        if (!row || row.revoked != null || Number(row.expires) <= now || row.login != acct || !SCOPES.includes(row.scope as Scope))
+          return null;
+      }
+    } else if (row.last_used == null || now - Number(row.last_used) > TOUCH_MS) {
       await this.sql.run("UPDATE agent_grants SET last_used = ?2 WHERE id = ?1", row.id, now).catch(() => {});
       row.last_used = now;
     }
@@ -357,7 +379,7 @@ export class Grants {
    * Revokes one of `login`'s grants: its agent's next request is refused. `via`: how they did it, when not in person:
    * the changelog (/admin/changes) records it under them, with that.
    */
-  async revoke(login: string, id: string, via?: string | null, now = Date.now()): Promise<boolean> {
+  async revoke(login: string, id: string, via?: string | null, now = Date.now(), grantId?: string | null): Promise<boolean> {
     login = login.toLowerCase();
     const [row] = await this.sql.all<{ label: string }>(
       `SELECT label FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`,
@@ -368,9 +390,13 @@ export class Grants {
     if (!row) return false;
     await this.sql.batch([
       ["UPDATE agent_grants SET revoked = ?2 WHERE id = ?1", id, now],
-      changeLogEntry(now, login, via, [
-        { key: "token", from: null, to: null, token: { id, label: row.label, event: "revoked", of: login } },
-      ]),
+      changeLogEntry(
+        now,
+        login,
+        via,
+        [{ key: "token", from: null, to: null, token: { id, label: row.label, event: "revoked", of: login } }],
+        grantId
+      ),
     ]);
     await this.changed(login, id);
     // The changelog's new line, on the open admin pages.

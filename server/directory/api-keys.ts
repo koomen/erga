@@ -325,7 +325,7 @@ export class Credentials {
         login,
         by.via ?? null,
       ],
-      this.logged(n, had ? "replaced" : "set", at, login, by.via),
+      this.logged(n, had ? "replaced" : "set", at, login, by.via, by.grant),
     ]);
     await this.users.pagesChanged([`apikey:${n}`]);
     return (await this.list(by)).find((e) => e.name == n)!;
@@ -338,7 +338,7 @@ export class Credentials {
     if (await this.has(n)) {
       const at = Date.now(),
         login = by.login.toLowerCase();
-      await this.sql.batch([["DELETE FROM credentials WHERE name = ?1", n], this.logged(n, "cleared", at, login, by.via)]);
+      await this.sql.batch([["DELETE FROM credentials WHERE name = ?1", n], this.logged(n, "cleared", at, login, by.via, by.grant)]);
       await this.users.pagesChanged([`apikey:${n}`]);
     }
     return (await this.list(by)).find((e) => e.name == n)!;
@@ -372,8 +372,15 @@ export class Credentials {
   }
 
   /** The changelog's line for it (server/directory/settings.ts's server_config_versions): what happened to which key, never the key. */
-  private logged(name: CredentialName, what: "set" | "replaced" | "cleared", at: number, by: string, via?: string): Statement {
-    return changeLogEntry(at, by, via, [{ key: CREDENTIALS[name].env, from: null, to: null, credential: what }]);
+  private logged(
+    name: CredentialName,
+    what: "set" | "replaced" | "cleared",
+    at: number,
+    by: string,
+    via?: string,
+    grant?: string
+  ): Statement {
+    return changeLogEntry(at, by, via, [{ key: CREDENTIALS[name].env, from: null, to: null, credential: what }], grant);
   }
 }
 

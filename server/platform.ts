@@ -251,7 +251,7 @@ export const whoOf = (session: Session): Who => ({
   login: session.login.toLowerCase(),
   ...(session.admin ? { admin: true } : {}),
   ...(session.onlyDoc != null ? { onlyDoc: session.onlyDoc } : {}),
-  // An agent with their token acts for them: what it does is theirs, via it.
+  // An agent with their token acts for them: what it does is theirs, via it (and its grant id).
   // The server's browser runs an agent's code: an agent's too.
-  ...(session.agent ? { via: VIA.token(session.agent.label) } : session.view ? { via: VIA.view } : {}),
+  ...(session.agent ? { via: VIA.token(session.agent.label), grant: session.agent.id } : session.view ? { via: VIA.view } : {}),
 });

@@ -382,7 +382,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         const k = await dir.personKeys.clear(who, String(args.api_key));
         return { removed: k.name, label: k.label };
       }
-      if (!(await platformOf(caller).grants.revoke(who.login, String(args.token), who.via)))
+      if (!(await platformOf(caller).grants.revoke(who.login, String(args.token), who.via, undefined, who.grant)))
         throw new OperationError({ message: `You have no token "${args.token}".`, status: 404 });
       return { revoked: args.token };
     },

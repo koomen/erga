@@ -308,6 +308,7 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
             },
           },
           grants: {
+            maxDays: async () => 30,
             handoffOutcome: async (ch: string, red: string, st: string) => handoffs.get(`${ch}|${red}|${st}`) ?? null,
             claimHandoff: async (ch: string, red: string, st: string, outcome: "approved" | "denied") => {
               const k = `${ch}|${red}|${st}`;
@@ -703,6 +704,7 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
           sessionOf: async () => session,
           directory: { users: { isAdmin: async (l: string) => l === "ada", allowed: async () => true } },
           grants: {
+            maxDays: async () => 30,
             startDevice: async () => ({ deviceCode: "dc-1", verifyCode: "vc-1", userCode: "ABCD-EFGH", expiresIn: 600, interval: 5 }),
             findDevice: async (_secret: string, code: string) => {
               if (code !== "vc-1" && code !== "ABCD-EFGH") return null;
