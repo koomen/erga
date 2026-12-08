@@ -2,8 +2,9 @@
 // single-file Schema bridge protocol (contracts/bridge/protocol.ts).
 
 import { expect, test } from "bun:test";
+import * as Effect from "effect/Effect";
 import { parseFromBridge, parseToBridge } from "../../../contracts/bridge/protocol.ts";
-import { decodeFromPage, validNavPath } from "../../../contracts/page/messages.ts";
+import { decodeFromPage, decodeFromPageEffect, validNavPath } from "../../../contracts/page/messages.ts";
 
 test("decodeFromPage: rejects non-objects, missing/unknown types, and malformed payloads", () => {
   for (const bad of [null, undefined, 42, "erga-hello", [], {}, { type: 123 }, { type: "erga-unknown" }]) {
@@ -181,4 +182,13 @@ test("contracts/bridge/protocol: single-file Schema parses valid frames and reje
     sha256: "abc",
   });
   expect(parseToBridge(JSON.stringify({ type: "unknown" }))).toBeNull();
+});
+
+test("decodeFromPageEffect: fails with typed InvalidPageMessage on malformed payloads", async () => {
+  const ok = await Effect.runPromise(decodeFromPageEffect({ type: "erga-nav", path: "notes/a.html" }));
+  expect(ok).toEqual({ type: "erga-nav", path: "notes/a.html" });
+
+  const err = await Effect.runPromise(Effect.flip(decodeFromPageEffect({ type: "erga-band", color: "url(https://evil.example/x)" })));
+  expect(err._tag).toBe("InvalidPageMessage");
+  expect(err.reason.length).toBeGreaterThan(0);
 });

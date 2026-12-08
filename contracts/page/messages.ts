@@ -1,44 +1,25 @@
 // Untrusted postMessage contract between the viewer/editor shell (client/) and a document's iframe (pages origin).
 // Every message coming from a document frame is untrusted: a document's own script runs in the same origin and can
-// post any object. Plain TypeScript only (zero Effect) so browser bundles stay small and pay 0 KB for server libraries.
+// post any object.
 //
-// `FromPage` names every message a document frame may send to the shell; `decodeFromPage(raw)` validates and bounds
-// every field (finite numbers, bounded strings, safe URL schemes and relative HTML paths) or returns null.
-// `ToPage` names every message the shell may send to the document frame.
+// Prototype branch (`effect-client-prototype`): each `FromPage` variant is declared once as an Effect 4 `Schema`
+// (`FromPageSchema`); its TypeScript type (`FromPage`) and decoders (`decodeFromPageEffect`, `decodeFromPage`) both
+// derive from it. Zero `page-runtime/` files value-import this module (`page-problems.ts` uses `import type` only), so
+// `frame.js` and inline scripts stay free of Effect.
 
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import type { Pending } from "../room/socket";
 import type { EditMode } from "./mode";
 import type { ToolAsk } from "./reader";
 
-/** Keyboard shortcut reported from the document frame. */
-export interface PageKeys {
-  key: string;
-  metaKey: boolean;
-  ctrlKey: boolean;
-  shiftKey: boolean;
-  altKey: boolean;
-}
-
-/** A problem reported by the document frame (resource failed to load or uncaught script error). */
-export type PageProblem =
-  | { kind: "resource"; tag: string; url: string }
-  | { kind: "script"; message: string; file: string; line: number; stack?: string };
-
-/** Caret and selection context reported by the page editor for agent prompts and feedback. */
-export interface PageContext {
-  line: number;
-  endLine: number;
-  selected?: string;
-  lineText: string;
-  near: { html: string; htmlFrom: number; line: number; column: number };
-}
-
-/** A file dropped or pasted onto the page, awaiting upload by the shell. */
-export interface PageUploadFile {
-  file: File;
-  path: string;
-  noPlace?: string;
-}
+/** Typed failure when an untrusted postMessage payload from the document frame fails `FromPageSchema`. */
+export class InvalidPageMessage extends Data.TaggedError("InvalidPageMessage")<{
+  readonly reason: string;
+  readonly raw: unknown;
+}> {}
 
 /** The page's canvas backdrop description, rendered behind the frame by the viewer band. */
 export interface PageCanvas {
@@ -56,49 +37,6 @@ export interface PageCanvas {
   zoom?: unknown;
   files?: unknown[];
 }
-
-/** Untrusted messages sent from a document iframe to the viewer/editor shell. */
-export type FromPage =
-  | { type: "erga-hello"; deep: boolean }
-  | { type: "erga-nav"; path: string }
-  | { type: "erga-head"; title: string; icon: string }
-  | { type: "erga-hash"; hash: string; push: boolean }
-  | { type: "erga-go"; url: string; tab?: "new" }
-  | { type: "erga-seat"; seat: "below" | "whole" | "under"; early: boolean }
-  | { type: "erga-scroll"; y: number; sx: number; sy: number }
-  | { type: "erga-canvas"; canvas: PageCanvas | null }
-  | { type: "erga-band"; color: string }
-  | { type: "erga-placed"; keep: string | number }
-  | { type: "erga-problem"; problem: PageProblem; base: string }
-  | { type: "erga-steps"; on: boolean }
-  | { type: "erga-save"; at: "saved" | "saving" | "error" }
-  | { type: "erga-reload"; reason: string }
-  | { type: "erga-key"; keys: PageKeys }
-  | { type: "erga-press" }
-  | { type: "erga-alert"; raw: Record<string, unknown> }
-  | { type: "erga-upload"; files: PageUploadFile[]; point?: { x: number; y: number } }
-  | { type: "erga-uploads-ask" }
-  | { type: "erga-upload-act"; path: string; action: string }
-  | { type: "erga-pointer"; x: number; y: number; tap: boolean }
-  | { type: "erga-activity"; kind: "focus" | "key" | "edit"; keys?: PageKeys }
-  | { type: "erga-context"; path: string; context: PageContext }
-  | { type: "erga-typed"; text: string }
-  | { type: "erga-open"; path: string }
-  | { type: "erga-pan"; dx: number; dy: number }
-  | { type: "erga-zooms"; on: boolean }
-  | { type: "erga-zoom-key"; dir: 1 | -1 | "reset" }
-  | { type: "erga-zoom"; zoom: { step: 1 | -1 } | { by: number }; x?: number; y?: number }
-  | { type: "erga-full"; on: boolean }
-  | { type: "erga-full-ask" }
-  | { type: "erga-edit-key" }
-  | { type: "erga-quick-search" }
-  | { type: "erga-commenting" }
-  | { type: "erga-comment-box"; raw: Record<string, unknown> }
-  | { type: "erga-llm"; id: number; op: "status" | "ask" | "sign-in"; raw: Record<string, unknown> }
-  | { type: "erga-lived"; id: number; result: unknown }
-  | { type: "erga-files-done"; id: number; result: "skip" | "restyled" | "reload" }
-  | { type: "erga-patch-done"; id: number; result: "patched" | "reload" }
-  | { type: "erga-refused" };
 
 /** Messages sent from the viewer/editor shell to a document iframe. */
 export type ToPage =
@@ -138,118 +76,424 @@ export type ToPage =
   | { type: "erga-comment-answered"; card: string; thread: string }
   | { type: "erga-comment-failed"; card: string; error: string };
 
-// ------------------------------------------------------------------ plain-TS decoders for untrusted FromPage frames
+// ------------------------------------------------------------------ Effect 4 Schema combinators & FromPageSchema
 
+const Str = Schema.String;
+const Num = Schema.Number;
+const Bool = Schema.Boolean;
+const Literal = Schema.Literal;
+const Literals = Schema.Literals;
+const Struct = Schema.Struct;
+const Union = Schema.Union;
+const Unknown = Schema.Unknown;
+const Rec = Schema.Record;
+const opt = Schema.optionalKey;
 const isObj = (v: unknown): v is Record<string, unknown> => v != null && typeof v == "object" && !Array.isArray(v);
-const num = (v: unknown): v is number => typeof v == "number" && Number.isFinite(v);
-const str = (v: unknown, max: number): string | null => (typeof v == "string" ? v.slice(0, max) : null);
+const isFiniteNum = (v: unknown): v is number => typeof v == "number" && Number.isFinite(v);
+const map = <A, B>(decode: (a: A) => B, encode: (b: B) => A) => SchemaTransformation.transform<B, A>({ decode, encode });
+
+const FiniteNum = Num.check(Schema.isFinite());
+const PositiveFloor = FiniteNum.pipe(
+  Schema.decodeTo(
+    Num,
+    map(
+      (n) => Math.max(1, Math.floor(n)),
+      (n) => n
+    )
+  )
+);
+const clamped = (max: number) =>
+  Str.pipe(
+    Schema.decodeTo(
+      Str,
+      map(
+        (s) => s.slice(0, max),
+        (s) => s
+      )
+    )
+  );
+const defaultUnknown = <T>(to: Schema.Codec<T, T>, decode: (v: unknown) => T, fallback: T) =>
+  Unknown.pipe(
+    Schema.decodeTo(
+      to,
+      map(decode, (b: T): unknown => b)
+    ),
+    Schema.withDecodingDefault(Effect.succeed(fallback))
+  );
+
+const FlagTrue = defaultUnknown(Bool, (v) => v === true, false);
+const TruthyBool = defaultUnknown(Bool, (v) => Boolean(v), false);
+const FiniteOrZero = defaultUnknown(Num, (v) => (isFiniteNum(v) ? v : 0), 0);
+const ClampedOrEmpty = (max: number) => defaultUnknown(Str, (v) => (typeof v == "string" ? v.slice(0, max) : ""), "");
+const SafeIcon = defaultUnknown(
+  Str,
+  (v) =>
+    typeof v == "string" && v.length > 0 && v.length < 100_000 && /^(https?:\/\/|data:image\/)/i.test(v) && !/[\x00-\x1f\x7f]/.test(v)
+      ? v
+      : "",
+  ""
+);
+const RawRecord = Rec(Str, Unknown);
+
+const isCleanNavPath = (path: string): boolean => {
+  if (path.length > 1000) return false;
+  if (!path) return true;
+  if (!/\.html$/i.test(path) || /[\\?#\x00-\x1f\x7f]/.test(path)) return false;
+  const decoded = Effect.runSync(
+    Effect.try({ try: () => decodeURIComponent(path), catch: () => null }).pipe(Effect.catch(() => Effect.succeed(null)))
+  );
+  if (decoded == null || /[\\?#\x00-\x1f\x7f]/.test(decoded)) return false;
+  const bad = (s: string) => s.split("/").some((p) => !p || p == ".." || p.startsWith(".") || p == "node_modules");
+  return !bad(path) && !bad(decoded);
+};
+
+export const NavPathSchema = Str.check(Schema.makeFilter(isCleanNavPath, { identifier: "NavPath" }));
+
+/** Keyboard shortcut reported from the document frame. */
+export const PageKeysSchema = Struct({
+  key: Str.check(Schema.isMaxLength(30)),
+  metaKey: TruthyBool,
+  ctrlKey: TruthyBool,
+  shiftKey: TruthyBool,
+  altKey: TruthyBool,
+});
+export type PageKeys = typeof PageKeysSchema.Type;
+
+const ResourceProblemSchema = Struct({
+  kind: Literal("resource"),
+  tag: Str.check(Schema.isMinLength(1)).pipe(
+    Schema.decodeTo(
+      Str,
+      map(
+        (s) => s.slice(0, 50),
+        (s) => s
+      )
+    )
+  ),
+  url: Str.check(Schema.isMinLength(1)).pipe(
+    Schema.decodeTo(
+      Str,
+      map(
+        (s) => s.slice(0, 2000),
+        (s) => s
+      )
+    )
+  ),
+});
+const ScriptProblemSchema = Struct({
+  kind: Literal("script"),
+  message: clamped(500),
+  file: ClampedOrEmpty(2000),
+  line: FiniteOrZero,
+  stack: opt(Unknown),
+}).pipe(
+  Schema.decodeTo(
+    Struct({ kind: Literal("script"), message: Str, file: Str, line: Num, stack: opt(Str) }),
+    map(
+      (p) => ({
+        kind: "script" as const,
+        message: p.message,
+        file: p.file,
+        line: p.line,
+        ...(typeof p.stack == "string" ? { stack: p.stack.slice(0, 4000) } : {}),
+      }),
+      (p) => p
+    )
+  )
+);
+
+/** A problem reported by the document frame (resource failed to load or uncaught script error). */
+export const PageProblemPayloadSchema = Struct({
+  problem: Union([ResourceProblemSchema, ScriptProblemSchema]),
+  base: clamped(2000),
+});
+export type PageProblem = (typeof PageProblemPayloadSchema.Type)["problem"];
+
+/** Caret and selection context reported by the page editor for agent prompts and feedback. */
+export const PageContextPayloadSchema = Struct({
+  path: Str.check(Schema.makeFilter((s) => s.length < 1000)),
+  context: Struct({
+    line: PositiveFloor,
+    endLine: PositiveFloor,
+    selected: opt(Unknown),
+    lineText: clamped(450),
+    near: Struct({ html: clamped(4100), htmlFrom: PositiveFloor, line: PositiveFloor, column: PositiveFloor }),
+  }).pipe(
+    Schema.decodeTo(
+      Struct({
+        line: Num,
+        endLine: Num,
+        selected: opt(Str),
+        lineText: Str,
+        near: Struct({ html: Str, htmlFrom: Num, line: Num, column: Num }),
+      }),
+      map(
+        (c) => ({
+          line: c.line,
+          endLine: c.endLine,
+          ...(typeof c.selected == "string" ? { selected: c.selected.slice(0, 4100) } : {}),
+          lineText: c.lineText,
+          near: c.near,
+        }),
+        (c) => c
+      )
+    )
+  ),
+});
+export type PageContext = (typeof PageContextPayloadSchema.Type)["context"];
+
+const UploadItemOut = Struct({ file: Schema.instanceOf(File), path: Str, noPlace: opt(Str) });
+export type PageUploadFile = typeof UploadItemOut.Type;
+
+const decodeUploadItemOpt = Schema.decodeUnknownOption(
+  Struct({ file: Schema.instanceOf(File), path: clamped(500), noPlace: opt(Unknown) }).pipe(
+    Schema.decodeTo(
+      UploadItemOut,
+      map(
+        (item) => ({
+          file: item.file,
+          path: item.path,
+          ...(typeof item.noPlace == "string" ? { noPlace: item.noPlace.slice(0, 300) } : {}),
+        }),
+        (item) => item
+      )
+    )
+  )
+);
+
+const decodeUploadFields = (m: {
+  readonly files?: unknown;
+  readonly point?: unknown;
+}): { readonly files: PageUploadFile[]; readonly point?: { readonly x: number; readonly y: number } } => {
+  const files: PageUploadFile[] = [];
+  for (const raw of (Array.isArray(m.files) ? m.files : []).slice(0, 50)) {
+    const parsed = decodeUploadItemOpt(raw);
+    if (parsed._tag == "Some") files.push(parsed.value);
+  }
+  const at = isObj(m.point) ? m.point : null;
+  const point = at && isFiniteNum(at.x) && isFiniteNum(at.y) ? { x: Math.round(at.x), y: Math.round(at.y) } : undefined;
+  return point ? { files, point } : { files };
+};
+
+const PageUploadFilesOut = Schema.mutable(Schema.Array(UploadItemOut));
+const PageUploadOut = Struct({ files: PageUploadFilesOut, point: opt(Struct({ x: Num, y: Num })) });
+export const PageUploadPayloadSchema = Struct({ files: opt(Unknown), point: opt(Unknown) }).pipe(
+  Schema.decodeTo(
+    PageUploadOut,
+    SchemaTransformation.transform({
+      decode: decodeUploadFields,
+      encode: (v): { readonly files?: unknown; readonly point?: unknown } => v,
+    })
+  )
+);
+
+const SafeHash = Str.check(Schema.makeFilter((s) => (!s || s[0] == "#") && s.length <= 1000));
+const SafeGoUrl = Str.check(Schema.makeFilter((s) => /^https?:\/\//i.test(s) && !/[\x00-\x1f\x7f]/.test(s) && s.length <= 4000));
+const SafeBandColor = Str.check(
+  Schema.makeFilter(
+    (s) => s.length <= 200 && !/[\\'"`;{}<>@\x00-\x1f\x7f]|\/\*|(?:url|image-set|image|src|cross-fade|expression|element)\s*\(/i.test(s)
+  )
+);
+const PanDelta = FiniteNum.check(Schema.makeFilter((n) => Math.abs(n) < 5000));
+const ZoomSpec = Union([Struct({ step: Literals([1, -1]) }), Struct({ by: FiniteNum.check(Schema.makeFilter((n) => n > 0.1 && n < 10)) })]);
+const SeatVal = defaultUnknown(
+  Literals(["below", "whole", "under"]),
+  (v) => (v == "below" ? "below" : v == "whole" ? "whole" : "under"),
+  "under"
+);
+const FilesResult = defaultUnknown(
+  Literals(["skip", "restyled", "reload"]),
+  (v) => (v === "skip" || v === "restyled" ? v : "reload"),
+  "reload"
+);
+const PatchResult = defaultUnknown(Literals(["patched", "reload"]), (v) => (v === "patched" ? "patched" : "reload"), "reload");
+const CanvasVal = defaultUnknown(
+  Schema.NullOr(RawRecord as unknown as Schema.Codec<PageCanvas>),
+  (v) => (isObj(v) ? (v as PageCanvas) : null),
+  null
+);
+
+const decodePageKeysOpt = Schema.decodeUnknownOption(PageKeysSchema);
+
+/** Declarative Effect 4 Schema for every untrusted `FromPage` message sent by a document iframe. */
+export const FromPageSchema = Union([
+  Struct({ type: Literal("erga-hello"), deep: FlagTrue }),
+  Struct({ type: Literal("erga-nav"), path: NavPathSchema }),
+  Struct({ type: Literal("erga-head"), title: ClampedOrEmpty(300), icon: SafeIcon }),
+  Struct({ type: Literal("erga-hash"), hash: SafeHash, push: FlagTrue }),
+  Struct({ type: Literal("erga-go"), url: SafeGoUrl, tab: opt(Unknown) }).pipe(
+    Schema.decodeTo(
+      Struct({ type: Literal("erga-go"), url: Str, tab: opt(Literal("new")) }),
+      map(
+        (m) => ({ type: "erga-go" as const, url: m.url, ...(m.tab == "new" ? { tab: "new" as const } : {}) }),
+        (m) => m
+      )
+    )
+  ),
+  Struct({ type: Literal("erga-seat"), seat: SeatVal, early: FlagTrue }),
+  Struct({ type: Literal("erga-scroll"), y: opt(Unknown), sx: FiniteOrZero, sy: FiniteOrZero }).pipe(
+    Schema.decodeTo(
+      Struct({ type: Literal("erga-scroll"), y: Num, sx: Num, sy: Num }),
+      map(
+        (m) => ({
+          type: "erga-scroll" as const,
+          y: isFiniteNum(m.y) ? Math.max(0, Math.round(m.y)) : Math.max(0, Math.round(m.sy)),
+          sx: m.sx,
+          sy: m.sy,
+        }),
+        (m) => m
+      )
+    )
+  ),
+  Struct({ type: Literal("erga-canvas"), canvas: CanvasVal }),
+  Struct({ type: Literal("erga-band"), color: SafeBandColor }),
+  Struct({ type: Literal("erga-placed"), keep: Union([Str.check(Schema.isMaxLength(1000)), FiniteNum]) }),
+  Struct({ type: Literal("erga-problem"), problem: PageProblemPayloadSchema.fields.problem, base: clamped(2000) }),
+  Struct({ type: Literal("erga-steps"), on: FlagTrue }),
+  Struct({ type: Literal("erga-save"), at: Literals(["saved", "saving", "error"]) }),
+  Struct({ type: Literal("erga-reload"), reason: ClampedOrEmpty(120) }),
+  Struct({ type: Literal("erga-key"), keys: PageKeysSchema }),
+  Struct({ type: Literal("erga-press") }),
+  RawRecord.check(Schema.makeFilter((r) => r.type === "erga-alert")).pipe(
+    Schema.decodeTo(
+      Struct({ type: Literal("erga-alert"), raw: RawRecord }),
+      map(
+        (raw) => ({ type: "erga-alert" as const, raw }),
+        (m) => m.raw
+      )
+    )
+  ),
+  Struct({ type: Literal("erga-upload"), files: opt(Unknown), point: opt(Unknown) }).pipe(
+    Schema.decodeTo(
+      Struct({ type: Literal("erga-upload"), files: PageUploadFilesOut, point: opt(Struct({ x: Num, y: Num })) }),
+      SchemaTransformation.transform({
+        decode: (m) => ({ type: "erga-upload" as const, ...decodeUploadFields(m) }),
+        encode: (m): { readonly type: "erga-upload"; readonly files?: unknown; readonly point?: unknown } => m,
+      })
+    )
+  ),
+  Struct({ type: Literal("erga-uploads-ask") }),
+  Struct({ type: Literal("erga-upload-act"), path: clamped(500), action: clamped(20) }),
+  Struct({ type: Literal("erga-pointer"), x: FiniteNum, y: FiniteNum, tap: FlagTrue }),
+  Struct({ type: Literal("erga-activity"), kind: Literals(["focus", "key", "edit"]), keys: opt(Unknown) }).pipe(
+    Schema.decodeTo(
+      Struct({
+        type: Literal("erga-activity"),
+        kind: Literals(["focus", "key", "edit"]),
+        keys: opt(Struct({ key: Str, metaKey: Bool, ctrlKey: Bool, shiftKey: Bool, altKey: Bool })),
+      }),
+      SchemaTransformation.transform({
+        decode: (m) => {
+          const keys = m.kind == "key" ? decodePageKeysOpt(m.keys) : null;
+          return { type: "erga-activity" as const, kind: m.kind, ...(keys?._tag == "Some" ? { keys: keys.value } : {}) };
+        },
+        encode: (m): { readonly type: "erga-activity"; readonly kind: "focus" | "key" | "edit"; readonly keys?: unknown } => m,
+      })
+    )
+  ),
+  Struct({ type: Literal("erga-context"), path: PageContextPayloadSchema.fields.path, context: PageContextPayloadSchema.fields.context }),
+  Struct({
+    type: Literal("erga-typed"),
+    text: Str.check(Schema.isMinLength(1)).pipe(
+      Schema.decodeTo(
+        Str,
+        map(
+          (s) => s.slice(0, 200),
+          (s) => s
+        )
+      )
+    ),
+  }),
+  Struct({ type: Literal("erga-open"), path: Str.check(Schema.makeFilter((s) => s.length < 1000)) }),
+  Struct({ type: Literal("erga-pan"), dx: PanDelta, dy: PanDelta }),
+  Struct({ type: Literal("erga-zooms"), on: FlagTrue }),
+  Struct({ type: Literal("erga-zoom-key"), dir: Literals([1, -1, "reset"]) }),
+  Struct({ type: Literal("erga-zoom"), zoom: ZoomSpec, x: opt(Unknown), y: opt(Unknown) }).pipe(
+    Schema.decodeTo(
+      Struct({ type: Literal("erga-zoom"), zoom: ZoomSpec, x: opt(Num), y: opt(Num) }),
+      map(
+        (m) => ({ type: "erga-zoom" as const, zoom: m.zoom, ...(isFiniteNum(m.x) && isFiniteNum(m.y) ? { x: m.x, y: m.y } : {}) }),
+        (m) => m
+      )
+    )
+  ),
+  Struct({ type: Literal("erga-full"), on: Bool }),
+  Struct({ type: Literal("erga-full-ask") }),
+  Struct({ type: Literal("erga-edit-key") }),
+  Struct({ type: Literal("erga-quick-search") }),
+  Struct({ type: Literal("erga-commenting") }),
+  RawRecord.check(Schema.makeFilter((r) => r.type === "erga-comment-box")).pipe(
+    Schema.decodeTo(
+      Struct({ type: Literal("erga-comment-box"), raw: RawRecord }),
+      map(
+        (raw) => ({ type: "erga-comment-box" as const, raw }),
+        (m) => m.raw
+      )
+    )
+  ),
+  RawRecord.check(
+    Schema.makeFilter((r) => r.type === "erga-llm" && isFiniteNum(r.id) && (r.op === "status" || r.op === "ask" || r.op === "sign-in"))
+  ).pipe(
+    Schema.decodeTo(
+      Struct({ type: Literal("erga-llm"), id: Num, op: Literals(["status", "ask", "sign-in"]), raw: RawRecord }),
+      map(
+        (raw) => ({ type: "erga-llm" as const, id: raw.id as number, op: raw.op as "status" | "ask" | "sign-in", raw }),
+        (m) => m.raw
+      )
+    )
+  ),
+  Struct({ type: Literal("erga-lived"), id: FiniteNum, result: defaultUnknown(Unknown, (v) => v, undefined) }),
+  Struct({ type: Literal("erga-files-done"), id: FiniteNum, result: FilesResult }),
+  Struct({ type: Literal("erga-patch-done"), id: FiniteNum, result: PatchResult }),
+  Struct({ type: Literal("erga-refused") }),
+]);
+
+/** Untrusted messages sent from a document iframe to the viewer/editor shell. */
+export type FromPage = typeof FromPageSchema.Type;
+
+const decodeNavOpt = Schema.decodeUnknownOption(NavPathSchema);
+const decodeProblemOpt = Schema.decodeUnknownOption(PageProblemPayloadSchema);
+const decodeContextOpt = Schema.decodeUnknownOption(PageContextPayloadSchema);
+const decodeUploadOpt = Schema.decodeUnknownOption(PageUploadPayloadSchema);
+const decodeFromPageOpt = Schema.decodeUnknownOption(FromPageSchema);
+const decodeFromPageEff = Schema.decodeUnknownEffect(FromPageSchema);
 
 /** Validates an `erga-nav` path sent by the frame: "" (root page) or a clean document-relative .html path, else null. */
 export function validNavPath(path: unknown): string | null {
-  if (typeof path != "string" || path.length > 1000) return null;
-  if (!path) return "";
-  if (!/\.html$/i.test(path) || /[\\?#\x00-\x1f\x7f]/.test(path)) return null;
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(path);
-  } catch {
-    return null;
-  }
-  if (/[\\?#\x00-\x1f\x7f]/.test(decoded)) return null;
-  const bad = (s: string) => s.split("/").some((p) => !p || p == ".." || p.startsWith(".") || p == "node_modules");
-  if (bad(path) || bad(decoded)) return null;
-  return path;
+  const res = decodeNavOpt(path);
+  return res._tag == "Some" ? res.value : null;
 }
 
 /** Decodes keyboard shortcut fields sent by an untrusted frame, or null. */
 export function decodePageKeys(sent: unknown): PageKeys | null {
-  if (!isObj(sent) || typeof sent.key != "string" || sent.key.length > 30) return null;
-  return {
-    key: sent.key,
-    metaKey: !!sent.metaKey,
-    ctrlKey: !!sent.ctrlKey,
-    shiftKey: !!sent.shiftKey,
-    altKey: !!sent.altKey,
-  };
+  const res = decodePageKeysOpt(sent);
+  return res._tag == "Some" ? res.value : null;
 }
 
 /** Decodes an untrusted `erga-problem` payload, or null. */
 export function decodePageProblem(m: Record<string, unknown>): { problem: PageProblem; base: string } | null {
-  if (!isObj(m.problem) || typeof m.base != "string") return null;
-  const p = m.problem;
-  const base = m.base.slice(0, 2000);
-  if (p.kind == "resource") {
-    const tag = str(p.tag, 50),
-      url = str(p.url, 2000);
-    if (!tag || !url) return null;
-    return { problem: { kind: "resource", tag, url }, base };
-  }
-  if (p.kind == "script") {
-    const message = str(p.message, 500);
-    if (message == null) return null;
-    const stack = str(p.stack, 4000);
-    return {
-      problem: {
-        kind: "script",
-        message,
-        file: str(p.file, 2000) ?? "",
-        line: num(p.line) ? p.line : 0,
-        ...(stack != null ? { stack } : {}),
-      },
-      base,
-    };
-  }
-  return null;
+  const res = decodeProblemOpt(m);
+  return res._tag == "Some" ? { problem: res.value.problem, base: res.value.base } : null;
 }
 
 /** Decodes an untrusted `erga-context` payload, or null. */
 export function decodePageContext(m: Record<string, unknown>): { path: string; context: PageContext } | null {
-  if (typeof m.path != "string" || m.path.length >= 1000 || !isObj(m.context)) return null;
-  const ctx = m.context;
-  const near = ctx.near;
-  if (
-    !num(ctx.line) ||
-    !num(ctx.endLine) ||
-    typeof ctx.lineText != "string" ||
-    !isObj(near) ||
-    typeof near.html != "string" ||
-    !num(near.htmlFrom) ||
-    !num(near.line) ||
-    !num(near.column)
-  )
-    return null;
-  return {
-    path: m.path,
-    context: {
-      line: Math.max(1, Math.floor(ctx.line)),
-      endLine: Math.max(1, Math.floor(ctx.endLine)),
-      ...(typeof ctx.selected == "string" ? { selected: ctx.selected.slice(0, 4100) } : {}),
-      lineText: ctx.lineText.slice(0, 450),
-      near: {
-        html: near.html.slice(0, 4100),
-        htmlFrom: Math.max(1, Math.floor(near.htmlFrom)),
-        line: Math.max(1, Math.floor(near.line)),
-        column: Math.max(1, Math.floor(near.column)),
-      },
-    },
-  };
+  const res = decodeContextOpt(m);
+  return res._tag == "Some" ? { path: res.value.path, context: res.value.context } : null;
 }
 
 /** Decodes an untrusted `erga-upload` payload (up to 50 File items + optional finite drop point). */
 export function decodePageUpload(m: Record<string, unknown>): { files: PageUploadFile[]; point?: { x: number; y: number } } {
-  const list = (Array.isArray(m.files) ? m.files : []).slice(0, 50);
-  const files: PageUploadFile[] = [];
-  for (const item of list) {
-    if (!isObj(item) || !(item.file instanceof File) || typeof item.path != "string") continue;
-    files.push({
-      file: item.file,
-      path: item.path.slice(0, 500),
-      ...(typeof item.noPlace == "string" ? { noPlace: item.noPlace.slice(0, 300) } : {}),
-    });
-  }
-  const at = isObj(m.point) ? m.point : null;
-  const point = at && num(at.x) && num(at.y) ? { x: Math.round(at.x), y: Math.round(at.y) } : undefined;
-  return point ? { files, point } : { files };
+  const res = decodeUploadOpt(m);
+  return res._tag == "Some" ? { files: [...res.value.files], ...(res.value.point ? { point: res.value.point } : {}) } : { files: [] };
+}
+
+/**
+ * Validates and decodes one untrusted `MessageEvent.data` payload from a document frame into a typed `FromPage`
+ * message as an Effect, failing with typed `InvalidPageMessage`.
+ */
+export function decodeFromPageEffect(raw: unknown): Effect.Effect<FromPage, InvalidPageMessage> {
+  return decodeFromPageEff(raw).pipe(Effect.mapError((err) => new InvalidPageMessage({ reason: String(err), raw })));
 }
 
 /**
@@ -257,154 +501,6 @@ export function decodePageUpload(m: Record<string, unknown>): { files: PageUploa
  * message, or returns null when the type is unknown or any required field fails validation.
  */
 export function decodeFromPage(raw: unknown): FromPage | null {
-  if (!isObj(raw) || typeof raw.type != "string") return null;
-  switch (raw.type) {
-    case "erga-hello":
-      return { type: "erga-hello", deep: raw.deep === true };
-    case "erga-nav": {
-      const path = validNavPath(raw.path);
-      return path != null ? { type: "erga-nav", path } : null;
-    }
-    case "erga-head": {
-      const title = typeof raw.title == "string" ? raw.title.slice(0, 300) : "";
-      const rawIcon = typeof raw.icon == "string" ? raw.icon : "";
-      const icon =
-        rawIcon && /^(https?:\/\/|data:image\/)/i.test(rawIcon) && !/[\x00-\x1f\x7f]/.test(rawIcon) && rawIcon.length < 100_000
-          ? rawIcon
-          : "";
-      return { type: "erga-head", title, icon };
-    }
-    case "erga-hash": {
-      const hash = raw.hash;
-      if (typeof hash != "string" || (hash && hash[0] != "#") || hash.length > 1000) return null;
-      return { type: "erga-hash", hash, push: raw.push === true };
-    }
-    case "erga-go": {
-      const url = typeof raw.url == "string" ? raw.url : "";
-      if (!/^https?:\/\//i.test(url) || /[\x00-\x1f\x7f]/.test(url) || url.length > 4000) return null;
-      return { type: "erga-go", url, ...(raw.tab == "new" ? { tab: "new" as const } : {}) };
-    }
-    case "erga-seat": {
-      const seat = raw.seat == "below" ? "below" : raw.seat == "whole" ? "whole" : "under";
-      return { type: "erga-seat", seat, early: raw.early === true };
-    }
-    case "erga-scroll": {
-      const sx = num(raw.sx) ? raw.sx : 0;
-      const sy = num(raw.sy) ? raw.sy : 0;
-      const y = num(raw.y) ? Math.max(0, Math.round(raw.y)) : Math.max(0, Math.round(sy));
-      return { type: "erga-scroll", y, sx, sy };
-    }
-    case "erga-canvas":
-      return { type: "erga-canvas", canvas: isObj(raw.canvas) ? (raw.canvas as PageCanvas) : null };
-    case "erga-band": {
-      if (
-        typeof raw.color != "string" ||
-        raw.color.length > 200 ||
-        /[\\'"`;{}<>@\x00-\x1f\x7f]|\/\*|(?:url|image-set|image|src|cross-fade|expression|element)\s*\(/i.test(raw.color)
-      )
-        return null;
-      return { type: "erga-band", color: raw.color };
-    }
-    case "erga-placed":
-      if (typeof raw.keep == "string") return raw.keep.length <= 1000 ? { type: "erga-placed", keep: raw.keep } : null;
-      if (num(raw.keep)) return { type: "erga-placed", keep: raw.keep };
-      return null;
-    case "erga-problem": {
-      const decoded = decodePageProblem(raw);
-      return decoded ? { type: "erga-problem", ...decoded } : null;
-    }
-    case "erga-steps":
-      return { type: "erga-steps", on: raw.on === true };
-    case "erga-save":
-      if (raw.at === "saved" || raw.at === "saving" || raw.at === "error") return { type: "erga-save", at: raw.at };
-      return null;
-    case "erga-reload":
-      return { type: "erga-reload", reason: typeof raw.reason == "string" ? raw.reason.slice(0, 120) : "" };
-    case "erga-key": {
-      const keys = decodePageKeys(raw.keys);
-      return keys ? { type: "erga-key", keys } : null;
-    }
-    case "erga-press":
-      return { type: "erga-press" };
-    case "erga-alert":
-      return { type: "erga-alert", raw };
-    case "erga-upload":
-      return { type: "erga-upload", ...decodePageUpload(raw) };
-    case "erga-uploads-ask":
-      return { type: "erga-uploads-ask" };
-    case "erga-upload-act":
-      if (typeof raw.path == "string" && typeof raw.action == "string")
-        return { type: "erga-upload-act", path: raw.path.slice(0, 500), action: raw.action.slice(0, 20) };
-      return null;
-    case "erga-pointer":
-      if (num(raw.x) && num(raw.y)) return { type: "erga-pointer", x: raw.x, y: raw.y, tap: raw.tap === true };
-      return null;
-    case "erga-activity": {
-      if (raw.kind !== "focus" && raw.kind !== "key" && raw.kind !== "edit") return null;
-      const keys = raw.kind == "key" ? decodePageKeys(raw.keys) : null;
-      return { type: "erga-activity", kind: raw.kind, ...(keys ? { keys } : {}) };
-    }
-    case "erga-context": {
-      const decoded = decodePageContext(raw);
-      return decoded ? { type: "erga-context", ...decoded } : null;
-    }
-    case "erga-typed":
-      if (typeof raw.text == "string" && raw.text) return { type: "erga-typed", text: raw.text.slice(0, 200) };
-      return null;
-    case "erga-open":
-      if (typeof raw.path == "string" && raw.path.length < 1000) return { type: "erga-open", path: raw.path };
-      return null;
-    case "erga-pan":
-      if (num(raw.dx) && num(raw.dy) && Math.abs(raw.dx) < 5000 && Math.abs(raw.dy) < 5000)
-        return { type: "erga-pan", dx: raw.dx, dy: raw.dy };
-      return null;
-    case "erga-zooms":
-      return { type: "erga-zooms", on: raw.on === true };
-    case "erga-zoom-key":
-      if (raw.dir === 1 || raw.dir === -1 || raw.dir === "reset") return { type: "erga-zoom-key", dir: raw.dir };
-      return null;
-    case "erga-zoom": {
-      if (!isObj(raw.zoom)) return null;
-      const z = raw.zoom;
-      const zoom = z.step === 1 || z.step === -1 ? { step: z.step as 1 | -1 } : num(z.by) && z.by > 0.1 && z.by < 10 ? { by: z.by } : null;
-      if (!zoom) return null;
-      const coords = num(raw.x) && num(raw.y) ? { x: raw.x, y: raw.y } : {};
-      return { type: "erga-zoom", zoom, ...coords };
-    }
-    case "erga-full":
-      if (typeof raw.on == "boolean") return { type: "erga-full", on: raw.on };
-      return null;
-    case "erga-full-ask":
-      return { type: "erga-full-ask" };
-    case "erga-edit-key":
-      return { type: "erga-edit-key" };
-    case "erga-quick-search":
-      return { type: "erga-quick-search" };
-    case "erga-commenting":
-      return { type: "erga-commenting" };
-    case "erga-comment-box":
-      return { type: "erga-comment-box", raw };
-    case "erga-llm":
-      if (num(raw.id) && (raw.op === "status" || raw.op === "ask" || raw.op === "sign-in"))
-        return { type: "erga-llm", id: raw.id, op: raw.op, raw };
-      return null;
-    case "erga-lived":
-      if (num(raw.id)) return { type: "erga-lived", id: raw.id, result: raw.result };
-      return null;
-    case "erga-files-done":
-      if (num(raw.id))
-        return {
-          type: "erga-files-done",
-          id: raw.id,
-          result: raw.result === "skip" || raw.result === "restyled" ? raw.result : "reload",
-        };
-      return null;
-    case "erga-patch-done":
-      if (num(raw.id)) return { type: "erga-patch-done", id: raw.id, result: raw.result === "patched" ? "patched" : "reload" };
-      return null;
-    case "erga-refused":
-      return { type: "erga-refused" };
-    default:
-      return null;
-  }
+  const res = decodeFromPageOpt(raw);
+  return res._tag == "Some" ? res.value : null;
 }

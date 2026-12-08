@@ -117,6 +117,18 @@ function imports(file: string): { spec: string; type: boolean; dynamic: boolean 
 const BROWSER_CONTRACTS = ["contracts/page/", "contracts/room/", "contracts/http/agent-log"];
 const isBrowserContract = (path: string) => BROWSER_CONTRACTS.some((p) => (p.endsWith("/") ? path.startsWith(p) : path == p));
 const isEffect = (spec: string) => spec == "effect" || spec.startsWith("effect/") || spec.startsWith("@effect/");
+/**
+ * Prototype branch (`effect-client-prototype`) narrow relaxation: only the 6 converted shell live-connection files may
+ * value-import Effect. Every other browser file and browser contract remains forbidden from value-importing Effect.
+ */
+const PROTOTYPE_EFFECT_BROWSER = new Set([
+  "contracts/page/messages",
+  "client/live/socket",
+  "client/shell/shell-room",
+  "client/shell/page-frame",
+  "client/shell/page-tools",
+  "client/agent/stream",
+]);
 const isBrowserShared = (path: string) => path.startsWith("shared/browser/");
 const isLib = (path: string) => /^templates\/shared\/(text|steps)\//.test(path);
 const isLibApi = (path: string) => isLib(path) && path.split("/")[3] == "api";
@@ -165,8 +177,9 @@ function wrong(from: string, to: string, type: boolean, dynamic = false): string
       : "deploy/hosts/aws/deployer/ imports only its own files, deploy/deployer/, and Effect";
   if (to.startsWith("cloudflare:")) return from.startsWith("worker/") ? null : "only worker/ imports cloudflare:workers";
   const mine = layer(from);
-  // Effect stays on the server: browser code and browser-imported contracts may use `import type` only.
-  if (!type && isEffect(to) && (mine == 7 || isBrowserContract(from)))
+  // Effect stays on the server: browser code and browser-imported contracts may use `import type` only,
+  // except the 6 converted shell connection-layer files on the `effect-client-prototype` branch.
+  if (!type && isEffect(to) && (mine == 7 || isBrowserContract(from)) && !PROTOTYPE_EFFECT_BROWSER.has(from))
     return "browser code and browser contracts may import Effect with `import type` only";
   if (!REPO.includes(to.split("/")[0])) return null;
   const theirs = layer(to);
@@ -356,7 +369,7 @@ test("the rules catch what they are for", () => {
   for (const [from, to] of no) expect([from, to, wrong(from, to, true, false)]).not.toEqual([from, to, null]);
   // Value imports that must be `import type` (or forbidden) for browser code and browser contracts:
   const noValue = [
-    ["contracts/page/messages", "effect/Schema"],
+    ["contracts/page/ops", "effect/Schema"],
     ["contracts/room/socket", "effect/Effect"],
     ["contracts/http/agent-log", "effect/Schema"],
     ["client/shell/main", "effect/Schema"],

@@ -75,7 +75,21 @@ test("the browser's bundles import nothing of the server, Cloudflare, the agents
   expect(outside.map(([f]) => f).sort()).toEqual([...ALLOWED].sort());
 });
 
-test("the browser's bundles never import effect (import type only)", () => {
+/**
+ * Prototype branch (`effect-client-prototype`) narrow relaxation: only the 6 converted shell connection-layer files
+ * may value-import Effect. Every other browser file (`page-runtime/`, `templates/shared/`, `shared/browser/`, inline
+ * scripts, and all other `client/` + `contracts/page/` + `contracts/room/` files) remains forbidden.
+ */
+const PROTOTYPE_EFFECT_BROWSER = new Set([
+  "contracts/page/messages.ts",
+  "client/live/socket.ts",
+  "client/shell/shell-room.ts",
+  "client/shell/page-frame.ts",
+  "client/shell/page-tools.ts",
+  "client/agent/stream.ts",
+]);
+
+test("the browser's bundles never import effect (import type only, except prototype connection files)", () => {
   // client/, page-runtime/, libraries and browser-contract files too: the inline scripts (build.ts --inline) aren't entries.
   const files = new Set([
     ...reached().keys(),
@@ -86,9 +100,11 @@ test("the browser's bundles never import effect (import type only)", () => {
     }),
   ]);
   const wrong = [...files].flatMap((f) =>
-    valueImports(readFileSync(f, "utf8"), true)
-      .filter((s) => s == "effect" || s.startsWith("effect/") || s.startsWith("@effect/"))
-      .map((s) => `${relative(ROOT, f)}: ${s}`)
+    PROTOTYPE_EFFECT_BROWSER.has(relative(ROOT, f))
+      ? []
+      : valueImports(readFileSync(f, "utf8"), true)
+          .filter((s) => s == "effect" || s.startsWith("effect/") || s.startsWith("@effect/"))
+          .map((s) => `${relative(ROOT, f)}: ${s}`)
   );
   expect(wrong).toEqual([]);
   // Verify the detector distinguishes `import type` (allowed) from value imports (caught).

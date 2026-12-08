@@ -22,12 +22,11 @@ import { chat } from "./agent-chat";
 import { classify, fileRefs, type Attachment } from "../../shared/attach";
 import { attachments } from "./attach-ui";
 import { canSend, type SendPath } from "./send-gate";
-import { turnEnded, type Log, type LogEvent } from "../../contracts/http/agent-log";
+import { turnEnded, type Log } from "../../contracts/http/agent-log";
 import type { AgentState } from "../../contracts/http/agent";
-import { backoff, live, transient } from "../live/client";
-import { liveSocket } from "../live/socket";
+import { live } from "../live/client";
 import { restoredFor } from "../live/restore";
-import { sleep } from "../../shared/time";
+import { mountAgentStream } from "./stream";
 import { AGENT_CONNECTED, CONNECT_AGENT } from "../common/agent-prompt";
 import { asUser } from "../common/tools";
 import {
@@ -242,9 +241,7 @@ function hideHint() {
 let voice: VoiceControl | null = null;
 let blocked: BlockedState = IDLE_BLOCKED;
 let conn: ConnectionState = IDLE_CONNECTION;
-let connTimer = 0;
 let hasEmbeddedModels = false;
-const RECONNECTED_MS = 3_000;
 const disconnectedReason = (): string | null => (conn.at == "disconnected" ? `${conn.label} is disconnected` : null);
 function renderBanner() {
   $("agent-fab").classList.toggle("disconnected", conn.at == "disconnected");
@@ -295,14 +292,9 @@ function syncConnection(ev: ConnectionEvent) {
   const res = connectionStep(conn, ev);
   conn = res.state;
   if (res.effect?.t == "cancel-clear") {
-    clearTimeout(connTimer);
-    connTimer = 0;
+    stream.cancelBannerClear();
   } else if (res.effect?.t == "schedule-clear") {
-    clearTimeout(connTimer);
-    connTimer = window.setTimeout(() => {
-      connTimer = 0;
-      syncConnection({ t: "reconnected-timeout" });
-    }, RECONNECTED_MS);
+    stream.scheduleBannerClear(() => syncConnection({ t: "reconnected-timeout" }));
   }
   renderBanner();
 }
@@ -395,29 +387,8 @@ function ask(text: string, ctx: string | null, files: Attachment[] = []) {
   renderBusy();
 }
 async function postMessage(id: string, body: object, withFiles: boolean) {
-  // While the server restarts (a redeploy) it doesn't answer, or its gateway says so: the message waits and goes once it's back.
-  let res: Response | Error = new Error("not sent");
-  for (let i = 0, until = Date.now() + 45_000; ; i++) {
-    res = await call("/api/agent", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(withFiles ? 60_000 : 15_000),
-    }).catch((e: Error) => e);
-    if (res instanceof Response ? res.ok || !transient(res) : res.name == "TimeoutError" || !transient(res)) break;
-    if (Date.now() + backoff(i) > until) break;
-    await sleep(backoff(i));
-  }
-  if (!(res instanceof Response) || !res.ok) {
-    const reason =
-      res instanceof Response
-        ? (((await res.json().catch(() => null)) as { reason?: string; error?: string } | null)?.reason ??
-          `the server answered ${res.status}`)
-        : res.name == "TimeoutError"
-          ? "the server didn't answer in time"
-          : "the server didn't answer";
-    talk.failed(id, reason);
-  }
+  const reason = await stream.postPrompt(body, withFiles);
+  if (reason) talk.failed(id, reason);
   renderBusy();
 }
 function sendPrompt(text: string, clearInput = false): boolean {
@@ -678,139 +649,75 @@ async function change(what: "model" | "disconnect", o: PickerOption, failed: str
 
 /** The conversation in the panel: as the tab's last page left it, until load() reads it. */
 let phase: PanelPhase = "as-left";
-// Events heard: one that comes while load() asks for the conversation may be newer than its answer, so load() asks again (up to 5 times).
-let heard = 0,
-  down = 0,
-  downTimer = 0;
-async function load(tries = 0, fresh = false): Promise<void> {
-  const was = heard;
-  clearTimeout(downTimer);
-  // The conversation from where the server keeps it, whether the agent is on or not.
-  const kept = call("/api/agent/conversation")
-    .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null) as Promise<{ log?: Log } | null>;
-  let again = false;
-  const a = (await call(fresh ? "/api/agent?fresh" : "/api/agent")
-    .then(
-      async (r) => {
-        again = transient(r);
-        return r.ok
-          ? r.json()
-          : Promise.reject(
-              new Error(
-                ((await r.json().catch(() => null)) as { error?: string } | null)?.error?.replace(/\.$/, "") ??
-                  `the server answered ${r.status}`
-              )
-            );
-      },
-      (e: Error) => {
-        again = transient(e);
-        throw e;
-      }
-    )
-    .catch((e: Error) => ({ enabled: false, reason: e.message }))) as AgentState;
-  // The server restarting (a redeploy): ask again shortly, as the panel was, rather than call the agent off.
-  if (!a.enabled && again && down < 8) {
-    downTimer = window.setTimeout(() => load(), backoff(down++));
-    return;
-  }
-  down = 0;
-  const l = a.log ?? (await kept)?.log;
-  if (heard != was && tries < 5) return load(tries + 1, fresh);
-  off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
-  // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.
-  window.dispatchEvent(new Event("erga:agent-state"));
-  renderModel(a);
-  syncConnection({
-    t: "sync",
-    choice: a.enabled ? (a.choice ?? null) : null,
-    label: a.enabled ? (a.model ?? null) : null,
-    disconnected: !!a.disconnected,
-  });
-  applyThreadState(a.thread, l, a.enabled ? a.choice : null, a.enabled ? a.model : null, !!a.disconnected);
-  // (Off may be the server out of reach: only its own menu says that an agent left.)
-  if (a.enabled && a.models) sweepDrafts(a.models);
-  phase = panelStep(phase, { t: "loaded" }).state;
-  renderBusy();
-}
 
-// The agent's events, to this person only; a reconnect reads the whole conversation again. They come over a
-// WebSocket, not an EventSource: over HTTP/1.1 an EventSource holds one of the browser's six connections to the host
-// while the page is open, and with a few tabs open every later request waits. A socket that closes (the server
-// restarts) is made again, a little later each time.
-const events = liveSocket({
-  name: "agent",
-  path: inThread("/api/agent/events"),
-  ping: true,
-  up: () => void load(),
-  message(e) {
-    let m: { type?: string; ev?: LogEvent } & Partial<AgentState>;
-    try {
-      m = JSON.parse(String(e.data));
-    } catch {
-      return;
-    }
-    // The model or connected local agent changed (a bridge connected/disconnected, or switched in another tab).
-    if (m.type == "model") {
-      heard++;
-      applyState(m);
-    }
-    if (m.type == "log" && m.log) {
-      heard++;
-      const step = threadEventStep(activeThread, { t: "log", thread: m.thread });
-      if (step.effect.action == "resync") {
-        void load();
-        return;
-      }
-      onThread(step.thread);
-      swapLog(m.log);
-      renderBusy();
-    }
-    if (m.type == "agent" && m.ev) {
-      heard++;
-      // A new conversation: what was typed for the old one goes with it.
-      const ended = m.thread ?? activeThread;
-      if (m.ev.t == "reset" && ended) draft({ t: "ended", key: DRAFTS + ended });
-      const step = threadEventStep(activeThread, { t: "agent", thread: m.thread });
-      if (step.effect.action == "resync") {
-        void load();
-        return;
-      }
-      onThread(step.thread);
-      talk.apply(m.ev);
-      renderBusy();
-      // The agent stopped on an error, with its panel closed: in the editor, an alert says so (client/shell/alerts.ts).
-      if (m.ev.t == "error" && !document.body.classList.contains("agent-open"))
-        window.ergaAlerts?.raise(
-          {
-            key: TURN_FAILED,
-            kind: "error",
-            source: "agent",
-            title: "Your agent stopped",
-            detail: m.ev.text,
-            actions: [{ id: "show", label: "Show" }],
-          },
-          (action) => {
-            if (action == "show") window.ergaAgent?.show(true);
-          }
-        );
-      // A tool call done: the document open may have changed (Undo's count).
-      if (m.ev.t == "tool" && m.ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
-    }
+// The agent's events, to this person only; a reconnect reads the whole conversation again (client/agent/stream.ts).
+// Over a WebSocket, not an EventSource: over HTTP/1.1 an EventSource holds one of the browser's six connections to the
+// host while the page is open, and with a few tabs open every later request waits.
+const stream = mountAgentStream({
+  inThread,
+  onLoaded(a, l) {
+    off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
+    // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.
+    window.dispatchEvent(new Event("erga:agent-state"));
+    renderModel(a);
+    syncConnection({
+      t: "sync",
+      choice: a.enabled ? (a.choice ?? null) : null,
+      label: a.enabled ? (a.model ?? null) : null,
+      disconnected: !!a.disconnected,
+    });
+    applyThreadState(a.thread, l, a.enabled ? a.choice : null, a.enabled ? a.model : null, !!a.disconnected);
+    // (Off may be the server out of reach: only its own menu says that an agent left.)
+    if (a.enabled && a.models) sweepDrafts(a.models);
+    phase = panelStep(phase, { t: "loaded" }).state;
+    renderBusy();
+  },
+  onModel(m) {
+    applyState(m);
+  },
+  onLog(thread, nextLog) {
+    const step = threadEventStep(activeThread, { t: "log", thread });
+    if (step.effect.action == "resync") return "resync";
+    onThread(step.thread);
+    swapLog(nextLog);
+    renderBusy();
+  },
+  onAgent(thread, ev) {
+    // A new conversation: what was typed for the old one goes with it.
+    const ended = thread ?? activeThread;
+    if (ev.t == "reset" && ended) draft({ t: "ended", key: DRAFTS + ended });
+    const step = threadEventStep(activeThread, { t: "agent", thread });
+    if (step.effect.action == "resync") return "resync";
+    onThread(step.thread);
+    talk.apply(ev);
+    renderBusy();
+    // The agent stopped on an error, with its panel closed: in the editor, an alert says so (client/shell/alerts.ts).
+    if (ev.t == "error" && !document.body.classList.contains("agent-open"))
+      window.ergaAlerts?.raise(
+        {
+          key: TURN_FAILED,
+          kind: "error",
+          source: "agent",
+          title: "Your agent stopped",
+          detail: ev.text,
+          actions: [{ id: "show", label: "Show" }],
+        },
+        (action) => {
+          if (action == "show") window.ergaAgent?.show(true);
+        }
+      );
+    // A tool call done: the document open may have changed (Undo's count).
+    if (ev.t == "tool" && ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
   },
 });
+
 // The start. The socket's opening reads the conversation (`up`): what the agent did before the socket heard it.
 // With the panel closed, that is the one read, and it waits until the page has loaded and the browser is idle, or
 // until the panel opens: the page never waits for a panel nobody looks at. With the panel open, the conversation is
 // read at once too; the socket still waits for the idle browser, so the editor's own sockets connect first (a browser
 // opens its sockets to one host one at a time).
-let begun = false;
-function begin() {
-  if (begun) return;
-  begun = true;
-  events.start();
-}
-if (document.body.classList.contains("agent-open")) void load();
+const begin = () => stream.start();
+if (document.body.classList.contains("agent-open")) stream.load();
 else
   new MutationObserver((_, o) => {
     if (!document.body.classList.contains("agent-open")) return;
@@ -967,4 +874,4 @@ document.addEventListener(
 );
 window.addEventListener("hashchange", () => DIALOGS[location.hash] && openDialog(location.hash));
 if (DIALOGS[location.hash]) openDialog(location.hash);
-window.addEventListener("erga:agent-keys", () => void load(0, true));
+window.addEventListener("erga:agent-keys", () => stream.load(true));

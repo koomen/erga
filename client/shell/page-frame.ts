@@ -7,29 +7,86 @@
 // hands over the files a person dropped on the page (erga-upload), and hears each one's state (erga-uploads).
 // Everything that comes from the page is checked: the page itself could have sent it.
 //
+// Prototype branch (`effect-client-prototype`): wraps the pure `stepReload` state machine in an Effect 4 `Scope`
+// (acquiring and cleaning up all 5 DOM listeners), decodes every incoming message with `decodeFromPageEffect`
+// (`Schema` + typed `InvalidPageMessage`), serializes frame messages in a FIFO `Queue`, reads `Clock.currentTimeMillis`
+// for reload-loop windows, and replaces the bare cross-origin probe `catch {}` with typed `FrameNotReadyError`.
+//
 // Trap: a frame can navigate to another page of the document on its own (e.g. a link clicked before the editor
 // attached, a page script, or frame Back/Forward). `erga-nav` arrives before `erga-hello` and must sync `pagePath`
 // before `erga-hello` calls `say()`; otherwise `erga-mode` names the previous page and the frame loops on sourceDigest
 // mismatch against `meta[name="erga-page"]`.
 
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
+import { decodeFromPageEffect, type FromPage, type PageContext, type PageUploadFile, type ToPage } from "../../contracts/page/messages";
 import type { EditMode } from "../../contracts/page/mode";
-import { decodeFromPage, type PageContext, type ToPage } from "../../contracts/page/messages";
-import type { Word } from "./editor-state";
-import { initial as initialReload, step as stepReload } from "./reload-state";
-import { followMod, type Keys } from "../../shared/browser/app-keys";
-import type { Pressed } from "../../shared/feedback-context";
-import type { RawProblem } from "./problems";
+import type { Pending } from "../../contracts/room/socket";
 import { readMessage, type AlertAct, type Event as AlertEvent } from "../../shared/browser/alerts";
+import { followMod, type Keys } from "../../shared/browser/app-keys";
 import type { At } from "../../shared/browser/save-mark";
 import type { PageFile } from "../../shared/browser/uploads";
-import type { Pending } from "../../contracts/room/socket";
-import type { NewFile } from "./uploads";
+import type { Pressed } from "../../shared/feedback-context";
+import type { Word } from "./editor-state";
+import type { RawProblem } from "./problems";
+import { initial as initialReload, step as stepReload, type ReloadState } from "./reload-state";
 
 /** What the keys of the page's alerts start with here: the page can't name one of the viewer's own. */
 const PAGE_KEY = "page/";
 
 /** What "edit" says, but the notes, the corners and the tests' settings, which this adds. */
 export type EditWord = Omit<Exclude<EditMode, { mode: "view" }>, "type" | "mode" | "notes" | "corners" | "timescale" | "check">;
+
+/** Typed error when posting to a frame whose document is missing or still on the shell's own origin (`about:blank`). */
+export class FrameNotReadyError extends Data.TaggedError("FrameNotReadyError")<{
+  readonly reason: "no-window" | "same-origin";
+}> {}
+
+/** Environment dependencies for `mountPageFrameEffect`, swapped with a test layer + `TestClock` in unit tests. */
+export interface PageFrameEnvShape {
+  readonly listenWindow: <K extends keyof WindowEventMap>(
+    type: K,
+    listener: (ev: WindowEventMap[K]) => void,
+    capture?: boolean
+  ) => Effect.Effect<() => void>;
+  readonly listenDocument: <K extends keyof DocumentEventMap>(
+    type: K,
+    listener: (ev: DocumentEventMap[K]) => void
+  ) => Effect.Effect<() => void>;
+  readonly reloadFrame: (query: string) => Effect.Effect<void>;
+  readonly frameScale: Effect.Effect<number>;
+  readonly testGlobals: Effect.Effect<{ readonly timescale?: number; readonly check?: boolean }>;
+  readonly logError: (message: string) => Effect.Effect<void>;
+}
+
+export class PageFrameEnv extends Context.Service<PageFrameEnv, PageFrameEnvShape>()("erga/client/PageFrameEnv") {}
+
+export const BrowserPageFrameEnv: Layer.Layer<PageFrameEnv> = Layer.succeed(PageFrameEnv, {
+  listenWindow: (type, listener, capture = false) =>
+    Effect.sync(() => {
+      window.addEventListener(type, listener, capture);
+      return () => window.removeEventListener(type, listener, capture);
+    }),
+  listenDocument: (type, listener) =>
+    Effect.sync(() => {
+      document.addEventListener(type, listener);
+      return () => document.removeEventListener(type, listener);
+    }),
+  reloadFrame: (query) => Effect.sync(() => window.ergaFrames.reload(query)),
+  frameScale: Effect.sync(() => window.ergaFrames.scale()),
+  testGlobals: Effect.sync(() => {
+    const g = globalThis as { __ergaTimescale?: number; __ergaCheck?: boolean };
+    return { timescale: g.__ergaTimescale, check: g.__ergaCheck };
+  }),
+  logError: (message) => Effect.sync(() => console.error(message)),
+});
 
 export interface PageFrameConfig {
   /** The frame now: a load of the page again puts a new one in its place (client/inline/viewer-frames.ts). */
@@ -67,7 +124,7 @@ export interface PageFrameConfig {
   /** The editor in the page raised an alert, changed it or ended it. */
   onAlert: (event: Extract<AlertEvent, { t: "raise" | "row" | "end" }>) => void;
   /** The editor in the page has files for the document, each at a path it chose; `point`: where in the page's window they were dropped. */
-  onUpload: (files: NewFile[], point?: { x: number; y: number }) => void;
+  onUpload: (files: PageUploadFile[], point?: { x: number; y: number }) => void;
   /** A button on a file in the page (cancel, remove, retry, raise). */
   onUploadAct: (path: string, action: string) => void;
   /** The editor in the page needs to know which files are on their way: it is new there and asks, or it was told to edit. */
@@ -78,218 +135,287 @@ export interface PageFrameConfig {
   onSteps: (on: boolean) => void;
 }
 
-export function mountPageFrame(c: PageFrameConfig) {
-  /** In the editor: the page in the frame runs the editor. */
-  const active = () => c.told().mode == "edit";
-  /** How much of the window's bottom the alerts take, in px. */
-  let notes = 0;
-  /** How much of the window's bottom corners the agent's button takes, left and right, in px. */
-  let corners: [number, number] = [0, 0];
-  /** This browser is signed out: each page that comes is told (its editor's socket tries no more: page-runtime/room/frame.ts). */
-  let out = false;
-  /** Guard against an editor frame asking for erga-reload in a loop (reload-state.ts). */
-  let reloads = initialReload;
-
-  const post = (m: ToPage) => {
-    // A frame whose page hasn't come yet (its first, empty document is this origin's): the page says hello when it comes.
-    const frame = c.frame();
-    try {
-      void frame.contentWindow?.location.href;
-      return;
-    } catch {
-      /* the page's own origin: it's there */
-    }
-    frame.contentWindow?.postMessage(m, c.origin);
-  };
-
-  /** Tells the page what it was told last: edit or standby (with what it needs), or view. */
-  function say(): void {
-    const told = c.told();
-    if (told.mode == "view") {
-      post({ type: "erga-mode", mode: "view" } satisfies EditMode);
-      return;
-    }
-    // (Standby is for the editor's page: another page that the viewer shows has no editor to wait.)
-    if (told.mode == "standby" && !c.here()) return;
-    const { __ergaTimescale: timescale, __ergaCheck: check } = globalThis as { __ergaTimescale?: number; __ergaCheck?: boolean };
-    post({
-      type: "erga-mode",
-      mode: told.mode,
-      ...c.edit(told.key),
-      notes,
-      corners,
-      ...(timescale ? { timescale } : {}),
-      ...(check ? { check } : {}),
-    } satisfies EditMode);
-    // (An editor that started before the viewer was ready asked in vain: frame.ts.)
-    if (active()) c.onUploadsAsk();
-  }
-
-  // The key that follows a link (⌘, or Ctrl), held or let go with the focus out of the page: the page's editor hears
-  // only its own keys, so the viewer tells it (templates/shared/text/ui/input.ts shows the links as ones to click). A window that
-  // loses the focus, or a hidden tab, never hears the key go up: let go, then.
-  let mod = false;
-  const setMod = (on: boolean) => {
-    if (on != mod && (active() || !on)) post({ type: "erga-mod", on: (mod = on) });
-  };
-  const modKey = (e: KeyboardEvent) => setMod(followMod(e));
-  window.addEventListener("keydown", modKey, true);
-  window.addEventListener("keyup", modKey, true);
-  window.addEventListener("blur", () => setMod(false));
-  document.addEventListener("visibilitychange", () => setMod(false));
-
-  window.addEventListener("message", (e) => {
-    const frame = c.frame();
-    if (e.source != frame.contentWindow || e.origin != c.origin) return;
-    const m = decodeFromPage(e.data);
-    if (!m) return;
-    // A page in the frame (again: it loaded again, or went to another page): the editor in it, if in the editor.
-    if (m.type == "erga-hello") {
-      c.onLoad();
-      // (A frame with the focus: the page that came in it has it, for its editor: client/inline/viewer-frames.ts.)
-      if (active()) say();
-      if (out) post({ type: "erga-out" });
-      return;
-    }
-    if (m.type == "erga-problem") {
-      c.onProblem(m.problem, m.base);
-      return;
-    }
-    if (m.type == "erga-steps") {
-      c.onSteps(m.on);
-      return;
-    }
-    // The page that came says which of the document's pages it is (before its hello; nav.ts has already updated
-    // meta[name="erga-page"]). Sync the editor's current page while editing; out of the editor, rejoin standby if here.
-    if (m.type == "erga-nav") {
-      if (c.onNav(m.path)) reloads = stepReload(reloads, { type: "reset" }).state;
-      if (c.told().mode == "standby") say();
-      return;
-    }
-    // (Also from an editor that stops, out of the editor: its edits no longer count for the mark.)
-    if (m.type == "erga-save") {
-      c.onSave(m.at as At);
-      return;
-    }
-    if (!active()) return;
-    switch (m.type) {
-      // The page's editor asks for the page made again from its files (page-runtime/room/frame.ts, reloadNow): with its view kept,
-      // bounded by reload-state.ts so no mismatch can reload the frame forever.
-      case "erga-reload": {
-        const next = stepReload(reloads, { type: "reload", now: Date.now() });
-        reloads = next.state;
-        for (const effect of next.effects)
-          if (effect == "reload") window.ergaFrames.reload("?erga-edit");
-          else if (effect == "stop") {
-            const tries = reloads.phase == "stopped" ? reloads.tries : 0;
-            console.error(
-              `page editor: stopped reload loop on ${c.edit("").path} after ${tries} reloads${m.reason ? ` (${m.reason})` : ""}`
-            );
-            c.onReloadLoop(m.reason);
-            post({ type: "erga-reload-stop" });
-          } else post({ type: "erga-reload-stop" });
-        return;
-      }
-      case "erga-key":
-        c.onKey(m.keys);
-        return;
-      case "erga-press":
-        c.onPress();
-        return;
-      case "erga-alert": {
-        const event = readMessage(m.raw, PAGE_KEY);
-        if (event) c.onAlert(event);
-        return;
-      }
-      case "erga-upload":
-        c.onUpload(m.files, m.point);
-        return;
-      case "erga-uploads-ask":
-        c.onUploadsAsk();
-        return;
-      case "erga-upload-act":
-        c.onUploadAct(m.path, m.action);
-        return;
-      case "erga-pointer": {
-        if (m.tap) return;
-        const r = frame.getBoundingClientRect(),
-          zoom = window.ergaFrames.scale();
-        c.onPointer(r.left + m.x * zoom, r.top + m.y * zoom);
-        return;
-      }
-      case "erga-activity":
-        c.onActivity(m.kind);
-        if (m.keys) c.onPressed(m.keys);
-        return;
-      case "erga-context":
-        c.onContext(m.path, m.context);
-        return;
-      case "erga-typed":
-        c.onPressed({ text: m.text });
-        return;
-      case "erga-open":
-        c.onOpen(m.path);
-        return;
-    }
+/**
+ * Checks that `frame` is already cross-origin (not still on the shell's initial `about:blank`), then posts `m`.
+ * Fails with typed `FrameNotReadyError` instead of a bare `catch {}`.
+ */
+export const postToFrame = (frame: HTMLIFrameElement, origin: string, m: ToPage): Effect.Effect<void, FrameNotReadyError> =>
+  Effect.gen(function* () {
+    const win = frame.contentWindow;
+    if (!win) return yield* Effect.fail(new FrameNotReadyError({ reason: "no-window" }));
+    const crossOrigin = yield* Effect.try({
+      try: () => {
+        void win.location.href;
+        return false;
+      },
+      catch: () => true,
+    }).pipe(Effect.catch(() => Effect.succeed(true)));
+    if (!crossOrigin) return yield* Effect.fail(new FrameNotReadyError({ reason: "same-origin" }));
+    win.postMessage(m, origin);
   });
 
+export interface PageFrameHandle {
+  readonly say: Effect.Effect<void>;
+  readonly load: (path: string) => Effect.Effect<void>;
+  readonly focus: Effect.Effect<void>;
+  readonly signedOut: Effect.Effect<void>;
+  readonly setNotes: (px: number) => Effect.Effect<void>;
+  readonly setCorners: (left: number, right: number) => Effect.Effect<void>;
+  readonly act: (key: string, action: string, row?: string) => Effect.Effect<boolean>;
+  readonly uploads: (files: (PageFile & { file?: File })[], landed: string[]) => Effect.Effect<void>;
+  readonly uploadsOf: (files: Record<string, Pending>) => Effect.Effect<void>;
+  readonly removeUpload: (path: string) => Effect.Effect<void>;
+}
+
+/**
+ * Scoped Effect 4 shell-to-frame message boundary: acquires all 5 DOM listeners in `Scope`, decodes untrusted iframe
+ * messages through `FromPageSchema`, and runs reload-loop checks against Effect `Clock`.
+ */
+export const mountPageFrameEffect = (c: PageFrameConfig): Effect.Effect<PageFrameHandle, never, Scope.Scope | PageFrameEnv> =>
+  Effect.gen(function* () {
+    const env = yield* PageFrameEnv;
+    const ownerScope = yield* Scope.Scope;
+    const active = () => c.told().mode == "edit";
+
+    const notesRef = yield* Ref.make(0);
+    const cornersRef = yield* Ref.make<[number, number]>([0, 0]);
+    const outRef = yield* Ref.make(false);
+    const modRef = yield* Ref.make(false);
+    const reloadsRef = yield* Ref.make<ReloadState>(initialReload);
+    const inbox = yield* Queue.unbounded<{ readonly frame: HTMLIFrameElement; readonly data: unknown }>();
+
+    const post = (m: ToPage): Effect.Effect<void> =>
+      postToFrame(c.frame(), c.origin, m).pipe(Effect.catchTag("FrameNotReadyError", () => Effect.void));
+
+    const say: Effect.Effect<void> = Effect.gen(function* () {
+      const told = c.told();
+      if (told.mode == "view") {
+        yield* post({ type: "erga-mode", mode: "view" } satisfies EditMode);
+        return;
+      }
+      if (told.mode == "standby" && !c.here()) return;
+      const { timescale, check } = yield* env.testGlobals;
+      const notes = yield* Ref.get(notesRef);
+      const corners = yield* Ref.get(cornersRef);
+      yield* post({
+        type: "erga-mode",
+        mode: told.mode,
+        ...c.edit(told.key),
+        notes,
+        corners,
+        ...(timescale ? { timescale } : {}),
+        ...(check ? { check } : {}),
+      } satisfies EditMode);
+      if (active()) c.onUploadsAsk();
+    });
+
+    const setMod = (on: boolean): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const prev = yield* Ref.get(modRef);
+        if (on != prev && (active() || !on)) {
+          yield* Ref.set(modRef, on);
+          yield* post({ type: "erga-mod", on });
+        }
+      });
+
+    const dispatchMessage = (frame: HTMLIFrameElement, m: FromPage): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        if (m.type == "erga-hello") {
+          c.onLoad();
+          if (active()) yield* say;
+          if (yield* Ref.get(outRef)) yield* post({ type: "erga-out" });
+          return;
+        }
+        if (m.type == "erga-problem") {
+          c.onProblem(m.problem, m.base);
+          return;
+        }
+        if (m.type == "erga-steps") {
+          c.onSteps(m.on);
+          return;
+        }
+        if (m.type == "erga-nav") {
+          if (c.onNav(m.path)) {
+            yield* Ref.update(reloadsRef, (s) => stepReload(s, { type: "reset" }).state);
+          }
+          if (c.told().mode == "standby") yield* say;
+          return;
+        }
+        if (m.type == "erga-save") {
+          c.onSave(m.at as At);
+          return;
+        }
+        if (!active()) return;
+        switch (m.type) {
+          case "erga-reload": {
+            const now = yield* Clock.currentTimeMillis;
+            const prev = yield* Ref.get(reloadsRef);
+            const next = stepReload(prev, { type: "reload", now });
+            yield* Ref.set(reloadsRef, next.state);
+            for (const effect of next.effects) {
+              if (effect == "reload") yield* env.reloadFrame("?erga-edit");
+              else if (effect == "stop") {
+                const tries = next.state.phase == "stopped" ? next.state.tries : 0;
+                yield* env.logError(
+                  `page editor: stopped reload loop on ${c.edit("").path} after ${tries} reloads${m.reason ? ` (${m.reason})` : ""}`
+                );
+                c.onReloadLoop(m.reason);
+                yield* post({ type: "erga-reload-stop" });
+              } else {
+                yield* post({ type: "erga-reload-stop" });
+              }
+            }
+            return;
+          }
+          case "erga-key":
+            c.onKey(m.keys);
+            return;
+          case "erga-press":
+            c.onPress();
+            return;
+          case "erga-alert": {
+            const event = readMessage(m.raw, PAGE_KEY);
+            if (event) c.onAlert(event);
+            return;
+          }
+          case "erga-upload":
+            c.onUpload(m.files, m.point);
+            return;
+          case "erga-uploads-ask":
+            c.onUploadsAsk();
+            return;
+          case "erga-upload-act":
+            c.onUploadAct(m.path, m.action);
+            return;
+          case "erga-pointer": {
+            if (m.tap) return;
+            const r = frame.getBoundingClientRect();
+            const zoom = yield* env.frameScale;
+            c.onPointer(r.left + m.x * zoom, r.top + m.y * zoom);
+            return;
+          }
+          case "erga-activity":
+            c.onActivity(m.kind);
+            if (m.keys) c.onPressed(m.keys);
+            return;
+          case "erga-context":
+            c.onContext(m.path, m.context);
+            return;
+          case "erga-typed":
+            c.onPressed({ text: m.text });
+            return;
+          case "erga-open":
+            c.onOpen(m.path);
+            return;
+        }
+      });
+
+    // FIFO message consumer: preserves exact erga-nav -> erga-hello ordering and discards malformed payloads via typed error.
+    yield* Effect.forkIn(
+      Effect.forever(
+        Queue.take(inbox).pipe(
+          Effect.flatMap(({ frame, data }) =>
+            decodeFromPageEffect(data).pipe(
+              Effect.flatMap((m) => dispatchMessage(frame, m)),
+              Effect.catchTag("InvalidPageMessage", () => Effect.void)
+            )
+          )
+        )
+      ),
+      ownerScope
+    );
+
+    const modQueue = yield* Queue.unbounded<boolean>();
+    yield* Effect.forkIn(Effect.forever(Queue.take(modQueue).pipe(Effect.flatMap(setMod))), ownerScope);
+
+    const modKey = (e: KeyboardEvent) => {
+      Queue.offerUnsafe(modQueue, followMod(e));
+    };
+    const clearMod = () => {
+      Queue.offerUnsafe(modQueue, false);
+    };
+
+    const acquireWin = <K extends keyof WindowEventMap>(type: K, fn: (ev: WindowEventMap[K]) => void, capture = false) =>
+      Effect.acquireRelease(env.listenWindow(type, fn, capture), (off) => Effect.sync(off));
+
+    yield* acquireWin("keydown", modKey, true);
+    yield* acquireWin("keyup", modKey, true);
+    yield* acquireWin("blur", clearMod);
+    yield* Effect.acquireRelease(env.listenDocument("visibilitychange", clearMod), (off) => Effect.sync(off));
+    yield* acquireWin("message", (e) => {
+      const frame = c.frame();
+      if (e.source != frame.contentWindow || e.origin != c.origin) return;
+      Queue.offerUnsafe(inbox, { frame, data: e.data });
+    });
+
+    yield* Scope.addFinalizer(
+      ownerScope,
+      Effect.gen(function* () {
+        yield* Queue.shutdown(inbox);
+        yield* Queue.shutdown(modQueue);
+      })
+    );
+
+    return {
+      say,
+      load: (path) =>
+        Effect.gen(function* () {
+          yield* Ref.update(reloadsRef, (s) => stepReload(s, { type: "reset" }).state);
+          c.frame().contentWindow?.location.replace(c.files + path.split("/").map(encodeURIComponent).join("/"));
+        }),
+      focus: Effect.sync(() => c.frame().focus()),
+      signedOut: Effect.gen(function* () {
+        yield* Ref.set(outRef, true);
+        yield* post({ type: "erga-out" });
+      }),
+      setNotes: (px) =>
+        Effect.gen(function* () {
+          if (px == (yield* Ref.get(notesRef))) return;
+          yield* Ref.set(notesRef, px);
+          if (active()) yield* post({ type: "erga-notes", notes: px });
+        }),
+      setCorners: (left, right) =>
+        Effect.gen(function* () {
+          const cur = yield* Ref.get(cornersRef);
+          if (left == cur[0] && right == cur[1]) return;
+          const next: [number, number] = [left, right];
+          yield* Ref.set(cornersRef, next);
+          if (active()) yield* post({ type: "erga-corners", corners: next });
+        }),
+      act: (key, action, row) =>
+        Effect.gen(function* () {
+          if (!key.startsWith(PAGE_KEY)) return false;
+          yield* post({
+            type: "erga-alert-act",
+            key: key.slice(PAGE_KEY.length),
+            action,
+            ...(row ? { row } : {}),
+          } satisfies AlertAct);
+          return true;
+        }),
+      uploads: (files, landed) => (active() ? post({ type: "erga-uploads", files, landed }) : Effect.void),
+      uploadsOf: (files) => (active() ? post({ type: "erga-uploads-of", files }) : Effect.void),
+      removeUpload: (path) => post({ type: "erga-upload-remove", path }),
+    };
+  });
+
+export function mountPageFrame(c: PageFrameConfig) {
+  const scope = Effect.runSync(Scope.make());
+  const h = Effect.runSync(mountPageFrameEffect(c).pipe(Scope.provide(scope), Effect.provide(BrowserPageFrameEnv)));
+
   return {
-    /**
-     * Tells the page what it was told last, as it changed. Edit: the page in the frame loads the editor
-     * (page-runtime/reader/reader.ts), which opens its own socket; again, a new key for its next socket (it's checked as a socket
-     * opens). Standby: the editor in the page stops (the page stays as it is, and the editor keeps its state and its
-     * socket), or loads and joins the room ahead. View: it leaves the room too.
-     */
-    say,
-    /**
-     * Another of the document's pages, in place of this one (the viewer went to it without a reload): the frame goes to
-     * it (its address under the document's files, in place of this one's: no new entry in the tab's history), whose
-     * editor starts afresh there.
-     */
-    load(path: string) {
-      reloads = stepReload(reloads, { type: "reset" }).state;
-      c.frame().contentWindow?.location.replace(c.files + path.split("/").map(encodeURIComponent).join("/"));
-    },
-    focus() {
-      c.frame().focus();
-    },
-    signedOut() {
-      out = true;
-      post({ type: "erga-out" });
-    },
-    /** The alerts take `px` of the window's bottom: the editor in the page keeps its own notes over them. */
-    setNotes(px: number) {
-      if (px == notes) return;
-      notes = px;
-      if (active()) post({ type: "erga-notes", notes });
-    },
-    /** The agent's button takes `left` or `right` px of a bottom corner: the editor's row of tools on a phone keeps clear. */
-    setCorners(left: number, right: number) {
-      if (left == corners[0] && right == corners[1]) return;
-      corners = [left, right];
-      if (active()) post({ type: "erga-corners", corners });
-    },
-    /** A button of one of the page's alerts (or that the person closed it), to the editor in the page; false: not the page's. */
-    act(key: string, action: string, row?: string): boolean {
-      if (!key.startsWith(PAGE_KEY)) return false;
-      post({ type: "erga-alert-act", key: key.slice(PAGE_KEY.length), action, ...(row ? { row } : {}) } satisfies AlertAct);
-      return true;
-    },
-    /**
-     * The files on their way from this tab, for their elements on the page (`file`: its bytes, the first time), and
-     * those that arrived since it was told last.
-     */
-    uploads(files: (PageFile & { file?: File })[], landed: string[]) {
-      if (active()) post({ type: "erga-uploads", files, landed });
-    },
-    /** The files on their way from anyone, as the room says (the page's own socket doesn't hear it). */
-    uploadsOf(files: Record<string, Pending>) {
-      if (active()) post({ type: "erga-uploads-of", files });
-    },
-    /** Asks the page editor to remove a cancelled upload's element from the document's HTML files. */
-    removeUpload(path: string) {
-      post({ type: "erga-upload-remove", path });
-    },
+    say: () => Effect.runSync(h.say),
+    load: (path: string) => Effect.runSync(h.load(path)),
+    focus: () => Effect.runSync(h.focus),
+    signedOut: () => Effect.runSync(h.signedOut),
+    setNotes: (px: number) => Effect.runSync(h.setNotes(px)),
+    setCorners: (left: number, right: number) => Effect.runSync(h.setCorners(left, right)),
+    act: (key: string, action: string, row?: string): boolean => Effect.runSync(h.act(key, action, row)),
+    uploads: (files: (PageFile & { file?: File })[], landed: string[]) => Effect.runSync(h.uploads(files, landed)),
+    uploadsOf: (files: Record<string, Pending>) => Effect.runSync(h.uploadsOf(files)),
+    removeUpload: (path: string) => Effect.runSync(h.removeUpload(path)),
+    /** Releases the Scope and removes all 5 DOM listeners cleanly. */
+    dispose: () => Effect.runFork(Scope.close(scope, Exit.void)),
   };
 }
 
