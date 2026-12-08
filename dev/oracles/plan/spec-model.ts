@@ -146,7 +146,6 @@ export interface SpecUserState {
   readonly isAdmin: boolean;
   readonly ownAccess: "write" | "read" | null;
   readonly groups: readonly string[];
-  readonly disabled: boolean;
 }
 
 export interface SpecAccessWorld {
@@ -163,12 +162,13 @@ export interface SpecAccessWorld {
 
 /**
  * Independent server-admission rule:
- * - Disabled users are ALWAYS denied regardless of role, domain/org rules, or Anyone level (Phase 4).
- * - Otherwise, highest of own role (admin -> write), matching group rules, and Anyone (read/write).
+ * - No `users.disabled` flag overrides domain or Anyone rules: if someone has a company sign-in on a server
+ *   and a domain or Anyone rule admits them, they can sign in again.
+ * - Highest of own role (admin -> write), matching group rules, and Anyone (read/write).
  */
 export function specUserAllowed(world: SpecAccessWorld, login: string): boolean {
   const u = world.users.get(login);
-  if (!u || u.disabled) return false;
+  if (!u) return false;
   if (u.isAdmin || u.ownAccess != null) return true;
   if (world.anyone === "read" || world.anyone === "write") return true;
   for (const r of world.rules) {
@@ -185,8 +185,7 @@ export function specCanViewDocument(world: SpecAccessWorld, callerLogin: string 
     return docIsPublic;
   }
   if (!specUserAllowed(world, callerLogin)) {
-    // A removed/disabled authenticated caller is rejected as signed-in; if unauthenticated fallback does not apply,
-    // they cannot view a private doc, and a disabled account is blocked from acting on the server.
+    // A removed authenticated caller without domain/Anyone access is rejected as signed-in.
     return false;
   }
   if (callerLogin === world.doc.owner) return true;
@@ -298,9 +297,9 @@ export interface SpecGrantActorOutcome {
   readonly humanTabOpen: boolean;
 }
 
-export type SpecLifecycleAction = "active" | "revoke-grant" | "remove-user" | "disable-user" | "browser-sign-out";
+export type SpecLifecycleAction = "active" | "revoke-grant" | "remove-user" | "browser-sign-out";
 
-/** Independent lifecycle model for revocation, removal, disable, and browser sign-out. */
+/** Independent lifecycle model for revocation, removal, and browser sign-out. */
 export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecGrantActorOutcome {
   switch (action) {
     case "active":
@@ -325,8 +324,7 @@ export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly
       };
     case "remove-user":
       if (opts.hasDomainOrAnyoneRule) {
-        // Without disable, removing only individual role leaves domain/Anyone access unless disabled;
-        // the plan's combined removal/disable rule requires disable to override domain & Anyone rules.
+        // Removal takes only the user's individual role away; domain or Anyone rules still admit them.
         return {
           browserSessionWorks: true,
           grantHttpWorks: true,
@@ -337,17 +335,6 @@ export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly
           humanTabOpen: true,
         };
       }
-      return {
-        browserSessionWorks: false,
-        grantHttpWorks: false,
-        grantRefreshWorks: false,
-        grantSocketsOpen: false,
-        otherGrantHttpWorks: false,
-        otherGrantSocketsOpen: false,
-        humanTabOpen: false,
-      };
-    case "disable-user":
-      // Disable ALWAYS stops everything regardless of domain or Anyone rules!
       return {
         browserSessionWorks: false,
         grantHttpWorks: false,
@@ -368,6 +355,51 @@ export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly
         humanTabOpen: true,
       };
   }
+}
+
+export interface SpecOffboardOutcome {
+  readonly oldBrowserSessionEnded: boolean;
+  readonly oldAgentGrantsHttpStopped: boolean;
+  readonly oldRefreshTokenStopped: boolean;
+  readonly liveBridgeSocketClosed: boolean;
+  readonly liveRoomSocketClosed: boolean;
+  readonly freshSignInAdmitted: boolean;
+}
+
+/**
+ * Independent admin offboard model (Phase 4):
+ * - Offboarding immediately ends existing browser sessions, revokes all agent grants & refresh tokens,
+ *   and closes live bridge and room sockets — regardless of domain or Anyone rules.
+ * - Afterwards, removal keeps today's meaning with NO overriding disabled flag: a domain or Anyone rule
+ *   may admit the person again on a fresh sign-in, while without such a rule fresh sign-in stays refused.
+ */
+export function specOffboardOutcome(opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecOffboardOutcome {
+  return {
+    oldBrowserSessionEnded: true,
+    oldAgentGrantsHttpStopped: true,
+    oldRefreshTokenStopped: true,
+    liveBridgeSocketClosed: true,
+    liveRoomSocketClosed: true,
+    freshSignInAdmitted: opts.hasDomainOrAnyoneRule,
+  };
+}
+
+export interface SpecReAddOutcome {
+  readonly callbackSucceedsAtOnce: boolean;
+  readonly followUpAdmitted: boolean;
+}
+
+/**
+ * Independent re-add fresh sign-in model (Phase 4):
+ * After an admin re-adds a removed person (via role, Add user, domain rule, or Anyone), a fresh sign-in
+ * succeeds at once on every mount with no cached 'removed' refusal at /_edge/callback; without re-add,
+ * they remain refused.
+ */
+export function specReAddSignInOutcome(opts: { readonly reAdded: boolean }): SpecReAddOutcome {
+  return {
+    callbackSucceedsAtOnce: opts.reAdded,
+    followUpAdmitted: opts.reAdded,
+  };
 }
 
 /** Independent attribution formatting law: every grant has a trimmed non-empty name recorded in history. */

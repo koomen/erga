@@ -9,8 +9,9 @@ import { BLOB_HEADER, serveBlob } from "../../../document/store/blobs.ts";
 import { CALLER, type Config, type Port, type Proven, type Req } from "../../../gate/core.ts";
 import { writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
+import type { Sso } from "../../../gate/sso.ts";
 import { app } from "../../../server/app.ts";
-import { Directory, type Route } from "../../../server/directory/index.ts";
+import { Directory, type Route, type Sql } from "../../../server/directory/index.ts";
 import { forgetDecisions } from "../../../server/documents/index.ts";
 import { respond } from "../../../server/http.ts";
 import { Grants, sessionOf } from "../../../server/identity/index.ts";
@@ -184,13 +185,22 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     summary: "Agent grants, OAuth codes, refresh tokens, and pasted tokens are strictly capped at the server's sign-in length.",
   },
   {
-    id: "plan.phase4.grants.disabled-overrides-domain-and-anyone",
+    id: "plan.phase4.grants.offboard-ends-sessions-and-grants",
     area: "grants",
     phase: "Phase 4",
     activeToday: false,
-    file: "plan-agents-target.oracle.test.ts",
+    file: "plan-offboard-readd-target.oracle.test.ts",
     summary:
-      "Admin offboarding / users.disabled immediately blocks browser sessions, HTTP/MCP, refresh, live sockets, and doc files even when domain or Anyone rules apply.",
+      "Admin offboard endpoint ends browser sessions, agent grants, refresh tokens, and live bridge/room sockets at once; removal keeps today's meaning so a domain or Anyone rule may admit them on a fresh sign-in with no overriding disabled flag.",
+  },
+  {
+    id: "plan.phase4.grants.readd-callback-succeeds-at-once",
+    area: "grants",
+    phase: "Phase 4",
+    activeToday: false,
+    file: "plan-offboard-readd-target.oracle.test.ts",
+    summary:
+      "After an admin re-adds a removed person, their fresh sign-in succeeds at once on Worker and CloudFront mounts with no cached 'removed' refusal at /_edge/callback.",
   },
   {
     id: "plan.phase4.trusted-client.silent-authorize",
@@ -297,7 +307,11 @@ export const callerHeader = (caller: Proven) => ({ [CALLER]: writeCaller(caller,
  */
 export function makeHttpsApp(
   opts: {
+    sql?: Sql;
     signInMode?: "oauth" | "gate";
+    signInAt?: "front" | "inside";
+    gateKey?: string;
+    ssoExchange?: Sso["exchange"];
     onRevoked?: (login: string, id: string) => Promise<void>;
     onUserRemoved?: (login: string) => Promise<void>;
     appHost?: string;
@@ -306,13 +320,13 @@ export function makeHttpsApp(
 ) {
   const appHost = opts.appHost ?? APP_HOST;
   const pagesDom = opts.pagesDomain ?? PAGES_DOMAIN;
-  const sql = memory();
+  const sql = opts.sql ?? memory();
   const hosts = new Map<string, Promised<DocumentHost> & { readonly self: DocumentHost }>();
   const blobs = new MemoryBlobs();
   const dir = new Directory(sql, {
     admins: ["root"],
     defaults: { anyone_access: "none", public_sharing: false, delete_docs_after_hours: null },
-    providers: ["github", "google"],
+    providers: opts.signInMode == "gate" ? ["sso"] : ["github", "google"],
     changed: async (key) => {
       if (key == "public_sharing" || key == "anyone_access") forgetDecisions();
     },
@@ -388,13 +402,30 @@ export function makeHttpsApp(
     deploy: { version: null, domains: [], app: appHost, deployer: null },
     signIn:
       opts.signInMode == "gate"
-        ? {
-            mode: "gate",
-            at: "front",
-            key: PLAN_KEY,
-            devLogin: null,
-            encryptionKey: "test-key",
-          }
+        ? opts.signInAt == "inside"
+          ? {
+              mode: "gate",
+              at: "inside",
+              sso: {
+                idp: {
+                  sso: {
+                    authorize: "https://idp.example.com/authorize",
+                    client: "erga-client",
+                    scope: "openid email profile",
+                  },
+                },
+                exchange: opts.ssoExchange ?? (async () => null),
+              },
+              devLogin: null,
+              encryptionKey: "test-key",
+            }
+          : {
+              mode: "gate",
+              at: "front",
+              key: opts.gateKey ?? PLAN_KEY,
+              devLogin: null,
+              encryptionKey: "test-key",
+            }
         : {
             mode: "oauth",
             apps: { github: { clientId: "", secret: "" }, google: { clientId: "", secret: "" } },

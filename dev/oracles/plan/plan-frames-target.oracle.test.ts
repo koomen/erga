@@ -386,8 +386,8 @@ interface FilesAccessObs {
 
 function evalFilesAccessSpec(plan: FilesAccess): { bob: boolean; anon: boolean } {
   const users = new Map<string, SpecUserState>([
-    ["ada", { login: "ada", isAdmin: true, ownAccess: "write", groups: [], disabled: false }],
-    ["bob", { login: "bob", isAdmin: false, ownAccess: plan.bobRemoved ? null : "write", groups: [], disabled: false }],
+    ["ada", { login: "ada", isAdmin: true, ownAccess: "write", groups: [] }],
+    ["bob", { login: "bob", isAdmin: false, ownAccess: plan.bobRemoved ? null : "write", groups: [] }],
   ]);
   const shares = new Map<string, "viewer" | "commenter" | "editor">();
   if (plan.bobShared) shares.set("bob", "viewer");

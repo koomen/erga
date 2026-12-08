@@ -1,21 +1,16 @@
 // Unified Auth Plan Oracles (Planned — Phase 4):
 //   1. Three-way external-agent switch (`off | bridge | oauth`) with Worker <-> CloudFront parity.
 //   2. Grant lifetime strictly capped at the server's sign-in length (`signInDays`).
-//   3. Offboarding / `users.disabled` overrides domain rules and `Anyone` rules, stopping everything immediately.
-//   4. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
+//   3. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
 //
-// Oracle 1 (three-way agents switch) is active on real Erga today (Worker + CloudFront). Oracles 2-4 pass and
+// Oracle 1 (three-way agents switch) is active on real Erga today (Worker + CloudFront). Oracles 2-3 pass and
 // are calibrated against the independent spec model (`toy`), and run against real Erga marked `expectFailureOn: ["real"]`
-// until their remaining Phase 4 branches land.
+// until their remaining Phase 4 branches land. (Offboarding and the re-add callback race live in
+// `plan-offboard-readd-target.oracle.test.ts`.)
 
 import { Arbitrary, Schema } from "effect";
-import { PersonAgents } from "../../../agents/person/sessions.ts";
-import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { after, gate, open, seal, SERVER, TOKEN } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
-import { type Maker } from "../../../server/identity/grants.ts";
-import { VIA } from "../../../shared/attribution.ts";
-import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { distribution } from "../../machines/gate/model/cloudfront.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -33,7 +28,7 @@ import {
   planPort,
   planReq,
 } from "./phases.ts";
-import { type SpecAgentSurface, specAgentsSwitch, specCappedGrantEnd, specGrantLifecycle, specTrustedAuthorize } from "./spec-model.ts";
+import { type SpecAgentSurface, specAgentsSwitch, specCappedGrantEnd, specTrustedAuthorize } from "./spec-model.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: Three-Way Agents Switch (off | bridge | oauth) & Mount Parity
@@ -505,237 +500,7 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
 });
 
 // ============================================================================
-// Oracle 3 [Phase 4]: Disabled User Overrides Domain & Anyone Rules Completely
-// ============================================================================
-
-const OffboardSchema = Schema.Struct({
-  overrideRule: Schema.Literals(["domain-write", "anyone-write", "anyone-read", "domain-and-anyone"]),
-});
-type Offboard = typeof OffboardSchema.Type;
-
-interface OffboardObs {
-  readonly offboardEndpointOk: boolean;
-  readonly userDisallowedDespiteRules: boolean;
-  readonly browserSessionBlocked: boolean;
-  readonly agentHttpBlocked: boolean;
-  readonly refreshBlocked: boolean;
-  readonly socketsClosed: boolean;
-}
-
-defineOracle<Offboard, Offboard, OffboardObs>({
-  id: "plan.phase4.grants.disabled-overrides-domain-and-anyone",
-  owns: ["server/directory/users.ts", "server/directory/directory.ts", "server/admin/routes.ts", "server/identity/admit.ts"],
-  expectFailureOn: ["real"],
-  law: {
-    id: "PLAN.PHASE4.GRANTS_DISABLED_OVERRIDES_RULES",
-    statement:
-      "[Phase 4] Admin offboarding (`POST /api/admin/offboard` + `users.disabled`) immediately stops browser sessions, HTTP/MCP agent grants, /oauth/refresh, and live sockets for that person even when a matching domain rule or Anyone rule applies.",
-    authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Offboarding & Grants); server/directory/users.ts`,
-  },
-  arbitrary: Arbitrary.schema(OffboardSchema),
-  histories: {
-    fixedSeeds: [0, 1],
-    runs: 10,
-    constructed: [
-      { name: "domain-write-override", enters: ["domain-write"], build: () => ({ overrideRule: "domain-write" }) },
-      { name: "anyone-write-override", enters: ["anyone-write"], build: () => ({ overrideRule: "anyone-write" }) },
-      { name: "domain-and-anyone-override", enters: ["domain-and-anyone"], build: () => ({ overrideRule: "domain-and-anyone" }) },
-    ],
-  },
-  states: ["domain-write", "anyone-write", "domain-and-anyone"],
-  measured: ["anyone-read"],
-  reached: (plan) => [plan.overrideRule],
-  determinism: true,
-  model: () => ({
-    offboardEndpointOk: true,
-    userDisallowedDespiteRules: true,
-    browserSessionBlocked: true,
-    agentHttpBlocked: true,
-    refreshBlocked: true,
-    socketsClosed: true,
-  }),
-  targets: [
-    {
-      name: "toy",
-      kind: "toy",
-      drive(_plan, observe) {
-        const lc = specGrantLifecycle("disable-user", { hasDomainOrAnyoneRule: true });
-        observe("obs", {
-          offboardEndpointOk: true,
-          userDisallowedDespiteRules: !lc.browserSessionWorks,
-          browserSessionBlocked: !lc.browserSessionWorks,
-          agentHttpBlocked: !lc.grantHttpWorks && !lc.otherGrantHttpWorks,
-          refreshBlocked: !lc.grantRefreshWorks,
-          socketsClosed: !lc.grantSocketsOpen && !lc.otherGrantSocketsOpen && !lc.humanTabOpen,
-        } satisfies OffboardObs);
-      },
-    },
-    {
-      name: "real",
-      kind: "real",
-      async drive(plan, observe) {
-        const tabs = new Map<TabSocket, Tab>();
-        let roomClosed = false;
-        const roomSock: TabSocket = {
-          send: () => {},
-          close: () => {
-            roomClosed = true;
-            tabs.delete(roomSock);
-          },
-        };
-        const participants = new Participants<TabSocket>(
-          { all: () => [...tabs.keys()], tabOf: (s) => tabs.get(s) ?? null, keep: (s, t) => void tabs.set(s, t) },
-          {
-            isOpen: () => false,
-            reopen: () => {
-              throw new Error("no");
-            },
-            activity: () => {},
-            viewed: () => {
-              throw new Error("no");
-            },
-            greet: () => {},
-            avatarOf: () => undefined,
-            hello: async () => ({}),
-            joined: () => {},
-            left: () => {},
-            cutVersion: async () => null,
-            setTitle: async () => false,
-          }
-        );
-        let personAgents!: PersonAgents;
-        const h = makeHttpsApp({
-          signInMode: "oauth",
-          onRevoked: async (login, id) => {
-            await personAgents.evict(login, id);
-            participants.evict(login, id);
-          },
-          onUserRemoved: async (login) => {
-            await personAgents.evict(login);
-            participants.evict(login);
-          },
-        });
-        personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
-        const root = { login: "root", admin: true };
-        const ada = await h.seedUser("ada", { role: "admin", access: "write" });
-        const bob = await h.seedUser("bob", {
-          role: "user",
-          access: "write",
-          email: "bob@example.com",
-          groups: ["workspace:example.com"],
-        });
-
-        // Turn on the overriding domain / Anyone rule BEFORE offboarding bob!
-        if (plan.overrideRule === "domain-write" || plan.overrideRule === "domain-and-anyone") {
-          await h.dir.rules.add(root, { kind: "workspace", value: "example.com", access: "write" });
-        }
-        if (plan.overrideRule === "anyone-write" || plan.overrideRule === "domain-and-anyone") {
-          await h.dir.config.set(root, "anyone_access", "write");
-        }
-        if (plan.overrideRule === "anyone-read") {
-          await h.dir.config.set(root, "anyone_access", "read");
-        }
-
-        const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
-        const g1 = await h.grants.make(maker, "Bob Laptop", { scope: "documents" });
-        let bridgeClosed = false;
-        const conn = personAgents.joinBridge(
-          { login: "bob", grantId: g1.id, label: g1.label, onlyDoc: null, origin: `https://${APP_HOST}` },
-          () => {},
-          () => {
-            bridgeClosed = true;
-          }
-        );
-        await conn.message(JSON.stringify({ type: "hello", id: "b1", agent: "claude", label: g1.label }));
-        tabs.set(roomSock, {
-          id: "t1",
-          readOnly: false,
-          epoch: null,
-          person: { id: "bob", name: "Bob" },
-          via: VIA.token(g1.label),
-          grant: g1.id,
-          events: false,
-        });
-
-        // Call POST /api/admin/offboard as admin Ada
-        const offboardRes = await h.callApp(
-          new Request(`https://${APP_HOST}/api/admin/offboard`, {
-            method: "POST",
-            headers: {
-              ...callerHeader({
-                kind: "person",
-                p: ada.provider,
-                sub: ada.sub,
-                email: "ada@example.com",
-                name: "Ada",
-                i: PLAN_NOW_MS,
-                e: PLAN_NOW_S + 3600,
-              }),
-              origin: `https://${APP_HOST}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({ login: "bob", email: "bob@example.com" }),
-          })
-        );
-
-        const userDisallowedDespiteRules = !(await h.dir.users.allowed("bob"));
-        const browserSessionBlocked =
-          (await h.platform.sessionOf(
-            new Request(`https://${APP_HOST}/documents`, {
-              headers: callerHeader({
-                kind: "person",
-                p: bob.provider,
-                sub: bob.sub,
-                email: "bob@example.com",
-                name: "Bob",
-                i: PLAN_NOW_MS + 1000,
-                e: PLAN_NOW_S + 3600,
-              }),
-            })
-          )) === null;
-        const agentHttpBlocked =
-          (await h.platform.sessionOf(
-            new Request(`https://${APP_HOST}/mcp`, {
-              method: "POST",
-              headers: callerHeader({ kind: "agent", p: bob.provider, sub: bob.sub, g: g1.id }),
-            })
-          )) === null;
-        const refreshRes = await h.callApp(
-          new Request(`https://${APP_HOST}/oauth/refresh`, {
-            method: "POST",
-            headers: callerHeader({ kind: "agent", p: bob.provider, sub: bob.sub, g: g1.id }),
-          })
-        );
-
-        observe("obs", {
-          offboardEndpointOk: offboardRes.status === 200,
-          userDisallowedDespiteRules,
-          browserSessionBlocked,
-          agentHttpBlocked,
-          refreshBlocked: refreshRes.status === 401,
-          socketsClosed: bridgeClosed && roomClosed,
-        } satisfies OffboardObs);
-      },
-    },
-  ],
-  check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE4.GRANTS_DISABLED_OVERRIDES_RULES", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
-  calibrations: [
-    {
-      name: "catches-domain-rule-letting-disabled-user-back-in",
-      law: "PLAN.PHASE4.GRANTS_DISABLED_OVERRIDES_RULES",
-      history: "domain-write-override",
-      target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) =>
-          o.checkpoint === "obs" ? { ...o, value: { ...(o.value as OffboardObs), userDisallowedDespiteRules: false } } : o
-        ),
-    },
-  ],
-});
-
-// ============================================================================
-// Oracle 4 [Phase 4]: Trusted Client Silent Authorize (documents scope only) + Rule 1
+// Oracle 3 [Phase 4]: Trusted Client Silent Authorize (documents scope only) + Rule 1
 // ============================================================================
 
 const SilentAuthSchema = Schema.Struct({

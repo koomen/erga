@@ -50,10 +50,10 @@ function makeInitialSpecWorld(): {
     publicSharing: false,
     rules: [],
     users: new Map<string, SpecUserState>([
-      ["ada", { login: "ada", isAdmin: true, ownAccess: "write", groups: [], disabled: false }],
-      ["bob", { login: "bob", isAdmin: false, ownAccess: "write", groups: [], disabled: false }],
-      ["cy", { login: "cy", isAdmin: false, ownAccess: null, groups: ["workspace:example.com"], disabled: false }],
-      ["dan", { login: "dan", isAdmin: false, ownAccess: null, groups: [], disabled: false }],
+      ["ada", { login: "ada", isAdmin: true, ownAccess: "write", groups: [] }],
+      ["bob", { login: "bob", isAdmin: false, ownAccess: "write", groups: [] }],
+      ["cy", { login: "cy", isAdmin: false, ownAccess: null, groups: ["workspace:example.com"] }],
+      ["dan", { login: "dan", isAdmin: false, ownAccess: null, groups: [] }],
     ]),
     // cy and dan have pre-existing document shares so domain-rule & Anyone transitions directly gate their view access!
     shares: new Map([
