@@ -429,47 +429,68 @@ const SCENES: readonly DemoScene[] = [
           branch(
             agentsErga,
             [
-              {
-                kind: "hop",
-                wire: "agent",
-                from: "sagent",
-                to: "edge",
-                proto: "http",
-                method: "GET",
-                path: "/.well-known/oauth-protected-resource",
-                host: "shell",
-                authHeader: "none",
-                gateExpect: { do: "respond", status: 200 },
-                label: "GET /.well-known/oauth-protected-resource -> gate serves RFC 9728 metadata",
-              },
-              {
-                kind: "hop",
-                wire: "agent",
-                from: "sagent",
-                to: "edge",
-                proto: "http",
-                method: "POST",
-                path: "/oauth/token",
-                host: "shell",
-                authHeader: "none",
-                label: "PKCE code / device flow -> POST /oauth/token mints 1 h Bearer (a.) + refresh (r.)",
-                effects: { gain: ["c-tok"] },
-              },
-              {
-                kind: "hop",
-                wire: "agent",
-                from: "sagent",
-                to: "worker",
-                via: "edge",
-                proto: "http",
-                method: "POST",
-                path: "/mcp",
-                host: "shell",
-                authHeader: "agent",
-                requires: { holds: ["c-tok"] },
-                gateExpect: { do: "forward", caller: "agent" },
-                label: "POST /mcp & WS /api/agent/bridge -> Bearer (a.) verified at gate + D1 agent_grants",
-              },
+              branch(
+                isAccess,
+                [
+                  {
+                    kind: "hop",
+                    wire: "agent",
+                    from: "sagent",
+                    to: "worker",
+                    via: "edge",
+                    proto: "http",
+                    method: "POST",
+                    path: "/mcp",
+                    host: "shell",
+                    authHeader: "agent",
+                    gateExpect: { do: "forward", caller: "agent" },
+                    label: "Access Managed OAuth JWT (bridge & allowlisted hosted connectors) -> Worker verifies RS256 + D1 grant",
+                  },
+                ],
+                [
+                  {
+                    kind: "hop",
+                    wire: "agent",
+                    from: "sagent",
+                    to: "edge",
+                    proto: "http",
+                    method: "GET",
+                    path: "/.well-known/oauth-protected-resource",
+                    host: "shell",
+                    authHeader: "none",
+                    gateExpect: { do: "respond", status: 200 },
+                    label: "GET /.well-known/oauth-protected-resource -> gate serves RFC 9728 metadata (1.5 KB CF Fn on AWS)",
+                  },
+                  {
+                    kind: "hop",
+                    wire: "agent",
+                    from: "sagent",
+                    to: "edge",
+                    proto: "http",
+                    method: "POST",
+                    path: "/oauth/token",
+                    host: "shell",
+                    authHeader: "none",
+                    label: "PKCE code -> POST /oauth/token (Worker or regional AWS Lambda) mints Bearer (a.) + refresh (r.)",
+                    effects: { gain: ["c-tok"] },
+                  },
+                  {
+                    kind: "hop",
+                    wire: "agent",
+                    from: "sagent",
+                    to: "worker",
+                    via: "edge",
+                    proto: "http",
+                    method: "POST",
+                    path: "/mcp",
+                    host: "shell",
+                    authHeader: "agent",
+                    requires: { holds: ["c-tok"] },
+                    gateExpect: { do: "forward", caller: "agent" },
+                    label: "POST /mcp & WS /api/agent/bridge -> Bearer (a.) verified at gate + D1 agent_grants",
+                  },
+                ]
+              ),
             ],
             [
               branch(
@@ -625,9 +646,7 @@ export default defineDemo({
       if (c.site == "shared" && (c.cloud != "cloudflare" || c.mode != "oauth")) return false;
       // Open mode rejects same-site pages (multi-author untrusted JS must not share shell site).
       if (c.mode == "oauth" && c.site == "same") return false;
-      // Public OAuth endpoints for hosted connectors run only on Cloudflare with Erga's own sign-in
-      // (AWS CloudFront Functions exceed the 10 KB cap; company sign-in / Access block unauthenticated OAuth endpoints).
-      if (c.agents == "oauth" && (c.cloud == "aws" || c.mode != "oauth")) return false;
+      // External agents (off, bridge, oauth) work identically on every cloud and every sign-in; policy decides which one a deployment enables.
       return true;
     },
   },
