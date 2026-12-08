@@ -592,9 +592,56 @@ PY`;
 }
 
 /**
+ * Verifies the internet-facing `EXTERNAL_AGENTS=off` lockdown on the public shell when a private listener is also
+ * configured: `/mcp`, `/tokens/new`, `/api/agent/bridge`, OAuth metadata/token return 404, and `/oauth/authorize`
+ * refuses loopback and built-in hosted-connector redirects with 400.
+ */
+export async function checkPublicOffLockdown(
+  origin: string,
+  req: {
+    get: (url: string, o?: { headers?: Record<string, string>; maxRedirects?: number }) => Promise<{ status: () => number }>;
+    post: (
+      url: string,
+      o?: { headers?: Record<string, string>; data?: unknown; maxRedirects?: number }
+    ) => Promise<{ status: () => number }>;
+  }
+): Promise<string[]> {
+  const problems: string[] = [];
+  const postBlocked: [string, unknown][] = [
+    ["/mcp", {}],
+    ["/tokens/new", { label: "off-check", scope: "documents" }],
+    ["/oauth/token", {}],
+  ];
+  for (const [path, data] of postBlocked) {
+    const r = await req.post(`${origin}${path}`, { headers: { Origin: origin }, data, maxRedirects: 0 });
+    if (r.status() != 404) problems.push(`public POST ${path} with agents=off answered ${r.status()}, expected 404`);
+  }
+  for (const path of ["/api/agent/bridge", "/.well-known/oauth-authorization-server"]) {
+    const r = await req.get(`${origin}${path}`, { maxRedirects: 0 });
+    if (r.status() != 404) problems.push(`public GET ${path} with agents=off answered ${r.status()}, expected 404`);
+  }
+  const challenge = "a".repeat(43);
+  for (const [label, uri] of [
+    ["loopback", "http://127.0.0.1:49999/callback"],
+    ["hosted", "https://claude.ai/api/mcp/auth_callback"],
+  ] as const) {
+    const q = new URLSearchParams({
+      response_type: "code",
+      client_id: "Erga-live-off.a1b2c3",
+      redirect_uri: uri,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+    });
+    const r = await req.get(`${origin}/oauth/authorize?${q}`, { headers: { "Sec-Fetch-Dest": "document" }, maxRedirects: 0 });
+    if (r.status() != 400) problems.push(`public /oauth/authorize ${label} with agents=off answered ${r.status()}, expected 400`);
+  }
+  return problems;
+}
+
+/**
  * Live check: a deploy-trusted OAuth redirect URI (`OAUTH_TRUSTED_REDIRECTS`) silently authorizes a signed-in admin
  * on top-level GET `/oauth/authorize` without showing consent, clamping scope strictly to `documents` even when
- * `?scope=admin` is requested. Works on both public-OAuth instances (Cloudflare) and AWS `bridge` + `privateAgent`
+ * `?scope=admin` is requested. Works on public-OAuth instances (Cloudflare) and AWS `bridge` / `off` + `privateAgent`
  * instances (exchanging the CloudFront-sealed PKCE code on the EC2 private listener). Skips cleanly when unset.
  */
 export async function checkTrustedSilentConnect(o: {
@@ -611,6 +658,12 @@ export async function checkTrustedSilentConnect(o: {
   const metaRes = await fetch(`${o.origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
   const privateHost = o.aws?.aws.privateAgent?.host ?? null;
   if (!metaRes.ok && !privateHost) return { ok: null, note: `public OAuth metadata unavailable (${metaRes.status})` };
+
+  const agentsOff = o.vars?.EXTERNAL_AGENTS == "off";
+  if (agentsOff && privateHost) {
+    const lockProblems = await checkPublicOffLockdown(o.origin, o.adaPage.request);
+    if (lockProblems.length) return fail(lockProblems.join("; "));
+  }
 
   const redirectUri = trusted[0]!;
   let authEndpoint = `${o.origin}/oauth/authorize`;
@@ -731,7 +784,8 @@ export async function checkTrustedSilentConnect(o: {
       if (idx >= 0) o.tokens.splice(idx, 1);
       tokenId = null;
     }
-    return pass(`silent 302 to ${redirectUri} (no consent click, iss=${expectedIss}), ${exchangeNote}`);
+    const offNote = agentsOff && privateHost ? "public off lockdown ok (404/400), " : "";
+    return pass(`${offNote}silent 302 to ${redirectUri} (no consent click, iss=${expectedIss}), ${exchangeNote}`);
   } finally {
     await page.close().catch(() => null);
     if (tokenId && o.tokens.includes(tokenId)) {

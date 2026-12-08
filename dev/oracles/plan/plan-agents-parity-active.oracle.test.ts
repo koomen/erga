@@ -441,7 +441,7 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
         );
 
         // 3. If gate forwards, verify Erga's /oauth/authorize renders consent page (200 HTML) with ZERO grants created
-        const h = makeHttpsApp({ signInMode: "gate" });
+        const h = makeHttpsApp({ signInMode: "gate", oauth: { redirects: [EXTRA_REDIRECT] } });
         const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
         await h.seedDoc("ada", "docrule1", "doc");
         let authorizeStatus = gateAuthAns.do === "respond" ? gateAuthAns.status : 0;

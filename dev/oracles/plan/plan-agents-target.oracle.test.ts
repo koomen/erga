@@ -39,8 +39,13 @@ const SwitchScenarioSchema = Schema.Struct({
 type SwitchScenario = typeof SwitchScenarioSchema.Type;
 
 type ModeResults = Record<SpecAgentSurface, boolean>;
+interface OffPrivateResults extends ModeResults {
+  readonly "oauth-authorize-configured": boolean;
+  readonly "oauth-authorize-hosted": boolean;
+}
 interface ThreeWaySwitchObs {
   readonly off: ModeResults;
+  readonly offPrivate: OffPrivateResults;
   readonly bridge: ModeResults;
   readonly oauth: ModeResults;
   readonly workerEqualsCloudFront: boolean;
@@ -58,16 +63,30 @@ const SURFACES: readonly SpecAgentSurface[] = [
   "oauth-authorize",
 ];
 
+const SWITCH_PRIVATE_HOST = "mcp.erga.example.com";
+const SWITCH_CONFIGURED_URI = "https://embedded-agent.example.org/callback";
+
 function specModeResults(mode: AgentsMode): ModeResults {
   return Object.fromEntries(SURFACES.map((s) => [s, specAgentsSwitch(mode, s).accepted])) as ModeResults;
 }
 
+function specOffPrivateResults(): OffPrivateResults {
+  const base = Object.fromEntries(
+    SURFACES.map((s) => [s, specAgentsSwitch("off", s, { privateHost: true, redirectKind: "loopback" }).accepted])
+  ) as ModeResults;
+  return {
+    ...base,
+    "oauth-authorize-configured": specAgentsSwitch("off", "oauth-authorize", { privateHost: true, redirectKind: "configured" }).accepted,
+    "oauth-authorize-hosted": specAgentsSwitch("off", "oauth-authorize", { privateHost: true, redirectKind: "hosted" }).accepted,
+  };
+}
+
 const SWITCH_WORLDS = new Map<string, World>();
-async function getSwitchWorld(mode: AgentsMode, mount: "worker" | "cloudfront"): Promise<World> {
-  const key = `${mode}:${mount}`;
+async function getSwitchWorld(mode: AgentsMode, mount: "worker" | "cloudfront", extra: Partial<PlannedGateConfig> = {}): Promise<World> {
+  const key = `${mode}:${mount}:${extra.privateHost ?? ""}`;
   let w = SWITCH_WORLDS.get(key);
   if (!w) {
-    const plannedCfg = { health: undefined, agents: mode } as Partial<PlannedGateConfig>;
+    const plannedCfg = { health: undefined, agents: mode, ...extra } as Partial<PlannedGateConfig>;
     w = new World({ open: false, idp: "oidc", site: "cross" }, { mount, agents: mode, denyList: false, config: plannedCfg });
     if (mount === "cloudfront") w.front = await distribution(w);
     SWITCH_WORLDS.set(key, w);
@@ -77,8 +96,13 @@ async function getSwitchWorld(mode: AgentsMode, mount: "worker" | "cloudfront"):
   return w;
 }
 
-async function probeModeOnMount(mode: AgentsMode, mount: "worker" | "cloudfront", plan: SwitchScenario): Promise<ModeResults> {
-  const w = await getSwitchWorld(mode, mount);
+async function probeModeOnMount(
+  mode: AgentsMode,
+  mount: "worker" | "cloudfront",
+  plan: SwitchScenario,
+  extra: Partial<PlannedGateConfig> = {}
+): Promise<ModeResults & { "oauth-authorize-configured": boolean; "oauth-authorize-hosted": boolean }> {
+  const w = await getSwitchWorld(mode, mount, extra);
   const origin = w.origin();
   const nowS = Math.floor(Date.now() / 1000);
   const shellCookie = await seal(
@@ -126,19 +150,24 @@ async function probeModeOnMount(mode: AgentsMode, mount: "worker" | "cloudfront"
       body: JSON.stringify({ client_name: `Client-${plan.clientSuffix}`, redirect_uris: [redirectUri] }),
     })
   );
-  const authUrl = new URL(`${origin}/oauth/authorize`);
-  authUrl.searchParams.set("response_type", "code");
-  authUrl.searchParams.set("client_id", `Client-${plan.clientSuffix}.abc123`);
-  authUrl.searchParams.set("redirect_uri", redirectUri);
-  authUrl.searchParams.set("code_challenge", challenge);
-  authUrl.searchParams.set("code_challenge_method", "S256");
-  const authRes = await w.fetch(
-    new Request(authUrl, {
-      method: "POST",
-      headers: { cookie: `__Host-erga=${shellCookie}`, origin, "sec-fetch-site": "same-origin" },
-      body: "answer=approve",
-    })
-  );
+  const postAuth = (uri: string) => {
+    const u = new URL(`${origin}/oauth/authorize`);
+    u.searchParams.set("response_type", "code");
+    u.searchParams.set("client_id", `Client-${plan.clientSuffix}.abc123`);
+    u.searchParams.set("redirect_uri", uri);
+    u.searchParams.set("code_challenge", challenge);
+    u.searchParams.set("code_challenge_method", "S256");
+    return w.fetch(
+      new Request(u, {
+        method: "POST",
+        headers: { cookie: `__Host-erga=${shellCookie}`, origin, "sec-fetch-site": "same-origin" },
+        body: "answer=approve",
+      })
+    );
+  };
+  const authRes = await postAuth(redirectUri);
+  const authConfiguredRes = extra.privateHost ? await postAuth(SWITCH_CONFIGURED_URI) : null;
+  const authHostedRes = extra.privateHost ? await postAuth("https://claude.ai/api/mcp/auth_callback") : null;
   const code = authRes.status === 302 ? (new URL(authRes.headers.get("location") ?? redirectUri).searchParams.get("code") ?? "") : "";
   const tokenRes = await w.fetch(
     new Request(`${origin}/oauth/token`, {
@@ -164,8 +193,12 @@ async function probeModeOnMount(mode: AgentsMode, mount: "worker" | "cloudfront"
     "oauth-register": regRes.status === 201,
     "oauth-token": tokenRes.status === 200,
     "oauth-authorize": authRes.status === 302,
+    "oauth-authorize-configured": authConfiguredRes?.status === 302,
+    "oauth-authorize-hosted": authHostedRes?.status === 302,
   };
 }
+
+const stripExtra = ({ "oauth-authorize-configured": _a, "oauth-authorize-hosted": _b, ...rest }: OffPrivateResults): ModeResults => rest;
 
 defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
   id: "plan.phase4.agents.three-way-switch-and-parity",
@@ -179,7 +212,7 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
   law: {
     id: "PLAN.PHASE4.AGENTS_THREE_WAY_SWITCH_PARITY",
     statement:
-      "[Phase 4] Agents switch `off` rejects Bearer, /oauth/*, /.well-known/oauth-*, /mcp, and /tokens/new everywhere; `bridge` allows /tokens/new and Bearer while /oauth/register and /oauth/token answer nothing; `oauth` enables the full flow — identically on Worker and CloudFront mounts.",
+      "[Phase 4] Agents switch `off` rejects Bearer, /oauth/*, /.well-known/oauth-*, /mcp, and /tokens/new at the public edge (with a configured privateHost, browser /oauth/authorize still works behind sign-in strictly for configured redirects, never loopback or built-in hosted redirects); `bridge` allows /tokens/new and Bearer while /oauth/register and /oauth/token answer nothing; `oauth` enables the full flow — identically on Worker and CloudFront mounts.",
     authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Agents switch); gate/core.ts; gate/agents.ts`,
   },
   arbitrary: Arbitrary.schema(SwitchScenarioSchema),
@@ -189,13 +222,13 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
     constructed: [
       {
         name: "all-three-modes-worker-vs-cf",
-        enters: ["off", "bridge", "oauth"],
+        enters: ["off", "off-private", "bridge", "oauth"],
         build: () => ({ portNum: 5500, clientSuffix: 7 }),
       },
     ],
   },
-  states: ["off", "bridge", "oauth"],
-  reached: () => ["off", "bridge", "oauth"],
+  states: ["off", "off-private", "bridge", "oauth"],
+  reached: () => ["off", "off-private", "bridge", "oauth"],
   determinism: true,
   model: () => ({
     off: {
@@ -208,6 +241,19 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
       "oauth-register": false,
       "oauth-token": false,
       "oauth-authorize": false,
+    },
+    offPrivate: {
+      "bearer-mcp": false,
+      "bearer-api": false,
+      "mcp-cookie": false,
+      "tokens-new-path": false,
+      "tokens-new-seal": false,
+      "oauth-metadata": false,
+      "oauth-register": false,
+      "oauth-token": false,
+      "oauth-authorize": false,
+      "oauth-authorize-configured": true,
+      "oauth-authorize-hosted": false,
     },
     bridge: {
       "bearer-mcp": true,
@@ -240,6 +286,7 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
       drive(_plan, observe) {
         observe("obs", {
           off: specModeResults("off"),
+          offPrivate: specOffPrivateResults(),
           bridge: specModeResults("bridge"),
           oauth: specModeResults("oauth"),
           workerEqualsCloudFront: true,
@@ -250,7 +297,16 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
       name: "real",
       kind: "real",
       async drive(plan, observe) {
+        const privCfg: Partial<PlannedGateConfig> = {
+          privateHost: SWITCH_PRIVATE_HOST,
+          redirects: [SWITCH_CONFIGURED_URI],
+          trustedRedirects: [SWITCH_CONFIGURED_URI],
+        };
         const [wOff, cOff] = await Promise.all([probeModeOnMount("off", "worker", plan), probeModeOnMount("off", "cloudfront", plan)]);
+        const [wOffPriv, cOffPriv] = await Promise.all([
+          probeModeOnMount("off", "worker", plan, privCfg),
+          probeModeOnMount("off", "cloudfront", plan, privCfg),
+        ]);
         const [wBridge, cBridge] = await Promise.all([
           probeModeOnMount("bridge", "worker", plan),
           probeModeOnMount("bridge", "cloudfront", plan),
@@ -260,13 +316,15 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
           probeModeOnMount("oauth", "cloudfront", plan),
         ]);
         const workerEqualsCloudFront =
-          JSON.stringify(wOff) === JSON.stringify(cOff) &&
-          JSON.stringify(wBridge) === JSON.stringify(cBridge) &&
-          JSON.stringify(wOauth) === JSON.stringify(cOauth);
+          JSON.stringify(stripExtra(wOff)) === JSON.stringify(stripExtra(cOff)) &&
+          JSON.stringify(wOffPriv) === JSON.stringify(cOffPriv) &&
+          JSON.stringify(stripExtra(wBridge)) === JSON.stringify(stripExtra(cBridge)) &&
+          JSON.stringify(stripExtra(wOauth)) === JSON.stringify(stripExtra(cOauth));
         observe("obs", {
-          off: wOff,
-          bridge: wBridge,
-          oauth: wOauth,
+          off: stripExtra(wOff),
+          offPrivate: wOffPriv,
+          bridge: stripExtra(wBridge),
+          oauth: stripExtra(wOauth),
           workerEqualsCloudFront,
         } satisfies ThreeWaySwitchObs);
       },
@@ -502,6 +560,7 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
 
 const SilentAuthSchema = Schema.Struct({
   requestedScope: Schema.Literals(["documents", "admin"]),
+  agentsConfig: Schema.Literals(["oauth", "off-private"]),
   clientSuffix: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 })),
 });
 type SilentAuth = typeof SilentAuthSchema.Type;
@@ -510,14 +569,17 @@ interface SilentAuthObs {
   readonly trustedSilentGrantsDocumentsOnly: boolean;
   readonly untrustedStillShowsConsentWithoutGrant: boolean;
   readonly disallowedRefused400EvenIfMarkedTrusted: boolean;
+  readonly loopbackAndHostedMatchAgentsPolicy: boolean;
   readonly fragmentRedirectRefused400: boolean;
   readonly unauthRedirectsToSignInWithoutGrant: boolean;
-  readonly agentRefused403OnTrustedRedirect: boolean;
+  readonly agentRefusedOnTrustedRedirect: boolean;
 }
 
 const TRUSTED_URI = "https://embedded-agent.example.org/v1/connectors/oauth/erga/callback";
 const UNTRUSTED_ALLOWED_URI = "https://other-connector.example.org/oauth/callback";
 const DISALLOWED_URI = "https://evil.example.org/oauth/callback";
+const LOOPBACK_URI = "http://127.0.0.1:5353/callback";
+const HOSTED_URI = "https://claude.ai/api/mcp/auth_callback";
 
 defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
   id: "plan.phase4.trusted-client.silent-authorize",
@@ -525,42 +587,49 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
   law: {
     id: "PLAN.PHASE4.TRUSTED_CLIENT_SILENT_AUTHORIZE",
     statement:
-      "[Phase 4] A silent authorize on GET /oauth/authorize happens only for a configured trusted redirect URI (creating strictly a documents-scoped grant, never admin); an untrusted allowed redirect still shows the consent page without creating a grant; a redirect not on the allowed list is refused (400); no agent can call /oauth/authorize or mint a token (Rule 1).",
+      "[Phase 4] A silent authorize on GET /oauth/authorize happens only for a configured trusted redirect URI (creating strictly a documents-scoped grant, never admin), in both oauth and off+privateHost modes; an untrusted allowed redirect still shows the consent page without creating a grant; disallowed redirects (including loopback and built-in hosted redirects when agents=off) are refused (400); no agent can call /oauth/authorize or mint a token (Rule 1).",
     authority: `${PLAN_PHASE_LABEL["Phase 4"]}; AGENTS.md Rule 1; unified auth plan (Trusted client); server/identity/authorize.ts; gate/agents.ts`,
   },
   arbitrary: Arbitrary.schema(SilentAuthSchema),
   histories: {
     fixedSeeds: [0, 1],
-    runs: 10,
+    runs: 12,
     constructed: [
       {
         name: "trusted-requests-documents",
-        enters: ["scope-documents"],
-        build: () => ({ requestedScope: "documents", clientSuffix: 1 }),
+        enters: ["scope-documents", "oauth"],
+        build: () => ({ requestedScope: "documents", agentsConfig: "oauth", clientSuffix: 1 }),
       },
       {
         name: "trusted-requests-admin-clamped-to-documents",
-        enters: ["scope-admin"],
-        build: () => ({ requestedScope: "admin", clientSuffix: 2 }),
+        enters: ["scope-admin", "oauth"],
+        build: () => ({ requestedScope: "admin", agentsConfig: "oauth", clientSuffix: 2 }),
+      },
+      {
+        name: "off-private-trusted-clamped-and-blocks-loopback",
+        enters: ["scope-admin", "off-private"],
+        build: () => ({ requestedScope: "admin", agentsConfig: "off-private", clientSuffix: 3 }),
       },
     ],
   },
-  states: ["scope-documents", "scope-admin"],
-  reached: (plan) => [`scope-${plan.requestedScope}`],
+  states: ["scope-documents", "scope-admin", "oauth", "off-private"],
+  reached: (plan) => [`scope-${plan.requestedScope}`, plan.agentsConfig],
   determinism: true,
   model: () => ({
     trustedSilentGrantsDocumentsOnly: true,
     untrustedStillShowsConsentWithoutGrant: true,
     disallowedRefused400EvenIfMarkedTrusted: true,
+    loopbackAndHostedMatchAgentsPolicy: true,
     fragmentRedirectRefused400: true,
     unauthRedirectsToSignInWithoutGrant: true,
-    agentRefused403OnTrustedRedirect: true,
+    agentRefusedOnTrustedRedirect: true,
   }),
   targets: [
     {
       name: "toy",
       kind: "toy",
       drive(plan, observe) {
+        const agents: AgentsMode = plan.agentsConfig === "off-private" ? "off" : "oauth";
         const trusted = specTrustedAuthorize({
           callerKind: "person",
           callerIsAdmin: true,
@@ -569,6 +638,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           allowedRedirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
           trustedRedirects: [TRUSTED_URI, DISALLOWED_URI],
           requestedScope: plan.requestedScope,
+          agents,
         });
         const untrusted = specTrustedAuthorize({
           callerKind: "person",
@@ -578,6 +648,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           allowedRedirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
           trustedRedirects: [TRUSTED_URI],
           requestedScope: plan.requestedScope,
+          agents,
         });
         const disallowed = specTrustedAuthorize({
           callerKind: "person",
@@ -587,6 +658,27 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           allowedRedirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
           trustedRedirects: [TRUSTED_URI, DISALLOWED_URI],
           requestedScope: plan.requestedScope,
+          agents,
+        });
+        const loopback = specTrustedAuthorize({
+          callerKind: "person",
+          callerIsAdmin: true,
+          method: "GET",
+          redirectUri: LOOPBACK_URI,
+          allowedRedirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
+          trustedRedirects: [TRUSTED_URI, LOOPBACK_URI],
+          requestedScope: plan.requestedScope,
+          agents,
+        });
+        const hosted = specTrustedAuthorize({
+          callerKind: "person",
+          callerIsAdmin: true,
+          method: "GET",
+          redirectUri: HOSTED_URI,
+          allowedRedirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
+          trustedRedirects: [TRUSTED_URI, HOSTED_URI],
+          requestedScope: plan.requestedScope,
+          agents,
         });
         const fragment = specTrustedAuthorize({
           callerKind: "person",
@@ -596,6 +688,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           allowedRedirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
           trustedRedirects: [TRUSTED_URI],
           requestedScope: plan.requestedScope,
+          agents,
         });
         const unauth = specTrustedAuthorize({
           callerKind: "none",
@@ -605,6 +698,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           allowedRedirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
           trustedRedirects: [TRUSTED_URI],
           requestedScope: plan.requestedScope,
+          agents,
         });
         const agent = specTrustedAuthorize({
           callerKind: "agent",
@@ -614,15 +708,24 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           allowedRedirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
           trustedRedirects: [TRUSTED_URI],
           requestedScope: plan.requestedScope,
+          agents,
         });
+        const loopbackAndHostedMatchAgentsPolicy =
+          agents === "off"
+            ? loopback.outcome === "refused-redirect-400" &&
+              !loopback.createsGrant &&
+              hosted.outcome === "refused-redirect-400" &&
+              !hosted.createsGrant
+            : loopback.outcome === "silent-code-documents" && hosted.outcome === "silent-code-documents";
         observe("obs", {
           trustedSilentGrantsDocumentsOnly:
             trusted.outcome === "silent-code-documents" && trusted.createsGrant && trusted.grantedScope === "documents",
           untrustedStillShowsConsentWithoutGrant: untrusted.outcome === "consent-page-200" && !untrusted.createsGrant,
           disallowedRefused400EvenIfMarkedTrusted: disallowed.outcome === "refused-redirect-400" && !disallowed.createsGrant,
+          loopbackAndHostedMatchAgentsPolicy,
           fragmentRedirectRefused400: fragment.outcome === "refused-redirect-400" && !fragment.createsGrant,
           unauthRedirectsToSignInWithoutGrant: unauth.outcome === "unauth-signin" && !unauth.createsGrant,
-          agentRefused403OnTrustedRedirect: agent.outcome === "refused-agent-403" && !agent.createsGrant,
+          agentRefusedOnTrustedRedirect: agent.outcome === "refused-agent-403" && !agent.createsGrant,
         } satisfies SilentAuthObs);
       },
     },
@@ -630,11 +733,14 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
       name: "real",
       kind: "real",
       async drive(plan, observe) {
+        const isOffPriv = plan.agentsConfig === "off-private";
+        const agents: AgentsMode = isOffPriv ? "off" : "oauth";
         const port = planPort();
         const cfg: PlannedGateConfig = planGateConfig({
-          agents: "oauth",
+          agents,
+          ...(isOffPriv ? { privateHost: `mcp.${APP_HOST}` } : {}),
           redirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
-          trustedRedirects: [TRUSTED_URI, DISALLOWED_URI],
+          trustedRedirects: [TRUSTED_URI, DISALLOWED_URI, LOOPBACK_URI, HOSTED_URI],
         });
         const challenge = await port.sha256(`silent-verifier-${plan.clientSuffix}-${"z".repeat(40)}`.slice(0, 56));
         const shellCookie = await seal(
@@ -648,9 +754,11 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
 
         const h = makeHttpsApp({
           signInMode: "gate",
+          agents,
           oauth: {
             redirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
-            trustedRedirects: [TRUSTED_URI, DISALLOWED_URI],
+            trustedRedirects: [TRUSTED_URI, DISALLOWED_URI, LOOPBACK_URI, HOSTED_URI],
+            ...(isOffPriv ? { privateHost: `mcp.${APP_HOST}` } : {}),
           },
         });
         const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
@@ -676,7 +784,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           return u;
         };
 
-        // 1. Trusted redirect -> silent authorize (either direct `x-erga-gate: code <id>` + documents grant OR auto-submit form)
+        // 1. Trusted redirect -> silent authorize (direct `x-erga-gate: code <id>` + strictly documents grant)
         const trustedUrl = buildAuthUrl(TRUSTED_URI, "st-trusted");
         const trustedAppRes = await h.callApp(new Request(trustedUrl, { method: "GET", headers: adaAuth }));
         const trustedAsk = trustedAppRes.headers.get("x-erga-gate") ?? "";
@@ -696,43 +804,43 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           afterUntrustedCount === trustedGrants.length;
 
         // 3. Disallowed redirect (even if listed in trustedRedirects) -> 400 at gate
-        const disallowedGate = await gate(
-          planReq({
-            method: "GET",
-            path: "/oauth/authorize",
-            cookies: { "__Host-erga": [shellCookie] },
-            query: {
-              response_type: "code",
-              client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
-              redirect_uri: DISALLOWED_URI,
-              code_challenge: challenge,
-              code_challenge_method: "S256",
-              state: "st-bad",
-            },
-          }),
-          cfg,
-          port
-        );
+        const gateCheck = (uri: string, state: string) =>
+          gate(
+            planReq({
+              method: "GET",
+              path: "/oauth/authorize",
+              cookies: { "__Host-erga": [shellCookie] },
+              query: {
+                response_type: "code",
+                client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
+                redirect_uri: uri,
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+                state,
+              },
+            }),
+            cfg,
+            port
+          );
+        const disallowedGate = await gateCheck(DISALLOWED_URI, "st-bad");
         const disallowedRefused400EvenIfMarkedTrusted = disallowedGate.do === "respond" && disallowedGate.status === 400;
 
+        // 3a. Loopback & built-in hosted redirects: refused 400 at both gate and app when agents=off, allowed when agents=oauth
+        const loopbackGate = await gateCheck(LOOPBACK_URI, "st-loop");
+        const hostedGate = await gateCheck(HOSTED_URI, "st-hosted");
+        const loopbackApp = await h.callApp(new Request(buildAuthUrl(LOOPBACK_URI, "st-loop-app"), { method: "GET", headers: adaAuth }));
+        const hostedApp = await h.callApp(new Request(buildAuthUrl(HOSTED_URI, "st-hosted-app"), { method: "GET", headers: adaAuth }));
+        const loopbackAndHostedMatchAgentsPolicy = isOffPriv
+          ? loopbackGate.do === "respond" &&
+            loopbackGate.status === 400 &&
+            hostedGate.do === "respond" &&
+            hostedGate.status === 400 &&
+            loopbackApp.status === 400 &&
+            hostedApp.status === 400
+          : loopbackGate.do === "forward" && hostedGate.do === "forward";
+
         // 3b. Fragment on trusted redirect URI -> refused 400 at gate
-        const fragmentGate = await gate(
-          planReq({
-            method: "GET",
-            path: "/oauth/authorize",
-            cookies: { "__Host-erga": [shellCookie] },
-            query: {
-              response_type: "code",
-              client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
-              redirect_uri: `${TRUSTED_URI}#frag`,
-              code_challenge: challenge,
-              code_challenge_method: "S256",
-              state: "st-frag",
-            },
-          }),
-          cfg,
-          port
-        );
+        const fragmentGate = await gateCheck(`${TRUSTED_URI}#frag`, "st-frag");
         const fragmentRedirectRefused400 = fragmentGate.do === "respond" && fragmentGate.status === 400;
 
         // 3c. Unauthenticated caller on trusted redirect URI -> redirects to sign-in, never grants
@@ -755,7 +863,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
         );
         const unauthRedirectsToSignInWithoutGrant = unauthGate.do === "respond" && unauthGate.status === 302;
 
-        // 4. Rule 1: Agent caller on trusted redirect -> 403 at gate
+        // 4. Rule 1: Agent caller on trusted redirect -> refused (403 when oauth, 401 when off) at gate
         const agentGate = await gate(
           planReq({
             method: "GET",
@@ -773,15 +881,17 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           cfg,
           port
         );
-        const agentRefused403OnTrustedRedirect = agentGate.do === "respond" && agentGate.status === 403;
+        const agentRefusedOnTrustedRedirect =
+          agentGate.do === "respond" && (isOffPriv ? agentGate.status === 401 : agentGate.status === 403);
 
         observe("obs", {
           trustedSilentGrantsDocumentsOnly,
           untrustedStillShowsConsentWithoutGrant,
           disallowedRefused400EvenIfMarkedTrusted,
+          loopbackAndHostedMatchAgentsPolicy,
           fragmentRedirectRefused400,
           unauthRedirectsToSignInWithoutGrant,
-          agentRefused403OnTrustedRedirect,
+          agentRefusedOnTrustedRedirect,
         } satisfies SilentAuthObs);
       },
     },

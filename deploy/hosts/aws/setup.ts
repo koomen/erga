@@ -17,7 +17,7 @@ import { type DeployOptions, deployInstance } from "../../cli/deploy";
 import type { Fetch } from "../../deployer/http";
 import type { Seen } from "../../own/flow";
 import type { Answers } from "../../own/plan";
-import { agentsOf, firstRows, pagesOf, sso, stackOf, varsOf } from "../../own/plan";
+import { agentsOf, embeddedAgentConfig, firstRows, pagesOf, sso, stackOf, varsOf } from "../../own/plan";
 import { DIR } from "../../own/store";
 import { type Aws, awsCli, awsNow, whoAmI, type Where } from "./cli";
 import { factsOnAws, healthOnAws, liveOnAws } from "./deploy";
@@ -417,6 +417,49 @@ export async function verifyPrivateDns(aws: Aws, host: string, serviceId: string
 }
 
 // ------------------------------------------------------------------ the first deploy
+
+/**
+ * Merges explicitly given deploy settings (`--agents`, `--oauth-redirect`, `--trusted-redirect`, `--embedded-agent`,
+ * and refreshed `privateAgent` stack outputs) into an existing AWS entry without touching `repo`, `branch`, `live`,
+ * or unrelated vars. Reports which fields changed so setup updates `.erga/config.json` and redeploys only when needed.
+ */
+export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<string, string>): { entry: AwsEntry; changed: string[] } {
+  const vars: Record<string, string> = { ...existing.vars };
+  const changed: string[] = [];
+  const setVar = (key: string, value: string) => {
+    if (vars[key] != value) {
+      vars[key] = value;
+      changed.push(key);
+    }
+  };
+  if (a.given.includes("agents") && a.agents) setVar("EXTERNAL_AGENTS", a.agents);
+  if (a.oauthRedirects.length) setVar("OAUTH_REDIRECTS", JSON.stringify(a.oauthRedirects));
+  if (a.trustedRedirects.length) setVar("OAUTH_TRUSTED_REDIRECTS", JSON.stringify(a.trustedRedirects));
+  const embedded = embeddedAgentConfig(a);
+  if (Object.keys(embedded).length) {
+    const prev = (() => {
+      try {
+        return JSON.parse(vars.SERVER_CONFIG || "{}") as Record<string, unknown>;
+      } catch {
+        return {};
+      }
+    })();
+    setVar("SERVER_CONFIG", JSON.stringify({ ...prev, ...embedded }));
+  }
+  let aws = existing.aws;
+  if (outputs?.PrivateHost && outputs?.PrivateAgentKey) {
+    const nextPriv = {
+      host: outputs.PrivateHost,
+      key: outputs.PrivateAgentKey,
+      ...(outputs.PrivateEndpointService ? { service: outputs.PrivateEndpointService } : {}),
+    };
+    if (JSON.stringify(existing.aws.privateAgent) != JSON.stringify(nextPriv)) {
+      aws = { ...existing.aws, privateAgent: nextPriv };
+      changed.push("privateAgent");
+    }
+  }
+  return { entry: { ...existing, aws, vars }, changed };
+}
 
 /** The instance's entry, from the answers and the stack's outputs. */
 export function awsEntry(a: Answers, account: string, outputs: Record<string, string>, github: string | undefined): AwsEntry {

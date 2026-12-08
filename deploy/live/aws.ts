@@ -5,6 +5,7 @@
 //     configured with AcceptanceRequired + PrivateDnsName, and the EC2 private listener (PRIVATE_AGENT_PORT) refusing
 //     every non-agent path with 404, stripping forged headers, and serving agent OAuth/MCP paths only.
 
+import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AwsEntry } from "../cli/config.ts";
 import { awsCli } from "../hosts/aws/cli.ts";
 import { healthOnAws, liveOnAws } from "../hosts/aws/deploy.ts";
@@ -92,11 +93,12 @@ export async function checkAwsSsmHealth(entry: AwsEntry): Promise<{ problems: st
  * PrivateLink TLS :443 (verifying the regional ACM cert -> internal NLB -> EC2 PRIVATE_AGENT_PORT); otherwise probes
  * the local nginx listener on 127.0.0.1:PRIVATE_AGENT_PORT directly.
  */
-export function privateListenerProbeScript(privateHost: string): string {
+export function privateListenerProbeScript(privateHost: string, opts: { configuredRedirect?: string } = {}): string {
   return `python3 - <<'PY'
 import json, socket, time, urllib.request, urllib.error
 
 HOST = ${JSON.stringify(privateHost)}
+CONFIGURED = ${JSON.stringify(opts.configuredRedirect ?? "")}
 LOCAL = "http://127.0.0.1:${PRIVATE_AGENT_PORT}"
 try:
     socket.getaddrinfo(HOST, 443)
@@ -136,7 +138,10 @@ mcp_forged, _ = req("/mcp", method="POST", headers={
 }, body=b"{}")
 res_status, res_body = req("/.well-known/oauth-protected-resource")
 srv_status, srv_body = req("/.well-known/oauth-authorization-server")
-print(json.dumps({
+def reg(uri):
+    payload = json.dumps({"client_name": "Erga live probe", "redirect_uris": [uri], "token_endpoint_auth_method": "none"}).encode("utf-8")
+    return req("/oauth/register", method="POST", headers={"Content-Type": "application/json"}, body=payload)[0]
+out = {
     "via": VIA,
     "refused": refused,
     "mcpUnauth": mcp_unauth,
@@ -145,7 +150,12 @@ print(json.dumps({
     "resourceBody": res_body,
     "serverStatus": srv_status,
     "serverBody": srv_body,
-}))
+    "registerLoopback": reg("http://127.0.0.1:49999/callback"),
+    "registerHosted": reg("https://claude.ai/api/mcp/auth_callback"),
+}
+if CONFIGURED:
+    out["registerConfigured"] = reg(CONFIGURED)
+print(json.dumps(out))
 PY`;
 }
 
@@ -158,13 +168,17 @@ export interface PrivateProbeResult {
   resourceBody: string;
   serverStatus: number;
   serverBody: string;
+  registerLoopback?: number;
+  registerHosted?: number;
+  registerConfigured?: number;
 }
 
 /** Evaluates a PrivateProbeResult against the private agent listener invariants. Pure for unit testing. */
 export function evaluatePrivateProbe(
   probe: PrivateProbeResult,
   appHost: string,
-  privateHost: string
+  privateHost: string,
+  opts: { agentsOff?: boolean; configuredRedirect?: string } = {}
 ): { problems: string[]; note: string } {
   const problems: string[] = [];
   for (const [path, status] of Object.entries(probe.refused))
@@ -200,10 +214,24 @@ export function evaluatePrivateProbe(
       problems.push("private listener oauth-authorization-server returned invalid JSON");
     }
   }
+  const dcrBits: string[] = [];
+  if (opts.agentsOff) {
+    if (probe.registerLoopback != 400)
+      problems.push(`private listener /oauth/register loopback with agents=off answered ${String(probe.registerLoopback)}, expected 400`);
+    if (probe.registerHosted != 400)
+      problems.push(`private listener /oauth/register hosted with agents=off answered ${String(probe.registerHosted)}, expected 400`);
+    dcrBits.push(`loopback ${String(probe.registerLoopback)}`, `hosted ${String(probe.registerHosted)}`);
+  }
+  if (opts.configuredRedirect && probe.registerConfigured != null) {
+    if (probe.registerConfigured != 201)
+      problems.push(`private listener /oauth/register configured redirect answered ${String(probe.registerConfigured)}, expected 201`);
+    dcrBits.push(`configured ${probe.registerConfigured}`);
+  }
+  const dcrNote = dcrBits.length ? `; DCR (${dcrBits.join(", ")})` : "";
   const via = probe.via ? `via ${probe.via}; ` : "";
   return {
     problems,
-    note: `${via}${Object.keys(probe.refused).length} non-agent paths 404; /mcp unauth ${probe.mcpUnauth}, forged ${probe.mcpForged}; ${metaNote}`,
+    note: `${via}${Object.keys(probe.refused).length} non-agent paths 404; /mcp unauth ${probe.mcpUnauth}, forged ${probe.mcpForged}; ${metaNote}${dcrNote}`,
   };
 }
 
@@ -241,7 +269,9 @@ export async function checkAwsPrivateAgent(entry: AwsEntry, net: typeof fetch = 
   }
 
   // 3. Probe the EC2 private listener over SSM.
-  const out = (await onMachine(aws, entry.aws.machine, privateListenerProbeScript(priv.host), 60)).trim();
+  const agentsOff = entry.vars?.EXTERNAL_AGENTS == "off";
+  const configuredRedirect = entry.vars?.OAUTH_REDIRECTS ? parseRedirectList(entry.vars.OAUTH_REDIRECTS, "OAUTH_REDIRECTS")[0] : undefined;
+  const out = (await onMachine(aws, entry.aws.machine, privateListenerProbeScript(priv.host, { configuredRedirect }), 60)).trim();
   let probe: PrivateProbeResult | null = null;
   try {
     probe = JSON.parse(out.split("\n").at(-1) ?? "") as PrivateProbeResult;
@@ -250,7 +280,7 @@ export async function checkAwsPrivateAgent(entry: AwsEntry, net: typeof fetch = 
   }
   let probeNote = "";
   if (probe) {
-    const evaluated = evaluatePrivateProbe(probe, entry.aws.app, priv.host);
+    const evaluated = evaluatePrivateProbe(probe, entry.aws.app, priv.host, { agentsOff, configuredRedirect });
     problems.push(...evaluated.problems);
     probeNote = evaluated.note;
   }

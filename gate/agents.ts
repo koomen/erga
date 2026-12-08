@@ -34,7 +34,7 @@ declare const GATE_TRUSTED_ALLOWED: boolean | undefined;
 declare const GATE_PRIVATE: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
 
-/** External agents mode: off (blocked), bridge (pasted/Access grants, no OAuth AS), or oauth (full MCP OAuth 2.1 AS). */
+/** External agents mode: off (blocked at public edge; privateHost still serves configured redirects), bridge, or oauth. */
 export type AgentMode = "off" | "bridge" | "oauth";
 
 /** The header /oauth/token's and /oauth/register's body comes in. */
@@ -51,12 +51,16 @@ export const DEVICE_DONE = "/oauth/device/done";
 export const RESOURCE = "/.well-known/oauth-protected-resource";
 export const SERVER = "/.well-known/oauth-authorization-server";
 
-/** Loopback and hosted MCP apps' own OAuth callbacks, allowed beside DEVICE_DONE and Config.redirects. */
+/** Loopback and hosted MCP apps' own OAuth callbacks, allowed beside DEVICE_DONE and Config.redirects (not when agents is off). */
 const ALLOWED_URI =
   /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$|^https:\/\/(antigravity\.google\/oauth-callback|claude\.(ai|com)\/api\/mcp\/auth_callback|chatgpt\.com\/connector_platform_oauth_redirect)$/;
-export const allowedRedirect = (u: string, c: Pick<Config, "https" | "shell" | "redirects" | "trustedRedirects">) =>
-  ALLOWED_URI.test(u) ||
-  u == `${scheme(c)}${c.shell}${DEVICE_DONE}` ||
+export const allowedRedirect = (
+  u: string,
+  c: Pick<Config, "https" | "shell" | "redirects" | "trustedRedirects"> & { agents?: AgentMode }
+) =>
+  (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF)
+    ? ALLOWED_URI.test(u) || u == `${scheme(c)}${c.shell}${DEVICE_DONE}`
+    : false) ||
   !!(c.redirects && c.redirects.includes(u)) ||
   ((typeof GATE_TRUSTED_ALLOWED == "undefined" ? false : GATE_TRUSTED_ALLOWED)
     ? !!(c.trustedRedirects && c.trustedRedirects.includes(u))
@@ -86,14 +90,12 @@ export function asked(q: Req, c: Config) {
 /** Whether a shell path belongs to an external-agent feature turned off by Config.agents. */
 export function agentBlocked(q: Req, c: Config): boolean {
   if (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) return false;
-  if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path))
-    return (
-      c.agents == "off" ||
-      !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) ||
-      q.path != DEVICE_DONE ||
-      q.method != "GET"
-    );
-  return c.agents == "off" && /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path);
+  else {
+    const off = typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF;
+    if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path))
+      return off || !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) || q.path != DEVICE_DONE || q.method != "GET";
+    return off && /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path);
+  }
 }
 
 /** Handles all traffic addressed to `c.privateHost`: strictly agent OAuth metadata/register/token/refresh and /mcp; 404 elsewhere. */
@@ -104,7 +106,7 @@ export async function privateGate(
   whoOf: (q: Req, c: Config, p: Port, now: number) => Promise<Proven | "bad" | "gone">,
   unauth: (c: Config, invalid?: boolean, host?: string) => Answer
 ): Promise<Answer> {
-  if (c.agents == "off" || c.idp == "access") return respond(404, "Not found");
+  if (c.idp == "access") return respond(404, "Not found");
   const ag = await agents(q, c, p);
   if (ag) return ag;
   if (q.path != "/mcp" && (q.method != "POST" || q.path != REFRESH)) return respond(404, "Not found");
@@ -120,7 +122,7 @@ export async function privateGate(
 export async function agents(q: Req, c: Config, p: Port): Promise<Answer | null> {
   if (c.idp == "access") return null;
   const priv = !!(c.privateHost && q.host == c.privateHost);
-  if (!(priv ? c.agents != "off" : c.agents == "oauth" && q.host == c.shell)) return null;
+  if (!priv && !(c.agents == "oauth" && q.host == c.shell)) return null;
   const now = Math.floor(q.now / 1000);
   if (q.path == TOKEN_PATH) return await token(q, c, p, now);
   if (q.path == REGISTER) return await register(q, c, p, now);
@@ -162,7 +164,10 @@ async function register(q: Req, c: Config, p: Port, now: number): Promise<Answer
     if (typeof u != "string" || u.length > 500 || u.includes("#") || !allowedRedirect(u, c))
       return json(400, {
         error: "invalid_redirect_uri",
-        error_description: "Only this computer's addresses (http://localhost) or allowed app callbacks.",
+        error_description:
+          c.agents == "off"
+            ? "Only configured redirect URIs are allowed."
+            : "Only this computer's addresses (http://localhost) or allowed app callbacks.",
       });
   }
   if (m!.token_endpoint_auth_method != null && m!.token_endpoint_auth_method != "none")
@@ -275,7 +280,7 @@ async function token(q: Req, c: Config, p: Port, now: number): Promise<Answer> {
   if (f.grant_type == "authorization_code") {
     const code = await open<Grant & { r: string; ch: string }>(p, c.key, "c", f.code, now);
     const v = f.code_verifier != null ? f.code_verifier : "";
-    if (code && code.r == f.redirect_uri && /^[A-Za-z0-9._~-]{43,128}$/.test(v)) {
+    if (code && code.r == f.redirect_uri && allowedRedirect(code.r, c) && /^[A-Za-z0-9._~-]{43,128}$/.test(v)) {
       const hash = await p.sha256(v);
       if (same(hash, code.ch)) {
         const rawX = await p.hmac(c.key, `exchange.${q.id}`);
@@ -316,80 +321,93 @@ export async function agentAfter(
   who: Caller,
   now: number
 ): Promise<{ status?: number; headers: Record<string, string>; cookies: string[] } | null> {
-  if (typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) return null;
-  const verb = parts[0];
-  const g = parts[1];
-  const end = parts[2];
-  const onPriv = (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) && q.host == c.privateHost;
-  if (q.host != c.shell && !onPriv) return null;
   if (
-    ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) ||
-      (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
-    !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) &&
-    verb == "refresh" &&
-    ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) || onPriv) &&
-    who.kind == "agent" &&
-    q.method == "POST" &&
-    q.path == REFRESH
+    (typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
+    (typeof GATE_OAUTH_UI == "undefined" ? !!c.privateHost : GATE_OAUTH_UI) ||
+    (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)
   ) {
-    const rGone = await gone(p, who);
-    if (rGone) return null;
-    const v = await seal(p, c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60);
-    return { headers: Object.assign({ [TOKEN]: v }, NO_STORE), cookies: [] };
-  }
-  if (q.host != c.shell) return null;
-  const silent =
-    (typeof GATE_TRUSTED == "undefined"
-      ? (c.agents == "oauth" || !!c.privateHost) && !!(c.trustedRedirects && c.trustedRedirects.length)
-      : GATE_TRUSTED) &&
-    q.method == "GET" &&
-    q.path == "/oauth/authorize" &&
-    verb == "code" &&
-    !framed(q);
-  if (
-    who.kind != "person" ||
-    who.i == null ||
-    (!silent && q.method != "POST") ||
-    (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) ||
-    elsewhere(q, c)
-  )
-    return null;
-  const isGone = await gone(p, who);
-  if (isGone) return null;
-  const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
-  const days = now + maxH * HOUR;
-  if (
-    (typeof GATE_OAUTH_UI == "undefined" ? c.agents != "off" && (c.agents == "oauth" || !!c.privateHost) : GATE_OAUTH_UI) &&
-    q.path == "/oauth/authorize"
-  ) {
-    const a = asked(q, c);
-    if (silent && !(a && c.trustedRedirects && c.trustedRedirects.includes(a.redirect))) return null;
-    if (a) {
-      const iss = `${scheme(c)}${(typeof GATE_PRIVATE == "undefined" ? c.privateHost : GATE_PRIVATE ? c.privateHost : "") || c.shell}`;
-      const back = (o: Record<string, string>) => ({
-        status: 302,
-        headers: Object.assign({ location: withQuery(a.redirect, Object.assign(o, a.state ? { state: a.state } : {}, { iss })) }, NO_STORE),
-        cookies: [],
-      });
-      if (verb == "deny") return back({ error: "access_denied" });
-      if (verb == "code" && g && B64.test(g) && g.length <= 64) {
-        const code = await seal(
-          p,
-          c.key,
-          "c",
-          { p: who.p, sub: who.sub, g, k: a.client, r: a.redirect, ch: a.challenge, u: days },
-          now + 60
-        );
-        return back({ code });
+    const verb = parts[0];
+    const g = parts[1];
+    const end = parts[2];
+    const onPriv = (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) && q.host == c.privateHost;
+    if (q.host != c.shell && !onPriv) return null;
+    if (
+      ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) ||
+        (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
+      !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) &&
+      verb == "refresh" &&
+      ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) || onPriv) &&
+      who.kind == "agent" &&
+      q.method == "POST" &&
+      q.path == REFRESH
+    ) {
+      const rGone = await gone(p, who);
+      if (rGone) return null;
+      const v = await seal(p, c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60);
+      return { headers: Object.assign({ [TOKEN]: v }, NO_STORE), cookies: [] };
+    }
+    if (q.host != c.shell) return null;
+    const silent =
+      (typeof GATE_TRUSTED == "undefined"
+        ? (c.agents == "oauth" || !!c.privateHost) && !!(c.trustedRedirects && c.trustedRedirects.length)
+        : GATE_TRUSTED) &&
+      q.method == "GET" &&
+      q.path == "/oauth/authorize" &&
+      verb == "code" &&
+      !framed(q);
+    if (
+      who.kind != "person" ||
+      who.i == null ||
+      (!silent && q.method != "POST") ||
+      (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) ||
+      elsewhere(q, c)
+    )
+      return null;
+    const isGone = await gone(p, who);
+    if (isGone) return null;
+    const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
+    const days = now + maxH * HOUR;
+    if ((typeof GATE_OAUTH_UI == "undefined" ? c.agents == "oauth" || !!c.privateHost : GATE_OAUTH_UI) && q.path == "/oauth/authorize") {
+      const a = asked(q, c);
+      if (silent && !(a && c.trustedRedirects && c.trustedRedirects.includes(a.redirect))) return null;
+      if (a) {
+        const iss = `${scheme(c)}${(typeof GATE_PRIVATE == "undefined" ? c.privateHost : GATE_PRIVATE ? c.privateHost : "") || c.shell}`;
+        const back = (o: Record<string, string>) => ({
+          status: 302,
+          headers: Object.assign(
+            { location: withQuery(a.redirect, Object.assign(o, a.state ? { state: a.state } : {}, { iss })) },
+            NO_STORE
+          ),
+          cookies: [],
+        });
+        if (verb == "deny") return back({ error: "access_denied" });
+        if (verb == "code" && g && B64.test(g) && g.length <= 64) {
+          const code = await seal(
+            p,
+            c.key,
+            "c",
+            { p: who.p, sub: who.sub, g, k: a.client, r: a.redirect, ch: a.challenge, u: days },
+            now + 60
+          );
+          return back({ code });
+        }
       }
     }
-  }
-  if (!silent && verb == "token" && g && B64.test(g) && g.length <= 64 && Number(end) > now) {
-    const tok = await seal(p, c.key, "a", { p: who.p, sub: who.sub, g }, Math.min(Number(end), days));
-    return {
-      headers: Object.assign({ [TOKEN]: tok }, NO_STORE),
-      cookies: [],
-    };
+    if (
+      (typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) &&
+      !silent &&
+      verb == "token" &&
+      g &&
+      B64.test(g) &&
+      g.length <= 64 &&
+      Number(end) > now
+    ) {
+      const tok = await seal(p, c.key, "a", { p: who.p, sub: who.sub, g }, Math.min(Number(end), days));
+      return {
+        headers: Object.assign({ [TOKEN]: tok }, NO_STORE),
+        cookies: [],
+      };
+    }
   }
   return null;
 }

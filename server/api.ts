@@ -293,8 +293,8 @@ const mcp = Effect.fnUntraced(function* (ctx: ToolContext | null, origin: string
   const request = yield* webRequest;
   const p = yield* currentPlatform;
   const agents = agentModeOf(p);
-  if (agents == "off") return text("Not found", 404);
   const onPrivate = !!p.oauth?.privateHost && new URL(request.url).host.toLowerCase() == p.oauth.privateHost;
+  if (agents == "off" && !onPrivate) return text("Not found", 404);
   // No token: the 401 that starts an MCP app's sign-in.
   if (!ctx) return unauthorized(origin, false, agents == "oauth" || onPrivate);
   if (request.method != "POST") return text("This MCP server answers POSTs only (stateless, no event stream).", 405, { Allow: "POST" });

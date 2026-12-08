@@ -7,7 +7,7 @@
 //
 // An answer is compared by its status, who Erga heard, the cookies it sets and ends, and where it sends the client.
 
-import { type AgentMode, seal } from "../../../../gate/core.ts";
+import { type AgentMode, type Config, seal } from "../../../../gate/core.ts";
 import { webPort } from "../../../../gate/port.ts";
 import { agentTokens, appPage, type Check, frameDoc, type Outcome, signedIn, type Tokens, worldOf } from "./checks.ts";
 import { JOURNEYS } from "./journeys.ts";
@@ -25,9 +25,9 @@ interface Side {
   b: Browser;
   tokens: Tokens | null;
 }
-async function side(m: Setup, mount: "worker" | "cloudfront", agents: AgentMode): Promise<Side> {
+async function side(m: Setup, mount: "worker" | "cloudfront", agents: AgentMode, extra: Partial<Config> = {}): Promise<Side> {
   // The CloudFront gate names no health path (the machine asks itself): the Worker's has none here either.
-  const w = await worldOf(m, { mount, agents, config: { health: undefined } });
+  const w = await worldOf(m, { mount, agents, config: { health: undefined, ...extra } });
   const b = await signedIn(w);
   await frameDoc(b);
   const tokens =
@@ -185,10 +185,25 @@ export async function mounts(): Promise<MountParity> {
     g.count++;
     groups.set(key, g);
   };
-  for (const m of MODES.filter((x) => !x.open && x.idp == "oidc"))
-    for (const agents of (m.site == "cross" ? ["oauth", "bridge", "off"] : ["oauth", "off"]) as readonly AgentMode[]) {
-      const label = `${agents == "oauth" ? "" : `no OAuth server (${agents}): `}`;
-      const [a, c] = [await side(m, "worker", agents), await side(m, "cloudfront", agents)];
+  for (const m of MODES.filter((x) => !x.open && x.idp == "oidc")) {
+    const variants: { agents: AgentMode; extra?: Partial<Config>; label: string }[] = (
+      m.site == "cross" ? ["oauth", "bridge", "off"] : ["oauth", "off"]
+    ).map((agents) => ({
+      agents: agents as AgentMode,
+      label: agents == "oauth" ? "" : `no OAuth server (${agents}): `,
+    }));
+    if (m.site == "cross")
+      variants.push({
+        agents: "off",
+        extra: {
+          privateHost: "mcp.erga.example.com",
+          redirects: ["https://service.example.org/callback"],
+          trustedRedirects: ["https://service.example.org/callback"],
+        },
+        label: "no OAuth server (off+private): ",
+      });
+    for (const { agents, extra, label } of variants) {
+      const [a, c] = [await side(m, "worker", agents, extra), await side(m, "cloudfront", agents, extra)];
       const [pa, pc] = [
         [...probes(a), ...bodies(a)],
         [...probes(c), ...bodies(c)],
@@ -201,6 +216,7 @@ export async function mounts(): Promise<MountParity> {
       const [fa, fc] = [await flows(m, "worker"), await flows(m, "cloudfront")];
       for (let i = 0; i < fa.length; i++) note(fa[i][0].split(" | ")[1], `${m.site}-site`, fa[i][1], fc[i][1]);
     }
+  }
   out.differences = [...groups.values()].sort((x, y) => y.count - x.count);
   return out;
 }
@@ -246,7 +262,7 @@ async function signIns(): Promise<Outcome> {
     for (const site of ["same", "cross"]) {
       const [oidc, access] = [`sso-oidc-${site}`, `sso-access-${site}`].map((name) => r.failures.includes(name));
       // A journey that only one of the two has is no difference.
-      if (!/provider|two-tabs|agent-token|next-own/.test(j.id)) tried++;
+      if (!/provider|two-tabs|agent-token|private-off-agent|next-own/.test(j.id)) tried++;
       else continue;
       if (oidc != access)
         cases.push(

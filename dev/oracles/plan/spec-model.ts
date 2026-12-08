@@ -215,11 +215,18 @@ export interface SpecAgentsDecision {
 
 /**
  * Target three-way external-agent switch law (Phase 4), holding identically on Worker & CloudFront:
- * - `off`: NO Bearer, /oauth/*, /.well-known/oauth-*, /mcp (even with browser cookie), or /tokens/new accepted anywhere.
+ * - `off` (no privateHost): NO Bearer, /oauth/*, /.well-known/oauth-*, /mcp (even with browser cookie), or /tokens/new accepted anywhere.
+ * - `off` with configured `privateHost`: public shell STILL refuses Bearer, /mcp, /tokens/new, /oauth/register, /oauth/token,
+ *   /.well-known/oauth-*, AND refuses loopback/hosted redirects on /oauth/authorize; ONLY browser /oauth/authorize for configured
+ *   deployment redirects works behind sign-in while `privateHost` keeps serving its OAuth routes + /mcp.
  * - `bridge`: /tokens/new (person) and Bearer work; /oauth/register, /oauth/token, and /.well-known/oauth-* answer nothing.
  * - `oauth`: full OAuth flow + /tokens/new + Bearer.
  */
-export function specAgentsSwitch(mode: AgentsMode, surface: SpecAgentSurface): SpecAgentsDecision {
+export function specAgentsSwitch(
+  mode: AgentsMode,
+  surface: SpecAgentSurface,
+  opts: { readonly privateHost?: boolean; readonly redirectKind?: "loopback" | "hosted" | "configured" } = {}
+): SpecAgentsDecision {
   if (mode === "off") {
     switch (surface) {
       case "bearer-mcp":
@@ -232,7 +239,13 @@ export function specAgentsSwitch(mode: AgentsMode, surface: SpecAgentSurface): S
       case "oauth-metadata":
       case "oauth-register":
       case "oauth-token":
+        return { accepted: false, expectedStatuses: [404, 401, 403] };
       case "oauth-authorize":
+        if (opts.privateHost) {
+          return opts.redirectKind === "configured"
+            ? { accepted: true, expectedStatuses: [200, 302] }
+            : { accepted: false, expectedStatuses: [400] };
+        }
         return { accepted: false, expectedStatuses: [404, 401, 403] };
     }
   }
@@ -424,6 +437,7 @@ export interface SpecAuthorizeInput {
   readonly allowedRedirects: readonly string[];
   readonly trustedRedirects: readonly string[];
   readonly requestedScope: "documents" | "admin";
+  readonly agents?: AgentsMode;
 }
 
 export interface SpecAuthorizeDecision {
@@ -446,15 +460,17 @@ const BUILTIN_APP_REDIRECTS = new Set([
   "https://chatgpt.com/connector_platform_oauth_redirect",
 ]);
 
-export function specIsAllowedRedirect(uri: string, extraAllowed: readonly string[]): boolean {
+export function specIsAllowedRedirect(uri: string, extraAllowed: readonly string[], agents: AgentsMode = "oauth"): boolean {
   if (!uri || uri.length > 500 || uri.includes("#")) return false;
+  if (agents === "off") return extraAllowed.includes(uri);
   return LOOPBACK_RE.test(uri) || BUILTIN_APP_REDIRECTS.has(uri) || extraAllowed.includes(uri);
 }
 
 /**
  * Target trusted-client + Rule 1 law:
- * - Rule 1 first: an agent caller NEVER authorizes or mints a token (403), even for a trusted redirect.
- * - Unallowed redirect is ALWAYS 400 (even if accidentally placed in trustedRedirects).
+ * - Rule 1 first: an agent caller NEVER authorizes or mints a token (403/401), even for a trusted redirect.
+ * - Unallowed redirect is ALWAYS 400 (even if accidentally placed in trustedRedirects); when agents is `off`,
+ *   loopback and built-in hosted-connector redirects are disallowed unless explicitly on `allowedRedirects`.
  * - Allowed + trusted redirect on GET by signed-in person silently grants STRICTLY `documents` scope (never `admin`).
  * - Allowed + untrusted redirect on GET renders the consent page (200) and creates zero grants until explicit POST.
  */
@@ -465,7 +481,7 @@ export function specTrustedAuthorize(input: SpecAuthorizeInput): SpecAuthorizeDe
   if (input.callerKind === "none") {
     return { outcome: "unauth-signin", createsGrant: false, grantedScope: null };
   }
-  if (!specIsAllowedRedirect(input.redirectUri, input.allowedRedirects)) {
+  if (!specIsAllowedRedirect(input.redirectUri, input.allowedRedirects, input.agents)) {
     return { outcome: "refused-redirect-400", createsGrant: false, grantedScope: null };
   }
   const isTrusted = input.trustedRedirects.includes(input.redirectUri);

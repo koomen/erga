@@ -143,6 +143,7 @@ const agentRoutes = (origin: string): Route =>
     const path = url.pathname.replace(/\/$/, "");
     // A local agent bridge connects with an agent token (Authorization: Bearer ...) over WebSocket.
     if (path == "/api/agent/bridge") {
+      if (platform.agents == "off") return json({ error: "Not found" }, 404);
       const session = yield* call(() => platform.sessionOf(request));
       if (!session?.agent) return json({ error: "A local agent bridge requires an agent token." }, session ? 403 : 401);
       if (request.headers.get("upgrade")?.toLowerCase() != "websocket") return json({ error: "Connect with a WebSocket upgrade." }, 426);

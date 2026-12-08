@@ -84,7 +84,7 @@ export const alreadyUsedCard = (label: string, outcome: "approved" | "denied", b
 export const authorize: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
   const agents = agentModeOf(platform);
-  const oauthUi = agents == "oauth" || (agents == "bridge" && !!platform.oauth?.privateHost);
+  const oauthUi = agents == "oauth" || !!platform.oauth?.privateHost;
   if (isAccessMode(platform.signIn) || !oauthUi) return text("Not found", 404, NO_STORE);
   const post = request.method == "POST";
   if (!post && request.method != "GET" && request.method != "HEAD") return text("GET or POST.", 405, { Allow: "GET, POST" });
@@ -101,6 +101,16 @@ export const authorize: Route = Effect.gen(function* () {
   const bridge = isBridgeClient(clientId, label);
   const challenge = url.searchParams.get("code_challenge") ?? "";
   const redirectUri = url.searchParams.get("redirect_uri") ?? "";
+  const redirectAllowed =
+    !!redirectUri &&
+    !redirectUri.includes("#") &&
+    allowedRedirect(redirectUri, {
+      https: url.protocol == "https:",
+      shell: url.host.toLowerCase(),
+      agents,
+      redirects: platform.oauth?.redirects,
+    });
+  if (agents == "off" && !redirectAllowed) return text("This authorization request isn't valid.", 400, NO_STORE);
   const state = url.searchParams.get("state") ?? "";
   const deadlineMs = parseDeadlineMs(url.searchParams.get("expires"));
   const now = Date.now();
@@ -139,18 +149,7 @@ export const authorize: Route = Effect.gen(function* () {
   const trusted = platform.oauth?.trustedRedirects ?? [];
   const isFramed = /^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "");
   const silentTrusted =
-    !post &&
-    request.method == "GET" &&
-    !isFramed &&
-    !singleDocRequested &&
-    !!redirectUri &&
-    !redirectUri.includes("#") &&
-    trusted.includes(redirectUri) &&
-    allowedRedirect(redirectUri, {
-      https: url.protocol == "https:",
-      shell: url.host.toLowerCase(),
-      redirects: platform.oauth?.redirects,
-    });
+    !post && request.method == "GET" && !isFramed && !singleDocRequested && redirectAllowed && trusted.includes(redirectUri);
   if (silentTrusted) {
     const claim = yield* call(() => platform.grants.claimHandoff(challenge, redirectUri, state, "approved", now));
     if (!claim.claimed) {

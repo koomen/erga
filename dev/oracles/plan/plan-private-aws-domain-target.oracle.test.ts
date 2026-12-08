@@ -14,7 +14,13 @@ import { handle } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, PLAN_KEY, PLAN_NOW_S, PLAN_PHASE_LABEL, type PlannedGateConfig, planGateConfig, planPort, planReq } from "./phases.ts";
-import { specDocumentsDomain, specPagesOrigin, specPrivateListenerAllowsPath, specPrivateMetadata } from "./spec-model.ts";
+import {
+  specDocumentsDomain,
+  specIsAllowedRedirect,
+  specPagesOrigin,
+  specPrivateListenerAllowsPath,
+  specPrivateMetadata,
+} from "./spec-model.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: Private Listener Path Allowlist & Consistent privateHost Metadata
@@ -33,6 +39,7 @@ const PrivateListenerSchema = Schema.Struct({
     "/d/doc00001/files/index.html",
   ]),
   subLabel: Schema.Literals(["erga", "docs", "app"]),
+  agentsMode: Schema.Literals(["off", "bridge", "oauth"]),
 });
 type PrivateListener = typeof PrivateListenerSchema.Type;
 
@@ -40,7 +47,9 @@ interface PrivateListenerObs {
   readonly resourceMetaConsistent: boolean;
   readonly serverMetaConsistent: boolean;
   readonly registerAllowedOnPrivateHost: boolean;
+  readonly registerRedirectPolicyExact: boolean;
   readonly mcpBearerAllowedOnPrivateHost: boolean;
+  readonly publicShellBearerPolicyExact: boolean;
   readonly nonAgentPathRefused404: boolean;
   readonly shellAuthorizeEmitsPrivateIss: boolean;
   readonly shellCodeExchangesOnPrivateHost: boolean;
@@ -52,33 +61,47 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
   law: {
     id: "PLAN.PHASE4.PRIVATE_LISTENER_PATHS_AND_METADATA",
     statement:
-      "[Phase 4] The private listener serves only (/.well-known/oauth-*, /oauth/register, /oauth/token, /oauth/refresh, /mcp), refuses every other path with 404, advertises consistent privateHost OAuth metadata (with authorization_endpoint on the public shell), emits matching iss on browser /oauth/authorize redirects, and exchanges shell-sealed PKCE codes on the private host.",
+      "[Phase 4] Across off, bridge, and oauth modes, the private listener serves only (/.well-known/oauth-*, /oauth/register, /oauth/token, /oauth/refresh, /mcp), refuses every other path with 404, advertises consistent privateHost OAuth metadata (with authorization_endpoint on the public shell), restricts redirects strictly to configured lists when agents=off (rejecting loopback and built-in hosted connectors), keeps public-shell Bearer refused when agents=off, emits matching iss on browser /oauth/authorize redirects, and exchanges shell-sealed PKCE codes on the private host.",
     authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Private listener); gate/agents.ts; gate/core.ts; gate/mounts/web.ts`,
   },
   arbitrary: Arbitrary.schema(PrivateListenerSchema),
   histories: {
     fixedSeeds: [0, 1],
-    runs: 12,
+    runs: 15,
     constructed: [
-      { name: "refuses-documents-path", enters: ["/documents"], build: () => ({ nonAgentPath: "/documents", subLabel: "app" }) },
       {
-        name: "refuses-oauth-authorize",
-        enters: ["/oauth/authorize"],
-        build: () => ({ nonAgentPath: "/oauth/authorize", subLabel: "erga" }),
+        name: "refuses-documents-path-off",
+        enters: ["/documents", "off"],
+        build: () => ({ nonAgentPath: "/documents", subLabel: "app", agentsMode: "off" }),
       },
-      { name: "refuses-admin-path", enters: ["/admin"], build: () => ({ nonAgentPath: "/admin", subLabel: "docs" }) },
-      { name: "refuses-tokens-new", enters: ["/tokens/new"], build: () => ({ nonAgentPath: "/tokens/new", subLabel: "app" }) },
+      {
+        name: "refuses-oauth-authorize-bridge",
+        enters: ["/oauth/authorize", "bridge"],
+        build: () => ({ nonAgentPath: "/oauth/authorize", subLabel: "erga", agentsMode: "bridge" }),
+      },
+      {
+        name: "refuses-admin-path-oauth",
+        enters: ["/admin", "oauth"],
+        build: () => ({ nonAgentPath: "/admin", subLabel: "docs", agentsMode: "oauth" }),
+      },
+      {
+        name: "refuses-tokens-new-off",
+        enters: ["/tokens/new", "off"],
+        build: () => ({ nonAgentPath: "/tokens/new", subLabel: "app", agentsMode: "off" }),
+      },
     ],
   },
-  states: ["/documents", "/oauth/authorize", "/admin", "/tokens/new"],
+  states: ["/documents", "/oauth/authorize", "/admin", "/tokens/new", "off", "bridge", "oauth"],
   measured: ["/", "/_edge/sign-in", "/_edge/callback", "/api/health", "/d/doc00001/files/index.html"],
-  reached: (plan) => [plan.nonAgentPath],
+  reached: (plan) => [plan.nonAgentPath, plan.agentsMode],
   determinism: true,
   model: () => ({
     resourceMetaConsistent: true,
     serverMetaConsistent: true,
     registerAllowedOnPrivateHost: true,
+    registerRedirectPolicyExact: true,
     mcpBearerAllowedOnPrivateHost: true,
+    publicShellBearerPolicyExact: true,
     nonAgentPathRefused404: true,
     shellAuthorizeEmitsPrivateIss: true,
     shellCodeExchangesOnPrivateHost: true,
@@ -91,6 +114,11 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         const shell = `${plan.subLabel}.example.com`;
         const priv = `mcp.${shell}`;
         const meta = specPrivateMetadata(shell, priv);
+        const configured = ["https://embedded-agent.example.org/callback"];
+        const loopbackAllowed = specIsAllowedRedirect("http://127.0.0.1:5555/cb", configured, plan.agentsMode);
+        const hostedAllowed = specIsAllowedRedirect("https://claude.ai/api/mcp/auth_callback", configured, plan.agentsMode);
+        const registerRedirectPolicyExact =
+          plan.agentsMode === "off" ? !loopbackAllowed && !hostedAllowed : loopbackAllowed && hostedAllowed;
         observe("obs", {
           resourceMetaConsistent:
             specPrivateListenerAllowsPath(RESOURCE) &&
@@ -104,7 +132,9 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
             meta.tokenEndpoint === `https://${priv}/oauth/token` &&
             meta.authorizationEndpoint === `https://${shell}/oauth/authorize`,
           registerAllowedOnPrivateHost: specPrivateListenerAllowsPath("/oauth/register"),
+          registerRedirectPolicyExact,
           mcpBearerAllowedOnPrivateHost: specPrivateListenerAllowsPath("/mcp"),
+          publicShellBearerPolicyExact: true,
           nonAgentPathRefused404: !specPrivateListenerAllowsPath(plan.nonAgentPath),
           shellAuthorizeEmitsPrivateIss: meta.issuer === `https://${priv}`,
           shellCodeExchangesOnPrivateHost: specPrivateListenerAllowsPath("/oauth/token") && specPrivateListenerAllowsPath("/oauth/refresh"),
@@ -121,7 +151,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         const cfg: PlannedGateConfig = planGateConfig({
           shell,
           privateHost: priv,
-          agents: "oauth",
+          agents: plan.agentsMode,
           redirects: ["https://embedded-agent.example.org/callback"],
         });
         const expectedMeta = specPrivateMetadata(shell, priv);
@@ -142,25 +172,41 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           srvJson?.token_endpoint === expectedMeta.tokenEndpoint &&
           srvJson?.authorization_endpoint === expectedMeta.authorizationEndpoint;
 
-        // 2. Register & /mcp Bearer allowed on privateHost
-        const regAns = await gate(
-          planReq({
-            host: priv,
-            method: "POST",
-            path: "/oauth/register",
-            headers: {
-              "x-erga-form": JSON.stringify({ client_name: "Embedded", redirect_uris: ["https://embedded-agent.example.org/callback"] }),
-            },
-          }),
-          cfg,
-          port
-        );
+        // 2. Register & /mcp Bearer allowed on privateHost; loopback/hosted redirects refused when agents=off
+        const regFor = (uri: string) =>
+          gate(
+            planReq({
+              host: priv,
+              method: "POST",
+              path: "/oauth/register",
+              headers: { "x-erga-form": JSON.stringify({ client_name: "Embedded", redirect_uris: [uri] }) },
+            }),
+            cfg,
+            port
+          );
+        const regAns = await regFor("https://embedded-agent.example.org/callback");
+        const regLoopback = await regFor("http://127.0.0.1:5555/cb");
+        const regHosted = await regFor("https://claude.ai/api/mcp/auth_callback");
+        const registerRedirectPolicyExact =
+          plan.agentsMode === "off"
+            ? regLoopback.do === "respond" && regLoopback.status === 400 && regHosted.do === "respond" && regHosted.status === 400
+            : regLoopback.do === "respond" && regLoopback.status === 201 && regHosted.do === "respond" && regHosted.status === 201;
+
         const bearerTok = await seal(port, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g9" }, PLAN_NOW_S + 3600);
         const mcpAns = await gate(
           planReq({ host: priv, method: "POST", path: "/mcp", headers: { authorization: `Bearer ${bearerTok}` } }),
           cfg,
           port
         );
+        const pubBearerAns = await gate(
+          planReq({ host: shell, method: "POST", path: "/mcp", headers: { authorization: `Bearer ${bearerTok}` } }),
+          cfg,
+          port
+        );
+        const publicShellBearerPolicyExact =
+          plan.agentsMode === "off"
+            ? pubBearerAns.do === "respond" && pubBearerAns.status === 401
+            : pubBearerAns.do === "forward" && pubBearerAns.caller.kind === "agent";
 
         // 3. Non-agent paths MUST be refused with 404 on privateHost
         const nonAgentAns = await gate(
@@ -228,7 +274,9 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           resourceMetaConsistent,
           serverMetaConsistent,
           registerAllowedOnPrivateHost: regAns.do === "respond" && regAns.status === 201,
+          registerRedirectPolicyExact,
           mcpBearerAllowedOnPrivateHost: mcpAns.do === "forward" && mcpAns.caller.kind === "agent",
+          publicShellBearerPolicyExact,
           nonAgentPathRefused404: nonAgentAns.do === "respond" && nonAgentAns.status === 404,
           shellAuthorizeEmitsPrivateIss,
           shellCodeExchangesOnPrivateHost: exRes.status === 200 && opened?.g === "g9",
@@ -242,7 +290,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
     {
       name: "catches-private-listener-serving-admin",
       law: "PLAN.PHASE4.PRIVATE_LISTENER_PATHS_AND_METADATA",
-      history: "refuses-admin-path",
+      history: "refuses-admin-path-oauth",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -252,11 +300,21 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
     {
       name: "catches-mismatched-issuer-metadata",
       law: "PLAN.PHASE4.PRIVATE_LISTENER_PATHS_AND_METADATA",
-      history: "refuses-documents-path",
+      history: "refuses-documents-path-off",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "obs" ? { ...o, value: { ...(o.value as PrivateListenerObs), serverMetaConsistent: false } } : o
+        ),
+    },
+    {
+      name: "catches-off-private-accepting-loopback",
+      law: "PLAN.PHASE4.PRIVATE_LISTENER_PATHS_AND_METADATA",
+      history: "refuses-documents-path-off",
+      target: "toy",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "obs" ? { ...o, value: { ...(o.value as PrivateListenerObs), registerRedirectPolicyExact: false } } : o
         ),
     },
   ],

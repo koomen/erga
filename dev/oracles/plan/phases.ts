@@ -174,7 +174,8 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     phase: "Phase 4",
     activeToday: true,
     file: "plan-agents-target.oracle.test.ts",
-    summary: "Three-way agents switch (off|bridge|oauth) enforces exact endpoint/Bearer/token policy with Worker <-> CloudFront parity.",
+    summary:
+      "Three-way agents switch (off|bridge|oauth) governs public edge with Worker <-> CloudFront parity; off+privateHost still blocks public agents/loopback/hosted redirects while permitting configured-redirect /oauth/authorize.",
   },
   {
     id: "plan.phase4.grants.capped-at-sign-in-length",
@@ -218,7 +219,7 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     activeToday: true,
     file: "plan-private-aws-domain-target.oracle.test.ts",
     summary:
-      "Private listener serves only agent paths, refuses all other routes (404), advertises consistent privateHost OAuth metadata, and verifies CloudFront-sealed codes.",
+      "Private listener stays active across off|bridge|oauth, serves only agent paths, refuses all other routes (404), advertises consistent privateHost OAuth metadata, restricts redirects to configured lists when agents=off, and verifies CloudFront-sealed codes.",
   },
   {
     id: "plan.phase2.aws.inline-pages-loader-function",

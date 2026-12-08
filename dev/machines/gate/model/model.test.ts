@@ -69,6 +69,7 @@ test("the checks that hold, hold", async () => {
     "journey:two-tabs",
     "journey:next-own",
     "journey:agent-token",
+    "journey:private-off-agent",
     "journey:sign-out",
     "journey:sign-out-stays",
     "journey:after-a-month",

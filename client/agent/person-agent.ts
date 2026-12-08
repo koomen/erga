@@ -802,7 +802,9 @@ let phase: PanelPhase = "as-left";
 let heard = 0,
   down = 0,
   downTimer = 0;
+let loadSeq = 0;
 async function load(tries = 0, fresh = false): Promise<void> {
+  const seq = ++loadSeq;
   const was = heard;
   clearTimeout(downTimer);
   // The conversation from where the server keeps it, whether the agent is on or not.
@@ -831,6 +833,7 @@ async function load(tries = 0, fresh = false): Promise<void> {
       }
     )
     .catch((e: Error) => ({ enabled: false, reason: e.message }))) as AgentState;
+  if (seq != loadSeq) return;
   // The server restarting (a redeploy): ask again shortly, as the panel was, rather than call the agent off.
   if (!a.enabled && again && down < 8) {
     downTimer = window.setTimeout(() => load(), backoff(down++));
@@ -894,6 +897,7 @@ async function load(tries = 0, fresh = false): Promise<void> {
     }
     renderServicePicker();
     await service.load();
+    if (seq != loadSeq) return;
     phase = panelStep(phase, { t: "loaded" }).state;
     window.dispatchEvent(new Event("erga:agent-state"));
     renderBusy();
@@ -911,6 +915,7 @@ async function load(tries = 0, fresh = false): Promise<void> {
   showLogo(a.logo ?? null);
   showName(null);
   const l = a.log ?? (await kept)?.log;
+  if (seq != loadSeq) return;
   if (heard != was && tries < 5) return load(tries + 1, fresh);
   off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
   // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.

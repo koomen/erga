@@ -10,7 +10,7 @@ import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
 import { EDGE_KEY_VAR, putEdgeKey } from "../../../deploy/hosts/aws/gate";
 import { deployScript, PRIVATE_AGENT_LOCATIONS, privateAgentNginxConf, provisionScript } from "../../../deploy/hosts/aws/machine";
-import { awsEntry, verifyPrivateDns } from "../../../deploy/hosts/aws/setup";
+import { awsEntry, syncAwsEntry, verifyPrivateDns } from "../../../deploy/hosts/aws/setup";
 import { stackMigrationOrder } from "../../../deploy/hosts/aws/stack";
 import {
   type AwsShape,
@@ -398,4 +398,55 @@ test("appOf reads AWS deploy.app from awsVars ERGA_DEPLOY so private listener ad
   expect(appOf({ app: { kind: "workers.dev" }, worker: "erga", subdomain: "team" })).toBe("erga.team.workers.dev");
   expect(appOf({ aws: { app: "" } })).toBeNull();
   expect(appOf(null)).toBeNull();
+});
+
+test("syncAwsEntry updates explicitly given deploy vars on an existing AWS entry without touching repo/branch/live", () => {
+  const existing = {
+    ...awsEntry(
+      { ...viaGate, pages: "example-pages.com" },
+      "123456789012",
+      {
+        AppHost: "erga.example.com",
+        Bucket: "erga-bucket",
+        Machine: "i-0123456789abcdef0",
+        GateKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:GateKey-AbCdEf",
+        PrivateHost: "mcp.erga.example.com",
+        PrivateAgentKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:Priv-1",
+      },
+      undefined
+    ),
+    live: true as const,
+  };
+  // Re-running with no agent/redirect changes reports no changes.
+  expect(syncAwsEntry(existing, { ...viaGate, pages: "example-pages.com" }).changed).toEqual([]);
+
+  // Switching to --agents off + redirects updates vars while keeping live/repo/branch/existing defaults intact.
+  const synced = syncAwsEntry(existing, {
+    ...viaGate,
+    pages: "example-pages.com",
+    agents: "off",
+    given: ["agents"],
+    oauthRedirects: ["https://service.example.org/cb"],
+    trustedRedirects: ["https://service.example.org/cb"],
+  });
+  expect(synced.changed).toEqual(["EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS"]);
+  expect(synced.entry.live).toBe(true);
+  expect(synced.entry.aws.privateAgent).toEqual(existing.aws.privateAgent);
+  expect(synced.entry.vars).toMatchObject({
+    EXTERNAL_AGENTS: "off",
+    OAUTH_REDIRECTS: JSON.stringify(["https://service.example.org/cb"]),
+    OAUTH_TRUSTED_REDIRECTS: JSON.stringify(["https://service.example.org/cb"]),
+    SERVER_DEFAULTS: existing.vars.SERVER_DEFAULTS,
+  });
+  // Idempotent when re-run with the same options.
+  expect(
+    syncAwsEntry(synced.entry, {
+      ...viaGate,
+      pages: "example-pages.com",
+      agents: "off",
+      given: ["agents"],
+      oauthRedirects: ["https://service.example.org/cb"],
+      trustedRedirects: ["https://service.example.org/cb"],
+    }).changed
+  ).toEqual([]);
 });

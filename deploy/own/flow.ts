@@ -49,6 +49,7 @@ import { ACCESS_OPEN, allowedRedirect } from "../../gate/core.ts";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AutoMode } from "../deployer/tags";
 import {
+  agentsOf,
   ANSWER_VARS,
   type Answers,
   defaultsOf,
@@ -263,7 +264,7 @@ export function missing(a: Answers): string[] {
   if (a.privateMcp && !(sso(a) && aws)) need.push("--private-mcp is only for --sign-in sso on AWS: leave it out.");
   if (a.privatePrincipals.length && !a.privateMcp) need.push("--private-principal goes with --private-mcp only: leave it out.");
   for (const uri of a.trustedRedirects) {
-    if (!allowedRedirect(uri, { https: true, shell: a.host, redirects: a.oauthRedirects }))
+    if (!allowedRedirect(uri, { https: true, shell: a.host, agents: agentsOf(a), redirects: a.oauthRedirects }))
       need.push(`--trusted-redirect ${uri} must also be an allowed redirect URI: pass --oauth-redirect ${uri} too.`);
   }
   if (aws && !pagesOf(a)) need.push("--pages <domain>: a second Route 53 domain of the account, for the documents' pages.");

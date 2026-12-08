@@ -37,6 +37,7 @@ type AwsFnConfig = typeof AwsFnConfigSchema.Type;
 interface AwsFnObs {
   readonly allUnderLimit: boolean;
   readonly allRefusedZero: boolean;
+  readonly offPrivateFoldedClean: boolean;
   readonly builtCount: number;
   readonly oauthPartsExact: boolean;
   readonly regionalLambdaBuilds: boolean;
@@ -60,7 +61,7 @@ const VALID_CF_JS =
 
 const BUILT_CACHE = new Map<
   string,
-  { allUnderLimit: boolean; allRefusedZero: boolean; builtCount: number; regionalLambdaBuilds: boolean }
+  { allUnderLimit: boolean; allRefusedZero: boolean; offPrivateFoldedClean: boolean; builtCount: number; regionalLambdaBuilds: boolean }
 >();
 
 defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
@@ -113,6 +114,7 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
   model: () => ({
     allUnderLimit: true,
     allRefusedZero: true,
+    offPrivateFoldedClean: true,
     builtCount: PARTS.length,
     oauthPartsExact: true,
     regionalLambdaBuilds: true,
@@ -141,11 +143,37 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
           );
           let allUnderLimit = true;
           let allRefusedZero = true;
+          let offPrivateFoldedClean = true;
           for (const part of PARTS) {
             const code = await buildFunction(part, cfg);
             const bytes = new TextEncoder().encode(code).length;
             if (bytes > FUNCTION_MAX) allUnderLimit = false;
             if (refused(code).length !== 0) allRefusedZero = false;
+          }
+          const offPrivCfg = gateSettings(
+            { app: `${plan.appSub}.example.com`, appZone: "Z1", pages: plan.pagesDom, pagesZone: "Z2" },
+            {
+              issuer: "https://idp.example.com",
+              authorize: "https://idp.example.com/authorize",
+              token: "https://idp.example.com/token",
+              ...(plan.hasEndUrl ? { end: "https://idp.example.com/logout" } : {}),
+              clientId: "erga-oidc-client",
+            },
+            plan.signInDays,
+            "off",
+            {
+              privateHost: `mcp.${plan.appSub}.example.com`,
+              redirects: ["https://service.example.org/callback"],
+              trustedRedirects: ["https://service.example.org/callback"],
+            }
+          );
+          const deadAgentRe = /localhost|claude\.|chatgpt\.|antigravity\.|oauth\/device|Not for an agent|resource_metadata|Bearer\\s\+/i;
+          for (const part of partsFor("off")) {
+            const code = await buildFunction(part, offPrivCfg);
+            const bytes = new TextEncoder().encode(code).length;
+            if (bytes > FUNCTION_MAX) allUnderLimit = false;
+            if (refused(code).length !== 0) allRefusedZero = false;
+            if (deadAgentRe.test(code)) offPrivateFoldedClean = false;
           }
           const lambdaCode = await buildLambda({
             shell: `${plan.appSub}.example.com`,
@@ -161,7 +189,7 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
             oauth: plan.hasEndUrl,
           });
           const regionalLambdaBuilds = lambdaCode.length > 0 && lambdaCode.includes("handler");
-          built = { allUnderLimit, allRefusedZero, builtCount: PARTS.length, regionalLambdaBuilds };
+          built = { allUnderLimit, allRefusedZero, offPrivateFoldedClean, builtCount: PARTS.length, regionalLambdaBuilds };
           if (mutant === -1) BUILT_CACHE.set(key, built);
         }
         const probe = FORBIDDEN_SNIPPETS[plan.forbiddenProbe];

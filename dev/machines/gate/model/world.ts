@@ -175,6 +175,15 @@ export class World {
     if (url.pathname == "/auth/sign-out") return answer(200, "out");
     // The page where a sign-out ends: on the tab's way there (?end), by the provider's own sign-out first.
     if (url.pathname == "/auth/signed-out" && request.method == "GET") return answer(200, url.searchParams.has("end") ? "end" : undefined);
+    // Deploy-trusted redirect on top-level GET /oauth/authorize silently asks the gate for a code.
+    if (
+      url.pathname == "/oauth/authorize" &&
+      request.method == "GET" &&
+      caller.kind == "person" &&
+      !/^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "") &&
+      this.c.trustedRedirects?.includes(url.searchParams.get("redirect_uri") ?? "")
+    )
+      return answer(200, "code g7");
     if (request.method != "POST" || caller.kind != "person") return answer(200);
     if (this.o.ergaChecksOrigin !== false && request.headers.get("origin") != url.origin) return answer(403);
     const body = await request.text();

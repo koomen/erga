@@ -362,12 +362,10 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
     if (q.method == "POST" && (q.path == DEVICE_AUTH || q.path == DEVICE_POLL)) return forward(NOBODY);
   }
   if (who.kind == "person" && elsewhere(q, c)) return respond(403, "Only this site's own pages may do this.");
-  if (
-    typeof GATE_OAUTH_UI == "undefined"
-      ? c.agents != "off" && (c.agents == "oauth" || !!c.privateHost) && c.idp != "access"
-      : GATE_OAUTH_UI && !GATE_ACCESS
-  ) {
+  if (typeof GATE_OAUTH_UI == "undefined" ? (c.agents == "oauth" || !!c.privateHost) && c.idp != "access" : GATE_OAUTH_UI && !GATE_ACCESS) {
     if (
+      ((typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
+        (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
       who.kind == "agent" &&
       (q.path == "/oauth/authorize" ||
         ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) && /^\/oauth\/device(\/done)?$/.test(q.path)))
@@ -391,7 +389,10 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
 const unauthorized = (c: Config, invalid?: boolean, host?: string) =>
   respond(401, "Sign in first.", {
     "www-authenticate": `${
-      c.agents == "oauth" || host ? `Bearer resource_metadata="${scheme(c)}${host || c.shell}${RESOURCE}"` : 'Bearer realm="erga"'
+      (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) ||
+      ((typeof GATE_PRIVATE_LOCAL == "undefined" ? true : GATE_PRIVATE_LOCAL) && host)
+        ? `Bearer resource_metadata="${scheme(c)}${host || c.shell}${RESOURCE}"`
+        : 'Bearer realm="erga"'
     }${invalid ? ', error="invalid_token"' : ""}`,
   });
 
@@ -414,22 +415,35 @@ export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promis
     if (p.access) who = p.access(q, c, t);
     if (c.agents == "off" && who.kind == "agent") return "bad";
   } else if (BEARER.test(auth)) {
-    if (typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) return "bad";
-    const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
-    if (!m) return "bad";
-    const isRef =
-      ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) ||
-        ((typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) && q.host == c.privateHost)) &&
-      q.method == "POST" &&
-      q.path == REFRESH;
-    const a = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, isRef ? "q" : "a", m[1], t);
-    if (!a) return "bad";
-    who = { kind: "agent", p: a.p, sub: a.sub, g: a.g, x: a.x };
+    if (
+      (typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
+      (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)
+    ) {
+      if ((typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) && !(c.privateHost && q.host == c.privateHost))
+        return "bad";
+      const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
+      if (!m) return "bad";
+      const isRef =
+        ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) ||
+          ((typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) && q.host == c.privateHost)) &&
+        q.method == "POST" &&
+        q.path == REFRESH;
+      const a = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, isRef ? "q" : "a", m[1], t);
+      if (!a) return "bad";
+      who = { kind: "agent", p: a.p, sub: a.sub, g: a.g, x: a.x };
+    } else {
+      return "bad";
+    }
   } else {
     const s = await each<Identity & { i: number }>(p, c.key, "s", q.cookies[SHELL(c)], t);
     if (s) who = { kind: "person", p: s.p, sub: s.sub, email: s.email, name: s.name, i: s.i, e: s.e };
   }
-  if (who.kind == "person" || who.kind == "agent") {
+  if (
+    who.kind == "person" ||
+    (((typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
+      (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
+      who.kind == "agent")
+  ) {
     const isGone = await gone(p, who);
     if (isGone) return who.kind == "person" ? "gone" : "bad";
   }

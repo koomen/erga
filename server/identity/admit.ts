@@ -150,7 +150,8 @@ export function accessAgentLabel(request: Request, clientId: string): string {
 
 /** The person an agent's grant stands for, within the grant's scope; null for a grant that isn't good. */
 async function agent(platform: Platform, request: Request, who: Extract<Proven, { kind: "agent" }>, url: URL): Promise<Session | null> {
-  if (agentModeOf(platform) == "off") return null;
+  const onPrivate = !!platform.oauth?.privateHost && url.host.toLowerCase() == platform.oauth.privateHost;
+  if (agentModeOf(platform) == "off" && !onPrivate) return null;
   const users = platform.directory.users;
   if (who.p == "access" && who.c) {
     const login = (await accountOf(platform, who, url))?.login ?? null;

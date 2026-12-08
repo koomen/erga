@@ -36,8 +36,9 @@
 //         --logout-param <name>            with --issuer: query parameter for the return URL on end_session_endpoint
 //                                          (default: post_logout_redirect_uri; e.g. logout_uri)
 //         --sign-in-days <days>            on AWS: how long a sign-in lasts, from 1 to 90 (default: 30)
-//       --agents off|bridge|oauth        external agents: off (blocked), bridge (local agents via pasted token / Access),
-//                                        or oauth (local agents + hosted MCP connectors). Default: bridge on AWS SSO, oauth elsewhere.
+//       --agents off|bridge|oauth        external agents on the public edge: off (blocked publicly; --private-mcp still
+//                                        serves configured redirects), bridge (pasted token / Access), or oauth (full MCP OAuth).
+//                                        Default: bridge on AWS SSO, oauth elsewhere.
 //       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an external agent service (repeatable)
 //       --trusted-redirect <uri>         deploy-trusted OAuth redirect URI for silent documents-only connect (repeatable; must also be allowed)
 //       --embedded-agent builtin|service sidebar pane agent: builtin (default) or an external agent service
@@ -82,7 +83,7 @@
 
 import { closeSync, readFileSync } from "node:fs";
 import { setupUrl } from "../../server/identity/setup-link";
-import { DEFAULT_REPO, entryOf, isAws, originOf, readConfig, repoName } from "../cli/config";
+import { DEFAULT_REPO, entryOf, isAws, originOf, readConfig, repoName, withEntry, writeConfig } from "../cli/config";
 import type { AutoMode } from "../deployer/tags";
 import { fail, pass, ROOT, say } from "../root";
 import { askSecret, oidcSecret, openBrowser, openTerminal, tellUser } from "./browser";
@@ -582,8 +583,34 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
           // Its stacks, to this code's template: a new rule of the proxy reaches AWS only this way (a deploy doesn't).
           const aws = await import("../hosts/aws/setup");
           await aws.writePlan(DIR, a);
-          if (o.dryRun) say("PLAN  Its stacks change to this code's template, if it differs (each change shows as it's made).");
-          else await aws.applyStacks(DIR, a, (line) => say(`  ${line.slice(0, 200)}`));
+          const cur = entryOf(readConfig(DIR), a.host);
+          if (o.dryRun) {
+            say("PLAN  Its stacks change to this code's template, if it differs (each change shows as it's made).");
+            if (cur && isAws(cur)) {
+              const { changed } = aws.syncAwsEntry(cur, a);
+              if (changed.length)
+                say(`PLAN  Its entry in .erga/config.json updates (${changed.join(", ")}) and deploys ${cur.branch} with --write-spec.`);
+            }
+          } else {
+            const outputs = await aws.applyStacks(DIR, a, (line) => say(`  ${line.slice(0, 200)}`));
+            if (cur && isAws(cur)) {
+              const { entry: updated, changed } = aws.syncAwsEntry(cur, a, outputs);
+              if (changed.length) {
+                writeConfig(DIR, withEntry(readConfig(DIR), updated));
+                o.deployed = true;
+                const { deployInstance } = await import("../cli/deploy");
+                await deployInstance({
+                  dir: DIR,
+                  host: a.host,
+                  command: `bun erga setup ${a.host}`,
+                  noTests: o.noTests,
+                  print: (line) => say(`  ${line.slice(0, 200)}`),
+                  writeSpec: true,
+                });
+                pass(`Updated ${a.host} settings (${changed.join(", ")}) and deployed ${updated.branch} with --write-spec.`);
+              }
+            }
+          }
           // Its deployer too: only a person's login changes the deployer's stack and code. The switch stays as it is.
           if (there) {
             if (o.dryRun) say(`PLAN  Its deployer changes to this code's too: its stack, and the function's code.${stays}`);

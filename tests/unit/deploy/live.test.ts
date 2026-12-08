@@ -10,7 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Entry, entryOf, readConfig, withEntry, writeConfig } from "../../../deploy/cli/config.ts";
 import { flagsOf, refusalOf } from "../../../deploy/cli/flags.ts";
-import { extractTokenExpSec, trustedRedirectLocation, trustedRedirectsOf, verifyGrantCapExpiry } from "../../../deploy/live/agents.ts";
+import {
+  checkPublicOffLockdown,
+  extractTokenExpSec,
+  trustedRedirectLocation,
+  trustedRedirectsOf,
+  verifyGrantCapExpiry,
+} from "../../../deploy/live/agents.ts";
 import { checkAwsEdgeRefusal, evaluatePrivateProbe, privateListenerProbeScript } from "../../../deploy/live/aws.ts";
 import { BROWSER_PERSON, BROWSERS, CHECKS, frameCssResult, liveChecks } from "../../../deploy/live/checks.ts";
 import { checkServiceAgent, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
@@ -296,6 +302,34 @@ test("AWS live checks: edge refusal and private agent listener probe evaluation"
   const evaluated = evaluatePrivateProbe(goodProbe, "staging-aws.example.com", "mcp.staging-aws.example.com");
   expect(evaluated.problems).toEqual([]);
   expect(evaluated.note).toContain("via privatelink-tls");
+
+  // With EXTERNAL_AGENTS=off, private listener must reject loopback & hosted DCR (400) and accept configured redirect (201).
+  const offProbe = { ...goodProbe, registerLoopback: 400, registerHosted: 400, registerConfigured: 201 };
+  const offOk = evaluatePrivateProbe(offProbe, "staging-aws.example.com", "mcp.staging-aws.example.com", {
+    agentsOff: true,
+    configuredRedirect: "https://trusted.example.com/callback",
+  });
+  expect(offOk.problems).toEqual([]);
+  expect(offOk.note).toContain("DCR (loopback 400, hosted 400, configured 201)");
+  const offBad = evaluatePrivateProbe(
+    { ...goodProbe, registerLoopback: 201, registerHosted: 201, registerConfigured: 400 },
+    "staging-aws.example.com",
+    "mcp.staging-aws.example.com",
+    { agentsOff: true, configuredRedirect: "https://trusted.example.com/callback" }
+  );
+  expect(offBad.problems).toHaveLength(3);
+
+  // Public shell lockdown check for EXTERNAL_AGENTS=off + privateHost.
+  const okReq = {
+    get: async (u: string) => ({ status: () => (u.includes("/oauth/authorize") ? 400 : 404) }),
+    post: async () => ({ status: () => 404 }),
+  };
+  expect(await checkPublicOffLockdown("https://staging-aws.example.com", okReq)).toEqual([]);
+  const leakyReq = {
+    get: async (u: string) => ({ status: () => (u.includes("/oauth/authorize") ? 200 : 404) }),
+    post: async (u: string) => ({ status: () => (u.endsWith("/tokens/new") ? 200 : 404) }),
+  };
+  expect(await checkPublicOffLockdown("https://staging-aws.example.com", leakyReq)).toHaveLength(3);
 
   const badResProbe = {
     ...goodProbe,
