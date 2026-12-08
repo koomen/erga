@@ -2,15 +2,14 @@
 import { expect, test } from "bun:test";
 import { step, type Editing, type FrameEvent, type State } from "../../../page-runtime/room/frame-state.ts";
 
-const mode = (key = "k1", mode: Editing["mode"] = "edit"): Editing => ({
+const mode = (notes = 0, mode: Editing["mode"] = "edit"): Editing => ({
   type: "erga-mode",
   mode,
   doc: "https://erga.dev/d/1",
-  key,
   me: { kind: "person", name: "Pete", color: "#000" } as Editing["me"],
   path: "index.html",
   tab: "t",
-  notes: 0,
+  notes,
   corners: [0, 0],
 });
 
@@ -35,7 +34,7 @@ test("edit: the page loads, the editor joins the room, then edits", () => {
 });
 
 test("standby: the editor joins the room ahead and waits there; edit finds it in the room, and standby keeps it there", () => {
-  const standby = { type: "told", mode: mode("k1", "standby") } as const;
+  const standby = { type: "told", mode: mode(0, "standby") } as const;
   expect(run(standby, { type: "loaded", run: 1 }, { type: "joined", run: 1 })).toEqual({
     phase: "standby",
     run: 1,
@@ -49,7 +48,7 @@ test("standby: the editor joins the room ahead and waits there; edit finds it in
 });
 
 test("edit while the editor joins the room ahead: it edits as soon as it is in; standby while it joins: it waits there", () => {
-  const standby = { type: "told", mode: mode("k1", "standby") } as const;
+  const standby = { type: "told", mode: mode(0, "standby") } as const;
   expect(run(standby, { type: "loaded", run: 1 }, { type: "told", mode: mode() }, { type: "joined", run: 1 })).toEqual({
     phase: "editing",
     run: 1,
@@ -64,18 +63,18 @@ test("standby while the page waits to load again: it doesn't load again, and sta
     { type: "loaded", run: 1 },
     { type: "joined", run: 1 },
     { type: "reload" },
-    { type: "told", mode: mode("k1", "standby") },
+    { type: "told", mode: mode(0, "standby") },
     { type: "flushed", run: 1 }
   );
   expect(r).toEqual({ phase: "standby", run: 1, effects: ["start", "join", "edit", "flush", "rest"] });
 });
 
-test("edit again (a new key) changes the key, and starts nothing", () => {
+test("edit again updates the mode details, and starts nothing", () => {
   let s: State = { phase: "idle", run: 0 };
-  s = step(s, { type: "told", mode: mode("k1") }).state;
-  const n = step(s, { type: "told", mode: mode("k2") });
+  s = step(s, { type: "told", mode: mode(1) }).state;
+  const n = step(s, { type: "told", mode: mode(2) });
   expect(n.effects).toEqual([]);
-  expect("mode" in n.state && n.state.mode.key).toBe("k2");
+  expect("mode" in n.state && n.state.mode.notes).toBe(2);
 });
 
 test("view during a wait: its end does nothing", () => {

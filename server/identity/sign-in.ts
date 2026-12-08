@@ -26,7 +26,7 @@
 // providers are on; one that's off signs in only admins (a test).
 
 import * as Effect from "effect/Effect";
-import { type Answer, SIGN_IN, SIGN_OUT } from "../../gate/core.ts";
+import { type Answer, SIGN_IN } from "../../gate/core.ts";
 import { esc } from "../../shared/html.ts";
 import { OIDC, PROVIDER_CSS, providerButtons, SSO } from "../../shared/sign-in.ts";
 import { call, ctx, html, NO_STORE, redirect, type Route } from "../http.ts";
@@ -35,7 +35,7 @@ import type { Platform } from "../platform.ts";
 import { devSignedIn, ended, vouchedSignIn } from "./accounts.ts";
 import { sessionOf } from "./admit.ts";
 import type { TestEnd } from "./app-test.ts";
-import { acceptOrigin, asking, callerOf, DEV, SIGNED_OUT, vouchedOf, wantsGroups } from "./caller.ts";
+import { asking, callerOf, DEV, SIGNED_OUT, vouchedOf, wantsGroups } from "./caller.ts";
 import { withCookie } from "./cookies.ts";
 import { afterSignOut } from "./domain-pass.ts";
 import { CALLBACK_PATH, type Provider, providerOf, PROVIDERS, type Token } from "./providers.ts";
@@ -229,16 +229,10 @@ export const signOut: Route = Effect.gen(function* () {
   // Only a browser's own sign-in ends them (not an agent's token, nor the server's browser): every sign-in made until
   // now, this one too.
   if (session && who.kind == "person") yield* call(() => platform.directory.users.endSessions(session.login, Math.max(Date.now(), who.i)));
-  // A page, not a redirect: it deletes the editor's offline copies in this browser first, then goes on (client/inline/sign-out.ts).
-  // Where the documents are on another site (and cookie-based, not parent-fetch), the page loads the gate's sign-out
-  // there too, in a hidden frame. Then it goes on: to the custom domains' sign-out, then to where a sign-out ends (caller.ts, signedOutAt).
-  const parentFetch = yield* call(() => platform.directory.config.get("parent_fetch_frames"));
-  const accept = parentFetch ? null : acceptOrigin(platform, url);
-  const to = afterSignOut(platform, url, parentFetch);
-  const out = asking(
-    page("Signing out", `<p>Signing out…</p>${inlineScript("sign-out", { to, gate: accept && `${accept}${SIGN_OUT}` })}`, 200),
-    "out"
-  );
+  // A page, not a redirect: it deletes the editor's offline copies in this browser first, then goes on (client/inline/sign-out.ts):
+  // to the custom domains' sign-out, then to where a sign-out ends (caller.ts, signedOutAt).
+  const to = afterSignOut(platform, url);
+  const out = asking(page("Signing out", `<p>Signing out…</p>${inlineScript("sign-out", { to })}`, 200), "out");
   // Locally someone is always signed in (the dev login), unless the browser signs out: then nobody, as on a deployed instance.
   return platform.dev(url) ? withCookie(out, request, SIGNED_OUT, "1", 30 * DAY) : out;
 });

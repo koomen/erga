@@ -32,9 +32,9 @@ async function each(journey: Journey, on: (m: Setup) => boolean = () => true, o:
 const short = (v: Visit) => `${trailOf(v)} => ${v.looped ? "a loop" : v.status}`;
 /** The visit ended on Erga's page, as `who`. */
 const ends = (v: Visit, who: string) => (!v.looped && v.status == 200 && v.who == who ? "" : short(v));
-/** Members only: a document opens at its own host, as the person of the member cookie. Open: it opens. */
+/** A document host always forwards as nobody (public parent-fetch loader and service worker, zero credentials). */
 const docOpens = (w: World, v: Visit) =>
-  w.m.open ? (!v.looped && v.status == 200 ? "" : short(v)) : new URL(v.url).host == new URL(w.doc()).host ? ends(v, "person") : short(v);
+  !v.looped && v.status == 200 && v.who == "none" && new URL(v.url).host == new URL(w.doc()).host ? "" : short(v);
 
 /** The person opens the app to sign in. Open: by the provider's button on Erga's page. */
 const enter = (b: Browser) => (b.world.m.open && b.world.m.idp == "oidc" ? signIn(b) : b.go(appPage(b.world)));
@@ -72,18 +72,10 @@ const providerFails: Journey = async (w) => {
   w.idp = "code";
   return ends(await enter(b), "person");
 };
-const slowSignIn: Journey = async (w) => {
-  // Only where the same link opens when the person is quick (cold-doc-link has the rest).
-  if (docOpens(w, await tabDoc(new Browser(w)))) return "";
-  w.slow = 130;
-  return docOpens(w, await tabDoc(new Browser(w)));
-};
 const noThirdPartyCookies: Journey = async (w) => {
   const b = await signedIn(w);
   b.blocksThirdParty = true;
-  const v = await frameDoc(b);
-  if (v.looped) return short(v);
-  return served(v) || /can't open documents/.test(v.body) || w.m.open ? "" : short(v);
+  return docOpens(w, await frameDoc(b));
 };
 const twoTabs: Journey = async (w) => {
   const b = new Browser(w);
@@ -118,10 +110,7 @@ const signOutStays: Journey = async (w) => {
   const b = await signedIn(w);
   const out = await b.go(`${w.origin()}/auth/sign-out`, { method: "POST", from: appPage(w), body: "", follow: false });
   if (out.status != 200) return short(out);
-  const cross = w.m.site == "cross";
-  // Erga's page: its frame on the documents' site, then its tab goes the gate's last steps.
-  if (cross) await b.go(w.accept("/_edge/sign-out"), { frame: appPage(w), follow: false });
-  const end = await b.go(cross ? w.accept("/_edge/sign-out") : `${w.origin()}/auth/signed-out?end`, { from: appPage(w) });
+  const end = await b.go(`${w.origin()}/auth/signed-out?end`, { from: appPage(w) });
   const at = new URL(end.url).pathname;
   // Behind Access the last page is Access's own sign-out.
   if (w.m.idp == "access") return !end.looped && end.status == 200 && at == "/cdn-cgi/access/logout" ? "" : short(end);
@@ -150,7 +139,7 @@ const removed: Journey = async (w) => {
 /** A sign-in that is sent back to one of the gate's own addresses still asks the provider one time. */
 const nextIsOwn: Journey = async (w) => {
   const wrong: string[] = [];
-  for (const next of ["/_edge/sign-in", "/_edge/callback", "/_edge/vouch", "/_edge/x"]) {
+  for (const next of ["/_edge/sign-in", "/_edge/callback", "/_edge/x"]) {
     const v = await new Browser(w).go(`${w.origin()}/_edge/sign-in?${w.m.open ? "idp=github&" : ""}next=${encodeURIComponent(next)}`);
     const asks = v.steps.filter((s) => new URL(s.url).host == "idp.example.com").length;
     if (v.looped || asks > 1) wrong.push(`next=${next}: ${v.looped ? "a loop" : `the provider is asked ${asks} times`}`);
@@ -205,17 +194,10 @@ export const JOURNEYS: Check[] = [
     run: () => each(providerFails, oidc),
   },
   {
-    id: "slow-sign-in",
-    kind: "journey",
-    title: "A person takes two minutes at the provider on the way to a document",
-    why: "R8",
-    run: () => each(slowSignIn, members),
-  },
-  {
     id: "no-third-party",
     kind: "journey",
-    title: "A browser that blocks other sites' cookies in frames gets the document, or the page that says why not",
-    why: "R8",
+    title: "A browser that blocks other sites' cookies in frames still loads the document host with zero cookies",
+    why: "R8, R10",
     run: () => each(noThirdPartyCookies),
   },
   {

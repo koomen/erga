@@ -5,19 +5,10 @@ import { CALLER } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { app } from "../../../server/app.ts";
-import { editKey } from "../../../server/documents/edit-key.ts";
-import {
-  documentRoute,
-  documentRoutes,
-  ergaAddress,
-  forwarded,
-  forwardedAs,
-  isKeyedOp,
-  keyedOp,
-} from "../../../server/documents/routes.ts";
+import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs } from "../../../server/documents/routes.ts";
 import { CurrentPlatform, toWeb } from "../../../server/http.ts";
 import { CLEAR_PATH, OWN_ACCOUNT, useAssets, WORKER_PATH } from "../../../server/pages/index.ts";
-import { DOMAIN_SIGN_OUT, WARM_PATH } from "../../../server/identity/index.ts";
+import { DOMAIN_SIGN_OUT } from "../../../server/identity/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { defineOracle, differs, pass, type Verdict } from "../index.ts";
 
@@ -74,7 +65,6 @@ function makeRoutePlatform(
       ? { mode: "gate", at: "inside", sso: { idp: "access" } }
       : { mode: "oauth", origins: { github: "https://github.com" } },
     pagesDomain: () => opts.pagesDomain ?? "pages.erga.example",
-    ...(opts.sharedPages ? { pagesShared: () => opts.sharedPages! } : {}),
     deploy: {
       app: "erga.example",
       pages: opts.pagesDomain ?? "pages.erga.example",
@@ -233,22 +223,6 @@ defineOracle<DocRoutesCase>({
             new Request(`https://erga.example/d/${DOC_ID}/api/files`),
             makeRoutePlatform({ session: null })
           );
-          const rKeyCross = await runDocRoute(
-            new Request(`https://erga.example/d/${DOC_ID}/api/key`, { method: "POST", headers: { Origin: "https://evil.example" } }),
-            p
-          );
-          const rKeyAgent = await runDocRoute(
-            new Request(`https://erga.example/d/${DOC_ID}/api/key`, { method: "POST", headers: { Origin: "https://erga.example" } }),
-            makeRoutePlatform({ session: { login: "ada", name: "Ada", agent: TEST_GRANT } })
-          );
-          const rKeyDenied = await runDocRoute(
-            new Request(`https://erga.example/d/${DOC_ID}/api/key`, { method: "POST", headers: { Origin: "https://erga.example" } }),
-            makeRoutePlatform({ docAccess: null })
-          );
-          const rKeyOk = await runDocRoute(
-            new Request(`https://erga.example/d/${DOC_ID}/api/key`, { method: "POST", headers: { Origin: "https://erga.example" } }),
-            makeRoutePlatform({ session: { login: "ada", name: "Ada", avatar: "https://example.com/a.png", admin: true } })
-          );
           const rWsCross = await runDocRoute(
             new Request(`https://erga.example/d/${DOC_ID}/api/room`, {
               headers: { Upgrade: "websocket", Origin: "https://evil.example" },
@@ -268,11 +242,6 @@ defineOracle<DocRoutesCase>({
             opsJson.ok === false &&
             opsJson.error.includes("/api/tools/<name>") &&
             rNoSess.status === 401 &&
-            rKeyCross.status === 403 &&
-            rKeyAgent.status === 403 &&
-            rKeyDenied.status === 403 &&
-            rKeyOk.status === 200 &&
-            rKeyOk.headers.get("cache-control") === "no-store" &&
             rWsCross.status === 403 &&
             rSandboxHtml.headers.get("content-security-policy") === "sandbox" &&
             rSandboxHtml.headers.get("x-content-type-options") === "nosniff" &&
@@ -285,39 +254,10 @@ defineOracle<DocRoutesCase>({
         }
 
         if (kind === "keyed-pages-origin-and-blobs") {
-          const issued = await editKey("test-secret", "ada", DOC_ID, { login: "ada", name: "Ada" });
-          const pagesOrigin = `https://${DOC_ID}-ada.pages.erga.example`;
-          let forwardedReq: Request | null = null;
-          const p = makeRoutePlatform({
-            session: null,
-            docFetch: async (_r, req) => {
-              forwardedReq = req;
-              return new Response("ok", { status: 200 });
-            },
-          });
-          // Valid keyed /api/start on pages origin strips cookie & key param
-          const rKeyStart = await runDocRoute(
-            new Request(`${pagesOrigin}/d/${DOC_ID}/api/start?key=${encodeURIComponent(issued.key)}`, {
-              headers: { Origin: pagesOrigin, Cookie: "sess=secret" },
-            }),
-            p
-          );
-          const strippedCookie = forwardedReq ? (forwardedReq as Request).headers.get("cookie") === null : false;
-          const strippedKey = forwardedReq ? !new URL((forwardedReq as Request).url).searchParams.has("key") : false;
-          // Wrong origin on keyed request -> 403
-          const rWrongOrig = await runDocRoute(
-            new Request(`https://erga.example/d/${DOC_ID}/api/start?key=${encodeURIComponent(issued.key)}`),
-            p
-          );
-          // Expired / invalid key on right origin -> 403
-          const rBadKey = await runDocRoute(new Request(`${pagesOrigin}/d/${DOC_ID}/api/start?key=bad-key`), p);
-          // Unkeyed /api/other on pages origin -> 404 private, no-store
-          const rPagesOther = await runDocRoute(new Request(`${pagesOrigin}/d/${DOC_ID}/api/other`), p);
-          // Shared pages host with missing doc -> 404
-          const rSharedMiss = await runDocRoute(
-            new Request("https://shared.pages.erga.example/ada/missing/index.html"),
-            makeRoutePlatform({ docExists: false, sharedPages: "shared.pages.erga.example" })
-          );
+          const p = makeRoutePlatform({ session: null });
+          // Unauthenticated /d/<id>/api/* returns 401 (legacy ?key= has zero effect)
+          const rUnauthStart = await runDocRoute(new Request(`https://erga.example/d/${DOC_ID}/api/start?key=legacy`), p);
+          const rUnauthOther = await runDocRoute(new Request(`https://erga.example/d/${DOC_ID}/api/other`), p);
           // Awaited blob PUT without session: existing doc succeeds with null person/who; missing doc -> 404 NO_WAIT
           let blobReq: Request | null = null;
           const rBlobOk = await runDocRoute(
@@ -335,14 +275,8 @@ defineOracle<DocRoutesCase>({
             makeRoutePlatform({ session: null, docExists: false })
           );
           const ok =
-            rKeyStart.status === 200 &&
-            strippedCookie &&
-            strippedKey &&
-            rWrongOrig.status === 403 &&
-            rBadKey.status === 403 &&
-            rPagesOther.status === 404 &&
-            rPagesOther.headers.get("cache-control") === "private, no-store" &&
-            rSharedMiss.status === 404 &&
+            rUnauthStart.status === 401 &&
+            rUnauthOther.status === 401 &&
             rBlobOk.status === 200 &&
             blobReq != null &&
             (blobReq as Request).headers.get(DOC_HEADERS.person) === null &&
@@ -354,17 +288,6 @@ defineOracle<DocRoutesCase>({
 
         // helpers-erga-address-and-forwarded
         const p = makeRoutePlatform();
-        const issued = await editKey("test-secret", "ada", DOC_ID, { login: "ada", name: "Ada" });
-        const koOk = await keyedOp(
-          p,
-          new URL(`https://erga.example/api/tools/comment?doc=${DOC_ID}&key=${encodeURIComponent(issued.key)}`)
-        );
-        const koBadKey = await keyedOp(p, new URL(`https://erga.example/api/tools/comments?doc=${DOC_ID}&key=invalid`));
-        const koWrongPath = await keyedOp(p, new URL(`https://erga.example/api/tools/edit?doc=${DOC_ID}&key=x`));
-        const koMissingDoc = await keyedOp(
-          makeRoutePlatform({ docExists: false }),
-          new URL(`https://erga.example/api/tools/comment?doc=${DOC_ID}&key=x`)
-        );
         const eaNamed = ergaAddress(p, "/documents");
         const eaDoc = ergaAddress(p, "/ada/notes");
         const eaBad = ergaAddress(p, "/!bad/x");
@@ -389,16 +312,6 @@ defineOracle<DocRoutesCase>({
         );
         const fwdNoSess = forwardedAs(spoof, new URL(spoof.url), "/api/files", null, null);
         const ok =
-          isKeyedOp(new URL("https://erga.example/api/tools/comment?key=1")) &&
-          isKeyedOp(new URL("https://erga.example/api/tools/comments?key=1")) &&
-          !isKeyedOp(new URL("https://erga.example/api/tools/edit?key=1")) &&
-          !isKeyedOp(new URL("https://erga.example/api/tools/comment")) &&
-          koOk?.person?.login === "ada" &&
-          koOk.who?.onlyDoc === DOC_ID &&
-          koBadKey !== null &&
-          koBadKey.person === null &&
-          koWrongPath === null &&
-          koMissingDoc === null &&
           eaNamed.named === true &&
           eaDoc.named === false &&
           eaDoc.notFound === false &&
@@ -504,20 +417,20 @@ defineOracle<AppDeepCase>({
           if (kind === "pages-site-guards") {
             const pagesHost = `https://${DOC_ID}-ada.pages.erga.example`;
             const p = makeRoutePlatform({ session: null });
-            const rSwOk = await runApp(new Request(`${pagesHost}${WORKER_PATH}`), p);
+            const rSwOk = await runApp(new Request(`${pagesHost}${WORKER_PATH}`, { headers: { "Service-Worker": "script" } }), p);
             const rSwShared = await runApp(
-              new Request(`https://shared.pages.erga.example${WORKER_PATH}`),
+              new Request(`https://shared.pages.erga.example${WORKER_PATH}`, { headers: { "Service-Worker": "script" } }),
               makeRoutePlatform({ session: null, sharedPages: "shared.pages.erga.example" })
             );
             const rClear = await runApp(new Request(`${pagesHost}${CLEAR_PATH}`), p);
-            const rWarm = await runApp(new Request(`${pagesHost}${WARM_PATH}`), p);
+            const rWarmRemoved = await runApp(new Request(`${pagesHost}/erga-warm`), p);
             const rDocSw = await runApp(new Request(`${pagesHost}/sw.js`, { headers: { "Service-Worker": "script" } }), p);
             const rSharedPart = await runApp(new Request(`${pagesHost}/erga/ui/theme.css`), p);
             const checks = {
               swOk: rSwOk.status === 200,
-              swShared: rSwShared.status === 404,
+              swShared: rSwShared.status === 200,
               clear: rClear.status === 200,
-              warm: rWarm.status === 200 && rWarm.headers.get("cache-control") === "no-store",
+              warmRemoved: rWarmRemoved.status === 403,
               docSw: rDocSw.status === 403,
               sharedPart: rSharedPart.status === 200,
             };

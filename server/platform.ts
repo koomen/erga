@@ -120,14 +120,7 @@ export interface Platform {
    * "localhost" for a request that came to this machine.
    */
   pagesDomain(url: URL): string;
-  /**
-   * One host every document's pages share, instead of an origin each under
-   * pagesDomain: for a server with no wildcard domain (on workers.dev, which
-   * has none; PAGES_HOST). Pages stay off the app's origin, but not off each
-   * other's. Null or absent: an origin each.
-   */
-  pagesShared?(url: URL): string | null;
-  /** Signs the tokens that open a document's files on its pages origin. */
+  /** The server's signing secret (SESSION_SECRET): derives the gate's edge key and signs domain passes. */
   secret: string;
   /** Every document's address, title and permissions; the server's users and settings. */
   directory: Directory;

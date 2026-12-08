@@ -19,9 +19,6 @@ export const toBase64 = (bytes: Uint8Array): string => (bytes as Uint8Array & { 
 /** What the steps read of an instance's spec (spec.ts): where it is, and the Worker's plain settings. */
 export type CloudflareSpec = Pick<Spec, "settings"> & { target: CloudflareTarget };
 
-/** The host that every document's pages share on workers.dev. */
-export const sharedPagesHost = (t: Pick<CloudflareTarget, "worker" | "subdomain">) => `${t.worker}-pages.${t.subdomain}.workers.dev`;
-
 /** The tag the deploy puts on the Workers it makes, so a second run knows them as its own. */
 export const WORKER_TAG = "erga-deploy";
 
@@ -124,10 +121,8 @@ export function workerMetadata(
       named.add(name);
     }
   if (o.deployer) bindings.push({ type: "service", name: "DEPLOYER", service: deployerName(target.worker) });
-  // Where documents' pages run: a domain of their own, or the shared host.
-  if (target.pages.kind == "zone")
-    bindings.push({ type: "plain_text", name: "PAGES_DOMAIN", text: target.pages.domain ?? target.pages.zoneName });
-  else bindings.push({ type: "plain_text", name: "PAGES_HOST", text: sharedPagesHost(target) });
+  // Where documents' pages run: one origin per document under a separate registrable domain.
+  bindings.push({ type: "plain_text", name: "PAGES_DOMAIN", text: target.pages.domain ?? target.pages.zoneName });
   // Durable Objects as declarative exports, as `cf deploy` sends them: the platform makes each namespace on the first
   // deploy and matches it after, with no migration tags, so a deploy run again (or retried) is the same deploy.
   const exports = Object.fromEntries(

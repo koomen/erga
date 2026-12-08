@@ -183,42 +183,32 @@ test("served by the Worker, a hashed file is kept a year and any origin may load
 test("a file has an ETag, is checked each time, and is a 304 with no body when unchanged; so is the page, with what goes in it; an editor's page names the editor's half at the app's origin; the viewer preloads the editor's files", async () => {
   // The whole app in memory (tests/helpers/app.ts), with its own list of the build's files.
   const s = server();
-  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   const p = await person(s);
   const id = await p.make();
   const address = (await p.tool<{ address: string }>("ls", { document: id })).result!.address;
   const viewer = await (await p.get(address)).text();
-  // The address of the document's files on its own origin (clean path) and one-shot bootstrap pass: the viewer names them.
+  // The address of the document's files on its own origin (clean path), with zero erga-pass.
   const url = /<meta name="erga-pages" content="([^"]+)">/.exec(viewer)![1];
-  const pass = /<meta name="erga-pass" content="([^"]+)">/.exec(viewer)![1];
+  expect(viewer).not.toContain('name="erga-pass"');
   const at = new URL(url);
-  const first = await s.fetch(`${url}index.html?erga-pass=${encodeURIComponent(pass)}`, {
-    headers: { "Sec-Fetch-Dest": "iframe" },
-  });
-  expect(first.status).toBe(200);
-  const cookie = first.headers.getSetCookie()[0]?.split(";")[0] ?? "";
-  expect(cookie).toStartWith("__Host-erga-pass=");
-  const framed = (u: string, headers: Record<string, string> = {}) =>
-    s.fetch(u, { headers: { Cookie: cookie, ...headers, "Sec-Fetch-Dest": "iframe" } });
-  const file = await s.fetch(`${url}index.html`, { headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin" } });
+  const pf = (path: string, headers: Record<string, string> = {}) =>
+    p.get(`/d/${id}/files/${path}`, { headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", ...headers } });
+  const file = await pf("index.html");
   const etag = file.headers.get("etag");
   expect(etag).toBeTruthy();
   expect(file.headers.get("cache-control")).toBe("private, no-cache");
-  const again = await s.fetch(`${url}index.html`, {
-    headers: { Cookie: cookie, "Sec-Fetch-Site": "same-origin", "If-None-Match": etag! },
-  });
+  const again = await pf("index.html", { "If-None-Match": etag! });
   expect(again.status).toBe(304);
   expect(await again.text()).toBe("");
-  // The page: its own ETag (the file's, and what goes in it), a 304 when neither changed; its address is the file's own.
-  expect(await (await framed(url)).text()).toBe(await (await framed(`${url}index.html`)).text());
-  const page = await framed(`${url}index.html`);
+  // The wrapped page: its own ETag (the file's, and what goes in it), a 304 when neither changed.
+  const page = await pf("index.html", { "X-Erga-Page": "1" });
   const pageTag = page.headers.get("etag")!;
-  expect(pageTag).toMatch(/^"[^"]+\.[a-z0-9]+w"$/);
+  expect(pageTag).toMatch(/^"[^"]+\.[a-z0-9]+wpfo?"$/);
   expect(pageTag).not.toBe(etag!);
-  expect((await framed(`${url}index.html`, { "If-None-Match": pageTag })).status).toBe(304);
-  expect((await framed(`${url}index.html`, { "If-None-Match": etag! })).status).toBe(200);
-  // Room sync loads from the page's own origin at one address, its newest build; the build and its chunks
-  // preloaded, each with its integrity.
+  expect((await pf("index.html", { "X-Erga-Page": "1", "If-None-Match": pageTag })).status).toBe(304);
+  expect((await pf("index.html", { "X-Erga-Page": "1", "If-None-Match": etag! })).status).toBe(200);
+  // Room sync loads at /erga/room.js (relayed from the app origin by the parent-fetch SW); the build and its chunks
+  // are preloaded with integrity.
   const html = await page.text();
   const config = JSON.parse(/\((\{"shell":.*?\})\);\}catch/.exec(html)?.[1] ?? "null") as {
     shell: string;
@@ -232,8 +222,8 @@ test("a file has an ETag, is checked each time, and is a 304 with no body when u
   const build = config.editor.preload[0];
   expect(build).toMatch(/^\/_erga\/frame-[a-z0-9]+\.js$/);
   expect(config.editor.map[build]).toMatch(/^sha384-/);
-  // The library's address, on the document's own origin: asked again each time, and it imports that build.
-  const library = await s.fetch(`${at.origin}${config.editor.src}`);
+  // The library's address on the app origin: asked again each time, and it imports that build.
+  const library = await s.fetch(`${p.origin}${config.editor.src}`);
   expect(library.headers.get("cache-control")).toBe("no-cache");
   expect(library.headers.get("access-control-allow-origin")).toBe("*");
   expect(await library.text()).toBe(`import ${JSON.stringify(build)};\n`);

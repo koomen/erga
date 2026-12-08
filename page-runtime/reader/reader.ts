@@ -31,7 +31,6 @@ import { patchDocumentHtml } from "./viewer-patch";
 import { catchZoomGestures, zoomKey, type ZoomAim, type Zoomed } from "../../shared/browser/zoom";
 import { makeErgaLLM, type LlmAnswer, type LlmOp } from "../../contracts/page/llm";
 import { makeErgaPage } from "../../contracts/page/address";
-import { stripBootstrapPass, watchCookieBlocked } from "./cookie-guard";
 import { handPortToWorker, watchParentFetchPort } from "./parent-fetch";
 
 /** The page's canvas, as it goes to the viewer (client/viewer/band.ts draws it). */
@@ -51,7 +50,6 @@ type Canvas = {
   h?: number;
 };
 export default function reader(C: ReaderConfig): void {
-  const bootstrapped = stripBootstrapPass();
   // Only as the viewer's document: not opened by itself, nor in a frame inside the page.
   if (parent == window || parent != top) return;
   const P = parent,
@@ -65,13 +63,12 @@ export default function reader(C: ReaderConfig): void {
     () => C.address || "",
     () => page || "index.html"
   );
-  if (bootstrapped) watchCookieBlocked(() => C.prefix);
   function tell(m: unknown) {
     try {
       P.postMessage(m, C.shell);
     } catch {}
   }
-  if (C.parentFetch) watchParentFetchPort(tell);
+  watchParentFetchPort(tell);
   const editing = () => root.hasAttribute("data-erga-editing");
   // Document LLM API (client/common/page-llm.ts): proxied via viewer (client/viewer/viewer.ts).
   let llmId = 0;
@@ -933,7 +930,7 @@ export default function reader(C: ReaderConfig): void {
       const done = llmWaits.get(e.data.id)!;
       llmWaits.delete(e.data.id);
       done(e.data.answer);
-    } else if (type == "erga-pf-port" && e.ports?.[0] && C.parentFetch) handPortToWorker(e.ports[0]);
+    } else if (type == "erga-pf-port" && e.ports?.[0]) handPortToWorker(e.ports[0]);
     // The viewer's word on editing (contracts/page/mode.ts, EditMode): kept for the editor, which loads on the first edit
     // or standby.
     else if (type == "erga-mode") {

@@ -37,7 +37,7 @@ describe("ensureAccessApps", () => {
 
     const bypass = mock.state.accessApps!.find((a) => a.id == first.bypassId)!;
     expect(bypass.self_hosted_domains).toEqual(accessBypassDomains(HOST));
-    expect(bypass.self_hosted_domains).toEqual([`${HOST}/_edge/vouch`, `${HOST}/api/health`]);
+    expect(bypass.self_hosted_domains).toEqual([`${HOST}/api/health`]);
     expect(bypass.policies).toMatchObject([{ decision: "bypass", include: [{ everyone: {} }] }]);
 
     // Second run is a complete no-op: zero PUTs or POSTs.
@@ -126,7 +126,7 @@ describe("ensureAccessApps", () => {
     ]);
 
     const bypass = mock.state.accessApps.find((a) => a.id == "app-existing-bypass")!;
-    expect(bypass.self_hosted_domains).toEqual([`${HOST}/_edge/vouch`, `${HOST}/api/health`]);
+    expect(bypass.self_hosted_domains).toEqual([`${HOST}/api/health`]);
     expect(bypass.policies).toEqual([{ id: "pol-bypass-reusable", decision: "bypass", reusable: true, precedence: 1 }]);
   });
 

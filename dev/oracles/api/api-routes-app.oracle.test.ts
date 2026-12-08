@@ -169,12 +169,8 @@ const BoundaryCaseSchema = Schema.Struct({
     "pages_get_documents",
     "pages_delete_new",
     "pages_post_new_same_origin",
-    "key_missing_origin",
-    "key_foreign_origin",
-    "key_agent_token",
-    "key_valid_origin",
-    "pages_keyed_op_no_doc_no_fallthrough",
-    "pages_keyed_op_bad_doc_no_fallthrough",
+    "key_route_removed",
+    "pages_api_blocked",
     "pages_sw_script_blocked",
     "mcp_trailing_slash",
     "erga_address_and_doc_route",
@@ -195,7 +191,6 @@ let cachedBoundaryServer: Promise<{
 function getBoundaryFixture() {
   return (cachedBoundaryServer ??= (async () => {
     const s = server();
-    await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
     const [ada, bob] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });
@@ -222,15 +217,10 @@ function modelBoundary(c: BoundaryCase) {
       return { status: 405, allowPost: true };
     case "pages_post_new_same_origin":
       return { status: 302 };
-    case "key_missing_origin":
-    case "key_foreign_origin":
-    case "key_agent_token":
+    case "key_route_removed":
+      return { status: 404 };
+    case "pages_api_blocked":
       return { status: 403 };
-    case "key_valid_origin":
-      return { status: 200, hasKey: true };
-    case "pages_keyed_op_no_doc_no_fallthrough":
-    case "pages_keyed_op_bad_doc_no_fallthrough":
-      return { status: 401, okFalse: true };
     case "pages_sw_script_blocked":
       return { status: 403 };
     case "mcp_trailing_slash":
@@ -284,43 +274,18 @@ const realBoundaryTarget: OracleTarget<BoundaryCase> = {
         observe("res", { status: r.status });
         return;
       }
-      case "key_missing_origin": {
-        const r = await s.fetch(`/d/${docId}/api/key`, { method: "POST", headers: { Cookie: adaCookie } });
-        observe("res", { status: r.status });
-        return;
-      }
-      case "key_foreign_origin": {
-        const r = await s.fetch(`/d/${docId}/api/key`, {
-          method: "POST",
-          headers: { Cookie: adaCookie, Origin: "https://evil.example.org" },
-        });
-        observe("res", { status: r.status });
-        return;
-      }
-      case "key_agent_token": {
-        const r = await s.fetch(`/d/${docId}/api/key`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${adaTok}`, Origin: ROOT },
-        });
-        observe("res", { status: r.status });
-        return;
-      }
-      case "key_valid_origin": {
+      case "key_route_removed": {
         const r = await s.fetch(`/d/${docId}/api/key`, { method: "POST", headers: { Cookie: adaCookie, Origin: ROOT } });
-        const b = (await r.json().catch(() => ({}))) as { key?: string };
-        observe("res", { status: r.status, hasKey: typeof b.key === "string" && b.key.length > 0 });
+        observe("res", { status: r.status });
         return;
       }
-      case "pages_keyed_op_no_doc_no_fallthrough":
-      case "pages_keyed_op_bad_doc_no_fallthrough": {
-        const q = c.kind === "pages_keyed_op_no_doc_no_fallthrough" ? "key=anything" : "doc=zzzz9999&key=anything";
-        const r = await s.fetch(`${pageOrig}/api/tools/comments?${q}`, {
+      case "pages_api_blocked": {
+        const r = await s.fetch(`${pageOrig}/api/tools/comments?doc=${docId}&key=anything`, {
           method: "POST",
           headers: { ...signedOut(), Origin: pageOrig, "Content-Type": "application/json" },
           body: "{}",
         });
-        const b = (await r.json().catch(() => ({}))) as { ok?: boolean };
-        observe("res", { status: r.status, okFalse: b.ok === false });
+        observe("res", { status: r.status });
         return;
       }
       case "pages_sw_script_blocked": {
@@ -378,7 +343,7 @@ defineOracle({
   law: {
     id: "app-doc-boundaries",
     statement:
-      "Internal document host routes (/api/turn-done with or without trailing slash, /api/operations, /api/tools) are blocked 404, PAGES routes enforce allowed HTTP methods (405), POST /d/<id>/api/key requires same-origin Origin and non-agent session, pages-origin keyed comment calls never fall through to normal serverApi, /mcp/ matches /mcp, and forwardedAs strips spoofed auth headers.",
+      "Internal document host routes (/api/turn-done with or without trailing slash, /api/operations, /api/tools) are blocked 404, PAGES routes enforce allowed HTTP methods (405), deleted POST /d/<id>/api/key returns 404, pages-origin API calls are blocked 403, /mcp/ matches /mcp, and forwardedAs strips spoofed auth headers.",
     authority: "server/documents/routes.ts; server/app.ts; server/api.ts",
   },
   arbitrary: Arbitrary.schema(BoundaryCaseSchema),
@@ -395,12 +360,8 @@ defineOracle({
         "pages_get_documents",
         "pages_delete_new",
         "pages_post_new_same_origin",
-        "key_missing_origin",
-        "key_foreign_origin",
-        "key_agent_token",
-        "key_valid_origin",
-        "pages_keyed_op_no_doc_no_fallthrough",
-        "pages_keyed_op_bad_doc_no_fallthrough",
+        "key_route_removed",
+        "pages_api_blocked",
         "pages_sw_script_blocked",
         "mcp_trailing_slash",
         "erga_address_and_doc_route",
@@ -417,12 +378,8 @@ defineOracle({
     "pages_get_documents",
     "pages_delete_new",
     "pages_post_new_same_origin",
-    "key_missing_origin",
-    "key_foreign_origin",
-    "key_agent_token",
-    "key_valid_origin",
-    "pages_keyed_op_no_doc_no_fallthrough",
-    "pages_keyed_op_bad_doc_no_fallthrough",
+    "key_route_removed",
+    "pages_api_blocked",
     "pages_sw_script_blocked",
     "mcp_trailing_slash",
     "erga_address_and_doc_route",
@@ -440,9 +397,9 @@ defineOracle({
       corrupt: (t) => t.map((o) => ({ ...o, value: { status: 200, okFalse: false } })),
     },
     {
-      name: "catches-key-missing-origin-allowed",
+      name: "catches-pages-api-allowed",
       law: "app-doc-boundaries",
-      history: "key_missing_origin",
+      history: "pages_api_blocked",
       corrupt: (t) => t.map((o) => ({ ...o, value: { status: 200 } })),
     },
   ],

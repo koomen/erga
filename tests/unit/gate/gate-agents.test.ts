@@ -585,13 +585,14 @@ describe("what Erga asks of the gate", () => {
     expect(await after(q, sso, port, `token grant9 ${now + 60}`)).toBeNull();
   });
 
-  test("sign-out ends the shell cookie and the member cookie's shell copy; same site, the domain's one", async () => {
+  test("sign-out ends the shell cookie and state cookie and sets the sign-out mark (zero frame/member cookies)", async () => {
     const q = req("https://erga.example.com/auth/logout", { method: "POST" });
     const far = set((await after(q, sso, port, "out"))!.cookies);
     expect(far["__Host-erga"].attrs).toEqual(["Path=/", "Max-Age=0", "HttpOnly", "Secure", "SameSite=Lax"]);
-    expect(far["__Host-vouch"].attrs).toEqual(["Path=/", "Max-Age=0", "HttpOnly", "Secure", "SameSite=None", "Partitioned"]);
+    expect(far["__Host-vouch"]).toBeUndefined();
     const same = set((await after(q, near, port, "out"))!.cookies);
-    expect(same.member.attrs).toEqual(["Path=/", "Max-Age=0", "HttpOnly", "Domain=erga.example.com", "Secure", "SameSite=Lax"]);
+    expect(same["__Host-erga"].attrs).toEqual(["Path=/", "Max-Age=0", "HttpOnly", "Secure", "SameSite=Lax"]);
+    expect(same.member).toBeUndefined();
     // Nothing on a content host, whatever a document's answer says.
     expect(await after(req("https://abc-ada.pages.example.net/t/x/"), sso, port, "out")).toBeNull();
   });

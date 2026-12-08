@@ -21,7 +21,7 @@ import { call, json, platform as currentPlatform, text, webRequest, type Route }
 import { routeFor, type RouteRow } from "../contracts/http/routes.ts";
 import { allTools, jsonSchemaOf, runTool, toolsFor, type Tool } from "../agents/tools";
 import { addFile, type Caller, cleanFilePath, guideFor, OperationError } from "./operations/index.ts";
-import { isPagesSite, keyedOp } from "./documents/index.ts";
+import { isPagesSite } from "./documents/index.ts";
 import { KINDS, type ToolContent } from "../contracts/tools/index.ts";
 import { actingAdmin, agentModeOf, authOps, type Grant, pastedTokensOn, removeUser } from "./identity/index.ts";
 import { NotAllowed, NotFound } from "./directory/index.ts";
@@ -135,10 +135,7 @@ export const serverApi: Route = Effect.gen(function* () {
       : origin;
   // An agent token's caller (MCP is for tokens only).
   const ctx: ToolContext | null = agent && callerOf(platform, agent, toolOrigin);
-  // A comment op from a document's page, with its edit key: before the session, which the pages origin has none of.
-  const keyed = yield* call(() => keyedOp(platform, url));
-  if (keyed) return yield* fromPage(keyed, path, platform, origin);
-  // Pages origins never fall through to normal session/Bearer API routes when the edit key names no valid document.
+  // Pages origins never reach server API routes.
   if (typeof platform.pagesDomain == "function" && isPagesSite(url, platform)) return failure("Sign in first.", 401);
   // (/mcp's function answers every method itself.)
   const method = path == "/mcp" ? "POST" : request.method == "HEAD" ? "GET" : request.method;
@@ -213,35 +210,6 @@ const uploadRoute = ({ request, origin, ctx }: Asked): Route => {
     )
   );
 };
-
-/**
- * POST /api/tools/comment or /api/tools/comments, ?doc=<id>&key=<edit key>, on the document's pages origin: the page's
- * editor there, which has no cookie (page-runtime/room/comments.ts). As the person the key names, on the key's document only, and only from
- * that document's page; the operation decides what they may do, as for any caller.
- */
-const fromPage = Effect.fnUntraced(function* (
-  keyed: NonNullable<Awaited<ReturnType<typeof keyedOp>>>,
-  path: string,
-  platform: Platform,
-  origin: string
-) {
-  const request = yield* webRequest;
-  // On the document's own origin, from its own page: a document's page calls no other origin (so no CORS here).
-  if (new URL(request.url).origin != keyed.origin || request.headers.get("origin") != keyed.origin)
-    return failure("Only this document's own page may do this.", 403);
-  if (request.method != "POST") return json({ ok: false, error: "POST it." }, 405);
-  if (!keyed.person || !keyed.who) return json({ ok: false, error: "This key has expired: reload the page." }, 403);
-  const args = yield* body(Schema.Record(Schema.String, Schema.Unknown));
-  const caller: Caller = { dir: platform.directory, who: keyed.who, name: keyed.person.name, origin, platform, fromPage: true };
-  return yield* runNamed(
-    path.slice("/api/tools/".length),
-    { ...(args._tag == "Some" ? args.value : {}), document: keyed.doc.id },
-    caller
-  ).pipe(
-    Effect.map((result) => json({ ok: true, result })),
-    Effect.catchTag("OperationError", (e) => Effect.succeed(json({ ok: false, error: e.message }, e.status)))
-  );
-});
 
 /** The upload's fields that aren't files, in a multipart body. */
 const FIELDS = ["title", "slug", "index", "document"];

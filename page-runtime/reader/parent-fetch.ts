@@ -1,4 +1,4 @@
-// Parent-fetch frame port recovery (parent_fetch_frames): answers service-worker port asks when the browser stopped the
+// Parent-fetch frame port recovery: answers service-worker port asks when the browser stopped the service worker mid-session.
 // SW or deployed a new SW version (controllerchange), registers this client's own port proactively for multi-tab
 // isolation, and hands incoming MessagePorts from the shell to the active pages-origin service worker.
 

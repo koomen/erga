@@ -284,7 +284,7 @@ export function ergaDev(opts: DevOptions): Plugin {
       const port = (server.httpServer!.address() as AddressInfo).port;
       alsoOnV6(server.httpServer as import("node:http").Server, port);
       base = `http://127.0.0.1:${port}`;
-      shown = `http://${process.env.ERGA_PAGES_HOST == "localhost" ? "127.0.0.1" : "localhost"}:${port}`;
+      shown = `http://localhost:${port}`;
       migrated = (async () => {
         await workerReady(base);
         // The directory's tables, in the local D1, before anything is linked into it.

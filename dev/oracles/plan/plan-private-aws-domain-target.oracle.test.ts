@@ -444,7 +444,6 @@ function suffixDomains(kind: DomainRule["suffixKind"]): { app: string; base: str
 defineOracle<DomainRule, DomainRule, DomainRuleObs>({
   id: "plan.phase3.domain.rejects-same-registrable-domain-everywhere",
   owns: ["deploy/own/plan.ts"],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE3.DOMAIN_SEPARATE_REGISTRABLE",
     statement:

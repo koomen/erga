@@ -15,11 +15,11 @@ export interface Setup {
   open: boolean;
   /** Who signs people in. "oidc": the gate, with an identity provider. "access": Cloudflare Access, in front of the gate. */
   idp: "oidc" | "access";
-  /** Where documents are served. "same": under Erga's own domain. "cross": on another site, which needs the hand-off. */
+  /** Where documents are served. "same": under Erga's own domain. "cross": on another site. */
   site: "same" | "cross";
 }
 
-export type Host = "shell" | "content" | "accept" | "custom" | "other";
+export type Host = "shell" | "content" | "custom" | "other";
 
 /** The paths, by kind. `ROUTES` gives the paths of each. */
 export type Route =
@@ -35,9 +35,6 @@ export type Route =
   | "app"
   | "sign-in"
   | "callback"
-  | "vouch"
-  | "accept"
-  | "sign-out"
   | "edge";
 
 export const ROUTES: Record<Route, readonly string[]> = {
@@ -67,9 +64,6 @@ export const ROUTES: Record<Route, readonly string[]> = {
   app: ["/documents", "/api/tools/x", "/mcp", "/", "/.well-known/oauth-x"],
   "sign-in": ["/_edge/sign-in"],
   callback: ["/_edge/callback"],
-  vouch: ["/_edge/vouch"],
-  accept: ["/_edge/accept"],
-  "sign-out": ["/_edge/sign-out"],
   /** Any other path of the gate's own. */
   edge: ["/_edge/x", "/_edge/"],
 };
@@ -87,14 +81,10 @@ export interface Carry {
    */
   access: "none" | "good" | "agent" | "bad";
   /**
-   * An admin removed the person: the deny list has them. The person is the one that the request's proof names, and
-   * also the one whose sign-in made the member cookie, the ticket or the grant that the request carries.
+   * An admin removed the person: the deny list has them. The person is the one that the request's proof names, or
+   * whose grant the request carries.
    */
   denied: boolean;
-  /** A member cookie that opens, of the cookie that this host reads (the shell's own copy, or the documents'). */
-  member: boolean;
-  /** The hand-off's cookie on the documents' domain: none, a nonce, or the mark that the hand-off just ended. */
-  nonce: "none" | "nonce" | "mark";
   /** The sign-in's state cookie: none, one that opens, or one that does not (ended, forged). */
   signin: "none" | "good" | "bad";
 }
@@ -122,12 +112,9 @@ export interface Asked {
    *   sign-in    good: the name of a provider of this deployment (or none, where there is one). bad: any other.
    *   callback   good: a `state` (the state cookie's, where there is one) and a `code`. error: such a `state`, and the
    *              provider's `error` or no `code`. mismatch: a `state` that is not the cookie's. none: no `state`.
-   *   vouch      good: `back` is a document's address and `n` is a hash. bad: any other.
-   *   accept     good: a ticket that opens, for this browser's nonce, and `back` is a document's address. other: such a
-   *              ticket for another nonce than this browser holds. bad: any other.
    *   authorize  good: response_type=code, a client, a redirect it may use, an S256 challenge. bad: any other.
    */
-  query: "none" | "good" | "bad" | "error" | "mismatch" | "other";
+  query: "none" | "good" | "bad" | "error" | "mismatch";
   /**
    * The body of a POST to the token endpoint or the registration. Else "none".
    *
@@ -181,9 +168,9 @@ export type After = Setup & {
 export type Situation = Request | Signed | After;
 
 /** A cookie's name in a row. */
-export type Cookie = "shell" | "member" | "sign-in" | "out" | "nonce" | "mark";
+export type Cookie = "shell" | "sign-in" | "out";
 /** A signed value that an answer sends in its body or in the next address. */
-export type Sent = "ticket" | "code" | "token" | "refresh";
+export type Sent = "code" | "token" | "refresh";
 
 /** A row's `to` and `do` together: all that a row says of an answer, in the shared words. */
 export interface Gives {
@@ -194,12 +181,11 @@ export interface Gives {
   /** The platform does it and asks again: reads the body, trades the code, or confirms a refresh grant with Erga. */
   ask?: "body" | "exchange" | "refresh";
   /**
-   * Where the client goes next (a 302, or a hand-off's page). idp: the provider. sign-in: the gate's sign-in or the
-   * chooser, to come back. return: where the sign-in started. home: the start page. vouch, accept: the hand-off's
-   * steps. back: the document. client: the agent's redirect. ended: the page where a sign-out ends. out: the
-   * provider's own sign-out (Access's, or an issuer's end_session_endpoint).
+   * Where the client goes next (a 302). idp: the provider. sign-in: the gate's sign-in or the chooser, to come back.
+   * return: where the sign-in started. home: the start page. client: the agent's redirect. ended: the page where a
+   * sign-out ends. out: the provider's own sign-out (Access's, or an issuer's end_session_endpoint).
    */
-  goes?: "idp" | "sign-in" | "return" | "home" | "vouch" | "accept" | "back" | "client" | "ended" | "out";
+  goes?: "idp" | "sign-in" | "return" | "home" | "client" | "ended" | "out";
   sets?: Cookie[];
   ends?: Cookie[];
   sends?: Sent[];
@@ -207,8 +193,8 @@ export interface Gives {
   says?: string;
 }
 
-const COOKIES: Cookie[] = ["shell", "member", "sign-in", "out", "nonce", "mark"];
-const SENT: Sent[] = ["ticket", "code", "token", "refresh"];
+const COOKIES: Cookie[] = ["shell", "sign-in", "out"];
+const SENT: Sent[] = ["code", "token", "refresh"];
 const inOrder = <T>(order: T[], list: T[] | undefined) => order.filter((x) => (list ?? []).includes(x));
 
 /** The decision alone: who goes on, or how the gate answers. Two tables that differ here disagree on what should happen. */

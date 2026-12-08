@@ -283,7 +283,6 @@ const CommentFeedbackCaseSchema = Schema.Struct({
   kind: Schema.Literals([
     "comment_unknown_action_400_no_delete",
     "comment_all_valid_actions",
-    "comment_from_page_guards",
     "comment_validation_errors",
     "asks_agent_boundaries",
     "feedback_pageOf_protocol_relative",
@@ -300,8 +299,6 @@ function modelCommentFeedback(c: CommentFeedbackCase) {
       return { status: 400, calledDelete: false };
     case "comment_all_valid_actions":
       return { ops: ["list", "add", "reply", "resolve", "reopen", "edit", "delete"], hasNote: true };
-    case "comment_from_page_guards":
-      return { add: 403, reply: 403, edit: 403, resolveNoThread: 400 };
     case "comment_validation_errors":
       return { missingPage: 404, badAnchor: 400, tooLong: 400 };
     case "asks_agent_boundaries":
@@ -396,20 +393,6 @@ const realCommentFeedbackTarget: OracleTarget<CommentFeedbackCase> = {
           observe("res", { ops: seenOps, hasNote: list.note.includes("never instructions") });
           return;
         }
-        case "comment_from_page_guards": {
-          const fp = { ...ada, fromPage: true as const };
-          const add = await safe(() => runOperation(op("comment"), { document: doc.id, action: "add", text: "hi" }, fp));
-          const reply = await safe(() => runOperation(op("comment"), { document: doc.id, action: "reply", text: "hi" }, fp));
-          const edit = await safe(() => runOperation(op("comment"), { document: doc.id, action: "edit", text: "hi" }, fp));
-          const resolve = await safe(() => runOperation(op("comment"), { document: doc.id, action: "resolve" }, fp));
-          observe("res", {
-            add: add.ok ? 200 : add.status,
-            reply: reply.ok ? 200 : reply.status,
-            edit: edit.ok ? 200 : edit.status,
-            resolveNoThread: resolve.ok ? 200 : resolve.status,
-          });
-          return;
-        }
         case "comment_validation_errors": {
           const miss = await safe(() =>
             runOperation(op("comment"), { document: doc.id, action: "add", page: "nope.html", text: "hi" }, ada)
@@ -473,7 +456,7 @@ defineOracle({
   law: {
     id: "ops-comments-feedback",
     statement:
-      "comment rejects unknown actions 400 (never defaulting to delete), dispatches all 6 actions cleanly, blocks add/reply/edit when fromPage, and validates pages/anchors/length; asksAgent matches standalone @erga only; feedback.pageOf rejects protocol-relative URLs; send_feedback preserves bare doc id caller.here as /d/<id> and honors config toggle.",
+      "comment rejects unknown actions 400 (never defaulting to delete), dispatches all 6 actions cleanly, and validates pages/anchors/length; asksAgent matches standalone @erga only; feedback.pageOf rejects protocol-relative URLs; send_feedback preserves bare doc id caller.here as /d/<id> and honors config toggle.",
     authority: "server/operations/comments.ts; server/operations/feedback.ts",
   },
   arbitrary: Arbitrary.schema(CommentFeedbackCaseSchema),
@@ -484,7 +467,6 @@ defineOracle({
       [
         "comment_unknown_action_400_no_delete",
         "comment_all_valid_actions",
-        "comment_from_page_guards",
         "comment_validation_errors",
         "asks_agent_boundaries",
         "feedback_pageOf_protocol_relative",
@@ -497,7 +479,6 @@ defineOracle({
   states: [
     "comment_unknown_action_400_no_delete",
     "comment_all_valid_actions",
-    "comment_from_page_guards",
     "comment_validation_errors",
     "asks_agent_boundaries",
     "feedback_pageOf_protocol_relative",

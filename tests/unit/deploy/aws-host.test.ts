@@ -112,13 +112,15 @@ test("on AWS the entry comes from the stack's outputs, and the pages need a doma
   expect(entry.vars).toMatchObject({ GITHUB_CLIENT_ID: "Iv1.ada" });
   // The CLI's default profile is no profile of the entry.
   expect("profile" in awsEntry({ ...aws, profile: "default" }, "1", {}, undefined)).toBe(false);
-  // CloudFront in front: the pages take a whole zone that is not the app's. With the organization's sign-in: a name under it too.
+  // Every deployment requires a separate registrable domain for documents' pages (child, sibling, parent, and shared rejected).
   const zones = ["example.com", "example-pages.com"];
   expect(pagesProblem({ ...aws, pages: "example-pages.com" }, zones)).toBeNull();
   expect(pagesProblem({ ...aws, pages: "pages.erga.example.com" }, zones)).toContain("whole zone");
-  expect(pagesProblem({ ...aws, pages: "example.com" }, zones)).toContain("another domain than the app's");
-  expect(pagesProblem({ ...aws, signIn: "sso" }, zones)).toBeNull();
-  expect(pagesProblem({ ...aws, signIn: "sso", pages: "example.com" }, zones)).toContain("name of their own");
+  expect(pagesProblem({ ...aws, pages: "example.com" }, zones)).toContain("separate registrable domain");
+  expect(pagesProblem({ ...aws, signIn: "sso", pages: "example-pages.com" }, zones)).toBeNull();
+  expect(pagesProblem({ ...aws, signIn: "sso", pages: "aws.example-pages.com" }, zones)).toBeNull();
+  expect(pagesProblem({ ...aws, signIn: "sso", pages: "pages.erga.example.com" }, zones)).toContain("separate registrable domain");
+  expect(pagesProblem({ ...aws, signIn: "sso", pages: "example.com" }, zones)).toContain("separate registrable domain");
   expect(pagesProblem({ ...aws, signIn: "sso", pages: "pages.other.org" }, zones)).toContain("Route 53");
 });
 
@@ -501,6 +503,7 @@ const viaGate = {
   ...aws,
   host: "erga.example.com",
   region: "us-west-2",
+  pages: "example-pages.com",
   signIn: "sso" as const,
   issuer: "https://idp.example.com/pool",
   client: "client-1",
@@ -512,7 +515,7 @@ test("the organization's sign-in on AWS: the entry says where the gate's key is,
   const entry = awsEntry(viaGate, "123456789012", { AppHost: "erga.example.com", GateKey: secret }, undefined);
   expect(entry.aws.gate).toBe(secret);
   expect(entry.vars.GITHUB_CLIENT_ID).toBe("");
-  expect(entry.aws.pages).toEqual({ kind: "domain", domain: "pages.erga.example.com" });
+  expect(entry.aws.pages).toEqual({ kind: "domain", domain: "example-pages.com" });
   // With no gate in front, the entry names no key.
   expect("gate" in awsEntry(aws, "1", { AppHost: "erga.example.com" }, undefined).aws).toBe(false);
   const sql = firstSql(viaGate);

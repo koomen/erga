@@ -510,7 +510,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         const agentCaller: Proven = { kind: "agent", p: "google", sub: "sub-alice", g: "grantA123" };
         const agentAfter = await after(authReq, cfg, port, plan.mintVerb, agentCaller);
         const agentCannotMintInAfter = agentAfter === null;
-        const memberOnlyAfter = await after(authReq, cfg, port, plan.mintVerb, { kind: "person", p: "google", sub: "sub-alice" });
+        const memberOnlyAfter = await after(authReq, cfg, port, plan.mintVerb, { kind: "none" });
         const memberOnlyCannotMintInAfter = memberOnlyAfter === null;
 
         // 8. CSRF refusal on mutating requests in pass() AND after()
@@ -562,8 +562,9 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         const removedPrincipalCleared =
           gonePass.do === "respond" &&
           gonePass.status === 401 &&
-          gonePass.cookies.some((c) => c.startsWith("__Host-erga=;") && c.includes("Max-Age=0")) &&
-          gonePass.cookies.some((c) => c.includes("Max-Age=0") && c.includes("vouch")) &&
+          gonePass.cookies.length === 1 &&
+          gonePass.cookies[0]!.startsWith("__Host-erga=;") &&
+          gonePass.cookies[0]!.includes("Max-Age=0") &&
           goneAfter === null;
 
         observe("checks", {

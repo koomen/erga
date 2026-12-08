@@ -20,16 +20,13 @@ const App = Schema.Union([
     hostname: Schema.String,
   }),
 ]);
-/** Where documents' pages run: the shared workers.dev host, or a domain of their own (Target's pages). */
-const Pages = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("shared") }),
-  Schema.Struct({
-    kind: Schema.Literal("zone"),
-    zoneId: Schema.optionalKey(Schema.String),
-    zoneName: Schema.String,
-    domain: Schema.optionalKey(Schema.String),
-  }),
-]);
+/** Where documents' pages run: one origin per document under a separate registrable domain (Target's pages). */
+const Pages = Schema.Struct({
+  kind: Schema.Literal("zone"),
+  zoneId: Schema.optionalKey(Schema.String),
+  zoneName: Schema.String,
+  domain: Schema.optionalKey(Schema.String),
+});
 
 /**
  * Where a deploy finds an instance on Cloudflare: the pipeline's own names for it, and the Worker's plain settings as
@@ -71,11 +68,8 @@ export const AwsFacts = Schema.Struct({
         service: Schema.optionalKey(Schema.String),
       })
     ),
-    /** Documents' pages: one shared CloudFront name, or an origin each under a domain. */
-    pages: Schema.Union([
-      Schema.Struct({ kind: Schema.Literal("shared"), host: Schema.String }),
-      Schema.Struct({ kind: Schema.Literal("domain"), domain: Schema.String }),
-    ]),
+    /** Documents' pages: one origin per document under a separate registrable domain. */
+    pages: Schema.Struct({ kind: Schema.Literal("domain"), domain: Schema.String }),
   }),
   vars: Schema.Record(Schema.String, Schema.String),
 });

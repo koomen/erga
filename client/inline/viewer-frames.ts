@@ -35,10 +35,9 @@ interface ActiveStream {
 const toBuf = (b: Uint8Array): ArrayBuffer =>
   b.byteOffset == 0 && b.byteLength == b.buffer.byteLength && b.buffer instanceof ArrayBuffer ? b.buffer : b.slice().buffer;
 
-export default function viewerFrames(pages: string, handOff = false): void {
+export default function viewerFrames(pages: string): void {
   const frame = () => document.getElementById("frame") as HTMLIFrameElement | null;
   const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]')?.content ?? "";
-  const parentFetch = meta("erga-parent-fetch") == "1";
   const docId = meta("erga-doc");
   const userParam = new URLSearchParams(location.search).get("user");
   const userQuery = userParam ? "?user=" + encodeURIComponent(userParam) : "";
@@ -239,13 +238,11 @@ export default function viewerFrames(pages: string, handOff = false): void {
       map?.delete(id);
     }
   }
-  if (parentFetch) {
-    addEventListener("pagehide", () => {
-      for (const p of [...pfPorts]) closePort(p, true);
-    });
-  }
-  // Frames that have already spoken from `pages` (their page is up there: never postMessage to about:blank, a gate
-  // hand-off step on another origin, or an error page).
+  addEventListener("pagehide", () => {
+    for (const p of [...pfPorts]) closePort(p, true);
+  });
+  // Frames that have already spoken from `pages` (their page is up there: never postMessage to about:blank or an error
+  // page).
   // Trap: keep a WeakSet, never a single `up` frame. On a reload swap the new frame sends `erga-nav` before
   // `erga-hello`; a single variable is overwritten on `erga-nav`, so `erga-hello` no longer sees that `old` had
   // spoken and skips `erga-leave`, losing keys typed while the page loads again.
@@ -274,7 +271,7 @@ export default function viewerFrames(pages: string, handOff = false): void {
   const watchLoad = (el: HTMLIFrameElement) => {
     el.addEventListener("load", () => {
       if (el != frame()) return;
-      // Same-origin load (initial about:blank, or a gate /_edge/vouch hop): cancel any pending retry wait.
+      // Same-origin load (initial about:blank): cancel any pending retry wait.
       if (sameOrigin(el)) {
         clearRetry();
         return;
@@ -296,13 +293,12 @@ export default function viewerFrames(pages: string, handOff = false): void {
     if (!cur || swap.at != "failed") return;
     cur.style.opacity = "0";
     clearFailed();
-    const note = Object.assign(document.createElement("div"), { className: "erga-refused erga-frame-failed" });
+    const note = Object.assign(document.createElement("div"), { className: "erga-frame-failed" });
     note.setAttribute("role", "alert");
     const again = Object.assign(document.createElement("button"), { type: "button", textContent: "Try again" });
     again.addEventListener("click", () => {
       clearFailed();
-      if (bootedAt && lastUrl.includes("erga-pass=") && Date.now() - bootedAt > 45_000) location.reload();
-      else act({ type: "again" });
+      act({ type: "again" });
     });
     note.append(
       Object.assign(document.createElement("p"), {
@@ -330,7 +326,7 @@ export default function viewerFrames(pages: string, handOff = false): void {
       else w.postMessage(m, pages);
       return true;
     },
-    ...(parentFetch ? { pfFetched } : {}),
+    pfFetched,
     // The address of the page the frame shows: the document's files (meta erga-pages) and the page (meta erga-page,
     // which client/viewer/nav.ts moves as a link in the frame goes to another page).
     src: () => meta("erga-pages") + meta("erga-page").split("/").map(encodeURIComponent).join("/"),
@@ -343,7 +339,6 @@ export default function viewerFrames(pages: string, handOff = false): void {
       const f = frame();
       if (!f) return;
       lastUrl = url;
-      bootedAt = Date.now();
       clearFailed();
       act({ type: "boot" });
       watchLoad(f);
@@ -363,8 +358,7 @@ export default function viewerFrames(pages: string, handOff = false): void {
     old: HTMLIFrameElement | null = null,
     oldCss = "",
     key = "",
-    lastUrl = "",
-    bootedAt = 0;
+    lastUrl = "";
   function act(e: SwapEvent, url = lastUrl) {
     const next = step(swap, e);
     if (next.state != swap) clearRetry();
@@ -384,10 +378,7 @@ export default function viewerFrames(pages: string, handOff = false): void {
       } else if (effect == "backoff") {
         clearRetry();
         const n = swap.n;
-        const base = RETRY_MS[Math.min(swap.tries, RETRY_MS.length - 1)];
-        // Cross-site gate hand-off hops (<doc> -> /_edge/vouch -> /_edge/accept -> <doc>) are script-free meta-refresh
-        // pages that fire silent `load` events. Give slow cold hops 6 s so we never abort an in-flight hand-off mid-hop.
-        const delay = handOff && !old ? Math.max(base, 6000) : base;
+        const delay = RETRY_MS[Math.min(swap.tries, RETRY_MS.length - 1)];
         retryTimer = setTimeout(() => {
           retryTimer = undefined;
           act({ type: "retry", n });
@@ -404,14 +395,7 @@ export default function viewerFrames(pages: string, handOff = false): void {
           if (spoke.has(keep) && !sameOrigin(keep)) keep.contentWindow?.postMessage({ type: "erga-reload-stop" }, pages);
         }
       } else if (effect == "fail") {
-        // On a cross-site gate (handOff), WebKit's script-free "unsupported browser" 400 page also loads silently.
-        // Probe the URL (no-cors): a real connection failure rejects; a server HTTP answer resolves so the frame stays visible.
-        if (handOff && typeof fetch == "function") {
-          void fetch(lastUrl, { mode: "no-cors", cache: "no-store" }).then(() => {
-            const cur = frame();
-            if (cur && swap.at == "failed") cur.style.opacity = "";
-          }, showFailed);
-        } else showFailed();
+        showFailed();
       } else if (effect == "mount") {
         // The frame that shows stays where it is on the screen, without its id: the styles and the scripts have the new
         // one, in the same place under it, unseen (a page with no background would show through).
@@ -473,7 +457,7 @@ export default function viewerFrames(pages: string, handOff = false): void {
     });
   });
   addEventListener("message", (e) => {
-    if (parentFetch && e.origin == pages && e.source && typeof e.data?.type == "string" && e.data.type.startsWith("erga-pf-")) {
+    if (e.origin == pages && e.source && typeof e.data?.type == "string" && e.data.type.startsWith("erga-pf-")) {
       const cur = frame();
       const fromCur = !!cur && e.source == cur.contentWindow;
       const fromOld = !!old && e.source == old.contentWindow;
@@ -550,8 +534,7 @@ export default function viewerFrames(pages: string, handOff = false): void {
       // (From now on the viewer's wait for its view runs: the old page, with its editor, stayed for as long as the load took.)
       act({ type: "up", n: swap.n });
     } else if (e.data?.type == "erga-placed" && e.data.keep === key) act({ type: "placed", n: swap.n });
-    else if (e.data?.type == "erga-missing" || e.data?.type == "erga-unavailable" || (e.data?.type == "erga-refused" && !old))
-      act({ type: "settled", n: swap.n });
+    else if (e.data?.type == "erga-missing" || e.data?.type == "erga-unavailable") act({ type: "settled", n: swap.n });
   });
   window.ergaEditAddress = () => /[?&]edit(=|&|$)/.test(location.search);
   window.ergaWithEdit = (path, on) => {

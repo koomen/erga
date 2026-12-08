@@ -2,7 +2,7 @@
 // Chat-Native ACP Agent Bridge demo. Guarded on every commit by tests/unit/dev/demos.test.ts
 // and `bun run verify-demo dev/demos/chat-native-bridge.spec.ts`.
 
-import { type DemoStep, defineDemo } from "./demo-spec.ts";
+import { defineDemo } from "./demo-spec.ts";
 
 export default defineDemo({
   id: "chat-native-bridge",
@@ -162,8 +162,8 @@ export default defineDemo({
         },
         {
           kind: "state",
-          label: "Browser completes sign-in and receives shell + member cookies",
-          effects: { gain: ["sshell0", "sshell2", "sframe0", "sframe1", "sshell1", "sframe2"] },
+          label: "Browser completes sign-in and receives shell cookie",
+          effects: { gain: ["sshell0", "sshell2", "sshell1"] },
         },
         {
           kind: "hop",
@@ -179,31 +179,21 @@ export default defineDemo({
           label: "GET /documents (authenticated person)",
           gateExpect: { do: "forward", caller: "person" },
         },
-        // (Where anyone may come in, the gate reads no member cookie at a document's host: the request is nobody's.
-        // Where only members come in, it is the person's whom the member cookie names.)
-        ...(["none", "person"] as const).map(
-          (caller): DemoStep => ({
-            kind: "branch",
-            when: (c) => (c.mode == "oauth") == (caller == "none"),
-            steps: [
-              {
-                kind: "hop",
-                wire: "frame",
-                from: "sframe",
-                to: "worker",
-                via: "edge",
-                proto: "http",
-                method: "GET",
-                path: "/t/:pass/",
-                host: "content",
-                secFetchDest: "iframe",
-                requires: { holds: ["sframe0", "sframe1"] },
-                label: "GET <id>.<content>/t/<pass>/ (with member cookie)",
-                gateExpect: { do: "forward", caller },
-              },
-            ],
-          })
-        ),
+        // Document hosts hold zero credentials: every content-host request forwards as nobody (public loader only).
+        {
+          kind: "hop",
+          wire: "frame",
+          from: "sframe",
+          to: "worker",
+          via: "edge",
+          proto: "http",
+          method: "GET",
+          path: "/:owner/:slug/",
+          host: "content",
+          secFetchDest: "iframe",
+          label: "GET <id>.<content>/<owner>/<slug>/ (public loader, zero cookies)",
+          gateExpect: { do: "forward", caller: "none" },
+        },
       ],
     },
 

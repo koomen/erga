@@ -281,7 +281,7 @@ async function withViewerFrames(
   if (opts.fetchImpl) g.fetch = opts.fetchImpl;
 
   try {
-    viewerFrames(pages, opts.handOff ?? false);
+    viewerFrames(pages);
     await body({
       frames,
       alerts,
@@ -421,9 +421,9 @@ test("viewerFrames recovers initial boot from transient ERR_CONNECTION_CLOSED an
   });
 });
 
-test("viewerFrames settles Erga's own missing/unavailable pages cleanly and leaves gate hand-off unsupported page visible", async () => {
+test("viewerFrames settles Erga's own missing/unavailable pages cleanly without retrying", async () => {
   const PAGES = "https://doc1-ada.pages.example.net";
-  // 1. Intentional Erga 404 (erga-missing) shows immediately without retrying.
+  // Intentional Erga 404 (erga-missing) shows immediately without retrying.
   await withViewerFrames(PAGES, ({ frames, alerts, emit }) => {
     window.ergaFrames.boot(`${PAGES}/t/tok/missing.html`);
     emit(frames[0], { type: "erga-missing" });
@@ -431,27 +431,4 @@ test("viewerFrames settles Erga's own missing/unavailable pages cleanly and leav
     expect(alerts).toHaveLength(0);
     expect(frames[0].style.opacity).toBe("");
   });
-
-  // 2. On a gate handOff server, silent hop loads wait >= 6000 ms before retrying (so slow /_edge/vouch hops are not
-  // aborted mid-flight), and if the URL answers HTTP (e.g. WebKit unsupported 400), leave frame visible.
-  let probeResolved: Promise<Response> | null = null;
-  await withViewerFrames(
-    PAGES,
-    async ({ frames, alerts, timers, runTimers }) => {
-      window.ergaFrames.boot(`${PAGES}/t/tok/index.html?erga-pass=abc`);
-      for (let i = 0; i <= MAX_RETRIES; i++) {
-        frames[0].fireLoad();
-        expect(timers.at(-1)?.ms).toBeGreaterThanOrEqual(6000);
-        runTimers();
-      }
-      await probeResolved;
-      await Promise.resolve();
-      expect(alerts).toHaveLength(0);
-      expect(frames[0].style.opacity).toBe("");
-    },
-    {
-      handOff: true,
-      fetchImpl: (() => (probeResolved = Promise.resolve(new Response(null, { status: 200 })))) as unknown as typeof fetch,
-    }
-  );
 });

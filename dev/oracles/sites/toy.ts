@@ -1,13 +1,11 @@
 // Pure executable toy models for Published Sites, Pages-Origin Isolation, News Hub & Directory (`dev/oracles/sites/`).
 // Zero production runtime imports (`import type` only). Encodes the intended security and behavioral laws
-// checked lockstep against `server/documents/{edit-key,pages-origin}`, `server/sites/{llm-token,publishing,serve}`,
+// checked lockstep against `server/documents/pages-origin.ts`, `server/sites/{llm-token,publishing,serve}`,
 // `server/news/hub.ts`, and `server/directory/{api-keys,deploys,feedback}.ts`.
 
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { FeedbackContext } from "../../../shared/feedback-context.ts";
 import type { AutoDeployMode, CredentialName, FeedbackStatus } from "../../../server/directory/index.ts";
-import type { KeyPerson } from "../../../server/documents/edit-key.ts";
-import type { PagesClaims } from "../../../server/documents/pages-origin.ts";
 import type { Said } from "../../../server/news/hub.ts";
 import type { Refusal, SiteStatus } from "../../../server/sites/state.ts";
 
@@ -28,7 +26,7 @@ function toySafeEq(a: string, b: string): boolean {
   return ba.length === bb.length && timingSafeEqual(ba, bb);
 }
 
-function toySeal(secret: string, purpose: string, value: unknown, until: number): string {
+export function toySeal(secret: string, purpose: string, value: unknown, until: number): string {
   const claims = b64u(JSON.stringify({ v: value, e: until }));
   return `${claims}.${toyMac(secret, purpose, claims)}`;
 }
@@ -49,124 +47,22 @@ function toyOpen(secret: string, purpose: string, token: string | null | undefin
 }
 
 // ============================================================================
-// 1. Edit Key Toy Model (`server/documents/edit-key.ts`)
-// ============================================================================
-
-export const TOY_KEY_SECONDS = 15 * 60;
-
-export function toyEditKey(secret: string, owner: string, id: string, person: KeyPerson, now: number): { key: string; expires: number } {
-  const until = Math.floor(now / 1000) + TOY_KEY_SECONDS;
-  const payload = {
-    d: `${owner.toLowerCase()}/${id}`,
-    l: person.login.toLowerCase(),
-    n: person.name,
-    ...(person.avatar ? { a: person.avatar } : {}),
-    ...(person.admin ? { m: 1 } : {}),
-    ...(person.via ? { v: person.via } : {}),
-  };
-  return { key: toySeal(secret, "edit-key", payload, until), expires: until * 1000 };
-}
-
-export function toyReadEditKey(secret: string, key: string, owner: string, id: string, now: number): KeyPerson | null {
-  const v = toyOpen(secret, "edit-key", key, now) as Record<string, unknown> | null;
-  if (!v || typeof v !== "object") return null;
-  if (v.d !== `${owner.toLowerCase()}/${id}` || typeof v.l !== "string" || typeof v.n !== "string") return null;
-  if (v.a !== undefined && typeof v.a !== "string") return null;
-  if (v.m !== undefined && v.m !== 1) return null;
-  if (v.v !== undefined && typeof v.v !== "string") return null;
-  return {
-    login: v.l,
-    name: v.n,
-    ...(v.a !== undefined ? { avatar: v.a } : {}),
-    ...(v.m === 1 ? { admin: true } : {}),
-    ...(v.v !== undefined ? { via: v.v } : {}),
-  };
-}
-
-export function toyKeyWho(person: KeyPerson, id: string) {
-  return {
-    login: person.login,
-    ...(person.admin ? { admin: true } : {}),
-    onlyDoc: id,
-    ...(person.via ? { via: person.via } : {}),
-  };
-}
-
-// ============================================================================
-// 2. Pages-Origin Isolation & Pass Tokens Toy Model (`server/documents/pages-origin.ts`)
+// 1. Pages-Origin Isolation Toy Model (`server/documents/pages-origin.ts`)
 // ============================================================================
 
 const TOY_ID = /^[a-z0-9]{8}$/;
 const TOY_OWNER = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
 const TOY_PAGES_LABEL = /^([a-z0-9]{8})-([a-z0-9-]{1,39})$/;
-export const TOY_BOOT_TTL = 60;
-const TOY_BOOT_BUCKET = 15;
-export const TOY_COOKIE_TTL = 3600;
 
 export interface ToyPagesPlatform {
   readonly pagesDomain: string;
-  readonly pagesShared: string | null;
-  readonly app: string | null;
-  readonly handOff?: boolean;
-}
-
-export function toyIsSharedPagesHost(url: URL, p: ToyPagesPlatform): boolean {
-  return !!p.pagesShared && url.hostname === p.pagesShared;
 }
 
 export function toyIsPagesSite(url: URL, p: ToyPagesPlatform): boolean {
-  return url.hostname.endsWith(`.${p.pagesDomain}`) || toyIsSharedPagesHost(url, p);
-}
-
-export function toyIsSecureOrigin(url: URL): boolean {
-  return url.protocol === "https:" || url.hostname === "localhost" || url.hostname.endsWith(".localhost");
-}
-
-/** Schemeful same-site check: requires matching protocol and host == shellHost or subdomain (never *.localhost). */
-export function toyIsSameSite(url: URL, shell: string): boolean {
-  try {
-    const s = new URL(shell);
-    if (url.protocol !== s.protocol) return false;
-    const host = url.hostname.toLowerCase();
-    const shellHost = s.hostname.toLowerCase();
-    if (host === shellHost) return true;
-    if (host.endsWith(".localhost")) return false;
-    return host.endsWith(`.${shellHost}`);
-  } catch {
-    return false;
-  }
-}
-
-export function toyAppOrigin(url: URL, p: ToyPagesPlatform): string | null {
-  const local = url.hostname.endsWith(".localhost");
-  const host = p.app ?? (local ? "localhost" : null);
-  if (!host) return null;
-  const origin = `${local ? url.protocol : "https:"}//${host}${local && url.port ? `:${url.port}` : ""}`;
-  return toyIsPagesSite(new URL(origin), p) ? null : origin;
-}
-
-export function toyIsCrossSitePages(url: URL, p: ToyPagesPlatform): boolean {
-  if (!toyIsPagesSite(url, p)) return false;
-  const app = toyAppOrigin(url, p);
-  return app !== null && !toyIsSameSite(url, app);
-}
-
-export function toyWorkerHere(url: URL, p: ToyPagesPlatform): boolean {
-  return !(toyIsPagesSite(url, p) && p.pagesShared === url.hostname);
-}
-
-export function toyWorkerFor(url: URL, shell: string, p: ToyPagesPlatform): boolean {
-  if (!toyWorkerHere(url, p)) return false;
-  if (!p.handOff) return true;
-  if (p.pagesShared) return true;
-  const s = new URL(shell);
-  const content = p.pagesDomain === "localhost" && s.port ? `localhost:${s.port}` : p.pagesDomain;
-  const hasHandOff = !`.${content}`.endsWith(`.${s.host}`);
-  return !hasHandOff;
+  return url.hostname.endsWith(`.${p.pagesDomain}`);
 }
 
 export function toyPagesOrigin(owner: string, id: string, url: URL, p: ToyPagesPlatform): string {
-  if (p.pagesShared) return `https://${p.pagesShared}`;
   if (p.pagesDomain === "localhost") {
     return `${url.protocol}//${id}-${owner.toLowerCase()}.localhost${url.port ? `:${url.port}` : ""}`;
   }
@@ -174,156 +70,9 @@ export function toyPagesOrigin(owner: string, id: string, url: URL, p: ToyPagesP
 }
 
 export function toyPagesHost(url: URL, p: ToyPagesPlatform): { owner: string; id: string } | null {
-  if (toyIsSharedPagesHost(url, p)) return null;
   if (!url.hostname.endsWith(`.${p.pagesDomain}`)) return null;
   const m = TOY_PAGES_LABEL.exec(url.hostname.slice(0, -p.pagesDomain.length - 1));
   return m && TOY_OWNER.test(m[2]!) && TOY_ID.test(m[1]!) ? { owner: m[2]!, id: m[1]! } : null;
-}
-
-export function toyPagesPath(pathname: string, owner: string): { prefix: string; rest: string } | null {
-  if (owner.toLowerCase() === "-home") {
-    const m = /^\/_home(\/.*)$/.exec(pathname);
-    return m ? { prefix: "/_home/", rest: m[1]! } : null;
-  }
-  const m = /^\/([^/]+)\/([^/]+)(\/.*)$/.exec(pathname);
-  if (!m || m[1]!.toLowerCase() !== owner.toLowerCase()) return null;
-  return { prefix: `/${m[1]}/${m[2]}/`, rest: m[3]! };
-}
-
-export function toyPassCookieName(url: URL, docId: string, shared: boolean): string {
-  return `${toyIsSecureOrigin(url) ? "__Host-" : ""}${shared ? `erga-p-${docId}` : "erga-pass"}`;
-}
-
-export function toyPassSetCookie(url: URL, shell: string, docId: string, shared: boolean, value: string, maxAge = TOY_COOKIE_TTL): string {
-  const secure = toyIsSecureOrigin(url);
-  const sameSite = !secure || toyIsSameSite(url, shell);
-  const name = toyPassCookieName(url, docId, shared);
-  return `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly${secure ? "; Secure" : ""}; SameSite=${sameSite ? "Lax" : "None"}${!sameSite && secure ? "; Partitioned" : ""}`;
-}
-
-export function toyClearPassCookies(cookieHeader: string | null, url: URL, p: ToyPagesPlatform): string[] {
-  const secure = toyIsSecureOrigin(url);
-  const app = toyAppOrigin(url, p);
-  const sameSite = !secure || (app !== null && toyIsSameSite(url, app));
-  const attrs = `Path=/; Max-Age=0; HttpOnly${secure ? "; Secure" : ""}; SameSite=${sameSite ? "Lax" : "None"}${!sameSite && secure ? "; Partitioned" : ""}`;
-  const pfx = secure ? "__Host-" : "";
-  if (!toyIsSharedPagesHost(url, p)) return [`${pfx}erga-pass=; ${attrs}`];
-  const prefix = `${pfx}erga-p-`;
-  const names = new Set<string>();
-  for (const part of (cookieHeader ?? "").split(";")) {
-    const eq = part.indexOf("=");
-    if (eq < 0) continue;
-    const name = part.slice(0, eq).trim();
-    if (name.startsWith(prefix) && TOY_ID.test(name.slice(prefix.length))) names.add(name);
-  }
-  return [...names].map((n) => `${n}=; ${attrs}`);
-}
-
-function isErgaParam(pair: string): boolean {
-  const eq = pair.indexOf("=");
-  const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
-  if (rawKey.startsWith("erga-")) return true;
-  try {
-    return decodeURIComponent(rawKey.replace(/\+/g, " ")).startsWith("erga-");
-  } catch {
-    return false;
-  }
-}
-
-export function toyTabAddress(method: string, dest: string | null, url: URL, p: ToyPagesPlatform): string | null {
-  if (method !== "GET" || dest !== "document") return null;
-  const app = toyAppOrigin(url, p);
-  if (!app) return null;
-  const query = url.search
-    .slice(1)
-    .split("&")
-    .filter((q) => q && !isErgaParam(q));
-  return `${app}${url.pathname}${query.length ? `?${query.join("&")}` : ""}`;
-}
-
-function toySealPerson(secret: string, d: string, login: string, until: number): string {
-  const key = createHash("sha256").update(`erga-pass-person:${secret}`).digest();
-  const iv = createHash("sha256").update(`erga-pass-iv:${secret}:${d}:${until}:${login}`).digest().subarray(0, 12);
-  const cipher = createCipheriv("aes-256-gcm", key, iv);
-  cipher.setAAD(Buffer.from(d));
-  const ct = Buffer.concat([cipher.update(login, "utf8"), cipher.final(), cipher.getAuthTag()]);
-  return `${b64u(iv)}.${b64u(ct)}`;
-}
-
-function toyOpenPerson(secret: string, d: string, sealed: string): string | null {
-  try {
-    const parts = sealed.split(".");
-    if (parts.length !== 2) return null;
-    const iv = fromB64u(parts[0]!);
-    const raw = fromB64u(parts[1]!);
-    if (raw.length < 16) return null;
-    const key = createHash("sha256").update(`erga-pass-person:${secret}`).digest();
-    const decipher = createDecipheriv("aes-256-gcm", key, iv);
-    decipher.setAAD(Buffer.from(d));
-    decipher.setAuthTag(raw.subarray(raw.length - 16));
-    return Buffer.concat([decipher.update(raw.subarray(0, raw.length - 16)), decipher.final()]).toString("utf8");
-  } catch {
-    return null;
-  }
-}
-
-export function toyPagesToken(
-  kind: "boot" | "cookie",
-  secret: string,
-  owner: string,
-  id: string,
-  shell: string,
-  address: string,
-  now: number,
-  opts: { edit?: boolean; ttl?: number; shares?: number; login?: string } = {}
-): string {
-  const until =
-    kind === "boot"
-      ? opts.ttl != null
-        ? Math.ceil(now / 1000 + opts.ttl)
-        : Math.floor(now / 1000 / TOY_BOOT_BUCKET) * TOY_BOOT_BUCKET + TOY_BOOT_TTL
-      : Math.ceil(now / 1000 + (opts.ttl ?? TOY_COOKIE_TTL));
-  const d = `${owner.toLowerCase()}/${id}`;
-  const claims = {
-    d,
-    s: shell,
-    a: address,
-    ...(opts.edit ? { w: 1 } : {}),
-    ...(opts.shares ? { n: opts.shares } : {}),
-    ...(opts.login ? { u: toySealPerson(secret, d, opts.login, until) } : {}),
-  };
-  return toySeal(secret, kind === "boot" ? "pages-boot" : "pages-cookie", claims, until);
-}
-
-export function toyReadPagesToken(
-  kind: "boot" | "cookie",
-  secret: string,
-  token: string,
-  owner: string,
-  id: string,
-  now: number
-): PagesClaims | null {
-  const c = toyOpen(secret, kind === "boot" ? "pages-boot" : "pages-cookie", token, now) as Record<string, unknown> | null;
-  if (!c || typeof c !== "object") return null;
-  if (c.d !== `${owner.toLowerCase()}/${id}` || typeof c.a !== "string" || !c.a.startsWith("/") || typeof c.s !== "string") return null;
-  if (c.w !== undefined && c.w !== 1) return null;
-  if (c.n !== undefined && typeof c.n !== "number") return null;
-  if (c.u !== undefined && typeof c.u !== "string") return null;
-  const login = c.u ? toyOpenPerson(secret, c.d as string, c.u) : undefined;
-  if (login === null) return null;
-  try {
-    const u = new URL(c.s);
-    if ((u.protocol !== "https:" && u.protocol !== "http:") || u.origin !== c.s) return null;
-    return {
-      shell: c.s,
-      address: c.a,
-      ...(c.w === 1 ? { edit: true } : {}),
-      shares: (c.n as number | undefined) ?? 0,
-      ...(login ? { login } : {}),
-    };
-  } catch {
-    return null;
-  }
 }
 
 // ============================================================================

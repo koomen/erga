@@ -7,7 +7,7 @@
 //   6. page-runtime/room/history.ts
 // ZERO production runtime imports (`import type` only) and ZERO IO.
 
-import type { EditorEvent, EditorState, Effects, Held, Word } from "../../../client/shell/editor-state.ts";
+import type { EditorEvent, EditorState, Effects, Word } from "../../../client/shell/editor-state.ts";
 import type { TreeEntry } from "../../../document/model/pages.ts";
 import type {
   Box as CommentBox,
@@ -20,62 +20,19 @@ import type { Replica, ReplicaDo, ReplicaEvent } from "../../../page-runtime/roo
 
 // --- 1. Editor state machine (client/shell/editor-state.ts) ---
 
-export const TOY_RENEW_MS = 5 * 60_000;
-export const TOY_RETRY_MS = 5_000;
-
 const editorRuns = (s: EditorState) => s.editing && !s.full;
-const keyUsable = (h: Held | null, now: number) => h !== null && h.expires > now;
-export const toyEditorInitial = (editing: boolean, full: boolean, held: Held | null): EditorState => ({
+
+export const toyEditorInitial = (editing: boolean, full: boolean): EditorState => ({
   editing,
   full,
-  key: { status: "idle", held, noted: false },
   told: { mode: "view" },
 });
 
-export function toyEditorStep(state: EditorState, event: EditorEvent, now: number): { state: EditorState; effects: Effects } {
-  let s = state;
-  let key = state.key;
-  const effects: Effects = {};
-  if (event.type === "editing") s = { ...s, editing: event.on };
-  else if (event.type === "full") s = { ...s, full: event.on };
-  else if (event.type === "signed-out") key = { ...key, status: "out" };
-  else if (event.type === "key" && key.status !== "out") {
-    const fresh = keyUsable(event.held, now);
-    if (key.noted && fresh) effects.note = "started";
-    key = { status: "idle", held: event.held, noted: fresh ? false : key.noted };
-  } else if (event.type === "refused" && key.status !== "out") {
-    const failedNow = editorRuns(s) && !keyUsable(key.held, now);
-    if (failedNow) effects.note = "failed";
-    key = { status: "failed", held: key.held, noted: key.noted || failedNow };
-    effects.retry = TOY_RETRY_MS;
-  } else if (event.type === "unreachable" && key.status !== "out") {
-    key = { ...key, status: "offline" };
-    effects.retry = TOY_RETRY_MS;
-  } else if ((event.type === "retry" || event.type === "online") && (key.status === "failed" || key.status === "offline")) {
-    key = { ...key, status: "idle" };
-  }
-  if ((editorRuns(s) || event.type === "tick") && key.status === "idle" && !(key.held && key.held.expires - now > TOY_RENEW_MS)) {
-    key = { ...key, status: "asking" };
-    effects.ask = true;
-  }
-  s = { ...s, key };
-  const h = s.key.held;
-  const w: Word | null = keyUsable(h, now)
-    ? { mode: editorRuns(s) ? "edit" : "standby", key: h!.key }
-    : !editorRuns(s)
-      ? { mode: "view" }
-      : s.key.status === "offline"
-        ? { mode: "edit", key: h?.key ?? "" }
-        : null;
-  if (w?.mode === "edit" && s.key.noted) {
-    effects.note = "started";
-    s = { ...s, key: { ...s.key, noted: false } };
-  }
-  if (w && (w.mode !== s.told.mode || (w.mode !== "view" && s.told.mode !== "view" && w.key !== s.told.key))) {
-    effects.say = w;
-    s = { ...s, told: w };
-  }
-  return { state: s, effects };
+export function toyEditorStep(state: EditorState, event: EditorEvent): { state: EditorState; effects: Effects } {
+  const s = event.type === "editing" ? { ...state, editing: event.on } : event.type === "full" ? { ...state, full: event.on } : state;
+  const w: Word = { mode: editorRuns(s) ? "edit" : "standby" };
+  if (w.mode !== s.told.mode) return { state: { ...s, told: w }, effects: { say: w } };
+  return { state: s, effects: {} };
 }
 
 // --- 2. Document pages & tree (document/model/pages.ts) ---

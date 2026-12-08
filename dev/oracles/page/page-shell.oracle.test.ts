@@ -16,14 +16,11 @@ import {
 import { looks, next as editNext, start as editStart, type EditEvent, type EditState } from "../../../client/common/edit-phase.ts";
 import {
   initial as realEditorInitial,
-  RENEW_MS,
-  RETRY_MS,
   runs as realEditorRuns,
   step as realEditorStep,
   type EditorEvent,
   type EditorState,
   type Effects,
-  type Held,
 } from "../../../client/shell/editor-state.ts";
 import {
   initial as reloadInitial,
@@ -35,7 +32,7 @@ import {
   type ReloadState,
 } from "../../../client/shell/reload-state.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
-import { TOY_RENEW_MS, TOY_RETRY_MS, toyEditorInitial, toyEditorStep } from "./toy.ts";
+import { toyEditorInitial, toyEditorStep } from "./toy.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 
@@ -43,98 +40,45 @@ const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find(
 // ORACLE 1: Shell editor state machine (`client/shell/editor-state.ts`)
 // ===========================================================================
 
-const BASE_NOW = 1_000_000_000;
-
-const EditorStepInputSchema = Schema.Struct({
-  dt: Schema.Literals([0, 1_000, 60_000, RENEW_MS, RENEW_MS + 1_000, 3_600_000]),
-  ev: Schema.Union([
-    Schema.Struct({ type: Schema.Literal("editing"), on: Schema.Boolean }),
-    Schema.Struct({ type: Schema.Literal("full"), on: Schema.Boolean }),
-    Schema.Struct({
-      type: Schema.Literal("key"),
-      keyId: Schema.Literals(["k1", "k2", "k3"]),
-      // Includes expired keys (<= 0) to verify expired keys never falsely emit note="started".
-      ttl: Schema.Literals([-1, 0, RENEW_MS - 1_000, RENEW_MS, RENEW_MS + 60_000, 3_600_000]),
-    }),
-    Schema.Struct({ type: Schema.Literal("refused") }),
-    Schema.Struct({ type: Schema.Literal("unreachable") }),
-    Schema.Struct({ type: Schema.Literal("retry") }),
-    Schema.Struct({ type: Schema.Literal("online") }),
-    Schema.Struct({ type: Schema.Literal("signed-out") }),
-    Schema.Struct({ type: Schema.Literal("tick") }),
-  ]),
-});
+const EditorEventSchema = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("editing"), on: Schema.Boolean }),
+  Schema.Struct({ type: Schema.Literal("full"), on: Schema.Boolean }),
+  Schema.Struct({ type: Schema.Literal("sync") }),
+]);
 
 const EditorHistorySchema = Schema.Struct({
   editing: Schema.Boolean,
   full: Schema.Boolean,
-  initKey: Schema.Literals(["none", "fresh", "soon", "expired"]),
-  steps: Schema.Array(EditorStepInputSchema).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
+  steps: Schema.Array(EditorEventSchema).check(Schema.isMinLength(1), Schema.isMaxLength(14)),
 });
 
 type EditorHistory = typeof EditorHistorySchema.Type;
 
-interface EditorPlan {
-  readonly editing: boolean;
-  readonly full: boolean;
-  readonly held: Held | null;
-  readonly steps: readonly { readonly now: number; readonly event: EditorEvent }[];
-}
-
-function resolveEditorHistory(h: EditorHistory): EditorPlan {
-  const held: Held | null =
-    h.initKey === "none"
-      ? null
-      : h.initKey === "fresh"
-        ? { key: "k0", expires: BASE_NOW + 3_600_000 }
-        : h.initKey === "soon"
-          ? { key: "k0", expires: BASE_NOW + RENEW_MS - 1 }
-          : { key: "k0", expires: BASE_NOW - 1 };
-  let now = BASE_NOW;
-  const steps: { now: number; event: EditorEvent }[] = [];
-  for (const s of h.steps) {
-    now += s.dt;
-    const event: EditorEvent = s.ev.type === "key" ? { type: "key", held: { key: s.ev.keyId, expires: now + s.ev.ttl } } : s.ev;
-    steps.push({ now, event });
-  }
-  return { editing: h.editing, full: h.full, held, steps };
-}
-
 interface EditorStepRecord {
   readonly eventType: EditorEvent["type"];
-  readonly now: number;
   readonly state: EditorState;
   readonly effects: Effects;
   readonly runs: boolean;
 }
 
 function driveEditor(
-  plan: EditorPlan,
+  plan: EditorHistory,
   observe: (checkpoint: string, value: unknown) => void,
   initFn: typeof realEditorInitial,
   stepFn: typeof realEditorStep,
-  runsFn: (s: EditorState) => boolean,
-  consts: { renew: number; retry: number }
+  runsFn: (s: EditorState) => boolean
 ): void {
-  observe("consts", consts);
-  let state = initFn(plan.editing, plan.full, plan.held);
+  let state = initFn(plan.editing, plan.full);
   const records: EditorStepRecord[] = [];
-  for (const { now, event } of plan.steps) {
-    const prev = state;
-    const { state: next, effects } = stepFn(state, event, now);
+  for (const event of plan.steps) {
+    const { state: next, effects } = stepFn(state, event);
     state = next;
     const running = runsFn(state);
-    records.push({ eventType: event.type, now, state, effects, runs: running });
-    if (effects.ask) observe("reach", "asking");
-    if (state.told.mode === "edit" && state.told.key !== "") observe("reach", "editing");
-    if (state.told.mode === "standby") observe("reach", "standby");
-    if (state.told.mode === "view") observe("reach", "view");
-    if (effects.note === "failed") observe("reach", "refused-noted");
-    if (event.type === "refused" && !effects.note && prev.key.status !== "out") observe("reach", "refused-silent");
-    if (effects.note === "started") observe("reach", "recovered-started");
-    if (state.key.status === "offline" && state.told.mode === "edit") observe("reach", "offline-fallback");
-    if (prev.key.held && state.key.held && state.key.held.key !== prev.key.held.key) observe("reach", "renewed");
-    if (state.key.status === "out") observe("reach", "signed-out");
+    records.push({ eventType: event.type, state, effects, runs: running });
+    if (effects.say?.mode === "edit") observe("reach", "say-edit");
+    if (effects.say?.mode === "standby") observe("reach", "say-standby");
+    if (!effects.say) observe("reach", "deduped");
+    if (state.editing && state.full) observe("reach", "fullscreen-standby");
   }
   observe("steps", records);
 }
@@ -145,179 +89,73 @@ defineOracle({
   law: {
     id: "editor-state-machine",
     statement:
-      "The shell editor state machine runs edit mode only when editing && !full, dedupes page words, keeps key asks single-flight, retries refusals/offline with RETRY_MS, renews within RENEW_MS, clears noted on offline start, ignores expired keys for note='started', and absorbs all key/network events once signed out.",
+      "The shell editor state machine tells the page edit iff editing && !full, otherwise standby, and dedupes repeated say words.",
     authority: "client/shell/editor-state.ts",
   },
   arbitrary: Arbitrary.schema(EditorHistorySchema),
-  resolve: resolveEditorHistory,
-  states: [
-    "asking",
-    "editing",
-    "standby",
-    "view",
-    "refused-noted",
-    "refused-silent",
-    "recovered-started",
-    "offline-fallback",
-    "renewed",
-    "signed-out",
-  ],
+  states: ["say-edit", "say-standby", "deduped", "fullscreen-standby"],
   histories: {
     fixedSeeds: [0, 1],
     runs: 40,
     constructed: [
       {
-        name: "refused-expired-key-then-recover",
-        enters: ["asking", "refused-noted", "recovered-started", "editing"],
-        build: (): EditorHistory => ({
-          editing: true,
-          full: false,
-          initKey: "none",
-          steps: [
-            { dt: 0, ev: { type: "tick" } },
-            { dt: 1_000, ev: { type: "refused" } },
-            { dt: 1_000, ev: { type: "retry" } },
-            { dt: 1_000, ev: { type: "key", keyId: "k1", ttl: -1 } },
-            { dt: 1_000, ev: { type: "key", keyId: "k2", ttl: 3_600_000 } },
-          ],
-        }),
-      },
-      {
-        name: "refused-then-offline-fallback-clears-noted",
-        enters: ["asking", "refused-noted", "offline-fallback", "recovered-started", "editing"],
-        build: (): EditorHistory => ({
-          editing: true,
-          full: false,
-          initKey: "none",
-          steps: [
-            { dt: 0, ev: { type: "tick" } },
-            { dt: 1_000, ev: { type: "refused" } },
-            { dt: 1_000, ev: { type: "retry" } },
-            { dt: 1_000, ev: { type: "unreachable" } },
-            { dt: 1_000, ev: { type: "online" } },
-            { dt: 1_000, ev: { type: "key", keyId: "k2", ttl: 3_600_000 } },
-          ],
-        }),
-      },
-      {
-        name: "standby-renewal-and-fullscreen-toggle",
-        enters: ["standby", "asking", "renewed", "editing", "view"],
+        name: "edit-fullscreen-standby-and-dedupe",
+        enters: ["say-edit", "say-standby", "deduped", "fullscreen-standby"],
         build: (): EditorHistory => ({
           editing: false,
-          full: true,
-          initKey: "soon",
-          steps: [
-            { dt: 0, ev: { type: "tick" } },
-            { dt: 1_000, ev: { type: "key", keyId: "k1", ttl: RENEW_MS } },
-            { dt: 0, ev: { type: "tick" } },
-            { dt: 1_000, ev: { type: "key", keyId: "k2", ttl: 3_600_000 } },
-            { dt: 1_000, ev: { type: "editing", on: true } },
-            { dt: 1_000, ev: { type: "full", on: false } },
-            { dt: 3_600_000, ev: { type: "editing", on: false } },
-          ],
-        }),
-      },
-      {
-        name: "signed-out-absorbs-late-key-and-retries",
-        enters: ["asking", "refused-silent", "signed-out"],
-        build: (): EditorHistory => ({
-          editing: true,
           full: false,
-          initKey: "soon",
           steps: [
-            { dt: 0, ev: { type: "tick" } },
-            { dt: 1_000, ev: { type: "refused" } },
-            { dt: 1_000, ev: { type: "retry" } },
-            { dt: 1_000, ev: { type: "signed-out" } },
-            { dt: 1_000, ev: { type: "key", keyId: "k3", ttl: 3_600_000 } },
-            { dt: 1_000, ev: { type: "refused" } },
-            { dt: 1_000, ev: { type: "unreachable" } },
-            { dt: 1_000, ev: { type: "retry" } },
-            { dt: 1_000, ev: { type: "online" } },
-            { dt: 1_000, ev: { type: "tick" } },
+            { type: "sync" },
+            { type: "sync" },
+            { type: "editing", on: true },
+            { type: "editing", on: true },
+            { type: "full", on: true },
+            { type: "sync" },
+            { type: "full", on: false },
+            { type: "editing", on: false },
           ],
         }),
       },
     ],
   },
   model: (plan) => {
-    let state = toyEditorInitial(plan.editing, plan.full, plan.held);
+    let state = toyEditorInitial(plan.editing, plan.full);
     const expected: EditorStepRecord[] = [];
-    for (const { now, event } of plan.steps) {
-      const r = toyEditorStep(state, event, now);
+    for (const event of plan.steps) {
+      const r = toyEditorStep(state, event);
       state = r.state;
-      expected.push({ eventType: event.type, now, state, effects: r.effects, runs: state.editing && !state.full });
+      expected.push({ eventType: event.type, state, effects: r.effects, runs: state.editing && !state.full });
     }
-    return { consts: { renew: TOY_RENEW_MS, retry: TOY_RETRY_MS }, steps: expected };
+    return { steps: expected };
   },
   targets: [
     {
       name: "real",
       kind: "real",
-      drive: (plan, observe) =>
-        driveEditor(plan, observe, realEditorInitial, realEditorStep, realEditorRuns, { renew: RENEW_MS, retry: RETRY_MS }),
+      drive: (plan, observe) => driveEditor(plan, observe, realEditorInitial, realEditorStep, realEditorRuns),
     },
     {
       name: "toy",
       kind: "toy",
-      drive: (plan, observe) =>
-        driveEditor(plan, observe, toyEditorInitial, toyEditorStep, (s) => s.editing && !s.full, {
-          renew: TOY_RENEW_MS,
-          retry: TOY_RETRY_MS,
-        }),
+      drive: (plan, observe) => driveEditor(plan, observe, toyEditorInitial, toyEditorStep, (s) => s.editing && !s.full),
     },
   ],
   check: (_plan, trace, expected) => {
-    const constsErr = differs("editor-state-machine", "consts", obsOf(trace, "consts"), expected.consts, "RENEW_MS / RETRY_MS mismatch");
-    if (constsErr) return constsErr;
     const steps = obsOf(trace, "steps") as readonly EditorStepRecord[];
     for (let i = 0; i < steps.length; i++) {
       const cur = steps[i]!;
       const prev = i > 0 ? steps[i - 1]!.state : undefined;
-      if (cur.state.told.mode === "edit" && cur.effects.say?.mode === "edit" && !cur.runs) {
+      if (cur.effects.say?.mode === "edit" && !cur.runs) {
         return violation("editor-state-machine", `steps[${i}]`, "told page edit while !runs (editing && !full)", {
           actual: cur.effects.say,
-          expected: "standby or view",
-        });
-      }
-      if (prev && prev.key.status === "out") {
-        if (cur.state.key.status !== "out") {
-          return violation("editor-state-machine", `steps[${i}]`, "resurrected status out of signed-out", {
-            actual: cur.state.key.status,
-            expected: "out",
-          });
-        }
-        if (cur.effects.ask || cur.effects.retry || cur.effects.note) {
-          return violation("editor-state-machine", `steps[${i}]`, "emitted ask/retry/note after signed-out", {
-            actual: cur.effects,
-            expected: {},
-          });
-        }
-      }
-      if (
-        cur.effects.note === "started" &&
-        cur.state.told.mode === "view" &&
-        !(cur.state.key.held && cur.state.key.held.expires > cur.now)
-      ) {
-        return violation("editor-state-machine", `steps[${i}]`, "emitted note='started' with no usable key and editor still in view", {
-          actual: cur,
-          expected: "no started note",
-        });
-      }
-      if ((cur.effects.say?.mode === "edit" || (cur.state.key.status === "offline" && cur.runs)) && cur.state.key.noted) {
-        return violation("editor-state-machine", `steps[${i}]`, "noted stayed true while editor started in edit mode", {
-          actual: cur.state.key,
-          expected: "noted=false",
+          expected: "standby",
         });
       }
       if (cur.effects.say && prev && cur.effects.say.mode === prev.told.mode) {
-        const sameKey = cur.effects.say.mode === "view" || (prev.told.mode !== "view" && cur.effects.say.key === prev.told.key);
-        if (sameKey) {
-          return violation("editor-state-machine", `steps[${i}]`, "emitted duplicate say effect", {
-            actual: cur.effects.say,
-            expected: undefined,
-          });
-        }
+        return violation("editor-state-machine", `steps[${i}]`, "emitted duplicate say effect", {
+          actual: cur.effects.say,
+          expected: undefined,
+        });
       }
     }
     return differs("editor-state-machine", "steps", steps, expected.steps, "editor step trace diverged from model") ?? pass;
@@ -327,7 +165,7 @@ defineOracle({
       name: "edit-word-during-fullscreen-caught",
       law: "editor-state-machine",
       difference: "told page edit while !runs",
-      history: "standby-renewal-and-fullscreen-toggle",
+      history: "edit-fullscreen-standby-and-dedupe",
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "steps"
@@ -337,8 +175,8 @@ defineOracle({
                   idx === 4
                     ? {
                         ...r,
-                        state: { ...r.state, told: { mode: "edit", key: "k2" } },
-                        effects: { ...r.effects, say: { mode: "edit", key: "k2" } },
+                        state: { ...r.state, told: { mode: "edit" } },
+                        effects: { ...r.effects, say: { mode: "edit" } },
                       }
                     : r
                 ),
@@ -347,18 +185,16 @@ defineOracle({
         ),
     },
     {
-      name: "late-key-resurrection-caught",
+      name: "duplicate-say-caught",
       law: "editor-state-machine",
-      difference: "resurrected status out of signed-out",
-      history: "signed-out-absorbs-late-key-and-retries",
+      difference: "emitted duplicate say effect",
+      history: "edit-fullscreen-standby-and-dedupe",
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "steps"
             ? {
                 checkpoint: o.checkpoint,
-                value: (o.value as EditorStepRecord[]).map((r, idx) =>
-                  idx === 4 ? { ...r, state: { ...r.state, key: { ...r.state.key, status: "idle" } } } : r
-                ),
+                value: (o.value as EditorStepRecord[]).map((r, idx) => (idx === 1 ? { ...r, effects: { say: { mode: "standby" } } } : r)),
               }
             : o
         ),
@@ -367,7 +203,7 @@ defineOracle({
   determinism: true,
   differential: {
     against: ["real", "toy"],
-    project: (trace) => ({ consts: obsOf(trace, "consts"), steps: obsOf(trace, "steps") }),
+    project: (trace) => ({ steps: obsOf(trace, "steps") }),
   },
 });
 

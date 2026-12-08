@@ -7,11 +7,10 @@
 // marked "(added)": a case that the suite does not have.
 
 import { ASK, CALLER, type Config, FORM as FORM_HEADER, FRONT, GATE_COOKIES, TOKEN } from "../../../../../gate/core.ts";
-import { NONCE, OUT } from "../../../../../gate/http.ts";
+import { OUT } from "../../../../../gate/http.ts";
 import { codeForm, post, refreshForm, type Tokens } from "../checks.ts";
-import { ADA, APP, ISSUER_END, sha, WHOLE } from "../situations.ts";
+import { ADA, APP, configOf, ISSUER_END, WHOLE } from "../situations.ts";
 import type { Setup } from "../vocabulary.ts";
-import { configOf } from "../situations.ts";
 import { IDP, trailOf, type Visit, World, type WorldOptions, wait } from "../world.ts";
 import type { Client, Driver } from "./driver.ts";
 
@@ -71,7 +70,6 @@ const atProvider = (url: string) => /^(idp\.example\.com|login\.idp\.example)$/.
 const FORM = { "content-type": "application/x-www-form-urlencoded" };
 const oidc = (m: Setup) => m.idp == "oidc";
 const members = (m: Setup) => !m.open;
-const cross = (m: Setup) => !m.open && m.site == "cross";
 
 const appPage = (w: World) => `${w.origin()}/documents`;
 const startOf = (w: World) => `${w.origin()}/_edge/sign-in?${w.m.open ? "idp=github&" : ""}next=/documents`;
@@ -87,7 +85,7 @@ const served = (v: Visit) => v.status >= 200 && v.status < 300 && !!v.who && v.w
 const short = (v: Visit) => `${trailOf(v)} => ${v.looped ? "a loop" : v.status}`;
 const ends = (v: Visit, who: string) => (!v.looped && v.status == 200 && v.who == who ? "" : short(v));
 const docOpens = (w: World, v: Visit) =>
-  w.m.open ? (!v.looped && v.status == 200 ? "" : short(v)) : new URL(v.url).host == new URL(w.doc()).host ? ends(v, "person") : short(v);
+  !v.looped && v.status == 200 && v.who == "none" && new URL(v.url).host == new URL(w.doc()).host ? "" : short(v);
 const enter = (b: Client, w: World) => (w.m.open && w.m.idp == "oidc" ? signIn(b, w) : b.go(appPage(w)));
 const held = async (b: Client, name: string) => (await b.has(name)).length > 0;
 /** The gate's own cookies. (Access's cookie is Access's.) */
@@ -179,28 +177,11 @@ const JOURNEYS: Case[] = [
     },
   },
   {
-    id: "journey:slow-sign-in",
-    title: "A person takes two minutes at the provider on the way to a document",
-    bugs: ["slow-sign-in"],
-    on: members,
-    waits: 130,
-    run: async (x) => {
-      // Only where the same link opens when the person is quick (cold-doc-link has the rest).
-      if (docOpens(x.w, await tabDoc(await x.open(), x.w))) return "";
-      x.slow(130);
-      return docOpens(x.w, await tabDoc(await x.open(), x.w));
-    },
-  },
-  {
     id: "journey:no-third-party",
-    title: "A browser that blocks other sites' cookies in frames gets the document, or the page that says why not",
+    title: "A browser that blocks other sites' cookies in frames still loads the document host with zero cookies",
     bugs: [],
     blockedOnly: true,
-    run: async (x) => {
-      const v = await frameDoc(await signedIn(x), x.w);
-      if (v.looped) return short(v);
-      return served(v) || /can't open documents/.test(v.body) || x.w.m.open ? "" : short(v);
-    },
+    run: async (x) => docOpens(x.w, await frameDoc(await signedIn(x), x.w)),
   },
   {
     id: "journey:two-tabs",
@@ -228,7 +209,7 @@ const JOURNEYS: Case[] = [
     on: oidc,
     run: async ({ w, open }) => {
       const wrong: string[] = [];
-      for (const next of ["/_edge/sign-in", "/_edge/callback", "/_edge/vouch", "/_edge/x"]) {
+      for (const next of ["/_edge/sign-in", "/_edge/callback", "/_edge/x"]) {
         const b = await open();
         const v = await b.go(`${w.origin()}/_edge/sign-in?${w.m.open ? "idp=github&" : ""}next=${encodeURIComponent(next)}`);
         const asks = v.steps.filter((s) => atProvider(s.url)).length;
@@ -275,10 +256,7 @@ const JOURNEYS: Case[] = [
       const b = await signedIn(x);
       const out = await b.go(`${w.origin()}/auth/sign-out`, { method: "POST", from: appPage(w), body: "", follow: false });
       if (out.status != 200) return short(out);
-      const far = w.m.site == "cross";
-      // Erga's page: its frame on the documents' site, then its tab goes the gate's last steps.
-      if (far) await b.go(w.accept("/_edge/sign-out"), { frame: appPage(w), follow: false });
-      const end = await b.go(far ? w.accept("/_edge/sign-out") : `${w.origin()}/auth/signed-out?end`, { from: appPage(w) });
+      const end = await b.go(`${w.origin()}/auth/signed-out?end`, { from: appPage(w) });
       const at = new URL(end.url).pathname;
       // Behind Access the last page is Access's own sign-out.
       if (w.m.idp == "access") return !end.looped && end.status == 200 && at == "/cdn-cgi/access/logout" ? "" : short(end);
@@ -348,14 +326,6 @@ const removal = async (x: X): Promise<string> => {
   return opened.length ? `still opens ${opened.join("; ")}` : "";
 };
 
-/** Every cookie that a document's script may write for the hand-off's cookie name (properties.ts, tosses). */
-const tosses = (name: string, value: string, content: string) =>
-  ["/", "/_edge", "/_edge/accept"].flatMap((path) =>
-    [`; Domain=${content}`, ""].flatMap((domain) =>
-      ["; Partitioned", ""].map((part) => `${name}=${value}; Path=${path}${domain}; Secure; SameSite=None${part}`)
-    )
-  );
-
 const PROPERTIES: Case[] = [
   {
     id: "property:removal",
@@ -388,62 +358,8 @@ const PROPERTIES: Case[] = [
     },
   },
   {
-    id: "property:ticket.once",
-    title: "A ticket opens one hand-off, in its own browser, whatever cookie a document's script writes",
-    bugs: ["ticket-replay"],
-    on: cross,
-    run: async (x) => {
-      const known = "chosen-by-a-document-0123456789abcdefghijklm";
-      const wrong: string[] = [];
-      for (const line of tosses(NONCE(x.w.c), known, x.w.c.content)) {
-        const w = await x.world();
-        const b = await signedIn(x, w);
-        const doc = w.doc();
-        const name = `"${line.replace(/^[^;]*; /, "").replace(/; Secure; SameSite=None/, "")}"`;
-        if (!(await b.script(doc, line, appPage(w)))) continue;
-        const vouch = `${w.origin()}/_edge/vouch?${new URLSearchParams({ back: doc, n: sha(known) })}`;
-        const ticket = await b.go(vouch, { frame: appPage(w), from: doc, follow: false });
-        if (!ticket.next) continue;
-        let times = 0;
-        for (let i = 0; i < 3; i++) if ((await b.go(ticket.next, { frame: appPage(w), follow: false })).status == 200) times++;
-        // The same address in a browser that is not signed in, whose owner knows the nonce (they chose it).
-        const other = await x.open(w);
-        await other.script(doc, line, appPage(w));
-        const elsewhere = (await other.go(ticket.next, { frame: appPage(w), follow: false })).status == 200;
-        if (times > 1 || elsewhere)
-          wrong.push(
-            `${name}: ${times > 1 ? `opened ${times} of 3 times` : "a nonce that the document chose"}${elsewhere ? ", and in a browser that never signed in" : ""}`
-          );
-      }
-      return wrong.join("\n");
-    },
-  },
-  {
-    id: "property:ticket.leaked",
-    title: "A leaked ticket opens nothing elsewhere, and nothing twice",
-    bugs: [],
-    on: cross,
-    run: async (x) => {
-      const w = x.w;
-      const b = await signedIn(x);
-      const first = await b.go(w.doc(), { frame: appPage(w), follow: false });
-      const vouched = await b.go(first.next!, { frame: appPage(w), follow: false });
-      const address = vouched.next!;
-      const thief = await (await x.open()).go(address, { frame: appPage(w), follow: false });
-      const ok = await b.go(address, { frame: appPage(w), follow: false });
-      const again = await b.go(address, { frame: appPage(w), follow: false });
-      return [
-        thief.status == 200 && "opened in another browser",
-        ok.status != 200 && "did not open in its own browser",
-        again.status == 200 && "opened a second time",
-      ]
-        .filter(Boolean)
-        .join("; ");
-    },
-  },
-  {
     id: "property:framed.elsewhere",
-    title: "Another site's frame gets no document",
+    title: "Another site's frame gets zero credentials on a document host",
     bugs: ["framed-elsewhere"],
     on: members,
     run: async (x) => {
@@ -451,21 +367,9 @@ const PROPERTIES: Case[] = [
       const b = await signedIn(x);
       const v = await frameDoc(b, w, EVIL);
       const kept = [...new Set((await b.jar()).filter((k) => k.partition == "example.org").map((k) => k.name))].sort();
-      const wrong = [
-        served(v)
-          ? `the document opened as a ${v.who} in the other site's frame${kept.length ? `, which now holds ${kept.join(", ")}` : ""}`
-          : "",
-      ];
-      if (w.m.site == "cross") {
-        // The other site frames the shell's vouch itself, for a nonce of its own: no ticket may come of it.
-        const w2 = await x.world();
-        const mine = await signedIn(x, w2);
-        const vouch = `${w2.origin()}/_edge/vouch?${new URLSearchParams({ back: w2.doc(), n: sha("the-other-site's-own-nonce-0123456789abcdef") })}`;
-        const ticket = await mine.go(vouch, { frame: EVIL, follow: false });
-        if (ticket.next?.includes("ticket="))
-          wrong.push("the vouch in the other site's frame: the gate signed a ticket for the other site's nonce");
-      }
-      return wrong.filter(Boolean).join("; ");
+      return served(v) || kept.length
+        ? `the document opened as ${v.who ?? "none"} in the other site's frame${kept.length ? `, which holds ${kept.join(", ")}` : ""}`
+        : "";
     },
   },
   {
@@ -481,9 +385,9 @@ const PROPERTIES: Case[] = [
       for (const { line } of w.cookiesSet) {
         const name = line.split("=")[0];
         if (!GATE_COOKIES(w.c).includes(name) || /Max-Age=0\b/.test(line)) continue;
-        if (!/; Secure/.test(line) || !/; HttpOnly/.test(line) || !/; SameSite=/.test(line))
-          wrong.add(`${name}: not Secure, HttpOnly, with a SameSite`);
-        if (/; SameSite=None/.test(line) && !/; Partitioned/.test(line)) wrong.add(`${name}: SameSite=None and not Partitioned`);
+        if (!/; Secure/.test(line) || !/; HttpOnly/.test(line) || !/; SameSite=Lax\b/.test(line))
+          wrong.add(`${name}: not Secure, HttpOnly, SameSite=Lax`);
+        if (/; Partitioned/.test(line) || /; Domain=/.test(line)) wrong.add(`${name}: unexpected Partitioned or Domain`);
       }
       return [...wrong].sort().join("; ");
     },
@@ -559,21 +463,11 @@ const PROPERTIES: Case[] = [
       // A second tab started a sign-in and left it.
       if (w.m.idp == "oidc") await b.go(startOf(w), { follow: false });
       await b.go(`${w.origin()}/auth/sign-out`, { method: "POST", from: appPage(w), body: "", follow: false });
-      // Erga's signed-out page holds the frame that ends the documents' cookies.
-      if (w.m.site == "cross") await b.go(w.accept("/_edge/sign-out"), { frame: appPage(w), follow: false });
-      // Then, members only, the page's tab goes the gate's last steps: the documents' site at the top (the cookies
-      // that a document's own tab keeps), and on to the page where a sign-out ends.
-      if (!w.m.open)
-        await b.go(w.m.site == "cross" ? w.accept("/_edge/sign-out") : `${w.origin()}/auth/signed-out?end`, { from: appPage(w) });
+      if (!w.m.open) await b.go(`${w.origin()}/auth/signed-out?end`, { from: appPage(w) });
       // (The mark that the browser signed out names nobody: it stays, for the next sign-in.)
       const names = own(w.c);
       names.delete(OUT(w.c));
-      const left = (await b.jar())
-        .filter((k) => names.has(k.name))
-        .map(
-          (k) =>
-            `${k.name}${k.partition && k.partition != "example.com" ? " (kept under the documents' own site, where a tab opened one)" : ""}`
-        );
+      const left = (await b.jar()).filter((k) => names.has(k.name)).map((k) => k.name);
       return left.length ? `the browser still holds ${[...new Set(left)].sort().join(", ")}` : "";
     },
   },
@@ -597,8 +491,6 @@ const PROPERTIES: Case[] = [
       for (const t of targets) {
         const tries: [string, string][] = [
           ["sign-in next", `${w.origin()}/_edge/sign-in?${w.m.open ? "idp=github&" : ""}next=${encodeURIComponent(t)}`],
-          ["vouch back", `${w.origin()}/_edge/vouch?${new URLSearchParams({ back: t, n: sha("n") })}`],
-          ["accept back", w.accept(`/_edge/accept?${new URLSearchParams({ back: t, ticket: "x" })}`)],
         ];
         for (const [name, address] of tries) {
           const v = await (await x.open()).go(address, { max: 6 });

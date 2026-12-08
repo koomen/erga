@@ -7,9 +7,7 @@
 //   Erga       answers every request with who the gate said calls. It keeps Erga's own rules that matter here: a
 //              person's POST counts only from the shell's own pages (the Origin checks in server/); a person or an
 //              agent whom an admin removed gets nothing, and their browser is told to sign out (server/identity/
-//              admit.ts); and a removed person gets nothing of a document (server/identity/mount.ts, behind a gate in
-//              front). A document's person (the member cookie names them, with no sign-in: no `i`) is nobody to the
-//              app (server/identity/caller.ts).
+//              admit.ts). Document hosts hold zero credentials and forward as nobody.
 //   the list   the gate's deny list is Erga's directory where the gate is inside Erga and only members come in
 //              (server/identity/mount.ts). Nothing writes CloudFront's store, and an open deployment has no list.
 //   provider   sends the browser back to the callback with a code, or with an error. Its own sign-out (/logout) sends
@@ -119,9 +117,6 @@ export class World {
   doc(path = "/ada/notes/index.html") {
     return `https://abc12345-ada.${this.c.content}${path}`;
   }
-  accept(path: string) {
-    return `https://accept.${this.c.content}${path}`;
-  }
 
   /** The provider's token endpoint: it trades the code "good". */
   readonly issuer: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -171,8 +166,6 @@ export class World {
           headers: { "content-type": "application/json", "x-erga-stub": caller.kind, ...(ask ? { [ASK]: ask } : {}) },
         }
       );
-    // A document's person: a removed one gets nothing of the document, and the rest is the document's.
-    if (caller.kind == "person" && caller.i == null) return answer(this.removed.has(caller.sub) ? 403 : 200);
     const sub = caller.kind == "person" || caller.kind == "agent" ? caller.sub : undefined;
     if (sub != null && this.removed.has(sub)) return answer(401, caller.kind == "person" ? "out" : undefined);
     if (url.pathname == REFRESH && request.method == "POST") {

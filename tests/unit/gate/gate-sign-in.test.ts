@@ -4,28 +4,11 @@
 // the mounts: tests/unit/gate/gate-mounts.test.ts, tests/unit/gate/gate-cloudfront.test.ts.)
 
 import { expect, test } from "bun:test";
-import { after as afterAs, type Caller, type Config, open, type Port, type Req, signedIn } from "../../../gate/core.ts";
-import {
-  access,
-  ADA,
-  gate,
-  KEY,
-  memberCookie,
-  near,
-  NOW,
-  now,
-  oauth,
-  port,
-  req,
-  responded,
-  set,
-  shellCookie,
-  sso,
-} from "../../helpers/gate.ts";
+import { after as afterAs, type Caller, type Config, open, type Req, signedIn } from "../../../gate/core.ts";
+import { ADA, gate, KEY, NOW, now, oauth, port, req, responded, set, shellCookie, sso } from "../../helpers/gate.ts";
 
 const SHELL = "https://erga.example.com";
 const PAGE = "https://abc12345-ada.pages.example.net/t/pass/?x=1";
-const NEAR_PAGE = "https://abc12345-ada.pages.erga.example.com/t/pass/";
 const ENDS_STATE = ["Path=/", "Max-Age=0", "HttpOnly", "Secure", "SameSite=Lax"];
 interface State {
   s: string;
@@ -101,78 +84,11 @@ test("a return address of the gate's own is the site's first page: the sign-in n
   expect((await start(sso, "?next=/_edgewise/notes")).sealed.x).toBe("/_edgewise/notes");
 });
 
-test("a document's link in a tab that is not signed in: the vouch sends it to sign in and back to the document, not to the vouch", async () => {
-  const vouch = (back: string, dest: string) =>
-    gate(req(`${SHELL}/_edge/vouch?back=${encodeURIComponent(back)}&n=${"n".repeat(43)}`, { dest }), sso, port);
-  const sent = responded(await vouch(PAGE, "document"));
-  expect([sent.status, sent.headers.location]).toEqual([302, `/_edge/sign-in?next=${encodeURIComponent(PAGE)}`]);
-  // The sign-in keeps the document's address, and ends there: the hand-off then starts again, with a new nonce.
-  const { state, cookie, sealed } = await start(sso, new URL(sent.headers.location, SHELL).search);
-  expect(sealed.x).toBe(PAGE);
-  const done = responded(await signedIn(callback(`code=c&state=${state}`, { "__Host-signin": cookie }), sso, port, ADA));
-  expect([done.status, done.headers.location]).toEqual([302, PAGE]);
-  // An address that is no document's of this server: to the site's first page. A frame and a script: the 401.
-  for (const back of ["https://evil.example.org/", "https://accept.pages.example.net/_edge/accept", `${SHELL}/x`, ""]) {
-    expect(responded(await vouch(back, "document")).headers.location).toBe("/_edge/sign-in?next=%2F");
-    expect((await start(sso, `?next=${encodeURIComponent(back)}`)).sealed.x).toBe("/");
+test("next only accepts relative paths on this site, never cross-host document URLs", async () => {
+  for (const next of [PAGE, "https://evil.example.org/", `${SHELL}/x`, ""]) {
+    expect((await start(sso, `?next=${encodeURIComponent(next)}`)).sealed.x).toBe("/");
+    expect((await start(oauth, `?idp=github&next=${encodeURIComponent(next)}`)).sealed.x).toBe("/");
   }
-  for (const dest of ["iframe", "empty"]) expect(responded(await vouch(PAGE, dest)).status).toBe(401);
-  // Where anyone may come in, a sign-in goes to no document's address: only to a path of the site.
-  expect((await start(oauth, `?idp=github&next=${encodeURIComponent(PAGE)}`)).sealed.x).toBe("/");
-});
-
-test("documents on the shell's site: a tab with no member cookie goes to the shell's sign-in and back, where it got a bare 401", async () => {
-  const a = responded(await gate(req(NEAR_PAGE, { dest: "document" }), near, port));
-  expect([a.status, a.headers.location, a.cookies]).toEqual([302, `${SHELL}/_edge/sign-in?next=${encodeURIComponent(NEAR_PAGE)}`, []]);
-  // The sign-in ends at the document, with the member cookie of the shell's domain.
-  const { state, cookie, sealed } = await start(near, `?next=${encodeURIComponent(NEAR_PAGE)}`);
-  expect(sealed.x).toBe(NEAR_PAGE);
-  const done = responded(await signedIn(callback(`code=c&state=${state}`, { "__Host-signin": cookie }), near, port, ADA));
-  expect(done.headers.location).toBe(NEAR_PAGE);
-  expect(set(done.cookies).member.attrs).toContain("Domain=erga.example.com");
-  // A frame and a script's request get the 401, as before.
-  for (const dest of ["iframe", "empty", undefined]) expect(responded(await gate(req(NEAR_PAGE, { dest }), near, port)).status).toBe(401);
-});
-
-test("behind Cloudflare Access, a document's link in a tab: the vouch sends it to the sign-in's address, where the gate sets the member cookie and sends it back", async () => {
-  const proof = { p: "access", sub: "sub-ada", email: "ada@example.com", name: "Ada", e: now + 600 };
-  const vouch = `${SHELL}/_edge/vouch?back=${encodeURIComponent(PAGE)}&n=${"n".repeat(43)}`;
-  const sent = responded(await gate(req(vouch, { dest: "document" }), access, port));
-  expect([sent.status, sent.headers.location]).toEqual([302, `/_edge/sign-in?next=${encodeURIComponent(PAGE)}`]);
-  // Access signs the person in before the address (it is not one of ACCESS_OPEN): the request comes with its proof.
-  const at = `${SHELL}${sent.headers.location}`;
-  const a = responded(await gate({ ...req(at, { dest: "document" }), access: proof }, access, port));
-  expect([a.status, a.headers.location]).toEqual([302, PAGE]);
-  expect<unknown>(await open(port, KEY, "m", set(a.cookies)["__Host-vouch"].value, now)).toEqual({
-    p: "access",
-    sub: "sub-ada",
-    e: now + 600,
-  });
-  // Any other return address: the site's first page. No proof, and a frame: the 401, and no cookie. Any method but
-  // GET: no such address, as at each of the gate's own.
-  const elsewhere = responded(
-    await gate({ ...req(`${SHELL}/_edge/sign-in?next=https://evil.example.org/`, { dest: "document" }), access: proof }, access, port)
-  );
-  expect(elsewhere.headers.location).toBe("/");
-  const refused: [Req, number][] = [
-    [req(at, { dest: "document" }), 401],
-    [{ ...req(at, { dest: "iframe" }), access: proof }, 401],
-    [{ ...req(at, { method: "POST" }), access: proof }, 404],
-    [{ ...req(at, { method: "HEAD" }), access: proof }, 404],
-  ];
-  for (const [q, status] of refused) {
-    const r = responded(await gate(q, access, port));
-    expect([r.status, r.cookies]).toEqual([status, []]);
-  }
-  // A person whom an admin removed: the page that says so.
-  const denying: Port = { ...port, denied: () => true };
-  expect(responded(await gate({ ...req(at, { dest: "document" }), access: proof }, access, denying)).status).toBe(401);
-  // Documents on the shell's site, behind Access: the same address, and the shell's domain's member cookie.
-  const nearAccess: Config = { ...near, idp: "access" };
-  const link = responded(await gate(req(NEAR_PAGE, { dest: "document" }), nearAccess, port));
-  expect(link.headers.location).toBe(`${SHELL}/_edge/sign-in?next=${encodeURIComponent(NEAR_PAGE)}`);
-  const back = responded(await gate({ ...req(link.headers.location, { dest: "document" }), access: proof }, nearAccess, port));
-  expect([back.headers.location, set(back.cookies).member.attrs.includes("Domain=erga.example.com")]).toEqual([NEAR_PAGE, true]);
 });
 
 test("each end of a sign-in ends its state cookie: an identity that is not the sign-in's, and sign-out", async () => {
@@ -194,11 +110,9 @@ test("each end of a sign-in ends its state cookie: an identity that is not the s
   // Sign-out ends a sign-in that was under way, with the shell's cookies.
   const ada: Caller = { kind: "person", ...ADA, i: NOW, e: now + 3600 };
   const out = await afterAs(req(`${SHELL}/auth/logout`, { method: "POST" }), sso, port, "out", ada);
-  expect(Object.keys(set(out!.cookies))).toEqual(["__Host-erga", "__Host-vouch", "__Host-signin", "__Host-out"]);
+  expect(Object.keys(set(out!.cookies))).toEqual(["__Host-erga", "__Host-signin", "__Host-out"]);
   expect(set(out!.cookies)["__Host-signin"].attrs).toEqual(ENDS_STATE);
-  // (And a member's browser still gets its ticket at the vouch: the sign-in's changes leave the hand-off as it was.)
+  // Legacy /_edge/vouch is gone (404).
   const vouch = `${SHELL}/_edge/vouch?back=${encodeURIComponent(PAGE)}&n=${"n".repeat(43)}`;
-  expect(responded(await gate(req(vouch, { dest: "iframe", cookie: { "__Host-vouch": await memberCookie(sso) } }), sso, port)).status).toBe(
-    200
-  );
+  expect(responded(await gate(req(vouch, { dest: "iframe" }), sso, port)).status).toBe(404);
 });

@@ -41,7 +41,6 @@ export {
   deployFacts,
   HEADERS_FILE,
   servedAssets,
-  sharedPagesHost,
   typeOf,
   WORKER_TAG,
   workerMetadata,

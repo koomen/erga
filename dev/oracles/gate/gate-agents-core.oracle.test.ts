@@ -17,7 +17,7 @@ import {
   signedIn,
   signInCookies,
 } from "../../../gate/core.ts";
-import { HOUR, MEMBER, seal, SHELL, SHELL_MEMBER } from "../../../gate/http.ts";
+import { HOUR, seal, SHELL } from "../../../gate/http.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS, makeReq as mkBaseReq, parseSetCookie } from "./harness.ts";
@@ -458,9 +458,7 @@ defineOracle<string>({
         const crossCookies = await signInCookies(BASE_NOW_MS, cfg, port, idNormal);
         const sameCookies = await signInCookies(BASE_NOW_MS, sameCfg, port, idNullish);
         const crossShellParsed = parseSetCookie(crossCookies[0]!);
-        const crossMemParsed = parseSetCookie(crossCookies[1]!);
         const sameShellParsed = parseSetCookie(sameCookies[0]!);
-        const sameMemParsed = parseSetCookie(sameCookies[1]!);
         const crossShellClaims = await open<Identity>(port, cfg.key, "s", crossShellParsed.value, now);
         const sameShellClaims = await open<Identity>(port, sameCfg.key, "s", sameShellParsed.value, now);
 
@@ -502,30 +500,24 @@ defineOracle<string>({
             toDefaultSignIn.status === 302 &&
             toDefaultSignIn.headers.location === `${SIGN_IN}?next=%2Fdoc%3Ftab%3D1`,
           crossShellCookieExact:
+            crossCookies.length === 1 &&
             crossShellParsed.name === SHELL(cfg) &&
             crossShellParsed.maxAge === SIGN_IN_DAYS * 24 * HOUR &&
             crossShellParsed.sameSite === "Lax" &&
             !crossShellParsed.partitioned &&
+            !crossShellParsed.domain &&
             crossShellClaims?.email === "ada@example.com" &&
             crossShellClaims?.name === "Ada",
-          crossMemCookieExact:
-            crossMemParsed.name === SHELL_MEMBER(cfg) &&
-            crossMemParsed.maxAge === SIGN_IN_DAYS * 24 * HOUR &&
-            crossMemParsed.sameSite === "None" &&
-            crossMemParsed.partitioned &&
-            !crossMemParsed.domain,
           sameShellNullNormalized:
-            sameShellClaims?.email === "" && sameShellClaims?.name === "" && sameShellParsed.maxAge === SIGN_IN_DAYS * 24 * HOUR,
-          sameMemCookieExact:
-            sameMemParsed.name === MEMBER(sameCfg) &&
-            sameMemParsed.sameSite === "Lax" &&
-            !sameMemParsed.partitioned &&
-            sameMemParsed.domain === sameCfg.shell,
+            sameCookies.length === 1 &&
+            sameShellClaims?.email === "" &&
+            sameShellClaims?.name === "" &&
+            sameShellParsed.maxAge === SIGN_IN_DAYS * 24 * HOUR,
           accessNoHookNobody: accessNoHook !== "bad" && accessNoHook !== "gone" && accessNoHook.kind === "none",
           afterEmptyNull: afterEmpty === null,
           afterWrongHostNull: afterWrongHost === null,
           badSignedIn400: badSignedIn.do === "respond" && badSignedIn.status === 400,
-          openFwdNoCookies: fwdOpen.do === "forward" && !fwdOpen.m && fwdOpen.cookies.length === 0,
+          openFwdNoCookies: fwdOpen.do === "forward" && fwdOpen.cookies.length === 0,
         };
 
         observe("result", { agentsExact, coreExact });
@@ -560,9 +552,7 @@ defineOracle<string>({
       chooserLocation: true,
       defaultSignInLocation: true,
       crossShellCookieExact: true,
-      crossMemCookieExact: true,
       sameShellNullNormalized: true,
-      sameMemCookieExact: true,
       accessNoHookNobody: true,
       afterEmptyNull: true,
       afterWrongHostNull: true,

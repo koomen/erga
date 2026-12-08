@@ -79,7 +79,7 @@ export async function liveOf(
     healthy: readHealth(row, r.version, Date.now()).healthy === true,
     signIn: signInOf(a, githubId, r.vars, oidc),
     sso: r.vars.SSO ?? "",
-    pages: r.vars.PAGES_DOMAIN || (r.vars.PAGES_HOST ? "shared" : null),
+    pages: r.vars.PAGES_DOMAIN || null,
   };
 }
 
@@ -90,17 +90,15 @@ export const entryFacts = (
   vars: entry ? { ...entry.vars } : null,
   github: entry?.vars.GITHUB_CLIENT_ID ?? "",
   tracks: entry ? { repo: entry.repo, branch: entry.branch } : null,
-  ...(entry && !isAws(entry)
-    ? { pages: entry.pages.kind == "shared" ? "shared" : (entry.pages.domain ?? entry.pages.zoneName), entryAccount: entry.account }
-    : {}),
+  ...(entry && !isAws(entry) ? { pages: entry.pages.domain ?? entry.pages.zoneName, entryAccount: entry.account } : {}),
 });
 
 /**
- * What the zone of an entry's pages has of their address (pipeline.ts, pagesAddressOf), or null: the pages are on the
- * shared address. A zone that gives no answer has none that this look saw: the pages step reads it again, and says why.
+ * What the zone of an entry's pages has of their address (pipeline.ts, pagesAddressOf), or null when there is no Cloudflare entry.
+ * A zone that gives no answer has none that this look saw: the pages step reads it again, and says why.
  */
 export const addressOf = async (cf: Cloudflare, entry: Entry | null): Promise<Seen["pagesAddress"]> =>
-  entry && !isAws(entry) && entry.pages.kind == "zone"
+  entry && !isAws(entry)
     ? pagesAddressOf(cf, { accountId: entry.account, workerName: entry.worker, pages: entry.pages }).then(
         ({ record, route, taken }) => ({ record, route, taken }),
         () => ({ record: false, route: false, taken: null })
@@ -202,7 +200,6 @@ export async function observe(a: Answers, dir = DIR, connect = cloudflare): Prom
     seen.live = await liveOf(cf, account.id, worker, a, seen.github || undefined, oidc);
     seen.admin = !!(await adminOn(cf, acc, worker).catch(() => null));
     seen.deployer = !!scripts.find((x) => x.id == deployerName(worker))?.tags?.includes(DEPLOYER_TAG);
-    seen.pagesWorker = !!scripts.find((x) => x.id == `${worker}-pages`)?.tags?.includes(WORKER_TAG);
     seen.pagesAddress = await addressOf(cf, entry);
     // An instance with an admin has accounts, which a change of its sign-in must keep (flow.ts, keepsOf).
     if (seen.admin) {

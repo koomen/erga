@@ -399,7 +399,6 @@ export function makeHttpsApp(
     blobs: () => blobs,
     dev: () => false,
     pagesDomain: () => pagesDom,
-    pagesShared: () => null,
     secret: PLAN_SECRET,
     grants,
     deploy: { version: null, domains: [], app: appHost, deployer: null },

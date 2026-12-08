@@ -2,7 +2,7 @@
 // live codebase indexing, gate openPaths & route table truthfulness, all 8 machine checks,
 // bridge wire frame validation, and gate oracle modes).
 
-import { gate, HEALTH, SIGN_IN_DAYS, SIGN_OUT, SIGNED_OUT_AT, type Req as GateReq } from "../../../gate/core.ts";
+import { gate, HEALTH, SIGN_IN_DAYS, SIGNED_OUT_AT, type Req as GateReq } from "../../../gate/core.ts";
 import { GRANT_DAYS } from "../../../server/identity/grants.ts";
 import { defineDemo } from "../../demos/demo-spec.ts";
 import ARCH_MASTER_SPEC from "../../demos/erga-architecture-master.spec.ts";
@@ -129,17 +129,17 @@ defineOracle<VerifierProbe>({
         if (probe.kind === "gate-open-and-routes") {
           const idx = await loadCodebaseIndex();
           const hasSignedOutAndHealth = GATE_OPEN_PATHS.includes(SIGNED_OUT_AT) && GATE_OPEN_PATHS.includes(HEALTH);
-          const noPhantomPostSignOut = !GATE_ALL_ROUTES.some((r) => r.method === "POST" && r.path === SIGN_OUT);
-          const noPhantomGetKey = !GATE_ALL_ROUTES.some((r) => r.method === "GET" && r.path === "/d/<id>/api/key");
+          const noPhantomPostSignOut = !GATE_ALL_ROUTES.some((r) => r.path === "/_edge/sign-out");
+          const noPhantomGetKey = !GATE_ALL_ROUTES.some((r) => r.path === "/d/<id>/api/key");
           const rejectsBogus4Seg = !routeExists(idx.routes, "GET", "/completely/bogus/nonexistent/route");
           const rejectsGetKey = !routeExists(idx.routes, "GET", "/d/doc1/api/key");
-          const acceptsPostKey = routeExists(idx.routes, "POST", "/d/doc1/api/key");
+          const rejectsPostKey = !routeExists(idx.routes, "POST", "/d/doc1/api/key");
           const acceptsDoc2Seg = routeExists(idx.routes, "GET", "/ada/launch-notes");
           const ssoCfg = makeGateCfg("sso", false);
           const req: GateReq = {
             method: "POST",
             host: ssoCfg.shell,
-            path: SIGN_OUT,
+            path: "/_edge/sign-out",
             query: {},
             headers: {},
             cookies: {},
@@ -156,7 +156,7 @@ defineOracle<VerifierProbe>({
               noPhantomGetKey &&
               rejectsBogus4Seg &&
               rejectsGetKey &&
-              acceptsPostKey &&
+              rejectsPostKey &&
               acceptsDoc2Seg &&
               postSignOut404,
           });
@@ -459,7 +459,7 @@ defineOracle<VerifierProbe>({
                         host: "content",
                         secFetchDest: "empty",
                         label: "same-site content",
-                        gateExpect: { do: "forward", caller: "person" },
+                        gateExpect: { do: "forward", caller: "none" },
                       },
                     ],
                     otherwise: [
@@ -474,8 +474,8 @@ defineOracle<VerifierProbe>({
                         path: "/d/:id/api/start",
                         host: "content",
                         secFetchDest: "empty",
-                        label: "other-site content no sframe0",
-                        gateExpect: { do: "respond", status: 401 },
+                        label: "other-site content",
+                        gateExpect: { do: "forward", caller: "none" },
                       },
                     ],
                   },

@@ -1,30 +1,10 @@
 // The app for documents: a document's address resolved and its access checked, the
-// request passed on to the document; the pages origin and its tokens; new documents, the
+// request passed on to the document; the pages origin and parent-fetch file serving; new documents, the
 // list, delete and share; the default homepage. The rest of the app imports documents
 // through this file.
 
-export { forwarded, forwardedAs, documentRoutes, ergaAddress, isKeyedOp, keyedOp } from "./routes.ts";
+export { forwarded, forwardedAs, documentRoutes, ergaAddress } from "./routes.ts";
 export { forgetDecisions } from "./view.ts";
 export { makeHome } from "./landing.ts";
 export { makeDoc, startingFiles } from "./make.ts";
-export {
-  BOOT_TTL,
-  clearPassCookies,
-  COOKIE_TTL,
-  isCrossSitePages,
-  isPagesSite,
-  isSameSite,
-  isSharedPagesHost,
-  pagesCookieToken,
-  pagesHost,
-  pagesOrigin,
-  pagesPath,
-  pagesToken,
-  passCookieName,
-  passSetCookie,
-  readPagesBoot,
-  readPagesCookie,
-  serveParentFetchFile,
-  tabAddress,
-  workerHere,
-} from "./pages-origin.ts";
+export { isPagesSite, pagesHost, pagesOrigin, serveParentFetchFile } from "./pages-origin.ts";

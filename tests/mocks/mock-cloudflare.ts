@@ -1,8 +1,8 @@
 // A pretend Cloudflare, for testing the deploy pipeline without a real account:
 // the API calls the deploy makes, and Registrar. It is Cloudflare's API only: no deployed server answers here, as no
 // deploy and no ops command asks one. The one exception: a name of the documents' pages on a zone answers (a 200 with
-// nothing) when its zone has the wildcard record and the route to a Worker, as setup asks it before it deletes the
-// Worker of the old pages address (deploy/own/first.ts, removeOldPages). It keeps what it was
+// nothing) when its zone has the wildcard record and the route to a Worker, as setup asks it after repairing the pages
+// address (deploy/own/first.ts, makePagesAddress). It keeps what it was
 // asked to do in `state`, which the tests read.
 //
 // Its requests and answers follow Cloudflare's OpenAPI schema

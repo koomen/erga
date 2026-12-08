@@ -14,15 +14,14 @@ import { deployerName, removeDeployer } from "../hosts/cloudflare/deployer";
 import { PAGES_RECORD } from "../hosts/cloudflare/pipeline";
 import { namesOf } from "./plan";
 
-/** The name of the DNS record that setup made for the documents' pages, or null: the pages have the shared host. */
-const pagesRecord = (entry: CloudflareEntry | null) =>
-  entry?.pages.kind == "zone" ? `*.${entry.pages.domain ?? entry.pages.zoneName}` : null;
+/** The name of the DNS record that setup made for the documents' pages. */
+const pagesRecord = (entry: CloudflareEntry | null) => (entry ? `*.${entry.pages.domain ?? entry.pages.zoneName}` : null);
 
 /** What the removal deletes, for the dry run (no --yes). `entry`: the host's entry, if it has one. */
 export function removalText(host: string, entry: CloudflareEntry | null): string {
   const n = namesOf(host, entry);
   const record = pagesRecord(entry);
-  return `This deletes ${host}: the Workers ${n.worker} and ${n.pagesWorker}, its deployer if it has one, the database ${n.database} and the bucket ${n.bucket}, with every document on it${record ? `, and the DNS record ${record} that setup made for the documents' pages` : ""}.`;
+  return `This deletes ${host}: the Worker ${n.worker}, its deployer if it has one, the database ${n.database} and the bucket ${n.bucket}, with every document on it${record ? `, and the DNS record ${record} that setup made for the documents' pages` : ""}.`;
 }
 
 /**
@@ -51,13 +50,12 @@ export async function removeOnCloudflare(
   // The deployer first, when Erga made one: it holds a token for the Worker that goes.
   if (await removeDeployer(cf, { account: entry.account, worker: n.worker }).catch(() => false))
     o.done(`Worker ${deployerName(n.worker)} deleted, with the token that it held`);
-  for (const w of [n.pagesWorker, n.worker])
-    await part(`Worker ${w} deleted`, () =>
-      cf.call("DELETE", `${acc}/workers/scripts/${w}?force=true`, "delete the Worker", undefined, { allow404: true })
-    );
+  await part(`Worker ${n.worker} deleted`, () =>
+    cf.call("DELETE", `${acc}/workers/scripts/${n.worker}?force=true`, "delete the Worker", undefined, { allow404: true })
+  );
   // After the Worker: its route on the pages' names is gone, and nothing answers there.
   const record = pagesRecord(entry);
-  if (record && entry.pages.kind == "zone") {
+  if (record) {
     const pages = entry.pages;
     await part(`DNS record ${record} deleted (only the one that setup made)`, async () => {
       const zone = `/zones/${pages.zoneId ?? (await zoneIdOf(cf, entry.account, pages.zoneName))}`;

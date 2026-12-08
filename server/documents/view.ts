@@ -33,10 +33,10 @@ import { type DocRow, ID, OWNER, roleMay } from "../directory/index.ts";
 import type { Role } from "../../document/model/access.ts";
 import { BUILD_HEADER, CHECK_HEADER, pageBuild } from "../live.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
-import { handOff, pastedTokensOn } from "../identity/index.ts";
+import { pastedTokensOn } from "../identity/index.ts";
 import { bridgeInstallUrl } from "../../shared/bridge-install.ts";
 import { githubRepo } from "../../shared/release-run.ts";
-import { FILE, pagesOrigin, pagesToken } from "./pages-origin.ts";
+import { FILE, pagesOrigin } from "./pages-origin.ts";
 import { forwarded } from "./routes.ts";
 import {
   accountHtml,
@@ -399,30 +399,20 @@ async function render(
   const canComment = !canEdit && !!session && !session.agent && roleMay(d.role, "comment");
   // Send feedback, in the menu on the avatar: while the setting is on.
   const gated = platform.signIn?.mode == "gate";
-  const [admin, feedback, feedbackContext, repo, parentFetch] = session
+  const [admin, feedback, feedbackContext, repo] = session
     ? await Promise.all([
         dir.users.isAdmin(whoOf(session)),
         dir.config.get("feedback"),
         dir.config.get("feedback_context"),
         gated ? dir.deploys.repo().catch(() => null) : Promise.resolve(null),
-        dir.config.get("parent_fetch_frames"),
       ])
-    : [false, false, false, null, await dir.config.get("parent_fetch_frames")];
+    : [false, false, false, null];
   const slug = repo ? githubRepo(repo) : null;
   const accountExtra = {
     pastedTokens: pastedTokensOn(platform),
     ...(slug ? { bridgeInstall: bridgeInstallUrl(url.origin, slug) } : {}),
   };
   const address = addressOf(d);
-  // Headless rendering (Session.view) and parent-fetch frames serve document files via /d/<id>/files/* with no pass.
-  const pass =
-    parentFetch || session?.view
-      ? ""
-      : await pagesToken(platform.secret, d.owner, d.id, url.origin, address, undefined, {
-          ...(canEdit || canComment ? { edit: true } : {}),
-          shares: d.shares,
-          ...(session ? { login: session.login } : {}),
-        });
   const origin = pagesOrigin(d.owner, d.id, url, platform);
   const files = `${origin}${address}/`;
   // Favicons go through same-origin /d/<id>/doc/ when signed in (public docs use their pass-free public path).
@@ -439,7 +429,6 @@ async function render(
   const llmToken = session ? "" : await pageToken(platform.secret, d.id, Math.floor(Date.now() / HALF_HOUR) * HALF_HOUR);
   const meta =
     `<meta name="erga-address" content="${esc(address)}"><meta name="erga-page" content="${esc(d.file)}"><meta name="erga-pages" content="${esc(files)}">` +
-    (parentFetch ? `<meta name="erga-parent-fetch" content="1">` : pass ? `<meta name="erga-pass" content="${esc(pass)}">` : "") +
     (llmToken ? `<meta name="erga-llm-token" content="${esc(llmToken)}">` : "") +
     (canEdit && session
       ? `<meta name="erga-base" content="/d/${d.id}">${canShare ? `<meta name="erga-share" content="owner">` : ""}${accountMeta(session, admin && !session.agent, feedback, feedbackContext)}`
@@ -452,7 +441,6 @@ async function render(
     imageFiles,
     docId: d.id,
     pages: origin,
-    handOff: !parentFetch && !!handOff(platform, url),
     meta,
     session,
     editable: canEdit,
@@ -489,11 +477,8 @@ async function render(
     [BUILD_HEADER]: build,
     [OWN_ACCOUNT]: "1",
     Vary: "Cookie",
-    // The page's origin, connected to as early as can be (an early hint, where the edge sends them); and, where a gate
-    // in front hands the frame's first request over to it, the gate's accept host (server/identity, handOff).
-    Link: [origin, ...(!parentFetch && handOff(platform, url) ? [handOff(platform, url)!.accept] : [])]
-      .map((o) => `<${o}>; rel=preconnect`)
-      .join(", "),
+    // The page's origin, connected to as early as can be (an early hint, where the edge sends them).
+    Link: `<${origin}>; rel=preconnect`,
   };
   const empty = (status: number) =>
     HttpServerResponse.empty({ status, headers: { "Content-Type": "text/html; charset=utf-8", ...headers } });

@@ -123,8 +123,7 @@ export function buildFullStack() {
       new URL(request.url).pathname == "/manifest.json" ? Response.json(MANIFEST) : new Response("Not found", { status: 404 }),
     blobs: () => blobs,
     dev: () => false,
-    pagesDomain: () => SHELL_HOST,
-    pagesShared: () => null,
+    pagesDomain: () => "pages.example.com",
     secret: "composition-server-secret-0123456789abcdef",
     grants: new Grants(sql, dir),
     deploy: { version: null, domains: [], app: SHELL_HOST, deployer: null },
@@ -265,16 +264,14 @@ export async function realGateSignIn(
   };
 }
 
-/** Extracts the real iframe bootstrap URL (?erga-pass=...) from the viewer HTML's meta tags (client/inline/viewer-frame-src.ts). */
-export function extractFrameUrl(html: string): string | null {
+/** Extracts parent-fetch frame metadata from the viewer HTML (must never include legacy erga-pass). */
+export function extractFrameMeta(html: string): { pages: string; page: string; hasLegacyPass: boolean } | null {
   const meta = (name: string) => {
     const m = new RegExp(`<meta\\s+name="${name}"\\s+content="([^"]*)"`, "i").exec(html);
     return m ? m[1]!.replace(/&amp;/g, "&") : null;
   };
   const pages = meta("erga-pages");
   const page = meta("erga-page");
-  const pass = meta("erga-pass");
-  if (!pages || !page || !pass) return null;
-  const base = pages.endsWith("/") ? pages : `${pages}/`;
-  return `${base}${page}?erga-pass=${encodeURIComponent(pass)}`;
+  if (!pages || !page) return null;
+  return { pages, page, hasLegacyPass: meta("erga-pass") !== null };
 }

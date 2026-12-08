@@ -19,10 +19,8 @@ export interface ReaderConfig {
   src: string;
   /** The document's public address (https://<host>/<owner>/<slug> or https://<host>/_home): given synchronously at boot and updated on live renames (erga-address). */
   address: string;
-  /** Whether the page asks for Erga's service worker on this origin (server/documents/pages-origin.ts, workerFor). */
+  /** Whether this origin belongs exclusively to this document (so IndexedDB Yjs replicas may be kept offline). */
   worker: boolean;
-  /** Whether frame files are fetched through the viewer shell over a MessagePort (parent_fetch_frames). */
-  parentFetch?: boolean;
   /**
    * For whoever may edit: room sync (at its address, /erga/room.js) with its build and chunks to preload, the text
    * editor's build and chunks (`text`: preloaded on a page that takes typing), the integrity of every script of Erga's the page may load, and Erga's page tools

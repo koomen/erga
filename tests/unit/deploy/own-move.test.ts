@@ -38,16 +38,16 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
     keeps: null,
     ...more,
   });
-  // The instance, as setup made it: GitHub or Google sign-in, the pages on the shared address, an admin and two more accounts.
+  // The instance, as setup made it: GitHub or Google sign-in, the pages on example-pages.com, an admin and two more accounts.
   const was = {
     ...CF2,
     ...LIVE,
     admin: true,
     vars: varsOf(options(...base).answers, undefined),
-    pages: "shared",
+    pages: "example-pages.com",
     entryAccount: ADA,
     tracks: { repo: "github.com/koomen/erga", branch: "main" },
-    pagesWorker: true,
+    pagesAddress: THERE,
     keepable: true,
     accounts: [account("koomen", { admin: true }), account("ada", { emails: ["ada@example.com"] }), account("bo")],
   };
@@ -79,9 +79,9 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
       account("bo"),
     ],
   };
-  expect(at(keep, kept).state).toEqual({ at: "move", vars: ["SSO", "SERVER_DEFAULTS"], pages: "example-pages.com" });
+  expect(at(keep, kept).state).toEqual({ at: "move", vars: ["SSO", "SERVER_DEFAULTS"], pages: null });
   // A release from before such rows: the move first, then the rows.
-  expect(at(keep, { ...was, keepable: false }).state).toEqual({ at: "move", vars: ["SSO", "SERVER_DEFAULTS"], pages: "example-pages.com" });
+  expect(at(keep, { ...was, keepable: false }).state).toEqual({ at: "move", vars: ["SSO", "SERVER_DEFAULTS"], pages: null });
   const onDomain = {
     version: "abc123",
     healthy: true,
@@ -97,13 +97,12 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
     pagesAddress: THERE,
   };
   expect(at(keep, { ...moved, accounts: was.accounts }).state).toEqual({ at: "keep", rows });
-  // The pages' zone lacks their DNS record or their route (a move from before the move made them): the run makes them
-  // first. The Worker of the shared address never goes before them, and a run with no option is not done either.
+  // The pages' zone lacks their DNS record or their route: the run makes them.
   const gone = { record: false, route: false, taken: null };
   for (const lacks of [gone, { ...THERE, record: false }, { ...THERE, route: false }])
     expect(at(keep, { ...moved, pagesAddress: lacks }).state).toEqual({ at: "pages" });
-  expect(at(base, { ...moved, pagesWorker: false, pagesAddress: gone }).state).toEqual({ at: "pages" });
-  const lost = seen({ ...moved, pagesWorker: false, pagesAddress: gone });
+  expect(at(base, { ...moved, pagesAddress: gone }).state).toEqual({ at: "pages" });
+  const lost = seen({ ...moved, pagesAddress: gone });
   expect(moveText(at(base, moved).answers, lost, { worker: "erga-example-com", again: "" })[1]).toBe(
     "• the documents' pages are on example-pages.com, and that domain has no DNS record *.example-pages.com and no route *.example-pages.com/* to the Worker erga-example-com: no page answers there. I make what it lacks"
   );
@@ -112,13 +111,10 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
     at: "stop",
     why: "*.example-pages.com/* sends requests to another Worker (shop), so the documents' pages do not answer on example-pages.com. Remove that route on Cloudflare, then run this again.",
   });
-  // Then the Worker of the shared address goes (only when the server is healthy on the domain), and the run is done.
-  expect(at(keep, moved).state).toEqual({ at: "old-pages" });
-  expect(at(keep, { ...moved, live: { ...onDomain, healthy: false } }).state).toEqual({ at: "done" });
-  expect(at(keep, { ...moved, pagesWorker: false }).state).toEqual({ at: "done" });
+  expect(at(keep, moved).state).toEqual({ at: "done" });
 
   // After the move, a run that leaves the sign-in out changes nothing: its answers are the instance's own.
-  const after = at(base, { ...moved, pagesWorker: false });
+  const after = at(base, moved);
   expect([after.state, after.answers.signIn, after.answers.team, after.answers.aud, after.answers.pages]).toEqual([
     { at: "done" },
     "sso",
@@ -127,14 +123,13 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
     "example-pages.com",
   ]);
   // A later run gives another account its person: only that row is new.
-  expect(at([...base, "--keep", "bo=bo@example.com"], { ...moved, pagesWorker: false }).state).toEqual({
+  expect(at([...base, "--keep", "bo=bo@example.com"], moved).state).toEqual({
     at: "keep",
     rows: [{ login: "bo", email: "bo@example.com" }],
   });
   // An account whose person signed in at the organization's sign-in is theirs: it needs no row.
   const signedIn = {
     ...moved,
-    pagesWorker: false,
     accounts: [account("koomen", { admin: true, sso: true }), account("ada", { sso: true, emails: ["ada@example.com"] }), account("bo")],
   };
   expect(at(base, signedIn).state).toEqual({ at: "done" });
@@ -149,12 +144,10 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
     pages: null,
   });
 
-  // Only the pages: from the shared address to a domain, with the sign-in as it is.
-  expect(at([...base, "--pages", "example-pages.com"], was).state).toEqual({ at: "move", vars: [], pages: "example-pages.com" });
-  // The pages move one way only.
+  // Changing the pages domain of a running instance stops.
   expect(at([...base, "--pages", "other-pages.com"], moved).state).toEqual({
     at: "stop",
-    why: `The documents' pages of ${HOST} are on example-pages.com. Setup moves the pages only from the shared workers.dev address to a domain: give --pages example-pages.com, as it is.`,
+    why: `The documents' pages of ${HOST} are on example-pages.com. Setup does not move a running instance to another pages domain: give --pages example-pages.com, as it is.`,
   });
   // A domain that the account does not have, as for a new instance.
   expect(at([...base, ...sso, "--pages", "nowhere.example", "--keep", "koomen=pete@example.com"], was).state).toEqual({
@@ -204,7 +197,7 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
     ada2: "given",
   });
   // A release that can't keep an account yet, on an instance with single sign-on: a newer release first.
-  expect(at([...base, "--keep", "bo=bo@example.com"], { ...moved, pagesWorker: false, keepable: false }).state).toEqual({
+  expect(at([...base, "--keep", "bo=bo@example.com"], { ...moved, keepable: false }).state).toEqual({
     at: "stop",
     why: `The release that ${HOST} runs can't keep an account for its person yet (its database has no place for it). Deploy a newer release first (bun erga deploy ${HOST}), then run this again.`,
   });
@@ -215,8 +208,7 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
   expect(plan).toEqual([
     `${HOST} runs, with an admin. I will change it as you chose. Its accounts and its documents stay:`,
     `• sign-in: from GitHub or Google sign-in to your organization's sign-in, with Cloudflare Access in front of ${HOST} (the team acme). After the deploy, Erga takes only a request with Access's proof for the application with your Audience tag. GitHub and Google sign-in stop`,
-    `• Cloudflare Access: I will enable Managed OAuth on the ${HOST} Access application and configure the Bypass application for /_edge/vouch, /api/health (preserving your identity providers and allow policies)`,
-    `• the documents' pages: from the shared workers.dev address to example-pages.com, each document on a subdomain of its own. I make the DNS record *.example-pages.com and the Worker's route there before the deploy. A document keeps its address on ${HOST}. When a page answers on example-pages.com, I delete the Worker of the old address (erga-example-com-pages): that address answers no more, and a page that is open there must be loaded again`,
+    `• Cloudflare Access: I will enable Managed OAuth on the ${HOST} Access application and configure the Bypass application for /api/health (preserving your identity providers and allow policies)`,
     `• the settings' defaults: Anyone's level becomes "none", and sharing with anyone with the link is off. A setting that an admin set on the server stays as it is`,
     "• its 3 accounts: with single sign-on a person is known by their email address there. Each person takes their account at their first sign-in:",
     "  - by the address that you gave (--keep): koomen (an admin)",
@@ -229,35 +221,32 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
   expect(plan.join("\n")).not.toContain("ada@example.com");
 });
 
-test("an instance with no admin yet: --pages and --branch are answers too, and --keep has no account to keep", () => {
-  const CF2 = { ...CF, zones: ["example.com", "example-pages.com"] };
-  const a = options("--host", "cloudflare", "--deploys", "local").answers;
+test("an instance with no admin yet: --branch is an answer too, changing --pages stops, and --keep has no account to keep", () => {
+  const CF2 = { ...CF, zones: ["example.com", "example-pages.com", "other-pages.com"] };
+  const a = options("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local").answers;
   const built = {
     ...CF2,
     ...LIVE,
     vars: varsOf(a, undefined),
-    pages: "shared",
-    tracks: { repo: a.repo, branch: a.branch },
-    pagesWorker: true,
-  };
-  expect(run(a, CF2, built).state).toEqual({ at: "page" });
-  // The pages to a domain: the entry and a deploy, then the Worker of the shared address goes, then the setup page.
-  const pages = options("--host", "cloudflare", "--deploys", "local", "--pages", "example-pages.com").answers;
-  expect(run(pages, CF2, built).state).toEqual({ at: "update", vars: [], pages: "example-pages.com" });
-  const onDomain = {
-    ...built,
     pages: "example-pages.com",
-    live: { version: "abc123", healthy: true, signIn: "ok" as const, sso: "", pages: "example-pages.com" },
+    tracks: { repo: a.repo, branch: a.branch },
     pagesAddress: THERE,
   };
-  expect(run(pages, CF2, onDomain).state).toEqual({ at: "old-pages" });
-  expect(run(pages, CF2, { ...onDomain, pagesWorker: false }).state).toEqual({ at: "page" });
-  // Back to the shared address is no move that setup makes.
-  expect(run(a, CF2, { ...built, pages: "example-pages.com" }).state).toMatchObject({ at: "stop" });
+  expect(run(a, CF2, built).state).toEqual({ at: "page" });
+  // Moving to another pages domain or back to shared stops.
+  const other = options("--host", "cloudflare", "--pages", "other-pages.com", "--deploys", "local").answers;
+  expect(run(other, CF2, built).state).toMatchObject({ at: "stop" });
+  expect(run({ ...a, pages: "shared" }, CF2, built).state).toMatchObject({ at: "stop" });
   // A branch that the run names, and the entry does not track.
-  const staging = options("--host", "cloudflare", "--deploys", "local", "--branch", "staging").answers;
+  const staging = options("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--branch", "staging").answers;
   expect(run(staging, CF2, built).state).toEqual({ at: "update", vars: [], tracks: true });
-  expect(run(options("--host", "cloudflare", "--deploys", "local", "--keep", "ada=ada@example.com").answers, CF2, built).state).toEqual({
+  expect(
+    run(
+      options("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--keep", "ada=ada@example.com").answers,
+      CF2,
+      built
+    ).state
+  ).toEqual({
     at: "stop",
     why: `${HOST} has no admin yet, so it has no account that keeps its person: leave --keep out.`,
   });
@@ -279,8 +268,8 @@ test("the entry of an instance that moves keeps all that the answers do not chan
     "example-pages.com"
   ).answers;
   const made = setupEntry(
-    { ...noAnswers(HOST), where: "cloudflare", account: ADA, repo: "github.com/ada/erga", branch: "live" },
-    { zones: ["example.com"], subdomain: "ada" }
+    { ...noAnswers(HOST), where: "cloudflare", account: ADA, pages: "example-pages.com", repo: "github.com/ada/erga", branch: "live" },
+    { zones: ["example.com", "example-pages.com"], subdomain: "ada" }
   );
   const had: CloudflareEntry = {
     ...made,
@@ -307,14 +296,11 @@ test("the entry of an instance that moves keeps all that the answers do not chan
       SERVER_DEFAULTS: '{"anyone_access":"none","public_sharing":false,"delete_docs_after_hours":null}',
     },
   });
-  // Only the sign-in changes: the pages, and the subdomain that their shared address needs, stay.
+  // Only the sign-in changes: the pages stay.
   const signIn = movedEntry(had, a, { ...ALL, pages: null });
-  expect([signIn.pages, signIn.subdomain]).toEqual([{ kind: "shared" }, "ada"]);
-  // Only the pages change: no setting changes, whatever the answers would give a new instance. Pages that stay keep
-  // each value of their own (a zone's id, a domain under the zone).
+  expect(signIn.pages).toEqual({ kind: "zone", zoneName: "example-pages.com" });
+  // Pages that stay keep each value of their own (a zone's id, a domain under the zone).
   const closed = { ...had, vars: { ...had.vars, SERVER_DEFAULTS: '{"anyone_access":"none","public_sharing":false,"max_project_gb":9}' } };
-  const pages = movedEntry(closed, { ...a, signIn: "" }, { vars: [], pages: "example-pages.com" });
-  expect([pages.vars, pages.pages]).toEqual([closed.vars, { kind: "zone", zoneName: "example-pages.com" }]);
   const own = { ...closed, pages: { kind: "zone" as const, zoneId: "z1", zoneName: "example-pages.com", domain: "p.example-pages.com" } };
   expect(movedEntry(own, a, { vars: ["SSO"], pages: null }).pages).toEqual(own.pages);
   // The sign-in decides two of the defaults: a default that a person put in the entry stays.
@@ -326,7 +312,7 @@ test("the entry of an instance that moves keeps all that the answers do not chan
   });
 });
 
-test("a move that did not end, and an entry that differs from the release: the run ends the move, or stops; it never deletes the pages' Worker from the entry alone", () => {
+test("a move that did not end, and an entry that differs from the release: the run ends the move, or stops", () => {
   const CF2 = { ...CF, zones: ["example.com", "example-pages.com"] };
   const base = ["--host", "cloudflare", "--deploys", "local"];
   const TAG = "f".repeat(64);
@@ -334,7 +320,7 @@ test("a move that did not end, and an entry that differs from the release: the r
   const SSO = `{"access":{"team":"acme","aud":"${TAG}"}}`;
   const at = (args: string[], s: Partial<Seen>) => run(options(...args).answers, s, s).state;
   // The entry says that the move is done (a run wrote it, and its deploy did not end): the release still has the
-  // sign-in from before, and the pages on the shared address, whose Worker is in the account.
+  // sign-in from before.
   const entry = {
     ...CF2,
     admin: true,
@@ -342,33 +328,34 @@ test("a move that did not end, and an entry that differs from the release: the r
     pages: "example-pages.com",
     entryAccount: ADA,
     tracks: { repo: "github.com/koomen/erga", branch: "main" },
-    pagesWorker: true,
     keepable: true,
     accounts: [{ login: "koomen", admin: true, sso: false, emails: [], keeps: "pete@example.com" }],
     pagesAddress: THERE,
   };
-  const stale = { ...entry, live: { version: "abc123", healthy: true, signIn: "ok" as const, sso: "", pages: "shared" } };
-  // The same options again end the move: a deploy of the entry. The pages' Worker stays until the release has the domain.
-  expect(at(to, stale)).toEqual({ at: "move", vars: ["SSO"], pages: "example-pages.com" });
+  const stale = { ...entry, live: { version: "abc123", healthy: true, signIn: "ok" as const, sso: "", pages: "example-pages.com" } };
+  // The same options again end the move: a deploy of the entry.
+  expect(at(to, stale)).toEqual({ at: "move", vars: ["SSO"], pages: null });
   // A run with none of those options deploys nothing, and says why.
   expect(at(base, stale)).toEqual({
     at: "stop",
-    why: `This clone's entry of ${HOST} has the single sign-on setting and the documents' pages (example-pages.com), and the release that runs does not: a run of setup did not end, or the entry changed by hand. Run setup again with the options of that change (it deploys the entry), or deploy the entry as it is: bun erga deploy ${HOST} --write-spec.`,
+    why: `This clone's entry of ${HOST} has the single sign-on setting, and the release that runs does not: a run of setup did not end, or the entry changed by hand. Run setup again with the options of that change (it deploys the entry), or deploy the entry as it is: bun erga deploy ${HOST} --write-spec.`,
   });
-  // The release has them: now the Worker of the old address goes.
+  // The release has them: done.
   expect(at(to, { ...entry, live: { version: "abc123", healthy: true, signIn: "ok", sso: SSO, pages: "example-pages.com" } })).toEqual({
-    at: "old-pages",
+    at: "done",
   });
-  // With no admin yet: an update of the pages that did not end deploys again, before the Worker goes.
+  // With no admin yet: an entry whose pages differ from live deploys again.
   const a = options(...base, "--pages", "example-pages.com").answers;
-  const fresh = { ...CF2, vars: varsOf(a, undefined), pages: "example-pages.com", pagesWorker: true, pagesAddress: THERE };
-  expect(run(a, CF2, { ...fresh, live: { version: "abc123", healthy: true, signIn: "ok", sso: "", pages: "shared" } }).state).toEqual({
+  const fresh = { ...CF2, vars: varsOf(a, undefined), pages: "example-pages.com", pagesAddress: THERE };
+  expect(
+    run(a, CF2, { ...fresh, live: { version: "abc123", healthy: true, signIn: "ok", sso: "", pages: "other-pages.com" } }).state
+  ).toEqual({
     at: "build",
   });
   expect(
     run(a, CF2, { ...fresh, live: { version: "abc123", healthy: true, signIn: "ok", sso: "", pages: "example-pages.com" } }).state
   ).toEqual({
-    at: "old-pages",
+    at: "page",
   });
 });
 

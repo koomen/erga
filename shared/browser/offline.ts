@@ -31,31 +31,22 @@ export async function signInOffline(): Promise<void> {
 }
 
 /**
- * Registers the worker, and keeps the files this page loaded and the page itself at `page` (the shell's address;
- * not the editor's page, which puts its own in: page-runtime/room/offline-page.ts). On a pages origin (`page == null`),
- * loaded resources are cached directly from the frame window (which carries the Partitioned pass cookie that Chrome
- * omits inside cross-site service worker fetches). Whether this origin has the worker. The page that calls it is
- * signed in: first it takes away the "signed out" mark of an earlier sign-out.
+ * Registers the app-origin offline service worker and asks it to keep the viewer shell, its assets, and any
+ * parent-fetch document files loaded before the worker took control. Clears any prior sign-out mark first.
  */
-export async function keepOffline(page: string | null): Promise<boolean> {
+export async function keepOffline(page: string): Promise<boolean> {
   await (signedIn = offlineEvent("sign-in"));
   const sw = navigator.serviceWorker;
   if (!sw) return false;
   const got = await sw.register(WORKER_PATH, { scope: "/" }).catch(() => sw.getRegistration("/"));
   if (!got) return false;
-  if (page == null) {
-    const keep = () => void keepWindowFiles();
-    void sw.ready.then(keep);
-    if (document.readyState != "complete") addEventListener("load", keep, { once: true });
-  } else {
-    const keep = () =>
-      void sw.ready.then((r) => {
-        const pf = (window as { ergaFrames?: { pfFetched?: { url: string; page: boolean }[] } }).ergaFrames?.pfFetched;
-        r.active?.postMessage({ type: "erga-keep", urls: loaded(), page, ...(pf?.length ? { pf } : {}) });
-      });
-    keep();
-    if (document.readyState != "complete") addEventListener("load", keep, { once: true });
-  }
+  const keep = () =>
+    void sw.ready.then((r) => {
+      const pf = (window as { ergaFrames?: { pfFetched?: { url: string; page: boolean }[] } }).ergaFrames?.pfFetched;
+      r.active?.postMessage({ type: "erga-keep", urls: loaded(), page, ...(pf?.length ? { pf } : {}) });
+    });
+  keep();
+  if (document.readyState != "complete") addEventListener("load", keep, { once: true });
   return true;
 }
 
@@ -86,35 +77,6 @@ export async function keepParentFetchPage(docId: string, path: string, text: str
   headers.set(KEPT_AT, String(Date.now()));
   const write = async () => (await caches.open(OFFLINE_CACHE)).put(at, new Response(page, { status: 200, headers }));
   return keepWrite(write, () => caches.delete(OFFLINE_CACHE)).catch(() => false);
-}
-
-/** Caches this frame's loaded subresources directly from the window into OFFLINE_CACHE (respecting sign-out via keepWrite). */
-async function keepWindowFiles(): Promise<void> {
-  if (typeof caches == "undefined") return;
-  await Promise.all(
-    loaded().map(async (url) => {
-      try {
-        const u = new URL(url);
-        const same = u.origin == location.origin;
-        if (same && /^\/(api|auth|mcp|oauth|tokens|__erga|_edge)(\/|$)|^\/erga-(sw\.js|clear|warm)$/.test(u.pathname)) return;
-        if (await caches.match(url, { cacheName: OFFLINE_CACHE })) return;
-        const res = await fetch(url, {
-          credentials: "same-origin",
-          mode: same ? "same-origin" : "cors",
-          cache: "force-cache",
-          ...(same ? { headers: { "x-erga-keep": "1" } } : {}),
-        });
-        if (res.status != 200 || res.redirected || res.type == "opaque") return;
-        const headers = new Headers(res.headers);
-        headers.set(KEPT_AT, String(Date.now()));
-        const body = await res.blob();
-        await keepWrite(
-          async () => (await caches.open(OFFLINE_CACHE)).put(url, new Response(body, { status: 200, statusText: res.statusText, headers })),
-          () => caches.delete(OFFLINE_CACHE)
-        );
-      } catch {}
-    })
-  );
 }
 
 /** Notes a pages origin that keeps copies (the shell's document's), for sign-out to clear (client/inline/sign-out.ts). */

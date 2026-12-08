@@ -63,16 +63,7 @@ import { adminGate, isAdminPath } from "./admin/index.ts";
 import { agentApi, isAgentPath } from "../agents/person/routes.ts";
 import { DOMAIN_LLM_PATH, domainLlmApi, isPageLlmPath, pageLlmApi } from "../agents/page-llm.ts";
 import { serverApi, unauthorized } from "./api.ts";
-import {
-  clearPassCookies,
-  documentRoutes,
-  ergaAddress,
-  isCrossSitePages,
-  isKeyedOp,
-  isPagesSite,
-  tabAddress,
-  workerHere,
-} from "./documents/index.ts";
+import { documentRoutes, ergaAddress, isPagesSite } from "./documents/index.ts";
 import { domainOf, ERGA, LIVE_FILES, liveDoc, nothing, serveDomain, serveLiveFile, serveRoot, serveSitePath } from "./sites/index.ts";
 import { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, REFRESH } from "../gate/core.ts";
 import {
@@ -101,7 +92,6 @@ import {
   startSignIn,
   tokensRoutes,
   usernameStep,
-  WARM_PATH,
 } from "./identity/index.ts";
 import { releaseApi, withLive } from "./live.ts";
 import { newsRoutes } from "./news/index.ts";
@@ -128,7 +118,7 @@ import {
 import { whoOf } from "./platform.ts";
 import { withSecurity } from "./security.ts";
 import { HttpServerResponse } from "effect/http";
-import { call, ctx, fromWeb, html, NO_STORE, platform, redirect, text, toWeb, webRequest, type Needs, type Route } from "./http.ts";
+import { call, ctx, fromWeb, NO_STORE, platform, redirect, text, toWeb, webRequest, type Needs, type Route } from "./http.ts";
 import { AGENT_SIGN_IN, DEV, routeAt, routeFor, SECRET, SIGN_IN, type RouteRow } from "../contracts/http/index.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
 import { isLocal } from "../shared/http.ts";
@@ -389,49 +379,32 @@ const route = (url: URL, outside: Outside): Route =>
     const path = url.pathname;
     const assets = isAsset(path);
     const pagesSite = isPagesSite(url, p);
-    const parentFetch = pagesSite ? yield* call(() => p.directory.config.get("parent_fetch_frames")) : false;
-    // Erga's service worker (pages/worker.ts), on the app's origin and on a document's own pages origin: never on a
-    // shared pages host, where the origin isn't one document's (except in parent-fetch mode, where the pages-origin SW
-    // caches no document files and relays every request through the opening shell's MessagePort).
+    // Erga's service worker (pages/worker.ts): on the app origin for offline caching, and on pages origins for parent-fetch.
     if (path == WORKER_PATH && (request.method == "GET" || request.method == "HEAD")) {
-      if (parentFetch) return serveParentFetchWorker();
-      return workerHere(url, p) ? serveWorker(pagesSite, isCrossSitePages(url, p)) : text("Not found", 404);
+      return pagesSite ? serveParentFetchWorker() : serveWorker();
     }
-    // A pages origin's page that deletes its offline copies and expires its pass cookies: sign-out frames it (client/inline/sign-out.ts).
-    if (path == CLEAR_PATH && request.method == "GET" && pagesSite) return serveClear(clearPassCookies(request, url, p));
-    // A page of the documents' site with nothing on it: the list of documents frames it, so that a gate in front runs
-    // its hand-off there before the person's first document (server/identity/caller.ts, handOff).
-    if (path == WARM_PATH && request.method == "GET" && pagesSite) return html("", 200, { "Cache-Control": "no-store" });
-    // A document's pages origin serves its page and files, and nothing of this site's.
-    // And what its page calls, all on its own origin (the gate in front checks one cookie for each origin): the
-    // editor's files and libraries, as on the app's origin, and the comment ops with the page's edit key.
+    // A pages origin's page that deletes its offline copies: sign-out frames it (client/inline/sign-out.ts).
+    if (path == CLEAR_PATH && request.method == "GET" && pagesSite) return serveClear();
+    // A document's pages origin holds no credentials and serves no document content. Navigations get one public
+    // loader page (identical bytes for every document); direct file requests without the SW get 403.
     if (pagesSite) {
       if (isAssetPath(path)) return yield* serveAsset;
       const part = sharedPathOf(path);
       if (part != null && (request.method == "GET" || request.method == "HEAD")) return yield* serveShared(part);
-      if (parentFetch) {
-        // Parent-fetch mode: the pages origin holds no credentials and serves no document content. Navigations get one
-        // public loader page (identical bytes for every document); direct file requests without the SW get 403.
-        const dest = request.headers.get("sec-fetch-dest") ?? "";
-        const nav =
-          request.method == "GET" &&
-          (path == "/erga-loader" || request.headers.get("sec-fetch-mode") == "navigate" || /^(iframe|frame|document)$/.test(dest));
-        if (nav) {
-          const app = p.deploy.app ? `https://${p.deploy.app}` : null;
-          const localPort = !app && isLocal(url) && url.port ? `:${url.port}` : null;
-          return yield* call(() => serveParentFetchLoader(app, localPort));
-        }
-        return text("Forbidden: document files require Erga's viewer.", 403, {
-          "Cache-Control": "no-store",
-          "X-Content-Type-Options": "nosniff",
-          Vary: PAGES_VARY,
-        });
+      const dest = request.headers.get("sec-fetch-dest") ?? "";
+      const nav =
+        request.method == "GET" &&
+        (path == "/erga-loader" || request.headers.get("sec-fetch-mode") == "navigate" || /^(iframe|frame|document)$/.test(dest));
+      if (nav) {
+        const app = p.deploy.app ? `https://${p.deploy.app}` : null;
+        const localPort = !app && isLocal(url) && url.port ? `:${url.port}` : null;
+        return yield* call(() => serveParentFetchLoader(app, localPort));
       }
-      if (isKeyedOp(url)) return yield* serverApi;
-      // A tab that opened an address here (not the viewer's frame): on to the app's host, where the address is Erga's.
-      const tab = tabAddress(request, url, p);
-      if (tab) return redirect(tab, 302, { "Cache-Control": "private, no-store" });
-      return yield* documentRoutes;
+      return text("Forbidden: document files require Erga's viewer.", 403, {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        Vary: PAGES_VARY,
+      });
     }
     // The build of each of the editor's files, for open pages to see a redeploy by: anyone may ask (ReleaseApi).
     if (path == "/api/release" && (request.method == "GET" || request.method == "HEAD")) return yield* releaseApi;

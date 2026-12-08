@@ -9,17 +9,13 @@ import {
   each,
   elsewhere,
   gone,
-  hop,
   HOUR,
   isContent,
   isPage,
   local,
-  MEMBER,
-  onContent,
   parseForm,
   respond,
   seal,
-  SHELL_MEMBER,
   STATE,
   withQuery,
 } from "../../../gate/http.ts";
@@ -118,17 +114,11 @@ defineOracle<HttpCase>({
           tag: h.withTag ? "_dev" : undefined,
         });
 
-        // 1. cookie() exact flags
-        const domain = h.withDomain ? "erga.example.com:4400" : undefined;
-        const rawCookie = cookie(cfg, "c1", "val", h.age, h.site, domain);
-        const frame = h.site === "None" && h.https;
+        // 1. cookie() exact flags (always host-only, HttpOnly, SameSite=Lax)
+        const rawCookie = cookie(cfg, "c1", "val", h.age);
         const expectedCookie =
-          `c1=val; Path=/; Max-Age=${Math.max(0, Math.floor(h.age))}; HttpOnly` +
-          (h.withDomain ? "; Domain=erga.example.com" : "") +
-          (h.https ? "; Secure" : "") +
-          `; SameSite=${frame ? "None" : "Lax"}` +
-          (frame ? "; Partitioned" : "");
-        observe("reach", frame ? "cookie-https-none" : h.https ? "cookie-https-lax" : "cookie-http-lax");
+          `c1=val; Path=/; Max-Age=${Math.max(0, Math.floor(h.age))}; HttpOnly` + (h.https ? "; Secure" : "") + "; SameSite=Lax";
+        observe("reach", h.site === "None" && h.https ? "cookie-https-none" : h.https ? "cookie-https-lax" : "cookie-http-lax");
 
         // 2. open / each / gone exact boundaries
         const valid = await seal(port, key, "s", { sub: "a" }, now + 1);
@@ -179,17 +169,14 @@ defineOracle<HttpCase>({
         const goneWithoutHook = (await gone(noDenyPort, { p: "sso", sub: "u1" })) === false;
         const goneWithHook = (await gone(makePort(new Set(["sso:u1"])), { p: "sso", sub: "u1" })) === true;
 
-        // 3. isContent, cookie names, withQuery, local, onContent
+        // 3. isContent, cookie names, withQuery, local
         const nestedCfg = makeCfg({ shell: "app.docs.example.org", content: "docs.example.org" });
-        const sameCfg = makeCfg({ shell: "erga.example.com", content: "pages.erga.example.com", tag: h.withTag ? "_t" : undefined });
         const hostChecks = {
           shellNotContent: isContent(nestedCfg.shell, nestedCfg) === false,
           validContent: isContent("doc1.docs.example.org", nestedCfg) === true,
           badLabelRejected: isContent("BAD_LABEL.docs.example.org", nestedCfg) === false,
           wrongSuffixRejected: isContent("doc1.other.org", nestedCfg) === false,
           stateName: STATE(cfg) === `${h.https ? "__Host-" : ""}signin${h.withTag ? "_dev" : ""}`,
-          shellMemberSameSite: SHELL_MEMBER(sameCfg) === MEMBER(sameCfg),
-          shellMemberCrossSite: SHELL_MEMBER(cfg) === `${h.https ? "__Host-" : ""}vouch${h.withTag ? "_dev" : ""}`,
         };
 
         const qChecks = {
@@ -200,30 +187,16 @@ defineOracle<HttpCase>({
           local1401Clamped: local(`/${"a".repeat(1400)}`) === "/",
           localEmpty: local("") === "/",
           localUndef: local(undefined) === "/",
-          onContent1400Ok: (() => {
-            const base = `${h.https ? "https" : "http"}://doc1.${cfg.content}/`;
-            return onContent(base + "a".repeat(1400 - base.length), cfg) === true;
-          })(),
-          onContent1401Rejected: (() => {
-            const base = `${h.https ? "https" : "http"}://doc1.${cfg.content}/`;
-            return onContent(base + "a".repeat(1401 - base.length), cfg) === false;
-          })(),
         };
 
-        // 4. respond, hop escaping, elsewhere, isPage
+        // 4. respond, elsewhere, isPage
         const rPlain = respond(200);
         const rBody = respond(200, "ok");
-        const rHop = hop(cfg, 'https://a.example.com/?x=1&y="2"<3>');
         const respChecks = {
           plainCt: rPlain.do === "respond" && rPlain.headers["content-type"] === "text/plain; charset=utf-8",
           plainNosniff: rPlain.do === "respond" && rPlain.headers["x-content-type-options"] === "nosniff",
           plainEmptyBody: rPlain.do === "respond" && rPlain.body === "",
           nonEmptyBody: rBody.do === "respond" && rBody.body === "ok",
-          hopCt: rHop.do === "respond" && rHop.headers["content-type"] === "text/html; charset=utf-8",
-          hopEscaped:
-            rHop.do === "respond" &&
-            rHop.body.includes("https://a.example.com/?x=1&amp;y=&quot;2&quot;&lt;3>") &&
-            !rHop.body.includes('="2"<3>'),
         };
 
         const csrfChecks = {
@@ -294,8 +267,6 @@ defineOracle<HttpCase>({
       badLabelRejected: true,
       wrongSuffixRejected: true,
       stateName: true,
-      shellMemberSameSite: true,
-      shellMemberCrossSite: true,
     },
     qChecks: {
       emptyQuery: true,
@@ -305,16 +276,12 @@ defineOracle<HttpCase>({
       local1401Clamped: true,
       localEmpty: true,
       localUndef: true,
-      onContent1400Ok: true,
-      onContent1401Rejected: true,
     },
     respChecks: {
       plainCt: true,
       plainNosniff: true,
       plainEmptyBody: true,
       nonEmptyBody: true,
-      hopCt: true,
-      hopEscaped: true,
     },
     csrfChecks: {
       sameOriginAllowed: true,

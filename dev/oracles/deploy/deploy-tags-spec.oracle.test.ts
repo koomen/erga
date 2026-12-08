@@ -31,7 +31,7 @@ const LargeTagsSpecSchema = Schema.Struct({
   specCase: Schema.Literals([
     "valid-cf-domain",
     "valid-cf-workersdev",
-    "valid-cf-shared-pages",
+    "bad-cf-shared-pages",
     "valid-aws-domain",
     "valid-aws-gate",
     "bad-cf-no-subdomain",
@@ -122,7 +122,7 @@ defineOracle({
       },
       {
         name: "entities-max-codepoint-and-missing-updated",
-        enters: ["large:matched", "feed:ok", "spec:valid"],
+        enters: ["large:matched", "feed:ok", "spec:rejected"],
         history: {
           shaHex: "a".repeat(64),
           largePathKind: "no-slash",
@@ -133,7 +133,7 @@ defineOracle({
           autoFlag: 1,
           autoModeCol: "commits",
           feedKind: "entities",
-          specCase: "valid-cf-shared-pages",
+          specCase: "bad-cf-shared-pages",
         },
       },
     ],
@@ -265,7 +265,7 @@ defineOracle({
             bucket: "erga-example-bucket",
             machine: "i-0123456789abcdef0",
             app: "erga.example.com",
-            pages: { kind: "shared", host: "d123.cloudfront.example.com" },
+            pages: { kind: "domain", domain: "example-pages.com" },
           },
           settings: {},
           secrets: [],
@@ -278,10 +278,9 @@ defineOracle({
               ...validCfDomain.target,
               subdomain: "acme",
               app: { kind: "workers.dev" },
-              pages: { kind: "shared" },
             },
           },
-          "valid-cf-shared-pages": {
+          "bad-cf-shared-pages": {
             ...validCfDomain,
             target: { ...validCfDomain.target, subdomain: "acme", pages: { kind: "shared" } },
           },

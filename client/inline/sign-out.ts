@@ -13,7 +13,7 @@ import { clearOffline } from "../../shared/browser/offline";
 import { KEPT } from "../common/quick-search";
 import { CLEAR_PATH, ORIGINS_KEY } from "../../shared/offline";
 
-export default function signOut(C: { to: string; gate: string | null }): void {
+export default function signOut(C: { to: string }): void {
   let origins: string[] = [];
   savePanel({ drawn: null });
   forgetDrafts();
@@ -42,21 +42,12 @@ export default function signOut(C: { to: string; gate: string | null }): void {
     return f;
   };
   for (const o of origins) frame(o + CLEAR_PATH);
-  /** The documents' site signed out: its frame loaded, or two seconds passed. */
-  const gateOut = () =>
-    new Promise<void>((resolve) => {
-      if (!C.gate) return resolve();
-      frame(C.gate).addEventListener("load", () => resolve());
-      setTimeout(resolve, 2000);
-    });
-  void Promise.all([cleared, clearOffline()])
-    .then(gateOut)
-    .then(() => {
-      try {
-        localStorage.removeItem(ORIGINS_KEY);
-      } catch {
-        /* no storage */
-      }
-      location.replace(C.to);
-    });
+  void Promise.all([cleared, clearOffline()]).then(() => {
+    try {
+      localStorage.removeItem(ORIGINS_KEY);
+    } catch {
+      /* no storage */
+    }
+    location.replace(C.to);
+  });
 }

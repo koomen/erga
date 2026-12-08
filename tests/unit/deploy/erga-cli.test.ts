@@ -312,7 +312,7 @@ test("bun erga release refuses unless each instance that deploys every commit of
       worker: "w",
       database: "d",
       app: { kind: "workers.dev" as const },
-      pages: { kind: "shared" as const },
+      pages: { kind: "zone" as const, zoneName: "example-pages.com" },
       vars: {},
     });
     writeConfig(dir, {

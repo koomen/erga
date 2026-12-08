@@ -201,11 +201,37 @@ export const toySso = (a: Pick<Answers, "signIn">): boolean => a.signIn === "sso
 export const toyViaAccess = (a: Pick<Answers, "signIn" | "where" | "team" | "aud">): boolean =>
   toySso(a) && a.where !== "aws" && Boolean(a.team || a.aud);
 
-export const toyPagesOf = (a: Answers): string => {
-  if (a.pages) return a.pages;
-  if (a.where === "aws") return toySso(a) ? `pages.${a.host}` : "";
-  return toySso(a) ? "" : "shared";
-};
+export const toyPagesOf = (a: Answers): string => a.pages;
+
+const TOY_MULTI_SUFFIX = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.nz",
+  "co.jp",
+  "com.br",
+  "com.mx",
+  "com.sg",
+  "workers.dev",
+  "pages.dev",
+  "cloudfront.net",
+  "amazonaws.com",
+]);
+
+function toyRegistrableDomain(rawHost: string): string | null {
+  const host = rawHost.trim().toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  const parts = host.split(".");
+  if (parts.length < 2 || parts.some((p) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(p))) return null;
+  if (parts.length >= 3) {
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    if (TOY_MULTI_SUFFIX.has(lastTwo)) return `${parts[parts.length - 3]}.${lastTwo}`;
+  }
+  return `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+}
 
 export function toyZoneOf(host: string, zones: readonly string[]): string | null {
   let best: string | null = null;
@@ -220,20 +246,19 @@ export function toyZoneOf(host: string, zones: readonly string[]): string | null
 export function toyPagesProblem(a: Answers, zones: readonly string[]): string | null {
   const pages = toyPagesOf(a);
   if (!pages) return null;
+  if (pages === "shared") return "shared-disallowed";
+  const appSite = toyRegistrableDomain(a.host);
+  const pagesSite = toyRegistrableDomain(pages);
+  if (!appSite || !pagesSite) return "invalid-domain";
+  const appZone = toyZoneOf(a.host, zones);
+  const pagesZone = toyZoneOf(pages, zones);
   if (a.where !== "aws") {
-    if (pages === "shared") return toySso(a) ? "sso-needs-domain" : null;
     if (!zones.includes(pages)) return "not-a-cf-zone";
-    if (toyZoneOf(a.host, zones) === pages) return "same-as-app-zone";
-    return null;
+  } else {
+    if (!pagesZone) return "not-on-r53-zone";
+    if (!toySso(a) && !zones.includes(pages)) return "not-an-r53-zone";
   }
-  if (pages === "shared") return "aws-needs-domain";
-  if (toySso(a)) {
-    if (!toyZoneOf(pages, zones)) return "not-on-r53-zone";
-    if (pages === a.host || a.host.endsWith(`.${pages}`)) return "same-or-above-app";
-    return null;
-  }
-  if (!zones.includes(pages)) return "not-an-r53-zone";
-  if (toyZoneOf(a.host, zones) === pages) return "same-as-app-zone";
+  if (appSite === pagesSite || (appZone !== null && appZone === pagesZone)) return "same-registrable-domain";
   return null;
 }
 
@@ -397,18 +422,6 @@ function toyPagesAddress(s: Seen): "stop" | "pages" | null {
   return s.pagesAddress.taken ? "stop" : "pages";
 }
 
-function toyOldPages(s: Seen): boolean {
-  return Boolean(
-    s.pages &&
-      s.pages !== "shared" &&
-      s.pagesWorker &&
-      s.live?.healthy &&
-      s.live.pages === s.pages &&
-      s.pagesAddress?.record &&
-      s.pagesAddress.route
-  );
-}
-
 export function toyFilled(a: Answers, s: Seen): Partial<Answers> {
   const fill: Partial<Answers> = {};
   const adminEntry = a.where === "cloudflare" && s.admin && s.vars;
@@ -446,7 +459,6 @@ export type ToyStateTag =
   | { at: "move"; vars: string[]; pages: string | null }
   | { at: "keep"; rows: Keep[] }
   | { at: "pages" }
-  | { at: "old-pages" }
   | { at: "deployer"; do: "install" | "remove" }
   | { at: "page" }
   | { at: "terminal" }
@@ -485,11 +497,10 @@ export function toyStateOf(a: Answers, s: Seen): ToyStateTag {
       const pa = toyPagesAddress(s);
       if (pa === "stop") return { at: "stop" };
       if (pa === "pages") return { at: "pages" };
-      if (toyOldPages(s)) return { at: "old-pages" };
       return deployer ?? { at: "done" };
     }
     if (toyBlocked(a, s)) return { at: "stop" };
-    if (change.pages && change.pages.from !== "shared") return { at: "stop" };
+    if (change.pages) return { at: "stop" };
     if (change.vars.includes("SSO") && s.vars?.SSO) {
       const was = toySsoAnswers(s.vars.SSO);
       if ((was.team ?? "") !== (toyViaAccess(a) ? a.team : "") || (was.issuer ?? "") !== (toyViaAccess(a) ? "" : a.issuer)) {
@@ -502,26 +513,24 @@ export function toyStateOf(a: Answers, s: Seen): ToyStateTag {
     }
     if (toySso(a) && !toyViaAccess(a) && !s.app) return { at: "app", kind: "oidc" };
     if (keep && s.keepable) return keep;
-    return { at: "move", vars: change.vars, pages: change.pages?.to ?? null };
+    return { at: "move", vars: change.vars, pages: null };
   }
   if (toyBlocked(a, s)) return { at: "stop" };
   if (a.keep.length > 0) return { at: "stop" };
   if (toySso(a) && !toyViaAccess(a) && !s.app) return { at: "app", kind: "oidc" };
   if (!(s.live?.healthy && s.live.version && s.live.signIn === "ok") || toyBehind(s).pages) return { at: "build" };
   const change = toyChangeOf(a, s);
-  if (change.pages && change.pages.from !== "shared") return { at: "stop" };
-  if (change.vars.length > 0 || change.pages || change.tracks) {
+  if (change.pages) return { at: "stop" };
+  if (change.vars.length > 0 || change.tracks) {
     return {
       at: "update",
       vars: change.vars,
-      ...(change.pages ? { pages: change.pages.to } : {}),
       ...(change.tracks ? { tracks: true as const } : {}),
     };
   }
   const pa = toyPagesAddress(s);
   if (pa === "stop") return { at: "stop" };
   if (pa === "pages") return { at: "pages" };
-  if (toyOldPages(s)) return { at: "old-pages" };
   return deployer ?? { at: "page" };
 }
 
@@ -539,7 +548,7 @@ export function toyMissingCodes(a: Answers): string[] {
   if (issuer && !access && !a.client) codes.push("client");
   if (a.signInDays && !(toySso(a) && aws)) codes.push("sign-in-days");
   if (aws && !toyPagesOf(a)) codes.push("aws-pages");
-  if (toySso(a) && !aws && !toyPagesOf(a)) codes.push("cf-sso-pages");
+  if (a.where === "cloudflare" && !toyPagesOf(a)) codes.push("cf-pages");
   const given = (k: TextAnswer) => a.given.includes(k);
   if (!toySso(a) && (["team", "aud", "issuer", "client"] as const).some(given)) codes.push("idle-sso");
   if (aws && (["account", "team", "aud"] as const).some(given)) codes.push("idle-cf");

@@ -9,7 +9,6 @@ import {
   canonicalCaller,
   cookieMetaList,
   denyKeyOf,
-  extractHopUrl,
   type GateEngine,
   makeReq,
   parseSetCookie,
@@ -166,7 +165,6 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
       const validCookies = await engine.signInCookies(BASE_NOW_MS, cfg, id);
       const expiredCookies = await engine.signInCookies(BASE_NOW_MS - 40 * 24 * 3600 * 1000, cfg, id);
       const validShellVal = parseSetCookie(validCookies[0]!).value;
-      const validMemberVal = parseSetCookie(validCookies[1]!).value;
       const expiredShellVal = parseSetCookie(expiredCookies[0]!).value;
       const agentTok = await engine.seal(cfg.key, "a", { p: id.p, sub: id.sub, g: "grant1" }, BASE_NOW_S + 3600);
       const expiredTok = await engine.seal(cfg.key, "a", { p: id.p, sub: id.sub, g: "grant1" }, BASE_NOW_S - 10);
@@ -180,9 +178,7 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
               ? `doc1.${cfg.content}`
               : s.hostKind === "site"
                 ? cfg.sites![0]!
-                : s.hostKind === "accept"
-                  ? `accept.${cfg.content}`
-                  : "stranger.example.net";
+                : "stranger.example.net";
         const path =
           s.pathKind === "app"
             ? "/docs/1"
@@ -201,29 +197,17 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
           s.credKind === "accessPerson" || s.credKind === "accessAgent" || s.credKind === "accessExpired" ? ALICE_ACCESS : id;
         if (s.denied) denied.add(denyKeyOf(activeId.p, activeId.sub));
         const shellCookieName = cookieNameOf(cfg, "erga");
-        const smName = shellMemberNameOf(cfg);
-        const contentMemberName = cookieNameOf(cfg, "member", false);
 
         if (s.credKind === "person" || s.credKind === "personDupCookie") {
           cookies[shellCookieName] = s.credKind === "personDupCookie" ? ["s.bogus.sig", validShellVal] : [validShellVal];
-          if (!s.dropMember) {
-            cookies[smName] = s.credKind === "personDupCookie" ? ["m.bogus.sig", validMemberVal] : [validMemberVal];
-            cookies[contentMemberName] = cookies[smName]!;
-          }
         } else if (s.credKind === "personExpired") cookies[shellCookieName] = [expiredShellVal];
         else if (s.credKind === "agent") headers.authorization = `Bearer ${agentTok}`;
         else if (s.credKind === "agentBad") headers.authorization = `Bearer ${expiredTok}`;
         else if (s.credKind === "agentAndPerson") {
           headers.authorization = `Bearer ${agentTok}`;
           cookies[shellCookieName] = [validShellVal];
-        } else if (s.credKind === "accessPerson") {
-          access = { ...ALICE_ACCESS, e: BASE_NOW_S + 3600 };
-          if (!s.dropMember) {
-            const accM = await engine.seal(cfg.key, "m", { p: "access", sub: ALICE_ACCESS.sub }, BASE_NOW_S + 3600);
-            cookies[smName] = [accM];
-            cookies[contentMemberName] = [accM];
-          }
-        } else if (s.credKind === "accessAgent") access = { ...ALICE_ACCESS, e: BASE_NOW_S + 3600, oauthClient: "mcp-cli" };
+        } else if (s.credKind === "accessPerson") access = { ...ALICE_ACCESS, e: BASE_NOW_S + 3600 };
+        else if (s.credKind === "accessAgent") access = { ...ALICE_ACCESS, e: BASE_NOW_S + 3600, oauthClient: "mcp-cli" };
         else if (s.credKind === "accessExpired") access = { ...ALICE_ACCESS, e: BASE_NOW_S - 5 };
 
         const ans = await engine.gate(
@@ -234,7 +218,7 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
         observe(
           "step",
           ans.do === "forward"
-            ? { step: i, do: "forward", caller: canonicalCaller(ans.caller), setCookies: cookieMetaList(ans.cookies), m: !!ans.m }
+            ? { step: i, do: "forward", caller: canonicalCaller(ans.caller), setCookies: cookieMetaList(ans.cookies) }
             : ans.do === "respond"
               ? {
                   step: i,
@@ -248,6 +232,8 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
               : { step: i, do: ans.do }
         );
 
+        if (s.hostKind === "content" && s.pathKind !== "edgeUnknown" && ans.do === "forward" && ans.caller.kind === "none")
+          observe("reach", "content-forward-nobody");
         if (s.hostKind === "site" && s.pathKind !== "edgeUnknown" && ans.do === "forward" && ans.caller.kind === "none")
           observe("reach", "site-forward-nobody");
         if (s.hostKind === "unknown" && ans.do === "respond" && ans.status === 404) observe("reach", "unknown-host-404");
@@ -260,13 +246,17 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
           else if (ans.caller.kind === "agent") observe("reach", "shell-agent-forward");
           else if (s.pathKind === "signedOut") observe("reach", "signed-out-nobody-forward");
           else if (cfg.open) observe("reach", "shell-nobody-open");
-          if (ans.cookies.length > 0) observe("reach", "member-backfill-set");
         }
         if (s.hostKind === "shell" && ans.do === "respond") {
           if (ans.status === 302 && ans.headers.location === "/cdn-cgi/access/logout") observe("reach", "access-signed-out-redirect");
           else if (ans.status === 302) observe("reach", "shell-redirect-signin");
           else if (ans.status === 403) observe("reach", "shell-403-csrf");
-          else if (ans.status === 401 && ans.cookies.length > 0) observe("reach", "shell-401-gone");
+          else if (
+            ans.status === 401 &&
+            s.denied &&
+            (s.credKind === "person" || s.credKind === "personDupCookie" || s.credKind === "accessPerson")
+          )
+            observe("reach", "shell-401-gone");
           else if (ans.status === 401 && (ans.headers["www-authenticate"] ?? "").includes('error="invalid_token"'))
             observe("reach", "shell-401-invalid-token");
           else if (ans.status === 401 && (s.navKind === "iframe" || s.navKind === "frame")) observe("reach", "shell-framed-401");
@@ -299,10 +289,7 @@ export const SignInHistorySchema = Schema.Struct({
     "wrongIdp",
     "emptySub",
     "deniedUser",
-    "accessIn",
     "signOutFull",
-    "signOutAcceptFrame",
-    "signOutAcceptFrameNoMember",
   ]),
   nextKind: Schema.Literals(["local", "localQuery", "contentUrl", "evilProtoRel", "evilBackslash", "evilEdge", "evilOrigin", "acceptHost"]),
   xTag: Schema.Literals(["", "probe", "BAD_123"]),
@@ -325,10 +312,9 @@ function nextRawFor(kind: SignInHistory["nextKind"], cfg: Config): string {
   return map[kind];
 }
 
-export function expectedSafeNext(kind: SignInHistory["nextKind"], cfg: Config): string {
+export function expectedSafeNext(kind: SignInHistory["nextKind"], _cfg: Config): string {
   if (kind === "local") return "/notes/42";
   if (kind === "localQuery") return "/notes/42?tab=1";
-  if (kind === "contentUrl" && !cfg.open) return `${schemeOf(cfg)}doc1.${cfg.content}/page`;
   return "/";
 }
 
@@ -345,52 +331,7 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
       const nextRaw = nextRawFor(plan.nextKind, cfg);
       const origin = `${schemeOf(cfg)}${cfg.shell}`;
 
-      if (plan.scenario === "accessIn") {
-        const q = makeReq({
-          host: cfg.shell,
-          path: "/_edge/sign-in",
-          query: { next: nextRaw },
-          access: { ...ALICE_ACCESS, e: BASE_NOW_S + 3600 },
-          id: "acc-in",
-        });
-        const ans = await engine.gate(q, cfg, denied);
-        let negOk = true;
-        if (plan.idpMode === "access") {
-          const rDen = await engine.gate(q, cfg, new Set([denyKeyOf(ALICE_ACCESS.p, ALICE_ACCESS.sub)]));
-          const rFr = await engine.gate({ ...q, headers: { "sec-fetch-dest": "iframe" } }, cfg, denied);
-          const rNo = await engine.gate({ ...q, access: null }, cfg, denied);
-          const rAg = await engine.gate({ ...q, access: { ...ALICE_ACCESS, e: BASE_NOW_S + 3600, oauthClient: "c1" } }, cfg, denied);
-          negOk =
-            rDen.do === "respond" &&
-            rDen.status === 401 &&
-            rDen.cookies.length === 1 &&
-            rFr.do === "respond" &&
-            rFr.status === 401 &&
-            rNo.do === "respond" &&
-            rNo.status === 401 &&
-            rAg.do === "respond" &&
-            rAg.status === 401;
-        }
-        const loc = ans.do === "respond" ? (ans.headers.location ?? null) : null;
-        const projLoc =
-          loc && plan.idpMode !== "access" && /^https?:\/\//.test(loc)
-            ? (() => {
-                const u = new URL(loc);
-                return `${u.origin}${u.pathname}?client_id=${u.searchParams.get("client_id") ?? ""}`;
-              })()
-            : loc;
-        observe("result", {
-          do: ans.do,
-          status: ans.do === "respond" ? ans.status : null,
-          location: projLoc,
-          cookies: ans.do === "respond" ? cookieMetaList(ans.cookies) : [],
-          negOk,
-        });
-        if (plan.idpMode === "access" && ans.do === "respond" && ans.status === 302) observe("reach", "access-in-sets-member");
-        return;
-      }
-
-      if (plan.scenario === "signOutFull" || plan.scenario === "signOutAcceptFrame" || plan.scenario === "signOutAcceptFrameNoMember") {
+      if (plan.scenario === "signOutFull") {
         const caller =
           plan.idpMode === "access"
             ? ({ kind: "person", ...ALICE_ACCESS, i: BASE_NOW_MS, e: BASE_NOW_S + 3600 } as const)
@@ -408,28 +349,6 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
           locationHost: endRes?.headers.location ? new URL(endRes.headers.location).host : null,
         });
         if (endRes) observe("reach", "signout-after-end");
-
-        if (!isSameSiteCfg(cfg)) {
-          const mVal = await engine.seal(cfg.key, "m", { p: id.p, sub: id.sub }, BASE_NOW_S + 3600);
-          const headers = { "sec-fetch-dest": plan.scenario === "signOutFull" ? "document" : "iframe" };
-          const cookies = plan.scenario === "signOutAcceptFrame" ? { [cookieNameOf(cfg, "member", false)]: [mVal] } : {};
-          const accAns = await engine.gate(
-            makeReq({ host: `accept.${cfg.content}`, path: "/_edge/sign-out", headers, cookies, id: "so-acc" }),
-            cfg,
-            denied
-          );
-          observe("acceptSignOut", {
-            do: accAns.do,
-            status: accAns.do === "respond" ? accAns.status : null,
-            location: accAns.do === "respond" ? (accAns.headers.location ?? null) : null,
-            cookies: accAns.do === "respond" ? cookieMetaList(accAns.cookies) : [],
-          });
-          if (accAns.do === "respond") {
-            if (accAns.status === 302) observe("reach", "signout-accept-tab");
-            else if (accAns.status === 200) observe("reach", "signout-accept-frame-ok");
-            else if (accAns.status === 401) observe("reach", "signout-accept-frame-401");
-          }
-        }
         return;
       }
 
@@ -590,24 +509,7 @@ export const HandoffHistorySchema = Schema.Struct({
   topology: Schema.Literals(["same", "cross"]),
   withTag: Schema.Boolean,
   idpMode: Schema.Literals(["single", "access"]),
-  scenario: Schema.Literals([
-    "fullHandoff",
-    "nonPageNoCookie",
-    "framedSameSite",
-    "droppedNonceAtAccept",
-    "forgedNonceAtAccept",
-    "expiredTicket",
-    "deniedAtVouch",
-    "deniedAtAccept",
-    "deniedAtContent",
-    "markLoopGuard",
-    "vouchNoMemberTab",
-    "vouchNoMemberFrame",
-    "vouchBadBack",
-    "vouchBadNonce",
-    "acceptBadBack",
-    "dupCookieContent",
-  ]),
+  scenario: Schema.Literals(["contentDocument", "contentIframe", "contentApi", "removedVouch404", "removedAccept404", "removedSignOut404"]),
   docLabel: Schema.Literals(["doc1", "alpha-2", "p9"]),
 });
 
@@ -619,243 +521,34 @@ export function driveHandoff(engine: GateEngine): OracleTarget<HandoffHistory> {
     kind: engine.kind,
     async drive(plan, observe) {
       const cfg = buildConfig(plan);
-      const jar = new CookieJar();
       const denied = new Set<string>();
-      const id = plan.idpMode === "access" ? ALICE_ACCESS : ALICE;
       const docHost = `${plan.docLabel}.${cfg.content}`;
-      const docOrigin = `${schemeOf(cfg)}${docHost}`;
-      const shellOrigin = `${schemeOf(cfg)}${cfg.shell}`;
       const acceptHost = `accept.${cfg.content}`;
-      const memberName = cookieNameOf(cfg, "member", false);
-      const nonceName = cookieNameOf(cfg, "nonce", false);
 
-      const seedShellMember = async () => {
-        if (plan.idpMode === "access") {
-          const r = await engine.gate(
-            makeReq({ host: cfg.shell, path: "/_edge/sign-in", access: { ...ALICE_ACCESS, e: BASE_NOW_S + 3600 }, id: "seed-acc" }),
-            cfg,
-            denied
-          );
-          if (r.do === "respond") jar.apply(cfg.shell, r.cookies);
-        } else jar.apply(cfg.shell, await engine.signInCookies(BASE_NOW_MS, cfg, id));
-      };
-
-      if (plan.scenario === "dupCookieContent") {
-        await seedShellMember();
-        const validM = await engine.seal(cfg.key, "m", { p: id.p, sub: id.sub }, BASE_NOW_S + 3600);
-        jar.inject(memberName, "m.forged.sig", docHost, cfg.content.replace(/:\d+$/, ""));
-        jar.inject(memberName, validM, docHost, cfg.content.replace(/:\d+$/, ""));
-        const r = await engine.gate(
-          makeReq({ host: docHost, path: "/doc", headers: { "sec-fetch-dest": "iframe" }, cookies: jar.forHost(docHost), id: "dup-c" }),
-          cfg,
-          denied
-        );
-        observe("content", { do: r.do, caller: r.do === "forward" ? canonicalCaller(r.caller) : null });
-        if (r.do === "forward") observe("reach", cfg.open ? "content-open-nobody" : "content-member-forward");
+      if (plan.scenario === "removedVouch404") {
+        const r = await engine.gate(makeReq({ host: cfg.shell, path: "/_edge/vouch", id: "rem-v" }), cfg, denied);
+        observe("content", { do: r.do, status: r.do === "respond" ? r.status : null, cookies: r.do === "respond" ? r.cookies : [] });
+        if (r.do === "respond" && r.status === 404) observe("reach", "removed-edge-404");
         return;
       }
-      if (plan.scenario === "deniedAtContent") {
-        const validM = await engine.seal(cfg.key, "m", { p: id.p, sub: id.sub }, BASE_NOW_S + 3600);
-        jar.inject(memberName, validM, docHost, cfg.content.replace(/:\d+$/, ""));
-        denied.add(denyKeyOf(id.p, id.sub));
-        const r = await engine.gate(
-          makeReq({ host: docHost, path: "/doc", headers: { "sec-fetch-dest": "document" }, cookies: jar.forHost(docHost), id: "den-c" }),
-          cfg,
-          denied
-        );
-        observe("content", {
-          do: r.do,
-          status: r.do === "respond" ? r.status : null,
-          caller: r.do === "forward" ? canonicalCaller(r.caller) : null,
-          cookies: r.do === "respond" ? cookieMetaList(r.cookies) : [],
-        });
-        if (r.do === "respond" && r.status === 401) observe("reach", "content-member-denied");
-        if (r.do === "forward" && cfg.open) observe("reach", "content-open-nobody");
+      if (plan.scenario === "removedAccept404" || plan.scenario === "removedSignOut404") {
+        const path = plan.scenario === "removedAccept404" ? "/_edge/accept" : "/_edge/sign-out";
+        const r = await engine.gate(makeReq({ host: acceptHost, path, id: "rem-a" }), cfg, denied);
+        observe("content", { do: r.do, status: r.do === "respond" ? r.status : null, cookies: r.do === "respond" ? r.cookies : [] });
+        if (r.do === "respond" && r.status === 404) observe("reach", "removed-edge-404");
         return;
       }
-      if (plan.scenario === "markLoopGuard" || plan.scenario === "nonPageNoCookie" || plan.scenario === "framedSameSite") {
-        if (plan.scenario === "markLoopGuard")
-          jar.inject(nonceName, await engine.seal(cfg.key, "d", {}, BASE_NOW_S + 20), docHost, cfg.content.replace(/:\d+$/, ""));
-        const headers =
-          plan.scenario === "nonPageNoCookie" ? { "sec-fetch-dest": "empty", accept: "application/json" } : { "sec-fetch-dest": "iframe" };
-        const r = await engine.gate(
-          makeReq({ host: docHost, path: "/doc", headers, cookies: jar.forHost(docHost), id: "c-edge" }),
-          cfg,
-          denied
-        );
-        observe("content", {
-          do: r.do,
-          status: r.do === "respond" ? r.status : null,
-          caller: r.do === "forward" ? canonicalCaller(r.caller) : null,
-        });
-        if (r.do === "forward" && cfg.open) observe("reach", "content-open-nobody");
-        else if (r.do === "respond" && r.status === 401) {
-          if (plan.scenario === "markLoopGuard" && !isSameSiteCfg(cfg) && !cfg.open) observe("reach", "handoff-mark-loop-guard");
-          if (plan.scenario === "nonPageNoCookie") observe("reach", "content-nonpage-401");
-          if (plan.scenario === "framedSameSite" && isSameSiteCfg(cfg) && !cfg.open) observe("reach", "content-samesite-framed-401");
-        }
-        return;
-      }
-      if (
-        plan.scenario === "vouchNoMemberTab" ||
-        plan.scenario === "vouchNoMemberFrame" ||
-        plan.scenario === "vouchBadBack" ||
-        plan.scenario === "vouchBadNonce"
-      ) {
-        if (plan.scenario === "vouchBadBack" || plan.scenario === "vouchBadNonce") await seedShellMember();
-        const back = plan.scenario === "vouchBadBack" ? "https://evil.example.net/x" : `${docOrigin}/doc`;
-        const n = plan.scenario === "vouchBadNonce" ? "too-short" : await engine.sha256("sample-nonce");
-        const dest = plan.scenario === "vouchNoMemberFrame" ? "iframe" : "document";
-        const r = await engine.gate(
-          makeReq({
-            host: cfg.shell,
-            path: "/_edge/vouch",
-            query: { back, n },
-            headers: { "sec-fetch-dest": dest },
-            cookies: jar.forHost(cfg.shell),
-            id: "v-edge",
-          }),
-          cfg,
-          denied
-        );
-        const lp = r.do === "respond" && r.headers.location ? parseUrlParts(r.headers.location, shellOrigin) : null;
-        observe("vouch", {
-          do: r.do,
-          status: r.do === "respond" ? r.status : null,
-          locationPath: lp?.path ?? null,
-          locationNext: lp?.query.next ?? null,
-        });
-        if (r.do === "respond" && !isSameSiteCfg(cfg) && !cfg.open) {
-          if (plan.scenario === "vouchNoMemberTab" && r.status === 302) observe("reach", "vouch-no-member-tab");
-          if (plan.scenario === "vouchNoMemberFrame" && r.status === 401) observe("reach", "vouch-no-member-frame");
-          if ((plan.scenario === "vouchBadBack" || plan.scenario === "vouchBadNonce") && r.status === 400)
-            observe("reach", "vouch-bad-params");
-        }
-        return;
-      }
-
-      await seedShellMember();
-      if (isSameSiteCfg(cfg)) {
-        const r1 = await engine.gate(
-          makeReq({ host: docHost, path: "/doc", headers: { "sec-fetch-dest": "document" }, id: "ss-1" }),
-          cfg,
-          denied
-        );
-        observe("step1", {
-          do: r1.do,
-          status: r1.do === "respond" ? r1.status : null,
-          caller: r1.do === "forward" ? canonicalCaller(r1.caller) : null,
-        });
-        if (r1.do === "respond" && r1.status === 302) observe("reach", "content-samesite-redirect");
-        if (r1.do === "forward" && cfg.open) observe("reach", "content-open-nobody");
-        return;
-      }
-      const r1 = await engine.gate(
-        makeReq({ host: docHost, path: "/doc", query: { v: "1" }, headers: { "sec-fetch-dest": "iframe" }, id: "ho-1" }),
-        cfg,
-        denied
-      );
-      if (r1.do === "forward") {
-        observe("step1", { do: "forward", caller: canonicalCaller(r1.caller) });
-        if (cfg.open) observe("reach", "content-open-nobody");
-        return;
-      }
-      if (r1.do !== "respond") return;
-      const hop1 = extractHopUrl(r1.body);
-      observe("step1", {
-        status: r1.status,
-        hasHop: hop1 !== null,
-        csp: r1.headers["content-security-policy"] ?? null,
-        cookies: cookieMetaList(r1.cookies),
+      const headers =
+        plan.scenario === "contentApi"
+          ? { "sec-fetch-dest": "empty", accept: "application/json" }
+          : { "sec-fetch-dest": plan.scenario === "contentIframe" ? "iframe" : "document" };
+      const r = await engine.gate(makeReq({ host: docHost, path: "/doc", headers, id: "doc-nf" }), cfg, denied);
+      observe("content", {
+        do: r.do,
+        caller: r.do === "forward" ? canonicalCaller(r.caller) : null,
+        cookies: r.do === "forward" ? r.cookies : [],
       });
-      observe("reach", "handoff-start-hop");
-      jar.apply(docHost, r1.cookies);
-
-      const u1 = parseUrlParts(hop1!, shellOrigin);
-      if (plan.scenario === "deniedAtVouch") denied.add(denyKeyOf(id.p, id.sub));
-      const r2 = await engine.gate(
-        makeReq({
-          host: u1.host,
-          path: u1.path,
-          query: u1.query,
-          headers: { "sec-fetch-dest": "iframe" },
-          cookies: jar.forHost(u1.host),
-          id: "ho-2",
-        }),
-        cfg,
-        denied
-      );
-      if (r2.do !== "respond") return;
-      const hop2 = extractHopUrl(r2.body);
-      observe("step2", { status: r2.status, hasHop: hop2 !== null, cookies: cookieMetaList(r2.cookies) });
-      if (r2.status === 401 && plan.scenario === "deniedAtVouch") {
-        observe("reach", "vouch-denied");
-        return;
-      }
-      if (!hop2) return;
-      observe("reach", "handoff-vouch-ticket");
-
-      const u2 = parseUrlParts(hop2, `${schemeOf(cfg)}${acceptHost}`);
-      const accQuery = { ...u2.query, ...(plan.scenario === "acceptBadBack" ? { back: "https://evil.example.net/steal" } : {}) };
-      if (plan.scenario === "deniedAtAccept") denied.add(denyKeyOf(id.p, id.sub));
-      const accCookies =
-        plan.scenario === "droppedNonceAtAccept"
-          ? {}
-          : plan.scenario === "forgedNonceAtAccept"
-            ? { [nonceName]: ["n.script-chosen.sig"] }
-            : jar.forHost(acceptHost);
-      const r3 = await engine.gate(
-        makeReq({
-          host: u2.host,
-          path: u2.path,
-          query: accQuery,
-          headers: { "sec-fetch-dest": "iframe" },
-          cookies: accCookies,
-          now: plan.scenario === "expiredTicket" ? BASE_NOW_MS + 120_000 : BASE_NOW_MS,
-          id: "ho-3",
-        }),
-        cfg,
-        denied
-      );
-      if (r3.do !== "respond") return;
-      const hop3 = extractHopUrl(r3.body);
-      observe("step3", {
-        status: r3.status,
-        hasHop: hop3 !== null,
-        contentType: r3.headers["content-type"] ?? null,
-        cookies: cookieMetaList(r3.cookies),
-      });
-      if (plan.scenario === "droppedNonceAtAccept" && r3.status === 400) {
-        observe("reach", "handoff-accept-unsupported");
-        return;
-      }
-      if (plan.scenario === "forgedNonceAtAccept" && r3.status === 400) {
-        observe("reach", "handoff-accept-bad-nonce");
-        return;
-      }
-      if (plan.scenario === "deniedAtAccept" && r3.status === 400) {
-        observe("reach", "handoff-accept-denied");
-        return;
-      }
-      if (!hop3) return;
-      observe("reach", "handoff-accept-success");
-      jar.apply(acceptHost, r3.cookies);
-
-      const u3 = parseUrlParts(hop3, docOrigin);
-      const r4 = await engine.gate(
-        makeReq({
-          host: u3.host,
-          path: u3.path,
-          query: u3.query,
-          headers: { "sec-fetch-dest": "iframe" },
-          cookies: jar.forHost(u3.host),
-          id: "ho-4",
-        }),
-        cfg,
-        denied
-      );
-      observe("step4", { do: r4.do, caller: r4.do === "forward" ? canonicalCaller(r4.caller) : null });
-      if (r4.do === "forward") observe("reach", "content-member-forward");
+      if (r.do === "forward" && r.caller.kind === "none") observe("reach", "content-nobody");
     },
   };
 }
@@ -863,18 +556,10 @@ export function driveHandoff(engine: GateEngine): OracleTarget<HandoffHistory> {
 export function expectedAuthStep(plan: AuthHistory, i: number) {
   const cfg = buildConfig(plan);
   const s = plan.steps[i]!;
-  if (s.pathKind === "edgeUnknown" || s.hostKind === "accept") return { do: "respond", status: 404 };
-  if (s.hostKind === "content") {
-    if (cfg.open) return { do: "forward", callerKind: "none" };
-    const hasMember = !s.dropMember && (s.credKind === "person" || s.credKind === "personDupCookie" || s.credKind === "accessPerson");
-    if (hasMember) return s.denied ? { do: "respond", status: 401, clearsCookies: true } : { do: "forward", callerKind: "person" };
-    const page = s.method === "GET" && s.navKind !== "fetch";
-    const framed = s.navKind === "iframe" || s.navKind === "frame";
-    if (!page || (isSameSiteCfg(cfg) && framed)) return { do: "respond", status: 401 };
-    return isSameSiteCfg(cfg) ? { do: "respond", status: 302 } : { do: "respond", status: 200 };
-  }
+  if (s.pathKind === "edgeUnknown") return { do: "respond", status: 404 };
+  if (s.hostKind === "content") return { do: "forward", callerKind: "none" };
   if (s.hostKind === "site") return { do: "forward", callerKind: "none" };
-  if (s.hostKind === "unknown") return { do: "respond", status: 404 };
+  if (s.hostKind === "unknown" || s.hostKind === "accept") return { do: "respond", status: 404 };
   if (cfg.health && (s.method === "GET" || s.method === "HEAD") && s.pathKind === "health") return { do: "forward", callerKind: "none" };
   let caller: "none" | "person" | "agent" | "bad" | "gone" = "none";
   if (plan.idpMode === "access") {
@@ -883,7 +568,7 @@ export function expectedAuthStep(plan: AuthHistory, i: number) {
   } else if (s.credKind === "agent" || s.credKind === "agentAndPerson") caller = s.denied ? "bad" : "agent";
   else if (s.credKind === "agentBad") caller = "bad";
   else if (s.credKind === "person" || s.credKind === "personDupCookie") caller = s.denied ? "gone" : "person";
-  if (caller === "gone") return { do: "respond", status: 401, clearsCookies: true };
+  if (caller === "gone") return { do: "respond", status: 401, clearsCookies: plan.idpMode !== "access" };
   if (caller === "bad") {
     const bearer = plan.idpMode !== "access" && (s.credKind === "agent" || s.credKind === "agentBad" || s.credKind === "agentAndPerson");
     return { do: "respond", status: 401, invalidToken: bearer };
@@ -899,5 +584,5 @@ export function expectedAuthStep(plan: AuthHistory, i: number) {
   const framed = s.navKind === "iframe" || s.navKind === "frame";
   if (caller === "none" && !cfg.open)
     return page && !framed && plan.idpMode !== "access" ? { do: "respond", status: 302 } : { do: "respond", status: 401 };
-  return { do: "forward", callerKind: caller, expectsMemberBackfill: caller === "person" && page && s.dropMember };
+  return { do: "forward", callerKind: caller };
 }

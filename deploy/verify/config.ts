@@ -59,13 +59,8 @@ export const tokenPath = (dir: string) => join(dir, "verify-cloudflare.token");
 export const hostsOf = (config: Config): string[] =>
   config.instances.flatMap((e) =>
     isAws(e)
-      ? [e.host, e.aws.app, e.aws.pages.kind == "domain" ? e.aws.pages.domain : e.aws.pages.host]
-      : [
-          e.host,
-          ...(e.app.kind == "domain" ? [e.app.hostname] : []),
-          ...(e.pages.kind == "zone" ? [e.pages.domain ?? e.pages.zoneName] : []),
-          ...(e.domains ?? []),
-        ]
+      ? [e.host, e.aws.app, e.aws.pages.domain]
+      : [e.host, ...(e.app.kind == "domain" ? [e.app.hostname] : []), e.pages.domain ?? e.pages.zoneName, ...(e.domains ?? [])]
   );
 
 /** A host's site: its last two labels (the test zones' own names). */

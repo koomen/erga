@@ -244,7 +244,7 @@ defineOracle<{ mode: "oauth" | "sso"; site: "same" | "other"; who: "bridge" | "r
         const sbridgeMachines = ARCH_MASTER_SPEC.nodes.sbridge?.bindsTo?.machines ?? [];
         const allWiresAndBindingsSound =
           workerFiles.includes("server/documents/routes.ts") &&
-          workerFiles.includes("server/documents/edit-key.ts") &&
+          !workerFiles.includes("server/documents/edit-key.ts") &&
           !sframeFiles.includes("server/documents/edit-key.ts") &&
           ["users", "identities", "oauth_handoffs", "slug_history", "device_codes", "agent_grants", "documents"].every((t) =>
             d1Tables.includes(t)

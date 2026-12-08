@@ -79,7 +79,7 @@ export interface Shell {
   readonly pagePath: string;
   page: PageFrame;
   /**
-   * Editing or viewing, full screen, the edit key: what the page's editor does (editor-state.ts).
+   * Editing or viewing, full screen: what the page's editor does (editor-state.ts).
    * The page this runs in is the document's page, viewing or editing: the shell runs either way once loaded, its
    * controls shown only while editing (main.ts, setEditing).
    */

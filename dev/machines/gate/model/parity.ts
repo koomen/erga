@@ -66,7 +66,6 @@ function* probes(s: Side): Generator<[string, Request]> {
   const hosts: [string, string][] = [
     ["shell", w.c.shell],
     ["document", new URL(w.doc()).host],
-    ["accept", new URL(w.accept("/")).host],
     ["custom", CUSTOM],
     ["other", "other.example.org"],
   ];
@@ -211,9 +210,8 @@ export const CLASSES: [string, (d: Difference) => boolean][] = [
   ["the Lambda throws", (d) => /throws/.test(d.cloudfront)],
   ["a body's kind", (d) => /^(register|token): /.test(d.where)],
   ["a failed sign-in's answer", (d) => /refuses/.test(d.where)],
-  ["the member cookie, set again on each page", (d) => d.cloudfront.split("member+").length > d.worker.split("member+").length],
   ["no OAuth server", (d) => d.where.startsWith("no OAuth server")],
-  ["the agents' addresses on a host that is not the shell", (d) => /^(custom|document|accept|other) /.test(d.where)],
+  ["the agents' addresses on a host that is not the shell", (d) => /^(custom|document|other) /.test(d.where)],
   ["an unknown /.well-known/oauth- path", (d) => /oauth-x/.test(d.example)],
   ["the rest", () => true],
 ];
@@ -248,7 +246,7 @@ async function signIns(): Promise<Outcome> {
     for (const site of ["same", "cross"]) {
       const [oidc, access] = [`sso-oidc-${site}`, `sso-access-${site}`].map((name) => r.failures.includes(name));
       // A journey that only one of the two has is no difference.
-      if (!/provider|two-tabs|agent-token|slow-sign-in|next-own/.test(j.id)) tried++;
+      if (!/provider|two-tabs|agent-token|next-own/.test(j.id)) tried++;
       else continue;
       if (oidc != access)
         cases.push(

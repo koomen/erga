@@ -37,14 +37,12 @@ import { accessSignIn, toAccess } from "./access.ts";
 import { account } from "./dedicated.ts";
 import { recordChecks } from "./record.ts";
 import {
-  acceptHost,
   adaSql,
   type Answer,
   ask,
   cookiesFor,
   type Jar,
   local,
-  otherSite,
   type Report,
   type Run,
   routes,
@@ -318,10 +316,6 @@ const probe = (
   });
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const cookiePair = (jar: Jar, host: string, name: string) =>
-  cookiesFor(jar, host)
-    .split("; ")
-    .find((c) => c.startsWith(`${name}=`)) ?? "";
 
 /** Paths the gate intentionally forwards to Erga as nobody on the shell (gate/core.ts). */
 const shellOpen = (method: string, path: string, includeHealth: boolean) =>
@@ -425,19 +419,6 @@ export async function ergaChecks(run: Run, report: Report): Promise<void> {
     reads.join("; ")
   );
 
-  // A browser that lost its member cookie: the person's next page of the shell gets it again (gate/core.ts, memberFor).
-  // On CloudFront the response function sets it: it finds the person by the viewer's cookies.
-  const bare = await ask(`${shell}/documents`, {
-    dest: "document",
-    headers: { cookie: cookiePair(ada, run.shell, access ? "CF_Authorization" : "__Host-erga") },
-  });
-  const again = bare.set.filter((l) => /member=/.test(l.split(";")[0]) && !l.includes("Max-Age=0")).map((l) => l.split("=")[0]);
-  report.add(
-    "A page of the shell that comes with the shell cookie and no member cookie gets its member cookie again",
-    bare.status == 200 && ergas(bare) && again.length == 1,
-    `${bare.status} from ${ergas(bare) ? "Erga" : "the gate"}; cookies set: ${again.join(", ") || "none"}`
-  );
-
   // --- nothing reaches Erga but through the gate, and the gate alone says who calls
   const all = routes().flatMap((r) => [
     { ...r, at: "the shell" as const, url: shell + r.path },
@@ -480,21 +461,11 @@ export async function ergaChecks(run: Run, report: Report): Promise<void> {
     const past = [...new Set(pastAccess)].sort();
     const want = shellPaths.filter(openAt).sort();
     report.add(
-      "Access lets through with no proof only the paths in ACCESS_OPEN (/_edge/vouch, /api/health)",
+      "Access lets through with no proof only the paths in ACCESS_OPEN (/api/health)",
       past.join() == want.join(),
       past.join() == want.join()
         ? `${past.length} of ${shellPaths.length} paths pass Access: ${past.join(", ")}`
         : `passed: ${past.join(", ")}; expected: ${want.join(", ")}`
-    );
-  }
-  if (otherSite(run)) {
-    // Two of the gate's own addresses that need a member cookie: with none, each answers 401, and says nothing more.
-    const vouch = await ask(`${shell}/_edge/vouch`);
-    const out = await ask(`https://${acceptHost(run)}/_edge/sign-out`, { dest: "iframe" });
-    report.add(
-      "The vouch and sign-out's frame on the accept host need a member cookie: with none, each answers 401",
-      vouch.status == 401 && out.status == 401 && !out.set.length && !ergas(vouch) && !ergas(out),
-      `${vouch.status} and ${out.status}`
     );
   }
   const control = await probe("GET", `${shell}/api/health`, { cookie: cookiesFor(ada, run.shell) });

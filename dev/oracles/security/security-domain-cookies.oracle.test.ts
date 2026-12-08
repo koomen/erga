@@ -105,7 +105,7 @@ function evalToyDomainPass(plan: DomainPassPlan): DomainPassObs {
     noStore = true;
   } else if (plan.scenario === "signOutChainLastToApp") {
     status = 302;
-    location = plan.mode === "gate" ? "https://accept.pages.example.com/_edge/sign-out" : "https://app.example.com/";
+    location = plan.mode === "gate" ? "https://app.example.com/auth/signed-out?end" : "https://app.example.com/";
     noStore = true;
   } else if (plan.scenario === "signOutChainNoAppToRoot") {
     status = 302;

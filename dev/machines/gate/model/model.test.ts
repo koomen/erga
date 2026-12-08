@@ -18,8 +18,8 @@ const ROWS = [...GATE, ...SIGNED, ...AFTER];
 
 test("the table answers every situation of every deployment, and every row answers some", async () => {
   const { conform } = await suite();
-  expect(conform.situations).toBe(869_728);
-  expect([conform.taken, conform.rows]).toEqual([101, 101]);
+  expect(conform.situations).toBe(237_408);
+  expect([conform.taken, conform.rows]).toEqual([72, 72]);
   expect(conform.same + conform.offWhole + conform.offDecision).toBe(conform.situations);
 }, 120_000);
 
@@ -39,8 +39,6 @@ test("the checks that hold, hold", async () => {
     "property:removal",
     "property:removal.fed",
     "property:removal.cookies",
-    "property:ticket.once",
-    "property:ticket.leaked",
     "property:framed.elsewhere",
     "property:cookies",
     "property:erga-hears",
@@ -67,7 +65,6 @@ test("the checks that hold, hold", async () => {
     "journey:cold-doc-frame",
     "journey:provider-no",
     "journey:provider-fails",
-    "journey:slow-sign-in",
     "journey:no-third-party",
     "journey:two-tabs",
     "journey:next-own",

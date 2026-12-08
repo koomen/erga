@@ -23,13 +23,9 @@ export const THEMES: readonly { id: string; title: string; fits: (s: Situation, 
     fits: (s) =>
       s.phase == "request" &&
       (NAMED.OWN as readonly string[]).includes(s.route) &&
-      (s.route == "edge" ||
-        s.method != "GET" ||
-        (s.host != "shell" && s.host != "accept") ||
-        (s.host == "shell" && (s.route == "accept" || s.route == "sign-out")) ||
-        (s.host == "accept" && s.route != "accept" && s.route != "sign-out")),
+      (s.route == "edge" || s.method != "GET" || s.host != "shell"),
   },
-  { id: "removed", title: "A removed person's cookies, tickets and grants", fits: (_s, row) => /\.removed(\.open)?$/.test(row) },
+  { id: "removed", title: "A removed person's cookies and grants", fits: (_s, row) => /\.removed$/.test(row) },
   {
     id: "callback-error",
     title: "The provider says no",
@@ -38,7 +34,7 @@ export const THEMES: readonly { id: string; title: string; fits: (s: Situation, 
   {
     id: "framed",
     title: "A frame with no proof",
-    fits: (s) => s.phase == "request" && s.framed && !s.person && !s.member && s.access != "good",
+    fits: (s) => s.phase == "request" && s.framed && !s.person && s.access != "good",
   },
   {
     id: "elsewhere",
@@ -46,12 +42,6 @@ export const THEMES: readonly { id: string; title: string; fits: (s: Situation, 
     fits: (s, row) => row.endsWith(".elsewhere") || (s.phase == "after" && s.from != "self" && s.from != "none"),
   },
   { id: "approval-agent", title: "An agent's token on the approval pages", fits: (_s, row) => row == "approval.agent" },
-  {
-    id: "cold-link",
-    title: "A document's link, opened cold",
-    fits: (s, row) =>
-      ["doc.near.sign-in", "doc.near", "vouch.sign-in", "vouch.none", "doc.vouch", "doc.script", "doc.dropped"].includes(row),
-  },
   {
     id: "open-access",
     title: "An open deployment behind Access",
@@ -80,9 +70,8 @@ export const THEMES: readonly { id: string; title: string; fits: (s: Situation, 
     title: "The device flow's addresses",
     fits: (s) => s.phase == "request" && (s.route == "device" || s.route == "device-page"),
   },
-  { id: "sign-out", title: "Signing out", fits: (s, row) => row.startsWith("sign-out.") || row == "after.out" },
+  { id: "sign-out", title: "Signing out", fits: (_s, row) => row == "after.out" || row == "after.out.access" },
   { id: "sign-in", title: "The sign-in's own steps", fits: (_s, row) => /^(sign-in|callback|signed)\./.test(row) },
-  { id: "hand-off", title: "The hand-off's steps", fits: (_s, row) => /^(vouch|accept)\./.test(row) },
   {
     id: "oauth",
     title: "The agents' OAuth addresses",

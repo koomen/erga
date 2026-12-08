@@ -164,13 +164,12 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
   const rest = pageAddress(job.path);
   const pages = pagesOrigin(job.owner, job.id, app, p);
   const prefix = doc ? `${addressOf(doc)}/` : null;
-  // Every document's pages origin is at this one's scheme and port: on the one shared host, or under the documents' domain.
+  // Every document's pages origin is at this one's scheme and port, under the documents' domain.
   const at = new URL(pages);
   const own: OwnAddresses = {
     app: app.origin,
     scheme: at.protocol,
     port: at.port,
-    host: p.pagesShared?.(app) || null,
     domain: `.${p.pagesDomain(app)}`,
   };
   const place: Place = {
@@ -180,9 +179,7 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
     prefix,
     server,
     own,
-    patterns: server.allow
-      ? ["*"]
-      : [`${app.origin}/*`, own.host ? `${at.origin}/*` : `${at.protocol}//*${own.domain}${at.port && `:${at.port}`}/*`],
+    patterns: server.allow ? ["*"] : [`${app.origin}/*`, `${at.protocol}//*${own.domain}${at.port && `:${at.port}`}/*`],
   };
   /**
    * Local development signs in a browser with no sign-in, as the dev login (server/identity/mount.ts). What this

@@ -3,27 +3,24 @@
 
 import { Arbitrary, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { ASK, CALLBACK, CALLER, HEALTH, type Identity, type Proven, SIGN_IN, SIGN_OUT, SIGNED_OUT_AT } from "../../../gate/core.ts";
+import { ASK, CALLBACK, CALLER, HEALTH, type Identity, type Proven, SIGN_IN, SIGNED_OUT_AT } from "../../../gate/core.ts";
 import { writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { toWeb } from "../../../server/http.ts";
 import { accessAgentLabel, actingAdmin, refusedAgent, removed, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
 import { AuthApps } from "../../../server/identity/apps.ts";
 import {
-  acceptOrigin,
   asking,
   callerOf,
   contentDomain,
   DEV,
   edgeKey,
   gateConfig,
-  handOff,
   providerFor,
   signedOutAt,
   signInCookiesFor,
   vouchedOf,
   wantsGroups,
-  WARM_PATH,
 } from "../../../server/identity/caller.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
@@ -631,7 +628,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
 
 const CallerPlanSchema = Schema.Struct({
   mode: Schema.Literals(["oauth", "oauthWithOidc", "gateInsideSso", "gateFront"]),
-  hostKind: Schema.Literals(["appProd", "appLocalPort", "docSubdomain", "customDomain", "pagesShared"]),
+  hostKind: Schema.Literals(["appProd", "appLocalPort", "docSubdomain", "customDomain"]),
   path: Schema.Literals(["/documents", CALLBACK, `${SIGN_IN}?idp=github`, `${SIGN_IN}?idp=github&x=pending`, `${SIGN_IN}?idp=oidc`]),
   hasDeployApp: Schema.Boolean,
   hasGroupsRule: Schema.Boolean,
@@ -649,9 +646,7 @@ interface CallerObs {
   readonly askHeader: string | null;
   readonly askNoStore: boolean;
   readonly content: string;
-  readonly accept: string | null;
   readonly signedOutUrl: string;
-  readonly handOffWarm: string | null;
   readonly wantsGithubGroups: boolean;
   readonly wantsGoogleGroups: boolean;
   readonly dbReadOnNonCallback: boolean;
@@ -679,18 +674,14 @@ function evalToyCaller(plan: CallerPlan): CallerObs {
         ? `http://localhost:4712${plan.path}`
         : plan.hostKind === "docSubdomain"
           ? `https://abcd1234-ada.pages.example.com${plan.path}`
-          : plan.hostKind === "customDomain"
-            ? `https://custom.example.org${plan.path}`
-            : `https://shared-pages.example.com${plan.path}`;
+          : `https://custom.example.org${plan.path}`;
   const url = new URL(urlStr);
   const localPort = toyIsLocal(url) && url.port ? `:${url.port}` : "";
   const content = `${toyIsLocal(url) ? "localhost" : "pages.example.com"}${localPort}`;
-  const shared = plan.hostKind === "pagesShared";
-  const accept = shared || `.${content}`.endsWith(`.${url.host}`) ? null : `${url.protocol}//accept.${content}`;
   const isGate = plan.mode === "gateInsideSso" || plan.mode === "gateFront";
   const sso = plan.mode === "gateInsideSso";
   const host = url.host.toLowerCase();
-  const apart = host.endsWith(`.${content}`) || shared || url.hostname === "custom.example.org";
+  const apart = host.endsWith(`.${content}`) || url.hostname === "custom.example.org";
   const app = plan.hasDeployApp ? `app.example.com${localPort}` : "";
   const asked = url.pathname === SIGN_IN ? url.searchParams.get("idp") : null;
   const idpKeys: string[] = [];
@@ -699,20 +690,18 @@ function evalToyCaller(plan: CallerPlan): CallerObs {
     if (asked === "github") idpKeys.push("github");
     if (asked === "oidc" && plan.mode === "oauthWithOidc") idpKeys.push("oidc");
   }
-  const sites = ["custom.example.org"].concat(!sso && shared ? ["shared-pages.example.com"] : []).map((d) => d + localPort);
+  const sites = ["custom.example.org"].map((d) => d + localPort);
   const githubClient =
     !sso && !isGate && asked === "github" ? (url.searchParams.get("x") === "pending" ? "Ov23liPending0001" : "Ov23liTestApp0001") : null;
   return {
-    callerKind: plan.memberOnlyCaller ? "none" : "person",
+    callerKind: "person",
     provider: toyProviderFor(isGate ? "gate" : "oauth", "github"),
     vouchedEmailCount: 1,
     vouchedHandle: "ada@example.com",
     askHeader: "out",
     askNoStore: true,
     content,
-    accept,
-    signedOutUrl: isGate ? (accept ? `${accept}${SIGN_OUT}` : `${SIGNED_OUT_AT}?end`) : "/",
-    handOffWarm: isGate && accept ? `${accept.replace("//accept.", "//warm.")}${WARM_PATH}` : null,
+    signedOutUrl: isGate ? `${SIGNED_OUT_AT}?end` : "/",
     wantsGithubGroups: plan.hasGroupsRule && !plan.rulesThrow,
     wantsGoogleGroups: false,
     dbReadOnNonCallback: false,
@@ -777,9 +766,9 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         memberOnlyCaller: false,
         signInDays: 30,
       })),
-      con("sign-in-oidc-idp-and-shared-pages", ["sign-in-oidc", "pages-shared"], () => ({
+      con("sign-in-oidc-idp-and-doc-subdomain", ["sign-in-oidc"], () => ({
         mode: "oauthWithOidc",
-        hostKind: "pagesShared",
+        hostKind: "docSubdomain",
         path: `${SIGN_IN}?idp=oidc`,
         hasDeployApp: true,
         hasGroupsRule: false,
@@ -813,9 +802,7 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
               ? `http://localhost:4712${plan.path}`
               : plan.hostKind === "docSubdomain"
                 ? `https://abcd1234-ada.pages.example.com${plan.path}`
-                : plan.hostKind === "customDomain"
-                  ? `https://custom.example.org${plan.path}`
-                  : `https://shared-pages.example.com${plan.path}`;
+                : `https://custom.example.org${plan.path}`;
         const url = new URL(urlStr);
 
         const ssoIdp = { sso: { authorize: "https://idp.example.com/auth", client: "sso-c", scope: "openid" } };
@@ -864,7 +851,6 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
           signIn,
           deploy: { app: plan.hasDeployApp ? "app.example.com" : null, domains: ["custom.example.org"], version: null },
           pagesDomain: (u: URL) => (toyIsLocal(u) ? "localhost" : "pages.example.com"),
-          pagesShared: plan.hostKind === "pagesShared" ? () => "shared-pages.example.com" : undefined,
           own,
           directory: {
             config: {
@@ -894,7 +880,6 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         for (let i = 0; i < 6; i++) await edgeKey(`s-${i}`);
         const cfg = await gateConfig(platform, url);
         const cookiesList = await signInCookiesFor(platform, url, id, NOW_T);
-        const ho = handOff(platform, url);
         const vNamed = vouchedOf(platform, { p: "github", sub: "2", email: "", name: "Ada" });
         const ek1 = await edgeKey("caller-secret");
         const ekExpected = await webPort.hmac("erga-edge-key:caller-secret", "the gate inside the Worker");
@@ -910,9 +895,7 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
           askHeader: askedWeb.headers.get(ASK),
           askNoStore: askedWeb.headers.get("cache-control") === "no-store",
           content: contentDomain(platform, url),
-          accept: acceptOrigin(platform, url),
-          signedOutUrl: signedOutAt(platform, url),
-          handOffWarm: ho ? ho.warm : null,
+          signedOutUrl: signedOutAt(platform),
           wantsGithubGroups: await wantsGroups(platform, "github"),
           wantsGoogleGroups: await wantsGroups(platform, "google"),
           dbReadOnNonCallback: url.pathname !== CALLBACK && dbReads > 0,

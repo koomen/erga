@@ -6,7 +6,7 @@ import { Text } from "@codemirror/state";
 import { Arbitrary, Effect, Schema } from "effect";
 import * as Y from "yjs";
 import { defineOracle, differs, pass, sameData, type Observation, type OracleTarget, type Verdict } from "../index.ts";
-import { initial as initialEditor, RENEW_MS, step as editorStep } from "../../../client/shell/editor-state.ts";
+import { initial as initialEditor, step as editorStep } from "../../../client/shell/editor-state.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { anchorFromJSON, resolveAnchor } from "../../../contracts/page/anchors.ts";
 import { applyChanges as applyPageChanges, planPageOps, type PageOp } from "../../../contracts/page/ops.ts";
@@ -19,7 +19,6 @@ import { pageCandidates, resolvePage } from "../../../document/model/pages.ts";
 import type { Connection, Participant } from "../../../document/room/room.ts";
 import { Journal, KEYS, type Storage } from "../../../document/store/storage.ts";
 import { Directory, LOCAL_DEFAULTS } from "../../../server/directory/index.ts";
-import { editKey, readEditKey } from "../../../server/documents/edit-key.ts";
 import * as M from "../../../shared/manuscript.ts";
 import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
@@ -28,7 +27,6 @@ import { testSandbox } from "../../../tests/helpers/sandbox.ts";
 
 const DOC_ID = "docpage1";
 const OWNER = "ada";
-const SECRET = "page-doc-journal-secret-0123456789abcdef";
 const QUOTE_TARGET = "Lisbon in May";
 const INIT_INDEX_HTML = [
   "<!doctype html>",
@@ -64,8 +62,8 @@ const StepSchema = Schema.Union([
     treeAction: Schema.Literals(["add_about", "add_blog_index", "add_blog_shadow", "add_blog_post", "rm_blog_shadow"]),
   }),
   Schema.Struct({
-    op: Schema.Literal("editor_key_flow"),
-    phase: Schema.Literals(["start_edit", "fullscreen", "renew_tick", "refuse_retry", "sign_out"]),
+    op: Schema.Literal("editor_mode_flow"),
+    phase: Schema.Literals(["start_edit", "fullscreen", "stop_edit", "sync"]),
   }),
   Schema.Struct({
     op: Schema.Literal("compact_crash_reload"),
@@ -313,8 +311,7 @@ const realTarget: OracleTarget<History> = {
     const allocClientId = () => ++nextClientId;
     let tabs = await attachTabs(host.self, allocClientId);
 
-    let editor = initialEditor(false, false, null);
-    let nowMs = 1_760_000_000_000;
+    let editor = initialEditor(false, false);
     let quotedThreadId: string | null = null;
     let quoteDeleted = false;
 
@@ -483,58 +480,32 @@ const realTarget: OracleTarget<History> = {
             parity,
             candidatesComplete,
           });
-        } else if (s.op == "editor_key_flow") {
-          let keyValid = true;
-          let mode: string = editor.told.mode;
+        } else if (s.op == "editor_mode_flow") {
+          let modeOk = true;
           if (s.phase == "start_edit") {
-            const r1 = editorStep(editor, { type: "editing", on: true }, nowMs);
+            const r1 = editorStep(editor, { type: "editing", on: true });
             editor = r1.state;
-            if (r1.effects.ask) {
-              const minted = await editKey(SECRET, OWNER, DOC_ID, { login: OWNER, name: "Ada" }, nowMs);
-              const verified = await readEditKey(SECRET, minted.key, OWNER, DOC_ID, nowMs);
-              keyValid = verified?.login == OWNER;
-              const r2 = editorStep(editor, { type: "key", held: minted }, nowMs);
-              editor = r2.state;
-            }
-            mode = editor.told.mode;
-            if (mode == "edit" && keyValid) observe("reach", "editor-state-edit-with-real-key");
+            modeOk = editor.told.mode == (editor.full ? "standby" : "edit");
+            if (editor.told.mode == "edit") observe("reach", "editor-state-edit");
           } else if (s.phase == "fullscreen") {
-            const r1 = editorStep(editor, { type: "full", on: true }, nowMs);
+            const r1 = editorStep(editor, { type: "full", on: true });
             editor = r1.state;
-            mode = editor.told.mode;
-            const r2 = editorStep(editor, { type: "full", on: false }, nowMs);
+            modeOk = editor.told.mode == "standby";
+            const r2 = editorStep(editor, { type: "full", on: false });
             editor = r2.state;
-            if (mode == "standby" || mode == "view") observe("reach", "editor-state-fullscreen-standby");
-          } else if (s.phase == "renew_tick") {
-            if (editor.key.held && editor.key.status != "out") {
-              nowMs = editor.key.held.expires - RENEW_MS + 1000;
-              const r1 = editorStep(editor, { type: "tick" }, nowMs);
-              editor = r1.state;
-              if (r1.effects.ask) {
-                const minted = await editKey(SECRET, OWNER, DOC_ID, { login: OWNER, name: "Ada" }, nowMs);
-                const verified = await readEditKey(SECRET, minted.key, OWNER, DOC_ID, nowMs);
-                keyValid = verified?.login == OWNER;
-                editor = editorStep(editor, { type: "key", held: minted }, nowMs).state;
-                observe("reach", "editor-state-key-renewed");
-              }
-            }
-            mode = editor.told.mode;
-          } else if (s.phase == "refuse_retry") {
-            const r1 = editorStep(editor, { type: "refused" }, nowMs);
-            editor = r1.state;
-            const r2 = editorStep(editor, { type: "retry" }, nowMs);
-            editor = r2.state;
-            mode = editor.told.mode;
-            if (editor.key.status != "failed") observe("reach", "editor-state-refuse-retry");
-          } else if (s.phase == "sign_out") {
-            editor = editorStep(editor, { type: "signed-out" }, nowMs).state;
-            const afterTick = editorStep(editor, { type: "tick" }, nowMs + 999_999);
-            editor = afterTick.state;
-            keyValid = !afterTick.effects.ask && editor.key.status == "out";
-            mode = editor.told.mode;
-            if (keyValid) observe("reach", "editor-state-signed-out-stops-asking");
+            modeOk = modeOk && editor.told.mode == (editor.editing ? "edit" : "standby");
+            if (modeOk) observe("reach", "editor-state-fullscreen-standby");
+          } else if (s.phase == "stop_edit") {
+            editor = editorStep(editor, { type: "editing", on: false }).state;
+            modeOk = editor.told.mode == "standby";
+            if (modeOk) observe("reach", "editor-state-standby");
+          } else {
+            const r = editorStep(editor, { type: "sync" });
+            editor = r.state;
+            modeOk = editor.told.mode == (editor.editing && !editor.full ? "edit" : "standby");
+            if (modeOk) observe("reach", "editor-state-sync");
           }
-          observe(`step:${i}`, { op: s.op, phase: s.phase, keyValid, status: editor.key.status });
+          observe(`step:${i}`, { op: s.op, phase: s.phase, modeOk, mode: editor.told.mode });
         } else if (s.op == "compact_crash_reload") {
           // Flush current edits cleanly to storage so all committed state is durable before compaction fault.
           await Effect.runPromise(host.self.flush());
@@ -636,8 +607,8 @@ function runModel(plan: History): Record<string, unknown> {
       }
     } else if (s.op == "tree_and_urls") {
       expected[`step:${i}`] = { op: s.op, treeAction: s.treeAction, parity: true, candidatesComplete: true };
-    } else if (s.op == "editor_key_flow") {
-      expected[`step:${i}`] = { op: s.op, phase: s.phase, keyValid: true };
+    } else if (s.op == "editor_mode_flow") {
+      expected[`step:${i}`] = { op: s.op, phase: s.phase, modeOk: true };
     } else if (s.op == "compact_crash_reload") {
       expected[`step:${i}`] = {
         op: s.op,
@@ -662,8 +633,8 @@ const checkTrace = (plan: History, trace: readonly Observation[], expected: Reco
     const exp = expected[key] as Record<string, unknown> | undefined;
     if (!actual || !exp) return differs("composition.page-doc-journal", key, actual, exp, "missing observation")!;
 
-    if (s.op == "editor_key_flow") {
-      const v = differs("composition.page-doc-journal", key, actual.keyValid, true, "editor-state key verification failed");
+    if (s.op == "editor_mode_flow") {
+      const v = differs("composition.page-doc-journal", key, actual.modeOk, true, "editor-state mode transition failed");
       if (v) return v;
       continue;
     }
@@ -699,11 +670,10 @@ const FULL_PAGE_JOURNAL_HISTORY: History = [
   { op: "comment_lifecycle", action: "check_anchors" },
   { op: "comment_lifecycle", action: "delete_quoted_text" },
   { op: "comment_lifecycle", action: "check_anchors" },
-  { op: "editor_key_flow", phase: "start_edit" },
-  { op: "editor_key_flow", phase: "fullscreen" },
-  { op: "editor_key_flow", phase: "renew_tick" },
-  { op: "editor_key_flow", phase: "refuse_retry" },
-  { op: "editor_key_flow", phase: "sign_out" },
+  { op: "editor_mode_flow", phase: "start_edit" },
+  { op: "editor_mode_flow", phase: "fullscreen" },
+  { op: "editor_mode_flow", phase: "sync" },
+  { op: "editor_mode_flow", phase: "stop_edit" },
 ];
 
 defineOracle<History, History, Record<string, unknown>>({
@@ -711,7 +681,7 @@ defineOracle<History, History, Record<string, unknown>>({
   law: {
     id: "composition.page-doc-journal",
     statement:
-      "Page merge/ops/anchors/pages/editor-state, DocumentHost Room/Workspace/Comments, and Journal/StateStore agree on concurrent HTML convergence, comment anchor survival, open/closed clean-URL parity, edit-key lifecycle, and fault-injected compaction crash-recovery.",
+      "Page merge/ops/anchors/pages/editor-state, DocumentHost Room/Workspace/Comments, and Journal/StateStore agree on concurrent HTML convergence, comment anchor survival, open/closed clean-URL parity, editor mode transitions, and fault-injected compaction crash-recovery.",
     authority:
       "document/model/merge.ts + document/model/pages.ts + contracts/page/ops.ts + contracts/page/anchors.ts + client/shell/editor-state.ts + document/api/host.ts + document/store/storage.ts",
   },
@@ -749,11 +719,10 @@ defineOracle<History, History, Record<string, unknown>>({
           "crash-recovered-none",
           "quoted-text-deleted",
           "anchor-detected-deletion",
-          "editor-state-edit-with-real-key",
+          "editor-state-edit",
           "editor-state-fullscreen-standby",
-          "editor-state-key-renewed",
-          "editor-state-refuse-retry",
-          "editor-state-signed-out-stops-asking",
+          "editor-state-sync",
+          "editor-state-standby",
         ],
       },
     ],
@@ -773,11 +742,10 @@ defineOracle<History, History, Record<string, unknown>>({
     "crash-recovered-none",
     "quoted-text-deleted",
     "anchor-detected-deletion",
-    "editor-state-edit-with-real-key",
+    "editor-state-edit",
     "editor-state-fullscreen-standby",
-    "editor-state-key-renewed",
-    "editor-state-refuse-retry",
-    "editor-state-signed-out-stops-asking",
+    "editor-state-sync",
+    "editor-state-standby",
   ],
   model: (plan) => runModel(plan),
   targets: [realTarget],

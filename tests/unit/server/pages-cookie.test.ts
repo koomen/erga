@@ -1,6 +1,5 @@
-// Pages origin cookie-backed frame auth (server/documents/pages-origin.ts), raw file & PDF serving on the app host
-// (server/documents/view.ts), viewer favicons & og:image (server/pages/viewer.ts), Cache-Control: private enforcement
-// (so AWS CloudFront never caches across callers), and Worker vs CloudFront gate parity for __Host-erga-pass + ?erga-pass=.
+// Raw file & PDF serving on the app host (server/documents/view.ts), viewer favicons & og:image (server/pages/viewer.ts),
+// zero frame cookies/passes on pages origins, and Worker vs CloudFront gate parity for pages-origin loader forwarding.
 
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,240 +9,12 @@ import { buildFunction } from "../../../gate/build.ts";
 import { GATE_COOKIES, type Config } from "../../../gate/core.ts";
 import { handle as webGate } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
-import {
-  clearPassCookies,
-  pagesCookieToken,
-  pagesRoutes,
-  pagesToken,
-  passSetCookie,
-  readPagesBoot,
-  readPagesCookie,
-} from "../../../server/documents/pages-origin.ts";
-import { respond } from "../../../server/http.ts";
 import { useAssets } from "../../../server/pages/index.ts";
 import { person, server } from "../../helpers/app";
-import { memberCookie } from "../../helpers/gate.ts";
 
 afterAll(() => useAssets(null));
 
-/** In-memory pages origin platform returning controllable responses for every document path. */
-function pagesPlatform(opts: {
-  files?: Record<string, { body: string; type?: string; status?: number; headers?: Record<string, string> }>;
-  pagesDomain?: string;
-  pagesShared?: string | null;
-  app?: string;
-}) {
-  const asked: Request[] = [];
-  const files = opts.files ?? {
-    "/doc/index.html": { body: "<!doctype html><h1>Home</h1>", type: "text/html; charset=utf-8" },
-    "/doc/style.css": { body: "body{color:red}", type: "text/css" },
-    "/doc/data.json": { body: '{"secret":true}', type: "application/json" },
-  };
-  const platform = {
-    secret: "s",
-    pagesDomain: () => opts.pagesDomain ?? "erga-pages.example",
-    pagesShared: () => opts.pagesShared ?? null,
-    deploy: { app: opts.app ?? "erga.example" },
-    signIn: { mode: "oauth" },
-    directory: { route: async () => ({ id: "abcd1234", owner: "ada", test: false }) },
-    docs: {
-      fetch: async (_: unknown, r: Request) => {
-        asked.push(r);
-        const path = new URL(r.url).pathname;
-        const hit = files[path];
-        if (!hit) return new Response("Not found", { status: 404, headers: { "Content-Type": "text/plain; charset=utf-8" } });
-        const headers: Record<string, string> = {
-          "Content-Type": hit.type ?? "text/plain",
-          "Cache-Control": "no-cache",
-          ETag: '"e1"',
-          ...hit.headers,
-        };
-        if (r.headers.get("if-none-match") == '"e1"') return new Response(null, { status: 304, headers });
-        return new Response(hit.body, { status: hit.status ?? 200, headers });
-      },
-    },
-  } as never;
-  return { platform, asked };
-}
-
-test("bootstrap ?erga-pass= exchanges on Sec-Fetch-Dest: iframe for a 1-hour sliding cookie; rejected for tabs, fetches, expired passes, and wrong token kind", async () => {
-  const { platform, asked } = pagesPlatform({});
-  const now = Date.UTC(2026, 11, 1, 12, 0, 0);
-  const boot = await pagesToken("s", "ada", "abcd1234", "https://erga.example", "/ada/notes", Date.now(), { ttl: 60 });
-  const expired = await pagesToken("s", "ada", "abcd1234", "https://erga.example", "/ada/notes", now, { ttl: 60 });
-  expect(await readPagesBoot("s", expired, "ada", "abcd1234", now + 61_000)).toBeNull();
-
-  const call = (url: string, headers: Record<string, string> = {}) =>
-    respond(pagesRoutes({ owner: "ada", id: "abcd1234" }), new Request(url, { headers }), platform);
-
-  // Bootstrap rejected without Sec-Fetch-Dest: iframe|frame (document, empty, script, missing).
-  for (const dest of ["document", "empty", "script", ""]) {
-    const r = await call(
-      `https://abcd1234-ada.erga-pages.example/ada/notes/index.html?erga-pass=${encodeURIComponent(boot)}`,
-      dest ? { "Sec-Fetch-Dest": dest } : {}
-    );
-    expect([dest, r.status, r.headers.get("cache-control")], dest).toEqual([dest, 403, "private, no-store"]);
-  }
-
-  // First iframe load with ?erga-pass= returns 200 OK + Set-Cookie (__Host-erga-pass, HttpOnly, Secure, SameSite=None; Partitioned)
-  // and strips erga-pass before forwarding to the document host.
-  const first = await call(`https://abcd1234-ada.erga-pages.example/ada/notes/index.html?erga-pass=${encodeURIComponent(boot)}`, {
-    "Sec-Fetch-Dest": "iframe",
-  });
-  expect(first.status).toBe(200);
-  expect(first.headers.get("cache-control")).toBe("private, no-store");
-  expect(first.headers.get("content-security-policy")).toBe("frame-ancestors https://erga.example");
-  const setCookie = first.headers.getSetCookie()[0] ?? "";
-  expect(setCookie).toMatch(/^__Host-erga-pass=[^;]+; Path=\/; Max-Age=3600; HttpOnly; Secure; SameSite=None; Partitioned$/);
-  // erga-pass was stripped from the forwarded DO request.
-  expect(new URL(asked[0].url).searchParams.has("erga-pass")).toBe(false);
-  const firstHtml = await first.text();
-  expect(firstHtml).toContain('"prefix":"/ada/notes/"');
-  expect(firstHtml).toContain('"address":"https://erga.example/ada/notes"');
-
-  const cookiePair = setCookie.split(";")[0];
-  const cookieVal = cookiePair.slice("__Host-erga-pass=".length);
-  // Cookie token cannot be replayed in ?erga-pass=; bootstrap token cannot be replayed in Cookie:.
-  expect(
-    (
-      await call(`https://abcd1234-ada.erga-pages.example/ada/notes/index.html?erga-pass=${encodeURIComponent(cookieVal)}`, {
-        "Sec-Fetch-Dest": "iframe",
-      })
-    ).status
-  ).toBe(403);
-  expect(
-    (
-      await call("https://abcd1234-ada.erga-pages.example/ada/notes/style.css", {
-        Cookie: `__Host-erga-pass=${boot}`,
-        "Sec-Fetch-Site": "same-origin",
-      })
-    ).status
-  ).toBe(403);
-
-  // Follow-up subresource needs Cookie + Sec-Fetch-Site: same-origin, gets Cache-Control: private, no-cache (no Set-Cookie).
-  const css = await call("https://abcd1234-ada.erga-pages.example/ada/notes/style.css", {
-    Cookie: cookiePair,
-    "Sec-Fetch-Site": "same-origin",
-  });
-  expect([css.status, css.headers.get("cache-control"), css.headers.getSetCookie(), await css.text()]).toEqual([
-    200,
-    "private, no-cache",
-    [],
-    "body{color:red}",
-  ]);
-  // Missing or cross-site Sec-Fetch-Site on a subresource is rejected (403, private, no-store).
-  for (const site of ["", "cross-site", "none", "same-site"]) {
-    const bad = await call("https://abcd1234-ada.erga-pages.example/ada/notes/data.json", {
-      Cookie: cookiePair,
-      ...(site ? { "Sec-Fetch-Site": site } : {}),
-    });
-    expect([site, bad.status, bad.headers.get("cache-control")], site).toEqual([site, 403, "private, no-store"]);
-  }
-
-  // Subsequent in-frame HTML load renews the cookie (sliding 1-hour lifetime) and supports ETag -> 304.
-  const second = await call("https://abcd1234-ada.erga-pages.example/ada/notes/index.html", {
-    Cookie: cookiePair,
-    "Sec-Fetch-Dest": "iframe",
-  });
-  expect(second.status).toBe(200);
-  expect(second.headers.get("cache-control")).toBe("private, no-cache");
-  expect(second.headers.getSetCookie()[0]).toStartWith("__Host-erga-pass=");
-  const etag = second.headers.get("etag")!;
-  const notModified = await call("https://abcd1234-ada.erga-pages.example/ada/notes/index.html", {
-    Cookie: cookiePair,
-    "Sec-Fetch-Dest": "iframe",
-    "If-None-Match": etag,
-  });
-  expect([notModified.status, notModified.headers.get("cache-control")]).toEqual([304, "private, no-cache"]);
-  expect(notModified.headers.getSetCookie()[0]).toStartWith("__Host-erga-pass=");
-});
-
-test("cookie attributes adapt to cross-site HTTPS, same-site HTTPS, local HTTP, and shared pages hosts, and /erga-clear expires them", async () => {
-  expect(passSetCookie(new URL("https://abcd1234-ada.erga-pages.example/"), "https://erga.example", "abcd1234", false, "v")).toBe(
-    "__Host-erga-pass=v; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=None; Partitioned"
-  );
-  expect(passSetCookie(new URL("https://abcd1234-ada.pages.erga.example/"), "https://erga.example", "abcd1234", false, "v")).toBe(
-    "__Host-erga-pass=v; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax"
-  );
-  expect(passSetCookie(new URL("http://abcd1234-ada.localhost:4712/"), "http://localhost:4712", "abcd1234", false, "v")).toBe(
-    "__Host-erga-pass=v; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=None; Partitioned"
-  );
-  expect(passSetCookie(new URL("http://abcd1234-ada.internal:4712/"), "http://internal:4712", "abcd1234", false, "v")).toBe(
-    "erga-pass=v; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax"
-  );
-  expect(passSetCookie(new URL("https://erga-pages.ada.workers.dev/"), "https://erga.ada.workers.dev", "abcd1234", true, "v")).toBe(
-    "__Host-erga-p-abcd1234=v; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=None; Partitioned"
-  );
-
-  // clearPassCookies expires __Host-erga-pass on per-doc origins and every __Host-erga-p-<id> cookie on shared hosts.
-  const cross = { pagesDomain: () => "erga-pages.example", pagesShared: () => null, deploy: { app: "erga.example" } } as never;
-  expect(
-    clearPassCookies(
-      new Request("https://abcd1234-ada.erga-pages.example/erga-clear"),
-      new URL("https://abcd1234-ada.erga-pages.example/erga-clear"),
-      cross
-    )
-  ).toEqual(["__Host-erga-pass=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned"]);
-
-  const shared = { pagesDomain: () => "erga-pages.example", pagesShared: () => "pages.example", deploy: { app: "erga.example" } } as never;
-  expect(
-    clearPassCookies(
-      new Request("https://pages.example/erga-clear", {
-        headers: { Cookie: "__Host-erga-p-abcd1234=a; __Host-erga-p-efgh5678=b; other=c" },
-      }),
-      new URL("https://pages.example/erga-clear"),
-      shared
-    )
-  ).toEqual([
-    "__Host-erga-p-abcd1234=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned",
-    "__Host-erga-p-efgh5678=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned",
-  ]);
-});
-
-test("every pages-origin response carries Cache-Control: private (CloudFront safety) and missing pages render a styled 404 in-frame", async () => {
-  const { platform } = pagesPlatform({
-    files: {
-      "/doc/index.html": { body: "<!doctype html><p>ok</p>", type: "text/html; charset=utf-8" },
-      "/doc/style.css": { body: "body{}", type: "text/css" },
-      "/doc/about": { body: "", status: 302, headers: { Location: "about.html" } },
-    },
-  });
-  const cookie = await pagesCookieToken("s", "ada", "abcd1234", "https://erga.example", "/ada/notes");
-  const boot = await pagesToken("s", "ada", "abcd1234", "https://erga.example", "/ada/notes");
-  const ask = (path: string, headers: Record<string, string>) =>
-    respond(
-      pagesRoutes({ owner: "ada", id: "abcd1234" }),
-      new Request(`https://abcd1234-ada.erga-pages.example${path}`, { headers }),
-      platform
-    );
-
-  const responses = [
-    await ask(`/ada/notes/index.html?erga-pass=${encodeURIComponent(boot)}`, { "Sec-Fetch-Dest": "iframe" }),
-    await ask("/ada/notes/index.html", { "Sec-Fetch-Dest": "iframe", Cookie: `__Host-erga-pass=${cookie}` }),
-    await ask("/ada/notes/style.css", { "Sec-Fetch-Site": "same-origin", Cookie: `__Host-erga-pass=${cookie}` }),
-    await ask("/ada/notes/about", { "Sec-Fetch-Dest": "iframe", Cookie: `__Host-erga-pass=${cookie}` }),
-    await ask("/ada/notes/missing.html", { "Sec-Fetch-Dest": "iframe", Cookie: `__Host-erga-pass=${cookie}` }),
-    await ask("/ada/notes/missing.png", { "Sec-Fetch-Site": "same-origin", Cookie: `__Host-erga-pass=${cookie}` }),
-    await ask("/ada/notes/index.html", { "Sec-Fetch-Dest": "iframe" }),
-    await ask("/other/path", { "Sec-Fetch-Dest": "iframe" }),
-  ];
-  for (const r of responses) {
-    const cc = r.headers.get("cache-control") ?? "";
-    expect(cc, `status ${r.status}`).toMatch(/^private, no-(cache|store)$/);
-  }
-  // Missing page inside an authorized frame renders styled 404 HTML with a link back to index.html.
-  const missing = responses[4];
-  expect([missing.status, missing.headers.get("content-type"), missing.headers.get("content-security-policy")]).toEqual([
-    404,
-    "text/html; charset=utf-8",
-    "frame-ancestors https://erga.example",
-  ]);
-  const missingHtml = await missing.text();
-  expect(missingHtml).toContain("This document has no page here.");
-  expect(missingHtml).toContain('href="/ada/notes/index.html"');
-});
-
-test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, and pass-free public og:image on the app host", async () => {
+test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, pass-free public og:image on the app host, and zero frame cookies", async () => {
   const s = server();
   const p = await person(s);
   const id = await p.make();
@@ -268,11 +39,12 @@ test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, and p
   expect((await putBin("paper.pdf", "%PDF-1.4\n", "application/pdf")).status).toBe(200);
   const address = (await p.tool<{ address: string }>("ls", { document: id })).result!.address;
 
-  // Viewer head: favicon uses same-origin /d/<id>/doc/, og:image uses pass-free public path (never pages origin).
+  // Viewer head: favicon uses same-origin /d/<id>/doc/, og:image uses pass-free public path, zero erga-pass.
   const viewerHtml = await (await p.get(address)).text();
   expect(viewerHtml).toContain(`<link rel="icon" href="/d/${id}/doc/fav.png">`);
   expect(viewerHtml).toContain(`<meta property="og:image" content="${p.origin}${address}/cover.png">`);
   expect(viewerHtml).not.toContain("/t/");
+  expect(viewerHtml).not.toContain("erga-pass");
 
   // Raw non-HTML files served directly on the app host: SVG sandboxed, PDF inline with default-src 'none' (no sandbox).
   const svg = await p.get(`${address}/secret.svg`);
@@ -312,14 +84,17 @@ test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, and p
   expect(pubViewer).toContain(`<link rel="icon" href="${address}/fav.png">`);
   expect(pubViewer).toContain(`<meta property="og:image" content="${p.origin}${address}/cover.png">`);
 
-  // /erga-clear on the pages origin expires __Host-erga-pass and sets private, no-store.
+  // Pages origin serves only the public parent-fetch loader and /erga-clear with zero Set-Cookie headers.
   const pagesOrigin = new URL(/<meta name="erga-pages" content="([^"]+)"/.exec(viewerHtml)![1]).origin;
+  const loader = await s.fetch(`${pagesOrigin}${address}/index.html`, {
+    headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
+  });
+  expect([loader.status, loader.headers.getSetCookie()]).toEqual([200, []]);
   const clear = await s.fetch(`${pagesOrigin}/erga-clear`);
-  expect([clear.status, clear.headers.get("cache-control")]).toEqual([200, "private, no-store"]);
-  expect(clear.headers.getSetCookie()[0]).toMatch(/^__Host-erga-pass=; Path=\/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned$/);
+  expect([clear.status, clear.headers.get("cache-control"), clear.headers.getSetCookie()]).toEqual([200, "private, no-store", []]);
 });
 
-test("Worker and CloudFront gates have identical parity: both forward __Host-erga-pass, ?erga-pass=, and Sec-Fetch-* while stripping gate cookies", async () => {
+test("Worker and CloudFront gates have identical parity: both forward pages-origin requests unauthenticated with Sec-Fetch-* while stripping gate cookies", async () => {
   const KEY = "parity-gate-key-1234567890";
   const cfg: Config = {
     key: KEY,
@@ -331,19 +106,16 @@ test("Worker and CloudFront gates have identical parity: both forward __Host-erg
     agents: "oauth",
     redirects: [],
   };
-  expect(GATE_COOKIES(cfg)).not.toContain("__Host-erga-pass");
-
-  const member = await memberCookie(cfg, Math.floor(Date.now() / 1000) + 3600);
-  const boot = await pagesToken("s", "ada", "abcd1234", "https://erga.example.com", "/ada/notes");
-  const passCookie = await pagesCookieToken("s", "ada", "abcd1234", "https://erga.example.com", "/ada/notes");
+  expect(GATE_COOKIES(cfg)).toEqual(["__Host-erga", "__Host-signin", "__Host-out"]);
 
   // 1. Worker mount (gate/mounts/web.ts)
   let webGot: Request | null = null;
-  const targetUrl = `https://abcd1234-ada.pages.example.net/ada/notes/index.html?erga-pass=${encodeURIComponent(boot)}`;
+  const targetUrl = "https://abcd1234-ada.pages.example.net/ada/notes/index.html";
   const webRes = await webGate(
     new Request(targetUrl, {
       headers: {
-        cookie: `member=${member}; __Host-erga-pass=${passCookie}`,
+        cookie: "__Host-erga=stale; other=keep",
+        "sec-fetch-mode": "navigate",
         "sec-fetch-dest": "iframe",
         "sec-fetch-site": "cross-site",
       },
@@ -362,10 +134,8 @@ test("Worker and CloudFront gates have identical parity: both forward __Host-erg
   );
   expect(webRes.status).toBe(200);
   expect(webGot).not.toBeNull();
-  const webCookies = webGot!.headers.get("cookie") ?? "";
-  expect(webCookies).toContain(`__Host-erga-pass=${passCookie}`);
-  expect(webCookies).not.toContain("member=");
-  expect(new URL(webGot!.url).searchParams.get("erga-pass")).toBe(boot);
+  expect(webGot!.headers.get("cookie") ?? "").not.toContain("__Host-erga=");
+  expect(webGot!.headers.get("sec-fetch-mode")).toBe("navigate");
   expect(webGot!.headers.get("sec-fetch-dest")).toBe("iframe");
   expect(webGot!.headers.get("sec-fetch-site")).toBe("cross-site");
 
@@ -383,82 +153,22 @@ test("Worker and CloudFront gates have identical parity: both forward __Host-erg
     request: {
       method: "GET",
       uri: "/ada/notes/index.html",
-      querystring: { "erga-pass": { value: boot } },
+      querystring: {},
       headers: {
         host: { value: "abcd1234-ada.pages.example.net" },
+        "sec-fetch-mode": { value: "navigate" },
         "sec-fetch-dest": { value: "iframe" },
         "sec-fetch-site": { value: "cross-site" },
       },
       cookies: {
-        member: { value: member },
-        "__Host-erga-pass": { value: passCookie },
+        "__Host-erga": { value: "stale" },
+        other: { value: "keep" },
       },
     },
   });
   expect(cfOut.statusCode).toBeUndefined();
-  expect(cfOut.cookies["__Host-erga-pass"]?.value).toBe(passCookie);
-  expect(cfOut.cookies.member).toBeUndefined();
-  expect(cfOut.querystring["erga-pass"]?.value).toBe(boot);
+  expect(cfOut.cookies["__Host-erga"]).toBeUndefined();
+  expect(cfOut.headers["sec-fetch-mode"]?.value).toBe("navigate");
   expect(cfOut.headers["sec-fetch-dest"]?.value).toBe("iframe");
   expect(cfOut.headers["sec-fetch-site"]?.value).toBe("cross-site");
-
-  // Validate readPagesCookie also confirms the forwarded token opens cleanly.
-  expect((await readPagesCookie("s", cfOut.cookies["__Host-erga-pass"].value, "ada", "abcd1234"))?.address).toBe("/ada/notes");
-});
-
-test("a pass names the person it was made for: the directory is asked about them at each request, the cookie that follows names them too, and a pass for nobody asks nothing", async () => {
-  const { platform, asked } = pagesPlatform({});
-  const asks: string[] = [];
-  let ok = true;
-  (platform as { directory: object }).directory = {
-    route: async () => ({ id: "abcd1234", owner: "ada" }),
-    users: {
-      allowed: async (login: string) => {
-        asks.push(login);
-        return ok;
-      },
-    },
-  };
-  const at = "https://abcd1234-ada.erga-pages.example/ada/notes/";
-  const call = (path: string, headers: Record<string, string>) =>
-    respond(pagesRoutes({ owner: "ada", id: "abcd1234" }), new Request(`${at}${path}`, { headers }), platform);
-  const boot = (login?: string) => pagesToken("s", "ada", "abcd1234", "https://erga.example", "/ada/notes", Date.now(), { login });
-  expect((await readPagesBoot("s", await boot("bea"), "ada", "abcd1234"))?.login).toBe("bea");
-  expect((await readPagesBoot("s", await boot(), "ada", "abcd1234"))?.login).toBeUndefined();
-  // The pass says who to this server only (a document's scripts can read their frame's address): the claims are
-  // readable, and the person in them is sealed. Made again in its 15 seconds, the pass is the same text.
-  const claims = (pass: string) => Buffer.from(pass.split(".")[0], "base64url").toString();
-  expect([claims(await boot("bea")).includes('"d":"ada/abcd1234"'), claims(await boot("bea")).includes("bea")]).toEqual([true, false]);
-  const at0 = Date.UTC(2026, 11, 1, 12, 0, 0);
-  const made = (login: string, now: number) => pagesToken("s", "ada", "abcd1234", "https://erga.example", "/ada/notes", now, { login });
-  expect(await made("bea", at0 + 14_000)).toBe(await made("bea", at0));
-  expect(await made("bea", at0 + 15_000)).not.toBe(await made("bea", at0));
-  expect(await made("cy", at0)).not.toBe(await made("bea", at0));
-
-  const first = await call(`index.html?erga-pass=${encodeURIComponent(await boot("bea"))}`, { "Sec-Fetch-Dest": "iframe" });
-  const cookie = first.headers.getSetCookie()[0].split(";")[0];
-  expect([first.status, asks]).toEqual([200, ["bea"]]);
-  expect((await readPagesCookie("s", cookie.slice(cookie.indexOf("=") + 1), "ada", "abcd1234"))?.login).toBe("bea");
-  const file = () => call("style.css", { Cookie: cookie, "Sec-Fetch-Site": "same-origin" });
-  expect([(await file()).status, asks]).toEqual([200, ["bea", "bea"]]);
-
-  // An admin removed Bea: a file and the frame's page are refused (the page tells its viewer), and no cookie is set.
-  ok = false;
-  const css = await file();
-  expect([css.status, await css.text(), css.headers.get("cache-control")]).toEqual([
-    403,
-    "This link has expired: reload the page.",
-    "private, no-store",
-  ]);
-  const page = await call("index.html", { Cookie: cookie, "Sec-Fetch-Dest": "iframe" });
-  expect([page.status, (await page.text()).includes('postMessage({ type: "erga-refused" }'), page.headers.getSetCookie()]).toEqual([
-    403,
-    true,
-    [],
-  ]);
-
-  // Nobody's pass (the page of someone who is not signed in): nothing to ask.
-  asks.length = 0;
-  const anyone = await call(`index.html?erga-pass=${encodeURIComponent(await boot())}`, { "Sec-Fetch-Dest": "iframe" });
-  expect([anyone.status, asks, asked.length > 0]).toEqual([200, [], true]);
 });

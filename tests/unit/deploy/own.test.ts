@@ -141,6 +141,7 @@ test("each answer is an option of the command; a bad one, or an unknown one, say
 test("the command says each option it still needs, before it looks at anything", () => {
   expect(missing(noAnswers(HOST))).toEqual(["--host cloudflare or --host aws: where Erga runs."]);
   expect(missing(options("--host", "cloudflare").answers)).toEqual([
+    "--pages <domain>: a separate domain of the Cloudflare account, for the documents' pages.",
     "--deploys cloud or --deploys local: who deploys each new release: a deployer in your account, or you with bun erga deploy.",
   ]);
   expect(
@@ -163,75 +164,91 @@ test("the command says each option it still needs, before it looks at anything",
     "--deploys cloud or --deploys local: who deploys each new release: a deployer in your account, or you with bun erga deploy.",
   ]);
   expect(missing(options("--host", "aws", "--sign-in", "sso", "--issuer", "https://idp.example.com", "--client", "c1").answers)).toEqual([
+    "--pages <domain>: a second Route 53 domain of the account, for the documents' pages.",
     "--deploys cloud or --deploys local: who deploys each new release: a deployer in your account, or you with bun erga deploy.",
   ]);
   expect(
     missing(
-      options("--host", "aws", "--sign-in", "sso", "--issuer", "https://idp.example.com", "--client", "c1", "--deploys", "cloud").answers
+      options(
+        "--host",
+        "aws",
+        "--sign-in",
+        "sso",
+        "--issuer",
+        "https://idp.example.com",
+        "--client",
+        "c1",
+        "--pages",
+        "example-pages.com",
+        "--deploys",
+        "cloud"
+      ).answers
     )
   ).toEqual([]);
 });
 
 test("the main path: the login, the one account that holds the domain, the build, the setup page, the admin", () => {
-  const a = options("--host", "cloudflare", "--deploys", "local").answers;
+  const CF2 = { ...CF, zones: ["example.com", "example-pages.com"] };
+  const a = options("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local").answers;
   // Not signed in: the command runs the login, and the user finishes it in the browser.
   expect(run(a, { login: { ok: false, why: "Not logged in to Cloudflare." } }).state).toEqual({
     at: "login",
     why: "Not logged in to Cloudflare.",
   });
   // One account holds the domain: the flow takes it, and looks again at that account.
-  const found = run(a, { ...CF, zones: [], account: "" });
+  const found = run(a, { ...CF2, zones: [], account: "" });
   expect([found.answers.account, found.look]).toEqual([ADA, true]);
   // No step of the user's before the build: the sign-in is the setup page's, on the server that runs.
-  expect(run(a, CF, CF).state).toEqual({ at: "build" });
-  expect(run(a, CF, { ...CF, ...LIVE }).state).toEqual({ at: "page" });
-  expect(run(a, CF, { ...CF, ...LIVE, admin: true }).state).toEqual({ at: "done" });
+  expect(run(a, CF2, CF2).state).toEqual({ at: "build" });
+  expect(run(a, CF2, { ...CF2, ...LIVE }).state).toEqual({ at: "page" });
+  expect(run(a, CF2, { ...CF2, ...LIVE, admin: true }).state).toEqual({ at: "done" });
   // The dry run's checks and plan.
-  const f = run(a, CF, CF).answers;
-  expect(checksOf(f, seen(CF))).toEqual(["Signed in to Cloudflare", "The account Ada Lovelace holds example.com", `${HOST} is free`]);
+  const f = run(a, CF2, CF2).answers;
+  expect(checksOf(f, seen(CF2))).toEqual(["Signed in to Cloudflare", "The account Ada Lovelace holds example.com", `${HOST} is free`]);
   // An instance that runs: its address is its own, so no line says that it is free.
-  expect(checksOf(f, seen({ ...CF, ...LIVE }))).toEqual(["Signed in to Cloudflare", "The account Ada Lovelace holds example.com"]);
-  expect(planText(f, seen(CF))).toEqual([
+  expect(checksOf(f, seen({ ...CF2, ...LIVE }))).toEqual(["Signed in to Cloudflare", "The account Ada Lovelace holds example.com"]);
+  expect(planText(f, seen(CF2))).toEqual([
     `I will make Erga at ${HOST}, in the Cloudflare account Ada Lovelace:`,
     "• a Worker (erga-example-com), a D1 database, an R2 bucket and a DNS record",
-    "• the documents' pages on one shared workers.dev address: safe for one author",
+    "• the documents' pages on example-pages.com: each document on a subdomain of its own",
     "• no sign-in yet: when the server runs, its setup page opens in your browser. You set up GitHub or Google sign-in there, and you sign in: you become the admin",
     "• it tracks main of github.com/koomen/erga: a deploy gives it that branch's newest commit",
     `• no deployer: no credential stays in the cloud, and you deploy each new release with bun erga deploy ${HOST}`,
     "It costs $5 a month: the Workers Paid plan.",
   ]);
   // A second domain for the pages, and the user at another computer: the plan says both.
-  const pages = planText({ ...f, pages: "example-pages.com", remote: true }, seen(CF));
+  const pages = planText({ ...f, pages: "example-pages.com", remote: true }, seen(CF2));
   expect(pages[2]).toBe("• the documents' pages on example-pages.com: each document on a subdomain of its own");
   expect(pages[3]).toContain("its setup page opens from a link on your terminal");
 });
 
 test("--deploys: cloud installs the deployer with no token, and binds it on the instance's Worker; local removes it", () => {
-  const cloud = options("--host", "cloudflare", "--deploys", "cloud").answers;
+  const cloud = options("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "cloud").answers;
   const local = { ...cloud, deploys: "local" as const };
-  const runs = { ...CF, ...LIVE };
+  const CF2 = { ...CF, zones: ["example.com", "example-pages.com"] };
+  const runs = { ...CF2, ...LIVE };
   const whole = { deployer: true, bound: true };
   // Not before the instance runs: the deployer binds its database. Then the command installs it, before the page.
-  expect(run(cloud, CF, CF).state).toEqual({ at: "build" });
-  expect(run(cloud, CF, runs).state).toEqual({ at: "deployer", do: "install" });
+  expect(run(cloud, CF2, CF2).state).toEqual({ at: "build" });
+  expect(run(cloud, CF2, runs).state).toEqual({ at: "deployer", do: "install" });
   // A deployer that the instance's Worker does not bind yet is not whole: the same step again.
-  expect(run(cloud, CF, { ...runs, deployer: true }).state).toEqual({ at: "deployer", do: "install" });
-  expect(run(cloud, CF, { ...runs, ...whole }).state).toEqual({ at: "page" });
-  expect(run(cloud, CF, { ...runs, ...whole, admin: true }).state).toEqual({ at: "done" });
+  expect(run(cloud, CF2, { ...runs, deployer: true }).state).toEqual({ at: "deployer", do: "install" });
+  expect(run(cloud, CF2, { ...runs, ...whole }).state).toEqual({ at: "page" });
+  expect(run(cloud, CF2, { ...runs, ...whole, admin: true }).state).toEqual({ at: "done" });
   // An instance that is done: a run again with the other answer changes who deploys.
-  expect(run(cloud, CF, { ...runs, admin: true }).state).toEqual({ at: "deployer", do: "install" });
-  expect(run(local, CF, { ...runs, admin: true, ...whole }).state).toEqual({ at: "deployer", do: "remove" });
-  expect(run(local, CF, { ...runs, admin: true, bound: true }).state).toEqual({ at: "deployer", do: "remove" });
-  expect(run(local, CF, { ...runs, admin: true }).state).toEqual({ at: "done" });
+  expect(run(cloud, CF2, { ...runs, admin: true }).state).toEqual({ at: "deployer", do: "install" });
+  expect(run(local, CF2, { ...runs, admin: true, ...whole }).state).toEqual({ at: "deployer", do: "remove" });
+  expect(run(local, CF2, { ...runs, admin: true, bound: true }).state).toEqual({ at: "deployer", do: "remove" });
+  expect(run(local, CF2, { ...runs, admin: true }).state).toEqual({ at: "done" });
   // The install and the removal are the command's own: with --remote they need no terminal. The page does.
   const remote = { ...cloud, remote: true };
-  expect(run(remote, CF, runs).state).toEqual({ at: "deployer", do: "install" });
-  expect(run(remote, CF, { ...runs, ...whole }).state).toEqual({ at: "terminal" });
-  expect(run(remote, CF, { ...runs, ...whole, terminal: true }).state).toEqual({ at: "page" });
-  expect(run({ ...local, remote: true }, CF, { ...runs, admin: true, ...whole }).state).toEqual({ at: "deployer", do: "remove" });
+  expect(run(remote, CF2, runs).state).toEqual({ at: "deployer", do: "install" });
+  expect(run(remote, CF2, { ...runs, ...whole }).state).toEqual({ at: "terminal" });
+  expect(run(remote, CF2, { ...runs, ...whole, terminal: true }).state).toEqual({ at: "page" });
+  expect(run({ ...local, remote: true }, CF2, { ...runs, admin: true, ...whole }).state).toEqual({ at: "deployer", do: "remove" });
   // The plan says who deploys, and where the user pastes the token: on the server, never in a command.
-  const f = run(cloud, CF, CF).answers;
-  expect(planText(f, seen(CF))[5]).toBe(
+  const f = run(cloud, CF2, CF2).answers;
+  expect(planText(f, seen(CF2))[5]).toBe(
     "• a deployer (the Worker erga-example-com-deployer) in your account: it deploys each new release by itself. It needs a token for two Workers only (erga-example-com and erga-example-com-deployer), which you make on Cloudflare and paste on the server: on its setup page"
   );
   // An instance that runs has its own Worker's name (its entry's): the user makes the token for that name.
@@ -296,10 +313,10 @@ test("the command stops where only the user can go on: two accounts, no domain, 
     at: "stop",
     why: `${HOST} is in use: DNS has A 192.0.2.1 for it. Free it, or choose another address.`,
   });
-  // The pages' domain is a whole domain of the account, and not the app's.
+  // The pages' domain is a separate registrable domain of the account, not the app's.
   expect(run({ ...a, pages: "example.com" }, CF, CF).state).toMatchObject({
     at: "stop",
-    why: expect.stringContaining("another domain than the app's"),
+    why: expect.stringContaining("separate registrable domain"),
   });
   expect(run({ ...a, pages: "example-pages.com" }, CF, CF).state).toEqual({
     at: "stop",
@@ -333,20 +350,23 @@ test("a new server's settings and first rows: invited users only; single sign-on
   const CF2 = { ...CF, zones: ["example.com", "example-pages.com"] };
   const access = ["--host", "cloudflare", "--sign-in", "sso", "--team", "acme", "--aud", "f".repeat(64)];
   expect(missing({ ...options(...access).answers, deploys: "local" })).toEqual([
-    "--pages <domain>: a second domain of the Cloudflare account, for the documents' pages (with single sign-on they need one).",
+    "--pages <domain>: a separate domain of the Cloudflare account, for the documents' pages.",
   ]);
   const sso = options(...access, "--pages", "example-pages.com").answers;
   expect(run(sso, CF2, CF2).state).toEqual({ at: "build" });
   expect(JSON.parse(varsOf(sso, undefined).SERVER_DEFAULTS)).toMatchObject({ anyone_access: "none", public_sharing: false });
   expect(run({ ...sso, pages: "example.com" }, CF2, CF2).state).toMatchObject({
     at: "stop",
-    why: expect.stringContaining("another domain than the app's"),
+    why: expect.stringContaining("separate registrable domain"),
   });
   expect(run({ ...sso, pages: "pages.example.com" }, CF2, CF2).state).toMatchObject({
     at: "stop",
     why: expect.stringContaining("a whole domain of their own"),
   });
-  expect(run({ ...sso, pages: "shared" }, CF2, CF2).state).toMatchObject({ at: "stop", why: expect.stringContaining("need a domain") });
+  expect(run({ ...sso, pages: "shared" }, CF2, CF2).state).toMatchObject({
+    at: "stop",
+    why: expect.stringContaining("separate domain"),
+  });
   expect(varsOf(run(sso, CF2).answers, "Iv1.unused")).toEqual({
     GITHUB_CLIENT_ID: "",
     SSO: JSON.stringify({ access: { team: "acme", aud: "f".repeat(64) } }),
@@ -356,9 +376,9 @@ test("a new server's settings and first rows: invited users only; single sign-on
     kind: "zone",
     zoneName: "example-pages.com",
   });
-  // The plan states that setup enables Managed OAuth on the host and configures the Bypass application for /_edge/vouch and /api/health automatically.
+  // The plan states that setup enables Managed OAuth on the host and configures the Bypass application for /api/health automatically.
   expect(planText(sso, seen(CF2)).join("\n")).toContain(
-    "Setup enables Managed OAuth on erga.example.com and configures the Bypass application for /_edge/vouch, /api/health automatically while keeping your identity providers and allow policies"
+    "Setup enables Managed OAuth on erga.example.com and configures the Bypass application for /api/health automatically while keeping your identity providers and allow policies"
   );
   // Or with no Access: an issuer of the organization's own. Its client's secret is the page's alone (the app step),
   // and the server's setting names the endpoints that the issuer publishes.
@@ -392,9 +412,9 @@ test("a new server's settings and first rows: invited users only; single sign-on
   // One of the two, and each one whole.
   const need = (...more: string[]) =>
     missing({ ...options("--host", "cloudflare", "--sign-in", "sso", "--pages", "example-pages.com", ...more).answers, deploys: "local" });
-  // Setup enables Managed OAuth and configures the /_edge/vouch + /api/health bypass automatically: --aud is optional with --team.
+  // Setup enables Managed OAuth and configures the /api/health bypass automatically: --aud is optional with --team.
   const steps =
-    "For Cloudflare Access: in Cloudflare Zero Trust: pass --team <name> (the part before .cloudflareaccess.com), and optionally --aud <tag> if you already created the Access application for erga.example.com. Setup enables Managed OAuth on the erga.example.com application and configures the Bypass application for /_edge/vouch, /api/health automatically while preserving your identity providers and allow policies.";
+    "For Cloudflare Access: in Cloudflare Zero Trust: pass --team <name> (the part before .cloudflareaccess.com), and optionally --aud <tag> if you already created the Access application for erga.example.com. Setup enables Managed OAuth on the erga.example.com application and configures the Bypass application for /api/health automatically while preserving your identity providers and allow policies.";
   expect(need()).toEqual([expect.stringContaining("--team <name> (and optionally --aud <tag>)"), steps]);
   expect(need("--team", "acme")).toEqual([]);
   expect(need("--aud", "f".repeat(64))).toEqual([
@@ -419,19 +439,31 @@ test("a new server's settings and first rows: invited users only; single sign-on
 });
 
 test("AWS: the profile, the region from it, the stack as the plan, and the organization's sign-in on a page of its own", () => {
-  const sso = options("--host", "aws", "--sign-in", "sso", "--issuer", "https://idp.example.com/pool", "--client", "client-1").answers;
+  const AWS2 = { ...AWS, zones: ["example.com", "example-pages.com"] };
+  const sso = options(
+    "--host",
+    "aws",
+    "--sign-in",
+    "sso",
+    "--issuer",
+    "https://idp.example.com/pool",
+    "--client",
+    "client-1",
+    "--pages",
+    "example-pages.com"
+  ).answers;
   // One profile: it is taken; its region comes from the profile.
-  let r = run(sso, { choices: AWS.choices });
+  let r = run(sso, { choices: AWS2.choices });
   expect([r.answers.profile, r.look]).toEqual(["work", true]);
-  r = run(r.answers, { ...AWS, login: { ok: false, why: "expired" } });
+  r = run(r.answers, { ...AWS2, login: { ok: false, why: "expired" } });
   expect([r.answers.region, r.look]).toEqual(["us-west-2", true]);
-  expect(run(r.answers, { ...AWS, login: { ok: false, why: "expired" } }).state).toEqual({ at: "login", why: "expired" });
+  expect(run(r.answers, { ...AWS2, login: { ok: false, why: "expired" } }).state).toEqual({ at: "login", why: "expired" });
   // Several profiles, and none named: the user decides.
-  expect(run(sso, { choices: [{ id: "default", name: "" }, ...AWS.choices!] }).state).toEqual({
+  expect(run(sso, { choices: [{ id: "default", name: "" }, ...AWS2.choices!] }).state).toEqual({
     at: "stop",
     why: "Several AWS profiles: default, work. Add --profile with one of them.",
   });
-  expect(planText(r.answers, seen(AWS))).toContain(
+  expect(planText(r.answers, seen(AWS2))).toContain(
     "• your organization's sign-in, at the gate in front of Erga (you type its client secret on a page that opens). When the server runs, its setup page opens in your browser: you sign in with your organization's sign-in, and you become the admin"
   );
   // The option from before the gate (the load balancer read the address from another claim) is gone: the gate takes
@@ -441,7 +473,7 @@ test("AWS: the profile, the region from it, the stack as the plan, and the organ
   expect(options("--sign-in-days", "7").answers.signInDays).toBe("7");
   for (const bad of ["0", "91", "1.5", "week"])
     expect(options("--sign-in-days", bad).problems).toEqual([`--sign-in-days: "${bad}" isn't a whole number of days from 1 to 90.`]);
-  expect(planText({ ...r.answers, signInDays: "7" }, seen(AWS)).join("\n")).toContain("; a sign-in lasts 7 days");
+  expect(planText({ ...r.answers, signInDays: "7" }, seen(AWS2)).join("\n")).toContain("; a sign-in lasts 7 days");
   expect(
     missing({
       ...sso,
@@ -456,16 +488,16 @@ test("AWS: the profile, the region from it, the stack as the plan, and the organ
     })
   ).toEqual(["--sign-in-days is only for --sign-in sso on AWS: leave it out. An admin sets it on the server's Settings page."]);
   // The client's secret is the page's alone: the app step.
-  expect(run(r.answers, AWS).state).toEqual({ at: "app", kind: "oidc" });
-  expect(planText(r.answers, seen(AWS))).toContain(`• the documents' pages on pages.${HOST}`);
-  expect(planText(r.answers, seen(AWS))[0]).toBe(
+  expect(run(r.answers, AWS2).state).toEqual({ at: "app", kind: "oidc" });
+  expect(planText(r.answers, seen(AWS2))).toContain("• the documents' pages on example-pages.com");
+  expect(planText(r.answers, seen(AWS2))[0]).toBe(
     `I will make Erga at ${HOST}, in your AWS account 444455556666 (profile work, region us-west-2), as one CloudFormation stack:`
   );
-  // Without single sign-on, the pages need a whole zone of their own: the app's own zone is refused.
+  // Without single sign-on, the pages need a separate registrable domain: the app's own zone is refused.
   const cdn = options("--host", "aws", "--profile", "work", "--pages", "example.com").answers;
-  expect(run(cdn, AWS, AWS).state).toMatchObject({ at: "stop", why: expect.stringContaining("another domain than the app's") });
+  expect(run(cdn, AWS2, AWS2).state).toMatchObject({ at: "stop", why: expect.stringContaining("separate registrable domain") });
   const other = { ...cdn, pages: "example-pages.com" };
-  expect(run(other, { ...AWS, zones: ["example.com", "example-pages.com"] }).state).toEqual({ at: "build" });
+  expect(run(other, AWS2).state).toEqual({ at: "build" });
 });
 
 test("single sign-on with --deploys cloud, on both hosts: the client's secret (an issuer), the build, the deployer, then the setup page", () => {
@@ -503,6 +535,7 @@ test("single sign-on with --deploys cloud, on both hosts: the client's secret (a
   expect(plan).toContain("you sign in with your organization's sign-in, and you become the admin");
   expect(plan).toContain("which you make on Cloudflare and paste on the server: on its setup page");
   // AWS: the gate is in front, and the deployer has no token: the page has the admin's step only.
+  const awsZones = { ...AWS, zones: ["example.com", "example-pages.com"] };
   const aws = options(
     "--host",
     "aws",
@@ -512,13 +545,15 @@ test("single sign-on with --deploys cloud, on both hosts: the client's secret (a
     "https://idp.example.com",
     "--client",
     "c1",
+    "--pages",
+    "example-pages.com",
     "--deploys",
     "cloud"
   ).answers;
   expect(missing(aws)).toEqual([]);
-  expect(run(aws, AWS, AWS, AWS).state).toEqual({ at: "app", kind: "oidc" });
-  expect(run(aws, AWS, AWS, { ...AWS, app: true, ...LIVE }).state).toEqual({ at: "deployer", do: "install" });
-  expect(run(aws, AWS, AWS, { ...AWS, app: true, ...LIVE, deployer: true }).state).toEqual({ at: "page" });
+  expect(run(aws, awsZones, awsZones, awsZones).state).toEqual({ at: "app", kind: "oidc" });
+  expect(run(aws, awsZones, awsZones, { ...awsZones, app: true, ...LIVE }).state).toEqual({ at: "deployer", do: "install" });
+  expect(run(aws, awsZones, awsZones, { ...awsZones, app: true, ...LIVE, deployer: true }).state).toEqual({ at: "page" });
 });
 
 test("--remote: the user's steps need their terminal; an agent's shell, with none, stops there and never opens a browser", () => {
@@ -573,20 +608,22 @@ test("an instance's names come from its entry, or from its address; its entry fr
     worker: "erga-example-com",
     database: "erga-example-com",
     bucket: "erga-example-com-files",
-    pagesWorker: "erga-example-com-pages",
   });
-  expect(namesOf("erga.dev", { worker: "erga", database: "erga" }).pagesWorker).toBe("erga-pages");
-  const answers = { ...noAnswers(HOST), where: "cloudflare" as const, account: ADA };
-  expect(setupEntry(answers, { zones: ["example.com"], subdomain: null, github: "Iv1.ada" })).toEqual({
+  expect(namesOf("erga.dev", { worker: "erga", database: "erga" })).toEqual({
+    worker: "erga",
+    database: "erga",
+    bucket: "erga-files",
+  });
+  const answers = { ...noAnswers(HOST), where: "cloudflare" as const, account: ADA, pages: "example-pages.com" };
+  expect(setupEntry(answers, { zones: ["example.com", "example-pages.com"], subdomain: null, github: "Iv1.ada" })).toEqual({
     host: HOST,
     repo: "github.com/koomen/erga",
     branch: "main",
     account: ADA,
     worker: "erga-example-com",
     database: "erga-example-com",
-    subdomain: "erga-example-com",
     app: { kind: "domain", zoneName: "example.com", hostname: HOST },
-    pages: { kind: "shared" },
+    pages: { kind: "zone", zoneName: "example-pages.com" },
     vars: {
       GITHUB_CLIENT_ID: "Iv1.ada",
       SERVER_DEFAULTS: '{"anyone_access":"public","public_sharing":true,"delete_docs_after_hours":null}',

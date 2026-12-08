@@ -96,13 +96,11 @@ test("a page's report for the agent is a block of its own, which nothing in the 
 test("a reader's viewer holds the page in one frame on its own origin (allow-same-origin there), with an ETag (304 when unchanged); the page comes with nothing of the editor's; someone it isn't shared with gets no page; an edit shows on the next load", async () => {
   // The whole app in memory (tests/helpers/app.ts): ?user= says who asks, as in local development.
   const s = server();
-  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   const p = await person(s);
   const id = await p.make();
   expect((await p.share(id, "Ada", "viewer")).status).toBe(200);
   const address = (await p.tool<{ address: string }>("ls", { document: id })).result!.address;
   const as = (who: string, init?: RequestInit) => p.get(`${address}?user=${who}`, init);
-  const framed = (u: string) => s.fetch(u, { headers: { "Sec-Fetch-Dest": "iframe" } });
   const view = await as("Ada");
   expect(view.status).toBe(200);
   expect(view.headers.get("cache-control")).toBe("private, no-cache");
@@ -116,8 +114,7 @@ test("a reader's viewer holds the page in one frame on its own origin (allow-sam
   expect(frame).not.toContain(" src=");
   const meta = (name: string) => new RegExp(`<meta name="${name}" content="([^"]*)"`).exec(html)?.[1].replace(/&amp;/g, "&") ?? "";
   const src = meta("erga-pages") + meta("erga-page").split("/").map(encodeURIComponent).join("/");
-  const pass = meta("erga-pass");
-  expect(pass).toBeTruthy();
+  expect(meta("erga-pass")).toBe("");
   expect(new URL(src).origin).not.toBe(p.origin);
   // Clean public path on the pages origin: no /t/<pass>/ and no /@<ver>/.
   expect(new URL(src).pathname).toBe(`${address}/index.html`);
@@ -126,28 +123,33 @@ test("a reader's viewer holds the page in one frame on its own origin (allow-sam
   const etag = view.headers.get("etag")!;
   expect(etag).toBeTruthy();
   expect((await as("Ada", { headers: { "If-None-Match": etag } })).status).toBe(304);
-  // The page: first load exchanges ?erga-pass= for an HttpOnly cookie, with none of the editor's scripts.
-  const first = await framed(`${src}?erga-pass=${encodeURIComponent(pass)}`);
+  // The pages origin serves only the public loader with zero cookies and no document bytes.
+  const loader = await s.fetch(src, { headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" } });
+  expect([loader.status, loader.headers.getSetCookie()]).toEqual([200, []]);
+  expect(await loader.text()).toContain("erga-pf-boot");
+  // The page is fetched by the shell on the app origin with first-party session + X-Erga-Parent-Fetch: 1, X-Erga-Page: 1.
+  const pf = (who: string, headers: Record<string, string> = {}) =>
+    s.fetch(`/d/${id}/files/index.html?user=${who}`, {
+      headers: { "X-Erga-Parent-Fetch": "1", "X-Erga-Page": "1", "Sec-Fetch-Site": "same-origin", ...headers },
+    });
+  const first = await pf("Ada");
   expect(first.status).toBe(200);
-  const cookie = first.headers.getSetCookie()[0]?.split(";")[0] ?? "";
-  expect(cookie).toStartWith("__Host-erga-pass=");
   const page = await first.text();
   expect(page).toContain("erga-hello");
   expect(page).toContain("erga-problem");
   expect(page).not.toContain("importmap");
   expect(page).not.toContain("ergaEditor");
   expect(page).not.toContain("__ergaLive");
-  // Subsequent load uses the cookie cleanly (no ?erga-pass=), with ETag -> 304 when unchanged.
-  const second = await s.fetch(src, { headers: { "Sec-Fetch-Dest": "iframe", Cookie: cookie } });
-  expect(second.status).toBe(200);
-  const pageEtag = second.headers.get("etag")!;
+  // ETag -> 304 when unchanged.
+  const pageEtag = first.headers.get("etag")!;
   expect(pageEtag).toBeTruthy();
-  expect((await s.fetch(src, { headers: { "Sec-Fetch-Dest": "iframe", Cookie: cookie, "If-None-Match": pageEtag } })).status).toBe(304);
-  // Someone it isn't shared with gets no page.
+  expect((await pf("Ada", { "If-None-Match": pageEtag })).status).toBe(304);
+  // Someone it isn't shared with gets no page (neither viewer nor /d/<id>/files/*).
   expect((await as("Zed")).status).toBe(403);
-  // Edited: the next load at the same clean URL shows the edit (ETag changes, no /@<ver>/ redirect).
+  expect((await pf("Zed")).status).toBe(403);
+  // Edited: the next load shows the edit (ETag changes, no /@<ver>/ redirect).
   expect((await p.get(`/d/${id}/api/stored/index.html`, { method: "PUT", body: "<h1>Edited</h1>" })).status).toBe(200);
-  const updated = await s.fetch(src, { headers: { "Sec-Fetch-Dest": "iframe", Cookie: cookie, "If-None-Match": pageEtag } });
+  const updated = await pf("Ada", { "If-None-Match": pageEtag });
   expect(updated.status).toBe(200);
   expect(await updated.text()).toContain("<h1>Edited</h1>");
 });

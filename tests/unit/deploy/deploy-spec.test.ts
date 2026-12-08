@@ -24,7 +24,7 @@ const production = {
   settings: { GITHUB_CLIENT_ID: "Ov23liExample00000001" },
   secrets: SECRETS,
 };
-const shared = {
+const customDomain = {
   repo: "github.com/Example-Org/erga.fork",
   branch: "release/2026-11",
   target: {
@@ -32,16 +32,15 @@ const shared = {
     account: ACCOUNT,
     worker: "erga-example-org",
     database: "erga_example_org",
-    subdomain: "example-org",
     app: { kind: "domain", zoneName: "example.org", hostname: "erga.example.org" },
-    pages: { kind: "shared" },
+    pages: { kind: "zone", zoneName: "example-pages.org" },
     domains: ["docs.example.org"],
   },
   settings: { GITHUB_CLIENT_ID: "", SERVER_CONFIG: '{"public_sharing":false}', SERVER_DEFAULTS: "{}" },
   secrets: SECRETS,
 };
 const workersDev = {
-  ...shared,
+  ...customDomain,
   target: {
     kind: "cloudflare",
     account: ACCOUNT,
@@ -49,7 +48,7 @@ const workersDev = {
     database: "erga",
     subdomain: "example",
     app: { kind: "workers.dev" },
-    pages: { kind: "shared" },
+    pages: { kind: "zone", zoneName: "example-pages.org" },
   },
 };
 const aws = {
@@ -68,10 +67,6 @@ const aws = {
   settings: { SERVER_DEFAULTS: "{}" },
   secrets: ["SESSION_SECRET", "SECRETS_KEY"],
 };
-const awsShared = {
-  ...aws,
-  target: { ...aws.target, app: "d111111abcdef8.cloudfront.net", pages: { kind: "shared", host: "d222222abcdef8.cloudfront.net" } },
-};
 
 const decode = (value: unknown) => Effect.runSync(decodeSpec(value));
 /** Why the schema refuses `value`. A value that it reads fails the test. */
@@ -81,10 +76,13 @@ const onAws = (over: object) => ({ ...aws, target: { ...aws.target, ...over } })
 
 describe("an instance's spec", () => {
   test("each shape of today's entries is a spec, also after a trip through JSON", () => {
-    for (const spec of [production, shared, workersDev, aws, awsShared]) {
+    for (const spec of [production, customDomain, workersDev, aws]) {
       expect(decode(spec)).toEqual(spec as never);
       expect(decode(JSON.parse(JSON.stringify(spec)))).toEqual(spec as never);
     }
+    // Shared pages hosts are refused on both Cloudflare and AWS.
+    expect(refused(onCloudflare({ pages: { kind: "shared" } }))).toContain('["pages"]');
+    expect(refused(onAws({ pages: { kind: "shared", host: "d222222abcdef8.cloudfront.net" } }))).toContain('["pages"]');
   });
 
   test("an unknown key is an error, never left out silently", () => {
@@ -158,7 +156,6 @@ describe("an instance's spec", () => {
       ["machine", { machine: "erga-machine" }],
       ["machine", { machine: "i-0123456789abcdef0 i-0" }],
       ["app", { app: "erga.example.com:8080" }],
-      ["host", { pages: { kind: "shared", host: "localhost" } }],
       ["domain", { pages: { kind: "domain" } }],
     ];
     for (const [key, over] of onAmazon) expect(refused(onAws(over))).toContain(`["${key}"]`);
@@ -170,10 +167,9 @@ describe("an instance's spec", () => {
     expect(refused({ ...production, target: { ...production.target, kind: "local" } })).toContain('["target"]');
   });
 
-  test("a workers.dev app and shared pages need the account's subdomain", () => {
-    const { subdomain: _, ...none } = shared.target;
-    expect(refused({ ...shared, target: none })).toContain("need the subdomain");
-    expect(refused({ ...workersDev, target: { ...none, app: { kind: "workers.dev" } } })).toContain("need the subdomain");
+  test("a workers.dev app needs the account's subdomain", () => {
+    const { subdomain: _, ...none } = workersDev.target;
+    expect(refused({ ...workersDev, target: none })).toContain("needs the subdomain");
   });
 
   test("the error names each wrong part, and repeats no value", () => {

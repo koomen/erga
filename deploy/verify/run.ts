@@ -87,10 +87,6 @@ export interface Run extends Setting {
   stack?: string;
 }
 
-/** The host that takes the ticket, and the hidden frame that runs the hand-off early (server/identity/caller.ts). */
-export const acceptHost = (r: Setting) => `accept.${r.content}`;
-export const warmHost = (r: Setting) => `warm.${r.content}`;
-export const otherSite = (r: Setting) => !`.${r.content}`.endsWith(`.${r.shell}`);
 export const CLIENT = "erga-verify";
 /**
  * On Cloudflare: the setting of the gate inside the origin's Worker (gate/sso.ts, SSO): Cloudflare Access in front, or
@@ -242,17 +238,9 @@ const routeFiles = (): string[] => {
 
 /** The gate's own addresses, and some that no list has (a document's API, a document's files). */
 const MORE = [
-  ...[
-    "/_edge/sign-in",
-    "/_edge/callback",
-    "/_edge/vouch",
-    "/_edge/accept",
-    "/_edge/sign-out",
-    "/_edge/x",
-    "/oauth/token",
-    "/oauth/register",
-    "/oauth/authorize",
-  ].flatMap((path) => ["GET", "POST", "OPTIONS"].map((method) => ({ method, path }))),
+  ...["/_edge/sign-in", "/_edge/callback", "/_edge/x", "/oauth/token", "/oauth/register", "/oauth/authorize"].flatMap((path) =>
+    ["GET", "POST", "OPTIONS"].map((method) => ({ method, path }))
+  ),
   ...[
     "/",
     "/.well-known/openid-configuration",

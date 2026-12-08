@@ -250,7 +250,6 @@ describe("on AWS", () => {
       ERGA_VERSION: "bbbbbbbbbbbb",
       ERGA_DEPLOY: JSON.stringify({ aws: facts, vars: { GITHUB_CLIENT_ID: "Ov23aws" } }),
       PAGES_DOMAIN: "pages.example.com",
-      SERVER_CONFIG: JSON.stringify({ parent_fetch_frames: true }),
       ERGA_CHROME: "http://127.0.0.1:9222",
     });
     expect(log).toEqual([

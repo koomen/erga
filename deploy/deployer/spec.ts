@@ -30,7 +30,7 @@ const Branch = text(/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]*$/, 200);
 
 /**
  * The name of a setting or a secret, as the server reads it: GITHUB_CLIENT_ID. Never one of the deploy's own names
- * (ERGA_VERSION, PAGES_HOST): the deploy sets those, from the release and the target.
+ * (ERGA_VERSION, PAGES_DOMAIN): the deploy sets those, from the release and the target.
  */
 const Variable = text(/^(?!ERGA_|PAGES_)[A-Z][A-Z0-9_]*$/, 64);
 
@@ -40,25 +40,18 @@ const Cloudflare = Schema.Struct({
   account: text(/^[0-9a-f]{32}$/, 32),
   worker: Name,
   database: Name,
-  /** The account's workers.dev subdomain: a workers.dev app and shared pages need it. */
+  /** The account's workers.dev subdomain: a workers.dev app needs it. */
   subdomain: Schema.optionalKey(Name),
   /** The app's address: <worker>.<subdomain>.workers.dev, or a hostname on one of the account's zones. */
   app: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("workers.dev") }),
     Schema.Struct({ kind: Schema.Literal("domain"), zoneName: Host, hostname: Host }),
   ]),
-  /** Documents' pages: one shared host, <worker>-pages.<subdomain>.workers.dev, or an origin each under a domain of a zone. */
-  pages: Schema.Union([
-    Schema.Struct({ kind: Schema.Literal("shared") }),
-    Schema.Struct({ kind: Schema.Literal("zone"), zoneName: Host, domain: Schema.optionalKey(Host) }),
-  ]),
+  /** Documents' pages: one origin per document under a separate registrable domain of a zone. */
+  pages: Schema.Struct({ kind: Schema.Literal("zone"), zoneName: Host, domain: Schema.optionalKey(Host) }),
   /** The custom domains for publishing. */
   domains: Schema.optionalKey(Schema.Array(Host).check(Schema.isUnique())),
-}).check(
-  Schema.makeFilter((t) =>
-    t.subdomain || (t.app.kind == "domain" && t.pages.kind == "zone") ? true : "a workers.dev app and shared pages need the subdomain"
-  )
-);
+}).check(Schema.makeFilter((t) => (t.subdomain || t.app.kind == "domain" ? true : "a workers.dev app needs the subdomain")));
 
 /** An instance on AWS: its stack, and what the stack made. */
 const Aws = Schema.Struct({
@@ -81,11 +74,8 @@ const Aws = Schema.Struct({
   ),
   /** The app's host: its domain, or its CloudFront name. */
   app: Host,
-  /** Documents' pages: one shared CloudFront name, or an origin each under a domain. */
-  pages: Schema.Union([
-    Schema.Struct({ kind: Schema.Literal("shared"), host: Host }),
-    Schema.Struct({ kind: Schema.Literal("domain"), domain: Host }),
-  ]),
+  /** Documents' pages: one origin per document under a separate registrable domain. */
+  pages: Schema.Struct({ kind: Schema.Literal("domain"), domain: Host }),
 });
 
 const Spec = Schema.Struct({

@@ -41,20 +41,7 @@ import { answers, deployCloudflare, removeCloudflare, updateCloudflare } from ".
 import { useDedicated } from "./dedicated.ts";
 import { ergaChecks, GITHUB_CLIENT_CF, healthy, seed } from "./erga.ts";
 import { journeys } from "./journeys.ts";
-import {
-  acceptHost,
-  dropRun,
-  loadRun,
-  local,
-  Report,
-  resultsFile,
-  type Run,
-  type Setting,
-  saveRun,
-  settings,
-  signIn,
-  warmHost,
-} from "./run.ts";
+import { dropRun, loadRun, local, Report, resultsFile, type Run, type Setting, saveRun, settings, signIn } from "./run.ts";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -96,7 +83,6 @@ async function deployGated(s: Setting, update = false): Promise<Run> {
   saveRun(run);
   const zone = local().aws;
   await answers(s.shell, "/_edge/ready", 404, "Not found", zone.shell);
-  for (const host of [acceptHost(s), warmHost(s)]) await answers(host, "/_edge/ready", 404, "Not found", zone.content);
   if (!update) await seed(run);
   await healthy(run);
   return run;

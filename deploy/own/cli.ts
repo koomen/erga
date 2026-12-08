@@ -88,7 +88,6 @@ import {
   makePagesAddress,
   moveDeploy,
   queryOf,
-  removeOldPages,
   secretsFor,
   setDeployer,
   writeKeeps,
@@ -393,7 +392,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
       say(`PLAN  ${a.host} runs. The answers change ${changesText(state)}: I will write them into .erga/config.json and deploy it again.`);
       return "dry";
     }
-    if (o.dryRun && (state.at == "move" || state.at == "keep" || state.at == "pages" || state.at == "old-pages")) {
+    if (o.dryRun && (state.at == "move" || state.at == "keep" || state.at == "pages")) {
       for (const c of checksOf(a, seen)) pass(c);
       for (const l of moveText(a, seen, { worker, again: real(o) })) say(`PLAN  ${l}`);
       const deployer = deployerOf(a, seen);
@@ -513,14 +512,6 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
         pass(`${has}, and a page answers there.`);
         break;
       }
-      case "old-pages": {
-        if (again) return fail(`The Worker ${worker}-pages is still in the account.`, o.again);
-        await removeOldPages(await connect(), DIR, a.host).catch((e: Error) => fail(e.message, `Fix what it names, then: ${o.again}`));
-        pass(
-          `The documents' pages of ${a.host} are on ${seen.pages}: it has the DNS record *.${seen.pages} and the route to the Worker, and a page answers there. The Worker of the old shared address (${worker}-pages) is deleted: that address answers no more.`
-        );
-        break;
-      }
       case "deployer": {
         if (again) return fail(`${a.host}'s deployer is not ${state.do == "install" ? "there" : "gone"} yet.`, o.again);
         if (a.where == "aws") {
@@ -619,7 +610,8 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
 
 /** `bun erga setup <host> --host ... --deploys ...`: the instance. */
 async function run(a: Answers, o: Run) {
-  const need = missing(a);
+  const existing = entryOf(readConfig(DIR), a.host);
+  const need = missing(existing && !a.pages ? { ...a, pages: entryFacts(existing).pages ?? "" } : a);
   if (need.length)
     return fail(`The command needs: ${need.join(" ")}`, "Ask the user what the README's setup asks, then run the command again.");
   const end = await setUp(a, o);

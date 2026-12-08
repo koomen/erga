@@ -11,7 +11,7 @@
 
 import type { EditMode } from "../../contracts/page/mode";
 
-/** The viewer's word, edit or standby, with what both say: where the room is, the key, who this is. */
+/** The viewer's word, edit or standby, with what both say: where the document is, who this is. */
 export type Editing = Exclude<EditMode, { mode: "view" }>;
 
 /** (While it starts and joins, `mode` is the last word: where it goes once it is in the room.) */
@@ -20,7 +20,7 @@ export type State =
   | { phase: "starting" | "joining" | "standby" | "editing" | "reloading"; run: number; mode: Editing };
 
 export type FrameEvent =
-  /** The viewer says edit or standby: the first time, the other one, or the same again with a new key. */
+  /** The viewer says edit or standby: the first time, or the other one. */
   | { type: "told"; mode: Editing }
   | { type: "view" }
   /** The page has loaded, and the browser's copy is ready. */

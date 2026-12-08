@@ -41,7 +41,6 @@ async function serverWith(sso: ReturnType<typeof ssoOf>) {
   // Everybody whom the organization's sign-in lets through may make an account, named from their address.
   await s.dir.setAnyone(admin, "write");
   await s.dir.config.set(admin, "usernames", "email");
-  await s.dir.config.set(admin, "parent_fetch_frames", false);
   return s;
 }
 
@@ -77,10 +76,9 @@ async function setUp() {
 
 test("the gate inside, with an issuer: one sign-in, then documents open on both sites; an agent connects, is revoked, and gets a 401; a token to paste; sign-out", async () => {
   const { s, gate, b, phone, outside } = await setUp();
-  // Nothing of the server answers without a proof: anything but a page gets a 401, on both sites, and a caller's
-  // header from outside names nobody.
+  // Nothing of the server answers without a proof on the shell; direct files on content hosts return 403.
   expect((await gate(new Request(`${ORIGIN}/api/tools/whoami`, { method: "POST" }))).status).toBe(401);
-  expect((await gate(new Request(`https://x-ada.${CONTENT}/t/x/`))).status).toBe(401);
+  expect((await gate(new Request(`https://x-ada.${CONTENT}/t/x/style.css`))).status).toBe(403);
   // One address goes on with no proof, as nobody: the server's health report, which the account's deployer asks after
   // each deploy (gate/core.ts, Config.health). Its route is the Worker's own (worker/deploy-routes.ts): here the
   // server itself answers that it has none, where the gate answers a 401 for any other address.
@@ -111,45 +109,36 @@ test("the gate inside, with an issuer: one sign-in, then documents open on both 
     return browser.go(`${ORIGIN}/_edge/callback?code=ada&state=${outside.at(-1)!.searchParams.get("state")}`);
   };
   expect((await signIn(phone)).status).toBe(200);
-  // Her list frames a page of the documents' site, hidden: the gate's hand-off runs there, before her first document.
-  const warm = /<iframe hidden src="([^"]+)"/.exec(await list.text())![1];
-  expect(warm).toBe(`https://warm.${CONTENT}/erga-warm`);
-  b.trail.length = 0;
-  expect((await b.go(warm, { frame: true })).status).toBe(200);
-  expect(b.trail).toEqual([
-    `warm.${CONTENT}/erga-warm`,
-    `${SHELL}/_edge/vouch`,
-    `accept.${CONTENT}/_edge/accept`,
-    `warm.${CONTENT}/erga-warm`,
-  ]);
+  // Her list has no legacy warm hand-off iframe.
+  expect(await list.text()).not.toContain("erga-warm");
 
-  // --- Documents open, with no more sign-in: the editor on the app's site, and the page in its frame on the
-  // documents' site, which has its cookie already (one request, no hand-off).
+  // --- Documents open with parent-fetch: zero frame cookies, zero erga-pass, public loader + app-origin file fetch.
   const editor = await b.go(`${ORIGIN}/new`);
   expect(editor.status).toBe(200);
   const html = await editor.text();
   expect(html).toContain('<meta name="erga-doc"');
+  expect(html).not.toContain('name="erga-pass"');
   const meta = (src: string, name: string) => new RegExp(`<meta name="${name}" content="([^"]+)"`).exec(src)![1];
   const frame = meta(html, "erga-pages");
-  const pass = meta(html, "erga-pass");
+  const docId = meta(html, "erga-doc");
   expect(frame).toMatch(new RegExp(`^https://[a-z0-9]{8}-ada\\.${CONTENT}/ada/[^/]+/$`));
   b.trail.length = 0;
-  const page = await b.go(`${frame}index.html?erga-pass=${encodeURIComponent(pass)}`, { frame: true });
-  expect([page.status, b.trail.length]).toEqual([200, 1]);
-  const framed = await page.text();
+  const loader = await b.go(`${frame}index.html`, { frame: true });
+  expect([loader.status, b.trail.length, loader.headers.getSetCookie().length]).toEqual([200, 1, 0]);
+  // App-origin parent-fetch file endpoint serves wrapped reader HTML with worker enabled; unauthenticated gets 401.
+  const pfHeaders = { "x-erga-parent-fetch": "1", "x-erga-page": "1", "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" };
+  const pfRes = await b.go(`${ORIGIN}/d/${docId}/files/index.html`, { dest: "empty", headers: pfHeaders });
+  expect(pfRes.status).toBe(200);
+  const framed = await pfRes.text();
   expect(framed).toContain("<!doctype html>");
-  // The page asks for no service worker of Erga's here: a browser sends the member cookie (another site's, in the
-  // frame) with none of a worker's requests, and the gate lets nothing through without it, the worker's script too.
-  expect(framed).toContain('"worker":false');
+  expect(framed).toContain('"worker":true');
   const script = new Request(`${new URL(frame).origin}/erga-sw.js`, {
     headers: { "sec-fetch-dest": "serviceworker", "service-worker": "script" },
   });
-  expect((await gate(script)).status).toBe(401);
-  // A script's request on that site passes by the frame's cookies (member + __Host-erga-pass); another browser's does not.
-  expect((await b.go(`${frame}style.css`, { frame: true, dest: "style", headers: { "sec-fetch-site": "same-origin" } })).status).not.toBe(
-    401
-  );
-  expect((await gate(new Request(frame, { headers: { "sec-fetch-dest": "empty" } }))).status).toBe(401);
+  expect((await gate(script)).status).toBe(200);
+  // Direct file access on pages origin is blocked (403); unauthenticated app-origin parent-fetch gets 401.
+  expect((await b.go(`${frame}style.css`, { frame: true, dest: "style", headers: { "sec-fetch-site": "same-origin" } })).status).toBe(403);
+  expect((await gate(new Request(`${ORIGIN}/d/${docId}/files/index.html`, { headers: pfHeaders }))).status).toBe(401);
 
   // --- An agent connects: the gate's metadata and token endpoint, the server's approval page.
   const verifier = b64(crypto.getRandomValues(new Uint8Array(32)).join(""));
@@ -228,25 +217,17 @@ test("the gate inside, with an issuer: one sign-in, then documents open on both 
   expect([(await mcp(one.access_token)).status, (await mcp(two.access_token)).status]).toEqual([200, 401]);
   expect((await mcp(one.access_token)).status).toBe(401);
 
-  // --- Sign-out: the gate ends its cookies on the app's site, and the page loads its sign-out on the documents' site.
+  // --- Sign-out: the gate ends the shell cookie, and the tab goes straight to /auth/signed-out?end -> IdP logout.
   const copied = `__Host-erga=${b.cookie("__Host-erga", SHELL)!.value}`;
   const out = await b.go(`${ORIGIN}/auth/logout`, { method: "POST", headers: { origin: ORIGIN } });
   expect([out.status, out.headers.get("x-erga-gate")]).toEqual([200, null]);
   expect([b.cookie("__Host-erga", SHELL), b.cookie("__Host-vouch", SHELL)]).toEqual([undefined, undefined]);
   const signingOut = await out.text();
-  const gateOut = /"gate":"([^"]+)"/.exec(signingOut)![1];
-  expect(gateOut).toBe(`https://accept.${CONTENT}/_edge/sign-out`);
-  expect(b.cookie("member", CONTENT)).toBeDefined();
-  await b.go(gateOut, { frame: true });
-  expect(b.cookie("member", CONTENT)).toBeUndefined();
-  // Then the page's tab goes on: by the documents' site (a document's own tab keeps a cookie there too), then by the
-  // organization's own sign-out, with the address to come back to. Never to a page of the app: the organization's
-  // session would sign her in again at once.
   const to = /"to":"([^"]+)"/.exec(signingOut)![1];
-  expect(to).toBe(gateOut);
+  expect(to).toBe("/auth/signed-out?end");
   b.trail.length = 0;
-  await b.go(to);
-  expect(b.trail).toEqual([`accept.${CONTENT}/_edge/sign-out`, `${SHELL}/auth/signed-out`, "idp.example.com/logout"]);
+  await b.go(`${ORIGIN}${to}`);
+  expect(b.trail).toEqual([`${SHELL}/auth/signed-out`, "idp.example.com/logout"]);
   expect(Object.fromEntries(outside.at(-1)!.searchParams)).toEqual({
     client_id: "client-1",
     post_logout_redirect_uri: `${ORIGIN}/auth/signed-out`,
@@ -258,8 +239,8 @@ test("the gate inside, with an issuer: one sign-in, then documents open on both 
     `${SHELL}/auth/signed-out`,
     true,
   ]);
-  // Signed out: her list goes to the organization's sign-in again, which asks her which account this time; and a
-  // document's page opens for nobody.
+  // Signed out: her list goes to the organization's sign-in again, which asks her which account this time; and
+  // parent-fetch refuses access (401).
   const before = outside.length;
   await b.go(`${ORIGIN}/documents`);
   expect([outside.length, outside.at(-1)!.host, outside.at(-1)!.searchParams.get("prompt")]).toEqual([
@@ -267,20 +248,13 @@ test("the gate inside, with an issuer: one sign-in, then documents open on both 
     "idp.example.com",
     "select_account",
   ]);
-  expect((await gate(new Request(frame, { headers: { "sec-fetch-dest": "empty" } }))).status).toBe(401);
+  expect((await gate(new Request(`${ORIGIN}/d/${docId}/files/index.html`, { headers: pfHeaders }))).status).toBe(401);
   // The agent's pasted token is not the browser's sign-in: it works until it ends or she revokes it.
   expect((await mcp(pasted)).status).toBe(200);
 
   // --- Sign-out ended every sign-in of hers. A copy of the cookie from before it is nobody's: the server refuses it.
-  // A page has the gate end the cookies (a redirect to itself that asks); any other request gets its refusal only,
-  // since CloudFront's response function never sees an answer of 400 or more (admit.ts, signedOut).
   const ends = (r: Response) => r.headers.getSetCookie().map((c) => c.split("; ").slice(0, 3).join("; "));
-  const ENDED = [
-    "__Host-erga=; Path=/; Max-Age=0",
-    "__Host-vouch=; Path=/; Max-Age=0",
-    "__Host-signin=; Path=/; Max-Age=0",
-    "__Host-out=1; Path=/; Max-Age=2592000",
-  ];
+  const ENDED = ["__Host-erga=; Path=/; Max-Age=0", "__Host-signin=; Path=/; Max-Age=0", "__Host-out=1; Path=/; Max-Age=2592000"];
   const stale = await gate(
     new Request(`${ORIGIN}/api/tools/whoami`, { method: "POST", headers: { ...JSON_POST, cookie: copied }, body: "{}" })
   );
@@ -335,12 +309,15 @@ test("the gate inside, behind Cloudflare Access: Access's proof is the sign-in; 
   const list = await b.go(`${ORIGIN}/documents`);
   expect([list.status, b.trail]).toEqual([200, [`${SHELL}/documents`, `${SHELL}/auth/sign-in`, `${SHELL}/auth/sso`, `${SHELL}/documents`]]);
   expect((await s.dir.identities.find("sso", "sub-ada"))?.login).toBe("ada");
-  expect([b.cookie("__Host-erga", SHELL), !!b.cookie("__Host-vouch", SHELL)]).toEqual([undefined, true]);
-  // A document opens in its frame on the documents' site, through the gate's hand-off (the vouch preserves ?erga-pass=).
+  expect([b.cookie("__Host-erga", SHELL), b.cookie("__Host-vouch", SHELL)]).toEqual([undefined, undefined]);
+  // A document opens with parent-fetch (zero frame cookies, zero erga-pass).
   const html = await (await b.go(`${ORIGIN}/new`)).text();
+  expect(html).not.toContain('name="erga-pass"');
   const frame = /<meta name="erga-pages" content="([^"]+)"/.exec(html)![1];
-  const pass = /<meta name="erga-pass" content="([^"]+)"/.exec(html)![1];
-  expect((await b.go(`${frame}index.html?erga-pass=${encodeURIComponent(pass)}`, { frame: true })).status).toBe(200);
+  const docId = /<meta name="erga-doc" content="([^"]+)"/.exec(html)![1];
+  expect((await b.go(`${frame}index.html`, { frame: true })).status).toBe(200);
+  const pfHeaders = { "x-erga-parent-fetch": "1", "x-erga-page": "1", "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" };
+  expect((await b.go(`${ORIGIN}/d/${docId}/files/index.html`, { dest: "empty", headers: pfHeaders })).status).toBe(200);
   // With no proof, with a proof that the team did not sign, or for another application: nobody, and nothing of Erga.
   const other = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
@@ -354,7 +331,7 @@ test("the gate inside, behind Cloudflare Access: Access's proof is the sign-in; 
   expect((await whoami(ada)).status).toBe(200);
   for (const jwt of [null, `${head}.${body}.${badSig.toString("base64url")}`, await proof({ sub: "sub-ada", aud: ["b2".repeat(32)] })])
     expect((await whoami(jwt)).status).toBe(401);
-  expect((await behind(null)(new Request(frame, { headers: { "sec-fetch-dest": "empty" } }))).status).toBe(401);
+  expect((await behind(null)(new Request(`${ORIGIN}/d/${docId}/files/index.html`, { headers: pfHeaders }))).status).toBe(401);
   // The deployer asks the server's health through its binding to the Worker, past Access and with no proof: the gate
   // lets that one address through, as nobody (the server in memory has no such route: its own 404).
   expect((await behind(null)(new Request(`${ORIGIN}/api/health`))).status).toBe(404);
@@ -398,51 +375,44 @@ test("the gate inside, behind Cloudflare Access: Access's proof is the sign-in; 
   expect(revoked.status).toBe(200);
   expect((await mcp(agentJwt)).status).toBe(401);
   expect((await mcp(agentJwt)).status).toBe(401);
-  // Sign-out: the gate's cookies end, and the page's tab goes by the documents' site to where a sign-out ends. There
-  // the gate sends it to Access's own sign-out, which ends Access's sign-in: last, since each step before it is
-  // behind Access.
+  // Sign-out: goes straight to /auth/signed-out?end -> /cdn-cgi/access/logout.
   const out = await b.go(`${ORIGIN}/auth/logout`, { method: "POST", headers: { origin: ORIGIN } });
   const to = /"to":"([^"]+)"/.exec(await out.text())![1];
   expect([out.status, b.cookie("__Host-vouch", SHELL), b.cookie("__Host-out", SHELL), to]).toEqual([
     200,
     undefined,
     undefined,
-    `https://accept.${CONTENT}/_edge/sign-out`,
+    "/auth/signed-out?end",
   ]);
   b.trail.length = 0;
-  await b.go(to);
-  // (Cloudflare answers that address, before the server: what this server says of it is not the test's.)
-  expect(b.trail.slice(0, 3)).toEqual([`accept.${CONTENT}/_edge/sign-out`, `${SHELL}/auth/signed-out`, `${SHELL}/cdn-cgi/access/logout`]);
+  await b.go(`${ORIGIN}${to}`);
+  expect(b.trail.slice(0, 2)).toEqual([`${SHELL}/auth/signed-out`, `${SHELL}/cdn-cgi/access/logout`]);
 });
 
-// Regression: behind Cloudflare Access, once erga-sw.js was registered, top-level navigations sent Sec-Fetch-Dest: empty
-// (with Sec-Fetch-Mode: navigate in Chromium/WebKit or Accept: text/html in Firefox). After __Host-vouch expired,
-// memberFor never minted a replacement and /_edge/vouch returned 401 for every document (including /_home, owner "-home").
-test("behind Cloudflare Access, a service-worker navigation after __Host-vouch expires mints a new one and opens /_home?edit", async () => {
+test("behind Cloudflare Access, a service-worker navigation opens /_home?edit with zero frame cookies", async () => {
   const { s, behind, ada } = await behindAccess();
   expect(await makeHome(s.platform)).toBe("made");
   const init = browser(behind(ada));
   await init.go(`${ORIGIN}/documents`);
   await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
 
+  const pfHeaders = { "x-erga-parent-fetch": "1", "x-erga-page": "1", "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" };
   for (const swHeaders of [
     { "sec-fetch-mode": "navigate" },
     { "sec-fetch-mode": "same-origin", accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" },
   ] as Record<string, string>[]) {
     const b = browser(behind(ada));
-    // Simulate a browser with an active service worker whose __Host-vouch and content member cookies expired.
     const edit = await b.go(`${ORIGIN}/_home?edit`, { dest: "empty", headers: swHeaders });
     expect(edit.status).toBe(200);
-    expect(b.cookie("__Host-vouch", SHELL)).toBeDefined();
+    expect(b.cookie("__Host-vouch", SHELL)).toBeUndefined();
     const html = await edit.text();
     const pages = /<meta name="erga-pages" content="([^"]+)"/.exec(html)![1];
-    const pass = /<meta name="erga-pass" content="([^"]+)"/.exec(html)![1];
+    const docId = /<meta name="erga-doc" content="([^"]+)"/.exec(html)![1];
     expect(pages).toMatch(new RegExp(`^https://[a-z0-9]{8}--home\\.${CONTENT}/_home/$`));
-    const frame = await b.go(`${pages}index.html?erga-pass=${encodeURIComponent(pass)}&erga-edit`, { frame: true });
-    expect(frame.status).toBe(200);
-    expect(b.trail).toContain(`${SHELL}/_edge/vouch`);
-    expect(b.trail).toContain(`accept.${CONTENT}/_edge/accept`);
-    expect(await frame.text()).toContain("erga-hello");
+    expect((await b.go(`${pages}index.html`, { frame: true })).status).toBe(200);
+    const pf = await b.go(`${ORIGIN}/d/${docId}/files/index.html`, { dest: "empty", headers: pfHeaders });
+    expect(pf.status).toBe(200);
+    expect(await pf.text()).toContain("erga-hello");
   }
 });
 

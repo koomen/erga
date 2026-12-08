@@ -146,7 +146,7 @@ test("app-origin offline-sw caches parent-fetch /d/<id>/files/* cleanly (page vs
   let failNet = false;
   const pageUrl = "https://erga.example/d/abcd1234/files/index.html";
   const cssUrl = "https://erga.example/d/abcd1234/files/style.css";
-  const w = runSw("https://erga.example", () => offlineWorker(false, false), {
+  const w = runSw("https://erga.example", () => offlineWorker(), {
     fetcher: async (r) => {
       if (failNet) throw new TypeError("offline");
       if (r.url == pageUrl && r.headers.get(PAGE_HEADER) == "1")
@@ -563,7 +563,6 @@ test("viewerFrames streams >256 KiB files over MessagePort with backpressure, ab
     },
   };
   const metas: Record<string, string> = {
-    "erga-parent-fetch": "1",
     "erga-doc": "abcd1234",
     "erga-pages": `${PAGES}/ada/notes/`,
     "erga-page": "index.html",
@@ -635,7 +634,7 @@ test("viewerFrames streams >256 KiB files over MessagePort with backpressure, ab
   });
 
   try {
-    viewerFrames(PAGES, false);
+    viewerFrames(PAGES);
     const emit = (data: unknown) => {
       for (const fn of listeners.get("message") ?? []) fn({ source: fakeFrame.contentWindow, origin: PAGES, data });
     };

@@ -5,7 +5,7 @@
 //   bun tests/helpers/cloudflare-move.ts '<JSON: each run's arguments, after the host and --host cloudflare>'
 //
 // The instance (move.example.com, the Worker move-example-com) is as setup made it: GitHub or Google sign-in, the
-// documents' pages on the shared workers.dev address. It has three accounts: koomen (an admin), ada and bo.
+// documents' pages on PAGES. It has three accounts: koomen (an admin), ada and bo.
 //
 // The command's .erga folder is beside the clone that GIT_DIR names (deploy/cli/config.ts, ergaDir). After each run's
 // lines comes one line, MARK and JSON: what the entry and the account have then. A run that is only LOSE runs no
@@ -56,7 +56,7 @@ if (import.meta.main) {
   });
   await firstDeploy({
     dir: DIR,
-    answers: { ...noAnswers(HOST), where: "cloudflare", account: FLEET_ACCOUNT, deploys: "local" },
+    answers: { ...noAnswers(HOST), where: "cloudflare", account: FLEET_ACCOUNT, pages: PAGES, deploys: "local" },
     seen: { zones: zones.map((z) => z.name), subdomain, held: [] },
     net: c.net,
     token: c.token,
@@ -81,7 +81,6 @@ if (import.meta.main) {
     }
     await setupMain([HOST, "--host", "cloudflare", ...run]);
     const entry = entryOf(readConfig(DIR), HOST) as CloudflareEntry;
-    const scripts = (await c.cf.call<{ id: string }[]>("GET", `${acc}/workers/scripts`, "list the Workers")) ?? [];
     const settings = await c.cf.call<{ bindings?: { name: string; text?: string }[] }>(
       "GET",
       `${acc}/workers/scripts/${WORKER}/settings`,
@@ -94,8 +93,6 @@ if (import.meta.main) {
         entry: { pages: entry.pages, sso: entry.vars.SSO ?? null, subdomain: entry.subdomain ?? null, repo: entry.repo },
         sso: text("SSO"),
         pagesDomain: text("PAGES_DOMAIN"),
-        pagesHost: text("PAGES_HOST"),
-        pagesWorker: scripts.some((s) => s.id == `${WORKER}-pages`),
         records: (await records()).map((r) => r.name),
         routes: (await routes()).map((r) => `${r.pattern} ${r.script}`),
         keeps: accounts.filter((x) => x.keeps).map((x) => `${x.login}=${x.keeps}`),

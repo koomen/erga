@@ -296,7 +296,6 @@ test("every kind of the site's own page sends frame-ancestors 'self', X-Frame-Op
   const src = meta("erga-pages") && meta("erga-pages")! + (meta("erga-page") ?? "").split("/").map(encodeURIComponent).join("/");
   const docId = meta("erga-doc");
   expect(src && docId, "the viewer's frame and doc id").toBeTruthy();
-  expect(meta("erga-parent-fetch")).toBe("1");
   expect(meta("erga-pass")).toBeUndefined();
   const page = await framed(src!);
   expect(page.status).toBe(200);

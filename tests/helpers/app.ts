@@ -187,7 +187,6 @@ export function server(o: ServerOptions = {}) {
     blobs: () => blobs,
     dev: (url) => url.hostname == "localhost" || url.hostname == "127.0.0.1",
     pagesDomain: () => "localhost",
-    pagesShared: () => null,
     secret: "session-secret",
     grants: new Grants(sql, dir),
     deploy: { version: null, domains: o.domains ?? [], app: null, deployer: null },

@@ -109,7 +109,10 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             const rBad = new Request("https://erga.example.com/app", { headers: { [FRONT]: "wrong" } });
             const rShort = new Request("https://erga.example.com/app", { headers: { [FRONT]: "short" } });
             const pc = parseCookies("a=1; a=2; badpart; =noname; constructor=ok; __proto__=safe; b = 3 ");
-            const wc = writeCaller({ kind: "person", p: "sso", sub: "u1" }, webPort);
+            const wc = writeCaller(
+              { kind: "person", p: "sso", sub: "u1", email: "a@example.com", name: "Ada", i: nowMs, e: nowS + 3600 },
+              webPort
+            );
             const rcOk = readCaller(new Request("https://erga.example.com/", { headers: { [CALLER]: wc } }), webPort);
             const rcBad = readCaller(new Request("https://erga.example.com/", { headers: { [CALLER]: "not-b64" } }), webPort);
             const rcNoKind = readCaller(new Request("https://erga.example.com/", { headers: { [CALLER]: webPort.enc("{}") } }), webPort);
@@ -153,10 +156,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
                 return new Response("ok", { status: 200, headers: { [ASK]: "unknown-verb" } });
               },
             });
-            const resSetsMember = res.headers
-              .getSetCookie()
-              .map(parseSetCookie)
-              .some((c) => c.name === "__Host-vouch" && c.maxAge !== 0);
+            const resNoMemberCookie = res.headers.getSetCookie().length === 0;
             const hdrs = seenHeaders as Headers | null;
             const caller = hdrs ? readCaller(new Request("https://erga.example.com/", { headers: hdrs }), webPort) : null;
             const strippedAllGate =
@@ -198,7 +198,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               "ok",
               res.status === 200 &&
                 res.headers.get(ASK) === null &&
-                resSetsMember &&
+                resNoMemberCookie &&
                 strippedAllGate &&
                 caller?.kind === "person" &&
                 seenAuth === null &&

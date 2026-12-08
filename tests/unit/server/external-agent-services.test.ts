@@ -55,6 +55,8 @@ describe("external agent services: redirects, trusted silent authorize, and env/
     const parsed = readOptions("erga.example.com", [
       "--host",
       "cloudflare",
+      "--pages",
+      "example-pages.com",
       "--deploys",
       "cloud",
       "--oauth-redirect",
@@ -78,6 +80,8 @@ describe("external agent services: redirects, trusted silent authorize, and env/
     const untrustedMissing = readOptions("erga.example.com", [
       "--host",
       "cloudflare",
+      "--pages",
+      "example-pages.com",
       "--deploys",
       "cloud",
       "--trusted-redirect",

@@ -106,7 +106,7 @@ const entry: Entry = {
   worker: "w",
   database: "d",
   app: { kind: "workers.dev" },
-  pages: { kind: "shared" },
+  pages: { kind: "zone", zoneName: "example-pages.com" },
   vars: {},
 };
 

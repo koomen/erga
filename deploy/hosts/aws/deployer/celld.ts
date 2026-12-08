@@ -4,7 +4,7 @@
 // wrangler.json, index.js, assets/, migrations/.
 //
 // celld takes one JavaScript module: the release carries the Worker as one (deploy/release.ts makes it, on the machine
-// that builds), so a deploy only packs. The settings the release leaves to the deploy (PAGES_HOST or PAGES_DOMAIN,
+// that builds), so a deploy only packs. The settings the release leaves to the deploy (PAGES_DOMAIN,
 // ERGA_DEPLOY, ...) are plain vars here. celld has no secrets: the machine adds them as vars at its deploy, from
 // Parameter Store. Browser Rendering (BROWSER) has no celld binding: the deploy sets ERGA_CHROME, a Chrome on the
 // machine. celld's Cache API keeps nothing, so the project binds a KV namespace, EDGE_CACHE, that the Worker's

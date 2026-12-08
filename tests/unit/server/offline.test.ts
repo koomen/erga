@@ -1,17 +1,15 @@
-// Offline editing's pure parts: the page the editor puts in the browser's copy is the page the pages origin makes from
-// the same text (shared/page-html.ts, pageAgain), the address a page is kept under, and where Erga's service worker
-// may be (server/documents/pages-origin.ts, workerHere).
+// Offline editing's pure parts: the page the editor puts in the browser's copy is the page the server makes from
+// the same text (shared/page-html.ts, pageAgain), the address a page is kept under, and the app-origin offline worker
+// (client/inline/offline-sw.ts).
 
 import { afterAll, afterEach, expect, test } from "bun:test";
 import offlineWorker from "../../../client/inline/offline-sw.ts";
 import { headIn, pageAgain, sourceDigest } from "../../../shared/page-html.ts";
-import { keptAddress, PAGE_HEADER, pencilAddress } from "../../../shared/offline.ts";
+import { keptAddress, pencilAddress } from "../../../shared/offline.ts";
 import type { AssetManifest } from "../../../shared/assets.ts";
 import { useAssets } from "../../../server/pages/index.ts";
 import { inlineCall } from "../../../server/pages/inline.ts";
 import { readerPage } from "../../../server/pages/reader.ts";
-import { workerHere } from "../../../server/documents/index.ts";
-import { fakePlatform } from "../../helpers/platform.ts";
 
 const SHELL = "https://erga.test",
   PREFIX = "/ada/notes/",
@@ -108,21 +106,11 @@ test("a page's other address is the same page's with ?edit or without, as the pe
   expect(pencilAddress(keptAddress("https://erga.test/ada/notes"))).toBe(keptAddress("https://erga.test/ada/notes?edit"));
 });
 
-test("Erga's worker is on the app's origin and a document's own pages origin, never on a shared pages host", () => {
-  const own = fakePlatform({ pagesDomain: () => "erga-pages.test", pagesShared: () => null });
-  const shared = fakePlatform({ pagesDomain: () => "erga-pages.test", pagesShared: () => "pages.erga.test" });
-  expect(workerHere(new URL("https://erga.test/erga-sw.js"), own)).toBe(true);
-  expect(workerHere(new URL("https://abcd1234-ada.erga-pages.test/erga-sw.js"), own)).toBe(true);
-  expect(workerHere(new URL("https://pages.erga.test/erga-sw.js"), shared)).toBe(false);
-  expect(workerHere(new URL("https://erga.test/erga-sw.js"), shared)).toBe(true);
-});
-
 /** Runs offlineWorker in a stubbed service-worker global and returns helpers to dispatch fetch and message events. */
 function runWorker(
   origin: string,
-  pages: boolean,
   fetcher: (r: Request) => Promise<Response>,
-  opts: { crossSite?: boolean; onLine?: boolean; cached?: Record<string, Response> } = {}
+  opts: { onLine?: boolean; cached?: Record<string, Response> } = {}
 ) {
   const listeners = new Map<string, ((e: any) => void)[]>();
   const keys = ["self", "location", "fetch", "caches", "navigator"] as const;
@@ -154,7 +142,7 @@ function runWorker(
     },
     configurable: true,
   });
-  offlineWorker(pages, opts.crossSite ?? false);
+  offlineWorker();
   const dispatchFetch = (req: Partial<Request> & { url: string }) => {
     const fakeReq = {
       url: req.url,
@@ -204,21 +192,14 @@ function runWorker(
 
 test("app-origin service worker skips gate paths, app iframes, only-if-cached, and cross-origin erga-keep; fails soft on network error", async () => {
   const fetched: Request[] = [];
-  const w = runWorker("https://erga.example", false, async (r) => {
+  const w = runWorker("https://erga.example", async (r) => {
     fetched.push(r);
     throw new TypeError("Failed to fetch");
   });
   try {
     // Gate paths, app-origin iframe navigations, and DevTools only-if-cached requests go straight to the network.
-    expect(
-      w.dispatchFetch({
-        url: "https://erga.example/_edge/vouch?back=https%3A%2F%2Fa--home.pages.example.net%2Ft%2Fp%2F&n=abc",
-        mode: "navigate",
-        destination: "iframe",
-      }).responded
-    ).toBeNull();
     expect(w.dispatchFetch({ url: "https://erga.example/_edge/sign-in", mode: "navigate", destination: "document" }).responded).toBeNull();
-    expect(w.dispatchFetch({ url: "https://erga.example/erga-warm", mode: "navigate", destination: "iframe" }).responded).toBeNull();
+    expect(w.dispatchFetch({ url: "https://erga.example/_edge/callback", mode: "navigate", destination: "document" }).responded).toBeNull();
     expect(w.dispatchFetch({ url: "https://erga.example/some-page", mode: "navigate", destination: "iframe" }).responded).toBeNull();
     expect(
       w.dispatchFetch({ url: "https://erga.example/_home?edit", mode: "navigate", destination: "document", cache: "only-if-cached" })
@@ -227,7 +208,7 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
     // Cross-origin frame URLs passed in erga-keep are never fetched from the app origin (no CORS error).
     await w.dispatchMessage({
       type: "erga-keep",
-      urls: ["https://abcd1234--home.pages.example.net/t/pass/index.html?erga-edit"],
+      urls: ["https://abcd1234--home.pages.example.net/_home/index.html?erga-edit"],
       page: null,
     });
     expect(fetched).toEqual([]);
@@ -244,111 +225,5 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
     expect((await sub.responded!).type).toBe("error");
   } finally {
     w.restore();
-  }
-});
-
-test("pages-origin service worker rewrites cookie iframe navigations with x-erga-page, bypasses ?erga-pass= bootstrap and cross-site online fetches, and serves cache offline", async () => {
-  const fetched: Request[] = [];
-  const sameSite = runWorker("https://abcd1234-ada.pages.erga.example", true, async (r) => {
-    fetched.push(r);
-    return new Response("<!doctype html><h1>ok</h1>", { status: 200, headers: { "content-type": "text/html" } });
-  });
-  try {
-    expect(
-      sameSite.dispatchFetch({
-        url: "https://abcd1234-ada.pages.erga.example/ada/notes/index.html",
-        mode: "navigate",
-        destination: "document",
-      }).responded
-    ).toBeNull();
-    // Online first-load ?erga-pass= bootstrap always bypasses the SW so the browser sends Sec-Fetch-Dest: iframe directly.
-    expect(
-      sameSite.dispatchFetch({
-        url: "https://abcd1234-ada.pages.erga.example/ada/notes/index.html?erga-pass=tok&erga-edit",
-        mode: "navigate",
-        destination: "iframe",
-      }).responded
-    ).toBeNull();
-    const frame = sameSite.dispatchFetch({
-      url: "https://abcd1234-ada.pages.erga.example/ada/notes/index.html?erga-edit",
-      mode: "navigate",
-      destination: "iframe",
-    });
-    expect(frame.responded).not.toBeNull();
-    expect((await frame.responded!).status).toBe(200);
-    expect(fetched.length).toBe(1);
-    expect(fetched[0].headers.get(PAGE_HEADER)).toBe("1");
-  } finally {
-    sameSite.restore();
-  }
-
-  // Cross-site pages origin (Chrome drops Partitioned cookies inside SW fetch): bypasses HTML & files while online,
-  // keeps /_erga/* cache-first, and answers HTML & files from OFFLINE_CACHE once offline (0 network requests).
-  const crossFetched: Request[] = [];
-  let failNet = false;
-  const pageUrl = "https://abcd1234-ada.pages.example.net/ada/notes/index.html";
-  const cssUrl = "https://abcd1234-ada.pages.example.net/ada/notes/style.css";
-  const builtUrl = "https://abcd1234-ada.pages.example.net/_erga/frame-abc.js";
-  const cross = runWorker(
-    "https://abcd1234-ada.pages.example.net",
-    true,
-    async (r) => {
-      crossFetched.push(r);
-      if (failNet) throw new TypeError("offline");
-      return new Response("net", { status: 200 });
-    },
-    {
-      crossSite: true,
-      onLine: true,
-      cached: {
-        [keptAddress(pageUrl)]: new Response("<!doctype html><h1>cached</h1>", {
-          status: 200,
-          headers: { "content-type": "text/html" },
-        }),
-        [cssUrl]: new Response("body{color:red}", { status: 200, headers: { "content-type": "text/css" } }),
-        [builtUrl]: new Response("export{}", { status: 200, headers: { "content-type": "text/javascript" } }),
-      },
-    }
-  );
-  try {
-    // Online: document HTML and document CSS bypass SW; hashed /_erga/* stays cached-first.
-    expect(cross.dispatchFetch({ url: `${pageUrl}?erga-pass=tok`, mode: "navigate", destination: "iframe" }).responded).toBeNull();
-    expect(cross.dispatchFetch({ url: pageUrl, mode: "navigate", destination: "iframe" }).responded).toBeNull();
-    expect(cross.dispatchFetch({ url: cssUrl, mode: "same-origin", destination: "style" }).responded).toBeNull();
-    const built = cross.dispatchFetch({ url: builtUrl, mode: "same-origin", destination: "script" });
-    expect(built.responded).not.toBeNull();
-    expect(await (await built.responded!).text()).toBe("export{}");
-    expect(crossFetched).toEqual([]);
-
-    // With ?erga-offline (from a cached app-origin viewer) while navigator.onLine stays true and network throws:
-    // SW falls back to OFFLINE_CACHE for the HTML and switches subresources to cache until back online.
-    failNet = true;
-    const hintPage = cross.dispatchFetch({ url: `${pageUrl}?erga-pass=stale&erga-offline`, mode: "navigate", destination: "iframe" });
-    expect(hintPage.responded).not.toBeNull();
-    expect(await (await hintPage.responded!).text()).toBe("<!doctype html><h1>cached</h1>");
-    const hintCss = cross.dispatchFetch({ url: cssUrl, mode: "same-origin", destination: "style" });
-    expect(hintCss.responded).not.toBeNull();
-    expect(await (await hintCss.responded!).text()).toBe("body{color:red}");
-    // An in-frame reload triggered by frame.ts (?erga-edit&erga-keep=..., no erga-pass) while offlineMode stays cached.
-    const innerReload = cross.dispatchFetch({ url: `${pageUrl}?erga-edit&erga-keep=1`, mode: "navigate", destination: "iframe" });
-    expect(innerReload.responded).not.toBeNull();
-    expect(await (await innerReload.responded!).text()).toBe("<!doctype html><h1>cached</h1>");
-    // A fresh online navigation (?erga-pass=, no erga-offline) resets offlineMode and bypasses again.
-    failNet = false;
-    expect(cross.dispatchFetch({ url: `${pageUrl}?erga-pass=fresh`, mode: "navigate", destination: "iframe" }).responded).toBeNull();
-    expect(cross.dispatchFetch({ url: cssUrl, mode: "same-origin", destination: "style" }).responded).toBeNull();
-
-    // Offline (!navigator.onLine): SW serves both HTML (even with stale ?erga-pass=) and CSS from OFFLINE_CACHE with 0 server fetches.
-    crossFetched.length = 0;
-    cross.setOnline(false);
-    const offPage = cross.dispatchFetch({ url: `${pageUrl}?erga-pass=stale&erga-edit`, mode: "navigate", destination: "iframe" });
-    expect(offPage.responded).not.toBeNull();
-    expect(await (await offPage.responded!).text()).toBe("<!doctype html><h1>cached</h1>");
-    const offCss = cross.dispatchFetch({ url: cssUrl, mode: "same-origin", destination: "style" });
-    expect(offCss.responded).not.toBeNull();
-    expect(await (await offCss.responded!).text()).toBe("body{color:red}");
-    expect(crossFetched).toEqual([]);
-  } finally {
-    cross.restore();
   }
 });

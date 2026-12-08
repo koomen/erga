@@ -29,7 +29,7 @@ import {
   TOKEN,
 } from "../../../../gate/core.ts";
 import { accessCaller } from "../../../../gate/access.ts";
-import { MEMBER, NONCE, OUT, SHELL, SHELL_MEMBER, STATE } from "../../../../gate/http.ts";
+import { OUT, SHELL, STATE } from "../../../../gate/http.ts";
 import {
   type After,
   type Asked,
@@ -80,11 +80,7 @@ export const CHALLENGE = sha(VERIFIER);
 /** The letter that each kind of sealed value starts with (gate/core.ts, the top). */
 export const LETTER = {
   shell: "s",
-  member: "m",
   "sign-in": "i",
-  mark: "d",
-  nonce: "n",
-  ticket: "t",
   code: "c",
   token: "a",
   refresh: "r",
@@ -156,13 +152,11 @@ export const personOf = (m: Setup): Identity => ({ ...ADA, p: m.idp == "access" 
 
 // ---------------------------------------------------------------- every situation
 
-const HOSTS = ["shell", "content", "accept", "custom", "other"] as const;
+const HOSTS = ["shell", "content", "custom", "other"] as const;
 const METHODS = ["GET", "HEAD", "POST", "OPTIONS", "other"] as const;
 const FROMS = ["none", "self", "site", "cross"] as const;
 const QUERIES: Partial<Record<Route, readonly Asked["query"][]>> = {
   "sign-in": ["good", "bad"],
-  vouch: ["good", "bad"],
-  accept: ["good", "other", "bad"],
   authorize: ["good", "bad"],
 };
 
@@ -170,7 +164,6 @@ const QUERIES: Partial<Record<Route, readonly Asked["query"][]>> = {
 export function* requests(m: Setup): Generator<Request> {
   // A page's request is a GET.
   // The shell cookie and Access's proof are the shell's host's: no other host gets them.
-  // The nonce's cookie is the documents' domain's.
   // The state cookie is read with the callback only.
   // A body comes with a POST to the two routes that read one.
   // The deny list has a person only where the request carries something of a person's.
@@ -185,52 +178,42 @@ export function* requests(m: Setup): Generator<Request> {
                   for (const access of host == "shell" && m.idp == "access"
                     ? (["none", "good", "agent", "bad"] as const)
                     : (["none"] as const))
-                    for (const member of [false, true])
-                      for (const nonce of host == "content" || host == "accept"
-                        ? (["none", "nonce", "mark"] as const)
-                        : (["none"] as const))
-                        for (const signin of host == "shell" && route == "callback"
-                          ? (["none", "good", "bad"] as const)
-                          : (["none"] as const))
-                          for (const query of route == "callback"
-                            ? signin == "good"
-                              ? (["good", "error", "mismatch", "none"] as const)
-                              : (["good", "error", "none"] as const)
-                            : (QUERIES[route] ?? (["none"] as const)))
-                            for (const form of method == "POST" && route == "token"
-                              ? (["none", "code", "refresh", "grant?", "type?"] as const)
-                              : method == "POST" && route == "register"
-                                ? (["none", "client", "client?"] as const)
-                                : (["none"] as const))
-                              for (const denied of bearer == "good" ||
-                              person ||
-                              access == "good" ||
-                              access == "agent" ||
-                              member ||
-                              (route == "accept" && (query == "good" || query == "other")) ||
-                              form == "code" ||
-                              form == "refresh"
-                                ? [false, true]
-                                : [false])
-                                yield {
-                                  ...m,
-                                  phase: "request",
-                                  host,
-                                  route,
-                                  method,
-                                  page,
-                                  framed,
-                                  from,
-                                  bearer,
-                                  person,
-                                  access,
-                                  denied,
-                                  member,
-                                  nonce,
-                                  signin,
-                                  query,
-                                  form,
-                                };
+                    for (const signin of host == "shell" && route == "callback" ? (["none", "good", "bad"] as const) : (["none"] as const))
+                      for (const query of route == "callback"
+                        ? signin == "good"
+                          ? (["good", "error", "mismatch", "none"] as const)
+                          : (["good", "error", "none"] as const)
+                        : (QUERIES[route] ?? (["none"] as const)))
+                        for (const form of method == "POST" && route == "token"
+                          ? (["none", "code", "refresh", "grant?", "type?"] as const)
+                          : method == "POST" && route == "register"
+                            ? (["none", "client", "client?"] as const)
+                            : (["none"] as const))
+                          for (const denied of bearer == "good" ||
+                          person ||
+                          access == "good" ||
+                          access == "agent" ||
+                          form == "code" ||
+                          form == "refresh"
+                            ? [false, true]
+                            : [false])
+                            yield {
+                              ...m,
+                              phase: "request",
+                              host,
+                              route,
+                              method,
+                              page,
+                              framed,
+                              from,
+                              bearer,
+                              person,
+                              access,
+                              denied,
+                              signin,
+                              query,
+                              form,
+                            };
 }
 
 export function* signedSituations(m: Setup): Generator<Signed> {
@@ -263,20 +246,10 @@ export function* situations(m: Setup): Generator<Situation> {
 // ---------------------------------------------------------------- a real request for a situation
 
 const pick = <T>(list: readonly T[], turn: number) => list[turn % list.length];
-const NONCE_VALUE = sealed("nonce", { r: "req-1" }, now + 120);
-const OTHER_NONCE = sealed("nonce", { r: "req-2" }, now + 120);
 export const STATE_VALUE = "s".repeat(32);
 export const DOC = (c: Config) => `abc12345-ada.${c.content}`;
 export const hostOf = (host: Asked["host"], c: Config) =>
-  host == "shell"
-    ? c.shell
-    : host == "content"
-      ? DOC(c)
-      : host == "accept"
-        ? `accept.${c.content}`
-        : host == "custom"
-          ? CUSTOM
-          : "other.example.org";
+  host == "shell" ? c.shell : host == "content" ? DOC(c) : host == "custom" ? CUSTOM : "other.example.org";
 export const grantOf = (m: Setup, more: object = {}) => ({
   p: personOf(m).p,
   sub: ADA.sub,
@@ -301,7 +274,7 @@ const noValue = (good: string, turn: number, other: string): string[] =>
       [],
       [good.replace(/\.(.)/, (_m, ch) => `.${ch == "A" ? "B" : "A"}`)],
       [other],
-      [sealed("member", {}, now + 60, "another-key-of-32-characters-or-so")],
+      [sealed("shell", {}, now + 60, "another-key-of-32-characters-or-so")],
       ["x"],
     ],
     turn
@@ -371,26 +344,9 @@ export function concrete(s: Request, nth = 0): { q: Req; c: Config; p: Port } {
             : pick([null, undefined], turn);
   else if (turn % 3 == 2) access = proof;
 
-  // The member cookie that this host reads; on the shell, the documents' own name is no member cookie (another site).
-  // (A member cookie that names nobody is none: the gate made such ones before it named the member.)
-  const mine = { p: who.p, sub: who.sub };
-  const member = sealed("member", mine, end);
-  const slot = s.host == "shell" ? SHELL_MEMBER(c) : MEMBER(c);
-  cookies[slot] = s.member
-    ? pick([[member], ["x", member], [sealed("member", {}, end), member]], turn)
-    : t(3) % 5 == 4
-      ? [sealed("member", {}, end)]
-      : noValue(member, t(3), sealed("member", mine, now - 1));
-  if (s.host == "shell" && s.site == "cross" && !s.member && turn % 2) cookies[MEMBER(c)] = [member];
-
-  if (s.nonce == "nonce") cookies[NONCE(c)] = pick([[NONCE_VALUE], ["x", NONCE_VALUE], [NONCE_VALUE, sealed("mark", {}, now - 1)]], turn);
-  if (s.nonce == "mark") cookies[NONCE(c)] = [sealed("mark", {}, now + 20)];
-
-  const doc = `https://${DOC(c)}/t/pass/`;
   if (s.route == "sign-in") {
     const names = typeof c.idp == "object" ? Object.keys(c.idp) : [];
     if (s.query == "good") Object.assign(query, names.length == 1 && turn % 2 ? {} : { idp: names[0] ?? "sso" }, { next: "/documents" });
-    // (Behind Access the provider's name counts for nothing: the address only sets a cookie and goes on.)
     else
       Object.assign(
         query,
@@ -406,49 +362,13 @@ export function concrete(s: Request, nth = 0): { q: Req; c: Config; p: Port } {
         [
           [sealed("sign-in", { s: STATE_VALUE, v: VERIFIER, x: "/", p: who.p, t: "" }, now - 1)],
           [state.slice(0, -2)],
-          [sealed("member", {}, end)],
+          [sealed("shell", {}, end)],
         ],
         turn
       );
     if (s.query != "none") query.state = s.query == "mismatch" ? "another" : STATE_VALUE;
     if (s.query == "good" || s.query == "mismatch" || s.query == "none") query.code = "good";
     if (s.query == "error") Object.assign(query, pick([{ error: "access_denied" }, {}, { error: "x", code: "good" }], turn));
-  }
-  if (s.route == "vouch")
-    Object.assign(
-      query,
-      s.query == "good"
-        ? { back: doc, n: sha(NONCE_VALUE) }
-        : pick(
-            [
-              { back: `https://accept.${c.content}/x`, n: sha(NONCE_VALUE) },
-              { back: "https://evil.example.org/", n: sha(NONCE_VALUE) },
-              { back: doc, n: "short" },
-              { n: sha(NONCE_VALUE) },
-              { back: doc },
-            ],
-            turn
-          )
-    );
-  if (s.route == "accept") {
-    const ticket = (n: string, e = now + 60, m = end, whose: object = mine) => sealed("ticket", { n: sha(n), m, ...whose }, e);
-    if (s.query == "good") Object.assign(query, { ticket: ticket(NONCE_VALUE), back: doc });
-    else if (s.query == "other") Object.assign(query, { ticket: ticket(OTHER_NONCE), back: doc });
-    else
-      Object.assign(
-        query,
-        pick(
-          [
-            { ticket: ticket(NONCE_VALUE, now - 1), back: doc },
-            { ticket: ticket(NONCE_VALUE, now + 60, now - 1), back: doc },
-            { ticket: ticket(NONCE_VALUE), back: `https://${c.shell}/` },
-            { ticket: ticket(NONCE_VALUE, now + 60, end, {}), back: doc },
-            { back: doc },
-            { ticket: sealed("member", {}, end), back: doc },
-          ],
-          turn
-        )
-      );
   }
   if (s.route == "authorize")
     Object.assign(
@@ -549,7 +469,7 @@ export function concreteSigned(s: Signed, nth = 0): { q: Req; c: Config; p: Port
   };
   const not: Req[] = [
     { ...good, method: "POST" },
-    { ...good, host: `accept.${c.content}` },
+    { ...good, host: DOC(c) },
     { ...good, path: "/documents" },
     { ...good, cookies: {} },
     { ...good, query: { state: "another", code: "good" } },
@@ -560,13 +480,11 @@ export function concreteSigned(s: Signed, nth = 0): { q: Req; c: Config; p: Port
   return { q: s.signing && s.idp == "oidc" ? good : pick(s.idp == "oidc" ? not : [good, ...not], nth), c, p: portOf(s.denied), id };
 }
 
-/** The caller of an answer. A person on another host than the shell is a document's: the member cookie names who, and no more. */
-export const callerOf = (who: After["who"], m: Setup, host: After["host"]): Caller => {
+/** The caller of an answer. */
+export const callerOf = (who: After["who"], m: Setup, _host?: After["host"]): Caller => {
   const person = personOf(m);
   return who == "person"
-    ? host == "shell"
-      ? { kind: "person", ...person, i: NOW, e: now + 3600 }
-      : { kind: "person", p: person.p, sub: person.sub }
+    ? { kind: "person", ...person, i: NOW, e: now + 3600 }
     : who == "agent"
       ? { kind: "agent", p: person.p, sub: person.sub, g: "g7" }
       : { kind: who };
@@ -607,11 +525,7 @@ const isPageOf = (q: Req) =>
   (/^(document|iframe|frame)$/.test(q.headers["sec-fetch-dest"] ?? "") ||
     q.headers["sec-fetch-mode"] == "navigate" ||
     (q.headers["sec-fetch-dest"] == "empty" && (q.headers.accept ?? "").includes("text/html")));
-const holds = (kind: Name, values: string[] | undefined, at: number) =>
-  (values ?? []).some((v) => {
-    const o = opened(v, at);
-    return o?.kind == kind && (kind != "member" || !!o.claims.sub);
-  });
+const holds = (kind: Name, values: string[] | undefined, at: number) => (values ?? []).some((v) => opened(v, at)?.kind == kind);
 export const routeOf = (path: string): Route =>
   ROUTE_NAMES.find((r) => ROUTES[r].includes(path)) ?? (path.startsWith("/_edge/") ? "edge" : "app");
 
@@ -619,18 +533,9 @@ export const routeOf = (path: string): Route =>
 export function readBack(q: Req, c: Config, was: Request): Request {
   const at = Math.floor(q.now / 1000);
   const host: Asked["host"] =
-    q.host == c.shell
-      ? "shell"
-      : q.host == `accept.${c.content}`
-        ? "accept"
-        : q.host.endsWith(`.${c.content}`)
-          ? "content"
-          : q.host == CUSTOM
-            ? "custom"
-            : "other";
+    q.host == c.shell ? "shell" : q.host.endsWith(`.${c.content}`) ? "content" : q.host == CUSTOM ? "custom" : "other";
   const route = routeOf(q.path);
   const bearerText = /^Bearer\s+(\S+)\s*$/i.exec(q.headers.authorization ?? "")?.[1];
-  const nonces = q.cookies[NONCE(c)] ?? [];
   const site = q.headers["sec-fetch-site"];
   let query: Asked["query"] = "none";
   const st = (q.cookies[STATE(c)] ?? []).map((v) => opened(v, at)).find((o) => o?.kind == "sign-in");
@@ -640,16 +545,6 @@ export function readBack(q: Req, c: Config, was: Request): Request {
   }
   if (route == "callback")
     query = !q.query.state ? "none" : st && st.claims.s !== q.query.state ? "mismatch" : q.query.code && !q.query.error ? "good" : "error";
-  const onDoc = (url: string | undefined) => {
-    const u = /^https:\/\/([a-z0-9.-]+)(\/[\x21-\x7e]*)?$/.exec(url ?? "");
-    return !!u && u[1].endsWith(`.${c.content}`) && u[1] != c.shell && u[1] != `accept.${c.content}`;
-  };
-  if (route == "vouch") query = onDoc(q.query.back) && /^[A-Za-z0-9_-]{43}$/.test(q.query.n ?? "") ? "good" : "bad";
-  if (route == "accept") {
-    const t = opened(q.query.ticket, at);
-    if (t?.kind != "ticket" || !t.claims.sub || !onDoc(q.query.back) || !((t.claims.m as number) > at)) query = "bad";
-    else query = t.claims.n == sha(NONCE_VALUE) ? "good" : "other";
-  }
   if (route == "authorize") {
     const a = q.query;
     const allowed =
@@ -690,8 +585,6 @@ export function readBack(q: Req, c: Config, was: Request): Request {
             ? "bad"
             : "none",
     denied: was.denied,
-    member: holds("member", q.cookies[host == "shell" ? SHELL_MEMBER(c) : MEMBER(c)], at),
-    nonce: !nonces.length ? "none" : holds("mark", nonces, at) ? "mark" : "nonce",
     signin: route != "callback" || host != "shell" ? "none" : st ? "good" : stCookies.length ? "bad" : "none",
     query,
     form: formOf(q, at, route),
@@ -736,10 +629,10 @@ function formOf(q: Req, at: number, route: Route): Asked["form"] {
 
 // ---------------------------------------------------------------- a real answer, in the shared words
 
-const COOKIE_ORDER: Cookie[] = ["shell", "member", "sign-in", "out", "nonce", "mark"];
-const SENT_ORDER: Sent[] = ["ticket", "code", "token", "refresh"];
+const COOKIE_ORDER: Cookie[] = ["shell", "sign-in", "out"];
+const SENT_ORDER: Sent[] = ["code", "token", "refresh"];
 const ordered = <T>(order: T[], list: Iterable<T>) => order.filter((x) => [...list].includes(x));
-/** Where a hand-off's page goes on to (gate/http.ts, hop). */
+/** Where a meta-refresh page goes on to (used by world.ts's browser model for lab tests). */
 export const hopOf = (html: string) =>
   (/^<!doctype html><meta http-equiv="refresh" content="0;url=([^"]*)">$/.exec(html)?.[1] ?? "").replace(/&amp;/g, "&");
 
@@ -753,22 +646,17 @@ export function cookieOf(line: string, c: Config, host: string, at: number, prob
   if (!attrs.includes("HttpOnly") || !attrs.includes("Secure") || !attrs.includes("Path=/"))
     problems.push(`${name}: not HttpOnly, Secure and Path=/`);
   const onShell = host == c.shell;
-  const near = `.${c.content}`.endsWith(`.${c.shell}`);
   let names: Cookie[];
-  if (name == NONCE(c))
-    names = ended ? ["nonce", "mark"] : opened(value, at)?.kind == "mark" ? ["mark"] : opened(value, at)?.kind == "nonce" ? ["nonce"] : [];
-  else if (name == SHELL(c)) names = ["shell"];
+  if (name == SHELL(c)) names = ["shell"];
   else if (name == STATE(c)) names = ["sign-in"];
   else if (name == OUT(c)) names = ["out"];
-  else if (name == MEMBER(c) || name == SHELL_MEMBER(c)) names = ["member"];
   else names = [];
   if (!names.length) problems.push(`${name}: no cookie of the gate's`);
   // (The mark of a sign-out names nobody and proves nothing: a plain "1".)
-  if (name == OUT(c) ? !ended && value != "1" : !ended && name != NONCE(c) && opened(value, at)?.kind != names[0])
+  if (name == OUT(c) ? !ended && value != "1" : !ended && opened(value, at)?.kind != names[0])
     problems.push(`${name}: its value does not open as "${names[0]}"`);
-  const want = name == NONCE(c) ? c.content : name == MEMBER(c) ? (near ? c.shell : !onShell ? c.content : undefined) : undefined;
-  if (domain != want) problems.push(`${name}: Domain=${domain}, not ${want}`);
-  if ((name == SHELL(c) || name == STATE(c) || name == OUT(c)) && !onShell) problems.push(`${name}: set off the shell`);
+  if (domain != undefined) problems.push(`${name}: Domain=${domain}, expected host-only`);
+  if (!onShell) problems.push(`${name}: set off the shell`);
   return names.map((n) => ({ name: n, ends: ended }));
 }
 
@@ -815,11 +703,7 @@ export function givesOf(
     else if (to.startsWith("/")) goes = u.pathname == SIGN_IN || u.pathname == c.chooser ? "sign-in" : to == "/" ? "home" : "return";
     else if (u.host == c.shell && u.pathname == SIGN_IN) goes = "sign-in";
     else if (idp && to.startsWith(`${idp}?`)) goes = "idp";
-    else if (u.host == c.shell && u.pathname == "/_edge/vouch") goes = "vouch";
-    else if (u.host == `accept.${c.content}` && u.pathname == "/_edge/accept") goes = "accept";
-    else if (u.host.endsWith(`.${c.content}`)) goes = "back";
     else goes = "client";
-    if (goes != "accept" && sends.includes("ticket")) problems.push("a ticket in an address that is not the accept host's");
     if (u.searchParams.get("error") == "access_denied") says = "access_denied";
   }
   if (r.headers[TOKEN]) found(r.headers[TOKEN]);

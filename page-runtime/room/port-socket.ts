@@ -1,20 +1,7 @@
-// Adapts the viewer shell's MessagePort (parent_fetch_frames relay) to the minimal WebSocket surface Collab expects,
-// and bridges comment list/resolve/reopen ops to the shell over postMessage without an edit key in the document frame.
+// Adapts the viewer shell's MessagePort (relay) to the minimal WebSocket surface Collab expects,
+// and bridges comment list/resolve/reopen ops to the shell over postMessage without any edit key in the document frame.
 
 import { PING, PONG } from "../../contracts/room/socket";
-import type { EditMode } from "../../contracts/page/mode";
-
-type ActiveEdit = Exclude<EditMode, { mode: "view" }>;
-
-/** Fetches GET /api/start for keyed mode, or resolves null in parent-fetch relay mode (where sync comes over the port). */
-export function startRoomFetch(m: ActiveEdit): Promise<ArrayBuffer | null> {
-  if (m.relay) return Promise.resolve(null);
-  const here = location.origin + new URL(m.doc).pathname;
-  return fetch(`${here}/api/start?${new URLSearchParams({ key: m.key })}`).then(
-    (r) => (r.ok ? r.arrayBuffer() : null),
-    () => null
-  );
-}
 
 const COMMENT_TIMEOUT_MS = 15_000;
 

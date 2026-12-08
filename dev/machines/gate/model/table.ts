@@ -28,10 +28,13 @@ export const REQUIREMENTS = {
   R6: ["A page with no proof goes to where it can get one, and back. Anything else gets a 401.", "RFC 9110 15.5.2; AGENTS.md rule 4"],
   R7: ["Sign-in is the code flow with PKCE, and a state that only the browser that started it holds.", "RFC 6749, RFC 7636, RFC 9700 2.1"],
   R8: ["Every flow ends. A failure ends on a page that says what to do, never in a loop.", "liveness; AGENTS.md rule 4"],
-  R9: ["A document is not trusted: its host gets no person's proof, and its script can do nothing as the viewer.", "threat model"],
+  R9: [
+    "A document is not trusted: its host gets no person's proof, holds no credentials, and its script can do nothing as the viewer.",
+    "threat model",
+  ],
   R10: [
-    "The hand-off gives the documents' cookie to a member's browser only. A ticket is short, for one browser, for one use.",
-    "security; RFC 9700 4.5",
+    "A document's host serves only the public parent-fetch loader and service worker, as nobody, with zero frame cookies or passes.",
+    "security; parent-fetch frames",
   ],
   R11: [
     "An agent's app gets a token only when a person approves it in a browser. An agent never makes a token.",
@@ -69,7 +72,7 @@ function share(shared: Pick<Rule, "for" | "at" | "on">, rows: readonly Rule[]): 
 }
 
 /** The gate's own paths (/_edge/...). */
-const OWN = ["sign-in", "callback", "vouch", "accept", "sign-out", "edge"] as const;
+const OWN = ["sign-in", "callback", "edge"] as const;
 /** Every other path. */
 const REST = ["health", "metadata", "register", "token", "authorize", "device", "device-page", "public", "signed-out", "app"] as const;
 /** Erga's paths where a caller must show who it is (the gate's own sign-in). */
@@ -91,14 +94,6 @@ const FIRST = [
     on: { route: OWN, method: NOT_GET },
     do: { status: 404 },
     intent: "The gate's own addresses answer GET only. Each of them sets a cookie or sends the browser on, which no other method needs.",
-    req: ["R15"],
-    sure: "sure",
-  },
-  {
-    id: "accept.method",
-    on: { host: "accept", method: NOT_GET },
-    do: { status: 404 },
-    intent: "The same, for the accept host: it has only the gate's own addresses.",
     req: ["R15"],
     sure: "sure",
   },
@@ -135,9 +130,9 @@ const APP = share({ for: { idp: "oidc" }, on: { host: "shell", route: GUARDED } 
   {
     id: "person.removed",
     at: { bearer: "none", person: true, denied: true },
-    to: { ends: ["shell", "member"] },
+    to: { ends: ["shell"] },
     do: { status: 401 },
-    intent: "A signed-in person whom an admin removed: refuse, and end the browser's cookies, so that nothing of the sign-in is left.",
+    intent: "A signed-in person whom an admin removed: refuse, and end the shell cookie, so that nothing of the sign-in is left.",
     req: ["R4"],
     sure: "sure",
   },
@@ -221,17 +216,6 @@ const APP = share({ for: { idp: "oidc" }, on: { host: "shell", route: GUARDED } 
     sure: "sure",
   },
   {
-    id: "shell.member",
-    at: { person: true, member: false },
-    on: { page: true },
-    to: { sets: ["member"] },
-    do: { forward: "person" },
-    intent:
-      "A signed-in person's page came without a member cookie (the browser lost it): on as the person, and set the member cookie again, so that documents open.",
-    req: ["R10"],
-    sure: "sure",
-  },
-  {
     id: "shell.person",
     at: { person: true },
     do: { forward: "person" },
@@ -280,9 +264,8 @@ const ACCESS = share({ for: { idp: "access" }, on: { host: "shell", route: REST 
   {
     id: "access.removed",
     at: { access: "good", denied: true },
-    to: { ends: ["member"] },
     do: { status: 401 },
-    intent: "Access's proof for a person whom an admin removed from Erga: refuse, and end the member cookie.",
+    intent: "Access's proof for a person whom an admin removed from Erga: refuse.",
     req: ["R4", "R12"],
     sure: "sure",
   },
@@ -321,17 +304,6 @@ const ACCESS = share({ for: { idp: "access" }, on: { host: "shell", route: REST 
     sure: "sure",
   },
   {
-    id: "access.member",
-    at: { access: "good", member: false },
-    on: { page: true },
-    to: { sets: ["member"] },
-    do: { forward: "person" },
-    intent:
-      "A person's first page behind Access: on as the person, and set the member cookie (there is no callback of the gate's to set it).",
-    req: ["R10", "R12"],
-    sure: "sure",
-  },
-  {
     id: "access.person",
     at: { access: "good" },
     do: { forward: "person" },
@@ -357,40 +329,8 @@ const ACCESS = share({ for: { idp: "access" }, on: { host: "shell", route: REST 
   },
 ]);
 
-// ---- 3, still. Behind Access, the sign-in's address: where a tab on its way to a document comes with no member cookie
-// (vouch.sign-in, doc.near.sign-in). Access signs the person in before the request; the gate only sets the cookie.
-const ACCESS_IN = share({ for: { idp: "access" }, on: { host: "shell", route: "sign-in" } }, [
-  {
-    id: "sign-in.access.removed",
-    at: { access: "good", denied: true },
-    to: { ends: ["member"] },
-    do: { status: 401 },
-    intent: "Access's proof for a person whom an admin removed from Erga: refuse, and end the member cookie.",
-    req: ["R4", "R12"],
-    sure: "sure",
-  },
-  {
-    id: "sign-in.access",
-    at: { access: "good" },
-    on: { framed: false },
-    to: { sets: ["member"] },
-    do: { status: 302, goes: "return" },
-    intent:
-      "Behind Access, a person's tab at the sign-in's address: Access signed them in, so set the member cookie and go where they were going (a document's address, or a path of the site).",
-    req: ["R6", "R10", "R12"],
-    sure: "likely",
-  },
-  {
-    id: "sign-in.access.none",
-    do: { status: 401 },
-    intent: "No proof of a person from Access, or a frame: refuse. The address starts no sign-in.",
-    req: ["R1", "R12"],
-    sure: "sure",
-  },
-]);
-
 // ---- 4. Signing in, where the gate does it. In order: sign-in.start, the provider's own pages, callback.exchange,
-// then SIGNED sets the cookies.
+// then SIGNED sets the shell cookie.
 const SIGN_IN = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
   {
     id: "sign-in.framed",
@@ -454,9 +394,9 @@ const SIGN_IN = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
     id: "callback.late.removed",
     at: { person: true, denied: true },
     on: { route: "callback" },
-    to: { ends: ["shell", "member"] },
+    to: { ends: ["shell"] },
     do: { status: 401 },
-    intent: "A callback that proves no sign-in, in a removed person's browser: refuse and end its cookies.",
+    intent: "A callback that proves no sign-in, in a removed person's browser: refuse and end its shell cookie.",
     req: ["R4"],
     sure: "sure",
   },
@@ -481,190 +421,18 @@ const SIGN_IN = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
   },
 ]);
 
-// ---- 5. Opening a document. Each document has a host of its own under the documents' domain.
-//
-// The hand-off: with documents on another site, a signed-in browser has no cookie there. Three steps give it one, at
-// three hosts. 1 (doc.vouch): the document's host gives the browser a nonce. 2 (vouch.ticket): the shell, which knows
-// the browser, makes a ticket for that nonce. 3 (accept.member): the accept host trades the ticket for the member
-// cookie. Then the document opens (doc.member).
+// ---- 5. Opening a document. Each document has a host of its own under the documents' domain, which holds zero
+// credentials and serves only the public parent-fetch loader and service worker.
 const DOCUMENT = [
-  ...share({ on: { host: "content", route: REST } }, [
-    {
-      id: "doc.open",
-      for: { open: true },
-      do: { forward: "none" },
-      intent:
-        "Anyone may come in: on as nobody, with a member cookie or without. Erga's own pass for the document decides what the page may load, so the gate reads no cookie here.",
-      req: ["R2"],
-      sure: "sure",
-    },
-    {
-      id: "doc.removed.far",
-      for: { site: "cross" },
-      at: { member: true, denied: true },
-      to: { ends: ["member", "nonce", "mark"] },
-      do: { status: 401 },
-      intent:
-        "A member cookie of a person whom an admin removed, documents on another site: refuse, and end it, with the hand-off's mark. The cookie says whose it is.",
-      req: ["R4"],
-      sure: "sure",
-    },
-    {
-      id: "doc.removed",
-      at: { member: true, denied: true },
-      to: { ends: ["member"] },
-      do: { status: 401 },
-      intent: "The same on the shell's site, where the one member cookie is the shell's: refuse, and end it.",
-      req: ["R4"],
-      sure: "sure",
-    },
-    {
-      id: "doc.member",
-      at: { member: true },
-      do: { forward: "person" },
-      intent:
-        "A browser with a member cookie opens a document: on to Erga as the person whom the cookie names. It proves no sign-in, so Erga makes no session of it; Erga hears who, and refuses a removed person itself where the gate has no deny list (a gate in front).",
-      req: ["R9", "R10"],
-      sure: "sure",
-    },
-    {
-      id: "doc.near.sign-in",
-      for: { site: "same" },
-      on: { page: true, framed: false },
-      do: { status: 302, goes: "sign-in" },
-      intent:
-        "Members only, documents on the shell's site, a tab opens a document's link with no member cookie: to the shell's sign-in, then back to the document.",
-      req: ["R6", "R8"],
-      sure: "judgment",
-    },
-    {
-      id: "doc.near",
-      for: { site: "same" },
-      do: { status: 401 },
-      intent:
-        "Members only, documents on the shell's site, and not a tab's page: a sign-in already sets the member cookie for documents, so this browser is not signed in. Refuse.",
-      req: ["R1"],
-      sure: "sure",
-    },
-    {
-      id: "doc.script",
-      on: { page: false },
-      do: { status: 401 },
-      intent: "Members only, documents on another site: a script's or an image's request can't follow the hand-off's pages. Refuse.",
-      req: ["R1"],
-      sure: "sure",
-    },
-    {
-      id: "doc.dropped",
-      at: { nonce: "mark" },
-      do: { status: 401, says: "unsupported" },
-      intent:
-        "This browser ended the hand-off seconds ago (it holds the mark) and has no member cookie: it dropped the cookie. Say that the browser is not supported. Starting again would loop.",
-      req: ["R8"],
-      sure: "sure",
-    },
-    {
-      id: "doc.vouch",
-      to: { sets: ["nonce"] },
-      do: { status: 200, goes: "vouch" },
-      intent:
-        "Hand-off step 1: a page with no member cookie. Give the browser a random nonce and send it to the shell to be vouched for. The answer holds nothing of the document.",
-      req: ["R10"],
-      sure: "sure",
-    },
-  ]),
-  ...share({ for: { site: "cross" }, on: { host: "shell", route: "vouch" } }, [
-    {
-      id: "vouch.removed",
-      at: { member: true, denied: true },
-      to: { ends: ["member"] },
-      do: { status: 401 },
-      intent: "The shell's member cookie of a person whom an admin removed: no ticket, and the cookie ends.",
-      req: ["R4"],
-      sure: "sure",
-    },
-    {
-      id: "vouch.ticket",
-      at: { member: true },
-      on: { query: "good" },
-      to: { sends: ["ticket"] },
-      do: { status: 200, goes: "accept" },
-      intent:
-        "Hand-off step 2: a member's browser asks the shell to vouch for it. A 60-second ticket for that browser's nonce, and the browser goes to the accept host with it.",
-      req: ["R10"],
-      sure: "sure",
-    },
-    {
-      id: "vouch.bad",
-      at: { member: true },
-      do: { status: 400 },
-      intent:
-        "A vouch whose return address is not a document's, or whose nonce is not a hash: refuse, so that a ticket never goes elsewhere.",
-      req: ["R10"],
-      sure: "sure",
-    },
-    {
-      id: "vouch.sign-in",
-      on: { page: true, framed: false },
-      do: { status: 302, goes: "sign-in" },
-      intent:
-        "Hand-off step 2 in a tab that is not signed in (a document's link, opened cold): sign in first, then back here. Behind Access: to a page of the shell, where Access signs in and the gate sets the member cookie.",
-      req: ["R6", "R8"],
-      sure: "likely",
-    },
-    {
-      id: "vouch.none",
-      do: { status: 401 },
-      intent: "Not signed in, and it can't be sent to sign in (a script's request, or a frame): refuse.",
-      req: ["R1"],
-      sure: "sure",
-    },
-  ]),
-  ...share({ for: { site: "cross" }, on: { host: "accept", route: "accept" } }, [
-    {
-      id: "accept.bad",
-      on: { query: "bad" },
-      do: { status: 400 },
-      intent: "Hand-off step 3 with a ticket that is forged or ended, or a return address that is not a document's: refuse.",
-      req: ["R3", "R10"],
-      sure: "sure",
-    },
-    {
-      id: "accept.removed",
-      at: { denied: true },
-      do: { status: 400 },
-      intent: "A ticket of a person whom an admin removed in the last minute: refuse.",
-      req: ["R4"],
-      sure: "likely",
-    },
-    {
-      id: "accept.unsupported",
-      at: { nonce: "none" },
-      do: { status: 400, says: "unsupported" },
-      intent:
-        "A real ticket, and the browser sent no nonce: it keeps no cookie that a frame of another site sets. Show the page that says this browser is not supported.",
-      req: ["R8"],
-      sure: "sure",
-    },
-    {
-      id: "accept.member",
-      at: { nonce: "nonce" },
-      on: { query: "good" },
-      to: { sets: ["member", "mark"] },
-      do: { status: 200, goes: "back" },
-      intent:
-        "Hand-off step 3: the ticket is for this browser's nonce, so this is the browser that the shell vouched for. Give it the member cookie and send it back to the document. The mark (20 seconds) takes the nonce's place: the ticket opens nothing again.",
-      req: ["R10"],
-      sure: "sure",
-    },
-    {
-      id: "accept.other",
-      do: { status: 400 },
-      intent: "A real ticket for another browser's nonce (stolen, or used before): refuse.",
-      req: ["R10"],
-      sure: "sure",
-    },
-  ]),
+  {
+    id: "doc.content",
+    on: { host: "content", route: REST },
+    do: { forward: "none" },
+    intent:
+      "A document's host serves only the public parent-fetch loader and service worker, with zero credentials: on to Erga as nobody in every deployment.",
+    req: ["R9", "R10"],
+    sure: "sure",
+  },
 ] satisfies readonly Rule[];
 
 // ---- 6. An agent's app gets a token (the gate's OAuth server: not behind Access). Open to everyone but the approval:
@@ -774,48 +542,7 @@ const AGENT = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
   },
 ]);
 
-// ---- 7. Signing out. The shell's cookies end with Erga's answer (after.out). With documents on another site, their
-// cookies are there, and a hidden frame at the accept host ends them.
-const SIGN_OUT = share({ for: { site: "cross" }, on: { host: "accept", route: "sign-out" } }, [
-  {
-    id: "sign-out.frame",
-    for: { open: true },
-    to: { ends: ["member", "nonce", "mark"] },
-    do: { status: 200 },
-    intent: "Where anyone may come in, the frame needs no proof: ending cookies gives nothing away.",
-    req: ["R13"],
-    sure: "sure",
-  },
-  {
-    id: "sign-out.tab",
-    on: { page: true, framed: false },
-    to: { ends: ["member", "nonce", "mark"] },
-    do: { status: 302, goes: "ended" },
-    intent:
-      "Members only, a tab (a sign-out's step after the frame): end the cookies that a document's own tab keeps under the documents' site, which no frame of the app's reaches, and go on to the page where a sign-out ends. Anyone may: it only takes access away.",
-    req: ["R13"],
-    sure: "likely",
-  },
-  {
-    id: "sign-out.member",
-    at: { member: true },
-    to: { ends: ["member", "nonce", "mark"] },
-    do: { status: 200 },
-    intent:
-      "Members only: a browser that holds the member cookie ends it. A document's script may ask this too: it only takes access away, and the next frame's hand-off gives it again.",
-    req: ["R13"],
-    sure: "likely",
-  },
-  {
-    id: "sign-out.none",
-    do: { status: 401 },
-    intent: "The sign-out frame with no member cookie: there is nothing to end, and a stranger learns nothing.",
-    req: ["R13"],
-    sure: "sure",
-  },
-]);
-
-// ---- 8. Other hosts. A custom domain, and any host name that is not Erga's.
+// ---- 7. Other hosts. A custom domain, and any host name that is not Erga's.
 const ELSEWHERE = share({ on: { route: REST } }, [
   {
     id: "custom",
@@ -836,28 +563,20 @@ const ELSEWHERE = share({ on: { route: REST } }, [
   },
 ]);
 
-// ---- 9. What is left: an address of the gate's own that is not there.
+// ---- 8. What is left: an address of the gate's own that is not there.
 const LAST = [
-  {
-    id: "accept.none",
-    on: { host: "accept" },
-    do: { status: 404 },
-    intent: "The accept host has nothing else. It serves no document, so no document's script can read a ticket from its address.",
-    req: ["R9", "R10"],
-    sure: "sure",
-  },
   {
     id: "edge.none",
     on: { route: OWN },
     do: { status: 404 },
     intent:
-      "No other address of the gate's own exists in this deployment (behind Access there is no sign-in of the gate's; with documents on the shell's site there is no hand-off). It never goes on to Erga.",
+      "No other address of the gate's own exists in this deployment (behind Access there is no sign-in of the gate's). It never goes on to Erga.",
     req: ["R5"],
     sure: "sure",
   },
 ] as const satisfies readonly Rule[];
 
-export const GROUPS = { FIRST, APP, ACCESS: [...ACCESS, ...ACCESS_IN], SIGN_IN, DOCUMENT, AGENT, SIGN_OUT, ELSEWHERE, LAST };
+export const GROUPS = { FIRST, APP, ACCESS, SIGN_IN, DOCUMENT, AGENT, ELSEWHERE, LAST };
 export const GROUP_TITLES: Record<keyof typeof GROUPS, string> = {
   FIRST: "Before anything else",
   APP: "Erga's app, where the gate signs people in",
@@ -865,22 +584,10 @@ export const GROUP_TITLES: Record<keyof typeof GROUPS, string> = {
   SIGN_IN: "Signing in",
   DOCUMENT: "Opening a document",
   AGENT: "An agent's app gets a token",
-  SIGN_OUT: "Signing out",
   ELSEWHERE: "Other hosts",
   LAST: "What is left",
 };
-export const GATE: readonly Rule[] = [
-  ...FIRST,
-  ...APP,
-  ...ACCESS,
-  ...ACCESS_IN,
-  ...SIGN_IN,
-  ...DOCUMENT,
-  ...AGENT,
-  ...SIGN_OUT,
-  ...ELSEWHERE,
-  ...LAST,
-];
+export const GATE: readonly Rule[] = [...FIRST, ...APP, ...ACCESS, ...SIGN_IN, ...DOCUMENT, ...AGENT, ...ELSEWHERE, ...LAST];
 
 // ---------------------------------------------------------------- signedIn(): the sign-in's end
 
@@ -905,10 +612,10 @@ export const SIGNED: readonly Rule<SignedState, SignedEvent>[] = [
     for: { idp: "oidc" },
     at: { signing: true },
     on: { identity: "good" },
-    to: { sets: ["shell", "member"], ends: ["sign-in", "out"] },
+    to: { sets: ["shell"], ends: ["sign-in", "out"] },
     do: { status: 302, goes: "return" },
     intent:
-      "The platform traded the code, on the request that proved this browser started the sign-in: set the shell cookie (who they are) and the member cookie, end the state, and go where they were going.",
+      "The platform traded the code, on the request that proved this browser started the sign-in: set the shell cookie (who they are), end the state, and go where they were going.",
     req: ["R7"],
     sure: "sure",
   },
@@ -964,17 +671,16 @@ export const AFTER: readonly Rule<AfterState, AfterEvent>[] = [
     id: "after.out.access",
     for: { idp: "access" },
     on: { ask: "out" },
-    to: { ends: ["shell", "member", "sign-in"] },
-    intent: "Sign-out behind Access: the gate's cookies end. Anyone may ask: it only takes access away.",
+    intent: "Sign-out behind Access: the gate has no cookies of its own; Access's own sign-out ends Access's cookie.",
     req: ["R13"],
     sure: "likely",
   },
   {
     id: "after.out",
     on: { ask: "out" },
-    to: { sets: ["out"], ends: ["shell", "member", "sign-in"] },
+    to: { sets: ["out"], ends: ["shell", "sign-in"] },
     intent:
-      "Sign-out: the shell's cookies end, a sign-in that was under way too, and the browser keeps a mark that it signed out (it names nobody): the next sign-in asks the provider which account. Anyone may ask: it only takes access away.",
+      "Sign-out: the shell cookie ends, a sign-in that was under way too, and the browser keeps a mark that it signed out (it names nobody): the next sign-in asks the provider which account. Anyone may ask: it only takes access away.",
     req: ["R13"],
     sure: "likely",
   },

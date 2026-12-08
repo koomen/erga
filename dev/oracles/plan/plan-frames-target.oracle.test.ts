@@ -5,7 +5,6 @@
 
 import { Arbitrary, Schema } from "effect";
 import { CALLBACK, gate, seal, signedIn } from "../../../gate/core.ts";
-import { pagesToken } from "../../../server/documents/pages-origin.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
   APP_HOST,
@@ -16,7 +15,6 @@ import {
   PLAN_NOW_MS,
   PLAN_NOW_S,
   PLAN_PHASE_LABEL,
-  PLAN_SECRET,
   planGateConfig,
   planPort,
   planReq,
@@ -264,10 +262,8 @@ defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
         );
         const sw200ZeroCookies = swRes.status === 200 && swRes.headers.getSetCookie().length === 0;
 
-        // 3. Direct non-navigation file request on pages origin MUST be 403 even with a signed pass
-        const bootPass = await pagesToken(PLAN_SECRET, "ada", "docpf001", `https://${APP_HOST}`, "/ada/doc-a", Date.now(), {
-          login: "ada",
-        });
+        // 3. Direct non-navigation file request on pages origin MUST be 403 even with a pass query param
+        const bootPass = "legacy-pass-token";
         const directRes = await h.callApp(
           new Request(`https://docpf001-ada.${PAGES_DOMAIN}/ada/doc-a/style.css?erga-pass=${encodeURIComponent(bootPass)}`, {
             headers: { "sec-fetch-mode": "no-cors", "sec-fetch-dest": "style", "sec-fetch-site": "same-origin" },
@@ -549,8 +545,7 @@ type ZeroCredConfig = typeof ZeroCredConfigSchema.Type;
 
 defineOracle<ZeroCredConfig, ZeroCredConfig, typeof SPEC_ZERO_FRAME_CREDS>({
   id: "plan.phase3.frames.zero-frame-credentials",
-  owns: ["gate/core.ts", "server/documents/view.ts", "server/documents/routes.ts", "server/documents/edit-key.ts"],
-  expectFailureOn: ["real"],
+  owns: ["gate/core.ts", "server/documents/view.ts", "server/documents/routes.ts", "server/documents/pages-origin.ts"],
   law: {
     id: "PLAN.PHASE3.FRAMES_ZERO_CREDENTIALS",
     statement:

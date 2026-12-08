@@ -7,8 +7,6 @@ import type { Answer, Caller, Config, Port, Req } from "./core.ts";
 // Optional compile-time flags injected only by gate/build.ts for CloudFront Functions (always undefined elsewhere).
 declare const GATE_ACCESS: boolean | undefined;
 declare const GATE_HTTPS: boolean | undefined;
-declare const GATE_OPEN: boolean | undefined;
-declare const GATE_SAME_SITE: boolean | undefined;
 declare const GATE_NO_TAG: boolean | undefined;
 
 export const same = (a: string, b: string) => {
@@ -86,10 +84,6 @@ export async function gone(p: Port, who: { p: string; sub: string }) {
 // ---------------------------------------------------------------- names, cookies, addresses
 
 export const scheme = (c: Pick<Config, "https">) => ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "https://" : "http://");
-/** The host that takes the ticket: it has no documents. */
-export const acceptHost = (c: Config) => `accept.${c.content}`;
-/** Content under the shell's own host: one member cookie for both, and no hand-off. */
-export const sameSite = (c: Config) => (typeof GATE_SAME_SITE == "undefined" ? `.${c.content}`.endsWith(`.${c.shell}`) : GATE_SAME_SITE);
 export const isContent = (host: string, c: Config) =>
   host != c.shell &&
   host.endsWith(`.${c.content}`) &&
@@ -103,36 +97,21 @@ export const SHELL = (c: Config) => host(c, "erga");
 export const STATE = (c: Config) => host(c, "signin");
 /** This browser signed out: the next sign-in asks the provider which account (`signIn`). It names nobody. */
 export const OUT = (c: Config) => host(c, "out");
-/** The member cookie's name on the shell: the content domain's own (same site), or the copy only the vouch reads. */
-export const SHELL_MEMBER = (c: Config) =>
-  (typeof GATE_SAME_SITE == "undefined" ? sameSite(c) : GATE_SAME_SITE) ? MEMBER(c) : host(c, "vouch");
-export const MEMBER = (c: Config) => `member${(typeof GATE_NO_TAG == "undefined" ? false : GATE_NO_TAG) ? "" : c.tag || ""}`;
-export const NONCE = (c: Config) => `nonce${(typeof GATE_NO_TAG == "undefined" ? false : GATE_NO_TAG) ? "" : c.tag || ""}`;
 /** Every cookie of the gate's, and behind Access, Access's: a mount drops them from what goes on to Erga. */
 export const GATE_COOKIES = (c: Config) => {
-  const out = [SHELL(c), STATE(c), OUT(c), host(c, "vouch"), MEMBER(c), NONCE(c)];
+  const out = [SHELL(c), STATE(c), OUT(c)];
   if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS)
     return out.concat(["CF_Authorization", "CF_AppSession", "CF_Binding"]);
   return out;
 };
 
-/**
- * A Set-Cookie. `site`: "Lax", or "None" (a frame's request from another site's page sends it). Max-Age 0 clears it.
- * Trap: a "None" cookie is always Partitioned (CHIPS): the browser keeps it under the site of the tab that it was set
- * in, and sends it only to frames in a tab of that site. Without that, a frame in any other site's page sends it too.
- */
-export function cookie(c: Config, name: string, value: string, age: number, site: "Lax" | "None", domain?: string): string {
-  // Without HTTPS (this machine) a browser refuses SameSite=None: Lax there, where every host is one site.
-  // When sameSite is true at build time, no cookie is ever set with SameSite=None.
-  const base =
+/** A host-locked HttpOnly SameSite=Lax Set-Cookie. Max-Age 0 clears it. */
+export function cookie(c: Config, name: string, value: string, age: number): string {
+  return (
     `${name}=${value}; Path=/; Max-Age=${Math.max(0, Math.floor(age))}; HttpOnly` +
-    (domain ? `; Domain=${domain.replace(/:\d+$/, "")}` : "") +
-    ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "; Secure" : "");
-  if (typeof GATE_SAME_SITE == "undefined" ? false : GATE_SAME_SITE) return `${base}; SameSite=Lax`;
-  else {
-    const frame = site == "None" && (typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS);
-    return base + `; SameSite=${frame ? "None" : "Lax"}` + (frame ? "; Partitioned" : "");
-  }
+    ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "; Secure" : "") +
+    "; SameSite=Lax"
+  );
 }
 
 export const withQuery = (path: string, o: Record<string, string>) => {
@@ -168,16 +147,6 @@ export const formOf = (ok: boolean, body: string) => (ok && body.length <= 8192 
 export const local = (next: string | undefined) =>
   next && next.length <= 1400 && /^\/(?![/\\]|_edge\/)[\x21-\x7e]*$/.test(next) && !next.includes("\\") ? next : "/";
 
-/** Whether `url` is an address on a document's host (never the accept host, never another site). */
-export function onContent(url: string | undefined, c: Config): url is string {
-  const m = /^(https?:\/\/)([a-z0-9.-]+(?::\d+)?)(\/[\x21-\x7e]*)?$/.exec(url || "");
-  return !!m && url!.length <= 1400 && m[1] == scheme(c) && isContent(m[2], c) && m[2] != acceptHost(c) && !url!.includes("\\");
-}
-
-/** Where a sign-in goes next: a path of this site (`local`), or, where only members come in, a document's address. */
-export const nextOf = (next: string | undefined, c: Config) =>
-  !(typeof GATE_OPEN == "undefined" ? c.open : GATE_OPEN) && onContent(next, c) ? next : local(next);
-
 export const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
 
 export const respond = (status: number, body?: string, headers?: Record<string, string>, cookies?: string[]): Answer => ({
@@ -190,33 +159,6 @@ export const respond = (status: number, body?: string, headers?: Record<string, 
 
 export const to = (location: string, cookies?: string[]) => respond(302, "", { location }, cookies);
 
-/** What a page of the gate's own says of its frame: only the shell's pages may hold it (never another site's). */
-const framedBy = (c: Config) => `default-src 'none'; frame-ancestors ${scheme(c)}${c.shell}`;
-
-/** A page that goes on to `url` by itself: a hand-off's step (see core.ts). It runs no script and loads nothing. */
-export const hop = (c: Config, url: string, cookies?: string[]) =>
-  respond(
-    200,
-    `<!doctype html><meta http-equiv="refresh" content="0;url=${url.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}">`,
-    { "content-type": "text/html; charset=utf-8", "content-security-policy": framedBy(c) },
-    cookies
-  );
-
-/**
- * The page for a browser that can't end the hand-off (see core.ts): it kept no cookie that the frame set. Fixed text:
- * it runs no script and loads nothing.
- */
-export const unsupported = (c: Config, status: number) =>
-  respond(
-    status,
-    `<!doctype html><meta name="viewport" content="width=device-width"><title>Erga</title>` +
-      `<style>body{font:1em/1.5 system-ui;max-width:34em;margin:12vh auto;padding:0 1em}</style>` +
-      `<h3>This browser can't open documents on this server</h3>` +
-      `<p>Use Chrome or Edge 114 or later, Firefox 103 or later, Safari 26.2 or later on macOS 26.2 or later, or any browser on an iPhone or iPad with iOS or iPadOS 26.2 or later.</p>` +
-      `<p>If your browser is one of these, it blocks cookies. Allow cookies for this site, then open the document again.</p>`,
-    { "content-type": "text/html; charset=utf-8", "content-security-policy": `${framedBy(c)}; style-src 'unsafe-inline'` }
-  );
-
 export const json = (status: number, body: unknown, headers?: Record<string, string>) =>
   respond(
     status,
@@ -224,11 +166,10 @@ export const json = (status: number, body: unknown, headers?: Record<string, str
     Object.assign({ "content-type": "application/json", "access-control-allow-origin": "*" }, headers || {})
   );
 
-export const forward = (caller: Caller, m?: boolean): Answer => ({
+export const forward = (caller: Caller): Answer => ({
   do: "forward",
   caller,
   cookies: [],
-  m: m || undefined,
 });
 
 export const NOBODY: { kind: "none" } = { kind: "none" };

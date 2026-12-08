@@ -32,7 +32,6 @@ import {
   SIGN_IN,
   SIGN_IN_DAYS,
   SIGN_IN_DAYS_MAX,
-  SIGN_OUT,
   SIGNED_OUT_AT,
   type Config as GateConfig,
   type Port as GatePort,
@@ -75,8 +74,6 @@ const ROUTE_FILES = [
 export const GATE_OPEN_PATHS: readonly string[] = [
   SIGN_IN,
   CALLBACK,
-  "/_edge/vouch",
-  "/_edge/accept",
   RESOURCE,
   SERVER,
   ...PATTERNS.forms,
@@ -89,10 +86,7 @@ export const GATE_OPEN_PATHS: readonly string[] = [
 export const GATE_ALL_ROUTES: readonly { method: string; path: string }[] = [
   { method: "GET", path: SIGN_IN },
   { method: "GET", path: CALLBACK },
-  { method: "GET", path: SIGN_OUT },
   { method: "GET", path: SIGNED_OUT_AT },
-  { method: "GET", path: "/_edge/vouch" },
-  { method: "GET", path: "/_edge/accept" },
   { method: "GET", path: RESOURCE },
   { method: "GET", path: SERVER },
   { method: "POST", path: "/oauth/token" },
@@ -273,7 +267,6 @@ async function runGateOracle(hop: HopStep, combo: Readonly<Record<string, string
   if (hop.secFetchDest) headers["sec-fetch-dest"] = hop.secFetchDest;
 
   const mode = combo.mode ?? "sso";
-  const same = combo.site == "same";
   const host = hop.host == "accept" ? `accept.${cfg.content}` : hop.host == "content" ? `doc1.${cfg.content}` : cfg.shell;
 
   let accessIdentity: GateReq["access"] = null;
@@ -286,12 +279,6 @@ async function runGateOracle(hop: HopStep, combo: Readonly<Record<string, string
         await seal(GATE_PORT, EDGE_KEY, "s", { p: "google", sub: "ada", email: "ada@example.com", name: "Ada", i: nowMs }, exp),
       ];
     }
-  }
-  if (fromBrowser && (holds.has("sframe0") || (same && holds.has("sshell2")))) {
-    cookies["member"] = [await seal(GATE_PORT, EDGE_KEY, "m", { p: mode == "access" ? "access" : "google", sub: "ada" }, exp)];
-  }
-  if (fromBrowser && !same && holds.has("sshell2")) {
-    cookies["__Host-vouch"] = [await seal(GATE_PORT, EDGE_KEY, "m", { p: mode == "access" ? "access" : "google", sub: "ada" }, exp)];
   }
   if (
     hop.authHeader == "agent" ||

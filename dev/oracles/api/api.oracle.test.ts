@@ -504,7 +504,7 @@ defineOracle({
 });
 
 // ============================================================================
-// Oracle 4: Route Pattern Dispatch (`contracts/http/routes.ts`) & `fromPage` Keyed Boundary
+// Oracle 4: Route Pattern Dispatch (`contracts/http/routes.ts`) & Pages-Origin API Refusal
 // ============================================================================
 
 defineOracle({
@@ -513,8 +513,8 @@ defineOracle({
   law: {
     id: "route-dispatch",
     statement:
-      "routeFor/routeAt/pathPattern escape literal regex characters, restrict mid-path <param>/:param to one segment, allow trailing catch-all <param>, and enforce method exactness; fromPage keyed comment calls enforce BOTH request URL origin and Origin header, POST-only, valid edit key, role check, ok:false on errors, and block comment writes (add/reply/edit) while admitting valid keyed resolve checks.",
-    authority: "contracts/http/routes.ts; server/api.ts (fromPage); server/operations/comments.ts",
+      "routeFor/routeAt/pathPattern escape literal regex characters, restrict mid-path <param>/:param to one segment, allow trailing catch-all <param>, and enforce method exactness; pages origins serve no /api/tools/* endpoints (403) and signed-out app-origin calls fail 401.",
+    authority: "contracts/http/routes.ts; server/app.ts; server/api.ts",
   },
   arbitrary: routeArb,
   histories: {
@@ -522,34 +522,30 @@ defineOracle({
     runs: 40,
     constructed: [
       {
-        name: "dot-escaped-and-bad-hdr-origin",
-        enters: ["static-dot-escaped", "fromPage-bad-hdr-origin-403"],
-        build: () => ({ queryMethod: "GET", queryKind: "static_dot_fake", seg1: "alpha", seg2: "beta", fromPageCase: "bad_hdr_origin" }),
+        name: "dot-escaped-and-pages-post-403",
+        enters: ["static-dot-escaped", "pages-origin-post-403"],
+        build: () => ({ queryMethod: "GET", queryKind: "static_dot_fake", seg1: "alpha", seg2: "beta", fromPageCase: "pages_origin_post" }),
       },
       {
-        name: "mid-param-and-bad-url-origin",
-        enters: ["mid-param-single-segment", "fromPage-bad-url-origin-403"],
-        build: () => ({ queryMethod: "GET", queryKind: "mid_param_slash", seg1: "alpha", seg2: "beta", fromPageCase: "bad_url_origin" }),
+        name: "mid-param-and-app-signed-out-401",
+        enters: ["mid-param-single-segment", "app-origin-signed-out-401"],
+        build: () => ({
+          queryMethod: "GET",
+          queryKind: "mid_param_slash",
+          seg1: "alpha",
+          seg2: "beta",
+          fromPageCase: "app_origin_signed_out",
+        }),
       },
       {
-        name: "tail-catchall-and-write-blocked",
-        enters: ["tail-param-catchall", "fromPage-write-blocked-403"],
-        build: () => ({ queryMethod: "PUT", queryKind: "tail_nested", seg1: "sub", seg2: "file.png", fromPageCase: "write_blocked" }),
+        name: "tail-catchall-and-pages-get-403",
+        enters: ["tail-param-catchall", "pages-origin-get-403"],
+        build: () => ({ queryMethod: "PUT", queryKind: "tail_nested", seg1: "sub", seg2: "file.png", fromPageCase: "pages_origin_get" }),
       },
       {
-        name: "routeAt-and-valid-resolve-400",
-        enters: ["routeAt-ignores-method", "fromPage-valid-key-reaches-op"],
-        build: () => ({ queryMethod: "DELETE", queryKind: "colon_param", seg1: "v1.0", seg2: "x", fromPageCase: "valid_resolve_400" }),
-      },
-      {
-        name: "wrong-method-405",
-        enters: ["fromPage-wrong-method-405"],
-        build: () => ({ queryMethod: "GET", queryKind: "static_dot", seg1: "x", seg2: "x", fromPageCase: "wrong_method" }),
-      },
-      {
-        name: "bad-key-403",
-        enters: ["fromPage-bad-key-403"],
-        build: () => ({ queryMethod: "GET", queryKind: "mid_param", seg1: "alpha", seg2: "x", fromPageCase: "bad_key" }),
+        name: "routeAt-ignores-method",
+        enters: ["routeAt-ignores-method", "pages-origin-post-403"],
+        build: () => ({ queryMethod: "DELETE", queryKind: "colon_param", seg1: "v1.0", seg2: "x", fromPageCase: "pages_origin_post" }),
       },
     ],
   },
@@ -558,12 +554,9 @@ defineOracle({
     "mid-param-single-segment",
     "tail-param-catchall",
     "routeAt-ignores-method",
-    "fromPage-bad-hdr-origin-403",
-    "fromPage-bad-url-origin-403",
-    "fromPage-wrong-method-405",
-    "fromPage-bad-key-403",
-    "fromPage-write-blocked-403",
-    "fromPage-valid-key-reaches-op",
+    "pages-origin-post-403",
+    "pages-origin-get-403",
+    "app-origin-signed-out-401",
   ],
   model: (plan) => {
     let out!: RouteObs;
@@ -581,13 +574,10 @@ defineOracle({
     if (plan.queryKind === "tail_nested" && obs.matchedId === "files" && obs.params?.path?.includes("/")) out.add("tail-param-catchall");
     if (plan.queryKind === "colon_param" && plan.queryMethod === "DELETE" && obs.matchedId === null && obs.routeAtId === "colon")
       out.add("routeAt-ignores-method");
-    if (plan.fromPageCase === "bad_hdr_origin" && obs.fromPageStatus === 403 && !obs.fromPageBodyOk) out.add("fromPage-bad-hdr-origin-403");
-    if (plan.fromPageCase === "bad_url_origin" && obs.fromPageStatus === 403 && !obs.fromPageBodyOk) out.add("fromPage-bad-url-origin-403");
-    if (plan.fromPageCase === "wrong_method" && obs.fromPageStatus === 405 && !obs.fromPageBodyOk) out.add("fromPage-wrong-method-405");
-    if (plan.fromPageCase === "bad_key" && obs.fromPageStatus === 403 && !obs.fromPageBodyOk) out.add("fromPage-bad-key-403");
-    if (plan.fromPageCase === "write_blocked" && obs.fromPageStatus === 403 && !obs.fromPageBodyOk) out.add("fromPage-write-blocked-403");
-    if (plan.fromPageCase === "valid_resolve_400" && obs.fromPageStatus === 400 && !obs.fromPageBodyOk)
-      out.add("fromPage-valid-key-reaches-op");
+    if (plan.fromPageCase === "pages_origin_post" && obs.fromPageStatus === 403 && !obs.fromPageBodyOk) out.add("pages-origin-post-403");
+    if (plan.fromPageCase === "pages_origin_get" && obs.fromPageStatus === 403 && !obs.fromPageBodyOk) out.add("pages-origin-get-403");
+    if (plan.fromPageCase === "app_origin_signed_out" && obs.fromPageStatus === 401 && !obs.fromPageBodyOk)
+      out.add("app-origin-signed-out-401");
     return out;
   },
   targets: [realRouteTarget, toyRouteTarget],
@@ -597,20 +587,20 @@ defineOracle({
       "route",
       trace.find((o) => o.checkpoint === "route")?.value,
       expected,
-      "route dispatch or fromPage boundary diverged"
+      "route dispatch or pages-origin API refusal diverged"
     ) ?? pass,
   differential: { against: ["real", "toy"] },
   calibrations: [
     {
       name: "catches-unescaped-dot-match",
       law: "route-dispatch",
-      history: "dot-escaped-and-bad-hdr-origin",
+      history: "dot-escaped-and-pages-post-403",
       corrupt: (t) => t.map((o) => ({ ...o, value: { ...(o.value as RouteObs), matchedId: "llms" } })),
     },
     {
-      name: "catches-fromPage-comment-write-allowed",
+      name: "catches-pages-origin-api-allowed",
       law: "route-dispatch",
-      history: "tail-catchall-and-write-blocked",
+      history: "tail-catchall-and-pages-get-403",
       corrupt: (t) => t.map((o) => ({ ...o, value: { ...(o.value as RouteObs), fromPageStatus: 200, fromPageBodyOk: true } })),
     },
   ],

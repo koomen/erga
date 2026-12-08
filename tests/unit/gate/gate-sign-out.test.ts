@@ -13,7 +13,6 @@ import {
   forwarded,
   gate,
   IDP,
-  memberCookie,
   NOW,
   near,
   now,
@@ -79,10 +78,10 @@ test("where a sign-out ends: Erga's page goes on with no sign-in, and nothing el
     expect([a.status, a.headers.location.startsWith("/_edge/sign-in?")]).toEqual([302, true]);
   }
   expect(responded(await gate(req(at, { method: "POST" }), sso, port)).status).toBe(401);
-  // A document's host has no such page.
-  const doc = responded(await gate(req("https://abc12345-ada.pages.example.net/auth/signed-out", { dest: "document" }), sso, port));
-  expect(doc.headers["content-type"]).toStartWith("text/html");
-  expect(doc.body).not.toContain("You signed out");
+  // A document's host forwards as nobody (no sign-out page or cookies there).
+  expect(forwarded(await gate(req("https://abc12345-ada.pages.example.net/auth/signed-out", { dest: "document" }), sso, port))).toEqual({
+    kind: "none",
+  });
   // Behind Access the page is Access's own sign-out: without it the next page comes with Access's proof again.
   const behind = responded(await gate(req(`${at}?end`, { dest: "document" }), access, port));
   expect([behind.status, behind.headers.location]).toEqual([302, "/cdn-cgi/access/logout"]);
@@ -110,28 +109,13 @@ test("the provider's own sign-out: Erga's answer asks for it at the sign-out's e
   expect(await after(req("https://abc12345-ada.pages.example.net/auth/signed-out?end"), withEnd, port, "end")).toBeNull();
 });
 
-test("the documents' site, in a tab: its sign-out ends the cookies that a document's own tab keeps, and goes on to the sign-out's end", async () => {
-  // The cookies of a document's own tab are the site's own (not a frame's partition): the page's hidden frame ends
-  // only the ones in the shell's partition, so a document that was open in a tab stayed open after a sign-out.
-  const tab = responded(await gate(req(`${ACCEPT}/_edge/sign-out`, { dest: "document" }), sso, port));
-  expect([tab.status, tab.headers.location]).toEqual([302, `${SHELL}/auth/signed-out?end`]);
-  const ended = set(tab.cookies);
-  expect(Object.keys(ended)).toEqual(["member", "nonce"]);
-  for (const name of ["member", "nonce"]) {
-    expect(ended[name].value).toBe("");
-    expect(ended[name].attrs).toContain("Max-Age=0");
-    expect(ended[name].attrs).toContain("Domain=pages.example.net");
+test("legacy accept host sign-out endpoint is deleted (404 everywhere)", async () => {
+  for (const [host, cfg] of [
+    [ACCEPT, sso],
+    [ACCEPT, oauth],
+    ["https://accept.pages.erga.example.com", near],
+  ] as const) {
+    expect(responded(await gate(req(`${host}/_edge/sign-out`, { dest: "document" }), cfg, port)).status).toBe(404);
+    expect(responded(await gate(req(`${host}/_edge/sign-out`, { dest: "iframe" }), cfg, port)).status).toBe(404);
   }
-  // The frame, as before: only a member's ends anything, and it stays where it is.
-  const member = { member: await memberCookie(sso) };
-  const frame = responded(await gate(req(`${ACCEPT}/_edge/sign-out`, { dest: "iframe", cookie: member }), sso, port));
-  expect([frame.status, frame.headers.location, Object.keys(set(frame.cookies))]).toEqual<unknown>([200, undefined, ["member", "nonce"]]);
-  expect(responded(await gate(req(`${ACCEPT}/_edge/sign-out`, { dest: "iframe" }), sso, port)).status).toBe(401);
-  // Where anyone may come in, no sign-out sends a tab here: as before.
-  const anyone = responded(await gate(req(`${ACCEPT}/_edge/sign-out`, { dest: "document" }), oauth, port));
-  expect([anyone.status, anyone.headers.location]).toEqual<unknown>([200, undefined]);
-  // Documents on the shell's site have no accept host: one cookie, which "out" ends.
-  expect(responded(await gate(req("https://accept.pages.erga.example.com/_edge/sign-out", { dest: "document" }), near, port)).status).toBe(
-    404
-  );
 });

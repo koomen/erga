@@ -406,13 +406,13 @@ test("a GitHub sign-in from start to the gate's cookie, against the pretend GitH
     const done = await visit(`${back}&iss=${encodeURIComponent("https://github.com/login/oauth")}`, cookie);
     expect([done.status, done.headers.get("location")]).toEqual([302, "/documents"]);
     expect(done.headers.getSetCookie().join("\n")).toContain("__Host-erga=s.");
-    // The sign-in lasts the admins' setting (sign_in_days): 30 days until one sets it, and the member cookie with it.
+    // The sign-in lasts the admins' setting (sign_in_days): 30 days until one sets it (zero frame/member cookies).
     const lives = (r: Response) =>
       r.headers
         .getSetCookie()
         .filter((c) => /^(__Host-erga|__Host-vouch|member)=[^;]/.test(c))
         .map((c) => Number(/Max-Age=(\d+)/.exec(c)![1]));
-    expect(lives(done)).toEqual([30 * 86400, 30 * 86400]);
+    expect(lives(done)).toEqual([30 * 86400]);
     // A change is for the sign-ins after it.
     await directory.config.set(koomen, "sign_in_days", 7);
     const again = await visit((await visit("/auth/github?next=/documents")).headers.get("location")!);
@@ -423,7 +423,7 @@ test("a GitHub sign-in from start to the gate's cookie, against the pretend GitH
       .getSetCookie()
       .map((c) => c.split(";")[0])
       .join("; ");
-    expect(lives(await visit(next, state))).toEqual([7 * 86400, 7 * 86400]);
+    expect(lives(await visit(next, state))).toEqual([7 * 86400]);
     // The code went to GitHub with the sign-in's PKCE verifier, whose challenge GitHub had.
     expect(sent[0]).toMatchObject({ client_id: GOOD.clientId, redirect_uri: `${ORIGIN}/_edge/callback` });
     const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(sent[0].code_verifier)))).toString(

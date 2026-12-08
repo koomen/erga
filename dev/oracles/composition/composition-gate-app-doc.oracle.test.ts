@@ -7,12 +7,13 @@ import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass, type Observation, type OracleTarget, type Verdict } from "../index.ts";
 import { CookieJar } from "../gate/harness.ts";
 import { pagesOrigin } from "../../../server/documents/index.ts";
+import { PAGE_HEADER } from "../../../shared/offline.ts";
 import { SSO } from "../../../shared/sign-in.ts";
 import {
   buildFullStack,
   cookieHeader,
   DOC_HTML_INIT,
-  extractFrameUrl,
+  extractFrameMeta,
   realGateSignIn,
   sendWithJar,
   SHELL_HOST,
@@ -20,18 +21,19 @@ import {
 } from "./gate-stack.ts";
 
 const StepSchema = Schema.Union([
-  Schema.Struct({ op: Schema.Literal("fetch_key"), user: Schema.Literals(["ada", "bob"]) }),
   Schema.Struct({ op: Schema.Literal("open_pages"), user: Schema.Literals(["ada", "bob"]) }),
   Schema.Struct({
-    op: Schema.Literal("pages_comment"),
-    user: Schema.Literals(["ada", "bob"]),
-    mode: Schema.Literals(["valid_key_list", "valid_key_add_blocked", "bad_key", "missing_key_with_bearer", "non_keyed_api"]),
-    text: Schema.Literals(["Note one", "Note two"]),
+    op: Schema.Literal("pages_blocked"),
+    mode: Schema.Literals(["direct_file", "comments_api", "read_api", "deleted_key_api"]),
   }),
-  Schema.Struct({ op: Schema.Literal("shell_comment"), text: Schema.Literals(["Shell note A", "Shell note B"]) }),
+  Schema.Struct({
+    op: Schema.Literal("shell_comment"),
+    user: Schema.Literals(["ada", "bob"]),
+    action: Schema.Literals(["add", "list"]),
+    text: Schema.Literals(["Shell note A", "Shell note B"]),
+  }),
   Schema.Struct({ op: Schema.Literal("share_bob"), role: Schema.Literals(["viewer", "editor", "none"]) }),
   Schema.Struct({ op: Schema.Literal("bob_probe") }),
-  Schema.Struct({ op: Schema.Literal("bob_stale_pass") }),
   Schema.Struct({
     op: Schema.Literal("mint_token"),
     user: Schema.Literals(["ada", "bob"]),
@@ -55,17 +57,13 @@ type History = typeof HistorySchema.Type;
 interface ModelState {
   bobRole: "none" | "viewer" | "editor";
   bobRemoved: boolean;
-  bobHasPass: boolean;
-  bobPassShares: number;
   sharesCounter: number;
-  keys: { ada: boolean; bob: boolean };
   tokens: {
     ada: { active: boolean; scope: "documents" | "document" | "admin" } | null;
     bob: { active: boolean; scope: "documents" | "document" | "admin" } | null;
   };
   docAContent: string;
   commentCount: number;
-  versionFloor: number;
 }
 
 const realTarget: OracleTarget<History> = {
@@ -74,7 +72,6 @@ const realTarget: OracleTarget<History> = {
   async drive(plan, observe) {
     const stack = buildFullStack();
     try {
-      await stack.dir.config.set({ login: "ada", admin: true }, "parent_fetch_frames", false);
       // Seed real SSO accounts in Directory (ada = bootstrap admin, bob = write member).
       await stack.dir.users.signedIn("ada", "Ada Lovelace", { create: true });
       await stack.dir.identities.link("ada", {
@@ -118,115 +115,101 @@ const realTarget: OracleTarget<History> = {
       const pageOriginA = pagesOrigin("ada", docA.id, new URL(SHELL_ORIGIN), stack.p);
       const docASlugPath = docA.address;
 
-      // Track live credentials obtained across the real stack.
-      const keys: { ada: string | null; bob: string | null } = { ada: null, bob: null };
       const tokens: {
         ada: { token: string; id: string; scope: "documents" | "document" | "admin" } | null;
         bob: { token: string; id: string; scope: "documents" | "document" | "admin" } | null;
       } = { ada: null, bob: null };
-      let bobPagesCookie: string | null = null;
-      let bobPagesFileUrl: string | null = null;
 
       for (let i = 0; i < plan.length; i++) {
         const s = plan[i]!;
-        if (s.op == "fetch_key") {
-          const res = await sendWithJar(stack.fetchThroughGate, jars[s.user], `/d/${docA.id}/api/key`, {
-            method: "POST",
-            headers: { Origin: SHELL_ORIGIN },
-          });
-          const body = res.ok ? ((await res.json()) as { key: string }) : null;
-          if (body?.key) keys[s.user] = body.key;
-          if (res.status == 200) observe("reach", "edit-key-fetched");
-          observe(`step:${i}`, { op: s.op, user: s.user, status: res.status, gotKey: !!body?.key });
-        } else if (s.op == "open_pages") {
+        if (s.op == "open_pages") {
           const viewRes = await sendWithJar(stack.fetchThroughGate, jars[s.user], docASlugPath, {
             headers: { "Sec-Fetch-Dest": "document" },
           });
           if (viewRes.status != 200) {
-            observe(`step:${i}`, { op: s.op, user: s.user, viewStatus: viewRes.status, frameStatus: 0, gotPassCookie: false });
+            observe(`step:${i}`, {
+              op: s.op,
+              user: s.user,
+              viewStatus: viewRes.status,
+              loaderStatus: 0,
+              pfStatus: 0,
+              zeroCookies: true,
+              hasLegacyPass: false,
+            });
             continue;
           }
-          const frameUrl = extractFrameUrl(await viewRes.text());
-          if (!frameUrl) {
-            observe(`step:${i}`, { op: s.op, user: s.user, viewStatus: viewRes.status, frameStatus: 0, gotPassCookie: false });
-            continue;
-          }
-          const frameRes = await sendWithJar(stack.fetchThroughGate, jars[s.user], frameUrl, {
-            headers: { "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "same-site" },
+          const meta = extractFrameMeta(await viewRes.text());
+          const loaderUrl = meta ? `${meta.pages.replace(/\/$/, "")}/${meta.page}` : `${pageOriginA}${docASlugPath}/index.html`;
+          const loaderRes = await stack.fetchThroughGate(loaderUrl, {
+            headers: { "Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "cross-site" },
           });
-          const setCookies = frameRes.headers.getSetCookie();
-          const passRaw = setCookies.find((c) => c.startsWith("__Host-erga-pass="));
-          if (s.user == "bob" && passRaw) {
-            bobPagesCookie = passRaw.split(";")[0]!;
-            const clean = new URL(frameUrl);
-            clean.searchParams.delete("erga-pass");
-            bobPagesFileUrl = clean.toString();
+          const pfRes = await sendWithJar(stack.fetchThroughGate, jars[s.user], `/d/${docA.id}/files/index.html`, {
+            headers: {
+              "X-Erga-Parent-Fetch": "1",
+              [PAGE_HEADER]: "1",
+              "Sec-Fetch-Site": "same-origin",
+              "Sec-Fetch-Dest": "empty",
+            },
+          });
+          const zeroCookies = loaderRes.headers.getSetCookie().length == 0 && pfRes.headers.getSetCookie().length == 0;
+          if (loaderRes.status == 200 && pfRes.status == 200 && zeroCookies && !meta?.hasLegacyPass) {
+            observe("reach", "parent-fetch-frame-loaded-zero-cookies");
           }
-          if (frameRes.status == 200 && passRaw) observe("reach", "pages-pass-bootstrapped");
           observe(`step:${i}`, {
             op: s.op,
             user: s.user,
             viewStatus: viewRes.status,
-            frameStatus: frameRes.status,
-            gotPassCookie: !!passRaw,
+            loaderStatus: loaderRes.status,
+            pfStatus: pfRes.status,
+            zeroCookies,
+            hasLegacyPass: meta?.hasLegacyPass ?? false,
+          });
+        } else if (s.op == "pages_blocked") {
+          const res =
+            s.mode == "direct_file"
+              ? await stack.fetchThroughGate(`${pageOriginA}${docASlugPath}/style.css`, {
+                  headers: { "Sec-Fetch-Dest": "style", "Sec-Fetch-Site": "same-origin" },
+                })
+              : s.mode == "comments_api"
+                ? await stack.fetchThroughGate(`${pageOriginA}/api/tools/comments`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json", Origin: pageOriginA },
+                    body: JSON.stringify({ document: docA.id }),
+                  })
+                : s.mode == "read_api"
+                  ? await stack.fetchThroughGate(`${pageOriginA}/api/tools/read`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json", Origin: pageOriginA },
+                      body: JSON.stringify({ document: docA.id, path: "index.html" }),
+                    })
+                  : await sendWithJar(stack.fetchThroughGate, jars.ada, `/d/${docA.id}/api/key`, {
+                      method: "POST",
+                      headers: { Origin: SHELL_ORIGIN },
+                    });
+          if (s.mode == "direct_file" && res.status == 403) observe("reach", "pages-direct-file-403");
+          if (s.mode == "comments_api" && res.status == 403) observe("reach", "pages-api-rejected");
+          if (s.mode == "read_api" && res.status == 403) observe("reach", "pages-api-rejected");
+          if (s.mode == "deleted_key_api" && res.status == 404) observe("reach", "deleted-key-endpoint-404");
+          observe(`step:${i}`, {
+            op: s.op,
+            mode: s.mode,
+            status: res.status,
+            zeroCookies: res.headers.getSetCookie().length == 0,
           });
         } else if (s.op == "shell_comment") {
-          const res = await sendWithJar(stack.fetchThroughGate, jars.ada, "/api/tools/comment", {
+          const opPath = s.action == "add" ? "/api/tools/comment" : "/api/tools/comments";
+          const payload =
+            s.action == "add" ? { document: docA.id, action: "add", page: "index.html", text: s.text } : { document: docA.id };
+          const res = await sendWithJar(stack.fetchThroughGate, jars[s.user], opPath, {
             method: "POST",
             headers: { "Content-Type": "application/json", Origin: SHELL_ORIGIN },
-            body: JSON.stringify({ document: docA.id, action: "add", page: "index.html", text: s.text }),
+            body: JSON.stringify(payload),
           });
           const body = (await res.json().catch(() => ({}))) as { ok?: boolean };
-          if (res.status == 200 && body.ok) observe("reach", "shell-comment-added");
-          observe(`step:${i}`, { op: s.op, status: res.status, ok: !!body.ok });
-        } else if (s.op == "pages_comment") {
-          const key = keys[s.user];
-          const bearer = tokens[s.user]?.token ?? tokens.ada?.token ?? null;
-          if (s.mode == "non_keyed_api") {
-            const url = `${pageOriginA}/api/tools/read`;
-            const res = await sendWithJar(stack.fetchThroughGate, jars[s.user], url, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Origin: pageOriginA,
-                ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
-              },
-              body: JSON.stringify({ document: docA.id, path: "index.html" }),
-            });
-            if (res.status == 404) observe("reach", "pages-non-keyed-rejected");
-            observe(`step:${i}`, { op: s.op, mode: s.mode, user: s.user, status: res.status });
-          } else {
-            const isList = s.mode == "valid_key_list" || s.mode == "bad_key" || s.mode == "missing_key_with_bearer";
-            const qKey =
-              s.mode == "valid_key_list" || s.mode == "valid_key_add_blocked"
-                ? key
-                : s.mode == "bad_key"
-                  ? "invalid.key.value"
-                  : s.mode == "missing_key_with_bearer"
-                    ? ""
-                    : null;
-            const opPath = isList ? "/api/tools/comments" : "/api/tools/comment";
-            const url =
-              s.mode == "missing_key_with_bearer"
-                ? `${pageOriginA}${opPath}?key=`
-                : qKey != null
-                  ? `${pageOriginA}${opPath}?doc=${docA.id}&key=${encodeURIComponent(qKey)}`
-                  : `${pageOriginA}${opPath}?doc=${docA.id}`;
-            const res = await sendWithJar(stack.fetchThroughGate, jars[s.user], url, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                Origin: pageOriginA,
-                ...(s.mode == "missing_key_with_bearer" && bearer ? { Authorization: `Bearer ${bearer}` } : {}),
-              },
-              body: JSON.stringify(isList ? {} : { action: "add", page: "index.html", text: s.text }),
-            });
-            const body = (await res.json().catch(() => ({}))) as { ok?: boolean };
-            if (s.mode == "valid_key_list" && res.status == 200 && body.ok) observe("reach", "pages-keyed-comment-ok");
-            if (s.mode == "valid_key_add_blocked" && res.status == 403) observe("reach", "pages-keyed-add-refused-403");
-            if (s.mode == "missing_key_with_bearer" && res.status == 401) observe("reach", "pages-bearer-ignored-401");
-            observe(`step:${i}`, { op: s.op, mode: s.mode, user: s.user, status: res.status, ok: !!body.ok });
-          }
+          if (s.action == "add" && res.status == 200 && body.ok) observe("reach", "shell-comment-added");
+          if (s.action == "list" && res.status == 200 && body.ok) observe("reach", "shell-comment-listed");
+          if (res.status == 403) observe("reach", "shell-comment-refused-403");
+          observe(`step:${i}`, { op: s.op, user: s.user, action: s.action, status: res.status, ok: !!body.ok });
         } else if (s.op == "share_bob") {
           const res = await sendWithJar(stack.fetchThroughGate, jars.ada, "/api/tools/share_document", {
             method: "POST",
@@ -240,6 +223,14 @@ const realTarget: OracleTarget<History> = {
           observe(`step:${i}`, { op: s.op, role: s.role, status: res.status, shares: shares ?? 0 });
         } else if (s.op == "bob_probe") {
           const readRes = await sendWithJar(stack.fetchThroughGate, jars.bob, `/d/${docA.id}/api/doc`);
+          const pfRes = await sendWithJar(stack.fetchThroughGate, jars.bob, `/d/${docA.id}/files/index.html`, {
+            headers: {
+              "X-Erga-Parent-Fetch": "1",
+              [PAGE_HEADER]: "1",
+              "Sec-Fetch-Site": "same-origin",
+              "Sec-Fetch-Dest": "empty",
+            },
+          });
           const writeRes = await sendWithJar(stack.fetchThroughGate, jars.bob, "/api/tools/write", {
             method: "POST",
             headers: { "Content-Type": "application/json", Origin: SHELL_ORIGIN },
@@ -255,32 +246,21 @@ const realTarget: OracleTarget<History> = {
             },
             body: uploadBody,
           });
-          if (readRes.status == 200 && writeRes.status == 403 && uploadRes.status == 403) observe("reach", "viewer-cannot-edit-or-upload");
-          if (readRes.status == 200 && writeRes.status == 200 && uploadRes.status == 200) observe("reach", "editor-can-edit-and-upload");
+          if (readRes.status == 200 && pfRes.status == 200 && writeRes.status == 403 && uploadRes.status == 403) {
+            observe("reach", "viewer-cannot-edit-or-upload");
+          }
+          if (readRes.status == 200 && pfRes.status == 200 && writeRes.status == 200 && uploadRes.status == 200) {
+            observe("reach", "editor-can-edit-and-upload");
+          }
+          if (pfRes.status == 403) observe("reach", "revoked-parent-fetch-403");
+          if (pfRes.status == 401) observe("reach", "removed-user-parent-fetch-401");
           observe(`step:${i}`, {
             op: s.op,
             readStatus: readRes.status,
+            pfStatus: pfRes.status,
             writeStatus: writeRes.status,
             uploadStatus: uploadRes.status,
           });
-        } else if (s.op == "bob_stale_pass") {
-          if (!bobPagesCookie || !bobPagesFileUrl) {
-            observe(`step:${i}`, { op: s.op, hasPass: false, status: 0 });
-            continue;
-          }
-          // Send bob's member cookie + previously minted __Host-erga-pass cookie to pages origin.
-          const member = cookieHeader(jars.bob, bobPagesFileUrl);
-          const cookie = member ? `${member}; ${bobPagesCookie}` : bobPagesCookie;
-          const res = await stack.fetchThroughGate(bobPagesFileUrl, {
-            headers: {
-              Cookie: cookie,
-              "Sec-Fetch-Dest": "iframe",
-              "Sec-Fetch-Site": "same-site",
-            },
-          });
-          if (res.status == 403) observe("reach", "stale-pass-rejected-403");
-          if (res.status == 401) observe("reach", "removed-user-pages-401");
-          observe(`step:${i}`, { op: s.op, hasPass: true, status: res.status });
         } else if (s.op == "mint_token") {
           const payload: Record<string, string> = {
             label: `${s.user}-${s.scope}-${i}`,
@@ -345,7 +325,6 @@ const realTarget: OracleTarget<History> = {
             const body = status == 200 ? ((await res.json()) as { result?: { isError?: boolean } }) : null;
             ok = status == 200 && !body?.result?.isError;
           }
-          // Also probe DocumentHost directly with the same Bearer token on /d/<id>/api/doc.
           const hostRes = await stack.fetchThroughGate(`${SHELL_ORIGIN}/d/${docA.id}/api/doc`, {
             headers: { Authorization: `Bearer ${tok.token}` },
           });
@@ -378,7 +357,6 @@ const realTarget: OracleTarget<History> = {
             headers: { "Content-Type": "application/json", Origin: SHELL_ORIGIN },
             body: JSON.stringify({ action: "remove", login: "bob" }),
           });
-          // Immediately probe shell with bob's existing cookie before clearing jar.
           const probe = await stack.fetchThroughGate(`${SHELL_ORIGIN}/documents`, {
             headers: { Cookie: cookieHeader(jars.bob, `${SHELL_ORIGIN}/documents`) },
           });
@@ -433,73 +411,68 @@ function runModel(plan: History): Record<string, unknown> {
   const m: ModelState = {
     bobRole: "none",
     bobRemoved: false,
-    bobHasPass: false,
-    bobPassShares: 0,
     sharesCounter: 0,
-    keys: { ada: false, bob: false },
     tokens: { ada: null, bob: null },
     docAContent: DOC_HTML_INIT,
     commentCount: 0,
-    versionFloor: 1,
   };
   const expected: Record<string, unknown> = {
     init_signin: {
-      adaIn: { status: 302, hasShellCookie: true, hasMemberCookie: true },
-      bobIn: { status: 302, hasShellCookie: true, hasMemberCookie: true },
+      adaIn: { status: 302, hasShellCookie: true, hasMemberCookie: false },
+      bobIn: { status: 302, hasShellCookie: true, hasMemberCookie: false },
     },
   };
   for (let i = 0; i < plan.length; i++) {
     const s = plan[i]!;
-    if (s.op == "fetch_key") {
+    if (s.op == "open_pages") {
       if (s.user == "ada") {
-        m.keys.ada = true;
-        expected[`step:${i}`] = { op: s.op, user: "ada", status: 200, gotKey: true };
+        expected[`step:${i}`] = {
+          op: s.op,
+          user: "ada",
+          viewStatus: 200,
+          loaderStatus: 200,
+          pfStatus: 200,
+          zeroCookies: true,
+          hasLegacyPass: false,
+        };
       } else if (m.bobRemoved) {
-        expected[`step:${i}`] = { op: s.op, user: "bob", status: 401, gotKey: false };
-      } else if (m.bobRole == "none") {
-        expected[`step:${i}`] = { op: s.op, user: "bob", status: 403, gotKey: false };
-      } else {
-        m.keys.bob = true;
-        expected[`step:${i}`] = { op: s.op, user: "bob", status: 200, gotKey: true };
-      }
-    } else if (s.op == "open_pages") {
-      if (s.user == "ada") {
-        expected[`step:${i}`] = { op: s.op, user: "ada", viewStatus: 200, frameStatus: 200, gotPassCookie: true };
-      } else if (m.bobRemoved) {
-        // Gate denies removed user (cookie was cleared on removal -> 302 to sign-in, or 401 if still had cookie).
         expected[`step:${i}`] = { op: s.op, user: "bob", denied: true };
       } else if (m.bobRole == "none") {
-        expected[`step:${i}`] = { op: s.op, user: "bob", viewStatus: 403, frameStatus: 0, gotPassCookie: false };
+        expected[`step:${i}`] = {
+          op: s.op,
+          user: "bob",
+          viewStatus: 403,
+          loaderStatus: 0,
+          pfStatus: 0,
+          zeroCookies: true,
+          hasLegacyPass: false,
+        };
       } else {
-        m.bobHasPass = true;
-        m.bobPassShares = m.sharesCounter;
-        expected[`step:${i}`] = { op: s.op, user: "bob", viewStatus: 200, frameStatus: 200, gotPassCookie: true };
+        expected[`step:${i}`] = {
+          op: s.op,
+          user: "bob",
+          viewStatus: 200,
+          loaderStatus: 200,
+          pfStatus: 200,
+          zeroCookies: true,
+          hasLegacyPass: false,
+        };
       }
+    } else if (s.op == "pages_blocked") {
+      expected[`step:${i}`] = {
+        op: s.op,
+        mode: s.mode,
+        status: s.mode == "deleted_key_api" ? 404 : 403,
+        zeroCookies: true,
+      };
     } else if (s.op == "shell_comment") {
-      m.commentCount++;
-      expected[`step:${i}`] = { op: s.op, status: 200, ok: true };
-    } else if (s.op == "pages_comment") {
       if (s.user == "bob" && m.bobRemoved) {
-        expected[`step:${i}`] = { op: s.op, mode: s.mode, user: "bob", status: 401 };
-      } else if (s.mode == "non_keyed_api") {
-        expected[`step:${i}`] = { op: s.op, mode: s.mode, user: s.user, status: 404 };
-      } else if (s.mode == "missing_key_with_bearer") {
-        expected[`step:${i}`] = { op: s.op, mode: s.mode, user: s.user, status: 401 };
-      } else if (s.mode == "bad_key") {
-        expected[`step:${i}`] = { op: s.op, mode: s.mode, user: s.user, status: 403, ok: false };
-      } else if (s.mode == "valid_key_add_blocked") {
-        // Without a key -> 404 (not keyedOp); with a key -> fromPage refuses add (403).
-        expected[`step:${i}`] = { op: s.op, mode: s.mode, user: s.user, status: m.keys[s.user] ? 403 : 404, ok: false };
+        expected[`step:${i}`] = { op: s.op, user: "bob", action: s.action, status: 401, ok: false };
+      } else if (s.user == "ada" || m.bobRole == "editor") {
+        if (s.action == "add") m.commentCount++;
+        expected[`step:${i}`] = { op: s.op, user: s.user, action: s.action, status: 200, ok: true };
       } else {
-        // valid_key_list
-        if (!m.keys[s.user]) {
-          expected[`step:${i}`] = { op: s.op, mode: s.mode, user: s.user, status: 404, ok: false };
-        } else if (s.user == "ada" || m.bobRole == "editor") {
-          expected[`step:${i}`] = { op: s.op, mode: s.mode, user: s.user, status: 200, ok: true };
-        } else {
-          // viewer or none cannot read comments -> 403
-          expected[`step:${i}`] = { op: s.op, mode: s.mode, user: s.user, status: 403, ok: false };
-        }
+        expected[`step:${i}`] = { op: s.op, user: s.user, action: s.action, status: 403, ok: false };
       }
     } else if (s.op == "share_bob") {
       if (s.role == "none") {
@@ -507,7 +480,6 @@ function runModel(plan: History): Record<string, unknown> {
         m.bobRole = "none";
         expected[`step:${i}`] = { op: s.op, role: s.role, status: 200, shares: m.sharesCounter };
       } else if (m.bobRemoved) {
-        // Sharing with a removed user is refused by Directory (403/400) or leaves shares unchanged.
         expected[`step:${i}`] = { op: s.op, role: s.role, refused: true, shares: m.sharesCounter };
       } else {
         m.bobRole = s.role;
@@ -515,30 +487,19 @@ function runModel(plan: History): Record<string, unknown> {
       }
     } else if (s.op == "bob_probe") {
       if (m.bobRemoved) {
-        expected[`step:${i}`] = { op: s.op, readStatus: 401, writeStatus: 401, uploadStatus: 401 };
+        expected[`step:${i}`] = { op: s.op, readStatus: 401, pfStatus: 401, writeStatus: 401, uploadStatus: 401 };
       } else if (m.bobRole == "none") {
-        expected[`step:${i}`] = { op: s.op, readStatus: 403, writeStatus: 403, uploadStatus: 403 };
+        expected[`step:${i}`] = { op: s.op, readStatus: 403, pfStatus: 403, writeStatus: 403, uploadStatus: 403 };
       } else if (m.bobRole == "viewer") {
-        expected[`step:${i}`] = { op: s.op, readStatus: 200, writeStatus: 403, uploadStatus: 403 };
+        expected[`step:${i}`] = { op: s.op, readStatus: 200, pfStatus: 200, writeStatus: 403, uploadStatus: 403 };
       } else {
         m.docAContent = "<p>bob-edit</p>";
-        expected[`step:${i}`] = { op: s.op, readStatus: 200, writeStatus: 200, uploadStatus: 200 };
-      }
-    } else if (s.op == "bob_stale_pass") {
-      if (!m.bobHasPass) {
-        expected[`step:${i}`] = { op: s.op, hasPass: false, status: 0 };
-      } else if (m.bobRemoved) {
-        expected[`step:${i}`] = { op: s.op, hasPass: true, status: 401 };
-      } else if (m.bobPassShares != m.sharesCounter) {
-        expected[`step:${i}`] = { op: s.op, hasPass: true, status: 403 };
-      } else {
-        expected[`step:${i}`] = { op: s.op, hasPass: true, status: 200 };
+        expected[`step:${i}`] = { op: s.op, readStatus: 200, pfStatus: 200, writeStatus: 200, uploadStatus: 200 };
       }
     } else if (s.op == "mint_token") {
       if (s.user == "bob" && m.bobRemoved) {
         expected[`step:${i}`] = { op: s.op, user: "bob", scope: s.scope, status: 401, hasToken: false };
       } else if (s.user == "bob" && s.scope == "admin") {
-        // Non-admin cannot mint admin token -> ScopeError (400).
         expected[`step:${i}`] = { op: s.op, user: "bob", scope: "admin", status: 400, hasToken: false };
       } else if (s.user == "bob" && s.scope == "document" && m.bobRole == "none") {
         expected[`step:${i}`] = { op: s.op, user: "bob", scope: "document", status: 400, hasToken: false };
@@ -641,17 +602,6 @@ const checkTrace = (plan: History, trace: readonly Observation[], expected: Reco
       if (v) return v;
       continue;
     }
-    if (plan[i]!.op == "pages_comment" && (exp.status == 401 || exp.status == 404)) {
-      const v = differs(
-        "composition.gate-app-doc",
-        key,
-        actual.status,
-        exp.status,
-        "pages-origin invalid/missing/non-keyed status mismatch"
-      );
-      if (v) return v;
-      continue;
-    }
     if (plan[i]!.op == "agent_call" && exp.hasToken) {
       const v =
         differs("composition.gate-app-doc", key, actual.ok, exp.ok, "agent call ok mismatch") ??
@@ -669,20 +619,22 @@ const checkTrace = (plan: History, trace: readonly Observation[], expected: Reco
 };
 
 const FULL_LIFECYCLE_HISTORY: History = [
-  { op: "fetch_key", user: "ada" },
-  { op: "shell_comment", text: "Shell note A" },
-  { op: "pages_comment", user: "ada", mode: "valid_key_list", text: "Note one" },
-  { op: "pages_comment", user: "ada", mode: "valid_key_add_blocked", text: "Note one" },
+  { op: "open_pages", user: "ada" },
+  { op: "shell_comment", user: "ada", action: "add", text: "Shell note A" },
+  { op: "shell_comment", user: "ada", action: "list", text: "Shell note A" },
+  { op: "pages_blocked", mode: "direct_file" },
+  { op: "pages_blocked", mode: "comments_api" },
+  { op: "pages_blocked", mode: "read_api" },
+  { op: "pages_blocked", mode: "deleted_key_api" },
   { op: "mint_token", user: "ada", scope: "documents" },
-  { op: "pages_comment", user: "ada", mode: "missing_key_with_bearer", text: "Note two" },
-  { op: "pages_comment", user: "ada", mode: "non_keyed_api", text: "Note two" },
   { op: "share_bob", role: "viewer" },
   { op: "open_pages", user: "bob" },
+  { op: "shell_comment", user: "bob", action: "add", text: "Shell note B" },
   { op: "bob_probe" },
   { op: "share_bob", role: "editor" },
   { op: "bob_probe" },
   { op: "share_bob", role: "none" },
-  { op: "bob_stale_pass" },
+  { op: "bob_probe" },
   { op: "agent_call", user: "ada", via: "mcp", action: "write_a", body: "<p>v2</p>" },
   { op: "flush_restart" },
 ];
@@ -699,7 +651,7 @@ const AGENT_AND_REMOVAL_HISTORY: History = [
   { op: "open_pages", user: "bob" },
   { op: "mint_token", user: "bob", scope: "documents" },
   { op: "remove_bob" },
-  { op: "bob_stale_pass" },
+  { op: "bob_probe" },
   { op: "agent_call", user: "bob", via: "rest", action: "read_a", body: "<p>v1</p>" },
 ];
 
@@ -708,7 +660,7 @@ defineOracle<History, History, Record<string, unknown>>({
   law: {
     id: "composition.gate-app-doc",
     statement:
-      "Gate, App, API/Documents, Directory, and DocumentHost agree on sign-in cookies, pages-origin edit keys, share-counter pass invalidation, OAuth Bearer scopes/revocation, user removal deny-list cookie clearing, and DO restart durability.",
+      "Gate, App, API/Documents, Directory, and DocumentHost agree on shell-only sign-in cookies (zero frame cookies), public parent-fetch loader + app-origin file enforcement, blocking direct pages-origin files/APIs, immediate share revocation on parent-fetch files, OAuth Bearer scopes/revocation, user removal deny-list cookie clearing, and DO restart durability.",
     authority:
       "gate/core.ts + gate/mounts/web.ts + server/identity/mount.ts + server/app.ts + server/api.ts + server/documents/routes.ts + server/documents/pages-origin.ts + document/api/host.ts",
   },
@@ -733,20 +685,20 @@ defineOracle<History, History, Record<string, unknown>>({
         name: "full-lifecycle-pages-share-restart",
         history: FULL_LIFECYCLE_HISTORY,
         enters: [
-          "edit-key-fetched",
+          "parent-fetch-frame-loaded-zero-cookies",
           "shell-comment-added",
-          "pages-keyed-comment-ok",
-          "pages-keyed-add-refused-403",
+          "shell-comment-listed",
+          "shell-comment-refused-403",
+          "pages-direct-file-403",
+          "pages-api-rejected",
+          "deleted-key-endpoint-404",
           "token-minted-documents",
-          "pages-bearer-ignored-401",
-          "pages-non-keyed-rejected",
           "shared-viewer",
-          "pages-pass-bootstrapped",
           "viewer-cannot-edit-or-upload",
           "shared-editor",
           "editor-can-edit-and-upload",
           "share-revoked-counter-bumped",
-          "stale-pass-rejected-403",
+          "revoked-parent-fetch-403",
           "mcp-agent-call-ok",
           "restarted-doc-intact",
         ],
@@ -761,25 +713,25 @@ defineOracle<History, History, Record<string, unknown>>({
           "grant-revoked",
           "revoked-grant-401-both",
           "removed-user-401-cleared-cookies",
-          "removed-user-pages-401",
+          "removed-user-parent-fetch-401",
         ],
       },
     ],
   },
   states: [
-    "edit-key-fetched",
+    "parent-fetch-frame-loaded-zero-cookies",
     "shell-comment-added",
-    "pages-pass-bootstrapped",
-    "pages-keyed-comment-ok",
-    "pages-keyed-add-refused-403",
-    "pages-bearer-ignored-401",
-    "pages-non-keyed-rejected",
+    "shell-comment-listed",
+    "shell-comment-refused-403",
+    "pages-direct-file-403",
+    "pages-api-rejected",
+    "deleted-key-endpoint-404",
     "shared-viewer",
     "shared-editor",
     "viewer-cannot-edit-or-upload",
     "editor-can-edit-and-upload",
     "share-revoked-counter-bumped",
-    "stale-pass-rejected-403",
+    "revoked-parent-fetch-403",
     "token-minted-documents",
     "token-minted-document",
     "token-minted-admin",
@@ -788,7 +740,7 @@ defineOracle<History, History, Record<string, unknown>>({
     "grant-revoked",
     "revoked-grant-401-both",
     "removed-user-401-cleared-cookies",
-    "removed-user-pages-401",
+    "removed-user-parent-fetch-401",
     "restarted-doc-intact",
   ],
   model: (plan) => runModel(plan),
@@ -796,11 +748,11 @@ defineOracle<History, History, Record<string, unknown>>({
   check: checkTrace,
   calibrations: [
     {
-      name: "catches-stale-pass-accepted-after-revoke",
+      name: "catches-revoked-user-parent-fetch-accepted",
       law: "composition.gate-app-doc",
       history: "full-lifecycle-pages-share-restart",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint == "step:13" ? { ...o, value: { op: "bob_stale_pass", hasPass: true, status: 200 } } : o)),
+        trace.map((o) => (o.checkpoint == "step:15" ? { ...o, value: { ...(o.value as Record<string, unknown>), pfStatus: 200 } } : o)),
     },
     {
       name: "catches-revoked-grant-still-accepted",
@@ -818,7 +770,7 @@ defineOracle<History, History, Record<string, unknown>>({
       law: "composition.gate-app-doc",
       history: "full-lifecycle-pages-share-restart",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint == "step:15" ? { ...o, value: { ...(o.value as Record<string, unknown>), afterText: "lost" } } : o)),
+        trace.map((o) => (o.checkpoint == "step:17" ? { ...o, value: { ...(o.value as Record<string, unknown>), afterText: "lost" } } : o)),
     },
   ],
   determinism: true,

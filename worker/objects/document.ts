@@ -336,7 +336,7 @@ export class DocumentObject extends DurableObject<Env> {
       // and opens no closed document (Participants.watch).
       ...(watch ? { watch: true } : {}),
       // The editor's shell (?shell=1, client/shell/shell-room.ts): hears hello, events and JSON presence only, never joins Yjs sync
-      // unless ?relay=1 (parent_fetch_frames: carries Yjs sync and awareness over the shell's socket).
+      // unless ?relay=1 (parent-fetch: carries Yjs sync and awareness over the shell's socket).
       ...(shell ? { shell: true } : {}),
       ...(relay ? { relay: true } : {}),
       ...(url.searchParams.get("comments") == "1" ? { comments: true } : {}),

@@ -1,6 +1,6 @@
-// Erga's parent-fetch service worker, served at /erga-sw.js on a document's pages origin when parent_fetch_frames is
-// enabled (server/pages/worker.ts). Holds no cookies, no credentials, and no document bytes: caches only the public
-// /erga-loader HTML (LOADER_CACHE) so cold offline reloads still bootstrap a port to the app-origin viewer shell.
+// Erga's parent-fetch service worker, served at /erga-sw.js on every document's pages origin (server/pages/worker.ts).
+// Holds no cookies, no credentials, and no document bytes: caches only the public /erga-loader HTML (LOADER_CACHE) so
+// cold offline reloads still bootstrap a port to the app-origin viewer shell.
 // Every same-origin document file and Erga runtime asset (/_erga/*, /erga/*) is relayed over a MessageChannel port
 // (single-shot for small files, chunked streaming with backpressure and cancel for large files, preserving Range/206).
 // Cross-origin requests go straight to the network without credentials.
@@ -391,7 +391,7 @@ export default function parentFetchWorker(): void {
       );
       return;
     }
-    if (/^\/erga-(sw\.js|loader|clear|warm)$/.test(u.pathname)) return;
+    if (/^\/erga-(sw\.js|loader|clear)$/.test(u.pathname)) return;
     if (req.headers.get("service-worker")?.trim().toLowerCase() == "script") {
       e.respondWith(plain(403, "Forbidden"));
       return;

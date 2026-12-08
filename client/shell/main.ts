@@ -1,8 +1,8 @@
 // The page editor's shell: the controls around the document's page while editing, and its one word to the editor in
-// the page (edit, with the edit key, or view: page-frame.ts). The editor is the page's own (page-runtime/room/frame.ts): it
-// joins the document's Yjs room itself. The shell holds a lightweight JSON-only socket (?events=1&shell=1) for what it
-// shows: who's here (presence), the pages and the name, and your agent's events (your agent runs in its own object; its
-// conversation is yours alone, and its edits arrive through the room like anyone's).
+// the page (edit, standby, or view: page-frame.ts). The editor is the page's own (page-runtime/room/frame.ts): it
+// relays Yjs sync and awareness over a MessagePort handed to it by the shell's socket (?events=1&shell=1&relay=1&comments=1).
+// The shell also hears who's here (presence), the pages and the name, and your agent's events (your agent runs in its
+// own object; its conversation is yours alone, and its edits arrive through the room like anyone's).
 //
 // This file loads the document and wires the shell's parts (client/shell/), which share one object (shell.ts).
 
@@ -45,10 +45,8 @@ declare global {
   interface Window {
     ergaPage?: unknown;
     ergaShell?: { ready(): void };
-    /** The shell's JSON-only socket, opened as the page parsed (client/inline/viewer-editing-head.ts, ergaConnect). */
+    /** The shell's socket, opened as the page parsed (client/inline/viewer-editing-head.ts, ergaConnect). */
     ergaSocket?: EarlySocket;
-    /** The edit key's answer, asked for with it (null: no answer). */
-    ergaKey?: Promise<Response | null>;
   }
 }
 /** What the editor keeps of itself across a reload for a new release. */
@@ -127,12 +125,11 @@ const TITLE_NOT_SAVED = {
       (r) => r.status == 404,
       () => false
     );
-  const parentFetch = !!document.querySelector('meta[name="erga-parent-fetch"]');
   const socket = new ShellRoom({
     url: () =>
-      `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${BASE}/api/room?events=1&shell=1${parentFetch ? "&relay=1&comments=1" : ""}`)}`,
+      `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${BASE}/api/room?events=1&shell=1&relay=1&comments=1`)}`,
     early,
-    relay: parentFetch,
+    relay: true,
     // (Kept in this browser, as this person: the shell opens from its cached hello with no connection.)
     keep: `${BASE}${as}`,
     onEvent: (msg) => {
@@ -144,11 +141,8 @@ const TITLE_NOT_SAVED = {
     },
     onStatus: (status) => {
       if (started) shell.room.connectionChanged(status);
-      // (A key asked for again, if the last request had no answer; and any offline title rename flushed.)
-      if (started && status == "up") {
-        shell.editor.send({ type: "online" });
-        void shell.naming.flushTitle();
-      }
+      // (Flush any offline title rename once the room reconnects.)
+      if (started && status == "up") void shell.naming.flushTitle();
     },
   });
   // However long the room takes (opening.ts): a slow document isn't a missing one.
@@ -299,8 +293,7 @@ const TITLE_NOT_SAVED = {
   shell.editor = mountEditor(
     shell,
     document.body.classList.contains("erga-editing"),
-    document.documentElement.classList.contains("erga-full"),
-    parentFetch
+    document.documentElement.classList.contains("erga-full")
   );
   shell.naming = mountNaming(shell);
   shell.room = mountRoom(shell);
@@ -344,24 +337,18 @@ const TITLE_NOT_SAVED = {
     origin: pagesOrigin,
     files: pagesUrl,
     told: () => shell.editor.state.told,
-    edit: (key) => ({
+    edit: () => ({
       doc: `${location.origin}${BASE}`,
-      key,
-      ...(parentFetch ? { relay: true as const } : {}),
       me,
       path: shell.pagePath,
       tab,
     }),
-    ...(parentFetch
-      ? {
-          onRoomPort: (port: MessagePort) => socket.attachRoomPort(port),
-          onKeepPage: (id: number, path: string, text: string) => {
-            void keepParentFetchPage(shell.docId, path, text, as).finally(() => {
-              window.ergaFrames.send({ type: "erga-keep-page-done", id });
-            });
-          },
-        }
-      : {}),
+    onRoomPort: (port: MessagePort) => socket.attachRoomPort(port),
+    onKeepPage: (id: number, path: string, text: string) => {
+      void keepParentFetchPage(shell.docId, path, text, as).finally(() => {
+        window.ergaFrames.send({ type: "erga-keep-page-done", id });
+      });
+    },
     here: () => (document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content || shell.info.path) == shell.pagePath,
     onKey: (keys) => {
       appShortcut(keys, true);
@@ -454,8 +441,8 @@ const TITLE_NOT_SAVED = {
   );
   rememberOrigin(pagesOrigin);
   const coarse = () => matchMedia("(pointer: coarse)").matches;
-  // The page's editor starts, if it should (its edit key: client/shell/editor.ts).
-  shell.editor.send({ type: "tick" });
+  // The page's editor starts, if it should (client/shell/editor.ts).
+  shell.editor.send({ type: "sync" });
   if (editing() && !coarse()) {
     // The page has the focus, for its editor (nothing else in the tab has it yet).
     if (!document.activeElement || document.activeElement == document.body) page.focus();

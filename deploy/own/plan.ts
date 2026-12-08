@@ -47,7 +47,7 @@ export interface Answers {
   oauthRedirects: string[];
   /** --trusted-redirect <uri> (repeatable): deploy-trusted OAuth redirect URIs that authorize silently for documents scope only. */
   trustedRedirects: string[];
-  /** Documents' pages: "shared", or a domain. "": the default (pagesOf). */
+  /** Documents' pages: a separate registrable domain from the app. "": not answered yet. */
   pages: string;
   /**
    * --deploys: who deploys each new release. cloud: a deployer in the user's own account, by itself (it holds a token
@@ -121,13 +121,10 @@ export const agentsOf = (a: Pick<Answers, "where" | "signIn" | "agents">): Agent
 export const viaAccess = (a: Pick<Answers, "signIn" | "where" | "team" | "aud">) => sso(a) && a.where != "aws" && !!(a.team || a.aud);
 
 /**
- * Where documents' pages run. Cloudflare: one shared workers.dev address (safe for one author), or a second domain of
- * the account, where each document has a subdomain of its own (for many authors). With single sign-on there, the
- * domain ("": not answered): the gate has no way to guard the shared address. AWS: a domain. With single sign-on it
- * is pages.<host>: the gate in front guards both, with the user's sign-on. Without it, the pages need a whole zone
- * that isn't the app's (a page's script must not share the app's site), so the user names one.
+ * Where documents' pages run: always a separate registrable domain from the app ("" when not answered yet).
+ * Neither a shared pages host nor a subdomain under the app's registrable domain is allowed.
  */
-export const pagesOf = (a: Answers): string => a.pages || (a.where != "aws" ? (sso(a) ? "" : "shared") : sso(a) ? `pages.${a.host}` : "");
+export const pagesOf = (a: Answers): string => a.pages;
 
 const HOST = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
@@ -198,7 +195,7 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
     case "agents":
       return is(low == "off" || low == "bridge" || low == "oauth", low, "agents is off, bridge, or oauth.");
     case "pages":
-      return is(low == "shared" || HOST.test(low), low, "pages is shared, or a domain.");
+      return is(HOST.test(low), low, "pages must be a separate domain (like example-pages.com).");
   }
 }
 
@@ -246,30 +243,62 @@ export function ssoAnswers(setting: string | undefined): Partial<Pick<Answers, "
 export const zoneOf = (host: string, zones: string[]): string | null =>
   zones.filter((z) => host == z || host.endsWith(`.${z}`)).sort((x, y) => y.length - x.length)[0] ?? null;
 
-/** Why the pages' domain can't be `pages`, or null. `zones`: the account's domains (AWS: its Route 53 zones). */
+/** Common multi-label public suffixes for registrable-domain (eTLD+1) separation checks. */
+const MULTI_LABEL_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.nz",
+  "co.jp",
+  "com.br",
+  "com.mx",
+  "com.sg",
+  "workers.dev",
+  "pages.dev",
+  "cloudfront.net",
+  "amazonaws.com",
+]);
+
+/** The registrable domain (eTLD+1) of a hostname, or null if invalid. */
+export function registrableDomain(rawHost: string): string | null {
+  const host = rawHost.trim().toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  const parts = host.split(".");
+  if (parts.length < 2 || parts.some((p) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(p))) return null;
+  if (parts.length >= 3) {
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    if (MULTI_LABEL_SUFFIXES.has(lastTwo)) return `${parts[parts.length - 3]}.${lastTwo}`;
+  }
+  return `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+}
+
+/**
+ * Why the pages' domain can't be `pages`, or null. `zones`: the account's domains (AWS: its Route 53 zones).
+ * Across both Cloudflare and AWS, and both OAuth and SSO, the documents' domain must be a separate registrable
+ * domain from the app so untrusted document scripts can never share the app's site.
+ */
 export function pagesProblem(a: Answers, zones: string[]): string | null {
   const pages = pagesOf(a);
-  const other = "The documents' pages need another domain than the app's: a page's script must not share the app's site.";
   if (!pages) return null;
-  if (a.where != "aws")
-    return pages == "shared"
-      ? sso(a)
-        ? "With single sign-on the documents' pages need a domain."
-        : null
-      : !zones.includes(pages)
-        ? `${pages} isn't a domain of this Cloudflare account: the pages need a whole domain of their own.`
-        : zoneOf(a.host, zones) == pages
-          ? other
-          : null;
-  if (pages == "shared") return "On AWS the documents' pages need a domain.";
-  if (sso(a))
-    return !zoneOf(pages, zones)
-      ? `${pages} isn't on a Route 53 zone of this account.`
-      : pages == a.host || a.host.endsWith(`.${pages}`)
-        ? "The documents' pages need a name of their own: not the app's, and not one above it."
-        : null;
-  if (!zones.includes(pages)) return `${pages} isn't a Route 53 zone of this account: the pages need a whole zone of their own.`;
-  return zoneOf(a.host, zones) == pages ? other : null;
+  if (pages == "shared") return "The documents' pages need a separate domain of their own (shared hosts are not allowed).";
+  const appSite = registrableDomain(a.host);
+  const pagesSite = registrableDomain(pages);
+  if (!appSite || !pagesSite) return `"${pages}" isn't a valid domain for the documents' pages.`;
+  const appZone = zoneOf(a.host, zones);
+  const pagesZone = zoneOf(pages, zones);
+  if (a.where != "aws") {
+    if (!zones.includes(pages)) return `${pages} isn't a domain of this Cloudflare account: the pages need a whole domain of their own.`;
+  } else {
+    if (!pagesZone) return `${pages} isn't on a Route 53 zone of this account.`;
+    if (!sso(a) && !zones.includes(pages))
+      return `${pages} isn't a Route 53 zone of this account: the pages need a whole zone of their own.`;
+  }
+  if (appSite == pagesSite || (appZone != null && appZone == pagesZone))
+    return "The documents' pages need a separate registrable domain from the app: a page's script must not share the app's site.";
+  return null;
 }
 
 /**
@@ -387,13 +416,13 @@ export function firstRows(a: Answers, now = Date.now()): FirstRow[] {
 
 /**
  * An instance's names. With an entry (.erga/config.json), the entry's. Without one, a new instance's, from its
- * address: erga.example.com gives the Worker and the database erga-example-com (on AWS, the stack). The bucket and the
- * shared pages Worker have the Worker's name (deploy/hosts/cloudflare/deployer/cloudflare.ts, bucketName).
+ * address: erga.example.com gives the Worker and the database erga-example-com (on AWS, the stack). The bucket
+ * has the Worker's name (deploy/hosts/cloudflare/deployer/cloudflare.ts, bucketName).
  */
 export function namesOf(
   host: string,
   entry?: { worker: string; database: string } | null
-): { worker: string; database: string; bucket: string; pagesWorker: string } {
+): { worker: string; database: string; bucket: string } {
   const worker =
     entry?.worker ??
     host
@@ -401,7 +430,7 @@ export function namesOf(
       .replace(/[^a-z0-9-]/g, "")
       .slice(0, 54)
       .replace(/-+$/, "");
-  return { worker, database: entry?.database ?? worker, bucket: `${worker}-files`, pagesWorker: `${worker}-pages` };
+  return { worker, database: entry?.database ?? worker, bucket: `${worker}-files` };
 }
 
 /** The stack's name of the instance on AWS (custom --stack if given, else derived from host). */
@@ -415,7 +444,7 @@ export const callbackOf = (host: string) => `https://${host}${CALLBACK}`;
  */
 export function setupEntry(
   a: Answers,
-  o: { zones: string[]; subdomain: string | null; github?: string; oidc?: Endpoints | null }
+  o: { zones: string[]; subdomain?: string | null; github?: string; oidc?: Endpoints | null }
 ): CloudflareEntry {
   const n = namesOf(a.host);
   const pages = pagesOf(a);
@@ -424,9 +453,8 @@ export function setupEntry(
     accountId: a.account,
     workerName: n.worker,
     databaseName: n.database,
-    ...(pages == "shared" ? { subdomain: o.subdomain ?? n.worker.slice(0, 40), createSubdomain: !o.subdomain } : {}),
     app: { kind: "domain", zoneName: zoneOf(a.host, o.zones)!, hostname: a.host },
-    pages: pages == "shared" ? { kind: "shared" } : { kind: "zone", zoneName: pages },
+    pages: { kind: "zone", zoneName: pages },
     vars: varsOf(a, o.github, o.oidc),
     secrets: {},
   };

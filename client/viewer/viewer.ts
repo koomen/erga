@@ -94,7 +94,7 @@ if (config.edit) mountEditBoot(config.edit.scripts, config.edit.built);
 if (config.commenter) mountComment(`/d/${docId}`, config.commenter);
 if (config.tree) {
   rememberOrigin(ergaFrames.pages);
-  if (document.querySelector('meta[name="erga-parent-fetch"]')) void keepOffline(location.href);
+  void keepOffline(location.href);
   mountTree(config.tree.script, docId, config.tree.address, config.tree.query);
 }
 if (document.querySelector('meta[name="erga-ver"]')) viewerLive(`/d/${docId}`);

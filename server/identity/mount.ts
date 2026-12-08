@@ -12,13 +12,11 @@
 //                     any other request gets nothing, so the caller's header can't come from anyone else. The key
 //                     goes no further than this check: the app hears the request without it.
 //
-// Removal (gate/core.ts): the gate asks a deny list for each person that a cookie, a ticket or a token names. Erga's
-// directory is that list (admit.ts, `removed`). Where only members come in and the gate is inside, the gate's port
-// asks it here. Where anyone may come in, the gate has no list: a removed person is anyone there, and Erga refuses
-// them as a person itself (admit.ts), also at a document's host: its pass names the person it was made for
-// (server/documents/pages-origin.ts). A gate in front can't ask (a CloudFront Function reads no database): it names
-// the person of each request to a document's host (by the member cookie: no sign-in), and this file refuses a
-// removed one.
+// Removal (gate/core.ts): the gate asks a deny list for each person that a cookie or a token names. Erga's directory
+// is that list (admit.ts, `removed`). Where only members come in and the gate is inside, the gate's port asks it here.
+// Where anyone may come in, the gate has no list: a removed person is anyone there, and Erga refuses them as a person
+// itself (admit.ts). A document's pages origin serves only the public loader and /erga-sw.js (zero cookies, zero
+// document bytes); all document file fetches go through the app origin, so removal takes effect there immediately.
 //
 // Local development has no issuer, so this file is one (`dev`): each request with no sign-in of its own comes in as
 // the person a tab names (?user=Ada, carried along in its links), else as the dev login, unless the browser signed
@@ -28,7 +26,7 @@
 // document's pages origin there (its authors' code) and a deployed server never get it.
 
 import { HttpServerResponse } from "effect/http";
-import { type Exchanged, fromFront, fromPrivate, handle, type Mount, parseCookies, readCaller } from "../../gate/mounts/web.ts";
+import { type Exchanged, fromFront, fromPrivate, handle, type Mount, parseCookies } from "../../gate/mounts/web.ts";
 import { webPort } from "../../gate/port.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
@@ -70,18 +68,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
   const signIn = platform.signIn;
   if (signIn.mode == "gate" && signIn.at == "front") {
     const through = fromFront(request, signIn.key);
-    if (through) {
-      // A removed person's request to a document's host (the gate names them by the member cookie, with no sign-in:
-      // no `i`): nothing of the document. (The answer asks the gate for nothing: with the cookie gone the hand-off
-      // would start again, and the gate in front would pass it again.)
-      const who = readCaller(through, webPort);
-      if (who.kind == "person" && who.i == null && (await removed(platform, who, new URL(through.url))))
-        return new Response("Your access to this server was removed. Ask one of its admins.", {
-          status: 403,
-          headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
-        });
-      return erga(through);
-    }
+    if (through) return erga(through);
     const priv = platform.privateAgent;
     const viaPrivate = priv ? fromPrivate(request, priv.key) : null;
     if (viaPrivate && priv) {
@@ -122,19 +109,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
   }
   const sso = signIn.mode == "gate" ? signIn.sso : null;
   const mount: Mount = {
-    config: async (r) => {
-      const url = new URL(r.url);
-      const cfg = await gateConfig(platform, url);
-      // In parent-fetch mode, content hosts serve only the public loader, Erga's SW, and public static assets (no
-      // document content or credentials), so members-only SSO needs no cross-site gate hand-off there. Keep accept.*
-      // under the gate so any direct visit to accept.<content>/_edge/sign-out still redirects cleanly to /auth/signed-out.
-      const host = url.host.toLowerCase();
-      if (sso && host.endsWith(`.${cfg.content}`) && host != `accept.${cfg.content}`) {
-        const pf = await platform.directory.config.get("parent_fetch_frames").catch(() => false);
-        if (pf === true) return { ...cfg, open: true };
-      }
-      return cfg;
-    },
+    config: (r) => gateConfig(platform, new URL(r.url)),
     // The deny list, where only members come in: Erga's directory.
     port: sso ? { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(request.url)) } : webPort,
     exchange: sso

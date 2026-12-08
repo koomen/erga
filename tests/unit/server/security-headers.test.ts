@@ -61,13 +61,15 @@ test("a WebSocket's answer goes as it is", () => {
   expect(withSecurity(ws, at("https://erga.dev/d/abcd1234/room"), "site")).toBe(ws);
 });
 
-test("a cookie that one document's page set for every page (erga-pages.dev isn't on the Public Suffix List yet) never reaches the document", async () => {
-  const { pagesCookieToken, pagesRoutes } = await import("../../../server/documents/pages-origin.ts");
-  const token = await pagesCookieToken("s", "ada", "abcd1234", "https://erga.dev", "/ada/notes");
+test("parent-fetch strips cookies before forwarding to the document host", async () => {
+  const { serveParentFetchFile } = await import("../../../server/documents/pages-origin.ts");
   let seen: Request | null = null;
   const platform = {
     secret: "s",
-    directory: { route: async () => ({ id: "abcd1234", owner: "ada", test: false }) },
+    directory: {
+      get: async () => ({ id: "abcd1234", owner: "ada", slug: "notes" }),
+      access: async () => "owner",
+    },
     docs: {
       fetch: async (_: unknown, r: Request) => {
         seen = r;
@@ -75,49 +77,46 @@ test("a cookie that one document's page set for every page (erga-pages.dev isn't
       },
     },
   } as never;
-  const url = new URL("https://abcd1234-ada.erga-pages.dev/ada/notes/data.txt");
-  const { respond } = await import("../../../server/http.ts");
-  const r = await respond(
-    pagesRoutes({ owner: "ada", id: "abcd1234" }),
-    new Request(url, { headers: { Cookie: `tossed=1; __Host-erga-pass=${token}`, "Sec-Fetch-Site": "same-origin" } }),
+  const url = new URL("https://erga.dev/d/abcd1234/files/data.txt");
+  const r = await serveParentFetchFile(
+    new Request(url, { headers: { Cookie: "tossed=1; __Host-erga=secret", "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin" } }),
+    url,
+    "abcd1234",
+    "data.txt",
+    { login: "ada", name: "Ada" },
     platform
   );
   expect(await r.text()).toBe("x");
   expect(seen!.headers.get("cookie")).toBeNull();
 });
 
-test("a pass carries the document's share counter, and the document hears the pass's, never the browser's", async () => {
-  const { pagesCookieToken, pagesRoutes, pagesToken, readPagesBoot, readPagesCookie } = await import(
-    "../../../server/documents/pages-origin.ts"
-  );
-  const boot = await pagesToken("s", "ada", "abcd1234", "https://erga.dev", "/ada/notes", undefined, { shares: 3 });
-  expect((await readPagesBoot("s", boot, "ada", "abcd1234"))?.shares).toBe(3);
-  const token = await pagesCookieToken("s", "ada", "abcd1234", "https://erga.dev", "/ada/notes", undefined, { shares: 3 });
-  expect((await readPagesCookie("s", token, "ada", "abcd1234"))?.shares).toBe(3);
-  // A pass from before the counter: 0.
-  expect(
-    (await readPagesCookie("s", await pagesCookieToken("s", "ada", "abcd1234", "https://erga.dev", "/ada/notes"), "ada", "abcd1234"))
-      ?.shares
-  ).toBe(0);
+test("parent-fetch sets the document's share counter for public reads from docs.view, never trusting the browser's header", async () => {
+  const { serveParentFetchFile } = await import("../../../server/documents/pages-origin.ts");
   let seen: Request | null = null;
   const platform = {
     secret: "s",
-    directory: { route: async () => ({ id: "abcd1234", owner: "ada", test: false }) },
+    directory: {
+      get: async () => ({ id: "abcd1234", owner: "ada", slug: "notes" }),
+      isPublic: async () => true,
+    },
     docs: {
+      view: async () => ({ role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "", shares: 3 }),
       fetch: async (_: unknown, r: Request) => {
         seen = r;
         return new Response("x", { headers: { "Content-Type": "text/plain" } });
       },
     },
   } as never;
-  const { respond } = await import("../../../server/http.ts");
-  await respond(
-    pagesRoutes({ owner: "ada", id: "abcd1234" }),
-    new Request("https://abcd1234-ada.erga-pages.dev/ada/notes/data.txt", {
-      headers: { Cookie: `__Host-erga-pass=${token}`, "Sec-Fetch-Site": "same-origin", "x-erga-shares": "9" },
-    }),
+  const url = new URL("https://erga.dev/d/abcd1234/files/data.txt");
+  const r = await serveParentFetchFile(
+    new Request(url, { headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "x-erga-shares": "9" } }),
+    url,
+    "abcd1234",
+    "data.txt",
+    null,
     platform
   );
+  expect(r.status).toBe(200);
   expect(seen!.headers.get("x-erga-shares")).toBe("3");
 });
 

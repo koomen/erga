@@ -902,15 +902,7 @@ export const RouteHistorySchema = Schema.Struct({
   ]),
   seg1: Segment,
   seg2: Segment,
-  fromPageCase: Schema.Literals([
-    "bad_hdr_origin",
-    "bad_url_origin",
-    "wrong_method",
-    "bad_key",
-    "write_blocked",
-    "valid_resolve_400",
-    "viewer_blocked",
-  ]),
+  fromPageCase: Schema.Literals(["pages_origin_post", "pages_origin_get", "app_origin_signed_out"]),
 });
 export type RouteHistory = typeof RouteHistorySchema.Type;
 export const routeArb = Arbitrary.schema(RouteHistorySchema);
@@ -952,28 +944,20 @@ export const realRouteTarget: OracleTarget<RouteHistory> = {
     const found = routeFor(TEST_ROUTES, plan.queryMethod, path);
     const at = routeAt(TEST_ROUTES, path);
     const patternMatchesSelf = found ? pathPattern(found.route.path).re.test(path) : true;
-    const { s, docId, pageOrig, adaKey, bobKey } = await getRouteFixture();
+    const { s, docId, pageOrig } = await getRouteFixture();
 
     const c = plan.fromPageCase;
-    const base = c === "bad_url_origin" ? ROOT : pageOrig;
-    const tool = c === "wrong_method" || c === "viewer_blocked" ? "comments" : "comment";
-    const key = c === "bad_key" ? "bad-key" : c === "viewer_blocked" ? bobKey : adaKey;
-    const method = c === "wrong_method" ? "GET" : "POST";
-    const origin = c === "bad_hdr_origin" ? "https://evil.example" : pageOrig;
-    const body =
-      c === "write_blocked"
-        ? JSON.stringify({ action: "add", page: "index.html", text: "script forged" })
-        : c === "viewer_blocked"
-          ? "{}"
-          : JSON.stringify({ action: "resolve" });
-    const r = await s.fetch(`${base}/api/tools/${tool}?doc=${docId}&key=${encodeURIComponent(key)}`, {
+    const base = c === "app_origin_signed_out" ? ROOT : pageOrig;
+    const tool = c === "pages_origin_get" ? "comments" : "comment";
+    const method = c === "pages_origin_get" ? "GET" : "POST";
+    const r = await s.fetch(`${base}/api/tools/${tool}?doc=${docId}&key=legacy-key`, {
       method,
       headers: {
-        Origin: origin,
+        Origin: pageOrig,
         ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
-        ...(c === "bad_url_origin" ? signedOut() : {}),
+        ...(c === "app_origin_signed_out" ? signedOut() : {}),
       },
-      ...(method === "POST" ? { body } : {}),
+      ...(method === "POST" ? { body: JSON.stringify({ action: "resolve" }) } : {}),
     });
     const parsed = (await r.json().catch(() => ({}))) as { ok?: boolean };
     observe("route", {
@@ -999,16 +983,10 @@ export const toyRouteTarget: OracleTarget<RouteHistory> = {
     const c = plan.fromPageCase;
     const fp = toy.httpApi({
       principal: { kind: "signedOut" },
-      method: c === "wrong_method" ? "GET" : "POST",
-      path: c === "wrong_method" || c === "viewer_blocked" ? "/api/tools/comments" : "/api/tools/comment",
-      rawBody:
-        c === "write_blocked" ? JSON.stringify({ action: "add" }) : c === "viewer_blocked" ? "{}" : JSON.stringify({ action: "resolve" }),
-      fromPage: {
-        validUrlOrigin: c !== "bad_url_origin",
-        validHdrOrigin: c !== "bad_hdr_origin",
-        validKey: c !== "bad_key",
-        role: c === "viewer_blocked" ? "viewer" : "owner",
-      },
+      method: c === "pages_origin_get" ? "GET" : "POST",
+      path: c === "pages_origin_get" ? "/api/tools/comments" : "/api/tools/comment",
+      rawBody: JSON.stringify({ action: "resolve" }),
+      fromPage: c !== "app_origin_signed_out",
     });
     observe("route", {
       matchedId: found?.route.id ?? null,

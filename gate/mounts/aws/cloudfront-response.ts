@@ -1,21 +1,7 @@
-// The gate's CloudFront Function on the viewer response of every behavior (cloudfront.ts): it signs, and it sets the
-// cookies that the core asks a mount to add to Erga's answer.
+// The gate's CloudFront Function on the viewer response of every behavior (cloudfront.ts): it signs the callback's
+// shell cookie and what Erga's answer asks (x-erga-gate).
 
-import {
-  after,
-  ASK,
-  CALLBACK,
-  type Caller,
-  callerOf,
-  endState,
-  IDENTITY,
-  type Identity,
-  isPage,
-  memberFor,
-  open,
-  signedIn,
-  WIRE,
-} from "../../core.ts";
+import { after, ASK, CALLBACK, type Caller, callerOf, endState, IDENTITY, type Identity, open, signedIn, WIRE } from "../../core.ts";
 import { type CfEvent, type CfResponse, config, port, reqOf, setCookies } from "./cloudfront.ts";
 
 export async function handler(event: CfEvent): Promise<CfResponse> {
@@ -25,8 +11,8 @@ export async function handler(event: CfEvent): Promise<CfResponse> {
   delete out.headers[IDENTITY];
   delete out.headers[ASK];
   const q = reqOf(event);
-  // Most answers go as they are, with no read of the key: nothing to sign, and no page that may need a cookie.
-  if (!identity && !ask && !isPage(q)) return out;
+  // Most answers go as they are, with no read of the key: nothing to sign.
+  if (!identity && !ask && q.path != CALLBACK) return out;
   const c = await config();
   let change: { status?: number; headers: Record<string, string>; cookies: string[] } | null = null;
   let cookies: string[] = [];
@@ -41,18 +27,12 @@ export async function handler(event: CfEvent): Promise<CfResponse> {
     // The caller as the request function found it, under its seal (cloudfront.ts, `scrub`); else from the request's
     // own proof. Never from a header without the seal: a viewer writes any header.
     const sealed = event.request.headers[WIRE] && event.request.headers[WIRE].value;
-    let wire: { c: Caller; m?: boolean; e: number } | null = null;
-    if (sealed) wire = await open<{ c: Caller; m?: boolean }>(port, c.key, "w", sealed, Math.floor(q.now / 1000));
+    let wire: { c: Caller; e: number } | null = null;
+    if (sealed) wire = await open<{ c: Caller }>(port, c.key, "w", sealed, Math.floor(q.now / 1000));
     let who: Caller | "bad" | "gone";
     if (wire) who = wire.c;
     else who = await callerOf(q, c, port);
-    if (who != "bad" && who != "gone") {
-      change = await after(q, c, port, ask, who);
-      // A person's page that came with no member cookie gets one, as the request function's `pass` found (it can set
-      // none: its answer is the request; and it says so on the wire, `m`: the cookies it read are gone from this
-      // event). An answer that signs out sets none of the gate's cookies: it only ends them.
-      if ((!ask || ask.split(" ")[0] != "out") && (!wire || wire.m)) cookies = await memberFor(q, c, port, who);
-    }
+    if (who != "bad" && who != "gone") change = await after(q, c, port, ask, who);
   }
   if (change) {
     if (change.status) {

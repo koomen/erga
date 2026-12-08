@@ -173,12 +173,10 @@ export interface OwnAddresses {
   app: string;
   scheme: string;
   port: string;
-  /** The one host that all documents share, or null: then every host that ends with `domain` (".example-pages.com"). */
-  host: string | null;
+  /** The pages domain suffix (".example-pages.com", ".localhost"). */
   domain: string;
 }
 
 /** Whether an http(s) address is one of Erga's own. */
 export const isOwn = (own: OwnAddresses, url: URL) =>
-  url.origin == own.app ||
-  (url.protocol == own.scheme && url.port == own.port && (own.host ? url.hostname == own.host : url.hostname.endsWith(own.domain)));
+  url.origin == own.app || (url.protocol == own.scheme && url.port == own.port && url.hostname.endsWith(own.domain));

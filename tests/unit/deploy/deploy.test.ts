@@ -13,7 +13,7 @@ import type { Release } from "../../../deploy/deployer/release-format";
 import { mockCloudflare } from "../../mocks/mock-cloudflare";
 import { HEADERS } from "../../../client/build.ts";
 import type { AssetManifest } from "../../../shared/assets.ts";
-import { isSharedPagesHost, pagesHost, pagesOrigin } from "../../../server/documents/index.ts";
+import { pagesHost, pagesOrigin } from "../../../server/documents/index.ts";
 import { fakePlatform } from "../../helpers/platform";
 import { quietConsole } from "../../helpers/quiet.ts";
 import { readRelease } from "../../helpers/release.ts";
@@ -27,7 +27,7 @@ beforeAll(async () => {
   release = await readRelease();
 }, 120_000);
 
-/** A new server in the account: on workers.dev, its pages on the shared host, Ada its admin, its own new secret. */
+/** A new server in the account: on workers.dev, its pages on a separate pages zone, Ada its admin, its own new secret. */
 const plan = (over: Partial<Target> = {}): Target => ({
   label: ACC,
   accountId: ACC,
@@ -35,7 +35,7 @@ const plan = (over: Partial<Target> = {}): Target => ({
   databaseName: "erga",
   subdomain: "ada-mock",
   app: { kind: "workers.dev" },
-  pages: { kind: "shared" },
+  pages: { kind: "zone", zoneId: "zone0000000000000000000000000002", zoneName: "ada-pages.net" },
   vars: { GITHUB_CLIENT_ID: "" },
   secrets: { SESSION_SECRET: "a-secret-for-the-new-server-0123456789" },
   ...over,
@@ -70,12 +70,12 @@ describe("deploying", () => {
     expect(Object.keys(release.worker).filter((k) => /route|domain|account|zone/i.test(k))).toEqual([]);
   });
 
-  test("to workers.dev, with the shared pages host: every step, and what Cloudflare was asked for", async () => {
+  test("to workers.dev, with a separate pages zone: every step, and what Cloudflare was asked for", async () => {
     const { result, steps, state } = await run("mock-token", plan());
     expect(steps.filter((s) => s.endsWith(":running")).map((s) => s.split(":")[0])).toEqual(STEPS.map((s) => s.id));
     expect(steps.filter((s) => /:(done|skipped)/.test(s)).length).toBe(STEPS.length);
     expect(result.url).toBe("https://erga.ada-mock.workers.dev");
-    expect(result.pages).toBe("erga-pages.ada-mock.workers.dev");
+    expect(result.pages).toBe("*.ada-pages.net");
 
     const [db] = state.databases;
     expect(db.name).toBe("erga");
@@ -102,7 +102,8 @@ describe("deploying", () => {
     expect(b.SESSION_SECRET.type).toBe("secret_text");
     expect(b.GITHUB_CLIENT_SECRET).toBeUndefined();
     expect(b.ANTHROPIC_API_KEY).toBeUndefined();
-    expect(b.PAGES_HOST.text).toBe("erga-pages.ada-mock.workers.dev");
+    expect(b.PAGES_DOMAIN.text).toBe("ada-pages.net");
+    expect(b.PAGES_HOST).toBeUndefined();
     // Durable Objects as declarative exports (as cf deploy sends them), never migrations: the build's, all of them.
     expect(worker.metadata.exports).toEqual({
       DocumentObject: { type: "durable-object", storage: "sqlite" },
@@ -127,8 +128,8 @@ describe("deploying", () => {
     });
     expect(worker.metadata.compatibility_flags).toContain("nodejs_compat");
 
-    expect(state.scripts["erga-pages"].workersDev).toBe(true);
-    expect(state.scripts["erga-pages"].metadata.bindings).toEqual([{ type: "service", name: "APP", service: "erga" }]);
+    expect(state.scripts["erga-pages"]).toBeUndefined();
+    expect(state.routes.zone0000000000000000000000000002).toEqual([{ pattern: "*.ada-pages.net/*", script: "erga" }]);
   });
 
   test("to a domain of yours, with documents' pages on a second one", async () => {
@@ -242,14 +243,8 @@ describe("around it", () => {
     expect(h).toBe(expected);
   });
 
-  test("a shared pages host is recognized cleanly and per-doc origins parse owner and id from the host", async () => {
-    const platform = fakePlatform({ pagesDomain: () => "erga-pages.dev", pagesShared: () => "erga-pages.ada.workers.dev" });
+  test("per-doc origins parse owner and id from the host under the pages domain", async () => {
     const app = new URL("https://erga.ada.workers.dev/ada/notes?edit");
-    expect(pagesOrigin("Ada", "abcd2345", app, platform)).toBe("https://erga-pages.ada.workers.dev");
-    expect(isSharedPagesHost(new URL("https://erga-pages.ada.workers.dev/ada/notes/index.html"), platform)).toBe(true);
-    expect(isSharedPagesHost(new URL("https://erga.ada.workers.dev/ada/notes/index.html"), platform)).toBe(false);
-    expect(pagesHost(new URL("https://erga-pages.ada.workers.dev/ada/notes/index.html"), platform)).toBeNull();
-    // Without a shared host, as erga.dev: an origin each.
     const own = fakePlatform({ pagesDomain: () => "erga-pages.dev" });
     expect(pagesOrigin("Ada", "abcd2345", app, own)).toBe("https://abcd2345-ada.erga-pages.dev");
     expect(pagesHost(new URL("https://abcd2345-ada.erga-pages.dev/ada/notes/index.html"), own)).toEqual({ owner: "ada", id: "abcd2345" });

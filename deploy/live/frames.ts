@@ -44,7 +44,6 @@ export async function checkEditComments(c: FrameCheckDeps): Promise<FrameCheckOk
   });
   try {
     await c.gotoPage(page, `${c.origin}${d.address}?edit`);
-    const isPf = (await page.locator('meta[name="erga-parent-fetch"]').count()) > 0;
     const editorFrame = () =>
       c.until(async () => {
         const f = await c.docFrame(page, d.marker, 2000);
@@ -127,13 +126,10 @@ export async function checkEditComments(c: FrameCheckDeps): Promise<FrameCheckOk
     }, c.waitMs);
     if (!gone) return fail("comment thread did not resolve");
 
-    if (isPf) {
-      const cookies = await c.ada.cookies(frameOrigin);
-      if (keyCalls.length || pagesWs.length || cookies.length)
-        return fail(`parent-fetch leaked credentials: keyCalls=${keyCalls.length}, pagesWs=${pagesWs.length}, cookies=${cookies.length}`);
-      return pass("typed & saved across reload, comment added & resolved (0 /api/key, 0 pages WS, 0 frame cookies)");
-    }
-    return pass("typed & saved across reload, comment added & resolved (legacy mode)");
+    const cookies = await c.ada.cookies(frameOrigin);
+    if (keyCalls.length || pagesWs.length || cookies.length)
+      return fail(`parent-fetch leaked credentials: keyCalls=${keyCalls.length}, pagesWs=${pagesWs.length}, cookies=${cookies.length}`);
+    return pass("typed & saved across reload, comment added & resolved (0 /api/key, 0 pages WS, 0 frame cookies)");
   } finally {
     await page.close();
   }
@@ -147,8 +143,6 @@ export async function checkOffline(c: FrameCheckDeps): Promise<FrameCheckOk> {
     const page = (await c.signIn(offCtx, "ada", d.address)).page;
     const opened = await c.frameOpens(page, d.marker);
     if (opened.ok !== true) return opened;
-    const isPf = (await page.locator('meta[name="erga-parent-fetch"]').count()) > 0;
-    if (!isPf) return { ok: null, note: "parent_fetch_frames is off on this instance" };
     const frame = await c.docFrame(page, d.marker, 5000);
     if (!frame) return fail(`document frame not found before offline: ${await c.describeFrames(page)}`);
     const cacheState = async () => {

@@ -25,10 +25,10 @@ import { Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api";
 import type { Fetch } from "../deployer/http";
 import type { AutoMode } from "../deployer/tags";
 import { SSO } from "../../shared/sign-in";
-import { type Account, lacksText, type Seen } from "./flow";
+import { type Account, type Seen } from "./flow";
 import { ensureAccessApps } from "../hosts/cloudflare/access";
 import { installDeployer, removeDeployer } from "../hosts/cloudflare/deployer";
-import { ensurePagesAddress, pagesAddressOf, type PagesTarget, runWith } from "../hosts/cloudflare/pipeline";
+import { ensurePagesAddress, type PagesTarget, runWith } from "../hosts/cloudflare/pipeline";
 import { type Answers, type Endpoints, firstRows, type Keep, movedEntry, setupEntry, viaAccess } from "./plan";
 import { loadSecrets, saveSecrets, SSO_SECRET } from "./store";
 
@@ -296,14 +296,13 @@ export async function moveDeploy(
 /** The pages' target of an instance's entry: its account, its Worker and the pages' zone. */
 function pagesTarget(dir: string, host: string): PagesTarget {
   const entry = entryOf(readConfig(dir), host);
-  if (!entry || isAws(entry) || entry.pages.kind != "zone")
-    throw new Error(`The entry of ${host} names no domain for the documents' pages.`);
+  if (!entry || isAws(entry)) throw new Error(`The entry of ${host} names no Cloudflare domain for the documents' pages.`);
   return { ...entryTarget(entry), pages: entry.pages };
 }
 
 /**
- * Whether a page answers on the documents' domain: a request for the page that every name there answers
- * (server/identity/caller.ts, WARM_PATH). An answer under 500 is the server's, or its gate's: the name resolves, its
+ * Whether a page answers on the documents' domain: a request for `/erga-loader` (server/pages/worker.ts,
+ * `serveParentFetchLoader`). An answer under 500 is the server's, or its gate's: the name resolves, its
  * certificate is there, and a Worker answers. It asks for a minute, each time under a new name: a new DNS record takes
  * some seconds, and a resolver keeps "no such name" for a name that it asked before. Null: a page answers; else why not.
  *
@@ -311,7 +310,7 @@ function pagesTarget(dir: string, host: string): PagesTarget {
  */
 export function pageAnswers(net: Fetch, domain: string): Promise<string | null> {
   const ask = Effect.suspend(() => {
-    const url = `https://check-${randomBytes(4).toString("hex")}.${domain}/erga-warm`;
+    const url = `https://check-${randomBytes(4).toString("hex")}.${domain}/erga-loader`;
     return Effect.tryPromise({
       try: () => net(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }),
       catch: (e) => `${url}: ${(e as Error).message}`,
@@ -330,30 +329,6 @@ export function pageAnswers(net: Fetch, domain: string): Promise<string | null> 
  */
 export async function makePagesAddress(c: { cf: Cloudflare; net: Fetch }, dir: string, host: string): Promise<string | null> {
   return pageAnswers(c.net, (await ensurePagesAddress(c.cf, pagesTarget(dir, host))).name);
-}
-
-/**
- * The flow's old-pages step: deletes the Worker of the shared pages address (<worker>-pages), only after the checks
- * that the pages are on their domain. Read from Cloudflare now: the domain has the wildcard DNS record and the route
- * to the instance's Worker. Then asked: a page answers there. Else it throws why, and the Worker stays.
- */
-export async function removeOldPages(c: { cf: Cloudflare; net: Fetch }, dir: string, host: string): Promise<void> {
-  const t = pagesTarget(dir, host);
-  const old = `${t.workerName}-pages`;
-  const at = await pagesAddressOf(c.cf, t);
-  if (!at.record || !at.route)
-    throw new Error(`${at.name} has ${lacksText(at.name, t.workerName, at)}. The Worker of the old pages address (${old}) stays.`);
-  const why = await pageAnswers(c.net, at.name);
-  if (why) throw new Error(`No page answers on ${at.name} (${why}). The Worker of the old pages address (${old}) stays.`);
-  await c.cf.call(
-    "DELETE",
-    `/accounts/${t.accountId}/workers/scripts/${old}?force=true`,
-    "delete the Worker of the old pages address",
-    undefined,
-    {
-      allow404: true,
-    }
-  );
 }
 
 /**

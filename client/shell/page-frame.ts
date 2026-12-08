@@ -1,5 +1,5 @@
 // The document's page, in the viewer's one frame on its own origin: the viewer's one word to the editor in it (edit or
-// standby, with the edit key, or view: contracts/page/mode.ts), and what the page's first script (page-runtime/reader/reader.ts, Erga's)
+// standby, or view: contracts/page/mode.ts), and what the page's first script (page-runtime/reader/reader.ts, Erga's)
 // tells the viewer while editing: the viewer's shortcuts pressed in the page, a press on it, a link to another of the document's pages, the page's
 // problems. The editor itself asks for one thing: the page loaded again (erga-reload), which the viewer does with the
 // page's view kept (viewer-frames.ts). It says how far its edits are saved (erga-save: shared/browser/save-mark.ts). And it
@@ -40,8 +40,8 @@ export interface PageFrameConfig {
   files: string;
   /** What the page was told last (editor-state.ts decides it): it's told again when it loads again. */
   told: () => Word;
-  /** What "edit" says now, with `key`: where the document is, who this tab is, the page and this tab's mark. */
-  edit: (key: string) => EditWord;
+  /** What "edit" says now: where the document is, who this tab is, the page and this tab's mark. */
+  edit: () => EditWord;
   /** The viewer shows the page that the editor is on (viewing, a link goes to another: client/viewer/nav.ts). */
   here: () => boolean;
   onKey: (keys: Keys) => void;
@@ -130,7 +130,7 @@ export function mountPageFrame(c: PageFrameConfig) {
       {
         type: "erga-mode",
         mode: told.mode,
-        ...c.edit(told.key),
+        ...c.edit(),
         notes,
         corners,
         ...(timescale ? { timescale } : {}),
@@ -219,9 +219,7 @@ export function mountPageFrame(c: PageFrameConfig) {
           if (effect == "reload") window.ergaFrames.reload("?erga-edit");
           else if (effect == "stop") {
             const tries = reloads.phase == "stopped" ? reloads.tries : 0;
-            console.error(
-              `page editor: stopped reload loop on ${c.edit("").path} after ${tries} reloads${m.reason ? ` (${m.reason})` : ""}`
-            );
+            console.error(`page editor: stopped reload loop on ${c.edit().path} after ${tries} reloads${m.reason ? ` (${m.reason})` : ""}`);
             c.onReloadLoop(m.reason);
             post({ type: "erga-reload-stop" });
           } else post({ type: "erga-reload-stop" });
@@ -273,9 +271,9 @@ export function mountPageFrame(c: PageFrameConfig) {
   return {
     /**
      * Tells the page what it was told last, as it changed. Edit: the page in the frame loads the editor
-     * (page-runtime/reader/reader.ts), which opens its own socket; again, a new key for its next socket (it's checked as a socket
-     * opens). Standby: the editor in the page stops (the page stays as it is, and the editor keeps its state and its
-     * socket), or loads and joins the room ahead. View: it leaves the room too.
+     * (page-runtime/reader/reader.ts) and receives a MessagePort relaying Yjs sync over the shell's socket. Standby:
+     * the editor in the page stops (the page stays as it is, and the editor keeps its state and its replica), or loads
+     * and joins the room ahead. View: it leaves the room too.
      */
     say,
     /**

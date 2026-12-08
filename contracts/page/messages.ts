@@ -100,8 +100,7 @@ export type FromPage =
   | { type: "erga-llm"; id: number; op: "status" | "ask" | "sign-in"; raw: Record<string, unknown> }
   | { type: "erga-lived"; id: number; result: unknown }
   | { type: "erga-files-done"; id: number; result: "skip" | "restyled" | "reload" }
-  | { type: "erga-patch-done"; id: number; result: "patched" | "reload" }
-  | { type: "erga-refused" };
+  | { type: "erga-patch-done"; id: number; result: "patched" | "reload" };
 
 /** Messages sent from the viewer/editor shell to a document iframe. */
 export type ToPage =
@@ -420,8 +419,6 @@ export function decodeFromPage(raw: unknown): FromPage | null {
     case "erga-patch-done":
       if (num(raw.id)) return { type: "erga-patch-done", id: raw.id, result: raw.result === "patched" ? "patched" : "reload" };
       return null;
-    case "erga-refused":
-      return { type: "erga-refused" };
     default:
       return null;
   }

@@ -1,6 +1,5 @@
 // Shared in-memory server fixtures and observation helpers for dev/oracles/api/.
 
-import { editKey } from "../../../server/documents/edit-key.ts";
 import { pagesOrigin } from "../../../server/documents/index.ts";
 import { MANIFEST, mint, ROOT, server, signIn } from "../../../tests/helpers/app.ts";
 import { TOY_OPS, ToyApi } from "./toy.ts";
@@ -167,18 +166,13 @@ let cachedRouteFixture: Promise<{
   s: RealServer;
   docId: string;
   pageOrig: string;
-  adaKey: string;
-  bobKey: string;
 }> | null = null;
 
 export function getRouteFixture() {
   return (cachedRouteFixture ??= (async () => {
     const { s, docA } = await setupBaseReal();
-    await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
     await s.dir.share({ login: "ada", admin: true }, docA.id, "bob", "viewer");
     const pageOrig = pagesOrigin(docA.owner, docA.id, new URL(ROOT), s.platform);
-    const adaKey = (await editKey(s.platform.secret, docA.owner, docA.id, { login: "ada", name: "Ada" })).key;
-    const bobKey = (await editKey(s.platform.secret, docA.owner, docA.id, { login: "bob", name: "Bob" })).key;
-    return { s, docId: docA.id, pageOrig, adaKey, bobKey };
+    return { s, docId: docA.id, pageOrig };
   })());
 }

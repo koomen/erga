@@ -37,7 +37,6 @@ async function front() {
   const s = app();
   const admin = { login: "tester", admin: true };
   await s.dir.setAnyone(admin, "write");
-  await s.dir.config.set(admin, "parent_fetch_frames", false);
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
   const ask = (path: string, caller: Caller, init: RequestInit = {}) =>
     s.fetch(ORIGIN + path, {
@@ -246,9 +245,8 @@ test("the server asks the gate: sign-out, a token to paste, and MCP's code, each
   // Sign-out: the answer asks the gate to end its cookies, and every sign-in of hers made until now is nobody's.
   const out = await ask("/auth/logout", ADA, { method: "POST", headers: { Origin: ORIGIN } });
   expect([out.status, out.headers.get(ASK), kept(out)]).toEqual([200, "out", "no-store"]);
-  // After its frames the page's tab goes the gate's last steps (gate/core.ts, sign-out's order), not to a page of the
-  // app: that would sign her in again at once.
-  expect(/"to":"([^"]+)"/.exec(await out.text())![1]).toBe("https://accept.localhost/_edge/sign-out");
+  // Sign-out goes straight to /auth/signed-out?end (no cross-site pages hand-off cookies to clear).
+  expect(/"to":"([^"]+)"/.exec(await out.text())![1]).toBe("/auth/signed-out?end");
   // They end at the page that says so, which the gate lets through for nobody. On the way there (?end) the answer
   // asks the gate to go by the provider's own sign-out first; the page has the way back in.
   const NOBODY: Caller = { kind: "none" };
@@ -275,7 +273,7 @@ test("the server asks the gate: sign-out, a token to paste, and MCP's code, each
   expect((await ask("/documents", later)).status).toBe(200);
 });
 
-test("sign-out behind Cloudflare Access: the gate's cookies, the documents' site's frame, then Access's own sign-out", async () => {
+test("sign-out behind Cloudflare Access: goes straight to signed-out?end where the gate sends to Access sign-out", async () => {
   const { s, ask } = await front();
   await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
   // Access's proof names her on each request: the gate says so in the caller (gate/core.ts: the issuer "access").
@@ -284,27 +282,23 @@ test("sign-out behind Cloudflare Access: the gate's cookies, the documents' site
   const out = await ask("/auth/logout", ada, { method: "POST", headers: { Origin: ORIGIN } });
   // First the answer asks the gate to end its cookies.
   expect([out.status, out.headers.get(ASK)]).toEqual([200, "out"]);
-  // Then the page: its hidden frame on the documents' site, then its tab there too, and on to where a sign-out ends,
-  // where the gate sends the tab to Access's own sign-out (tests/unit/gate/gate-sign-out.test.ts). Without it Access's
-  // proof comes with the next page, and she is signed in again.
   const page = await out.text();
-  const config = JSON.parse(/\{"to":[^<]*?\}/.exec(page)![0]) as { to: string; gate: string | null };
-  expect(config.gate).toMatch(/^https:\/\/accept\.[^/]+\/_edge\/sign-out$/);
-  expect<string | null>(config.to).toBe(config.gate);
+  const config = JSON.parse(/\{"to":[^<]*?\}/.exec(page)![0]) as { to: string };
+  expect(config.to).toBe("/auth/signed-out?end");
 });
 
-test("with a custom domain, the sign-out's tab goes by the domain's sign-out, and from the last one to the gate's last steps", async () => {
+test("with a custom domain, the sign-out's tab goes by the domain's sign-out, and from the last one to signed-out?end", async () => {
   const { s, ask } = await front();
   Object.assign(s.platform.deploy, { domains: ["site.test"], app: "erga.example" });
   await ask("/auth/sso", ADA);
   const out = await ask("/auth/logout", ADA, { method: "POST", headers: { Origin: ORIGIN } });
   expect(/"to":"([^"]+)"/.exec(await out.text())![1]).toBe("https://site.test/_erga/sign-out");
-  // The domain's own cookie ends, and the tab goes on: not to a page of the app, which would sign the person in again.
+  // The domain's own cookie ends, and the tab goes on to /auth/signed-out?end (not to an app page that re-authenticates).
   const hop = await s.fetch("https://site.test/_erga/sign-out", {
     redirect: "manual",
     headers: { [FRONT]: KEY, ...calling({ kind: "none" }) },
   });
-  expect([hop.status, hop.headers.get("location")]).toEqual([302, "https://accept.localhost/_edge/sign-out"]);
+  expect([hop.status, hop.headers.get("location")]).toEqual([302, "https://erga.example/auth/signed-out?end"]);
 });
 
 test("someone the gate lets through who may not join here: one page, which names how they signed in and no other way", async () => {
@@ -319,55 +313,26 @@ test("someone the gate lets through who may not join here: one page, which names
   expect(await s.dir.identities.find("sso", "sub-ada")).toBeNull();
 });
 
-test("documents on another site: the list of documents runs the gate's hand-off in a hidden frame, and the editor's page connects to the accept host early", async () => {
+test("documents on another site: no warm hand-off frame, no accept preconnect, and parent-fetch serves reader HTML with worker enabled", async () => {
   const { s, ask } = await front();
   await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
   await ask("/auth/sso", ADA);
-  // (The app at erga.example, and the documents under localhost: two sites.)
-  expect(await (await ask("/documents", ADA)).text()).toContain('<iframe hidden src="https://warm.localhost/erga-warm" title=""></iframe>');
-  // The frame's page, once the gate's hand-off let it through: nothing, and no document's host is needed for it.
+  expect(await (await ask("/documents", ADA)).text()).not.toContain("erga-warm");
   const warm = await s.fetch("https://warm.localhost/erga-warm", {
-    headers: { [FRONT]: KEY, ...calling({ kind: "person", p: "corp-oidc", sub: "sub-ada" }) },
+    headers: { [FRONT]: KEY, ...calling({ kind: "none" }) },
   });
-  expect([warm.status, await warm.text()]).toEqual([200, ""]);
+  expect(warm.status).toBe(403);
   const at = (await ask("/new", ADA)).headers.get("location")!;
   const editor = await ask(at, ADA);
   expect(editor.status).toBe(200);
-  expect(editor.headers.get("link")).toMatch(
-    /^<https:\/\/[a-z0-9-]+\.localhost>; rel=preconnect, <https:\/\/accept\.localhost>; rel=preconnect$/
-  );
-  // A server with the gate inside it has no hand-off (anyone may come in): no frame, and no connection to make.
-  const inside = app();
-  expect(await (await inside.fetch("http://127.0.0.1/documents")).text()).not.toContain("erga-warm");
-  const doc = (await inside.fetch("http://127.0.0.1/new")).headers.get("location")!;
-  expect((await inside.fetch(`http://127.0.0.1${doc}`)).headers.get("link")).not.toContain("accept.");
-});
-
-test("documents on another site behind the gate: a document's page asks for no service worker of Erga's; on the app's own site it does", async () => {
-  const { s } = await front();
-  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
-  /** The reader's settings in the page of a new document's frame, as the app at `origin` frames it. */
-  const framed = async (origin: string, fetcher: (url: string, init?: RequestInit) => Promise<Response>, caller: Caller) => {
-    const at = (await fetcher(`${origin}/new`, { redirect: "manual", headers: calling(caller) })).headers.get("location")!;
-    const editor = await (await fetcher(origin + at, { headers: calling(caller) })).text();
-    const frame = /<meta name="erga-pages" content="([^"]+)"/.exec(editor)![1];
-    const pass = /<meta name="erga-pass" content="([^"]+)"/.exec(editor)![1];
-    const page = await fetcher(`${frame}index.html?erga-pass=${encodeURIComponent(pass)}`, {
-      headers: { ...calling({ kind: "person", p: "corp-oidc", sub: "sub-ada" }), "sec-fetch-dest": "iframe" },
-    });
-    return /"worker":(true|false)/.exec(await page.text())?.[1];
-  };
-  const gated = (url: string, init: RequestInit = {}) =>
-    s.fetch(url, { ...init, headers: { [FRONT]: KEY, ...(init.headers as Record<string, string>) } });
-  await gated(`${ORIGIN}/auth/sso`, { headers: calling(ADA) });
-  // (The app at erga.example, and the documents under localhost: another site. The gate's member cookie is another
-  // site's in the frame there, and no browser sends it with a worker's requests.)
-  expect(await framed(ORIGIN, gated, ADA)).toBe("false");
-  // The app at localhost: the documents (<id>.localhost) are on its own site.
-  expect(await framed("https://localhost", gated, ADA)).toBe("true");
-  // A server with the gate inside it has no member cookie to need: the worker is there, on another site too.
-  const inside = app();
-  await inside.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
-  const dev: Caller = { kind: "none" };
-  expect(await framed("http://127.0.0.1", (url, init) => inside.fetch(url, init), dev)).toBe("true");
+  expect(editor.headers.get("link")).toMatch(/^<https:\/\/[a-z0-9-]+\.localhost>; rel=preconnect$/);
+  const html = await editor.text();
+  expect(html).not.toContain('name="erga-pass"');
+  const id = /<meta name="erga-doc" content="([^"]+)"/.exec(html)![1];
+  const pf = await ask(`/d/${id}/files/index.html`, ADA, {
+    headers: { "x-erga-parent-fetch": "1", "x-erga-page": "1", "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" },
+  });
+  expect(pf.status).toBe(200);
+  expect(pf.headers.getSetCookie()).toEqual([]);
+  expect(/"worker":(true|false)/.exec(await pf.text())?.[1]).toBe("true");
 });

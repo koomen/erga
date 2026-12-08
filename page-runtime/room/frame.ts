@@ -1,8 +1,8 @@
 // Room sync (the build's room.js, at /erga/room.js), in the document's own page: the viewer's page holds the page in its
 // frame, on the document's own origin (<id>-<owner>.<pages domain>), and the page's first script
 // (page-runtime/reader/reader.ts) loads this one into it when the viewer says "edit" (its one word, erga-mode: mode.ts). From
-// then on the page is in the document's room itself: it opens the document's socket, from this origin, with the edit
-// key (server/documents/edit-key.ts), holds its own replica of the room (collab.ts), sends every edit there and
+// then on the page is in the document's room itself: it relays Yjs sync and awareness over the MessagePort handed to it
+// by the viewer shell (port-socket.ts), holds its own replica of the room (collab.ts), sends every edit there and
 // applies everyone else's. It keeps the page's source with its undo history (page.ts), makes the page's own edits
 // (ergaEditor.call) and gives the page's script its files (ergaEditor.file), shows the others' carets in the page's
 // text, the comments (comments.ts) and the files dropped on the page (uploads.ts: the viewer sends their bytes, and
@@ -54,15 +54,15 @@ import { baseName, encodePath } from "../../document/model/pages";
 import { assets, authors, files, stamp } from "../../document/model/content";
 import { colorFor, type Author } from "../../shared/author";
 import type { UploadsMessage } from "../../contracts/room/socket";
-import { makeCommentBridge, makePortSocket, startRoomFetch } from "./port-socket";
+import { makeCommentBridge, makePortSocket } from "./port-socket";
 import { sourceNear } from "../../shared/feedback-context";
 import { sourceDigest } from "../../shared/page-html";
 import { sleep } from "../../shared/time";
 import { isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { isPageDoc } from "../../shared/browser/live-scope";
 import { placeOf } from "../../shared/browser/link-target";
-import { keepOffline, signInOffline } from "../../shared/browser/offline";
-import { keepPage, keepPageViaShell } from "./offline-page";
+import { signInOffline } from "../../shared/browser/offline";
+import { keepPageViaShell } from "./offline-page";
 import { agentLabel } from "../../shared/attribution";
 import { afterPause } from "./pause";
 import { carried, carry, type Carry } from "./carry";
@@ -95,7 +95,7 @@ const BASE = reader.prefix;
 /** This page's own folder there: where its relative links and assets resolve. */
 const HERE = location.pathname.slice(0, location.pathname.lastIndexOf("/") + 1);
 
-/** The editor's one state (frame-state.ts): the viewer's last word, edit or standby with its key and where the document is, in it. */
+/** The editor's one state (frame-state.ts): the viewer's last word, edit or standby with where the document is, in it. */
 let state: State = { phase: "idle", run: 0 };
 /** The viewer's last word, if it is edit or standby. */
 const editing = (): Editing | null => ("mode" in state ? state.mode : null);
@@ -201,7 +201,7 @@ window.addEventListener("message", (e: MessageEvent) => {
   else if (typeof e.data?.type == "string" && e.data.type.startsWith("erga-comment-")) comments?.fromShell(e.data);
 });
 
-/** The viewer says edit, standby or view. The same again: a new key (for the next socket). */
+/** The viewer says edit, standby or view. */
 function setMode(m: EditMode) {
   if (m.mode == "view") return send({ type: "view" });
   if (m.timescale) window.__ergaTimescale = m.timescale;
@@ -292,12 +292,6 @@ let own = false;
 /** The viewer says that this browser is signed out: the room's socket tries no more (collab.ts, signedOut). */
 let signedOut = false;
 
-/**
- * The room's text in one answer, asked for as the editor starts, before its other waits: the editor is up when it
- * comes, and the socket brings what changed since. (A key the host refuses: the socket's own sync.)
- */
-let roomStart: Promise<ArrayBuffer | null> = Promise.resolve(null);
-
 /** The page's own scripts have run: its modules run before DOMContentLoaded (which may be over when this script runs). */
 const scriptsRan = () =>
   new Promise<void>((done) => {
@@ -309,12 +303,9 @@ const scriptsRan = () =>
 /** Into the editor: once the page has loaded (its scripts have built what they build on load). */
 async function start(run: number) {
   performance.mark("erga:init");
-  roomStart = startRoomFetch(editing()!);
-  // Erga's worker on this origin, for a reload offline (only an origin of this document's own has it: never a shared
-  // host; and not where the server says a worker can't work: server/documents/pages-origin.ts, workerFor). Under
-  // parent-fetch, the pages origin keeps only IndexedDB Yjs replicas (signInOffline clears any sign-out mark without
-  // registering offline-sw), while HTML/file caching lives on the app origin.
-  const offline = reader.worker ? (reader.parentFetch ? signInOffline().then(() => true) : keepOffline(null)) : Promise.resolve(false);
+  // On a per-document origin, IndexedDB keeps Yjs replicas offline (signInOffline clears any sign-out mark without
+  // registering a legacy offline SW), while HTML/file caching lives on the app origin.
+  const offline = reader.worker ? signInOffline().then(() => true) : Promise.resolve(false);
   // The text editor's half, beside the page's load: once the page's scripts have run, one with an editor of its own
   // has said so (ergaEditor.register). Any other page takes the text editor.
   const half = scriptsRan().then(async () => {
@@ -352,23 +343,14 @@ const frameHandle = {
   },
 };
 
-/** The page's own socket and replica, in the room. */
+/** The page's own replica, synced over the viewer shell's relayed MessagePort. */
 function join(run: number) {
   const m = editing()!;
-  if (own)
-    pageCopy ??= reader.parentFetch
-      ? keepPageViaShell(SHELL, m.path, () => collab?.current() ?? "")
-      : keepPage(SHELL, () => collab?.current() ?? "");
-  // On this page's own origin (a document's page calls no other): the document's address there, /d/<id>.
-  const here = location.origin + new URL(m.doc).pathname;
-  const room = `${here.replace(/^http/, "ws")}/api/room`;
-  const relayPort = m.relay ? (window.__ergaReader?.roomPort ?? null) : null;
+  if (own) pageCopy ??= keepPageViaShell(SHELL, m.path, () => collab?.current() ?? "");
+  const relayPort = window.__ergaReader?.roomPort ?? null;
   const c = (collab = new Collab({
-    start: roomStart,
     ...(relayPort ? { createSocket: makePortSocket(relayPort) } : {}),
-    // (Only the room: the person's events, the agent's asks among them, are the viewer's to hear.)
-    // (comments=1: it hears that the document's comments changed, and reads them again: comments.ts.)
-    url: (q) => `${room}?${new URLSearchParams({ key: editing()?.key ?? m.key, comments: "1", ...Object.fromEntries(q) })}`,
+    url: () => "ws://erga-relay.invalid/room",
     onEvent: (msg) => {
       if (msg.type == "comments") void comments?.refresh();
     },
@@ -449,7 +431,7 @@ function enter() {
 }
 
 /** This page in the browser's copy, made from the replica's text after each change (offline-page.ts), on an origin of its own. */
-let pageCopy: ReturnType<typeof keepPage> | null = null;
+let pageCopy: ReturnType<typeof keepPageViaShell> | null = null;
 /** After an edit, once the typing pauses: the page goes into the copy, and the controls take the page's tone again. */
 const whenPaused = afterPause(() => {
   void pageCopy?.changed();

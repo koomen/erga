@@ -67,7 +67,7 @@ beforeEach(() => {
         worker: "erga-staging",
         database: "erga-staging",
         app: { kind: "workers.dev" },
-        pages: { kind: "shared" },
+        pages: { kind: "zone", zoneName: "example-pages.com" },
         vars: {},
       },
     ],

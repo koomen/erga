@@ -351,9 +351,7 @@ export async function deployInstance(o: DeployOptions): Promise<string> {
     if (aws) {
       log(`Deploy ${sha.slice(0, 12)} to ${o.host} on AWS:`);
       log(`  account ${aws.aws.account}, ${aws.aws.region}, stack ${aws.aws.stack}, machine ${aws.aws.machine}, bucket ${aws.aws.bucket}`);
-      log(
-        `  ${entryOrigin(aws)}, documents' pages on ${aws.aws.pages.kind == "domain" ? `*.${aws.aws.pages.domain}` : aws.aws.pages.host}`
-      );
+      log(`  ${entryOrigin(aws)}, documents' pages on *.${aws.aws.pages.domain}`);
       const { awsCli } = await import("../hosts/aws/cli");
       const { deployToAws, liveOnAws } = await import("../hosts/aws/deploy");
       // The files of the release that the instance runs now (AWS says which), as this machine kept them.

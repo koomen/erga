@@ -208,7 +208,6 @@ export async function buildFunction(
       GATE_ACCESS: JSON.stringify(config.idp == "access"),
       GATE_HTTPS: JSON.stringify(!!config.https),
       GATE_OPEN: JSON.stringify(!!config.open),
-      GATE_SAME_SITE: JSON.stringify(`.${config.content}`.endsWith(`.${config.shell}`)),
       GATE_NO_TAG: JSON.stringify(!config.tag),
       GATE_AGENTS_OFF: JSON.stringify(config.agents == "off"),
       GATE_OAUTH_AS: JSON.stringify(config.agents == "oauth"),

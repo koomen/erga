@@ -17,8 +17,7 @@ export async function handler(event: CfEvent): Promise<CfRequest | CfResponse> {
   if (/^Bearer(?:\s|$)/i.test(q.headers.authorization || "")) delete r.headers.authorization;
   r.headers[CALLER] = { value: port.enc(JSON.stringify(a.caller)) };
   // The same caller, sealed, for the response function (cloudfront.ts, `scrub`): for this request only, so a minute.
-  // `m`: this page came with no member cookie, and gets one.
-  const wire = await seal(port, c.key, "w", { c: a.caller, m: a.m }, Math.floor(q.now / 1000) + 60);
+  const wire = await seal(port, c.key, "w", { c: a.caller }, Math.floor(q.now / 1000) + 60);
   r.headers[WIRE] = { value: wire };
   // The host the viewer asked for, which Erga's server behind CloudFront (celld) takes for its own: written here on
   // every request, over whatever came in.

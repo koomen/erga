@@ -84,7 +84,6 @@ defineOracle<ViewPlan, ViewPlan, null>({
             feedback: true,
             feedback_context: true,
             delete_docs_after_hours: 24,
-            parent_fetch_frames: false,
           },
         });
         const adaAdmin = { login: "ada", admin: true };
@@ -132,7 +131,6 @@ defineOracle<ViewPlan, ViewPlan, null>({
         const plat = {
           secret: "view-secret-1234",
           pagesDomain: () => "pages.example.com",
-          pagesShared: () => null,
           deploy: { app: "app.example.com", domains: [], version: "v" },
           signIn: p.scenario === "editorAdminFeedbackScratchAndHandOff" ? { mode: "gate", at: "front" } : { mode: "oauth" },
           directory: dir,
@@ -393,9 +391,9 @@ defineOracle<ViewPlan, ViewPlan, null>({
             html.includes('name="erga-base"') &&
             html.includes('name="erga-share" content="owner"') &&
             html.includes("feedbackContext") &&
-            html.includes("accept.pages.example.com") === false &&
-            linkHdr.includes("https://accept.pages.example.com");
-          out = { ok, detail: ok ? "ok" : `editor/handoff mismatch: link=${linkHdr}` };
+            !html.includes("accept.pages.example.com") &&
+            !linkHdr.includes("accept.pages.example.com");
+          out = { ok, detail: ok ? "ok" : `editor/scratch mismatch: link=${linkHdr}` };
         } else {
           roleForBo = "commenter";
           const commenterRes = await respond(

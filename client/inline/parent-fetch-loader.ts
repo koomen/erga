@@ -1,4 +1,4 @@
-// Public loader page served by the pages origin when parent_fetch_frames is enabled and no service worker intercepts
+// Public loader page served by the pages origin when no service worker intercepts a frame navigation. Identical bytes
 // the navigation (first load, shift-reload, offline cold reload from LOADER_CACHE, or opened directly in a top-level
 // tab). Identical bytes for every document and holds no document content or credentials.
 

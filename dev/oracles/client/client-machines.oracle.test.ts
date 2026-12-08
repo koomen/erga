@@ -1,13 +1,11 @@
 // Erga Oracles for Client Live & Common State Machines:
 //   - client/live/release-state.ts (dual real <-> toy)
 //   - client/common/frame-swap.ts (dual real <-> toy)
-//   - client/common/pass-refused.ts (dual real <-> toy)
 //   - client/common/writer-phase.ts (dual real <-> toy)
 //   - client/live/client.ts & client/live/restore.ts (real-only)
 
 import { Arbitrary, Schema } from "effect";
 import { initial as swapInitial, step as swapStep, type Swap, type SwapEffect, type SwapEvent } from "../../../client/common/frame-swap.ts";
-import { step as refusedStep, type Refused, type RefusedEffect, type RefusedEvent } from "../../../client/common/pass-refused.ts";
 import {
   writerName,
   writerStep,
@@ -37,7 +35,6 @@ import {
   TOY_SWAP_INITIAL,
   toyCheckStep,
   toyIsStrong,
-  toyRefusedStep,
   toyReloadStep,
   toySwapStep,
   toyWriterName,
@@ -381,104 +378,7 @@ defineOracle<SwapHistory, SwapHistory, ReturnType<typeof runSwap>>({
 });
 
 // ===========================================================================
-// ORACLE 3: Pass refused (`client/common/pass-refused.ts`)
-// ===========================================================================
-
-const RefusedHistorySchema = Schema.Struct({
-  events: Schema.Array(
-    Schema.Union([
-      Schema.Struct({ type: Schema.Literal("refused"), again: Schema.Boolean }),
-      Schema.Struct({ type: Schema.Literal("fresh") }),
-      Schema.Struct({ type: Schema.Literal("none") }),
-      Schema.Struct({ type: Schema.Literal("retry") }),
-    ])
-  ).check(Schema.isMinLength(1), Schema.isMaxLength(14)),
-});
-type RefusedHistory = typeof RefusedHistorySchema.Type;
-
-function runRefused(plan: RefusedHistory, stepFn: typeof refusedStep, observe?: (cp: string, v: unknown) => void) {
-  let s: Refused = "ok";
-  const steps: { ev: RefusedEvent; state: Refused; effects: RefusedEffect[] }[] = [];
-  for (const ev of plan.events) {
-    const r = stepFn(s, ev);
-    s = r.state;
-    steps.push({ ev, state: r.state, effects: r.effects });
-    if (observe) {
-      if (r.effects.includes("ask")) observe("reach", "ask");
-      if (r.effects.includes("load")) observe("reach", "load");
-      if (r.effects.includes("say")) observe("reach", "say");
-    }
-  }
-  if (observe) observe("steps", steps);
-  return steps;
-}
-
-defineOracle<RefusedHistory, RefusedHistory, ReturnType<typeof runRefused>>({
-  id: "client.common.pass-refused",
-  owns: ["client/common/pass-refused.ts"],
-  law: {
-    id: "client.common.pass-refused.law",
-    statement:
-      "Refusal while ok asks once (or fails immediately if again=true to prevent loops); load happens only from asking+fresh; retry asks only from failed.",
-    authority: "client/common/pass-refused.ts",
-  },
-  arbitrary: Arbitrary.schema(RefusedHistorySchema),
-  histories: {
-    fixedSeeds: [31, 41],
-    runs: 30,
-    fixed: [
-      {
-        name: "refused-ask-fail-retry-load",
-        enters: ["ask", "load", "say"],
-        history: {
-          events: [
-            { type: "refused", again: false },
-            { type: "refused", again: false },
-            { type: "none" },
-            { type: "refused", again: false },
-            { type: "retry" },
-            { type: "fresh" },
-            { type: "refused", again: true },
-            { type: "fresh" },
-            { type: "retry" },
-            { type: "fresh" },
-          ],
-        },
-      },
-    ],
-  },
-  states: ["ask", "load", "say"],
-  model: (p) => runRefused(p, toyRefusedStep),
-  targets: [
-    { name: "real", kind: "real", drive: (p, obs) => void runRefused(p, refusedStep, obs) },
-    { name: "toy", kind: "toy", drive: (p, obs) => void runRefused(p, toyRefusedStep, obs) },
-  ],
-  differential: { against: ["real", "toy"], project: (t) => obsOf(t, "steps") },
-  check: (_plan, trace, expected) =>
-    differs("client.common.pass-refused.law", "steps", obsOf(trace, "steps"), expected, "pass-refused trace diverged from model") ?? pass,
-  calibrations: [
-    {
-      name: "catches-refused-again-loop",
-      law: "client.common.pass-refused.law",
-      history: "refused-ask-fail-retry-load",
-      corrupt: (trace) =>
-        trace.map((o) =>
-          o.checkpoint === "steps"
-            ? {
-                ...o,
-                value: (o.value as { ev: RefusedEvent; state: Refused; effects: RefusedEffect[] }[]).map((s, i) =>
-                  i === 6 ? { ...s, effects: ["ask"] } : s
-                ),
-              }
-            : o
-        ),
-    },
-  ],
-  determinism: true,
-});
-
-// ===========================================================================
-// ORACLE 4: Writer phase pill (`client/common/writer-phase.ts`)
+// ORACLE 3: Writer phase pill (`client/common/writer-phase.ts`)
 // ===========================================================================
 
 const WriterHistorySchema = Schema.Struct({

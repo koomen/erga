@@ -8,9 +8,6 @@ import { DeployError } from "../../deployer/http";
 import type { Release } from "../../deployer/release-format";
 import type { Target } from "./pipeline";
 
-/** The shared pages host's Worker: every request to the app, as it came (the app tells pages requests by their host, PAGES_HOST). */
-export const PAGES_PROXY = `export default { fetch: (request, env) => env.APP.fetch(request) };\n`;
-
 /**
  * Makes each R2 bucket the release binds that the target's account doesn't
  * have yet. A credential that may not read the account's buckets (a token

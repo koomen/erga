@@ -26,7 +26,7 @@ const target: AwsTarget = {
   machine: "i-0123456789abcdef0",
   gate: "arn:aws:secretsmanager:us-east-1:123456789012:secret:GateKey-AbCdEf",
   app: "erga.example.com",
-  pages: { kind: "shared", host: "d111111abcdef8.cloudfront.net" },
+  pages: { kind: "domain", domain: "pages.example.com" },
 };
 
 /** Every file under `dir`, by its path. */
@@ -91,7 +91,7 @@ test("the celld project: the one module, the files, the migrations, and the depl
   expect(config.vars).toMatchObject({
     GITHUB_CLIENT_ID: "Ov23aws",
     ERGA_VERSION: release.version,
-    PAGES_HOST: "d111111abcdef8.cloudfront.net",
+    PAGES_DOMAIN: "pages.example.com",
     ERGA_CHROME: "http://127.0.0.1:9222",
   });
   // The deploy facts are an entry's facts (bun erga register reads them back): the target's names, never its kind.

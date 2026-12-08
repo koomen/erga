@@ -11,18 +11,7 @@
 // (the callback, /oauth/authorize, and /tokens/new). Each request passes here before the app, and a new server's first
 // ones come before its database has a table (worker/dev.ts, /__erga/migrate): a read on every path stops them all.
 
-import {
-  ASK,
-  CALLBACK,
-  type Config,
-  HEALTH,
-  type Identity,
-  type Proven,
-  SIGN_IN,
-  SIGN_OUT,
-  SIGNED_OUT_AT,
-  signInCookies,
-} from "../../gate/core.ts";
+import { ASK, CALLBACK, type Config, HEALTH, type Identity, type Proven, SIGN_IN, SIGNED_OUT_AT, signInCookies } from "../../gate/core.ts";
 import { webPort } from "../../gate/port.ts";
 import { readCaller } from "../../gate/mounts/web.ts";
 import { HttpServerResponse } from "effect/http";
@@ -35,16 +24,8 @@ import { agentModeOf } from "./mode.ts";
 import { type Provider, PROVIDERS, providerOf } from "./providers.ts";
 import { signInApp } from "./settings.ts";
 
-/**
- * Who calls, as the gate found them: nobody, a person who signed in, or an agent. On a document's host the gate
- * names the person of its member cookie, which proves no sign-in (gate/core.ts, `Caller`: no `i`). To the app that
- * caller is nobody: a document's page runs its authors' code, and never acts as the person who looks at it (the
- * document's own pass decides there, server/documents/pages-origin.ts). Only mount.ts reads who they are.
- */
-export const callerOf = (request: Request): Proven => {
-  const who = readCaller(request, webPort);
-  return who.kind == "person" && who.i == null ? { kind: "none" } : who;
-};
+/** Who calls, as the gate found them: nobody, a person who signed in, or an agent. */
+export const callerOf = (request: Request): Proven => readCaller(request, webPort);
 
 /** Local development's issuer: its subject is an account's login. It counts only there (admit.ts). */
 export const DEV = "dev";
@@ -106,8 +87,7 @@ export const contentDomain = (platform: Pick<Platform, "pagesDomain">, url: URL)
  * The shell is the deploy's app host and no other, in both: an address of this Worker that the deploy did not name
  * (its workers.dev address, where the app has a domain) is a 404, so Erga builds no address from a host name that it
  * does not know. A server that holds no deploy facts (this machine's, a test's, celld's) does not know its host: there
- * the shell is the request's own, where anyone may come in. The pages' one shared host (no pages domain: only where
- * anyone may come in) goes on as a custom domain does, as nobody: Erga's own pass decides there.
+ * the shell is the request's own, where anyone may come in. Custom domains go on as nobody.
  *
  * How long a sign-in lasts is the admins' setting (sign_in_days), read only where the gate signs one: its callback
  * (this file's second trap). A change is for the sign-ins after it: a cookie keeps the end it was signed with. Local
@@ -118,8 +98,7 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
   const host = url.host.toLowerCase();
   const sso = platform.signIn.mode == "gate" && platform.signIn.at == "inside" ? platform.signIn.sso : null;
   // A document's host, or a custom domain's, has the app's host as its shell: the deploy says which that is.
-  const apart =
-    host.endsWith(`.${content}`) || url.hostname == platform.pagesShared?.(url) || platform.deploy.domains.includes(url.hostname);
+  const apart = host.endsWith(`.${content}`) || platform.deploy.domains.includes(url.hostname);
   const idp: Config["idp"] = {};
   const asked = url.pathname == SIGN_IN ? url.searchParams.get("idp") : null;
   const id = providerOf(asked);
@@ -138,7 +117,7 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
     content,
     https: url.protocol == "https:",
     open: !sso,
-    sites: platform.deploy.domains.concat((!sso && platform.pagesShared?.(url)) || []).map((d) => d + portOf(url)),
+    sites: platform.deploy.domains.map((d) => d + portOf(url)),
     idp: sso ? sso.idp : idp,
     // (With the organization's sign-in: the deployer's check of a new release has no sign-in. Where anyone may come
     // in, the report goes on as every path does.)
@@ -154,39 +133,12 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
 }
 
 /**
- * The gate's accept host (gate/core.ts: accept.<the documents' domain>, which has no documents), where the documents
- * are on another site than the app's; null where they share the app's site, or have no hosts of their own. The
- * sign-out page loads its sign-out, which ends the documents' site's cookie.
- */
-export function acceptOrigin(platform: Pick<Platform, "pagesDomain" | "pagesShared">, url: URL): string | null {
-  const content = contentDomain(platform, url);
-  if (platform.pagesShared?.(url) || `.${content}`.endsWith(`.${url.host}`)) return null;
-  return `${url.protocol}//accept.${content}`;
-}
-
-/**
  * Where a sign-out's tab goes after the Erga domain's page and each custom domain's sign-out. Where the gate signs
- * people in: the gate's last steps (gate/core.ts, sign-out's order), which end at the page that says so. A page of
- * the app would sign the person in again at once. Where anyone may come in: home. `url`: an address of the app's host.
+ * people in: the gate's last step (`/auth/signed-out?end`), which sends the tab to the provider's sign-out and ends
+ * at `/auth/signed-out`. Where anyone may come in: home.
  */
-export function signedOutAt(platform: Pick<Platform, "pagesDomain" | "pagesShared" | "signIn">, url: URL, parentFetch = false): string {
-  if (platform.signIn.mode != "gate") return "/";
-  const accept = parentFetch ? null : acceptOrigin(platform, url);
-  return accept ? `${accept}${SIGN_OUT}` : `${SIGNED_OUT_AT}?end`;
-}
-
-/** A page of the documents' site that shows nothing: the app's pages frame it, hidden (handOff). */
-export const WARM_PATH = "/erga-warm";
-
-/**
- * With a gate in front and the documents on another site, a browser's first frame there goes through the gate's
- * hand-off (three steps, before the document). Two things make that wait shorter: the editor's page connects to the
- * accept host early (`accept`), and the person's list of documents runs the hand-off once, in a hidden frame
- * (`warm`), so their first document opens with the site's cookie there already. Null: no hand-off here.
- */
-export function handOff(platform: Pick<Platform, "pagesDomain" | "pagesShared" | "signIn">, url: URL) {
-  const accept = platform.signIn.mode == "gate" ? acceptOrigin(platform, url) : null;
-  return accept ? { accept, warm: `${accept.replace("//accept.", "//warm.")}${WARM_PATH}` } : null;
+export function signedOutAt(platform: Pick<Platform, "signIn">): string {
+  return platform.signIn.mode == "gate" ? `${SIGNED_OUT_AT}?end` : "/";
 }
 
 /** Whether an access rule reads this provider's groups: then its sign-in asks for them. */

@@ -2,15 +2,16 @@
 // Owns: server/sites/llm-token.ts, server/sites/render.ts, server/sites/publishing.ts.
 
 import { Arbitrary, Schema } from "effect";
-import { editKey } from "../../../server/documents/edit-key.ts";
-import { pagesToken } from "../../../server/documents/pages-origin.ts";
+import { signed } from "../../../server/signed.ts";
 import { PAGE_TOKEN_MS, pageToken, TOKEN_SLOT, tokenOk } from "../../../server/sites/llm-token.ts";
 import { Publishing, type PublishingDeps } from "../../../server/sites/publishing.ts";
 import { BAND, LIVE_FILES, renderSite, siteHeader, withBand, withControls, withLlm, withToken } from "../../../server/sites/render.ts";
 import { tagOf, type LivePage } from "../../../server/sites/snapshot.ts";
 import { docRow, memorySite } from "../../../tests/helpers/sites.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
-import { ToyPublishing, toyPageToken, toyTokenOk } from "./toy.ts";
+import { ToyPublishing, toyPageToken, toySeal, toyTokenOk } from "./toy.ts";
+
+const otherKind = signed("other-purpose", Schema.Struct({ doc: Schema.String }), 3600);
 
 const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 const NOW_T = 1_800_000_000_000;
@@ -25,7 +26,7 @@ const LlmTokenPlanSchema = Schema.Struct({
   secret: Schema.Literals(["site-secret-1", "site-secret-2"]),
   checkSecret: Schema.Literals(["site-secret-1", "site-secret-2"]),
   dtMs: Schema.Literals([0, PAGE_TOKEN_MS - 1, PAGE_TOKEN_MS, PAGE_TOKEN_MS + 10_000]),
-  tamper: Schema.Literals(["none", "undefined", "empty", "flipSig", "truncateSig", "editKey", "pagesBoot"]),
+  tamper: Schema.Literals(["none", "undefined", "empty", "flipSig", "truncateSig", "otherPurpose"]),
 });
 type LlmTokenPlan = Schema.Schema.Type<typeof LlmTokenPlanSchema>;
 
@@ -71,21 +72,13 @@ defineOracle<LlmTokenPlan, LlmTokenPlan, LlmTokenObs>({
         dtMs: 0,
         tamper: "none",
       })),
-      con("edit-key-cannot-pass-as-llm-token", () => ({
+      con("other-purpose-cannot-pass-as-llm-token", () => ({
         doc: "doc12345",
         checkDoc: "doc12345",
         secret: "site-secret-1",
         checkSecret: "site-secret-1",
         dtMs: 0,
-        tamper: "editKey",
-      })),
-      con("pages-boot-cannot-pass-as-llm-token", () => ({
-        doc: "doc12345",
-        checkDoc: "doc12345",
-        secret: "site-secret-1",
-        checkSecret: "site-secret-1",
-        dtMs: 0,
-        tamper: "pagesBoot",
+        tamper: "otherPurpose",
       })),
       con("truncated-sig-rejected", () => ({
         doc: "doc12345",
@@ -108,8 +101,7 @@ defineOracle<LlmTokenPlan, LlmTokenPlan, LlmTokenObs>({
         else if (p.tamper === "empty") tok = "";
         else if (p.tamper === "flipSig") tok = tok.slice(0, -1) + (tok.endsWith("A") ? "B" : "A");
         else if (p.tamper === "truncateSig") tok = tok.slice(0, -8);
-        else if (p.tamper === "editKey") tok = (await editKey(p.secret, "ada", p.doc, { login: "ada", name: "Ada" }, NOW_T)).key;
-        else if (p.tamper === "pagesBoot") tok = await pagesToken(p.secret, "ada", p.doc, "https://app.example.com", "/ada/x", NOW_T);
+        else if (p.tamper === "otherPurpose") tok = await otherKind.seal(p.secret, { doc: p.doc }, { now: NOW_T });
         observe("llm", { ok: await tokenOk(p.checkSecret, tok, p.checkDoc, NOW_T + p.dtMs) } satisfies LlmTokenObs);
       },
     },
@@ -122,8 +114,7 @@ defineOracle<LlmTokenPlan, LlmTokenPlan, LlmTokenObs>({
         else if (p.tamper === "empty") tok = "";
         else if (p.tamper === "flipSig") tok = tok.slice(0, -1) + (tok.endsWith("A") ? "B" : "A");
         else if (p.tamper === "truncateSig") tok = tok.slice(0, -8);
-        else if (p.tamper === "editKey") tok = (await editKey(p.secret, "ada", p.doc, { login: "ada", name: "Ada" }, NOW_T)).key;
-        else if (p.tamper === "pagesBoot") tok = await pagesToken(p.secret, "ada", p.doc, "https://app.example.com", "/ada/x", NOW_T);
+        else if (p.tamper === "otherPurpose") tok = toySeal(p.secret, "other-purpose", { doc: p.doc }, Math.floor(NOW_T / 1000) + 3600);
         observe("llm", { ok: toyTokenOk(p.checkSecret, tok, p.checkDoc, NOW_T + p.dtMs) } satisfies LlmTokenObs);
       },
     },

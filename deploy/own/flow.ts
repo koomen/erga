@@ -1,24 +1,21 @@
 // The setup of a new instance, as one state machine (`bun erga setup <host> --host ... --deploys ...`). Pure: no
 // network, no files.
 //
-//   login > (adopt) > (stop) > (app) > build > (update) > (pages) > (old-pages) > (deployer) > page > done
+//   login > (adopt) > (stop) > (app) > build > (update) > (pages) > (deployer) > page > done
 //
 // An instance that has an admin already is what it is, with its accounts and its documents: there a left-out option
 // changes nothing, and each given option applies, or the command stops and says why. No answer is ignored:
 //
-//   login > (adopt) > (stop) > (app) > (keep) > (move) > (keep) > (pages) > (old-pages) > (deployer) > done
+//   login > (adopt) > (stop) > (app) > (keep) > (move) > (keep) > (pages) > (deployer) > done
 //
 // move: the answers change the instance's sign-in (to the organization's single sign-on, or to another setting of
-// it), or the documents' pages (from the shared workers.dev address to a domain): the command writes the change into
+// it): the command writes the change into
 // the entry and deploys the tracked branch's head. keep: with single sign-on, a person is another identity than the
 // one that made their account, so each account keeps its person by their address at the organization's sign-in
 // (--keep <username>=<address>; an account whose sign-in before verified one address keeps it by that one). The
 // command writes a row for each into the instance's database (first.ts, writeKeeps), before the move when the release
 // that runs knows such rows, else after it. pages: the pages are on a domain that lacks their wildcard DNS record or
-// their route to the Worker (the move makes both before its deploy; a move from before it did, or a person, left the
-// domain without them): the command makes what it lacks. old-pages: the pages moved to a domain, and the Worker of the
-// shared address is still in the account: the command deletes it, only when the domain has the record and the route,
-// and a page answers there (first.ts, removeOldPages).
+// their route to the Worker: the command makes what it lacks (first.ts, makePagesAddress).
 //
 // page: the server runs, with no sign-in and no admin. The command opens the server's setup page in the user's browser
 // (/setup, server/identity/setup.ts), and the user finishes there: GitHub or Google sign-in, the deployer's token (cloud
@@ -124,7 +121,7 @@ export interface Seen {
   bound: boolean;
   /** The user's terminal (/dev/tty) opens for this command: an agent's shell has none. */
   terminal: boolean;
-  /** The instance's entry: where the documents' pages are ("shared", or their domain), and what it tracks. Null: no entry yet. */
+  /** The instance's entry: where the documents' pages are (their domain), and what it tracks. Null: no entry yet. */
   pages: string | null;
   tracks: { repo: string; branch: string } | null;
   /** Cloudflare: the account of the instance's entry, or "". */
@@ -133,12 +130,10 @@ export interface Seen {
   accounts: Account[] | null;
   /** The database of the release that runs can keep an account for its person (its people table has `login`). */
   keepable: boolean;
-  /** Cloudflare: the Worker of the shared pages address (<worker>-pages) is in the account. */
-  pagesWorker: boolean;
   /**
    * Cloudflare, the entry's pages on a domain: what their zone has of their address (pipeline.ts, pagesAddressOf). Its
    * wildcard DNS record, and the route to the instance's Worker; `taken`: another Worker that has the route's pattern.
-   * Null: the pages are on the shared address, or the instance does not run.
+   * Null: the instance does not run.
    */
   pagesAddress: { record: boolean; route: boolean; taken: string | null } | null;
   /** Cloudflare Access: Audience tag of an existing Access application for the host, if found before deploy. */
@@ -170,7 +165,6 @@ export const nothingSeen: Seen = {
   entryAccount: "",
   accounts: null,
   keepable: false,
-  pagesWorker: false,
   pagesAddress: null,
 };
 
@@ -200,8 +194,6 @@ export type State =
   | { at: "keep"; rows: Keep[] }
   /** The pages are on a domain that lacks their DNS record or their route: the command makes them. */
   | { at: "pages" }
-  /** The pages are on a domain now, with their record and their route: the Worker of the shared pages address goes. */
-  | { at: "old-pages" }
   /** The instance runs, and who deploys it is not what --deploys says: the command installs the deployer, or removes it. */
   | { at: "deployer"; do: "install" | "remove" }
   /** The server runs with no admin: the user finishes on its setup page, which the command opens with a one-time link. */
@@ -269,8 +261,8 @@ export function missing(a: Answers): string[] {
       need.push(`--trusted-redirect ${uri} must also be an allowed redirect URI: pass --oauth-redirect ${uri} too.`);
   }
   if (aws && !pagesOf(a)) need.push("--pages <domain>: a second Route 53 domain of the account, for the documents' pages.");
-  if (sso(a) && !aws && !pagesOf(a))
-    need.push("--pages <domain>: a second domain of the Cloudflare account, for the documents' pages (with single sign-on they need one).");
+  if (a.where == "cloudflare" && !pagesOf(a))
+    need.push("--pages <domain>: a separate domain of the Cloudflare account, for the documents' pages.");
   // An option that does nothing with the other answers stops the command: it is never left out silently.
   const given = (k: TextAnswer) => a.given.includes(k);
   const idle = (keys: TextAnswer[], why: string) => {
@@ -426,7 +418,7 @@ function blocked(a: Answers, s: Seen): State | null {
       why: `${a.host} isn't on a ${aws ? "Route 53 hosted zone of this AWS account" : "domain of this Cloudflare account"} (${s.zones.join(", ") || "it has none"}). Add ${domain} there, ${another}.`,
     };
   if (s.taken) return { at: "stop", why: `${a.host} is in use: ${s.taken}. Free it, ${another}.` };
-  const pages = pagesProblem(a, s.zones);
+  const pages = a.pages != s.pages ? pagesProblem(a, s.zones) : null;
   if (pages) return { at: "stop", why: `${pages} Give another --pages.` };
   if (a.privateMcp) {
     if (!zoneOf(a.privateMcp, s.zones))
@@ -442,10 +434,10 @@ function blocked(a: Answers, s: Seen): State | null {
   return null;
 }
 
-/** The pages can't go where the answers say: setup moves them one way only. */
+/** The pages domain of a running instance stays as it is. */
 const pagesStop = (a: Answers, from: string): State => ({
   at: "stop",
-  why: `The documents' pages of ${a.host} are on ${from}. Setup moves the pages only from the shared workers.dev address to a domain: give --pages ${from}, as it is.`,
+  why: `The documents' pages of ${a.host} are on ${from}. Setup does not move a running instance to another pages domain: give --pages ${from}, as it is.`,
 });
 
 /** What the pages' domain lacks of their address, in words. */
@@ -467,22 +459,6 @@ const pagesAddress = (_a: Answers, s: Seen): State | null =>
           why: `*.${s.pages}/* sends requests to another Worker (${s.pagesAddress.taken}), so the documents' pages do not answer on ${s.pages}. Remove that route on Cloudflare, then run this again.`,
         }
       : { at: "pages" };
-
-/**
- * The Worker of the shared pages address, when the Worker is still in the account, and the release that runs has the
- * pages on their domain, healthy, with their DNS record and their route there. Never from the entry alone: a deploy
- * that did not end leaves the pages on that Worker.
- */
-const oldPages = (_a: Answers, s: Seen): State | null =>
-  s.pages &&
-  s.pages != "shared" &&
-  s.pagesWorker &&
-  s.live?.healthy &&
-  s.live.pages == s.pages &&
-  s.pagesAddress?.record &&
-  s.pagesAddress.route
-    ? { at: "old-pages" }
-    : null;
 
 /**
  * What the release that runs lacks of the instance's entry: a run wrote the entry and its deploy did not end (or a
@@ -530,15 +506,14 @@ export function stateOf(a: Answers, s: Seen): State {
   // (And the release has the entry's pages: an update that did not end deploys again.)
   if (!(s.live?.healthy && s.live.version && s.live.signIn == "ok") || behind(s).pages) return { at: "build" };
   const change = changeOf(a, s);
-  if (change.pages && change.pages.from != "shared") return pagesStop(a, change.pages.from);
-  if (change.vars.length || change.pages || change.tracks)
+  if (change.pages) return pagesStop(a, change.pages.from);
+  if (change.vars.length || change.tracks)
     return {
       at: "update",
       vars: change.vars,
-      ...(change.pages ? { pages: change.pages.to } : {}),
       ...(change.tracks ? { tracks: true as const } : {}),
     };
-  return pagesAddress(a, s) ?? oldPages(a, s) ?? deployer ?? { at: "page" };
+  return pagesAddress(a, s) ?? deployer ?? { at: "page" };
 }
 
 /**
@@ -583,11 +558,11 @@ function withAdmin(a: Answers, s: Seen, deployer: State | null): State {
         at: "stop",
         why: `The release that ${a.host} runs can't keep an account for its person yet (its database has no place for it). Deploy a newer release first (bun erga deploy ${a.host}), then run this again.`,
       };
-    return keep ?? pagesAddress(a, s) ?? oldPages(a, s) ?? deployer ?? { at: "done" };
+    return keep ?? pagesAddress(a, s) ?? deployer ?? { at: "done" };
   }
   const stop = blocked(a, s);
   if (stop) return stop;
-  if (change.pages && change.pages.from != "shared") return pagesStop(a, change.pages.from);
+  if (change.pages) return pagesStop(a, change.pages.from);
   // From one organization's sign-in to another's: each account is known by the first one's id for its person, and
   // --keep is for an account that has none. Another application of the same team, or another client, keeps the ids.
   if (change.vars.includes("SSO") && s.vars?.SSO) {
@@ -610,7 +585,7 @@ function withAdmin(a: Answers, s: Seen, deployer: State | null): State {
   if (sso(a) && !viaAccess(a) && !s.app) return { at: "app", kind: "oidc" };
   // The rows first, where the release that runs knows them: then no sign-in comes between the move and its rows.
   if (keep && s.keepable) return keep;
-  return { at: "move", vars: change.vars, pages: change.pages?.to ?? null };
+  return { at: "move", vars: change.vars, pages: null };
 }
 
 /**
@@ -733,16 +708,10 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
           ]
         : [])
     );
-  if (change.pages)
+  if (pagesAddress(a, s)?.at == "pages")
     lines.push(
-      `• the documents' pages: from the shared workers.dev address to ${change.pages.to}, each document on a subdomain of its own. I make the DNS record *.${change.pages.to} and the Worker's route there before the deploy. A document keeps its address on ${a.host}. When a page answers on ${change.pages.to}, I delete the Worker of the old address (${o.worker}-pages): that address answers no more, and a page that is open there must be loaded again`
+      `• the documents' pages are on ${s.pages}, and that domain has ${lacksText(s.pages!, o.worker, s.pagesAddress!)}: no page answers there. I make what it lacks`
     );
-  else if (pagesAddress(a, s)?.at == "pages")
-    lines.push(
-      `• the documents' pages are on ${s.pages}, and that domain has ${lacksText(s.pages!, o.worker, s.pagesAddress!)}: no page answers there. I make what it lacks${s.pagesWorker ? `. When a page answers there, I delete the Worker of the old pages address (${o.worker}-pages)` : ""}`
-    );
-  else if (oldPages(a, s))
-    lines.push(`• I delete the Worker of the old pages address (${o.worker}-pages): the pages are on ${s.pages} now`);
   if (change.vars.includes("EXTERNAL_AGENTS")) {
     lines.push(`• external agents: ${a.agents || "oauth"}`);
   }
@@ -803,9 +772,7 @@ export function planText(a: Answers, s: Seen): string[] {
   return [
     `I will make Erga at ${a.host}, in the Cloudflare account ${accountName(a, s)}:`,
     `• a Worker (${n.worker}), a D1 database, an R2 bucket and a DNS record`,
-    pagesOf(a) == "shared"
-      ? "• the documents' pages on one shared workers.dev address: safe for one author"
-      : `• the documents' pages on ${pagesOf(a)}: each document on a subdomain of its own`,
+    `• the documents' pages on ${pagesOf(a)}: each document on a subdomain of its own`,
     signIn,
     ...agentsLine,
     tracks,

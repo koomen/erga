@@ -12,8 +12,7 @@
 //
 // A person types a comment in the box that the window around the page draws (client/common/comment-box.ts), and it
 // comes with their session: their @erga runs at once, and the answer says so (`agent`: working, or why not).
-// The page's edit key (Caller.fromPage) writes no comment (add, reply, edit): a script in the page can read that key
-// and would write as the person. It reads, resolves, reopens and deletes, as the page's thread does.
+// A document's page never writes comments directly: it uses the shell's narrow bridge (list, resolve, reopen only).
 
 import type { DocRow } from "../directory/index.ts";
 import type { Anchor, Comment, CommentAnswer, CommentCall, Thread } from "../../document/api/comments.ts";
@@ -123,8 +122,6 @@ export const COMMENT_OPERATIONS: Operation[] = [
     run: async (args, caller) => {
       const doc = await findDocument(caller, args.document, "comment");
       const action = args.action as (typeof COMMENT_ACTIONS)[number];
-      if (caller.fromPage && (action == "add" || action == "reply" || action == "edit"))
-        throw new OperationError({ message: "The page can't write a comment: only the comment box writes one.", status: 403 });
       const by = caller.who.login.toLowerCase(),
         via = caller.who.via ?? null;
       let call: CommentCall;

@@ -154,9 +154,8 @@ for (const [browser, allow, content] of [
     ).toEqual({ h1: "Notes behind the gate", color: "rgb(1, 2, 3)", at: pages, secure: true, cookie: "" });
   }, 30_000);
 
-test("view_page and eval_in_page work when parent_fetch_frames is enabled, with zero frame pass or service worker", async () => {
-  const { s, tool, evaluate, id, pages, asked } = await front([], SITES[0]);
-  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", true);
+test("view_page and eval_in_page work directly through /d/<id>/files/* with zero frame pass or service worker", async () => {
+  const { tool, evaluate, id, pages, asked } = await front([], SITES[0]);
   asked.length = 0;
   const view = await tool("view_page", { document: id, at_ms: 0 });
   expect(view.ok, view.text).toBe(true);

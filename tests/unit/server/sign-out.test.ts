@@ -51,19 +51,18 @@ test("sign-out ends every sign-in of the person: a copied cookie and another dev
 
   const answer = await out(laptop);
   expect(answer.status).toBe(200);
-  // The gate ends this browser's cookies (Erga asked it to: the header that asks never leaves the server). The
-  // documents share this site here (<id>.localhost under localhost), so their cookie ended with it.
-  expect([cookieIn(answer, "erga"), cookieIn(answer, "member")]).toEqual(["erga=", "member="]);
+  // The gate ends this browser's session cookie (zero member/frame cookies exist in Phase 3).
+  expect([cookieIn(answer, "erga"), cookieIn(answer, "member")]).toEqual(["erga=", undefined]);
   // Anyone may come in here: the page's tab goes home after it (no page of the app signs anyone in by itself).
   const page = await answer.text();
-  expect(page).toContain('"gate":null');
+  expect(page).not.toContain("accept.");
   expect(page).toContain('"to":"/"');
   expect(answer.headers.get("x-erga-gate")).toBeNull();
   expect([await who(copied), await who(phone)]).toEqual([null, null]);
   expect(await who(other)).toBe(bo);
   // The gate ends the cookies of a browser that comes with a sign-in from before it.
   const stale = await s.fetch("/documents", { headers: { Cookie: phone }, redirect: "manual" });
-  expect([cookieIn(stale, "erga"), cookieIn(stale, "member"), stale.headers.get("x-erga-gate")]).toEqual(["erga=", "member=", null]);
+  expect([cookieIn(stale, "erga"), cookieIn(stale, "member"), stale.headers.get("x-erga-gate")]).toEqual(["erga=", undefined, null]);
 
   // A new sign-in works, and the old cookies stay ended.
   const again = await cookieOf(ada, "1");
@@ -84,13 +83,12 @@ test("a request that isn't the person's own sign-out ends nothing", async () => 
   expect(await who(cookie)).toBe(ada);
 });
 
-test("documents on another site: the sign-out page loads the gate's sign-out there, which ends that site's cookie", async () => {
+test("documents on another site carry no gate cookies: sign-out skips accept.<pages> and /_edge/sign-out is gone", async () => {
   const { s } = server();
-  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
-  // (The app at 127.0.0.1, and the documents under localhost: two sites.)
   const page = await s.fetch("http://127.0.0.1/auth/logout", { method: "POST", headers: { Origin: "http://127.0.0.1" } });
-  expect(await page.text()).toContain('"gate":"http://accept.localhost/_edge/sign-out"');
+  const body = await page.text();
+  expect(body).toContain('"to":"/"');
+  expect(body).not.toContain("accept.localhost");
   const r = await s.fetch("http://accept.localhost/_edge/sign-out");
-  expect(r.status).toBe(200);
-  expect(r.headers.getSetCookie().join("\n")).toMatch(/^member=; Path=\/; Max-Age=0; HttpOnly; Domain=localhost/);
+  expect([r.status, r.headers.getSetCookie()]).toEqual([404, []]);
 });

@@ -137,7 +137,7 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
   // Entry + spec + awsVars wiring.
   const secretArn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:PrivateAgentKey-AbCdEf";
   const entry = awsEntry(
-    { ...viaGate, privateMcp: "mcp.erga.example.com" },
+    { ...viaGate, pages: "example-pages.com", privateMcp: "mcp.erga.example.com" },
     "123456789012",
     {
       AppHost: "erga.example.com",
@@ -166,7 +166,7 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
   );
   const vars = awsVars(spec.target as any, { ...entry.vars, SERVER_CONFIG: '{"feedback":false}' }, "abc123def456");
   expect(vars.PRIVATE_AGENT_HOST).toBe("mcp.erga.example.com");
-  expect(JSON.parse(vars.SERVER_CONFIG)).toEqual({ feedback: false, parent_fetch_frames: true });
+  expect(JSON.parse(vars.SERVER_CONFIG)).toEqual({ feedback: false });
 });
 
 test("private agent EC2 listener config allows only agent paths, strips gate headers, injects private secret, and syncs edge key to SSM", async () => {

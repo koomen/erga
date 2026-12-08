@@ -144,19 +144,19 @@ test("setup ignores no argument: an unknown option, one with no value, one two t
   expect(words("--host", "cloudflare", "--deploys", "local", "--dry-run")).toBeNull();
   // An option that does nothing with the other answers: the command says so, before it looks at anything.
   const need = (...args: string[]) => missing(options(...args).answers);
-  expect(need("--host", "cloudflare", "--deploys", "local", "--team", "acme", "--aud", "f".repeat(64))).toEqual([
-    "--team, --aud go with --sign-in sso only: leave them out.",
-  ]);
-  expect(need("--host", "cloudflare", "--deploys", "local", "--profile", "work", "--egress", "nat-gateway")).toEqual([
-    "--profile, --egress go with --host aws only: leave them out.",
-  ]);
+  expect(
+    need("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--team", "acme", "--aud", "f".repeat(64))
+  ).toEqual(["--team, --aud go with --sign-in sso only: leave them out."]);
+  expect(
+    need("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--profile", "work", "--egress", "nat-gateway")
+  ).toEqual(["--profile, --egress go with --host aws only: leave them out."]);
   expect(need("--host", "aws", "--pages", "example-pages.com", "--deploys", "local", "--account", "Ada")).toEqual([
     "--account goes with --host cloudflare only: leave it out.",
   ]);
   expect(need("--host", "aws", "--pages", "example-pages.com", "--deploys", "local", "--keep", "ada=ada@example.com")).toEqual([
     "--keep goes with --host cloudflare only: leave it out.",
   ]);
-  expect(need("--host", "cloudflare", "--deploys", "local", "--auto-deploy", "commits")[0]).toStartWith(
+  expect(need("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--auto-deploy", "commits")[0]).toStartWith(
     "--auto-deploy goes with --deploys cloud only"
   );
 });
@@ -219,7 +219,7 @@ test("the command line: --help after a command prints the manual, and an argumen
   expect(setup("--host", "cloudflare", "--deploys", "local", "--yes")).toBe(
     "FAIL  --yes goes with remove only (bun erga setup <host> remove --yes): leave it out. Nothing ran."
   );
-  expect(setup("--host", "cloudflare", "--deploys", "local", "--team", "acme")).toBe(
+  expect(setup("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--team", "acme")).toBe(
     "FAIL  The command needs: --team goes with --sign-in sso only: leave it out."
   );
 }, 120_000);

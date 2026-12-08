@@ -27,21 +27,12 @@ import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { bindingsProblem } from "./deployer/bindings";
-import {
-  CLOUDFLARE_STEPS,
-  type Carry,
-  type CloudflareRun,
-  WORKER_TAG,
-  boundDatabase,
-  d1,
-  deployFacts,
-  sharedPagesHost,
-} from "./deployer/cloudflare";
+import { CLOUDFLARE_STEPS, type Carry, type CloudflareRun, WORKER_TAG, boundDatabase, d1, deployFacts } from "./deployer/cloudflare";
 import { Cloudflare } from "./deployer/cloudflare-api";
 import { DeployError } from "../../deployer/http";
 import type { Release } from "../../deployer/release-format";
 import type { CloudflareTarget } from "../../deployer/spec";
-import { PAGES_PROXY, certificateOf, ensureBuckets, findDatabase, listScripts, zoneIdOf } from "./account";
+import { certificateOf, ensureBuckets, findDatabase, listScripts, zoneIdOf } from "./account";
 
 const [MIGRATIONS, ASSETS, WORKER, LIVE] = CLOUDFLARE_STEPS;
 
@@ -84,18 +75,16 @@ export interface Target {
   workerName: string;
   /** The D1 database bound as DB: found by name, made if missing. */
   databaseName: string;
-  /** The account's workers.dev subdomain: needed for a workers.dev app or shared pages host, checked (and made, with createSubdomain) when set. */
+  /** The account's workers.dev subdomain: needed for a workers.dev app, checked (and made, with createSubdomain) when set. */
   subdomain?: string;
   createSubdomain?: boolean;
   /** The app's address: <name>.<subdomain>.workers.dev, or a hostname on one of the account's zones (a custom domain; the zone's id is looked up by name if not given). */
   app: { kind: "workers.dev" } | { kind: "domain"; zoneId?: string; zoneName: string; hostname: string };
   /**
    * Documents' pages: one origin per document under `domain` (default the
-   * zone itself), with a wildcard route and DNS record on the zone; or
-   * "shared", one origin for every document's pages at
-   * <name>-pages.<subdomain>.workers.dev (workers.dev has no wildcards).
+   * zone itself), with a wildcard route and DNS record on the zone.
    */
-  pages: { kind: "shared" } | { kind: "zone"; zoneId?: string; zoneName: string; domain?: string };
+  pages: { kind: "zone"; zoneId?: string; zoneName: string; domain?: string };
   /**
    * The custom domains for publishing (server/sites/domains.ts), each a hostname on one of the account's zones: the same
    * Worker serves the document published to each there, and nothing else.
@@ -185,8 +174,6 @@ export async function ensurePagesAddress(cf: Cloudflare, target: PagesTarget): P
 
 export const targetHost = (t: Pick<Target, "app" | "workerName" | "subdomain">) =>
   t.app.kind == "domain" ? t.app.hostname : `${t.workerName}.${t.subdomain}.workers.dev`;
-export const targetSharedPagesHost = (t: Pick<Target, "workerName" | "subdomain">) =>
-  sharedPagesHost({ worker: t.workerName, subdomain: t.subdomain });
 
 /** A target's deploy facts (deploy/hosts/cloudflare/deployer/cloudflare.ts, deployFacts): its names and its plain settings. */
 export const targetFacts = (t: Target) => deployFacts(specTarget(t), t.vars);
@@ -202,13 +189,12 @@ export const specTarget = (t: Target): CloudflareTarget => ({
   pages: t.pages,
   ...(t.domains?.length ? { domains: t.domains } : {}),
 });
-export const targetPagesShown = (t: Pick<Target, "pages" | "workerName" | "subdomain">) =>
-  t.pages.kind == "zone" ? `*.${t.pages.domain ?? t.pages.zoneName}` : targetSharedPagesHost(t);
+export const targetPagesShown = (t: Pick<Target, "pages">) => `*.${t.pages.domain ?? t.pages.zoneName}`;
 
 /** Why a target mustn't be deployed, or null: a custom domain that is the app's own address, or under its documents' pages. */
 export function guardTarget(t: Target): string | null {
   const host = t.app.kind == "domain" ? t.app.hostname.toLowerCase() : null;
-  const pages = t.pages.kind == "zone" ? (t.pages.domain ?? t.pages.zoneName).toLowerCase() : null;
+  const pages = (t.pages.domain ?? t.pages.zoneName).toLowerCase();
   for (const domain of (t.domains ?? []).map((d) => d.toLowerCase()))
     if (domain == host || domain == pages || (pages && domain.endsWith(`.${pages}`)))
       return `The custom domain ${domain} is the app's address or under its documents' pages: give it a domain of its own.`;
@@ -272,7 +258,6 @@ export async function runPipeline(
   const carry: Carry = opts.carry ?? {};
   const acc = `/accounts/${target.accountId}`;
   const host = targetHost(target);
-  const pagesHost = target.pages.kind == "shared" ? targetSharedPagesHost(target) : null;
   // The deployer's code steps, on this target: the first deploy's secrets go with the Worker's upload.
   const code: CloudflareRun = {
     cf,
@@ -443,28 +428,9 @@ export async function runPipeline(
       return said;
     },
 
-    // Documents' pages: a wildcard on their own zone, or the shared workers.dev host (a small Worker handing every request to the app).
+    // Documents' pages: a wildcard on their own zone.
     async pages() {
-      if (target.pages.kind == "zone")
-        return `https://<document>.${(await ensurePagesAddress(cf, { ...target, pages: target.pages })).name}`;
-      const proxy = new FormData();
-      const name = `${target.workerName}-pages`;
-      proxy.set(
-        "metadata",
-        JSON.stringify({
-          main_module: "pages.js",
-          compatibility_date: release.worker.compatibilityDate,
-          tags: [WORKER_TAG],
-          bindings: [{ type: "service", name: "APP", service: target.workerName }],
-        })
-      );
-      proxy.append("pages.js", new File([PAGES_PROXY], "pages.js", { type: "application/javascript+module" }));
-      await cf.call("PUT", `${acc}/workers/scripts/${name}`, "upload the pages Worker", proxy);
-      await cf.call("POST", `${acc}/workers/scripts/${name}/subdomain`, "turn on the pages address", {
-        enabled: true,
-        previews_enabled: false,
-      });
-      return `https://${pagesHost} (shared by every document)`;
+      return `https://<document>.${(await ensurePagesAddress(cf, target)).name}`;
     },
 
     // The deployer's: the wait for the release's own health row.

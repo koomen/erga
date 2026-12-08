@@ -202,12 +202,7 @@ export async function pointerOnPage(page: Page, x: number, y: number) {
         },
         [x, y]
       )),
-      frames: page.frames().map((f) =>
-        f
-          .url()
-          .replace(/([?&]erga-pass=)[^&]+/, "$1…")
-          .slice(0, 80)
-      ),
+      frames: page.frames().map((f) => f.url().slice(0, 80)),
     })
   );
 }

@@ -59,7 +59,7 @@ const FlowScenarioSchema = Schema.Struct({
   issuer: Schema.Literals(["", "https://idp.example.com"]),
   client: Schema.Literals(["", "client-1"]),
   signInDays: Schema.Literals(["", "14"]),
-  pages: Schema.Literals(["", "shared", "pages.example.com", "example.com"]),
+  pages: Schema.Literals(["", "shared", "pages.example.com", "example-pages.com", "example.com"]),
   deploys: Schema.Literals(["", "cloud", "local"]),
   auto: Schema.Literals(["", "off", "releases", "commits"]),
   remote: Schema.Boolean,
@@ -81,7 +81,7 @@ const FlowScenarioSchema = Schema.Struct({
   liveState: Schema.Literals(["null", "unhealthy", "ok", "behind-pages", "behind-sso"]),
   admin: Schema.Boolean,
   entrySso: Schema.Literals(["none", "access-empty-aud", "access-same", "access-other-team", "oidc-same"]),
-  entryPages: Schema.NullOr(Schema.Literals(["shared", "pages.example.com"])),
+  entryPages: Schema.NullOr(Schema.Literals(["shared", "example-pages.com"])),
   entryAccount: Schema.Literals(["", "acc1", "acc2"]),
   accessAud: Schema.NullOr(Schema.Literals(["b".repeat(64)])),
   deployer: Schema.Boolean,
@@ -179,7 +179,7 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
     ...nothingSeen,
     login: sc.loginState === "null" ? null : sc.loginState === "fail" ? { ok: false, why: "expired" } : { ok: true },
     choices,
-    zones: ["example.com", "pages.example.com"],
+    zones: ["example.com", "example-pages.com", "pages.example.com"],
     account: sc.choicesCount > 0 ? "acc1" : "",
     region: "us-east-1",
     taken: sc.taken,
@@ -209,7 +209,6 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
     entryAccount: sc.entryAccount,
     accounts: sc.admin ? dedupAccounts : null,
     keepable: sc.keepable,
-    pagesWorker: sc.pagesWorker,
     pagesAddress:
       sc.pagesAddr === "null"
         ? null
@@ -234,7 +233,7 @@ function classifyMissingLines(lines: readonly string[]): string[] {
     if (l.startsWith("--client <ID>:")) return "client";
     if (l.startsWith("--sign-in-days")) return "sign-in-days";
     if (l.includes("Route 53 domain")) return "aws-pages";
-    if (l.includes("second domain of the Cloudflare")) return "cf-sso-pages";
+    if (l.includes("separate domain of the Cloudflare")) return "cf-pages";
     if (l.includes("with --sign-in sso only")) return "idle-sso";
     if (l.includes("with --host cloudflare only")) return l.startsWith("--keep") ? "idle-keep" : "idle-cf";
     if (l.includes("with --host aws only")) return "idle-aws";
@@ -254,7 +253,7 @@ function makeBaseEntry(serverDefaultsRaw: string): CloudflareEntry {
     database: "erga-example-com",
     subdomain: "acme",
     app: { kind: "domain", zoneName: "example.com", hostname: "erga.example.com" },
-    pages: { kind: "shared" },
+    pages: { kind: "zone", zoneName: "example-pages.com" },
     vars: { GITHUB_CLIENT_ID: "gh1", SERVER_DEFAULTS: serverDefaultsRaw, CUSTOM_VAR: "keep-me" },
   };
 }
@@ -289,10 +288,10 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
   const zone = kind === "real" ? zoneOf(cur.host, seen.zones) : toyZoneOf(cur.host, seen.zones);
   const moved =
     kind === "real"
-      ? movedEntry(makeBaseEntry(sc.serverDefaultsRaw), cur, { vars: ["SERVER_DEFAULTS", "GITHUB_CLIENT_ID"], pages: "pages.example.com" })
+      ? movedEntry(makeBaseEntry(sc.serverDefaultsRaw), cur, { vars: ["SERVER_DEFAULTS", "GITHUB_CLIENT_ID"], pages: "example-pages.com" })
       : toyMovedEntry(makeBaseEntry(sc.serverDefaultsRaw), cur, {
           vars: ["SERVER_DEFAULTS", "GITHUB_CLIENT_ID"],
-          pages: "pages.example.com",
+          pages: "example-pages.com",
         });
 
   observe("flow", {
@@ -373,7 +372,7 @@ const BASE_SC: FlowScenario = {
   issuer: "",
   client: "",
   signInDays: "",
-  pages: "shared",
+  pages: "example-pages.com",
   deploys: "local",
   auto: "",
   remote: false,
@@ -395,7 +394,7 @@ const BASE_SC: FlowScenario = {
   liveState: "ok",
   admin: false,
   entrySso: "none",
-  entryPages: "shared",
+  entryPages: "example-pages.com",
   entryAccount: "acc1",
   accessAud: null,
   deployer: false,
@@ -428,7 +427,7 @@ defineOracle<FlowScenario, FlowScenario>({
           ...BASE_SC,
           admin: true,
           entrySso: "access-empty-aud",
-          entryPages: "pages.example.com",
+          entryPages: "example-pages.com",
           pages: "",
           accessAud: "b".repeat(64),
           pagesAddr: "complete",
@@ -481,7 +480,7 @@ defineOracle<FlowScenario, FlowScenario>({
           ssoKind: "oidc",
           issuer: "https://idp.example.com",
           client: "client-1",
-          pages: "pages.example.com",
+          pages: "example-pages.com",
           app: false,
           oidcState: "ok",
         },
@@ -506,7 +505,7 @@ defineOracle<FlowScenario, FlowScenario>({
           ssoKind: "access",
           team: "acme",
           aud: "a".repeat(64),
-          pages: "pages.example.com",
+          pages: "example-pages.com",
           givenSignIn: true,
           givenPages: true,
           keepAda: true,
@@ -514,9 +513,9 @@ defineOracle<FlowScenario, FlowScenario>({
         },
       },
       {
-        name: "admin-move-pages-to-domain",
-        enters: ["state:move"],
-        history: { ...BASE_SC, admin: true, pages: "pages.example.com", givenPages: true },
+        name: "admin-cannot-move-pages-domain",
+        enters: ["state:stop"],
+        history: { ...BASE_SC, admin: true, entryPages: "example-pages.com", pages: "pages.example.com", givenPages: true },
       },
       {
         name: "admin-behind-sso-resumes-move",
@@ -525,12 +524,12 @@ defineOracle<FlowScenario, FlowScenario>({
           ...BASE_SC,
           admin: true,
           entrySso: "access-same",
-          entryPages: "pages.example.com",
+          entryPages: "example-pages.com",
           signIn: "sso",
           ssoKind: "access",
           team: "acme",
           aud: "a".repeat(64),
-          pages: "pages.example.com",
+          pages: "example-pages.com",
           givenSignIn: true,
           liveState: "behind-sso",
         },
@@ -542,12 +541,12 @@ defineOracle<FlowScenario, FlowScenario>({
           ...BASE_SC,
           admin: true,
           entrySso: "access-other-team",
-          entryPages: "pages.example.com",
+          entryPages: "example-pages.com",
           signIn: "sso",
           ssoKind: "access",
           team: "acme",
           aud: "a".repeat(64),
-          pages: "pages.example.com",
+          pages: "example-pages.com",
           givenSignIn: true,
         },
       },
@@ -557,21 +556,9 @@ defineOracle<FlowScenario, FlowScenario>({
         history: {
           ...BASE_SC,
           admin: true,
-          entryPages: "pages.example.com",
-          pages: "pages.example.com",
+          entryPages: "example-pages.com",
+          pages: "example-pages.com",
           pagesAddr: "missing-dns",
-        },
-      },
-      {
-        name: "old-pages-cleanup",
-        enters: ["state:old-pages"],
-        history: {
-          ...BASE_SC,
-          admin: true,
-          entryPages: "pages.example.com",
-          pages: "pages.example.com",
-          pagesAddr: "complete",
-          pagesWorker: true,
         },
       },
       {
@@ -584,7 +571,7 @@ defineOracle<FlowScenario, FlowScenario>({
           deploys: "cloud",
           auto: "releases",
           deployer: false,
-          pages: "pages.example.com",
+          pages: "example-pages.com",
         },
       },
       {
@@ -602,7 +589,7 @@ defineOracle<FlowScenario, FlowScenario>({
           ssoKind: "access",
           team: "acme",
           aud: "",
-          pages: "pages.example.com",
+          pages: "example-pages.com",
           accessAud: "b".repeat(64),
           entryPages: null,
           givenTeam: true,
@@ -634,7 +621,6 @@ defineOracle<FlowScenario, FlowScenario>({
     "state:keep",
     "state:move",
     "state:pages",
-    "state:old-pages",
     "state:deployer",
     "state:page",
     "state:done",

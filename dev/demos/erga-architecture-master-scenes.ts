@@ -5,29 +5,22 @@ import type { DemoScene, DemoStep } from "./demo-spec.ts";
 /** Where anyone may come in, a document's request is nobody's to the gate, with a member cookie or without (gate/core.ts, content). */
 const noMember = (c: Readonly<Record<string, string>>) => c.mode == "oauth";
 
-/** The document's page asks the room, from its own origin, with its edit key: as the person of the browser's member cookie, or as nobody. */
-const fromPage = (method: "GET" | "WS", path: string, label: string): DemoStep => {
-  const hop = {
-    kind: "hop" as const,
-    wire: "frame",
-    from: "sframe",
-    to: "doc",
-    via: "edge",
-    proto: method == "WS" ? ("ws" as const) : ("http" as const),
-    method,
-    path,
-    host: "content" as const,
-    secFetchDest: "empty" as const,
-    requires: { holds: ["ekey2"] },
-    label,
-  };
-  return {
-    kind: "branch",
-    when: noMember,
-    steps: [{ ...hop, gateExpect: { do: "forward", caller: "none" } }],
-    otherwise: [{ ...hop, gateExpect: { do: "forward", caller: "person" } }],
-  };
-};
+/** A document host request is always nobody's to the gate (parent-fetch frames hold zero credentials). */
+const fromPage = (method: "GET" | "WS", path: string, label: string): DemoStep => ({
+  kind: "hop",
+  wire: "frame",
+  from: "sframe",
+  to: "doc",
+  via: "edge",
+  proto: method == "WS" ? "ws" : "http",
+  method,
+  path,
+  host: "content",
+  secFetchDest: "empty",
+  requires: { holds: ["ekey2"] },
+  label,
+  gateExpect: { do: "forward", caller: "none" },
+});
 
 /** A request's answer: a hop of its own, back along the request's wire, from where the request went. */
 const answer = (
@@ -369,17 +362,8 @@ export const ARCH_MASTER_SCENES: readonly DemoScene[] = [
         effects: { gain: ["p-pane"] },
       },
       {
-        kind: "hop",
-        wire: "shell",
-        from: "sshell",
-        to: "worker",
-        via: "edge",
-        proto: "http",
-        method: "POST",
-        path: "/d/:id/api/key",
-        requires: { holds: ["sshell0"] },
-        label: "POST …/api/key",
-        gateExpect: { do: "forward", caller: "person" },
+        kind: "state",
+        label: "Shell opens parent-fetch relay port for the frame",
         effects: { gain: ["ekey"] },
       },
       {
@@ -389,7 +373,7 @@ export const ARCH_MASTER_SCENES: readonly DemoScene[] = [
         to: "sframe",
         proto: "browser",
         requires: { holds: ["ekey"] },
-        label: "postMessage: edit · the edit key",
+        label: "postMessage: edit · relay port",
         effects: { gain: ["ekey2"] },
       },
       fromPage("GET", "/d/:id/api/start", "GET /d/<id>/api/start?key=…"),

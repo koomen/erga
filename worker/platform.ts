@@ -53,7 +53,6 @@ const SETTINGS = Config.all({
   version: text("ERGA_VERSION"),
   /** Where the pipeline deployed this server (ERGA_DEPLOY, JSON: deploy/hosts/cloudflare/deployer/cloudflare.ts deployFacts), or null. */
   deployFacts: text("ERGA_DEPLOY").pipe(Config.map((v): unknown => Result.getOrNull(Result.try(() => (v ? JSON.parse(v) : null))))),
-  pagesHost: text("PAGES_HOST"),
   /** The OAuth mode's app at each provider (the names are its entry's: server/identity/providers.ts), and the tests' stand-in for it. */
   apps: Config.all({
     github: Config.all({ clientId: text("GITHUB_CLIENT_ID"), secret: text("GITHUB_CLIENT_SECRET") }),
@@ -182,9 +181,8 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     blobs: () => blobsOf(env, { cache: edgeCache(env), background: p.edge.background }) ?? null,
     dev: (url) => isDev(env, url),
     // Locally (vite dev) each document's page runs on <id>-<owner>.localhost, which browsers send to this machine.
-    // Elsewhere an origin each under PAGES_DOMAIN, or the one PAGES_HOST: the deploy sets one of them.
+    // Elsewhere an origin each under PAGES_DOMAIN: the deploy sets it.
     pagesDomain: (url) => (isLocal(url) || !settings.pagesDomain ? "localhost" : settings.pagesDomain),
-    pagesShared: (url) => (settings.pagesHost && (!isLocal(url) || settings.pagesHost == "localhost") ? settings.pagesHost : null),
     secret: env.SESSION_SECRET,
     grants: grantsOf(env),
     deploy: {

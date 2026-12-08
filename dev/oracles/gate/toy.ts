@@ -36,28 +36,17 @@ export function toyOpen<T = Record<string, unknown>>(key: string, kind: string, 
 const any = <T>(k: string, kind: string, vs: string[] | undefined, now: number) =>
   (vs ?? []).map((v) => toyOpen<T>(k, kind, v, now)).find(Boolean) ?? null;
 const sch = (c: Config) => (c.https ? "https://" : "http://");
-const ss = (c: Config) => `.${c.content}`.endsWith(`.${c.shell}`);
 const cn = (c: Config, n: string, h = true) => `${h && c.https ? "__Host-" : ""}${n}${c.tag ?? ""}`;
-const sm = (c: Config) => (ss(c) ? cn(c, "member", false) : cn(c, "vouch"));
 const isDoc = (h: string, c: Config) => h !== c.shell && h.endsWith(`.${c.content}`) && LABEL.test(h.slice(0, -(c.content.length + 1)));
-const onDoc = (u: string | undefined, c: Config): u is string => {
-  const m = /^(https?:\/\/)([a-z0-9.-]+(?::\d+)?)(\/[\x21-\x7e]*)?$/.exec(u ?? "");
-  return !!m && u!.length <= 1400 && m[1] === sch(c) && isDoc(m[2]!, c) && m[2] !== `accept.${c.content}` && !u!.includes("\\");
-};
-const nextOf = (n: string | undefined, c: Config) =>
-  !c.open && onDoc(n, c) ? n : n && n.length <= 1400 && /^\/(?![/\\]|_edge\/)[\x21-\x7e]*$/.test(n) && !n.includes("\\") ? n : "/";
+const local = (n: string | undefined) =>
+  n && n.length <= 1400 && /^\/(?![/\\]|_edge\/)[\x21-\x7e]*$/.test(n) && !n.includes("\\") ? n : "/";
 const wq = (p: string, o: Record<string, string>) => {
   const q = new URLSearchParams(o).toString();
   return q ? `${p}${p.includes("?") ? "&" : "?"}${q}` : p;
 };
-const ck = (c: Config, n: string, v: string, age: number, site: "Lax" | "None", dom?: string) => {
-  const f = site === "None" && c.https;
-  return `${n}=${v}; Path=/; Max-Age=${Math.max(0, Math.floor(age))}; HttpOnly${dom ? `; Domain=${dom.replace(/:\d+$/, "")}` : ""}${c.https ? "; Secure" : ""}; SameSite=${f ? "None" : "Lax"}${f ? "; Partitioned" : ""}`;
-};
-const mkM = (c: Config, w: { p: string; sub: string }, e: number, now: number) =>
-  ck(c, sm(c), toySeal(c.key, "m", { p: w.p, sub: w.sub }, e), e - now, ss(c) ? "Lax" : "None", ss(c) ? c.shell : undefined);
-const endM = (c: Config) => ck(c, sm(c), "", 0, ss(c) ? "Lax" : "None", ss(c) ? c.shell : undefined);
-const fwd = (caller: Caller, cookies: string[] = [], m?: boolean): Answer => ({ do: "forward", caller, cookies, m: m || undefined });
+const ck = (c: Config, n: string, v: string, age: number) =>
+  `${n}=${v}; Path=/; Max-Age=${Math.max(0, Math.floor(age))}; HttpOnly${c.https ? "; Secure" : ""}; SameSite=Lax`;
+const fwd = (caller: Caller, cookies: string[] = []): Answer => ({ do: "forward", caller, cookies });
 const res = (status: number, body = "", headers: Record<string, string> = {}, cookies: string[] = []): Answer => ({
   do: "respond",
   status,
@@ -66,13 +55,6 @@ const res = (status: number, body = "", headers: Record<string, string> = {}, co
   body,
 });
 const to = (location: string, cookies: string[] = []) => res(302, "", { location }, cookies);
-const hop = (c: Config, u: string, cookies: string[] = []) =>
-  res(
-    200,
-    `<meta http-equiv="refresh" content="0;url=${u.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}">`,
-    { "content-type": "text/html; charset=utf-8", "content-security-policy": `default-src 'none'; frame-ancestors ${sch(c)}${c.shell}` },
-    cookies
-  );
 const json = (s: number, b: unknown, h: Record<string, string> = {}) =>
   res(s, JSON.stringify(b), { "content-type": "application/json", "access-control-allow-origin": "*", ...h });
 const unauth = (c: Config, bad?: boolean) =>
@@ -162,7 +144,7 @@ export function toySignInCookies(nowMs: number, c: Config, id: Identity): string
     name: String(id.name ?? "").slice(0, 100),
     i: nowMs,
   };
-  return [ck(c, cn(c, "erga"), toySeal(c.key, "s", p, e), e - now, "Lax"), mkM(c, p, e, now)];
+  return [ck(c, cn(c, "erga"), toySeal(c.key, "s", p, e), e - now)];
 }
 
 export function toySignedIn(q: Req, c: Config, env: ToyEnv, id: Identity, next?: string): Answer {
@@ -172,11 +154,11 @@ export function toySignedIn(q: Req, c: Config, env: ToyEnv, id: Identity, next?:
       ? any<{ s: string; v: string; x: string; p: string; t: string }>(c.key, "i", q.cookies[cn(c, "signin")], now)
       : null;
   if (!st || !q.query.state || st.s !== q.query.state) return res(400, "expired");
-  const clr = ck(c, cn(c, "signin"), "", 0, "Lax");
+  const clr = ck(c, cn(c, "signin"), "", 0);
   if (st.p !== id.p || !id.sub || typeof id.sub !== "string") return res(400, "expired", {}, [clr]);
   const canon = { ...id, sub: id.sub.slice(0, 200) };
   if (gone(env, canon)) return res(403, "gone", {}, [clr]);
-  return to(nextOf(next ?? st.x, c), [...toySignInCookies(q.now, c, canon), clr, ck(c, cn(c, "out"), "", 0, "Lax")]);
+  return to(local(next ?? st.x), [...toySignInCookies(q.now, c, canon), clr, ck(c, cn(c, "out"), "", 0)]);
 }
 
 export function toyAfter(q: Req, c: Config, env: ToyEnv, ask: string | null | undefined, who: Caller) {
@@ -186,12 +168,8 @@ export function toyAfter(q: Req, c: Config, env: ToyEnv, ask: string | null | un
   if (verb === "out")
     return {
       headers: {},
-      cookies: [
-        ck(c, cn(c, "erga"), "", 0, "Lax"),
-        endM(c),
-        ck(c, cn(c, "signin"), "", 0, "Lax"),
-        ...(c.idp === "access" ? [] : [ck(c, cn(c, "out"), "1", 30 * 24 * HOUR, "Lax")]),
-      ],
+      cookies:
+        c.idp === "access" ? [] : [ck(c, cn(c, "erga"), "", 0), ck(c, cn(c, "signin"), "", 0), ck(c, cn(c, "out"), "1", 30 * 24 * HOUR)],
     };
   if (verb === "end") {
     const idps = c.idp === "access" ? {} : c.idp;
@@ -319,52 +297,15 @@ function toyAgents(q: Req, c: Config, env: ToyEnv, now: number, o: string): Answ
 export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
   const now = Math.floor(q.now / 1000);
   const o = `${sch(c)}${c.shell}`;
-  const [S, I, O, M, N] = [cn(c, "erga"), cn(c, "signin"), cn(c, "out"), cn(c, "member", false), cn(c, "nonce", false)];
+  const [S, I, O] = [cn(c, "erga"), cn(c, "signin"), cn(c, "out")];
   const oauth = c.agents === "oauth" && c.idp !== "access";
   if (oauth && q.host === c.shell) {
     const ag = toyAgents(q, c, env, now, o);
     if (ag) return ag;
   }
-  if (c.idp === "access" && q.host === c.shell && q.path === "/_edge/sign-in" && q.method === "GET") {
-    const who = callerOf(q, c, env, now);
-    if (who === "gone") return res(401, "gone", {}, [endM(c)]);
-    return who === "bad" || who.kind !== "person" || framed(q) ? unauth(c) : to(nextOf(q.query.next, c), [mkM(c, who, who.e, now)]);
-  }
-  if (q.path.startsWith("/_edge/") || q.host === `accept.${c.content}`) {
+  if (q.path.startsWith("/_edge/")) {
     if (q.method !== "GET") return res(404, "Not found");
-    if (q.host === `accept.${c.content}` && !ss(c)) {
-      if (q.path === "/_edge/accept") {
-        const t = toyOpen<{ n: string; m: number; p: string; sub: string }>(c.key, "t", q.query.ticket, now);
-        if (!t?.sub || !onDoc(q.query.back, c) || !(t.m > now)) return res(400, "retry");
-        if (gone(env, t)) return res(400, "gone");
-        const ns = q.cookies[N] ?? [];
-        if (!ns.length) return res(400, "unsupported", { "content-type": "text/html; charset=utf-8" });
-        if (!ns.some((n) => toyOpen(c.key, "n", n, now) && toyHash(n) === t.n)) return res(400, "retry");
-        return hop(c, q.query.back, [
-          ck(c, M, toySeal(c.key, "m", { p: t.p, sub: t.sub }, t.m), t.m - now, "None", c.content),
-          ck(c, N, toySeal(c.key, "d", {}, now + 20), 20, "None", c.content),
-        ]);
-      }
-      if (q.path === "/_edge/sign-out") {
-        const ends = [ck(c, M, "", 0, "None", c.content), ck(c, N, "", 0, "None", c.content)];
-        if (!c.open && !framed(q) && isPage(q)) return to(`${o}/auth/signed-out?end`, ends);
-        return c.open || any<{ p: string; sub: string }>(c.key, "m", q.cookies[M], now)?.sub
-          ? res(200, "", {}, ends)
-          : res(401, "Sign in first.");
-      }
-    } else if (q.host === c.shell && q.path === "/_edge/vouch" && !ss(c)) {
-      const m = any<{ p: string; sub: string }>(c.key, "m", q.cookies[sm(c)], now);
-      if (!m?.sub) return isPage(q) ? toIn(q, c, onDoc(q.query.back, c) ? q.query.back : "/") : unauth(c);
-      if (gone(env, m)) return res(401, "gone", {}, [endM(c)]);
-      if (!onDoc(q.query.back, c) || q.query.n?.length !== 43 || !B64.test(q.query.n)) return res(400, "bad");
-      return hop(
-        c,
-        wq(`${sch(c)}accept.${c.content}/_edge/accept`, {
-          ticket: toySeal(c.key, "t", { n: q.query.n, m: m.e, p: m.p, sub: m.sub }, Math.min(now + 60, m.e)),
-          back: q.query.back,
-        })
-      );
-    } else if (c.idp !== "access" && q.host === c.shell && q.path === "/_edge/sign-in") {
+    if (c.idp !== "access" && q.host === c.shell && q.path === "/_edge/sign-in") {
       const names = Object.keys(c.idp);
       const name = q.query.idp ?? (names.length === 1 ? names[0]! : "");
       const idp = Object.hasOwn(c.idp, name) ? c.idp[name]! : null;
@@ -375,7 +316,7 @@ export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
       const join = had && had.p === name && had.t === t;
       const s = join ? had.s : toyHash(`${c.key}:state.${q.id}`).slice(0, 32);
       const v = join ? had.v : toyHash(`${c.key}:pkce.${q.id}`);
-      const st = toySeal(c.key, "i", { s, v, x: nextOf(q.query.next, c), p: name, t }, now + 600);
+      const st = toySeal(c.key, "i", { s, v, x: local(q.query.next), p: name, t }, now + 600);
       return to(
         wq(idp.authorize, {
           response_type: "code",
@@ -388,16 +329,16 @@ export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
           ...(q.cookies[O]?.length ? { prompt: "select_account" } : {}),
           ...(idp.more ?? {}),
         }),
-        [ck(c, I, st, 600, "Lax")]
+        [ck(c, I, st, 600)]
       );
     } else if (c.idp !== "access" && q.host === c.shell && q.path === "/_edge/callback") {
       const st = any<{ s: string; v: string; x: string; p: string; t: string }>(c.key, "i", q.cookies[I], now);
       if (!st || !q.query.state || st.s !== q.query.state) {
         const s = any<Identity>(c.key, "s", q.cookies[S], now);
-        if (s && gone(env, s)) return res(401, "gone", {}, [ck(c, S, "", 0, "Lax"), endM(c)]);
+        if (s && gone(env, s)) return res(401, "gone", {}, [ck(c, S, "", 0)]);
         return s ? to("/") : res(400, "expired");
       }
-      const clr = [ck(c, I, "", 0, "Lax")];
+      const clr = [ck(c, I, "", 0)];
       if (q.query.error || !q.query.code)
         return c.chooser != null ? to(wq(c.chooser, { next: st.x, canceled: "" }), clr) : res(403, "refused", {}, clr);
       return {
@@ -413,24 +354,11 @@ export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
     }
     return res(404, "Not found");
   }
-  if (isDoc(q.host, c)) {
-    if (c.open) return fwd(NONE);
-    const m = any<{ p: string; sub: string }>(c.key, "m", q.cookies[M], now);
-    if (m?.sub)
-      return gone(env, m)
-        ? res(401, "gone", {}, ss(c) ? [endM(c)] : [ck(c, M, "", 0, "None", c.content), ck(c, N, "", 0, "None", c.content)])
-        : fwd({ kind: "person", p: m.p, sub: m.sub });
-    if (!isPage(q) || (ss(c) && framed(q))) return res(401, "Sign in first.");
-    const back = wq(`${sch(c)}${q.host}${q.path}`, q.query);
-    if (ss(c)) return to(wq(`${o}${c.chooser ?? "/_edge/sign-in"}`, { next: back }));
-    if (any(c.key, "d", q.cookies[N], now)) return res(401, "dropped-cookie");
-    const nonce = toySeal(c.key, "n", { r: q.id }, now + 120);
-    return hop(c, wq(`${o}/_edge/vouch`, { back, n: toyHash(nonce) }), [ck(c, N, nonce, 120, "None", c.content)]);
-  }
+  if (isDoc(q.host, c)) return fwd(NONE);
   if (q.host !== c.shell) return c.sites?.includes(q.host) ? fwd(NONE) : res(404, "Not found");
   if (c.health && (q.method === "GET" || q.method === "HEAD") && q.path === c.health) return fwd(NONE);
   const who = callerOf(q, c, env, now);
-  if (who === "gone") return res(401, "gone", {}, c.idp === "access" ? [endM(c)] : [ck(c, S, "", 0, "Lax"), endM(c)]);
+  if (who === "gone") return res(401, "gone", {}, c.idp === "access" ? [] : [ck(c, S, "", 0)]);
   if (who === "bad") return unauth(c, /^Bearer(?:\s|$)/i.test(q.headers.authorization ?? ""));
   if (oauth && q.method === "POST" && q.path === "/oauth/refresh") return who.kind === "agent" ? fwd(who) : unauth(c);
   if (oauth && q.method === "POST" && (q.path === "/oauth/device_authorization" || q.path === "/oauth/device_authorization/poll"))
@@ -454,7 +382,5 @@ export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
       (c.agents === "off" && /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path)))
   )
     return res(404, "Not found");
-  const has = who.kind === "person" ? any<{ p: string; sub: string }>(c.key, "m", q.cookies[sm(c)], now) : null;
-  const need = who.kind === "person" && isPage(q) && (!has?.sub || has.p !== who.p || has.sub !== who.sub);
-  return fwd(who, need ? [mkM(c, who, who.e, now)] : [], need);
+  return fwd(who);
 }

@@ -48,10 +48,8 @@ test("Erga's own Worker, where anyone may come in: it answers at the deploy's ap
   expect((await ask("http://abc12345-ada.localhost/erga-clear"))[0]).toBe(200);
   // A custom domain reaches Erga (which has no site there yet: its own 404, with no text).
   expect(await ask("http://site.test/")).toEqual([404, ""]);
-  // The pages' one shared host (a server with no pages domain) is the deployment's too, while it has one.
+  // An unrecognized host is refused (404).
   expect(await ask("http://pages.test/erga-clear")).toEqual([404, "Not found"]);
-  (s.platform as { pagesShared: unknown }).pagesShared = () => "pages.test";
-  expect((await ask("http://pages.test/erga-clear"))[0]).toBe(200);
 
   // A server that holds no deploy facts (this machine's, a test's) does not know its host: the request's own.
   (s.platform.deploy as { app: string | null }).app = null;

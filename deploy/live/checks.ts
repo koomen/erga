@@ -222,15 +222,8 @@ async function newDoc(run: Run, page: Page, what: string): Promise<{ address: st
   return { address: new URL(made.address, run.origin).pathname, id: made.id, marker };
 }
 
-/** Pure decision for the frame stylesheet check: WebKit keeps no third-party cookie in cookie-based frames, but must pass with parent-fetch. */
-export function frameCssResult(o: {
-  browser: string;
-  parentFetch: boolean;
-  crossSite: boolean;
-  h1Color: string;
-}): { ok: true; note: string } | { ok: false; error: string } {
-  const noCookie = o.browser == "webkit" && !o.parentFetch && o.crossSite;
-  if (noCookie) return { ok: true, note: "CSS not checked (WebKit keeps no third-party frame cookie)" };
+/** Pure decision for the frame stylesheet check: every browser must load style.css with parent-fetch. */
+export function frameCssResult(o: { h1Color: string }): { ok: true; note: string } | { ok: false; error: string } {
   if (o.h1Color != "rgb(0, 128, 128)")
     return { ok: false, error: `style.css did not apply in frame (h1 color: ${o.h1Color || "missing"})` };
   return { ok: true, note: "CSS ok" };
@@ -342,7 +335,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
       }
       if (!(await atIssuer(run, page, "ada"))) return fail(`no issuer's form at ${page.url()}`);
       if (!(await backAt(run, page, d.address))) return fail(`the sign-in ended at ${page.url()}`);
-      return await frameOpens(run, name, page, d.marker);
+      return await frameOpens(page, d.marker);
     } finally {
       await context.close();
     }
@@ -352,82 +345,59 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
     const d = await adaDoc();
     const page = await ada.newPage();
     await gotoPage(page, run.origin + d.address);
-    const opened = await frameOpens(run, name, page, d.marker);
-    // (WebKit, members only, legacy mode: the gate's page, and no document, in the frame: frameOpens's pass, and all there is.)
+    const opened = await frameOpens(page, d.marker);
     const frame = opened.ok === true ? await docFrame(page, d.marker, 2000) : null;
     if (!frame) return opened;
-    const isPf = (await page.locator('meta[name="erga-parent-fetch"]').count()) > 0;
     const frameOrigin = new URL(frame.url()).origin;
     // What a person copies from a link (its href, as the browser resolves it): the page's own address, with no pass.
     const href = await frame.$eval("#next", (a) => (a as HTMLAnchorElement).href);
     const pdfHref = await frame.$eval("#pdf", (a) => (a as HTMLAnchorElement).href);
     if (/\/t\/|erga-pass/.test(href)) return fail(`the link's address carries a pass: ${href}`);
-    const crossSite = new URL(href).host != new URL(run.origin).host;
     const frameCookies = await ada.cookies(frameOrigin);
-    if (isPf) {
-      const frameSrc = (await page.getAttribute("#frame", "src")) ?? "";
-      if (/erga-pass/.test(frameSrc)) return fail(`#frame src carries a pass: ${maskUrl(frameSrc)}`);
-      const docCookie = await frame.evaluate(() => document.cookie).catch(() => "");
-      if (frameCookies.length || docCookie)
-        return fail(`parent-fetch frame holds cookies: ${frameCookies.map((c) => c.name).join(",") || docCookie}`);
-    }
-    const cookieNote = `${frameCookies.length} frame cookie${frameCookies.length == 1 ? "" : "s"}${isPf ? " (parent-fetch)" : ""}`;
-    const noCookie = !isPf && name == "webkit" && crossSite;
+    const frameSrc = (await page.getAttribute("#frame", "src")) ?? "";
+    if (/erga-pass/.test(frameSrc)) return fail(`#frame src carries a pass: ${maskUrl(frameSrc)}`);
+    const docCookie = await frame.evaluate(() => document.cookie).catch(() => "");
+    if (frameCookies.length || docCookie)
+      return fail(`parent-fetch frame holds cookies: ${frameCookies.map((c) => c.name).join(",") || docCookie}`);
+    const cookieNote = `${frameCookies.length} frame cookie${frameCookies.length == 1 ? "" : "s"} (parent-fetch)`;
     const h1Color =
       (await until(() => frame.$eval("h1", (el) => getComputedStyle(el).color).then((c) => (c == "rgb(0, 128, 128)" ? c : null)), 5000)) ??
       (await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => ""));
-    const css = frameCssResult({ browser: name, parentFetch: isPf, crossSite, h1Color });
+    const css = frameCssResult({ h1Color });
     if (!css.ok) return fail(css.error);
-    if (!noCookie) {
-      const imgOk = await until(
-        () =>
-          frame.evaluate(() => {
-            const img = document.getElementById("img") as HTMLImageElement | null;
-            return img?.complete && (img?.naturalWidth ?? 0) > 0 ? img.naturalWidth : null;
-          }),
-        WAIT
-      );
-      if (!imgOk) return fail("image dot.svg failed to load in frame");
-    }
-    // The PDF: under parent-fetch, verify Range 206 + full 200 application/pdf through the frame's SW; in legacy mode,
-    // click the link in the frame. Always verify inline serving at the document's app address.
-    const inFrame = isPf
-      ? await frame.evaluate(async (u: string) => {
-          const r206 = await fetch(u, { headers: { Range: "bytes=0-15" } });
-          const b206 = await r206.text();
-          const r200 = await fetch(u);
-          const b200 = await r200.text();
-          return {
-            status: r200.status,
-            type: r200.headers.get("content-type") ?? "",
-            ok200: b200.startsWith("%PDF-1.1"),
-            rangeStatus: r206.status,
-            rangeHeader: r206.headers.get("content-range") ?? "",
-            ok206: b206.startsWith("%PDF-1.1"),
-          };
-        }, pdfHref)
-      : noCookie
-        ? null
-        : await Promise.all([page.waitForResponse((r) => r.url() == pdfHref, { timeout: WAIT }), frame.click("#pdf")]).then(
-            async ([r]) => ({
-              status: r.status(),
-              type: (await r.allHeaders())["content-type"] ?? "",
-              ok200: true,
-              rangeStatus: 206,
-              rangeHeader: "n/a",
-              ok206: true,
-            })
-          );
+    const imgOk = await until(
+      () =>
+        frame.evaluate(() => {
+          const img = document.getElementById("img") as HTMLImageElement | null;
+          return img?.complete && (img?.naturalWidth ?? 0) > 0 ? img.naturalWidth : null;
+        }),
+      WAIT
+    );
+    if (!imgOk) return fail("image dot.svg failed to load in frame");
+    // The PDF: verify Range 206 + full 200 application/pdf through the frame's SW, and inline serving at the app address.
+    const inFrame = await frame.evaluate(async (u: string) => {
+      const r206 = await fetch(u, { headers: { Range: "bytes=0-15" } });
+      const b206 = await r206.text();
+      const r200 = await fetch(u);
+      const b200 = await r200.text();
+      return {
+        status: r200.status,
+        type: r200.headers.get("content-type") ?? "",
+        ok200: b200.startsWith("%PDF-1.1"),
+        rangeStatus: r206.status,
+        rangeHeader: r206.headers.get("content-range") ?? "",
+        ok206: b206.startsWith("%PDF-1.1"),
+      };
+    }, pdfHref);
     const own = await ada.request.get(`${run.origin}${d.address}/file.pdf`, { headers: { "Sec-Fetch-Dest": "iframe" } });
     const h = own.headers();
     if (
-      inFrame &&
-      (inFrame.status != 200 ||
-        !inFrame.type.includes("application/pdf") ||
-        !inFrame.ok200 ||
-        inFrame.rangeStatus != 206 ||
-        !inFrame.rangeHeader ||
-        !inFrame.ok206)
+      inFrame.status != 200 ||
+      !inFrame.type.includes("application/pdf") ||
+      !inFrame.ok200 ||
+      inFrame.rangeStatus != 206 ||
+      !inFrame.rangeHeader ||
+      !inFrame.ok206
     )
       return fail(`the PDF in the frame answers ${JSON.stringify(inFrame)}`);
     if (
@@ -448,7 +418,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
       const plain = await fetch(href, { redirect: "manual" });
       if (plain.status == 200) return fail(`a request with no cookie gets ${href}`);
       return pass(
-        `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, ${css.note}${noCookie ? "" : ", image ok"}${isPf ? ", PDF 206+200" : ""}), asks a new profile to sign in (a bare request: ${plain.status}); the PDF ${noCookie ? "is not clicked in the frame (Playwright's WebKit keeps no frame's cookie)" : "opens in the frame"}, and inline at the document's address`
+        `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, ${css.note}, image ok, PDF 206+200), asks a new profile to sign in (a bare request: ${plain.status}); the PDF opens in the frame, and inline at the document's address`
       );
     } finally {
       await context.close();
@@ -476,14 +446,9 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
   await ada.close();
 }
 
-/** Whether the document opens in `page`'s frame; in legacy mode on a browser that keeps no frame's cookie, the gate's page for it. */
-async function frameOpens(run: Run, name: string, page: Page, marker: string): Promise<Ok> {
-  const isPf = (await page.locator('meta[name="erga-parent-fetch"]').count()) > 0;
-  if (await docFrame(page, marker)) return pass(isPf ? "parent-fetch" : "");
-  const unsupported = !isPf && run.l.mode == "members" && name == "webkit";
-  const says = await Promise.all(page.frames().map((f) => f.innerText("body").catch(() => "")));
-  if (unsupported && says.some((s) => s.includes("This browser can't open documents on this server")))
-    return pass("WebKit gets the gate's page for a browser that keeps no frame's cookie (verify's journeys)");
+/** Whether the document opens in `page`'s frame. */
+async function frameOpens(page: Page, marker: string): Promise<Ok> {
+  if (await docFrame(page, marker)) return pass("parent-fetch");
   return fail(`the document's frame did not show it: ${await describeFrames(page)}`);
 }
 
@@ -525,7 +490,7 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
     tool: (name, args) => tool(run, adaPage, name, args),
     gotoPage,
     docFrame,
-    frameOpens: (p, m) => frameOpens(run, "chromium", p, m),
+    frameOpens: (p, m) => frameOpens(p, m),
     describeFrames,
     until,
   };

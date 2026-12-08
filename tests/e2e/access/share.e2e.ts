@@ -106,7 +106,6 @@ journey("an owner shares a document with a reader", () => {
     const meta = (name: string) => new RegExp(`<meta name="${name}" content="([^"]+)">`).exec(viewer)?.[1] ?? "";
     const url = meta("erga-pages");
     expect(url, viewer.slice(0, 1500)).toBeTruthy();
-    expect(meta("erga-parent-fetch")).toBe("1");
     expect(meta("erga-pass")).toBe("");
     const at = new URL(url),
       origin = new URL(root).origin;

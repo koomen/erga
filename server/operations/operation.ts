@@ -67,11 +67,6 @@ export interface Caller {
   readonly auth?: AuthOps;
   /** An outside agent's grant, when it calls with a token. */
   readonly token?: Grant;
-  /**
-   * The call came with a page's edit key (server/api.ts, fromPage). The page's own scripts can send one as the person,
-   * so it writes no comment (comments.ts).
-   */
-  readonly fromPage?: true;
   /** A person's own agent hears each document its tools ran in (callDocument), to say when its turn is done there. */
   readonly ranIn?: (doc: Route) => void;
   /** The id of the turn that a person's own agent is in: each document names the turn's changes by it. */

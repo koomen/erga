@@ -43,7 +43,7 @@ const ParseHistorySchema = Schema.Struct({
   where: Schema.Literals(["cloudflare", "aws"]),
   ssoMode: Schema.Literals(["none", "access", "oidc"]),
   withOidcEnd: Schema.Boolean,
-  pagesVal: Schema.Literals(["shared", "pages.example.com"]),
+  pagesVal: Schema.Literals(["example-pages.com", "pages.example.net"]),
   hasSubdomain: Schema.Boolean,
 });
 type ParseHistory = typeof ParseHistorySchema.Type;
@@ -85,7 +85,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           where: "cloudflare",
           ssoMode: "access",
           withOidcEnd: false,
-          pagesVal: "pages.example.com",
+          pagesVal: "example-pages.com",
           hasSubdomain: true,
         },
       },
@@ -103,7 +103,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           where: "aws",
           ssoMode: "oidc",
           withOidcEnd: true,
-          pagesVal: "shared",
+          pagesVal: "pages.example.net",
           hasSubdomain: false,
         },
       },
@@ -121,7 +121,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           where: "cloudflare",
           ssoMode: "oidc",
           withOidcEnd: true,
-          pagesVal: "shared",
+          pagesVal: "example-pages.com",
           hasSubdomain: false,
         },
       },
@@ -195,8 +195,8 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           !("value" in parseAnswer("aud", "short")) &&
           "value" in parseAnswer("client", "client_1.id") &&
           !("value" in parseAnswer("client", "bad space")) &&
-          "value" in parseAnswer("pages", "shared") &&
-          "value" in parseAnswer("pages", "pages.example.com") &&
+          !("value" in parseAnswer("pages", "shared")) &&
+          "value" in parseAnswer("pages", "example-pages.com") &&
           !("value" in parseAnswer("pages", "bad"));
 
         // Longest-match zoneOf
@@ -232,7 +232,12 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
         const nCustom = namesOf("erga.example.com", { worker: "w-custom", database: "db-custom" });
         const entry = setupEntry(
           { ...ans, where: "cloudflare" },
-          { zones: ["example.com", "pages.example.com"], subdomain: h.hasSubdomain ? "acme" : null, github: "gh-1", oidc }
+          {
+            zones: ["example.com", "example-pages.com", "pages.example.net"],
+            subdomain: h.hasSubdomain ? "acme" : null,
+            github: "gh-1",
+            oidc,
+          }
         );
 
         const k = parseKeep(h.keepCase);
@@ -265,14 +270,11 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           namesOk:
             nDefault.worker === "erga-example-com" &&
             nDefault.bucket === "erga-example-com-files" &&
-            nDefault.pagesWorker === "erga-example-com-pages" &&
             nCustom.worker === "w-custom" &&
             nCustom.database === "db-custom" &&
             stackOf(ans) === "erga-example-com" &&
             callbackOf("erga.example.com").startsWith("https://erga.example.com/"),
-          entryOk:
-            entry.host === "erga.example.com" &&
-            (h.pagesVal === "shared" ? entry.pages.kind === "shared" && Boolean(entry.subdomain) : entry.pages.kind === "zone"),
+          entryOk: entry.host === "erga.example.com" && entry.pages.kind === "zone",
         });
       },
     },
@@ -466,19 +468,11 @@ defineOracle<FactsHistory, FactsHistory>({
           ? {
               bound: h.hasBound,
               deployer: h.hasDeployer,
-              pagesWorker: h.hasPagesWorker,
               admin: h.hasAdmin,
               heldSecret: true,
               liveVersion: h.liveKind === "no-deployment" ? null : "aaaaaaaaaaaa",
               liveHealthy: h.liveKind !== "no-deployment" && h.liveKind !== "unhealthy",
-              livePages:
-                h.liveKind === "no-deployment"
-                  ? null
-                  : h.pagesVarKind === "domain"
-                    ? "pages.example.com"
-                    : h.pagesVarKind === "shared"
-                      ? "shared"
-                      : null,
+              livePages: h.liveKind === "no-deployment" ? null : h.pagesVarKind === "domain" ? "pages.example.com" : null,
             }
           : null,
     };
@@ -647,7 +641,6 @@ defineOracle<FactsHistory, FactsHistory>({
             pages: { kind: "zone", zoneName: "pages.example.com", domain: "p.pages.example.com" },
             vars: { GITHUB_CLIENT_ID: "gh-1" },
           };
-          const cfSharedEntry: CloudflareEntry = { ...cfEntry, pages: { kind: "shared" } };
           const awsEntry: AwsEntry = {
             host: "erga.example.com",
             repo: "github.com/example/erga",
@@ -665,7 +658,6 @@ defineOracle<FactsHistory, FactsHistory>({
           };
           const efNull = entryFacts(null);
           const efCf = entryFacts(cfEntry);
-          const efShared = entryFacts(cfSharedEntry);
           const efAws = entryFacts(awsEntry);
           const addrNull = await addressOf(cf, null);
           const addrAws = await addressOf(cf, awsEntry);
@@ -683,7 +675,6 @@ defineOracle<FactsHistory, FactsHistory>({
               ? {
                   bound: seen.bound,
                   deployer: seen.deployer,
-                  pagesWorker: seen.pagesWorker,
                   admin: seen.admin,
                   heldSecret: seen.held.includes("SESSION_SECRET"),
                   liveVersion: seen.live?.version ?? null,
@@ -715,7 +706,6 @@ defineOracle<FactsHistory, FactsHistory>({
               efCf.pages === "p.pages.example.com" &&
               efCf.entryAccount === accId &&
               efCf.tracks?.repo === "github.com/example/erga" &&
-              efShared.pages === "shared" &&
               !("pages" in efAws),
             addrOk: addrNull === null && addrAws === null && addrZone !== null && typeof addrZone.record === "boolean",
             liveOfOk: h.liveKind === "no-deployment" ? lv?.version === null && lv.healthy === false : lv?.version === "aaaaaaaaaaaa",

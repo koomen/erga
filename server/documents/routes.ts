@@ -48,33 +48,17 @@ import { ID, type ListView, OWNER, type Route, type Who } from "../directory/ind
 import { type Platform, type Session, whoOf } from "../platform.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../document/model/names.ts";
 import { NO_WAIT } from "../../document/api/waits.ts";
-import { handOff } from "../identity/index.ts";
 import { newDoc, scratchDoc } from "./make.ts";
-import { isSharedPagesHost, pagesHost, pagesOrigin, pagesRoutes, serveParentFetchFile } from "./pages-origin.ts";
-import { editKey, type KeyPerson, keyWho, readEditKey } from "./edit-key.ts";
+import { serveParentFetchFile } from "./pages-origin.ts";
 import { locating, viewAddress, viewPublic } from "./view.ts";
 import { documentsPage, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
 import { call, ctx, fromWeb, html, plainJson, text, type Route as HttpRoute } from "../http.ts";
-import { DOC_HEADERS, routeAt, routeFor, SECRET, type RouteRow } from "../../contracts/http/index.ts";
+import { DOC_HEADERS, routeAt, routeFor, type RouteRow } from "../../contracts/http/index.ts";
 
 /** The app's answer to a request, for any path (a page saying so when there's nothing there). */
 export const documentRoutes: HttpRoute = Effect.gen(function* () {
   const { request, url, platform } = yield* ctx;
   const path = url.pathname;
-  // A document's pages origin: its files; and its page's own socket and start, with an edit key (below).
-  const pages = pagesHost(url, platform);
-  if (pages && !(KEYED_PATH.test(path) && url.searchParams.has("key"))) return yield* pagesRoutes(pages);
-  const sharedPages = !pages && isSharedPagesHost(url, platform);
-  if (sharedPages && !(KEYED_PATH.test(path) && url.searchParams.has("key"))) {
-    const home = /^\/_home(\/.*)$/.exec(path);
-    const m = home ? null : /^\/([^/]+)\/([^/]+)(\/.*)$/.exec(path);
-    const doc = home
-      ? yield* call(() => documentRoute(platform, HOME_OWNER, HOME_SLUG))
-      : m
-        ? yield* call(() => documentRoute(platform, m[1], m[2]))
-        : null;
-    return doc ? yield* pagesRoutes({ ...doc, shared: true }) : text("Not found", 404, { "Cache-Control": "private, no-store" });
-  }
   const list = routeAt(PAGES, path);
   if (list) {
     const allowsPost = list.path == "/new" || list.path == "/scratch";
@@ -121,55 +105,6 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
       },
       404
     );
-  // From the document's own page, on its pages origin (which has no cookies), with an edit key (edit-key.ts): its socket
-  // and its start. As the person the key names, never as a cookie that came with it; the document decides what they
-  // may do. (The files dropped on the page go from the viewer, with the person's session: client/shell/uploads.ts.)
-  // Only on that origin: a document's page calls no other, so the gate in front checks one cookie for each origin.
-  // (The Origin check stops what always names its Origin: a socket's first request, and another site's script that
-  // asks to read the answer (CORS). A page's own GET names none, and neither does another site's plain GET (a link, a
-  // frame, an image, a request with no CORS): there the key alone is the proof, and no other site has one.)
-  const key = url.searchParams.get("key");
-  if (key != null && keyed(request, rest)) {
-    const doc = yield* call(() => platform.directory.route(route.id));
-    const origin = doc ? pagesOrigin(doc.owner, doc.id, url, platform) : "";
-    const from = request.headers.get("origin");
-    if (!doc || url.origin != origin || (from != null && from != origin)) return text("Not from this document's page", 403);
-    const person = yield* call(() => readEditKey(platform.secret, key, doc.owner, doc.id));
-    if (
-      !person ||
-      (!platform.dev(url) && platform.directory.users?.allowed && !(yield* call(() => platform.directory.users.allowed(person.login))))
-    )
-      return text("This key has expired: reload the page.", 403);
-    const headers = new Headers(request.headers);
-    headers.delete("cookie");
-    const inner = new URL(url);
-    inner.searchParams.delete("key");
-    const answer = yield* call(() =>
-      platform.docs.fetch(
-        route,
-        forwardedAs(
-          new Request(inner, { method: request.method, headers, body: request.body }),
-          inner,
-          rest,
-          person,
-          keyWho(person, doc.id)
-        )
-      )
-    );
-    if (answer.status == 101 && rest.startsWith("/api/room")) {
-      const login = person.login.toLowerCase();
-      yield* call(
-        () =>
-          platform
-            .personAgent?.(login)
-            ?.trackRoom?.(login, route.id, null)
-            .catch(() => {}) ?? Promise.resolve()
-      );
-    }
-    return fromWeb(answer);
-  }
-  // A pages origin has nothing else of the document's host: its files, and those two.
-  if (pages || sharedPages) return text("Not found", 404, { "Cache-Control": "private, no-store" });
   // The bytes of a file that an agent's write waits for (document/api/uploads.ts, arrive): from its shell, which has no
   // session. The document takes them only where a write named their sha-256 and size, as the person who wrote; so
   // nobody is forwarded, whoever asks. A document there is, before its host is asked.
@@ -226,17 +161,16 @@ const listDocuments = (view: ListView) =>
     const session = yield* call(() => platform.sessionOf(request));
     if (!session) return signInFirst(url.pathname);
     if (session.onlyDoc != null) return page("One document only", "This token is for one document: it can't list others.", 403);
-    const [docs, hours, asks, parentFetch] = yield* call(() =>
+    const [docs, hours, asks] = yield* call(() =>
       Promise.all([
         platform.docs.list(session.login, { view }),
         platform.directory.config.get("delete_docs_after_hours"),
         view == "documents" ? platform.directory.requests.waiting(session.login) : [],
-        platform.directory.config.get("parent_fetch_frames"),
       ])
     );
     // The browser keeps the list for Back, for this person only: it shows at once, and follows what changed since (its
     // rows are live: server/news/). Any other visit asks the server again.
-    return html(documentsPage(session, docs, Date.now(), hours, view, asks, parentFetch ? undefined : handOff(platform, url)?.warm), 200, {
+    return html(documentsPage(session, docs, Date.now(), hours, view, asks), 200, {
       "Cache-Control": "private, no-cache",
       Vary: "Cookie",
     });
@@ -298,43 +232,8 @@ interface Asked {
   readonly id: string;
 }
 
-/** The document, for someone who may open it; else null. */
-const openable = ({ platform, session, id }: Asked) =>
-  call(async () => {
-    const doc = await platform.directory.route(id);
-    return doc && (await platform.directory.access(whoOf(session), doc)) ? doc : null;
-  });
-
 /** What the app answers under a document's address itself; the document's host answers the rest. */
 export const ROUTES: readonly RouteRow<(a: Asked) => HttpRoute>[] = [
-  {
-    method: "POST",
-    path: "/d/<id>/api/key",
-    // An edit key for the document's page (edit-key.ts): with it, the page opens the document's socket and puts dropped
-    // files into its files, from the pages origin, as the person it names. For whoever may open the document, asked by
-    // this site's own page.
-    run: (a) =>
-      Effect.gen(function* () {
-        const { request, url, platform, session } = a;
-        const origin = request.headers.get("origin");
-        if (session.agent || origin != url.origin) return text("Not allowed", 403);
-        const doc = yield* openable(a);
-        if (!doc) return text("Not allowed", 403);
-        const who = whoOf(session);
-        const person = {
-          login: session.login,
-          name: session.name,
-          ...(session.avatar ? { avatar: session.avatar } : {}),
-          ...(who.admin ? { admin: true } : {}),
-          // The server's browser (Session.view): its key is an agent's too.
-          ...(who.via ? { via: who.via } : {}),
-        };
-        return plainJson(yield* call(() => editKey(platform.secret, doc.owner, doc.id, person)), 200, { "Cache-Control": "no-store" });
-      }),
-    action: "The edit key the page's editor opens its socket with, on the pages origin (editor)",
-    domain: "document",
-    exempt: `${SECRET}: a key that opens the document as the person, which only their own viewer holds`,
-  },
   {
     method: "GET",
     path: "/d/<id>/files/<path>",
@@ -351,43 +250,8 @@ export const ROUTES: readonly RouteRow<(a: Asked) => HttpRoute>[] = [
   },
 ];
 
-/**
- * What an edit key opens, from the document's page: its socket, and the room's text in one answer (the editor starts
- * from it while the socket connects).
- */
-const keyed = (request: Request, rest: string) =>
-  (rest == "/api/room" && request.headers.get("upgrade")?.toLowerCase() == "websocket") ||
-  (rest == "/api/start" && request.method == "GET");
-
-/** The same, as a path of the document's pages origin: /d/<id>/api/room and /d/<id>/api/start, as on the app's. */
-const KEYED_PATH = /^\/d\/[^/]+\/api\/(room|start)$/;
-
-/** Whether a request to a pages origin is a comment op of the document's page, with its edit key (keyedOp). */
-export const isKeyedOp = (url: URL) => KEYED_OPS.test(url.pathname) && url.searchParams.has("key");
-
 /** PUT <document>/api/blobs/<sha-256>: the bytes of a file that a write waits for. */
 const AWAITED = /^\/api\/blobs\/[0-9a-f]{64}$/;
-
-/** The comment ops a document's page calls with its edit key (server/api.ts): POST /api/tools/<op>?doc=<id>&key=<key>. */
-const KEYED_OPS = /^\/api\/tools\/(comment|comments)$/;
-
-/**
- * A comment op from a document's page, on its pages origin (no cookie there): the document, the person its edit key
- * names and who they are to it (null when the key is bad or old), and the page's origin, the only one it may come
- * from. Null for any other request.
- */
-export async function keyedOp(
-  platform: Platform,
-  url: URL
-): Promise<{ doc: Route; person: KeyPerson | null; who: Who | null; origin: string } | null> {
-  const id = url.searchParams.get("doc"),
-    key = url.searchParams.get("key");
-  if (!KEYED_OPS.test(url.pathname) || !id || !ID.test(id) || key == null) return null;
-  const doc = await platform.directory.route(id);
-  if (!doc) return null;
-  const person = await readEditKey(platform.secret, key, doc.owner, doc.id);
-  return { doc, person, who: person && keyWho(person, doc.id), origin: pagesOrigin(doc.owner, doc.id, url, platform) };
-}
 
 /** The pages documentRoutes answers by name, whatever the Erga domain's published site has. */
 const ERGA_PAGES = /^\/(new|scratch|documents|admin|_home|d)(\/|$)/;

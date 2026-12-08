@@ -12,7 +12,6 @@ import {
   ENGINES,
   expectedAuthStep,
   expectedSafeNext,
-  shellMemberNameOf,
   type SignInHistory,
   SignInHistorySchema,
 } from "./drivers-auth.ts";
@@ -59,12 +58,12 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
     fixedSeeds: [0, 1],
     runs: 40,
     constructed: [
-      con("shell-person-and-backfill", ["shell-person-forward", "member-backfill-set"], () =>
+      con("shell-person-and-content", ["shell-person-forward", "content-forward-nobody"], () =>
         mkAuth({
           steps: [
             { ...BASE_AUTH_STEP, credKind: "person", dropMember: true },
             { ...BASE_AUTH_STEP, credKind: "personDupCookie", dropMember: false },
-            { ...BASE_AUTH_STEP, pathKind: "signedOut", credKind: "person", dropMember: true },
+            { ...BASE_AUTH_STEP, hostKind: "content", credKind: "person" },
             { ...BASE_AUTH_STEP, credKind: "person", navKind: "fetch", dropMember: true },
           ],
         })
@@ -158,12 +157,11 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
     "access-agent-forward",
     "access-signed-out-redirect",
     "signed-out-nobody-forward",
-    "member-backfill-set",
+    "content-forward-nobody",
   ],
   targets: ENGINES.map(driveAuthRouting),
   model: (plan) => plan.steps.map((_, i) => expectedAuthStep(plan, i)),
   check: (plan, trace, expected) => {
-    const cfg = buildConfig(plan);
     const steps = trace.filter((o) => o.checkpoint === "step").map((o) => o.value as Record<string, any>);
     if (steps.length !== expected.length)
       return violation("gate.auth-routing", "count", "step count mismatch", { actual: steps.length, expected: expected.length });
@@ -176,19 +174,10 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
       if (exp.do === "forward") {
         const dc = differs("gate.auth-routing", `step[${i}].caller`, act.caller?.kind, exp.callerKind, `wrong caller kind at step ${i}`);
         if (dc) return dc;
-        if (exp.expectsMemberBackfill) {
-          if (!act.m || !act.setCookies?.length)
-            return violation("gate.auth-routing", `step[${i}].memberBackfill`, "expected member cookie backfill on shell page");
-          const ma = act.setCookies[0]?.maxAge;
-          if (typeof ma !== "number" || ma <= 0 || ma > 90 * 24 * 3600)
-            return violation("gate.auth-routing", `step[${i}].memberMaxAge`, "member cookie Max-Age out of valid range", {
-              actual: ma,
-              expected: "1..7776000",
-            });
-        } else if (act.m || (act.setCookies?.length ?? 0) > 0) {
-          return violation("gate.auth-routing", `step[${i}].unexpectedMember`, "unexpected member cookie backfill", {
+        if ((act.setCookies?.length ?? 0) > 0) {
+          return violation("gate.auth-routing", `step[${i}].unexpectedCookie`, "unexpected cookie set on forward", {
             actual: act,
-            expected: { m: false, setCookies: [] },
+            expected: { setCookies: [] },
           });
         }
       } else {
@@ -207,7 +196,7 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
               "gate.auth-routing",
               `step[${i}].clearCount`,
               act.setCookies.length,
-              cfg.idp === "access" ? 1 : 2,
+              1,
               "wrong cleared cookie count on shell denial"
             );
             if (dcnt) return dcnt;
@@ -311,15 +300,8 @@ defineOracle<SignInHistory, SignInHistory, { expectedNext: string; expectedX: st
       con("callback-expired-400", ["callback-expired-400"], () => mkSignIn({ scenario: "badState" })),
       con("signedin-wrong-idp", ["signedin-wrong-idp-400"], () => mkSignIn({ scenario: "wrongIdp", nextKind: "evilOrigin" })),
       con("signedin-denied", ["signedin-denied-403"], () => mkSignIn({ scenario: "deniedUser" })),
-      con("access-in-sets-member", ["access-in-sets-member"], () =>
-        mkSignIn({ idpMode: "access", scenario: "accessIn", nextKind: "contentUrl" })
-      ),
-      con("signout-tab-and-end", ["signout-after-out", "signout-after-end", "signout-accept-tab"], () =>
+      con("signout-tab-and-end", ["signout-after-out", "signout-after-end"], () =>
         mkSignIn({ idpMode: "singleWithEnd", scenario: "signOutFull" })
-      ),
-      con("signout-frame-ok", ["signout-after-out", "signout-accept-frame-ok"], () => mkSignIn({ scenario: "signOutAcceptFrame" })),
-      con("signout-frame-401", ["signout-after-out", "signout-accept-frame-401"], () =>
-        mkSignIn({ scenario: "signOutAcceptFrameNoMember" })
       ),
     ],
   },
@@ -337,39 +319,24 @@ defineOracle<SignInHistory, SignInHistory, { expectedNext: string; expectedX: st
     "signedin-success",
     "signedin-wrong-idp-400",
     "signedin-denied-403",
-    "access-in-sets-member",
     "signout-after-out",
     "signout-after-end",
-    "signout-accept-tab",
-    "signout-accept-frame-ok",
-    "signout-accept-frame-401",
   ],
   targets: ENGINES.map(driveSignIn),
   model: (plan) => ({ expectedNext: expectedSafeNext(plan.nextKind, buildConfig(plan)), expectedX: plan.xTag === "probe" ? "probe" : "" }),
   check: (plan, trace, expected) => {
     const cfg = buildConfig(plan);
     const byName = (cp: string) => trace.find((o) => o.checkpoint === cp)?.value as Record<string, any> | undefined;
-    if (plan.scenario === "accessIn") {
-      const r = byName("result");
-      if (!r) return violation("gate.signin-lifecycle", "accessIn", "missing result");
-      if (plan.idpMode === "access") {
-        return (
-          differs("gate.signin-lifecycle", "accessIn.status", r.status, 302) ??
-          differs("gate.signin-lifecycle", "accessIn.location", r.location, expected.expectedNext) ??
-          differs("gate.signin-lifecycle", "accessIn.negOk", r.negOk, true, "accessIn failed negative guard") ??
-          (r.cookies.length === 1 && !r.cookies[0].cleared
-            ? pass
-            : violation("gate.signin-lifecycle", "accessIn.cookies", "expected member cookie"))
-        );
-      }
-      return pass;
-    }
-    if (plan.scenario === "signOutFull" || plan.scenario === "signOutAcceptFrame" || plan.scenario === "signOutAcceptFrameNoMember") {
+    if (plan.scenario === "signOutFull") {
       const out = byName("afterOut");
       if (!out?.ok) return violation("gate.signin-lifecycle", "afterOut", "after('out') must succeed on shell");
       const clearedNames = out.cookies.filter((c: any) => c.cleared).map((c: any) => c.name);
-      if (!clearedNames.includes(cookieNameOf(cfg, "erga")) || !clearedNames.includes(shellMemberNameOf(cfg)))
-        return violation("gate.signin-lifecycle", "afterOut.cookies", "after('out') must clear shell and member cookies");
+      if (plan.idpMode === "access") {
+        if (out.cookies.length !== 0)
+          return violation("gate.signin-lifecycle", "afterOut.cookies", "Access after('out') sets no gate cookies");
+      } else if (!clearedNames.includes(cookieNameOf(cfg, "erga"))) {
+        return violation("gate.signin-lifecycle", "afterOut.cookies", "after('out') must clear shell cookie");
+      }
       const end = byName("afterEnd");
       if (plan.idpMode === "singleWithEnd" && (!end?.triggered || end.status !== 302))
         return violation("gate.signin-lifecycle", "afterEnd", "expected 302 to IdP end");

@@ -274,21 +274,13 @@ export class ToyApi {
     path: string;
     origin?: string | null;
     rawBody?: string;
-    fromPage?: { validUrlOrigin: boolean; validHdrOrigin: boolean; validKey: boolean; role: ToyDocRole };
+    fromPage?: boolean;
   }): ToyHttpRes {
     const { session, refusedAgent } = this.admit(req.principal);
     if (refusedAgent) return fail(401, { invalidToken: true });
     const path = req.path.replace(/\/+$/, "") || "/";
-    if (req.fromPage && /^\/api\/tools\/(comment|comments)$/.test(path)) {
-      const fp = req.fromPage;
-      if (!fp.validUrlOrigin || !fp.validHdrOrigin) return fail(403);
-      if (req.method !== "POST") return fail(405);
-      if (!fp.validKey || !ROLE_ALLOWS[fp.role].includes("c")) return fail(403);
-      const parsed = parseJson(req.rawBody ?? "{}");
-      const a = parsed.ok && isObj(parsed.value) ? parsed.value : {};
-      if (path.endsWith("/comment") && ["add", "reply", "edit"].includes(String(a.action ?? ""))) return fail(403);
-      return path.endsWith("/comment") && a.action === "resolve" && !a.thread ? fail(400) : okRes();
-    }
+    // Pages origin serves no API endpoints; all /api/* requests there are refused 403.
+    if (req.fromPage) return fail(403);
     const method = path === "/mcp" ? "POST" : req.method === "HEAD" ? "GET" : req.method;
     if (method === "GET" && path === "/llms.txt") return okRes({ hasHttpApi: true });
     if (method === "GET" && path === "/api/tools") return session ? okRes({ tools: this.toolsList(session) }) : fail(401);

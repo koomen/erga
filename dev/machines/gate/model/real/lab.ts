@@ -9,10 +9,11 @@
 //   example.net   x.example.net (X)
 //   example.org   evil.example.org (E)
 
-import type { Config } from "../../../../../gate/core.ts";
-import { hop } from "../../../../../gate/http.ts";
 import { clockBack } from "../world.ts";
 import { type Client, type Driver, type Go, type Seen, type Site, tap } from "./driver.ts";
+
+const labHop = (to: string) =>
+  `<!doctype html><meta http-equiv="refresh" content="0;url=${to.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}">`;
 
 const A = "https://a.example.com";
 const SUB = "https://b.a.example.com";
@@ -47,11 +48,8 @@ export class Lab implements Site {
     }
     const on = url.pathname == "/hoploop" ? url.href : q.get("hop");
     if (on) {
-      const page = hop({ https: true, shell: url.host } as Config, on);
-      if (page.do != "respond") throw new Error("hop");
-      // (Without the gate's own word on who may frame the page: a probe says its own, with ?h=.)
-      for (const [k, v] of Object.entries(page.headers)) headers.append(k, v.replace(/; frame-ancestors [^;]*/, ""));
-      return new Response(page.body, { status: page.status, headers });
+      headers.append("content-security-policy", "default-src 'none'");
+      return new Response(labHop(on), { status: 200, headers });
     }
     return new Response(`<!doctype html><title>lab</title><p>lab ${url.pathname}</p>`, { headers });
   }

@@ -1,8 +1,7 @@
 // Pure executable toy models for Erga Client Live/Offline & Page-Runtime state machines:
 //   1. client/live/release-state.ts (checkStep, reloadStep)
 //   2. client/common/frame-swap.ts (step)
-//   3. client/common/pass-refused.ts (step)
-//   4. client/common/writer-phase.ts (writerStep, writerText, writerName)
+//   3. client/common/writer-phase.ts (writerStep, writerText, writerName)
 //   5. client/agent/voice-state.ts (voiceStep, parseVoiceTrigger, joinSpeech, nextBackoff)
 //   6. shared/browser/offline-state.ts (offlineStep)
 //   7. shared/browser/unsaved.ts (unsavedStep)
@@ -24,7 +23,6 @@ import type {
   VoiceState,
 } from "../../../client/agent/voice-state.ts";
 import type { Swap, SwapEffect, SwapEvent } from "../../../client/common/frame-swap.ts";
-import type { Refused, RefusedEffect, RefusedEvent } from "../../../client/common/pass-refused.ts";
 import type { WriterEffect, WriterEvent, WriterPhase } from "../../../client/common/writer-phase.ts";
 import type { CheckEffect, CheckEvent, CheckState, ReloadEffect, ReloadEvent, ReloadState } from "../../../client/live/release-state.ts";
 import type {
@@ -133,17 +131,7 @@ export function toySwapStep(s: Swap, e: SwapEvent): { state: Swap; effects: Swap
   return { state: s, effects: [] };
 }
 
-// --- 3. Pass refused (client/common/pass-refused.ts) ---
-
-export function toyRefusedStep(s: Refused, e: RefusedEvent): { state: Refused; effects: RefusedEffect[] } {
-  if (e.type === "refused" && s === "ok") return e.again ? { state: "failed", effects: ["say"] } : { state: "asking", effects: ["ask"] };
-  if (e.type === "fresh" && s === "asking") return { state: "ok", effects: ["load"] };
-  if (e.type === "none" && s === "asking") return { state: "failed", effects: ["say"] };
-  if (e.type === "retry" && s === "failed") return { state: "asking", effects: ["ask"] };
-  return { state: s, effects: [] };
-}
-
-// --- 4. Writer phase (client/common/writer-phase.ts) ---
+// --- 3. Writer phase (client/common/writer-phase.ts) ---
 
 export function toyWriterStep(p: WriterPhase, e: WriterEvent): { phase: WriterPhase; effects: WriterEffect[] } {
   const n = p.at === "none" ? 0 : p.n;

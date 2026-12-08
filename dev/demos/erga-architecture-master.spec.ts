@@ -145,7 +145,6 @@ export default defineDemo({
           "server/app.ts",
           "server/api.ts",
           "server/documents/routes.ts",
-          "server/documents/edit-key.ts",
           "server/identity/admit.ts",
           "server/identity/authorize.ts",
           "server/identity/device.ts",

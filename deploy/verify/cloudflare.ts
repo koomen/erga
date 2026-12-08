@@ -31,22 +31,7 @@ import { PAGES_RECORD } from "../hosts/cloudflare/pipeline.ts";
 import { deployAccess, removeAccess } from "./access.ts";
 import { account, assertDedicated, tokenNow } from "./dedicated.ts";
 import { ergaName, ergaPart, healthy, removeErga, seed } from "./erga.ts";
-import {
-  acceptHost,
-  CLIENT,
-  loadRun,
-  local,
-  otherSite,
-  passes,
-  type Run,
-  type Setting,
-  saveRun,
-  secret,
-  sh,
-  until,
-  warmHost,
-  zone,
-} from "./run.ts";
+import { CLIENT, loadRun, local, passes, type Run, type Setting, saveRun, secret, sh, until, zone } from "./run.ts";
 import { mine, workerProblem } from "./safe.ts";
 import { bundleHash, hashOf, type Part, redeploy } from "./update.ts";
 
@@ -190,15 +175,8 @@ export const issuerPart = (s: Setting, run: Pick<Run, "idp">, redirect: string):
 const redirectOf = (run: Run) =>
   run.access ? `https://${run.access.team}.cloudflareaccess.com/cdn-cgi/access/callback` : `https://${run.shell}/_edge/callback`;
 
-/**
- * The hosts of a setting's Erga: the shell, the seed's documents', and where the documents are on another site the
- * accept host (and for SSO/Access, the warm host too).
- */
-const hostsOf = (run: Run): string[] => [
-  run.shell,
-  ...run.erga.docs.map((d) => d.host),
-  ...(otherSite(run) ? [acceptHost(run), ...(run.who == "oauth" ? [] : [warmHost(run)])] : []),
-];
+/** The hosts of a setting's Erga: the shell and the seed's documents'. */
+const hostsOf = (run: Run): string[] => [run.shell, ...run.erga.docs.map((d) => d.host)];
 
 /**
  * The real Erga's hosts besides the shell (the documents', the accept host and the warm one), each as a Custom Domain
@@ -236,8 +214,8 @@ async function removePagesRecord(s: Setting): Promise<void> {
   console.log(found.length ? `Removed the DNS record ${name}` : `The DNS record ${name}: none`);
 }
 
-/** Waits until the shell answers as this run's gate. (Behind Access, an address of the shell with no proof never comes to the gate, but for the paths that Access lets through: the vouch.) */
-const shellAnswers = (run: Run) => (run.access ? answers(run.shell, "/_edge/vouch", 401, "Sign in first.") : answers(run.shell));
+/** Waits until the shell answers as this run's gate. (Behind Access, only /api/health passes Access unauthenticated.) */
+const shellAnswers = (run: Run) => (run.access ? answers(run.shell, "/api/health", 200, null) : answers(run.shell));
 
 export async function deployCloudflare(s: Setting): Promise<Run> {
   // Only on zones of the suite's own, in an account that it may use: asked here, before anything is made.

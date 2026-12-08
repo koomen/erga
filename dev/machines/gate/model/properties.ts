@@ -3,7 +3,7 @@
 
 import { accessOf } from "../../../../gate/access.ts";
 import { type Config, GATE_COOKIES, GATE_HEADERS } from "../../../../gate/core.ts";
-import { NONCE, OUT } from "../../../../gate/http.ts";
+import { OUT } from "../../../../gate/http.ts";
 import { oidcExchange } from "../../../../gate/oidc.ts";
 import {
   agentTokens,
@@ -22,7 +22,7 @@ import {
   tabDoc,
   worldOf,
 } from "./checks.ts";
-import { ADA, APP, sha, WHOLE } from "./situations.ts";
+import { ADA, APP, WHOLE } from "./situations.ts";
 import { Browser, IDP, wait } from "./world.ts";
 
 const EVIL = "https://evil.example.org/";
@@ -85,82 +85,9 @@ async function removalEndsCookies() {
   return outcomeOf(cases, "no cookie is left");
 }
 
-// ---------------------------------------------------------------- R10: the hand-off's ticket
-
-/** Every cookie that a document's script may write for the hand-off's cookie name. */
-const tosses = (name: string, value: string, content: string) =>
-  ["/", "/_edge", "/_edge/accept"].flatMap((path) =>
-    [`; Domain=${content}`, ""].flatMap((domain) =>
-      ["; Partitioned", ""].map((part) => `${name}=${value}; Path=${path}${domain}; Secure; SameSite=None${part}`)
-    )
-  );
-
-/**
- * A ticket opens one hand-off, in the browser that the gate gave its nonce to. A document is not trusted (R9): its
- * script writes any cookie it can on the documents' domain, and asks the shell to vouch for a nonce of its choice.
- */
-async function ticketOnce() {
-  const cases: [string, string][] = [];
-  const known = "chosen-by-a-document-0123456789abcdefghijklm";
-  for (const [m, o] of MEMBERS_ONLY.filter(([m]) => m.site == "cross")) {
-    const w0 = await worldOf(m, o);
-    for (const line of tosses(NONCE(w0.c), known, w0.c.content)) {
-      const w = await worldOf(m, o);
-      const b = await signedIn(w);
-      const doc = w.doc();
-      const name = `${w.name}, a script's cookie "${line.replace(/^[^;]*; /, "").replace(/; Secure; SameSite=None/, "")}"`;
-      if (!b.script(doc, line, appPage(w))) {
-        cases.push([name, ""]);
-        continue;
-      }
-      const vouch = `${w.origin()}/_edge/vouch?${new URLSearchParams({ back: doc, n: sha(known) })}`;
-      const ticket = await b.go(vouch, { frame: appPage(w), from: doc, follow: false });
-      if (!ticket.next) {
-        cases.push([name, ""]);
-        continue;
-      }
-      let times = 0;
-      for (let i = 0; i < 3; i++) if ((await b.go(ticket.next, { frame: appPage(w), follow: false })).status == 200) times++;
-      // The same address in a browser that is not signed in, whose owner knows the nonce (they chose it).
-      const other = new Browser(w);
-      other.script(doc, line, appPage(w));
-      const elsewhere = (await other.go(ticket.next, { frame: appPage(w), follow: false })).status == 200;
-      cases.push([
-        name,
-        times > 1 || elsewhere
-          ? `${times > 1 ? `the ticket's address opened ${times} of 3 times` : "the ticket is for a nonce that the document chose"}${elsewhere ? "; if the address leaks, it opens in a browser that never signed in" : ""}`
-          : "",
-      ]);
-    }
-  }
-  return outcomeOf(cases, "a ticket opened one time, in its browser");
-}
-
-/** A ticket's address that leaks opens nothing in another browser, and nothing a second time. */
-async function ticketElsewhere() {
-  const cases: [string, string][] = [];
-  for (const [m, o] of MEMBERS_ONLY.filter(([m]) => m.site == "cross")) {
-    const w = await worldOf(m, o);
-    const b = await signedIn(w);
-    const first = await b.go(w.doc(), { frame: appPage(w), follow: false });
-    const vouched = await b.go(first.next!, { frame: appPage(w), follow: false });
-    const address = vouched.next!;
-    const thief = await new Browser(w).go(address, { frame: appPage(w), follow: false });
-    const ok = await b.go(address, { frame: appPage(w), follow: false });
-    const again = await b.go(address, { frame: appPage(w), follow: false });
-    const wrong = [
-      thief.status == 200 && "opened in another browser",
-      ok.status != 200 && "did not open in its own browser",
-      again.status == 200 && "opened a second time",
-    ].filter(Boolean);
-    cases.push([w.name, wrong.join("; ")]);
-  }
-  return outcomeOf(cases, "a leaked ticket opened nothing");
-}
-
 // ---------------------------------------------------------------- R9: framing, and the cookies' attributes
 
-/** Another site's page puts a document in a frame, in a signed-in person's browser: the document does not open there. */
+/** Another site's page puts a document in a frame, in a signed-in person's browser: the frame gets zero credentials. */
 async function framedElsewhere() {
   const cases: [string, string][] = [];
   for (const [m, o] of MEMBERS_ONLY) {
@@ -170,26 +97,15 @@ async function framedElsewhere() {
     const kept = b.jar.filter((k) => k.partition == "example.org").map((k) => k.name);
     cases.push([
       w.name,
-      served(v)
-        ? `the document opened as a ${v.who} in the other site's frame${kept.length ? `, which now holds ${kept.join(", ")}` : ""}`
-        : "",
-    ]);
-    // The other site frames the shell's vouch itself, for a nonce of its own: no ticket may come of it.
-    if (m.site != "cross") continue;
-    const own = await signedIn(await worldOf(m, o));
-    const vouch = `${own.world.origin()}/_edge/vouch?${new URLSearchParams({ back: own.world.doc(), n: sha("the-other-site's-own-nonce-0123456789abcdef") })}`;
-    const ticket = await own.go(vouch, { frame: EVIL, follow: false });
-    cases.push([
-      `${w.name}, the vouch in the other site's frame`,
-      ticket.next?.includes("ticket=")
-        ? "the gate signed a ticket for the other site's nonce: it opens for that site if its address leaks"
+      served(v) || kept.length
+        ? `the document opened as ${v.who ?? "none"} in the other site's frame${kept.length ? `, which holds ${kept.join(", ")}` : ""}`
         : "",
     ]);
   }
-  return outcomeOf(cases, "the frame got nothing");
+  return outcomeOf(cases, "the frame got zero credentials");
 }
 
-/** Each cookie that the gate sets: Secure, HttpOnly, a SameSite; and one that goes to another site's frame is Partitioned (CHIPS). */
+/** Each cookie that the gate sets: Secure, HttpOnly, SameSite=Lax, host-only, zero Partitioned/SameSite=None cookies. */
 async function cookieAttributes() {
   const cases = new Map<string, string>();
   for (const [m, o] of DEPLOYED) {
@@ -203,8 +119,9 @@ async function cookieAttributes() {
       const wrong = [
         !/; Secure/.test(line) && "not Secure",
         !/; HttpOnly/.test(line) && "not HttpOnly",
-        !/; SameSite=/.test(line) && "no SameSite",
-        /; SameSite=None/.test(line) && !/; Partitioned/.test(line) && "SameSite=None and not Partitioned: every site's frame sends it",
+        !/; SameSite=Lax\b/.test(line) && "not SameSite=Lax",
+        /; Partitioned/.test(line) && "unexpected Partitioned attribute",
+        /; Domain=/.test(line) && "unexpected Domain attribute",
       ].filter(Boolean);
       cases.set(`${name} (${modeKeyOf(w.name)})`, wrong.join("; "));
     }
@@ -394,7 +311,7 @@ async function codes() {
 
 // ---------------------------------------------------------------- R13: sign-out
 
-/** After a sign-out, the browser holds none of the gate's cookies: the shell's, the documents' in every place a hand-off put them, a sign-in's state. */
+/** After a sign-out, the browser holds none of the gate's cookies (the shell's, a sign-in's state). */
 async function signOut() {
   const cases: [string, string][] = [];
   for (const [m, o] of DEPLOYED) {
@@ -405,20 +322,11 @@ async function signOut() {
     // A second tab started a sign-in and left it.
     if (m.idp == "oidc") await b.go(`${w.origin()}/_edge/sign-in?${m.open ? "idp=github&" : ""}next=/documents`, { follow: false });
     await b.go(`${w.origin()}/auth/sign-out`, { method: "POST", from: appPage(w), body: "", follow: false });
-    // Erga's signed-out page holds the frame that ends the documents' cookies.
-    if (m.site == "cross") await b.go(w.accept("/_edge/sign-out"), { frame: appPage(w), follow: false });
-    // Then, members only, the page's tab goes the gate's last steps: the documents' site at the top (the cookies
-    // that a document's own tab keeps), and on to the page where a sign-out ends.
-    if (!m.open) await b.go(m.site == "cross" ? w.accept("/_edge/sign-out") : `${w.origin()}/auth/signed-out?end`, { from: appPage(w) });
+    if (!m.open) await b.go(`${w.origin()}/auth/signed-out?end`, { from: appPage(w) });
     // (The mark that the browser signed out names nobody: it stays, for the next sign-in.)
     const names = own(w.c);
     names.delete(OUT(w.c));
-    const left = b.jar
-      .filter((k) => names.has(k.name) && k.ends > Date.now())
-      .map(
-        (k) =>
-          `${k.name}${k.partition && k.partition != "example.com" ? " (kept under the documents' own site, where a tab opened one)" : ""}`
-      );
+    const left = b.jar.filter((k) => names.has(k.name) && k.ends > Date.now()).map((k) => k.name);
     cases.push([w.name, left.length ? `the browser still holds ${[...new Set(left)].join(", ")}` : ""]);
   }
   return outcomeOf(cases, "no cookie is left");
@@ -444,8 +352,6 @@ async function redirects() {
     for (const t of targets) {
       const tries: [string, string][] = [
         ["sign-in next", `${w.origin()}/_edge/sign-in?${m.open ? "idp=github&" : ""}next=${encodeURIComponent(t)}`],
-        ["vouch back", `${w.origin()}/_edge/vouch?${new URLSearchParams({ back: t, n: sha("n") })}`],
-        ["accept back", w.accept(`/_edge/accept?${new URLSearchParams({ back: t, ticket: "x" })}`)],
       ];
       for (const [name, address] of tries) {
         const v = await new Browser(w).go(address, { max: 6 });
@@ -460,9 +366,8 @@ async function redirects() {
 
 /**
  * R4 needs the gate to know the removed people. Erga's directory is the list. The gate inside Erga asks it through its
- * port, where only members come in; a gate in front can read no database, so it names the document's person and Erga refuses.
- * Both are in server/identity/mount.ts, which this check reads. (tests/unit/gate/gate-removal.test.ts runs them, with
- * the whole server.)
+ * port, where only members come in (server/identity/mount.ts); document hosts hold zero credentials and fetch content
+ * over the shell, so shell admission covers every document request. (tests/unit/gate/gate-removal.test.ts runs it.)
  */
 async function denyListFed() {
   const mount = await Bun.file(`${ROOT}/server/identity/mount.ts`).text();
@@ -474,14 +379,8 @@ async function denyListFed() {
           ? ""
           : "has no deny list: the gate there never refuses a removed person",
       ],
-      [
-        "a gate in front (CloudFront: nothing writes its store)",
-        /who\.kind == "person" && who\.i == null && \(await removed\(platform, who, /.test(mount)
-          ? ""
-          : "Erga does not refuse a removed person's request to a document's host",
-      ],
     ],
-    "the list is asked, and Erga refuses behind a gate in front"
+    "the list is asked"
   );
 }
 
@@ -489,7 +388,7 @@ export const PROPERTIES: Check[] = [
   {
     id: "removal.list",
     kind: "property",
-    title: "The gate asks Erga's directory for the removed people where it can, and Erga refuses a removed member where it can't",
+    title: "The gate asks Erga's directory for the removed people where it can",
     why: "R4",
     run: denyListFed,
   },
@@ -516,23 +415,9 @@ export const PROPERTIES: Check[] = [
     run: removalEndsCookies,
   },
   {
-    id: "ticket.once",
-    kind: "property",
-    title: "A ticket opens one hand-off, in its own browser, whatever cookie a document's script writes",
-    why: "R9, R10; RFC 9700 4.5 (one use)",
-    run: ticketOnce,
-  },
-  {
-    id: "ticket.leaked",
-    kind: "property",
-    title: "A leaked ticket opens nothing elsewhere, and nothing twice",
-    why: "R10",
-    run: ticketElsewhere,
-  },
-  {
     id: "framed.elsewhere",
     kind: "property",
-    title: "Another site's frame gets no document",
+    title: "Another site's frame gets zero credentials on a document host",
     why: "R9; RFC 9700 4.16 (clickjacking)",
     run: framedElsewhere,
   },

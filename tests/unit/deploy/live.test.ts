@@ -24,7 +24,7 @@ const entry = (host: string): Entry => ({
   worker: host.replace(/\./g, "-"),
   database: "d1",
   app: { kind: "workers.dev" },
-  pages: { kind: "shared" },
+  pages: { kind: "zone", zoneName: "example-pages.com" },
   vars: {},
 });
 /** A clone's .erga/ with two instances: one that only has a test instance's name, and one that has the mark. */
@@ -302,17 +302,12 @@ test("AWS live checks: edge refusal and private agent listener probe evaluation"
   expect(evaluatePrivateProbe(leakyProbe, "staging-aws.example.com", "mcp.staging-aws.example.com").problems).toEqual([
     "private listener /admin answered 200, expected 404",
   ]);
-  expect(frameCssResult({ browser: "webkit", parentFetch: false, crossSite: true, h1Color: "rgb(0, 0, 0)" })).toEqual({
-    ok: true,
-    note: "CSS not checked (WebKit keeps no third-party frame cookie)",
-  });
-  // Once parent-fetch is active, WebKit must apply style.css with no exception.
-  expect(frameCssResult({ browser: "webkit", parentFetch: true, crossSite: true, h1Color: "rgb(0, 128, 128)" })).toEqual({
+  // Parent-fetch is the only frame mode: every browser (including WebKit) must apply style.css with no exception.
+  expect(frameCssResult({ h1Color: "rgb(0, 128, 128)" })).toEqual({
     ok: true,
     note: "CSS ok",
   });
-  expect(frameCssResult({ browser: "webkit", parentFetch: true, crossSite: true, h1Color: "rgb(0, 0, 0)" }).ok).toBe(false);
-  expect(frameCssResult({ browser: "chromium", parentFetch: false, crossSite: true, h1Color: "rgb(0, 0, 0)" }).ok).toBe(false);
+  expect(frameCssResult({ h1Color: "rgb(0, 0, 0)" }).ok).toBe(false);
   expect(privateListenerProbeScript("mcp.staging-aws.example.com")).toContain("127.0.0.1:8082");
   expect(
     refusalOf(

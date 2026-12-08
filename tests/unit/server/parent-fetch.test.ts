@@ -1,5 +1,5 @@
-// Parent-fetch frames (server unit tests): setting default, public loader & SW routes, /d/<id>/files/<path>
-// auth/headers/Range/PDF/Vary, narrow comments shell bridge, SSO gated() passthrough + accept-host sign-out, and sign-out chain.
+// Parent-fetch frames (server unit tests): public loader & SW routes, /d/<id>/files/<path> auth/headers/Range/PDF/Vary,
+// narrow comments shell bridge, SSO gated() passthrough with zero frame cookies, and direct sign-out chain.
 
 import { expect, test } from "bun:test";
 import { app } from "../../../server/app.ts";
@@ -41,13 +41,7 @@ const MANIFEST = {
   bridge: { file: "/_erga/bridge.js", version: "1", sha256: "a", size: 1 },
 };
 
-function makePlatform(opts: {
-  parentFetch: boolean;
-  role?: "owner" | "viewer" | null;
-  session?: Session | null;
-  publicDoc?: boolean;
-  shared?: string | null;
-}) {
+function makePlatform(opts: { role?: "owner" | "viewer" | null; session?: Session | null; publicDoc?: boolean } = {}) {
   useAssets(MANIFEST);
   const files: Record<string, { body: string | Uint8Array; type: string }> = {
     "/doc/index.html": {
@@ -73,7 +67,6 @@ function makePlatform(opts: {
   return {
     secret: "test-secret-parent-fetch-1234567890",
     pagesDomain: () => "erga-pages.example",
-    pagesShared: () => opts.shared ?? null,
     dev: () => false,
     deploy: { app: "erga.example", domains: [], version: "test", deployer: null },
     signIn: { mode: "oauth", at: "inside", apps: {}, origins: {}, devLogin: null, encryptionKey: null },
@@ -82,7 +75,7 @@ function makePlatform(opts: {
     edge: { cache: null, background: () => {}, siteRecheckMs: 5000 },
     directory: {
       config: {
-        get: async (k: string) => (k == "parent_fetch_frames" ? opts.parentFetch : k == "feedback"),
+        get: async (k: string) => k == "feedback",
       },
       users: { isAdmin: async () => false, allowed: async () => true },
       get: async (id: string) => (id == "abcd1234" ? docRow : null),
@@ -117,14 +110,12 @@ function makePlatform(opts: {
   } as unknown as Platform;
 }
 
-test("parent_fetch_frames setting defaults to true", () => {
-  expect(SETTINGS.parent_fetch_frames.default).toBe(true);
-  expect(SETTINGS.parent_fetch_frames.parse(true)).toBe(true);
-  expect(SETTINGS.parent_fetch_frames.parse(false)).toBe(false);
+test("parent_fetch_frames setting is removed (parent-fetch is the only mode)", () => {
+  expect("parent_fetch_frames" in SETTINGS).toBe(false);
 });
 
 test("pages origin serves identical public loader for all navigations, 403 for direct files and rogue SW scripts", async () => {
-  const p = makePlatform({ parentFetch: true });
+  const p = makePlatform();
   const Effect = await import("effect/Effect");
   const run = (url: string, headers: Record<string, string> = {}) =>
     respond(
@@ -190,7 +181,7 @@ test("pages origin serves identical public loader for all navigations, 403 for d
   expect(Buffer.byteLength(JSON.stringify(b1)) + Buffer.byteLength(JSON.stringify(swText))).toBeLessThanOrEqual(9400);
 });
 
-test("GET /d/<id>/files/<path> enforces setting, headers, Vary, auth, sandbox CSP, worker flag, Range, PDF, and redirects", async () => {
+test("GET /d/<id>/files/<path> enforces headers, Vary, auth, sandbox CSP, worker flag, Range, PDF, and redirects", async () => {
   const Effect = await import("effect/Effect");
   const run = (p: Platform, url: string, headers: Record<string, string> = {}) =>
     respond(
@@ -200,19 +191,15 @@ test("GET /d/<id>/files/<path> enforces setting, headers, Vary, auth, sandbox CS
     );
 
   const ada: Session = { login: "ada", name: "Ada" };
-  const pf = makePlatform({ parentFetch: true, role: "owner", session: ada });
-  const pfShared = makePlatform({ parentFetch: true, role: "owner", session: ada, shared: "pages.erga.example" });
-  const off = makePlatform({ parentFetch: false, role: "owner", session: ada });
-  const offView = makePlatform({
-    parentFetch: false,
+  const pf = makePlatform({ role: "owner", session: ada });
+  const viewSession = makePlatform({
     role: "owner",
     session: { login: "ada", name: "Ada", view: true, onlyDoc: "abcd1234" },
   });
 
-  // When parent_fetch_frames is explicitly off -> 404, except internal server view session (worker/render.ts).
-  expect((await run(off, "https://erga.example/d/abcd1234/files/index.html", { "X-Erga-Parent-Fetch": "1" })).status).toBe(404);
+  // Internal server view session (worker/render.ts) works directly on /d/<id>/files/*.
   expect(
-    (await run(offView, "https://erga.example/d/abcd1234/files/index.html", { "X-Erga-Parent-Fetch": "1", "X-Erga-Page": "1" })).status
+    (await run(viewSession, "https://erga.example/d/abcd1234/files/index.html", { "X-Erga-Parent-Fetch": "1", "X-Erga-Page": "1" })).status
   ).toBe(200);
 
   // Missing custom header, direct document navigation, or Service-Worker: script -> 403.
@@ -235,12 +222,12 @@ test("GET /d/<id>/files/<path> enforces setting, headers, Vary, auth, sandbox CS
   ).toBe(403);
 
   // Unshared signed-in user -> 403; signed-out private doc -> 401.
-  const unshared = makePlatform({ parentFetch: true, role: null, session: { login: "bob", name: "Bob" } });
+  const unshared = makePlatform({ role: null, session: { login: "bob", name: "Bob" } });
   expect((await run(unshared, "https://erga.example/d/abcd1234/files/index.html", { "X-Erga-Parent-Fetch": "1" })).status).toBe(403);
-  const anon = makePlatform({ parentFetch: true, role: null, session: null, publicDoc: false });
+  const anon = makePlatform({ role: null, session: null, publicDoc: false });
   expect((await run(anon, "https://erga.example/d/abcd1234/files/index.html", { "X-Erga-Parent-Fetch": "1" })).status).toBe(401);
 
-  // HTML page with X-Erga-Page: 1 wraps with readerPage (parentFetch: true, worker: true on dedicated origin), Vary, CSP: sandbox, X-Erga-Frame-CSP.
+  // HTML page with X-Erga-Page: 1 wraps with readerPage (worker: true on dedicated origin), Vary, CSP: sandbox, X-Erga-Frame-CSP.
   const pageRes = await run(pf, "https://erga.example/d/abcd1234/files/index.html", {
     "X-Erga-Parent-Fetch": "1",
     "X-Erga-Page": "1",
@@ -253,16 +240,8 @@ test("GET /d/<id>/files/<path> enforces setting, headers, Vary, auth, sandbox CS
     "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie, Authorization, Sec-Fetch-Site, Sec-Fetch-Dest, Service-Worker"
   );
   const html = await pageRes.text();
-  expect(html).toContain('"parentFetch":true');
   expect(html).toContain('"worker":true');
   expect(html).toContain("<h1>Hello</h1>");
-
-  // Shared pages host disables offline replica persistence (worker: false).
-  const sharedRes = await run(pfShared, "https://erga.example/d/abcd1234/files/index.html", {
-    "X-Erga-Parent-Fetch": "1",
-    "X-Erga-Page": "1",
-  });
-  expect(await sharedRes.text()).toContain('"worker":false');
 
   // Range request on PDF -> 206 Partial Content + Content-Range + inline + Vary.
   const pdfRange = await run(pf, "https://erga.example/d/abcd1234/files/sample.pdf", {
@@ -356,7 +335,7 @@ test("narrow comment bridge and offline snapshot decoders reject unauthorized op
   }
 });
 
-test("gated() passes SSO pages-origin loader and /erga-sw.js through with zero cookies while keeping accept-host sign-out under gate", async () => {
+test("gated() passes SSO pages-origin loader and /erga-sw.js through with zero cookies and rejects removed /_edge/sign-out on accept host", async () => {
   const Effect = await import("effect/Effect");
   const ssoSignIn = {
     mode: "gate" as const,
@@ -368,8 +347,8 @@ test("gated() passes SSO pages-origin loader and /erga-sw.js through with zero c
     devLogin: null,
     encryptionKey: null,
   };
-  const runGated = (parentFetch: boolean, req: Request) => {
-    const p = { ...makePlatform({ parentFetch }), signIn: ssoSignIn } as unknown as Platform;
+  const runGated = (req: Request) => {
+    const p = { ...makePlatform(), signIn: ssoSignIn } as unknown as Platform;
     return gated(p, req, (r) =>
       respond(
         app(() => Effect.succeed(null)),
@@ -378,89 +357,63 @@ test("gated() passes SSO pages-origin loader and /erga-sw.js through with zero c
       )
     );
   };
-  const navReq = () =>
+  const loader = await runGated(
     new Request("https://abcd1234-ada.erga-pages.example/ada/notes/index.html", {
       headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe" },
-    });
-  const loader = await runGated(true, navReq());
-  const sw = await runGated(
-    true,
-    new Request("https://abcd1234-ada.erga-pages.example/erga-sw.js", { headers: { "Service-Worker": "script" } })
+    })
   );
+  const sw = await runGated(new Request("https://abcd1234-ada.erga-pages.example/erga-sw.js", { headers: { "Service-Worker": "script" } }));
   const direct = await runGated(
-    true,
     new Request("https://abcd1234-ada.erga-pages.example/ada/notes/style.css", { headers: { "Sec-Fetch-Dest": "style" } })
   );
   const acceptOut = await runGated(
-    true,
     new Request("https://accept.erga-pages.example/_edge/sign-out", {
       headers: { "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document" },
     })
   );
-  const legacy = await runGated(false, navReq());
-  expect([loader.status, sw.status, direct.status, acceptOut.status, legacy.status]).toEqual([200, 200, 403, 302, 200]);
-  expect(acceptOut.headers.get("location")).toBe("https://erga.example/auth/signed-out?end");
+  expect([loader.status, sw.status, direct.status, acceptOut.status]).toEqual([200, 200, 403, 404]);
   expect(loader.headers.getSetCookie()).toEqual([]);
   expect(sw.headers.getSetCookie()).toEqual([]);
   expect(direct.headers.getSetCookie()).toEqual([]);
+  expect(acceptOut.headers.getSetCookie()).toEqual([]);
   expect(await loader.text()).toContain("erga-pf-boot");
-  expect(await legacy.text()).toContain("/_edge/vouch");
-  expect(legacy.headers.getSetCookie().length).toBeGreaterThan(0);
 });
 
-test("sign-out behind a gate skips accept.<pages> when parent_fetch_frames is enabled", async () => {
+test("sign-out behind a gate lands directly on /auth/signed-out?end without touching accept.<pages>", async () => {
   const Effect = await import("effect/Effect");
-  const url = new URL("https://erga.example/auth/logout");
   const gatePlatform = {
     pagesDomain: () => "erga-pages.example",
     signIn: { mode: "gate" as const, at: "front" as const, key: "k", devLogin: null, encryptionKey: null },
   };
-  expect(signedOutAt(gatePlatform, url, false)).toBe("https://accept.erga-pages.example/_edge/sign-out");
-  expect(signedOutAt(gatePlatform, url, true)).toBe("/auth/signed-out?end");
+  expect(signedOutAt(gatePlatform)).toBe("/auth/signed-out?end");
   const baseP = {
-    ...makePlatform({ parentFetch: true }),
+    ...makePlatform(),
     signIn: gatePlatform.signIn,
     pagesDomain: () => "erga-pages.example",
   } as unknown as Platform;
-  expect(afterSignOut(baseP, url, false)).toBe("https://accept.erga-pages.example/_edge/sign-out");
-  expect(afterSignOut(baseP, url, true)).toBe("/auth/signed-out?end");
+  const url = new URL("https://erga.example/auth/logout");
+  expect(afterSignOut(baseP, url)).toBe("/auth/signed-out?end");
 
-  const runLogout = async (parentFetch: boolean) => {
-    const p = {
-      ...makePlatform({ parentFetch }),
-      signIn: gatePlatform.signIn,
-      pagesDomain: () => "erga-pages.example",
-    };
-    const res = await respond(
-      app(() => Effect.succeed(null)),
-      new Request("https://erga.example/auth/logout", { headers: { "sec-fetch-site": "same-origin" } }),
-      p as unknown as Platform
-    );
-    return await res.text();
-  };
-
-  const pfHtml = await runLogout(true);
+  const res = await respond(
+    app(() => Effect.succeed(null)),
+    new Request("https://erga.example/auth/logout", { headers: { "sec-fetch-site": "same-origin" } }),
+    baseP
+  );
+  const pfHtml = await res.text();
   expect(pfHtml).toContain('"/auth/signed-out?end"');
   expect(pfHtml).not.toContain("accept.erga-pages.example");
 
-  const cookieHtml = await runLogout(false);
-  expect(cookieHtml).toContain("https://accept.erga-pages.example/_edge/sign-out");
-
-  // Custom-domain sign-out chain also skips accept.<pages> when parent_fetch_frames is enabled.
-  const runDomainSignOut = async (parentFetch: boolean) => {
-    const p = {
-      ...makePlatform({ parentFetch }),
-      signIn: gatePlatform.signIn,
-      pagesDomain: () => "erga-pages.example",
-      deploy: { app: "erga.example", domains: ["site.example"] },
-    };
-    const res = await respond(
-      app(() => Effect.succeed(null)),
-      new Request("https://site.example/_erga/sign-out"),
-      p as unknown as Platform
-    );
-    return res.headers.get("location");
-  };
-  expect(await runDomainSignOut(true)).toBe("https://erga.example/auth/signed-out?end");
-  expect(await runDomainSignOut(false)).toBe("https://accept.erga-pages.example/_edge/sign-out");
+  // Custom-domain sign-out chain also lands directly on /auth/signed-out?end.
+  const domainP = {
+    ...makePlatform(),
+    signIn: gatePlatform.signIn,
+    pagesDomain: () => "erga-pages.example",
+    deploy: { app: "erga.example", domains: ["site.example"] },
+  } as unknown as Platform;
+  const domainRes = await respond(
+    app(() => Effect.succeed(null)),
+    new Request("https://site.example/_erga/sign-out"),
+    domainP
+  );
+  expect(domainRes.headers.get("location")).toBe("https://erga.example/auth/signed-out?end");
 });
