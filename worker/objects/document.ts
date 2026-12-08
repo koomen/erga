@@ -60,6 +60,8 @@ export class DocumentObject extends DurableObject<Env> {
   private mirrors = new Set<WebSocket>();
   /** Per-(login, grant) last-verified timestamp (ms) to throttle defense-in-depth D1 checks on room frames. */
   private checkedAt = new Map<string, number>();
+  /** Per-socket FIFO chain so frames never overtake each other across async D1 checks or room wakes. */
+  private wsQueues = new WeakMap<WebSocket, Promise<void>>();
   /** A document on disk: its files, through the dev server. */
   private disk = new DiskLink({
     changed: (path) => {
@@ -308,27 +310,40 @@ export class DocumentObject extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  private enqueueSocket(ws: WebSocket, work: () => Promise<void>): Promise<void> {
+    const prev = this.wsQueues.get(ws) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(work);
+    this.wsQueues.set(ws, next);
+    return next;
+  }
+
   /** A tab's message (it may wake the object: the document then opens again from storage). */
-  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (!(await this.stillAllowed(ws))) return;
-    await run(this.tabs.message(ws, typeof message == "string" ? message : bytesOf(message)));
+  webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    return this.enqueueSocket(ws, async () => {
+      if (!(await this.stillAllowed(ws))) return;
+      await run(this.tabs.message(ws, typeof message == "string" ? message : bytesOf(message)));
+    });
   }
 
-  async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
-    const tab = ws.deserializeAttachment() as Tab | null;
-    this.tabs.closed(ws);
-    if (tab) this.maybeUntrack(ws, tab);
-    try {
-      ws.close(code, reason);
-    } catch {
-      /* already closed, or a code that can't be sent back */
-    }
+  webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
+    return this.enqueueSocket(ws, async () => {
+      const tab = ws.deserializeAttachment() as Tab | null;
+      this.tabs.closed(ws);
+      if (tab) this.maybeUntrack(ws, tab);
+      try {
+        ws.close(code, reason);
+      } catch {
+        /* already closed, or a code that can't be sent back */
+      }
+    });
   }
 
-  async webSocketError(ws: WebSocket): Promise<void> {
-    const tab = ws.deserializeAttachment() as Tab | null;
-    this.tabs.closed(ws);
-    if (tab) this.maybeUntrack(ws, tab);
+  webSocketError(ws: WebSocket): Promise<void> {
+    return this.enqueueSocket(ws, async () => {
+      const tab = ws.deserializeAttachment() as Tab | null;
+      this.tabs.closed(ws);
+      if (tab) this.maybeUntrack(ws, tab);
+    });
   }
 
   /** Defense-in-depth check (throttled to 3s per login/grant) so a revoked grant or removed user stops accepting frames even if a push missed. */

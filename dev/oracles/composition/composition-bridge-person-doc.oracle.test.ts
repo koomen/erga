@@ -223,8 +223,29 @@ const realTarget: OracleTarget<History> = {
       await hosts.get(DOC_A_ID)!.host.create("ada", DOC_A_ID, { "index.html": INIT_HTML }, "index.html", { expires: null });
       await hosts.get(DOC_B_ID)!.host.create("ada", DOC_B_ID, { "index.html": INIT_HTML }, "index.html", { expires: null });
 
+      // Deterministic out-of-order async D1 latency (microtask depth stagger): later calls resolve before earlier ones,
+      // catching any missing per-socket FIFO ordering on bridgeMessage() / bridgeAllowed().
+      const STAGGER = [6, 1, 5, 2, 4, 0, 3];
+      let authTick = 0;
+      let authChecks = 0;
+      const asyncAuth = async <T>(fn: () => T | Promise<T>): Promise<T> => {
+        authChecks++;
+        const ticks = STAGGER[authTick++ % STAGGER.length]!;
+        for (let k = 0; k < ticks; k++) await Promise.resolve();
+        return fn();
+      };
+
+      const dirWithAsyncAuth = Object.assign(Object.create(Object.getPrototypeOf(dir)), dir, {
+        users: Object.assign(Object.create(Object.getPrototypeOf(dir.users)), dir.users, {
+          allowed: (login: string) => asyncAuth(() => dir.users.allowed(login)),
+        }),
+      });
+
       const platform = {
-        directory: dir,
+        directory: dirWithAsyncAuth,
+        grants: {
+          live: (_login: string, _grantId: string) => asyncAuth(() => true),
+        },
         agentSettings: async () => ({ missing: "embedded off" }),
         docs: {
           fetch: async (route: Route, request: Request) => {
@@ -452,13 +473,28 @@ const realTarget: OracleTarget<History> = {
                       const client = bridgeClients[s.which];
                       const pEvents = panelFor(doc);
                       const evBefore = pEvents.length;
+                      const chunks = [`[${s.which}:1] `, "Erga ", "runs ", s.reply, " (end)"];
+                      const fullReply = chunks.join("");
+                      const checksBefore = authChecks;
                       if (client && client.connected) {
-                        client.sendEvent(doc, { t: "text", delta: s.reply });
+                        for (const delta of chunks) client.sendEvent(doc, { t: "text", delta });
                         client.sendEvent(doc, { t: "busy", busy: false });
-                        await flushTurns(6);
+                        await flushTurns(16);
                       }
+                      const streamChecks = authChecks - checksBefore;
                       const conv = await personAgents.conversation("ada", doc);
-                      const newEvs = pEvents.slice(evBefore).filter((e) => e.type == "agent");
+                      const newEvs = pEvents
+                        .slice(evBefore)
+                        .filter((e) => e.type == "agent")
+                        .map((e) => e.ev as { t?: string; delta?: string; busy?: boolean });
+                      const panelText = newEvs
+                        .filter((ev) => ev?.t == "text" && typeof ev.delta == "string")
+                        .map((ev) => ev.delta)
+                        .join("");
+                      const lastEv = newEvs.at(-1);
+                      const busyCameLast = lastEv?.t == "busy" && lastEv.busy === false;
+                      const lastAssistant = conv.items.filter((it) => it.kind == "assistant").at(-1);
+                      const storedText = lastAssistant && "text" in lastAssistant ? lastAssistant.text : "";
                       if (newEvs.length > 0 && !conv.busy) observe("reach", "stream-events-idle");
                       observe(`step:${i}`, {
                         op: s.op,
@@ -467,7 +503,10 @@ const realTarget: OracleTarget<History> = {
                         connected: !!client?.connected,
                         busy: conv.busy,
                         panelReceivedAgentEvents: newEvs.length > 0,
-                        hasReply: conv.items.some((it) => it.kind == "assistant" && it.text.includes(s.reply)),
+                        hasReply: storedText.endsWith(fullReply),
+                        panelOrdered: panelText == fullReply && busyCameLast,
+                        // Warm stream: 0 D1 checks; cold wake stream: at most 1 grants.live + 1 users.allowed (2 total).
+                        throttled: streamChecks <= 2,
                       });
                     } else if (s.op == "disk_edit") {
                       writeFileSync(join(syncDir, "index.html"), s.body, "utf8");
@@ -745,7 +784,21 @@ const checkTrace = (plan: History, trace: readonly Observation[], expected: Reco
       if (actual.panelReceivedAgentEvents) {
         const v =
           differs("composition.bridge-person-doc", key, actual.busy, false, "streamed busy:false must clear busy flag") ??
-          differs("composition.bridge-person-doc", key, actual.hasReply, true, "streamed text delta must persist in conversation");
+          differs(
+            "composition.bridge-person-doc",
+            key,
+            actual.hasReply,
+            true,
+            "streamed text deltas must persist in exact arrival order"
+          ) ??
+          differs(
+            "composition.bridge-person-doc",
+            key,
+            actual.panelOrdered,
+            true,
+            "panel must receive text deltas in order before busy:false"
+          ) ??
+          differs("composition.bridge-person-doc", key, actual.throttled, true, "streaming events must throttle auth checks");
         if (v) return v;
       }
     } else if (s.op == "disk_edit" || s.op == "room_edit" || s.op == "hibernate_wake") {
@@ -786,6 +839,7 @@ const FULL_BRIDGE_HISTORY: History = [
   { op: "turn_done", which: "boundA" },
   { op: "room_edit", body: "<h1>Room 1</h1>" },
   { op: "hibernate_wake" },
+  { op: "stream_reply", which: "boundA", doc: DOC_A_ID, reply: "Done A" },
   { op: "disconnect_reconnect", which: "boundA" },
   { op: "unbind_global", doc: DOC_B_ID },
 ];
@@ -875,6 +929,15 @@ defineOracle<History, History, Record<string, unknown>>({
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint == "step:10" ? { ...o, value: { ...(o.value as Record<string, unknown>), threadAPreserved: false } } : o
+        ),
+    },
+    {
+      name: "catches-out-of-order-stream-deltas",
+      law: "composition.bridge-person-doc",
+      history: "full-bridge-person-doc-lifecycle",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "step:3" ? { ...o, value: { ...(o.value as Record<string, unknown>), panelOrdered: false } } : o
         ),
     },
   ],

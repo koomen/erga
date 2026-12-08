@@ -115,6 +115,7 @@ export async function dailyLimit(dir: Directory, login: string, now = Date.now()
 }
 
 const SETTINGS_KEPT = "5 seconds";
+const BRIDGE_CHECK_MS = 3_000;
 
 export const docOf = (url: URL): string | null => {
   const doc = url.searchParams.get("doc");
@@ -167,6 +168,8 @@ export class PersonAgents {
   private bridgeStates = new Map<string, BridgeState>();
   private bridgeSockets = new Map<string, BridgeSocket>();
   private sockToBridge = new Map<string, { login: string; id: string }>();
+  private bridgeGates = new Map<string, Promise<void>>();
+  private bridgeCheckedAt = new Map<string, number>();
   private bridgesHydrated = false;
   private localLogs = new Map<string, Log>();
   private panelSeqs = new Map<string, number>();
@@ -866,32 +869,46 @@ export class PersonAgents {
         closedSocks.add(b.sockId);
         try {
           b.close(4401, "revoked");
-        } catch {
-          /* already closed */
-        }
+        } catch {}
       }
       if (grantId == null) {
         for (const p of this.deps.sockets.panels()) {
           if (p.login.toLowerCase() != who) continue;
           try {
             p.close?.(4401, "revoked");
-          } catch {
-            /* already closed */
-          }
+          } catch {}
         }
       }
     }
+    for (const [k, at] of this.bridgeCheckedAt) if (at >= 0) this.bridgeCheckedAt.delete(k);
+    for (const sockId of closedSocks) this.bridgeCheckedAt.set(sockId, -1);
     await Promise.all(tasks);
     return closedSocks.size;
   }
 
+  private gateBridge(sockId: string, step: () => Promise<{ done: Promise<void> }>): Promise<void> {
+    const prev = this.bridgeGates.get(sockId) ?? Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => void (release = r));
+    this.bridgeGates.set(sockId, gate);
+    return prev
+      .catch(() => {})
+      .then(async () => {
+        let done: Promise<void>;
+        try {
+          ({ done } = await step());
+        } finally {
+          release();
+          if (this.bridgeGates.get(sockId) === gate) this.bridgeGates.delete(sockId);
+        }
+        return await done;
+      });
+  }
+
   private async bridgeAllowed(info: BridgeInfo): Promise<boolean> {
-    if (info.grantId && this.platform.grants?.live) {
-      if (!(await this.platform.grants.live(info.login, info.grantId).catch(() => false))) return false;
-    }
-    if (this.platform.directory?.users?.allowed) {
-      if (!(await this.platform.directory.users.allowed(info.login).catch(() => false))) return false;
-    }
+    const { grants, directory } = this.platform;
+    if (info.grantId && grants?.live && !(await grants.live(info.login, info.grantId).catch(() => false))) return false;
+    if (directory?.users?.allowed && !(await directory.users.allowed(info.login).catch(() => false))) return false;
     return true;
   }
 
@@ -902,26 +919,37 @@ export class PersonAgents {
     return listener(request);
   }
 
-  /** Handles one frame from a local bridge WebSocket (works identically before and after DO hibernation). */
+  /** Handles one frame from a local bridge WebSocket in strict per-socket FIFO order (before and after DO hibernation). */
   bridgeMessage(entry: BridgeSocketEntry, raw: string): Promise<void> {
-    if (typeof this.platform.grants?.live == "function" || typeof this.platform.directory?.users?.allowed == "function") {
-      return this.bridgeAllowed(entry.info).then(async (allowed) => {
-        if (!allowed) {
+    const parsed = raw == PING || raw == PONG ? null : parseFromBridge(raw);
+    const fresh = parsed?.type != "event";
+    const hasAuth = typeof this.platform.grants?.live == "function" || typeof this.platform.directory?.users?.allowed == "function";
+    const fast = this.bridgeCheckedAt.get(entry.sockId);
+    if (!this.bridgeGates.has(entry.sockId)) {
+      if (fast === -1) return Promise.resolve();
+      if (!hasAuth || (!fresh && fast != null && Date.now() - fast < BRIDGE_CHECK_MS)) return this.handleBridgeFrame(entry, raw, parsed);
+    }
+    return this.gateBridge(entry.sockId, async () => {
+      const at = this.bridgeCheckedAt.get(entry.sockId);
+      if (at === -1) return { done: Promise.resolve() };
+      const now = Date.now();
+      if (hasAuth && (fresh || at == null || now - at >= BRIDGE_CHECK_MS)) {
+        if (!(await this.bridgeAllowed(entry.info))) {
+          this.bridgeCheckedAt.set(entry.sockId, -1);
           try {
             entry.close(4401, "revoked");
-          } catch {
-            /* already closed */
-          }
+          } catch {}
           await this.evict(entry.info.login, entry.info.grantId || undefined);
-          return;
+          return { done: Promise.resolve() };
         }
-        return this.handleBridgeFrame(entry, raw);
-      });
-    }
-    return this.handleBridgeFrame(entry, raw);
+        if (this.bridgeCheckedAt.size > 1_000) this.bridgeCheckedAt.clear();
+        this.bridgeCheckedAt.set(entry.sockId, now);
+      }
+      return { done: this.handleBridgeFrame(entry, raw, parsed) };
+    });
   }
 
-  private handleBridgeFrame(entry: BridgeSocketEntry, raw: string): Promise<void> {
+  private handleBridgeFrame(entry: BridgeSocketEntry, raw: string, parsed?: ReturnType<typeof parseFromBridge>): Promise<void> {
     this.ensureBridges();
     const { info, sockId, send, close } = entry;
     if (info.origin) this.origins.set(info.login, info.origin);
@@ -937,7 +965,7 @@ export class PersonAgents {
       return Promise.resolve();
     }
     if (raw == PONG) return Promise.resolve();
-    const msg = parseFromBridge(raw);
+    const msg = parsed !== undefined ? parsed : parseFromBridge(raw);
     if (!msg) return Promise.resolve();
 
     const applyAndNotify = (res: ReturnType<typeof bridgeStep>): Promise<void> => {
@@ -1091,10 +1119,13 @@ export class PersonAgents {
 
   /** Handles close/error on a hibernatable bridge WebSocket. */
   bridgeClosed(sockId: string): Promise<void> {
-    this.ensureBridges();
-    const found = this.sockToBridge.get(sockId);
-    if (!found) return Promise.resolve();
-    return this.disconnectBridge(found.login, found.id, sockId);
+    const run = () => {
+      this.ensureBridges();
+      this.bridgeCheckedAt.delete(sockId);
+      const found = this.sockToBridge.get(sockId);
+      return found ? this.disconnectBridge(found.login, found.id, sockId) : Promise.resolve();
+    };
+    return this.bridgeGates.has(sockId) ? this.gateBridge(sockId, async () => ({ done: run() })) : run();
   }
 
   /** In-memory bridge join helper (unit tests). */
