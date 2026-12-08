@@ -12,7 +12,7 @@ import { type Entry, entryOf, readConfig, withEntry, writeConfig } from "../../.
 import { flagsOf, refusalOf } from "../../../deploy/cli/flags.ts";
 import { extractTokenExpSec, trustedRedirectLocation, trustedRedirectsOf, verifyGrantCapExpiry } from "../../../deploy/live/agents.ts";
 import { checkAwsEdgeRefusal, evaluatePrivateProbe, privateListenerProbeScript } from "../../../deploy/live/aws.ts";
-import { CHECKS, frameCssResult, liveChecks } from "../../../deploy/live/checks.ts";
+import { BROWSER_PERSON, BROWSERS, CHECKS, frameCssResult, liveChecks } from "../../../deploy/live/checks.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
 import { signInOf } from "../../../server/identity/mode.ts";
 
@@ -121,6 +121,9 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   expect(CHECKS).toContain("offline");
   expect(CHECKS).toContain("grant-cap");
   expect(CHECKS).toContain("trusted-connect");
+  // Parallel browsers must use distinct test people so /auth/logout (users.endSessions) never revokes a sibling browser.
+  const people = BROWSERS.map((b) => BROWSER_PERSON[b]);
+  expect(new Set(people).size).toBe(BROWSERS.length);
 });
 
 test("live agent check helpers validate token expiry caps and parse trusted redirect vars", () => {

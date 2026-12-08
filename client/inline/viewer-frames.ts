@@ -45,12 +45,18 @@ export default function viewerFrames(pages: string): void {
   const portStreams = new Map<MessagePort, Map<number, ActiveStream>>();
   const pfFetched: { url: string; page: boolean }[] = [];
   const pfSeen = new Set<string>();
+  const pfWatchers = new Set<(item: { url: string; page: boolean }) => void>();
   const notePf = (url: string, page: boolean) => {
     if (pfFetched.length >= 200) return;
     const k = `${page ? 1 : 0}|${url}`;
     if (pfSeen.has(k)) return;
     pfSeen.add(k);
-    pfFetched.push({ url, page });
+    const item = { url, page };
+    pfFetched.push(item);
+    for (const cb of pfWatchers)
+      try {
+        cb(item);
+      } catch {}
   };
   const closePort = (p: MessagePort, notify: boolean) => {
     pfPorts.delete(p);
@@ -327,6 +333,9 @@ export default function viewerFrames(pages: string): void {
       return true;
     },
     pfFetched,
+    pfWatch: (cb) => {
+      pfWatchers.add(cb);
+    },
     // The address of the page the frame shows: the document's files (meta erga-pages) and the page (meta erga-page,
     // which client/viewer/nav.ts moves as a link in the frame goes to another page).
     src: () => meta("erga-pages") + meta("erga-page").split("/").map(encodeURIComponent).join("/"),

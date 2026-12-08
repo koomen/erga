@@ -208,7 +208,7 @@ export const PAGES: readonly RouteRow<HttpRoute>[] = [
   {
     method: "GET",
     path: "/new",
-    run: newDoc,
+    run: Effect.suspend(() => newDoc),
     action: "Make a document: blank, from a template, or a copy (Documents, New; the viewer's Clone)",
     domain: "document",
     tool: "create_document",
@@ -216,7 +216,7 @@ export const PAGES: readonly RouteRow<HttpRoute>[] = [
   {
     method: "GET",
     path: "/scratch",
-    run: scratchDoc,
+    run: Effect.suspend(() => scratchDoc),
     action: "Make a scratch document: off the list, deleted after delete_docs_after_hours (Documents, + Scratch)",
     domain: "document",
     tool: "create_document",

@@ -5,39 +5,34 @@
 /** Set to true at build time by gate/build.ts (AWS always has a fixed https:// appOrigin, never localhost). */
 declare const __ERGA_FIXED_ORIGIN__: boolean | undefined;
 
-export default function parentFetchLoader(appOrigin: string, localPort: string): void {
+export default function parentFetchLoader(appOrigin: string, localPort = ""): void {
   const fixed = typeof __ERGA_FIXED_ORIGIN__ != "undefined" && __ERGA_FIXED_ORIGIN__;
   const target = appOrigin || "*";
-  const framed = window.parent != window && window.parent == window.top;
+  const loc = location;
+  const doc = document;
   const post = (type: string) => {
     try {
-      window.parent.postMessage({ type }, target);
+      parent.postMessage({ type }, target);
     } catch {}
   };
-  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text: string) =>
-    Object.assign(document.createElement(tag), { textContent: text });
-  const show = (title: string, body: string) => {
-    const main = document.getElementById("pf") || document.body;
-    main.textContent = "";
-    main.append(el("h1", title), el("p", body));
-    if (framed) post("erga-pf-error");
+  const fail = (body: string) => {
+    const h = doc.createElement("h1");
+    const p = doc.createElement("p");
+    h.textContent = "This browser can't open documents";
+    p.textContent = body;
+    doc.body.replaceChildren(h, p);
+    post("erga-pf-error");
   };
-  const fail = (body: string) => show("This browser can't open documents", body);
 
-  /** Safe back-link to this document on the Erga app origin, stripping erga-* query marks. */
-  const appLink = () => {
+  if (parent == window || parent != top) {
     const origin =
-      fixed || appOrigin ? appOrigin : `${location.protocol}//${location.hostname == "localhost" ? "127.0.0.1" : "localhost"}${localPort}`;
-    const rawPath = location.pathname;
-    const path = rawPath.startsWith("/") && !rawPath.startsWith("//") && rawPath != "/erga-loader" ? rawPath : "/";
-    const q = new URLSearchParams(location.search);
+      fixed || appOrigin ? appOrigin : `${loc.protocol}//${loc.hostname == "localhost" ? "127.0.0.1" : "localhost"}${localPort}`;
+    const raw = loc.pathname;
+    const path = raw.startsWith("/") && !raw.startsWith("//") && raw != "/erga-loader" ? raw : "/";
+    const q = new URLSearchParams(loc.search);
     for (const k of [...q.keys()]) if (k.startsWith("erga-")) q.delete(k);
     const qs = q.toString();
-    return `${origin}${path}${qs ? `?${qs}` : ""}${location.hash}`;
-  };
-
-  if (!framed) {
-    location.replace(appLink());
+    location.replace(`${origin}${path}${qs ? `?${qs}` : ""}${loc.hash}`);
     return;
   }
 
@@ -51,21 +46,22 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
   // Guard against an infinite reload loop if the browser drops SW control on every reload.
   const LOOP_KEY = "erga:pf-loop";
   try {
-    const [u, at, n] = JSON.parse(sessionStorage.getItem(LOOP_KEY) || "[]") as [string?, number?, number?];
+    const ss = sessionStorage;
+    const [u, at, n] = JSON.parse(ss.getItem(LOOP_KEY) || "[]") as [string?, number?, number?];
     const now = Date.now();
-    const recent = u == location.href && now - (at || 0) < 5000 ? n || 0 : 0;
+    const recent = u == loc.href && now - (at || 0) < 5000 ? n || 0 : 0;
     if (recent >= 4) {
-      sessionStorage.removeItem(LOOP_KEY);
+      ss.removeItem(LOOP_KEY);
       return fail("The service worker could not take control.");
     }
-    sessionStorage.setItem(LOOP_KEY, JSON.stringify([location.href, now, recent + 1]));
+    ss.setItem(LOOP_KEY, JSON.stringify([loc.href, now, recent + 1]));
   } catch {}
 
   const allowedParent = (origin: string): boolean => {
     if (fixed || appOrigin) return origin == appOrigin;
     try {
       const u = new URL(origin);
-      return /^https?:$/.test(u.protocol) && (u.hostname == "localhost" || u.hostname == "127.0.0.1") && u.port == location.port;
+      return /^https?:$/.test(u.protocol) && (u.hostname == "localhost" || u.hostname == "127.0.0.1") && u.port == loc.port;
     } catch {
       return false;
     }
@@ -78,7 +74,7 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
     return new Promise((resolve) => {
       const done = (v: ServiceWorker | null) => {
         clearTimeout(t);
-        w.removeEventListener("statechange", check);
+        w.onstatechange = null;
         resolve(v);
       };
       const check = () => {
@@ -86,7 +82,7 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
         else if (w.state == "redundant") done(reg.active ?? null);
       };
       const t = setTimeout(() => done(swc.controller ?? reg.active ?? null), 4000);
-      w.addEventListener("statechange", check);
+      w.onstatechange = check;
       check();
     });
   };
@@ -97,12 +93,13 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
       sw = await waitActive(await swc.register("/erga-sw.js"));
     } catch {
       // Offline: register() fails when /erga-sw.js cannot be fetched; reuse existing controller or active registration.
-      sw = swc.controller || (await swc.getRegistration("/").catch(() => undefined))?.active || null;
+      sw = swc.controller || (await swc.getRegistration("/").catch(() => null))?.active || null;
       if (!sw) return fail("The service worker was blocked.");
     }
     if (!sw) return fail("The service worker failed to activate.");
     let portSentTo: ServiceWorker | null = null;
     let reloading = false;
+    const PORT = "erga-pf-port";
     const announce = () => {
       if (!reloading) post("erga-pf-ready");
     };
@@ -113,9 +110,9 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
         announce();
       }
     };
-    swc.addEventListener("controllerchange", onCtrl);
+    swc.oncontrollerchange = onCtrl;
     const onMessage = (e: MessageEvent) => {
-      if (e.source != window.parent || !allowedParent(e.origin) || e.data?.type != "erga-pf-port" || !e.ports?.[0]) return;
+      if (e.source != parent || !allowedParent(e.origin) || e.data?.type != PORT || !e.ports?.[0]) return;
       const dest = swc.controller || sw!;
       if (reloading && dest == portSentTo) return;
       portSentTo = dest;
@@ -125,15 +122,15 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
       const go = () => {
         if (swc.controller && swc.controller != dest) return onCtrl();
         removeEventListener("message", onMessage);
-        swc.removeEventListener("controllerchange", onCtrl);
-        location.reload();
+        swc.oncontrollerchange = null;
+        loc.reload();
       };
       const late = setTimeout(go, 1500);
       ack.port1.onmessage = () => {
         clearTimeout(late);
         go();
       };
-      dest.postMessage({ type: "erga-pf-port" }, [e.ports[0], ack.port2]);
+      dest.postMessage({ type: PORT }, [e.ports[0], ack.port2]);
     };
     addEventListener("message", onMessage);
     let tries = 0;

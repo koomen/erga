@@ -4,7 +4,7 @@
 // through this file.
 
 export { forwarded, forwardedAs, documentRoutes, ergaAddress } from "./routes.ts";
-export { forgetDecisions } from "./view.ts";
+export { forgetAddress, forgetDecisions } from "./view.ts";
 export { makeHome } from "./landing.ts";
 export { makeDoc, startingFiles } from "./make.ts";
 export { isPagesSite, pagesHost, pagesOrigin, serveParentFetchFile } from "./pages-origin.ts";

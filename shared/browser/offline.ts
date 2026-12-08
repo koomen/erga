@@ -30,23 +30,63 @@ export async function signInOffline(): Promise<void> {
   await (signedIn = offlineEvent("sign-in"));
 }
 
+interface FramesPfApi {
+  pfFetched?: { url: string; page: boolean }[];
+  pfWatch?: (cb: (item: { url: string; page: boolean }) => void) => void;
+}
+
 /**
- * Registers the app-origin offline service worker and asks it to keep the viewer shell, its assets, and any
- * parent-fetch document files loaded before the worker took control. Clears any prior sign-out mark first.
+ * Registers the app-origin offline service worker (retrying transient registration errors while online) and asks it to
+ * keep the viewer shell, its assets, and any parent-fetch document files loaded before the worker took control.
+ * Clears any prior sign-out mark first.
  */
 export async function keepOffline(page: string): Promise<boolean> {
   await (signedIn = offlineEvent("sign-in"));
   const sw = navigator.serviceWorker;
   if (!sw) return false;
-  const got = await sw.register(WORKER_PATH, { scope: "/" }).catch(() => sw.getRegistration("/"));
+  let got: ServiceWorkerRegistration | undefined;
+  const backoff = [250, 750];
+  for (let i = 0; i <= backoff.length; i++) {
+    got = await sw.register(WORKER_PATH, { scope: "/" }).catch(() => undefined);
+    if (got || !navigator.onLine) break;
+    if (i < backoff.length) await new Promise((r) => setTimeout(r, backoff[i]));
+  }
+  got ??= await sw.getRegistration("/").catch(() => undefined);
   if (!got) return false;
+  const frames = () => (window as { ergaFrames?: FramesPfApi }).ergaFrames;
+  let lastActive: ServiceWorker | null = null;
+  let sentPage = false;
+  const sentUrls = new Set<string>();
+  const sentPf = new Set<string>();
   const keep = () =>
     void sw.ready.then((r) => {
-      const pf = (window as { ergaFrames?: { pfFetched?: { url: string; page: boolean }[] } }).ergaFrames?.pfFetched;
-      r.active?.postMessage({ type: "erga-keep", urls: loaded(), page, ...(pf?.length ? { pf } : {}) });
+      if (!r.active) return;
+      if (r.active != lastActive) {
+        lastActive = r.active;
+        sentPage = false;
+        sentUrls.clear();
+        sentPf.clear();
+      }
+      const urls = loaded().filter((u) => !sentUrls.has(u));
+      const pf = (frames()?.pfFetched ?? []).filter((x) => !sentPf.has(`${x.page ? 1 : 0}|${x.url}`));
+      const sendPage = !sentPage;
+      if (!sendPage && !urls.length && !pf.length) return;
+      sentPage = true;
+      for (const u of urls) sentUrls.add(u);
+      for (const x of pf) sentPf.add(`${x.page ? 1 : 0}|${x.url}`);
+      r.active.postMessage({
+        type: "erga-keep",
+        ...(sendPage ? { page } : {}),
+        ...(urls.length ? { urls } : {}),
+        ...(pf.length ? { pf } : {}),
+      });
     });
   keep();
   if (document.readyState != "complete") addEventListener("load", keep, { once: true });
+  sw.addEventListener?.("controllerchange", keep);
+  frames()?.pfWatch?.(() => {
+    if (!sw.controller) keep();
+  });
   return true;
 }
 

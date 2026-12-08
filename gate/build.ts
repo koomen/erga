@@ -330,11 +330,11 @@ export async function buildPagesFunction(
 ): Promise<string> {
   const { loaderFn, swScript } = await loadPagesInline();
   const appOrigin = `${config.https ? "https" : "http"}://${config.shell}`;
-  const script = `${loaderFn}(${jsonInScript(appOrigin)},"");`;
+  const script = `${loaderFn}(${jsonInScript(appOrigin)});`;
   const hash = createHash("sha256").update(script).digest("base64");
   const csp = parentFetchLoaderCsp(hash, appOrigin);
   const html = parentFetchLoaderHtml(script);
-  const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await caches.keys())await caches.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},"*")})()</script>`;
+  const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker,c=caches;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await c.keys())await c.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},"*")})()</script>`;
   // Written directly in cloudfront-js-2.0-safe ES5 so no origin is ever contacted and size stays under 10,240 B.
   const body =
     `var H=${jsSingleQuote(html)},S=${jsSingleQuote(swScript)};` +

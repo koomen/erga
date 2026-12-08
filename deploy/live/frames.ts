@@ -99,27 +99,48 @@ export async function checkEditComments(c: FrameCheckDeps): Promise<FrameCheckOk
     const note = `Live comment ${c.stamp}`;
     await page.keyboard.type(note);
     await page.keyboard.press("Enter");
-    const shown = await c.until(
+    // Wait for the committed, active thread card (never the optimistic .draft card or an inactive broadcast card)
+    // so [data-act=resolve] is guaranteed present once erga-comment-answered has landed in the frame.
+    const readyToResolve = await c.until(
       () =>
-        frame!.evaluate(
-          (want: string) =>
-            [...(document.querySelector("erga-comments")?.shadowRoot?.querySelectorAll(".card.th") ?? [])].some((card) =>
-              (card as HTMLElement).innerText.includes(want)
-            ),
-          note
-        ),
+        frame!.evaluate((want: string) => {
+          const cards = [...(document.querySelector("erga-comments")?.shadowRoot?.querySelectorAll(".card.th") ?? [])];
+          const card = cards.find(
+            (el) =>
+              !el.classList.contains("draft") &&
+              !!(el as HTMLElement).dataset.thread &&
+              (el as HTMLElement).innerText.includes(want) &&
+              !!el.querySelector("[data-act=resolve]")
+          );
+          return card ? (card as HTMLElement).dataset.thread! : null;
+        }, note),
       c.waitMs
     );
-    if (!shown) return fail("new comment card did not appear in frame");
+    if (!readyToResolve) {
+      const seen = await frame
+        .evaluate(() =>
+          [...(document.querySelector("erga-comments")?.shadowRoot?.querySelectorAll(".card.th") ?? [])].map((el) => ({
+            cls: el.className,
+            thread: (el as HTMLElement).dataset.thread ?? null,
+            resolve: !!el.querySelector("[data-act=resolve]"),
+            text: (el as HTMLElement).innerText.replace(/\s+/g, " ").trim().slice(0, 80),
+          }))
+        )
+        .catch(() => []);
+      return fail(`comment thread did not settle with resolve button in erga-comments: ${JSON.stringify(seen)}`);
+    }
     const threads = await c.tool<{ threads?: { id: string }[] }>("comments", { document: d.id });
-    if (!threads.threads?.length) return fail("comments tool returned no open thread after adding");
-    const resolvedClick = await frame.evaluate(() => {
-      const btn = document.querySelector("erga-comments")?.shadowRoot?.querySelector<HTMLElement>("[data-act=resolve]");
+    if (!threads.threads?.some((t) => t.id == readyToResolve))
+      return fail(`comments tool did not return thread ${readyToResolve} after adding`);
+    const resolvedClick = await frame.evaluate((id: string) => {
+      const btn = document
+        .querySelector("erga-comments")
+        ?.shadowRoot?.querySelector<HTMLElement>(`.card.th[data-thread="${CSS.escape(id)}"] [data-act=resolve]`);
       if (!btn) return false;
       btn.click();
       return true;
-    });
-    if (!resolvedClick) return fail("resolve button not found in erga-comments");
+    }, readyToResolve);
+    if (!resolvedClick) return fail("resolve button disappeared before click in erga-comments");
     const gone = await c.until(async () => {
       const r = await c.tool<{ threads?: { id: string }[] }>("comments", { document: d.id }).catch(() => null);
       return r && (r.threads?.length ?? 0) == 0 ? true : null;
@@ -139,8 +160,14 @@ export async function checkEditComments(c: FrameCheckDeps): Promise<FrameCheckOk
 export async function checkOffline(c: FrameCheckDeps): Promise<FrameCheckOk> {
   const d = await c.newDoc("offline");
   const offCtx = await c.fresh();
+  const netErrors: string[] = [];
+  offCtx.on("requestfailed", (req) => {
+    if (req.url().startsWith(c.origin)) netErrors.push(`${new URL(req.url()).pathname}:${req.failure()?.errorText ?? "failed"}`);
+  });
   try {
     const page = (await c.signIn(offCtx, "ada", d.address)).page;
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e) => pageErrors.push(e.message.slice(0, 120)));
     const opened = await c.frameOpens(page, d.marker);
     if (opened.ok !== true) return opened;
     const frame = await c.docFrame(page, d.marker, 5000);
@@ -168,7 +195,24 @@ export async function checkOffline(c: FrameCheckDeps): Promise<FrameCheckOk> {
     }, c.waitMs);
     if (!cached) {
       const st = await cacheState();
-      return fail(`offline caches did not populate (appOk=${st.appOk}, loaderOk=${st.loaderOk}, keys=${JSON.stringify(st.keys)})`);
+      const swDiag = await page
+        .evaluate(async () => {
+          const regs = await navigator.serviceWorker?.getRegistrations().catch(() => []);
+          const frames = (window as { ergaFrames?: { pfFetched?: unknown[] } }).ergaFrames;
+          return {
+            ctrl: navigator.serviceWorker?.controller?.state ?? null,
+            regs: (regs ?? []).map((r) => ({
+              active: r.active?.state ?? null,
+              waiting: r.waiting?.state ?? null,
+              installing: r.installing?.state ?? null,
+            })),
+            pf: frames?.pfFetched?.length ?? -1,
+          };
+        })
+        .catch(() => null);
+      return fail(
+        `offline caches did not populate (appOk=${st.appOk}, loaderOk=${st.loaderOk}, keys=${JSON.stringify(st.keys)}, sw=${JSON.stringify(swDiag)}, net=${JSON.stringify(netErrors.slice(0, 6))}, err=${JSON.stringify(pageErrors.slice(0, 4))})`
+      );
     }
     await offCtx.setOffline(true);
     await page.reload({ waitUntil: "domcontentloaded" });

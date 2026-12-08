@@ -4,6 +4,10 @@
 // place (its address says erga-keep) has it before its first paint. The page's place in its address (#3, a canvas's
 // camera) goes with the address itself. A view that only the page's script holds (in a variable) is lost: the page
 // keeps it in its address (agents/document/PROMPT.md), which Erga and every browser bring back.
+//
+// Trap: a parent-fetch load reloads the frame from /erga-loader (scroll 0) via location.reload(). With default
+// history.scrollRestoration = "auto", the browser restores (0, 0) after load/pageshow and wipes out `showView`.
+// Keep scrollRestoration = "manual" whenever `erga-keep` owns scroll restoration.
 
 /** Where an element is scrolled to: its path from <html> (each step a child's index), its tag, left and top. */
 type Scrolled = [path: string, tag: string, left: number, top: number];
@@ -79,6 +83,33 @@ export function readView(text: string | null): View | null {
     if (!v || !n(v.x) || !n(v.y) || !Array.isArray(v.els) || v.els.length > MOST) return null;
     if (!v.els.every((e) => Array.isArray(e) && typeof e[0] == "string" && typeof e[1] == "string" && n(e[2]) && n(e[3]))) return null;
     return v;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Prepares view restoration on load: for `erga-keep`, switches `history.scrollRestoration` to `"manual"` so a
+ * parent-fetch `location.reload()` from `/erga-loader` cannot reset scroll to 0 after `showView`, reads the kept
+ * `View` from `sessionStorage`, and restores `history.state`; otherwise clears any stale kept view.
+ */
+export function initView(w: Window, key: string, keeping: boolean): View | null {
+  try {
+    if (!keeping) {
+      w.sessionStorage.removeItem(key);
+      return null;
+    }
+    try {
+      if ("scrollRestoration" in w.history) w.history.scrollRestoration = "manual";
+    } catch {
+      /* read-only or restricted history */
+    }
+    const want = readView(w.sessionStorage.getItem(key));
+    if (want && want.state !== undefined) {
+      const replace = (w as Window & { History?: typeof History }).History?.prototype?.replaceState ?? w.history.replaceState;
+      replace.call(w.history, want.state, "", w.location.href);
+    }
+    return want;
   } catch {
     return null;
   }

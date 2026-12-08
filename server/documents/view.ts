@@ -29,7 +29,7 @@ import { call, ctx, fromWeb, html, redirect } from "../http.ts";
 import { pageAddress } from "../../document/model/pages.ts";
 import type { ViewAnswer } from "../../document/api/view.ts";
 import type { PageHead } from "../../shared/page-head.ts";
-import { type DocRow, ID, OWNER, roleMay } from "../directory/index.ts";
+import { type DocRow, ID, OWNER, roleMay, type Who } from "../directory/index.ts";
 import type { Role } from "../../document/model/access.ts";
 import { BUILD_HEADER, CHECK_HEADER, pageBuild } from "../live.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
@@ -85,36 +85,119 @@ interface Decision {
 
 /** Decisions in this isolate: key -> when, and what. */
 const decisions = new Map<string, { at: number; d: Decision }>();
-/** Documents whose permissions changed, and when: a decision made before (here or kept at the edge) no longer holds. */
+/** Documents whose permissions or lifecycle changed, and when: a decision made before (here or kept at the edge) no longer holds. */
 const changed = new Map<string, number>();
+/** Addresses whose document mapping changed (delete, create, rename), and when. */
+const addressChanged = new Map<string, number>();
 /** When every decision made before stopped holding (public sharing went on or off). */
 let allChanged = 0;
-/** Monotonic invalidation counters: prevent an in-flight docs.view started before forgetDecisions from poisoning the cache, even within 1 ms. */
+/** Monotonic invalidation counters: prevent an in-flight docs.view started before forgetDecisions/forgetAddress from poisoning the cache, even within 1 ms. */
 let allEpoch = 0;
 const docEpoch = new Map<string, number>();
+const addressEpoch = new Map<string, number>();
 /** Addresses with a decision kept here, and when: `locating` asks for no row that a kept decision makes needless. */
 const keptAt = new Map<string, number>();
 
+const VIEW_CACHE_PREFIX = "/_erga-cache/view";
+
 // (Keys on this site's own origin, at a path nothing serves: the edge's cache holds only its own zone's addresses.)
-const addressKey = (url: URL) => `${url.origin}/_erga-cache/view${url.pathname}`;
+const addressKey = (url: URL) => `${url.origin}${VIEW_CACHE_PREFIX}${url.pathname}`;
 const decisionKey = (url: URL, who: string) => `${addressKey(url)}?who=${encodeURIComponent(who)}`;
 
 /** Who's asking, as a decision's key names them: everything Directory.decide looks at. */
 const whoKey = (session: Session | null) => (session ? JSON.stringify(whoOf(session)) : "");
 
-async function keptDecision(platform: Platform, key: string): Promise<Decision | null> {
+/** Lowercase decoded pathname of a document address (`/<owner>/<slug>`). */
+function normAddress(address: string): string {
+  try {
+    return decodeURIComponent(address).replace(/\/+$/, "").toLowerCase();
+  } catch {
+    return address.replace(/\/+$/, "").toLowerCase();
+  }
+}
+
+/** Whether a cached key's pathname belongs to `normAddr` (the document itself or one of its subpages). */
+function keyMatchesAddress(key: string, normAddr: string): boolean {
+  const start = key.indexOf(VIEW_CACHE_PREFIX);
+  if (start < 0) return false;
+  const q = key.indexOf("?who=", start);
+  const path = normAddress(key.slice(start + VIEW_CACHE_PREFIX.length, q < 0 ? key.length : q));
+  return path == normAddr || path.startsWith(`${normAddr}/`);
+}
+
+export interface ForgetOptions {
+  origin?: string;
+  address?: string;
+  who?: Who;
+  logins?: string[];
+}
+
+function edgeOriginOf(platform?: Platform, origin?: string): string | null {
+  if (origin) return origin.replace(/\/+$/, "");
+  const app = platform?.deploy?.app;
+  return app ? `https://${app}` : null;
+}
+
+/** Deterministic edge-cache keys for a document's canonical address, so cross-isolate views drop stale mappings at once. */
+function edgeKeysFor(origin: string, address: string, opts?: ForgetOptions): string[] {
+  const base = `${origin}${VIEW_CACHE_PREFIX}${address}`;
+  const whos = new Set<string>([""]);
+  if (opts?.who) whos.add(JSON.stringify(opts.who));
+  const logins = new Set<string>();
+  const owner = address.split("/").filter(Boolean)[0];
+  if (owner && owner != "d") logins.add(owner.toLowerCase());
+  if (opts?.who?.login) logins.add(opts.who.login.toLowerCase());
+  for (const l of opts?.logins ?? []) if (l) logins.add(l.toLowerCase());
+  for (const login of logins) {
+    whos.add(JSON.stringify({ login }));
+    whos.add(JSON.stringify({ login, admin: true }));
+  }
+  return [...whos].map((w) => `${base}?who=${encodeURIComponent(w)}`);
+}
+
+async function deleteEdgeKeys(platform: Platform | undefined, keys: Iterable<string>): Promise<void> {
+  const cache = platform?.edge?.cache;
+  if (!cache) return;
+  const list = [...new Set(keys)];
+  if (!list.length) return;
+  await Promise.all(list.map((k) => cache.delete(k).catch(() => false)));
+}
+
+interface DecisionStamp {
+  all: number;
+  doc: number;
+  reqAddr: string | null;
+  reqAddrEpoch: number;
+  rowAddr: string | null;
+  rowAddrEpoch: number;
+}
+
+async function keptDecision(platform: Platform, key: string, reqAddr: string | null): Promise<Decision | null> {
   const mine = decisions.get(key);
   if (mine && Date.now() - mine.at < DECISION_MS) return mine.d;
   const hit = await platform.edge.cache?.match(key).catch(() => undefined);
   if (!hit) return null;
   const kept = (await hit.json().catch(() => null)) as { at: number; d: Decision } | null;
-  if (!kept || Date.now() - kept.at >= DECISION_MS || kept.at <= Math.max(allChanged, changed.get(kept.d.id) ?? 0)) return null;
+  if (!kept) return null;
+  const invalidAt = Math.max(
+    allChanged,
+    changed.get(kept.d.id) ?? 0,
+    addressChanged.get(normAddress(addressOf(kept.d))) ?? 0,
+    reqAddr ? (addressChanged.get(reqAddr) ?? 0) : 0
+  );
+  if (Date.now() - kept.at >= DECISION_MS || kept.at <= invalidAt) return null;
   decisions.set(key, kept);
   return kept.d;
 }
 
-function keepDecision(platform: Platform, key: string, d: Decision, stamp: { all: number; doc: number }): void {
-  if (allEpoch != stamp.all || (docEpoch.get(d.id) ?? 0) != stamp.doc) return;
+function keepDecision(platform: Platform, key: string, d: Decision, stamp: DecisionStamp): void {
+  if (
+    allEpoch != stamp.all ||
+    (docEpoch.get(d.id) ?? 0) != stamp.doc ||
+    (stamp.reqAddr && (addressEpoch.get(stamp.reqAddr) ?? 0) != stamp.reqAddrEpoch) ||
+    (stamp.rowAddr && (addressEpoch.get(stamp.rowAddr) ?? 0) != stamp.rowAddrEpoch)
+  )
+    return;
   const kept = { at: Date.now(), d };
   if (decisions.size > 5000) decisions.clear();
   decisions.set(key, kept);
@@ -128,27 +211,73 @@ function keepDecision(platform: Platform, key: string, d: Decision, stamp: { all
 }
 
 /**
- * This isolate forgets what it decided for a document (its permissions changed); with no
- * document, all it decided (public sharing went on or off).
+ * Forgets cached decisions for a document (permissions changed, deleted, renamed, or saved) — or every decision when
+ * `id` is omitted (public sharing or anyone access changed). When `platform` is passed, also deletes matching entries
+ * from `platform.edge.cache` so other isolates in the same POP drop stale mappings immediately.
  */
-export function forgetDecisions(id?: string): void {
+export function forgetDecisions(id?: string, platform?: Platform, opts?: ForgetOptions): Promise<void> {
+  const edgeKeys = new Set<string>();
   if (id == null) {
     allChanged = Date.now();
     allEpoch++;
+    for (const key of decisions.keys()) edgeKeys.add(key);
     decisions.clear();
     keptAt.clear();
-    return;
+    return deleteEdgeKeys(platform, edgeKeys);
   }
+  const now = Date.now();
   if (changed.size > 5000) changed.clear();
-  changed.set(id, Date.now());
+  changed.set(id, now);
   if (docEpoch.size > 5000) docEpoch.clear();
   docEpoch.set(id, (docEpoch.get(id) ?? 0) + 1);
+  const norm = opts?.address ? normAddress(opts.address) : null;
+  if (norm) {
+    if (addressChanged.size > 5000) addressChanged.clear();
+    addressChanged.set(norm, now);
+    if (addressEpoch.size > 5000) addressEpoch.clear();
+    addressEpoch.set(norm, (addressEpoch.get(norm) ?? 0) + 1);
+  }
   for (const [key, { d }] of decisions) {
-    if (d.id == id) {
+    if (d.id == id || (norm && keyMatchesAddress(key, norm))) {
+      edgeKeys.add(key);
       decisions.delete(key);
       keptAt.delete(key.slice(0, key.indexOf("?who=")));
     }
   }
+  if (norm) {
+    for (const k of keptAt.keys()) if (keyMatchesAddress(k, norm)) keptAt.delete(k);
+  }
+  const origin = edgeOriginOf(platform, opts?.origin);
+  if (origin && opts?.address) {
+    for (const k of edgeKeysFor(origin, opts.address, opts)) edgeKeys.add(k);
+  }
+  return deleteEdgeKeys(platform, edgeKeys);
+}
+
+/**
+ * Forgets cached decisions bound to a document address (`/<owner>/<slug>`), e.g. when a new document is created or
+ * renamed onto a slug previously held by another document.
+ */
+export function forgetAddress(address: string, platform?: Platform, opts?: Omit<ForgetOptions, "address">): Promise<void> {
+  const norm = normAddress(address);
+  if (addressChanged.size > 5000) addressChanged.clear();
+  addressChanged.set(norm, Date.now());
+  if (addressEpoch.size > 5000) addressEpoch.clear();
+  addressEpoch.set(norm, (addressEpoch.get(norm) ?? 0) + 1);
+  const edgeKeys = new Set<string>();
+  for (const key of decisions.keys()) {
+    if (keyMatchesAddress(key, norm)) {
+      edgeKeys.add(key);
+      decisions.delete(key);
+      keptAt.delete(key.slice(0, key.indexOf("?who=")));
+    }
+  }
+  for (const k of keptAt.keys()) if (keyMatchesAddress(k, norm)) keptAt.delete(k);
+  const origin = edgeOriginOf(platform, opts?.origin);
+  if (origin) {
+    for (const k of edgeKeysFor(origin, address, opts)) edgeKeys.add(k);
+  }
+  return deleteEdgeKeys(platform, edgeKeys);
 }
 
 /** Whether two paths are the same address, however each is percent-encoded. */
@@ -259,10 +388,12 @@ async function address(
 ): Promise<HttpServerResponse.HttpServerResponse> {
   const url = new URL(request.url);
   const key = decisionKey(url, whoKey(session));
-  let d = await keptDecision(platform, key);
+  const reqAddr = first != "d" && OWNER.test(first) ? normAddress(`/${first}/${second}`) : null;
+  let d = await keptDecision(platform, key, reqAddr);
   let answer: ViewAnswer | null = null;
   if (!d) {
     const stampAll = allEpoch;
+    const stampReqAddr = reqAddr ? (addressEpoch.get(reqAddr) ?? 0) : 0;
     // The document at the address: by id straight from its host; by slug, the directory finds it.
     let row: DocRow | null = null;
     if (first == "d") {
@@ -273,7 +404,15 @@ async function address(
       if (!row) return nothing();
     }
     const id = row?.id ?? second;
-    const stamp = { all: stampAll, doc: docEpoch.get(id) ?? 0 };
+    const rowAddr = row ? normAddress(addressOf(row)) : null;
+    const stamp: DecisionStamp = {
+      all: stampAll,
+      doc: docEpoch.get(id) ?? 0,
+      reqAddr,
+      reqAddrEpoch: stampReqAddr,
+      rowAddr,
+      rowAddrEpoch: rowAddr ? (addressEpoch.get(rowAddr) ?? 0) : 0,
+    };
     answer = await platform.docs.view(id, whoOf(session), { page: wanted });
     if (!answer) return nothing();
     if (!answer.role) {
@@ -329,13 +468,23 @@ async function publicView(
   if (first == "d" || !OWNER.test(first)) return null;
   // Kept as a signed-in person's is: a busy public document asks neither the database nor the document.
   const key = decisionKey(url, "");
-  let d = await keptDecision(platform, key);
+  const reqAddr = normAddress(`/${first}/${second}`);
+  let d = await keptDecision(platform, key, reqAddr);
   if (!d) {
     const stampAll = allEpoch;
+    const stampReqAddr = addressEpoch.get(reqAddr) ?? 0;
     const row = (await (located ?? platform.directory.locate(first, second)))?.doc ?? null;
     // The default homepage is public.
     if (!row || (row.owner != HOME_OWNER && !(await platform.directory.isPublic(row.id)))) return null;
-    const stamp = { all: stampAll, doc: docEpoch.get(row.id) ?? 0 };
+    const rowAddr = normAddress(addressOf(row));
+    const stamp: DecisionStamp = {
+      all: stampAll,
+      doc: docEpoch.get(row.id) ?? 0,
+      reqAddr,
+      reqAddrEpoch: stampReqAddr,
+      rowAddr,
+      rowAddrEpoch: addressEpoch.get(rowAddr) ?? 0,
+    };
     const answer = await platform.docs.view(row.id, null, { page: wanted, anyone: true });
     if (!answer) return null;
     if (answer.file == null && FILE.test(wanted))

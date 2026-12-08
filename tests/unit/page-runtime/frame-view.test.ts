@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { EditorState, Transaction } from "@codemirror/state";
 import { history, historyField, isolateHistory, redo, undo } from "../../../page-runtime/room/history.ts";
+import { initView } from "../../../page-runtime/reader/page-view.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 
@@ -68,4 +69,64 @@ test("the frame's history: edits, remote edits, JSON roundtrip, undo and redo", 
   expect(run(redo)).toBe(true);
   expect(run(redo)).toBe(true);
   expect(state.doc.toString()).toBe("<!-- x --><p>one two three</p>");
+});
+
+test("initView disables browser scrollRestoration and restores kept view on erga-keep loads, and clears storage otherwise", () => {
+  const store = new Map<string, string>([["erga:view:index.html", JSON.stringify({ x: 0, y: 600, els: [], state: { step: 2 } })]]);
+  const replaced: unknown[][] = [];
+  const win = {
+    location: { href: "https://doc.example.com/a/b/index.html?erga-keep=1" },
+    sessionStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+    },
+    history: {
+      scrollRestoration: "auto" as ScrollRestoration,
+      replaceState: (...args: unknown[]) => {
+        replaced.push(args);
+      },
+    },
+  } as unknown as Window;
+
+  const kept = initView(win, "erga:view:index.html", true);
+  expect(kept).toEqual({ x: 0, y: 600, els: [], state: { step: 2 } });
+  expect(win.history.scrollRestoration).toBe("manual");
+  expect(replaced).toEqual([[{ step: 2 }, "", "https://doc.example.com/a/b/index.html?erga-keep=1"]]);
+
+  // Prefers History.prototype.replaceState when present, and tolerates storage errors cleanly.
+  const protoReplaced: unknown[][] = [];
+  const winWithProto = {
+    ...win,
+    History: {
+      prototype: {
+        replaceState: (...args: unknown[]) => {
+          protoReplaced.push(args);
+        },
+      },
+    },
+  } as unknown as Window;
+  expect(initView(winWithProto, "erga:view:index.html", true)).toEqual({ x: 0, y: 600, els: [], state: { step: 2 } });
+  expect(protoReplaced).toEqual([[{ step: 2 }, "", "https://doc.example.com/a/b/index.html?erga-keep=1"]]);
+
+  const throwingStorage = {
+    ...win,
+    sessionStorage: {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      removeItem: () => {
+        throw new Error("blocked");
+      },
+    },
+  } as unknown as Window;
+  expect(initView(throwingStorage, "erga:view:index.html", true)).toBeNull();
+  expect(initView(throwingStorage, "erga:view:index.html", false)).toBeNull();
+
+  win.history.scrollRestoration = "auto";
+  const fresh = initView(win, "erga:view:index.html", false);
+  expect(fresh).toBeNull();
+  expect(win.history.scrollRestoration).toBe("auto");
+  expect(store.has("erga:view:index.html")).toBe(false);
 });

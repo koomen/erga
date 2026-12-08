@@ -10,6 +10,7 @@ import { type Platform, whoOf } from "../platform.ts";
 import { confirmAction, fromThisSite, link, page, signInFirst, type Template, templateById, TEMPLATES, withEdit } from "../pages/index.ts";
 import { esc } from "../../shared/html.ts";
 import { call, ctx, redirect } from "../http.ts";
+import { forgetAddress } from "./view.ts";
 
 /** A template's starting files (server/pages/templates.ts: a folder under templates/) and its page; null if this server hasn't them. */
 export function templateFiles(
@@ -70,7 +71,9 @@ export const newDoc = Effect.gen(function* () {
   const dev = platform.dev(url);
   const unedited = (dev && Number(params.get("unedited"))) || undefined;
   const id = wanted && dev && ID.test(wanted) ? wanted : undefined;
-  const made = yield* call(() => makeDoc(platform, session.login.toLowerCase(), files, { id, unedited, index }));
+  const made = yield* call(() =>
+    makeDoc(platform, session.login.toLowerCase(), files, { id, unedited, index, origin: url.origin, who: whoOf(session) })
+  );
   if (made) return redirect(withEdit(link(addressOf(made), session)));
   return page("Couldn't make a document", 'Something went wrong picking an address. <a href="/new">Try again</a>.', 500);
 });
@@ -92,7 +95,13 @@ export const scratchDoc = Effect.gen(function* () {
   // Local development may say how soon it goes (?unedited=<ms>), to test it.
   const unedited = (platform.dev(url) && Number(url.searchParams.get("unedited"))) || undefined;
   const made = yield* call(() =>
-    makeDoc(platform, session.login.toLowerCase(), start.files, { index: start.index, scratch: true, unedited })
+    makeDoc(platform, session.login.toLowerCase(), start.files, {
+      index: start.index,
+      scratch: true,
+      unedited,
+      origin: url.origin,
+      who: whoOf(session),
+    })
   );
   if (made) return redirect(withEdit(link(addressOf(made), session)));
   return page("Couldn't make a document", 'Something went wrong picking an address. <a href="/scratch">Try again</a>.', 500);
@@ -143,8 +152,10 @@ export async function makeDoc(
         ...(opts.uploaded ? { modified: created } : {}),
         ...(opts.scratch ? { scratch: true } : {}),
       })
-    )
+    ) {
+      await forgetAddress(addressOf(doc), platform, { origin: opts.origin, who: opts.who });
       return doc;
+    }
     // A host by that name was there already (one whose row went): leave it, and try another id.
     await platform.directory.remove(id);
   }
@@ -167,4 +178,7 @@ export interface MakeOptions {
   uploaded?: boolean;
   /** A scratch document: off the list, its address its id, and gone delete_docs_after_hours after it's made, edited or not. */
   scratch?: boolean;
+  /** Caller origin and identity, so stale edge-cached view decisions at the new document's address are evicted. */
+  origin?: string;
+  who?: Who;
 }

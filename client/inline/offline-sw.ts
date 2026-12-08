@@ -114,7 +114,7 @@ export default function offlineWorker(): void {
     }
   }
 
-  sw.addEventListener("install", () => void sw.skipWaiting());
+  sw.addEventListener("install", (e) => e.waitUntil(sw.skipWaiting()));
   sw.addEventListener("activate", (e) => e.waitUntil(sw.clients.claim().then(prune)));
   sw.addEventListener("fetch", (e) => {
     const how = kind(e.request);

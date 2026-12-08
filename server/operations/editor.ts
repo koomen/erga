@@ -11,7 +11,8 @@
 import type { DocRow } from "../directory/index.ts";
 import type { DocName } from "../../contracts/http/document.ts";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content.ts";
-import { nameOf } from "../../document/model/names.ts";
+import { addressOf, nameOf } from "../../document/model/names.ts";
+import { forgetAddress, forgetDecisions } from "../documents/index.ts";
 import { pageAddress, type TreeOp } from "../../document/model/pages.ts";
 import { globToRegExp } from "../../shared/glob.ts";
 import { accessOf, cleanFilePath, viewersOf } from "./documents.ts";
@@ -167,8 +168,12 @@ export const EDITOR_OPERATIONS: Operation[] = [
         ...(typeof args.slug == "string" ? { slug: args.slug } : {}),
       };
       // Through the document's host, so its open tabs follow.
-      const r = await platformOf(caller).docs.rename(doc, personOf(caller), patch);
+      const platform = platformOf(caller);
+      const oldAddress = addressOf(doc);
+      const r = await platform.docs.rename(doc, personOf(caller), patch);
       if (!r.ok) throw new OperationError({ message: r.error, status: 409 });
+      await forgetDecisions(doc.id, platform, { origin: caller.origin, address: oldAddress, who: caller.who });
+      if (r.name.address != oldAddress) await forgetAddress(r.name.address, platform, { origin: caller.origin, who: caller.who });
       return named(r.name, caller);
     },
   },

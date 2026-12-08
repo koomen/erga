@@ -8,7 +8,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Base64 } from "effect/encoding";
 import { ADMIN_OFF, ANYONE, type DocRow, type Grant, modelOff, NO_WRITE, type PageLlmWho } from "../directory/index.ts";
-import { forgetDecisions, makeDoc, startingFiles } from "../documents/index.ts";
+import { forgetAddress, forgetDecisions, makeDoc, startingFiles } from "../documents/index.ts";
 import { TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
 import { cleanRel } from "../../document/model/pages.ts";
@@ -228,6 +228,8 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         title: optString(args.title, "title"),
         slug: optString(args.slug, "slug"),
         scratch,
+        origin: caller.origin,
+        who,
       });
       if (!doc) throw new OperationError({ message: "Couldn't pick an address for it: try again.", status: 500 });
       return {
@@ -251,7 +253,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       const platform = platformOf(caller);
       // The document writes its own row as it keeps itself.
       await platform.docs.keep(doc);
-      forgetDecisions(doc.id);
+      await forgetDecisions(doc.id, platform, { origin: caller.origin, address: addressOf(doc), who: caller.who });
       // Its address was its id: now it follows the title (the one given, one set before, or the first heading's now).
       const given = optString(args.title, "title")?.trim();
       const title = given || (doc.titleSet ? undefined : null);
@@ -261,7 +263,9 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         { slug: null, ...(title !== undefined ? { title } : {}) }
       );
       if (!r.ok) throw new OperationError({ message: r.error, status: 400 });
-      return { saved: described((await platform.directory.get(doc.id)) ?? doc, caller) };
+      const saved = (await platform.directory.get(doc.id)) ?? doc;
+      await forgetAddress(r.name?.address ?? addressOf(saved), platform, { origin: caller.origin, who: caller.who });
+      return { saved: described(saved, caller) };
     },
   },
   {
@@ -277,6 +281,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       const platform = platformOf(caller);
       // A folder on disk (local development) only comes off the list.
       if (!(await platform.docs.delete(doc))) await platform.directory.remove(doc.id);
+      await forgetDecisions(doc.id, platform, { origin: caller.origin, address: addressOf(doc), who: caller.who });
       return { deleted: described(doc, caller) };
     },
   },
@@ -324,7 +329,15 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (args.llm_api === true && !server!.enabled) throw new OperationError({ message: ADMIN_OFF, status: 409 });
       if (asked != null && !server!.models.includes(asked))
         throw new OperationError({ message: unavailable(asked, server!.keyed), status: 409 });
-      if (login) await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant));
+      if (login) {
+        await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant));
+        await forgetDecisions(doc.id, caller.platform, {
+          origin: caller.origin,
+          address: addressOf(doc),
+          who: caller.who,
+          logins: login == "*" ? [] : [login],
+        });
+      }
       if (llm) {
         const had = await dir.pageLlm.setting(doc.id);
         // With no model chosen yet: the default, or the first the server offers where it doesn't offer that.

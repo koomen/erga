@@ -24,7 +24,7 @@ import { sourceDigest, type ReaderConfig } from "../../shared/page-html";
 import type { ToolAsk } from "../../contracts/page/reader";
 import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target";
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
-import { readView, showView, viewOf, type View } from "./page-view";
+import { initView, showView, viewOf, type View } from "./page-view";
 import { followMod, isAppShortcut, isMac } from "../../shared/browser/app-keys";
 import { mountPageFiles } from "./page-files";
 import { patchDocumentHtml } from "./viewer-patch";
@@ -434,17 +434,11 @@ export default function reader(C: ReaderConfig): void {
   // (The load's key, which goes back to the viewer with erga-placed: it shows the page of its last load only.)
   const keep = (/[?&]erga-keep=([^&]*)/.exec(location.search) || [])[1];
   let keeping = keep !== undefined,
-    want: View | null = null,
+    want: View | null = initView(window, VIEW, keeping),
     placing: HTMLStyleElement | null = null;
-  try {
-    if (keeping) want = readView(sessionStorage.getItem(VIEW));
-    else sessionStorage.removeItem(VIEW);
-    if (want && want.state !== undefined) History.prototype.replaceState.call(history, want.state, "", location.href);
-  } catch {
-    /* no storage: the page opens at its start */
-  }
   function placed() {
     if (!keeping) return;
+    if (want) showView(window, want, moved);
     keeping = false;
     want = null;
     placing?.remove();

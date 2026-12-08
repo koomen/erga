@@ -7,6 +7,7 @@ import { ShellRoom } from "../../../client/shell/shell-room.ts";
 import offlineWorker from "../../../client/inline/offline-sw.ts";
 import parentFetchWorker from "../../../client/inline/parent-fetch-sw.ts";
 import viewerFrames from "../../../client/inline/viewer-frames.ts";
+import { keepOffline } from "../../../shared/browser/offline.ts";
 import { keptAddress, LOADER_CACHE, OFFLINE_CACHE, PAGE_HEADER, PF_HEADER } from "../../../shared/offline.ts";
 
 async function waitFor(ok: () => boolean | Promise<boolean>) {
@@ -687,6 +688,92 @@ test("viewerFrames streams >256 KiB files over MessagePort with backpressure, ab
 
     port.postMessage({ type: "erga-pf-bye" });
     port.close();
+  } finally {
+    for (const k of keys) {
+      const desc = saved[k];
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete (globalThis as Record<string, unknown>)[k];
+    }
+  }
+});
+
+test("keepOffline retries transient SW registration failure and forwards late parent-fetch URLs and controllerchange", async () => {
+  const keys = ["window", "document", "navigator", "performance", "indexedDB", "addEventListener"] as const;
+  const saved: Record<string, PropertyDescriptor | undefined> = {};
+  for (const k of keys) saved[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+
+  const posted: unknown[] = [];
+  const swListeners = new Map<string, Set<() => void>>();
+  let regAttempts = 0;
+  let controller: object | null = null;
+  const active = { postMessage: (m: unknown) => posted.push(m) };
+  const pfFetched: { url: string; page: boolean }[] = [];
+  const pfWatchers = new Set<(item: { url: string; page: boolean }) => void>();
+  const win: Record<string, unknown> = {
+    ergaFrames: {
+      pfFetched,
+      pfWatch: (cb: (item: { url: string; page: boolean }) => void) => pfWatchers.add(cb),
+    },
+  };
+  const setG = (k: string, value: unknown) => Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
+  setG("window", win);
+  setG("document", { readyState: "complete" });
+  setG("performance", { getEntriesByType: () => [] });
+  setG("indexedDB", { databases: async () => [] });
+  setG("addEventListener", () => {});
+  setG("navigator", {
+    onLine: true,
+    serviceWorker: {
+      get controller() {
+        return controller;
+      },
+      register: async () => {
+        regAttempts++;
+        if (regAttempts == 1) throw new TypeError("transient network error");
+        return { active };
+      },
+      getRegistration: async () => undefined,
+      ready: Promise.resolve({ active }),
+      addEventListener: (type: string, fn: () => void) => {
+        let s = swListeners.get(type);
+        if (!s) swListeners.set(type, (s = new Set()));
+        s.add(fn);
+      },
+    },
+  });
+
+  try {
+    const ok = await keepOffline("https://app.example/ada/doc");
+    expect(ok).toBe(true);
+    expect(regAttempts).toBe(2);
+    await waitFor(() => posted.length >= 1);
+
+    // A parent-fetch file requested AFTER sw.ready resolved (while controller is still null) must still be forwarded.
+    const lateItem = { url: "https://app.example/d/abcd1234/files/style.css", page: false };
+    pfFetched.push(lateItem);
+    for (const cb of pfWatchers) cb(lateItem);
+    await waitFor(() =>
+      posted.some(
+        (m) => Array.isArray((m as { pf?: unknown[] }).pf) && (m as { pf: { url: string }[] }).pf.some((x) => x.url == lateItem.url)
+      )
+    );
+    expect(
+      posted.some(
+        (m) => Array.isArray((m as { pf?: unknown[] }).pf) && (m as { pf: { url: string }[] }).pf.some((x) => x.url == lateItem.url)
+      )
+    ).toBe(true);
+
+    // Same active worker on controllerchange only sends new items (zero duplicate page re-fetches).
+    const beforeCtrl = posted.length;
+    const ctrlItem = { url: "https://app.example/d/abcd1234/files/dot.svg", page: false };
+    pfFetched.push(ctrlItem);
+    controller = active;
+    for (const fn of swListeners.get("controllerchange") ?? []) fn();
+    await waitFor(() => posted.length > beforeCtrl);
+    const last = posted[posted.length - 1] as { type?: string; page?: string; pf?: { url: string }[] };
+    expect(last.type).toBe("erga-keep");
+    expect(last.page).toBeUndefined();
+    expect(last.pf).toEqual([ctrlItem]);
   } finally {
     for (const k of keys) {
       const desc = saved[k];
