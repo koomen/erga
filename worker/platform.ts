@@ -183,7 +183,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     // Locally (vite dev) each document's page runs on <id>-<owner>.localhost, which browsers send to this machine.
     // Elsewhere an origin each under PAGES_DOMAIN, or the one PAGES_HOST: the deploy sets one of them.
     pagesDomain: (url) => (isLocal(url) || !settings.pagesDomain ? "localhost" : settings.pagesDomain),
-    pagesShared: (url) => (isLocal(url) ? null : settings.pagesHost || null),
+    pagesShared: (url) => (settings.pagesHost && (!isLocal(url) || settings.pagesHost == "localhost") ? settings.pagesHost : null),
     secret: env.SESSION_SECRET,
     grants: grantsOf(env),
     deploy: {

@@ -76,6 +76,10 @@ export interface PageFrameConfig {
   onLoad: () => void;
   /** The page shows its steps bar (a presentation), at the bottom centre. */
   onSteps: (on: boolean) => void;
+  /** Parent-fetch relay mode: receives port1 of the MessageChannel transferred to the frame editor for Yjs sync. */
+  onRoomPort?: (port: MessagePort) => void;
+  /** Parent-fetch offline snapshot: the frame asks the shell to cache the edited page text on the app origin. */
+  onKeepPage?: (id: number, path: string, text: string) => void;
 }
 
 export function mountPageFrame(c: PageFrameConfig) {
@@ -89,40 +93,62 @@ export function mountPageFrame(c: PageFrameConfig) {
   let out = false;
   /** Guard against an editor frame asking for erga-reload in a loop (reload-state.ts). */
   let reloads = initialReload;
+  /** Whether the current frame document has already been handed its Yjs relay MessagePort. */
+  let roomPortSent = false;
+  let roomPortByNav = false;
 
-  const post = (m: ToPage) => {
-    // A frame whose page hasn't come yet (its first, empty document is this origin's): the page says hello when it comes.
+  const post = (m: ToPage, transfer?: Transferable[]): boolean => {
+    // Prefer ergaFrames.send so messages never fire into about:blank or the public parent-fetch loader before the
+    // real document page has spoken (which would drain SocketRoom.earlyBinary into a discarded MessagePort).
+    if (window.ergaFrames) return window.ergaFrames.send(m, transfer);
     const frame = c.frame();
     try {
       void frame.contentWindow?.location.href;
-      return;
+      return false;
     } catch {
-      /* the page's own origin: it's there */
+      if (!frame.contentWindow) return false;
+      if (transfer?.length) frame.contentWindow.postMessage(m, c.origin, transfer);
+      else frame.contentWindow.postMessage(m, c.origin);
+      return true;
     }
-    frame.contentWindow?.postMessage(m, c.origin);
   };
 
   /** Tells the page what it was told last: edit or standby (with what it needs), or view. */
   function say(): void {
     const told = c.told();
     if (told.mode == "view") {
+      roomPortSent = false;
+      roomPortByNav = false;
       post({ type: "erga-mode", mode: "view" } satisfies EditMode);
       return;
     }
     // (Standby is for the editor's page: another page that the viewer shows has no editor to wait.)
     if (told.mode == "standby" && !c.here()) return;
     const { __ergaTimescale: timescale, __ergaCheck: check } = globalThis as { __ergaTimescale?: number; __ergaCheck?: boolean };
-    post({
-      type: "erga-mode",
-      mode: told.mode,
-      ...c.edit(told.key),
-      notes,
-      corners,
-      ...(timescale ? { timescale } : {}),
-      ...(check ? { check } : {}),
-    } satisfies EditMode);
+    const ch = c.onRoomPort && !roomPortSent ? new MessageChannel() : null;
+    const sent = post(
+      {
+        type: "erga-mode",
+        mode: told.mode,
+        ...c.edit(told.key),
+        notes,
+        corners,
+        ...(timescale ? { timescale } : {}),
+        ...(check ? { check } : {}),
+      } satisfies EditMode,
+      ch ? [ch.port2] : undefined
+    );
+    if (ch) {
+      if (sent) {
+        c.onRoomPort!(ch.port1);
+        roomPortSent = true;
+      } else {
+        ch.port1.close();
+        ch.port2.close();
+      }
+    }
     // (An editor that started before the viewer was ready asked in vain: frame.ts.)
-    if (active()) c.onUploadsAsk();
+    if (sent && active()) c.onUploadsAsk();
   }
 
   // The key that follows a link (⌘, or Ctrl), held or let go with the focus out of the page: the page's editor hears
@@ -145,6 +171,8 @@ export function mountPageFrame(c: PageFrameConfig) {
     if (!m) return;
     // A page in the frame (again: it loaded again, or went to another page): the editor in it, if in the editor.
     if (m.type == "erga-hello") {
+      if (!roomPortByNav) roomPortSent = false;
+      roomPortByNav = false;
       c.onLoad();
       // (A frame with the focus: the page that came in it has it, for its editor: client/inline/viewer-frames.ts.)
       if (active()) say();
@@ -159,11 +187,20 @@ export function mountPageFrame(c: PageFrameConfig) {
       c.onSteps(m.on);
       return;
     }
+    if (m.type == "erga-keep-page") {
+      c.onKeepPage?.(m.id, m.path, m.text);
+      return;
+    }
     // The page that came says which of the document's pages it is (before its hello; nav.ts has already updated
     // meta[name="erga-page"]). Sync the editor's current page while editing; out of the editor, rejoin standby if here.
     if (m.type == "erga-nav") {
+      roomPortSent = false;
+      roomPortByNav = false;
       if (c.onNav(m.path)) reloads = stepReload(reloads, { type: "reset" }).state;
-      if (c.told().mode == "standby") say();
+      if (c.told().mode == "standby") {
+        say();
+        roomPortByNav = roomPortSent;
+      }
       return;
     }
     // (Also from an editor that stops, out of the editor: its edits no longer count for the mark.)

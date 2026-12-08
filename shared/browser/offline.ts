@@ -6,11 +6,29 @@
 // still writes after a sign-out. A new writer goes through `keepWrite`. A read of the copy uses `caches.match`, never
 // `caches.open`: that makes the copy again.
 
-import { KEPT_AT, KEPT_DB, OFFLINE_CACHE, ORIGINS_KEY, SIGNED_OUT, WORKER_PATH } from "../offline";
+import {
+  KEPT_AT,
+  keptAddress,
+  KEPT_DB,
+  LOADER_CACHE,
+  OFFLINE_CACHE,
+  ORIGINS_KEY,
+  PAGE_HEADER,
+  PF_HEADER,
+  SIGNED_OUT,
+  WORKER_PATH,
+} from "../offline";
+import { headIn, pageAgain } from "../page-html";
+import { encodePath } from "../../document/model/pages";
 import { type Offline, type OfflineEffect, type OfflineEvent, offlineStep } from "./offline-state";
 
 /** This page's sign-in (keepOffline): the writers of this page wait for it. */
 let signedIn: Promise<void> = Promise.resolve();
+
+/** Marks this origin signed in without registering the legacy offline worker (for parent-fetch pages origins). */
+export async function signInOffline(): Promise<void> {
+  await (signedIn = offlineEvent("sign-in"));
+}
 
 /**
  * Registers the worker, and keeps the files this page loaded and the page itself at `page` (the shell's address;
@@ -30,9 +48,41 @@ export async function keepOffline(page: string | null): Promise<boolean> {
     void sw.ready.then(keep);
     if (document.readyState != "complete") addEventListener("load", keep, { once: true });
   } else {
-    void sw.ready.then((r) => r.active?.postMessage({ type: "erga-keep", urls: loaded(), page }));
+    void sw.ready.then((r) => {
+      const pf = (window as { ergaFrames?: { pfFetched?: { url: string; page: boolean }[] } }).ergaFrames?.pfFetched;
+      r.active?.postMessage({ type: "erga-keep", urls: loaded(), page, ...(pf?.length ? { pf } : {}) });
+    });
   }
   return true;
+}
+
+/**
+ * Updates the app-origin OFFLINE_CACHE snapshot of a parent-fetch HTML page from edited text, reusing the authentic
+ * server-generated Erga head and headers (CSP: sandbox, X-Erga-Frame-CSP) already cached for `/d/<docId>/files/<path>`.
+ */
+export async function keepParentFetchPage(docId: string, path: string, text: string, query = ""): Promise<boolean> {
+  if (typeof caches == "undefined") return false;
+  const url = `${location.origin}/d/${encodeURIComponent(docId)}/files/${encodePath(path)}${query}`;
+  const at = keptAddress(url);
+  let base = await caches.match(at, { cacheName: OFFLINE_CACHE }).catch(() => undefined);
+  if (!base && navigator.onLine) {
+    const r = await fetch(url, {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { [PF_HEADER]: "1", [PAGE_HEADER]: "1" },
+    }).catch(() => null);
+    if (r?.ok) base = r;
+  }
+  if (!base) return false;
+  const head = headIn(await base.text());
+  if (head == null) return false;
+  const page = pageAgain(head, text);
+  if (page == null) return false;
+  const headers = new Headers(base.headers);
+  headers.delete("content-length");
+  headers.set(KEPT_AT, String(Date.now()));
+  const write = async () => (await caches.open(OFFLINE_CACHE)).put(at, new Response(page, { status: 200, headers }));
+  return keepWrite(write, () => caches.delete(OFFLINE_CACHE)).catch(() => false);
 }
 
 /** Caches this frame's loaded subresources directly from the window into OFFLINE_CACHE (respecting sign-out via keepWrite). */
@@ -119,6 +169,7 @@ const EFFECTS: Partial<Record<OfflineEffect, () => Promise<unknown>>> = {
     return Promise.all([
       deleteKept(),
       typeof caches == "undefined" ? null : caches.delete(OFFLINE_CACHE).catch(() => false),
+      typeof caches == "undefined" ? null : caches.delete(LOADER_CACHE).catch(() => false),
       navigator.serviceWorker
         ?.getRegistrations()
         .then((rs) =>

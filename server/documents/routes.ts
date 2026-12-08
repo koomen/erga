@@ -50,7 +50,7 @@ import { HOME_OWNER, HOME_SLUG } from "../../document/model/names.ts";
 import { NO_WAIT } from "../../document/api/waits.ts";
 import { handOff } from "../identity/index.ts";
 import { newDoc, scratchDoc } from "./make.ts";
-import { isSharedPagesHost, pagesHost, pagesOrigin, pagesRoutes } from "./pages-origin.ts";
+import { isSharedPagesHost, pagesHost, pagesOrigin, pagesRoutes, serveParentFetchFile } from "./pages-origin.ts";
 import { editKey, type KeyPerson, keyWho, readEditKey } from "./edit-key.ts";
 import { locating, viewAddress, viewPublic } from "./view.ts";
 import { documentsPage, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
@@ -91,7 +91,7 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
   const nothing = () => page("Not found", 'There\'s no document here. <a href="/">Back to the start</a>.', 404);
   if (!first || (first != "d" && !OWNER.test(first))) return notFound();
   // A document's page: its row is asked for while the session is found (view.ts, locating).
-  const viewing = !/^\/(api|doc)(\/|$)/.test(rest ?? "");
+  const viewing = !(/^\/(api|doc)(\/|$)/.test(rest ?? "") || (first == "d" && /^\/files(\/|$)/.test(rest ?? "")));
   const located = viewing ? locating(platform, url, first, second) : null;
   const session = yield* call(() => platform.sessionOf(request));
 
@@ -178,6 +178,12 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
       return plainJson({ ok: false, error: NO_WAIT }, 404, { "Cache-Control": "no-store" });
     return fromWeb(yield* call(() => platform.docs.fetch(route, forwardedAs(request, url, rest, null, null))));
   }
+  // Parent-fetch & in-process render document files endpoint (GET|HEAD /d/<id>/files/<path>): runs on the app origin
+  // with first-party session auth (or public doc access).
+  if (first == "d" && /^\/files(\/|$)/.test(rest ?? "")) {
+    const relPath = (rest ?? "").slice("/files".length) || "/";
+    return fromWeb(yield* call(() => serveParentFetchFile(request, url, route.id, relPath, session, platform)));
+  }
   if (!session) return text("Sign in first", 401);
   const own = routeFor(ROUTES, request.method, `/d/${route.id}${rest}`);
   if (own) return yield* own.route.run({ request, url, platform, session, id: route.id });
@@ -220,16 +226,17 @@ const listDocuments = (view: ListView) =>
     const session = yield* call(() => platform.sessionOf(request));
     if (!session) return signInFirst(url.pathname);
     if (session.onlyDoc != null) return page("One document only", "This token is for one document: it can't list others.", 403);
-    const [docs, hours, asks] = yield* call(() =>
+    const [docs, hours, asks, parentFetch] = yield* call(() =>
       Promise.all([
         platform.docs.list(session.login, { view }),
         platform.directory.config.get("delete_docs_after_hours"),
         view == "documents" ? platform.directory.requests.waiting(session.login) : [],
+        platform.directory.config.get("parent_fetch_frames"),
       ])
     );
     // The browser keeps the list for Back, for this person only: it shows at once, and follows what changed since (its
     // rows are live: server/news/). Any other visit asks the server again.
-    return html(documentsPage(session, docs, Date.now(), hours, view, asks, handOff(platform, url)?.warm), 200, {
+    return html(documentsPage(session, docs, Date.now(), hours, view, asks, parentFetch ? undefined : handOff(platform, url)?.warm), 200, {
       "Cache-Control": "private, no-cache",
       Vary: "Cookie",
     });
@@ -327,6 +334,20 @@ export const ROUTES: readonly RouteRow<(a: Asked) => HttpRoute>[] = [
     action: "The edit key the page's editor opens its socket with, on the pages origin (editor)",
     domain: "document",
     exempt: `${SECRET}: a key that opens the document as the person, which only their own viewer holds`,
+  },
+  {
+    method: "GET",
+    path: "/d/<id>/files/<path>",
+    run: (a) =>
+      Effect.map(
+        call(() =>
+          serveParentFetchFile(a.request, a.url, a.id, a.url.pathname.slice(`/d/${a.id}/files`.length) || "/", a.session, a.platform)
+        ),
+        fromWeb
+      ),
+    action: "Read a document's file for a parent-fetch frame (viewer)",
+    domain: "document",
+    tool: "read",
   },
 ];
 

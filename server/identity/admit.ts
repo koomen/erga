@@ -185,12 +185,10 @@ const NOT_A_PAGES = [CALLER, "authorization", "cookie", "cf-connecting-ip", "x-f
 export function viewRequest(
   url: string,
   init: { method: string; headers: Headers; body?: Blob | string | null },
-  as: { login: string; doc: string } | null,
-  cookie?: string
+  as: { login: string; doc: string } | null
 ): Request {
   const headers = new Headers(init.headers);
   for (const h of NOT_A_PAGES) headers.delete(h);
-  if (cookie) headers.set("cookie", cookie);
   const request = new Request(url, { method: init.method, headers, body: init.body, redirect: "manual" });
   if (as) views.set(request, as);
   return request;

@@ -94,6 +94,9 @@ export type FromPage =
   | { type: "erga-quick-search" }
   | { type: "erga-commenting" }
   | { type: "erga-comment-box"; raw: Record<string, unknown> }
+  | { type: "erga-comment-op"; id: number; op: "list" }
+  | { type: "erga-comment-op"; id: number; op: "resolve" | "reopen"; thread: string }
+  | { type: "erga-keep-page"; id: number; path: string; text: string }
   | { type: "erga-llm"; id: number; op: "status" | "ask" | "sign-in"; raw: Record<string, unknown> }
   | { type: "erga-lived"; id: number; result: unknown }
   | { type: "erga-files-done"; id: number; result: "skip" | "restyled" | "reload" }
@@ -136,7 +139,10 @@ export type ToPage =
   | { type: "erga-comment-cancel"; card: string }
   | { type: "erga-comment-turn"; card: string; thread: string }
   | { type: "erga-comment-answered"; card: string; thread: string }
-  | { type: "erga-comment-failed"; card: string; error: string };
+  | { type: "erga-comment-failed"; card: string; error: string }
+  | { type: "erga-comment-op-answer"; id: number; ok: true; result: unknown }
+  | { type: "erga-comment-op-answer"; id: number; ok: false; error: string }
+  | { type: "erga-keep-page-done"; id: number; ok: boolean };
 
 // ------------------------------------------------------------------ plain-TS decoders for untrusted FromPage frames
 
@@ -384,6 +390,18 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       return { type: "erga-commenting" };
     case "erga-comment-box":
       return { type: "erga-comment-box", raw };
+    case "erga-comment-op": {
+      if (!num(raw.id)) return null;
+      if (raw.op === "list") return { type: "erga-comment-op", id: raw.id, op: "list" };
+      if ((raw.op === "resolve" || raw.op === "reopen") && typeof raw.thread == "string" && raw.thread && raw.thread.length <= 100)
+        return { type: "erga-comment-op", id: raw.id, op: raw.op, thread: raw.thread };
+      return null;
+    }
+    case "erga-keep-page": {
+      if (!num(raw.id) || typeof raw.text != "string" || raw.text.length > 2_000_000) return null;
+      const path = validNavPath(raw.path);
+      return path ? { type: "erga-keep-page", id: raw.id, path, text: raw.text } : null;
+    }
     case "erga-llm":
       if (num(raw.id) && (raw.op === "status" || raw.op === "ask" || raw.op === "sign-in"))
         return { type: "erga-llm", id: raw.id, op: raw.op, raw };

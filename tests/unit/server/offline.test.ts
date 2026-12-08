@@ -125,13 +125,8 @@ function runWorker(
   opts: { crossSite?: boolean; onLine?: boolean; cached?: Record<string, Response> } = {}
 ) {
   const listeners = new Map<string, ((e: any) => void)[]>();
-  const saved = {
-    self: globalThis.self,
-    location: globalThis.location,
-    fetch: globalThis.fetch,
-    caches: (globalThis as any).caches,
-    navigator: globalThis.navigator,
-  };
+  const keys = ["self", "location", "fetch", "caches", "navigator"] as const;
+  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   const swSelf = {
     addEventListener(type: string, fn: (e: any) => void) {
       (listeners.get(type) ?? (listeners.set(type, []), listeners.get(type)!)).push(fn);
@@ -191,7 +186,11 @@ function runWorker(
     await Promise.all(waited);
   };
   const restore = () => {
-    for (const [k, v] of Object.entries(saved)) Object.defineProperty(globalThis, k, { value: v, configurable: true });
+    for (const k of keys) {
+      const desc = saved[k];
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete (globalThis as Record<string, unknown>)[k];
+    }
   };
   return {
     dispatchFetch,

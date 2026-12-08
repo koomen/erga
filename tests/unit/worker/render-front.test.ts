@@ -134,26 +134,41 @@ for (const [browser, allow, content] of [
     expect(view.text).toContain("Shown as its user sees it, in Erga's viewer.");
     expect(view.text).toContain("No script errors.");
     expect(view.result.some((c) => c.type == "image")).toBe(true);
-    // The viewer's page was Ada's; the document's page and its stylesheet came by the pass/cookie, as nobody's.
+    // The viewer's page and the frame's files both went to the app origin as Ada (no pass or cookie jar on the pages origin).
     const id = pages.slice(8, 16);
-    const frameIndex = asked.find((a) => a.at.startsWith(`GET ${pages.slice(8)}/ada/`) && a.at.endsWith("/index.html"));
-    const frameCss = asked.find((a) => a.at.startsWith(`GET ${pages.slice(8)}/ada/`) && a.at.endsWith("/style.css"));
     expect(asked).toContainEqual({ at: `GET erga.example/d/${id}`, who: "ada" });
-    expect(frameIndex).toEqual({ at: expect.stringMatching(/\/ada\/[^/]+\/index\.html$/), who: null });
-    expect(frameCss).toEqual({ at: expect.stringMatching(/\/ada\/[^/]+\/style\.css$/), who: null });
+    expect(asked).toContainEqual({ at: `GET erga.example/d/${id}/files/index.html`, who: "ada" });
+    expect(asked).toContainEqual({ at: `GET erga.example/d/${id}/files/style.css`, who: "ada" });
+    expect(asked.filter((a) => a.at.startsWith(`GET ${pages.slice(8)}/ada/`))).toEqual([]);
     // Each said what a browser says of it: the window's page, the frame's page, the frame's CSS, the viewer's own request.
     expect(await evaluate(`fetch("/d/${id}/api/doc").then((r) => r.status)`, true)).toBe(200);
     expect(said[`GET erga.example/d/${id}`]).toBe("document, none");
-    expect(said[frameIndex!.at]).toBe("iframe, cross-site");
-    expect(said[frameCss!.at]).toBe("null, same-origin");
+    expect(said[`GET erga.example/d/${id}/files/index.html`]).toBe("empty, same-origin");
+    expect(said[`GET erga.example/d/${id}/files/style.css`]).toBe("empty, same-origin");
     expect(said[`GET erga.example/d/${id}/api/doc`]).toBe("null, same-origin");
     // The page itself: on the document's own origin, a secure one, with the stylesheet's colour.
     expect(
       await evaluate(
-        `({ h1: document.querySelector("h1").textContent, color: getComputedStyle(document.querySelector("h1")).color, at: location.origin, secure: isSecureContext })`
+        `({ h1: document.querySelector("h1").textContent, color: getComputedStyle(document.querySelector("h1")).color, at: location.origin, secure: isSecureContext, cookie: document.cookie })`
       )
-    ).toEqual({ h1: "Notes behind the gate", color: "rgb(1, 2, 3)", at: pages, secure: true });
+    ).toEqual({ h1: "Notes behind the gate", color: "rgb(1, 2, 3)", at: pages, secure: true, cookie: "" });
   }, 30_000);
+
+test("view_page and eval_in_page work when parent_fetch_frames is enabled, with zero frame pass or service worker", async () => {
+  const { s, tool, evaluate, id, pages, asked } = await front([], SITES[0]);
+  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", true);
+  asked.length = 0;
+  const view = await tool("view_page", { document: id, at_ms: 0 });
+  expect(view.ok, view.text).toBe(true);
+  expect(view.text).toContain("No script errors.");
+  expect(asked).toContainEqual({ at: `GET erga.example/d/${id}/files/index.html`, who: "ada" });
+  expect(asked).toContainEqual({ at: `GET erga.example/d/${id}/files/style.css`, who: "ada" });
+  expect(
+    await evaluate(
+      `({ h1: document.querySelector("h1").textContent, color: getComputedStyle(document.querySelector("h1")).color, at: location.origin })`
+    )
+  ).toEqual({ h1: "Notes behind the gate", color: "rgb(1, 2, 3)", at: pages });
+}, 30_000);
 
 for (const content of SITES)
   test(`who asks, the documents under ${content}: the viewer's own page is the person, on this document, with no admin power; the document's page is nobody`, async () => {

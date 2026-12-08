@@ -148,7 +148,7 @@ const vite = Bun.spawn(
 );
 
 // The address, once it answers: printed, and in .dev-url for as long as this runs.
-const url = `http://localhost:${port}`;
+const url = `http://${process.env.ERGA_PAGES_HOST == "localhost" ? "127.0.0.1" : "localhost"}:${port}`;
 (async () => {
   while (vite.exitCode == null) {
     if (

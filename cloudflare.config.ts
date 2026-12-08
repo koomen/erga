@@ -116,6 +116,8 @@ export default defineConfig(({ mode }) => ({
             ),
             // A gate in front, to see its pages locally: the key it sends (server/identity/mode.ts). Empty: the gate runs in the Worker.
             GATE_KEY: local(process.env.ERGA_GATE_KEY ?? ""),
+            // Local cross-site pages host override (e.g. ERGA_PAGES_HOST=localhost so http://127.0.0.1 frames http://localhost in Safari/WebKit).
+            PAGES_HOST: local(process.env.ERGA_PAGES_HOST ?? ""),
             // The dev server's address, where its stand-in for GitHub and its own headless Chrome answer.
             ERGA_DEV_ORIGIN: local(process.env.ERGA_DEV_ORIGIN ?? ""),
             // The agent's key: a real one in .dev.vars, else the environment's, so a

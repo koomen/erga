@@ -196,6 +196,23 @@ export function mountCommentBox(doc: string, page: () => string, on: () => boole
       send({ type: "asked", ask: null, focus: false });
       return;
     }
+    // Narrow comments shell bridge: lets the frame list, resolve, and reopen threads on this document's current page
+    // using the shell's session, with no edit key in the frame (add/reply/edit stay strictly in this shadow-DOM box).
+    if (m.type == "erga-comment-op") {
+      if (!on()) {
+        tell({ type: "erga-comment-op-answer", id: m.id, ok: false, error: "Comments are not open." });
+        return;
+      }
+      const req =
+        m.op == "list"
+          ? runTool("comments", { document: doc, page: page() })
+          : runTool("comment", { document: doc, action: m.op, thread: m.thread });
+      void req.then(
+        (result) => tell({ type: "erga-comment-op-answer", id: m.id, ok: true, result }),
+        (err: Error) => tell({ type: "erga-comment-op-answer", id: m.id, ok: false, error: err.message })
+      );
+      return;
+    }
     if (m.type != "erga-comment-box") return;
     const a = on() ? askOf(m.raw) : { ask: null, place: null, dark: false, focus: false };
     if (!a) return;

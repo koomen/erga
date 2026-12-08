@@ -16,8 +16,102 @@ export type Commenter = { user: string; name: string; color: string; avatar?: st
 export function mountComment(base: string, me: Commenter): void {
   const tab = Math.random().toString(36).slice(2);
   const page = () => document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content || "index.html";
+  const parentFetch = document.querySelector<HTMLMetaElement>('meta[name="erga-parent-fetch"]')?.content == "1";
   // The box a comment is typed in, over the page (client/common/comment-box.ts): it sends with the person's session.
   mountCommentBox(base.replace(/^\/d\//, ""), page);
+  let out = false;
+  if (parentFetch) {
+    // Parent-fetch relay mode: zero edit keys. The viewer opens one read-only shell relay WebSocket on the app origin
+    // and transfers a MessagePort to the frame for read-only Yjs sync (anchor resolution) and live comment events.
+    let room: import("../shell/shell-room").ShellRoom | null = null;
+    let pendingPort: MessagePort | null = null;
+    let roomPortSent = false;
+    let roomPortByNav = false;
+    const attach = (port: MessagePort) => {
+      if (room) room.attachRoomPort(port);
+      else {
+        pendingPort?.close();
+        pendingPort = port;
+      }
+    };
+    void import("../shell/shell-room").then(({ ShellRoom }) => {
+      if (out) return;
+      const r = new ShellRoom({
+        url: () =>
+          `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${base}/api/room?events=1&shell=1&relay=1&comments=1`)}`,
+        relay: true,
+        onEvent: () => {},
+        onPresence: () => {},
+        onStatus: () => {},
+      });
+      room = r;
+      if (pendingPort) {
+        const p = pendingPort;
+        pendingPort = null;
+        r.attachRoomPort(p);
+      }
+    });
+    const say = () => {
+      if (out) return;
+      let transfer: Transferable[] | undefined;
+      let ch: MessageChannel | null = null;
+      if (!roomPortSent) {
+        ch = new MessageChannel();
+        transfer = [ch.port2];
+      }
+      const sent = ergaFrames.send(
+        {
+          type: "erga-mode",
+          mode: "edit",
+          comment: true,
+          relay: true,
+          doc: location.origin + base,
+          key: "",
+          me: { ...me, kind: "person" },
+          path: page(),
+          tab,
+          notes: 0,
+          corners: [0, 0],
+        },
+        transfer
+      );
+      if (ch) {
+        if (sent) {
+          attach(ch.port1);
+          roomPortSent = true;
+        } else {
+          ch.port1.close();
+          ch.port2.close();
+        }
+      }
+    };
+    live((l) =>
+      l.signedOut(() => {
+        out = true;
+        room?.signedOut();
+        pendingPort?.close();
+        pendingPort = null;
+        ergaFrames.send({ type: "erga-out" });
+      })
+    );
+    addEventListener("message", (e) => {
+      if (!ergaFrames.from(e)) return;
+      const m = decodeFromPage(e.data);
+      if (m?.type == "erga-nav") {
+        roomPortSent = false;
+        roomPortByNav = false;
+        document.body.classList.remove("erga-commenting");
+        say();
+        roomPortByNav = roomPortSent;
+      } else if (m?.type == "erga-hello") {
+        if (!roomPortByNav) roomPortSent = false;
+        roomPortByNav = false;
+        say();
+      } else if (m?.type == "erga-commenting") document.body.classList.add("erga-commenting");
+    });
+    say();
+    return;
+  }
   let key = "";
   const say = () => {
     if (!key) return;
@@ -35,7 +129,6 @@ export function mountComment(base: string, me: Commenter): void {
     });
   };
   // Signed out (client/live/live.ts): no more keys are asked for, and the page's socket tries no more.
-  let out = false;
   live((l) =>
     l.signedOut(() => {
       out = true;

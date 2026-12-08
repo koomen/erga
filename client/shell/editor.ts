@@ -8,7 +8,26 @@ import { live } from "../live/client";
 import { initial, step, type EditorEvent, type Held } from "./editor-state";
 import { BASE, type Shell } from "./shell";
 
-export function mountEditor(shell: Shell, editing: boolean, full: boolean) {
+export function mountEditor(shell: Shell, editing: boolean, full: boolean, relay = false) {
+  if (relay) {
+    // Parent-fetch relay mode: no edit key is fetched or stored. The shell relays Yjs sync over a MessagePort.
+    let state = initial(editing, full, null);
+    function sendRelay(e: EditorEvent) {
+      if (e.type == "editing") state = { ...state, editing: e.on };
+      else if (e.type == "full") state = { ...state, full: e.on };
+      const nextTold = state.editing && !state.full ? ({ mode: "edit", key: "" } as const) : ({ mode: "standby", key: "" } as const);
+      if (nextTold.mode != state.told.mode) {
+        state = { ...state, told: nextTold };
+        shell.page.say();
+      }
+    }
+    return {
+      get state() {
+        return state;
+      },
+      send: sendRelay,
+    };
+  }
   const KEY = `erga:edit-key:${BASE}${shell.as}`;
   let state = initial(
     editing,

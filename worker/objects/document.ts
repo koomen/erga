@@ -317,6 +317,7 @@ export class DocumentObject extends DurableObject<Env> {
     request = allowed;
     const watch = url.searchParams.get("watch") == "view";
     const shell = !watch && url.searchParams.get("shell") == "1";
+    const relay = shell && url.searchParams.get("relay") == "1";
     const opened = watch ? null : await run(this.document.admit(request));
     if (!watch && !opened) return new Response("No such document", { status: 404 });
     const via = viaOf(request.headers.get(DOC_HEADERS.via));
@@ -324,7 +325,7 @@ export class DocumentObject extends DurableObject<Env> {
     const tab: Tab = {
       id: crypto.randomUUID(),
       readOnly: request.headers.get(DOC_HEADERS.access) != "edit",
-      epoch: shell ? null : url.searchParams.get("epoch") || null,
+      epoch: shell && !relay ? null : url.searchParams.get("epoch") || null,
       person: personOf(request.headers),
       ...(via ? { via } : {}),
       ...(grant ? { grant } : {}),
@@ -334,8 +335,10 @@ export class DocumentObject extends DurableObject<Env> {
       // A viewer's page (?watch=view, client/viewer/live.ts): it hears what it shows change, never joins the room,
       // and opens no closed document (Participants.watch).
       ...(watch ? { watch: true } : {}),
-      // The editor's shell (?shell=1, client/shell/shell-room.ts): hears hello, events and JSON presence only, never joins Yjs sync.
+      // The editor's shell (?shell=1, client/shell/shell-room.ts): hears hello, events and JSON presence only, never joins Yjs sync
+      // unless ?relay=1 (parent_fetch_frames: carries Yjs sync and awareness over the shell's socket).
       ...(shell ? { shell: true } : {}),
+      ...(relay ? { relay: true } : {}),
       ...(url.searchParams.get("comments") == "1" ? { comments: true } : {}),
     };
     const [client, server] = Object.values(new WebSocketPair());

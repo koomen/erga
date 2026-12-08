@@ -5,5 +5,8 @@
 import { clearOffline } from "../../shared/browser/offline";
 
 export default function offlineClear(): void {
+  try {
+    navigator.serviceWorker?.controller?.postMessage({ type: "erga-pf-clear" });
+  } catch {}
   void clearOffline().then(() => parent.postMessage({ type: "erga-cleared" }, "*"));
 }

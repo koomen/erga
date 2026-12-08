@@ -20,6 +20,8 @@ export type EditMode =
       mode: "edit" | "standby";
       doc: string;
       key: string;
+      /** Parent-fetch relay: Yjs sync and awareness travel over the transferred MessagePort instead of a keyed WebSocket. */
+      relay?: true;
       me: Author;
       path: string;
       tab: string;

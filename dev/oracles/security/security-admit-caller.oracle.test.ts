@@ -527,8 +527,8 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
         // Extra targeted edge assertions to eliminate mutation gaps in admit.ts
         let extraChecksOk = true;
         if (plan.actor === "viewNullWithForgedHeaders") {
-          const withCook = viewRequest(f.url, { method: "GET", headers: new Headers({ cookie: "bad=1" }) }, null, "good=1");
-          if (withCook.headers.get("cookie") !== "good=1") extraChecksOk = false;
+          const strippedCook = viewRequest(f.url, { method: "GET", headers: new Headers({ cookie: "bad=1" }) }, null);
+          if (strippedCook.headers.has("cookie")) extraChecksOk = false;
           const rootMark = viewRequest(
             "https://erga.example.com/",
             { method: "GET", headers: new Headers() },

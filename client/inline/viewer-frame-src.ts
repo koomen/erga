@@ -6,13 +6,14 @@
 
 export default function viewerFrameSrc(editing: boolean): void {
   const pass = document.querySelector<HTMLMetaElement>('meta[name="erga-pass"]'),
+    pf = !!document.querySelector('meta[name="erga-parent-fetch"]'),
     offline = document.querySelector<HTMLMetaElement>('meta[name="erga-offline"]'),
     token = pass?.content ?? "",
     how = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type,
     query = [
       ...(token ? ["erga-pass=" + encodeURIComponent(token)] : []),
       ...(editing ? ["erga-edit"] : []),
-      ...(offline ? ["erga-offline"] : []),
+      ...(offline && !pf ? ["erga-offline"] : []),
       ...(how == "reload" || how == "back_forward" ? ["erga-keep=tab"] : []),
     ];
   pass?.remove();

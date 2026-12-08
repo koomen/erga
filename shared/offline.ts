@@ -3,6 +3,8 @@
 
 /** The browser's copy (Cache Storage) of what the editor's pages loaded. */
 export const OFFLINE_CACHE = "erga-offline-v1";
+/** The pages origin's public loader cache (one credential-free HTML page for offline reloads). */
+export const LOADER_CACHE = "erga-pf-loader-v1";
 /** The worker's one address, on each origin. */
 export const WORKER_PATH = "/erga-sw.js";
 /** The page on a pages origin that deletes its offline copies, for sign-out (client/inline/offline-clear.ts). */
@@ -16,6 +18,8 @@ export const ORIGINS_KEY = "erga:offline-origins";
 
 /** The header that asks a pages origin for a file as a page (with Erga's head), as a frame gets it: the editor's own fetch. */
 export const PAGE_HEADER = "x-erga-page";
+/** The header on app-origin `/d/<id>/files/*` parent-fetch requests (distinct from direct raw fetches). */
+export const PF_HEADER = "x-erga-parent-fetch";
 /** The header that says when an answer went into the copy (ms): the worker forgets the old ones. */
 export const KEPT_AT = "x-erga-kept";
 
@@ -43,4 +47,18 @@ export function pencilAddress(kept: string): string {
   if (!had) u.searchParams.set("edit", "");
   u.searchParams.set("erga-page", "");
   return u.href;
+}
+
+/** Whether a document-relative file path contains traversal segments, backslashes, or control characters (raw or percent-decoded). */
+export function badRel(rel: string): boolean {
+  if (!rel) return false;
+  if (/[\\\x00-\x1f\x7f]/.test(rel)) return true;
+  const check = (s: string) => s.split("/").some((seg) => seg == ".." || seg == ".");
+  if (check(rel)) return true;
+  try {
+    const dec = decodeURIComponent(rel);
+    return /[\\\x00-\x1f\x7f]/.test(dec) || check(dec);
+  } catch {
+    return true;
+  }
 }

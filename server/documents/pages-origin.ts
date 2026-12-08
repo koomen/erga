@@ -18,16 +18,16 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { call, ctx, fromWeb } from "../http.ts";
 import { signed } from "../signed.ts";
-import { ID, OWNER } from "../directory/index.ts";
-import { HOME_OWNER } from "../../document/model/names.ts";
+import { ID, OWNER, roleMay } from "../directory/index.ts";
+import { addressOf, HOME_OWNER } from "../../document/model/names.ts";
 import { base64url, fromBase64url, sha256 } from "../../shared/bytes.ts";
 import { esc } from "../../shared/html.ts";
 import { handOff } from "../identity/index.ts";
-import type { Platform } from "../platform.ts";
+import { type Platform, type Session, whoOf } from "../platform.ts";
 import { forwarded } from "./routes.ts";
 import { sourceDigest } from "../../shared/page-html.ts";
-import { readerPage, readerVersion } from "../pages/index.ts";
-import { PAGE_HEADER } from "../../shared/offline.ts";
+import { OWN_ACCOUNT, readerPage, readerVersion } from "../pages/index.ts";
+import { badRel, PAGE_HEADER } from "../../shared/offline.ts";
 
 const PAGES_LABEL = /^([a-z0-9]{8})-([a-z0-9-]{1,39})$/;
 
@@ -95,7 +95,7 @@ export const workerFor = (url: URL, shell: string, platform: Platform) => worker
 /** The origin a document's page runs on. */
 export function pagesOrigin(owner: string, id: string, url: URL, platform: Platform): string {
   const shared = platform.pagesShared?.(url);
-  if (shared) return `https://${shared}`;
+  if (shared) return shared == "localhost" ? `${url.protocol}//localhost${url.port ? `:${url.port}` : ""}` : `https://${shared}`;
   const domain = platform.pagesDomain(url);
   return domain == "localhost"
     ? `${url.protocol}//${id}-${owner.toLowerCase()}.localhost${url.port ? `:${url.port}` : ""}`
@@ -557,6 +557,179 @@ async function pageFile(
       src: sourceDigest(text),
       editor: !!claims.edit,
       worker: workerFor(url, shell, platform),
+    }),
+    { status: 200, headers }
+  );
+}
+
+const PF_VARY = "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie";
+
+/**
+ * App-origin file endpoint for parent-fetch frames and in-process rendering (`GET|HEAD /d/<id>/files/<rel>`):
+ * authenticates with the viewer's first-party session (or public document access), checks access in the directory and
+ * document host, wraps navigated HTML pages with `readerPage`, and serves all other files (CSS, JS, images, PDFs,
+ * Range requests) directly.
+ *
+ * Defense in depth on the app origin: requires `X-Erga-Parent-Fetch: 1` (never sent by top-level navigations or tags),
+ * refuses non-same-origin `Sec-Fetch-Site` and navigation `Sec-Fetch-Dest`, sets `CSP: sandbox` and `Vary` on the HTTP
+ * response itself, and carries the frame's CSP (`frame-ancestors <shell>`) in `X-Erga-Frame-CSP`.
+ */
+export async function serveParentFetchFile(
+  request: Request,
+  url: URL,
+  id: string,
+  relPath: string,
+  session: Session | null,
+  platform: Platform
+): Promise<Response> {
+  const plain = (body: string, status: number) =>
+    new Response(body, {
+      status,
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "private, no-store",
+        "Content-Security-Policy": "sandbox",
+        "X-Content-Type-Options": "nosniff",
+        Vary: PF_VARY,
+        [OWN_ACCOUNT]: "1",
+      },
+    });
+  if (request.method != "GET" && request.method != "HEAD") return plain("Method not allowed", 405);
+  if (!session?.view && !(await platform.directory.config.get("parent_fetch_frames"))) return plain("Not found", 404);
+  if (request.headers.get("x-erga-parent-fetch") != "1") return plain("Parent fetch header required", 403);
+  const site = request.headers.get("sec-fetch-site");
+  if (site && site != "same-origin") return plain("Same-origin only", 403);
+  const dest = request.headers.get("sec-fetch-dest") ?? "";
+  if (
+    request.headers.get("service-worker")?.trim().toLowerCase() == "script" ||
+    /^(document|iframe|frame|script|worker|serviceworker)$/.test(dest)
+  )
+    return plain("Not for direct navigation", 403);
+  if (!ID.test(id)) return plain("Not found", 404);
+  const relClean = relPath.replace(/^\/+/, "");
+  if (badRel(relClean)) return plain("Forbidden", 403);
+
+  const doc = await platform.directory.get(id);
+  if (!doc) return plain("Not found", 404);
+  let canEdit = false;
+  let canComment = false;
+  let publicShares: number | undefined;
+  if (session) {
+    const role = await platform.directory.access(whoOf(session), doc);
+    if (!role) return plain("Not allowed", 403);
+    canEdit = !session.agent && roleMay(role, "edit");
+    canComment = !canEdit && !session.agent && roleMay(role, "comment");
+  } else {
+    if (doc.owner != HOME_OWNER && !(await platform.directory.isPublic(doc.id))) return plain("Sign in first", 401);
+    const v = await platform.docs.view(doc.id, null, { page: "", anyone: true });
+    if (!v) return plain("Not found", 404);
+    publicShares = v.shares ?? 0;
+  }
+
+  const shell = url.origin;
+  const address = addressOf(doc);
+  const prefix = `${address}/`;
+  const isPage = request.method == "GET" && request.headers.get(PAGE_HEADER) == "1";
+  const ownOrigin = !session?.view && !platform.pagesShared?.(url);
+  const ours = `.${readerVersion()}${canEdit || canComment ? "w" : ""}${session?.view ? "v" : ownOrigin ? "pfo" : "pf"}`;
+  const asked = new Headers(request.headers);
+  asked.delete("cookie");
+  asked.delete("x-erga-parent-fetch");
+  asked.delete("x-erga-page");
+  asked.delete("x-erga-ver");
+  const inm = asked.get("if-none-match");
+  if (isPage && inm) {
+    const theirs = inm
+      .split(",")
+      .map((t) => t.trim().replace(/^W\//, ""))
+      .filter((t) => t.endsWith(`${ours}"`))
+      .map((t) => t.slice(0, -ours.length - 1) + '"');
+    if (theirs.length) asked.set("if-none-match", theirs.join(", "));
+    else asked.delete("if-none-match");
+  }
+  const rel = `/${relClean}`;
+  const cleanUrl = new URL(url);
+  cleanUrl.search = "";
+  const at = { id: doc.id, owner: doc.owner.toLowerCase() };
+  const inner = forwarded(
+    new Request(cleanUrl, { method: request.method, headers: asked }),
+    cleanUrl,
+    `/doc${rel}`,
+    session,
+    session ? undefined : "files"
+  );
+  if (publicShares != null) inner.headers.set("x-erga-shares", String(publicShares));
+  const answer = await platform.docs.fetch(at, inner);
+  if (answer.status == 403) {
+    await answer.body?.cancel();
+    return plain("Not allowed", 403);
+  }
+  // Translate DO relative page redirects (e.g. "blog" -> "blog/index.html") into a header so browser fetch() doesn't
+  // turn them into opaque redirects; the service worker builds the real 302 Response on the pages origin.
+  if (answer.status == 302) {
+    const location = answer.headers.get("location") ?? "";
+    await answer.body?.cancel();
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "X-Erga-Redirect": location,
+        "Cache-Control": "private, no-store",
+        "Content-Security-Policy": "sandbox",
+        "X-Content-Type-Options": "nosniff",
+        Vary: PF_VARY,
+        [OWN_ACCOUNT]: "1",
+      },
+    });
+  }
+  if (isPage && answer.status == 404) {
+    await answer.body?.cancel();
+    const res = missingPage(shell, prefix);
+    const headers = new Headers(res.headers);
+    headers.set("Content-Security-Policy", "sandbox");
+    headers.set("X-Erga-Frame-CSP", `frame-ancestors ${shell}`);
+    headers.set("Vary", PF_VARY);
+    headers.set(OWN_ACCOUNT, "1");
+    return new Response(res.body, { status: 404, headers });
+  }
+
+  const type = answer.headers.get("content-type") ?? "";
+  const found = answer.status == 200 || answer.status == 304;
+  const isHtmlPage = isPage && found && /^text\/html\b/i.test(type);
+  if (!isHtmlPage) {
+    const headers = new Headers(answer.headers);
+    headers.set("Cache-Control", answer.status == 404 ? "private, no-store" : "private, no-cache");
+    headers.set("Content-Security-Policy", "sandbox");
+    headers.set("X-Erga-Frame-CSP", `frame-ancestors ${shell}`);
+    headers.set("Referrer-Policy", "no-referrer");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Vary", PF_VARY);
+    headers.set(OWN_ACCOUNT, "1");
+    if (/^application\/pdf\b/i.test(type)) headers.set("Content-Disposition", "inline");
+    return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
+  }
+
+  const etag = answer.headers.get("etag");
+  const headers = new Headers(answer.headers);
+  for (const h of ["content-length", "content-range", "accept-ranges"]) headers.delete(h);
+  if (etag) headers.set("ETag", etag.replace(/"$/, `${ours}"`));
+  headers.set("Cache-Control", "private, no-cache");
+  headers.set("Content-Security-Policy", "sandbox");
+  headers.set("X-Erga-Frame-CSP", `frame-ancestors ${shell}`);
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Vary", PF_VARY);
+  headers.set(OWN_ACCOUNT, "1");
+  if (answer.status == 304) return new Response(null, { status: 304, headers });
+  const text = await answer.text();
+  return new Response(
+    readerPage(text, {
+      shell,
+      prefix,
+      address: `${shell}${address}`,
+      src: sourceDigest(text),
+      editor: canEdit || canComment,
+      worker: ownOrigin,
+      ...(session?.view ? {} : { parentFetch: true }),
     }),
     { status: 200, headers }
   );

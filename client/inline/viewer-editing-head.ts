@@ -28,18 +28,24 @@ export default function viewerEditingHead(scripts: string[], restoreKey: string)
     const was = window.ergaSocket;
     if (was && was.readyState < 2) return was;
     const base = document.querySelector<HTMLMetaElement>('meta[name="erga-base"]')!.content;
+    const pf = !!document.querySelector('meta[name="erga-parent-fetch"]');
     // The edit key for the page's editor (client/shell/editor.ts takes it over), asked for now too, not after the first
-    // sync: unless this tab holds one that lasts (the editor's RENEW_MS).
+    // sync: unless this tab holds one that lasts (the editor's RENEW_MS) or parent-fetch relay mode is on (no edit key).
     const q = asUser("");
-    let held: { expires?: number } | null = null;
-    try {
-      held = JSON.parse(sessionStorage.getItem("erga:edit-key:" + base.replace(/\/+$/, "") + q) || "null");
-    } catch {}
-    if (!(held && held.expires! - Date.now() > 300_000))
-      window.ergaKey = fetch(base + "/api/key" + q, { method: "POST" }).catch(() => null);
+    if (!pf) {
+      let held: { expires?: number } | null = null;
+      try {
+        held = JSON.parse(sessionStorage.getItem("erga:edit-key:" + base.replace(/\/+$/, "") + q) || "null");
+      } catch {}
+      if (!(held && held.expires! - Date.now() > 300_000))
+        window.ergaKey = fetch(base + "/api/key" + q, { method: "POST" }).catch(() => null);
+    }
     const ws: WebSocket & { early?: (string | ArrayBuffer)[] } = new WebSocket(
-      (location.protocol == "https:" ? "wss://" : "ws://") + location.host + asUser(base + "/api/room?events=1&shell=1")
+      (location.protocol == "https:" ? "wss://" : "ws://") +
+        location.host +
+        asUser(base + "/api/room?events=1&shell=1" + (pf ? "&relay=1&comments=1" : ""))
     );
+    if (pf) ws.binaryType = "arraybuffer";
     const early: (string | ArrayBuffer)[] = (ws.early = []);
     ws.onmessage = (e) => early.push(e.data);
     return (window.ergaSocket = ws);

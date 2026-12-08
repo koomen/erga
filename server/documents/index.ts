@@ -24,6 +24,7 @@ export {
   passSetCookie,
   readPagesBoot,
   readPagesCookie,
+  serveParentFetchFile,
   tabAddress,
   workerHere,
 } from "./pages-origin.ts";

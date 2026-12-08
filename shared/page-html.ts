@@ -21,6 +21,8 @@ export interface ReaderConfig {
   address: string;
   /** Whether the page asks for Erga's service worker on this origin (server/documents/pages-origin.ts, workerFor). */
   worker: boolean;
+  /** Whether frame files are fetched through the viewer shell over a MessagePort (parent_fetch_frames). */
+  parentFetch?: boolean;
   /**
    * For whoever may edit: room sync (at its address, /erga/room.js) with its build and chunks to preload, the text
    * editor's build and chunks (`text`: preloaded on a page that takes typing), the integrity of every script of Erga's the page may load, and Erga's page tools

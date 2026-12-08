@@ -432,14 +432,16 @@ test("viewerFrames settles Erga's own missing/unavailable pages cleanly and leav
     expect(frames[0].style.opacity).toBe("");
   });
 
-  // 2. On a gate handOff server, if the URL answers HTTP (e.g. WebKit unsupported 400), leave frame visible.
+  // 2. On a gate handOff server, silent hop loads wait >= 6000 ms before retrying (so slow /_edge/vouch hops are not
+  // aborted mid-flight), and if the URL answers HTTP (e.g. WebKit unsupported 400), leave frame visible.
   let probeResolved: Promise<Response> | null = null;
   await withViewerFrames(
     PAGES,
-    async ({ frames, alerts, runTimers }) => {
+    async ({ frames, alerts, timers, runTimers }) => {
       window.ergaFrames.boot(`${PAGES}/t/tok/index.html?erga-pass=abc`);
       for (let i = 0; i <= MAX_RETRIES; i++) {
         frames[0].fireLoad();
+        expect(timers.at(-1)?.ms).toBeGreaterThanOrEqual(6000);
         runTimers();
       }
       await probeResolved;

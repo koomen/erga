@@ -6,7 +6,9 @@ interface ErgaFrames {
   pages: string;
   readonly frame: HTMLIFrameElement;
   from(e: MessageEvent): boolean;
-  send(m: unknown): void;
+  send(m: unknown, transfer?: Transferable[]): boolean;
+  /** Parent-fetch URLs fetched by the shell before the app-origin SW took control (for initial offline caching). */
+  pfFetched?: { url: string; page: boolean }[];
   /** The address of the page the frame shows, on its pages origin (the metas erga-pages and erga-page). */
   src(): string;
   /** How much larger than its own size the frame shows (the editor's zoom: client/viewer/zoom.ts). */

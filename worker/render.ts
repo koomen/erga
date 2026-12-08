@@ -14,9 +14,10 @@
 //
 //   - the viewer's own page (a page of the app's, in the window's main frame), of the app's origin: the agent's
 //     person, on this one document, with no admin power (server/identity/admit.ts, viewRequest);
-//   - anything else (the document's page and its frames, a worker), of either: nobody. The document's files need
-//     nobody: the pass in their address opens them, and the app checks it, and the document's share count, as for
-//     any browser. The room's socket there needs the page's edit key, as for any browser.
+//   - GET/HEAD for this document's own files under its pages origin prefix (/<owner>/<slug>/<rel>): rewritten in
+//     process to the app's /d/<id>/files/<rel> with X-Erga-Parent-Fetch: 1 as the same document-scoped person, so the
+//     frame needs no pass, no cookie jar, and no service worker;
+//   - anything else (a document script asking the app or another path, a worker): nobody.
 //
 // The frame's page is the job's html (the room's text: the agent's latest edits, or a preview), in the app's own
 // answer for it: its status and its headers (frame-ancestors) stand. A request for any other address goes to the
@@ -51,6 +52,7 @@
 
 import { ASK } from "../gate/core";
 import type { RenderJob } from "../document/life/document";
+import { addressOf } from "../document/model/names";
 import { encodePath, pageAddress } from "../document/model/pages";
 import { base64, fromBase64 } from "../shared/bytes";
 import {
@@ -65,12 +67,13 @@ import {
   type StepShown,
   type ViewResult,
 } from "../shared/view-page";
-import { sourceDigest } from "../shared/page-html";
+import { badRel, PAGE_HEADER } from "../shared/offline";
+import { headIn, pageAgain } from "../shared/page-html";
 import { PICTURE, pictureParts } from "../shared/picture";
 import { reachable } from "./private-address";
-import { pagesOrigin, pagesPath, passCookieName, readPagesBoot, readPagesCookie } from "../server/documents/index";
+import { pagesOrigin } from "../server/documents/index";
 import { cookieName, SIGNED_OUT, viewRequest } from "../server/identity/index";
-import { loadAssets, readerPage } from "../server/pages/index";
+import { loadAssets } from "../server/pages/index";
 import type { Platform } from "../server/platform";
 import { browsers } from "./browser";
 import type { BrowserBinding, Page } from "./cdp";
@@ -128,6 +131,8 @@ interface Place {
   app: URL;
   shell: string;
   pages: string;
+  /** Canonical pages-origin path prefix for this document (`/<owner>/<slug>/` or `/_home/`). */
+  prefix: string | null;
   server: RenderServer;
   /** Erga's own addresses: the app's origin, and the hosts of the documents' domain (any document's pages origin). */
   own: OwnAddresses;
@@ -155,9 +160,10 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
   const p = server.platform;
   const app = new URL(job.origin);
   // The editor's files' addresses, for the frame's page (readerPage): this object's isolate may not be the Worker's.
-  await loadAssets(p, app);
+  const [, doc] = await Promise.all([loadAssets(p, app), p.directory.get(job.id)]);
   const rest = pageAddress(job.path);
   const pages = pagesOrigin(job.owner, job.id, app, p);
+  const prefix = doc ? `${addressOf(doc)}/` : null;
   // Every document's pages origin is at this one's scheme and port: on the one shared host, or under the documents' domain.
   const at = new URL(pages);
   const own: OwnAddresses = {
@@ -171,6 +177,7 @@ async function render(server: RenderServer, mine: ReturnType<typeof browsers>, j
     app,
     shell: `${app.origin}/d/${job.id}${rest ? `/${encodePath(rest)}` : ""}${job.req.editor ? "?edit" : ""}`,
     pages,
+    prefix,
     server,
     own,
     patterns: server.allow
@@ -305,8 +312,6 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
   });
   const windowOrigin = async (): Promise<string> => inWindow ?? (await page.send("Page.getFrameTree")).frameTree.frame.securityOrigin;
   const person = { login: job.by, doc: job.id };
-  /** In-process cookie jar for the document's pages origin (Set-Cookie is captured here and never given to Chrome). */
-  const cookies = new Map<string, string>();
   /** The render is over: no request is answered any more, and none waits. */
   let over = false;
   /** AT_ONCE: an answer's turn, which the next in line gets when it is done. */
@@ -349,7 +354,7 @@ async function renderIn(page: Page, place: Place, job: Job): Promise<ViewResult>
           : null;
       // (Its turn lasts until the browser has the answer.)
       return turn(async () => {
-        const made = await ergaAnswer(place, job, e, { window, person: theirs ? person : null, site, served, cookies });
+        const made = await ergaAnswer(place, job, e, { window, person: theirs ? person : null, site, served });
         return target.send(made ? "Fetch.fulfillRequest" : "Fetch.failRequest", {
           requestId: e.requestId,
           ...(made ?? { errorReason: "Failed" }),
@@ -434,7 +439,6 @@ async function ergaAnswer(
     person: { login: string; doc: string } | null;
     site: string | null;
     served: { served: boolean };
-    cookies: Map<string, string>;
   }
 ) {
   const url = new URL(e.request.url);
@@ -444,18 +448,80 @@ async function ergaAnswer(
     responseHeaders: responseHeaders.map(([name, value]) => ({ name, value })),
     body: base64(body),
   });
+  const readBytes = async (answer: Response): Promise<Uint8Array | null> => {
+    const read: Uint8Array<ArrayBuffer>[] = [];
+    let size = 0;
+    for await (const chunk of (answer.body ?? []) as AsyncIterable<Uint8Array<ArrayBuffer>>) {
+      if ((size += chunk.length) > MAX_ANSWER) return (await answer.body?.cancel().catch(() => {}), null);
+      read.push(chunk);
+    }
+    return new Uint8Array(await new Blob(read).arrayBuffer());
+  };
+  const method = e.request.method;
+  // Document files under this document's own pages-origin prefix: served directly through /d/<id>/files/<rel> as the
+  // document-scoped person, with zero pass tokens, zero cookie jar, and no service worker required.
+  const docPrefix = !o.window && url.origin == place.pages ? place.prefix : null;
+  if (docPrefix && (method == "GET" || method == "HEAD")) {
+    if (url.pathname == docPrefix.slice(0, -1))
+      return fulfil(
+        302,
+        [
+          ["Location", `${url.origin}${docPrefix}`],
+          ["Cache-Control", "private, no-store"],
+        ],
+        new Uint8Array()
+      );
+    if (url.pathname.startsWith(docPrefix)) {
+      const rel = url.pathname.slice(docPrefix.length);
+      if (badRel(rel)) return fulfil(403, [["Content-Type", "text/plain; charset=utf-8"]], new TextEncoder().encode("Forbidden"));
+      const mine = e.resourceType == "Document" && !o.served.served && safeDecode(rel) == job.path;
+      for (const h of ["sec-fetch-dest", "sec-fetch-site", "cookie", "authorization"]) headers.delete(h);
+      headers.set("x-erga-parent-fetch", "1");
+      headers.set("sec-fetch-site", "same-origin");
+      headers.set("sec-fetch-dest", "empty");
+      if (e.resourceType == "Document") headers.set(PAGE_HEADER, "1");
+      if (mine) for (const h of ["if-none-match", "if-modified-since"]) headers.delete(h);
+      const target = `${place.app.origin}/d/${encodeURIComponent(job.id)}/files/${rel}`;
+      const answer = await place.server.erga(viewRequest(target, { method, headers, body: null }, { login: job.by, doc: job.id }));
+      const redir = answer.headers.get("x-erga-redirect");
+      if (redir != null) {
+        await answer.body?.cancel().catch(() => {});
+        return fulfil(
+          302,
+          [
+            ["Location", new URL(redir, url).href],
+            ["Cache-Control", "private, no-store"],
+          ],
+          new Uint8Array()
+        );
+      }
+      let body = await readBytes(answer);
+      if (!body) return null;
+      const frameCsp = answer.headers.get("x-erga-frame-csp");
+      let out = [...answer.headers].filter(
+        ([name]) => name != "set-cookie" && name != ASK && name != "content-security-policy" && name != "x-erga-frame-csp"
+      );
+      if (frameCsp) out.push(["Content-Security-Policy", frameCsp]);
+      if (mine && answer.status == 200 && /^text\/html\b/i.test(answer.headers.get("content-type") ?? "")) {
+        const head = headIn(new TextDecoder().decode(body));
+        const rebuilt = head ? pageAgain(head, job.html) : null;
+        if (rebuilt != null) {
+          o.served.served = true;
+          body = new TextEncoder().encode(rebuilt);
+          out = [
+            ...out.filter(([name]) => !/^(etag|last-modified|content-length|cache-control)$/.test(name)),
+            ["Cache-Control", "private, no-store"],
+          ];
+        }
+      }
+      return fulfil(answer.status, out, body);
+    }
+  }
   // What a request is for (the window's page, or a frame's) and from where, the browser says in headers that it adds
   // after this pause. Erga reads them: these say it here.
   for (const h of ["sec-fetch-dest", "sec-fetch-site"]) headers.delete(h);
   if (e.resourceType == "Document") headers.set("sec-fetch-dest", o.window ? "document" : "iframe");
   if (o.site) headers.set("sec-fetch-site", o.site);
-  const pagesCookie =
-    url.origin == place.pages && o.cookies.size > 0 ? [...o.cookies].map(([name, value]) => `${name}=${value}`).join("; ") : undefined;
-  // The frame's page, the first time: the job's text goes in the app's answer for it, which is asked for whole.
-  const parsed = e.resourceType == "Document" && url.origin == place.pages ? pagesPath(url.pathname, job.owner) : null;
-  const mine = !o.served.served && !!parsed && safeDecode(parsed.rest.slice(1)) == job.path;
-  if (mine) for (const h of ["if-none-match", "if-modified-since"]) headers.delete(h);
-  const method = e.request.method;
   // (Its bytes, where the browser gives them: its text alone loses what isn't text. A body that the browser gives no
   // bytes of never goes on as an empty one: the request fails.)
   const parts = e.request.postDataEntries?.map((x) => x.bytes) ?? [];
@@ -463,56 +529,12 @@ async function ergaAnswer(
   if (!whole && (parts.length || (e.request.hasPostData && e.request.postData == null))) return null;
   const sent = whole ? new Blob(parts.map((x) => fromBase64(x!))) : (e.request.postData ?? null);
   const answer = await place.server.erga(
-    viewRequest(e.request.url, { method, headers, body: /^(GET|HEAD)$/.test(method) ? null : sent }, o.person, pagesCookie)
+    viewRequest(e.request.url, { method, headers, body: /^(GET|HEAD)$/.test(method) ? null : sent }, o.person)
   );
-  // Capture the pages origin's pass cookie in-process so follow-up subresource fetches carry it without Chrome storing cookies.
-  if (url.origin == place.pages) {
-    for (const line of answer.headers.getSetCookie()) {
-      const pair = line.split(";")[0] ?? "";
-      const eq = pair.indexOf("=");
-      if (eq > 0) {
-        const name = pair.slice(0, eq).trim();
-        const value = pair.slice(eq + 1).trim();
-        if (value && !/;\s*Max-Age=0\b/i.test(line)) o.cookies.set(name, value);
-        else o.cookies.delete(name);
-      }
-    }
-  }
-  // Its bytes, read only up to the most that the browser gets.
-  const read: Uint8Array<ArrayBuffer>[] = [];
-  let size = 0;
-  for await (const chunk of (answer.body ?? []) as AsyncIterable<Uint8Array<ArrayBuffer>>) {
-    if ((size += chunk.length) > MAX_ANSWER) return (await answer.body?.cancel().catch(() => {}), null);
-    read.push(chunk);
-  }
-  let body: Uint8Array = new Uint8Array(await new Blob(read).arrayBuffer());
+  const body = await readBytes(answer);
+  if (!body) return null;
   // (No cookie of Erga's: the browser would send it only to the network. And nothing that the app asks of the gate.)
-  let out = [...answer.headers].filter(([name]) => name != "set-cookie" && name != ASK);
-  let claims = null;
-  if (mine && parsed && answer.status == 200 && /^text\/html\b/i.test(answer.headers.get("content-type") ?? "")) {
-    const boot = url.searchParams.get("erga-pass");
-    if (boot) claims = await readPagesBoot(place.server.platform.secret, boot, job.owner, job.id);
-    if (!claims) {
-      const stored = o.cookies.get(passCookieName(url, job.id, false)) ?? o.cookies.get(passCookieName(url, job.id, true));
-      if (stored) claims = await readPagesCookie(place.server.platform.secret, stored, job.owner, job.id);
-    }
-  }
-  if (claims && parsed) {
-    o.served.served = true;
-    const html = readerPage(job.html, {
-      shell: claims.shell,
-      prefix: parsed.prefix,
-      address: claims.shell + claims.address,
-      src: sourceDigest(job.html),
-      editor: !!claims.edit,
-      worker: true,
-    });
-    body = new TextEncoder().encode(html);
-    out = [
-      ...out.filter(([name]) => !/^(etag|last-modified|content-length|cache-control)$/.test(name)),
-      ["Cache-Control", "private, no-store"],
-    ];
-  }
+  const out = [...answer.headers].filter(([name]) => name != "set-cookie" && name != ASK);
   return fulfil(answer.status, out, body);
 }
 

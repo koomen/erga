@@ -26,7 +26,7 @@
 // never the worker's. Intercepting `/_edge/vouch` rewrote it with `asked` (changing its mode and adding x-erga-page)
 // and could cache a short-lived ticket; a rejected FetchEvent also turned failed fetches into browser network errors.
 
-import { KEPT_AT, keptAddress, OFFLINE_CACHE, PAGE_HEADER, pencilAddress } from "../../shared/offline";
+import { KEPT_AT, keptAddress, OFFLINE_CACHE, PAGE_HEADER, pencilAddress, PF_HEADER } from "../../shared/offline";
 import { keepWrite } from "../../shared/browser/offline";
 
 /** What this script uses of the worker's scope. */
@@ -37,7 +37,7 @@ interface Scope {
 }
 interface Ev {
   request: Request;
-  data?: { type?: string; urls?: unknown; page?: unknown };
+  data?: { type?: string; urls?: unknown; page?: unknown; pf?: unknown };
   respondWith(r: Promise<Response>): void;
   waitUntil(p: Promise<unknown>): void;
 }
@@ -53,7 +53,7 @@ export default function offlineWorker(pages = false, crossSite = false): void {
   let offlineMode = false;
 
   /** How a request is answered: null, by the network alone. */
-  function kind(r: Request): "page" | "built" | "file" | null {
+  function kind(r: Request): "page" | "pf-page" | "built" | "file" | null {
     if (r.method != "GET" || r.headers.has("range") || r.headers.has("x-erga-check")) return null;
     if (r.cache == "only-if-cached" && r.mode != "same-origin") return null;
     const u = new URL(r.url);
@@ -62,6 +62,10 @@ export default function offlineWorker(pages = false, crossSite = false): void {
     if (same && u.pathname.startsWith("/_erga/")) return "built";
     // Erga's public shared libraries (/erga/*) need no pass cookie and can always be cached by the SW.
     if (same && u.pathname.startsWith("/erga/")) return "file";
+    // Parent-fetch document files fetched by the app-origin viewer shell (/d/<id>/files/*): cache on the app origin,
+    // separating wrapped HTML pages (X-Erga-Page: 1 -> keptAddress) from raw file reads.
+    if (!pages && same && r.headers.get(PF_HEADER) == "1" && /^\/d\/[^/]+\/files\//.test(u.pathname))
+      return r.headers.get(PAGE_HEADER) == "1" ? "pf-page" : "file";
     if (r.mode == "navigate") {
       if (pages ? r.destination == "document" : r.destination != "document") return null;
       // On a pages origin: an online frame navigation without erga-offline bypasses the SW so the browser sends
@@ -135,8 +139,8 @@ export default function offlineWorker(pages = false, crossSite = false): void {
     return new Response(html, { status: res.status, statusText: res.statusText, headers });
   }
 
-  async function answer(r: Request, how: "page" | "built" | "file", e: Ev): Promise<Response> {
-    const key = how == "page" ? keptAddress(r.url) : r.url;
+  async function answer(r: Request, how: "page" | "pf-page" | "built" | "file", e: Ev): Promise<Response> {
+    const key = how == "page" || how == "pf-page" ? keptAddress(r.url) : r.url;
     // (A read never makes the copy again: caches.open would, after sign-out.)
     const kept = (at = key) => caches.match(at, { cacheName: OFFLINE_CACHE }).catch(() => undefined);
     if (how == "built" || !navigator.onLine || (pages && offlineMode && how == "file")) {
@@ -151,9 +155,12 @@ export default function offlineWorker(pages = false, crossSite = false): void {
       if (pages && how == "page") offlineMode = false;
       // A file that the server sent on to another address (a shared part to its exact build: server/pages/shared.ts)
       // is answered as the file at the address asked, with the same bytes and headers. Firefox fails a worker's answer
-      // that was sent on, and the request never ends. It is not kept: the browser keeps the exact build itself.
-      if (how == "file" && res.redirected && res.body && res.type != "opaque")
-        return new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
+      // that was sent on, and the request never ends. Keep /erga/* shared builds so offline parent-fetch pages have them.
+      if (how == "file" && res.redirected && res.body && res.type != "opaque") {
+        const unwrapped = new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
+        if (res.status == 200 && new URL(r.url).pathname.startsWith("/erga/")) e.waitUntil(keep(key, unwrapped.clone()).catch(() => {}));
+        return unwrapped;
+      }
       if (res.status == 200 && !res.redirected && res.type != "opaque") e.waitUntil(keep(key, res.clone()).catch(() => {}));
       return res;
     } catch {
@@ -163,7 +170,7 @@ export default function offlineWorker(pages = false, crossSite = false): void {
         if (pages && how == "page") offlineMode = true;
         return how == "page" ? markOffline(hit) : hit;
       }
-      return how == "page" ? unavailable() : Response.error();
+      return how == "page" || how == "pf-page" ? unavailable() : Response.error();
     }
   }
 
@@ -182,6 +189,14 @@ export default function offlineWorker(pages = false, crossSite = false): void {
     if (d?.type != "erga-keep") return;
     const urls = Array.isArray(d.urls) ? d.urls.filter((u): u is string => typeof u == "string").slice(0, 200) : [];
     const page = typeof d.page == "string" ? d.page : null;
+    const pf =
+      !pages && Array.isArray(d.pf)
+        ? d.pf
+            .filter(
+              (x): x is { url: string; page?: boolean } => !!x && typeof x == "object" && typeof (x as { url?: unknown }).url == "string"
+            )
+            .slice(0, 200)
+        : [];
     const one = async (url: string, isPage: boolean) => {
       const same = new URL(url).origin == location.origin;
       if (isPage && !same) return;
@@ -191,6 +206,24 @@ export default function offlineWorker(pages = false, crossSite = false): void {
       if (!isPage && (await caches.match(key, { cacheName: OFFLINE_CACHE }))) return;
       await keep(key, await fetch(r));
     };
-    e.waitUntil(Promise.all([...(page ? [one(page, true)] : []), ...urls.map((u) => one(u, false))].map((p) => p.catch(() => {}))));
+    const onePf = async (item: { url: string; page?: boolean }) => {
+      const u = new URL(item.url);
+      if (u.origin != location.origin) return;
+      const isDoc = /^\/d\/[^/]+\/files\//.test(u.pathname);
+      if (!isDoc && !u.pathname.startsWith("/_erga/") && !u.pathname.startsWith("/erga/")) return;
+      const isPfPage = isDoc && item.page === true;
+      const key = isPfPage ? keptAddress(item.url) : item.url;
+      if (await caches.match(key, { cacheName: OFFLINE_CACHE })) return;
+      const headers: Record<string, string> = isDoc ? { [PF_HEADER]: "1", ...(isPfPage ? { [PAGE_HEADER]: "1" } : {}) } : {};
+      const res = await fetch(new Request(item.url, { credentials: "same-origin", mode: "same-origin", headers }));
+      const kept =
+        res.redirected && res.status == 200 && res.body && res.type != "opaque" && u.pathname.startsWith("/erga/")
+          ? new Response(res.body, { status: 200, statusText: res.statusText, headers: res.headers })
+          : res;
+      await keep(key, kept);
+    };
+    e.waitUntil(
+      Promise.all([...(page ? [one(page, true)] : []), ...urls.map((u) => one(u, false)), ...pf.map(onePf)].map((p) => p.catch(() => {})))
+    );
   });
 }

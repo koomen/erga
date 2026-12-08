@@ -9,7 +9,7 @@ import { newDocPicker } from "../common/new-doc";
 import type { LlmOp } from "../../contracts/page/llm";
 import { llmFetch } from "../common/page-llm";
 import { watchViewport } from "../../shared/browser/viewport";
-import { rememberOrigin } from "../../shared/browser/offline";
+import { keepOffline, rememberOrigin } from "../../shared/browser/offline";
 import { mountBand } from "./band";
 import { mountComment, type Commenter } from "./comment";
 import { mountEditBoot } from "./edit-boot";
@@ -94,6 +94,7 @@ if (config.edit) mountEditBoot(config.edit.scripts, config.edit.built);
 if (config.commenter) mountComment(`/d/${docId}`, config.commenter);
 if (config.tree) {
   rememberOrigin(ergaFrames.pages);
+  if (document.querySelector('meta[name="erga-parent-fetch"]')) void keepOffline(location.href);
   mountTree(config.tree.script, docId, config.tree.address, config.tree.query);
 }
 if (document.querySelector('meta[name="erga-ver"]')) viewerLive(`/d/${docId}`);

@@ -69,6 +69,28 @@ interface Run {
 }
 
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 300);
+const maskUrl = (u: string) => u.replace(/([?&](?:erga-pass|t|code|state)=)[^&#]*/gi, "$1<masked>");
+
+/** Summarises every frame's masked URL, body text, and `#frame` opacity for failure diagnostics. */
+async function describeFrames(page: Page): Promise<string> {
+  const opacity = await page.evaluate(() => document.getElementById("frame")?.style.opacity ?? null).catch(() => null);
+  const parts = await Promise.all(
+    page.frames().map(async (f) => {
+      const text = (await f.innerText("body").catch(() => "<unreadable>")).replace(/\s+/g, " ").trim().slice(0, 140);
+      return `${maskUrl(f.url())} [${JSON.stringify(text)}]`;
+    })
+  );
+  return `${parts.join(" | ")}${opacity != null && opacity != "" ? ` (frame opacity=${opacity})` : ""}`;
+}
+
+/** `page.goto` that appends what the page and its frames showed if navigation times out or fails. */
+async function gotoPage(page: Page, url: string): Promise<void> {
+  try {
+    await page.goto(url);
+  } catch (e) {
+    throw new Error(`${short(e)} — frames: ${await describeFrames(page)}`);
+  }
+}
 async function until<T>(ready: () => T | Promise<T>, ms = WAIT): Promise<T | null> {
   for (const end = Date.now() + ms; ; ) {
     const v = await Promise.resolve()
@@ -243,7 +265,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
     const context = await fresh();
     try {
       const page = await context.newPage();
-      await page.goto(run.origin + d.address);
+      await gotoPage(page, run.origin + d.address);
       if (run.l.mode == "open") {
         const said = await page.innerText("body");
         if (!/Sign in to open this document/.test(said)) return fail(`the page says: ${said.replace(/\s+/g, " ").slice(0, 160)}`);
@@ -260,7 +282,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
   await check("frames", "A document's frame: a link's address, that address in a new profile, and a PDF", async () => {
     const d = await adaDoc();
     const page = await ada.newPage();
-    await page.goto(run.origin + d.address);
+    await gotoPage(page, run.origin + d.address);
     const opened = await frameOpens(run, name, page, d.marker);
     // (WebKit, members only: the gate's page, and no document, in the frame: frameOpens's pass, and all there is.)
     const frame = opened.ok === true ? await docFrame(page, d.marker, 2000) : null;
@@ -293,7 +315,7 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
     const context = await fresh();
     try {
       const other = await context.newPage();
-      await other.goto(href);
+      await gotoPage(other, href);
       const said = await other.innerText("body").catch(() => "");
       if (said.includes(d.marker)) return fail(`a new profile sees the document at ${href}`);
       if (!(await until(() => asksSignIn(run, other), 5000)))
@@ -336,12 +358,7 @@ async function frameOpens(run: Run, name: string, page: Page, marker: string): P
   const says = await Promise.all(page.frames().map((f) => f.innerText("body").catch(() => "")));
   if (unsupported && says.some((s) => s.includes("This browser can't open documents on this server")))
     return pass("WebKit gets the gate's page for a browser that keeps no frame's cookie (verify's journeys)");
-  return fail(
-    `the document's frame did not show it: ${page
-      .frames()
-      .map((f) => f.url())
-      .join(" | ")}`
-  );
+  return fail(`the document's frame did not show it: ${await describeFrames(page)}`);
 }
 
 // ------------------------------------------------------------------ once, in Chromium
@@ -636,7 +653,12 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
     // Each browser's own checks, side by side (at most 3 browsers: within the run's 4 workers).
     await Promise.all(
       o.browsers.map(async (name) => {
-        const b = (browsers[name] = await TYPES[name].launch({ headless: true }));
+        // Trap: Playwright's Firefox intermittently stalls 11-30+ s against Cloudflare after upgrading via
+        // Alt-Svc: h3=":443" (reproduced 3/18 runs with HTTP/3 on vs 0/23 runs with HTTP/3 off on staging-members).
+        const b = (browsers[name] = await TYPES[name].launch({
+          headless: true,
+          ...(name == "firefox" ? { firefoxUserPrefs: { "network.http.http3.enable": false } } : {}),
+        }));
         await inBrowser(run, name, b, only).catch((e) => run.report.add("The browser's checks", name, fail(short(e))));
       })
     );
