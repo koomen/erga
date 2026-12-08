@@ -4,9 +4,13 @@
 import { expect, test } from "bun:test";
 import { clientIdFromLabel, DEVICE_FLOW_DEPRECATION, grantLabelFor } from "../../../bridge/core/auth.ts";
 import { clientLabel } from "../../../gate/agents.ts";
-import type { Maker } from "../../../server/identity/grants.ts";
+import { Directory } from "../../../server/directory/index.ts";
+import { gateConfig } from "../../../server/identity/caller.ts";
+import { Grants, type Maker } from "../../../server/identity/grants.ts";
+import type { Platform } from "../../../server/platform.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { ROOT, server as app, signIn } from "../../helpers/app.ts";
+import { memory } from "../../helpers/memory-sql.ts";
 
 const ada: Maker = { login: "ada", provider: "github", subject: "1001" };
 
@@ -149,4 +153,33 @@ test("per-host grant labels round-trip through client_id and device-flow depreca
   expect(grantLabelFor("Erga Bridge", { grantName: "CI Runner · us-west" })).toBe("CI Runner · us-west");
   expect(DEVICE_FLOW_DEPRECATION).toContain("deprecated");
   expect(DEVICE_FLOW_DEPRECATION).toContain("--token");
+});
+
+test("lowering sign_in_days on one isolate immediately caps new grants and gateConfig hours on another isolate", async () => {
+  const sql = memory();
+  const root = { login: "root", admin: true };
+  const isoA = new Directory(sql, { admins: ["root"] });
+  const isoB = new Directory(sql, { admins: ["root"] });
+  const grantsB = new Grants(sql, isoB);
+  const platformB = {
+    secret: "test-secret",
+    directory: isoB,
+    deploy: { app: "erga.example.com", domains: [], version: null },
+    signIn: { mode: "oauth", apps: { github: { clientId: "", secret: "" }, google: { clientId: "", secret: "" } }, origins: {} },
+    pagesDomain: () => "pages.example.com",
+  } as unknown as Platform;
+
+  // Warm Isolate B's 10 s ServerConfig cache with default sign_in_days (30).
+  expect(await isoB.config.get("sign_in_days")).toBe(30);
+  const cfgBefore = await gateConfig(platformB, new URL("https://erga.example.com/tokens/new"));
+  expect(cfgBefore.hours).toBe(30 * 24);
+
+  // Lower sign_in_days to 2 on Isolate A; Isolate B must see 2 immediately (0 ms wait).
+  await isoA.config.set(root, "sign_in_days", 2);
+  const now = Date.now();
+  const grant = await grantsB.make(ada, "Capped across isolates", { scope: "documents", expires: now + 29 * 86_400_000 });
+  expect(grant.expires).toBeLessThanOrEqual(now + 2 * 86_400_000 + 5_000);
+  expect(grant.expires).toBeGreaterThanOrEqual(now + 2 * 86_400_000 - 5_000);
+  const cfgAfter = await gateConfig(platformB, new URL("https://erga.example.com/tokens/new"));
+  expect(cfgAfter.hours).toBe(2 * 24);
 });

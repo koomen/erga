@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Entry, entryOf, readConfig, withEntry, writeConfig } from "../../../deploy/cli/config.ts";
 import { flagsOf, refusalOf } from "../../../deploy/cli/flags.ts";
+import { extractTokenExpSec, trustedRedirectLocation, trustedRedirectsOf, verifyGrantCapExpiry } from "../../../deploy/live/agents.ts";
 import { checkAwsEdgeRefusal, evaluatePrivateProbe, privateListenerProbeScript } from "../../../deploy/live/aws.ts";
 import { CHECKS, frameCssResult, liveChecks } from "../../../deploy/live/checks.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
@@ -117,6 +118,134 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   expect(CHECKS).toContain("private-agent");
   expect(CHECKS).toContain("edit-comments");
   expect(CHECKS).toContain("offline");
+  expect(CHECKS).toContain("grant-cap");
+  expect(CHECKS).toContain("trusted-connect");
+});
+
+test("live agent check helpers validate token expiry caps and parse trusted redirect vars", () => {
+  const now = 1_800_000_000_000;
+  const day = 86_400_000;
+  const payload = Buffer.from(JSON.stringify({ p: "sso", sub: "sub-ada", g: "g1", e: Math.floor((now + 2 * day) / 1000) })).toString(
+    "base64url"
+  );
+  const tok = `a.${payload}.sig`;
+  expect(extractTokenExpSec(tok, "e")).toBe(Math.floor((now + 2 * day) / 1000));
+  expect(extractTokenExpSec("not-a-token", "e")).toBeNull();
+  const refreshPayload = Buffer.from(JSON.stringify({ p: "sso", sub: "sub-ada", g: "g1", u: Math.floor((now + 2 * day) / 1000) })).toString(
+    "base64url"
+  );
+  expect(extractTokenExpSec(`r.${refreshPayload}.sig`, "u")).toBe(Math.floor((now + 2 * day) / 1000));
+  expect(extractTokenExpSec(`r.${refreshPayload}.sig`, "e")).toBeNull();
+  expect(extractTokenExpSec(`a.${Buffer.from("{bad-json").toString("base64url")}.sig`, "e")).toBeNull();
+  expect(extractTokenExpSec(`a.${Buffer.from(JSON.stringify({ e: "string" })).toString("base64url")}.sig`, "e")).toBeNull();
+
+  // Within 2-day cap -> ok
+  expect(
+    verifyGrantCapExpiry({
+      beforeMs: now,
+      afterMs: now + 500,
+      capDays: 2,
+      grantExpiresMs: now + 2 * day,
+      tokenExpSec: Math.floor((now + 2 * day) / 1000),
+      label: "pasted token",
+    })
+  ).toBeNull();
+
+  // Exceeds 2-day cap -> clear error
+  expect(
+    verifyGrantCapExpiry({
+      beforeMs: now,
+      afterMs: now + 500,
+      capDays: 2,
+      grantExpiresMs: now + 30 * day,
+      tokenExpSec: Math.floor((now + 2 * day) / 1000),
+      label: "pasted token",
+    })
+  ).toContain("exceeding 2 d sign_in_days cap");
+
+  // Signed token exceeds 2-day cap -> clear error
+  expect(
+    verifyGrantCapExpiry({
+      beforeMs: now,
+      afterMs: now + 500,
+      capDays: 2,
+      grantExpiresMs: now + 2 * day,
+      tokenExpSec: Math.floor((now + 30 * day) / 1000),
+      label: "OAuth refresh token",
+    })
+  ).toContain("exceeding 2 d sign_in_days cap");
+
+  // OAuth refresh token within cap (grantExpiresMs: null) -> ok
+  expect(
+    verifyGrantCapExpiry({
+      beforeMs: now,
+      afterMs: now + 500,
+      capDays: 2,
+      grantExpiresMs: null,
+      tokenExpSec: Math.floor((now + 2 * day) / 1000),
+      label: "OAuth refresh token",
+    })
+  ).toBeNull();
+
+  // Missing both expiry values and expiring too soon -> clear errors
+  expect(
+    verifyGrantCapExpiry({
+      beforeMs: now,
+      afterMs: now + 500,
+      capDays: 2,
+      grantExpiresMs: null,
+      tokenExpSec: null,
+      label: "OAuth refresh token",
+    })
+  ).toContain("returned neither grant expiry nor signed token expiry");
+  expect(
+    verifyGrantCapExpiry({
+      beforeMs: now,
+      afterMs: now + 500,
+      capDays: 5,
+      grantExpiresMs: now + day,
+      tokenExpSec: null,
+      label: "pasted token",
+    })
+  ).toContain("expires too soon");
+  expect(
+    verifyGrantCapExpiry({
+      beforeMs: now,
+      afterMs: now + 500,
+      capDays: 5,
+      grantExpiresMs: null,
+      tokenExpSec: Math.floor((now + day) / 1000),
+      label: "OAuth refresh token",
+    })
+  ).toContain("signed token expires too soon");
+
+  expect(trustedRedirectsOf(undefined)).toEqual([]);
+  expect(() => trustedRedirectsOf({ OAUTH_TRUSTED_REDIRECTS: "not-a-uri" })).toThrow(/invalid redirect URI/);
+  expect(trustedRedirectsOf({ OAUTH_TRUSTED_REDIRECTS: "https://a.example.org/cb, https://b.example.org/cb" })).toEqual([
+    "https://a.example.org/cb",
+    "https://b.example.org/cb",
+  ]);
+  expect(trustedRedirectsOf({ OAUTH_TRUSTED_REDIRECTS: '["https://trusted.example.org/cb","https://other.example.org/cb"]' })).toEqual([
+    "https://trusted.example.org/cb",
+    "https://other.example.org/cb",
+  ]);
+
+  const authEndpoint = "https://staging.example.com/oauth/authorize";
+  const redirectUri = "https://trusted.example.org/cb";
+  const hit = trustedRedirectLocation({
+    status: 302,
+    url: `${authEndpoint}?client_id=c`,
+    authEndpoint,
+    location: `${redirectUri}?code=abc&state=s`,
+    redirectUri,
+  });
+  expect(hit?.searchParams.get("code")).toBe("abc");
+  expect(
+    trustedRedirectLocation({ status: 200, url: authEndpoint, authEndpoint, location: `${redirectUri}?code=abc`, redirectUri })
+  ).toBeNull();
+  expect(
+    trustedRedirectLocation({ status: 302, url: authEndpoint, authEndpoint, location: "https://evil.example.org/cb?code=abc", redirectUri })
+  ).toBeNull();
 });
 
 test("AWS live checks: edge refusal and private agent listener probe evaluation", async () => {

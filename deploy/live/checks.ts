@@ -23,8 +23,16 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { type Browser, type BrowserContext, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
-import { type AwsEntry, entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
+import { type AwsEntry, type Entry, entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
 import { ROOT } from "../root.ts";
+import {
+  checkBridgeRevokeFallback,
+  checkGrantCap,
+  checkOffboardLive,
+  checkTrustedSilentConnect,
+  type LiveBridgeSocket,
+  openBridgeSocket,
+} from "./agents.ts";
 import { attachSelf } from "./attach.ts";
 import { checkAwsEdgeRefusal, checkAwsPrivateAgent, checkAwsSsmHealth } from "./aws.ts";
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
@@ -42,6 +50,8 @@ export const CHECKS = [
   "offline",
   "removal",
   "settings",
+  "grant-cap",
+  "trusted-connect",
   "approval-words",
   "gate-answers",
   "private-agent",
@@ -67,6 +77,7 @@ class Report {
 /** One instance's run: its file, its addresses, and what the run made. */
 interface Run {
   l: Live;
+  entry: Entry | null;
   aws: AwsEntry | null;
   origin: string;
   issuer: string;
@@ -563,28 +574,24 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
           const again = (await signIn(run, back, "bob", d.address)).page;
           const reopened = await loadsUntil(again, at, async () => !!(await docFrame(again, d.marker, 5000)));
           if (reopened == null) return fail("added back, the document did not open");
-          // If the server exposes POST /api/admin/offboard (users.disabled), verify a disabled user is stopped too.
-          const off = await adaPage.request.post(`${run.origin}/api/admin/offboard`, {
-            headers: { Origin: run.origin, "Content-Type": "application/json" },
-            data: { login: "bob" },
+          const offboard = await checkOffboardLive({
+            origin: run.origin,
+            stamp: run.stamp,
+            adaPage,
+            bobContext: back,
+            bobDocPage: again,
+            docUrl: at,
+            docMarker: d.marker,
+            bobEmail: PEOPLE.bob.email,
+            tokens: run.tokens,
+            tool: (name, args) => tool(run, adaPage, name, args),
+            until,
+            loadsUntil,
+            docFrame,
+            asksSignIn: (p) => asksSignIn(run, p),
           });
-          if (off.status() == 200) {
-            const stopped = await loadsUntil(
-              again,
-              at,
-              async () =>
-                !(await docFrame(again, d.marker, 2000)) &&
-                ((await asksSignIn(run, again)) || /refused|removed|disabled/i.test(await again.innerText("body").catch(() => "")))
-            );
-            const apiCheck = await again.request.post(`${run.origin}/api/tools/whoami`, {
-              headers: { Origin: run.origin },
-              data: {},
-            });
-            await tool(run, adaPage, "set_user", { action: "role", login: "bob", role: "write" }).catch(() => null);
-            if (stopped == null) return fail("offboarded (disabled) bob still sees the document");
-            if (apiCheck.ok()) return fail(`offboarded (disabled) bob's API call answered ${apiCheck.status()}`);
-            disabledNote = `; offboarded (disabled) stopped (${stopped} s, API ${apiCheck.status()})`;
-          }
+          if (!offboard.ok) return fail(offboard.note);
+          disabledNote = offboard.note;
           return pass(
             `removed, the next load ${closed ? `${closed} s later` : "at once"} ${run.l.mode == "open" ? "asks bob to sign in" : "tells bob their access was removed"} ("${said.slice(0, 60)}"); added back, it opens${disabledNote}`
           );
@@ -597,8 +604,36 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
     }
   );
 
-  await check("settings", "Settings: an approved app's token gets admin power and loses it, then Revoke stops it at once", () =>
-    settings(run, adaPage)
+  await check(
+    "settings",
+    "Settings: an approved app's token gets admin power and loses it, then Revoke stops it and closes a live bridge socket at once",
+    () => settings(run, adaPage)
+  );
+
+  await check("grant-cap", "A grant cannot outlive the server's sign-in length (sign_in_days)", () =>
+    checkGrantCap({
+      origin: run.origin,
+      adaPage,
+      isAws: !!run.aws,
+      tokens: run.tokens,
+      tool: (name, args) => tool(run, adaPage, name, args),
+      until,
+    })
+  );
+
+  await check(
+    "trusted-connect",
+    "A deploy-trusted OAuth client connects silently without consent and receives strictly documents scope",
+    () =>
+      checkTrustedSilentConnect({
+        origin: run.origin,
+        adaPage,
+        aws: run.aws,
+        vars: run.entry?.vars,
+        tokens: run.tokens,
+        tool: (name, args) => tool(run, adaPage, name, args),
+        until,
+      })
   );
 
   await check("approval-words", 'The approval pages say "An app that calls itself <name> wants to act for you"', async () => {
@@ -724,7 +759,15 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
 /** An app approved by ada, its token's scope changed in Settings and revoked there. */
 async function settings(run: Run, page: Page): Promise<Ok> {
   const metaRes = await fetch(`${run.origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
-  if (!metaRes.ok) return { ok: null, note: `public OAuth is off (${metaRes.status}); agent auth checked via private-agent/bridge` };
+  if (!metaRes.ok)
+    return checkBridgeRevokeFallback({
+      origin: run.origin,
+      page,
+      stamp: run.stamp,
+      tokens: run.tokens,
+      tool: (name, args) => tool(run, page, name, args),
+      until,
+    });
   const meta = (await metaRes.json()) as Record<string, string>;
   const heard: URLSearchParams[] = [];
   const app = createServer((req, res) => {
@@ -732,6 +775,7 @@ async function settings(run: Run, page: Page): Promise<Ok> {
     res.writeHead(200, { "Content-Type": "text/html" }).end("<h1>Signed in</h1>");
   });
   await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  let bridgeSock: LiveBridgeSocket | null = null;
   try {
     const redirect = `http://127.0.0.1:${(app.address() as AddressInfo).port}/callback`;
     const registered = await fetch(meta.registration_endpoint, {
@@ -799,12 +843,20 @@ async function settings(run: Run, page: Page): Promise<Ok> {
     await row.locator(".scope-btn").click();
     const down = await until(async () => ((await whoami()).body.result?.adminPower === false ? true : null), 10_000);
     steps.push(`Documents only: ${!!down}`);
+    bridgeSock = await openBridgeSocket(run.origin, token, `live-revoke-${run.stamp}`);
     await row.locator(".revoke").click();
-    const stopped = await until(async () => ((await whoami()).status == 401 ? true : null), 10_000);
+    const [stopped, sockClosed] = await Promise.all([
+      until(async () => ((await whoami()).status == 401 ? true : null), 10_000),
+      bridgeSock.waitClosed(10_000),
+    ]);
     steps.push(`Revoke: ${stopped ? "401" : (await whoami()).status}`);
+    steps.push(`Bridge socket: ${sockClosed.closed ? `closed (${sockClosed.code})` : "still open"}`);
     if (stopped) run.tokens.pop();
-    return up && down && stopped && first.body.result?.adminPower === false ? pass(steps.join("; ")) : fail(steps.join("; "));
+    return up && down && stopped && sockClosed.closed && first.body.result?.adminPower === false
+      ? pass(steps.join("; "))
+      : fail(steps.join("; "));
   } finally {
+    bridgeSock?.close();
     app.close();
   }
 }
@@ -825,6 +877,7 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
   const aws = cfgEntry && isAws(cfgEntry) ? cfgEntry : null;
   const run: Run = {
     l,
+    entry: cfgEntry,
     aws,
     origin: `https://${host}`,
     issuer: l.issuer.url,

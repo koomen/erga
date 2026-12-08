@@ -147,7 +147,7 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
     ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
     ...(platform.oauth?.trustedRedirects.length ? { trustedRedirects: platform.oauth.trustedRedirects } : {}),
     ...(platform.oauth?.privateHost ? { privateHost: platform.oauth.privateHost } : {}),
-    ...(needsHours ? { hours: (await platform.directory.config.get("sign_in_days")) * 24 } : {}),
+    ...(needsHours ? { hours: (await platform.directory.config.get("sign_in_days", { fresh: true })) * 24 } : {}),
     grantDays: GRANT_DAYS,
     tag: portOf(url).replace(":", "_"),
   };

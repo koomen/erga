@@ -164,7 +164,7 @@ export class Grants {
 
   /** Longest lifetime (in days) any new grant may have: capped at both GRANT_DAYS and the server's sign_in_days. */
   async maxDays(): Promise<number> {
-    return Math.min(GRANT_DAYS, await this.dir.config.get("sign_in_days"));
+    return Math.min(GRANT_DAYS, await this.dir.config.get("sign_in_days", { fresh: true }));
   }
 
   /**
