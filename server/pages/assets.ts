@@ -23,16 +23,23 @@ let settled = false;
 /** The files' list, from now on (tests). */
 export function useAssets(m: AssetManifest | null): void {
   manifest = m;
+  settled = false;
 }
 
 /** Reads the build's list of files (the Worker's static assets: manifest.json), if it hasn't for good already. */
-export async function loadAssets(platform: Platform, url: URL): Promise<void> {
-  if (settled) return;
-  const r = await platform.assets(new Request(new URL("/manifest.json", url))).catch(() => null);
+export async function loadAssets(platform: Platform, url: URL | string = "https://assets.invalid"): Promise<void> {
+  if (settled || typeof platform.assets != "function") return;
+  let base: URL;
+  try {
+    base = typeof url == "string" ? new URL(url || "https://assets.invalid") : url;
+  } catch {
+    base = new URL("https://assets.invalid");
+  }
+  const r = await platform.assets(new Request(new URL("/manifest.json", base))).catch(() => null);
   const m = r?.ok ? ((await r.json().catch(() => null)) as AssetManifest | null) : (await r?.body?.cancel(), null);
   if (m?.files) useAssets(m);
   else if (!manifest) console.error("erga: the client isn't built (no manifest.json in the static assets): run bun run build");
-  settled = !!m?.files && !!platform.deploy.version;
+  settled = !!m?.files && !!platform.deploy?.version;
 }
 
 /** The list as read: GET /api/release gives it out. */

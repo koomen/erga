@@ -282,22 +282,32 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     ]);
     await page.click("#agent-model-btn");
 
-    // Reconnect with a diverged sessionId: same bridge resumes seamlessly, preserves the reset thread, and
-    // delivers the rest of the interrupted turn.
+    // Reconnect with a diverged sessionId and an older bridge version: same bridge resumes seamlessly, preserves the
+    // reset thread, receives the server's auto-update offer from the PersonAgent DO's manifest, and delivers the rest
+    // of the interrupted turn.
+    const latest = (await (await fetch(`${off.root}/bridge/latest.json`)).json()) as { version: string; sha256: string };
+    expect(latest.version).toBeTruthy();
+    expect(latest.sha256).toBeTruthy();
     const told: string[] = [];
+    const updates: { version: string; sha256: string }[] = [];
     const bridge2 = new ErgaBridgeClient({
       origin: off.root,
       id: "e2e-antigravity",
       agent: "antigravity",
       label: 'Antigravity ("repo")',
-      version: "dev",
+      version: "0000000old",
       initialReconnect: true,
       token: async () => token,
-      onMessage: (msg) => void told.push(msg.type),
+      onMessage: (msg) => {
+        if (msg.type == "update") updates.push({ version: msg.version, sha256: msg.sha256 });
+        else told.push(msg.type);
+      },
     });
     try {
       bridge2.bind(docId, { label: 'Antigravity ("repo")', sessionId: "e2e-s-diverged" }, { reconnect: true });
       await bridge2.start();
+      await until(() => updates.length > 0, 5_000, "PersonAgent DO pushes update offer to older bridge");
+      expect(updates).toEqual([{ version: latest.version, sha256: latest.sha256 }]);
       await until(
         () =>
           ed.eval<boolean>(

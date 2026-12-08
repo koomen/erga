@@ -11,6 +11,7 @@ import {
   type BridgeSocketEntry,
   type PanelSocketEntry,
 } from "../../../agents/person/sessions.ts";
+import { useAssets } from "../../../server/pages/index.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { localChoice } from "../../../contracts/bridge/protocol.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
@@ -459,4 +460,124 @@ test("rapid streamed bridge deltas stay in exact FIFO order under shuffled D1 de
   const st = await inst3.agentState("ada", "doc1", "https://erga.example");
   expect(st.enabled && st.models.some((m) => m.id == localChoice("b2") && !m.disconnected)).toBe(false);
   expect(panel.received.filter((m) => m.type == "agent")).toEqual([]);
+});
+
+test("cold Cloudflare/AWS PersonAgent DO isolate loads manifest.json and sends update offer on outdated bridge hello", async () => {
+  const sql = objectSql();
+  const pool = socketPool();
+  let manifestFetches = 0;
+  const manifest = {
+    files: { "agent.js": "/_erga/person-agent-test.js" },
+    deps: {},
+    frame: [],
+    integrity: {},
+    fonts: { css: "", preload: "" },
+    bridge: { file: "/_erga/bridge-0793fe4016.js", version: "0793fe4016", sha256: "a8bc3592", size: 744438 },
+  };
+  const platform = {
+    ...makePlatform(),
+    deploy: { version: "9624f7cf6ae8", domains: [], app: null, deployer: null },
+    assets: async (req: Request) => {
+      const path = new URL(req.url).pathname;
+      if (path == "/manifest.json") {
+        manifestFetches++;
+        return Response.json(manifest);
+      }
+      return new Response("Not found", { status: 404 });
+    },
+  } as unknown as Platform;
+
+  try {
+    // Fresh DO isolate: server/app.ts never ran loadAssets in this isolate.
+    useAssets(null);
+    const inst1 = new PersonAgents({ sql, platform, sockets: pool.sockets });
+    const oldBridge = pool.addBridge({
+      login: "ada",
+      grantId: "g-old",
+      label: "Erga Bridge",
+      onlyDoc: null,
+      origin: "https://erga.example.com",
+    });
+    await inst1.bridgeMessage(
+      oldBridge.entry,
+      JSON.stringify({
+        type: "hello",
+        id: "claude-old",
+        agent: "claude-code",
+        label: "Claude Code",
+        version: "071772fb84",
+        doc: "doc1",
+      })
+    );
+    expect(oldBridge.json()).toEqual([{ type: "update", version: "0793fe4016", sha256: "a8bc3592" }]);
+    expect(manifestFetches).toBe(1);
+
+    // Current and dev bridges get no update offer, and deployed isolate does not re-fetch manifest.json.
+    const curBridge = pool.addBridge({
+      login: "ada",
+      grantId: "g-cur",
+      label: "Erga Bridge",
+      onlyDoc: null,
+      origin: "https://erga.example.com",
+    });
+    await inst1.bridgeMessage(
+      curBridge.entry,
+      JSON.stringify({
+        type: "hello",
+        id: "claude-cur",
+        agent: "claude-code",
+        label: "Claude Code",
+        version: "0793fe4016",
+        doc: "doc1",
+      })
+    );
+    const devBridge = pool.addBridge({
+      login: "ada",
+      grantId: "g-dev",
+      label: "Erga Bridge",
+      onlyDoc: null,
+      origin: "https://erga.example.com",
+    });
+    await inst1.bridgeMessage(
+      devBridge.entry,
+      JSON.stringify({
+        type: "hello",
+        id: "claude-dev",
+        agent: "claude-code",
+        label: "Claude Code",
+        version: "dev",
+        doc: "doc1",
+      })
+    );
+    expect(curBridge.json()).toEqual([]);
+    expect(devBridge.json()).toEqual([]);
+    expect(manifestFetches).toBe(1);
+
+    // Simulate DO hibernation / eviction into a fresh isolate: manifest resets to null, reconnecting bridge still gets update offer.
+    useAssets(null);
+    const inst2 = new PersonAgents({ sql, platform, sockets: pool.sockets });
+    const reBridge = pool.addBridge({
+      login: "ada",
+      grantId: "g-re",
+      label: "Erga Bridge",
+      onlyDoc: null,
+      origin: "https://erga.example.com",
+    });
+    await inst2.bridgeMessage(
+      reBridge.entry,
+      JSON.stringify({
+        type: "hello",
+        id: "claude-re",
+        agent: "claude-code",
+        label: "Claude Code",
+        version: "071772fb84",
+        reconnect: true,
+        doc: "doc1",
+      })
+    );
+    expect(reBridge.json()).toEqual([{ type: "update", version: "0793fe4016", sha256: "a8bc3592" }]);
+    expect(manifestFetches).toBe(2);
+  } finally {
+    useAssets(null);
+  }
 });

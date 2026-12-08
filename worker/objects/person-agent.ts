@@ -7,6 +7,10 @@
 //
 // (Before the one agent, it kept each person's conversations with a document's own agent, scope "doc:<id>": rows that
 // stay, and that nothing wakes.)
+//
+// Trap: this Durable Object runs in its own isolate apart from the Worker (on both Cloudflare and AWS celld), so
+// server/app.ts's loadAssets() does not populate assetManifest() here. Load it via ensureAssets() before bridge
+// frames or embedded agent turns read the manifest (bridge auto-update offers, shared parts).
 
 import { DurableObject } from "cloudflare:workers";
 import { STALE_MS } from "../../agents/chat-store";
@@ -20,6 +24,8 @@ import {
 } from "../../agents/person/sessions.ts";
 import type { DeliveredProblem, PendingProblem } from "../../shared/problem-hold.ts";
 import { PING, PONG } from "../../contracts/room/socket.ts";
+import { assetManifest, loadAssets } from "../../server/pages/index.ts";
+import type { Platform } from "../../server/platform.ts";
 import { blobsOf } from "../blobs";
 import { directoryOf } from "../d1";
 import type { Env } from "../env";
@@ -33,15 +39,17 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
     exec: <T>(query: string, ...params: (string | number | null)[]) => this.ctx.storage.sql.exec(query, ...params).toArray() as T[],
     transaction: <R>(f: () => R) => this.ctx.storage.transactionSync(f),
   };
+  private p: Platform;
   private agents: PersonAgents;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Panel and bridge pings are answered at the edge without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+    this.p = platform(this.env);
     this.agents = new PersonAgents({
       sql: this.sql,
-      platform: platform(this.env),
+      platform: this.p,
       blobs: blobsOf(this.env),
       watch: () => void this.watch(),
       sockets: {
@@ -78,10 +86,15 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
     };
   }
 
-  agentState(login: string, doc: string | null, origin: string, name?: string, fresh?: boolean) {
+  private ensureAssets(origin?: string): Promise<void> {
+    return loadAssets(this.p, origin).catch(() => {});
+  }
+
+  async agentState(login: string, doc: string | null, origin: string, name?: string, fresh?: boolean) {
+    await this.ensureAssets(origin);
     return this.agents.agentState(login, doc, origin, name, fresh);
   }
-  agentPrompt(
+  async agentPrompt(
     login: string,
     origin: string,
     text: string,
@@ -92,6 +105,7 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
     id?: string,
     page?: unknown
   ) {
+    await this.ensureAssets(origin);
     return this.agents.agentPrompt(login, origin, text, context, attached, doc, name, id, page);
   }
   agentControl(login: string, doc: string | null, op: "reset" | "model" | "approve" | "deny", model?: string, choice?: string) {
@@ -153,6 +167,8 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
     const url = new URL(request.url);
     if (request.headers.get("Upgrade")?.toLowerCase() != "websocket") return new Response("Upgrade required", { status: 426 });
     if (url.pathname == "/api/agent/bridge") {
+      const origin = request.headers.get("x-erga-origin") || url.origin;
+      await this.ensureAssets(origin);
       const { 0: client, 1: server } = new WebSocketPair();
       this.ctx.acceptWebSocket(server);
       const info: BridgeInfo = {
@@ -160,7 +176,7 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
         grantId: request.headers.get("x-erga-grant-id") ?? "",
         label: request.headers.get("x-erga-grant-label") || "Agent",
         onlyDoc: request.headers.get("x-erga-only-doc") || null,
-        origin: request.headers.get("x-erga-origin") || url.origin,
+        origin,
       };
       server.serializeAttachment({ kind: "bridge", sockId: crypto.randomUUID(), info } satisfies AgentSocketAttachment);
       return new Response(null, { status: 101, webSocket: client });
@@ -182,7 +198,10 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
       return;
     }
     const att = ws.deserializeAttachment() as AgentSocketAttachment | null;
-    if (att?.kind == "bridge") await this.agents.bridgeMessage(this.bridgeEntry(ws, att.sockId, att.info), raw);
+    if (att?.kind == "bridge") {
+      if (!assetManifest()) await this.ensureAssets(att.info.origin);
+      await this.agents.bridgeMessage(this.bridgeEntry(ws, att.sockId, att.info), raw);
+    }
   }
 
   async webSocketClose(ws: WebSocket, code: number, reason: string): Promise<void> {
@@ -203,6 +222,7 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
 
   /** A run with no checkpoint for a while: it goes on from its last checkpoint, if it isn't running. */
   async alarm(): Promise<void> {
+    await this.ensureAssets();
     if (await this.agents.wake()) await this.ctx.storage.setAlarm(Date.now() + STALE_MS);
   }
 }

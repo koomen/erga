@@ -28,7 +28,7 @@ import { restoredLog } from "../checkpoint.ts";
 import { agentTools, opsOf, toolsFor } from "../tools.ts";
 import { turnDone, type Caller } from "../../server/operations/index.ts";
 import { roleMay, type Directory, type Route as DocRoute } from "../../server/directory/index.ts";
-import { assetManifest } from "../../server/pages/index.ts";
+import { assetManifest, loadAssets } from "../../server/pages/index.ts";
 import { isModelChoice, type AgentSettings } from "../models.ts";
 import { emptyLog, reduce, stamp, type Log, type LogEvent } from "../../contracts/http/agent-log.ts";
 import { checkAttachments, fileRefs } from "../../shared/attach.ts";
@@ -1018,13 +1018,13 @@ export class PersonAgents {
           })
         )
       );
-      const latest = assetManifest()?.bridge;
-      if (latest && msg.version && msg.version != "dev" && msg.version != latest.version) {
-        this.sendBridge(info.login, bridgeId, {
-          type: "update",
-          version: latest.version,
-          sha256: latest.sha256,
-        });
+      if (msg.version && msg.version != "dev") {
+        const offer = () => {
+          const b = assetManifest()?.bridge;
+          if (b && msg.version != b.version) this.sendBridge(info.login, msg.id, { type: "update", version: b.version, sha256: b.sha256 });
+        };
+        if (assetManifest()) offer();
+        else tasks.push(loadAssets(this.platform, info.origin).then(offer));
       }
       return Promise.all(tasks).then(() => {});
     }
