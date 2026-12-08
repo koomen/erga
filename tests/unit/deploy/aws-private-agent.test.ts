@@ -21,6 +21,7 @@ import {
   TEMPLATE_MAX,
 } from "../../../deploy/hosts/aws/template";
 import { noAnswers } from "../../../deploy/own/plan";
+import { appOf } from "../../../server/platform";
 
 const domains = { app: "erga.example.com", appZone: "Z1", pages: "example-pages.com", pagesZone: "Z2" };
 const code: GateCode = {
@@ -373,4 +374,28 @@ test("stack migration update order detaches retired us-east-1 outputs from the m
       neededParams: [...baseParams, "GateAgents"],
     })
   ).toEqual({ order: "certs-first", retired: [], added: [] });
+});
+
+test("appOf reads AWS deploy.app from awsVars ERGA_DEPLOY so private listener advertises the public shell", () => {
+  const vars = awsVars(
+    {
+      kind: "aws",
+      account: "432663247467",
+      region: "us-west-2",
+      stack: "erga",
+      bucket: "bucket",
+      machine: "i-123",
+      app: "Erga.Example.COM",
+      pages: { kind: "domain", domain: "pages.example.net" },
+      privateAgent: { host: "mcp.erga.example.com", key: "arn:aws:secretsmanager:us-west-2:1:secret:Priv", service: "svc" },
+    },
+    {},
+    "v1"
+  );
+  expect(appOf(JSON.parse(vars.ERGA_DEPLOY))).toBe("erga.example.com");
+  expect(appOf({ app: { kind: "domain", hostname: "Docs.Example.org" } })).toBe("docs.example.org");
+  expect(appOf({ app: { kind: "domain", hostname: "" } })).toBeNull();
+  expect(appOf({ app: { kind: "workers.dev" }, worker: "erga", subdomain: "team" })).toBe("erga.team.workers.dev");
+  expect(appOf({ aws: { app: "" } })).toBeNull();
+  expect(appOf(null)).toBeNull();
 });

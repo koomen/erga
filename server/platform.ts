@@ -267,3 +267,18 @@ export const whoOf = (session: Session): Who => ({
   // The server's browser runs an agent's code: an agent's too.
   ...(session.agent ? { via: VIA.token(session.agent.label), grant: session.agent.id } : session.view ? { via: VIA.view } : {}),
 });
+
+/** The app's host in the deploy facts (ERGA_DEPLOY JSON: Cloudflare domain/workers.dev or AWS aws.app), or null. */
+export const appOf = (facts: unknown): string | null => {
+  const f = (facts && typeof facts == "object" ? facts : {}) as {
+    app?: { kind?: string; hostname?: unknown };
+    worker?: unknown;
+    subdomain?: unknown;
+    aws?: { app?: unknown };
+  };
+  if (f.app?.kind == "domain" && typeof f.app.hostname == "string" && f.app.hostname) return f.app.hostname.toLowerCase();
+  if (f.app?.kind == "workers.dev" && typeof f.worker == "string" && typeof f.subdomain == "string")
+    return `${f.worker}.${f.subdomain}.workers.dev`;
+  if (typeof f.aws?.app == "string" && f.aws.app) return f.aws.app.toLowerCase();
+  return null;
+};

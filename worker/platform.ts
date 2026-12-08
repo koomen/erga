@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { type Route } from "../server/directory/index.ts";
-import type { DeployerSays, Platform } from "../server/platform";
+import { appOf, type DeployerSays, type Platform } from "../server/platform";
 import { parseAgentMode, parsePrivateHost, parseRedirectList, sessionOf, type SignIn, signInOf } from "../server/identity/index.ts";
 import { directoryOf, secretsKey, grantsOf } from "./d1";
 import type { Env } from "./env";
@@ -107,19 +107,6 @@ const domainsOf = (facts: unknown): string[] => {
 
 /** A domain's site object (objects/site.ts: the Erga domain's is named "home"). */
 export const siteOf = (env: Pick<Env, "HOME">, domain: string) => env.HOME.getByName(domain == ERGA ? "home" : domain);
-
-/** The app's host in the deploy facts (deploy/hosts/cloudflare/deployer/cloudflare.ts, deployFacts: its domain, or its workers.dev address), or null. */
-const appOf = (facts: unknown): string | null => {
-  const f = (facts && typeof facts == "object" ? facts : {}) as {
-    app?: { kind?: string; hostname?: unknown };
-    worker?: unknown;
-    subdomain?: unknown;
-  };
-  if (f.app?.kind == "domain" && typeof f.app.hostname == "string") return f.app.hostname.toLowerCase();
-  if (f.app?.kind == "workers.dev" && typeof f.worker == "string" && typeof f.subdomain == "string")
-    return `${f.worker}.${f.subdomain}.workers.dev`;
-  return null;
-};
 
 const Says = Schema.Union([
   Schema.Struct({
