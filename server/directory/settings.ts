@@ -331,8 +331,8 @@ export interface SettingChange {
   reset?: boolean;
   /** An API key admins enter, by its Worker secret's name: what happened to it. `from` and `to` are null, never the key. */
   credential?: "set" | "replaced" | "cleared";
-  /** A user (key "user"): added, their role changed, removed, or offboarded. `from` and `to` are null. */
-  user?: { login: string; event: "added" | "role" | "removed" | "offboarded"; role?: string };
+  /** A user (key "user"): added, their role changed, or removed. `from` and `to` are null. */
+  user?: { login: string; event: "added" | "role" | "removed"; role?: string };
   /** An access rule (key "access"; server/directory/access.ts): added, its access changed, or removed. `from` and `to` are null. */
   access?: { event: "added" | "changed" | "removed"; kind: string; value: string; access: string; from?: string };
   /** An agent token (key "token"): revoked (`by` revoked it; `of`, whose it was) or scope changed (`from` -> `to`). */

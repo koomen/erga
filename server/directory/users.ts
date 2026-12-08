@@ -400,32 +400,12 @@ export class Users {
   }
 
   /**
-   * Takes a user's own role away: their groups and Anyone's level decide their access from now (with none, their
-   * sessions stop working within seconds). Their account and their documents stay. Admins only.
+   * Removes a user at once: clears their own role/access (no overriding disabled flag), ends all existing browser
+   * sessions (`sessions = now`), logs a `removed` changelog entry, and closes all live sockets (even when a domain or
+   * Anyone rule still admits them on a fresh sign-in). Their account and documents stay. Admins only; bootstrap and
+   * last admin stay.
    */
-  async remove(by: Actor, login: string): Promise<void> {
-    await this.mustAdmin(by);
-    login = login.toLowerCase();
-    if (this.isBootstrapAdmin(login)) throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay.` });
-    const user = await this.get(login);
-    if (!user) throw new NotFound({ message: `${login} isn't a user.` });
-    if (user.role == "admin") await this.mustKeepAnAdmin(by, login);
-    await this.sql.batch([
-      ["UPDATE users SET role = 'user', access = NULL WHERE login = ?1", login],
-      this.logged(by, Date.now(), { login, event: "removed" }),
-    ]);
-    this.known.delete(login);
-    this.accessChanged();
-    await this.pagesChanged([`user:${login}`]);
-    if (!(await this.allowed(login))) await this.userRemoved(login);
-  }
-
-  /**
-   * Offboards a user at once: clears their own role/access (keeping normal removal semantics with no overriding
-   * disabled flag), ends all existing browser sessions (`sessions = now`), logs an `offboarded` changelog entry, and
-   * closes all live sockets (even when a domain or Anyone rule applies). Admins only; bootstrap and last admin stay.
-   */
-  async offboard(by: Actor, login: string, now = Date.now()): Promise<User> {
+  async remove(by: Actor, login: string, now = Date.now()): Promise<void> {
     await this.mustAdmin(by);
     login = login.trim().toLowerCase();
     if (this.isBootstrapAdmin(login)) throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay.` });
@@ -434,13 +414,12 @@ export class Users {
     if (user.role == "admin") await this.mustKeepAnAdmin(by, login);
     await this.sql.batch([
       ["UPDATE users SET role = 'user', access = NULL, sessions = ?2 WHERE login = ?1", login, now],
-      this.logged(by, now, { login, event: "offboarded" }),
+      this.logged(by, now, { login, event: "removed" }),
     ]);
     this.known.delete(login);
     this.accessChanged();
     await this.pagesChanged([`user:${login}`]);
     await this.userRemoved(login);
-    return (await this.get(login, { fresh: true }))!;
   }
 
   /** Throws NotAllowed if `login` is the server's last admin (bootstrap admins count, signed in or not). */
@@ -455,11 +434,7 @@ export class Users {
   }
 
   /** The changelog's entry for a change to a user, under the admin who made it and how. */
-  private logged(
-    by: Actor,
-    at: number,
-    user: { login: string; event: "added" | "role" | "removed" | "offboarded"; role?: string }
-  ): Statement {
+  private logged(by: Actor, at: number, user: { login: string; event: "added" | "role" | "removed"; role?: string }): Statement {
     return changeLogEntry(at, by.login, by.via, [{ key: "user", from: null, to: null, user }], by.grant);
   }
 

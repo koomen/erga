@@ -23,7 +23,7 @@ import { allTools, jsonSchemaOf, runTool, toolsFor, type Tool } from "../agents/
 import { addFile, type Caller, cleanFilePath, guideFor, OperationError } from "./operations/index.ts";
 import { isPagesSite, keyedOp } from "./documents/index.ts";
 import { KINDS, type ToolContent } from "../contracts/tools/index.ts";
-import { actingAdmin, agentModeOf, authOps, type Grant, offboardUser, pastedTokensOn } from "./identity/index.ts";
+import { actingAdmin, agentModeOf, authOps, type Grant, pastedTokensOn, removeUser } from "./identity/index.ts";
 import { NotAllowed, NotFound } from "./directory/index.ts";
 import { Base64 } from "effect/encoding";
 import { RESOURCE } from "../gate/core.ts";
@@ -441,27 +441,27 @@ GET ${origin}/api/tools lists tools; POST ${origin}/api/tools/<name> runs one wi
 }
 `;
 
-const OffboardBody = Schema.Struct({
+const RemoveUserBody = Schema.Struct({
   login: Schema.optionalKey(Schema.String),
   email: Schema.optionalKey(Schema.String),
 });
 
-/** Admin-only POST /api/admin/offboard (by login or email): ends sessions, grants, refresh tokens and live sockets at once. */
-const offboardRoute = ({ request, origin, platform, session }: Asked): Route =>
+/** Admin-only POST /api/admin/remove (by login or email): clears own role, ends sessions, revokes grants/refresh tokens, clears invites and closes live sockets. */
+const removeUserRoute = ({ request, origin, platform, session }: Asked): Route =>
   Effect.gen(function* () {
     if (!session) return signInFirst(session)!;
     if (!session.agent && request.headers.get("origin") != origin) return failure("Only this site's own pages may do this.", 403);
     if (!(yield* call(() => actingAdmin(platform.directory.users, session)))) return failure("Only an admin can do that.", 403);
-    const parsed = yield* body(OffboardBody);
+    const parsed = yield* body(RemoveUserBody);
     if (parsed._tag == "None") return failure("Send JSON with login or email.", 400);
     const login = parsed.value.login?.trim() || undefined;
     const email = parsed.value.email?.trim() || undefined;
     if (!login && !email) return failure("Give login or email.", 400);
     return yield* Effect.tryPromise({
-      try: () => offboardUser(platform, whoOf(session), { login, email }),
+      try: () => removeUser(platform, whoOf(session), { login, email }),
       catch: (e) => {
         if (e instanceof NotAllowed || e instanceof NotFound) return new OperationError({ message: e.message, status: e.status });
-        return new OperationError({ message: `Offboard failed: ${(e as Error)?.message ?? e}`, status: 500 });
+        return new OperationError({ message: `Remove failed: ${(e as Error)?.message ?? e}`, status: 500 });
       },
     }).pipe(
       Effect.map((out) => json({ ok: true, ...out })),
@@ -521,9 +521,10 @@ export const ROUTES: readonly RouteRow<(a: Asked, params: Record<string, string>
   },
   {
     method: "POST",
-    path: "/api/admin/offboard",
-    run: offboardRoute,
-    action: "Offboard a user by login or email, ending their sessions, agent grants, refresh tokens and live sockets at once",
+    path: "/api/admin/remove",
+    run: removeUserRoute,
+    action:
+      "Remove a user by login or email: clear their role, end sessions, revoke agent grants and refresh tokens, clear invites and close live sockets",
     domain: "admin",
     tool: "set_user",
   },

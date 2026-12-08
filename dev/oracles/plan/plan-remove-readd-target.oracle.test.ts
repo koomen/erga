@@ -1,8 +1,9 @@
-// Unified Auth Plan Oracles (Planned — Phase 4):
-//   1. Admin offboarding (`POST /api/admin/offboard`): ends the person's existing browser sessions, revokes
-//      all agent grants and refresh tokens, and closes live bridge and room sockets at once. Afterwards,
-//      removal keeps today's meaning with NO overriding disabled flag: a domain or Anyone rule may admit
-//      them again on a fresh sign-in (and without such a rule, fresh sign-in stays refused).
+// Unified Auth Plan Oracles (Phase 4):
+//   1. Unified admin Remove (`POST /api/admin/remove` and `set_user` action `"remove"`): clears the person's
+//      own role, ends existing browser sessions at once, revokes all agent grants and refresh tokens, clears
+//      waiting invites, and closes live bridge and room sockets. With no overriding disabled flag, a domain or
+//      Anyone rule may admit them again on a fresh sign-in (with no agents connected), while without such a
+//      rule fresh sign-in stays refused.
 //   2. Re-add callback race: after an admin re-adds a removed person (by role, Add user, domain rule, or
 //      Anyone), their fresh sign-in succeeds at once on both Worker and CloudFront mounts with no cached
 //      'removed' refusal at `/_edge/callback`, while a still-removed person stays refused.
@@ -24,23 +25,24 @@ import { KEY } from "../../machines/gate/model/situations.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, callerHeader, makeHttpsApp, PLAN_PHASE_LABEL } from "./phases.ts";
-import { specOffboardOutcome, specReAddSignInOutcome } from "./spec-model.ts";
+import { specReAddSignInOutcome, specRemoveOutcome } from "./spec-model.ts";
 
 // ============================================================================
-// Oracle 1 [Phase 4]: Admin Offboard Ends Sessions, Grants, Refresh & Sockets
-//                     (No Disabled Flag Overriding Domain / Anyone Rules)
+// Oracle 1 [Phase 4]: Unified Remove Ends Sessions, Grants, Refresh & Sockets
+//                     (Single Remove Action; No Overriding Disabled Flag)
 // ============================================================================
 
-const OffboardScenarioSchema = Schema.Struct({
+const RemoveScenarioSchema = Schema.Struct({
   accessRule: Schema.Literals(["none", "domain-write", "anyone-write", "anyone-read", "domain-and-anyone"]),
   identifier: Schema.Literals(["login", "email"]),
+  via: Schema.Literals(["endpoint", "tool"]),
   hasAdminGrant: Schema.Boolean,
 });
-type OffboardScenario = typeof OffboardScenarioSchema.Type;
+type RemoveScenario = typeof RemoveScenarioSchema.Type;
 
-interface OffboardObs {
-  readonly offboardEndpointOk: boolean;
-  readonly nonAdminOffboardRefused: boolean;
+interface RemoveObs {
+  readonly removeActionOk: boolean;
+  readonly nonAdminRemoveRefused: boolean;
   readonly ownAccessCleared: boolean;
   readonly oldBrowserSessionEnded: boolean;
   readonly oldAgentGrantsHttpStopped: boolean;
@@ -50,49 +52,55 @@ interface OffboardObs {
   readonly freshSignInAdmitted: boolean;
 }
 
-defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
-  id: "plan.phase4.grants.offboard-ends-sessions-and-grants",
-  owns: ["server/directory/users.ts", "server/directory/directory.ts", "server/admin/routes.ts", "server/identity/admit.ts"],
+defineOracle<RemoveScenario, RemoveScenario, RemoveObs>({
+  id: "plan.phase4.grants.remove-ends-sessions-and-grants",
+  owns: [
+    "server/directory/users.ts",
+    "server/directory/directory.ts",
+    "server/api.ts",
+    "server/operations/admin.ts",
+    "server/identity/admit.ts",
+  ],
   law: {
-    id: "PLAN.PHASE4.GRANTS_OFFBOARD_ENDS_SESSIONS_AND_GRANTS",
+    id: "PLAN.PHASE4.GRANTS_REMOVE_ENDS_SESSIONS_AND_GRANTS",
     statement:
-      "[Phase 4] The admin offboard endpoint (POST /api/admin/offboard) immediately ends the person's existing browser sessions, revokes all agent grants and refresh tokens, and closes live bridge and room sockets at once. Afterwards, removal keeps today's meaning with no disabled flag overriding domain or Anyone rules: a matching domain or Anyone rule admits them again on a fresh sign-in, while without such a rule fresh sign-in stays refused.",
-    authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Offboarding & Grants); server/directory/users.ts`,
+      "[Phase 4] The single unified admin Remove action (POST /api/admin/remove and set_user action 'remove') clears the person's own role, immediately ends existing browser sessions, revokes all agent grants and refresh tokens, clears waiting invites, and closes live bridge and room sockets at once. With no disabled flag overriding domain or Anyone rules, a matching domain or Anyone rule admits them again on a fresh sign-in (with no agents connected), while without such a rule fresh sign-in stays refused.",
+    authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Unified Remove & Grants); server/directory/users.ts`,
   },
-  arbitrary: Arbitrary.schema(OffboardScenarioSchema),
+  arbitrary: Arbitrary.schema(RemoveScenarioSchema),
   histories: {
     fixedSeeds: [0, 1],
     runs: 12,
     constructed: [
       {
-        name: "offboard-no-rules-by-login",
-        enters: ["none", "by-login"],
-        build: () => ({ accessRule: "none", identifier: "login", hasAdminGrant: false }),
+        name: "remove-no-rules-by-login-endpoint",
+        enters: ["none", "by-login", "via-endpoint"],
+        build: () => ({ accessRule: "none", identifier: "login", via: "endpoint", hasAdminGrant: false }),
       },
       {
-        name: "offboard-domain-write-by-email",
-        enters: ["domain-write", "by-email"],
-        build: () => ({ accessRule: "domain-write", identifier: "email", hasAdminGrant: true }),
+        name: "remove-domain-write-by-email-endpoint",
+        enters: ["domain-write", "by-email", "via-endpoint"],
+        build: () => ({ accessRule: "domain-write", identifier: "email", via: "endpoint", hasAdminGrant: true }),
       },
       {
-        name: "offboard-anyone-write-by-login",
-        enters: ["anyone-write", "by-login"],
-        build: () => ({ accessRule: "anyone-write", identifier: "login", hasAdminGrant: false }),
+        name: "remove-anyone-write-by-login-tool",
+        enters: ["anyone-write", "by-login", "via-tool"],
+        build: () => ({ accessRule: "anyone-write", identifier: "login", via: "tool", hasAdminGrant: false }),
       },
       {
-        name: "offboard-domain-and-anyone-by-email",
-        enters: ["domain-and-anyone", "by-email"],
-        build: () => ({ accessRule: "domain-and-anyone", identifier: "email", hasAdminGrant: true }),
+        name: "remove-domain-and-anyone-by-email-tool",
+        enters: ["domain-and-anyone", "by-email", "via-tool"],
+        build: () => ({ accessRule: "domain-and-anyone", identifier: "email", via: "tool", hasAdminGrant: true }),
       },
     ],
   },
-  states: ["none", "domain-write", "anyone-write", "domain-and-anyone", "by-login", "by-email"],
+  states: ["none", "domain-write", "anyone-write", "domain-and-anyone", "by-login", "by-email", "via-endpoint", "via-tool"],
   measured: ["anyone-read"],
-  reached: (plan) => [plan.accessRule, `by-${plan.identifier}`],
+  reached: (plan) => [plan.accessRule, `by-${plan.identifier}`, `via-${plan.via}`],
   determinism: true,
   model: (plan) => ({
-    offboardEndpointOk: true,
-    nonAdminOffboardRefused: true,
+    removeActionOk: true,
+    nonAdminRemoveRefused: true,
     ownAccessCleared: true,
     oldBrowserSessionEnded: true,
     oldAgentGrantsHttpStopped: true,
@@ -106,13 +114,13 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
       name: "toy",
       kind: "toy",
       drive(plan, observe) {
-        const out = specOffboardOutcome({ hasDomainOrAnyoneRule: plan.accessRule !== "none" });
+        const out = specRemoveOutcome({ hasDomainOrAnyoneRule: plan.accessRule !== "none" });
         observe("obs", {
-          offboardEndpointOk: true,
-          nonAdminOffboardRefused: true,
+          removeActionOk: true,
+          nonAdminRemoveRefused: true,
           ownAccessCleared: true,
           ...out,
-        } satisfies OffboardObs);
+        } satisfies RemoveObs);
       },
     },
     {
@@ -223,11 +231,13 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
         const nowMs = Date.now();
         const nowS = Math.floor(nowMs / 1000);
         const oldSignInMs = nowMs - 10_000;
-        const payload = plan.identifier === "email" ? { email: "bob@example.com" } : { login: "bob" };
+        const target = plan.identifier === "email" ? { email: "bob@example.com" } : { login: "bob" };
+        const removeUrl = plan.via === "tool" ? `https://${APP_HOST}/api/tools/set_user` : `https://${APP_HOST}/api/admin/remove`;
+        const payload = plan.via === "tool" ? { action: "remove", ...target } : target;
 
-        // Non-admin caller must be refused on POST /api/admin/offboard.
+        // Non-admin caller must be refused on both POST /api/admin/remove and set_user remove.
         const nonAdminRes = await h.callApp(
-          new Request(`https://${APP_HOST}/api/admin/offboard`, {
+          new Request(removeUrl, {
             method: "POST",
             headers: {
               ...callerHeader({
@@ -246,9 +256,9 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
           })
         );
 
-        // Admin Ada calls POST /api/admin/offboard for Bob.
-        const offboardRes = await h.callApp(
-          new Request(`https://${APP_HOST}/api/admin/offboard`, {
+        // Admin Ada removes Bob via POST /api/admin/remove or set_user action "remove".
+        const removeRes = await h.callApp(
+          new Request(removeUrl, {
             method: "POST",
             headers: {
               ...callerHeader({
@@ -267,11 +277,11 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
           })
         );
 
-        // 0. Bob's own role/access must be cleared (removal keeps today's meaning, no disabled flag).
+        // 0. Bob's own role/access must be cleared (no disabled flag overriding domain/Anyone).
         const bobAfter = await h.dir.users.get("bob");
         const ownAccessCleared = bobAfter != null && bobAfter.role === "user" && bobAfter.access === null;
 
-        // 1. Pre-offboard browser session must be ended immediately (even if a domain/Anyone rule applies!).
+        // 1. Pre-removal browser session must be ended immediately (even if a domain/Anyone rule applies!).
         const oldBrowserReq = new Request(`https://${APP_HOST}/documents`, {
           headers: {
             ...callerHeader({
@@ -288,9 +298,9 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
         });
         const oldBrowserSess = await h.platform.sessionOf(oldBrowserReq);
         const oldBrowserAsk = signedOut(oldBrowserReq, text("ok", 200)).headers[ASK];
-        const oldBrowserSessionEnded = oldBrowserSess === null && (plan.accessRule === "none" || oldBrowserAsk === "out");
+        const oldBrowserSessionEnded = oldBrowserSess === null && oldBrowserAsk === "out";
 
-        // 2. Pre-offboard agent grants must stop HTTP/MCP and refresh immediately.
+        // 2. Pre-removal agent grants must stop HTTP/MCP and refresh immediately.
         const docGrantSess = await h.platform.sessionOf(
           new Request(`https://${APP_HOST}/mcp`, {
             method: "POST",
@@ -312,7 +322,7 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
           })
         );
 
-        // 3. A FRESH sign-in minted AFTER offboard follows normal access rules (no overriding disabled flag!).
+        // 3. A FRESH sign-in minted AFTER removal follows normal access rules (no overriding disabled flag!).
         const freshSignInMs = Date.now() + 5_000;
         const freshSess = await h.platform.sessionOf(
           new Request(`https://${APP_HOST}/documents`, {
@@ -329,8 +339,8 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
         );
 
         observe("obs", {
-          offboardEndpointOk: offboardRes.status === 200,
-          nonAdminOffboardRefused: nonAdminRes.status === 401 || nonAdminRes.status === 403,
+          removeActionOk: removeRes.status === 200,
+          nonAdminRemoveRefused: nonAdminRes.status === 401 || nonAdminRes.status === 403,
           ownAccessCleared,
           oldBrowserSessionEnded,
           oldAgentGrantsHttpStopped: docGrantSess === null && adminGrantSess === null,
@@ -338,37 +348,37 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
           liveBridgeSocketClosed: bridgeClosed,
           liveRoomSocketClosed: agentRoomClosed && humanRoomClosed,
           freshSignInAdmitted: freshSess !== null,
-        } satisfies OffboardObs);
+        } satisfies RemoveObs);
       },
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE4.GRANTS_OFFBOARD_ENDS_SESSIONS_AND_GRANTS", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ??
+    differs("PLAN.PHASE4.GRANTS_REMOVE_ENDS_SESSIONS_AND_GRANTS", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ??
     pass,
   calibrations: [
     {
-      name: "catches-offboard-leaving-old-session-alive",
-      law: "PLAN.PHASE4.GRANTS_OFFBOARD_ENDS_SESSIONS_AND_GRANTS",
-      history: "offboard-domain-write-by-email",
+      name: "catches-remove-leaving-old-session-alive",
+      law: "PLAN.PHASE4.GRANTS_REMOVE_ENDS_SESSIONS_AND_GRANTS",
+      history: "remove-domain-write-by-email-endpoint",
       target: "toy",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as OffboardObs), oldBrowserSessionEnded: false } } : o)),
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as RemoveObs), oldBrowserSessionEnded: false } } : o)),
     },
     {
-      name: "catches-offboard-leaving-refresh-alive",
-      law: "PLAN.PHASE4.GRANTS_OFFBOARD_ENDS_SESSIONS_AND_GRANTS",
-      history: "offboard-no-rules-by-login",
+      name: "catches-remove-leaving-refresh-alive",
+      law: "PLAN.PHASE4.GRANTS_REMOVE_ENDS_SESSIONS_AND_GRANTS",
+      history: "remove-no-rules-by-login-endpoint",
       target: "toy",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as OffboardObs), oldRefreshTokenStopped: false } } : o)),
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as RemoveObs), oldRefreshTokenStopped: false } } : o)),
     },
     {
       name: "catches-disabled-flag-blocking-fresh-domain-signin",
-      law: "PLAN.PHASE4.GRANTS_OFFBOARD_ENDS_SESSIONS_AND_GRANTS",
-      history: "offboard-domain-write-by-email",
+      law: "PLAN.PHASE4.GRANTS_REMOVE_ENDS_SESSIONS_AND_GRANTS",
+      history: "remove-anyone-write-by-login-tool",
       target: "toy",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as OffboardObs), freshSignInAdmitted: false } } : o)),
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as RemoveObs), freshSignInAdmitted: false } } : o)),
     },
   ],
 });
@@ -570,8 +580,10 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         // Negative check while still removed: fresh sign-in MUST NOT admit Bob to /documents.
         const stillRemovedWorker = await runFreshSignIn(workerB, workerOrigin);
 
-        // Immediately re-add Bob on Isolate A, then sign in fresh on Isolate B with 0 ms wait.
+        // Immediately re-add Bob on Isolate A, then sign in fresh on Isolate B on the next ms (after removal's `sessions` cutoff).
         await applyReAdd(workerIsoA.dir, plan.reAddVia, "bob", "bob@example.com");
+        const removedAtW = (await workerIsoA.dir.users.get("bob", { fresh: true }))?.ended ?? 0;
+        while (Date.now() <= removedAtW);
         const workerFresh = await runFreshSignIn(workerB, workerOrigin);
 
         // ---- 2. CloudFront mount (real distribution(world) + two isolates behind `at: "front"`) ----
@@ -613,8 +625,10 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         // Negative check while still removed on CloudFront: fresh sign-in MUST NOT admit Ada to /documents.
         const stillRemovedCf = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
 
-        // Immediately re-add Ada on Isolate A, then sign in fresh through CloudFront with 0 ms wait.
+        // Immediately re-add Ada on Isolate A, then sign in fresh through CloudFront on the next ms (after removal's `sessions` cutoff).
         await applyReAdd(cfIsoA.dir, plan.reAddVia, "ada", "ada@example.com");
+        const removedAtCf = (await cfIsoA.dir.users.get("ada", { fresh: true }))?.ended ?? 0;
+        while (Date.now() <= removedAtCf);
         const cfFresh = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
 
         observe("obs", {

@@ -107,7 +107,7 @@ async function person(platform: Platform, request: Request, who: Extract<Proven,
   const dev = platform.dev(url);
   const account = await accountOf(platform, who, url);
   if (!account) return null;
-  // Their sign-out or admin offboard since ended it, on every device and every isolate at once (`users.sessions`
+  // Their sign-out or admin removal since ended it, on every device and every isolate at once (`users.sessions`
   // read live with `identities` in the same query). Not local development's issuer: mount.ts makes its sign-in anew
   // for each request.
   if (!ofDev(platform, who) && who.i <= account.sessionsEnded) {

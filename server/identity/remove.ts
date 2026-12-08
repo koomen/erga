@@ -1,17 +1,18 @@
-// General admin offboarding (POST /api/admin/offboard, set_user action "offboard", and future SCIM wrappers):
-// resolves a person by login or email, clears their own role/access (keeping normal removal semantics with no
-// overriding disabled flag), ends all browser sessions, revokes all agent grants & refresh tokens, removes any
-// waiting invites for them, and closes all live room & bridge sockets at once.
+// Unified admin removal (POST /api/admin/remove, set_user action "remove", /admin/access Remove button, and future SCIM):
+// resolves a person by login, email, or waiting person id, takes away their own role/access, ends all existing browser
+// sessions at once, revokes all agent grants and refresh tokens, removes any waiting invites, and closes all live room
+// and bridge sockets. If a domain or Anyone rule still admits them, they may sign in again fresh with no agents connected.
 
 import { type Actor, type Directory, NotAllowed, NotFound } from "../directory/index.ts";
 import type { Grants } from "./grants.ts";
 
-export interface OffboardTarget {
+export interface RemoveTarget {
   readonly login?: string;
   readonly email?: string;
+  readonly person?: number;
 }
 
-export interface OffboardResult {
+export interface RemoveResult {
   readonly login: string | null;
   readonly sessionsEnded: boolean;
   readonly grantsRevoked: number;
@@ -19,20 +20,24 @@ export interface OffboardResult {
 }
 
 /**
- * Offboards a user by `login` or `email` (case-insensitive). Admins only (checked before resolving target so
- * non-admins learn nothing about who exists). Bootstrap admin and last admin cannot be offboarded.
+ * Removes a user by `login`, `email` (case-insensitive), or waiting invite `person` id. Admins only (checked before
+ * resolving target so non-admins learn nothing about who exists). Bootstrap admin and last admin cannot be removed.
  */
-export async function offboardUser(
+export async function removeUser(
   targetEnv: { readonly directory: Directory; readonly grants?: Grants },
   by: Actor,
-  target: OffboardTarget,
+  target: RemoveTarget,
   now = Date.now()
-): Promise<OffboardResult> {
+): Promise<RemoveResult> {
   const dir = targetEnv.directory;
   await dir.users.mustAdmin(by);
+  if (target.person != null) {
+    await dir.people.remove(by, target.person);
+    return { login: null, sessionsEnded: false, grantsRevoked: 0, waitingRemoved: 1 };
+  }
   const rawLogin = target.login?.trim().toLowerCase() || undefined;
   const rawEmail = target.email?.trim().toLowerCase() || undefined;
-  if (!rawLogin && !rawEmail) throw new NotAllowed({ message: "Give a login or an email to offboard." });
+  if (!rawLogin && !rawEmail) throw new NotAllowed({ message: "Give a login or an email to remove." });
 
   const { login, waitingIds } = await dir.resolveTarget({ login: rawLogin, email: rawEmail });
   if (!login && !waitingIds.length) {
@@ -42,7 +47,7 @@ export async function offboardUser(
   let grantsRevoked = 0;
   let sessionsEnded = false;
   if (login) {
-    await dir.users.offboard(by, login, now);
+    await dir.users.remove(by, login, now);
     sessionsEnded = true;
     if (targetEnv.grants) grantsRevoked = await targetEnv.grants.revokeAll(login, by, now);
   }

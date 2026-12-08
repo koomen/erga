@@ -16,7 +16,7 @@ function roleSelect(now: UserRole, label: string, fixed = ""): string {
 /** A user's own role: admin, or their own access. None: an account that came in through a group or Anyone, which has no row here. */
 const ownRole = (u: User): UserRole | null => (u.role == "admin" ? "admin" : u.access);
 /** What Remove does, on its button. */
-const REMOVE_TIP = "Remove: their groups decide their access";
+const REMOVE_TIP = "Remove: clears their role, ends sessions, revokes agent grants and closes live sockets";
 
 /**
  * What a user signs in with: their provider's account, the handle only where it isn't the login. One with no identity

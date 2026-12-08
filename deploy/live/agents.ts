@@ -1,6 +1,6 @@
 // Live checks for agent grant lifecycle and external agent services (checks.ts):
 //   - revoking a grant closes a live bridge WebSocket (/api/agent/bridge);
-//   - admin offboard (POST /api/admin/offboard) stops browser sessions, agent API, refresh tokens, and live sockets at once;
+//   - removing a user (POST /api/admin/remove) stops browser sessions, agent API, refresh tokens, and live sockets at once;
 //   - a grant (pasted token and OAuth refresh token) cannot outlive the server's sign_in_days setting;
 //   - a deploy-trusted OAuth client (OAUTH_TRUSTED_REDIRECTS) connects silently with strictly documents scope.
 
@@ -294,11 +294,11 @@ export async function checkBridgeRevokeFallback(o: {
 }
 
 /**
- * Strengthened offboard step for `bob` inside `removal`: creates a live grant + bridge WebSocket as `bob`,
- * calls `POST /api/admin/offboard` by email as `ada`, and verifies session, open document, agent API,
- * refresh token, and live bridge socket all stop immediately. Always restores `bob` in `finally`.
+ * Unified Remove step for `bob` inside `removal`: creates a live grant + bridge WebSocket as `bob`,
+ * calls `POST /api/admin/remove` by email as `ada`, and verifies session, open document, agent API,
+ * refresh token, and live bridge socket all stop at once. Always restores `bob` in `finally`.
  */
-export async function checkOffboardLive(o: {
+export async function checkRemoveLive(o: {
   origin: string;
   stamp: string;
   adaPage: Page;
@@ -324,7 +324,7 @@ export async function checkOffboardLive(o: {
     const oauth = await approveLoopbackOAuth({
       origin: o.origin,
       page: authPage,
-      clientName: "Erga live offboard",
+      clientName: "Erga live remove",
       until: o.until,
     }).catch(() => null);
     if (oauth) {
@@ -335,7 +335,7 @@ export async function checkOffboardLive(o: {
     } else {
       const minted = await authPage.request.post(`${o.origin}/tokens/new`, {
         headers: { Origin: o.origin },
-        data: { label: "Erga live offboard", scope: "documents" },
+        data: { label: "Erga live remove", scope: "documents" },
       });
       if (minted.ok()) {
         const t = minted.headers()["x-erga-token"] ?? "";
@@ -347,32 +347,34 @@ export async function checkOffboardLive(o: {
       }
     }
     if (bobTokenId) o.tokens.push(bobTokenId);
-    if (bobToken) sock = await openBridgeSocket(o.origin, bobToken, `live-offboard-${o.stamp}`);
+    if (bobToken) sock = await openBridgeSocket(o.origin, bobToken, `live-remove-${o.stamp}`);
 
-    const off = await o.adaPage.request.post(`${o.origin}/api/admin/offboard`, {
+    const rem = await o.adaPage.request.post(`${o.origin}/api/admin/remove`, {
       headers: { Origin: o.origin, "Content-Type": "application/json" },
       data: { email: o.bobEmail },
     });
-    if (off.status() != 200) return { ok: false, note: `POST /api/admin/offboard answered ${off.status()}` };
+    if (rem.status() != 200) return { ok: false, note: `POST /api/admin/remove answered ${rem.status()}` };
 
     const problems: string[] = [];
     const sockClosed = sock ? await sock.waitClosed(10_000) : null;
-    if (sockClosed && !sockClosed.closed) problems.push("live bridge socket stayed open after offboard");
+    if (sockClosed && !sockClosed.closed) problems.push("live bridge socket stayed open after removal");
 
     const stopped = await o.loadsUntil(
       o.bobDocPage,
       o.docUrl,
       async () =>
         !(await o.docFrame(o.bobDocPage, o.docMarker, 2000)) &&
-        ((await o.asksSignIn(o.bobDocPage)) || /refused|removed|disabled/i.test(await o.bobDocPage.innerText("body").catch(() => "")))
+        ((await o.asksSignIn(o.bobDocPage)) ||
+          /The sign-in was refused|Your access to this server was removed/.test(await o.bobDocPage.innerText("body").catch(() => "")))
     );
-    if (stopped == null) problems.push("offboarded bob still sees the document");
+    const said = (await o.bobDocPage.innerText("body").catch(() => "")).replace(/\s+/g, " ").slice(0, 60);
+    if (stopped == null) problems.push(`20 s after removal, bob still sees the document: ${said}`);
 
     const browserApi = await o.bobDocPage.request.post(`${o.origin}/api/tools/whoami`, {
       headers: { Origin: o.origin },
       data: {},
     });
-    if (browserApi.ok()) problems.push(`offboarded bob's browser API answered ${browserApi.status()}`);
+    if (browserApi.ok()) problems.push(`removed bob's browser API answered ${browserApi.status()}`);
 
     let agentApiStatus: number | null = null;
     if (bobToken) {
@@ -381,7 +383,7 @@ export async function checkOffboardLive(o: {
         return r.status == 401 ? r.status : null;
       }, 10_000);
       agentApiStatus = a ?? (await bearerWhoami(o.origin, bobToken)).status;
-      if (agentApiStatus != 401) problems.push(`offboarded bob's agent token answered ${agentApiStatus}`);
+      if (agentApiStatus != 401) problems.push(`removed bob's agent token answered ${agentApiStatus}`);
       else if (bobTokenId) {
         const idx = o.tokens.indexOf(bobTokenId);
         if (idx >= 0) o.tokens.splice(idx, 1);
@@ -400,18 +402,18 @@ export async function checkOffboardLive(o: {
         }),
       });
       refreshStatus = refRes.status;
-      if (refreshStatus != 400) problems.push(`offboarded bob's refresh_token answered ${refreshStatus}, expected 400`);
+      if (refreshStatus != 400) problems.push(`removed bob's refresh_token answered ${refreshStatus}, expected 400`);
     }
 
     if (problems.length) return { ok: false, note: problems.join("; ") };
     const bits = [
-      `doc stopped (${stopped} s)`,
+      `doc stopped (${stopped} s, "${said}")`,
       `browser API ${browserApi.status()}`,
       ...(agentApiStatus != null ? [`agent API ${agentApiStatus}`] : []),
       ...(refreshStatus != null ? [`refresh ${refreshStatus}`] : []),
       ...(sockClosed?.closed ? [`bridge socket closed (${sockClosed.code})`] : []),
     ];
-    return { ok: true, note: `; offboarded by email (${bits.join(", ")})` };
+    return { ok: true, note: `removed by email (${bits.join(", ")})` };
   } finally {
     sock?.close();
     await authPage.close().catch(() => null);

@@ -27,11 +27,11 @@ export default function adminUsers(c: UsersConfig): void {
     try {
       const answer = await runTool("set_user", args);
       const note = "note" in answer ? answer.note : undefined;
-      if (note) {
+      if (note && args.action != "remove") {
         say(hint, note);
         undo?.();
       } else {
-        say(hint, "");
+        say(hint, note ?? "");
         const login = args.login ?? ("user" in answer ? answer.user?.login : undefined),
           person = args.person ?? ("person" in answer && typeof answer.person == "object" ? answer.person?.person : undefined);
         refresh(...(login ? [`user:${login}`] : []), ...(person != null ? [`person:${person}`] : []));
@@ -94,10 +94,10 @@ export default function adminUsers(c: UsersConfig): void {
       if (
         !confirm(
           login == me
-            ? "Remove your role? Your groups decide your access, and you won't see the admin pages any more."
+            ? "Remove yourself? This takes away your own role, ends your sessions, revokes your agent grants and closes live connections (you won't see the admin pages any more)."
             : "Remove " +
                 (login || li.querySelector(".title")?.textContent || "this user") +
-                "? Their groups decide their access. Their documents stay."
+                "? This takes away their own role, ends their sessions, revokes their agent grants and closes live connections. If a group rule or Anyone still admits them, they can sign in again fresh. Their documents stay."
         )
       )
         return;

@@ -357,7 +357,7 @@ export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly
   }
 }
 
-export interface SpecOffboardOutcome {
+export interface SpecRemoveOutcome {
   readonly oldBrowserSessionEnded: boolean;
   readonly oldAgentGrantsHttpStopped: boolean;
   readonly oldRefreshTokenStopped: boolean;
@@ -367,13 +367,14 @@ export interface SpecOffboardOutcome {
 }
 
 /**
- * Independent admin offboard model (Phase 4):
- * - Offboarding immediately ends existing browser sessions, revokes all agent grants & refresh tokens,
- *   and closes live bridge and room sockets — regardless of domain or Anyone rules.
- * - Afterwards, removal keeps today's meaning with NO overriding disabled flag: a domain or Anyone rule
- *   may admit the person again on a fresh sign-in, while without such a rule fresh sign-in stays refused.
+ * Independent unified admin Remove model (Phase 4):
+ * - Removing a user (via POST /api/admin/remove or set_user action "remove") clears their own role,
+ *   immediately ends existing browser sessions, revokes all agent grants & refresh tokens, clears waiting
+ *   invites, and closes live bridge and room sockets — regardless of domain or Anyone rules.
+ * - With no overriding disabled flag, a domain or Anyone rule may admit them again on a fresh sign-in
+ *   (with no agents connected), while without such a rule fresh sign-in stays refused.
  */
-export function specOffboardOutcome(opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecOffboardOutcome {
+export function specRemoveOutcome(opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecRemoveOutcome {
   return {
     oldBrowserSessionEnded: true,
     oldAgentGrantsHttpStopped: true,

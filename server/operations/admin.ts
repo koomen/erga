@@ -24,7 +24,7 @@ import {
 import {
   type AuthOps,
   type AuthStatus,
-  offboardUser,
+  removeUser,
   type Provider,
   providerOf,
   PROVIDERS,
@@ -283,8 +283,8 @@ export const ADMIN_OPERATIONS: Operation[] = [
     asks: (args) => {
       const whom = said(args.handle ?? args.login ?? args.email ?? `person ${args.person}`);
       if (args.action == "add") return `Add the user ${whom} with the role ${said(args.role ?? "none")}`;
-      if (args.action == "remove") return `Remove the user ${whom}: their groups decide their access`;
-      if (args.action == "offboard") return `Offboard ${whom}: end their sessions, grants, refresh tokens and live sockets`;
+      if (args.action == "remove")
+        return `Remove the user ${whom}: clear their role, end their sessions, revoke their grants and close live sockets`;
       return `Change the role of the user ${whom} to ${said(args.role)}`;
     },
     run: async (args, { dir, who, platform }) => {
@@ -308,28 +308,22 @@ export const ADMIN_OPERATIONS: Operation[] = [
       }
       if (action == "remove") {
         if (args.person != null) {
-          await dir.people.remove(who, Number(args.person));
+          await removeUser({ directory: dir, grants: platform?.grants }, who, { person: Number(args.person) });
           return { removed: { person: Number(args.person) } };
         }
-        const login = String(need(args, "login", action))
-          .trim()
-          .toLowerCase();
-        await dir.users.remove(who, login);
-        return { removed: login, note: "They have no role of their own now: their groups and Anyone's level decide their access." };
-      }
-      if (action == "offboard") {
         const login = typeof args.login == "string" ? args.login.trim() : undefined;
         const email = typeof args.email == "string" ? args.email.trim() : undefined;
-        if (!login && !email) throw new OperationError({ message: "offboard needs login or email.", status: 400 });
-        const out = await offboardUser({ directory: dir, grants: platform?.grants }, who, { login, email });
+        if (!login && !email) throw new OperationError({ message: "remove needs login, email or person.", status: 400 });
+        const out = await removeUser({ directory: dir, grants: platform?.grants }, who, { login, email });
         return {
-          offboarded: out.login,
+          removed: out.login,
           sessionsEnded: out.sessionsEnded,
           grantsRevoked: out.grantsRevoked,
           waitingRemoved: out.waitingRemoved,
+          note: "Removed: their own role, browser sessions, agent grants and live sockets are ended. If a group rule or Anyone still admits them, they can sign in again fresh with no agents connected.",
         };
       }
-      throw new OperationError({ message: "action: add, role, remove or offboard.", status: 400 });
+      throw new OperationError({ message: "action: add, role or remove.", status: 400 });
     },
   },
   {

@@ -31,7 +31,7 @@ export const PLAN_PHASE_LABEL: Record<PlanPhase, string> = {
   "Phase 1": "Phase 1 (prepare internal readers, comments, and offline caching)",
   "Phase 2": "Phase 2 (app-tab document loading, /d/<id>/files/*, inline AWS pages function, regional Lambda)",
   "Phase 3": "Phase 3 (delete old frame auth, same-site/shared pages, and simplify AWS edge)",
-  "Phase 4": "Phase 4 (external-agent switch, grant cap, trusted silent connect, PrivateLink listener, admin offboarding)",
+  "Phase 4": "Phase 4 (external-agent switch, grant cap, trusted silent connect, PrivateLink listener, unified admin removal)",
 };
 
 export type AgentsMode = "off" | "bridge" | "oauth";
@@ -185,20 +185,20 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     summary: "Agent grants, OAuth codes, refresh tokens, and pasted tokens are strictly capped at the server's sign-in length.",
   },
   {
-    id: "plan.phase4.grants.offboard-ends-sessions-and-grants",
+    id: "plan.phase4.grants.remove-ends-sessions-and-grants",
     area: "grants",
     phase: "Phase 4",
     activeToday: true,
-    file: "plan-offboard-readd-target.oracle.test.ts",
+    file: "plan-remove-readd-target.oracle.test.ts",
     summary:
-      "Admin offboard endpoint ends browser sessions, agent grants, refresh tokens, and live bridge/room sockets at once; removal keeps today's meaning so a domain or Anyone rule may admit them on a fresh sign-in with no overriding disabled flag.",
+      "Unified Remove (POST /api/admin/remove and set_user remove) clears the person's own role, ends browser sessions, revokes all agent grants and refresh tokens, clears waiting invites, and closes live bridge/room sockets at once; if a domain or Anyone rule still admits them, they may sign in again fresh with no agents connected.",
   },
   {
     id: "plan.phase4.grants.readd-callback-succeeds-at-once",
     area: "grants",
     phase: "Phase 4",
     activeToday: true,
-    file: "plan-offboard-readd-target.oracle.test.ts",
+    file: "plan-remove-readd-target.oracle.test.ts",
     summary:
       "After an admin re-adds a removed person, their fresh sign-in succeeds at once on Worker and CloudFront mounts with no cached 'removed' refusal at /_edge/callback.",
   },

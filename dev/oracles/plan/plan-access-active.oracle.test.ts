@@ -5,7 +5,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS, PLAN_NOW_S, PLAN_PHASE_LABEL } from "./phases.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS, PLAN_PHASE_LABEL } from "./phases.ts";
 import { type SpecAccessWorld, type SpecAnyone, type SpecUserState, specCanViewDocument, specUserAllowed } from "./spec-model.ts";
 
 const AccessStepSchema = Schema.Literals([
@@ -231,10 +231,11 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
 
         const whoAda = { login: "ada", admin: true };
         // Grant cy and dan document shares first, then clear their individual server access so domain rules & Anyone decide!
+        let clockMs = PLAN_NOW_MS;
         await h.dir.share(whoAda, "docacc01", "cy", "viewer");
         await h.dir.share(whoAda, "docacc01", "dan", "viewer");
-        await h.dir.users.remove(root, "cy");
-        await h.dir.users.remove(root, "dan");
+        await h.dir.users.remove(root, "cy", clockMs - 1_000);
+        await h.dir.users.remove(root, "dan", clockMs - 1_000);
         let ruleId: number | null = null;
         const viewAs = async (who: { provider: string; sub: string; login: string } | null): Promise<boolean> => {
           const headers: Record<string, string> = {
@@ -243,6 +244,8 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
             "sec-fetch-mode": "navigate",
           };
           if (who) {
+            // Each view probes current access rules with a fresh sign-in after the preceding step.
+            const signInMs = ++clockMs;
             Object.assign(
               headers,
               callerHeader({
@@ -251,8 +254,8 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
                 sub: who.sub,
                 email: `${who.login}@example.com`,
                 name: who.login,
-                i: PLAN_NOW_MS,
-                e: PLAN_NOW_S + 3600,
+                i: signInMs,
+                e: Math.floor(signInMs / 1000) + 3600,
               })
             );
           }
@@ -305,7 +308,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
               }
               break;
             case "remove-bob":
-              await h.dir.users.remove(root, "bob");
+              await h.dir.users.remove(root, "bob", ++clockMs);
               break;
             case "restore-bob":
               await h.dir.users.add(root, "bob", { role: "user", access: "write" });

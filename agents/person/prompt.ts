@@ -37,8 +37,10 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
 - people (op people) reads /admin/access: the users with a role of their own, the group
   rules, Anyone's level, and whether users can share publicly. op set_user adds a user (a
   GitHub login or a Google email; in the mode gate, provider sso and their email; before
-  their first sign-in too), changes a role, or removes one: remove takes the user's own
-  role away, and their groups decide their access. op set_access adds, changes or
+  their first sign-in too), changes a role, or removes one: remove takes away their own
+  role, ends their browser sessions, revokes all their agent grants and refresh tokens,
+  clears waiting invites, and closes their live sockets (if a group rule or Anyone still
+  admits them, they can sign in again fresh with no agents connected). op set_access adds, changes or
   removes a group rule (a Google Workspace organization, a GitHub organization), sets
   Anyone's level, or turns public sharing on or off. The roles are "Admin", "Can create,
   edit and comment" (write) and "Can view documents" (read); a group's access is "Can

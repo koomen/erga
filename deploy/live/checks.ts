@@ -28,7 +28,7 @@ import { ROOT } from "../root.ts";
 import {
   checkBridgeRevokeFallback,
   checkGrantCap,
-  checkOffboardLive,
+  checkRemoveLive,
   checkTrustedSilentConnect,
   type LiveBridgeSocket,
   openBridgeSocket,
@@ -545,7 +545,7 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
 
   await check(
     "removal",
-    "A removed person loses an open document at their next load (within the 10 s each isolate takes): asked to sign in (open) or told so (members); added back, it opens again",
+    "Removing a person ends their session, open document, agent grant, refresh token and live bridge socket; added back, it opens again",
     async () => {
       const d = await newDoc(run, adaPage, "removal");
       const bob = await fresh();
@@ -556,45 +556,30 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
         const at = run.origin + d.address;
         const opens = async () => !!(await docFrame(page, d.marker, 5000));
         if ((await loadsUntil(page, at, opens)) == null) return fail("bob's document did not open before the removal");
-        await tool(run, adaPage, "set_user", { action: "remove", login: "bob" });
-        const closed = await loadsUntil(
-          page,
-          at,
-          async () =>
-            !(await docFrame(page, d.marker, 2000)) &&
-            ((await asksSignIn(run, page)) ||
-              /The sign-in was refused|Your access to this server was removed/.test(await page.innerText("body").catch(() => "")))
-        );
-        const said = (await page.innerText("body").catch(() => "")).replace(/\s+/g, " ").slice(0, 120);
-        await tool(run, adaPage, "set_user", { action: "role", login: "bob", role: "write" });
-        if (closed == null) return fail(`20 s after the removal, ${at} still shows bob the document: ${said}`);
+        const removed = await checkRemoveLive({
+          origin: run.origin,
+          stamp: run.stamp,
+          adaPage,
+          bobContext: bob,
+          bobDocPage: page,
+          docUrl: at,
+          docMarker: d.marker,
+          bobEmail: PEOPLE.bob.email,
+          tokens: run.tokens,
+          tool: (name, args) => tool(run, adaPage, name, args),
+          until,
+          loadsUntil,
+          docFrame,
+          asksSignIn: (p) => asksSignIn(run, p),
+        });
+        if (!removed.ok) return fail(removed.note);
+        // checkRemoveLive restored bob's write role in finally; verify fresh sign-in opens the document again at once.
         const back = await fresh();
-        let disabledNote = "";
         try {
           const again = (await signIn(run, back, "bob", d.address)).page;
           const reopened = await loadsUntil(again, at, async () => !!(await docFrame(again, d.marker, 5000)));
           if (reopened == null) return fail("added back, the document did not open");
-          const offboard = await checkOffboardLive({
-            origin: run.origin,
-            stamp: run.stamp,
-            adaPage,
-            bobContext: back,
-            bobDocPage: again,
-            docUrl: at,
-            docMarker: d.marker,
-            bobEmail: PEOPLE.bob.email,
-            tokens: run.tokens,
-            tool: (name, args) => tool(run, adaPage, name, args),
-            until,
-            loadsUntil,
-            docFrame,
-            asksSignIn: (p) => asksSignIn(run, p),
-          });
-          if (!offboard.ok) return fail(offboard.note);
-          disabledNote = offboard.note;
-          return pass(
-            `removed, the next load ${closed ? `${closed} s later` : "at once"} ${run.l.mode == "open" ? "asks bob to sign in" : "tells bob their access was removed"} ("${said.slice(0, 60)}"); added back, it opens${disabledNote}`
-          );
+          return pass(`${removed.note}; added back, it opens`);
         } finally {
           await back.close();
         }

@@ -689,7 +689,7 @@ export class Directory {
 
   /**
    * Resolves a user's login and any waiting `people` invite IDs by `login` or `email` (case-insensitive), for
-   * general admin actions such as offboarding or SCIM deprovisioning.
+   * admin user removal and SCIM deprovisioning.
    */
   async resolveTarget(target: { login?: string; email?: string }): Promise<{ login: string | null; waitingIds: number[] }> {
     const rawLogin = target.login?.trim().toLowerCase();

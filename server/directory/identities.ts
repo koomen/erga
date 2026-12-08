@@ -148,7 +148,7 @@ export class Identities {
   /**
    * The identity a provider's subject id is, if any account has it, together with the account's live `users.sessions`
    * cutoff (ms; 0 if never) read in the same query. Evicts any older cached `Users` row on this isolate so sign-out
-   * and admin offboard take effect at once everywhere with no extra query.
+   * and admin removal take effect at once everywhere with no extra query.
    */
   async find(provider: SignInProvider, subject: string): Promise<(Identity & { sessionsEnded: number }) | null> {
     const [row] = await this.sql.all<Row & { user_sessions?: number | null }>(

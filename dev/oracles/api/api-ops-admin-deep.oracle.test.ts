@@ -147,9 +147,14 @@ function makeAdminCaller(
       }),
     },
     get: async (id: string) => ({ id, owner: "ada", slug: "a", title: "A" }),
+    resolveTarget: async ({ login, email }: { login?: string; email?: string }) => ({
+      login: login?.trim().toLowerCase() ?? email?.trim().toLowerCase() ?? null,
+      waitingIds: [],
+    }),
     users: {
       isAdmin: async () => true,
       actsAsAdmin: async () => true,
+      mustAdmin: async () => {},
       list: async () => [
         {
           login: "ada",
