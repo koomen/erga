@@ -101,7 +101,7 @@ const REMEMBER_MS = 10_000;
 /** How often someone's last_seen is written, at most. */
 const SEEN_EVERY_MS = 5 * 60_000;
 
-interface Row {
+export interface UserRow {
   login: string;
   name: string;
   role: ServerRole;
@@ -151,7 +151,7 @@ export class Users {
     login = login.toLowerCase();
     const known = this.known.get(login);
     if (!opts?.fresh && known && Date.now() - known.at < REMEMBER_MS) return known.user;
-    const [row] = await this.sql.all<Row>("SELECT * FROM users WHERE login = ?1", login);
+    const [row] = await this.sql.all<UserRow>("SELECT * FROM users WHERE login = ?1", login);
     const user = row ? this.fromRow(row) : this.isBootstrapAdmin(login) ? this.bootstrapUser(login) : null;
     if (this.known.size > 10_000) this.known.clear();
     this.known.set(login, { user, at: Date.now() });
@@ -178,6 +178,18 @@ export class Users {
     login = login.toLowerCase();
     await this.sql.run("UPDATE users SET sessions = ?2 WHERE login = ?1", login, now);
     this.known.delete(login);
+  }
+
+  /** Remembers a live `users` row already read by another query (Identities.find), evicting cached access if anything changed. */
+  rememberRow(row: UserRow): User {
+    const user = this.fromRow(row);
+    const prev = this.known.get(user.login);
+    if (prev?.user && (prev.user.ended < user.ended || prev.user.role != user.role || prev.user.access != user.access)) {
+      this.accessChanged(user.login);
+    }
+    if (this.known.size > 10_000) this.known.clear();
+    this.known.set(user.login, { user, at: Date.now() });
+    return user;
   }
 
   /** Evicts any cached row and access verdict for `login` that pre-date a live `users.sessions` cutoff read from SQL. */
@@ -254,7 +266,11 @@ export class Users {
    * Returns them, or null if they may not sign in. The time is written at
    * most every few minutes, unless the name changed.
    */
-  async signedIn(login: string, name?: string | null, opts: { create?: boolean } = {}): Promise<User | null> {
+  async signedIn(
+    login: string,
+    name?: string | null,
+    opts: { create?: boolean; background?: (work: Promise<unknown>) => void } = {}
+  ): Promise<User | null> {
     login = login.toLowerCase();
     const given = name?.trim().slice(0, 100) || null;
     let user = await this.get(login);
@@ -266,8 +282,24 @@ export class Users {
       if (!user || !(await this.gate(user, { fresh: true }))) return null;
     }
     // A bootstrap admin with no row yet has created 0.
-    if (user && user.created != 0 && (given == null || user.name == given) && now - (this.seenAt.get(login) ?? 0) < SEEN_EVERY_MS)
-      return user;
+    if (user && user.created != 0 && (given == null || user.name == given)) {
+      const seen = Math.max(this.seenAt.get(login) ?? 0, user.lastSeen ?? 0);
+      if (now - seen < SEEN_EVERY_MS) {
+        if (this.seenAt.size > 10_000) this.seenAt.clear();
+        this.seenAt.set(login, seen);
+        return user;
+      }
+      if (this.seenAt.size > 10_000) this.seenAt.clear();
+      this.seenAt.set(login, now);
+      const updated: User = { ...user, lastSeen: now };
+      const keptAt = this.known.get(login)?.at ?? now;
+      if (this.known.size > 10_000) this.known.clear();
+      this.known.set(login, { user: updated, at: keptAt });
+      const write = this.sql.run("UPDATE users SET last_seen = ?2 WHERE login = ?1", login, now);
+      if (opts.background) opts.background(write.catch(() => {}));
+      else await write;
+      return updated;
+    }
     this.seenAt.set(login, now);
     if (this.seenAt.size > 10_000) this.seenAt.clear();
     await this.sql.batch([
@@ -315,7 +347,7 @@ export class Users {
   /** Every user, bootstrap admins who haven't signed in yet included, by login. Admins only. */
   async list(by: Actor): Promise<User[]> {
     await this.mustAdmin(by);
-    const rows = (await this.sql.all<Row>("SELECT * FROM users ORDER BY login")).map((r) => this.fromRow(r));
+    const rows = (await this.sql.all<UserRow>("SELECT * FROM users ORDER BY login")).map((r) => this.fromRow(r));
     const listed = new Set(rows.map((u) => u.login));
     const pending = [...this.admins].filter((a) => !listed.has(a)).map((a) => this.bootstrapUser(a));
     return [...rows, ...pending].sort((a, b) => a.login.localeCompare(b.login));
@@ -445,7 +477,7 @@ export class Users {
     throw new NotAllowed({ message: "Only an admin can do that." });
   }
 
-  private fromRow(r: Row): User {
+  private fromRow(r: UserRow): User {
     const bootstrap = this.isBootstrapAdmin(r.login),
       role = bootstrap ? "admin" : r.role;
     return {

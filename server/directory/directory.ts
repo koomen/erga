@@ -261,6 +261,20 @@ export class Directory {
     return row ? fromRow(row) : null;
   }
 
+  /** A document and its permissions in one query (parent-fetch file reads, overlapped with sessionOf). */
+  async load(id: string): Promise<{ doc: DocRow; permissions: { login: string; role: Role }[] } | null> {
+    const rows = await this.sql.all<Row & { p_login: string | null; p_role: Role | null }>(
+      `SELECT d.*, p.login AS p_login, p.role AS p_role
+       FROM documents d LEFT JOIN permissions p ON p.doc_id = d.id
+       WHERE d.id = ?1`,
+      id
+    );
+    if (!rows.length) return null;
+    const doc = fromRow(rows[0]);
+    const permissions = rows.flatMap((r) => (r.p_login && r.p_role ? [{ login: r.p_login, role: r.p_role }] : []));
+    return { doc, permissions };
+  }
+
   /** How to reach a document by id, from memory when it's been asked before. */
   async route(id: string): Promise<Route | null> {
     const known = this.routes.get(id);
@@ -675,7 +689,7 @@ export class Directory {
    * Anyone's level (remembered a few seconds; `fresh: true` bypasses every cache).
    */
   async accessOf(user: User, opts?: { fresh?: boolean }): Promise<Access> {
-    if (user.role == "admin") return "write";
+    if (user.role == "admin" || user.access == "write") return "write";
     const had = this.known.get(user.login);
     if (!opts?.fresh && had && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.access;
     const version = this.rules.version;

@@ -36,7 +36,7 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { pastedTokensOn } from "../identity/index.ts";
 import { bridgeInstallUrl } from "../../shared/bridge-install.ts";
 import { githubRepo } from "../../shared/release-run.ts";
-import { FILE, pagesOrigin } from "./pages-origin.ts";
+import { FILE, invalidateShares, pagesOrigin, rememberShares } from "./pages-origin.ts";
 import { forwarded } from "./routes.ts";
 import {
   accountHtml,
@@ -216,6 +216,7 @@ function keepDecision(platform: Platform, key: string, d: Decision, stamp: Decis
  * from `platform.edge.cache` so other isolates in the same POP drop stale mappings immediately.
  */
 export function forgetDecisions(id?: string, platform?: Platform, opts?: ForgetOptions): Promise<void> {
+  invalidateShares(id);
   const edgeKeys = new Set<string>();
   if (id == null) {
     allChanged = Date.now();
@@ -504,6 +505,7 @@ async function publicView(
     };
     if (answer.quiet) keepDecision(platform, key, d, stamp);
   }
+  if (d.shares != null) rememberShares(platform.docs, d.id, d.shares);
   const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
   if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
     return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });

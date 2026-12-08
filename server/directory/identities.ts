@@ -19,7 +19,7 @@
 import type { Sql, Statement } from "./model.ts";
 import { RESERVED } from "./model.ts";
 import { providerLabel } from "../../shared/sign-in.ts";
-import { NotAllowed, type Users } from "./users.ts";
+import { NotAllowed, type ServerRole, type Users } from "./users.ts";
 
 /** A provider's id: an OAuth provider's ("github", "google"), or "sso" (shared/sign-in.ts, SIGN_IN_PROVIDERS). */
 export type SignInProvider = string;
@@ -146,19 +146,52 @@ export class Identities {
   ) {}
 
   /**
-   * The identity a provider's subject id is, if any account has it, together with the account's live `users.sessions`
-   * cutoff (ms; 0 if never) read in the same query. Evicts any older cached `Users` row on this isolate so sign-out
-   * and admin removal take effect at once everywhere with no extra query.
+   * The identity a provider's subject id is, if any account has it, together with the account's live `users` row read
+   * in the same query. Hydrates `Users`'s cache with the live row (evicting stale access when `sessions`, `role` or
+   * `access` moved) so sign-out and admin removal take effect at once everywhere with no extra query.
    */
   async find(provider: SignInProvider, subject: string): Promise<(Identity & { sessionsEnded: number }) | null> {
-    const [row] = await this.sql.all<Row & { user_sessions?: number | null }>(
-      "SELECT i.*, u.sessions AS user_sessions FROM identities i LEFT JOIN users u ON u.login = i.login WHERE i.provider = ?1 AND i.subject = ?2",
+    const [row] = await this.sql.all<
+      Row & {
+        u_login?: string | null;
+        u_name?: string | null;
+        u_role?: ServerRole | null;
+        u_access?: string | null;
+        u_created?: number | null;
+        u_added_by?: string | null;
+        u_added_via?: string | null;
+        u_last_seen?: number | null;
+        u_avatar?: string | null;
+        u_sessions?: number | null;
+      }
+    >(
+      `SELECT i.*, u.login AS u_login, u.name AS u_name, u.role AS u_role, u.access AS u_access,
+         u.created AS u_created, u.added_by AS u_added_by, u.added_via AS u_added_via,
+         u.last_seen AS u_last_seen, u.avatar AS u_avatar, u.sessions AS u_sessions
+       FROM identities i LEFT JOIN users u ON u.login = i.login
+       WHERE i.provider = ?1 AND i.subject = ?2`,
       provider,
       subject
     );
     if (!row) return null;
-    const sessionsEnded = Number(row.user_sessions ?? 0);
-    this.users.evictBefore(row.login, sessionsEnded);
+    const sessionsEnded = Number(row.u_sessions ?? 0);
+    if (row.u_login != null && row.u_role != null && row.u_created != null) {
+      this.users.rememberRow({
+        login: row.u_login,
+        name: row.u_name ?? row.u_login,
+        role: row.u_role,
+        access: row.u_access ?? null,
+        created: Number(row.u_created),
+        added_by: row.u_added_by ?? null,
+        added_via: row.u_added_via ?? null,
+        last_seen: row.u_last_seen == null ? null : Number(row.u_last_seen),
+        avatar: row.u_avatar ?? null,
+        sessions: sessionsEnded,
+      });
+    } else {
+      this.users.forget(row.login);
+      this.users.accessChanged(row.login);
+    }
     return { ...fromRow(row), sessionsEnded };
   }
 

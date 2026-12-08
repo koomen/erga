@@ -171,16 +171,20 @@ test("write: someone with read opens their documents and those shared with them 
 test("a document's access asks the database a few things at once, so a stall counts once, not once per read", async () => {
   const sql = memory(),
     dir = new Directory(sql, { admins: ["koomen"] });
-  await anyone(dir, "read");
+  await anyone(dir, "write");
   await joined(dir, "kit", google("g-kit", "kit@example.com"));
-  await dir.users.setUserRole(ADMIN, "kit", "write");
+  await joined(dir, "lee", google("g-lee", "lee@example.com"));
+  await dir.users.setUserRole(ADMIN, "lee", "write");
   await dir.add({ id: "aaaaaaaa", owner: "kit", title: "Plan", created: 1, expires: null });
+  await dir.add({ id: "bbbbbbbb", owner: "lee", title: "Notes", created: 1, expires: null });
   // A second server on the same database, so nothing is remembered yet; each read waits a moment, as D1's do.
   let open = 0,
-    most = 0;
+    most = 0,
+    reads = 0;
   const slow = {
     ...sql,
     all: async <T>(q: string, ...p: Parameters<typeof sql.all>[1][]) => {
+      reads++;
       most = Math.max(most, ++open);
       await new Promise((r) => setTimeout(r, 0));
       open--;
@@ -188,8 +192,13 @@ test("a document's access asks the database a few things at once, so a stall cou
     },
   };
   const cold = new Directory(slow, { admins: ["koomen"] });
+  // Account without an explicit write role evaluates group rules and Anyone in parallel.
   expect(await cold.decide({ login: "kit" }, { id: "aaaaaaaa", owner: "kit" }, [{ login: "kit", role: "owner" }])).toBe("owner");
   expect(most).toBeGreaterThanOrEqual(2);
+  // Account with an explicit write role short-circuits after reading its user row once.
+  reads = 0;
+  expect(await cold.decide({ login: "lee" }, { id: "bbbbbbbb", owner: "lee" }, [{ login: "lee", role: "owner" }])).toBe("owner");
+  expect(reads).toBe(1);
 });
 
 test("the rules' own rules: admins only; groups only, with read or write; values checked; a removed user's role goes", async () => {

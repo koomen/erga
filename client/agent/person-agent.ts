@@ -333,7 +333,6 @@ const blocker = () => gate("box", input.value);
 let lastSendDisabled = "";
 let lastSendTitle = "";
 let lastFabBusy: boolean | null = null;
-let lastPlaceholder = "";
 /** Updates only the Send button's disabled state and tooltip (called on every keystroke without scanning `log.items`). */
 function renderSend(busy = log.busy || talk.sending(), disc = disconnectedReason()) {
   const why = off ?? disc ?? blocker();
@@ -376,10 +375,7 @@ function renderBusy() {
         : service
           ? `Ask ${service.adapter.name}…`
           : "Ask the agent…";
-  if (placeholder != lastPlaceholder) {
-    lastPlaceholder = placeholder;
-    input.placeholder = placeholder;
-  }
+  if (input.placeholder != placeholder) input.placeholder = placeholder;
   // (Drawn again only when it changed: the key field below it keeps what's typed.)
   if (off) {
     const offKey = serviceSignIn ? `${off}\n${serviceSignIn}` : off;
@@ -912,11 +908,11 @@ async function load(tries = 0, fresh = false): Promise<void> {
     serviceThread = null;
     stopBtn.hidden = true;
   }
-  showLogo(a.logo ?? null);
-  showName(null);
   const l = a.log ?? (await kept)?.log;
   if (seq != loadSeq) return;
   if (heard != was && tries < 5) return load(tries + 1, fresh);
+  showLogo(a.logo ?? null);
+  showName(null);
   off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
   // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.
   window.dispatchEvent(new Event("erga:agent-state"));

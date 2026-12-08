@@ -30,7 +30,7 @@ import { type Exchanged, fromFront, fromPrivate, handle, type Mount, parseCookie
 import { webPort } from "../../gate/port.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
-import { removed } from "./admit.ts";
+import { type ResolvedAccount, removed, shareAccount } from "./admit.ts";
 import { contentDomain, DEV, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
 import { cookieName } from "./cookies.ts";
 import { GRANT_DAYS } from "./grants.ts";
@@ -108,10 +108,14 @@ export async function gated(platform: Platform, request: Request, erga: (request
     return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
   }
   const sso = signIn.mode == "gate" ? signIn.sso : null;
+  let checked: { p: string; sub: string; account: ResolvedAccount | null } | null = null;
+  const keep = (who: { p: string; sub: string }, account: ResolvedAccount | null) => {
+    checked = { ...who, account };
+  };
   const mount: Mount = {
     config: (r) => gateConfig(platform, new URL(r.url)),
     // The deny list, where only members come in: Erga's directory.
-    port: sso ? { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(request.url)) } : webPort,
+    port: sso ? { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(request.url), keep) } : webPort,
     exchange: sso
       ? // The organization's issuer: the gate's own exchange. Who signed in, or the page that says it didn't work.
         async (x): Promise<Exchanged> => {
@@ -124,7 +128,10 @@ export async function gated(platform: Platform, request: Request, erga: (request
           return HttpServerResponse.isHttpServerResponse(ended) ? toWeb(ended) : ended;
         },
     ...(sso?.access ? { access: sso.access } : {}),
-    upstream: erga,
+    upstream: (r) => {
+      if (checked) shareAccount(r, checked, checked.account);
+      return erga(r);
+    },
   };
   // (Local development's own sign-in is only where anyone may come in.)
   return handle(sso ? request : await devRequest(platform, request), mount);

@@ -79,9 +79,21 @@ function makePlatform(opts: { role?: "owner" | "viewer" | null; session?: Sessio
       },
       users: { isAdmin: async () => false, allowed: async () => true },
       get: async (id: string) => (id == "abcd1234" ? docRow : null),
+      load: async (id: string) =>
+        id == "abcd1234"
+          ? {
+              doc: docRow,
+              permissions: [
+                ...(opts.role ? [{ login: opts.session?.login ?? "ada", role: opts.role }] : []),
+                ...(opts.publicDoc ? [{ login: "*", role: "viewer" as const }] : []),
+              ],
+            }
+          : null,
       route: async (id: string) => (id == "abcd1234" ? { id: docRow.id, owner: docRow.owner } : null),
       access: async () => opts.role ?? null,
+      decide: async () => opts.role ?? null,
       isPublic: async () => !!opts.publicDoc,
+      sharing: async () => !!opts.publicDoc,
       activity: { add: async () => {} },
     },
     docs: {

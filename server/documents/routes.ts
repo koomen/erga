@@ -49,7 +49,7 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../document/model/names.ts";
 import { NO_WAIT } from "../../document/api/waits.ts";
 import { newDoc, scratchDoc } from "./make.ts";
-import { serveParentFetchFile } from "./pages-origin.ts";
+import { loadingFile, serveParentFetchFile } from "./pages-origin.ts";
 import { locating, viewAddress, viewPublic } from "./view.ts";
 import { documentsPage, notFound, OWN_ACCOUNT, page, signInFirst } from "../pages/index.ts";
 import { call, ctx, fromWeb, html, plainJson, text, type Route as HttpRoute } from "../http.ts";
@@ -74,9 +74,14 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
   const [, first, second, rest] = /^\/([^/]+)\/([^/]+)(\/.*)?$/.exec(routed) ?? [];
   const nothing = () => page("Not found", 'There\'s no document here. <a href="/">Back to the start</a>.', 404);
   if (!first || (first != "d" && !OWNER.test(first))) return notFound();
-  // A document's page: its row is asked for while the session is found (view.ts, locating).
-  const viewing = !(/^\/(api|doc)(\/|$)/.test(rest ?? "") || (first == "d" && /^\/files(\/|$)/.test(rest ?? "")));
+  // A document's page or parent-fetch file: its row is asked for while the session is found (view.ts, pages-origin.ts).
+  const pfFile = first == "d" && /^\/files(\/|$)/.test(rest ?? "");
+  const viewing = !(/^\/(api|doc)(\/|$)/.test(rest ?? "") || pfFile);
   const located = viewing ? locating(platform, url, first, second) : null;
+  const loaded =
+    pfFile && (request.method == "GET" || request.method == "HEAD") && request.headers.get("x-erga-parent-fetch") == "1"
+      ? loadingFile(platform, second)
+      : null;
   const session = yield* call(() => platform.sessionOf(request));
 
   // A document's address is the document: /<owner>/<slug>, and /<page> after it for its other pages. Its editor
@@ -115,9 +120,9 @@ export const documentRoutes: HttpRoute = Effect.gen(function* () {
   }
   // Parent-fetch & in-process render document files endpoint (GET|HEAD /d/<id>/files/<path>): runs on the app origin
   // with first-party session auth (or public doc access).
-  if (first == "d" && /^\/files(\/|$)/.test(rest ?? "")) {
+  if (pfFile) {
     const relPath = (rest ?? "").slice("/files".length) || "/";
-    return fromWeb(yield* call(() => serveParentFetchFile(request, url, route.id, relPath, session, platform)));
+    return fromWeb(yield* call(() => serveParentFetchFile(request, url, route.id, relPath, session, platform, loaded)));
   }
   if (!session) return text("Sign in first", 401);
   const own = routeFor(ROUTES, request.method, `/d/${route.id}${rest}`);

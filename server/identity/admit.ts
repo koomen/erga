@@ -82,13 +82,28 @@ export const signedOut = <A extends Parameters<typeof asking>[0]>(request: Reque
 /** Whether the caller is of local development's issuer (mount.ts), which a gate in front never is: it counts on this machine only. */
 const ofDev = (platform: Platform, who: { p: string }) => platform.signIn.mode == "oauth" && who.p == DEV;
 
+/** Account lookup already resolved by `removed()` for this exact request (mount.ts shares it into `upstream`). */
+export type ResolvedAccount = { login: string; sessionsEnded: number };
+const sharedAccounts = new WeakMap<Request, { p: string; sub: string; account: ResolvedAccount | null }>();
+
+/** Passes a single-request identity lookup from `removed()` to `sessionOf()` on the exact same HTTP request. */
+export function shareAccount(request: Request, who: { p: string; sub: string }, account: ResolvedAccount | null): void {
+  sharedAccounts.set(request, { p: who.p, sub: who.sub, account });
+}
+
 /** The account a person's sign-in is (with live `users.sessions` cutoff): by the issuer's subject; locally, the dev issuer's subject is the login. */
 async function accountOf(
   platform: Platform,
   who: { p: string; sub: string },
-  url: URL
-): Promise<{ login: string; sessionsEnded: number } | null> {
+  url: URL,
+  request?: Request
+): Promise<ResolvedAccount | null> {
   if (ofDev(platform, who)) return platform.dev(url) ? { login: who.sub, sessionsEnded: 0 } : null;
+  const hit = request ? sharedAccounts.get(request) : undefined;
+  if (hit && hit.p == who.p && hit.sub == who.sub) {
+    sharedAccounts.delete(request!);
+    return hit.account;
+  }
   const id = await platform.directory.identities.find(providerFor(platform, who), who.sub);
   return id ? { login: id.login, sessionsEnded: id.sessionsEnded } : null;
 }
@@ -97,15 +112,22 @@ async function accountOf(
  * Whether an admin removed the person of a sign-in: they have an account here, and it may not sign in now (its own
  * role, its groups and Anyone's level give it nothing). Someone with no account yet is not removed: their first
  * sign-in makes one. This is the gate's deny list (gate/core.ts, Removal; mount.ts gives it to the gate).
+ * Optional `onAccount` lets `gated()` reuse the same request's live lookup in `sessionOf()`.
  */
-export async function removed(platform: Platform, who: { p: string; sub: string }, url: URL): Promise<boolean> {
-  const login = (await accountOf(platform, who, url))?.login ?? null;
-  return login != null && !(await platform.directory.users.allowed(login));
+export async function removed(
+  platform: Platform,
+  who: { p: string; sub: string },
+  url: URL,
+  onAccount?: (who: { p: string; sub: string }, account: ResolvedAccount | null) => void
+): Promise<boolean> {
+  const account = await accountOf(platform, who, url);
+  onAccount?.(who, account);
+  return account != null && !(await platform.directory.users.allowed(account.login));
 }
 
 async function person(platform: Platform, request: Request, who: Extract<Proven, { kind: "person" }>, url: URL): Promise<Session | null> {
   const dev = platform.dev(url);
-  const account = await accountOf(platform, who, url);
+  const account = await accountOf(platform, who, url, request);
   if (!account) return null;
   // Their sign-out or admin removal since ended it, on every device and every isolate at once (`users.sessions`
   // read live with `identities` in the same query). Not local development's issuer: mount.ts makes its sign-in anew
@@ -118,7 +140,10 @@ async function person(platform: Platform, request: Request, who: Extract<Proven,
   // Their first name, as the pages call them; locally, the name the tab gave, whole.
   const name = (ofDev(platform, who) ? who.name : who.name.trim().split(/\s+/)[0]) || login;
   // Locally everyone may sign in, and gets a user's row the first time (last seen, the next). The read rule may say no.
-  const user = await platform.directory.users.signedIn(login, dev ? name : null, { create: dev });
+  const user = await platform.directory.users.signedIn(login, dev ? name : null, {
+    create: dev,
+    background: platform.edge?.background,
+  });
   if (!user) return null;
   if (!ofDev(platform, who) && who.i <= user.ended) {
     ended.add(request);
@@ -154,7 +179,7 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
   if (agentModeOf(platform) == "off" && !onPrivate) return null;
   const users = platform.directory.users;
   if (who.p == "access" && who.c) {
-    const login = (await accountOf(platform, who, url))?.login ?? null;
+    const login = (await accountOf(platform, who, url, request))?.login ?? null;
     if (!login || !(await users.allowed(login))) return null;
     const grant = await platform.grants
       .forAccessClient({ p: who.p, sub: who.sub, c: who.c }, login, accessAgentLabel(request, who.c))
