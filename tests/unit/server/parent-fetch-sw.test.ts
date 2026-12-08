@@ -330,6 +330,149 @@ test("parent-fetch-sw caches /erga-loader offline, broadcasts need-port on activ
   }
 });
 
+test("parent-fetch-sw does not refetch /erga-loader on warm hits after install already cached it", async () => {
+  let loaderFetches = 0;
+  const w = runSw("https://abcd1234-ada.erga-pages.example", parentFetchWorker, {
+    fetcher: async (r) => {
+      if (new URL(r.url).pathname == "/erga-loader") {
+        loaderFetches++;
+        return new Response("<!doctype html><title>Loader</title>", { status: 200, headers: { "content-type": "text/html" } });
+      }
+      return new Response("unexpected", { status: 500 });
+    },
+  });
+  try {
+    await w.fire("install");
+    expect(loaderFetches).toBe(1);
+    for (let i = 0; i < 2; i++) {
+      const res = await w.dispatchFetch({
+        url: "https://abcd1234-ada.erga-pages.example/ada/notes/index.html",
+        mode: "navigate",
+        destination: "iframe",
+      }).responded!;
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain("<title>Loader</title>");
+    }
+    await new Promise((r) => setImmediate(r));
+    // Budget: install cached /erga-loader once; warm hits in the same SW lifetime make zero extra network fetches.
+    expect(loaderFetches).toBe(1);
+  } finally {
+    w.restore();
+  }
+});
+
+test("viewerFrames.boot prefetches the initial page in parallel and consumes it once on erga-pf-fetch", async () => {
+  const PAGES = "https://abcd1234-ada.erga-pages.example";
+  const APP = "https://erga.example";
+  const keys = ["window", "document", "location", "addEventListener", "fetch"] as const;
+  const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
+  const listeners = new Map<string, ((e: any) => void)[]>();
+  const postedToFrame: { msg: any; transfer?: Transferable[] }[] = [];
+  const fakeFrame = {
+    id: "frame",
+    src: "",
+    style: { cssText: "", opacity: "" },
+    contentWindow: {
+      get location(): never {
+        throw new DOMException("cross-origin");
+      },
+      postMessage(msg: any, _origin: string, transfer?: Transferable[]) {
+        postedToFrame.push({ msg, transfer });
+      },
+    },
+    addEventListener() {},
+  };
+  const metas: Record<string, string> = {
+    "erga-doc": "abcd1234",
+    "erga-pages": `${PAGES}/ada/notes/`,
+    "erga-page": "index.html",
+  };
+  const fetches: { url: string; headers: Record<string, string>; aborted: boolean }[] = [];
+  const win: Record<string, unknown> = {};
+  Object.defineProperty(globalThis, "window", { value: win, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "location", { value: new URL(`${APP}/ada/notes`), configurable: true, writable: true });
+  Object.defineProperty(globalThis, "document", {
+    value: {
+      activeElement: null,
+      body: { append() {} },
+      getElementById: (id: string) => (id == "frame" ? fakeFrame : null),
+      querySelector: (sel: string) => {
+        const m = /meta\[name="([^"]+)"\]/.exec(sel);
+        return m ? { content: metas[m[1]] ?? "" } : null;
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, "addEventListener", {
+    value: (type: string, fn: (e: any) => void) => {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, "fetch", {
+    value: async (url: string, init?: RequestInit) => {
+      const rec = { url, headers: Object.fromEntries(new Headers(init?.headers).entries()), aborted: false };
+      init?.signal?.addEventListener("abort", () => {
+        rec.aborted = true;
+      });
+      fetches.push(rec);
+      return new Response(`<h1>page-${fetches.length}</h1>`, {
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8", "x-erga-frame-csp": `frame-ancestors ${APP}` },
+      });
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    viewerFrames(PAGES);
+    const framesApi = win.ergaFrames as {
+      boot: (url: string) => void;
+      pfFetched: { url: string; page: boolean }[];
+    };
+    // 1. boot() fires the first page fetch immediately, before the iframe loader or SW even speaks.
+    framesApi.boot(`${PAGES}/ada/notes/index.html?erga-edit`);
+    expect(fetches.length).toBe(1);
+    expect(fetches[0].url).toBe(`${APP}/d/abcd1234/files/index.html`);
+    expect(fetches[0].headers[PF_HEADER]).toBe("1");
+    expect(fetches[0].headers[PAGE_HEADER]).toBe("1");
+
+    // 2. When erga-pf-fetch arrives for that page, it consumes the in-flight prefetch (total fetch budget = 1).
+    for (const fn of listeners.get("message") ?? [])
+      fn({ source: fakeFrame.contentWindow, origin: PAGES, data: { type: "erga-pf-ready" } });
+    const port = postedToFrame[0].transfer![0] as MessagePort;
+    const replies: any[] = [];
+    port.onmessage = (ev) => {
+      if (ev.data?.status != null) replies.push(ev.data);
+    };
+    port.postMessage({ type: "erga-pf-fetch", id: 1, path: "/ada/notes/index.html", search: "?erga-edit", method: "GET", navigate: true });
+    await waitFor(() => replies.length == 1);
+    expect(fetches.length).toBe(1);
+    expect(new TextDecoder().decode(replies[0].body)).toBe("<h1>page-1</h1>");
+    expect(framesApi.pfFetched).toEqual([{ url: `${APP}/d/abcd1234/files/index.html`, page: true }]);
+
+    // 3. Single-use: a second navigation for the same page fetches fresh.
+    port.postMessage({ type: "erga-pf-fetch", id: 2, path: "/ada/notes/index.html", search: "", method: "GET", navigate: true });
+    await waitFor(() => replies.length == 2);
+    expect(fetches.length).toBe(2);
+    expect(new TextDecoder().decode(replies[1].body)).toBe("<h1>page-2</h1>");
+
+    port.postMessage({ type: "erga-pf-bye" });
+    port.close();
+  } finally {
+    for (const k of keys) {
+      const desc = saved[k];
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete (globalThis as Record<string, unknown>)[k];
+    }
+  }
+});
+
 test("parent-fetch-sw isolates documents on a shared pages host and enforces cross-origin credentials", async () => {
   const origin = "https://shared-pages.erga.example";
   const winA = { id: "win-a", url: `${origin}/ada/doc-a/index.html`, posted: [] as unknown[] };

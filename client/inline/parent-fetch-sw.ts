@@ -70,6 +70,7 @@ export default function parentFetchWorker(): void {
   >();
   const streams = mk<number, { p: MessagePort; c: ReadableStreamDefaultController<Uint8Array>; t: ReturnType<typeof setTimeout> }>();
   let seq = 0;
+  let loaderFresh = false;
   let waiters: (() => void)[] = [];
   const askedAt = mk<string, number>();
   const nop = () => {};
@@ -291,13 +292,16 @@ export default function parentFetchWorker(): void {
       ? cs
           .open(LOADER_CACHE)
           .then((c) => c.put(LOADER, r.clone()))
+          .then(() => {
+            loaderFresh = true;
+          })
           .catch(nop)
       : Promise.resolve();
 
   async function fetchLoader(): Promise<Response> {
     const hit = await cs.match(LOADER, { cacheName: LOADER_CACHE }).catch(() => null);
     if (hit) {
-      if (navigator.onLine) void fetch(LOADER).then(cacheLoader).catch(nop);
+      if (!loaderFresh && navigator.onLine) void fetch(LOADER).then(cacheLoader).catch(nop);
       return hit;
     }
     try {
@@ -361,6 +365,7 @@ export default function parentFetchWorker(): void {
       return;
     }
     if (e.data?.type == PF + "clear") {
+      loaderFresh = false;
       askedAt.clear();
       for (const p of new Set<MessagePort>([...ports.values(), ...scopes.keys()])) dropPort(p);
       void cs.delete(LOADER_CACHE).catch(nop);

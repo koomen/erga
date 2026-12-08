@@ -88,13 +88,18 @@ export default function parentFetchLoader(appOrigin: string, localPort = ""): vo
   };
 
   void (async () => {
-    let sw: ServiceWorker | null = null;
-    try {
-      sw = await waitActive(await swc.register("/erga-sw.js"));
-    } catch {
-      // Offline: register() fails when /erga-sw.js cannot be fetched; reuse existing controller or active registration.
-      sw = swc.controller || (await swc.getRegistration("/").catch(() => null))?.active || null;
-      if (!sw) return fail("The service worker was blocked.");
+    let sw: ServiceWorker | null = swc.controller;
+    if (sw) {
+      // Already controlled: hand off the port immediately and check for SW updates in the background (onCtrl re-handshakes on deploy).
+      void swc.register("/erga-sw.js").catch(() => {});
+    } else {
+      try {
+        sw = await waitActive(await swc.register("/erga-sw.js"));
+      } catch {
+        // Offline: register() fails when /erga-sw.js cannot be fetched; reuse existing active registration.
+        sw = (await swc.getRegistration("/").catch(() => null))?.active || null;
+        if (!sw) return fail("The service worker was blocked.");
+      }
     }
     if (!sw) return fail("The service worker failed to activate.");
     let portSentTo: ServiceWorker | null = null;

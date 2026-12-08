@@ -58,6 +58,48 @@ export default function viewerFrames(pages: string): void {
         cb(item);
       } catch {}
   };
+  const pagesPrefix = () => {
+    let prefix = "/";
+    try {
+      prefix = new URL(meta("erga-pages"), location.href).pathname;
+    } catch {}
+    return prefix.endsWith("/") ? prefix : prefix + "/";
+  };
+  const pageFetchTarget = (url: string): string | null => {
+    if (!docId) return null;
+    let u: URL;
+    try {
+      u = new URL(url, location.href);
+    } catch {
+      return null;
+    }
+    const prefix = pagesPrefix();
+    if (!u.pathname.startsWith(prefix)) return null;
+    const rel = u.pathname.slice(prefix.length);
+    if (badRel(rel) || /[?&]erga-v=/.test(u.search)) return null;
+    return `${location.origin}/d/${encodeURIComponent(docId)}/files/${rel}${userQuery}`;
+  };
+  let prefetched: { url: string; ac: AbortController; res: Promise<Response> } | null = null;
+  const clearPrefetch = () => {
+    if (!prefetched) return;
+    prefetched.ac.abort();
+    prefetched = null;
+  };
+  const prefetchPage = (url: string) => {
+    clearPrefetch();
+    const targetUrl = pageFetchTarget(url);
+    if (!targetUrl) return;
+    const ac = new AbortController();
+    const res = fetch(targetUrl, {
+      method: "GET",
+      credentials: "same-origin",
+      cache: "no-cache",
+      headers: { [PF_HEADER]: "1", [PAGE_HEADER]: "1" },
+      signal: ac.signal,
+    });
+    res.catch(() => {});
+    prefetched = { url: targetUrl, ac, res };
+  };
   const closePort = (p: MessagePort, notify: boolean) => {
     pfPorts.delete(p);
     const map = portStreams.get(p);
@@ -107,11 +149,7 @@ export default function viewerFrames(pages: string): void {
       if (badRel(msg.path.slice(6))) return fail(403, "Forbidden");
       targetUrl = `${location.origin}${msg.path}`;
     } else {
-      let prefix = "/";
-      try {
-        prefix = new URL(meta("erga-pages"), location.href).pathname;
-      } catch {}
-      if (!prefix.endsWith("/")) prefix += "/";
+      const prefix = pagesPrefix();
       if (msg.path == prefix.slice(0, -1)) {
         try {
           port.postMessage({ id, redirect: prefix });
@@ -136,19 +174,30 @@ export default function viewerFrames(pages: string): void {
     } else if (method == "GET") {
       notePf(targetUrl, isPage);
     }
-    const ac = new AbortController();
+    let hit: typeof prefetched = null;
+    if (isPage && prefetched) {
+      if (method == "GET" && !range && !headers["x-erga-reload"] && prefetched.url == targetUrl) {
+        hit = prefetched;
+        prefetched = null;
+      } else {
+        clearPrefetch();
+      }
+    }
+    const ac = hit ? hit.ac : new AbortController();
     const st: ActiveStream = { ac, credits: STREAM_CREDITS };
     const map = portStreams.get(port);
     map?.set(id, st);
     let streaming = false;
     try {
-      const res = await fetch(targetUrl, {
-        method,
-        credentials: "same-origin",
-        cache: fetchCache,
-        headers,
-        signal: ac.signal,
-      });
+      const res = await (hit
+        ? hit.res
+        : fetch(targetUrl, {
+            method,
+            credentials: "same-origin",
+            cache: fetchCache,
+            headers,
+            signal: ac.signal,
+          }));
       if (isPage && !res.ok) {
         const cur = frame();
         if (cur) pfBooted.delete(cur);
@@ -245,6 +294,7 @@ export default function viewerFrames(pages: string): void {
     }
   }
   addEventListener("pagehide", () => {
+    clearPrefetch();
     for (const p of [...pfPorts]) closePort(p, true);
   });
   // Frames that have already spoken from `pages` (their page is up there: never postMessage to about:blank or an error
@@ -349,11 +399,13 @@ export default function viewerFrames(pages: string): void {
       if (!f) return;
       lastUrl = url;
       clearFailed();
+      prefetchPage(url);
       act({ type: "boot" });
       watchLoad(f);
       f.src = url;
     },
     reload: (query) => {
+      clearPrefetch();
       key = swap.n + "-" + Date.now().toString(36);
       lastUrl = window.ergaFrames.src() + query + (query ? "&" : "?") + "erga-keep=" + key + location.hash;
       act({ type: "reload", deep }, lastUrl);
@@ -393,6 +445,7 @@ export default function viewerFrames(pages: string): void {
           act({ type: "retry", n });
         }, delay);
       } else if (effect == "retry") {
+        clearPrefetch();
         cloneTo(f, lastUrl, true);
       } else if (effect == "abort") {
         if (old) {
@@ -475,6 +528,7 @@ export default function viewerFrames(pages: string): void {
       pfBooted.add(el);
       clearRetry();
       if (e.data.type == "erga-pf-error") {
+        clearPrefetch();
         if (fromCur && !old) act({ type: "settled", n: swap.n });
         return;
       }

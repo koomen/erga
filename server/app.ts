@@ -175,7 +175,10 @@ export const app = (outside: Outside): Route =>
       return (yield* domainSignIn) ?? fromWeb(nothing());
     }
     // The editor's files' addresses, for the pages below to name (pages/assets.ts).
-    if (!isAsset(url.pathname)) yield* call(() => loadAssets(p, url));
+    // Worker scripts and pages-origin loader/clear routes are self-contained and need no asset manifest.
+    const pagesSite = isPagesSite(url, p);
+    if (!isAsset(url.pathname) && url.pathname != WORKER_PATH && !(pagesSite && !sharedPathOf(url.pathname)))
+      yield* call(() => loadAssets(p, url));
     // (A sign-in that its person's sign-out ended: the answer has the gate end that browser's cookies.)
     const answer = signedOut(request, yield* route(url, outside));
     // Every page of the site's own has who you are in its upper right; a document's pages origin, and its files, never do.
@@ -381,7 +384,7 @@ const route = (url: URL, outside: Outside): Route =>
     const pagesSite = isPagesSite(url, p);
     // Erga's service worker (pages/worker.ts): on the app origin for offline caching, and on pages origins for parent-fetch.
     if (path == WORKER_PATH && (request.method == "GET" || request.method == "HEAD")) {
-      return pagesSite ? serveParentFetchWorker() : serveWorker();
+      return yield* call(() => (pagesSite ? serveParentFetchWorker(request) : serveWorker(request)));
     }
     // A pages origin's page that deletes its offline copies: sign-out frames it (client/inline/sign-out.ts).
     if (path == CLEAR_PATH && request.method == "GET" && pagesSite) return serveClear();
@@ -398,7 +401,7 @@ const route = (url: URL, outside: Outside): Route =>
       if (nav) {
         const app = p.deploy.app ? `https://${p.deploy.app}` : null;
         const localPort = !app && isLocal(url) && url.port ? `:${url.port}` : null;
-        return yield* call(() => serveParentFetchLoader(app, localPort));
+        return yield* call(() => serveParentFetchLoader(app, localPort, request));
       }
       return text("Forbidden: document files require Erga's viewer.", 403, {
         "Cache-Control": "no-store",

@@ -179,6 +179,40 @@ test("pages origin serves identical public loader for all navigations, 403 for d
   const swText = await sw.text();
   expect(Buffer.byteLength(b1) + Buffer.byteLength(swText)).toBeLessThanOrEqual(9200);
   expect(Buffer.byteLength(JSON.stringify(b1)) + Buffer.byteLength(JSON.stringify(swText))).toBeLessThanOrEqual(9400);
+
+  // ETag + 304 revalidation for loader and both service workers, without loading manifest.json.
+  const loaderEtag = doc1.headers.get("etag");
+  const swEtag = sw.headers.get("etag");
+  const appSwEtag = appSw.headers.get("etag");
+  expect(loaderEtag).toBeTruthy();
+  expect(swEtag).toBeTruthy();
+  expect(appSwEtag).toBeTruthy();
+  let assetCalls = 0;
+  const cold = {
+    ...makePlatform(),
+    assets: async () => {
+      assetCalls++;
+      return new Response(JSON.stringify(MANIFEST), { status: 200, headers: { "content-type": "application/json" } });
+    },
+  } as unknown as Platform;
+  const runCold = (url: string, headers: Record<string, string>) =>
+    respond(
+      app(() => Effect.succeed(null)),
+      new Request(url, { headers }),
+      cold
+    );
+  const loader304 = await runCold("https://abcd1234-ada.erga-pages.example/erga-loader", { "If-None-Match": loaderEtag! });
+  const sw304 = await runCold("https://abcd1234-ada.erga-pages.example/erga-sw.js", {
+    "Service-Worker": "script",
+    "If-None-Match": swEtag!,
+  });
+  const appSw304 = await runCold("https://erga.example/erga-sw.js", {
+    "Service-Worker": "script",
+    "If-None-Match": appSwEtag!,
+  });
+  expect([loader304.status, sw304.status, appSw304.status]).toEqual([304, 304, 304]);
+  expect(sw304.headers.get("service-worker-allowed")).toBe("/");
+  expect(assetCalls).toBe(0);
 });
 
 test("GET /d/<id>/files/<path> enforces headers, Vary, auth, sandbox CSP, worker flag, Range, PDF, and redirects", async () => {
