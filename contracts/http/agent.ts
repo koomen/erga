@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 import type { Log } from "./agent-log.ts";
+import { AGENT_SERVICE_KINDS } from "../../shared/agent-service.ts";
 import { Audited, PANEL, SECRET } from "./routes.ts";
 
 /** Drops undefined object properties recursively so any Log (e.g. ToolCall.args) encodes as valid JSON. */
@@ -56,6 +57,14 @@ const ControlModelOption = Schema.Struct({
   disconnected: Schema.optional(Schema.Boolean),
 });
 
+/** External agent service backing the sidebar pane when `embedded_agent` is `"service"`. */
+export const AgentServiceConfig = Schema.Struct({
+  kind: Schema.Literals(AGENT_SERVICE_KINDS),
+  url: Schema.String,
+  name: Schema.String,
+});
+export type AgentServiceConfig = typeof AgentServiceConfig.Type;
+
 /** GET /api/agent answer: whether the agent is on, its active model/thread, menu options, and conversation log. */
 export const AgentState = Schema.Struct({
   enabled: Schema.Boolean,
@@ -66,6 +75,8 @@ export const AgentState = Schema.Struct({
   disconnected: Schema.optional(Schema.Boolean),
   models: Schema.optional(Schema.Array(AgentModelOption)),
   log: Schema.optional(LogCodec),
+  service: Schema.optional(AgentServiceConfig),
+  logo: Schema.optional(Schema.String),
 });
 export type AgentState = typeof AgentState.Type;
 

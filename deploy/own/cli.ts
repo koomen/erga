@@ -33,11 +33,18 @@
 //                                          takes only a request with its proof for that application
 //         --issuer <URL> --client <ID>     on AWS, or on Cloudflare in place of Access: the organization's own
 //                                          sign-in (OpenID Connect). The user types the client's secret
+//         --logout-param <name>            with --issuer: query parameter for the return URL on end_session_endpoint
+//                                          (default: post_logout_redirect_uri; e.g. logout_uri)
 //         --sign-in-days <days>            on AWS: how long a sign-in lasts, from 1 to 90 (default: 30)
 //       --agents off|bridge|oauth        external agents: off (blocked), bridge (local agents via pasted token / Access),
 //                                        or oauth (local agents + hosted MCP connectors). Default: bridge on AWS SSO, oauth elsewhere.
 //       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an external agent service (repeatable)
 //       --trusted-redirect <uri>         deploy-trusted OAuth redirect URI for silent documents-only connect (repeatable; must also be allowed)
+//       --embedded-agent builtin|service sidebar pane agent: builtin (default) or an external agent service
+//         --agent-service-kind <kind>    with --embedded-agent service: protocol adapter (default: quartermaster)
+//         --agent-service-url <origin>   with --embedded-agent service: base origin of the external agent service
+//         --agent-service-name <name>    with --embedded-agent service: display name in the sidebar pane
+//         --agent-service-logo <url>     with --embedded-agent service: https:// or data:image/... button logo
 //       --keep <username>=<address>      with --sign-in sso on Cloudflare, for an instance that has accounts
 //                                          already (it can repeat): the person with that address at the
 //                                          organization's sign-in keeps that account, with its documents
@@ -124,8 +131,14 @@ const OPTIONS: Record<string, TextAnswer> = {
   "--aud": "aud",
   "--issuer": "issuer",
   "--client": "client",
+  "--logout-param": "logoutParam",
   "--sign-in-days": "signInDays",
   "--agents": "agents",
+  "--embedded-agent": "embeddedAgent",
+  "--agent-service-kind": "agentServiceKind",
+  "--agent-service-url": "agentServiceUrl",
+  "--agent-service-name": "agentServiceName",
+  "--agent-service-logo": "agentServiceLogo",
   "--pages": "pages",
   "--stack": "stack",
   "--egress": "egress",

@@ -550,7 +550,14 @@ export function toyMissingCodes(a: Answers): string[] {
   if (aws && !toyPagesOf(a)) codes.push("aws-pages");
   if (a.where === "cloudflare" && !toyPagesOf(a)) codes.push("cf-pages");
   const given = (k: TextAnswer) => a.given.includes(k);
-  if (!toySso(a) && (["team", "aud", "issuer", "client"] as const).some(given)) codes.push("idle-sso");
+  if (!toySso(a) && (["team", "aud", "issuer", "client", "logoutParam"] as const).some(given)) codes.push("idle-sso");
+  if (toyViaAccess(a) && given("logoutParam")) codes.push("logout-param-access");
+  if (a.embeddedAgent === "service" && !a.agentServiceUrl) codes.push("agent-service-url");
+  if (
+    a.embeddedAgent !== "service" &&
+    (["agentServiceKind", "agentServiceUrl", "agentServiceName", "agentServiceLogo"] as const).some(given)
+  )
+    codes.push("idle-agent-service");
   if (aws && (["account", "team", "aud"] as const).some(given)) codes.push("idle-cf");
   if (a.where === "cloudflare" && (["profile", "egress"] as const).some(given)) codes.push("idle-aws");
   if (a.keep.length > 0 && aws) codes.push("idle-keep");

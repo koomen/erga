@@ -56,6 +56,7 @@ export default function adminSettings(): void {
         v = input.value.trim();
       if (mode && mode.value == "never") return "null";
       if (kind == "switch") return String(input.checked);
+      if (kind == "choice" || kind == "text") return JSON.stringify(v);
       return v == "" ? "" : String(Number(v));
     };
     /** The row's hint: this one's, or the one of the row that took its place meanwhile (live-rows: a change heard). */

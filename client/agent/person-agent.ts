@@ -55,6 +55,9 @@ import {
 import { watchViewport } from "../../shared/browser/viewport";
 import { mountLayout } from "./layout";
 import { mountPicker, type PickerOption } from "./agent-picker";
+import { showLogo, showName } from "../common/agent-logo";
+import { createServiceAdapter, servicePanel, type ServicePanel } from "./service-panel";
+import type { AgentServiceThreadSummary } from "./service-adapter";
 import { mountTurn, type TurnFacts } from "./turn-summary";
 import { mountVoice, type VoiceControl } from "./voice";
 
@@ -130,8 +133,14 @@ const VERBS: Record<string, [string, string]> = {
 const BASE = document.querySelector<HTMLMetaElement>('meta[name="erga-base"]')?.content ?? null;
 const input = $("agent-input") as HTMLTextAreaElement,
   send = $("agent-send") as HTMLButtonElement,
+  stopBtn = $("agent-stop") as HTMLButtonElement,
   hint = $("agent-hint"),
   banner = $("agent-banner");
+let service: ServicePanel | null = null;
+let serviceKey = "";
+let serviceSignIn: string | null = null;
+let serviceRuns: readonly AgentServiceThreadSummary[] = [];
+let serviceThread: string | null = null;
 const talk = chat({
   logEl: $("agent-log"),
   jump: $("agent-jump") as HTMLButtonElement,
@@ -139,6 +148,14 @@ const talk = chat({
   imageAlt: "The screenshot the agent looked at",
   externalTip: "An agent you shared this page with, working as your agent",
   answer: async (id, approve, choice) => {
+    if (service) {
+      const err = await service.answer(id, approve);
+      if (!err) return;
+      showHint(`Your answer didn't arrive: ${err}.`, true);
+      for (const b of $("agent-log").querySelectorAll<HTMLButtonElement>("button[data-answer]"))
+        if (b.dataset.call == id) b.disabled = false;
+      return;
+    }
     const r = await call(`/api/agent/${approve ? "approve" : "deny"}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -348,18 +365,38 @@ function renderBusy() {
     lastFabBusy = busy;
     $("agent-fab").classList.toggle("busy", busy);
   }
-  const placeholder = off ? "The agent is off" : disc ? disc : busy ? "Add to this turn…" : "Ask the agent…";
+  const placeholder = off
+    ? service
+      ? `${service.adapter.name} is unavailable`
+      : "The agent is off"
+    : disc
+      ? disc
+      : busy
+        ? "Add to this turn…"
+        : service
+          ? `Ask ${service.adapter.name}…`
+          : "Ask the agent…";
   if (placeholder != lastPlaceholder) {
     lastPlaceholder = placeholder;
     input.placeholder = placeholder;
   }
   // (Drawn again only when it changed: the key field below it keeps what's typed.)
   if (off) {
-    if (hint.dataset.off != off || hint.hidden) {
+    const offKey = serviceSignIn ? `${off}\n${serviceSignIn}` : off;
+    if (hint.dataset.off != offKey || hint.hidden) {
       showHint(off, true);
-      hint.dataset.off = off;
+      hint.dataset.off = offKey;
+      if (serviceSignIn) {
+        hint.textContent = "";
+        const a = document.createElement("a");
+        a.href = serviceSignIn;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = `Sign in to ${service?.adapter.name ?? "the agent service"}`;
+        hint.append(`${off}. `, a, ".");
+      }
     }
-    noKeyLinks();
+    if (!service) noKeyLinks();
   } else if (hint.dataset.off) hideHint();
   voice?.sync({ busy, asking, off: off ?? disc, readingFiles: att.reading, files: att.files.length });
 }
@@ -410,6 +447,19 @@ function feedbackContext(): object | undefined {
 
 /** Sends a message, with the tab's own id for it (sends.ts): Try again sends it again with the same id. */
 function ask(text: string, ctx: string | null, files: Attachment[] = []) {
+  if (service) {
+    if (files.length) showHint("File attachments aren't sent to external agent services yet.");
+    const id = crypto.randomUUID();
+    const post = () =>
+      void service!.send(text, ctx, id).then((err) => {
+        if (err) talk.failed(id, err);
+        renderBusy();
+      });
+    talk.pending(id, text, undefined, post);
+    post();
+    renderBusy();
+    return;
+  }
   const id = crypto.randomUUID();
   const page = feedbackContext();
   const post = () => void postMessage(id, { text, context: ctx, files, id, page }, files.length > 0);
@@ -581,7 +631,14 @@ $("agent-form").addEventListener("submit", (e) => {
 send.addEventListener("click", (e) => {
   if (e.detail > 1) e.preventDefault();
 });
+stopBtn.addEventListener("click", () => service?.cancel());
 $("agent-reset").addEventListener("click", () => {
+  if (service) {
+    voice?.resetConversation();
+    service.reset();
+    if (!matchMedia("(pointer: coarse)").matches) input.focus();
+    return;
+  }
   if (disconnectedReason()) {
     syncConnection({ t: "remind" });
     return;
@@ -680,7 +737,21 @@ const picker = mountPicker({
     );
   },
   connect: () => window.dispatchEvent(new Event(CONNECT_AGENT)),
+  pickRun: (ref) => void service?.selectThread(ref),
+  newRun: () => {
+    voice?.resetConversation();
+    service?.reset();
+  },
 });
+function renderServicePicker() {
+  if (!service) return;
+  picker.render({
+    label: service.adapter.name,
+    choice: null,
+    options: [],
+    service: { name: service.adapter.name, runs: serviceRuns, current: serviceThread },
+  });
+}
 /** The option in use, and the connected agents of the menu (null: not drawn yet): a new one connected just now. */
 let choice: string | null = null,
   locals: string[] | null = null;
@@ -735,9 +806,11 @@ async function load(tries = 0, fresh = false): Promise<void> {
   const was = heard;
   clearTimeout(downTimer);
   // The conversation from where the server keeps it, whether the agent is on or not.
-  const kept = call("/api/agent/conversation")
-    .then((r) => (r.ok ? r.json() : null))
-    .catch(() => null) as Promise<{ log?: Log } | null>;
+  const kept = service
+    ? Promise.resolve(null)
+    : (call("/api/agent/conversation")
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null) as Promise<{ log?: Log } | null>);
   let again = false;
   const a = (await call(fresh ? "/api/agent?fresh" : "/api/agent")
     .then(
@@ -764,6 +837,77 @@ async function load(tries = 0, fresh = false): Promise<void> {
     return;
   }
   down = 0;
+  if (a.service) {
+    events.stop();
+    showLogo(a.logo ?? null);
+    showName(a.service.name);
+    const nextKey = `${a.service.kind}\n${a.service.url}\n${a.service.name}`;
+    if (!service || serviceKey != nextKey) {
+      service?.destroy();
+      serviceKey = nextKey;
+      serviceSignIn = null;
+      serviceRuns = [];
+      serviceThread = null;
+      stopBtn.hidden = true;
+      service = servicePanel(createServiceAdapter(a.service.kind, a.service.url, a.service.name), DOC, {
+        items(items, busy) {
+          wasBusy = busy;
+          swapLog({ items, busy, undoable: 0 });
+          renderBusy();
+        },
+        apply(ev) {
+          talk.apply(ev);
+          if (ev.t != "text" && ev.t != "thinking") renderBusy();
+          if (ev.t == "error" && !document.body.classList.contains("agent-open"))
+            window.ergaAlerts?.raise(
+              {
+                key: TURN_FAILED,
+                kind: "error",
+                source: "agent",
+                title: `${service?.adapter.name ?? "Your agent"} stopped`,
+                detail: ev.text,
+                actions: [{ id: "show", label: "Show" }],
+              },
+              (action) => {
+                if (action == "show") window.ergaAgent?.show(true);
+              }
+            );
+          if (ev.t == "tool" && ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
+        },
+        off(reason, signIn) {
+          off = reason;
+          serviceSignIn = signIn ?? null;
+          renderBusy();
+        },
+        runs(list, current) {
+          serviceRuns = list;
+          serviceThread = current;
+          if (current) onThread(`service:${current}`);
+          renderServicePicker();
+        },
+        activeRun(runId) {
+          stopBtn.hidden = !runId;
+        },
+      });
+    }
+    renderServicePicker();
+    await service.load();
+    phase = panelStep(phase, { t: "loaded" }).state;
+    window.dispatchEvent(new Event("erga:agent-state"));
+    renderBusy();
+    return;
+  }
+  if (service) {
+    service.destroy();
+    service = null;
+    serviceKey = "";
+    serviceSignIn = null;
+    serviceRuns = [];
+    serviceThread = null;
+    stopBtn.hidden = true;
+  }
+  showLogo(a.logo ?? null);
+  showName(null);
   const l = a.log ?? (await kept)?.log;
   if (heard != was && tries < 5) return load(tries + 1, fresh);
   off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
@@ -855,10 +999,13 @@ const events = liveSocket({
 // opens its sockets to one host one at a time).
 let begun = false;
 function begin() {
-  if (begun) return;
+  if (begun || service) return;
   begun = true;
   events.start();
 }
+window.addEventListener("focus", () => {
+  if (service && serviceSignIn) void service.load();
+});
 if (document.body.classList.contains("agent-open")) void load();
 else
   new MutationObserver((_, o) => {
@@ -876,6 +1023,7 @@ else
 // page paints, so the conversation doesn't empty and come back from page to page. Until this page has loaded the
 // conversation, its panel shows the tab's copy, which stays as it is (client/common/agent-panel.ts).
 window.addEventListener("pagehide", () => {
+  service?.destroy();
   const l = $("agent-log"),
     model = $("agent-model");
   const { save } = panelStep(phase, {

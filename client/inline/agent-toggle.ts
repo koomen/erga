@@ -4,6 +4,7 @@
 // out of its circle and shrinks back into it (client/style.css, .agent).
 
 import { keptWidth } from "../agent/layout";
+import { keptLogo, keptName, showLogo, showName } from "../common/agent-logo";
 import { pageDoc, panelVisit, restorePanel, savePanel, shouldAutoFocusAgent, type Drawn } from "../common/agent-panel";
 
 declare global {
@@ -81,6 +82,10 @@ export default function agentToggle(): void {
   set(!narrow.matches && kept.open);
   // Shown from now (server/pages/agent.ts sends it hidden), and drawn before the browser paints again: never empty,
   // where the tab's last page left a conversation. (Shown first: a hidden log keeps no scroll place.)
+  const logo = keptLogo();
+  if (logo) showLogo(logo);
+  const name = keptName();
+  if (name) showName(name);
   document.getElementById("agent")!.hidden = false;
   drawAsLeft(kept.drawn, doc);
   requestAnimationFrame(() => requestAnimationFrame(() => body.classList.remove("no-motion")));

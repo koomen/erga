@@ -218,8 +218,14 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   aud: "--aud",
   issuer: "--issuer",
   client: "--client",
+  logoutParam: "--logout-param",
   signInDays: "--sign-in-days",
   agents: "--agents",
+  embeddedAgent: "--embedded-agent",
+  agentServiceKind: "--agent-service-kind",
+  agentServiceUrl: "--agent-service-url",
+  agentServiceName: "--agent-service-name",
+  agentServiceLogo: "--agent-service-logo",
   pages: "--pages",
   egress: "--egress",
   deploys: "--deploys",
@@ -270,7 +276,13 @@ export function missing(a: Answers): string[] {
     if (names.length)
       need.push(`${names.join(", ")} ${names.length > 1 ? "go" : "goes"} ${why}: leave ${names.length > 1 ? "them" : "it"} out.`);
   };
-  if (!sso(a)) idle(["team", "aud", "issuer", "client"], "with --sign-in sso only");
+  if (!sso(a)) idle(["team", "aud", "issuer", "client", "logoutParam"], "with --sign-in sso only");
+  if (viaAccess(a) && given("logoutParam"))
+    need.push("--logout-param goes with an OIDC issuer (--issuer, --client), not Cloudflare Access: leave it out.");
+  if (a.embeddedAgent == "service" && !a.agentServiceUrl)
+    need.push("--agent-service-url <origin>: base address of the external agent service (required with --embedded-agent service).");
+  if (a.embeddedAgent != "service")
+    idle(["agentServiceKind", "agentServiceUrl", "agentServiceName", "agentServiceLogo"], "with --embedded-agent service only");
   if (aws) idle(["account", "team", "aud"], "with --host cloudflare only");
   if (a.where == "cloudflare") idle(["profile", "stack", "egress", "privateMcp"], "with --host aws only");
   if (a.keep.length && aws) need.push("--keep goes with --host cloudflare only: leave it out.");
@@ -284,7 +296,7 @@ export function missing(a: Answers): string[] {
 }
 
 /** The options of the sign-in: a run that gives one of them gives the sign-in whole. */
-const SIGN_IN_KEYS: TextAnswer[] = ["signIn", "team", "aud", "issuer", "client"];
+const SIGN_IN_KEYS: TextAnswer[] = ["signIn", "team", "aud", "issuer", "client", "logoutParam"];
 const signInGiven = (a: Answers) => SIGN_IN_KEYS.some((k) => a.given.includes(k));
 
 /** What the code can find, so the user need not say it: the one account or profile that fits, the profile's region. */

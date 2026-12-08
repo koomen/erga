@@ -121,7 +121,7 @@ export type Part = (typeof PARTS)[number];
 export const partsFor = (agents: AgentMode): readonly Part[] => (agents == "oauth" ? PARTS : ["edge", "request", "response"]);
 
 const withoutEnd = (idp: Record<string, Idp>) =>
-  Object.fromEntries(Object.entries(idp).map(([name, i]) => [name, { ...i, end: undefined }]));
+  Object.fromEntries(Object.entries(idp).map(([name, i]) => [name, { ...i, end: undefined, logoutParam: undefined }]));
 
 const endOnly = (idp: Record<string, Idp>) =>
   Object.fromEntries(Object.entries(idp).map(([name, i]) => [name, { client: i.client, ...(i.end ? { end: i.end } : {}) }]));
@@ -201,6 +201,8 @@ export async function buildFunction(
   // Build-time booleans match `config` verbatim so dead branches (e.g. Cloudflare Access or local HTTP on CloudFront) fold cleanly.
   const oauthUi = config.agents != "off" && (config.agents == "oauth" || !!config.privateHost);
   const hasTrusted = !!settings.trustedRedirects?.length;
+  const idps = typeof config.idp == "object" ? Object.values(config.idp) : [];
+  const logoutParam = idps.length == 1 && idps[0].logoutParam ? idps[0].logoutParam : "post_logout_redirect_uri";
   const built = await build(
     `mounts/aws/cloudfront-${part}.ts`,
     {
@@ -218,6 +220,7 @@ export async function buildFunction(
       GATE_PRIVATE: JSON.stringify(config.agents != "off" && !!config.privateHost),
       // CloudFront fronts shell/content only; privateHost traffic runs on the EC2 private listener (mounts/web.ts).
       GATE_PRIVATE_LOCAL: "false",
+      GATE_LOGOUT_PARAM: JSON.stringify(logoutParam),
     },
     ["crypto", "cloudfront"],
     "node",

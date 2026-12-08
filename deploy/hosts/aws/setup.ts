@@ -107,7 +107,11 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
           code: await gateCode(
             stack,
             domains,
-            { ...(await discoverOidc(a.issuer, net)), clientId: a.client },
+            {
+              ...(await discoverOidc(a.issuer, net)),
+              clientId: a.client,
+              ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
+            },
             whereOf(a).region,
             Number(a.signInDays) || undefined,
             agentsOf(a),

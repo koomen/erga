@@ -232,6 +232,9 @@ function classifyMissingLines(lines: readonly string[]): string[] {
     if (l.startsWith("--issuer <URL>:")) return "issuer";
     if (l.startsWith("--client <ID>:")) return "client";
     if (l.startsWith("--sign-in-days")) return "sign-in-days";
+    if (l.startsWith("--logout-param")) return "logout-param-access";
+    if (l.startsWith("--agent-service-url <origin>:")) return "agent-service-url";
+    if (l.includes("with --embedded-agent service only")) return "idle-agent-service";
     if (l.includes("Route 53 domain")) return "aws-pages";
     if (l.includes("separate domain of the Cloudflare")) return "cf-pages";
     if (l.includes("with --sign-in sso only")) return "idle-sso";

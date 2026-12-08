@@ -431,7 +431,7 @@ async function render(
     `<meta name="erga-address" content="${esc(address)}"><meta name="erga-page" content="${esc(d.file)}"><meta name="erga-pages" content="${esc(files)}">` +
     (llmToken ? `<meta name="erga-llm-token" content="${esc(llmToken)}">` : "") +
     (canEdit && session
-      ? `<meta name="erga-base" content="/d/${d.id}">${canShare ? `<meta name="erga-share" content="owner">` : ""}${accountMeta(session, admin && !session.agent, feedback, feedbackContext)}`
+      ? `<meta name="erga-base" content="/d/${d.id}">${canShare ? `<meta name="erga-share" content="owner">${gated ? `<meta name="erga-gated" content="1">` : ""}` : ""}${accountMeta(session, admin && !session.agent, feedback, feedbackContext)}`
       : "");
   const shell = viewerPage({
     title: d.title,

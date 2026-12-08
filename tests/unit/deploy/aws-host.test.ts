@@ -415,6 +415,15 @@ test("the gate's code is built for the instance: functions under 10 KB, regional
   });
   const ended = await gateCode("erga-example-com", domains, { ...oidc, end }, "us-west-2", 30, "oauth");
   for (const part of GATE_PARTS) expect(ended.functions[part]!.includes(end)).toBe(part == "response");
+  expect(gateSettings(domains, { ...oidc, end, logoutParam: "logout_uri" }).idp).toEqual({
+    sso: { authorize: oidc.authorize, client: "client-1", scope: "openid email profile", end, logoutParam: "logout_uri" },
+  });
+  expect(gateSettings(domains, { ...oidc, logoutParam: "logout_uri" }).idp).toEqual({
+    sso: { authorize: oidc.authorize, client: "client-1", scope: "openid email profile" },
+  });
+  const customLogout = await gateCode("erga-example-com", domains, { ...oidc, end, logoutParam: "logout_uri" }, "us-west-2", 30, "bridge");
+  expect(customLogout.functions.response).toContain("logout_uri");
+  expect(customLogout.functions.response).not.toContain("post_logout_redirect_uri");
   expect((await gateCode("erga-example-com", domains, oidc, "us-west-2", 7)).functions.response).toContain("hours:168");
   expect(new TextEncoder().encode(built.pages).length).toBeLessThanOrEqual(10 * 1024);
   expect(built.pages).toContain("function handler(");

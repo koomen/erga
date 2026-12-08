@@ -83,7 +83,9 @@ export function documentsPage(
   hours: number | null,
   view: ListView = "documents",
   /** The requests for access to the person's documents that wait for an answer (server/directory/requests.ts). */
-  asks: AccessRequest[] = []
+  asks: AccessRequest[] = [],
+  /** Behind a sign-in gate (SSO): "anyone with the link" means anyone who can sign in to this server. */
+  gated = false
 ): string {
   // Each request: who asks, for which document, and the owner's two answers (client/inline/documents.ts: share_document).
   const asking = asks.length
@@ -138,7 +140,7 @@ export function documentsPage(
   <ul class="people" aria-label="People with access"></ul>
   <div class="anyone" hidden>
     <span class="face" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.6 3.6 5.4 3.6 8.5s-1.1 5.9-3.6 8.5c-2.5-2.6-3.6-5.4-3.6-8.5s1.1-5.9 3.6-8.5Z"/></svg></span>
-    <label class="who" for="share-anyone">Anyone with the link<small>Signed in or not; people who aren't signed in view it</small></label>
+    <label class="who" for="share-anyone">Anyone with the link<small>${gated ? "Anyone who can sign in to this server, with the link" : "Signed in or not; people who aren't signed in view it"}</small></label>
     <select id="share-anyone"><option value="none">No access</option><option value="viewer">Can view</option><option value="commenter">Can comment</option><option value="editor">Can edit</option></select>
   </div>
   <p class="hint" id="share-hint" role="status"></p>

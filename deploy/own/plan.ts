@@ -7,6 +7,16 @@
 import { type CloudflareEntry, DEFAULT_BRANCH, DEFAULT_REPO, repoName } from "../cli/config";
 import { type Target, targetFacts } from "../hosts/cloudflare/pipeline";
 import { type AgentMode, CALLBACK, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
+import { LOGOUT_PARAM } from "../../gate/sso.ts";
+import {
+  AGENT_SERVICE_KINDS,
+  EMBEDDED_AGENT_MODES,
+  validAgentServiceLogo,
+  validAgentServiceName,
+  validAgentServiceUrl,
+  type AgentServiceKind,
+  type EmbeddedAgentMode,
+} from "../../shared/agent-service.ts";
 import { validRedirectUri } from "../../shared/oauth-redirects.ts";
 
 export type Where = "cloudflare" | "aws";
@@ -39,6 +49,8 @@ export interface Answers {
   /** sso with an OIDC issuer (AWS; on Cloudflare, in place of Access): the organization's issuer's URL, and Erga's client ID there. */
   issuer: string;
   client: string;
+  /** --logout-param <name>: query parameter for the return address on the issuer's end_session_endpoint ("": post_logout_redirect_uri). */
+  logoutParam: string;
   /** sso on AWS: how many days a sign-in at the gate lasts ("": the gate's 30). Elsewhere, an admin sets it on /admin/settings. */
   signInDays: string;
   /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default for the cloud/sign-in). */
@@ -47,6 +59,16 @@ export interface Answers {
   oauthRedirects: string[];
   /** --trusted-redirect <uri> (repeatable): deploy-trusted OAuth redirect URIs that authorize silently for documents scope only. */
   trustedRedirects: string[];
+  /** --embedded-agent builtin|service: whether the sidebar pane runs Erga's built-in agent or an external agent service. */
+  embeddedAgent: EmbeddedAgentMode | "";
+  /** --agent-service-kind <kind>: protocol adapter when --embedded-agent service (default: quartermaster). */
+  agentServiceKind: AgentServiceKind | "";
+  /** --agent-service-url <origin>: base origin of the external agent service. */
+  agentServiceUrl: string;
+  /** --agent-service-name <name>: display name shown in the sidebar pane. */
+  agentServiceName: string;
+  /** --agent-service-logo <url>: custom logo URL (https:// or data:image/...) for the round agent button. */
+  agentServiceLogo: string;
   /** Documents' pages: a separate registrable domain from the app. "": not answered yet. */
   pages: string;
   /**
@@ -99,10 +121,16 @@ export const noAnswers = (host: string): Answers => ({
   aud: "",
   issuer: "",
   client: "",
+  logoutParam: "",
   signInDays: "",
   agents: "",
   oauthRedirects: [],
   trustedRedirects: [],
+  embeddedAgent: "",
+  agentServiceKind: "",
+  agentServiceUrl: "",
+  agentServiceName: "",
+  agentServiceLogo: "",
   pages: "",
   deploys: "",
   auto: "",
@@ -186,6 +214,8 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
       );
     case "client":
       return is(/^[\w.~-]{1,128}$/.test(v), v, `"${v}" isn't a client ID.`);
+    case "logoutParam":
+      return is(LOGOUT_PARAM.test(v) && v != "client_id", v, `"${v}" isn't a sign-out query parameter name (e.g. logout_uri).`);
     case "signInDays":
       return is(
         /^[1-9]\d?$/.test(v) && Number(v) <= SIGN_IN_DAYS_MAX,
@@ -194,6 +224,22 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
       );
     case "agents":
       return is(low == "off" || low == "bridge" || low == "oauth", low, "agents is off, bridge, or oauth.");
+    case "embeddedAgent":
+      return is((EMBEDDED_AGENT_MODES as readonly string[]).includes(low), low, `embedded-agent is ${EMBEDDED_AGENT_MODES.join(" or ")}.`);
+    case "agentServiceKind":
+      return is((AGENT_SERVICE_KINDS as readonly string[]).includes(low), low, `agent-service-kind is ${AGENT_SERVICE_KINDS.join(", ")}.`);
+    case "agentServiceUrl": {
+      if (!v) return { problem: "agent-service-url must be an origin like https://agents.example.com." };
+      return validAgentServiceUrl(v);
+    }
+    case "agentServiceName": {
+      if (!v) return { problem: "agent-service-name must be a non-empty display name." };
+      return validAgentServiceName(v);
+    }
+    case "agentServiceLogo": {
+      if (!v) return { problem: "agent-service-logo must be an https:// image URL or data:image/... URL." };
+      return validAgentServiceLogo(v);
+    }
     case "pages":
       return is(HOST.test(low), low, "pages must be a separate domain (like example-pages.com).");
   }
@@ -227,14 +273,22 @@ export function parseKeep(raw: string): { value: Keep } | { problem: string } {
  * The answers that a server's single sign-on setting gives (SSO, as ssoSetting writes it): of an instance that runs,
  * for the options that a run leaves out. A server with no setting has none.
  */
-export function ssoAnswers(setting: string | undefined): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client">> {
+export function ssoAnswers(
+  setting: string | undefined
+): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client" | "logoutParam">> {
   try {
     const o = JSON.parse(setting || "null") as {
       access?: { team?: string; aud?: string };
-      oidc?: { issuer?: string; client?: string };
+      oidc?: { issuer?: string; client?: string; logoutParam?: string };
     } | null;
     if (o?.access) return { signIn: "sso", team: o.access.team ?? "", aud: o.access.aud ?? "" };
-    if (o?.oidc) return { signIn: "sso", issuer: o.oidc.issuer ?? "", client: o.oidc.client ?? "" };
+    if (o?.oidc)
+      return {
+        signIn: "sso",
+        issuer: o.oidc.issuer ?? "",
+        client: o.oidc.client ?? "",
+        ...(o.oidc.logoutParam ? { logoutParam: o.oidc.logoutParam } : {}),
+      };
   } catch {}
   return {};
 }
@@ -330,26 +384,44 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null): string | null {
   if (!sso(a) || a.where == "aws") return null;
   if (viaAccess(a)) return JSON.stringify({ access: { team: a.team, aud: a.aud } });
   const end = oidc?.end ? { end: oidc.end } : {};
+  const logoutParam = a.logoutParam ? { logoutParam: a.logoutParam } : {};
   return JSON.stringify({
-    oidc: { issuer: a.issuer, authorize: oidc?.authorize ?? "", token: oidc?.token ?? "", client: a.client, ...end },
+    oidc: { issuer: a.issuer, authorize: oidc?.authorize ?? "", token: oidc?.token ?? "", client: a.client, ...end, ...logoutParam },
   });
 }
 
 /** The names of the plain settings that varsOf gives: what the answers decide in an entry. */
 export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS", "SERVER_DEFAULTS"];
 
+/** Server config keys locked by deploy flags for the sidebar embedded agent (empty object when unset). */
+export function embeddedAgentConfig(
+  a: Pick<Answers, "embeddedAgent" | "agentServiceKind" | "agentServiceUrl" | "agentServiceName" | "agentServiceLogo">
+): Record<string, unknown> {
+  if (!a.embeddedAgent) return {};
+  if (a.embeddedAgent == "builtin") return { embedded_agent: "builtin" };
+  return {
+    embedded_agent: "service",
+    agent_service_kind: a.agentServiceKind || "quartermaster",
+    agent_service_url: a.agentServiceUrl,
+    ...(a.agentServiceName ? { agent_service_name: a.agentServiceName } : {}),
+    ...(a.agentServiceLogo ? { agent_service_logo: a.agentServiceLogo } : {}),
+  };
+}
+
 /**
  * The instance's plain settings: the gate's single sign-on on Cloudflare (SSO), external agents (EXTERNAL_AGENTS when set),
- * extra/trusted OAuth redirect URIs, and the settings' defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
+ * extra/trusted OAuth redirect URIs, deploy-locked embedded agent settings (SERVER_CONFIG when set), and the settings' defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
  */
 export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null): Record<string, string> {
   const setting = ssoSetting(a, oidc);
+  const embedded = embeddedAgentConfig(a);
   return {
     GITHUB_CLIENT_ID: sso(a) ? "" : (github ?? ""),
     ...(setting == null ? {} : { SSO: setting }),
     ...(a.agents ? { EXTERNAL_AGENTS: a.agents } : {}),
     ...(a.oauthRedirects.length ? { OAUTH_REDIRECTS: JSON.stringify(a.oauthRedirects) } : {}),
     ...(a.trustedRedirects.length ? { OAUTH_TRUSTED_REDIRECTS: JSON.stringify(a.trustedRedirects) } : {}),
+    ...(Object.keys(embedded).length ? { SERVER_CONFIG: JSON.stringify(embedded) } : {}),
     SERVER_DEFAULTS: JSON.stringify(defaultsOf(a)),
   };
 }

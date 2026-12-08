@@ -5,10 +5,12 @@
 //                                                      each person in. The gate reads Access's proof (access.ts),
 //                                                      and has no sign-in, callback, state or client secret
 //   {"oidc": {"issuer", "authorize", "token",          an OIDC issuer (the organization's own). The gate runs the
-//             "client", "end"?}}                       sign-in, and trades its code (oidc.ts) with the client's
+//             "client", "end"?, "logoutParam"?}}       sign-in, and trades its code (oidc.ts) with the client's
 //                                                      secret, which is a secret of the Worker. "end": the issuer's
 //                                                      own sign-out (end_session_endpoint), where it publishes one:
-//                                                      a sign-out here goes on to it (core.ts, Idp.end)
+//                                                      a sign-out here goes on to it (core.ts, Idp.end).
+//                                                      "logoutParam": query param for the return URL on "end"
+//                                                      (default "post_logout_redirect_uri", e.g. "logout_uri").
 //
 // Trap: with an issuer, nothing is in front of Erga's Worker: the gate, its first call, is the only check. With
 // Access, Access keeps outsiders off the shell's host, and the gate still checks every request: Access's proof on the
@@ -35,6 +37,8 @@ export interface Sso {
 
 const TEAM = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const AUD = /^[0-9a-f]{32,128}$/;
+/** Valid sign-out redirect query parameter name (e.g. `post_logout_redirect_uri`, `logout_uri`). */
+export const LOGOUT_PARAM = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const https = (v: unknown): v is string => {
   if (typeof v != "string" || !/^https:\/\/[^\s/\x00-\x1f\x7f][^\s\x00-\x1f\x7f]*$/.test(v)) return false;
   try {
@@ -79,16 +83,26 @@ export function oidcOf(
   names: { setting: string; secret: string },
   ask: typeof fetch = fetch
 ): Pick<Sso, "idp" | "exchange"> {
-  const { issuer, authorize, token, client, end } = oidc;
+  const { issuer, authorize, token, client, end, logoutParam } = oidc;
   const setting = names.setting;
   if (!https(issuer) || !https(authorize) || !https(token) || typeof client != "string" || !client)
     throw new Error(`${setting}'s "oidc" needs "issuer", "authorize" and "token" (each https://...), and "client".`);
   if (end != null && !https(end))
     throw new Error(`${setting}'s "oidc" has an "end" that is no https://... address (the issuer's sign-out).`);
+  if (logoutParam != null && (typeof logoutParam != "string" || !LOGOUT_PARAM.test(logoutParam) || logoutParam == "client_id"))
+    throw new Error(`${setting}'s "oidc" has a bad "logoutParam" (use a query parameter name like logout_uri).`);
   if (!secret)
     throw new Error(`${setting} names an OIDC issuer, and the Worker has no ${names.secret}: the client's secret at the issuer.`);
   return {
-    idp: { [name]: { authorize, client, scope: "openid email profile", ...(end ? { end } : {}) } },
+    idp: {
+      [name]: {
+        authorize,
+        client,
+        scope: "openid email profile",
+        ...(end ? { end } : {}),
+        ...(logoutParam ? { logoutParam } : {}),
+      },
+    },
     exchange: (x) => (x.idp == name ? oidcExchange(name, { issuer, token, client, secret }, x, ask) : Promise.resolve(null)),
   };
 }

@@ -120,9 +120,11 @@ export function role(log: Log, i: number): "line" | "step" | "none" {
   if (item.kind == "thinking") return item.text.trim() ? "step" : "none";
   if (item.kind != "tool" || item.status == "asking") return "line";
   if (item.status != "error") return "step";
-  const past = log.items
-    .slice(i + 1)
-    .some((x) => x.kind == "tool" && x.status == "done" && x.path == item.path && (x.name == item.name || x.name == "write"));
+  const past =
+    item.path != null &&
+    log.items
+      .slice(i + 1)
+      .some((x) => x.kind == "tool" && x.status == "done" && x.path == item.path && (x.name == item.name || x.name == "write"));
   return past ? "step" : "line";
 }
 
@@ -162,8 +164,8 @@ export function planRoles(log: Log): ("line" | "step" | "none")[] {
     } else if (item.kind != "tool" || item.status == "asking") {
       out[i] = "line";
     } else if (item.status == "error") {
-      const seen = doneByPath.get(item.path);
-      out[i] = writeByPath.has(item.path) || seen?.has(item.name) ? "step" : "line";
+      const seen = item.path != null ? doneByPath.get(item.path) : undefined;
+      out[i] = item.path != null && (writeByPath.has(item.path) || seen?.has(item.name)) ? "step" : "line";
     } else {
       out[i] = "step";
       if (item.status == "done") {

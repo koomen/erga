@@ -99,6 +99,17 @@ test("the provider's own sign-out: Erga's answer asks for it at the sign-out's e
     },
     cookies: [],
   });
+  // Custom sign-out return parameter (e.g. logout_uri): replaces post_logout_redirect_uri.
+  const withLogoutUri = { ...withEnd, idp: { sso: { ...IDP, end: END, logoutParam: "logout_uri" } } };
+  expect(await after(at, withLogoutUri, port, "end")).toEqual({
+    status: 302,
+    headers: {
+      "cache-control": "no-store",
+      location: `${END}?client_id=client-1&logout_uri=${encodeURIComponent(`${SHELL}/auth/signed-out`)}`,
+      "referrer-policy": "no-referrer",
+    },
+    cookies: [],
+  });
   // No provider's sign-out: the page is the answer. So too with several providers (which one signed them in is not
   // the gate's to know there), behind Access, at another address, and for another method.
   expect(await after(at, sso, port, "end")).toBeNull();

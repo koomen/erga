@@ -126,6 +126,7 @@ declare const GATE_OPEN: boolean | undefined;
 declare const GATE_OAUTH_AS: boolean | undefined;
 declare const GATE_OAUTH_UI: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
+declare const GATE_LOGOUT_PARAM: string | undefined;
 
 /** The gate's tools, from where it runs. Each text result is base64url. */
 export interface Port {
@@ -153,6 +154,8 @@ export interface Idp {
   more?: Record<string, string>;
   /** Its sign-out (end_session_endpoint), where it publishes one: a sign-out here goes on to it (`after`, "end"). */
   end?: string;
+  /** Query parameter for the return address on `end` (default `post_logout_redirect_uri`, e.g. `logout_uri`). */
+  logoutParam?: string;
 }
 
 export interface Config {
@@ -633,17 +636,12 @@ export async function after(
       if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) return null;
       const idps = c.idp as Record<string, Idp>;
       const names = Object.keys(idps);
-      const end = names.length == 1 ? idps[names[0]].end : undefined;
-      if (!end || q.method != "GET" || q.path != SIGNED_OUT_AT) return null;
-      const back = `${scheme(c)}${c.shell}${SIGNED_OUT_AT}`;
-      return {
-        status: 302,
-        headers: Object.assign(
-          { location: withQuery(end, { client_id: idps[names[0]].client, post_logout_redirect_uri: back }) },
-          NO_STORE
-        ),
-        cookies: [],
-      };
+      const idp = names.length == 1 ? idps[names[0]] : undefined;
+      if (!idp || !idp.end || q.method != "GET" || q.path != SIGNED_OUT_AT) return null;
+      const param = typeof GATE_LOGOUT_PARAM == "undefined" ? idp.logoutParam || "post_logout_redirect_uri" : GATE_LOGOUT_PARAM;
+      const query: Record<string, string> = { client_id: idp.client };
+      query[param] = `${scheme(c)}${c.shell}${SIGNED_OUT_AT}`;
+      return { status: 302, headers: Object.assign({ location: withQuery(idp.end, query) }, NO_STORE), cookies: [] };
     }
   }
   return await agentAfter(q, c, p, parts, who, now);

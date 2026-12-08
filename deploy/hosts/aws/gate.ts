@@ -60,7 +60,12 @@ export const gateSettings = (
   https: true,
   open: false,
   idp: {
-    [IDP]: { authorize: oidc.authorize, client: oidc.clientId, scope: "openid email profile", ...(oidc.end ? { end: oidc.end } : {}) },
+    [IDP]: {
+      authorize: oidc.authorize,
+      client: oidc.clientId,
+      scope: "openid email profile",
+      ...(oidc.end ? { end: oidc.end, ...(oidc.logoutParam ? { logoutParam: oidc.logoutParam } : {}) } : {}),
+    },
   },
   agents,
   ...(extra.redirects?.length ? { redirects: extra.redirects } : {}),

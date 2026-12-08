@@ -79,14 +79,10 @@ export default function adminAccess(): void {
       },
     });
     publicBox.addEventListener("change", () => {
-      if (
-        publicBox.checked &&
-        auto.saved == "false" &&
-        !confirm(
-          "Let users share content publicly? Documents already shared with anyone with the link will open again, for people who aren't signed in too."
-        )
-      )
-        publicBox.checked = false;
+      const prompt = publicBox.dataset.gated
+        ? "Let users share by link? Documents already shared with anyone who can sign in to this server, with the link will open again."
+        : "Let users share content publicly? Documents already shared with anyone with the link will open again, for people who aren't signed in too.";
+      if (publicBox.checked && auto.saved == "false" && !confirm(prompt)) publicBox.checked = false;
       shown();
       auto.changed(true);
     });

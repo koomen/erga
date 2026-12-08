@@ -56,12 +56,16 @@ const anyoneRow = (e: ConfigEntry) =>
  * The switch for sharing with anyone with the link: the public_sharing setting, as the Access page shows it. With
  * Anyone at No access it is off, and can't turn on.
  */
-const publicRow = (e: ConfigEntry, anyone: Anyone) => {
+const publicRow = (e: ConfigEntry, anyone: Anyone, gated = false) => {
   const on = sharingOn(anyone, e.value === true),
     off = anyone == "none";
+  const label = gated ? "Users can share by link" : SETTINGS.public_sharing.label!;
+  const desc = gated
+    ? "Users can make documents accessible to anyone who can sign in to this server, with the link"
+    : SETTINGS.public_sharing.description!;
   return `<li class="setting${off ? " off" : ""}" data-live="setting:public_sharing" data-sort="1">
-    <div class="about"><label class="key" for="public-sharing" title="public_sharing">${esc(SETTINGS.public_sharing.label!)}</label><p class="desc">${esc(SETTINGS.public_sharing.description!)}</p></div>
-    <div class="value"><label class="switch"><input type="checkbox" role="switch" id="public-sharing"${on ? " checked" : ""}${off ? " disabled" : fixed(e)}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label></div>
+    <div class="about"><label class="key" for="public-sharing" title="public_sharing">${esc(label)}</label><p class="desc">${esc(desc)}</p></div>
+    <div class="value"><label class="switch"><input type="checkbox" role="switch" id="public-sharing"${gated ? ' data-gated="1"' : ""}${on ? " checked" : ""}${off ? " disabled" : fixed(e)}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label></div>
   </li>`;
 };
 
@@ -126,6 +130,7 @@ export async function accessPage(platform: Platform, session: Session) {
     config.entry("public_sharing"),
     usersSection(platform, session),
   ]);
+  const gated = platform.signIn.mode == "gate";
   return adminPage({
     session,
     title: "Access",
@@ -135,10 +140,10 @@ export async function accessPage(platform: Platform, session: Session) {
   ${users}
   <section class="everyone" aria-labelledby="public-head">
     <h3 class="sub-head" id="public-head">Everyone else</h3>
-    <p class="lede">The general public</p>
+    <p class="lede">${gated ? "Anyone who can sign in to this server" : "The general public"}</p>
     <ol class="rows settings" data-live-kind="setting" data-live-view="access" data-live-order="asc" data-live-at="${Date.now()}">
     ${anyoneRow(anyone)}
-    ${publicRow(sharing, anyone.value as Anyone)}
+    ${publicRow(sharing, anyone.value as Anyone, gated)}
     ${PUBLISHED_ROW}
     </ol>
     <p class="hint" id="public-hint" role="status"></p>
@@ -160,6 +165,9 @@ export const accessRows: LiveRows = async (platform, session, keys) => {
   const anyone = await config.entry("anyone_access");
   if ("setting:anyone_access" in out) out["setting:anyone_access"] = { html: anyoneRow(anyone), sort: 0 };
   if ("setting:public_sharing" in out)
-    out["setting:public_sharing"] = { html: publicRow(await config.entry("public_sharing"), anyone.value as Anyone), sort: 1 };
+    out["setting:public_sharing"] = {
+      html: publicRow(await config.entry("public_sharing"), anyone.value as Anyone, platform.signIn.mode == "gate"),
+      sort: 1,
+    };
   return out;
 };

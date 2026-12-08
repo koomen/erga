@@ -22,6 +22,15 @@ import type { SignInProvider } from "./identities.ts";
 import { NotAllowed, type Actor, type Users } from "./index.ts";
 import { type Anyone, ANYONE_LABEL, ANYONE_LEVELS } from "./access.ts";
 import { isModelChoice, MODELS, MODELS_OFF_AT_FIRST } from "../../shared/models.ts";
+import {
+  AGENT_SERVICE_KINDS,
+  EMBEDDED_AGENT_MODES,
+  validAgentServiceLogo,
+  validAgentServiceName,
+  validAgentServiceUrl,
+  type AgentServiceKind,
+  type EmbeddedAgentMode,
+} from "../../shared/agent-service.ts";
 import { SIGN_IN_DAYS, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
 
 /** A write another write came in on the middle of: it tries again. */
@@ -45,6 +54,8 @@ export interface Setting<T = unknown> {
   parse(value: unknown): T;
   /** The values the admin page offers. The parser may take others too. */
   choices?: string[];
+  /** Example value shown in a text field on the admin page. */
+  placeholder?: string;
 }
 
 /** A list of model names (or one text of them), each one of `all`, each one time. */
@@ -231,6 +242,73 @@ export const SETTINGS = {
     default: MODELS_OFF_AT_FIRST,
     parse: modelList,
   }),
+  embedded_agent: setting<EmbeddedAgentMode>({
+    label: "Embedded agent",
+    description: "Whether the sidebar agent pane runs Erga's built-in agent or connects to an external agent service.",
+    values:
+      '"builtin": Erga\'s built-in agent (default). "service": an external agent service configured by agent_service_kind and agent_service_url.',
+    default: "builtin",
+    parse: (v) => {
+      const s = typeof v == "string" ? v.trim().toLowerCase() : v;
+      if ((EMBEDDED_AGENT_MODES as readonly unknown[]).includes(s)) return s as EmbeddedAgentMode;
+      throw new ConfigError({ message: `must be one of: ${EMBEDDED_AGENT_MODES.join(", ")}` });
+    },
+    choices: [...EMBEDDED_AGENT_MODES],
+  }),
+  agent_service_kind: setting<AgentServiceKind>({
+    label: "Agent service: protocol",
+    description: "Which external agent-service adapter the sidebar pane uses when Embedded agent is set to service.",
+    values: `One of: ${AGENT_SERVICE_KINDS.join(", ")}.`,
+    default: "quartermaster",
+    parse: (v) => {
+      const s = typeof v == "string" ? v.trim().toLowerCase() : v;
+      if ((AGENT_SERVICE_KINDS as readonly unknown[]).includes(s)) return s as AgentServiceKind;
+      throw new ConfigError({ message: `must be one of: ${AGENT_SERVICE_KINDS.join(", ")}` });
+    },
+    choices: [...AGENT_SERVICE_KINDS],
+  }),
+  agent_service_url: setting<string>({
+    label: "Agent service: address",
+    description: "Base origin of the external agent service (the service must allow this server's origin via CORS with credentials).",
+    values: 'An https:// origin with no path (or http://localhost / http://127.0.0.1 for local testing), or "" for none.',
+    placeholder: "https://agents.example.com",
+    default: "",
+    parse: (v) => {
+      if (v === null) return "";
+      if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
+      const r = validAgentServiceUrl(v);
+      if ("problem" in r) throw new ConfigError({ message: r.problem });
+      return r.value;
+    },
+  }),
+  agent_service_name: setting<string>({
+    label: "Agent service: name",
+    description: "Display name shown in the sidebar agent pane, button tooltip, and input placeholder.",
+    values: 'Plain text up to 60 characters, or "": "Agent service".',
+    placeholder: "Quartermaster",
+    default: "",
+    parse: (v) => {
+      if (v === null) return "";
+      if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
+      const r = validAgentServiceName(v);
+      if ("problem" in r) throw new ConfigError({ message: r.problem });
+      return r.value;
+    },
+  }),
+  agent_service_logo: setting<string>({
+    label: "Agent service: logo",
+    description: "Image shown on the agent's round button when using an external agent service.",
+    values: 'An https:// image URL, a data:image/... URL (PNG, JPEG, WebP or SVG), or "": Erga\'s mark.',
+    placeholder: "https://agents.example.com/logo.svg",
+    default: "",
+    parse: (v) => {
+      if (v === null) return "";
+      if (typeof v != "string") throw new ConfigError({ message: "must be a string" });
+      const r = validAgentServiceLogo(v);
+      if ("problem" in r) throw new ConfigError({ message: r.problem });
+      return r.value;
+    },
+  }),
 };
 
 /**
@@ -264,6 +342,8 @@ export interface ConfigEntry {
   label?: string;
   /** The values the admin page offers (Setting.choices). */
   choices?: string[];
+  /** Example value shown in a text field on the admin page (Setting.placeholder). */
+  placeholder?: string;
   /** The value the deploy fixes it to (only when it's locked; then it's `value` too). */
   deployed?: unknown;
   /** When it was last set, and by whom (null if it never was, or it's locked). */
@@ -432,6 +512,7 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
       default: s.default,
       ...(s.label ? { label: s.label } : {}),
       ...(s.choices ? { choices: s.choices } : {}),
+      ...(s.placeholder ? { placeholder: s.placeholder } : {}),
     };
     // The deploy's value wins; a row set before it was locked stays in the table, and counts again once it isn't.
     if (this.isLocked(key))

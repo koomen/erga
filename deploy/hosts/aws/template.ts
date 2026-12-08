@@ -54,6 +54,8 @@ export interface Oidc {
   token: string;
   /** Its own sign-out (end_session_endpoint), where it publishes one: a sign-out goes on to it (gate/core.ts, Idp.end). */
   end?: string;
+  /** Query parameter for the return address on `end` (default `post_logout_redirect_uri`, e.g. `logout_uri`). */
+  logoutParam?: string;
   clientId: string;
 }
 

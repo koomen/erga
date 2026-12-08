@@ -143,6 +143,18 @@ test("the mode is the deploy's: a gate in front (GATE_KEY), the gate inside (SSO
     at: "inside",
     sso: { idp: { sso: { client: "c" } } },
   });
+  const oidcCustomLogout = JSON.stringify({
+    oidc: { ...JSON.parse(oidc).oidc, end: "https://idp.example.com/logout", logoutParam: "logout_uri" },
+  });
+  expect(signInOf({ ...values, sso: oidcCustomLogout, ssoSecret: "s" })).toMatchObject({
+    mode: "gate",
+    at: "inside",
+    sso: { idp: { sso: { client: "c", end: "https://idp.example.com/logout", logoutParam: "logout_uri" } } },
+  });
+  for (const bad of ["client_id", "a&b=c", "", 42]) {
+    const ssoBad = JSON.stringify({ oidc: { ...JSON.parse(oidc).oidc, logoutParam: bad } });
+    expect(() => signInOf({ ...values, sso: ssoBad, ssoSecret: "s" })).toThrow("logoutParam");
+  }
   // A setting that names no sign-in, an issuer with no secret, or both places at once: the server does not come up.
   // It never comes up as one where anyone may come in.
   expect(() => signInOf({ ...values, sso: oidc })).toThrow("SSO_CLIENT_SECRET");
@@ -335,4 +347,37 @@ test("documents on another site: no warm hand-off frame, no accept preconnect, a
   expect(pf.status).toBe(200);
   expect(pf.headers.getSetCookie()).toEqual([]);
   expect(/"worker":(true|false)/.exec(await pf.text())?.[1]).toBe("true");
+});
+
+test("behind a gate, /admin/access and share dialogs say anyone who can sign in to this server instead of publicly", async () => {
+  const { s, ask } = await front();
+  const admin = { login: "tester", admin: true };
+  await s.dir.config.set(admin, "usernames", "email");
+  await ask("/auth/sso", ADA);
+  await s.dir.users.setRole(admin, "ada", "admin");
+  const accessHtml = await (await ask("/admin/access", ADA)).text();
+  expect(accessHtml).toContain("Users can share by link");
+  expect(accessHtml).toContain("anyone who can sign in to this server, with the link");
+  expect(accessHtml).toContain('id="public-sharing" data-gated="1"');
+  expect(accessHtml).not.toContain("Users can share publicly");
+  // Live-updated setting row on /admin/access preserves the gated wording too.
+  const liveAccess = (await (await ask("/api/news/rows?view=access&keys=setting:public_sharing", ADA)).json()) as {
+    rows: Record<string, { html: string } | null>;
+  };
+  expect(liveAccess.rows["setting:public_sharing"]?.html).toContain("Users can share by link");
+  expect(liveAccess.rows["setting:public_sharing"]?.html).toContain('id="public-sharing" data-gated="1"');
+  const docsHtml = await (await ask("/documents", ADA)).text();
+  expect(docsHtml).toContain("Anyone who can sign in to this server, with the link");
+  expect(docsHtml).not.toContain("Signed in or not");
+  const docLoc = (await ask("/new", ADA)).headers.get("location")!;
+  const editorHtml = await (await ask(docLoc, ADA)).text();
+  expect(editorHtml).toContain('<meta name="erga-share" content="owner">');
+  expect(editorHtml).toContain('<meta name="erga-gated" content="1">');
+  // Without a gate (OAuth mode): keeps the public wording.
+  const open = app();
+  const openAccess = await (await open.fetch("http://127.0.0.1/admin/access")).text();
+  expect(openAccess).toContain("Users can share publicly");
+  expect(openAccess).not.toContain('data-gated="1"');
+  const openDocs = await (await open.fetch("http://127.0.0.1/documents")).text();
+  expect(openDocs).toContain("Signed in or not");
 });

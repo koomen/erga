@@ -9,6 +9,7 @@ import { flagsOf, refusalOf, TAKES } from "../../../deploy/cli/flags";
 import { mergeProblem } from "../../../deploy/cli/flow";
 import { readOptions, wordsProblem } from "../../../deploy/own/cli";
 import { missing } from "../../../deploy/own/flow";
+import { ssoAnswers, ssoSetting, varsOf } from "../../../deploy/own/plan";
 import { commandOf } from "../../../deploy/verify/suite";
 
 const ROOT = new URL("../../..", import.meta.url).pathname;
@@ -159,6 +160,73 @@ test("setup ignores no argument: an unknown option, one with no value, one two t
   expect(need("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local", "--auto-deploy", "commits")[0]).toStartWith(
     "--auto-deploy goes with --deploys cloud only"
   );
+  // --logout-param: accepted with OIDC SSO (AWS and Cloudflare), refused without SSO, with Access, or with bad names.
+  expect(
+    need(
+      "--host",
+      "aws",
+      "--pages",
+      "example-pages.com",
+      "--deploys",
+      "local",
+      "--sign-in",
+      "sso",
+      "--issuer",
+      "https://idp.example.com",
+      "--client",
+      "c1",
+      "--logout-param",
+      "logout_uri"
+    )
+  ).toEqual([]);
+  const cfSso = options(
+    "--host",
+    "cloudflare",
+    "--pages",
+    "example-pages.com",
+    "--deploys",
+    "local",
+    "--sign-in",
+    "sso",
+    "--issuer",
+    "https://idp.example.com",
+    "--client",
+    "c1",
+    "--logout-param",
+    "logout_uri"
+  );
+  expect([cfSso.problems, missing(cfSso.answers)]).toEqual([[], []]);
+  const ssoJson = ssoSetting(cfSso.answers, {
+    authorize: "https://idp.example.com/a",
+    token: "https://idp.example.com/t",
+    end: "https://idp.example.com/logout",
+  })!;
+  expect(JSON.parse(ssoJson).oidc.logoutParam).toBe("logout_uri");
+  expect(ssoAnswers(ssoJson)).toMatchObject({ signIn: "sso", issuer: "https://idp.example.com", client: "c1", logoutParam: "logout_uri" });
+  expect(need("--host", "aws", "--pages", "example-pages.com", "--deploys", "local", "--logout-param", "logout_uri")).toEqual([
+    "--logout-param goes with --sign-in sso only: leave it out.",
+  ]);
+  expect(
+    need(
+      "--host",
+      "cloudflare",
+      "--pages",
+      "example-pages.com",
+      "--deploys",
+      "local",
+      "--sign-in",
+      "sso",
+      "--team",
+      "acme",
+      "--aud",
+      "f".repeat(64),
+      "--logout-param",
+      "logout_uri"
+    )
+  ).toEqual(["--logout-param goes with an OIDC issuer (--issuer, --client), not Cloudflare Access: leave it out."]);
+  for (const bad of ["client_id", "a&b", "1bad"]) {
+    expect(options("--logout-param", bad).problems[0]).toContain("isn't a sign-out query parameter name");
+  }
 });
 
 test("verify ignores no argument: the check takes none, and update and remove ask nothing", () => {
@@ -223,3 +291,71 @@ test("the command line: --help after a command prints the manual, and an argumen
     "FAIL  The command needs: --team goes with --sign-in sso only: leave it out."
   );
 }, 120_000);
+
+test("setup validates --embedded-agent and --agent-service-* options and writes deploy-locked SERVER_CONFIG", () => {
+  const ok = readOptions("erga.example.com", [
+    "--host",
+    "aws",
+    "--pages",
+    "example-pages.com",
+    "--deploys",
+    "cloud",
+    "--embedded-agent",
+    "service",
+    "--agent-service-kind",
+    "quartermaster",
+    "--agent-service-url",
+    "https://agents.example.com/",
+    "--agent-service-name",
+    "Team Agent",
+    "--agent-service-logo",
+    "https://agents.example.com/logo.svg",
+  ]);
+  expect(ok.problems).toEqual([]);
+  expect(missing(ok.answers)).toEqual([]);
+  expect(JSON.parse(varsOf(ok.answers, undefined).SERVER_CONFIG)).toEqual({
+    embedded_agent: "service",
+    agent_service_kind: "quartermaster",
+    agent_service_url: "https://agents.example.com",
+    agent_service_name: "Team Agent",
+    agent_service_logo: "https://agents.example.com/logo.svg",
+  });
+
+  // --embedded-agent service requires --agent-service-url.
+  const noUrl = readOptions("erga.example.com", [
+    "--host",
+    "cloudflare",
+    "--pages",
+    "example-pages.com",
+    "--deploys",
+    "local",
+    "--embedded-agent",
+    "service",
+  ]);
+  expect(missing(noUrl.answers)).toContain(
+    "--agent-service-url <origin>: base address of the external agent service (required with --embedded-agent service)."
+  );
+
+  // --agent-service-* flags are refused without --embedded-agent service.
+  const idleService = readOptions("erga.example.com", [
+    "--host",
+    "cloudflare",
+    "--pages",
+    "example-pages.com",
+    "--deploys",
+    "local",
+    "--agent-service-url",
+    "https://agents.example.com",
+    "--agent-service-name",
+    "Team Agent",
+  ]);
+  expect(missing(idleService.answers)).toContain(
+    "--agent-service-url, --agent-service-name go with --embedded-agent service only: leave them out."
+  );
+
+  // Invalid URLs and unsafe logos are refused on parse.
+  const badUrl = readOptions("erga.example.com", ["--agent-service-url", "https://agents.example.com/path"]);
+  expect(badUrl.problems[0]).toContain("--agent-service-url");
+  const badLogo = readOptions("erga.example.com", ["--agent-service-logo", "javascript:alert(1)"]);
+  expect(badLogo.problems[0]).toContain("--agent-service-logo");
+});

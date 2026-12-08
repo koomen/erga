@@ -170,7 +170,7 @@ const listDocuments = (view: ListView) =>
     );
     // The browser keeps the list for Back, for this person only: it shows at once, and follows what changed since (its
     // rows are live: server/news/). Any other visit asks the server again.
-    return html(documentsPage(session, docs, Date.now(), hours, view, asks), 200, {
+    return html(documentsPage(session, docs, Date.now(), hours, view, asks, platform.signIn.mode == "gate"), 200, {
       "Cache-Control": "private, no-cache",
       Vary: "Cookie",
     });

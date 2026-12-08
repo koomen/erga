@@ -199,4 +199,14 @@ export default function adminAgents(): void {
   liveList(list, { wire: (row) => (wire(row), agentsFresh(), times()) }, window.ergaView?.signal);
   // The Document LLM API's models' row too: a key's change changes it, and the setting's own.
   liveList(llmModels, { wire: llmFresh }, window.ergaView?.signal);
+  // Sidebar agent mode: show external agent-service rows only when embedded_agent is "service".
+  const embeddedSection = document.querySelector<HTMLElement>("section.embedded-agent");
+  const syncServiceRows = () => {
+    const sel = embeddedSection?.querySelector<HTMLSelectElement>("#set-embedded_agent");
+    const rows = embeddedSection?.querySelector<HTMLElement>("ol.service-only");
+    if (sel && rows) rows.hidden = sel.value != "service";
+  };
+  embeddedSection?.addEventListener("change", (e) => {
+    if ((e.target as Element | null)?.id == "set-embedded_agent") syncServiceRows();
+  });
 }

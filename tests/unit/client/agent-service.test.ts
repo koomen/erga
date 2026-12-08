@@ -1,0 +1,427 @@
+// Unit tests for the AG-UI-aligned external agent-service boundary:
+//   - shared/agent-service.ts validators (URL, name, logo);
+//   - client/agent/service-adapter.ts pure run state machine (AG-UI sequential + Quartermaster offset dedup,
+//     streaming TOOL_CALL_ARGS/END, approvals, errors, Quartermaster event & history translators);
+//   - contracts/http/agent-log.ts retry collapsing only on non-null file paths;
+//   - client/agent/service-panel.ts adapter-agnostic pane controller (401 sign-in, background run reattach,
+//     past runs list/switch, cancel, reset, approval replies);
+//   - client/agent/quartermaster.ts HTTP + SSE adapter wiring against a mocked fetch/EventSource.
+
+import { describe, expect, test } from "bun:test";
+import { emptyLog, planRoles, reduce, role, type LogEvent, type LogItem } from "../../../contracts/http/agent-log.ts";
+import {
+  AGENT_SERVICE_KINDS,
+  EMBEDDED_AGENT_MODES,
+  validAgentServiceLogo,
+  validAgentServiceName,
+  validAgentServiceUrl,
+} from "../../../shared/agent-service.ts";
+import {
+  newServiceRun,
+  qmEventToServiceEvents,
+  qmHistoryToLogItems,
+  qmTurnToServiceEvents,
+  serviceBriefing,
+  serviceCallOf,
+  serviceRunStep,
+  type AgentServiceAdapter,
+  type AgentServiceEvent,
+  type AgentServiceStartResult,
+  type AgentServiceStream,
+  type AgentServiceThreadState,
+  type AgentServiceThreadSummary,
+  type QmItem,
+} from "../../../client/agent/service-adapter.ts";
+import { quartermasterAdapter } from "../../../client/agent/quartermaster.ts";
+import { servicePanel } from "../../../client/agent/service-panel.ts";
+
+describe("shared/agent-service validators", () => {
+  test("accepts valid origins, names, and logos and rejects invalid or unsafe inputs", () => {
+    expect(EMBEDDED_AGENT_MODES).toEqual(["builtin", "service"]);
+    expect(AGENT_SERVICE_KINDS).toEqual(["quartermaster"]);
+
+    expect(validAgentServiceUrl("")).toEqual({ value: "" });
+    expect(validAgentServiceUrl("https://agents.example.com/")).toEqual({ value: "https://agents.example.com" });
+    expect(validAgentServiceUrl("http://localhost:8787")).toEqual({ value: "http://localhost:8787" });
+    expect(validAgentServiceUrl("http://127.0.0.1:9001/")).toEqual({ value: "http://127.0.0.1:9001" });
+    expect("problem" in validAgentServiceUrl("http://agents.example.com")).toBe(true);
+    expect("problem" in validAgentServiceUrl("https://agents.example.com/api")).toBe(true);
+    expect("problem" in validAgentServiceUrl("https://u:p@agents.example.com")).toBe(true);
+    expect("problem" in validAgentServiceUrl("not a url")).toBe(true);
+
+    expect(validAgentServiceName("  Quartermaster  ")).toEqual({ value: "Quartermaster" });
+    expect("problem" in validAgentServiceName("a".repeat(61))).toBe(true);
+    expect("problem" in validAgentServiceName("bad\nname")).toBe(true);
+
+    expect(validAgentServiceLogo("")).toEqual({ value: "" });
+    expect(validAgentServiceLogo("https://agents.example.com/logo.svg")).toEqual({ value: "https://agents.example.com/logo.svg" });
+    expect(validAgentServiceLogo("data:image/svg+xml,<svg/>")).toEqual({ value: "data:image/svg+xml,<svg/>" });
+    expect(validAgentServiceLogo("data:image/png;base64,AAAA")).toEqual({ value: "data:image/png;base64,AAAA" });
+    expect("problem" in validAgentServiceLogo("http://agents.example.com/logo.svg")).toBe(true);
+    expect("problem" in validAgentServiceLogo("javascript:alert(1)")).toBe(true);
+    expect("problem" in validAgentServiceLogo("data:text/html,<script>alert(1)</script>")).toBe(true);
+  });
+});
+
+describe("serviceRunStep AG-UI state machine and Quartermaster translators", () => {
+  test("handles standard AG-UI sequential text, reasoning, streaming tool args, approvals, and terminal lock", () => {
+    let run = newServiceRun();
+    const out: LogEvent[] = [];
+    const feed = (ev: AgentServiceEvent) => {
+      const next = serviceRunStep(run, ev);
+      run = next.run;
+      out.push(...next.out);
+    };
+
+    feed({ type: "RUN_STARTED", runId: "r1" });
+    feed({ type: "REASONING_MESSAGE_CONTENT", delta: "Checking index.html" });
+    feed({ type: "TOOL_CALL_START", toolCallId: "c1", toolCallName: "erga__edit" });
+    feed({ type: "TOOL_CALL_ARGS", toolCallId: "c1", delta: '{"op":"edit",' });
+    feed({ type: "TOOL_CALL_ARGS", toolCallId: "c1", delta: '"path":"index.html","document":"ada/notes"}' });
+    feed({ type: "TOOL_CALL_END", toolCallId: "c1" });
+    feed({ type: "TOOL_CALL_RESULT", toolCallId: "c1", content: "ok" });
+    feed({ type: "TEXT_MESSAGE_START", messageId: "m1" });
+    feed({ type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "Updated " });
+    feed({ type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "index.html." });
+    feed({ type: "TEXT_MESSAGE_END", messageId: "m1" });
+    feed({ type: "APPROVAL_REQUEST", approval: { requestId: "req-1", summary: "Run deploy" } });
+    feed({ type: "RUN_FINISHED", runId: "r1" });
+    // Post-terminal events are ignored.
+    feed({ type: "TEXT_MESSAGE_CONTENT", delta: "ignored" });
+
+    expect(run.status).toBe("done");
+    expect(out).toEqual([
+      { t: "busy", busy: true },
+      { t: "thinking", delta: "Checking index.html" },
+      { t: "tool", id: "c1", name: "edit", path: null, status: "running", detail: undefined },
+      { t: "tool", id: "c1", name: "edit", path: "index.html", status: "running", detail: "ada/notes" },
+      { t: "tool", id: "c1", name: "edit", path: "index.html", status: "done", detail: "ada/notes" },
+      { t: "text", delta: "Updated " },
+      { t: "text", delta: "index.html." },
+      { t: "tool", id: "req-1", name: "approval", path: null, status: "asking", detail: "Run deploy" },
+      { t: "busy", busy: false },
+    ]);
+  });
+
+  test("deduplicates replayed Quartermaster SSE text deltas by offset and appends only missing final tail", () => {
+    let run = newServiceRun();
+    const out: LogEvent[] = [];
+    const feedQm = (ev: Parameters<typeof qmEventToServiceEvents>[0]) => {
+      for (const norm of qmEventToServiceEvents(ev, "r1")) {
+        const next = serviceRunStep(run, norm);
+        run = next.run;
+        out.push(...next.out);
+      }
+    };
+
+    feedQm({ type: "RUN_STARTED", runId: "r1" });
+    feedQm({ type: "CUSTOM", name: "delta", value: { offset: 0, delta: "Hello " } });
+    // Simulated SSE reconnect replays from offset 0 with overlap:
+    feedQm({ type: "CUSTOM", name: "delta", value: { offset: 0, delta: "Hello world" } });
+    feedQm({ type: "CUSTOM", name: "delta", value: { offset: 6, delta: "world" } });
+    feedQm({ type: "CUSTOM", name: "run", value: { status: "done", result: { status: "done", reply: "Hello world!" } } });
+
+    expect(out).toEqual([
+      { t: "busy", busy: true },
+      { t: "text", delta: "Hello " },
+      { t: "text", delta: "world" },
+      { t: "text", delta: "!" },
+      { t: "busy", busy: false },
+    ]);
+  });
+
+  test("extracts Erga tool ops and file paths from MCP and catalog calls, and only collapses retries on the same file", () => {
+    expect(serviceCallOf("erga__documents", { args: { op: "read", path: "notes.html", document: "ada/doc" } })).toEqual({
+      name: "read",
+      path: "notes.html",
+      detail: "ada/doc",
+    });
+    expect(serviceCallOf("erga", { operation: "search", query: "edit" })).toEqual({
+      name: "search",
+      path: null,
+      detail: "edit",
+    });
+    expect(serviceCallOf("erga", { operation: "invoke", tool: "edit", arguments: { op: "edit", path: "a.html" } })).toEqual({
+      name: "edit",
+      path: "a.html",
+      detail: undefined,
+    });
+
+    // Pathless failed tool calls stay visible as errors even when a later pathless call succeeds.
+    const log = emptyLog();
+    reduce(log, { t: "tool", id: "1", name: "search", path: null, status: "error", detail: "boom" });
+    reduce(log, { t: "tool", id: "2", name: "search", path: null, status: "done" });
+    expect(role(log, 0)).toBe("line");
+    expect(planRoles(log)).toEqual(["line", "step"]);
+
+    // File-scoped failed call collapses to a step when a later call on the SAME file succeeds.
+    const log2 = emptyLog();
+    reduce(log2, { t: "tool", id: "1", name: "edit", path: "a.html", status: "error", detail: "miss" });
+    reduce(log2, { t: "tool", id: "2", name: "edit", path: "a.html", status: "done" });
+    expect(role(log2, 0)).toBe("step");
+    expect(planRoles(log2)).toEqual(["step", "step"]);
+  });
+
+  test("translates Quartermaster history items, skips hidden/overheard/duplicate narration, and appends pending approvals", () => {
+    const items: QmItem[] = [
+      { seq: 2, kind: "AgentMessage", text: "Working on it" },
+      { seq: 1, kind: "UserMessage", text: "Fix the title" },
+      { seq: 3, kind: "UserMessage", text: "ignored", body: { overheard: true } },
+      { seq: 4, kind: "ToolCall", callId: "t1", tool: "erga__edit", body: { args: { op: "edit", path: "index.html" } } },
+      { seq: 5, kind: "ToolResult", callId: "t1", isError: false },
+      { seq: 6, kind: "Reasoning", text: "Looks good" },
+      { seq: 7, kind: "AgentMessage", text: "Done!" },
+      { seq: 8, kind: "AgentMessage", text: "Done!" },
+      { seq: 9, kind: "AgentMessage", text: "files", variant: "files_delivered" },
+      { seq: 10, kind: "Error", text: "Rate limited" },
+    ];
+    const logItems = qmHistoryToLogItems(items, [{ requestId: "ap-1", command: "rm -rf /tmp/x" }]);
+    expect(logItems).toEqual([
+      { kind: "user", text: "Fix the title" },
+      { kind: "assistant", text: "Working on it" },
+      { kind: "tool", id: "t1", name: "edit", path: "index.html", status: "done", detail: undefined },
+      { kind: "thinking", text: "Looks good" },
+      { kind: "assistant", text: "Done!" },
+      { kind: "error", text: "Rate limited" },
+      { kind: "tool", id: "ap-1", name: "approval", path: null, status: "asking", detail: "rm -rf /tmp/x" },
+    ]);
+
+    expect(qmTurnToServiceEvents({ status: "failed", reason: "timeout" })).toEqual([{ type: "RUN_ERROR", message: "timeout" }]);
+    const b = serviceBriefing("https://erga.example.com", "Open: Notes");
+    expect(b.instructions).toContain("https://erga.example.com/mcp");
+    expect(b.state).toBe("Open: Notes");
+  });
+});
+
+describe("servicePanel adapter-agnostic controller", () => {
+  function fakeStorage() {
+    const map = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    (globalThis as Record<string, unknown>).location = { origin: "https://erga.example.com" };
+    return map;
+  }
+
+  test("handles 401 sign-in, background run reattach, past-run switching, cancel, reset, and approvals via any adapter", async () => {
+    fakeStorage();
+    let authed = false;
+    let cancelled: string[] = [];
+    let activeStreamClosed = 0;
+    let emitStream: ((ev: AgentServiceEvent) => void) | null = null;
+    const threads = new Map<string, AgentServiceThreadState>();
+    let runs: AgentServiceThreadSummary[] = [{ id: "s-old", threadRef: "web:ada:old", title: "Previous chat" }];
+    threads.set("web:ada:old", {
+      items: [
+        { kind: "user", text: "Old question" },
+        { kind: "assistant", text: "Old answer" },
+      ],
+      activeRunId: null,
+      pendingApprovals: [],
+    });
+
+    const adapter: AgentServiceAdapter = {
+      kind: "quartermaster",
+      baseUrl: "https://agents.example.com",
+      name: "Team Agent",
+      async identify() {
+        if (!authed)
+          return { ok: false, reason: "You are not signed in to Team Agent", signInUrl: "https://agents.example.com/auth/login" };
+        return { ok: true, user: "ada" };
+      },
+      async listRuns() {
+        return runs;
+      },
+      async loadThread(ref) {
+        return threads.get(ref) ?? { items: [], activeRunId: null, pendingApprovals: [] };
+      },
+      async startRun(input): Promise<AgentServiceStartResult> {
+        runs = [{ id: "s-new", threadRef: input.threadRef, title: input.text }, ...runs];
+        return { ok: true, runId: "run-42" };
+      },
+      streamRun(_runId, onEvent): AgentServiceStream {
+        emitStream = onEvent;
+        return {
+          close() {
+            activeStreamClosed++;
+            emitStream = null;
+          },
+        };
+      },
+      async sendReply(_reqId, approved): Promise<AgentServiceStartResult> {
+        return {
+          ok: true,
+          events: [
+            { type: "TEXT_MESSAGE_CONTENT", delta: approved ? "Continued." : "Stopped." },
+            { type: "RUN_FINISHED", runId: "" },
+          ],
+        };
+      },
+      async cancelRun(runId) {
+        cancelled.push(runId);
+      },
+    };
+
+    const applied: LogEvent[] = [];
+    const seen: {
+      items: { items: LogItem[]; busy: boolean } | null;
+      off: { reason: string | null; signIn?: string } | null;
+      runs: { list: readonly AgentServiceThreadSummary[]; current: string | null } | null;
+      activeRun: string | null;
+    } = { items: null, off: null, runs: null, activeRun: null };
+
+    const panel = servicePanel(adapter, "doc123", {
+      items: (items, busy) => (seen.items = { items, busy }),
+      apply: (ev) => applied.push(ev),
+      off: (reason, signIn) => (seen.off = { reason, signIn }),
+      runs: (list, current) => (seen.runs = { list, current }),
+      activeRun: (runId) => (seen.activeRun = runId),
+    });
+
+    // 1. Unauthenticated surfaces sign-in URL.
+    await panel.load();
+    expect(seen.off).toEqual({ reason: "You are not signed in to Team Agent", signIn: "https://agents.example.com/auth/login" });
+
+    // 2. Signed in loads thread and past runs.
+    authed = true;
+    await panel.load();
+    expect(seen.off).toEqual({ reason: null, signIn: undefined });
+    expect(seen.runs?.list.map((r) => r.threadRef)).toEqual(["web:ada:old"]);
+    const firstThread = seen.runs!.current!;
+
+    // 3. Sending starts a background run and streams AG-UI events.
+    expect(await panel.send("Edit intro", "Open: Doc", "msg-1")).toBeNull();
+    expect(seen.activeRun).toBe("run-42");
+    emitStream!({ type: "TEXT_MESSAGE_CONTENT", delta: "Working…" });
+    expect(applied).toContainEqual({ t: "user", text: "Edit intro", id: "msg-1" });
+    expect(applied).toContainEqual({ t: "text", delta: "Working…" });
+
+    // 4. Cancel calls adapter.cancelRun without killing thread.
+    panel.cancel();
+    expect(cancelled).toEqual(["run-42"]);
+
+    // 5. Closing tab (destroy) detaches stream without cancelling, and reopening reattaches to activeRunId!
+    panel.destroy();
+    expect(activeStreamClosed).toBe(1);
+    expect(cancelled).toEqual(["run-42"]);
+
+    threads.set(firstThread, {
+      items: [{ kind: "user", text: "Edit intro" }],
+      activeRunId: "run-42",
+      pendingApprovals: [],
+    });
+    await panel.load();
+    expect(seen.items?.busy).toBe(true);
+    expect(seen.activeRun).toBe("run-42");
+    emitStream!({ type: "RUN_FINISHED", runId: "run-42" });
+    expect(seen.activeRun).toBeNull();
+
+    // 6. Switching to a past conversation loads its transcript.
+    await panel.selectThread("web:ada:old");
+    expect(seen.items?.items).toEqual([
+      { kind: "user", text: "Old question" },
+      { kind: "assistant", text: "Old answer" },
+    ]);
+
+    // 7. Answering an approval calls sendReply and applies returned events.
+    expect(await panel.answer("req-9", true)).toBeNull();
+    expect(applied).toContainEqual({ t: "tool", id: "req-9", name: "approval", path: null, status: "done", detail: "Approved" });
+    expect(applied).toContainEqual({ t: "text", delta: "Continued." });
+
+    // 8. Reset mints a brand-new threadRef and clears the transcript.
+    panel.reset();
+    expect(seen.runs?.current).not.toBe("web:ada:old");
+    expect(seen.items).toEqual({ items: [], busy: false });
+  });
+});
+
+describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
+  test("calls Quartermaster endpoints with credentials:include and translates SSE + abort", async () => {
+    const calls: { method: string; url: string; credentials?: RequestCredentials; body?: unknown }[] = [];
+    const origFetch = globalThis.fetch;
+    const origEs = globalThis.EventSource;
+
+    const esBox: {
+      cur: { url: string; opts?: EventSourceInit; onmessage?: (e: { data: string }) => void; closed: boolean } | null;
+    } = { cur: null };
+    class MockEventSource {
+      static CLOSED = 2;
+      readyState = 1;
+      closed = false;
+      onmessage?: (e: { data: string }) => void;
+      onerror?: () => void;
+      constructor(
+        public url: string,
+        public opts?: EventSourceInit
+      ) {
+        esBox.cur = this;
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 2;
+      }
+    }
+    (globalThis as Record<string, unknown>).EventSource = MockEventSource;
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      calls.push({
+        method: init?.method ?? "GET",
+        url: u,
+        credentials: init?.credentials,
+        body: init?.body ? JSON.parse(String(init.body)) : undefined,
+      });
+      if (u.endsWith("/me")) return Response.json({ user: "ada", displayName: "Ada" });
+      if (u.endsWith("/api/sessions")) return Response.json({ sessions: [{ id: "s1", threadRef: "web:ada:1", title: "Doc review" }] });
+      if (u.includes("/api/sessions/row")) return Response.json({ session: { id: "s1" } });
+      if (u.includes("/api/sessions/s1/approvals")) return Response.json({ approvals: [] });
+      if (u.includes("/api/sessions/s1?")) return Response.json({ items: [{ seq: 1, kind: "UserMessage", text: "Hi" }] });
+      if (u.includes("/api/runs/active")) return Response.json({ runId: null });
+      if (u.endsWith("/api/turn")) return Response.json({ status: "queued", runId: "r99" });
+      if (u.endsWith("/api/runs/r99/signal")) return Response.json({ ok: true });
+      return new Response("not found", { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const qm = quartermasterAdapter("https://qm.example.com/", "Quartermaster");
+      expect(await qm.identify()).toEqual({ ok: true, user: "ada", displayName: "Ada" });
+      expect(await qm.listRuns()).toEqual([{ id: "s1", threadRef: "web:ada:1", title: "Doc review" }]);
+      const loaded = await qm.loadThread("web:ada:1");
+      expect(loaded).toEqual({ items: [{ kind: "user", text: "Hi" }], activeRunId: null, pendingApprovals: [] });
+
+      const started = await qm.startRun({
+        threadRef: "web:ada:1",
+        text: "Hello",
+        page: "Open: Notes",
+        origin: "https://erga.example.com",
+        idempotencyKey: "k1",
+      });
+      expect(started).toEqual({ ok: true, runId: "r99" });
+
+      const seen: AgentServiceEvent[] = [];
+      const stream = qm.streamRun(
+        "r99",
+        (ev) => seen.push(ev),
+        () => {}
+      );
+      expect(esBox.cur?.url).toBe("https://qm.example.com/api/runs/r99/events");
+      expect(esBox.cur?.opts).toEqual({ withCredentials: true });
+      esBox.cur!.onmessage!({ data: JSON.stringify({ type: "CUSTOM", name: "delta", value: { offset: 0, delta: "Hi!" } }) });
+      esBox.cur!.onmessage!({ data: JSON.stringify({ type: "RUN_FINISHED", runId: "r99" }) });
+      expect(seen).toEqual([
+        { type: "TEXT_MESSAGE_CONTENT", delta: "Hi!", offset: 0 },
+        { type: "RUN_FINISHED", runId: "r99" },
+      ]);
+      expect(esBox.cur!.closed).toBe(true);
+      stream.close();
+
+      await qm.cancelRun("r99");
+      expect(calls.every((c) => c.credentials == "include")).toBe(true);
+      expect(calls.at(-1)).toMatchObject({ method: "POST", url: "https://qm.example.com/api/runs/r99/signal", body: { kind: "abort" } });
+    } finally {
+      globalThis.fetch = origFetch;
+      (globalThis as Record<string, unknown>).EventSource = origEs;
+    }
+  });
+});

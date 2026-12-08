@@ -13,7 +13,11 @@ export function mountSharing(shell: Shell) {
   // as on My Documents' share dialog.
   const sharing = $("sharing");
   const sharingAnyone = $("sharing-anyone") as HTMLSelectElement;
-  const shareAt = !!document.querySelector<HTMLMetaElement>('meta[name="erga-share"]');
+  const shareAt = !!document.querySelector('meta[name="erga-share"]');
+  if (document.querySelector('meta[name="erga-gated"]')) {
+    const label = document.querySelector('label[for="sharing-anyone"]');
+    if (label) label.textContent = "Anyone who can sign in to this server, with the link";
+  }
   if (!shareAt) {
     shareBtn.setAttribute("aria-disabled", "true");
     shareBtn.dataset.tip = "Only the owner can share";

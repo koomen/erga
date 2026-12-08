@@ -174,12 +174,13 @@ export function toyAfter(q: Req, c: Config, env: ToyEnv, ask: string | null | un
   if (verb === "end") {
     const idps = c.idp === "access" ? {} : c.idp;
     const keys = Object.keys(idps);
-    const endUrl = keys.length === 1 ? idps[keys[0]!]!.end : undefined;
-    if (!endUrl || q.method !== "GET" || q.path !== "/auth/signed-out") return null;
+    const idp = keys.length === 1 ? idps[keys[0]!] : undefined;
+    if (!idp?.end || q.method !== "GET" || q.path !== "/auth/signed-out") return null;
+    const param = idp.logoutParam || "post_logout_redirect_uri";
     return {
       status: 302,
       headers: {
-        location: wq(endUrl, { client_id: idps[keys[0]!]!.client, post_logout_redirect_uri: `${sch(c)}${c.shell}/auth/signed-out` }),
+        location: wq(idp.end, { client_id: idp.client, [param]: `${sch(c)}${c.shell}/auth/signed-out` }),
         ...NO_STORE,
       },
       cookies: [] as string[],

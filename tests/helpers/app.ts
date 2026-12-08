@@ -100,6 +100,8 @@ export interface ServerOptions {
   assets?: Record<string, string | Uint8Array>;
   /** The documents' renderer (view_page: worker/render.ts), made one time from the server's platform and its app behind the gate. */
   render?: (server: { platform: Platform; erga: (request: Request) => Promise<Response> }) => NonNullable<DocumentDeps["render"]>;
+  /** Settings locked by SERVER_CONFIG. */
+  locked?: Record<string, unknown>;
 }
 
 /** A server in memory: `fetch` is its answer to a request (redirects not followed, as the old tests' `getter`). */
@@ -112,6 +114,7 @@ export function server(o: ServerOptions = {}) {
     admins: ["tester"],
     local: true,
     defaults: LOCAL_DEFAULTS,
+    ...(o.locked ? { locked: o.locked } : {}),
     credentialSecret: "local:secret",
     providers: ["github", "google"],
     // GitHub's public users API, as the pretend GitHub answers it (tests/mocks/github-mock.ts): every login is an account.

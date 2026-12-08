@@ -19,11 +19,22 @@ export interface PickerOption {
   attached?: boolean;
   disconnected?: boolean;
 }
+export interface PickerServiceRun {
+  readonly id: string;
+  readonly threadRef: string;
+  readonly title?: string;
+}
+export interface PickerServiceView {
+  readonly name: string;
+  readonly runs: readonly PickerServiceRun[];
+  readonly current: string | null;
+}
 /** What the menu shows: the options, the one in use (`choice`), and the head's text when no option is in use ("off"). */
 export interface PickerView {
   label: string;
   choice: string | null;
   options: readonly PickerOption[];
+  service?: PickerServiceView | null;
 }
 export interface PickerHost {
   /** The head's place for it (#agent-model): its button names the agent in use. */
@@ -35,6 +46,8 @@ export interface PickerHost {
   pick(option: PickerOption): void;
   disconnect(option: PickerOption): void;
   connect(): void;
+  pickRun?(threadRef: string): void;
+  newRun?(): void;
 }
 
 const TICK = `<svg class="tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.5 6.5 11.5 12.5 5"/></svg>`;
@@ -54,6 +67,7 @@ const named = (o: PickerOption) => (o.key == "own" ? `${o.label} (your key)` : o
  * then the rest of its label (its folder), as `Antigravity ("erga")`. A built-in model: `Erga Agent (Opus 5.5)`.
  */
 export function headHtml(view: PickerView): string {
+  if (view.service) return `<b>${esc(view.service.name)}</b>`;
   const o = view.options.find((o) => o.id == view.choice);
   if (o?.group != "local") {
     const model = o ? `${o.label}${o.key == "own" ? ", your key" : ""}` : view.label;
@@ -98,23 +112,49 @@ export function mountPicker(h: PickerHost) {
       `${on ? TICK : `<span class="tick"></span>`}${agent ? `<span class="dot"></span>` : ""}<span class="name">${esc(named(o))}${o.disconnected ? " <i>(disconnected)</i>" : ""}</span></button>${act}</div>`
     );
   }
+  function runRow(r: PickerServiceRun, current: string | null) {
+    const on = r.threadRef == current;
+    return (
+      `<div class="row" data-run="${esc(r.threadRef)}"><button type="button" class="pick" role="menuitemradio" aria-checked="${on}">` +
+      `${on ? TICK : `<span class="tick"></span>`}<span class="name">${esc(r.title || r.id)}</span></button></div>`
+    );
+  }
   function draw() {
     button.innerHTML = headHtml(view);
     button.setAttribute("aria-expanded", String(state.open));
+    button.title = view.service
+      ? `${view.service.name}: recent conversations`
+      : "The agent or model this panel uses; connected agents keep their own conversation";
     if (button.parentElement != h.slot) h.slot.replaceChildren(button);
     menu.hidden = !state.open;
     // (Its focus is kept: the menu is drawn again when an agent connects, or when Disconnect asks.)
     const had = menu.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
-    const at = had && { id: had.closest<HTMLElement>(".row")?.dataset.id, dc: had.classList.contains("dc") };
-    const agents = view.options.filter((o) => o.group == "local"),
-      models = view.options.filter((o) => o.group != "local");
-    menu.innerHTML =
-      `<p class="grp">Connected agents</p>${agents.map(row).join("")}` +
-      `<div class="row add"><button type="button" class="pick" role="menuitem" aria-haspopup="dialog"><span class="tick"></span>${PLUS}<span class="name">Connect your agent…</span></button></div>` +
-      (models.length ? `<p class="grp">Erga Agent</p>${models.map(row).join("")}` : "");
+    const at = had && {
+      id: had.closest<HTMLElement>(".row")?.dataset.id,
+      run: had.closest<HTMLElement>(".row")?.dataset.run,
+      dc: had.classList.contains("dc"),
+    };
+    if (view.service) {
+      const runs = view.service.runs;
+      menu.innerHTML =
+        `<p class="grp">Recent conversations</p>` +
+        (runs.length ? runs.map((r) => runRow(r, view.service!.current)).join("") : `<p class="empty-runs">No recent conversations</p>`) +
+        `<div class="row add"><button type="button" class="pick" role="menuitem"><span class="tick"></span>${PLUS}<span class="name">New conversation</span></button></div>`;
+    } else {
+      const agents = view.options.filter((o) => o.group == "local"),
+        models = view.options.filter((o) => o.group != "local");
+      menu.innerHTML =
+        `<p class="grp">Connected agents</p>${agents.map(row).join("")}` +
+        `<div class="row add"><button type="button" class="pick" role="menuitem" aria-haspopup="dialog"><span class="tick"></span>${PLUS}<span class="name">Connect your agent…</span></button></div>` +
+        (models.length ? `<p class="grp">Erga Agent</p>${models.map(row).join("")}` : "");
+    }
     if (at) {
       const rows = [...menu.querySelectorAll<HTMLElement>(".row")];
-      const again = at.id ? rows.find((r) => r.dataset.id == at.id) : rows.find((r) => r.classList.contains("add"));
+      const again = at.id
+        ? rows.find((r) => r.dataset.id == at.id)
+        : at.run
+          ? rows.find((r) => r.dataset.run == at.run)
+          : rows.find((r) => r.classList.contains("add"));
       (again?.querySelector<HTMLElement>(at.dc ? ".dc" : ".pick") ?? menu.querySelector<HTMLElement>(".pick"))?.focus();
     }
   }
@@ -145,6 +185,17 @@ export function mountPicker(h: PickerHost) {
   });
   menu.addEventListener("click", (e) => {
     const on = (sel: string) => (e.target as Element).closest<HTMLElement>(sel);
+    if (view.service) {
+      const run = on(".row")?.dataset.run;
+      if (on(".row.add")) {
+        apply({ t: "close" });
+        h.newRun?.();
+      } else if (on(".pick") && run) {
+        apply({ t: "close" });
+        if (run != view.service.current) h.pickRun?.(run);
+      }
+      return;
+    }
     const id = on(".row")?.dataset.id;
     if (on(".dc") && id) {
       const opt = view.options.find((o) => o.id == id);

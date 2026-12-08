@@ -26,7 +26,7 @@ const personOf = (platform: Platform, request: Request) =>
 
 export const isAgentPath = (path: string) => path == "/api/agent" || path.startsWith("/api/agent/");
 
-/** The person who asks, checked, and their agent's object. */
+/** The person who asks, checked, and a lazy handle to their agent's object. */
 interface Asked {
   readonly request: Request;
   readonly url: URL;
@@ -47,7 +47,33 @@ const control = (what: "reset" | "model" | "approve" | "deny", model?: string, c
 const agentGroup = HttpApiBuilder.group(AgentApi, "panel", (h) =>
   h
     .handle("state", ({ query }) =>
-      AgentCall.use((a) => call(() => a.h.agentState(a.me.login, docOf(a.url), a.url.origin, a.me.name, query.fresh !== undefined)))
+      AgentCall.use((a) =>
+        call(async () => {
+          const fresh = query.fresh !== undefined;
+          const cfg = a.platform.directory?.config;
+          const mode = cfg ? await cfg.get("embedded_agent", { fresh }) : "builtin";
+          if (cfg && mode == "service") {
+            const [kind, url, name, logo] = await Promise.all([
+              cfg.get("agent_service_kind", { fresh }),
+              cfg.get("agent_service_url", { fresh }),
+              cfg.get("agent_service_name", { fresh }),
+              cfg.get("agent_service_logo", { fresh }),
+            ]);
+            if (!url)
+              return {
+                enabled: false as const,
+                reason: "the embedded agent is set to an external service, but no service address is configured",
+                ...(logo ? { logo } : {}),
+              };
+            return {
+              enabled: true as const,
+              service: { kind, url, name: name || "Agent service" },
+              ...(logo ? { logo } : {}),
+            };
+          }
+          return a.h.agentState(a.me.login, docOf(a.url), a.url.origin, a.me.name, fresh);
+        })
+      )
     )
     .handle("prompt", ({ payload: b }) =>
       Effect.gen(function* () {
@@ -136,7 +162,16 @@ const agentRoutes = (origin: string): Route =>
     if (!me)
       return json({ error: "Sign in as yourself to talk to your agent." }, (yield* call(() => platform.sessionOf(request))) ? 403 : 401);
     if (request.method != "GET" && request.headers.get("origin") != origin) return json({ error: "Forbidden" }, 403);
-    const asked: Asked = { request, url, platform, me, h: platform.personAgent(me.login) };
+    let agentObj: ReturnType<Platform["personAgent"]> | undefined;
+    const asked: Asked = {
+      request,
+      url,
+      platform,
+      me,
+      get h() {
+        return (agentObj ??= platform.personAgent(me.login));
+      },
+    };
     const ws = routeFor(ROUTES, request.method, path);
     if (ws) return yield* ws.route.run(asked);
     const normalized = url.pathname == path ? request : new Request(`${url.origin}${path}${url.search}`, request);

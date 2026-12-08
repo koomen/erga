@@ -19,7 +19,9 @@ export const PAGE_SETTINGS = {
   auth: ["sign_in_days"],
   /** Documents: new documents, and the files' limits. */
   documents: ["delete_docs_after_hours", "max_file_mb", "max_project_gb"],
-  /** Agents and models: the agents on the server's keys, then the Document LLM API: its switch, and what shows while it's on. */
+  /** Agents and models: the sidebar agent mode, external service settings, built-in limits, and Document LLM API. */
+  embeddedAgent: ["embedded_agent"],
+  agentService: ["agent_service_kind", "agent_service_url", "agent_service_name", "agent_service_logo"],
   agents: ["agent_daily_tokens"],
   llmApi: ["document_llm_api"],
   llmApiOn: ["document_llm_guests", "document_llm_daily_usd", "document_llm_max_tokens"],
@@ -40,6 +42,14 @@ function valueInput(e: ConfigEntry, never: boolean): string {
     const on = e.value === true;
     return `<label class="switch"><input type="checkbox" role="switch" ${attrs} data-kind="switch"${on ? " checked" : ""}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label>`;
   }
+  if (e.choices?.length) {
+    return `<select class="mode" ${attrs} data-kind="choice">${e.choices
+      .map((c) => `<option value="${esc(c)}"${c == e.value ? " selected" : ""}>${esc(c)}</option>`)
+      .join("")}</select>`;
+  }
+  if (typeof e.default == "string") {
+    return `<input class="input" type="text" ${attrs} data-kind="text"${e.placeholder ? ` placeholder="${esc(e.placeholder)}"` : ""} autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore spellcheck="false" value="${esc(String(e.value ?? ""))}">`;
+  }
   if (never) {
     const off = e.value === null;
     // A time (hours) is "After" or "Never"; another amount (a limit) is "At most" or "No limit".
@@ -55,7 +65,7 @@ const unitOf = (key: string) =>
   ({ hours: "hours", days: "days", mb: "MB", gb: "GB", usd: "US$", tokens: "tokens" })[key.slice(key.lastIndexOf("_") + 1)] ?? "";
 
 /** How a setting is set: "switch" saves as soon as it changes; "typed" saves when typing pauses or focus leaves. */
-const controlOf = (e: ConfigEntry): "switch" | "typed" => (typeof e.default == "boolean" ? "switch" : "typed");
+const controlOf = (e: ConfigEntry): "switch" | "typed" => (typeof e.default == "boolean" || e.choices?.length ? "switch" : "typed");
 
 /** "Locked", on a setting that the deploy fixes; else nothing. */
 export const lockedBadge = (e: ConfigEntry) =>

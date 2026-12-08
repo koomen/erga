@@ -191,6 +191,8 @@ That run used an earlier deploy script, Caddy and temporary names, with the same
   on a real distribution (2026-11-18, the verify suite's own stack then), with a Worker as the origin.
 - Erga's sign-out ends the organization's sign-in at its issuer only where the issuer's discovery document names an
   `end_session_endpoint` (setup reads it, and the response function carries it). An admin allows
-  `https://<address>/auth/signed-out` for Erga's client at the issuer, as its post-logout redirect URI: without it,
+  `https://<address>/auth/signed-out` for Erga's client at the issuer, as its post-logout redirect URI (pass
+  `--logout-param <name>` if the issuer expects another query parameter such as `logout_uri` instead of
+  `post_logout_redirect_uri`): without it,
   a sign-out ends on the issuer's own page. With no such endpoint the issuer's own session stays. Either way, the
   next sign-in in that browser asks the issuer which account (`prompt=select_account`).

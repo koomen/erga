@@ -611,8 +611,23 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
       302,
       `${END}?client_id=${IDP.client}&post_logout_redirect_uri=${encodeURIComponent(`https://${SHELL}/auth/signed-out`)}`,
     ]);
+    // Custom logoutParam (e.g. logout_uri) folds into response and does not leak into other parts.
+    const withLogoutUri = {
+      ...settings,
+      idp: { sso: { authorize: IDP.authorize, client: IDP.client, scope: "openid email profile", end: END, logoutParam: "logout_uri" } },
+    };
+    const endedCustom = await answered(
+      event(`https://${SHELL}/auth/signed-out?end`),
+      "end",
+      await load("response", withLogoutUri, "response-end-custom")
+    );
+    expect([endedCustom.statusCode, endedCustom.headers.location.value]).toEqual([
+      302,
+      `${END}?client_id=${IDP.client}&logout_uri=${encodeURIComponent(`https://${SHELL}/auth/signed-out`)}`,
+    ]);
     // (Only that function's code carries the address: the others have no room for it.)
     for (const part of PARTS) expect((await buildFunction(part, withEnd)).includes(END)).toBe(part == "response");
+    for (const part of PARTS) expect((await buildFunction(part, withLogoutUri)).includes("logout_uri")).toBe(part == "response");
     // The next sign-in asks the issuer which account, and a sign-in ends the mark.
     const prompt = async (cookies: Record<string, string>) =>
       new URL((await viewer(event(`https://${SHELL}/_edge/sign-in`, { cookies }))).headers.location.value).searchParams.get("prompt");

@@ -36,6 +36,7 @@ import {
 import { attachSelf } from "./attach.ts";
 import { checkAwsEdgeRefusal, checkAwsPrivateAgent, checkAwsSsmHealth } from "./aws.ts";
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
+import { checkServiceAgent } from "./service-agent.ts";
 import { type Live, loadLive, PEOPLE, type Person, refusal } from "./setup.ts";
 
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
@@ -55,6 +56,7 @@ export const CHECKS = [
   "approval-words",
   "gate-answers",
   "private-agent",
+  "service-agent",
   "attach",
   "cancel",
 ];
@@ -526,7 +528,7 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
           docMarker: d.marker,
           bobEmail: PEOPLE.bob.email,
           tokens: run.tokens,
-          tool: (name, args) => tool(run, adaPage, name, args),
+          tool: (name, args) => tool(run, adaPage, name, args ?? {}),
           until,
           loadsUntil,
           docFrame,
@@ -576,7 +578,7 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
         aws: run.aws,
         vars: run.entry?.vars,
         tokens: run.tokens,
-        tool: (name, args) => tool(run, adaPage, name, args),
+        tool: (name, args) => tool(run, adaPage, name, args ?? {}),
         until,
       })
   );
@@ -648,6 +650,19 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean): P
       "AWS private agent listener: unreachable outside, non-agent paths 404, agent paths over private listener only",
       () => checkAwsPrivateAgent(run.aws!)
     );
+
+  await check(
+    "service-agent",
+    "Embedded external agent service pane: custom logo/name, SSE streaming, background run survives tab close, past runs and Stop",
+    () =>
+      checkServiceAgent({
+        origin: run.origin,
+        context: ada,
+        adminPage: adaPage,
+        tool: (name, args) => tool(run, adaPage, name, args ?? {}),
+        until,
+      })
+  );
 
   if (only("attach"))
     await attachSelf({

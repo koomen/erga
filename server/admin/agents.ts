@@ -96,7 +96,14 @@ export async function agentsPage(platform: Platform, session: Session) {
   const who = whoOf(session);
   const { config } = platform.directory;
   const credentials = await platform.directory.credentials.list(who);
-  const [limit, llmApi, llmApiOn, use, mode, off, llmOn] = await Promise.all([
+  const [embeddedMode, embeddedAgent, agentService, limit, llmApi, llmApiOn, use, mode, off, llmOn] = await Promise.all([
+    config.get("embedded_agent"),
+    settingsSection(platform, session, PAGE_SETTINGS.embeddedAgent, "agents-embedded"),
+    config
+      .get("embedded_agent")
+      .then((m) =>
+        settingsSection(platform, session, PAGE_SETTINGS.agentService, "agents-service", { more: "service-only", hidden: m != "service" })
+      ),
     config
       .get("agent_keys")
       .then((keys) => settingsSection(platform, session, PAGE_SETTINGS.agents, "agents", { more: "server-only", hidden: keys == "own" })),
@@ -113,6 +120,12 @@ export async function agentsPage(platform: Platform, session: Session) {
     title: "Agents and models",
     here: "agents",
     body: `
+  <section class="embedded-agent" aria-labelledby="embedded-agent-head" data-mode="${esc(embeddedMode)}">
+    <h3 class="sub-head" id="embedded-agent-head">Sidebar agent</h3>
+    <p class="lede">Use Erga's built-in agent, or connect the sidebar pane to an external agent service.</p>
+    ${embeddedAgent}
+    ${agentService}
+  </section>
   <section aria-labelledby="page-head" class="credentials">
     <ol class="rows settings">
       <li class="setting">
@@ -163,6 +176,8 @@ const llmRows =
     ...Object.fromEntries(keys.map((k) => [k, null])),
     ...(await settingLiveRows(platform, session, keys, of)),
   });
+export const agentsEmbeddedRows: LiveRows = llmRows(PAGE_SETTINGS.embeddedAgent);
+export const agentsServiceRows: LiveRows = llmRows(PAGE_SETTINGS.agentService);
 export const agentsLlmRows: LiveRows = llmRows(PAGE_SETTINGS.llmApi);
 export const agentsLlmOnRows: LiveRows = llmRows(PAGE_SETTINGS.llmApiOn);
 /**
