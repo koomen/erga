@@ -177,7 +177,7 @@ const SCENES: readonly DemoScene[] = [
         to: "model",
         proto: "http",
         planned: true,
-        label: "Proposed: external agent connects to Erga /mcp via per-person OAuth grant (optional viewer-IP allowlist at edge)",
+        label: "Proposed: external agent connects to Erga /mcp via per-person OAuth grant (over private link or edge)",
       },
     ],
   },
