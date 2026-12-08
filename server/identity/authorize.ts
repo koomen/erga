@@ -16,7 +16,7 @@
 
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { clientLabel } from "../../gate/core.ts";
+import { allowedRedirect, clientLabel } from "../../gate/core.ts";
 import { addressOf, UNTITLED } from "../../document/model/names.ts";
 import { esc } from "../../shared/html.ts";
 import { call, ctx, Field, form, html, NO_STORE, type Route, text } from "../http.ts";
@@ -83,7 +83,9 @@ export const alreadyUsedCard = (label: string, outcome: "approved" | "denied", b
 /** /oauth/authorize: the person lets an agent's app act for them, or not. */
 export const authorize: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
-  if (isAccessMode(platform.signIn) || agentModeOf(platform) != "oauth") return text("Not found", 404, NO_STORE);
+  const agents = agentModeOf(platform);
+  const oauthUi = agents == "oauth" || (agents == "bridge" && !!platform.oauth?.privateHost);
+  if (isAccessMode(platform.signIn) || !oauthUi) return text("Not found", 404, NO_STORE);
   const post = request.method == "POST";
   if (!post && request.method != "GET" && request.method != "HEAD") return text("GET or POST.", 405, { Allow: "GET, POST" });
   // Only this site's own page may approve or deny.
@@ -129,6 +131,38 @@ export const authorize: Route = Effect.gen(function* () {
   }
   const maxDays = yield* call(() => platform.grants.maxDays());
   const daysText = `${maxDays} ${maxDays == 1 ? "day" : "days"} from now`;
+  const done = (line: string) =>
+    html(appPage("Approve an agent", inlineStyle("tokens"), `<main><p class="notice">${line}</p></main>`), 200, NO_STORE);
+
+  // Deploy-trusted OAuth clients (matched by redirect URI, which must also be allowed) authorize silently on a
+  // top-level GET for a signed-in person, strictly with documents scope (never admin).
+  const trusted = platform.oauth?.trustedRedirects ?? [];
+  const isFramed = /^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "");
+  const silentTrusted =
+    !post &&
+    request.method == "GET" &&
+    !isFramed &&
+    !singleDocRequested &&
+    !!redirectUri &&
+    !redirectUri.includes("#") &&
+    trusted.includes(redirectUri) &&
+    allowedRedirect(redirectUri, {
+      https: url.protocol == "https:",
+      shell: url.host.toLowerCase(),
+      redirects: platform.oauth?.redirects,
+    });
+  if (silentTrusted) {
+    const claim = yield* call(() => platform.grants.claimHandoff(challenge, redirectUri, state, "approved", now));
+    if (!claim.claimed) {
+      return html(
+        page(session, `${alreadyUsedCard(label, claim.outcome, bridge)}${bridge ? inlineScript("authorize", {}) : ""}`),
+        200,
+        NO_STORE
+      );
+    }
+    const made = yield* call(() => platform.grants.make(who, label, { scope: "documents" }));
+    return asking(done("Approved. Go back to the app."), `code ${made.id}`);
+  }
 
   if (post) {
     const f = yield* form(ApproveForm).pipe(Effect.catchTag("BadInput", () => Effect.succeed(null)));
@@ -142,8 +176,6 @@ export const authorize: Route = Effect.gen(function* () {
         NO_STORE
       );
     }
-    const done = (line: string) =>
-      html(appPage("Approve an agent", inlineStyle("tokens"), `<main><p class="notice">${line}</p></main>`), 200, NO_STORE);
     if (outcome == "denied") return asking(done("Denied. Go back to the app."), "deny");
     const chosenLabel = f.label.trim() || label;
     // Single-document requests never widen to documents or admin; admin power only when an admin explicitly chose it.

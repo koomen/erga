@@ -110,7 +110,12 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
             { ...(await discoverOidc(a.issuer, net)), clientId: a.client },
             whereOf(a).region,
             Number(a.signInDays) || undefined,
-            agentsOf(a)
+            agentsOf(a),
+            {
+              redirects: a.oauthRedirects,
+              trustedRedirects: a.trustedRedirects,
+              privateHost: a.privateMcp || undefined,
+            }
           ),
         }
       : { kind: "cloudfront", prefixList, pagesFunction: await buildPagesFunction({ shell: domains.app, https: true }) },

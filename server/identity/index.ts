@@ -7,7 +7,18 @@ export { gated } from "./mount.ts";
 export { chooseSignIn, signedOutPage, signOut, ssoSignIn, SSO_PATH, startIssuerSignIn, startSignIn } from "./sign-in.ts";
 export { devSignIn, usernameStep } from "./accounts.ts";
 export { setupRoute, TOKEN_FIELD, tokenSteps } from "./setup.ts";
-export { agentModeOf, isAccessMode, parseAgentMode, pastedTokensOn, providersOf, type SignIn, signInOf } from "./mode.ts";
+export {
+  agentModeOf,
+  isAccessMode,
+  parseAgentMode,
+  parsePrivateHost,
+  parseRedirectList,
+  pastedTokensOn,
+  providersOf,
+  type SignIn,
+  signInOf,
+  validRedirectUri,
+} from "./mode.ts";
 export { accountLookup, authOps, signInChoices } from "./settings.ts";
 export { RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, usernameFacts, type UsernameFacts, whyNot } from "./usernames.ts";
 export { DOMAIN_ERGA, DOMAIN_SIGN_OUT, domainPass, domainSignIn, domainVisitor } from "./domain-pass.ts";

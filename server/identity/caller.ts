@@ -144,6 +144,9 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
     // in, the report goes on as every path does.)
     ...(sso ? { health: HEALTH } : { chooser: "/auth/sign-in" }),
     agents: agentModeOf(platform),
+    ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
+    ...(platform.oauth?.trustedRedirects.length ? { trustedRedirects: platform.oauth.trustedRedirects } : {}),
+    ...(platform.oauth?.privateHost ? { privateHost: platform.oauth.privateHost } : {}),
     ...(needsHours ? { hours: (await platform.directory.config.get("sign_in_days")) * 24 } : {}),
     grantDays: GRANT_DAYS,
     tag: portOf(url).replace(":", "_"),

@@ -13,17 +13,7 @@ import { after, ASK, CALLER, gate, open, RESOURCE, seal, SERVER } from "../../..
 import { handle } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import {
-  APP_HOST,
-  PLAN_KEY,
-  PLAN_NOW_MS,
-  PLAN_NOW_S,
-  PLAN_PHASE_LABEL,
-  type PlannedGateConfig,
-  planGateConfig,
-  planPort,
-  planReq,
-} from "./phases.ts";
+import { APP_HOST, PLAN_KEY, PLAN_NOW_S, PLAN_PHASE_LABEL, type PlannedGateConfig, planGateConfig, planPort, planReq } from "./phases.ts";
 import { specDocumentsDomain, specPagesOrigin, specPrivateListenerAllowsPath, specPrivateMetadata } from "./spec-model.ts";
 
 // ============================================================================
@@ -59,7 +49,6 @@ interface PrivateListenerObs {
 defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
   id: "plan.phase4.private-listener.paths-and-metadata",
   owns: ["gate/core.ts", "gate/agents.ts", "gate/mounts/web.ts"],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE4.PRIVATE_LISTENER_PATHS_AND_METADATA",
     statement:
@@ -183,11 +172,14 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         // 4. Browser authorize on public shell emits matching `iss=https://<privateHost>` and exchanges on privateHost
         const verifier = "private-listener-verifier-0123456789abcdefghijklmno";
         const challenge = await port.sha256(verifier);
+        const nowMs = Date.now();
+        const nowS = Math.floor(nowMs / 1000);
         const authAns = await after(
           planReq({
             host: shell,
             method: "POST",
             path: "/oauth/authorize",
+            now: nowMs,
             headers: { origin: `https://${shell}`, "sec-fetch-site": "same-origin" },
             query: {
               response_type: "code",
@@ -201,7 +193,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           cfg,
           port,
           "code g9",
-          { kind: "person", p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS, e: PLAN_NOW_S + 3600 }
+          { kind: "person", p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: nowMs, e: nowS + 3600 }
         );
         const locUrl = authAns?.headers.location ? new URL(authAns.headers.location) : null;
         const shellAuthorizeEmitsPrivateIss = locUrl?.searchParams.get("iss") === expectedMeta.issuer;

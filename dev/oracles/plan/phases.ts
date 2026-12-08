@@ -206,7 +206,7 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     id: "plan.phase4.trusted-client.silent-authorize",
     area: "trusted-client",
     phase: "Phase 4",
-    activeToday: false,
+    activeToday: true,
     file: "plan-agents-target.oracle.test.ts",
     summary:
       "Configured trusted redirect URIs silently authorize strictly documents-scoped grants; untrusted allowed redirects still show consent; disallowed redirects are 400; agents are 403 (Rule 1).",
@@ -215,7 +215,7 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     id: "plan.phase4.private-listener.paths-and-metadata",
     area: "private-listener",
     phase: "Phase 4",
-    activeToday: false,
+    activeToday: true,
     file: "plan-private-aws-domain-target.oracle.test.ts",
     summary:
       "Private listener serves only agent paths, refuses all other routes (404), advertises consistent privateHost OAuth metadata, and verifies CloudFront-sealed codes.",
@@ -316,6 +316,9 @@ export function makeHttpsApp(
     onUserRemoved?: (login: string) => Promise<void>;
     appHost?: string;
     pagesDomain?: string;
+    agents?: AgentsMode;
+    oauth?: { redirects?: string[]; trustedRedirects?: string[]; privateHost?: string | null };
+    privateAgent?: { host: string; key: string; edgeKey: string } | null;
   } = {}
 ) {
   const appHost = opts.appHost ?? APP_HOST;
@@ -434,6 +437,17 @@ export function makeHttpsApp(
             devLogin: null,
             encryptionKey: "test-key",
           },
+    ...(opts.agents ? { agents: opts.agents } : {}),
+    ...(opts.oauth
+      ? {
+          oauth: {
+            redirects: opts.oauth.redirects ?? [],
+            trustedRedirects: opts.oauth.trustedRedirects ?? [],
+            privateHost: opts.oauth.privateHost ?? null,
+          },
+        }
+      : {}),
+    ...(opts.privateAgent !== undefined ? { privateAgent: opts.privateAgent } : {}),
     own: { get: async () => undefined as never, put: async () => {}, delete: async () => {} },
     site: siteOf,
     news: { fetch: async () => new Response("no news", { status: 404 }) },

@@ -524,7 +524,6 @@ const DISALLOWED_URI = "https://evil.example.org/oauth/callback";
 defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
   id: "plan.phase4.trusted-client.silent-authorize",
   owns: ["gate/core.ts", "gate/agents.ts", "server/identity/authorize.ts"],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE4.TRUSTED_CLIENT_SILENT_AUTHORIZE",
     statement:
@@ -649,7 +648,13 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
         );
         const agentTok = await seal(port, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g-caller" }, PLAN_NOW_S + 3600);
 
-        const h = makeHttpsApp({ signInMode: "gate" });
+        const h = makeHttpsApp({
+          signInMode: "gate",
+          oauth: {
+            redirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
+            trustedRedirects: [TRUSTED_URI, DISALLOWED_URI],
+          },
+        });
         const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
         const adaAuth = callerHeader({
           kind: "person",
@@ -737,6 +742,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           planReq({
             method: "GET",
             path: "/oauth/authorize",
+            headers: { "sec-fetch-dest": "document" },
             query: {
               response_type: "code",
               client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,

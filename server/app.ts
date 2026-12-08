@@ -144,7 +144,12 @@ export const app = (outside: Outside): Route =>
       p = yield* platform;
     const url = new URL(request.url);
     // An agent whose grant isn't good (revoked, ended): refused, whatever it asks, so its app signs in again.
-    if (yield* call(() => refusedAgent(p, request))) return unauthorized(url.origin, true, agentModeOf(p) == "oauth");
+    if (yield* call(() => refusedAgent(p, request)))
+      return unauthorized(
+        url.origin,
+        true,
+        agentModeOf(p) == "oauth" || (!!p.oauth?.privateHost && url.host.toLowerCase() == p.oauth.privateHost)
+      );
     // A custom domain is its site's alone: the published files as they are, and of Erga's only the shared parts.
     // Under /_erga/ only, Erga's: the Document LLM API (window.ergaLLM) and signing in for it (identity/domain-pass.ts);
     // not while nothing is published there.

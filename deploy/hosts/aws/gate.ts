@@ -37,6 +37,13 @@ const IDP = "sso";
 /** CloudFormation's limit on a Lambda function's code in a template (ZipFile). */
 export const INLINE_MAX = 4096;
 
+/** Optional external-agent service settings embedded into the AWS gate functions. */
+export interface GateAgentOptions {
+  redirects?: string[];
+  trustedRedirects?: string[];
+  privateHost?: string;
+}
+
 /**
  * The gate's settings for an instance: its hosts, and the organization's sign-in. Only people with a proof come in.
  * `days`: how long a sign-in lasts (--sign-in-days). `agents`: external agents mode (default "bridge": zero public OAuth).
@@ -45,7 +52,8 @@ export const gateSettings = (
   d: NonNullable<AwsShape["domains"]>,
   oidc: Oidc,
   days = SIGN_IN_DAYS,
-  agents: AgentMode = "bridge"
+  agents: AgentMode = "bridge",
+  extra: GateAgentOptions = {}
 ): Omit<Config, "key"> => ({
   shell: d.app,
   content: d.pages,
@@ -55,6 +63,9 @@ export const gateSettings = (
     [IDP]: { authorize: oidc.authorize, client: oidc.clientId, scope: "openid email profile", ...(oidc.end ? { end: oidc.end } : {}) },
   },
   agents,
+  ...(extra.redirects?.length ? { redirects: extra.redirects } : {}),
+  ...(extra.trustedRedirects?.length ? { trustedRedirects: extra.trustedRedirects } : {}),
+  ...(extra.privateHost ? { privateHost: extra.privateHost } : {}),
   hours: days * 24,
 });
 
@@ -77,9 +88,10 @@ export async function gateCode(
   oidc: Oidc,
   region: string,
   days?: number,
-  agents?: AgentMode
+  agents?: AgentMode,
+  extra?: GateAgentOptions
 ): Promise<GateCode> {
-  const config = gateSettings(d, oidc, days, agents);
+  const config = gateSettings(d, oidc, days, agents, extra);
   const parts = partsFor(config.agents);
   const [functions, pages, lambda, oauthLambda] = await Promise.all([
     Promise.all(parts.map(async (part) => [part, await buildFunction(part, config)] as const)).then(

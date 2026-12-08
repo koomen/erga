@@ -48,7 +48,8 @@
 // observes again; a run again goes on from where the last one stopped. A dry run stops before the first step that
 // makes something, and prints the plan.
 
-import { ACCESS_OPEN } from "../../gate/core.ts";
+import { ACCESS_OPEN, allowedRedirect } from "../../gate/core.ts";
+import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AutoMode } from "../deployer/tags";
 import {
   ANSWER_VARS,
@@ -263,6 +264,10 @@ export function missing(a: Answers): string[] {
     need.push("--sign-in-days is only for --sign-in sso on AWS: leave it out. An admin sets it on the server's Settings page.");
   if (a.privateMcp && !(sso(a) && aws)) need.push("--private-mcp is only for --sign-in sso on AWS: leave it out.");
   if (a.privatePrincipals.length && !a.privateMcp) need.push("--private-principal goes with --private-mcp only: leave it out.");
+  for (const uri of a.trustedRedirects) {
+    if (!allowedRedirect(uri, { https: true, shell: a.host, redirects: a.oauthRedirects }))
+      need.push(`--trusted-redirect ${uri} must also be an allowed redirect URI: pass --oauth-redirect ${uri} too.`);
+  }
   if (aws && !pagesOf(a)) need.push("--pages <domain>: a second Route 53 domain of the account, for the documents' pages.");
   if (sso(a) && !aws && !pagesOf(a))
     need.push("--pages <domain>: a second domain of the Cloudflare account, for the documents' pages (with single sign-on they need one).");
@@ -312,6 +317,10 @@ function filled(a: Answers, s: Seen): Partial<Answers> {
       ...(!a.given.includes("account") && s.entryAccount ? { account: s.entryAccount } : {}),
     };
     for (const [k, v] of Object.entries(was) as [TextAnswer, string][]) if (a[k] != v) (fill as Record<string, string>)[k] = v;
+    const savedRedirects = parseRedirectList(s.vars.OAUTH_REDIRECTS, "OAUTH_REDIRECTS");
+    const savedTrusted = parseRedirectList(s.vars.OAUTH_TRUSTED_REDIRECTS, "OAUTH_TRUSTED_REDIRECTS");
+    if (!a.oauthRedirects.length && savedRedirects.length) fill.oauthRedirects = savedRedirects;
+    if (!a.trustedRedirects.length && savedTrusted.length) fill.trustedRedirects = savedTrusted;
   }
   if (a.where == "aws" && !a.profile && s.choices.length <= 1) fill.profile = s.choices[0]?.id ?? "default";
   if (a.where == "aws" && a.profile && !a.region) fill.region = s.region || "us-east-1";

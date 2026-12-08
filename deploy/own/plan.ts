@@ -7,6 +7,7 @@
 import { type CloudflareEntry, DEFAULT_BRANCH, DEFAULT_REPO, repoName } from "../cli/config";
 import { type Target, targetFacts } from "../hosts/cloudflare/pipeline";
 import { type AgentMode, CALLBACK, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
+import { validRedirectUri } from "../../shared/oauth-redirects.ts";
 
 export type Where = "cloudflare" | "aws";
 /** Who deploys each new release: a deployer in the user's own account, or the user from a machine. */
@@ -42,6 +43,10 @@ export interface Answers {
   signInDays: string;
   /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default for the cloud/sign-in). */
   agents: AgentMode | "";
+  /** --oauth-redirect <uri> (repeatable): extra allowed OAuth redirect URIs for external agent services. */
+  oauthRedirects: string[];
+  /** --trusted-redirect <uri> (repeatable): deploy-trusted OAuth redirect URIs that authorize silently for documents scope only. */
+  trustedRedirects: string[];
   /** Documents' pages: "shared", or a domain. "": the default (pagesOf). */
   pages: string;
   /**
@@ -75,7 +80,7 @@ export interface Keep {
 }
 
 /** The answers that an option gives as text. */
-export type TextAnswer = Exclude<keyof Answers, "remote" | "keep" | "privatePrincipals" | "given">;
+export type TextAnswer = Exclude<keyof Answers, "remote" | "keep" | "privatePrincipals" | "oauthRedirects" | "trustedRedirects" | "given">;
 
 export const noAnswers = (host: string): Answers => ({
   host,
@@ -96,6 +101,8 @@ export const noAnswers = (host: string): Answers => ({
   client: "",
   signInDays: "",
   agents: "",
+  oauthRedirects: [],
+  trustedRedirects: [],
   pages: "",
   deploys: "",
   auto: "",
@@ -195,6 +202,14 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
   }
 }
 
+/** Reads one --oauth-redirect or --trusted-redirect URI (https:// or http:// loopback, no fragment). */
+export function parseRedirectUri(raw: string): { value: string } | { problem: string } {
+  const valid = validRedirectUri(raw);
+  return valid
+    ? { value: valid }
+    : { problem: `"${raw}" isn't a valid OAuth redirect URI (use https:// or http://localhost, with no # fragment).` };
+}
+
 /** Reads one --private-principal as a 12-digit AWS account ID. */
 export function parsePrincipal(raw: string): { value: string } | { problem: string } {
   const v = raw.trim();
@@ -292,11 +307,11 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null): string | null {
 }
 
 /** The names of the plain settings that varsOf gives: what the answers decide in an entry. */
-export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "SERVER_DEFAULTS"];
+export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS", "SERVER_DEFAULTS"];
 
 /**
  * The instance's plain settings: the gate's single sign-on on Cloudflare (SSO), external agents (EXTERNAL_AGENTS when set),
- * and the settings' defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
+ * extra/trusted OAuth redirect URIs, and the settings' defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
  */
 export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null): Record<string, string> {
   const setting = ssoSetting(a, oidc);
@@ -304,6 +319,8 @@ export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints 
     GITHUB_CLIENT_ID: sso(a) ? "" : (github ?? ""),
     ...(setting == null ? {} : { SSO: setting }),
     ...(a.agents ? { EXTERNAL_AGENTS: a.agents } : {}),
+    ...(a.oauthRedirects.length ? { OAUTH_REDIRECTS: JSON.stringify(a.oauthRedirects) } : {}),
+    ...(a.trustedRedirects.length ? { OAUTH_TRUSTED_REDIRECTS: JSON.stringify(a.trustedRedirects) } : {}),
     SERVER_DEFAULTS: JSON.stringify(defaultsOf(a)),
   };
 }

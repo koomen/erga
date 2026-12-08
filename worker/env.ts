@@ -116,6 +116,16 @@ export interface Env {
    * Unset defaults to "oauth"; any other value prevents the server from starting.
    */
   EXTERNAL_AGENTS?: string;
+  /** Extra allowed OAuth redirect URIs (JSON array or comma/whitespace list), for external agent services. */
+  OAUTH_REDIRECTS?: string;
+  /** Deploy-trusted OAuth redirect URIs (subset of allowed redirects) that authorize silently for documents scope only. */
+  OAUTH_TRUSTED_REDIRECTS?: string;
+  /** Optional AWS PrivateLink agent listener hostname (e.g. mcp.erga.example.com). */
+  PRIVATE_AGENT_HOST?: string;
+  /** Secret header value the EC2 private agent listener proves itself to Erga with (x-erga-private). */
+  PRIVATE_AGENT_KEY?: string;
+  /** CloudFront's edge signing key, synced to SSM so the EC2 private listener verifies CloudFront-sealed codes and tokens. */
+  GATE_EDGE_KEY?: string;
   /**
    * Where anyone may come in: one OIDC issuer beside GitHub and Google (server/identity/mode.ts), as JSON: {"label",
    * "oidc": {as SSO's}}. Its client's secret there: OIDC_CLIENT_SECRET (a secret).

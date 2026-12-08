@@ -158,6 +158,18 @@ export interface Platform {
   };
   /** External agents switch ("off" | "bridge" | "oauth"); defaults to "oauth" when omitted. */
   agents?: AgentMode;
+  /** External agent service OAuth settings (extra allowed redirects, deploy-trusted silent redirects, optional private MCP host). */
+  oauth?: {
+    redirects: string[];
+    trustedRedirects: string[];
+    privateHost: string | null;
+  };
+  /** AWS PrivateLink agent listener config (only when PRIVATE_AGENT_HOST, PRIVATE_AGENT_KEY, and GATE_EDGE_KEY are all configured). */
+  privateAgent?: {
+    host: string;
+    key: string;
+    edgeKey: string;
+  } | null;
   /** The news hub (server/news/): the open pages' sockets, which hear which of their rows changed. One object per server. */
   news: { fetch(request: Request): Promise<Response> };
   /** A domain's publishing: its state and its snapshot (server/sites/publishing.ts), one object for each domain (server/sites/domains.ts). */

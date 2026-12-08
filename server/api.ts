@@ -128,8 +128,13 @@ export const serverApi: Route = Effect.gen(function* () {
     origin = url.origin;
   const session = yield* call(() => platform.sessionOf(request));
   const agent = session?.agent ? (session as Session & { agent: Grant }) : null;
+  // On a private MCP host, tool document links point to the public shell; WWW-Authenticate still names the private host.
+  const toolOrigin =
+    platform.oauth?.privateHost && url.host.toLowerCase() == platform.oauth.privateHost && platform.deploy.app
+      ? `${url.protocol}//${platform.deploy.app}`
+      : origin;
   // An agent token's caller (MCP is for tokens only).
-  const ctx: ToolContext | null = agent && callerOf(platform, agent, origin);
+  const ctx: ToolContext | null = agent && callerOf(platform, agent, toolOrigin);
   // A comment op from a document's page, with its edit key: before the session, which the pages origin has none of.
   const keyed = yield* call(() => keyedOp(platform, url));
   if (keyed) return yield* fromPage(keyed, path, platform, origin);
@@ -321,8 +326,9 @@ const mcp = Effect.fnUntraced(function* (ctx: ToolContext | null, origin: string
   const p = yield* currentPlatform;
   const agents = agentModeOf(p);
   if (agents == "off") return text("Not found", 404);
+  const onPrivate = !!p.oauth?.privateHost && new URL(request.url).host.toLowerCase() == p.oauth.privateHost;
   // No token: the 401 that starts an MCP app's sign-in.
-  if (!ctx) return unauthorized(origin, false, agents == "oauth");
+  if (!ctx) return unauthorized(origin, false, agents == "oauth" || onPrivate);
   if (request.method != "POST") return text("This MCP server answers POSTs only (stateless, no event stream).", 405, { Allow: "POST" });
   const parsed = yield* body(Schema.Unknown);
   if (parsed._tag == "None") return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);

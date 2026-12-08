@@ -4,6 +4,13 @@
 
 import type { Answer, Caller, Config, Port, Req } from "./core.ts";
 
+// Optional compile-time flags injected only by gate/build.ts for CloudFront Functions (always undefined elsewhere).
+declare const GATE_ACCESS: boolean | undefined;
+declare const GATE_HTTPS: boolean | undefined;
+declare const GATE_OPEN: boolean | undefined;
+declare const GATE_SAME_SITE: boolean | undefined;
+declare const GATE_NO_TAG: boolean | undefined;
+
 export const same = (a: string, b: string) => {
   let d = a.length ^ b.length;
   for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i % (b.length || 1));
@@ -56,9 +63,18 @@ export async function each<T = Record<string, unknown>>(p: Port, key: string, ki
 
 /** The header used internally between gate mounts and functions (body pass, refresh check/verify pass). */
 export const EXCHANGE = "x-erga-exchange";
+/** The header a pasted token or refresh verification pass goes back in. */
+export const TOKEN = "x-erga-token";
 
 export const HOUR = 3600;
 export const B64 = /^[A-Za-z0-9_-]+$/;
+/**
+ * How many days a sign-in lasts when nobody says (Config.hours), and the most that a deploy or an admin may say (from
+ * 1 day). The gate asks the issuer only at a sign-in: a person whom the issuer removed keeps their shell cookie until
+ * its end. Only the deny list, or their removal from Erga's users, ends it before.
+ */
+export const SIGN_IN_DAYS = 30;
+export const SIGN_IN_DAYS_MAX = 90;
 
 /** Whether the deny list has the person (`Port.denied`: a mount without one has no list). */
 export async function gone(p: Port, who: { p: string; sub: string }) {
@@ -69,29 +85,35 @@ export async function gone(p: Port, who: { p: string; sub: string }) {
 
 // ---------------------------------------------------------------- names, cookies, addresses
 
-export const scheme = (c: Config) => (c.https ? "https://" : "http://");
+export const scheme = (c: Pick<Config, "https">) => ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "https://" : "http://");
 /** The host that takes the ticket: it has no documents. */
 export const acceptHost = (c: Config) => `accept.${c.content}`;
 /** Content under the shell's own host: one member cookie for both, and no hand-off. */
-export const sameSite = (c: Config) => `.${c.content}`.endsWith(`.${c.shell}`);
+export const sameSite = (c: Config) => (typeof GATE_SAME_SITE == "undefined" ? `.${c.content}`.endsWith(`.${c.shell}`) : GATE_SAME_SITE);
 export const isContent = (host: string, c: Config) =>
   host != c.shell &&
   host.endsWith(`.${c.content}`) &&
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host.slice(0, -(c.content.length + 1)));
 
-const host = (c: Config, n: string) => (c.https ? "__Host-" : "") + n + (c.tag || "");
+const host = (c: Config, n: string) =>
+  ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "__Host-" : "") +
+  n +
+  ((typeof GATE_NO_TAG == "undefined" ? false : GATE_NO_TAG) ? "" : c.tag || "");
 export const SHELL = (c: Config) => host(c, "erga");
 export const STATE = (c: Config) => host(c, "signin");
 /** This browser signed out: the next sign-in asks the provider which account (`signIn`). It names nobody. */
 export const OUT = (c: Config) => host(c, "out");
 /** The member cookie's name on the shell: the content domain's own (same site), or the copy only the vouch reads. */
-export const SHELL_MEMBER = (c: Config) => (sameSite(c) ? MEMBER(c) : host(c, "vouch"));
-export const MEMBER = (c: Config) => `member${c.tag || ""}`;
-export const NONCE = (c: Config) => `nonce${c.tag || ""}`;
+export const SHELL_MEMBER = (c: Config) =>
+  (typeof GATE_SAME_SITE == "undefined" ? sameSite(c) : GATE_SAME_SITE) ? MEMBER(c) : host(c, "vouch");
+export const MEMBER = (c: Config) => `member${(typeof GATE_NO_TAG == "undefined" ? false : GATE_NO_TAG) ? "" : c.tag || ""}`;
+export const NONCE = (c: Config) => `nonce${(typeof GATE_NO_TAG == "undefined" ? false : GATE_NO_TAG) ? "" : c.tag || ""}`;
 /** Every cookie of the gate's, and behind Access, Access's: a mount drops them from what goes on to Erga. */
 export const GATE_COOKIES = (c: Config) => {
   const out = [SHELL(c), STATE(c), OUT(c), host(c, "vouch"), MEMBER(c), NONCE(c)];
-  return c.idp == "access" ? out.concat(["CF_Authorization", "CF_AppSession", "CF_Binding"]) : out;
+  if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS)
+    return out.concat(["CF_Authorization", "CF_AppSession", "CF_Binding"]);
+  return out;
 };
 
 /**
@@ -101,14 +123,16 @@ export const GATE_COOKIES = (c: Config) => {
  */
 export function cookie(c: Config, name: string, value: string, age: number, site: "Lax" | "None", domain?: string): string {
   // Without HTTPS (this machine) a browser refuses SameSite=None: Lax there, where every host is one site.
-  const frame = site == "None" && c.https;
-  return (
+  // When sameSite is true at build time, no cookie is ever set with SameSite=None.
+  const base =
     `${name}=${value}; Path=/; Max-Age=${Math.max(0, Math.floor(age))}; HttpOnly` +
     (domain ? `; Domain=${domain.replace(/:\d+$/, "")}` : "") +
-    (c.https ? "; Secure" : "") +
-    `; SameSite=${frame ? "None" : "Lax"}` +
-    (frame ? "; Partitioned" : "")
-  );
+    ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "; Secure" : "");
+  if (typeof GATE_SAME_SITE == "undefined" ? false : GATE_SAME_SITE) return `${base}; SameSite=Lax`;
+  else {
+    const frame = site == "None" && (typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS);
+    return base + `; SameSite=${frame ? "None" : "Lax"}` + (frame ? "; Partitioned" : "");
+  }
 }
 
 export const withQuery = (path: string, o: Record<string, string>) => {
@@ -151,7 +175,8 @@ export function onContent(url: string | undefined, c: Config): url is string {
 }
 
 /** Where a sign-in goes next: a path of this site (`local`), or, where only members come in, a document's address. */
-export const nextOf = (next: string | undefined, c: Config) => (!c.open && onContent(next, c) ? next : local(next));
+export const nextOf = (next: string | undefined, c: Config) =>
+  !(typeof GATE_OPEN == "undefined" ? c.open : GATE_OPEN) && onContent(next, c) ? next : local(next);
 
 export const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
 

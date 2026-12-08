@@ -28,13 +28,15 @@
 // document's pages origin there (its authors' code) and a deployed server never get it.
 
 import { HttpServerResponse } from "effect/http";
-import { type Exchanged, fromFront, handle, type Mount, parseCookies, readCaller } from "../../gate/mounts/web.ts";
+import { type Exchanged, fromFront, fromPrivate, handle, type Mount, parseCookies, readCaller } from "../../gate/mounts/web.ts";
 import { webPort } from "../../gate/port.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
 import { removed } from "./admit.ts";
-import { DEV, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
+import { contentDomain, DEV, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
 import { cookieName } from "./cookies.ts";
+import { GRANT_DAYS } from "./grants.ts";
+import { agentModeOf } from "./mode.ts";
 import { exchange, signInFailed } from "./sign-in.ts";
 
 /** A name as a login: letters and digits, the rest as dashes ("Ada Lovelace" → "ada-lovelace"). */
@@ -68,17 +70,55 @@ export async function gated(platform: Platform, request: Request, erga: (request
   const signIn = platform.signIn;
   if (signIn.mode == "gate" && signIn.at == "front") {
     const through = fromFront(request, signIn.key);
-    if (!through) return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
-    // A removed person's request to a document's host (the gate names them by the member cookie, with no sign-in:
-    // no `i`): nothing of the document. (The answer asks the gate for nothing: with the cookie gone the hand-off
-    // would start again, and the gate in front would pass it again.)
-    const who = readCaller(through, webPort);
-    if (who.kind == "person" && who.i == null && (await removed(platform, who, new URL(through.url))))
-      return new Response("Your access to this server was removed. Ask one of its admins.", {
-        status: 403,
-        headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
-      });
-    return erga(through);
+    if (through) {
+      // A removed person's request to a document's host (the gate names them by the member cookie, with no sign-in:
+      // no `i`): nothing of the document. (The answer asks the gate for nothing: with the cookie gone the hand-off
+      // would start again, and the gate in front would pass it again.)
+      const who = readCaller(through, webPort);
+      if (who.kind == "person" && who.i == null && (await removed(platform, who, new URL(through.url))))
+        return new Response("Your access to this server was removed. Ask one of its admins.", {
+          status: 403,
+          headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8" },
+        });
+      return erga(through);
+    }
+    const priv = platform.privateAgent;
+    const viaPrivate = priv ? fromPrivate(request, priv.key) : null;
+    if (viaPrivate && priv) {
+      const url = new URL(viaPrivate.url);
+      if (url.host.toLowerCase() != priv.host) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+      // EC2 nginx proxies http://127.0.0.1:CELLD_PORT with Host: privateHost; normalize scheme to https for the gate.
+      const normalized =
+        url.protocol == "https:"
+          ? viaPrivate
+          : new Request(`https://${priv.host}${url.pathname}${url.search}`, {
+              method: viaPrivate.method,
+              headers: viaPrivate.headers,
+              ...(viaPrivate.method != "GET" && viaPrivate.method != "HEAD" ? { body: viaPrivate.body } : {}),
+            });
+      const privateMount: Mount = {
+        config: async (r) => {
+          const u = new URL(r.url);
+          return {
+            key: priv.edgeKey,
+            shell: platform.deploy.app || priv.host,
+            privateHost: priv.host,
+            content: contentDomain(platform, u),
+            https: true,
+            open: false,
+            idp: {},
+            agents: agentModeOf(platform),
+            ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
+            grantDays: GRANT_DAYS,
+          };
+        },
+        port: { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(normalized.url)) },
+        exchange: async () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }),
+        upstream: erga,
+      };
+      return handle(normalized, privateMount);
+    }
+    return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
   }
   const sso = signIn.mode == "gate" ? signIn.sso : null;
   const mount: Mount = {

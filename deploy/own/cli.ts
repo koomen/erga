@@ -36,6 +36,8 @@
 //         --sign-in-days <days>            on AWS: how long a sign-in lasts, from 1 to 90 (default: 30)
 //       --agents off|bridge|oauth        external agents: off (blocked), bridge (local agents via pasted token / Access),
 //                                        or oauth (local agents + hosted MCP connectors). Default: bridge on AWS SSO, oauth elsewhere.
+//       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an external agent service (repeatable)
+//       --trusted-redirect <uri>         deploy-trusted OAuth redirect URI for silent documents-only connect (repeatable; must also be allowed)
 //       --keep <username>=<address>      with --sign-in sso on Cloudflare, for an instance that has accounts
 //                                          already (it can repeat): the person with that address at the
 //                                          organization's sign-in keeps that account, with its documents
@@ -105,7 +107,7 @@ import {
   type State,
   step,
 } from "./flow";
-import { type Answers, type Keep, noAnswers, parseAnswer, parseKeep, parsePrincipal, sso, type TextAnswer } from "./plan";
+import { type Answers, type Keep, noAnswers, parseAnswer, parseKeep, parsePrincipal, parseRedirectUri, sso, type TextAnswer } from "./plan";
 import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from "./store";
 
 /** How long one run waits for the user: under the ten minutes that an agent's command may take. */
@@ -756,8 +758,10 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
   const given: TextAnswer[] = [];
   const keep: Keep[] = [];
   const privatePrincipals: string[] = [];
+  const oauthRedirects: string[] = [];
+  const trustedRedirects: string[] = [];
   const flags = new Set<string>();
-  const REPEATABLE = new Set(["--keep", "--private-principal"]);
+  const REPEATABLE = new Set(["--keep", "--private-principal", "--oauth-redirect", "--trusted-redirect"]);
   for (let i = 0; i < args.length; i++) {
     const x = args[i];
     const key = Object.hasOwn(OPTIONS, x) ? OPTIONS[x] : undefined;
@@ -775,6 +779,14 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
         const r = parsePrincipal(raw);
         if ("problem" in r) problems.push(`--private-principal: ${r.problem}`);
         else if (!privatePrincipals.includes(r.value)) privatePrincipals.push(r.value);
+      } else if (x == "--oauth-redirect") {
+        const r = parseRedirectUri(raw);
+        if ("problem" in r) problems.push(`--oauth-redirect: ${r.problem}`);
+        else if (!oauthRedirects.includes(r.value)) oauthRedirects.push(r.value);
+      } else if (x == "--trusted-redirect") {
+        const r = parseRedirectUri(raw);
+        if ("problem" in r) problems.push(`--trusted-redirect: ${r.problem}`);
+        else if (!trustedRedirects.includes(r.value)) trustedRedirects.push(r.value);
       } else if (given.includes(key!)) problems.push(`${x} is there 2 times: give it one time.`);
       else {
         given.push(key!);
@@ -787,7 +799,7 @@ export function readOptions(host: string, args: string[]): { answers: Answers; p
     else if (flags.has(x)) problems.push(`${x} is there 2 times: give it one time.`);
     else flags.add(x);
   }
-  return { answers: { ...answers, keep, privatePrincipals, given }, problems, rest };
+  return { answers: { ...answers, keep, privatePrincipals, oauthRedirects, trustedRedirects, given }, problems, rest };
 }
 
 /**

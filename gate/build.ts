@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { parseAst } from "vite";
-import type { AgentMode, Config, Idp } from "./core.ts";
+import { allowedRedirect, type AgentMode, type Config, type Idp } from "./core.ts";
 import type { Oidc } from "./oidc.ts";
 
 /** CloudFront's limit on a function's code. */
@@ -126,45 +126,61 @@ const endOnly = (idp: Record<string, Idp>) =>
 
 /** Trims unused fields per CloudFront Function part so each bundle stays under 10 KB. */
 function settingsFor(part: Part, config: Omit<Config, "key">) {
-  const redirects = config.redirects && config.redirects.length ? config.redirects : undefined;
-  const base = { ...config, redirects };
+  const oauthUi = config.agents != "off" && (config.agents == "oauth" || !!config.privateHost);
+  const trusted =
+    oauthUi && config.trustedRedirects && config.trustedRedirects.length
+      ? config.trustedRedirects.filter((u) => allowedRedirect(u, config))
+      : [];
+  const trustedRedirects = trusted.length ? trusted : undefined;
+  const rawRedirects = oauthUi && config.redirects && config.redirects.length ? config.redirects : [];
+  const redirects = rawRedirects.length ? rawRedirects : undefined;
+  const privateHost = config.agents != "off" && config.privateHost ? config.privateHost : undefined;
+  // `https` and `open` are folded via GATE_HTTPS / GATE_OPEN compile-time flags.
+  const base = { ...config, https: undefined, open: undefined, redirects, trustedRedirects, privateHost };
   if (part == "edge") {
     return {
       ...base,
       idp: typeof base.idp == "object" ? withoutEnd(base.idp) : base.idp,
+      agents: undefined,
       hours: undefined,
       grantDays: undefined,
       redirects: undefined,
+      trustedRedirects: undefined,
+      privateHost: undefined,
     };
   }
   if (part == "agents") {
     return {
       ...base,
-      idp: typeof base.idp == "object" ? {} : base.idp,
+      idp: typeof base.idp == "object" ? undefined : base.idp,
       hours: undefined,
       grantDays: undefined,
       sites: undefined,
       chooser: undefined,
       health: undefined,
-      ...(base.agents != "oauth" ? { redirects: undefined } : {}),
+      trustedRedirects: undefined,
+      privateHost: undefined,
     };
   }
   if (part == "request") {
     return {
       ...base,
-      idp: typeof base.idp == "object" ? {} : base.idp,
+      idp: typeof base.idp == "object" ? undefined : base.idp,
       hours: undefined,
       grantDays: undefined,
-      ...(base.agents != "oauth" ? { redirects: undefined } : {}),
+      trustedRedirects: undefined,
     };
   }
+  // On `response`, `trustedRedirects` is already intersected with `allowedRedirect`, so omit duplicates from `redirects`.
+  const extraRedirects = rawRedirects.filter((u) => !trusted.includes(u));
   return {
     ...base,
     idp: typeof base.idp == "object" ? endOnly(base.idp) : base.idp,
+    agents: undefined,
+    redirects: extraRedirects.length ? extraRedirects : undefined,
     sites: undefined,
     chooser: undefined,
     health: undefined,
-    ...(base.agents != "oauth" ? { redirects: undefined } : {}),
   };
 }
 
@@ -180,9 +196,28 @@ export async function buildFunction(
 ): Promise<string> {
   const settings = settingsFor(part, config);
   // Trap: syntax minification stays off — Bun's syntax minifier synthesizes destructuring and moves awaits into call arguments.
+  // Build-time booleans match `config` verbatim so dead branches (e.g. Cloudflare Access or local HTTP on CloudFront) fold cleanly.
+  const oauthUi = config.agents != "off" && (config.agents == "oauth" || !!config.privateHost);
+  const hasTrusted = !!settings.trustedRedirects?.length;
   const built = await build(
     `mounts/aws/cloudfront-${part}.ts`,
-    { GATE_CONFIG: JSON.stringify(settings) },
+    {
+      GATE_CONFIG: JSON.stringify(settings),
+      GATE_ACCESS: JSON.stringify(config.idp == "access"),
+      GATE_HTTPS: JSON.stringify(!!config.https),
+      GATE_OPEN: JSON.stringify(!!config.open),
+      GATE_SAME_SITE: JSON.stringify(`.${config.content}`.endsWith(`.${config.shell}`)),
+      GATE_NO_TAG: JSON.stringify(!config.tag),
+      GATE_AGENTS_OFF: JSON.stringify(config.agents == "off"),
+      GATE_OAUTH_AS: JSON.stringify(config.agents == "oauth"),
+      GATE_OAUTH_UI: JSON.stringify(oauthUi),
+      GATE_TRUSTED: JSON.stringify(hasTrusted),
+      // `response` pre-filters trustedRedirects through allowedRedirect and drops duplicates from redirects.
+      GATE_TRUSTED_ALLOWED: JSON.stringify(part == "response" && hasTrusted),
+      GATE_PRIVATE: JSON.stringify(config.agents != "off" && !!config.privateHost),
+      // CloudFront fronts shell/content only; privateHost traffic runs on the EC2 private listener (mounts/web.ts).
+      GATE_PRIVATE_LOCAL: "false",
+    },
     ["crypto", "cloudfront"],
     "node",
     {

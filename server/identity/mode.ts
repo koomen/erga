@@ -104,3 +104,5 @@ export const agentModeOf = (platform: { agents?: AgentMode } | null | undefined)
 /** Whether a person may create pasted tokens on this server (off behind Cloudflare Access or when external agents are off). */
 export const pastedTokensOn = (platform: { signIn?: SignIn; agents?: AgentMode } | null | undefined): boolean =>
   agentModeOf(platform) != "off" && !isAccessMode(platform?.signIn);
+
+export { parsePrivateHost, parseRedirectList, validRedirectUri } from "../../shared/oauth-redirects.ts";
