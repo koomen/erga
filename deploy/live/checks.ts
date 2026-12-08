@@ -443,11 +443,6 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
       await gotoPage(other, href);
       const said = await other.innerText("body").catch(() => "");
       if (said.includes(d.marker)) return fail(`a new profile sees the document at ${href}`);
-      if (isPf) {
-        if (!said.includes("Open this document in Erga"))
-          return fail(`a new profile at ${href} did not show loader redirect: ${said.slice(0, 140)}`);
-        await other.click("#pf a");
-      }
       if (!(await until(() => asksSignIn(run, other), 5000)))
         return fail(`a new profile at ${href} ends at ${other.url()}: ${said.slice(0, 120)}`);
       const plain = await fetch(href, { redirect: "manual" });

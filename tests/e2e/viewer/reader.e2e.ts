@@ -668,16 +668,17 @@ journey("a reader opens a document with several pages", () => {
     await clickInPage(page, page.frameLocator("#frame").getByRole("link", { name: "Open index.html" }));
     await expect.poll(async () => (await styled(page))?.h1).toBe("Field guide");
 
-    // Copied link opened without auth: raw fetch gets 403, and a private tab redirects to the app host then /auth/sign-in (HTML and CSS alike).
+    // Copied link opened without auth: raw fetch gets 403, a pages-origin tab gets only the public loader (zero cookies,
+    // zero document content) which redirects to the app host, and the app host redirects signed-out tabs to /auth/sign-in.
     expect((await runTool(s.root, "share_document", { document: doc.id, login: "*", role: "none" })).status).toBe(200);
     expect((await pagesFetch(copiedPage!)).status).toBe(403);
     expect((await pagesFetch(copiedCss)).status).toBe(403);
     for (const copied of [copiedPage!, copiedCss]) {
       const tabHop = await pagesFetch(copied, { "Sec-Fetch-Dest": "document" });
-      expect(tabHop.status).toBe(302);
-      const appUrl = tabHop.headers.get("location")!;
-      expect(new URL(appUrl).pathname).toBe(new URL(copied).pathname);
-      const signInHop = await fetch(appUrl, {
+      expect(tabHop.status).toBe(200);
+      expect(tabHop.headers.getSetCookie()).toEqual([]);
+      expect(await tabHop.text()).toContain("erga-pf-boot");
+      const signInHop = await fetch(`${s.root}${new URL(copied).pathname}`, {
         headers: { Cookie: `erga_signed_out_${s.port}=1` },
         redirect: "manual",
       });
@@ -783,7 +784,7 @@ journey("the band over a page whose text starts at its top edge", () => {
 
     let mode: "pass" | "dropOnce" | "dropAll" = "pass";
     let hits = 0;
-    await page.route(/\.localhost:\d+\/.*index\.html/, (route) => {
+    await page.context().route(/\/d\/[^/]+\/files\/index\.html/, (route) => {
       if (mode == "pass") return route.continue();
       hits++;
       if (mode == "dropOnce") {
@@ -808,8 +809,9 @@ journey("the band over a page whose text starts at its top edge", () => {
     await expect.poll(() => page.frames().filter((f) => f != page.mainFrame()).length).toBe(1);
     expect(docFrame(page)?.url()).toContain("erga-v=retry1");
 
-    // 3. Initial boot with persistent closed connections: shows Erga's own recovery alert (never Chrome's error page),
-    //    and clicking Try again once the connection returns loads the document.
+    // 3. Initial boot with persistent closed connections (no offline cache): shows Erga's own recovery alert (never
+    //    Chrome's error page), and clicking Try again once the connection returns loads the document.
+    await page.evaluate(() => caches.delete("erga-offline-v1"));
     const here = page.url().split("#")[0];
     await page.goto(here);
     const alert = page.locator(".erga-frame-failed");
@@ -821,6 +823,6 @@ journey("the band over a page whose text starts at its top edge", () => {
     await expect.poll(() => inDoc<string>(page, `document.body?.innerText ?? ""`)).toBeTruthy();
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById("frame")!).opacity)).toBe("1");
 
-    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/ERR_CONNECTION_CLOSED|ERR_FAILED/.test(e)));
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/ERR_CONNECTION_CLOSED|ERR_FAILED|status of 502/.test(e)));
   });
 });

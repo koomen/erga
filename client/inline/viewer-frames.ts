@@ -73,7 +73,7 @@ export default function viewerFrames(pages: string, handOff = false): void {
   };
   async function serveParentFetch(
     port: MessagePort,
-    msg: { id: number; path?: unknown; method?: unknown; range?: unknown; navigate?: unknown; pageHeader?: unknown }
+    msg: { id: number; path?: unknown; search?: unknown; method?: unknown; range?: unknown; navigate?: unknown; pageHeader?: unknown }
   ): Promise<void> {
     const id = msg.id;
     try {
@@ -118,7 +118,10 @@ export default function viewerFrames(pages: string, handOff = false): void {
       if (badRel(rel)) return fail(403, "Forbidden");
       headers[PF_HEADER] = "1";
       isPage = msg.navigate === true || msg.pageHeader === true;
-      if (isPage) headers[PAGE_HEADER] = "1";
+      if (isPage) {
+        headers[PAGE_HEADER] = "1";
+        if (typeof msg.search == "string" && /[?&]erga-v=/.test(msg.search)) headers["x-erga-reload"] = "1";
+      }
       targetUrl = `${location.origin}/d/${encodeURIComponent(docId)}/files/${rel}${userQuery}`;
     }
     const range = typeof msg.range == "string" && msg.range ? msg.range : null;
@@ -141,6 +144,10 @@ export default function viewerFrames(pages: string, handOff = false): void {
         headers,
         signal: ac.signal,
       });
+      if (isPage && !res.ok) {
+        const cur = frame();
+        if (cur) pfBooted.delete(cur);
+      }
       const redir = res.headers.get("x-erga-redirect");
       if (redir != null) {
         port.postMessage({ id, redirect: redir });
@@ -219,6 +226,10 @@ export default function viewerFrames(pages: string, handOff = false): void {
       }
     } catch {
       if (ac.signal.aborted) return;
+      if (isPage) {
+        const cur = frame();
+        if (cur) pfBooted.delete(cur);
+      }
       if (streaming) {
         try {
           port.postMessage({ type: "erga-pf-err", id });
@@ -477,8 +488,14 @@ export default function viewerFrames(pages: string, handOff = false): void {
       if (e.data.type != "erga-pf-ready") return;
       const ch = new MessageChannel();
       if (pfPorts.size >= 4) {
-        const oldest = pfPorts.values().next().value;
-        if (oldest) closePort(oldest, true);
+        let evict: MessagePort | undefined;
+        for (const p of pfPorts)
+          if (!portStreams.get(p)?.size) {
+            evict = p;
+            break;
+          }
+        evict ??= pfPorts.values().next().value;
+        if (evict) closePort(evict, true);
       }
       pfPorts.add(ch.port1);
       const map = new Map<number, ActiveStream>();

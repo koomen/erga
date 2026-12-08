@@ -56,6 +56,7 @@ test("a document's pages bootstrap pass and cookie token are checked whole (cons
 
 test("a person removed from a document can't read it with the pass or cookie they kept; the others can, after a load", async () => {
   const s = app();
+  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   const at = (await s.fetch("/new")).headers.get("location")!.replace(/[?&]edit=?$/, "");
   const id = ((await (await s.fetch(`${at}/api/doc`)).json()) as { docName: { id: string } }).docName.id;
   const share = async (login: string, role: string) => (await runTool(s, "share_document", { document: id, login, role })).status;

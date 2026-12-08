@@ -167,13 +167,16 @@ export default function offlineWorker(pages = false, crossSite = false): void {
       if (res.status == 200 && !res.redirected && res.type != "opaque") e.waitUntil(keep(key, res.clone()).catch(() => {}));
       return res;
     } catch {
+      // A live reload (x-erga-reload: 1) must not silently substitute stale cached HTML when the network drops:
+      // let viewer-frames.ts retry or abort the swap keeping the working frame intact.
+      if (how == "pf-page" && r.headers.get("x-erga-reload") == "1") return Response.error();
       // A tab's page with no copy at its address: the copy from before the pencil, or after it, is the same page.
       const hit = (await kept()) ?? (how == "page" && r.destination == "document" ? await kept(pencilAddress(key)) : undefined);
       if (hit) {
         if (pages && how == "page") offlineMode = true;
         return how == "page" ? markOffline(hit) : hit;
       }
-      return how == "page" || how == "pf-page" ? unavailable() : Response.error();
+      return how == "page" ? unavailable() : Response.error();
     }
   }
 
@@ -217,8 +220,10 @@ export default function offlineWorker(pages = false, crossSite = false): void {
       const isPfPage = isDoc && item.page === true;
       const key = isPfPage ? keptAddress(item.url) : item.url;
       if (await caches.match(key, { cacheName: OFFLINE_CACHE })) return;
-      const headers: Record<string, string> = isDoc ? { [PF_HEADER]: "1", ...(isPfPage ? { [PAGE_HEADER]: "1" } : {}) } : {};
-      const res = await fetch(new Request(item.url, { credentials: "same-origin", mode: "same-origin", headers }));
+      const headers: Record<string, string> = isDoc
+        ? { [PF_HEADER]: "1", "x-erga-keep": "1", ...(isPfPage ? { [PAGE_HEADER]: "1" } : {}) }
+        : { "x-erga-keep": "1" };
+      const res = await fetch(new Request(item.url, { credentials: "same-origin", mode: "same-origin", cache: "force-cache", headers }));
       const kept =
         res.redirected && res.status == 200 && res.body && res.type != "opaque" && u.pathname.startsWith("/erga/")
           ? new Response(res.body, { status: 200, statusText: res.statusText, headers: res.headers })

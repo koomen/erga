@@ -78,7 +78,14 @@ defineOracle<ViewPlan, ViewPlan, null>({
         const sql = memory();
         const dir = new Directory(sql, {
           admins: ["ada"],
-          defaults: { anyone_access: "public", public_sharing: true, feedback: true, feedback_context: true, delete_docs_after_hours: 24 },
+          defaults: {
+            anyone_access: "public",
+            public_sharing: true,
+            feedback: true,
+            feedback_context: true,
+            delete_docs_after_hours: 24,
+            parent_fetch_frames: false,
+          },
         });
         const adaAdmin = { login: "ada", admin: true };
         await dir.users.add(adaAdmin, "bo");

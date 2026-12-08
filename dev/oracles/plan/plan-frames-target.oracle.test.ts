@@ -74,7 +74,6 @@ function badRelOf(kind: LoaderShell["badPathKind"], otherDocId: string): { path:
 defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
   id: "plan.phase2.frames.loader-only-and-shell-fetch",
   owns: ["server/app.ts", "server/documents/pages-origin.ts", "server/documents/routes.ts"],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE2.FRAMES_LOADER_AND_SHELL_FETCH",
     statement:
@@ -407,7 +406,6 @@ function evalFilesAccessSpec(plan: FilesAccess): { bob: boolean; anon: boolean }
 defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
   id: "plan.phase2.access.files-route-matches-view",
   owns: ["server/documents/pages-origin.ts", "server/documents/routes.ts", "server/documents/view.ts"],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE2.ACCESS_FILES_MATCHES_VIEW",
     statement:

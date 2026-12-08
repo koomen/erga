@@ -94,6 +94,7 @@ test("a member's document request reaches Erga as that person, and the app makes
   const admin = { login: "tester", admin: true };
   await s.dir.setAnyone(admin, "write");
   await s.dir.config.set(admin, "usernames", "email");
+  await s.dir.config.set(admin, "parent_fetch_frames", false);
   /** Each request that reached the app: its host, the gate's caller, the caller as the app reads it, and the app's session. */
   const heard: { host: string; gate: Caller; app: Caller; session: string | null }[] = [];
   const outside: URL[] = [];

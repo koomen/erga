@@ -87,6 +87,7 @@ export function makePortSocket(port: MessagePort): () => WebSocket {
     let readyState: number = WebSocket.CONNECTING;
     const sock = {
       binaryType: "arraybuffer" as BinaryType,
+      bufferedAmount: 0,
       get readyState() {
         return readyState;
       },

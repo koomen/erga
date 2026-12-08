@@ -183,6 +183,7 @@ test("served by the Worker, a hashed file is kept a year and any origin may load
 test("a file has an ETag, is checked each time, and is a 304 with no body when unchanged; so is the page, with what goes in it; an editor's page names the editor's half at the app's origin; the viewer preloads the editor's files", async () => {
   // The whole app in memory (tests/helpers/app.ts), with its own list of the build's files.
   const s = server();
+  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   const p = await person(s);
   const id = await p.make();
   const address = (await p.tool<{ address: string }>("ls", { document: id })).result!.address;

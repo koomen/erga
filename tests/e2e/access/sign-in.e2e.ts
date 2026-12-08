@@ -611,8 +611,8 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
     await clickOn(page, "[data-erga-account] button");
     await clickOn(page, `.erga-account-menu a[href="/auth/logout"]`);
     await until(() => path() == "/", 10_000, "signing out goes to the homepage");
-    // The gate's cookies are gone from the browser, here and on the documents' site (another site: <id>.localhost).
-    expect(gate).toEqual([`200 http://accept.localhost:${new URL(root).port}/_edge/sign-out`]);
+    // Under parent-fetch, pages origins carry no gate cookies so sign-out skips accept.<pages>/_edge/sign-out.
+    expect(gate).toEqual([]);
     expect((await page.context().cookies()).filter((c) => /^(erga|member)_\d+$/.test(c.name))).toEqual([]);
     // Signed out: a person in a circle, whose menu has only Sign in.
     await page.goto(`${root}/nobody-here`);

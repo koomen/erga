@@ -276,7 +276,7 @@ journey("a deck that changes on disk and by an agent while the person types", ()
     await ed.eval(
       `window.__setTimeout = window.setTimeout; window.setTimeout = (f, ms, ...a) => window.__setTimeout(f, ms == ${WAIT_MS} ? 0 : ms, ...a)`
     );
-    const load = await holdLoads(tab.page, /[?&]erga-edit/);
+    const load = await holdLoads(tab.page, /\/d\/[^/]+\/files\/index\.html/);
     // The page made afresh, as for a change the editor can't patch in: it loads again.
     await ed.frame(`ergaFrame.page.render()`);
     // (The old page has handed its state over, and asked for the new one: it stays until the new one comes.)

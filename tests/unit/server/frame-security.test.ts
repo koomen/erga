@@ -96,6 +96,7 @@ test("a page's report for the agent is a block of its own, which nothing in the 
 test("a reader's viewer holds the page in one frame on its own origin (allow-same-origin there), with an ETag (304 when unchanged); the page comes with nothing of the editor's; someone it isn't shared with gets no page; an edit shows on the next load", async () => {
   // The whole app in memory (tests/helpers/app.ts): ?user= says who asks, as in local development.
   const s = server();
+  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   const p = await person(s);
   const id = await p.make();
   expect((await p.share(id, "Ada", "viewer")).status).toBe(200);

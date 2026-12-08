@@ -3,7 +3,7 @@
 // open_page on a document of several pages, and a deck: a refused edit key, full screen, a reload.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Frame, Page } from "playwright-core";
+import type { Page } from "playwright-core";
 import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
@@ -44,8 +44,6 @@ journey("a document that is slow to open", () => {
   let at = 0;
   /** Each version of the document that the viewer heard (client/viewer/live.ts). */
   const heard: string[] = [];
-  /** Each of the page's frames whose editor has the room's start (GET /api/start). */
-  const started = new Set<Frame>();
 
   /**
    * The viewer hears each new version, at most every 2 s (document/api/view.ts). The last edit's comes after the eye,
@@ -75,7 +73,11 @@ journey("a document that is slow to open", () => {
           return u.origin != shell && !u.pathname.startsWith("/_erga/") && u.pathname != "/erga-clear";
         });
         const frame = await (await page.$("#frame"))?.contentFrame();
-        return shown.length == 1 && shown[0] == frame && started.has(shown[0]);
+        return (
+          shown.length == 1 &&
+          shown[0] == frame &&
+          (await shown[0].evaluate(() => !!(window as any).ergaFrame?.collab?.synced).catch(() => false))
+        );
       },
       10_000,
       "one page shows, and its editor has the room's start"
@@ -97,10 +99,7 @@ journey("a document that is slow to open", () => {
         if (ver) heard.push(ver);
       });
     });
-    page.on("response", (r) => void (/\/api\/start\b/.test(r.url()) && r.ok() && started.add(r.frame())));
     held = await hold(page);
-    // (Only its first one waits: the page that loads again opens another.)
-    await page.routeWebSocket(/\/api\/room\?key=/, (ws) => void (own.length ? ws.connectToServer() : own.push(() => ws.connectToServer())));
     // The editor's timers run 100 times faster while it opens: its minute is 600 ms.
     await asTester(page, 0.01);
     const { dir, address } = await s.fixture("tall-block");
@@ -117,12 +116,28 @@ journey("a document that is slow to open", () => {
   });
 
   test("the page's editor takes keys while its socket still connects; the text reaches the room when it opens", async () => {
+    // Hold the next room socket reconnect so the editor types while reconnecting, keeping held.drop/opened tracking active sockets.
+    const liveSockets: { close(): Promise<void> }[] = [];
+    await page.routeWebSocket(/\/api\/room\?events=1/, (ws) => {
+      liveSockets.push(ws);
+      if (own.length) ws.connectToServer();
+      else own.push(() => ws.connectToServer());
+    });
+    const prevDrop = held.drop;
+    held = {
+      ...held,
+      opened: () => liveSockets.length,
+      drop: async () => {
+        for (const ws of liveSockets.splice(0)) await ws.close().catch(() => {});
+      },
+    };
+    await prevDrop();
+    await until(() => own.length > 0, 5000, "the shell asks for its room socket");
     await ed.clickEnd("h1");
     await ed.type(" Milk");
     await soon(() => ed.textOf("h1")).toBe("A page like the homepage Milk");
     expect(await ed.caretIn("h1")).toBe(true);
     // The socket opens: the room receives the text typed while connecting.
-    await until(() => own.length > 0, 5000, "the page's editor asks for its socket");
     expect(own.length).toBe(1);
     own[0]();
     await until(
@@ -460,16 +475,17 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
   test("the editor's script fails to load: the pencil stops, the viewer says so, and the pencil tries again", async ({ tab }) => {
     tab.strict = true;
     page = tab.page;
-    await page.route(/\/_erga\/main-[^/]*\.js/, (route) => (fail ? route.abort() : route.continue()));
+    await page.context().route(/\/_erga\/main-[^/]*\.js/, (route) => (fail ? route.abort() : route.continue()));
     await asTester(page);
     const home = readFileSync(join(ROOT, "tests/e2e/fixtures/multi/index.html"), "utf8");
     ({ dir, address } = await fixtureWith(s, "multi", {
       "index.html": home.replace("<h1>", `<nav data-erga-noedit><a href="about.html">About</a></nav>\n    <h1>`),
     }));
     // (With the page's place in the address: the second try loaded nothing then, as the address changed in its hash only.)
+    // Block the editor script before opening the viewer so edit-boot's idle prefetch doesn't cache it ahead of the click.
+    fail = true;
     await openPage(page, `${address}#place`);
     await soon(() => h1Of(page)).toBe("Field guide");
-    fail = true;
     await page.locator(".erga-edit-button").click();
     // The viewer again, the address without ?edit, and a note by the pencil.
     await soon(() => viewing(page)).toBe(true);
@@ -555,9 +571,12 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
     let releaseSync = () => {};
     const heldSync = new Promise<void>((r) => (releaseSync = r));
     const heldStart = await holdLoads(page, /\/api\/start\b/);
-    await page.routeWebSocket(/\/api\/room\?key=/, async (ws) => {
-      if (holdSync) await heldSync;
-      ws.connectToServer();
+    await page.routeWebSocket(/\/api\/room\b/, (ws) => {
+      const server = ws.connectToServer();
+      server.onMessage((m) => {
+        if (typeof m != "string" && holdSync) void heldSync.then(() => ws.send(m));
+        else ws.send(m);
+      });
     });
     const aboutLoads: string[] = [];
     const contactLoads: string[] = [];
@@ -624,23 +643,17 @@ journey("a deck in the editor", () => {
   };
   /** The page's editor runs. */
   const runs = () => ed.frame<boolean>(`${F}.documentElement.hasAttribute("data-erga-editing")`);
-  const toast = () => ed.page.evaluate(() => document.getElementById("toast")?.textContent ?? "");
 
-  test("the host refuses the edit key: an alert says so, the shell asks again, the editor starts and the alert goes", async ({ tab }) => {
-    let refuse = true;
-    await tab.page.route("**/api/key*", (r) => (refuse ? r.fulfill({ status: 500, body: "no" }) : r.continue()));
-    const opening = openEditor(tab, s, "deck", { allowErrors: true });
-    opening.catch(() => {});
-    await soon(() => tab.page.evaluate(() => document.querySelector("#alerts .alert-title")?.textContent ?? ""), 8000).toBe(
-      "The editor can't start"
-    );
-    refuse = false;
-    ed = await opening;
+  test("opening the editor needs no edit key: it starts immediately with zero /api/key requests", async ({ tab }) => {
+    let keyCalls = 0;
+    await tab.page.route("**/api/key*", (r) => {
+      keyCalls++;
+      return r.fulfill({ status: 500, body: "no" });
+    });
+    ed = await openEditor(tab, s, "deck");
     expect(await runs()).toBe(true);
-    await soon(toast).toContain("The editor started");
+    expect(keyCalls).toBe(0);
     expect((await ed.alerts()).view).toBe("none");
-    // (The refused key, as the browser reports it: on purpose.) From here on, an error on the page fails its step.
-    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 500/.test(e)));
     tab.strict = true;
   });
 

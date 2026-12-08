@@ -443,10 +443,19 @@ journey("comments in the viewer", () => {
     await agentClosed(page);
     await page.goto(`${address}?user=${ada}`);
     await page.locator("#frame").waitFor();
-    await page.waitForLoadState("load");
-    const frame = page.frames().find((x) => x != page.mainFrame())!;
-    await frame.waitForLoadState("load");
-    expect(await frame.evaluate<string>("document.querySelector('h1').textContent")).toBe("Trip");
+    const frame = (await until(
+      async () => {
+        const f = page.frames().find((x) => x != page.mainFrame());
+        return f &&
+          (await f
+            .evaluate<boolean>("document.readyState == 'complete' && document.querySelector('h1')?.textContent == 'Trip'")
+            .catch(() => false))
+          ? f
+          : null;
+      },
+      10_000,
+      "the page shows Trip"
+    ))!;
     expect(keys).toEqual([]);
     expect(await frame.evaluate<boolean>("!!document.querySelector('erga-comments') || !!window.ergaFrame")).toBe(false);
     expect(await page.locator(".erga-edit-button").count()).toBe(0);
@@ -458,7 +467,7 @@ journey("comments in the viewer", () => {
     await page.reload();
     ed = editor(page, { address, dir: "", file: "" });
     await until(() => ed.frame<boolean>("!!window.ergaFrame?.page"), 10_000, "the comments are up");
-    expect(keys.length).toBeGreaterThan(0);
+    expect(keys).toEqual([]);
     // (The page shows each change in place from now on: the viewer's own reload stops.)
     await until(() => page.evaluate(() => document.body.classList.contains("erga-commenting")), 5000, "the viewer hears of the comments");
     // No pencil, and nothing on the page is editable.

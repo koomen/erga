@@ -187,6 +187,7 @@ test("the gate inside Erga, members only: an admin removes Ada, and her open doc
   (s.platform.deploy as { app: string | null }).app = SHELL;
   await s.dir.setAnyone(ADMIN, "write");
   await s.dir.config.set(ADMIN, "usernames", "email");
+  await s.dir.config.set(ADMIN, "parent_fetch_frames", false);
   const outside: URL[] = [];
   const b = browser(async (request) => {
     const url = new URL(request.url);
@@ -236,6 +237,7 @@ test("a gate in front has no deny list: it names the member of a document's requ
   const s = app();
   await s.dir.setAnyone(ADMIN, "write");
   await s.dir.config.set(ADMIN, "usernames", "email");
+  await s.dir.config.set(ADMIN, "parent_fetch_frames", false);
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
   const ada: Caller = {
     kind: "person",
@@ -265,6 +267,7 @@ test("where anyone may come in, a document's pass names its person: an admin rem
   // The gate lets everyone through to a document's host there, and Erga's pass for the document is what opens it
   // (server/documents/pages-origin.ts). It lasts an hour, and each load of the frame makes a new one.
   const s = app();
+  await s.dir.config.set(ADMIN, "parent_fetch_frames", false);
   const b = browser((request) => s.fetch(request.url, request));
   expect((await b.go("http://localhost/auth/github?as=ada&next=/documents")).status).toBe(200);
   const html = await (await b.go("http://localhost/new")).text();

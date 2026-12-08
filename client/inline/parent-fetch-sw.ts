@@ -50,6 +50,7 @@ export default function parentFetchWorker(): void {
   const sw = self as unknown as SwScope;
   const ports = new Map<string, MessagePort>();
   const scopes = new Map<MessagePort, string>();
+  const fresh = new Map<string, MessagePort>();
   const pending = new Map<
     number,
     {
@@ -89,18 +90,13 @@ export default function parentFetchWorker(): void {
     return e;
   };
   const clientScope = (c?: SwClient | null): string => (c?.url ? scopeOf(new URL(c.url).pathname) : "");
-  const docPort = (s: string): MessagePort | null => {
-    let hit: MessagePort | null = null;
-    if (s) for (const [p, k] of scopes) if (k == s) hit = p;
-    return hit;
-  };
   const portOf = (cid: string, scope: string, nav: boolean): MessagePort | null => {
     const p = cid ? ports.get(cid) : undefined;
     if (p) {
       const ps = scopes.get(p) ?? "";
       return !scope || !ps || ps == scope ? p : null;
     }
-    return nav ? docPort(scope) : null;
+    return nav && scope ? (fresh.get(scope) ?? null) : null;
   };
 
   function endStream(id: number, err?: string): void {
@@ -125,6 +121,8 @@ export default function parentFetchWorker(): void {
   }
 
   function dropPort(port: MessagePort, notify = true): void {
+    const s = scopes.get(port);
+    if (s && fresh.get(s) == port) fresh.delete(s);
     scopes.delete(port);
     for (const [cid, p] of ports) if (p == port) ports.delete(cid);
     if (notify) send(port, { type: `${PF}bye` });
@@ -144,7 +142,10 @@ export default function parentFetchWorker(): void {
       if (prev && prev != port) dropPort(prev);
       ports.set(cid, port);
     }
-    if (scope) scopes.set(port, scope);
+    if (scope) {
+      scopes.set(port, scope);
+      fresh.set(scope, port);
+    }
     port.onmessage = (ev: MessageEvent<PortReply>) => {
       const d = ev.data;
       if (!d) return;
@@ -254,7 +255,7 @@ export default function parentFetchWorker(): void {
     return new Promise((r, j) => {
       const a = setTimeout(() => {
         if (!pending.get(id)?.k) dropPort(port);
-      }, 1200);
+      }, 2500);
       const d = setTimeout(() => {
         if (!pending.delete(id)) return;
         clearTimeout(a);
@@ -288,9 +289,13 @@ export default function parentFetchWorker(): void {
 
   async function fetchLoader(): Promise<Response> {
     const cached = () => caches.match(LOADER, { cacheName: LOADER_CACHE }).catch(() => undefined);
-    if (!navigator.onLine) {
-      const hit = await cached();
-      if (hit) return hit;
+    const hit = await cached();
+    if (hit) {
+      if (navigator.onLine)
+        void fetch(LOADER)
+          .then(cacheLoader)
+          .catch(() => {});
+      return hit;
     }
     try {
       const r = await fetch(LOADER);
@@ -299,7 +304,7 @@ export default function parentFetchWorker(): void {
         return r;
       }
     } catch {}
-    return (await cached()) ?? plain(503);
+    return plain(503);
   }
 
   async function handleSameOrigin(e: SwEvent, url: URL): Promise<Response> {
@@ -314,7 +319,10 @@ export default function parentFetchWorker(): void {
         if (runtime) return fetch(e.request).catch(() => Response.error());
         return plain(503);
       }
-      if (nav && e.resultingClientId) ports.set(e.resultingClientId, port);
+      if (nav) {
+        if (scope && fresh.get(scope) == port) fresh.delete(scope);
+        if (e.resultingClientId) ports.set(e.resultingClientId, port);
+      }
       try {
         const reply = await askPort(port, e.request, url);
         if (reply.redirect) return Response.redirect(new URL(reply.redirect, e.request.url).href, 302);
@@ -370,11 +378,16 @@ export default function parentFetchWorker(): void {
     if (!/^https?:$/.test(u.protocol)) return;
     if (u.origin != location.origin) {
       if (req.mode == "navigate") return;
-      // Unwrap redirected non-opaque responses: Firefox hangs a SW FetchEvent that returns a redirected Response.
+      // Refuse credentialed cross-origin CORS fetches outright; send all other cross-origin requests with credentials: omit,
+      // unwrapping redirected non-opaque responses so Firefox SW FetchEvent does not hang on 302s.
       e.respondWith(
-        fetch(req, { credentials: "omit" }).then((r) =>
-          r.redirected && r.type != "opaque" ? new Response(r.body, { status: r.status, statusText: r.statusText, headers: r.headers }) : r
-        )
+        req.mode == "cors" && req.credentials == "include"
+          ? Response.error()
+          : fetch(req, { credentials: "omit" }).then((r) =>
+              r.redirected && r.type != "opaque"
+                ? new Response(r.body, { status: r.status, statusText: r.statusText, headers: r.headers })
+                : r
+            )
       );
       return;
     }

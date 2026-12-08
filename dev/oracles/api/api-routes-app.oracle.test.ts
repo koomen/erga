@@ -195,6 +195,7 @@ let cachedBoundaryServer: Promise<{
 function getBoundaryFixture() {
   return (cachedBoundaryServer ??= (async () => {
     const s = server();
+    await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
     const [ada, bob] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.signedIn("bob", "Bob", { create: true });

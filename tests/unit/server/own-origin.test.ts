@@ -7,6 +7,7 @@ import { person, ROOT, server } from "../../helpers/app.ts";
 
 test("the page's start and comment ops answer on the document's own origin only; the editor's files are there too", async () => {
   const s = server();
+  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   const p = await person(s);
   const id = await p.make();
   const address = (await p.tool<{ address: string }>("ls", { document: id })).result!.address;

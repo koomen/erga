@@ -235,7 +235,7 @@ export const SETTINGS = {
     label: "Parent-fetch document frames",
     description:
       "Load document frames via a service worker that fetches files through the viewer shell, with no pages-origin cookies or edit keys.",
-    default: false,
+    default: true,
     parse: boolean,
   }),
 };

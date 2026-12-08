@@ -101,42 +101,54 @@ journey("an owner shares a document with a reader", () => {
     expect([hers.status, hers.result?.access]).toEqual([200, undefined]);
   });
 
-  test("the viewer names the document's own origin at its public path, exchanging ?erga-pass= for a cookie; a forged pass or cookie opens nothing", async () => {
+  test("the viewer names the document's own origin at its public path with no pass; pages origin serves only the public loader and /d/<id>/files/* enforces auth", async () => {
     const viewer = await (await mine(doc.address)).text();
     const meta = (name: string) => new RegExp(`<meta name="${name}" content="([^"]+)">`).exec(viewer)?.[1] ?? "";
     const url = meta("erga-pages");
-    const pass = meta("erga-pass");
-    expect(url && pass, viewer.slice(0, 1500)).toBeTruthy();
+    expect(url, viewer.slice(0, 1500)).toBeTruthy();
+    expect(meta("erga-parent-fetch")).toBe("1");
+    expect(meta("erga-pass")).toBe("");
     const at = new URL(url),
       origin = new URL(root).origin;
     expect(at.hostname.startsWith(`${doc.id}-${owner}.`), url).toBe(true);
     expect(at.origin).not.toBe(origin);
     expect(at.pathname).toBe(`${doc.address}/`);
-    // The page, as a frame's first load: only this site may frame it; its HTML as written, the viewer's script first, and sets an HttpOnly cookie.
-    const frame = await framed(`${url}index.html?erga-pass=${encodeURIComponent(pass)}`);
+    // The pages origin serves only the credential-free public loader for navigations (zero cookies, zero document HTML) and 403 for direct files.
+    const frame = await framed(`${url}index.html`);
     expect(frame.status).toBe(200);
-    expect(frame.headers.get("content-security-policy") ?? "").toContain(`frame-ancestors ${origin}`);
-    expect(frame.headers.get("cache-control")).toBe("private, no-store");
-    const cookie = frame.headers.getSetCookie()[0]?.split(";")[0] ?? "";
-    expect(cookie.startsWith("__Host-erga-pass=")).toBe(true);
-    const html = await frame.text();
+    expect(frame.headers.get("content-security-policy") ?? "").toMatch(new RegExp(`frame-ancestors [^;]*${origin}`));
+    expect(frame.headers.get("cache-control")).toBe("public, no-cache");
+    expect(frame.headers.getSetCookie()).toEqual([]);
+    const loaderHtml = await frame.text();
+    expect(loaderHtml).toContain("erga-pf-boot");
+    expect(loaderHtml).not.toContain("erga-hello");
+    expect((await pagesFetch(`${url}index.html`)).status).toBe(403);
+    expect((await pagesFetch(`${at.origin}/documents`)).status).toBe(403);
+    // The shell fetches document pages & raw files from /d/<id>/files/* with first-party session + X-Erga-Parent-Fetch: 1.
+    const pfPage = await mine(`/d/${doc.id}/files/index.html`, {
+      headers: { "X-Erga-Parent-Fetch": "1", "X-Erga-Page": "1", "Sec-Fetch-Site": "same-origin" },
+    });
+    expect(pfPage.status).toBe(200);
+    expect(pfPage.headers.get("content-security-policy")).toMatch(/^sandbox\b/);
+    expect(pfPage.headers.get("x-erga-frame-csp")).toBe(`frame-ancestors ${origin}`);
+    const html = await pfPage.text();
     expect(html.replace(/<script[^]*?<\/script>/g, "")).not.toContain("data-erga-text");
     expect(html.indexOf("erga-hello")).toBeGreaterThan(0);
-    // The file itself, as a same-origin page fetch with the frame cookie: as it is (and Cache-Control: private, no-cache).
-    const raw = await pagesFetch(`${url}index.html`, { Cookie: cookie, "Sec-Fetch-Site": "same-origin" });
+    const raw = await mine(`/d/${doc.id}/files/index.html`, {
+      headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin" },
+    });
     expect([raw.status, raw.headers.get("cache-control")]).toEqual([200, "private, no-cache"]);
     expect(await raw.text()).toBe(await (await mine(`/d/${doc.id}/doc/index.html`)).text());
-    // Without the cookie, or with a forged pass/cookie, or at another document's origin: 403; none of this site's pages are there.
-    expect((await pagesFetch(`${url}index.html`)).status).toBe(403);
-    const forgedPass = pass.replace(/\.[^.]+$/, ".forged");
-    expect((await framed(`${url}index.html?erga-pass=${encodeURIComponent(forgedPass)}`)).status).toBe(403);
+    // Missing header, unshared user, or signed-out caller gets 403/401.
+    expect((await mine(`/d/${doc.id}/files/index.html`)).status).toBe(403);
+    expect((await fetch(`${root}/d/${doc.id}/files/index.html?user=${bo}`, { headers: { "X-Erga-Parent-Fetch": "1" } })).status).toBe(403);
     expect(
-      (await pagesFetch(`${url}index.html`, { Cookie: `${cookie.replace(/\.[^.]+$/, ".forged")}`, "Sec-Fetch-Site": "same-origin" })).status
-    ).toBe(403);
-    expect(
-      (await framed(`${at.origin.replace(doc.id, "aaaaaaaa")}${at.pathname}index.html?erga-pass=${encodeURIComponent(pass)}`)).status
-    ).toBe(403);
-    expect((await pagesFetch(`${at.origin}/documents`)).status).toBe(404);
+      (
+        await fetch(`${root}/d/${doc.id}/files/index.html`, {
+          headers: { "X-Erga-Parent-Fetch": "1", Cookie: `erga_signed_out_${new URL(root).port}=1` },
+        })
+      ).status
+    ).toBe(401);
   });
 
   test("in the room, a viewer sees every edit and theirs reach nobody, nor storage; made an editor, their edits land", async () => {

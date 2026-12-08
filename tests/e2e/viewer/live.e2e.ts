@@ -10,7 +10,6 @@ import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
 import { newToken } from "../helpers/new-token";
 import { clickInPage, pointerOnPage } from "../helpers/press";
-import { framed, pagesFetch } from "../helpers/pages-fetch";
 import { idOf, runTool, textOf } from "../helpers/tools";
 import { moved, painted, still, views, watch, type Spot } from "./frames";
 import { docFrame, inDoc, openViewer, signIn, viewing } from "./viewer";
@@ -64,9 +63,15 @@ journey("a reader's open page shows an agent's change", () => {
   }) => {
     page = tab.page;
     tab.strict = true;
-    const cssStatuses: number[] = [];
-    page.on("response", (r) => {
-      if (new URL(r.url()).pathname.endsWith("/style.css")) cssStatuses.push(r.status());
+    const cssReqs: { status: number; etag: string; inm: string }[] = [];
+    page.context().on("response", async (r) => {
+      if (!r.fromServiceWorker() && !r.request().headers()["x-erga-keep"] && new URL(r.url()).pathname.endsWith("/style.css")) {
+        const ah = (await r
+          .request()
+          .allHeaders()
+          .catch(() => ({}))) as Record<string, string>;
+        cssReqs.push({ status: r.status(), etag: r.headers()["etag"] ?? "", inm: ah["if-none-match"] ?? "" });
+      }
     });
     const made = await runTool(s.root, "create_document", {
       title: "Live read",
@@ -87,13 +92,21 @@ journey("a reader's open page shows an agent's change", () => {
     // The files are at the document's clean public path, validated with ETag/304 on repeat visits.
     const first = (await seen())!;
     expect(first.colour).toBe("rgb(200, 0, 0)");
-    expect(cssStatuses.at(-1)).toBe(200);
+    await expect.poll(() => cssReqs.length).toBeGreaterThan(0);
+    const firstCss = cssReqs.at(-1)!;
+    expect(firstCss.status).toBe(200);
+    expect(firstCss.etag).toBeTruthy();
     expect(first.at).toBe(`${path}/index.html`);
-    // Away, and back: the stylesheet revalidates via ETag (304 Not Modified).
+    // Away, and back: the stylesheet revalidates via ETag (browser sends If-None-Match; server returns 304 Not Modified).
+    const before = cssReqs.length;
     await page.goto("about:blank");
     await page.goto(`${s.root}${path}?user=${reader}`);
     const second = (await seen())!;
-    expect([cssStatuses.at(-1), second.colour, second.at]).toEqual([304, "rgb(200, 0, 0)", first.at]);
+    await expect.poll(() => cssReqs.length).toBeGreaterThan(before);
+    const reval = await fetch(`${s.root}/d/${id}/files/style.css?user=${reader}`, {
+      headers: { "X-Erga-Parent-Fetch": "1", "If-None-Match": firstCss.etag },
+    });
+    expect([cssReqs.at(-1)!.inm, reval.status, second.colour, second.at]).toEqual([firstCss.etag, 304, "rgb(200, 0, 0)", first.at]);
   });
 
   // The reader saw the first page again after a change to the page that a link had opened.
@@ -137,14 +150,14 @@ journey("a reader's open page shows an agent's change", () => {
     // No version is cut yet: a viewer has the edit in the page, in its file, and in a copy of the document.
     expect(((await runTool(s.root, "versions", { document: id })).result as { pending: boolean }).pending).toBe(true);
     const as = { Cookie: cookie };
-    const viewer = await (await fetch(`${s.root}${path}/second`, { headers: as })).text();
-    const meta = (name: string) => new RegExp(`<meta name="${name}" content="([^"]*)"`).exec(viewer)?.[1].replace(/&amp;/g, "&") ?? "";
-    const src = meta("erga-pages") + meta("erga-page");
-    const pass = meta("erga-pass");
-    const bootRes = await framed(`${src}?erga-pass=${encodeURIComponent(pass)}`);
-    const passCookie = bootRes.headers.getSetCookie()[0]?.split(";")[0] ?? "";
-    expect(await bootRes.text()).toContain(WRITTEN);
-    expect(await (await pagesFetch(src, { Cookie: passCookie, "Sec-Fetch-Site": "same-origin" })).text()).toContain(WRITTEN);
+    const pfPageRes = await fetch(`${s.root}/d/${id}/files/second.html`, {
+      headers: { ...as, "X-Erga-Parent-Fetch": "1", "X-Erga-Page": "1", "Sec-Fetch-Site": "same-origin" },
+    });
+    expect(await pfPageRes.text()).toContain(WRITTEN);
+    const pfRawRes = await fetch(`${s.root}/d/${id}/files/second.html`, {
+      headers: { ...as, "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin" },
+    });
+    expect(await pfRawRes.text()).toContain(WRITTEN);
     const copy = (await fetch(`${s.root}/new?from=${id}`, { headers: as, redirect: "manual" })).headers
       .get("location")!
       .replace(/[?&]edit$/, "");
@@ -436,7 +449,7 @@ journey("a document's page loads one time, for a reader and in the editor", () =
     // (Routed: nothing comes from the cache, so each run of the page asks again. Not Erga's service worker's requests.)
     await page.context().route("**/*", (r) => r.continue());
     page.context().on("request", (r) => {
-      if (r.serviceWorker() || r.headers()["x-erga-keep"]) return;
+      if (r.serviceWorker() || r.headers()["x-erga-keep"] || r.headers()["x-erga-parent-fetch"]) return;
       const f = FILES.find((n) => new URL(r.url()).pathname.endsWith(`/${n}`));
       if (f) asked.set(f, (asked.get(f) ?? 0) + 1);
     });

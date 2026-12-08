@@ -126,8 +126,10 @@ export async function gated(platform: Platform, request: Request, erga: (request
       const url = new URL(r.url);
       const cfg = await gateConfig(platform, url);
       // In parent-fetch mode, content hosts serve only the public loader, Erga's SW, and public static assets (no
-      // document content or credentials), so members-only SSO needs no cross-site gate hand-off there.
-      if (sso && url.host.toLowerCase().endsWith(`.${cfg.content}`)) {
+      // document content or credentials), so members-only SSO needs no cross-site gate hand-off there. Keep accept.*
+      // under the gate so any direct visit to accept.<content>/_edge/sign-out still redirects cleanly to /auth/signed-out.
+      const host = url.host.toLowerCase();
+      if (sso && host.endsWith(`.${cfg.content}`) && host != `accept.${cfg.content}`) {
         const pf = await platform.directory.config.get("parent_fetch_frames").catch(() => false);
         if (pf === true) return { ...cfg, open: true };
       }

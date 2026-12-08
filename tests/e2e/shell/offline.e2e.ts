@@ -6,7 +6,6 @@ import { join } from "node:path";
 import type { Page } from "playwright-core";
 import { DISK_MS, F, openEditor, type Editor } from "../helpers/editor";
 import { expect, goto, journey, servers, test, until, type Tab } from "../helpers/fixtures";
-import { hold } from "../helpers/hold";
 import { markCard, markOf, marksSeen, marksShown, markThere, watchMark } from "../helpers/save-mark";
 import { idOf, runTool } from "../helpers/tools";
 import { GRACE_MS } from "../../../shared/browser/unsaved";
@@ -25,7 +24,7 @@ const KEY_MS = 50;
 
 /** What an origin keeps for offline, as a frame of it sees it: the worker's copy, the replicas, Erga's worker. */
 const KEPT = `(async () => ({
-  copy: (await caches.keys()).includes("erga-offline-v1"),
+  copy: (await caches.keys()).some((k) => k == "erga-offline-v1" || k == "erga-pf-loader-v1"),
   replicas: (await indexedDB.databases()).some((d) => d.name == "erga-replicas"),
   worker: (await navigator.serviceWorker.getRegistrations()).some((r) => (r.active ?? r.waiting ?? r.installing)?.scriptURL.endsWith("/erga-sw.js")),
 }))()`;
@@ -130,10 +129,11 @@ journey("offline, and back; then sign-out", () => {
     writeFileSync(file, `self.addEventListener("fetch", (e) => e.respondWith(new Response("owned")));`);
     origin = await ed.frame<string>(`location.origin`);
     await until(() => ed.frame<boolean>(`fetch("erga-sw.js", { cache: "no-store" }).then((r) => r.ok)`), 10_000, "the document's own file");
-    // At the origin's root: Erga's script, never the document's file.
+    // At the origin's root: Erga's parent-fetch worker on pages origin, offline worker on app origin, never the document's file.
     const root = await ed.frame<string>(`fetch("/erga-sw.js", { cache: "no-store" }).then((r) => r.text())`);
-    expect(root).toContain("erga-offline-v1");
+    expect(root).toContain("erga-pf-loader-v1");
     expect(root).not.toContain("owned");
+    expect(await ed.eval<string>(`fetch("/erga-sw.js", { cache: "no-store" }).then((r) => r.text())`)).toContain("erga-offline-v1");
     // The document's file is only a file, at its own address; as a worker it's refused, and so is any other.
     expect(await ed.frame<string>(`fetch("erga-sw.js", { cache: "no-store" }).then((r) => r.text())`)).toContain("owned");
     expect(
@@ -244,44 +244,41 @@ journey("offline, and back; then sign-out", () => {
     tab.strict = true;
   });
 
-  // Before, the page stayed blank: its frame had one line, "This link has expired", behind the bars (erga.dev, 14 November).
-  test("the copy's page has a pass that the server refuses: with no answer from the server the page says so; Try again loads a new page", async ({
+  // When the app origin's offline copy lacks the document file and the server is unreachable, Erga shows its own
+  // recovery note (never a blank frame); clicking Try again once the server answers loads the document.
+  test("an uncached document page when the server is unreachable: the page says so; Try again loads it once the server answers", async ({
     tab,
   }) => {
     const page = tab.page;
     const at = new URL(ed.address);
-    // The copy's pass and cookie, as after a week or after a key rotation: the pages origin refuses both.
-    await ed.eval(`(async () => {
-      const c = await caches.open("erga-offline-v1"), k = location.href.replace(/[?#].*$/, "") + "?edit=&erga-page=", r = await c.match(k), t = await r.text();
-      const pass = /<meta name="erga-pass" content="([^"]+)"/.exec(t)[1];
-      await c.put(k, new Response(t.split(pass).join(pass.slice(0, -6) + "AAAAAA"), { status: 200, headers: r.headers }));
-    })()`);
-    await page.context().clearCookies({ name: "__Host-erga-pass" });
-    // The app's worker answers from its copy, as when it thinks the browser is offline (after a sleep).
+    const id = await idOf(ed.address);
+    // Evict the cached document HTML from app-origin OFFLINE_CACHE while keeping the cached shell.
+    await ed.eval(
+      `(async () => {
+        const c = await caches.open("erga-offline-v1");
+        for (const k of await c.keys()) if (k.url.includes("/d/${id}/files/index.html")) await c.delete(k);
+      })()`
+    );
+    // The app's worker answers the shell from its copy, as when offline, while /d/<id>/files/index.html cannot reach the server.
     const worker = page
       .context()
       .serviceWorkers()
       .find((w) => w.url() == `${at.origin}/erga-sw.js`)!;
     await worker.evaluate(() => Object.defineProperty(navigator, "onLine", { get: () => false, configurable: true }));
-    // The server does not answer the viewer, which asks for a new page.
-    const asks = await hold(
-      page,
-      { url: new RegExp(`^${at.origin}${at.pathname}(\\?|$)`), header: ["x-erga-check", "page"] },
-      { each: "fail", loads: true }
-    );
+    let failFiles = true;
+    await page.context().route(new RegExp(`/d/${id}/files/index\\.html`), (r) => (failFiles ? r.abort("failed") : r.continue()));
     await goto(page, `${ed.address}?edit`);
-    const note = () => page.evaluate(() => document.querySelector(".erga-refused")?.textContent ?? null);
-    await soon(note, 10_000).toBe("This page is an old copy, and Erga could not get a new one from the server.Try again");
-    expect(await asks.seen(), "it asked one time").toBe(1);
+    const note = () => page.evaluate(() => document.querySelector(".erga-frame-failed")?.textContent ?? null);
+    await soon(note, 10_000).toBe("Erga couldn\u2019t load this page. Check your connection and try again.Try again");
     // The server answers again.
-    await asks.end();
-    await page.click(".erga-refused button");
+    failFiles = false;
+    await worker.evaluate(() => delete (navigator as { onLine?: boolean }).onLine);
+    await page.click(".erga-frame-failed button");
     await ed.loaded();
     expect(await ed.textOf("h1")).toBe("Field guide, second edition");
     expect(await note()).toBeNull();
-    await worker.evaluate(() => delete (navigator as { onLine?: boolean }).onLine);
-    // (The refused frame, and the request that the step failed, as the browser logs them: on purpose.)
-    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 403 \(Forbidden\)|net::ERR_FAILED/.test(e)));
+    // (The failed file fetches while unreachable, as the browser logs them: on purpose.)
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 502|net::ERR_FAILED/.test(e)));
   });
 
   // Before, the tab that stayed open kept its copy and its replica again as soon as it typed.
@@ -349,19 +346,25 @@ journey("offline, and back; then sign-out", () => {
     await other.type("!");
     await soon(() => other.frame(KEPT)).toEqual(ALL);
     await soon(() => other.eval(KEPT)).toEqual(APP);
+    const otherId = await idOf(other.address);
     const here = await other.frame<{ origin: string; urls: string[]; rooms: string[] }>(`(async () => {
-      const c = await caches.open("erga-offline-v1");
+      const c = await caches.open("erga-pf-loader-v1");
       const urls = (await c.keys()).map((r) => r.url);
       const db = await new Promise((r) => { const o = indexedDB.open("erga-replicas"); o.onsuccess = () => r(o.result); });
       const rooms = await new Promise((r) => { const q = db.transaction("rooms").objectStore("rooms").getAllKeys(); q.onsuccess = () => r(q.result); });
       return { origin: location.origin, urls, rooms };
     })()`);
+    const appUrls = await other.eval<string[]>(`caches.open("erga-offline-v1").then((c) => c.keys()).then((ks) => ks.map((r) => r.url))`);
     expect(here.origin).not.toBe(origin);
-    expect(here.urls.filter((u) => u.startsWith(here.origin)).length, "its own page is in its copy").toBeGreaterThan(0);
+    expect(here.urls.filter((u) => u.startsWith(here.origin)).length, "its own loader is in its copy").toBeGreaterThan(0);
     expect(
       here.urls.filter((u) => u.startsWith(origin)),
       "nothing of the first document's"
     ).toEqual([]);
+    expect(
+      appUrls.some((u) => u.includes(`/d/${otherId}/files/index.html`)),
+      "its page is in the app copy"
+    ).toBe(true);
     expect(here.rooms.length, "one document's replica").toBe(1);
   });
 
@@ -370,11 +373,14 @@ journey("offline, and back; then sign-out", () => {
     await soon(() => other.eval<string | null>(`document.querySelector(".erga-live-note")?.textContent ?? null`), 10_000).toBe(
       "This document was deleted."
     );
-    // The shell's connection has ended (shared/socket-phase.ts: it never comes back by itself), and every room socket of the page is closed.
+    // The shell's connection has ended (shared/socket-phase.ts: it never comes back by itself), and the frame opens no room socket.
     await soon(() => other.eval<string>(`ergaPage.socket.status`)).toBe("gone");
     await soon(() =>
-      other.frame<number[]>(`(window.__sockets ?? []).filter((w) => w.url.includes("/api/room")).map((w) => w.readyState)`)
+      other.eval<number[]>(`(window.__sockets ?? []).filter((w) => w.url.includes("/api/room")).map((w) => w.readyState)`)
     ).toEqual([3]);
+    expect(
+      await other.frame<number[]>(`(window.__sockets ?? []).filter((w) => w.url.includes("/api/room")).map((w) => w.readyState)`)
+    ).toEqual([]);
     // What the page still asks of the deleted document, the server refuses (404), at any time from now, and the browser
     // logs it. The last step looks at the tab's errors itself, and fails for any other one.
     tab.strict = false;

@@ -205,7 +205,7 @@ for (const content of SITES)
       fetch("/d/${id}/api/doc", { headers: { "x-erga-caller": "${calling(ADA)["x-erga-caller"]}", Authorization: "Bearer x" } }).then((r) => r.status),
     ])`
     );
-    expect(tried).toEqual(["refused", "opaque", 404]);
+    expect(tried).toEqual(["refused", "opaque", 403]);
     // (The viewer's own page asks for the same address, and that one is Ada's.)
     expect(await evaluate(`fetch("/d/${id}/api/doc").then((r) => r.status)`, true)).toBe(200);
     const doc = asked.filter((a) => a.at.endsWith("/api/doc"));

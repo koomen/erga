@@ -37,6 +37,7 @@ async function front() {
   const s = app();
   const admin = { login: "tester", admin: true };
   await s.dir.setAnyone(admin, "write");
+  await s.dir.config.set(admin, "parent_fetch_frames", false);
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
   const ask = (path: string, caller: Caller, init: RequestInit = {}) =>
     s.fetch(ORIGIN + path, {
@@ -366,6 +367,7 @@ test("documents on another site behind the gate: a document's page asks for no s
   expect(await framed("https://localhost", gated, ADA)).toBe("true");
   // A server with the gate inside it has no member cookie to need: the worker is there, on another site too.
   const inside = app();
+  await inside.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   const dev: Caller = { kind: "none" };
   expect(await framed("http://127.0.0.1", (url, init) => inside.fetch(url, init), dev)).toBe("true");
 });

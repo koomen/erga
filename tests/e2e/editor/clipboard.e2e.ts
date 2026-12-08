@@ -196,7 +196,9 @@ const readerFrame = (page: Page) =>
           const u = new URL(f.url());
           return u.origin != shell && !u.pathname.startsWith("/_erga/") && u.pathname != "/erga-clear";
         }) ?? null;
-      return f && (await f.evaluate("!!window.__ergaReader?.config.address").catch(() => false)) ? f : null;
+      return f && (await f.evaluate("document.readyState == 'complete' && !!window.__ergaReader?.config.address").catch(() => false))
+        ? f
+        : null;
     },
     10_000,
     "the page in the viewer, with the document's address"

@@ -87,6 +87,7 @@ test("a server that doesn't know its app's host sends no tab on; local developme
 
 test("the whole app: a tab on a document's pages origin lands on the document; its frame, files and fetches work via cookie", async () => {
   const s = server();
+  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   const p = await person(s);
   const id = await p.make();
   expect((await p.get(`/d/${id}/api/stored/style.css`, { method: "PUT", body: "body{}" })).status).toBe(200);

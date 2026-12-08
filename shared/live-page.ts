@@ -202,14 +202,13 @@ export interface NetworkEntry {
 export function fromTiming(t: TimingLike, origin: number, docBase: string, frame: string): NetworkEntry {
   const erga = t.serverTiming?.find((s) => s.name == "file");
   const ours = t.name.startsWith(docBase);
-  const via =
-    t.workerStart && t.workerStart > 0
+  const via = ours
+    ? "erga"
+    : t.workerStart && t.workerStart > 0
       ? "service worker"
-      : ours
-        ? "erga"
-        : t.deliveryType == "cache" || (t.transferSize === 0 && (t.decodedBodySize ?? 0) > 0)
-          ? "cache"
-          : "network";
+      : t.deliveryType == "cache" || (t.transferSize === 0 && (t.decodedBodySize ?? 0) > 0)
+        ? "cache"
+        : "network";
   const e: NetworkEntry = { url: t.name, at: Math.round(origin + t.startTime), duration: Math.round(t.duration), via, frame };
   if (t.initiatorType) e.initiator = t.initiatorType;
   if (t.responseStatus) e.status = t.responseStatus;

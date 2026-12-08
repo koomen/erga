@@ -206,7 +206,8 @@ journey("a restart, a kill, and a kill that loses the history", () => {
       "the files have all the edits"
     );
     epoch = cy.epoch;
-    // Ada's page: its socket goes silent. Nothing that it sends arrives, and nothing says so.
+    // Ada's page: its socket (owned by the shell under parent-fetch) goes silent. Nothing that it sends arrives, and nothing says so.
+    await a.eval(`(WebSocket.prototype.send = function () {}, true)`);
     await a.frame(`(WebSocket.prototype.send = function () {}, true)`);
     await a.type(" unsent");
     await s.halt("SIGKILL");

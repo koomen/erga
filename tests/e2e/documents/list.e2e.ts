@@ -374,6 +374,16 @@ journey("a person's documents", () => {
     await page.keyboard.press("Escape");
     await expect.poll(() => pane(page)).toBeNull();
     // From inside the page: its own frame passes the key on.
+    await until(
+      async () => {
+        for (const f of page.frames())
+          if (f != page.mainFrame() && (await f.evaluate("document.readyState == 'complete' && !!window.__ergaReader").catch(() => false)))
+            return true;
+        return false;
+      },
+      10_000,
+      "the page's frame is ready for keys"
+    );
     await page.mouse.click(650, 500);
     await page.keyboard.press("ControlOrMeta+k");
     await expect.poll(async () => (await pane(page))?.groups).toContain("Pages");

@@ -86,6 +86,7 @@ test("a request that isn't the person's own sign-out ends nothing", async () => 
 
 test("documents on another site: the sign-out page loads the gate's sign-out there, which ends that site's cookie", async () => {
   const { s } = server();
+  await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
   // (The app at 127.0.0.1, and the documents under localhost: two sites.)
   const page = await s.fetch("http://127.0.0.1/auth/logout", { method: "POST", headers: { Origin: "http://127.0.0.1" } });
   expect(await page.text()).toContain('"gate":"http://accept.localhost/_edge/sign-out"');

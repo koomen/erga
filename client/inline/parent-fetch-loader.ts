@@ -16,26 +16,18 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
   };
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text: string) =>
     Object.assign(document.createElement(tag), { textContent: text });
-  const show = (title: string, body: string, link?: { href: string; label: string }) => {
+  const show = (title: string, body: string) => {
     const main = document.getElementById("pf") || document.body;
     main.textContent = "";
     main.append(el("h1", title), el("p", body));
-    if (link) main.append(Object.assign(el("a", link.label), { href: link.href }));
     if (framed) post("erga-pf-error");
   };
   const fail = (body: string) => show("This browser can't open documents", body);
 
   /** Safe back-link to this document on the Erga app origin, stripping erga-* query marks. */
   const appLink = () => {
-    let origin = appOrigin;
-    if (!fixed && !origin) {
-      let ref = "";
-      try {
-        const r = document.referrer ? new URL(document.referrer) : null;
-        if (r && (r.hostname == "localhost" || r.hostname == "127.0.0.1") && r.port == location.port) ref = r.origin;
-      } catch {}
-      origin = ref || `${location.protocol}//${location.hostname == "localhost" ? "127.0.0.1" : "localhost"}${localPort}`;
-    }
+    const origin =
+      fixed || appOrigin ? appOrigin : `${location.protocol}//${location.hostname == "localhost" ? "127.0.0.1" : "localhost"}${localPort}`;
     const rawPath = location.pathname;
     const path = rawPath.startsWith("/") && !rawPath.startsWith("//") && rawPath != "/erga-loader" ? rawPath : "/";
     const q = new URLSearchParams(location.search);
@@ -45,7 +37,7 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
   };
 
   if (!framed) {
-    show("Open this document in Erga", "Documents open inside Erga's viewer.", { href: appLink(), label: "Open in Erga" });
+    location.replace(appLink());
     return;
   }
 

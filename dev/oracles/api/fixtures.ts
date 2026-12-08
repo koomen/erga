@@ -174,6 +174,7 @@ let cachedRouteFixture: Promise<{
 export function getRouteFixture() {
   return (cachedRouteFixture ??= (async () => {
     const { s, docA } = await setupBaseReal();
+    await s.dir.config.set({ login: "tester", admin: true }, "parent_fetch_frames", false);
     await s.dir.share({ login: "ada", admin: true }, docA.id, "bob", "viewer");
     const pageOrig = pagesOrigin(docA.owner, docA.id, new URL(ROOT), s.platform);
     const adaKey = (await editKey(s.platform.secret, docA.owner, docA.id, { login: "ada", name: "Ada" })).key;

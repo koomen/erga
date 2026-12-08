@@ -41,6 +41,7 @@ async function serverWith(sso: ReturnType<typeof ssoOf>) {
   // Everybody whom the organization's sign-in lets through may make an account, named from their address.
   await s.dir.setAnyone(admin, "write");
   await s.dir.config.set(admin, "usernames", "email");
+  await s.dir.config.set(admin, "parent_fetch_frames", false);
   return s;
 }
 

@@ -74,6 +74,7 @@ const realTarget: OracleTarget<History> = {
   async drive(plan, observe) {
     const stack = buildFullStack();
     try {
+      await stack.dir.config.set({ login: "ada", admin: true }, "parent_fetch_frames", false);
       // Seed real SSO accounts in Directory (ada = bootstrap admin, bob = write member).
       await stack.dir.users.signedIn("ada", "Ada Lovelace", { create: true });
       await stack.dir.identities.link("ada", {

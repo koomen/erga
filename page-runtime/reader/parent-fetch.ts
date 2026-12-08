@@ -22,7 +22,6 @@ export function watchParentFetchPort(tell: (m: unknown) => void): void {
     ask();
   });
   sw.startMessages?.();
-  if (sw.controller) ask();
 }
 
 export function handPortToWorker(port: MessagePort): void {

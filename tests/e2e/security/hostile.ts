@@ -212,15 +212,14 @@ export async function attack(page: Page, s: Server, click: () => Promise<void>, 
   // The script could not send the tab elsewhere.
   expect(String(loot.topNav)).toMatch(/^blocked/);
   expect(loot.openTop, "window.open to _top").not.toBe("[object Window]");
-  // No service worker of the page's on the pages origin: for an editor, only Erga's own (client/inline/offline-sw.ts),
-  // for a reader none.
+  // No service worker of the page's on the pages origin: only Erga's own (/erga-sw.js).
   expect(String(loot.worker)).toMatch(/^refused/);
   const workers = await frame.evaluate(() =>
     navigator.serviceWorker
       .getRegistrations()
       .then((rs) => rs.map((r) => new URL((r.active ?? r.installing ?? r.waiting)!.scriptURL).pathname))
   );
-  expect(workers).toEqual(editing ? ["/erga-sw.js"] : []);
+  expect(workers).toEqual(["/erga-sw.js"]);
   // The shell has handled every forged message once the tab's address has the page's last word, its hash. Then one
   // request of the tab's own to the server: a navigation that a message started would have gone before it.
   await until(
