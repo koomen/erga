@@ -4,6 +4,8 @@
 // Runs directly against real gate/, server/identity/, server/documents/, deploy/own/plan.ts,
 // deploy/hosts/aws/, and dev/demos/auth-space.spec.ts with zero module mocks.
 
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { Schema } from "effect";
 import {
   ACCESS_OPEN,
@@ -33,6 +35,9 @@ import { editKey, readEditKey } from "../../../server/documents/edit-key.ts";
 import { isSameSite, workerFor } from "../../../server/documents/pages-origin.ts";
 import { isKeyedOp } from "../../../server/documents/routes.ts";
 import { acceptOrigin, gateConfig } from "../../../server/identity/caller.ts";
+import { Grants, NOT_FOR_AGENTS, SCOPES } from "../../../server/identity/grants.ts";
+import type { Directory } from "../../../server/directory/index.ts";
+import { byLine, VIA } from "../../../shared/attribution.ts";
 import type { Platform } from "../../../server/platform.ts";
 import AUTH_SPACE_SPEC from "../../demos/auth-space.spec.ts";
 import { expandMatrix } from "../../demos/demo-spec.ts";
@@ -247,6 +252,7 @@ const MatrixCaseSchema = Schema.Literals([
   "members-only-erga-oauth-via-anyone-none",
   "gate-cookies-and-access-open-inventory",
   "device-flow-bridge-and-edit-key-inventory",
+  "embedded-agent-turn-grant-primitives",
   "auth-space-spec-verifies-all-combos",
 ]);
 type MatrixCase = typeof MatrixCaseSchema.Type;
@@ -282,6 +288,7 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
       { name: "members-only-erga-oauth-via-anyone-none", history: "members-only-erga-oauth-via-anyone-none" },
       { name: "gate-cookies-and-access-open-inventory", history: "gate-cookies-and-access-open-inventory" },
       { name: "device-flow-bridge-and-edit-key-inventory", history: "device-flow-bridge-and-edit-key-inventory" },
+      { name: "embedded-agent-turn-grant-primitives", history: "embedded-agent-turn-grant-primitives" },
       { name: "auth-space-spec-verifies-all-combos", history: "auth-space-spec-verifies-all-combos" },
     ],
   },
@@ -296,6 +303,7 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
     "members-only-erga-oauth-via-anyone-none",
     "gate-cookies-and-access-open-inventory",
     "device-flow-bridge-and-edit-key-inventory",
+    "embedded-agent-turn-grant-primitives",
     "auth-space-spec-verifies-all-combos",
   ],
   determinism: true,
@@ -601,6 +609,44 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
                 wrongDoc === null &&
                 isKeyedOp(new URL("https://doc12345-ada.example-pages.com/api/tools/comments?doc=doc12345&key=x")) === true &&
                 isKeyedOp(new URL("https://doc12345-ada.example-pages.com/api/tools/comments?doc=doc12345")) === false
+            );
+            break;
+          }
+          case "embedded-agent-turn-grant-primitives": {
+            // Verifies existing primitives that support per-turn document-scoped agent delegation without a master key:
+            // document-scoped Grants.check, non-admin refusal, attribution byLine/VIA, and absence of fork agent-service.ts.
+            const stubDir = {
+              users: { isAdmin: async (login: string) => login === "admin" },
+              find: async (id: string) => (id === "doc-own" || id === "doc-other" ? { id } : null),
+              access: async (who: { login: string }, doc: { id: string }) => who.login === "ada" && doc.id === "doc-own",
+            } as unknown as Directory;
+            const grants = new Grants({} as never, stubDir);
+            const okDoc = await grants.check(
+              { login: "ada" },
+              { scope: "document", docId: "doc-own", expires: BASE_NOW_MS + 15 * 60_000 },
+              BASE_NOW_MS
+            );
+            const otherBlocked = await grants
+              .check({ login: "ada" }, { scope: "document", docId: "doc-other", expires: BASE_NOW_MS + 15 * 60_000 }, BASE_NOW_MS)
+              .then(() => false)
+              .catch(() => true);
+            const adminBlocked = await grants
+              .check({ login: "ada" }, { scope: "admin", expires: BASE_NOW_MS + 15 * 60_000 }, BASE_NOW_MS)
+              .then(() => false)
+              .catch(() => true);
+            const noForkFile = !existsSync(resolve(import.meta.dir, "../../../server/identity/agent-service.ts"));
+            observe(
+              "ok",
+              SCOPES.includes("document") &&
+                NOT_FOR_AGENTS.length > 0 &&
+                okDoc.scope === "document" &&
+                okDoc.docId === "doc-own" &&
+                okDoc.expires === BASE_NOW_MS + 15 * 60_000 &&
+                otherBlocked &&
+                adminBlocked &&
+                byLine("ada", "External Agent") === "ada, via External Agent" &&
+                byLine("ada", VIA.token("External Agent")) === "ada, via a shared agent (External Agent)" &&
+                noForkFile
             );
             break;
           }
