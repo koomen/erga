@@ -169,20 +169,37 @@ export async function attachSelf(r: AttachRun): Promise<void> {
           }, 60_000);
         };
         const first = await connect(1);
-        if (!first?.needsAuth)
+        const auth = `${home}/state/auth.json`;
+        if (first?.needsAuth) {
+          // OAuth / device mode: ada approves the bridge's device sign-in.
+          await r.page.goto(first.verificationUriComplete);
+          await r.page.click('button[name="answer"][value="approve"]');
+          const signed = await r.until(() => existsSync(auth) && readFileSync(auth, "utf8").includes(r.origin), 30_000);
+          const token = signed ? bridgeToken(r.origin, auth) : null;
+          tokenId = token && (await whoami(r.origin, token)).id;
+          if (tokenId) r.tokens.push(tokenId);
+          if (!tokenId) return { ok: false, note: "ada's approval gave the bridge no token" };
+        } else if (first?.error && /Device authorization failed \((401|404)\)/.test(first.error)) {
+          // Bridge mode (zero public device OAuth, e.g. AWS SSO default): ada mints a pasted token via /tokens/new.
+          const minted = await r.page.request.post(`${r.origin}/tokens/new`, {
+            headers: { Origin: r.origin },
+            data: { label: "Erga Bridge (live check)", scope: "documents" },
+          });
+          if (minted.status() == 403 || minted.status() == 404) return { ok: null, note: `pasted tokens unavailable (${minted.status()})` };
+          const token = minted.headers()["x-erga-token"] ?? "";
+          const body = (await minted.json().catch(() => ({}))) as { ok?: boolean; info?: { id?: string; expires?: number } };
+          if (!minted.ok() || !token || !body.info?.id)
+            return { ok: false, note: `POST /tokens/new gave ${minted.status()} without a token` };
+          tokenId = body.info.id;
+          r.tokens.push(tokenId);
+          const logged = bridge("login", r.origin, "--token", token);
+          if (!logged.ok) return { ok: false, note: `erga-bridge login --token failed: ${(logged.err || logged.out).slice(0, 200)}` };
+        } else {
           return {
             ok: false,
             note: `the first connect said ${JSON.stringify(first)?.slice(0, 200)}`,
           };
-        // ada approves the bridge's device sign-in.
-        await r.page.goto(first.verificationUriComplete);
-        await r.page.click('button[name="answer"][value="approve"]');
-        const auth = `${home}/state/auth.json`;
-        const signed = await r.until(() => existsSync(auth) && readFileSync(auth, "utf8").includes(r.origin), 30_000);
-        const token = signed ? bridgeToken(r.origin, auth) : null;
-        tokenId = token && (await whoami(r.origin, token)).id;
-        if (tokenId) r.tokens.push(tokenId);
-        if (!tokenId) return { ok: false, note: "ada's approval gave the bridge no token" };
+        }
         await r.until(() => idle(terminal, turns), 60_000);
         const second = await connect(2);
         if (!second?.ok || !second.id)

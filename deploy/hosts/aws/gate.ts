@@ -18,7 +18,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildFunction, buildLambda, partsFor } from "../../../gate/build.ts";
+import { buildFunction, buildLambda, buildPagesFunction, partsFor } from "../../../gate/build.ts";
 import { type AgentMode, type Config, SIGN_IN_DAYS } from "../../../gate/core.ts";
 import { gateParam } from "./deployer/aws";
 import { gateHash } from "../../release";
@@ -81,21 +81,22 @@ export async function gateCode(
 ): Promise<GateCode> {
   const config = gateSettings(d, oidc, days, agents);
   const parts = partsFor(config.agents);
-  const functions = Object.fromEntries(
-    await Promise.all(parts.map(async (part) => [part, await buildFunction(part, config)]))
-  ) as GateCode["functions"];
-  const lambda = inlineLambda(
-    await buildLambda({
+  const [functions, pages, lambda, oauthLambda] = await Promise.all([
+    Promise.all(parts.map(async (part) => [part, await buildFunction(part, config)] as const)).then(
+      (entries) => Object.fromEntries(entries) as GateCode["functions"]
+    ),
+    buildPagesFunction(config),
+    buildLambda({
       shell: d.app,
       region,
       idp: { [IDP]: { issuer: oidc.issuer, token: oidc.token, client: oidc.clientId, secret: idpSecretParam(stack) } },
       oauth: false,
-    }),
-    "callback"
-  );
-  const oauthLambda =
-    config.agents == "oauth" ? inlineLambda(await buildLambda({ shell: d.app, region, idp: {}, oauth: true }), "OAuth") : undefined;
-  return { functions, lambda, ...(oauthLambda ? { oauthLambda } : {}) };
+    }).then((b) => inlineLambda(b, "callback")),
+    config.agents == "oauth"
+      ? buildLambda({ shell: d.app, region, idp: {}, oauth: true }).then((b) => inlineLambda(b, "OAuth"))
+      : Promise.resolve(undefined),
+  ]);
+  return { functions, pages, lambda, ...(oauthLambda ? { oauthLambda } : {}) };
 }
 
 /**

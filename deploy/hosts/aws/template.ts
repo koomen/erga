@@ -22,6 +22,9 @@
 // parameters, with defaults, which the user may change in the file.
 
 import { EXCHANGE, FRONT, PATTERNS } from "../../../gate/core.ts";
+import { PRIVATE_AGENT_PORT, privateAgentResources, type PrivateAgentSpec } from "./template-private";
+
+export { PRIVATE_AGENT_PORT };
 
 /** The answers that shape an instance's stacks. */
 export interface AwsShape {
@@ -36,12 +39,12 @@ export interface AwsShape {
    * (com.amazonaws.global.cloudfront.origin-facing). `gate`: the gate in front, built for this instance; it needs
    * domains.
    */
-  edge: { kind: "cloudfront"; prefixList: string } | { kind: "gate"; prefixList: string; code: GateCode };
+  edge: { kind: "cloudfront"; prefixList: string; pagesFunction?: string } | { kind: "gate"; prefixList: string; code: GateCode };
   /**
    * Optional private agent path (AWS PrivateLink): internal NLB with regional ACM cert, VPC Endpoint Service allowing
    * configured consumer AWS accounts, and EC2 private agent listener on PRIVATE_AGENT_PORT. Only with edge.kind == "gate".
    */
-  privateAgent?: { host: string; zone: string; principals: readonly string[] };
+  privateAgent?: PrivateAgentSpec;
 }
 
 /** The organization's OIDC sign-in, as its issuer publishes it (/.well-known/openid-configuration), and Erga's client there. */
@@ -72,16 +75,18 @@ export const TEMPLATE_MAX = 51_200;
  */
 export interface GateCode {
   functions: { edge: string; request: string; response: string; agents?: string };
+  /** Inline CloudFront Function serving the documents' parent-fetch loader and /erga-sw.js with no S3 and no origin. */
+  pages: string;
   lambda: string;
   oauthLambda?: string;
 }
+/** RFC 2606 unroutable placeholder origin for the origin-less PagesDistribution (GatePages answers 100% of requests at the edge). */
+export const NO_ORIGIN = "no-origin.invalid";
 /** Which CloudFront Function parts are present in `code`. */
 export const gatePartsOf = (code: GateCode): GatePart[] => GATE_PARTS.filter((part) => code.functions[part] != null);
 
 /** The port celld answers on, on the machine. Only CloudFront reaches it. */
 export const CELLD_PORT = 8080;
-/** The port the private agent listener answers on, on the machine (8081 is celld's loopback internal API). Only the internal NLB reaches it. */
-export const PRIVATE_AGENT_PORT = 8082;
 /** Where the instance's secrets are in Parameter Store: /erga/<stack>/<NAME>. */
 export const paramPath = (stack: string) => `/erga/${stack}/`;
 /**
@@ -381,6 +386,55 @@ function distribution(s: AwsShape, which: "App" | "Pages", gate: boolean): Json 
   };
 }
 
+/**
+ * Origin-less documents' distribution (`PagesDistribution`): one inline CloudFront Function (`GatePages`) serves the
+ * public parent-fetch loader HTML and `/erga-sw.js` with zero cookies and returns 403 for direct files, with no S3
+ * bucket, no VPC origin, and no origin secret. CloudFront requires one origin entry structurally; `NO_ORIGIN` is never
+ * contacted because `GatePages` returns a generated response for every viewer request.
+ */
+function pagesDistribution(s: AwsShape): Json {
+  const alias = s.domains ? `*.${s.domains.pages}` : null;
+  return {
+    Type: "AWS::CloudFront::Distribution",
+    Properties: {
+      DistributionConfig: {
+        Comment: `${s.stack} pages`,
+        Enabled: true,
+        PriceClass: "PriceClass_100",
+        HttpVersion: "http2and3",
+        IPV6Enabled: true,
+        ...(alias
+          ? {
+              Aliases: [alias],
+              ViewerCertificate: {
+                AcmCertificateArn: ref("PagesCertificate"),
+                SslSupportMethod: "sni-only",
+                MinimumProtocolVersion: "TLSv1.2_2021",
+              },
+            }
+          : { ViewerCertificate: { CloudFrontDefaultCertificate: true } }),
+        Origins: [
+          {
+            Id: "none",
+            DomainName: NO_ORIGIN,
+            CustomOriginConfig: { OriginProtocolPolicy: "https-only", HTTPSPort: 443 },
+          },
+        ],
+        DefaultCacheBehavior: {
+          TargetOriginId: "none",
+          ViewerProtocolPolicy: "redirect-to-https",
+          AllowedMethods: ["GET", "HEAD", "OPTIONS"],
+          CachedMethods: ["GET", "HEAD"],
+          Compress: true,
+          CachePolicyId: NO_CACHE,
+          FunctionAssociations: [{ EventType: "viewer-request", FunctionARN: functionArn("GatePages") }],
+        },
+      },
+      Tags: [{ Key: "erga", Value: s.stack }],
+    },
+  };
+}
+
 /** The main stack's template. */
 export function stackTemplate(s: AwsShape): Json {
   if (s.privateAgent && s.edge.kind != "gate") throw new Error("The private agent listener requires the gate in front (--sign-in sso).");
@@ -623,6 +677,7 @@ interface Edge {
 function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
   if (gate && !s.domains) throw new Error("The gate in front needs domains: its functions hold the app's host.");
   const machineArn = sub("arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Machine}");
+  const pagesCode = s.edge.kind == "gate" ? s.edge.code.pages : s.edge.pagesFunction;
   const resources: Json = {
     Origin: {
       Type: "AWS::CloudFront::VpcOrigin",
@@ -679,8 +734,21 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
             },
           },
         }),
+    ...(pagesCode
+      ? {
+          GatePages: {
+            Type: "AWS::CloudFront::Function",
+            Properties: {
+              Name: `${s.stack}-pages`,
+              AutoPublish: true,
+              FunctionConfig: { Comment: "Erga: inline parent-fetch pages loader and service worker", Runtime: "cloudfront-js-2.0" },
+              FunctionCode: pagesCode,
+            },
+          },
+        }
+      : {}),
     AppDistribution: distribution(s, "App", gate),
-    PagesDistribution: distribution(s, "Pages", gate),
+    PagesDistribution: pagesCode ? pagesDistribution(s) : distribution(s, "Pages", gate),
   };
   if (s.domains) {
     for (const [name, zone, distro, record] of [
@@ -723,122 +791,6 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
       PagesHost: { Value: s.domains ? s.domains.pages : att("PagesDistribution", "DomainName") },
       // The secret of the gate's key: the machine reads it at each deploy.
       ...(gate ? { GateKey: { Value: ref("GateKey") } } : {}),
-    },
-  };
-}
-
-/**
- * Optional private agent path (AWS PrivateLink) in the main stack:
- *   - regional ACM certificate (DNS-validated in Route 53) for `priv.host`;
- *   - internal NLB (TLS :443 -> EC2 PRIVATE_AGENT_PORT), with its own security group so EC2 allows :8082 only from the NLB;
- *   - VPC Endpoint Service (AcceptanceRequired: true, PrivateDnsName: priv.host) + allowed consumer AWS account principals;
- *   - PrivateAgentKey secret (Secrets Manager) proving the local EC2 private listener to Erga (x-erga-private).
- */
-function privateAgentResources(
-  stack: string,
-  priv: NonNullable<AwsShape["privateAgent"]>,
-  net: { subnet: unknown; vpc: unknown }
-): { resources: Json; outputs: Json } {
-  const resources: Json = {
-    PrivateAgentKey: {
-      Type: "AWS::SecretsManager::Secret",
-      Properties: {
-        Description: `Erga ${stack}: the key that the EC2 private agent listener proves itself to Erga with (PRIVATE_AGENT_KEY)`,
-        GenerateSecretString: { PasswordLength: 64, ExcludePunctuation: true },
-        Tags: [{ Key: "erga", Value: stack }],
-      },
-    },
-    PrivateCertificate: {
-      Type: "AWS::CertificateManager::Certificate",
-      Properties: {
-        DomainName: priv.host,
-        ValidationMethod: "DNS",
-        DomainValidationOptions: [{ DomainName: priv.host, HostedZoneId: priv.zone }],
-        Tags: [{ Key: "erga", Value: stack }],
-      },
-    },
-    PrivateNlbFirewall: {
-      Type: "AWS::EC2::SecurityGroup",
-      Properties: {
-        GroupDescription: `Erga ${stack}: internal NLB for private agent listener`,
-        VpcId: net.vpc,
-        SecurityGroupIngress: [
-          { IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "10.0.0.0/8", Description: "VPC private RFC1918" },
-          { IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "172.16.0.0/12", Description: "VPC private RFC1918" },
-          { IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "192.168.0.0/16", Description: "VPC private RFC1918" },
-        ],
-        Tags: tags(stack, "private-nlb"),
-      },
-    },
-    PrivateNlb: {
-      Type: "AWS::ElasticLoadBalancingV2::LoadBalancer",
-      Properties: {
-        Type: "network",
-        Scheme: "internal",
-        Subnets: [net.subnet],
-        SecurityGroups: [ref("PrivateNlbFirewall")],
-        // PrivateLink consumer VPCs may use any private CIDR; access is gated by PrivateEndpointService + AllowedPrincipals.
-        EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic: "off",
-        Tags: tags(stack, "private-nlb"),
-      },
-    },
-    PrivateTargetGroup: {
-      Type: "AWS::ElasticLoadBalancingV2::TargetGroup",
-      Properties: {
-        Protocol: "TCP",
-        Port: PRIVATE_AGENT_PORT,
-        TargetType: "instance",
-        VpcId: net.vpc,
-        HealthCheckProtocol: "TCP",
-        HealthCheckPort: "traffic-port",
-        // Trap: AWS NLB instance target groups default preserve_client_ip.enabled to true, which bypasses
-        // SourceSecurityGroupId: PrivateNlbFirewall on EC2 Firewall (and drops PrivateLink hairpin traffic)
-        // even while NLB health checks report healthy. Keep it false so all traffic arrives from PrivateNlbFirewall.
-        TargetGroupAttributes: [{ Key: "preserve_client_ip.enabled", Value: "false" }],
-        Targets: [{ Id: ref("Machine"), Port: PRIVATE_AGENT_PORT }],
-        Tags: tags(stack, "private-tg"),
-      },
-    },
-    PrivateListener: {
-      Type: "AWS::ElasticLoadBalancingV2::Listener",
-      Properties: {
-        LoadBalancerArn: ref("PrivateNlb"),
-        Protocol: "TLS",
-        Port: 443,
-        SslPolicy: "ELBSecurityPolicy-TLS13-1-2-Res-2021-06",
-        Certificates: [{ CertificateArn: ref("PrivateCertificate") }],
-        DefaultActions: [{ Type: "forward", TargetGroupArn: ref("PrivateTargetGroup") }],
-        Tags: tags(stack, "private-listener"),
-      },
-    },
-    PrivateEndpointService: {
-      Type: "AWS::EC2::VPCEndpointService",
-      Properties: {
-        NetworkLoadBalancerArns: [ref("PrivateNlb")],
-        AcceptanceRequired: true,
-        PrivateDnsName: priv.host,
-        Tags: tags(stack, "private-vpce"),
-      },
-    },
-    ...(priv.principals.length
-      ? {
-          PrivateEndpointPermissions: {
-            Type: "AWS::EC2::VPCEndpointServicePermissions",
-            Properties: {
-              ServiceId: ref("PrivateEndpointService"),
-              AllowedPrincipals: priv.principals.map((id) => sub(`arn:\${AWS::Partition}:iam::${id}:root`)),
-            },
-          },
-        }
-      : {}),
-  };
-  return {
-    resources,
-    outputs: {
-      PrivateHost: { Value: priv.host },
-      PrivateAgentKey: { Value: ref("PrivateAgentKey") },
-      PrivateEndpointService: { Value: sub("com.amazonaws.vpce.${AWS::Region}.${PrivateEndpointService}") },
-      PrivateEndpointServiceId: { Value: ref("PrivateEndpointService") },
     },
   };
 }

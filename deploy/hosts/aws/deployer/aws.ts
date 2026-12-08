@@ -12,6 +12,18 @@ import type { AwsTarget } from "../../../deployer/spec";
 /** Where the Worker finds the machine's Chrome (ERGA_CHROME): on the loopback only. */
 export const CHROME_DEVTOOLS = "127.0.0.1:9222";
 
+/** Locks parent_fetch_frames: true in SERVER_CONFIG when AWS serves documents from the origin-less inline pages function. */
+function withParentFetch(serverConfig: string | undefined): string {
+  let base: Record<string, unknown> = {};
+  if (serverConfig) {
+    try {
+      const parsed: unknown = JSON.parse(serverConfig);
+      if (parsed && typeof parsed == "object" && !Array.isArray(parsed)) base = parsed as Record<string, unknown>;
+    } catch {}
+  }
+  return JSON.stringify({ ...base, parent_fetch_frames: true });
+}
+
 /**
  * The Worker's plain settings on AWS: the instance's own, which release it is, its deploy facts (ERGA_DEPLOY: its AWS
  * names and its plain settings), and where its pages and its Chrome are.
@@ -20,6 +32,7 @@ export function awsVars(target: AwsTarget, settings: Record<string, string>, ver
   const { kind: _, ...aws } = target;
   return {
     ...settings,
+    ...(aws.pages.kind == "domain" ? { SERVER_CONFIG: withParentFetch(settings.SERVER_CONFIG) } : {}),
     ERGA_VERSION: version,
     ERGA_DEPLOY: JSON.stringify({ aws, vars: settings }),
     ...(aws.pages.kind == "domain" ? { PAGES_DOMAIN: aws.pages.domain } : { PAGES_HOST: aws.pages.host }),

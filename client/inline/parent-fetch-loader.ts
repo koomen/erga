@@ -2,7 +2,11 @@
 // the navigation (first load, shift-reload, offline cold reload from LOADER_CACHE, or opened directly in a top-level
 // tab). Identical bytes for every document and holds no document content or credentials.
 
+/** Set to true at build time by gate/build.ts (AWS always has a fixed https:// appOrigin, never localhost). */
+declare const __ERGA_FIXED_ORIGIN__: boolean | undefined;
+
 export default function parentFetchLoader(appOrigin: string, localPort: string): void {
+  const fixed = typeof __ERGA_FIXED_ORIGIN__ != "undefined" && __ERGA_FIXED_ORIGIN__;
   const target = appOrigin || "*";
   const framed = window.parent != window && window.parent == window.top;
   const post = (type: string) => {
@@ -24,7 +28,7 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
   /** Safe back-link to this document on the Erga app origin, stripping erga-* query marks. */
   const appLink = () => {
     let origin = appOrigin;
-    if (!origin) {
+    if (!fixed && !origin) {
       let ref = "";
       try {
         const r = document.referrer ? new URL(document.referrer) : null;
@@ -76,7 +80,7 @@ export default function parentFetchLoader(appOrigin: string, localPort: string):
   } catch {}
 
   const allowedParent = (origin: string): boolean => {
-    if (appOrigin) return origin == appOrigin;
+    if (fixed || appOrigin) return origin == appOrigin;
     try {
       const u = new URL(origin);
       return /^https?:$/.test(u.protocol) && (u.hostname == "localhost" || u.hostname == "127.0.0.1") && u.port == location.port;

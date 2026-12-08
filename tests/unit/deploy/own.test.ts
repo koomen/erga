@@ -647,8 +647,12 @@ async function awsSetups(...runs: string[][]): Promise<{ out: string[]; calls: s
     const all = runs.map((more) => [HOST, "--host", "aws", "--pages", "example-pages.com", ...more]);
     const p = Bun.spawn([process.execPath, AWS_SETUP, JSON.stringify(all)], { env, stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-    // A run that failed says why in its lines.
-    expect([code, err, code ? out : ""]).toEqual([0, "", ""]);
+    // A run that failed says why in its lines. Build-time CloudFront Function headroom warnings on stderr are expected.
+    const unexpectedErr = err
+      .split("\n")
+      .filter((l) => l && !l.startsWith("WARN  CloudFront Function "))
+      .join("\n");
+    expect([code, unexpectedErr, code ? out : ""]).toEqual([0, "", ""]);
     const ran: { out: string[]; calls: string[]; files: string[] }[] = [];
     let lines: string[] = [];
     for (const line of out.split("\n")) {

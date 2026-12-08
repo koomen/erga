@@ -22,6 +22,7 @@ import { DIR } from "../../own/store";
 import { type Aws, awsCli, awsNow, whoAmI, type Where } from "./cli";
 import { factsOnAws, healthOnAws, liveOnAws } from "./deploy";
 import { hasDeployer } from "./deployer";
+import { buildPagesFunction } from "../../../gate/build.ts";
 import { gateCode, putEdgeKey, putGateHash } from "./gate";
 import { provisionScript, putPrograms, onMachine, sqlScript, untilReachable } from "./machine";
 import {
@@ -112,7 +113,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
             agentsOf(a)
           ),
         }
-      : { kind: "cloudfront", prefixList },
+      : { kind: "cloudfront", prefixList, pagesFunction: await buildPagesFunction({ shell: domains.app, https: true }) },
     ...(privateAgent ? { privateAgent } : {}),
   };
 }

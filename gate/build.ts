@@ -5,7 +5,8 @@
 // minification off (so Bun does not synthesize destructuring or move awaits into call arguments), and checked here
 // with Vite's parseAst (`refused`).
 
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { join, resolve } from "node:path";
 import { parseAst } from "vite";
 import type { AgentMode, Config, Idp } from "./core.ts";
 import type { Oidc } from "./oidc.ts";
@@ -220,3 +221,97 @@ export const buildLambda = (settings: {
     ["@aws-sdk/client-ssm", "@aws-sdk/client-secrets-manager"],
     "node"
   );
+
+/** Encodes a string as a single-quoted JS literal (saves ~220 B over JSON.stringify on HTML/JS with many double quotes). */
+const jsSingleQuote = (s: string) =>
+  `'${s
+    .replace(/\\/g, "\\\\")
+    .replace(/'/g, "\\'")
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")}'`;
+
+const jsonInScript = (v: unknown) =>
+  JSON.stringify(v)
+    .replace(/</g, "\\u003c")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+
+let pagesInlineCache: Promise<{ loaderFn: string; swScript: string }> | null = null;
+/** Compiles client/inline/parent-fetch-loader.ts and parent-fetch-sw.ts directly (never touches .build/ so bun erga runs in a fresh clone). */
+function loadPagesInline(): Promise<{ loaderFn: string; swScript: string }> {
+  if (!pagesInlineCache) {
+    const root = resolve(import.meta.dir, "..");
+    const compile = async (rel: string, define?: Record<string, string>) => {
+      const res = await Bun.build({
+        entrypoints: [join(root, rel)],
+        target: "browser",
+        format: "esm",
+        minify: true,
+        splitting: false,
+        ...(define ? { define } : {}),
+      });
+      if (!res.success) throw new Error(`${rel} did not build: ${res.logs.join("\n")}`);
+      const js = (await res.outputs[0].text()).trim();
+      const m = /export\s*\{\s*([\w$]+)\s+as\s+default\s*\};?$/.exec(js);
+      if (!m) throw new Error(`${rel} has no default export (a function)`);
+      const body = js.slice(0, m.index).trim();
+      let alone = false;
+      try {
+        alone = body.startsWith(`function ${m[1]}(`) && typeof new Function(`return (${body})`)() == "function";
+      } catch {}
+      return { body, name: m[1], alone };
+    };
+    pagesInlineCache = Promise.all([
+      compile("client/inline/parent-fetch-loader.ts", { __ERGA_FIXED_ORIGIN__: "true" }),
+      compile("client/inline/parent-fetch-sw.ts"),
+    ]).then(([loader, sw]) => ({
+      loaderFn: (loader.alone ? `(${loader.body})` : `(()=>{${loader.body};return ${loader.name}})()`).replace(/<\/script/gi, "<\\/script"),
+      swScript: sw.alone ? `(${sw.body})();` : `(()=>{${sw.body};${sw.name}()})();`,
+    }));
+  }
+  return pagesInlineCache;
+}
+
+/**
+ * One inline CloudFront Function for the documents' distribution (`PagesDistribution`) on AWS: serves only the public
+ * parent-fetch loader HTML (with SHA-256 CSP and frame-ancestors restricted to the app origin) and `/erga-sw.js` with
+ * zero cookies and zero origin hits, returning 403 for direct files and rogue service-worker scripts.
+ */
+export async function buildPagesFunction(
+  config: Pick<Config, "shell" | "https">,
+  module = false,
+  onWarn?: (warning: string) => void
+): Promise<string> {
+  const { loaderFn, swScript } = await loadPagesInline();
+  const appOrigin = `${config.https ? "https" : "http"}://${config.shell}`;
+  const script = `${loaderFn}(${jsonInScript(appOrigin)},"");`;
+  const hash = createHash("sha256").update(script).digest("base64");
+  const csp = `default-src 'none'; script-src 'sha256-${hash}'; style-src 'unsafe-inline'; worker-src 'self'; frame-ancestors ${appOrigin}`;
+  const html =
+    `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Erga</title>` +
+    `<style>:root{color-scheme:light dark}body{margin:0;padding:96px 24px;font:15px/1.5 system-ui}#pf{max-width:440px;margin:auto}h1{margin:0 0 8px;font-size:18px}p{margin:0 0 16px;opacity:.7}a{color:#06c;text-decoration:none}a:hover{text-decoration:underline}</style>` +
+    `<main id=pf></main><script>${script}</script>`;
+  const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await caches.keys())await caches.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},"*")})()</script>`;
+  // Written directly in cloudfront-js-2.0-safe ES5 so no origin is ever contacted and size stays under 10,240 B.
+  const body =
+    `var H=${jsSingleQuote(html)},S=${jsSingleQuote(swScript)};` +
+    `function f(c,t,k,b,x){var h={'content-type':{value:'text/'+t+';charset=utf-8'},'cache-control':{value:k},'x-content-type-options':{value:'nosniff'}},o={statusCode:c,headers:h};if(x)for(var i in x)h[i]={value:x[i]};if(b)o.body={encoding:'text',data:b};return o}` +
+    `var F=f(403,'plain','no-store','Forbidden');` +
+    `function handler(e){var r=e.request,u=r.uri,m=r.method,h=r.headers,w=h['service-worker'],n=h['sec-fetch-mode'],d=h['sec-fetch-dest'];` +
+    `if(u=='/erga-sw.js'&&(m=='GET'||m=='HEAD'))return f(200,'javascript','no-cache',m=='HEAD'?'':S,{'service-worker-allowed':'/'});` +
+    `if(w&&/^script$/i.test(w.value.trim()))return F;` +
+    `if(u=='/erga-clear'&&m=='GET')return f(200,'html','no-store',${jsSingleQuote(clear)});` +
+    `if(m=='GET'&&(u=='/erga-loader'||(n&&n.value=='navigate')||(d&&/^(iframe|frame|document)$/.test(d.value))))return f(200,'html','public,no-cache',H,{'content-security-policy':${JSON.stringify(csp)},'referrer-policy':'no-referrer'});` +
+    `return F}` +
+    (module ? "\nexport{handler};" : "");
+  const size = new TextEncoder().encode(body).length;
+  if (size > FUNCTION_MAX)
+    throw new Error(`The gate's CloudFront Function "pages" is ${size} bytes: CloudFront takes ${FUNCTION_MAX} at most.`);
+  const syntax = refused(body);
+  if (syntax.length) throw new Error(`The gate's CloudFront Function "pages" has syntax that CloudFront refuses: ${syntax.join(", ")}.`);
+  const warning = !module ? functionHeadroomWarning("pages", size) : null;
+  if (warning) (onWarn ?? console.warn)(warning);
+  return body;
+}

@@ -292,7 +292,6 @@ interface InlinePagesFnObs {
 defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
   id: "plan.phase2.aws.inline-pages-loader-function",
   owns: ["gate/build.ts", "deploy/hosts/aws/gate.ts", "deploy/hosts/aws/template.ts"],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE2.AWS_INLINE_PAGES_LOADER_FN",
     statement:

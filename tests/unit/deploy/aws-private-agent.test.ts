@@ -11,6 +11,7 @@ import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
 import { EDGE_KEY_VAR, putEdgeKey } from "../../../deploy/hosts/aws/gate";
 import { deployScript, PRIVATE_AGENT_LOCATIONS, privateAgentNginxConf, provisionScript } from "../../../deploy/hosts/aws/machine";
 import { awsEntry, verifyPrivateDns } from "../../../deploy/hosts/aws/setup";
+import { stackMigrationOrder } from "../../../deploy/hosts/aws/stack";
 import {
   type AwsShape,
   type GateCode,
@@ -24,6 +25,7 @@ import { noAnswers } from "../../../deploy/own/plan";
 const domains = { app: "erga.example.com", appZone: "Z1", pages: "example-pages.com", pagesZone: "Z2" };
 const code: GateCode = {
   functions: { edge: "E()", request: "R()", response: "S()" },
+  pages: "P()",
   lambda: "exports.handler=h;",
 };
 const gated: AwsShape = {
@@ -161,7 +163,9 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
       secrets: ["SESSION_SECRET"],
     })
   );
-  expect(awsVars(spec.target as any, entry.vars, "abc123def456").PRIVATE_AGENT_HOST).toBe("mcp.erga.example.com");
+  const vars = awsVars(spec.target as any, { ...entry.vars, SERVER_CONFIG: '{"feedback":false}' }, "abc123def456");
+  expect(vars.PRIVATE_AGENT_HOST).toBe("mcp.erga.example.com");
+  expect(JSON.parse(vars.SERVER_CONFIG)).toEqual({ feedback: false, parent_fetch_frames: true });
 });
 
 test("private agent EC2 listener config allows only agent paths, strips gate headers, injects private secret, and syncs edge key to SSM", async () => {
@@ -316,4 +320,57 @@ print(json.dumps({"ok": True, "version": "v1", "upload": upload, "checks": {}}))
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("stack migration update order detaches retired us-east-1 outputs from the main stack before deleting them", () => {
+  const baseOutputs = {
+    AppCertificate: "arn:cert:app",
+    PagesCertificate: "arn:cert:pages",
+    Store: "arn:kvs",
+    GateEdge: "arn:fn:edge",
+    GateRequest: "arn:fn:request",
+    GateResponse: "arn:fn:response",
+  };
+  const baseWanted = Object.keys(baseOutputs);
+  const baseParams = ["AppCertificate", "PagesCertificate", "GateEdge", "GateRequest", "GateResponse"];
+  expect(
+    stackMigrationOrder({
+      mainExists: false,
+      existingCertOutputs: {},
+      wantedCertOutputs: [...baseWanted, "GateAgents"],
+      neededParams: [...baseParams, "GateAgents"],
+    })
+  ).toEqual({ order: "certs-first", retired: [], added: [...baseParams, "GateAgents"] });
+  expect(
+    stackMigrationOrder({
+      mainExists: true,
+      existingCertOutputs: { ...baseOutputs, GateAgents: "arn:fn:agents", EdgeVersion: "arn:lambda:v1" },
+      wantedCertOutputs: [...baseWanted, "GateAgents"],
+      neededParams: [...baseParams, "GateAgents"],
+    })
+  ).toEqual({ order: "main-first", retired: ["EdgeVersion"], added: [] });
+  expect(
+    stackMigrationOrder({
+      mainExists: true,
+      existingCertOutputs: { ...baseOutputs, GateAgents: "arn:fn:agents" },
+      wantedCertOutputs: baseWanted,
+      neededParams: baseParams,
+    })
+  ).toEqual({ order: "main-first", retired: ["GateAgents"], added: [] });
+  expect(
+    stackMigrationOrder({
+      mainExists: true,
+      existingCertOutputs: baseOutputs,
+      wantedCertOutputs: [...baseWanted, "GateAgents"],
+      neededParams: [...baseParams, "GateAgents"],
+    })
+  ).toEqual({ order: "certs-first", retired: [], added: ["GateAgents"] });
+  expect(
+    stackMigrationOrder({
+      mainExists: true,
+      existingCertOutputs: { ...baseOutputs, GateAgents: "arn:fn:agents" },
+      wantedCertOutputs: [...baseWanted, "GateAgents"],
+      neededParams: [...baseParams, "GateAgents"],
+    })
+  ).toEqual({ order: "certs-first", retired: [], added: [] });
 });
