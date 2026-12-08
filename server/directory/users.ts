@@ -121,7 +121,7 @@ export class Users {
    * Whether an account may sign in now: its role, the group rules or Anyone's level give it read or write
    * (server/directory/access.ts, which the directory sets here). Everyone with a row, until it's set.
    */
-  gate: (user: User) => Promise<boolean> = async () => true;
+  gate: (user: User, opts?: { fresh?: boolean }) => Promise<boolean> = async () => true;
   /** Called after a user's access changed here: the directory forgets the access it remembered. */
   accessChanged: () => void = () => {};
   /**
@@ -147,10 +147,10 @@ export class Users {
   }
 
   /** A user by login: null if they may not sign in. A bootstrap admin who hasn't yet is one all the same. */
-  async get(login: string): Promise<User | null> {
+  async get(login: string, opts?: { fresh?: boolean }): Promise<User | null> {
     login = login.toLowerCase();
     const known = this.known.get(login);
-    if (known && Date.now() - known.at < REMEMBER_MS) return known.user;
+    if (!opts?.fresh && known && Date.now() - known.at < REMEMBER_MS) return known.user;
     const [row] = await this.sql.all<Row>("SELECT * FROM users WHERE login = ?1", login);
     const user = row ? this.fromRow(row) : this.isBootstrapAdmin(login) ? this.bootstrapUser(login) : null;
     if (this.known.size > 10_000) this.known.clear();
@@ -158,10 +158,16 @@ export class Users {
     return user;
   }
 
-  /** Whether `login` may sign in: an account, and the access rules give it read or write (admins always). */
+  /**
+   * Whether `login` may sign in: an account, and the access rules give it read or write (admins always).
+   * A negative verdict from cached state always re-reads live state so re-adding a removed person takes effect at once
+   * on every isolate (never rejecting fresh sign-ins at /_edge/callback with a stale removed cache).
+   */
   async allowed(login: string): Promise<boolean> {
     const user = await this.get(login);
-    return user != null && (await this.gate(user));
+    if (user != null && (await this.gate(user))) return true;
+    const fresh = await this.get(login, { fresh: true });
+    return fresh != null && (await this.gate(fresh, { fresh: true }));
   }
 
   /**
@@ -241,10 +247,14 @@ export class Users {
   async signedIn(login: string, name?: string | null, opts: { create?: boolean } = {}): Promise<User | null> {
     login = login.toLowerCase();
     const given = name?.trim().slice(0, 100) || null;
-    const user = await this.get(login);
+    let user = await this.get(login);
     const now = Date.now();
+    if (!user && !opts.create) user = await this.get(login, { fresh: true });
     if (!user && !opts.create) return null;
-    if (user && !(await this.gate(user))) return null;
+    if (user && !(await this.gate(user))) {
+      user = await this.get(login, { fresh: true });
+      if (!user || !(await this.gate(user, { fresh: true }))) return null;
+    }
     // A bootstrap admin with no row yet has created 0.
     if (user && user.created != 0 && (given == null || user.name == given) && now - (this.seenAt.get(login) ?? 0) < SEEN_EVERY_MS)
       return user;
@@ -400,6 +410,29 @@ export class Users {
     if (!(await this.allowed(login))) await this.userRemoved(login);
   }
 
+  /**
+   * Offboards a user at once: clears their own role/access (keeping normal removal semantics with no overriding
+   * disabled flag), ends all existing browser sessions (`sessions = now`), logs an `offboarded` changelog entry, and
+   * closes all live sockets (even when a domain or Anyone rule applies). Admins only; bootstrap and last admin stay.
+   */
+  async offboard(by: Actor, login: string, now = Date.now()): Promise<User> {
+    await this.mustAdmin(by);
+    login = login.trim().toLowerCase();
+    if (this.isBootstrapAdmin(login)) throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay.` });
+    const user = await this.get(login, { fresh: true });
+    if (!user) throw new NotFound({ message: `${login} isn't a user.` });
+    if (user.role == "admin") await this.mustKeepAnAdmin(by, login);
+    await this.sql.batch([
+      ["UPDATE users SET role = 'user', access = NULL, sessions = ?2 WHERE login = ?1", login, now],
+      this.logged(by, now, { login, event: "offboarded" }),
+    ]);
+    this.known.delete(login);
+    this.accessChanged();
+    await this.pagesChanged([`user:${login}`]);
+    await this.userRemoved(login);
+    return (await this.get(login, { fresh: true }))!;
+  }
+
   /** Throws NotAllowed if `login` is the server's last admin (bootstrap admins count, signed in or not). */
   private async mustKeepAnAdmin(by: Actor, login: string): Promise<void> {
     const rows = await this.sql.all<{ login: string }>("SELECT login FROM users WHERE role = 'admin'");
@@ -412,7 +445,11 @@ export class Users {
   }
 
   /** The changelog's entry for a change to a user, under the admin who made it and how. */
-  private logged(by: Actor, at: number, user: { login: string; event: "added" | "role" | "removed"; role?: string }): Statement {
+  private logged(
+    by: Actor,
+    at: number,
+    user: { login: string; event: "added" | "role" | "removed" | "offboarded"; role?: string }
+  ): Statement {
     return changeLogEntry(at, by.login, by.via, [{ key: "user", from: null, to: null, user }], by.grant);
   }
 

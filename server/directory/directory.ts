@@ -176,7 +176,7 @@ export class Directory {
     this.providers = opts.providers ?? [];
     this.lookup = opts.lookup ?? null;
     // A user's role, the group rules and Anyone's level decide who may sign in (Users.allowed, Users.signedIn): read or write.
-    this.users.gate = async (user) => (await this.accessOf(user)) != "none";
+    this.users.gate = async (user, opts) => (await this.accessOf(user, opts)) != "none";
     this.users.accessChanged = () => this.rules.forget();
     this.users.pagesChanged = (keys) => this.adminChanged(keys);
     this.users.userRemoved = (login) => this.evictRemovedUser(login);
@@ -635,8 +635,8 @@ export class Directory {
   private known = new Map<string, { access: Access; at: number; version: number }>();
 
   /** Anyone's level now: what everyone may do whom no group rule and no role of their own covers (the setting anyone_access). */
-  async anyone(): Promise<Anyone> {
-    return this.config.get("anyone_access");
+  async anyone(opts?: { fresh?: boolean }): Promise<Anyone> {
+    return this.config.get("anyone_access", opts);
   }
 
   /** Whether users may share a document with anyone with the link now (sharingOn): else no such share is made, and none made before counts. */
@@ -669,19 +669,62 @@ export class Directory {
 
   /**
    * An account's access now: write for an admin, else the highest of its own role, the group rules that match it and
-   * Anyone's level (remembered a few seconds).
+   * Anyone's level (remembered a few seconds; `fresh: true` bypasses every cache).
    */
-  async accessOf(user: User): Promise<Access> {
+  async accessOf(user: User, opts?: { fresh?: boolean }): Promise<Access> {
     if (user.role == "admin") return "write";
     const had = this.known.get(user.login);
-    if (had && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.access;
+    if (!opts?.fresh && had && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.access;
     const version = this.rules.version;
     // The rules (remembered a few seconds) are read with the account's identities, not after them.
-    const [facts, level] = await Promise.all([this.factsOf(user.login), this.anyone(), this.rules.all()]);
+    const [facts, level] = await Promise.all([this.factsOf(user.login), this.anyone(opts), this.rules.all(opts)]);
     const access = higher(higher(user.access ?? "none", anyoneAccess(level)), await this.rules.accessFor(facts));
     if (this.known.size > 10_000) this.known.clear();
     this.known.set(user.login, { access, at: Date.now(), version });
     return access;
+  }
+
+  /**
+   * Resolves a user's login and any waiting `people` invite IDs by `login` or `email` (case-insensitive), for
+   * general admin actions such as offboarding or SCIM deprovisioning.
+   */
+  async resolveTarget(target: { login?: string; email?: string }): Promise<{ login: string | null; waitingIds: number[] }> {
+    const rawLogin = target.login?.trim().toLowerCase();
+    const rawEmail = target.email?.trim().toLowerCase();
+    let login: string | null = null;
+    if (rawLogin) {
+      const user = await this.users.get(rawLogin, { fresh: true });
+      if (user) login = user.login;
+    }
+    if (!login && rawEmail) {
+      const [byEmail] = await this.sql.all<{ login: string }>("SELECT login FROM emails WHERE LOWER(email) = ?1 LIMIT 1", rawEmail);
+      if (byEmail) login = byEmail.login;
+      if (!login) {
+        const [byId] = await this.sql.all<{ login: string }>("SELECT login FROM identities WHERE LOWER(handle) = ?1 LIMIT 1", rawEmail);
+        if (byId) login = byId.login;
+      }
+      if (!login) {
+        const [byPerson] = await this.sql.all<{ login: string }>(
+          "SELECT login FROM people WHERE LOWER(handle) = ?1 AND login IS NOT NULL LIMIT 1",
+          rawEmail
+        );
+        if (byPerson) login = byPerson.login;
+      }
+    }
+    const handles = new Set<string>();
+    if (rawEmail) handles.add(rawEmail);
+    if (rawLogin) handles.add(rawLogin);
+    if (login) {
+      handles.add(login);
+      const emailRows = await this.sql.all<{ email: string }>("SELECT email FROM emails WHERE login = ?1", login);
+      for (const r of emailRows) handles.add(r.email.toLowerCase());
+    }
+    const waitingIds: number[] = [];
+    for (const h of handles) {
+      const rows = await this.sql.all<{ id: number }>("SELECT id FROM people WHERE LOWER(handle) = ?1 AND login IS NULL", h);
+      for (const r of rows) if (!waitingIds.includes(Number(r.id))) waitingIds.push(Number(r.id));
+    }
+    return { login, waitingIds };
   }
 
   /** Forgets what was remembered of an account's access: a sign-in just recorded what its provider vouches for now. */

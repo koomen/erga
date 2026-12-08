@@ -127,9 +127,38 @@ const backAt = (run: Run, page: Page, path: string) =>
     return u.origin == run.origin && u.pathname.startsWith(path) ? u.pathname : null;
   });
 
+/** Masks sensitive OAuth callback query parameters (`code`, `state`) before printing a URL in diagnostics. */
+export function maskCallbackUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    for (const k of ["code", "state"]) if (u.searchParams.has(k)) u.searchParams.set(k, "<masked>");
+    return u.toString();
+  } catch {
+    return raw;
+  }
+}
+
 /** Signs `who` in from a new page of `context`, at `next`: whether the issuer showed its form. Throws when it doesn't end at `next`. */
 async function signIn(run: Run, context: BrowserContext, who: Person, next = "/documents"): Promise<{ page: Page; form: boolean }> {
   const page = await context.newPage();
+  let callbackAnswer: { status: number; body: string } | null = null;
+  page.on("response", (res) => {
+    try {
+      const u = new URL(res.url());
+      if (u.origin == run.origin && u.pathname == "/_edge/callback") {
+        const status = res.status();
+        callbackAnswer = { status, body: "" };
+        void res
+          .text()
+          .then((t) => {
+            callbackAnswer = { status, body: t.replace(/\s+/g, " ").trim().slice(0, 200) };
+          })
+          .catch(() => {});
+      }
+    } catch {
+      /* ignore non-URL responses */
+    }
+  });
   const start = run.l.mode == "open" ? `/auth/oidc?next=${encodeURIComponent(next)}` : next;
   await page.goto(run.origin + start);
   const form = await atIssuer(run, page, who);
@@ -142,7 +171,13 @@ async function signIn(run: Run, context: BrowserContext, who: Person, next = "/d
     await page.fill("#username", who);
     await page.click("form.username button[type=submit]");
   }
-  if (!(await backAt(run, page, next))) throw new Error(`${who}'s sign-in ended at ${page.url()}`);
+  if (!(await backAt(run, page, next))) {
+    const body = (await page.innerText("body").catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200);
+    const cb = callbackAnswer as { status: number; body: string } | null;
+    const text = cb?.body || body;
+    const detail = cb ? ` (callback ${cb.status}${text ? `: ${text}` : ""})` : text ? ` (${text})` : "";
+    throw new Error(`${who}'s sign-in ended at ${maskCallbackUrl(page.url())}${detail}`);
+  }
   return { page, form };
 }
 

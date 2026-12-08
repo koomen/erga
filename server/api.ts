@@ -23,7 +23,8 @@ import { allTools, jsonSchemaOf, runTool, toolsFor, type Tool } from "../agents/
 import { addFile, type Caller, cleanFilePath, guideFor, OperationError } from "./operations/index.ts";
 import { isPagesSite, keyedOp } from "./documents/index.ts";
 import { KINDS, type ToolContent } from "../contracts/tools/index.ts";
-import { agentModeOf, authOps, type Grant, pastedTokensOn } from "./identity/index.ts";
+import { actingAdmin, agentModeOf, authOps, type Grant, offboardUser, pastedTokensOn } from "./identity/index.ts";
+import { NotAllowed, NotFound } from "./directory/index.ts";
 import { Base64 } from "effect/encoding";
 import { RESOURCE } from "../gate/core.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
@@ -434,6 +435,34 @@ GET ${origin}/api/tools lists tools; POST ${origin}/api/tools/<name> runs one wi
 }
 `;
 
+const OffboardBody = Schema.Struct({
+  login: Schema.optionalKey(Schema.String),
+  email: Schema.optionalKey(Schema.String),
+});
+
+/** Admin-only POST /api/admin/offboard (by login or email): ends sessions, grants, refresh tokens and live sockets at once. */
+const offboardRoute = ({ request, origin, platform, session }: Asked): Route =>
+  Effect.gen(function* () {
+    if (!session) return signInFirst(session)!;
+    if (!session.agent && request.headers.get("origin") != origin) return failure("Only this site's own pages may do this.", 403);
+    if (!(yield* call(() => actingAdmin(platform.directory.users, session)))) return failure("Only an admin can do that.", 403);
+    const parsed = yield* body(OffboardBody);
+    if (parsed._tag == "None") return failure("Send JSON with login or email.", 400);
+    const login = parsed.value.login?.trim() || undefined;
+    const email = parsed.value.email?.trim() || undefined;
+    if (!login && !email) return failure("Give login or email.", 400);
+    return yield* Effect.tryPromise({
+      try: () => offboardUser(platform, whoOf(session), { login, email }),
+      catch: (e) => {
+        if (e instanceof NotAllowed || e instanceof NotFound) return new OperationError({ message: e.message, status: e.status });
+        return new OperationError({ message: `Offboard failed: ${(e as Error)?.message ?? e}`, status: 500 });
+      },
+    }).pipe(
+      Effect.map((out) => json({ ok: true, ...out })),
+      Effect.catchTag("OperationError", (e) => Effect.succeed(failure(e.message, e.status)))
+    );
+  });
+
 // ---------------------------------------------------------------- the routes
 
 const API = "the API itself: each operation has its own row in the audit, with its tool";
@@ -483,5 +512,13 @@ export const ROUTES: readonly RouteRow<(a: Asked, params: Record<string, string>
     action: "Upload a folder of files as a document, or into one, from an HTTP client (curl -F): multipart, so not an operation's JSON",
     domain: "document",
     tool: "create_document",
+  },
+  {
+    method: "POST",
+    path: "/api/admin/offboard",
+    run: offboardRoute,
+    action: "Offboard a user by login or email, ending their sessions, agent grants, refresh tokens and live sockets at once",
+    domain: "admin",
+    tool: "set_user",
   },
 ];

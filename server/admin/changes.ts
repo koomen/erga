@@ -54,10 +54,12 @@ function eventItem(c: SettingChange): string {
         ? `added${u.role ? `: ${role(u.role)}` : ""}`
         : u.event == "removed"
           ? "removed"
-          : u.event == "role"
-            ? `role: ${role(u.role ?? "none")}`
-            : // An event of other code (a row from before): its name, as it is.
-              esc(String(u.event));
+          : u.event == "offboarded"
+            ? "offboarded"
+            : u.event == "role"
+              ? `role: ${role(u.role ?? "none")}`
+              : // An event of other code (a row from before): its name, as it is.
+                esc(String(u.event));
     return `<li><span class="key">User</span> <span class="title">${esc(u.login)}</span> ${what}</li>`;
   }
   if (c.access) {

@@ -188,7 +188,7 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     id: "plan.phase4.grants.offboard-ends-sessions-and-grants",
     area: "grants",
     phase: "Phase 4",
-    activeToday: false,
+    activeToday: true,
     file: "plan-offboard-readd-target.oracle.test.ts",
     summary:
       "Admin offboard endpoint ends browser sessions, agent grants, refresh tokens, and live bridge/room sockets at once; removal keeps today's meaning so a domain or Anyone rule may admit them on a fresh sign-in with no overriding disabled flag.",
@@ -197,7 +197,7 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     id: "plan.phase4.grants.readd-callback-succeeds-at-once",
     area: "grants",
     phase: "Phase 4",
-    activeToday: false,
+    activeToday: true,
     file: "plan-offboard-readd-target.oracle.test.ts",
     summary:
       "After an admin re-adds a removed person, their fresh sign-in succeeds at once on Worker and CloudFront mounts with no cached 'removed' refusal at /_edge/callback.",

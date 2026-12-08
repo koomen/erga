@@ -7,8 +7,7 @@
 //      Anyone), their fresh sign-in succeeds at once on both Worker and CloudFront mounts with no cached
 //      'removed' refusal at `/_edge/callback`, while a still-removed person stays refused.
 //
-// Both pass and are calibrated against the independent spec model (`toy`) today, and run against real Erga
-// entry points (`real`) marked `expectFailureOn: ["real"]` until Phase 4 lands.
+// Both are active on real Erga today and pass and are calibrated against the independent spec model (`toy`).
 
 import { Arbitrary, Schema } from "effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
@@ -54,7 +53,6 @@ interface OffboardObs {
 defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
   id: "plan.phase4.grants.offboard-ends-sessions-and-grants",
   owns: ["server/directory/users.ts", "server/directory/directory.ts", "server/admin/routes.ts", "server/identity/admit.ts"],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE4.GRANTS_OFFBOARD_ENDS_SESSIONS_AND_GRANTS",
     statement:
@@ -174,7 +172,7 @@ defineOracle<OffboardScenario, OffboardScenario, OffboardObs>({
         const root = { login: "root", admin: true };
         const ada = await h.seedUser("ada", { role: "admin", access: "write" });
         const bob = await h.seedUser("bob", {
-          role: "user",
+          role: plan.hasAdminGrant ? "admin" : "user",
           access: "write",
           email: "bob@example.com",
           groups: ["workspace:example.com"],
@@ -498,7 +496,6 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     "server/directory/users.ts",
     "server/directory/directory.ts",
   ],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
     statement:
@@ -589,11 +586,11 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
           gateKey: KEY,
           appHost: cfHost,
         });
-        // Seed `ada` matching World.issuer's `ADA` (`sub: "sub-1"`, `email: "ada@example.com"`).
+        // Seed `ada` matching World.issuer's `ADA` (`sub: "sub-ada"`, `email: "ada@example.com"`).
         await cfIsoA.seedUser("ada", {
           role: "user",
           access: "write",
-          sub: "sub-1",
+          sub: "sub-ada",
           email: "ada@example.com",
           groups: ["workspace:example.com"],
         });

@@ -406,6 +406,33 @@ export class Grants {
     return true;
   }
 
+  /**
+   * Revokes every unrevoked grant of `login` (including expired Access OAuth client grants so they cannot auto-renew),
+   * recording each revocation under `by` and evicting live bridge/room sockets immediately. Returns count revoked.
+   */
+  async revokeAll(login: string, by: { login: string; via?: string; grant?: string }, now = Date.now()): Promise<number> {
+    login = login.toLowerCase();
+    const rows = await this.sql.all<{ id: string; label: string }>(
+      "SELECT id, label FROM agent_grants WHERE login = ?1 AND revoked IS NULL",
+      login
+    );
+    if (!rows.length) return 0;
+    await this.sql.batch([
+      ["UPDATE agent_grants SET revoked = ?2 WHERE login = ?1 AND revoked IS NULL", login, now],
+      changeLogEntry(
+        now,
+        by.login,
+        by.via,
+        rows.map((r) => ({ key: "token", from: null, to: null, token: { id: r.id, label: r.label, event: "revoked", of: login } })),
+        by.grant
+      ),
+    ]);
+    await Promise.all(rows.map((r) => this.changed(login, r.id)));
+    await this.dir.users.pagesChanged([]);
+    await Promise.all(rows.map((r) => this.onRevoked?.(login, r.id).catch(() => {})));
+    return rows.length;
+  }
+
   // ---------------------------------------------------------------- remote device-code sign-in (stateless until approved)
 
   /**

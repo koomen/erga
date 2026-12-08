@@ -24,6 +24,7 @@ import {
 import {
   type AuthOps,
   type AuthStatus,
+  offboardUser,
   type Provider,
   providerOf,
   PROVIDERS,
@@ -280,12 +281,13 @@ export const ADMIN_OPERATIONS: Operation[] = [
   {
     ...ADMIN_TOOL_SPECS.set_user,
     asks: (args) => {
-      const whom = said(args.handle ?? args.login ?? `person ${args.person}`);
+      const whom = said(args.handle ?? args.login ?? args.email ?? `person ${args.person}`);
       if (args.action == "add") return `Add the user ${whom} with the role ${said(args.role ?? "none")}`;
       if (args.action == "remove") return `Remove the user ${whom}: their groups decide their access`;
+      if (args.action == "offboard") return `Offboard ${whom}: end their sessions, grants, refresh tokens and live sockets`;
       return `Change the role of the user ${whom} to ${said(args.role)}`;
     },
-    run: async (args, { dir, who }) => {
+    run: async (args, { dir, who, platform }) => {
       const action = args.action;
       if (action == "add") {
         const r = await dir.addUser(
@@ -315,7 +317,19 @@ export const ADMIN_OPERATIONS: Operation[] = [
         await dir.users.remove(who, login);
         return { removed: login, note: "They have no role of their own now: their groups and Anyone's level decide their access." };
       }
-      throw new OperationError({ message: "action: add, role or remove.", status: 400 });
+      if (action == "offboard") {
+        const login = typeof args.login == "string" ? args.login.trim() : undefined;
+        const email = typeof args.email == "string" ? args.email.trim() : undefined;
+        if (!login && !email) throw new OperationError({ message: "offboard needs login or email.", status: 400 });
+        const out = await offboardUser({ directory: dir, grants: platform?.grants }, who, { login, email });
+        return {
+          offboarded: out.login,
+          sessionsEnded: out.sessionsEnded,
+          grantsRevoked: out.grantsRevoked,
+          waitingRemoved: out.waitingRemoved,
+        };
+      }
+      throw new OperationError({ message: "action: add, role, remove or offboard.", status: 400 });
     },
   },
   {

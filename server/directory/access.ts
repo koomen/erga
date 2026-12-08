@@ -140,8 +140,8 @@ export class AccessRules {
   ) {}
 
   /** Every group rule, by kind and value (remembered a few seconds: every request asks). */
-  async all(): Promise<AccessRule[]> {
-    if (this.remembered && Date.now() - this.remembered.at < 10_000) return this.remembered.rules;
+  async all(opts?: { fresh?: boolean }): Promise<AccessRule[]> {
+    if (!opts?.fresh && this.remembered && Date.now() - this.remembered.at < 10_000) return this.remembered.rules;
     const rows = (await this.sql.all<Row>("SELECT * FROM access_rules")).map(fromRow);
     const rules = rows.sort((a, b) => RULE_KINDS.indexOf(a.kind) - RULE_KINDS.indexOf(b.kind) || a.value.localeCompare(b.value));
     this.remembered = { at: Date.now(), rules };
@@ -155,9 +155,9 @@ export class AccessRules {
   }
 
   /** The highest access of the group rules that match a person (their own role and Anyone's level aside: the directory adds them). */
-  async accessFor(f: Facts): Promise<Access> {
+  async accessFor(f: Facts, opts?: { fresh?: boolean }): Promise<Access> {
     let best: Access = "none";
-    for (const r of await this.all()) if (matches(r, f)) best = higher(best, r.access);
+    for (const r of await this.all(opts)) if (matches(r, f)) best = higher(best, r.access);
     return best;
   }
 

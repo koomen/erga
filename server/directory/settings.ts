@@ -331,8 +331,8 @@ export interface SettingChange {
   reset?: boolean;
   /** An API key admins enter, by its Worker secret's name: what happened to it. `from` and `to` are null, never the key. */
   credential?: "set" | "replaced" | "cleared";
-  /** A user (key "user"): added, their role changed, or removed. `from` and `to` are null. */
-  user?: { login: string; event: "added" | "role" | "removed"; role?: string };
+  /** A user (key "user"): added, their role changed, removed, or offboarded. `from` and `to` are null. */
+  user?: { login: string; event: "added" | "role" | "removed" | "offboarded"; role?: string };
   /** An access rule (key "access"; server/directory/access.ts): added, its access changed, or removed. `from` and `to` are null. */
   access?: { event: "added" | "changed" | "removed"; kind: string; value: string; access: string; from?: string };
   /** An agent token (key "token"): revoked (`by` revoked it; `of`, whose it was) or scope changed (`from` -> `to`). */
@@ -424,14 +424,14 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   }
 
   /** A setting's value now (for the server's own use: anyone may read). */
-  async get<K extends keyof S & string>(key: K): Promise<ValueOf<S[K]>> {
-    return (await this.entry(key)).value as ValueOf<S[K]>;
+  async get<K extends keyof S & string>(key: K, opts?: { fresh?: boolean }): Promise<ValueOf<S[K]>> {
+    return (await this.entry(key, opts)).value as ValueOf<S[K]>;
   }
 
   /** A setting as an admin sees it. */
-  async entry(key: string): Promise<ConfigEntry> {
+  async entry(key: string, opts?: { fresh?: boolean }): Promise<ConfigEntry> {
     const s = this.setting(key);
-    const row = (await this.table()).get(key);
+    const row = (await this.table(opts?.fresh)).get(key);
     const base = {
       key,
       ...(s.description ? { description: s.description } : {}),
@@ -664,8 +664,8 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   }
 
   /** The table, remembered for a few seconds (it's small, and read on ordinary requests). */
-  private async table(): Promise<Map<string, Row>> {
-    if (this.rows && Date.now() - this.rows.at < REMEMBER_MS) return this.rows.byKey;
+  private async table(fresh = false): Promise<Map<string, Row>> {
+    if (!fresh && this.rows && Date.now() - this.rows.at < REMEMBER_MS) return this.rows.byKey;
     const byKey = new Map((await this.sql.all<Row>("SELECT * FROM server_config")).map((r) => [r.key, r]));
     this.rows = { at: Date.now(), byKey };
     return byKey;

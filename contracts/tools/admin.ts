@@ -353,19 +353,20 @@ export const ADMIN_TOOL_SPECS = {
   },
   set_user: {
     name: "set_user",
-    ui: "Access (/admin/access), Users: Add user, a user's role, and Remove",
+    ui: "Access (/admin/access), Users: Add user, a user's role, Remove, and offboard (POST /api/admin/offboard)",
     label: "Change a user",
     activity: "changing a user",
     admin: true,
-    description: "Adds a user, changes a user's role, or removes a user's role.",
+    description: "Adds a user, changes a user's role, removes a user's role, or offboards a user.",
     parameters: Schema.Struct({
-      action: Schema.Literals(["add", "role", "remove"]).annotate({
+      action: Schema.Literals(["add", "role", "remove", "offboard"]).annotate({
         description:
-          "add (provider, handle, role; before they ever signed in too), role (role), remove (takes their own role away: their groups and Anyone decide their access; their account and documents stay. A person who waits: gone)",
+          "add (provider, handle, role; before they ever signed in too), role (role), remove (takes their own role away: their groups and Anyone decide their access; their account and documents stay. A person who waits: gone), offboard (login or email: removes their own role and immediately ends all browser sessions, agent grants, refresh tokens and live sockets)",
       }),
       provider: Schema.optionalKey(ACCOUNT_PROVIDER),
       handle: Schema.optionalKey(Schema.String.annotate({ description: "add: the account's login (github), or its email (google, sso)" })),
       login: Schema.optionalKey(LOGIN),
+      email: Schema.optionalKey(Schema.String.annotate({ description: "offboard: the account's email address (alternative to login)" })),
       person: Schema.optionalKey(PERSON),
       role: Schema.optionalKey(
         Schema.Literals(["admin", "write", "read"]).annotate({
@@ -383,6 +384,12 @@ export const ADMIN_TOOL_SPECS = {
       PersonEntrySchema,
       Schema.Struct({ removed: Schema.Struct({ person: Schema.Number }) }),
       Schema.Struct({ removed: Schema.String, note: Schema.String }),
+      Schema.Struct({
+        offboarded: Schema.NullOr(Schema.String),
+        sessionsEnded: Schema.Boolean,
+        grantsRevoked: Schema.Number,
+        waitingRemoved: Schema.Number,
+      }),
     ]),
   },
   set_access: {
