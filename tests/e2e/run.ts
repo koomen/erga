@@ -21,7 +21,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { availableParallelism, loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { Glob } from "bun";
 import { ergaDir } from "../../deploy/cli/config";
@@ -29,6 +29,7 @@ import { noteRun, takeTurn, type Turn } from "../../dev/turn";
 import { scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
 import { budgets, overBudget } from "./budget";
+import { busyCores, timeFactor } from "./helpers/cores";
 import { buildWorker } from "./helpers/worker-build";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -48,7 +49,12 @@ const flags = args.filter((a) => !named.includes(a));
 const mark = `run-${process.pid}-${Date.now()}`;
 /** The run's temp folder, for this process too (the Worker's build). */
 const tmp = (process.env.TMPDIR = mkdtempSync(join(scratchRoot(), "erga-run-")));
-const env: Record<string, string | undefined> = { ...process.env, E2E_TELEMETRY_DISABLED: "1", ERGA_TEST_RUN: mark };
+const env: Record<string, string | undefined> = {
+  ...process.env,
+  E2E_TELEMETRY_DISABLED: "1",
+  ERGA_TEST_RUN: mark,
+  ERGA_TIME_FACTOR: process.env.ERGA_TIME_FACTOR || String(timeFactor(loadavg()[0], availableParallelism(), busyCores())),
+};
 const BROWSER = named.length ? "end-to-end tests" : "browser tests";
 
 interface Step {

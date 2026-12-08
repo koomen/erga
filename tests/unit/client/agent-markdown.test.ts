@@ -3,6 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { address, markdown } from "../../../client/agent/markdown.ts";
+import { cpuRatio } from "../../helpers/cpu.ts";
 
 const md = (src: string, streaming = false) => markdown(src, streaming).join("");
 const link = (href: string, text: string) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${text}</a>`;
@@ -241,11 +242,22 @@ test("as a reply streams, the blocks before its last one do not change: the pane
 });
 
 test("marks and blocks nest only so deep, and a long line of marks is drawn in little time", () => {
-  const t = performance.now();
-  expect(md(">".repeat(5000) + " deep")).toContain("deep");
-  expect(md("*a ".repeat(5000), true)).toContain("<em>");
-  expect(md("[".repeat(20000))).toBe(`<p>${"[".repeat(20000)}</p>`);
-  expect(md("*a ".repeat(20000))).toBe(`<p>${"*a ".repeat(20000).trim()}</p>`);
-  expect(md("`a ".repeat(20000)).startsWith("<p><code>a</code>")).toBe(true);
-  expect(performance.now() - t).toBeLessThan(2000);
+  const deep = ">".repeat(5000) + " deep";
+  const streamStars = "*a ".repeat(5000);
+  const brackets = "[".repeat(20000);
+  const stars = "*a ".repeat(20000);
+  const ticks = "`a ".repeat(20000);
+  expect(md(deep)).toContain("deep");
+  expect(md(streamStars, true)).toContain("<em>");
+  expect(md(brackets)).toBe(`<p>${brackets}</p>`);
+  expect(md(stars)).toBe(`<p>${stars.trim()}</p>`);
+  expect(md(ticks).startsWith("<p><code>a</code>")).toBe(true);
+  const cost = cpuRatio(() => {
+    md(deep);
+    md(streamStars, true);
+    md(brackets);
+    md(stars);
+    md(ticks);
+  });
+  expect(cost.ratio, `${cost.cpuMs.toFixed(1)} ms vs base ${cost.baseMs.toFixed(1)} ms`).toBeLessThan(20);
 });

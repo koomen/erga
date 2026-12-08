@@ -61,6 +61,7 @@
 // sockets are callback APIs; everything that touches storage is an Effect.
 
 import { createHash } from "node:crypto";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
 import type * as Scope from "effect/Scope";
@@ -227,7 +228,7 @@ export class Room {
       yield* Effect.forkScoped(
         Effect.forever(
           Effect.gen(function* () {
-            const due = room.waitingDue();
+            const due = room.waitingDue(yield* Clock.currentTimeMillis);
             const wokeByTimer =
               due != null
                 ? yield* Effect.raceFirst(Effect.as(room.pending.await, false), Effect.as(Effect.sleep(due), true))
@@ -574,9 +575,9 @@ export class Room {
   }
 
   /** In how many ms the files that wait are due; null if none waits. */
-  private waitingDue(): number | null {
+  private waitingDue(now: number): number | null {
     if (![...this.writes.paths.values()].includes("waiting")) return null;
-    return Math.max(0, this.writes.since + this.fileDelay - Date.now());
+    return Math.max(0, this.writes.since + this.fileDelay - now);
   }
 
   /** Whether storage has everything the room holds: nothing waits to be written. */
@@ -631,12 +632,12 @@ export class Room {
    * Then, if the log has grown long, it becomes a snapshot.
    */
   private write(all: boolean): Effect.Effect<void> {
-    return Effect.suspend(() => {
+    return Effect.flatMap(Clock.currentTimeMillis, (now) => {
       this.pending.closeUnsafe();
       const before = this.writes;
       const c = this.step({
         on: "write",
-        now: Date.now(),
+        now,
         all,
         fileDelay: this.fileDelay,
         look: (path) => {

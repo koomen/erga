@@ -277,10 +277,17 @@ test("only the pages for people call the code that makes a grant", async () => {
 test("a grant ends after GRANT_DAYS at most, or sooner as asked", async () => {
   const { grants } = await server();
   const day = 86_400_000;
-  const most = Date.now() + GRANT_DAYS * day;
   for (const scope of ["admin", "documents"] as const) {
-    expect(Math.abs((await grants.make(ada, "A", { scope })).expires - most) < 5000).toBe(true);
-    expect(Math.abs((await grants.make(ada, "A", { scope, expires: Date.now() + 365 * day })).expires - most) < 5000).toBe(true);
+    const b1 = Date.now();
+    const g1 = await grants.make(ada, "A", { scope });
+    const a1 = Date.now();
+    expect(g1.expires).toBeGreaterThanOrEqual(b1 + GRANT_DAYS * day);
+    expect(g1.expires).toBeLessThanOrEqual(a1 + GRANT_DAYS * day);
+    const b2 = Date.now();
+    const g2 = await grants.make(ada, "A", { scope, expires: b2 + 365 * day });
+    const a2 = Date.now();
+    expect(g2.expires).toBeGreaterThanOrEqual(b2 + GRANT_DAYS * day);
+    expect(g2.expires).toBeLessThanOrEqual(a2 + GRANT_DAYS * day);
     const week = Date.now() + 7 * day;
     expect((await grants.make(ada, "A", { scope, expires: week })).expires).toBe(week);
   }
@@ -567,10 +574,16 @@ test("a token to paste: made on the page, shown in the answer's header one time;
   expect((await tool(s, third, "documents", { op: "whoami" })).status).toBe(200);
   // A token ends when asked, and after 30 days at most: the gate signs it for no longer.
   const end = (token: string) => JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).e as number;
-  expect(Math.abs(end(third) - (Date.now() / 1000 + GRANT_DAYS * 86_400))).toBeLessThan(10);
-  const short = (await mint(s, cookie, { label: "Short", scope: "documents", expires: new Date(Date.now() + 3600_000).toISOString() }))
-    .token;
-  expect(Math.abs(end(short) - (Date.now() / 1000 + 3600))).toBeLessThan(10);
+  const maxBefore = Math.floor(Date.now() / 1000);
+  const capped = (await mint(s, cookie, { label: "Capped", scope: "documents" })).token;
+  const maxAfter = Math.ceil(Date.now() / 1000);
+  expect(end(third)).toBeLessThanOrEqual(maxAfter + GRANT_DAYS * 86_400);
+  expect(end(capped)).toBeGreaterThanOrEqual(maxBefore + GRANT_DAYS * 86_400 - 1);
+  expect(end(capped)).toBeLessThanOrEqual(maxAfter + GRANT_DAYS * 86_400 + 1);
+  const shortAt = Date.now() + 3600_000;
+  const short = (await mint(s, cookie, { label: "Short", scope: "documents", expires: new Date(shortAt).toISOString() })).token;
+  expect(end(short)).toBeGreaterThanOrEqual(Math.floor(shortAt / 1000) - 1);
+  expect(end(short)).toBeLessThanOrEqual(Math.ceil(shortAt / 1000) + 1);
 });
 
 test("device-code sign-in for remote agents: start, approve in any browser, poll once, trade with PKCE, and deny", async () => {

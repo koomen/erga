@@ -7,6 +7,7 @@ import { Document, type DocumentDeps, type DocumentDirectory, type DocumentInfo,
 import { later, stop } from "../../../document/life/later.ts";
 import type { BlobRef } from "../../../document/store/blobs.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
+import { until } from "../../../tests/helpers/until.ts";
 import { defineOracle, differs, pass, scheduleFrom, type OracleTarget } from "../index.ts";
 import { initialToyDoc, toyDocExpiry, toyLater } from "./toy.ts";
 
@@ -27,7 +28,7 @@ async function driveRealLater(c: LaterCase, observe: (cp: string, val: unknown) 
   const done = new Promise<void>((r) => (doneResolve = r));
   let fib: ReturnType<typeof later> | null = null;
 
-  const initialMs = c.cancelAt === "before-first" ? 30 : 1;
+  const initialMs = c.cancelAt === "before-first" ? 60_000 : 1;
   fib = later(
     initialMs,
     () => {
@@ -42,7 +43,7 @@ async function driveRealLater(c: LaterCase, observe: (cp: string, val: unknown) 
           if (fib) stop(fib);
           doneResolve?.();
         });
-        return 40;
+        return 60_000;
       }
       return w;
     }
@@ -713,16 +714,13 @@ const realDocRaceTarget: OracleTarget<DocRaceCase> = {
       return;
     }
     // Idle close when cut() and then flush() reject must recover cleanly and eventually close!
-    const { doc } = makeDocHarness({ closeIdleMs: 10 });
+    const { doc } = makeDocHarness({ closeIdleMs: 1 });
     await Effect.runPromise(doc.create("ada", "d1", { "index.html": "<p>x</p>" }, "index.html", { expires: null }));
     doc.cutFailNext = true;
     doc.flushFailNext = true;
     await Effect.runPromise(doc.reopen());
     await Effect.runPromise(doc.hold(Effect.void));
-    const deadline = Date.now() + 300;
-    while (doc.isOpen() && Date.now() < deadline) {
-      await Effect.runPromise(Effect.sleep(5));
-    }
+    await until(() => !doc.isOpen());
     observe("out", { ok: !doc.isOpen() && doc.closedCbCount === 1 });
   },
 };

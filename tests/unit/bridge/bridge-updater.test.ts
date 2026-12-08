@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as Y from "yjs";
 import { saveToken } from "../../../bridge/core/auth.ts";
-import { daemonSocketPath } from "../../../bridge/core/daemon-io.ts";
+import { daemonRpc, daemonSocketPath } from "../../../bridge/core/daemon-io.ts";
 import {
   bridgeDir,
   downloadAndSwap,
@@ -171,7 +171,7 @@ test("downloadAndSwap verifies SHA-256, flips symlinks, and the launcher rolls b
     server.stop(true);
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 20_000);
 
 test("the server's installer installs the bridge: the program, its launcher, the server it updates from, and the command on PATH", async () => {
   const bundleText = 'console.log("bridge-test:" + process.argv.slice(2).join(","));\n';
@@ -356,9 +356,16 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
     expect(replacedJson.sessionId).toBe("sess-connect-1");
     expect(replacedJson.docId).toBe("doc1");
 
+    const waitStopped = async () => {
+      await until(async () => !(await daemonRpc("/status", undefined, 500, home)), 10_000);
+      const res = await runCli(["status"]);
+      expect(res.code).toBe(0);
+      expect((JSON.parse(res.stdout) as { running?: boolean }).running).toBe(false);
+    };
+
     // Stop the daemon and verify `erga-bridge connect` starts it from `running: false`.
     expect((await runCli(["stop"])).code).toBe(0);
-    await until(async () => JSON.parse((await runCli(["status"])).stdout).running === false);
+    await waitStopped();
 
     // 2. When connecting fails (bridge WS rejects), `erga-bridge connect` must exit non-zero and never return ok: true.
     rejectBridgeWs = true;
@@ -369,7 +376,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
 
     // 3. With bridge WS healthy and daemon stopped, `erga-bridge connect` starts the daemon and creates a connection.
     expect((await runCli(["stop"])).code).toBe(0);
-    await until(async () => JSON.parse((await runCli(["status"])).stdout).running === false);
+    await waitStopped();
     rejectBridgeWs = false;
     const connected = await runCli(["connect", `${origin}/d/doc1`, "--acp", `${process.execPath} ${acpScript}`]);
     expect(connected.code).toBe(0);
@@ -385,7 +392,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
     // 4. Even if a daemon refuses `/stop` and returns `{"ok": true, "origin": ...}` with no connection,
     //    `erga-bridge connect` must NEVER silently return ok: true.
     expect((await runCli(["stop"])).code).toBe(0);
-    await until(async () => JSON.parse((await runCli(["status"])).stdout).running === false);
+    await waitStopped();
     legacyServer = Bun.serve({
       unix: sock,
       fetch(req) {
@@ -409,7 +416,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
     serverDoc.destroy();
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 20_000);
 
 test("erga-bridge update restarts an idle running older daemon onto the new bundle version", async () => {
   const [v1Bytes, v2Bytes] = await Promise.all([buildBridgeBundle("v1"), buildBridgeBundle("v2")]);
@@ -449,11 +456,9 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
     const daemonProc = Bun.spawn([shim, "daemon", "--server", origin], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     daemonProc.unref();
     await until(async () => {
-      const s = await runShim(shim, ["status"]);
-      if (s.code != 0) return false;
-      const parsed = JSON.parse(s.stdout) as { ok?: boolean; version?: string };
-      return parsed.ok === true && parsed.version == "v1";
-    });
+      const s = await daemonRpc<{ ok?: boolean; version?: string }>("/status", undefined, 500, home);
+      return s?.ok === true && s.version == "v1";
+    }, 10_000);
     const before = JSON.parse((await runShim(shim, ["status"])).stdout) as { pid: number; version: string };
     expect(before.version).toBe("v1");
 
@@ -475,7 +480,10 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
     // Stop v2 daemon and verify fallback handoff when an older idle daemon lacks /update (404),
     // and verify a busy daemon (activeTurns > 0) is NOT killed mid-turn.
     expect((await runShim(shim, ["stop"])).code).toBe(0);
-    await until(async () => JSON.parse((await runShim(shim, ["status"])).stdout).running === false);
+    await until(async () => !(await daemonRpc("/status", undefined, 500, home)), 10_000);
+    const stoppedRes = await runShim(shim, ["status"]);
+    expect(stoppedRes.code).toBe(0);
+    expect((JSON.parse(stoppedRes.stdout) as { running?: boolean }).running).toBe(false);
 
     const sock = daemonSocketPath(home);
     let stoppedStale = false;
@@ -529,4 +537,4 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
     server.stop(true);
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 20_000);

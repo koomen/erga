@@ -94,6 +94,10 @@ export async function runUnit(
   const waits = new Set(files.filter((f) => shared.has(f) || WIPES_BUILD.test(contents.get(f)!)));
   const release = shared.size ? run(["bun", "tests/helpers/release.ts"]) : null;
   let noRelease = false;
+  const factor = Math.max(1, Number(o.env?.ERGA_TIME_FACTOR ?? process.env.ERGA_TIME_FACTOR) || 1);
+  // In the full suite (no quick-check limitMs), raise bun:test's 5 s per-test timeout so subprocess-heavy tests
+  // don't get killed while unit, browser, typecheck, and release build all compete for the machine's CPUs.
+  const timeoutArgs = o.limitMs ? [] : ["--timeout", String(Math.min(30_000, Math.round(15_000 * factor)))];
   const worker = async () => {
     for (let batch = queue.shift(); batch && !stopped; batch = queue.shift()) {
       const needsWait = batch.some((f) => waits.has(f));
@@ -108,7 +112,7 @@ export async function runUnit(
       const t = performance.now();
       const { a, b, code } = stopped
         ? { a: "", b: "", code: 1 }
-        : await run(["bun", "test", ...batch.map((f) => `./${f}`)], { ERGA_RELEASE_READY: "1" });
+        : await run(["bun", "test", ...timeoutArgs, ...batch.map((f) => `./${f}`)], { ERGA_RELEASE_READY: "1" });
       if (stopped && code != 0) {
         out.unfinished.push(...batch);
         break;

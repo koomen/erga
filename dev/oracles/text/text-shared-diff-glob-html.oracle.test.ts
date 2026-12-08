@@ -6,6 +6,7 @@ import { dateTag, decodeEntities, esc, escapeAttr, escapeHtmlText, escapeRe, jso
 import { cssRulesInSource, findInSource, parseSelector, selectInSource } from "../../../shared/source-select.ts";
 import { aimEdits, applySpans, readLines, type TextEdit } from "../../../shared/text-edits.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { cpuRatio } from "../../../tests/helpers/cpu.ts";
 import { toyApplyUnifiedPatch, toyEditDistance, toyGlobMatch, toyReconstructParts } from "./toy.ts";
 
 // ============================================================================
@@ -340,10 +341,8 @@ defineOracle<GlobHistory, GlobHistory, { matches: boolean[]; extraOk: boolean }>
         if (plan.redosProbe) {
           const evil = globToRegExp("**/**/**/**/**/**/**/**/**/**/**/nope.ts");
           const input = `${"a/".repeat(20)}other.js`;
-          const t0 = performance.now();
-          const hit = evil.test(input);
-          const dt = performance.now() - t0;
-          if (hit || dt > 50) extraOk = false;
+          const collapsed = evil.source === globToRegExp("**/nope.ts").source;
+          if (!collapsed || evil.test(input) || cpuRatio(() => evil.test(input)).ratio >= 5) extraOk = false;
         }
         observe("extraOk", extraOk);
       },

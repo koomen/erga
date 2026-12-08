@@ -566,7 +566,7 @@ defineOracle<{ prompt: string; kind: "text" | "reasoning-and-text" | "error-help
   determinism: true,
 });
 
-function withDeadline<T>(p: Promise<T>, label: string, ms = 400): Promise<T> {
+function withDeadline<T>(p: Promise<T>, label: string, ms = 4_000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`deadline exceeded: ${label}`)), ms);
     t.unref?.();

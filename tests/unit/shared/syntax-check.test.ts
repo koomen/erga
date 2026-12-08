@@ -4,6 +4,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { checkCss, checkFile, checkHtml, checkJs, isCheckablePath } from "../../../shared/syntax-check.ts";
+import { calibrateCpuUs, cpuRatio } from "../../helpers/cpu.ts";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 
@@ -137,7 +138,7 @@ test("real repo CSS and template HTML/JS/CSS files produce zero false syntax err
   expect(bad).toEqual([]);
 });
 
-test("100 KB JS, CSS, and HTML files parse cheaply (< 100 ms each)", () => {
+test("100 KB JS, CSS, and HTML files parse cheaply (process CPU cost relative to linear scan)", () => {
   const jsParts: string[] = [];
   for (let i = 0; i < 1200; i++)
     jsParts.push(`export function calc_${i}(a, b) { const r = (a + b) * 2; return r > 10 ? r - 1 : r + 1; }\n`);
@@ -148,20 +149,16 @@ test("100 KB JS, CSS, and HTML files parse cheaply (< 100 ms each)", () => {
   const htmlBlock = '<section class="row"><h2>Heading</h2><p>Paragraph text for testing.</p></section>\n';
   const bigHtml = `<!doctype html><html><body>\n${htmlBlock.repeat(Math.ceil(102_400 / htmlBlock.length))}<script>const x = 1 + 2;</script></body></html>`;
 
-  const tJs = performance.now();
   expect(checkFile("big.js", bigJs)).toEqual([]);
-  const jsMs = performance.now() - tJs;
-
-  const tCss = performance.now();
   expect(checkFile("big.css", bigCss)).toEqual([]);
-  const cssMs = performance.now() - tCss;
-
-  const tHtml = performance.now();
   expect(checkFile("big.html", bigHtml)).toEqual([]);
-  const htmlMs = performance.now() - tHtml;
 
-  // Report timings only if anything is slow, and assert generous headroom for CI/loaded machines.
-  expect(jsMs).toBeLessThan(150);
-  expect(cssMs).toBeLessThan(100);
-  expect(htmlMs).toBeLessThan(150);
+  const baseUs = calibrateCpuUs();
+  const js = cpuRatio(() => checkFile("big.js", bigJs), { baseUs });
+  const css = cpuRatio(() => checkFile("big.css", bigCss), { baseUs });
+  const html = cpuRatio(() => checkFile("big.html", bigHtml), { baseUs });
+
+  expect(js.ratio, `js ${js.cpuMs.toFixed(1)} ms vs base ${js.baseMs.toFixed(1)} ms`).toBeLessThan(15);
+  expect(css.ratio, `css ${css.cpuMs.toFixed(1)} ms vs base ${css.baseMs.toFixed(1)} ms`).toBeLessThan(5);
+  expect(html.ratio, `html ${html.cpuMs.toFixed(1)} ms vs base ${html.baseMs.toFixed(1)} ms`).toBeLessThan(12);
 });

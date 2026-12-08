@@ -10,10 +10,12 @@ import * as Layer from "effect/Layer";
 import { Room, type Participant } from "../../../document/room/room";
 import { FileStore, StateStore, StoreError } from "../../../document/store/storage";
 import { joinLocal } from "../../helpers/join-local";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import { Workspace, type Cursor, type WorkspaceError } from "../../../document/room/workspace";
 import { assets, authorOf, files, introduce } from "../../../document/model/content";
 import type { Author } from "../../../shared/author";
+import { virtualClock } from "../../helpers/clock";
 import { until } from "../../helpers/until";
 
 /** Files in memory, as the room's storage (no saved state: each room starts afresh). */
@@ -305,10 +307,11 @@ test("concurrent agent and person edits merge without locking; viewers still can
 
 test("a write that fails is tried again, later each time, until it lands; then storage has everything", async () => {
   const data = new Map([["index.html", new TextEncoder().encode("<p>one</p>")]]);
+  const vc = virtualClock();
   let failing = true;
   const tries: number[] = [];
   const write = (p: string, text: string) => {
-    tries.push(Date.now());
+    tries.push(vc.now());
     if (failing) return Effect.fail(new StoreError({ message: "storage is down" }));
     data.set(p, new TextEncoder().encode(text));
     return Effect.void;
@@ -320,19 +323,24 @@ test("a write that fails is tried again, later each time, until it lands; then s
   });
   const check = async (room: Room) => {
     const a = await peer(room, person("Ada"));
+    await Effect.runPromise(room.flush.pipe(Effect.provideService(Clock.Clock, vc.clock)));
+    const s0 = vc.sleeps.length;
     a.text().insert(3, "just ");
     await until(() => tries.length >= 3);
-    // After 10 ms, then 20 more, then 40 more: twice as long each time (a timer is never early, but for its last millisecond).
-    expect(tries[1] - tries[0]).toBeGreaterThanOrEqual(19);
-    expect(tries[2] - tries[1]).toBeGreaterThanOrEqual(39);
+    // After 10 ms, then 20 more, then 40 more: twice as long each time.
+    expect(tries[1] - tries[0]).toBe(20);
+    expect(tries[2] - tries[1]).toBe(40);
+    expect(vc.sleeps.slice(s0, s0 + 3)).toEqual([10, 20, 40]);
     expect(room.saved).toBe(false);
     failing = false;
-    await Effect.runPromise(room.flush);
+    await Effect.runPromise(room.flush.pipe(Effect.provideService(Clock.Clock, vc.clock)));
     expect(room.saved).toBe(true);
     expect(new TextDecoder().decode(data.get("index.html"))).toBe("<p>just one</p>");
   };
   const run = Effect.flatMap(Room.make({ writeDelay: 10, fileDelay: 0 }), (room) => Effect.promise(() => check(room)));
-  await Effect.runPromise(Effect.scoped(run).pipe(Effect.provide(StateStore.none.pipe(Layer.provideMerge(store)))));
+  await Effect.runPromise(
+    Effect.scoped(run).pipe(Effect.provide(StateStore.none.pipe(Layer.provideMerge(store))), Effect.provideService(Clock.Clock, vc.clock))
+  );
 });
 
 test("a changed image updates its versioned reference", async () => {

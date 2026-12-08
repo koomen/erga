@@ -1,6 +1,7 @@
 // Oracles for Room core and write scheduler (`document/room/{room,writes}.ts`).
 // Owned modules: document/room/{room,writes}.ts.
 
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -14,6 +15,7 @@ import { NOTHING, nextWrites, retryIn, type Commit, type Look, type Writes } fro
 import { FileStore, StateStore, StoreError, fileStoreOf, stateStoreOf } from "../../../document/store/storage.ts";
 import type { Author } from "../../../shared/author.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
+import { virtualClock } from "../../../tests/helpers/clock.ts";
 import { defineOracle, differs, pass, violation, type Observation, type OracleTarget } from "../index.ts";
 import { RoomHistorySchema, realRoomTarget, toyRoomTarget, type RoomHistory } from "./room-driver.ts";
 import { toyNextWrites, toyRetryIn } from "./toy.ts";
@@ -185,6 +187,7 @@ const realPushEdgeTarget: OracleTarget<PushEdge> = {
       if (plan.checkLazyTiming) {
         const st = new MemoryStorage();
         await st.put("files/index.html", new TextEncoder().encode("<p>a</p>"));
+        const vc = virtualClock();
         let wroteAt = 0;
         let done!: () => void;
         const waited = new Promise<void>((r) => {
@@ -197,7 +200,7 @@ const realPushEdgeTarget: OracleTarget<PushEdge> = {
             Effect.tap(inner.commit(c), () =>
               Effect.sync(() => {
                 if (c.write.length > 0 && wroteAt === 0) {
-                  wroteAt = performance.now();
+                  wroteAt = vc.now();
                   done();
                 }
               })
@@ -209,17 +212,18 @@ const realPushEdgeTarget: OracleTarget<PushEdge> = {
             Room.make({ writeDelay: 40, fileDelay: 80 }).pipe(
               Effect.provideService(FileStore, fileStoreOf(st, { touch: async () => {} })),
               Effect.provideService(StateStore, wrapped),
+              Effect.provideService(Clock.Clock, vc.clock),
               Scope.provide(tScope)
             )
           );
-          const t0 = performance.now();
+          const t0 = vc.now();
           timed.as(ada, () => files(timed.doc).get("index.html")!.insert(3, "z"));
           await waited;
-          // Single sleep fires around writeDelay+fileDelay (~120ms); double sleep would be >= 160ms.
-          noDoubleSleep = wroteAt - t0 < 155;
+          // Single sleep fires at writeDelay+fileDelay (40+80=120ms); double sleep would add writeDelay again (160ms).
+          noDoubleSleep = wroteAt - t0 === 120 && vc.sleeps.length === 2 && vc.sleeps[0] === 40 && vc.sleeps[1] === 80;
           observe("reach", "lazy-delay-timed");
         } finally {
-          await Effect.runPromise(Scope.close(tScope, Exit.void));
+          await Effect.runPromise(Scope.close(tScope, Exit.void).pipe(Effect.provideService(Clock.Clock, vc.clock)));
         }
       }
 

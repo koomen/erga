@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { changesBetween, rebase, rebaseOnce } from "../../../document/model/merge";
+import { cpuRatio } from "../../helpers/cpu";
 
 const apply = (doc: string, cs: ReturnType<typeof changesBetween>) => cs.apply(Text.of(doc.split("\n"))).toString();
 import { Text } from "@codemirror/state";
@@ -140,10 +141,15 @@ test("a rewrite stays fast when the clock stands still, as on Workers", () => {
   const frozen = now();
   Date.now = () => frozen;
   try {
-    const t0 = performance.now();
     const cs = changesBetween(a, b);
-    expect(performance.now() - t0).toBeLessThan(2000);
     expect(apply(a, cs)).toBe(b);
+    let hunks = 0;
+    cs.iterChanges(() => {
+      hunks++;
+    });
+    expect(hunks).toBeLessThanOrEqual(2);
+    const cost = cpuRatio(() => changesBetween(a, b));
+    expect(cost.ratio, `${cost.cpuMs.toFixed(1)} ms vs base ${cost.baseMs.toFixed(1)} ms`).toBeLessThan(30);
   } finally {
     Date.now = now;
   }

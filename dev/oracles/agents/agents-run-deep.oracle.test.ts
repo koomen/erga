@@ -9,7 +9,7 @@ import { DEFAULT_MODEL, MODELS } from "../../../shared/models.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, scheduleFrom, type Verdict } from "../index.ts";
 
-function withDeadline<T>(p: Promise<T>, label: string, ms = 500): Promise<T> {
+function withDeadline<T>(p: Promise<T>, label: string, ms = 4_000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`deadline exceeded: ${label}`)), ms);
     t.unref?.();
