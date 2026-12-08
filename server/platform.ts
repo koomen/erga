@@ -4,6 +4,7 @@
 // memory. The app's code takes a Platform and web Requests, and never a
 // Cloudflare binding.
 
+import type { AgentMode } from "../gate/core.ts";
 import type { AuthStorage, Grant, Grants, SignIn } from "./identity/index.ts";
 import type { SiteObject } from "./sites/index.ts";
 import { type Directory, type ListView, type Route, type Who } from "./directory/index.ts";
@@ -155,6 +156,8 @@ export interface Platform {
     /** What encrypts the secrets admins store (sign-in's secret, the API keys); null where the server can't keep them. */
     encryptionKey: string | null;
   };
+  /** External agents switch ("off" | "bridge" | "oauth"); defaults to "oauth" when omitted. */
+  agents?: AgentMode;
   /** The news hub (server/news/): the open pages' sockets, which hear which of their rows changed. One object per server. */
   news: { fetch(request: Request): Promise<Response> };
   /** A domain's publishing: its state and its snapshot (server/sites/publishing.ts), one object for each domain (server/sites/domains.ts). */

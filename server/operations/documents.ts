@@ -33,7 +33,7 @@ import { WAIT_MINUTES } from "../../document/api/waits.ts";
 import { bridgeInstallUrl } from "../../shared/bridge-install.ts";
 import { DEFAULT_PAGE_LLM_MODEL, isModelChoice, MODELS, pageLlmChoices, PROVIDERS, type ModelChoice } from "../../shared/models.ts";
 import { githubRepo } from "../../shared/release-run.ts";
-import { isAccessMode } from "../identity/index.ts";
+import { isAccessMode, pastedTokensOn } from "../identity/index.ts";
 
 /**
  * How to write a page people can keep editing by hand (agents/document/PROMPT.md, short): in the manual (guideFor),
@@ -111,7 +111,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         ...(caller.origin ? { server: caller.origin } : {}),
         ...(who.via ? { via: who.via } : {}),
         adminPower: await dir.users.actsAsAdmin(who),
-        pastedTokens: !isAccessMode(platformOf(caller).signIn),
+        pastedTokens: pastedTokensOn(platformOf(caller)),
         ...(token
           ? {
               token: {

@@ -248,7 +248,7 @@ export function makeGateCfg(mode: "oauth" | "sso" | "access", sameSite: boolean)
     https: true,
     open: mode === "oauth",
     idp: mode === "access" ? "access" : { github: { authorize: "https://idp.example.com/auth", client: "cid", scope: "openid email" } },
-    oauth: true,
+    agents: "oauth",
     health: HEALTH,
   };
 }

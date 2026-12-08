@@ -807,7 +807,7 @@ describe("this machine (no HTTPS)", () => {
     https: false,
     open: true,
     idp: { github: IDP },
-    oauth: true,
+    agents: "oauth",
     tag: "_4712",
   };
 

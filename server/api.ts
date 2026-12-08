@@ -23,7 +23,7 @@ import { allTools, jsonSchemaOf, runTool, toolsFor, type Tool } from "../agents/
 import { addFile, type Caller, cleanFilePath, guideFor, OperationError } from "./operations/index.ts";
 import { isPagesSite, keyedOp } from "./documents/index.ts";
 import { KINDS, type ToolContent } from "../contracts/tools/index.ts";
-import { authOps, type Grant, isAccessMode } from "./identity/index.ts";
+import { agentModeOf, authOps, type Grant, pastedTokensOn } from "./identity/index.ts";
 import { Base64 } from "effect/encoding";
 import { RESOURCE } from "../gate/core.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
@@ -105,9 +105,9 @@ const NO_TOKEN = (origin: string) =>
  * isn't its own): a 401 that names /mcp's metadata, where an MCP app finds how to sign in (the gate answers it:
  * gate/core.ts).
  */
-export const unauthorized = (origin: string, sent = false) =>
+export const unauthorized = (origin: string, sent = false, oauth = true) =>
   json({ ok: false, error: NO_TOKEN(origin) }, 401, {
-    "WWW-Authenticate": `Bearer resource_metadata="${origin}${RESOURCE}"${sent ? ', error="invalid_token"' : ""}`,
+    "WWW-Authenticate": `${oauth ? `Bearer resource_metadata="${origin}${RESOURCE}"` : 'Bearer realm="erga"'}${sent ? ', error="invalid_token"' : ""}`,
   });
 
 /** The body as JSON, as `schema` has it; or None, when it isn't JSON or isn't that. */
@@ -317,8 +317,11 @@ const decodeRpc = Schema.decodeUnknownOption(RpcMessage);
  */
 const mcp = Effect.fnUntraced(function* (ctx: ToolContext | null, origin: string) {
   const request = yield* webRequest;
+  const p = yield* currentPlatform;
+  const agents = agentModeOf(p);
+  if (agents == "off") return text("Not found", 404);
   // No token: the 401 that starts an MCP app's sign-in.
-  if (!ctx) return unauthorized(origin);
+  if (!ctx) return unauthorized(origin, false, agents == "oauth");
   if (request.method != "POST") return text("This MCP server answers POSTs only (stateless, no event stream).", 405, { Allow: "POST" });
   const parsed = yield* body(Schema.Unknown);
   if (parsed._tag == "None") return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
@@ -442,10 +445,9 @@ export const ROUTES: readonly RouteRow<(a: Asked, params: Record<string, string>
     run: ({ origin }) =>
       Effect.gen(function* () {
         const p = yield* currentPlatform;
-        const accessMode = isAccessMode(p.signIn);
         const repo = p.signIn?.mode == "gate" ? yield* call(() => p.directory.deploys.repo().catch(() => null)) : null;
         const installUrl = bridgeInstallUrl(origin, repo ? githubRepo(repo) : null);
-        return HttpServerResponse.text(llmsTxt(origin, installUrl, !accessMode), {
+        return HttpServerResponse.text(llmsTxt(origin, installUrl, pastedTokensOn(p)), {
           contentType: "text/markdown; charset=utf-8",
           headers: { "Cache-Control": "no-cache" },
         });

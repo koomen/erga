@@ -355,7 +355,7 @@ test("the us-east-1 stack holds only certificates, CloudFront Functions and thei
 });
 
 test("the gate's code is built for the instance: functions under 10 KB, regional Lambdas under 4 KB, and OAuth optional", async () => {
-  const built = await gateCode("erga-example-com", domains, oidc, "us-west-2");
+  const built = await gateCode("erga-example-com", domains, oidc, "us-west-2", 30, "oauth");
   for (const part of GATE_PARTS) {
     // Each one under CloudFront's 10 KB (gate/build.ts refuses a larger one), and a script: CloudFront calls `handler`.
     expect(new TextEncoder().encode(built.functions[part]!).length).toBeLessThanOrEqual(10 * 1024);
@@ -370,15 +370,18 @@ test("the gate's code is built for the instance: functions under 10 KB, regional
     https: true,
     open: false,
     idp: { sso: { authorize: oidc.authorize, client: "client-1", scope: "openid email profile" } },
-    oauth: true,
+    agents: "bridge",
     hours: 30 * 24,
   });
-  expect(gateSettings(domains, oidc, 30, { oauth: false }).oauth).toBe(false);
-  // OAuth off builds only 3 CloudFront Functions and only the callback Lambda.
-  const noOauth = await gateCode("erga-example-com", domains, oidc, "us-west-2", 30, { oauth: false });
-  expect(Object.keys(noOauth.functions).sort()).toEqual(["edge", "request", "response"]);
-  expect(noOauth.oauthLambda).toBeUndefined();
-  expect(noOauth.lambda.length).toBeLessThanOrEqual(INLINE_MAX);
+  expect(gateSettings(domains, oidc, 30, "off").agents).toBe("off");
+  expect(gateSettings(domains, oidc, 30, "oauth").agents).toBe("oauth");
+  // Default ("bridge") and "off" build only 3 CloudFront Functions and only the callback Lambda (no public OAuth).
+  for (const mode of [undefined, "bridge", "off"] as const) {
+    const noOauth = await gateCode("erga-example-com", domains, oidc, "us-west-2", 30, mode);
+    expect(Object.keys(noOauth.functions).sort()).toEqual(["edge", "request", "response"]);
+    expect(noOauth.oauthLambda).toBeUndefined();
+    expect(noOauth.lambda.length).toBeLessThanOrEqual(INLINE_MAX);
+  }
   // A sign-in lasts 30 days, or the days that the deploy says (--sign-in-days): in the code of the function that signs.
   expect(built.functions.response).toContain("hours:720");
   expect(gateSettings(domains, oidc, 7).hours).toBe(7 * 24);
@@ -392,7 +395,7 @@ test("the gate's code is built for the instance: functions under 10 KB, regional
       end,
     },
   });
-  const ended = await gateCode("erga-example-com", domains, { ...oidc, end }, "us-west-2");
+  const ended = await gateCode("erga-example-com", domains, { ...oidc, end }, "us-west-2", 30, "oauth");
   for (const part of GATE_PARTS) expect(ended.functions[part]!.includes(end)).toBe(part == "response");
   expect((await gateCode("erga-example-com", domains, oidc, "us-west-2", 7)).functions.response).toContain("hours:168");
   // Regional Lambdas: each fits inline in CloudFormation, carries the instance's region (not us-east-1), and splits callback vs OAuth.

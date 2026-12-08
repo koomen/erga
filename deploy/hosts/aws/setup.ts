@@ -17,7 +17,7 @@ import { type DeployOptions, deployInstance } from "../../cli/deploy";
 import type { Fetch } from "../../deployer/http";
 import type { Seen } from "../../own/flow";
 import type { Answers } from "../../own/plan";
-import { firstRows, pagesOf, sso, stackOf, varsOf } from "../../own/plan";
+import { agentsOf, firstRows, pagesOf, sso, stackOf, varsOf } from "../../own/plan";
 import { DIR } from "../../own/store";
 import { type Aws, awsCli, awsNow, whoAmI, type Where } from "./cli";
 import { factsOnAws, healthOnAws, liveOnAws } from "./deploy";
@@ -102,7 +102,8 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
             domains,
             { ...(await discoverOidc(a.issuer, net)), clientId: a.client },
             whereOf(a).region,
-            Number(a.signInDays) || undefined
+            Number(a.signInDays) || undefined,
+            agentsOf(a)
           ),
         }
       : { kind: "cloudfront", prefixList },

@@ -31,6 +31,7 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { redirect } from "../http.ts";
 import { safeNext } from "../pages/index.ts";
 import { asking, callerOf, DEV, providerFor } from "./caller.ts";
+import { agentModeOf } from "./mode.ts";
 
 /** Asked more than once for one request (the route, then the account corner): worked out once. */
 const sessions = new WeakMap<Request, Promise<Session | null>>();
@@ -138,6 +139,7 @@ export function accessAgentLabel(request: Request, clientId: string): string {
 
 /** The person an agent's grant stands for, within the grant's scope; null for a grant that isn't good. */
 async function agent(platform: Platform, request: Request, who: Extract<Proven, { kind: "agent" }>, url: URL): Promise<Session | null> {
+  if (agentModeOf(platform) == "off") return null;
   const users = platform.directory.users;
   if (who.p == "access" && who.c) {
     const login = await accountOf(platform, who, url);

@@ -328,7 +328,7 @@ test("Worker and CloudFront gates have identical parity: both forward __Host-erg
     https: true,
     open: false,
     idp: { sso: { authorize: "https://idp.example.com/authorize", client: "c1", scope: "openid email profile" } },
-    oauth: true,
+    agents: "oauth",
     redirects: [],
   };
   expect(GATE_COOKIES(cfg)).not.toContain("__Host-erga-pass");

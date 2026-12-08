@@ -1,7 +1,7 @@
 // Schemas, builders, and dual-target drivers for Oracles 1-3 (Auth, Sign-in, Hand-off).
 
 import { Schema } from "effect";
-import type { Config, Identity, Req } from "../../../gate/core.ts";
+import type { AgentMode, Config, Identity, Req } from "../../../gate/core.ts";
 import type { OracleTarget } from "../index.ts";
 import {
   BASE_NOW_MS,
@@ -34,7 +34,7 @@ export function buildConfig(opts: {
   open: boolean;
   topology: "same" | "cross";
   idpMode: "single" | "singleWithEnd" | "multi" | "access";
-  oauth?: boolean;
+  agents?: AgentMode;
   withHealth?: boolean;
   withTag?: boolean;
   withChooser?: boolean;
@@ -79,7 +79,7 @@ export function buildConfig(opts: {
     sites: [opts.https ? SITE_HOST : `${SITE_HOST}:3000`],
     idp,
     ...(opts.withChooser && opts.idpMode !== "access" ? { chooser: "/auth/sign-in" } : {}),
-    oauth: opts.oauth ?? true,
+    agents: opts.agents ?? "oauth",
     ...(opts.withCustomRedirect ? { redirects: ["https://partner.example.com/cb"] } : {}),
     ...(opts.withHealth ? { health: "/api/health" } : {}),
     ...(opts.withTag ? { tag: "_t1" } : {}),

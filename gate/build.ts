@@ -7,7 +7,7 @@
 
 import { join } from "node:path";
 import { parseAst } from "vite";
-import type { Config, Idp } from "./core.ts";
+import type { AgentMode, Config, Idp } from "./core.ts";
 import type { Oidc } from "./oidc.ts";
 
 /** CloudFront's limit on a function's code. */
@@ -104,19 +104,65 @@ const build = async (
 /** The gate's CloudFront Functions (mounts/aws/cloudfront*.ts): `agents` is only built when OAuth is enabled. */
 export const PARTS = ["edge", "agents", "request", "response"] as const;
 export type Part = (typeof PARTS)[number];
-/** The CloudFront Function parts needed for a deploy's OAuth setting. */
-export const partsFor = (oauth: boolean): readonly Part[] => (oauth ? PARTS : ["edge", "request", "response"]);
+/** The CloudFront Function parts needed for a deploy's external-agents mode. */
+export const partsFor = (agents: AgentMode): readonly Part[] => (agents == "oauth" ? PARTS : ["edge", "request", "response"]);
 
 const withoutEnd = (idp: Record<string, Idp>) =>
   Object.fromEntries(Object.entries(idp).map(([name, i]) => [name, { ...i, end: undefined }]));
+
+const endOnly = (idp: Record<string, Idp>) =>
+  Object.fromEntries(Object.entries(idp).map(([name, i]) => [name, { client: i.client, ...(i.end ? { end: i.end } : {}) }]));
+
+/** Trims unused fields per CloudFront Function part so each bundle stays under 10 KB. */
+function settingsFor(part: Part, config: Omit<Config, "key">) {
+  const redirects = config.redirects && config.redirects.length ? config.redirects : undefined;
+  const base = { ...config, redirects };
+  if (part == "edge") {
+    return {
+      ...base,
+      idp: typeof base.idp == "object" ? withoutEnd(base.idp) : base.idp,
+      hours: undefined,
+      grantDays: undefined,
+      redirects: undefined,
+    };
+  }
+  if (part == "agents") {
+    return {
+      ...base,
+      idp: typeof base.idp == "object" ? {} : base.idp,
+      hours: undefined,
+      grantDays: undefined,
+      sites: undefined,
+      chooser: undefined,
+      health: undefined,
+      ...(base.agents != "oauth" ? { redirects: undefined } : {}),
+    };
+  }
+  if (part == "request") {
+    return {
+      ...base,
+      idp: typeof base.idp == "object" ? {} : base.idp,
+      hours: undefined,
+      grantDays: undefined,
+      ...(base.agents != "oauth" ? { redirects: undefined } : {}),
+    };
+  }
+  return {
+    ...base,
+    idp: typeof base.idp == "object" ? endOnly(base.idp) : base.idp,
+    sites: undefined,
+    chooser: undefined,
+    health: undefined,
+    ...(base.agents != "oauth" ? { redirects: undefined } : {}),
+  };
+}
 
 /**
  * One CloudFront Function's code for a deploy's settings (the key is not among them: it is in the KeyValueStore).
  * `module`: with its export kept, for the tests to load; CloudFront takes none, and calls `handler` by its name.
  */
 export async function buildFunction(part: Part, config: Omit<Config, "key">, module = false): Promise<string> {
-  // (Only the response function reads an issuer's sign-out address, `after`: the others have no room to carry it.)
-  const settings = part == "response" || typeof config.idp != "object" ? config : { ...config, idp: withoutEnd(config.idp) };
+  const settings = settingsFor(part, config);
   // Trap: syntax minification stays off — Bun's syntax minifier synthesizes destructuring and moves awaits into call arguments.
   const built = await build(
     `mounts/aws/cloudfront-${part}.ts`,

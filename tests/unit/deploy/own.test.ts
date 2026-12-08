@@ -8,7 +8,17 @@ import { join } from "node:path";
 import { openTerminal } from "../../../deploy/own/browser";
 import { readOptions } from "../../../deploy/own/cli";
 import { checksOf, deploysText, missing, nothingSeen, planText, type Seen, step } from "../../../deploy/own/flow";
-import { type Answers, firstRows, namesOf, noAnswers, parseAnswer, setupEntry, ssoSetting, varsOf } from "../../../deploy/own/plan";
+import {
+  agentsOf,
+  type Answers,
+  firstRows,
+  namesOf,
+  noAnswers,
+  parseAnswer,
+  setupEntry,
+  ssoSetting,
+  varsOf,
+} from "../../../deploy/own/plan";
 import { MARK } from "../../helpers/aws-setup";
 
 const HOST = "erga.example.com";
@@ -714,4 +724,26 @@ test("AWS: --deploys cloud installs the deployer's stack and code and turns auto
     `PASS  Auto-deploy of ${HOST} is set, as the user chose: its deployer deploys only when an admin asks, on the server's Deploy page (auto-deploy is off).`
   );
   expect(chosen.calls).toEqual([...stacks, ...install, "auto-deploy off"]);
+});
+
+test("setup --agents off|bridge|oauth validates values, defaults bridge on AWS SSO, writes EXTERNAL_AGENTS when given, and preserves it on re-runs", () => {
+  expect(parseAnswer("agents", "off")).toEqual({ value: "off" });
+  expect(parseAnswer("agents", "BRIDGE")).toEqual({ value: "bridge" });
+  expect(parseAnswer("agents", "oauth")).toEqual({ value: "oauth" });
+  expect(parseAnswer("agents", "other")).toEqual({ problem: "agents is off, bridge, or oauth." });
+
+  const awsSso = options("--host", "aws", "--sign-in", "sso", "--issuer", "https://idp.example.com", "--client", "c1").answers;
+  expect(agentsOf(awsSso)).toBe("bridge");
+  expect(agentsOf({ ...awsSso, agents: "off" })).toBe("off");
+  expect(agentsOf({ ...awsSso, agents: "oauth" })).toBe("oauth");
+  expect(agentsOf(options("--host", "cloudflare").answers)).toBe("oauth");
+
+  const withOff = options("--host", "cloudflare", "--deploys", "local", "--agents", "off").answers;
+  expect(varsOf(withOff, undefined).EXTERNAL_AGENTS).toBe("off");
+  expect(planText(withOff, seen(CF)).join("\n")).toContain("• external agents: off");
+
+  // Re-running setup on an existing admin instance without --agents preserves EXTERNAL_AGENTS from the entry.
+  const base = options("--host", "cloudflare", "--deploys", "local").answers;
+  const existing = { ...CF, admin: true, vars: { ...varsOf(base, undefined), EXTERNAL_AGENTS: "bridge" }, pages: "shared" };
+  expect(step(base, seen(existing)).answers.agents).toBe("bridge");
 });

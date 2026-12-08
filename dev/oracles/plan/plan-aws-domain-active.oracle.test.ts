@@ -167,13 +167,16 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
         const probe = FORBIDDEN_SNIPPETS[plan.forbiddenProbe];
         const refusedLabelMatches = refused(probe.code).includes(probe.expected);
         const validSettledAwaitClean = refused(VALID_CF_JS).length === 0;
-        const oauthOn = partsFor(true);
-        const oauthOff = partsFor(false);
+        const oauthOn = partsFor("oauth");
+        const bridgeOnly = partsFor("bridge");
+        const agentsOff = partsFor("off");
         const oauthPartsExact =
           oauthOn.includes("agents") &&
           oauthOn.length === PARTS.length &&
-          !oauthOff.includes("agents") &&
-          oauthOff.length === PARTS.length - 1;
+          !bridgeOnly.includes("agents") &&
+          bridgeOnly.length === PARTS.length - 1 &&
+          !agentsOff.includes("agents") &&
+          agentsOff.length === PARTS.length - 1;
         observe("obs", { ...built, oauthPartsExact, refusedLabelMatches, validSettledAwaitClean } satisfies AwsFnObs);
       },
     },

@@ -919,7 +919,7 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
           cfgShell: cfg.shell,
           cfgOpen: Boolean(cfg.open),
           cfgHttps: cfg.https,
-          cfgOauth: Boolean(cfg.oauth),
+          cfgOauth: cfg.agents === "oauth",
           cfgChooser: cfg.chooser ?? null,
           cfgSites: cfg.sites ?? [],
           cfgHours: cfg.hours ?? null,

@@ -44,7 +44,7 @@ const makeCfg = (overrides: Partial<Config> = {}): Config => ({
       scope: "openid email profile",
     },
   },
-  oauth: true,
+  agents: "oauth",
   ...overrides,
 });
 
@@ -76,7 +76,12 @@ defineOracle<string>({
         const now = BASE_NOW_S;
 
         // 1. gate/agents.ts OPTIONS CORS + 405 + register + metadata + token exact fields
-        const offOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ oauth: false }), port);
+        const offOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ agents: "off" }), port);
+        const bridgeOauthNull = await agents(
+          makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }),
+          makeCfg({ agents: "bridge" }),
+          port
+        );
         const accessOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ idp: "access" }), port);
         const wrongHostNull = await agents(makeReq({ method: "GET", host: "other.example.com", path: RESOURCE }), cfg, port);
         const regNeedBody = await agents(makeReq({ method: "POST", host: cfg.shell, path: REGISTER }), cfg, port);
@@ -338,7 +343,7 @@ defineOracle<string>({
         const tokGoodBody = tokGood?.do === "respond" ? JSON.parse(tokGood.body) : null;
 
         const agentsExact = {
-          gateOffGuards: offOauthNull === null && accessOauthNull === null && wrongHostNull === null,
+          gateOffGuards: offOauthNull === null && bridgeOauthNull === null && accessOauthNull === null && wrongHostNull === null,
           needBodyActions: regNeedBody?.do === "body" && tokNeedBody?.do === "body",
           regBounds:
             regTenOk?.do === "respond" &&

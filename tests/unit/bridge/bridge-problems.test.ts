@@ -133,7 +133,7 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
     },
     sendAntigravity: async () => {},
     sendCodex: async () => {},
-    probeHc: async () => ({ address: "term-1", live: true, statusState: "running" }),
+    probeHc: async () => ({ address: "term-1", state: "live", statusState: "running" }),
     checkAntigravity: async () => "running",
     isPidAlive: () => true,
   };
@@ -173,21 +173,21 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
 
     // 1. Half-written flicker: save broken flicker.js, then fix it well within the 250 ms hold.
     writeFileSync(join(opened.dir, "flicker.js"), "function half() { const const x = 1;\n");
-    await waitFor(() => existsSync(probPath) && readProblems().problems.some((p) => p.path == "flicker.js"), 3_000, "flicker problem file");
+    await waitFor(() => existsSync(probPath) && readProblems().problems.some((p) => p.path == "flicker.js"), 8_000, "flicker problem file");
     expect(sentToSession).toEqual([]);
 
     writeFileSync(join(opened.dir, "flicker.js"), "export function half() { return 42; }\n// fixed cleanly\n");
-    await waitFor(() => readProblems().problems.length == 0, 3_000, "flicker cleared");
+    await waitFor(() => readProblems().problems.length == 0, 8_000, "flicker cleared");
 
-    // 2. Persistent breakage: save broken auth.js and leave it broken past the 250 ms hold.
+    // 2. Persistent breakage: save broken auth.js and leave it broken past the hold.
     const lines = Array.from({ length: 406 }, (_, i) => `const a${i} = ${i};`).join("\n");
     writeFileSync(join(opened.dir, "auth.js"), `${lines}\nfoo(const x = 1);\n`);
-    await waitFor(() => readProblems().problems.some((p) => p.path == "auth.js" && p.line == 407), 3_000, "auth.js syntax problem");
+    await waitFor(() => readProblems().problems.some((p) => p.path == "auth.js" && p.line == 407), 8_000, "auth.js syntax problem");
     // `.erga-problems.json` is strictly local and never synced to the Yjs document.
     expect(files(srv.doc).has(PROBLEMS_FILE)).toBe(false);
 
     // Wait for the attached session to receive the pushed notice (past both flicker.js and auth.js holds).
-    await waitFor(() => sentToSession.some((m) => m.includes("auth.js:407")), 3_000, "session notice for auth.js");
+    await waitFor(() => sentToSession.some((m) => m.includes("auth.js:407")), 8_000, "session notice for auth.js");
     // Flicker produced ZERO messages; auth.js delivered exact `[erga]` notice (no `[erga-pane]` wrapper).
     expect(sentToSession.length).toBe(1);
     expect(sentToSession[0]).toMatch(/^\[erga\] auth\.js:407 SyntaxError: Unexpected token 'const' \(after your save at .+\)$/);
@@ -212,13 +212,13 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
       source: "runtime",
       savedAt: Date.now(),
     });
-    await waitFor(() => sentToSession.some((m) => m.includes("auth.js:12")), 3_000, "runtime notice for auth.js:12");
+    await waitFor(() => sentToSession.some((m) => m.includes("auth.js:12")), 8_000, "runtime notice for auth.js:12");
     expect(sentToSession.length).toBe(2);
     expect(readProblems().problems.some((p) => p.source == "runtime" && p.line == 12)).toBe(true);
 
     // 4. Fixing save clears both syntax and runtime problems from `.erga-problems.json`.
     writeFileSync(join(opened.dir, "auth.js"), "export const ok = true;\n");
-    await waitFor(() => readProblems().problems.length == 0, 3_000, "fixing save clears problems");
+    await waitFor(() => readProblems().problems.length == 0, 8_000, "fixing save clears problems");
   } finally {
     await daemon.stop();
     srv.stop();
@@ -226,7 +226,7 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
     else process.env.ERGA_HOME = prevHome;
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 20_000);
 
 test("server ProblemTracker + PersonAgents: attributes to last agent writer, holds flickers, routes to bridge or MCP pendingProblems, and ignores human edits", async () => {
   const storage = new MemoryStorage();

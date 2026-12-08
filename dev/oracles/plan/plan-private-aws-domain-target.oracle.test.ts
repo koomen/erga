@@ -132,7 +132,6 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         const cfg: PlannedGateConfig = planGateConfig({
           shell,
           privateHost: priv,
-          oauth: true,
           agents: "oauth",
           redirects: ["https://embedded-agent.example.org/callback"],
         });

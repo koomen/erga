@@ -104,7 +104,19 @@
 // each bundle with Vite's parseAst): no spread, destructuring, default params, ?., ??, for...of, bare catch {}, or
 // unsettled await.
 
-import { agents, asked, DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, FORM, REFRESH, RESOURCE, SERVER } from "./agents.ts";
+import {
+  agentBlocked,
+  type AgentMode,
+  agents,
+  asked,
+  DEVICE_AUTH,
+  DEVICE_DONE,
+  DEVICE_POLL,
+  FORM,
+  REFRESH,
+  RESOURCE,
+  SERVER,
+} from "./agents.ts";
 import {
   acceptHost,
   B64,
@@ -146,7 +158,7 @@ import {
 } from "./http.ts";
 
 export { acceptHost, EXCHANGE, formOf, front, GATE_COOKIES, isPage, open, parseForm, sameSite, seal, typed };
-export { agents, clientLabel } from "./agents.ts";
+export { agents, clientLabel, type AgentMode } from "./agents.ts";
 export { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, FORM, REFRESH, RESOURCE, SERVER };
 
 /** The gate's tools, from where it runs. Each text result is base64url. */
@@ -196,8 +208,8 @@ export interface Config {
   idp: Record<string, Idp> | "access";
   /** Where a browser with no sign-in goes: Erga's page of providers (OAuth), else the gate's own sign-in. */
   chooser?: string;
-  /** MCP's authorization server (metadata, authorize, token). Off: a person makes each token on the page. */
-  oauth: boolean;
+  /** External agents: off (blocked), bridge (pasted/Access grants, no OAuth AS), or oauth (full MCP OAuth 2.1 AS). */
+  agents: AgentMode;
   /** OAuth redirect URIs an agent's app may use, besides this computer's (loopback). */
   redirects?: string[];
   /** The shell cookie's hours (SIGN_IN_DAYS, as hours), and a grant's days (30). */
@@ -341,8 +353,18 @@ export const IDENTITY = "x-erga-identity";
 /**
  * Every header of the gate's own. A mount drops each of them from a request that goes on, whoever wrote it, and
  * then writes its own: no part of the gate, and not Erga, reads one that a client sent.
+ * Trap: plain text, as PATTERNS above, so CloudFront functions don't retain unused header constants.
  */
-export const GATE_HEADERS = [CALLER, ASK, FORM, TOKEN, FRONT, WIRE, EXCHANGE, IDENTITY];
+export const GATE_HEADERS = [
+  "x-erga-caller",
+  "x-erga-gate",
+  "x-erga-form",
+  "x-erga-token",
+  "x-erga-front",
+  "x-erga-wire",
+  "x-erga-exchange",
+  "x-erga-identity",
+];
 
 /**
  * How many days a sign-in lasts when nobody says (Config.hours), and the most that a deploy or an admin may say (from
@@ -383,41 +405,36 @@ async function accessIn(q: Req, c: Config, p: Port): Promise<Answer> {
 /** The gate's own addresses: its paths (/_edge/...), and everything on the accept host. */
 const own = (q: Req, c: Config) => q.path.startsWith(EDGE) || q.host == acceptHost(c);
 
+const notFound = () => respond(404, "Not found");
+
 /** A request to any address but the gate's own and the agents' open ones: an answer, or on to Erga with the caller. */
 export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   const now = Math.floor(q.now / 1000);
   // (On CloudFront `edge` is another function's. An address of the gate's own never goes on, whatever sent it here.)
-  if (own(q, c)) return respond(404, "Not found");
+  if (own(q, c)) return notFound();
   if (isContent(q.host, c)) return await content(q, c, p, now);
-  // Another host: a custom domain's published site is its own, with nobody, behind SSO too. Any other: nothing, also
-  // where anyone may come in (Erga would build addresses from a host name that a stranger chose).
-  if (q.host != c.shell) return c.sites && c.sites.includes(q.host) ? forward(NOBODY) : respond(404, "Not found");
-  // The health report (Config.health): nobody's, whatever came with the request.
+  // Custom domain's published site goes on as nobody; any other unknown host is 404.
+  if (q.host != c.shell) return c.sites && c.sites.includes(q.host) ? forward(NOBODY) : notFound();
   if (c.health && (q.method == "GET" || q.method == "HEAD") && q.path == c.health) return forward(NOBODY);
   const who = await callerOf(q, c, p, now);
-  // A removed person's browser: its cookies end with the refusal, so that nothing of the sign-in is left.
   if (who == "gone") return respond(401, GONE, {}, c.idp == "access" ? [endMember(c)] : [cookie(c, SHELL(c), "", 0, "Lax"), endMember(c)]);
   if (who == "bad") return unauthorized(c, BEARER.test(q.headers.authorization || ""));
-  const ergaOauth = c.oauth && c.idp != "access";
+  const ergaOauth = c.agents == "oauth" && c.idp != "access";
   if (ergaOauth && q.method == "POST" && q.path == REFRESH) return who.kind == "agent" ? forward(who) : unauthorized(c);
   if (ergaOauth && q.method == "POST" && (q.path == DEVICE_AUTH || q.path == DEVICE_POLL)) return forward(NOBODY);
-  // A person's cookie goes with a request from any page of the shell's site: a document's script there is not them.
   if (who.kind == "person" && elsewhere(q, c)) return respond(403, "Only this site's own pages may do this.");
-  // The pages where a person approves an agent: an agent never approves an agent.
   if (ergaOauth && who.kind == "agent" && /^\/oauth\/(authorize|device(\/done)?)$/.test(q.path)) return respond(403, "Not for an agent.");
   if (ergaOauth && q.path == "/oauth/authorize") {
-    // The approval page is read and answered: no other method does anything there.
     if (!/^(GET|HEAD|POST)$/.test(q.method)) return respond(405, "GET or POST only");
     if (who.kind != "person") return isPage(q) ? toSignIn(q, c) : unauthorized(c);
     return asked(q, c) ? forward(who) : respond(400, "This authorization request isn't valid.");
   }
-  // Where a sign-out ends: Erga's page, for nobody too. Behind Access, Access's own sign-out is last (it ends Access's
-  // sign-in in this browser: without it the next page comes with Access's proof again).
   if (q.method == "GET" && q.path == SIGNED_OUT_AT) {
     if (c.idp == "access") return to("/cdn-cgi/access/logout");
     if (who.kind == "none") return forward(who);
   }
   if (who.kind == "none" && !c.open) return isPage(q) ? toSignIn(q, c) : unauthorized(c);
+  if (agentBlocked(q, c)) return notFound();
   const m = await lacksMember(q, c, p, who);
   return forward(who, m);
 }
@@ -444,7 +461,9 @@ async function lacksMember(q: Req, c: Config, p: Port, who: Caller): Promise<boo
 
 const unauthorized = (c: Config, invalid?: boolean) =>
   respond(401, "Sign in first.", {
-    "www-authenticate": `Bearer resource_metadata="${scheme(c)}${c.shell}${RESOURCE}"${invalid ? ', error="invalid_token"' : ""}`,
+    "www-authenticate": `${
+      c.agents == "oauth" ? `Bearer resource_metadata="${scheme(c)}${c.shell}${RESOURCE}"` : 'Bearer realm="erga"'
+    }${invalid ? ', error="invalid_token"' : ""}`,
   });
 
 /**
@@ -468,13 +487,18 @@ export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promis
   const auth = q.headers.authorization || "";
   let who: Proven = NOBODY;
   if (c.idp == "access") {
-    // Behind Access, only Access's signed JWT counts (never Erga-signed Bearer tokens): access.ts reads who it names.
     if (p.access) who = p.access(q, c, t);
+    if (c.agents == "off" && who.kind == "agent") return "bad";
   } else if (BEARER.test(auth)) {
-    const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
+    const m = c.agents != "off" && /^Bearer\s+(\S+)\s*$/i.exec(auth);
     if (!m) return "bad";
-    const kind = c.oauth && q.method == "POST" && q.path == REFRESH ? "q" : "a";
-    const a = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, kind, m[1], t);
+    const a = await open<{ p: string; sub: string; g: string; x?: string }>(
+      p,
+      c.key,
+      c.agents == "oauth" && q.method == "POST" && q.path == REFRESH ? "q" : "a",
+      m[1],
+      t
+    );
     if (!a) return "bad";
     who = { kind: "agent", p: a.p, sub: a.sub, g: a.g, x: a.x };
   } else {
@@ -552,16 +576,12 @@ export async function edge(q: Req, c: Config, p: Port): Promise<Answer | null> {
   if (!own(q, c)) return null;
   const now = Math.floor(q.now / 1000);
   const shell = c.idp != "access" && q.host == c.shell;
-  if (q.method != "GET") return respond(404, "Not found");
+  if (q.method != "GET") return notFound();
   if (q.host == acceptHost(c) && !sameSite(c)) {
     if (q.path == ACCEPT) return await accept(q, c, p, now);
-    // Sign-out's hidden frame: the content domain's member cookie ends, in the shell's partition, and the accept's
-    // mark with it (else the next sign-in's first frame gets a 401 while the mark lasts). Only for a browser that has
-    // the member cookie (where anyone may come in, there is no proof to ask for).
+    // Sign-out's hidden frame: ends the content domain's member cookie and accept mark in the shell's partition.
     if (q.path == SIGN_OUT) {
       const ends = [cookie(c, MEMBER(c), "", 0, "None", c.content), cookie(c, NONCE(c), "", 0, "None", c.content)];
-      // A tab (sign-out's last step but one): the cookies that a document's own tab keeps end here, under the
-      // documents' site, and the tab goes on to where a sign-out ends. Anyone may: it only takes access away.
       if (!c.open && !framed(q) && isPage(q)) return to(`${scheme(c)}${c.shell}${SIGNED_OUT_AT}?end`, ends);
       let ok = c.open;
       if (!ok) {
@@ -573,7 +593,7 @@ export async function edge(q: Req, c: Config, p: Port): Promise<Answer | null> {
   } else if (q.host == c.shell && q.path == VOUCH && !sameSite(c)) return await vouch(q, c, p, now);
   else if (shell && q.path == SIGN_IN) return await signIn(q, c, p, now);
   else if (shell && q.path == CALLBACK) return await callback(q, c, p, now);
-  return respond(404, "Not found");
+  return notFound();
 }
 
 // ---------------------------------------------------------------- sign-in
@@ -584,7 +604,7 @@ async function signIn(q: Req, c: Config, p: Port, now: number): Promise<Answer> 
   const names = Object.keys(idps);
   const name = q.query.idp != null ? q.query.idp : names.length == 1 ? names[0] : "";
   const idp = Object.prototype.hasOwnProperty.call(idps, name) ? idps[name] : null;
-  if (!idp) return respond(404, "Not found");
+  if (!idp) return notFound();
   if (framed(q)) return unauthorized(c);
   // A sign-in that this browser has under way (another tab's): this one joins it, with its state and its secret. A
   // new state here would take the other tab's place in the one cookie, and that tab's callback would find another's.
@@ -814,7 +834,7 @@ export async function after(
       cookies: [],
     };
   }
-  if (verb == "refresh" && c.oauth && c.idp != "access" && who.kind == "agent" && q.method == "POST" && q.path == REFRESH) {
+  if (verb == "refresh" && c.agents == "oauth" && c.idp != "access" && who.kind == "agent" && q.method == "POST" && q.path == REFRESH) {
     const rGone = await gone(p, who);
     if (rGone) return null;
     const v = await seal(p, c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60);
@@ -822,12 +842,12 @@ export async function after(
   }
   // (And only for the shell's own page: a credential is never made for another origin's request. Nor for a person
   // whom only a member cookie names, with no `i`: they did not sign in here.)
-  if (who.kind != "person" || who.i == null || q.method != "POST" || c.idp == "access" || elsewhere(q, c)) return null;
+  if (c.agents == "off" || who.kind != "person" || who.i == null || q.method != "POST" || c.idp == "access" || elsewhere(q, c)) return null;
   // A removed person makes no credential.
   const isGone = await gone(p, who);
   if (isGone) return null;
   const days = now + (c.grantDays != null ? c.grantDays : 30) * 24 * HOUR;
-  const a = c.oauth && q.path == "/oauth/authorize" ? asked(q, c) : null;
+  const a = c.agents == "oauth" && q.path == "/oauth/authorize" ? asked(q, c) : null;
   // The answer to the app names its issuer, this server (RFC 9207), as the metadata says it does.
   const back = (o: Record<string, string>) => ({
     status: 302,

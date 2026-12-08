@@ -33,13 +33,13 @@ async function getOauthPair(): Promise<{ worker: World; cf: World }> {
   if (!cachedOauthWorker) {
     cachedOauthWorker = new World(
       { open: false, idp: "oidc", site: "cross" },
-      { mount: "worker", oauth: true, denyList: false, config: { health: undefined } }
+      { mount: "worker", agents: "oauth", denyList: false, config: { health: undefined } }
     );
   }
   if (!cachedOauthCf) {
     const cf = new World(
       { open: false, idp: "oidc", site: "cross" },
-      { mount: "cloudfront", oauth: true, denyList: false, config: { health: undefined } }
+      { mount: "cloudfront", agents: "oauth", denyList: false, config: { health: undefined } }
     );
     cf.front = await distribution(cf);
     cachedOauthCf = cf;
@@ -401,7 +401,7 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
       kind: "real",
       async drive(plan, observe) {
         const port = planPort();
-        const cfg = planGateConfig({ redirects: [EXTRA_REDIRECT], oauth: true });
+        const cfg = planGateConfig({ redirects: [EXTRA_REDIRECT], agents: "oauth" });
         const uri = redirectUriOf(plan);
         const challenge = await port.sha256(`verifier-${plan.portNum}-${"a".repeat(40)}`.slice(0, 56));
         const personClaims = { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS };

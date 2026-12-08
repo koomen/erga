@@ -33,7 +33,7 @@ import { type DocRow, ID, OWNER, roleMay } from "../directory/index.ts";
 import type { Role } from "../../document/model/access.ts";
 import { BUILD_HEADER, CHECK_HEADER, pageBuild } from "../live.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
-import { handOff, isAccessMode } from "../identity/index.ts";
+import { handOff, pastedTokensOn } from "../identity/index.ts";
 import { bridgeInstallUrl } from "../../shared/bridge-install.ts";
 import { githubRepo } from "../../shared/release-run.ts";
 import { FILE, pagesOrigin, pagesToken } from "./pages-origin.ts";
@@ -397,7 +397,6 @@ async function render(
   // Someone who may comment and not edit: the comments alone, on the page (client/viewer/comment.ts).
   const canComment = !canEdit && !!session && !session.agent && roleMay(d.role, "comment");
   // Send feedback, in the menu on the avatar: while the setting is on.
-  const accessMode = isAccessMode(platform.signIn);
   const gated = platform.signIn?.mode == "gate";
   const [admin, feedback, feedbackContext, repo] = session
     ? await Promise.all([
@@ -409,7 +408,7 @@ async function render(
     : [false, false, false, null];
   const slug = repo ? githubRepo(repo) : null;
   const accountExtra = {
-    pastedTokens: !accessMode,
+    pastedTokens: pastedTokensOn(platform),
     ...(slug ? { bridgeInstall: bridgeInstallUrl(url.origin, slug) } : {}),
   };
   const address = addressOf(d);

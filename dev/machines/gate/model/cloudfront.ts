@@ -108,27 +108,30 @@ function originRequest(r: CfRequest, was: Request, body: string | undefined): Re
 /** The built functions and regional Lambdas, by the settings: a build for each world would take a second. */
 const BUILT: Record<string, Promise<{ fn: Partial<Record<Part, Handler>>; lambda: Lambda; oauthLambda?: Lambda }>> = {};
 async function build(dir: string, settings: Omit<Config, "key">, n: number) {
-  const fn: Partial<Record<Part, Handler>> = {};
-  for (const part of partsFor(settings.oauth)) {
-    const file = join(dir, `${part}-${n}.mjs`);
-    writeFileSync(file, await buildFunction(part, settings, true));
-    fn[part] = (await import(file)).handler;
-  }
-  const cbFile = join(dir, `lambda-${n}.mjs`);
-  writeFileSync(
-    cbFile,
-    await buildLambda({
+  const parts = partsFor(settings.agents);
+  const [builtFns, cbCode, oaCode] = await Promise.all([
+    Promise.all(parts.map(async (part) => [part, await buildFunction(part, settings, true)] as const)),
+    buildLambda({
       shell: settings.shell,
       region: "us-west-2",
       idp: { sso: { ...IDP, secret: "/erga/idp-secret" } },
       oauth: false,
-    })
-  );
+    }),
+    settings.agents == "oauth" ? buildLambda({ shell: settings.shell, region: "us-west-2", idp: {}, oauth: true }) : Promise.resolve(null),
+  ]);
+  const fn: Partial<Record<Part, Handler>> = {};
+  for (const [part, code] of builtFns) {
+    const file = join(dir, `${part}-${n}.mjs`);
+    writeFileSync(file, code);
+    fn[part] = (await import(file)).handler;
+  }
+  const cbFile = join(dir, `lambda-${n}.mjs`);
+  writeFileSync(cbFile, cbCode);
   const lambda: Lambda = (await import(cbFile)).handler;
   let oauthLambda: Lambda | undefined;
-  if (settings.oauth) {
+  if (oaCode != null) {
     const oaFile = join(dir, `lambda-oauth-${n}.mjs`);
-    writeFileSync(oaFile, await buildLambda({ shell: settings.shell, region: "us-west-2", idp: {}, oauth: true }));
+    writeFileSync(oaFile, oaCode);
     oauthLambda = (await import(oaFile)).handler;
   }
   return { fn, lambda, oauthLambda };
@@ -158,7 +161,7 @@ export async function distribution(world: World): Promise<(request: Request) => 
     const event = eventOf(request, `cf-${n}-${id++}`);
     const part: Part = fits(path, PATTERNS.edge)
       ? "edge"
-      : world.c.oauth && fits(path, [...PATTERNS.forms, ...PATTERNS.fixed])
+      : world.c.agents == "oauth" && fits(path, [...PATTERNS.forms, ...PATTERNS.fixed])
         ? "agents"
         : "request";
     const first = await fn[part]!(event);

@@ -78,8 +78,9 @@ export const port: Port = {
 
 /** The deploy's settings, with the edge key from the KeyValueStore. */
 export async function config(): Promise<Config> {
-  const key = await kvs.get("key");
-  return Object.assign({}, GATE_CONFIG, { key });
+  const c = GATE_CONFIG as Config;
+  c.key = await kvs.get("key");
+  return c;
 }
 
 const plain = (s: string) => {
@@ -140,9 +141,9 @@ export const scrub = (r: CfRequest): CfRequest => {
 
 /** The core's own answer, as CloudFront takes it. Any other answer here (none: not this function's address) is a 404. */
 export const responseOf = (a: Answer | null): CfResponse => {
-  if (!a || a.do != "respond") a = { do: "respond", status: 404, headers: {}, cookies: [], body: "Not found" };
-  const out: CfResponse = { statusCode: a.status, headers: {}, cookies: {}, body: { encoding: "text", data: a.body } };
-  for (const k in a.headers) out.headers[k] = { value: a.headers[k] };
-  setCookies(out.cookies, a.cookies);
+  const r = a && a.do == "respond" ? a : { status: 404, headers: {} as Record<string, string>, cookies: [] as string[], body: "Not found" };
+  const out: CfResponse = { statusCode: r.status, headers: {}, cookies: {}, body: { encoding: "text", data: r.body } };
+  for (const k in r.headers) out.headers[k] = { value: r.headers[k] };
+  setCookies(out.cookies, r.cookies);
   return out;
 };

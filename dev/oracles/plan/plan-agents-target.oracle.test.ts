@@ -4,8 +4,9 @@
 //   3. Offboarding / `users.disabled` overrides domain rules and `Anyone` rules, stopping everything immediately.
 //   4. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
 //
-// All four pass and are calibrated against the independent spec model (`toy`) today, and run against real Erga
-// entry points (`real`) marked `expectFailureOn: ["real"]` until Phase 4 lands.
+// Oracle 1 (three-way agents switch) is active on real Erga today (Worker + CloudFront). Oracles 2-4 pass and
+// are calibrated against the independent spec model (`toy`), and run against real Erga marked `expectFailureOn: ["real"]`
+// until their remaining Phase 4 branches land.
 
 import { Arbitrary, Schema } from "effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
@@ -74,7 +75,7 @@ async function getSwitchWorld(mode: AgentsMode, mount: "worker" | "cloudfront"):
   let w = SWITCH_WORLDS.get(key);
   if (!w) {
     const plannedCfg = { health: undefined, agents: mode } as Partial<PlannedGateConfig>;
-    w = new World({ open: false, idp: "oidc", site: "cross" }, { mount, oauth: mode === "oauth", denyList: false, config: plannedCfg });
+    w = new World({ open: false, idp: "oidc", site: "cross" }, { mount, agents: mode, denyList: false, config: plannedCfg });
     if (mount === "cloudfront") w.front = await distribution(w);
     SWITCH_WORLDS.set(key, w);
   }
@@ -182,7 +183,6 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
     "gate/mounts/aws/cloudfront-agents.ts",
     "gate/mounts/aws/cloudfront-request.ts",
   ],
-  expectFailureOn: ["real"],
   law: {
     id: "PLAN.PHASE4.AGENTS_THREE_WAY_SWITCH_PARITY",
     statement:
@@ -400,7 +400,7 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
       kind: "real",
       async drive(plan, observe) {
         const port = planPort();
-        const cfg = planGateConfig({ hours: plan.signInDays * 24, grantDays: 30, oauth: true });
+        const cfg = planGateConfig({ hours: plan.signInDays * 24, grantDays: 30, agents: "oauth" });
         const maxAllowedSec = PLAN_NOW_S + plan.signInDays * 86_400;
         const person = {
           kind: "person" as const,
@@ -871,7 +871,6 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
       async drive(plan, observe) {
         const port = planPort();
         const cfg: PlannedGateConfig = planGateConfig({
-          oauth: true,
           agents: "oauth",
           redirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
           trustedRedirects: [TRUSTED_URI, DISALLOWED_URI],

@@ -745,7 +745,7 @@ describe("in Erga's own Worker (anyone may come in)", () => {
       open: true,
       idp: {},
       chooser: "/auth/sign-in",
-      oauth: true,
+      agents: "oauth",
     };
     const mount: Mount = {
       config: () => config,

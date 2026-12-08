@@ -29,7 +29,7 @@ const VERIFIER = "a".repeat(50);
 
 export const OAuthHistorySchema = Schema.Struct({
   https: Schema.Boolean,
-  oauth: Schema.Boolean,
+  agents: Schema.Literals(["off", "bridge", "oauth"]),
   idpMode: Schema.Literals(["single", "access"]),
   withCustomRedirect: Schema.Boolean,
   scenario: Schema.Literals([
@@ -93,7 +93,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
     async drive(plan, observe) {
       const cfg = buildConfig({ ...plan, open: false, topology: "cross" });
       const denied = new Set<string>();
-      const ergaOauth = cfg.oauth && cfg.idp !== "access";
+      const ergaOauth = cfg.agents === "oauth" && cfg.idp !== "access";
       const shellC = await engine.signInCookies(BASE_NOW_MS, cfg, ALICE);
       const shellCookies = { [cookieNameOf(cfg, "erga")]: [parseSetCookie(shellC[0]!).value] };
       const personCaller = { kind: "person" as const, ...ALICE, i: BASE_NOW_MS, e: BASE_NOW_S + 3600 };

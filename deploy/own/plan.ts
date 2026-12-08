@@ -6,7 +6,7 @@
 
 import { type CloudflareEntry, DEFAULT_BRANCH, DEFAULT_REPO, repoName } from "../cli/config";
 import { type Target, targetFacts } from "../hosts/cloudflare/pipeline";
-import { CALLBACK, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
+import { type AgentMode, CALLBACK, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
 
 export type Where = "cloudflare" | "aws";
 /** Who deploys each new release: a deployer in the user's own account, or the user from a machine. */
@@ -36,6 +36,8 @@ export interface Answers {
   client: string;
   /** sso on AWS: how many days a sign-in at the gate lasts ("": the gate's 30). Elsewhere, an admin sets it on /admin/settings. */
   signInDays: string;
+  /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default for the cloud/sign-in). */
+  agents: AgentMode | "";
   /** Documents' pages: "shared", or a domain. "": the default (pagesOf). */
   pages: string;
   /**
@@ -86,6 +88,7 @@ export const noAnswers = (host: string): Answers => ({
   issuer: "",
   client: "",
   signInDays: "",
+  agents: "",
   pages: "",
   deploys: "",
   auto: "",
@@ -95,6 +98,10 @@ export const noAnswers = (host: string): Answers => ({
 });
 
 export const sso = (a: Pick<Answers, "signIn">) => a.signIn == "sso";
+
+/** Effective external-agents mode for these answers: explicit --agents, else "bridge" on AWS SSO and "oauth" elsewhere. */
+export const agentsOf = (a: Pick<Answers, "where" | "signIn" | "agents">): AgentMode =>
+  a.agents || (a.where == "aws" && sso(a) ? "bridge" : "oauth");
 
 /** Single sign-on on Cloudflare with Cloudflare Access in front (--team, --aud); else an OIDC issuer signs people in (--issuer, --client). */
 export const viaAccess = (a: Pick<Answers, "signIn" | "where" | "team" | "aud">) => sso(a) && a.where != "aws" && !!(a.team || a.aud);
@@ -166,6 +173,8 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
         v,
         `"${v}" isn't a whole number of days from 1 to ${SIGN_IN_DAYS_MAX}.`
       );
+    case "agents":
+      return is(low == "off" || low == "bridge" || low == "oauth", low, "agents is off, bridge, or oauth.");
     case "pages":
       return is(low == "shared" || HOST.test(low), low, "pages is shared, or a domain.");
   }
@@ -262,18 +271,18 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null): string | null {
 }
 
 /** The names of the plain settings that varsOf gives: what the answers decide in an entry. */
-export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "SERVER_DEFAULTS"];
+export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "SERVER_DEFAULTS"];
 
 /**
- * The instance's plain settings: the gate's single sign-on on Cloudflare (SSO), and the settings' defaults. `github`:
- * the client id of a GitHub app that the deploy itself gives the server (an instance from before the setup page; the
- * verify suite). Setup gives none: the user makes the app on the server's setup page, and the server keeps it.
+ * The instance's plain settings: the gate's single sign-on on Cloudflare (SSO), external agents (EXTERNAL_AGENTS when set),
+ * and the settings' defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
  */
 export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null): Record<string, string> {
   const setting = ssoSetting(a, oidc);
   return {
     GITHUB_CLIENT_ID: sso(a) ? "" : (github ?? ""),
     ...(setting == null ? {} : { SSO: setting }),
+    ...(a.agents ? { EXTERNAL_AGENTS: a.agents } : {}),
     SERVER_DEFAULTS: JSON.stringify(defaultsOf(a)),
   };
 }

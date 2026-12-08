@@ -31,7 +31,7 @@ export const sso: Config = {
   https: true,
   open: false,
   idp: { sso: IDP },
-  oauth: true,
+  agents: "oauth",
 };
 /** SSO, content under the shell's host. */
 export const near: Config = { ...sso, content: "pages.erga.example.com" };
@@ -54,7 +54,7 @@ export function insideMount(o: {
   upstream: (request: Request) => Promise<Response>;
 }): Mount {
   const sso = ssoOf(JSON.stringify(o.sso), o.secret ?? "", o.ask);
-  const config: Config = { key: o.key, shell: o.shell, content: o.content, https: true, open: false, idp: sso.idp, oauth: true };
+  const config: Config = { key: o.key, shell: o.shell, content: o.content, https: true, open: false, idp: sso.idp, agents: "oauth" };
   return {
     config: () => config,
     port,

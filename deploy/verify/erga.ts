@@ -73,7 +73,15 @@ const JSON_TYPE = { "content-type": "application/json" };
  * `ahead`: its time ahead of this machine's clock (a sign-in after a sign-out must be later by the server's clock).
  */
 export async function adaCookie(session: string, host: string, ahead = 0) {
-  const config = { key: await edgeKey(session), shell: host, content: "pages.invalid", https: true, open: true, idp: {}, oauth: true };
+  const config = {
+    key: await edgeKey(session),
+    shell: host,
+    content: "pages.invalid",
+    https: true,
+    open: true,
+    idp: {},
+    agents: "oauth" as const,
+  };
   const [shell] = await signInCookies(Date.now() + ahead, config, webPort, ADA);
   return { name: shell.slice(0, shell.indexOf("=")), value: shell.slice(shell.indexOf("=") + 1, shell.indexOf(";")) };
 }

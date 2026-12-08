@@ -20,7 +20,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     https: true,
     open: false,
     idp: { sso: { authorize: IDP.authorize, client: IDP.client, scope: "openid email profile" } },
-    oauth: true,
+    agents: "oauth",
     redirects: [],
   };
   type Handler = (event: unknown) => Promise<Record<string, any>>;
@@ -707,5 +707,56 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     );
     expect(okRefresh.statusCode).toBeUndefined();
     expect(callerIn(okRefresh)).toEqual({ kind: "agent", p: "sso", sub: "sub-ada", g: "g1" });
+  });
+
+  test("built CloudFront Functions enforce agents: off and agents: bridge (Bearer rejection, pasted token refusal, OAuth 404)", async () => {
+    const { done } = await signIn();
+    const shell = { "__Host-erga": done.cookies["__Host-erga"].value };
+    const bearer = await seal(port, KEY, "a", { p: "sso", sub: "sub-ada", g: "g1" }, Math.floor(Date.now() / 1000) + 60);
+
+    const offCfg: Omit<Config, "key"> = { ...settings, agents: "off" };
+    const offReq = await load("request", offCfg, "request-off");
+    const offRes = await load("response", offCfg, "response-off");
+    const offAg = await load("agents", offCfg, "agents-off");
+    // Valid Bearer rejected 401; OAuth metadata 404; /mcp and /tokens/new 404 for signed-in human; after("token") refused.
+    expect(
+      (await offReq(event(`https://${SHELL}/api/tools`, { dest: "empty", headers: { authorization: `Bearer ${bearer}` } }))).statusCode
+    ).toBe(401);
+    expect((await offAg(event(`https://${SHELL}/.well-known/oauth-authorization-server`, { dest: "empty" }))).statusCode).toBe(404);
+    expect((await offReq(event(`https://${SHELL}/mcp`, { method: "POST", dest: "empty", cookies: shell }))).statusCode).toBe(404);
+    expect((await offReq(event(`https://${SHELL}/tokens/new`, { method: "POST", dest: "empty", cookies: shell }))).statusCode).toBe(404);
+    const offMint = await offRes({
+      ...event(`https://${SHELL}/tokens/new`, {
+        method: "POST",
+        dest: "empty",
+        cookies: shell,
+        headers: { "sec-fetch-site": "same-origin" },
+      }),
+      response: { statusCode: 200, headers: { [ASK]: { value: `token g1 ${Math.floor(Date.now() / 1000) + 3600}` } }, cookies: {} },
+    });
+    expect(offMint.headers[TOKEN]).toBeUndefined();
+
+    const bridgeCfg: Omit<Config, "key"> = { ...settings, agents: "bridge" };
+    const bridgeReq = await load("request", bridgeCfg, "request-bridge");
+    const bridgeRes = await load("response", bridgeCfg, "response-bridge");
+    const bridgeAg = await load("agents", bridgeCfg, "agents-bridge");
+    // OAuth endpoints 404, but Bearer passes and pasted token mints.
+    expect((await bridgeAg(event(`https://${SHELL}/.well-known/oauth-authorization-server`, { dest: "empty" }))).statusCode).toBe(404);
+    expect((await bridgeReq(event(`https://${SHELL}/oauth/authorize`, { dest: "document", cookies: shell }))).statusCode).toBe(404);
+    const bridgeBearer = await bridgeReq(
+      event(`https://${SHELL}/mcp`, { method: "POST", dest: "empty", headers: { authorization: `Bearer ${bearer}` } })
+    );
+    expect(bridgeBearer.statusCode).toBeUndefined();
+    expect(callerIn(bridgeBearer)).toEqual({ kind: "agent", p: "sso", sub: "sub-ada", g: "g1" });
+    const bridgeMint = await bridgeRes({
+      ...event(`https://${SHELL}/tokens/new`, {
+        method: "POST",
+        dest: "empty",
+        cookies: shell,
+        headers: { "sec-fetch-site": "same-origin" },
+      }),
+      response: { statusCode: 200, headers: { [ASK]: { value: `token g1 ${Math.floor(Date.now() / 1000) + 3600}` } }, cookies: {} },
+    });
+    expect(bridgeMint.headers[TOKEN]?.value).toStartWith("a.");
   });
 });

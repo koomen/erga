@@ -11,7 +11,7 @@ import { page } from "../pages/index.ts";
 import { whoOf } from "../platform.ts";
 import { asking, callerOf } from "./caller.ts";
 import { type Maker, type Scope, ScopeError } from "./grants.ts";
-import { isAccessMode } from "./mode.ts";
+import { agentModeOf, isAccessMode } from "./mode.ts";
 
 /** A token's expiry as given: an ISO 8601 time, a date (the end of that day, UTC), milliseconds since the epoch, or nothing (the longest). */
 function expiryOf(v: unknown): number | null | "bad" {
@@ -51,6 +51,9 @@ const newToken: Route = Effect.gen(function* () {
   if (!who) return json({ ok: false, error: "Tokens are made by people, signed in." }, 403);
   // Only this site's own pages may make one.
   if (request.headers.get("origin") != url.origin) return text("Forbidden", 403);
+  if (agentModeOf(platform) == "off") {
+    return json({ ok: false, error: "External agents are disabled on this server." }, 403, NO_STORE);
+  }
   if (isAccessMode(platform.signIn)) {
     return json(
       { ok: false, error: "Pasted API tokens are disabled behind Cloudflare Access. Connect agents through Erga Bridge or MCP instead." },
@@ -89,6 +92,9 @@ const setTokenScope: Route = Effect.gen(function* () {
   const who = yield* makerOf;
   if (!who) return json({ ok: false, error: "Grant scopes are changed by people, signed in." }, 403, NO_STORE);
   if (request.headers.get("origin") != url.origin) return text("Forbidden", 403);
+  if (agentModeOf(platform) == "off") {
+    return json({ ok: false, error: "External agents are disabled on this server." }, 403, NO_STORE);
+  }
   const parsed = yield* call(() => request.json().catch(() => null)).pipe(Effect.map((b) => Schema.decodeUnknownOption(ScopeBody)(b)));
   if (parsed._tag != "Some" || !parsed.value.id)
     return json({ ok: false, error: "Give a grant id and scope (documents or admin)." }, 400, NO_STORE);

@@ -7,6 +7,8 @@
 //
 // An answer is compared by its status, who Erga heard, the cookies it sets and ends, and where it sends the client.
 
+import { type AgentMode, seal } from "../../../../gate/core.ts";
+import { webPort } from "../../../../gate/port.ts";
 import { agentTokens, appPage, type Check, frameDoc, type Outcome, signedIn, type Tokens, worldOf } from "./checks.ts";
 import { JOURNEYS } from "./journeys.ts";
 import { APP, CUSTOM, hopOf, MODES, routeOf } from "./situations.ts";
@@ -23,12 +25,21 @@ interface Side {
   b: Browser;
   tokens: Tokens | null;
 }
-async function side(m: Setup, mount: "worker" | "cloudfront", oauth: boolean): Promise<Side> {
+async function side(m: Setup, mount: "worker" | "cloudfront", agents: AgentMode): Promise<Side> {
   // The CloudFront gate names no health path (the machine asks itself): the Worker's has none here either.
-  const w = await worldOf(m, { mount, oauth, config: { health: undefined } });
+  const w = await worldOf(m, { mount, agents, config: { health: undefined } });
   const b = await signedIn(w);
   await frameDoc(b);
-  return { w, b, tokens: oauth ? await agentTokens(b) : null };
+  const tokens =
+    agents == "oauth"
+      ? await agentTokens(b)
+      : {
+          client: "pasted",
+          code: "",
+          access: await seal(webPort, w.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, Math.floor(Date.now() / 1000) + 3600),
+          refresh: "",
+        };
+  return { w, b, tokens };
 }
 
 /** An answer, in the words that are compared. */
@@ -176,9 +187,9 @@ export async function mounts(): Promise<MountParity> {
     groups.set(key, g);
   };
   for (const m of MODES.filter((x) => !x.open && x.idp == "oidc"))
-    for (const oauth of [true, false]) {
-      const label = `${oauth ? "" : "no OAuth server: "}`;
-      const [a, c] = [await side(m, "worker", oauth), await side(m, "cloudfront", oauth)];
+    for (const agents of (m.site == "cross" ? ["oauth", "bridge", "off"] : ["oauth", "off"]) as readonly AgentMode[]) {
+      const label = `${agents == "oauth" ? "" : `no OAuth server (${agents}): `}`;
+      const [a, c] = [await side(m, "worker", agents), await side(m, "cloudfront", agents)];
       const [pa, pc] = [
         [...probes(a), ...bodies(a)],
         [...probes(c), ...bodies(c)],
@@ -187,7 +198,7 @@ export async function mounts(): Promise<MountParity> {
         const [kind, what] = pa[i][0].split(" | ");
         note(`${label}${kind == "body" ? what : kind}`, `${m.site}-site, ${what}`, await said(a, pa[i][1]), await said(c, pc[i][1]));
       }
-      if (!oauth) continue;
+      if (agents != "oauth") continue;
       const [fa, fc] = [await flows(m, "worker"), await flows(m, "cloudfront")];
       for (let i = 0; i < fa.length; i++) note(fa[i][0].split(" | ")[1], `${m.site}-site`, fa[i][1], fc[i][1]);
     }

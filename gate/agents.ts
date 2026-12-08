@@ -6,6 +6,9 @@
 import type { Answer, Config, Port, Req } from "./core.ts";
 import { B64, EXCHANGE, gone, HOUR, json, open, parseForm, respond, same, scheme, seal } from "./http.ts";
 
+/** External agents mode: off (blocked), bridge (pasted/Access grants, no OAuth AS), or oauth (full MCP OAuth 2.1 AS). */
+export type AgentMode = "off" | "bridge" | "oauth";
+
 /** The header /oauth/token's and /oauth/register's body comes in. */
 export const FORM = "x-erga-form";
 export const TOKEN_PATH = "/oauth/token";
@@ -20,40 +23,39 @@ export const DEVICE_DONE = "/oauth/device/done";
 export const RESOURCE = "/.well-known/oauth-protected-resource";
 export const SERVER = "/.well-known/oauth-authorization-server";
 
-const LOOPBACK = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$/;
-/** Hosted MCP apps' own OAuth callbacks, allowed beside this computer's loopback addresses and Config.redirects. */
-const APP_REDIRECTS = [
-  "https://antigravity.google/oauth-callback",
-  "https://claude.ai/api/mcp/auth_callback",
-  "https://claude.com/api/mcp/auth_callback",
-  "https://chatgpt.com/connector_platform_oauth_redirect",
-];
+/** Loopback and hosted MCP apps' own OAuth callbacks, allowed beside DEVICE_DONE and Config.redirects. */
+const ALLOWED_URI =
+  /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$|^https:\/\/(antigravity\.google\/oauth-callback|claude\.(ai|com)\/api\/mcp\/auth_callback|chatgpt\.com\/connector_platform_oauth_redirect)$/;
 const allowedRedirect = (u: string, c: Config) =>
-  LOOPBACK.test(u) ||
-  APP_REDIRECTS.includes(u) ||
-  u == `${scheme(c)}${c.shell}${DEVICE_DONE}` ||
-  !!(c.redirects && c.redirects.includes(u));
+  ALLOWED_URI.test(u) || u == `${scheme(c)}${c.shell}${DEVICE_DONE}` || !!(c.redirects && c.redirects.includes(u));
 
 /** An authorization request's values, if they are whole: a client, a redirect it may have, a PKCE challenge (S256). */
 export function asked(q: Req, c: Config) {
-  const client_id = q.query.client_id;
-  const redirect_uri = q.query.redirect_uri;
-  const code_challenge = q.query.code_challenge;
-  const code_challenge_method = q.query.code_challenge_method;
-  const response_type = q.query.response_type;
+  const a = q.query;
+  const k = a.client_id;
+  const r = a.redirect_uri;
+  const ch = a.code_challenge;
   const ok =
-    response_type == "code" &&
-    !!client_id &&
-    client_id.length <= 200 &&
-    !!redirect_uri &&
-    redirect_uri.length <= 500 &&
-    !redirect_uri.includes("#") &&
-    allowedRedirect(redirect_uri, c) &&
-    code_challenge_method == "S256" &&
-    !!code_challenge &&
-    code_challenge.length == 43 &&
-    B64.test(code_challenge);
-  return ok ? { client: client_id, redirect: redirect_uri, challenge: code_challenge, state: q.query.state } : null;
+    a.response_type == "code" &&
+    !!k &&
+    k.length <= 200 &&
+    !!r &&
+    r.length <= 500 &&
+    !r.includes("#") &&
+    allowedRedirect(r, c) &&
+    a.code_challenge_method == "S256" &&
+    !!ch &&
+    ch.length == 43 &&
+    B64.test(ch);
+  return ok ? { client: k, redirect: r, challenge: ch, state: a.state } : null;
+}
+
+/** Whether a shell path belongs to an external-agent feature turned off by Config.agents. */
+export function agentBlocked(q: Req, c: Config): boolean {
+  if (c.agents == "oauth") return false;
+  if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path))
+    return c.agents == "off" || c.idp != "access" || q.path != DEVICE_DONE || q.method != "GET";
+  return c.agents == "off" && /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path);
 }
 
 /**
@@ -61,7 +63,7 @@ export function asked(q: Req, c: Config) {
  * token endpoint. Null: another address, or the server is off.
  */
 export async function agents(q: Req, c: Config, p: Port): Promise<Answer | null> {
-  if (!c.oauth || c.idp == "access" || q.host != c.shell) return null;
+  if (c.agents != "oauth" || c.idp == "access" || q.host != c.shell) return null;
   const now = Math.floor(q.now / 1000);
   if (q.path == TOKEN_PATH) return await token(q, c, p, now);
   if (q.path == REGISTER) return await register(q, c, p, now);

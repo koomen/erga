@@ -34,6 +34,8 @@
 //         --issuer <URL> --client <ID>     on AWS, or on Cloudflare in place of Access: the organization's own
 //                                          sign-in (OpenID Connect). The user types the client's secret
 //         --sign-in-days <days>            on AWS: how long a sign-in lasts, from 1 to 90 (default: 30)
+//       --agents off|bridge|oauth        external agents: off (blocked), bridge (local agents via pasted token / Access),
+//                                        or oauth (local agents + hosted MCP connectors). Default: bridge on AWS SSO, oauth elsewhere.
 //       --keep <username>=<address>      with --sign-in sso on Cloudflare, for an instance that has accounts
 //                                          already (it can repeat): the person with that address at the
 //                                          organization's sign-in keeps that account, with its documents
@@ -119,6 +121,7 @@ const OPTIONS: Record<string, TextAnswer> = {
   "--issuer": "issuer",
   "--client": "client",
   "--sign-in-days": "signInDays",
+  "--agents": "agents",
   "--pages": "pages",
   "--egress": "egress",
   "--deploys": "deploys",

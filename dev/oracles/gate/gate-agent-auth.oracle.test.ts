@@ -4,7 +4,7 @@
 
 import { Schema } from "effect";
 import { buildFunction, buildLambda, FUNCTION_MAX, PARTS } from "../../../gate/build.ts";
-import { ASK, CALLER, type Config, DEVICE_AUTH, DEVICE_POLL, FORM, gate, open, seal } from "../../../gate/core.ts";
+import { after, ASK, CALLER, type Config, DEVICE_AUTH, DEVICE_POLL, FORM, gate, open, seal } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { gateSettings, INLINE_MAX } from "../../../deploy/hosts/aws/gate.ts";
@@ -21,6 +21,7 @@ const GateFixSchema = Schema.Literals([
   "revoked-grant-cannot-refresh-at-gate-or-mounts",
   "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
   "aws-edge-function-and-lambda-budgets",
+  "external-agents-switch-enforced-on-every-mount",
 ]);
 type GateFix = typeof GateFixSchema.Type;
 
@@ -32,7 +33,7 @@ function ssoCfg(overrides: Partial<Config> = {}): Config {
     https: true,
     open: false,
     idp: { sso: { authorize: "https://idp.example.com/auth", client: "cid", scope: "openid email profile" } },
-    oauth: true,
+    agents: "oauth",
     ...overrides,
   };
 }
@@ -65,6 +66,7 @@ defineOracle<GateFix, GateFix, { ok: true }>({
         history: "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
       },
       { name: "aws-edge-function-and-lambda-budgets", history: "aws-edge-function-and-lambda-budgets" },
+      { name: "external-agents-switch-enforced-on-every-mount", history: "external-agents-switch-enforced-on-every-mount" },
     ],
   },
   states: [
@@ -72,6 +74,7 @@ defineOracle<GateFix, GateFix, { ok: true }>({
     "revoked-grant-cannot-refresh-at-gate-or-mounts",
     "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
     "aws-edge-function-and-lambda-budgets",
+    "external-agents-switch-enforced-on-every-mount",
   ],
   determinism: true,
   model: () => ({ ok: true as const }),
@@ -83,7 +86,7 @@ defineOracle<GateFix, GateFix, { ok: true }>({
         observe("reach", kind);
         switch (kind) {
           case "sso-blocks-unauth-llms-and-bridge-routes": {
-            const cfg = ssoCfg({ open: false, oauth: true });
+            const cfg = ssoCfg({ open: false, agents: "oauth" });
             const getPaths = ["/llms.txt", "/bridge/install.sh", "/bridge/latest.json", "/bridge/bridge.js"];
             // Non-page unauthenticated GET behind SSO -> 401 (never forward to origin).
             const apiAns = await Promise.all(getPaths.map((path) => gate(makeReq({ method: "GET", host: cfg.shell, path }), cfg, webPort)));
@@ -101,17 +104,21 @@ defineOracle<GateFix, GateFix, { ok: true }>({
               )
             );
             // Open deployments (open: true) still forward them as nobody.
-            const openCfg = ssoCfg({ open: true, oauth: true });
+            const openCfg = ssoCfg({ open: true, agents: "oauth" });
             const openAns = await Promise.all(
               getPaths.map((path) => gate(makeReq({ method: "GET", host: openCfg.shell, path }), openCfg, webPort))
             );
-            // Device flow POST routes still forward when oauth: true, blocked when oauth: false.
+            // Device flow POST routes still forward when agents: "oauth", blocked when agents: "bridge" or "off".
             const devOn = await Promise.all(
               [DEVICE_AUTH, DEVICE_POLL].map((path) => gate(makeReq({ method: "POST", host: cfg.shell, path }), cfg, webPort))
             );
-            const offCfg = ssoCfg({ open: false, oauth: false });
+            const offCfg = ssoCfg({ open: false, agents: "off" });
+            const bridgeCfg = ssoCfg({ open: false, agents: "bridge" });
             const devOff = await Promise.all(
               [DEVICE_AUTH, DEVICE_POLL].map((path) => gate(makeReq({ method: "POST", host: offCfg.shell, path }), offCfg, webPort))
+            );
+            const devBridge = await Promise.all(
+              [DEVICE_AUTH, DEVICE_POLL].map((path) => gate(makeReq({ method: "POST", host: bridgeCfg.shell, path }), bridgeCfg, webPort))
             );
             const ok =
               apiAns.every((a) => a.do === "respond" && a.status === 401) &&
@@ -119,7 +126,8 @@ defineOracle<GateFix, GateFix, { ok: true }>({
               agentAns.every((a) => a.do === "forward" && a.caller.kind === "agent") &&
               openAns.every((a) => a.do === "forward" && a.caller.kind === "none") &&
               devOn.every((a) => a.do === "forward" && a.caller.kind === "none") &&
-              devOff.every((a) => a.do === "respond" && a.status === 401);
+              devOff.every((a) => a.do === "respond" && a.status === 401) &&
+              devBridge.every((a) => a.do === "respond" && a.status === 401);
             observe("ok", ok);
             break;
           }
@@ -256,12 +264,90 @@ defineOracle<GateFix, GateFix, { ok: true }>({
             });
             const ok =
               PARTS.length === 4 &&
+              awsCfg.agents === "bridge" &&
               sizes.edge <= FUNCTION_MAX &&
               sizes.request <= FUNCTION_MAX &&
               sizes.response <= FUNCTION_MAX &&
               sizes.agents <= FUNCTION_MAX &&
               lam.length <= INLINE_MAX;
             observe("ok", ok);
+            break;
+          }
+          case "external-agents-switch-enforced-on-every-mount": {
+            // Finding 3: agents: "off" blocks valid Bearer tokens, pasted token minting, /mcp, /tokens/new, and OAuth
+            // on BOTH Worker and CloudFront mounts; agents: "bridge" blocks OAuth AS while allowing Bearer + pasted tokens.
+            const nowS = Math.floor(Date.now() / 1000);
+            const results: boolean[] = [];
+            for (const mount of ["worker", "cloudfront"] as const) {
+              const wOff = new World({ open: false, idp: "oidc", site: "cross" }, { mount, agents: "off" });
+              if (mount === "cloudfront") wOff.front = await distribution(wOff);
+              const wBridge = new World({ open: false, idp: "oidc", site: "cross" }, { mount, agents: "bridge" });
+              if (mount === "cloudfront") wBridge.front = await distribution(wBridge);
+
+              const tokOff = await seal(webPort, wOff.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
+              const tokBridge = await seal(webPort, wBridge.c.key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
+              const shellOff = await seal(
+                webPort,
+                wOff.c.key,
+                "s",
+                { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: nowS * 1000 },
+                nowS + 3600
+              );
+              const shellBridge = await seal(
+                webPort,
+                wBridge.c.key,
+                "s",
+                { p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: nowS * 1000 },
+                nowS + 3600
+              );
+
+              // Valid Bearer token rejected on agents: "off" (401), accepted on agents: "bridge" (200).
+              const offBearer = await wOff.fetch(
+                new Request(`${wOff.origin()}/api/docs`, { headers: { authorization: `Bearer ${tokOff}` } })
+              );
+              const bridgeBearer = await wBridge.fetch(
+                new Request(`${wBridge.origin()}/api/docs`, { headers: { authorization: `Bearer ${tokBridge}` } })
+              );
+              // Signed-in human hitting /mcp, /tokens/new, /oauth/authorize on agents: "off" -> 404 (never reaches origin).
+              const personH = (s: string) => ({ cookie: `__Host-erga=${s}`, "sec-fetch-site": "same-origin", origin: wOff.origin() });
+              const offMcp = await wOff.fetch(new Request(`${wOff.origin()}/mcp`, { method: "POST", headers: personH(shellOff) }));
+              const offNewTok = await wOff.fetch(
+                new Request(`${wOff.origin()}/tokens/new`, { method: "POST", headers: personH(shellOff) })
+              );
+              const offAuthz = await wOff.fetch(new Request(`${wOff.origin()}/oauth/authorize`, { headers: personH(shellOff) }));
+              // Signed-in human on agents: "bridge": /oauth/authorize -> 404, /settings/tokens -> 200 + x-erga-token minted.
+              const bridgeAuthz = await wBridge.fetch(
+                new Request(`${wBridge.origin()}/oauth/authorize`, { headers: personH(shellBridge) })
+              );
+              const bridgeMint = await wBridge.fetch(
+                new Request(`${wBridge.origin()}/settings/tokens`, { method: "POST", headers: personH(shellBridge) })
+              );
+              // Even if origin asked `token`, agents: "off" refuses to mint in after().
+              const offMint = await wOff.fetch(
+                new Request(`${wOff.origin()}/settings/tokens`, { method: "POST", headers: personH(shellOff) })
+              );
+              results.push(
+                offBearer.status === 401 &&
+                  !(offBearer.headers.get("www-authenticate") ?? "").includes("resource_metadata") &&
+                  bridgeBearer.status === 200 &&
+                  offMcp.status === 404 &&
+                  offNewTok.status === 404 &&
+                  offAuthz.status === 404 &&
+                  offMint.headers.get("x-erga-token") === null &&
+                  bridgeAuthz.status === 404 &&
+                  bridgeMint.status === 200 &&
+                  !!bridgeMint.headers.get("x-erga-token")?.startsWith("a.")
+              );
+            }
+            // Also check pure after() refuses token mint on agents: "off".
+            const offDirect = await after(
+              makeReq({ method: "POST", host: "erga.example.com", path: "/tokens/new", headers: { "sec-fetch-site": "same-origin" } }),
+              ssoCfg({ agents: "off" }),
+              webPort,
+              `token g1 ${BASE_NOW_S + 3600}`,
+              { kind: "person", p: "sso", sub: "u1", email: "a@example.com", name: "A", i: BASE_NOW_MS, e: BASE_NOW_S + 3600 }
+            );
+            observe("ok", results.every(Boolean) && offDirect === null);
             break;
           }
         }
@@ -287,6 +373,12 @@ defineOracle<GateFix, GateFix, { ok: true }>({
       name: "catches-cloudfront-removed-user-refresh-regression",
       law: "gate.agent-auth-fixes",
       history: "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
+    },
+    {
+      name: "catches-external-agents-off-bypass-regression",
+      law: "gate.agent-auth-fixes",
+      history: "external-agents-switch-enforced-on-every-mount",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
     },
   ],

@@ -99,7 +99,7 @@ function makeGateConfig(overrides: Partial<Config> = {}): Config {
         scope: "openid email profile",
       },
     },
-    oauth: true,
+    agents: "oauth",
     grantDays: 30,
     ...overrides,
   };

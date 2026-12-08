@@ -42,7 +42,7 @@ test("all four built CloudFront Functions have no refused syntax and stay under 
     content: "pages.example.net",
     https: true,
     open: false,
-    oauth: true,
+    agents: "oauth" as const,
     idp: { sso: { authorize: "https://idp.example/authorize", client: "erga", scope: "openid email profile" } },
   };
   for (const part of PARTS) {

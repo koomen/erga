@@ -31,6 +31,7 @@ import { OIDC, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import type { Vouched } from "../directory/index.ts";
 import type { Platform } from "../platform.ts";
 import { GRANT_DAYS } from "./grants.ts";
+import { agentModeOf } from "./mode.ts";
 import { type Provider, PROVIDERS, providerOf } from "./providers.ts";
 import { signInApp } from "./settings.ts";
 
@@ -141,7 +142,7 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
     // (With the organization's sign-in: the deployer's check of a new release has no sign-in. Where anyone may come
     // in, the report goes on as every path does.)
     ...(sso ? { health: HEALTH } : { chooser: "/auth/sign-in" }),
-    oauth: true,
+    agents: agentModeOf(platform),
     ...(url.pathname == CALLBACK ? { hours: (await platform.directory.config.get("sign_in_days")) * 24 } : {}),
     grantDays: GRANT_DAYS,
     tag: portOf(url).replace(":", "_"),

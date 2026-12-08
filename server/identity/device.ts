@@ -17,7 +17,7 @@ import { call, ctx, html, json, NO_STORE, type Route, text } from "../http.ts";
 import { appPage, inlineScript, inlineStyle, pageBars, signInFirst } from "../pages/index.ts";
 import { alreadyUsedCard, cmdBox, formatCountdown, isBridgeClient, timedOutCard } from "./authorize.ts";
 import { formatUserCode, GRANT_DAYS } from "./grants.ts";
-import { isAccessMode } from "./mode.ts";
+import { agentModeOf, isAccessMode } from "./mode.ts";
 import { makerOf } from "./tokens-page.ts";
 
 const B64_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
@@ -72,7 +72,7 @@ const codeForm = (value = "", error = "") => {
 /** POST /oauth/device_authorization: starts a remote device-code sign-in (stateless: zero DB writes). */
 export const deviceStart: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
-  if (isAccessMode(platform.signIn)) return text("Not found", 404, NO_STORE);
+  if (isAccessMode(platform.signIn) || agentModeOf(platform) != "oauth") return text("Not found", 404, NO_STORE);
   const raw = yield* call(() => readBody(request));
   const parsed = raw ? Schema.decodeUnknownOption(StartBody)(raw) : null;
   if (!parsed || parsed._tag != "Some") {
@@ -105,7 +105,7 @@ export const deviceStart: Route = Effect.gen(function* () {
 /** POST /oauth/device_authorization/poll: checks whether the human approved the device code. */
 export const devicePoll: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
-  if (isAccessMode(platform.signIn)) return text("Not found", 404, NO_STORE);
+  if (isAccessMode(platform.signIn) || agentModeOf(platform) != "oauth") return text("Not found", 404, NO_STORE);
   const raw = yield* call(() => readBody(request));
   const parsed = raw ? Schema.decodeUnknownOption(PollBody)(raw) : null;
   if (!parsed || parsed._tag != "Some" || !parsed.value.device_code || !parsed.value.client_id) {
@@ -129,7 +129,7 @@ export const devicePoll: Route = Effect.gen(function* () {
 /** GET /oauth/device[?code=...]: the human verifies the code and approves or denies via /oauth/authorize. */
 export const devicePage: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
-  if (isAccessMode(platform.signIn)) return text("Not found", 404, NO_STORE);
+  if (isAccessMode(platform.signIn) || agentModeOf(platform) != "oauth") return text("Not found", 404, NO_STORE);
   const session = yield* call(() => platform.sessionOf(request));
   if (!session) return signInFirst(url.pathname + url.search);
   const who = yield* makerOf;
@@ -185,6 +185,8 @@ export const devicePage: Route = Effect.gen(function* () {
  */
 export const deviceDone: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
+  const agents = agentModeOf(platform);
+  if (agents == "off" || (!isAccessMode(platform.signIn) && agents != "oauth")) return text("Not found", 404, NO_STORE);
   const session = yield* call(() => platform.sessionOf(request));
   if (!session) return signInFirst(url.pathname + url.search);
   const who = yield* makerOf;

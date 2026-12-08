@@ -20,7 +20,17 @@
 // The browser's cookie rules are RFC 6265bis and CHIPS: host-only and Domain cookies, Path, the __Host- prefix,
 // SameSite, Partitioned (kept by the top-level site), and a script's document.cookie (never HttpOnly).
 
-import { ACCESS_OPEN, ASK, CALLER, type Caller, type Config, type Identity, type Port, REFRESH } from "../../../../gate/core.ts";
+import {
+  ACCESS_OPEN,
+  type AgentMode,
+  ASK,
+  CALLER,
+  type Caller,
+  type Config,
+  type Identity,
+  type Port,
+  REFRESH,
+} from "../../../../gate/core.ts";
 import { handle, type Mount } from "../../../../gate/mounts/web.ts";
 import { oidcExchange } from "../../../../gate/oidc.ts";
 import { webPort } from "../../../../gate/port.ts";
@@ -58,7 +68,7 @@ export interface Reached {
 export interface WorldOptions {
   /** Which mount runs the gate. "cloudfront": members only, OIDC (the only deployment that has it). */
   mount?: "worker" | "cloudfront";
-  oauth?: boolean;
+  agents?: AgentMode;
   /**
    * The gate's deny list is fed (Port.denied). Not said: as deployed (the Worker's port asks Erga's directory where
    * only members come in; nothing writes the CloudFront store's deny keys).
@@ -93,10 +103,10 @@ export class World {
     readonly o: WorldOptions = {}
   ) {
     this.mount = o.mount ?? "worker";
-    this.c = { ...configOf(m), oauth: o.oauth ?? true, ...o.config };
+    this.c = { ...configOf(m), agents: o.agents ?? "oauth", ...o.config };
     // The CloudFront gate names no health path: there the machine asks itself (core.ts, Config.health).
     if (this.mount == "cloudfront") delete this.c.health;
-    this.name = `${modeKey(m)}${this.mount == "cloudfront" ? " on CloudFront" : ""}${o.oauth === false ? ", no OAuth server" : ""}`;
+    this.name = `${modeKey(m)}${this.mount == "cloudfront" ? " on CloudFront" : ""}${o.agents && o.agents != "oauth" ? `, agents=${o.agents}` : ""}`;
   }
 
   get port(): Port {

@@ -40,7 +40,6 @@ export type AgentsMode = "off" | "bridge" | "oauth";
  * against `main` today and exercise the real fields directly once Phase 4 lands.
  */
 export type PlannedGateConfig = Config & {
-  agents?: AgentsMode;
   trustedRedirects?: string[];
   privateHost?: string;
 };
@@ -172,7 +171,7 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     id: "plan.phase4.agents.three-way-switch-and-parity",
     area: "agents-switch",
     phase: "Phase 4",
-    activeToday: false,
+    activeToday: true,
     file: "plan-agents-target.oracle.test.ts",
     summary: "Three-way agents switch (off|bridge|oauth) enforces exact endpoint/Bearer/token policy with Worker <-> CloudFront parity.",
   },
@@ -269,7 +268,6 @@ export function planGateConfig(overrides: Partial<PlannedGateConfig> = {}): Plan
         scope: "openid email profile",
       },
     },
-    oauth: true,
     agents: "oauth",
     grantDays: 30,
     ...overrides,

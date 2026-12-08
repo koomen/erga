@@ -255,7 +255,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
 
         // 3. Refresh check on BOTH Worker mount (`gate/mounts/web.ts`) AND CloudFront mount (`cloudfront.ts`)
         const nowS = Math.floor(Date.now() / 1000);
-        const workerCfg = planGateConfig({ key: PLAN_KEY, oauth: true });
+        const workerCfg = planGateConfig({ key: PLAN_KEY, agents: "oauth" });
         const workerRTok = await seal(
           webPort,
           PLAN_KEY,

@@ -76,6 +76,7 @@ import {
 import { domainOf, ERGA, LIVE_FILES, liveDoc, nothing, serveDomain, serveLiveFile, serveRoot, serveSitePath } from "./sites/index.ts";
 import { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, REFRESH } from "../gate/core.ts";
 import {
+  agentModeOf,
   asking,
   authorize,
   chooseSignIn,
@@ -88,7 +89,7 @@ import {
   domainPass,
   domainSignIn,
   devSignIn,
-  isAccessMode,
+  pastedTokensOn,
   refusedAgent,
   setupRoute,
   signedOut,
@@ -140,7 +141,7 @@ export const app = (outside: Outside): Route =>
       p = yield* platform;
     const url = new URL(request.url);
     // An agent whose grant isn't good (revoked, ended): refused, whatever it asks, so its app signs in again.
-    if (yield* call(() => refusedAgent(p, request))) return unauthorized(url.origin, true);
+    if (yield* call(() => refusedAgent(p, request))) return unauthorized(url.origin, true, agentModeOf(p) == "oauth");
     // A custom domain is its site's alone: the published files as they are, and of Erga's only the shared parts.
     // Under /_erga/ only, Erga's: the Document LLM API (window.ergaLLM) and signing in for it (identity/domain-pass.ts);
     // not while nothing is published there.
@@ -176,7 +177,6 @@ export const app = (outside: Outside): Route =>
           const session = await p.sessionOf(request);
           if (!session) return null;
           const dir = p.directory;
-          const accessMode = isAccessMode(p.signIn);
           const gated = p.signIn?.mode == "gate";
           const [admin, feedback, repo] = await Promise.all([
             dir.users.isAdmin(whoOf(session)),
@@ -185,7 +185,7 @@ export const app = (outside: Outside): Route =>
           ]);
           const slug = repo ? githubRepo(repo) : null;
           return accountOf(session, admin, feedback, {
-            pastedTokens: !accessMode,
+            pastedTokens: pastedTokensOn(p),
             ...(slug ? { bridgeInstall: bridgeInstallUrl(url.origin, slug) } : {}),
           });
         },

@@ -12,7 +12,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { type Route } from "../server/directory/index.ts";
 import type { DeployerSays, Platform } from "../server/platform";
-import { sessionOf, type SignIn, signInOf } from "../server/identity/index.ts";
+import { parseAgentMode, sessionOf, type SignIn, signInOf } from "../server/identity/index.ts";
 import { directoryOf, secretsKey, grantsOf } from "./d1";
 import type { Env } from "./env";
 import { counted } from "./timing";
@@ -68,6 +68,8 @@ const SETTINGS = Config.all({
   /** An OIDC issuer beside the OAuth providers (server/identity/mode.ts), and its client's secret. */
   oidc: text("OIDC_PROVIDER"),
   oidcSecret: text("OIDC_CLIENT_SECRET"),
+  /** External agents switch ("off" | "bridge" | "oauth"); unset defaults to "oauth". */
+  externalAgents: text("EXTERNAL_AGENTS"),
   /** How often a served site looks for a newer publish (ms); not a number: 0, every request. */
   siteRecheckMs: text("ERGA_SITE_RECHECK_MS").pipe(Config.map((v) => (v ? Number(v) || 0 : 5000))),
 });
@@ -191,6 +193,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
       deployer: deployerOf(env, settings.deployFacts),
     },
     signIn: { ...signInOfEnv(env), devLogin: settings.devLogin || null, encryptionKey: secretsKey(env) },
+    agents: parseAgentMode(settings.externalAgents),
     own: { get: (k) => own().get(k), put: (k, v) => own().put(k, v), delete: (k) => own().delete(k) },
     site: (domain) => siteOf(env, domain),
     news: env.NEWS.getByName("news"),

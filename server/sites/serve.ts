@@ -21,7 +21,7 @@ import { whoOf, type Platform } from "../platform.ts";
 import { type Copy, decide, isServed, type LivePage, type Served, settle, tagOf } from "./snapshot.ts";
 import { LIVE_FILES, siteHeader, withBand, withControls, withLlm, withToken } from "./render.ts";
 import { pageToken } from "./llm-token.ts";
-import { actingAdmin, isAccessMode } from "../identity/index.ts";
+import { actingAdmin, pastedTokensOn } from "../identity/index.ts";
 import { bridgeInstallUrl } from "../../shared/bridge-install.ts";
 import { githubRepo } from "../../shared/release-run.ts";
 import { fileOf, NOT_FOUND, redirectOf, REDIRECTS } from "./addresses.ts";
@@ -140,7 +140,6 @@ async function controlsOf(request: Request, platform: Platform, page: LivePage, 
   const session = await platform.sessionOf(request);
   const dir = platform.directory;
   const inPerson = !!session && !session.agent;
-  const accessMode = isAccessMode(platform.signIn);
   const gated = platform.signIn?.mode == "gate";
   // Someone signed out asks the database nothing.
   const [admin, doc, feedback, repo] = inPerson
@@ -159,7 +158,7 @@ async function controlsOf(request: Request, platform: Platform, page: LivePage, 
     clone: link(`/new?from=${page.docId}`, session),
     edit: roleMay(role, "edit") ? withEdit(link(here, session)) : null,
     account: accountOf(session, admin, feedback, {
-      pastedTokens: !accessMode,
+      pastedTokens: pastedTokensOn(platform),
       ...(slug ? { bridgeInstall: bridgeInstallUrl(url.origin, slug) } : {}),
     }),
     here: url.pathname + url.search,

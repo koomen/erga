@@ -27,7 +27,7 @@ const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ n
 
 const mkOAuth = (overrides: Partial<OAuthHistory>): OAuthHistory => ({
   https: true,
-  oauth: true,
+  agents: "oauth",
   idpMode: "single",
   withCustomRedirect: false,
   scenario: "metaResource",
@@ -51,7 +51,8 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     runs: 40,
     constructed: [
       con("metadata-endpoints", ["meta-resource"], () => mkOAuth({ clientName: "Claude Code (erga)" })),
-      con("metadata-disabled-when-oauth-off", [], () => mkOAuth({ oauth: false })),
+      con("metadata-disabled-when-agents-off", [], () => mkOAuth({ agents: "off" })),
+      con("metadata-disabled-when-agents-bridge", [], () => mkOAuth({ agents: "bridge" })),
       con("metadata-disabled-under-access", [], () => mkOAuth({ idpMode: "access" })),
       con("metadata-server", ["meta-server"], () => mkOAuth({ scenario: "metaServer" })),
       con("metadata-405", ["meta-405"], () => mkOAuth({ scenario: "metaBadMethod" })),
@@ -81,11 +82,16 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
         mkOAuth({ scenario: "tokenRefreshDenied", redirectKind: "ipv6" })
       ),
       con("pasted-token-ok", ["after-token-ok"], () => mkOAuth({ scenario: "pastedTokenOk" })),
+      con("pasted-token-bridge-ok", ["after-token-ok"], () => mkOAuth({ agents: "bridge", scenario: "pastedTokenOk" })),
+      con("pasted-token-off-rejected", ["after-token-rejected"], () => mkOAuth({ agents: "off", scenario: "pastedTokenOk" })),
       con("pasted-token-agent-rejected", ["after-token-rejected"], () => mkOAuth({ scenario: "pastedTokenAgent" })),
       con("device-and-bridge-public", ["device-post-nobody", "bridge-sso-blocked"], () =>
         mkOAuth({ scenario: "deviceAndBridge", redirectKind: "deviceDone" })
       ),
-      con("device-and-bridge-oauth-off", [], () => mkOAuth({ oauth: false, scenario: "deviceAndBridge", redirectKind: "deviceDone" })),
+      con("device-and-bridge-agents-off", [], () => mkOAuth({ agents: "off", scenario: "deviceAndBridge", redirectKind: "deviceDone" })),
+      con("device-and-bridge-agents-bridge", [], () =>
+        mkOAuth({ agents: "bridge", scenario: "deviceAndBridge", redirectKind: "deviceDone" })
+      ),
     ],
   },
   states: [
@@ -117,7 +123,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
   ],
   targets: ENGINES.map(driveOAuth),
   model: (plan) => ({
-    ergaOauth: plan.oauth && plan.idpMode !== "access",
+    ergaOauth: plan.agents === "oauth" && plan.idpMode !== "access",
     redirAllowed: plan.redirectKind !== "custom" || plan.withCustomRedirect,
   }),
   check: (plan, trace, expected) => {
@@ -243,8 +249,11 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
       );
     if (plan.scenario === "pastedTokenOk" && plan.idpMode !== "access") {
       const pt = byName("pastedToken");
-      if (!pt?.minted || !pt?.hasNoStore || pt?.bearerCaller?.kind !== "agent")
+      if (plan.agents === "off") {
+        if (pt?.minted) return violation("gate.oauth-grants", "pastedToken.off", "agents:off must never mint pasted tokens");
+      } else if (!pt?.minted || !pt?.hasNoStore || pt?.bearerCaller?.kind !== "agent") {
         return violation("gate.oauth-grants", "pastedToken.ok", "valid after('token') must mint working agent token with NO_STORE");
+      }
     }
     return pass;
   },

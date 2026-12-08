@@ -224,6 +224,7 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   issuer: "--issuer",
   client: "--client",
   signInDays: "--sign-in-days",
+  agents: "--agents",
   pages: "--pages",
   egress: "--egress",
   deploys: "--deploys",
@@ -302,6 +303,7 @@ function filled(a: Answers, s: Seen): Partial<Answers> {
   if (adminEntry && s.vars) {
     const was: Partial<Answers> = {
       ...(signInGiven(a) ? {} : ssoAnswers(s.vars.SSO)),
+      ...(!a.given.includes("agents") && s.vars.EXTERNAL_AGENTS ? { agents: s.vars.EXTERNAL_AGENTS as Answers["agents"] } : {}),
       ...(!a.given.includes("pages") && s.pages ? { pages: s.pages } : {}),
       ...(!a.given.includes("account") && s.entryAccount ? { account: s.entryAccount } : {}),
     };
@@ -719,6 +721,9 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
     );
   else if (oldPages(a, s))
     lines.push(`• I delete the Worker of the old pages address (${o.worker}-pages): the pages are on ${s.pages} now`);
+  if (change.vars.includes("EXTERNAL_AGENTS")) {
+    lines.push(`• external agents: ${a.agents || "oauth"}`);
+  }
   if (change.vars.includes("SERVER_DEFAULTS")) {
     const to = defaultsOf(a);
     lines.push(
@@ -754,6 +759,7 @@ export function planText(a: Answers, s: Seen): string[] {
             : `• your organization's sign-in, at ${a.issuer} (${secret}): Erga's gate, inside its Worker, lets in only who signs in there. Nothing else is in front of the Worker`
       }. When the server runs, ${opens}: you sign in with your organization's sign-in, and you become the admin`;
   const tracks = `• it tracks ${a.branch} of ${a.repo}: a deploy gives it that branch's newest commit`;
+  const agentsLine = a.agents ? [`• external agents: ${a.agents}`] : [];
   if (a.where == "aws")
     return [
       `I will make Erga at ${a.host}, in your AWS account ${accountName(a, s)} (profile ${a.profile}, region ${a.region}), as one CloudFormation stack:`,
@@ -766,6 +772,7 @@ export function planText(a: Answers, s: Seen): string[] {
         : "• an S3 bucket, 2 CloudFront distributions and the certificates",
       `• the documents' pages on ${pagesOf(a)}`,
       signIn,
+      ...agentsLine,
       tracks,
       deploysText(a),
       "AWS bills it by use.",
@@ -778,6 +785,7 @@ export function planText(a: Answers, s: Seen): string[] {
       ? "• the documents' pages on one shared workers.dev address: safe for one author"
       : `• the documents' pages on ${pagesOf(a)}: each document on a subdomain of its own`,
     signIn,
+    ...agentsLine,
     tracks,
     deploysText(a),
     "It costs $5 a month: the Workers Paid plan.",

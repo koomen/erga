@@ -50,7 +50,7 @@ const makeCfg = (overrides: Partial<Config> = {}): Config => ({
       scope: "openid email profile",
     },
   },
-  oauth: true,
+  agents: "oauth",
   ...overrides,
 });
 

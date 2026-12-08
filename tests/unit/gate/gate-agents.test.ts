@@ -3,8 +3,24 @@
 
 import { describe, expect, test } from "bun:test";
 import { DEVICE_AUTH, DEVICE_POLL, REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
-import { type Answer, type Config, EXCHANGE, open, PATTERNS, seal, TOKEN } from "../../../gate/core.ts";
 import {
+  type Answer,
+  ASK,
+  CALLER,
+  type Config,
+  EXCHANGE,
+  FORM,
+  FRONT,
+  GATE_HEADERS,
+  IDENTITY,
+  open,
+  PATTERNS,
+  seal,
+  TOKEN,
+  WIRE,
+} from "../../../gate/core.ts";
+import {
+  access,
   after,
   forged,
   forwarded,
@@ -28,9 +44,10 @@ describe("MCP's authorization server", () => {
   const authorize = async (c: Config, more = "") =>
     `https://erga.example.com/oauth/authorize?response_type=code&client_id=claude-code&redirect_uri=${encodeURIComponent("http://localhost:8123/callback")}&state=st-1&code_challenge=${await port.sha256(VERIFIER)}&code_challenge_method=S256${more}`;
 
-  test("the paths that are written as plain text are the constants' (a function's bytes: core.ts, PATTERNS)", () => {
+  test("the paths and headers that are written as plain text are the constants' (a function's bytes: core.ts, PATTERNS, GATE_HEADERS)", () => {
     expect(PATTERNS.forms).toEqual([TOKEN_PATH, REGISTER]);
     expect(DEVICE_POLL).toBe(`${DEVICE_AUTH}/poll`);
+    expect(GATE_HEADERS).toEqual([CALLER, ASK, FORM, TOKEN, FRONT, WIRE, EXCHANGE, IDENTITY]);
   });
 
   test("the metadata is fixed JSON, open, and names the registration endpoint", async () => {
@@ -219,7 +236,8 @@ describe("MCP's authorization server", () => {
     expect(await after(q, sso, port, "code bad.grant")).toBeNull();
     expect(await after(q, sso, port, "nope grant1")).toBeNull();
     expect(await after(q, sso, port, null)).toBeNull();
-    expect(await after(q, { ...sso, oauth: false }, port, "code grant1")).toBeNull();
+    expect(await after(q, { ...sso, agents: "bridge" }, port, "code grant1")).toBeNull();
+    expect(await after(q, { ...sso, agents: "off" }, port, "code grant1")).toBeNull();
     const t = await seal(port, KEY, "a", { p: "sso", sub: "sub-ada", g: "g1" }, now + 60);
     expect(await after({ ...q, cookies: {}, headers: { authorization: `Bearer ${t}` } }, sso, port, "code grant1")).toBeNull();
   });
@@ -451,13 +469,88 @@ describe("MCP's authorization server", () => {
     );
   });
 
-  test("off (the strict choice): no metadata, no authorize, no token endpoint; a token is made on the page", async () => {
-    const strict = { ...sso, oauth: false };
-    const s = { "__Host-erga": await shellCookie(strict), "__Host-vouch": await memberCookie(strict) };
-    expect(responded(await gate(req("https://erga.example.com/.well-known/oauth-authorization-server"), strict, port)).status).toBe(401);
-    expect(responded(await gate(req("https://erga.example.com/oauth/token", { method: "POST", form: "" }), strict, port)).status).toBe(401);
-    // Behind the cookie they are Erga's addresses like any other (it has nothing there).
-    expect(forwarded(await gate(req(await authorize(strict), { cookie: s }), strict, port)).kind).toBe("person");
+  test("bridge mode: no OAuth metadata/register/token/authorize, but Bearer tokens and pasted tokens work", async () => {
+    const bridge = { ...sso, agents: "bridge" as const };
+    const s = { "__Host-erga": await shellCookie(bridge), "__Host-vouch": await memberCookie(bridge) };
+    expect(responded(await gate(req("https://erga.example.com/.well-known/oauth-authorization-server"), bridge, port)).status).toBe(401);
+    expect(responded(await gate(req("https://erga.example.com/oauth/token", { method: "POST", form: "" }), bridge, port)).status).toBe(401);
+    // Even signed in, OAuth paths are 404 (not forwarded to Erga).
+    expect(responded(await gate(req(await authorize(bridge), { cookie: s }), bridge, port)).status).toBe(404);
+    expect(responded(await gate(req("https://erga.example.com/oauth/device", { cookie: s }), bridge, port)).status).toBe(404);
+    expect(
+      responded(await gate(req("https://erga.example.com/.well-known/oauth-protected-resource", { cookie: s }), bridge, port)).status
+    ).toBe(404);
+    // Pasted tokens mint and Bearer tokens authenticate.
+    const tokQ = req("https://erga.example.com/tokens/new", { method: "POST", cookie: s });
+    expect(forwarded(await gate(tokQ, bridge, port)).kind).toBe("person");
+    const minted = await after(tokQ, bridge, port, `token grant1 ${now + 3600}`);
+    expect(minted?.headers[TOKEN]).toBeTruthy();
+    expect(
+      forwarded(await gate(req("https://erga.example.com/mcp", { method: "POST", bearer: minted!.headers[TOKEN] }), bridge, port)).kind
+    ).toBe("agent");
+    // Behind Access in bridge mode, GET /oauth/device/done stays open for remote code paste.
+    const accBridge = { ...access, agents: "bridge" as const };
+    const accPort = {
+      ...port,
+      access: () => ({
+        kind: "person" as const,
+        p: "access",
+        sub: "sub-ada",
+        email: "ada@example.com",
+        name: "Ada",
+        i: NOW,
+        e: now + 3600,
+      }),
+    };
+    expect(forwarded(await gate(req("https://erga.example.com/oauth/device/done"), accBridge, accPort)).kind).toBe("person");
+  });
+
+  test("off mode: blocks valid Bearer tokens, Access agent JWTs, pasted tokens, /mcp, /tokens/new, /api/agent/bridge, and OAuth", async () => {
+    const off = { ...sso, agents: "off" as const };
+    const s = { "__Host-erga": await shellCookie(off), "__Host-vouch": await memberCookie(off) };
+    const validTok = await seal(port, KEY, "a", { p: "sso", sub: "sub-ada", g: "g1" }, now + 3600);
+    // Valid Bearer token is rejected 401 (even if a valid shell cookie is also present), with no resource_metadata hint.
+    const rTok = responded(await gate(req("https://erga.example.com/api/tools", { bearer: validTok, cookie: s }), off, port));
+    expect([rTok.status, rTok.headers["www-authenticate"]]).toEqual([401, 'Bearer realm="erga", error="invalid_token"']);
+    // Signed-in human gets 404 on agent/OAuth endpoints, while normal app routes still work.
+    for (const p of [
+      "/mcp",
+      "/mcp/x",
+      "/tokens/new",
+      "/tokens/scope",
+      "/api/agent/bridge",
+      "/oauth/authorize",
+      "/oauth/device",
+      "/.well-known/oauth-authorization-server",
+    ]) {
+      expect([p, responded(await gate(req(`https://erga.example.com${p}`, { cookie: s }), off, port)).status]).toEqual([p, 404]);
+    }
+    expect(forwarded(await gate(req("https://erga.example.com/documents", { cookie: s }), off, port)).kind).toBe("person");
+    // after() never mints a pasted token or OAuth code when agents: "off".
+    expect(
+      await after(req("https://erga.example.com/tokens/new", { method: "POST", cookie: s }), off, port, `token g1 ${now + 3600}`)
+    ).toBeNull();
+    // Open mode (open: true) also blocks /mcp and /oauth/* with 404 and rejects Bearer tokens with 401.
+    const openOff = { ...oauth, agents: "off" as const };
+    expect(responded(await gate(req("https://erga.example.com/mcp", { method: "POST" }), openOff, port)).status).toBe(404);
+    expect(responded(await gate(req("https://erga.example.com/api/tools", { bearer: validTok }), openOff, port)).status).toBe(401);
+    // Behind Cloudflare Access, agents: "off" rejects Access OAuth agent JWTs with 401 and blocks /oauth/device/done with 404.
+    const accOff = { ...access, agents: "off" as const };
+    const accAgentPort = { ...port, access: () => ({ kind: "agent" as const, p: "access", sub: "sub-ada", g: "", c: "cid" }) };
+    const accHumanPort = {
+      ...port,
+      access: () => ({
+        kind: "person" as const,
+        p: "access",
+        sub: "sub-ada",
+        email: "ada@example.com",
+        name: "Ada",
+        i: NOW,
+        e: now + 3600,
+      }),
+    };
+    expect(responded(await gate(req("https://erga.example.com/api/tools"), accOff, accAgentPort)).status).toBe(401);
+    expect(responded(await gate(req("https://erga.example.com/oauth/device/done"), accOff, accHumanPort)).status).toBe(404);
   });
 });
 

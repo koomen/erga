@@ -112,6 +112,11 @@ export interface Env {
   /** With an OIDC issuer in SSO: the client's secret there (a secret). */
   SSO_CLIENT_SECRET?: string;
   /**
+   * External agents switch: "off" (blocked), "bridge" (pasted/Access grants, no OAuth AS), or "oauth" (full MCP OAuth 2.1 AS).
+   * Unset defaults to "oauth"; any other value prevents the server from starting.
+   */
+  EXTERNAL_AGENTS?: string;
+  /**
    * Where anyone may come in: one OIDC issuer beside GitHub and Google (server/identity/mode.ts), as JSON: {"label",
    * "oidc": {as SSO's}}. Its client's secret there: OIDC_CLIENT_SECRET (a secret).
    */

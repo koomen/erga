@@ -312,4 +312,34 @@ describe("Cloudflare Access agent grants and scope management", () => {
     expect(docsHtml).toContain('data-erga-pasted-tokens="0"');
     expect(docsHtml).toContain('data-erga-bridge-install="https://github.com/example/erga/releases/download/bridge-latest/install.sh"');
   });
+
+  test("EXTERNAL_AGENTS=off blocks Access agent JWTs and /oauth/device/done; bridge keeps both enabled", async () => {
+    const { s, proof, behind, mcpCall } = await accessServer();
+    const adaJwt = await proof({ sub: "sub-ada", email: "ada@example.com", name: "Ada" });
+    const agentJwt = await proof({ sub: "sub-ada", email: "ada@example.com", oauth: { client_id: "cf-mode-1" } });
+    const adaBrowser = browser(behind(adaJwt));
+    await adaBrowser.go(`${ORIGIN}/documents`);
+
+    // Bridge mode behind Access keeps Access agent JWTs, /mcp, and /oauth/device/done working.
+    (s.platform as { agents?: string }).agents = "bridge";
+    expect((await adaBrowser.go(`${ORIGIN}/oauth/device/done?code=BRIDGE-OK&state=st1`)).status).toBe(200);
+    expect((await mcpCall(agentJwt, "whoami")).status).toBe(200);
+    expect((await behind(agentJwt)(new Request(`${ORIGIN}/api/tools`))).status).toBe(200);
+
+    // Off mode refuses Access agent JWTs with 401 on normal APIs and returns 404 on agent paths.
+    (s.platform as { agents?: string }).agents = "off";
+    expect((await behind(agentJwt)(new Request(`${ORIGIN}/api/tools`))).status).toBe(401);
+    expect((await adaBrowser.go(`${ORIGIN}/oauth/device/done?code=OFF-NO&state=st1`)).status).toBe(404);
+    expect((await adaBrowser.go(`${ORIGIN}/mcp`, { method: "POST", dest: "empty", headers: JSON_POST, body: "{}" })).status).toBe(404);
+    expect(
+      (
+        await adaBrowser.go(`${ORIGIN}/tokens/scope`, {
+          method: "POST",
+          dest: "empty",
+          headers: JSON_POST,
+          body: JSON.stringify({ id: "g1", scope: "admin" }),
+        })
+      ).status
+    ).toBe(404);
+  });
 });

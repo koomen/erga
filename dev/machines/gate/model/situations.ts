@@ -146,7 +146,7 @@ export function configOf(m: Setup): Config {
     open: m.open,
     idp: m.idp == "access" ? "access" : m.open ? { github: one, google: one } : { sso: only },
     ...(m.open ? { chooser: "/auth/sign-in" } : {}),
-    oauth: true,
+    agents: "oauth",
     sites: [CUSTOM],
     health: HEALTH,
   };

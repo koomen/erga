@@ -20,6 +20,7 @@
 // (accounts.ts). Only this folder reads the mode. The rest of the app asks it what to show: the ways to sign in
 // (signInChoices, settings.ts), the status (authOps), and the providers an admin adds a person by (providersOf).
 
+import type { AgentMode } from "../../gate/core.ts";
 import { oidcOf, type Sso, ssoOf } from "../../gate/sso.ts";
 import { OIDC, SSO } from "../../shared/sign-in.ts";
 import { type AppValues, type Provider, PROVIDERS } from "./providers.ts";
@@ -88,3 +89,18 @@ export const providersOf = (signIn: SignIn): string[] =>
 /** Whether Cloudflare Access is in front of this server (SSO with Access, where Access handles agent OAuth). */
 export const isAccessMode = (signIn: SignIn | null | undefined): boolean =>
   signIn?.mode == "gate" && signIn.at == "inside" && signIn.sso.idp == "access";
+
+/** Parses EXTERNAL_AGENTS ("off" | "bridge" | "oauth"; unset defaults to "oauth"). Throws on invalid values. */
+export function parseAgentMode(raw: string | undefined): AgentMode {
+  const v = (raw ?? "").trim().toLowerCase();
+  if (!v) return "oauth";
+  if (v == "off" || v == "bridge" || v == "oauth") return v;
+  throw new Error(`EXTERNAL_AGENTS must be "off", "bridge", or "oauth" (got "${raw}").`);
+}
+
+/** The server's external agents mode (defaults to "oauth" when omitted). */
+export const agentModeOf = (platform: { agents?: AgentMode } | null | undefined): AgentMode => platform?.agents ?? "oauth";
+
+/** Whether a person may create pasted tokens on this server (off behind Cloudflare Access or when external agents are off). */
+export const pastedTokensOn = (platform: { signIn?: SignIn; agents?: AgentMode } | null | undefined): boolean =>
+  agentModeOf(platform) != "off" && !isAccessMode(platform?.signIn);

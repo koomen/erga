@@ -188,7 +188,7 @@ export async function loadCodebaseIndex(fresh = false): Promise<CodebaseIndex> {
       https: true,
       open: false,
       idp: { org: { authorize: "https://idp.example.com/auth", client: "c", scope: "openid" } },
-      oauth: true,
+      agents: "oauth",
     };
 
     const refs: Record<CodeRef, unknown> = {
@@ -257,7 +257,7 @@ function gateConfigFor(combo: Readonly<Record<string, string>>): GateConfig {
         : {
             google: { authorize: "https://idp.example.com/authorize", client: "cid", scope: "openid email profile" },
           },
-    oauth: true,
+    agents: "oauth",
   };
 }
 

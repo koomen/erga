@@ -19,7 +19,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildFunction, buildLambda, partsFor } from "../../../gate/build.ts";
-import { type Config, SIGN_IN_DAYS } from "../../../gate/core.ts";
+import { type AgentMode, type Config, SIGN_IN_DAYS } from "../../../gate/core.ts";
 import { gateParam } from "./deployer/aws";
 import { gateHash } from "../../release";
 import type { Aws } from "./cli";
@@ -36,13 +36,13 @@ export const INLINE_MAX = 4096;
 
 /**
  * The gate's settings for an instance: its hosts, and the organization's sign-in. Only people with a proof come in.
- * `days`: how long a sign-in lasts (--sign-in-days). Erga's own setting (sign_in_days) doesn't reach this gate.
+ * `days`: how long a sign-in lasts (--sign-in-days). `agents`: external agents mode (default "bridge": zero public OAuth).
  */
 export const gateSettings = (
   d: NonNullable<AwsShape["domains"]>,
   oidc: Oidc,
   days = SIGN_IN_DAYS,
-  o: { oauth?: boolean } = {}
+  agents: AgentMode = "bridge"
 ): Omit<Config, "key"> => ({
   shell: d.app,
   content: d.pages,
@@ -51,7 +51,7 @@ export const gateSettings = (
   idp: {
     [IDP]: { authorize: oidc.authorize, client: oidc.clientId, scope: "openid email profile", ...(oidc.end ? { end: oidc.end } : {}) },
   },
-  oauth: o.oauth ?? true,
+  agents,
   hours: days * 24,
 });
 
@@ -66,7 +66,7 @@ function inlineLambda(built: string, name: string): string {
 
 /**
  * The gate's code for an instance (template.ts, GateCode). `region`: the instance's region, where the regional
- * callback Lambda reads the client's secret from Parameter Store. `days` and `o`: gateSettings'.
+ * callback Lambda reads the client's secret from Parameter Store. `days` and `agents`: gateSettings'.
  */
 export async function gateCode(
   stack: string,
@@ -74,10 +74,10 @@ export async function gateCode(
   oidc: Oidc,
   region: string,
   days?: number,
-  o?: { oauth?: boolean }
+  agents?: AgentMode
 ): Promise<GateCode> {
-  const config = gateSettings(d, oidc, days, o);
-  const parts = partsFor(config.oauth);
+  const config = gateSettings(d, oidc, days, agents);
+  const parts = partsFor(config.agents);
   const functions = Object.fromEntries(
     await Promise.all(parts.map(async (part) => [part, await buildFunction(part, config)]))
   ) as GateCode["functions"];
@@ -90,7 +90,8 @@ export async function gateCode(
     }),
     "callback"
   );
-  const oauthLambda = config.oauth ? inlineLambda(await buildLambda({ shell: d.app, region, idp: {}, oauth: true }), "OAuth") : undefined;
+  const oauthLambda =
+    config.agents == "oauth" ? inlineLambda(await buildLambda({ shell: d.app, region, idp: {}, oauth: true }), "OAuth") : undefined;
   return { functions, lambda, ...(oauthLambda ? { oauthLambda } : {}) };
 }
 

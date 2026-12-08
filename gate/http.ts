@@ -69,15 +69,15 @@ export async function gone(p: Port, who: { p: string; sub: string }) {
 
 // ---------------------------------------------------------------- names, cookies, addresses
 
-const bare = (host: string) => host.replace(/:\d+$/, "");
 export const scheme = (c: Config) => (c.https ? "https://" : "http://");
 /** The host that takes the ticket: it has no documents. */
 export const acceptHost = (c: Config) => `accept.${c.content}`;
 /** Content under the shell's own host: one member cookie for both, and no hand-off. */
 export const sameSite = (c: Config) => `.${c.content}`.endsWith(`.${c.shell}`);
-const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 export const isContent = (host: string, c: Config) =>
-  host != c.shell && host.endsWith(`.${c.content}`) && LABEL.test(host.slice(0, -(c.content.length + 1)));
+  host != c.shell &&
+  host.endsWith(`.${c.content}`) &&
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host.slice(0, -(c.content.length + 1)));
 
 const host = (c: Config, n: string) => (c.https ? "__Host-" : "") + n + (c.tag || "");
 export const SHELL = (c: Config) => host(c, "erga");
@@ -88,12 +88,10 @@ export const OUT = (c: Config) => host(c, "out");
 export const SHELL_MEMBER = (c: Config) => (sameSite(c) ? MEMBER(c) : host(c, "vouch"));
 export const MEMBER = (c: Config) => `member${c.tag || ""}`;
 export const NONCE = (c: Config) => `nonce${c.tag || ""}`;
-/** Cloudflare Access's own cookies on the shell's host: its proof is in them, as in the header that the mount reads. */
-const ACCESS_COOKIES = ["CF_Authorization", "CF_AppSession", "CF_Binding"];
 /** Every cookie of the gate's, and behind Access, Access's: a mount drops them from what goes on to Erga. */
 export const GATE_COOKIES = (c: Config) => {
   const out = [SHELL(c), STATE(c), OUT(c), host(c, "vouch"), MEMBER(c), NONCE(c)];
-  return c.idp == "access" ? out.concat(ACCESS_COOKIES) : out;
+  return c.idp == "access" ? out.concat(["CF_Authorization", "CF_AppSession", "CF_Binding"]) : out;
 };
 
 /**
@@ -106,20 +104,17 @@ export function cookie(c: Config, name: string, value: string, age: number, site
   const frame = site == "None" && c.https;
   return (
     `${name}=${value}; Path=/; Max-Age=${Math.max(0, Math.floor(age))}; HttpOnly` +
-    (domain ? `; Domain=${bare(domain)}` : "") +
+    (domain ? `; Domain=${domain.replace(/:\d+$/, "")}` : "") +
     (c.https ? "; Secure" : "") +
     `; SameSite=${frame ? "None" : "Lax"}` +
     (frame ? "; Partitioned" : "")
   );
 }
 
-const qs = (o: Record<string, string>) =>
-  Object.keys(o)
+export const withQuery = (path: string, o: Record<string, string>) => {
+  const q = Object.keys(o)
     .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(o[k])}`)
     .join("&");
-
-export const withQuery = (path: string, o: Record<string, string>) => {
-  const q = qs(o);
   return q ? `${path}${path.includes("?") ? "&" : "?"}${q}` : path;
 };
 

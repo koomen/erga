@@ -13,6 +13,7 @@ import { expect, test } from "bun:test";
 import { ACCESS_OPEN } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
 import { makeHome } from "../../../server/documents/index.ts";
+import { parseAgentMode } from "../../../server/identity/index.ts";
 import { setupUrl } from "../../../server/identity/setup-link.ts";
 import { server as app } from "../../helpers/app";
 import { browser } from "../../helpers/gate.ts";
@@ -534,4 +535,100 @@ test("behind Cloudflare Access, on a new server: Access's proof opens the setup 
   expect(b.trail.slice(0, 3)).toEqual([`${SHELL}/auth/username`, `${SHELL}/setup/admin`, `${SHELL}/`]);
   expect(await directory.users.isAdmin("ada")).toBe(true);
   expect((await b.go(`${ORIGIN}/setup`)).status).toBe(410);
+});
+
+test("EXTERNAL_AGENTS switch (off | bridge | oauth) is enforced across Worker gate and server routes", async () => {
+  expect([parseAgentMode(undefined), parseAgentMode(""), parseAgentMode("off"), parseAgentMode("bridge"), parseAgentMode("oauth")]).toEqual(
+    ["oauth", "oauth", "off", "bridge", "oauth"]
+  );
+  expect(() => parseAgentMode("invalid")).toThrow("EXTERNAL_AGENTS");
+
+  const s = app();
+  await s.dir.setAnyone({ login: "tester", admin: true }, "write");
+  await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
+  s.platform.deploy.app = SHELL;
+  (s.platform as { signIn: unknown }).signIn = {
+    mode: "gate",
+    at: "inside",
+    sso: ssoOf(JSON.stringify({ oidc: IDP }), "idp-secret", (async () =>
+      Response.json({
+        id_token: `${b64({ alg: "RS256" })}.${b64({
+          iss: ISSUER,
+          aud: IDP.client,
+          exp: Date.now() / 1000 + 300,
+          sub: "sub-ada",
+          email: "ada@example.com",
+          email_verified: true,
+          name: "Ada Lovelace",
+        })}.sig`,
+      })) as unknown as typeof fetch),
+    devLogin: null,
+    encryptionKey: "local:secret",
+  };
+  const b = browser((request) => {
+    const url = new URL(request.url);
+    if (url.origin == ISSUER) {
+      const back = new URL(url.searchParams.get("redirect_uri")!);
+      back.searchParams.set("state", url.searchParams.get("state")!);
+      back.searchParams.set("code", "ok");
+      return Promise.resolve(new Response(null, { status: 302, headers: { location: back.href } }));
+    }
+    return s.fetch(request.url, request);
+  });
+  expect((await b.go(`${ORIGIN}/documents`)).status).toBe(200);
+
+  // Start in bridge mode: pasted token mints and works on /mcp, while OAuth endpoints return 404/401.
+  s.platform.agents = "bridge";
+  expect((await b.go(`${ORIGIN}/.well-known/oauth-authorization-server`, { dest: "empty" })).status).toBe(404);
+  expect((await b.go(`${ORIGIN}/oauth/authorize`, { dest: "document" })).status).toBe(404);
+  expect((await b.go(`${ORIGIN}/oauth/device`, { dest: "document" })).status).toBe(404);
+  expect((await b.go(`${ORIGIN}/oauth/device/done?code=abc&state=st`, { dest: "document" })).status).toBe(404);
+  expect(
+    (
+      await s.fetch(`${ORIGIN}/oauth/device_authorization`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_id: "c1", code_challenge: "a".repeat(43), code_challenge_method: "S256" }),
+      })
+    ).status
+  ).toBe(401);
+  expect(
+    (
+      await b.go(`${ORIGIN}/oauth/device_authorization`, {
+        method: "POST",
+        dest: "empty",
+        headers: JSON_POST,
+        body: JSON.stringify({ client_id: "c1", code_challenge: "a".repeat(43), code_challenge_method: "S256" }),
+      })
+    ).status
+  ).toBe(404);
+  const made = await b.go(`${ORIGIN}/tokens/new`, {
+    method: "POST",
+    dest: "empty",
+    headers: JSON_POST,
+    body: JSON.stringify({ label: "Bridge", scope: "documents" }),
+  });
+  expect(made.status).toBe(200);
+  const tok = made.headers.get("x-erga-token")!;
+  expect(tok).toStartWith("a.");
+  const whoBridge = await s.fetch(`${ORIGIN}/api/tools/whoami`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  expect(whoBridge.status).toBe(200);
+
+  // Switch to off: existing valid Bearer token is rejected 401 at the gate, /mcp and /tokens/new return 404,
+  // and whoami (as signed-in browser human) reports pastedTokens: false.
+  s.platform.agents = "off";
+  const whoOff = await s.fetch(`${ORIGIN}/api/tools/whoami`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  expect(whoOff.status).toBe(401);
+  expect((await b.go(`${ORIGIN}/mcp`, { method: "POST", dest: "empty", headers: JSON_POST, body: "{}" })).status).toBe(404);
+  expect((await b.go(`${ORIGIN}/tokens/new`, { method: "POST", dest: "empty", headers: JSON_POST, body: "{}" })).status).toBe(404);
+  const me = await b.go(`${ORIGIN}/api/tools/whoami`, { method: "POST", dest: "empty", headers: JSON_POST, body: "{}" });
+  expect(((await me.json()) as { result: { pastedTokens: boolean } }).result.pastedTokens).toBe(false);
 });
