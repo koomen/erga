@@ -32,7 +32,7 @@ import { DeployError, type Fetch } from "./http";
 import { type Commit, readControl, startOf, takeAsk, writeLook } from "./control";
 import { deploy, type Ports } from "./deploy";
 import { commitsAtGitHub, refsAtGitHub } from "./github";
-import { holds, type Job, type JobLog, type NoTable, openJob, readJobs, readSpec, type Sql, type Start } from "./instance";
+import { holds, type Job, type JobLog, LEASE_MS, type NoTable, openJob, readLookJobs, readSpec, type Sql, type Start } from "./instance";
 import { fetchRelease, releaseState } from "./registry";
 import { rollback } from "./rollback";
 import type { Spec } from "./spec";
@@ -52,8 +52,6 @@ export interface LookPorts {
 
 /** How many commits of the branch a look keeps. */
 const COMMITS = 10;
-/** How many of the instance's last jobs say that a commit was tried. */
-const JOBS = 30;
 
 const short = (sha: string) => sha.slice(0, 12);
 const wrong = (message: string) => new DeployError({ message });
@@ -146,8 +144,8 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
       yield* writeLook(sql, { head, commits, latestRelease, error: null });
 
       const at = `${spec.branch} on ${spec.repo} is at ${short(head)}`;
-      const jobs = yield* readJobs(sql, JOBS);
       const now = yield* Clock.currentTimeMillis;
+      const jobs = yield* readLookJobs(sql, now - LEASE_MS);
 
       /**
        * One job on the instance: the lock, `work` with the job's log, and the job's end, whatever stopped the work

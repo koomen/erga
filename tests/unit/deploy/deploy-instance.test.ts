@@ -19,6 +19,7 @@ import {
   openJob,
   readJobs,
   readLog,
+  readLookJobs,
   readSpec,
   type Sql,
   settled,
@@ -214,6 +215,35 @@ describe("a job on the instance", () => {
     expect(await lost.end({ at: "failed", why: "it broke" })).toBe("D1 is gone");
     failWith(null);
     expect((await run(readJobs(sql)))[0].state).toEqual({ at: "running" });
+  });
+
+  test("readJobs pages newest-first and bounds oversized failure states; readLookJobs returns only the three decision rows", async () => {
+    const { db, sql } = database();
+    const job = await run(openJob(sql, deploy));
+    expect(await job.end({ at: "failed", why: "😀".repeat(200) })).toBeNull();
+    const [capped] = await run(readJobs(sql, 1));
+    expect(capped.state.at).toBe("failed");
+    const why = capped.state.at == "failed" ? capped.state.why : "";
+    expect(Buffer.byteLength(`failed: ${why}`)).toBeLessThanOrEqual(500);
+    expect(why.endsWith("…")).toBe(true);
+    // Insert an old auto-deploy job, a newer commit job, 35 rollbacks (sha = null), and one running job holding the lock.
+    const ins = db.prepare(
+      "INSERT INTO deploy_jobs (kind, command, source, sha, started, alive, state, log) VALUES (?, ?, ?, ?, ?, ?, ?, '')"
+    );
+    const now = Date.now();
+    ins.run("deploy", "deploy old", "auto-deploy", "a".repeat(40), 1, 1, "failed: old");
+    ins.run("deploy", "bun erga deploy", "terminal", "b".repeat(40), 2, 2, "done");
+    for (let i = 0; i < 35; i++) ins.run("rollback", `rollback ${i}`, "terminal", null, 10 + i, 10 + i, "done");
+    ins.run("deploy", "deploy live", "terminal", null, now, now, "running");
+    const page = await run(readJobs(sql, 10));
+    expect(page).toHaveLength(10);
+    expect(page.map((j) => j.id)).toEqual(Array.from({ length: 10 }, (_, i) => page[0].id - i));
+    const lookRows = await run(readLookJobs(sql, now - LEASE_MS));
+    expect(lookRows).toEqual([
+      { command: "deploy live", source: "terminal", sha: null, alive: now, state: { at: "running" } },
+      { command: "bun erga deploy", source: "terminal", sha: "b".repeat(40), alive: 2, state: { at: "done" } },
+      { command: "deploy old", source: "auto-deploy", sha: "a".repeat(40), alive: 1, state: { at: "failed", why: "ol" } },
+    ]);
   });
 });
 

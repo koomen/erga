@@ -37,8 +37,8 @@ export const CHUNK = 8000;
 const MAX_LOG = 400_000;
 
 const MARK = "erga:";
-/** A row's one column: the mark, and the hex of `json` (a JSON text). */
-export const row = (json: string) => `'${MARK}' || hex(${json})`;
+/** A row's one column: the mark, and the hex of `json` (a JSON text), with a short alias so celld --json doesn't repeat the SQL expression. */
+export const row = (json: string) => `'${MARK}' || hex(${json}) AS r`;
 
 /** A row's bytes. */
 const bytesOf = (r: string): Effect.Effect<Uint8Array, DeployError> =>
@@ -90,9 +90,23 @@ export const writeSpec = (sql: Sql, spec: Spec): Effect.Effect<void, DeployError
 
 // ------------------------------------------------------------------ a job's row
 
+/** Caps on a job row's text fields (the full failure text is in the job's log) and rows per page, so every answer stays under Systems Manager's 24,000-character limit. */
+const MAX_COMMAND = 200;
+const MAX_SOURCE = 120;
+const MAX_STATE = 500;
+const JOBS_PAGE = 3;
+
+/** Truncates `text` on whole characters to fit within `bytes` UTF-8 bytes, adding an ellipsis when cut. */
+const fit = (text: string, bytes: number) => {
+  const { read } = new TextEncoder().encodeInto(text, new Uint8Array(bytes));
+  if (read >= text.length) return text;
+  const { read: head } = new TextEncoder().encodeInto(text, new Uint8Array(bytes - 3));
+  return `${text.slice(0, head)}…`;
+};
+
 /** A job's state, as its row says it (the column `state`): 'running', 'done' or 'failed: <why>'. */
 export type JobState = { at: "running" } | { at: "done" } | { at: "failed"; why: string };
-const stateText = (s: JobState) => (s.at == "failed" ? `failed: ${s.why}` : s.at);
+const stateText = (s: JobState) => (s.at == "failed" ? fit(`failed: ${s.why}`, MAX_STATE) : s.at);
 const stateOf = (text: string): JobState =>
   text == "running" || text == "done" ? { at: text } : { at: "failed", why: text.replace(/^failed: ?/, "") };
 
@@ -117,18 +131,53 @@ const JobRow = Schema.Struct({
 /** A job, as the instance has it. `alive`: its last write. `size`: how many bytes its log has. */
 export type Job = Omit<typeof JobRow.Type, "state"> & { state: JobState };
 
+const LookJobRow = Schema.Struct({
+  command: Schema.String,
+  source: Schema.String,
+  sha: Schema.NullOr(Schema.String),
+  alive: Schema.Number,
+  state: Schema.String,
+});
+/** The job fields that a look decides from (look.ts, due). */
+export type LookJob = Omit<typeof LookJobRow.Type, "state"> & { state: JobState };
+
 const JOB = row(
-  "json_object('id', id, 'kind', kind, 'command', command, 'source', source, 'sha', sha, 'started', started, 'alive', alive, 'state', state, 'size', length(CAST(log AS BLOB)))"
+  `json_object('id', id, 'kind', kind, 'command', substr(command, 1, ${MAX_COMMAND}), 'source', substr(source, 1, ${MAX_SOURCE}), 'sha', sha, 'started', started, 'alive', alive, 'state', substr(state, 1, ${MAX_STATE}), 'size', length(CAST(log AS BLOB)))`
+);
+const LOOK_JOB = row(
+  `json_object('command', substr(command, 1, ${MAX_COMMAND}), 'source', substr(source, 1, ${MAX_SOURCE}), 'sha', sha, 'alive', alive, 'state', substr(state, 1, 10))`
 );
 const HOLDS = "state = 'running' AND alive > ?";
 
 /** Whether the job holds the instance's lock at `now`: it runs, and its last write is not too old. */
 export const holds = (job: Pick<Job, "state" | "alive">, now: number) => job.state.at == "running" && job.alive > now - LEASE_MS;
 
-/** The instance's last jobs, newest first. */
+/** The instance's last jobs, newest first, paged in small slices so AWS Systems Manager never truncates a page. */
 export const readJobs = (sql: Sql, limit = 10): Effect.Effect<Job[], DeployError | NoTable> =>
-  sql(`SELECT ${JOB} FROM deploy_jobs ORDER BY id DESC LIMIT ?`, [limit]).pipe(
-    Effect.flatMap((rows) => rowsAs(JobRow, rows)),
+  Effect.gen(function* () {
+    const out: Job[] = [];
+    while (out.length < limit) {
+      const want = Math.min(JOBS_PAGE, limit - out.length);
+      const rows = yield* out.length
+        ? sql(`SELECT ${JOB} FROM deploy_jobs WHERE id < ? ORDER BY id DESC LIMIT ?`, [out.at(-1)!.id, want])
+        : sql(`SELECT ${JOB} FROM deploy_jobs ORDER BY id DESC LIMIT ?`, [want]);
+      const page = (yield* rowsAs(JobRow, rows)).map((r) => ({ ...r, state: stateOf(r.state) }));
+      out.push(...page);
+      if (page.length < want) break;
+    }
+    return out;
+  });
+
+/**
+ * The jobs that a look decides from: the newest job holding the lock, the newest with a commit, and the newest
+ * auto-deploy, newest first (three rows at most, in one statement).
+ */
+export const readLookJobs = (sql: Sql, since: number): Effect.Effect<LookJob[], DeployError | NoTable> =>
+  sql(
+    `SELECT ${LOOK_JOB} FROM deploy_jobs WHERE id = (SELECT id FROM deploy_jobs WHERE ${HOLDS} ORDER BY id DESC LIMIT 1) OR id = (SELECT id FROM deploy_jobs WHERE sha IS NOT NULL ORDER BY id DESC LIMIT 1) OR id = (SELECT id FROM deploy_jobs WHERE source = ? ORDER BY id DESC LIMIT 1) ORDER BY id DESC`,
+    [since, "auto-deploy"]
+  ).pipe(
+    Effect.flatMap((rows) => rowsAs(LookJobRow, rows)),
     Effect.map((rows) => rows.map((r) => ({ ...r, state: stateOf(r.state) })))
   );
 
@@ -137,7 +186,7 @@ export const readJobs = (sql: Sql, limit = 10): Effect.Effect<Job[], DeployError
  * reader puts the parts together before it reads them as text.
  */
 export const readLog = (sql: Sql, id: number, from: number): Effect.Effect<Uint8Array, DeployError | NoTable> =>
-  sql(`SELECT '${MARK}' || hex(substr(CAST(log AS BLOB), ?, ?)) FROM deploy_jobs WHERE id = ?`, [from + 1, CHUNK, id]).pipe(
+  sql(`SELECT '${MARK}' || hex(substr(CAST(log AS BLOB), ?, ?)) AS r FROM deploy_jobs WHERE id = ?`, [from + 1, CHUNK, id]).pipe(
     Effect.flatMap((rows) => (rows[0] ? bytesOf(rows[0]) : Effect.succeed(new Uint8Array())))
   );
 

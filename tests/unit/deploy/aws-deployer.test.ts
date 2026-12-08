@@ -21,7 +21,7 @@ import { allowed, cloudAws, DEPLOYER, gateProblem, machineSql, PERSON, statement
 import type { Fetch } from "../../../deploy/deployer/http";
 import { deploy } from "../../../deploy/deployer/deploy";
 import { readControl, takeAsk, writeLook } from "../../../deploy/deployer/control";
-import { openJob, readJobs, readLog, readSpec, writeSpec } from "../../../deploy/deployer/instance";
+import { LEASE_MS, openJob, readJobs, readLog, readLookJobs, readSpec, writeSpec } from "../../../deploy/deployer/instance";
 import { look } from "../../../deploy/deployer/look";
 import type { Release } from "../../../deploy/deployer/release-format";
 import type { Spec } from "../../../deploy/deployer/spec";
@@ -115,7 +115,12 @@ function fakeAws(o: { gate?: boolean; installed?: string; ran?: string[]; sick?:
   const refuse = (type: string, message = "") => json(400, { __type: type, message });
   /** What the machine does with a command's parameters: the document's script, as a SQLite and a list. */
   const machine = ({ action, version, sql }: Record<string, string>) => {
-    const ended = (Status: string, out: string, err = "") => ({ Status, StandardOutputContent: out, StandardErrorContent: err });
+    // Systems Manager gives back the first 24,000 characters of stdout, ending with "--output truncated--".
+    const ended = (Status: string, out: string, err = "") => ({
+      Status,
+      StandardOutputContent: out.length > 24_000 ? `${out.slice(0, 24_000 - 20)}--output truncated--` : out,
+      StandardErrorContent: err,
+    });
     if (action == "deployed") return ended("Success", state.deployed.map((v) => `${v}\n`).join(""));
     // (The way back: what the machine's last healthy load ran.)
     if (action == "back")
@@ -480,7 +485,11 @@ describe("the instance's document", () => {
     job.commit(SHA2);
     job.line("a line");
     await job.end({ at: "done" });
+    // Enough jobs to exercise cursor pagination (WHERE id < ?) as well as readLookJobs.
+    for (let i = 0; i < 3; i++)
+      await (await run(openJob(cloud.sql, { kind: "rollback", command: "rollback", source: "terminal" }))).end({ at: "done" });
     const [row] = await run(readJobs(cloud.sql));
+    await run(readLookJobs(cloud.sql, Date.now() - LEASE_MS));
     await run(readLog(cloud.sql, row.id, 0));
     return [...new Set(state.commands.map((c) => c.sql))];
   }
@@ -764,5 +773,26 @@ describe("a look from the cloud", () => {
     await run(writeSpec(aws.person, { ...specOf(), target: { ...target(), bucket: "another-bucket" } }));
     expect(await look()).toBe("The instance's spec names another instance than the one that this deployer is for.");
     expect([aws.state.deployed, aws.state.objects.size]).toEqual([["aaaaaaaaaaaa"], 0]);
+  });
+
+  test("many jobs and long failure states stay under Systems Manager's 24,000-character output limit", async () => {
+    const { aws, look } = await world({ auto: true });
+    const why = `failed: ${gateProblem({ version: "111111111111", gate: "c".repeat(64) }, GATE)}`;
+    const insert = aws.db.prepare(
+      "INSERT INTO deploy_jobs (kind, command, source, sha, started, alive, state, log) VALUES ('deploy', ?, ?, ?, ?, ?, ?, '')"
+    );
+    for (let i = 1; i <= 30; i++) {
+      const failed = i < 30 && i % 3 == 0;
+      const state = i == 15 ? `failed: ${"x".repeat(15_000)}` : failed ? why : "done";
+      const sha = i == 30 ? SHA2 : SHA1;
+      insert.run(`bun erga deploy erga.example.com --job-${i}`, failed ? "auto-deploy" : "terminal", sha, i, i, state);
+    }
+    aws.state.commands.length = 0;
+    expect(await look()).toBe("main on github.com/example/erga is at 222222222222. The instance has 222222222222: nothing to deploy.");
+    expect(aws.state.commands.map((c) => c.action)).toEqual(["sql", "sql", "sql", "sql"]);
+    const all = await run(readJobs(aws.cloud.sql, 30));
+    expect(all).toHaveLength(30);
+    expect([all[0].id, all.at(-1)!.id]).toEqual([30, 1]);
+    expect(all.find((j) => j.id == 15)?.state).toEqual({ at: "failed", why: "x".repeat(492) });
   });
 });
