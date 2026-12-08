@@ -1,0 +1,579 @@
+// Independent, spec-first executable model of Erga's Unified Authentication Plan.
+// Derived purely from the plan specification (#auth-design, Section 1 migration phases, Section 2 deployment plan,
+// and impl-context.md) with ZERO imports from Erga's gate, server, or deploy implementation.
+
+import type { AgentsMode } from "./phases.ts";
+
+// ============================================================================
+// 1. Frames & Pages Origin Spec Model (Phases 2-3)
+// ============================================================================
+
+export interface SpecPagesOriginInput {
+  readonly path: string;
+  readonly method: string;
+  readonly secFetchMode: "navigate" | "cors" | "no-cors" | "same-origin" | "";
+  readonly secFetchDest: "document" | "iframe" | "frame" | "script" | "style" | "image" | "empty" | "";
+  readonly serviceWorkerHeader: "script" | "";
+  readonly hasCookieOrPass: boolean;
+}
+
+export interface SpecPagesOriginDecision {
+  readonly status: 200 | 403 | 405;
+  readonly kind: "loader" | "sw" | "refused-rogue-sw" | "refused-direct-file" | "refused-method";
+  readonly setsCookie: boolean;
+  readonly exposesDocumentBytes: boolean;
+}
+
+/**
+ * Target pages-origin law (Phase 2/3):
+ * - Serves ONLY the public loader (on navigation or /erga-loader, identical bytes for every doc, zero Set-Cookie)
+ *   and /erga-sw.js (200 JS).
+ * - Any Service-Worker: script request to a path other than /erga-sw.js is ALWAYS 403.
+ * - Any direct non-navigation file request is ALWAYS 403, even if cookies or ?erga-pass= are attached.
+ */
+export function specPagesOrigin(req: SpecPagesOriginInput): SpecPagesOriginDecision {
+  if (req.path === "/erga-sw.js" && (req.method === "GET" || req.method === "HEAD")) {
+    return { status: 200, kind: "sw", setsCookie: false, exposesDocumentBytes: false };
+  }
+  if (req.serviceWorkerHeader === "script") {
+    return { status: 403, kind: "refused-rogue-sw", setsCookie: false, exposesDocumentBytes: false };
+  }
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return { status: 405, kind: "refused-method", setsCookie: false, exposesDocumentBytes: false };
+  }
+  const isNav =
+    req.path === "/erga-loader" ||
+    req.secFetchMode === "navigate" ||
+    req.secFetchDest === "iframe" ||
+    req.secFetchDest === "frame" ||
+    req.secFetchDest === "document";
+  if (isNav) {
+    return { status: 200, kind: "loader", setsCookie: false, exposesDocumentBytes: false };
+  }
+  return { status: 403, kind: "refused-direct-file", setsCookie: false, exposesDocumentBytes: false };
+}
+
+export interface SpecShellFetchInput {
+  readonly openedDocId: string;
+  readonly openedPrefix: string; // e.g. "/ada/notes/"
+  readonly requestPath: string;
+  readonly method: string;
+  readonly hasParentFetchHeader: boolean;
+  readonly secFetchSite: "same-origin" | "same-site" | "cross-site" | "none" | "";
+  readonly secFetchDest: "empty" | "document" | "iframe" | "";
+}
+
+export interface SpecShellFetchDecision {
+  readonly allowed: boolean;
+  readonly targetUrlPath: string | null;
+  readonly reason: string;
+}
+
+/**
+ * Target shell-fetch & /d/<id>/files/* boundary law (Phase 2):
+ * - Shell only relays GET or HEAD requests.
+ * - Only paths strictly inside the opened document's prefix, with no traversal (`..`, `.`), backslashes,
+ *   percent-encoded traversal, or control characters.
+ * - App-origin /d/<id>/files/* requires X-Erga-Parent-Fetch: 1, rejects cross-site/same-site Sec-Fetch-Site,
+ *   and rejects direct navigation Sec-Fetch-Dest.
+ */
+export function specShellFetch(req: SpecShellFetchInput): SpecShellFetchDecision {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return { allowed: false, targetUrlPath: null, reason: "method-not-allowed" };
+  }
+  if (!req.hasParentFetchHeader) {
+    return { allowed: false, targetUrlPath: null, reason: "missing-parent-fetch-header" };
+  }
+  if (req.secFetchSite === "cross-site" || req.secFetchSite === "same-site") {
+    return { allowed: false, targetUrlPath: null, reason: "foreign-fetch-site" };
+  }
+  if (req.secFetchDest === "document" || req.secFetchDest === "iframe") {
+    return { allowed: false, targetUrlPath: null, reason: "navigation-dest" };
+  }
+  if (!req.requestPath.startsWith(req.openedPrefix)) {
+    return { allowed: false, targetUrlPath: null, reason: "outside-opened-doc" };
+  }
+  const rel = req.requestPath.slice(req.openedPrefix.length);
+  if (!rel || hasUnsafePathSegments(rel)) {
+    return { allowed: false, targetUrlPath: null, reason: "unsafe-path" };
+  }
+  return { allowed: true, targetUrlPath: `/d/${req.openedDocId}/files/${rel}`, reason: "ok" };
+}
+
+function hasUnsafePathSegments(rel: string): boolean {
+  if (rel.includes("\\") || /[\x00-\x1f\x7f]/.test(rel)) return true;
+  let decoded = rel;
+  try {
+    decoded = decodeURIComponent(rel);
+  } catch {
+    return true;
+  }
+  if (decoded.includes("\\") || /[\x00-\x1f\x7f]/.test(decoded)) return true;
+  for (const raw of [rel, decoded]) {
+    for (const seg of raw.split("/")) {
+      if (seg === "" || seg === "." || seg === "..") return true;
+    }
+  }
+  return false;
+}
+
+export interface SpecFrameZeroCredExpectation {
+  readonly setsFrameCookie: false;
+  readonly emitsPassInHtmlOrUrl: false;
+  readonly usesGateHandoff: false;
+  readonly mintsEditKey: false;
+  readonly allowsPagesSocket: false;
+}
+
+/** Target Phase 3 invariant: holds across EVERY deployment configuration. */
+export const SPEC_ZERO_FRAME_CREDS: SpecFrameZeroCredExpectation = {
+  setsFrameCookie: false,
+  emitsPassInHtmlOrUrl: false,
+  usesGateHandoff: false,
+  mintsEditKey: false,
+  allowsPagesSocket: false,
+};
+
+// ============================================================================
+// 2. Document & /d/<id>/files/* Access Spec Model (Phase 0 / Phase 2 / Phase 4)
+// ============================================================================
+
+export type SpecAnyone = "none" | "public" | "read" | "write";
+export type SpecDocRole = "viewer" | "commenter" | "editor" | "owner";
+
+export interface SpecUserState {
+  readonly login: string;
+  readonly isAdmin: boolean;
+  readonly ownAccess: "write" | "read" | null;
+  readonly groups: readonly string[];
+  readonly disabled: boolean;
+}
+
+export interface SpecAccessWorld {
+  readonly anyone: SpecAnyone;
+  readonly publicSharing: boolean;
+  readonly rules: readonly { readonly group: string; readonly access: "read" | "write" }[];
+  readonly users: ReadonlyMap<string, SpecUserState>;
+  readonly doc: {
+    readonly id: string;
+    readonly owner: string;
+    readonly shares: ReadonlyMap<string, Exclude<SpecDocRole, "owner">>; // "*" for public link
+  };
+}
+
+/**
+ * Independent server-admission rule:
+ * - Disabled users are ALWAYS denied regardless of role, domain/org rules, or Anyone level (Phase 4).
+ * - Otherwise, highest of own role (admin -> write), matching group rules, and Anyone (read/write).
+ */
+export function specUserAllowed(world: SpecAccessWorld, login: string): boolean {
+  const u = world.users.get(login);
+  if (!u || u.disabled) return false;
+  if (u.isAdmin || u.ownAccess != null) return true;
+  if (world.anyone === "read" || world.anyone === "write") return true;
+  for (const r of world.rules) {
+    if (u.groups.includes(r.group)) return true;
+  }
+  return false;
+}
+
+/** Independent document view rule; `/d/<id>/files/*` must match this decision identically. */
+export function specCanViewDocument(world: SpecAccessWorld, callerLogin: string | null): boolean {
+  const publicOn = world.publicSharing && world.anyone !== "none";
+  const docIsPublic = publicOn && world.doc.shares.has("*");
+  if (callerLogin == null) {
+    return docIsPublic;
+  }
+  if (!specUserAllowed(world, callerLogin)) {
+    // A removed/disabled authenticated caller is rejected as signed-in; if unauthenticated fallback does not apply,
+    // they cannot view a private doc, and a disabled account is blocked from acting on the server.
+    return false;
+  }
+  if (callerLogin === world.doc.owner) return true;
+  if (world.doc.shares.has(callerLogin)) return true;
+  return docIsPublic;
+}
+
+// ============================================================================
+// 3. Agents Switch & Parity Spec Model (Phase 4)
+// ============================================================================
+
+export type SpecAgentSurface =
+  | "bearer-mcp"
+  | "bearer-api"
+  | "mcp-cookie"
+  | "tokens-new-path"
+  | "tokens-new-seal"
+  | "oauth-metadata"
+  | "oauth-register"
+  | "oauth-token"
+  | "oauth-authorize";
+
+export interface SpecAgentsDecision {
+  readonly accepted: boolean;
+  readonly expectedStatuses: readonly number[];
+}
+
+/**
+ * Target three-way external-agent switch law (Phase 4), holding identically on Worker & CloudFront:
+ * - `off`: NO Bearer, /oauth/*, /.well-known/oauth-*, /mcp (even with browser cookie), or /tokens/new accepted anywhere.
+ * - `bridge`: /tokens/new (person) and Bearer work; /oauth/register, /oauth/token, and /.well-known/oauth-* answer nothing.
+ * - `oauth`: full OAuth flow + /tokens/new + Bearer.
+ */
+export function specAgentsSwitch(mode: AgentsMode, surface: SpecAgentSurface): SpecAgentsDecision {
+  if (mode === "off") {
+    switch (surface) {
+      case "bearer-mcp":
+      case "bearer-api":
+        return { accepted: false, expectedStatuses: [401, 403] };
+      case "mcp-cookie":
+      case "tokens-new-path":
+      case "tokens-new-seal":
+        return { accepted: false, expectedStatuses: [403, 404] };
+      case "oauth-metadata":
+      case "oauth-register":
+      case "oauth-token":
+      case "oauth-authorize":
+        return { accepted: false, expectedStatuses: [404, 401, 403] };
+    }
+  }
+  if (mode === "bridge") {
+    switch (surface) {
+      case "bearer-mcp":
+      case "bearer-api":
+      case "mcp-cookie":
+      case "tokens-new-path":
+      case "tokens-new-seal":
+        return { accepted: true, expectedStatuses: [200] };
+      case "oauth-metadata":
+      case "oauth-register":
+      case "oauth-token":
+      case "oauth-authorize":
+        return { accepted: false, expectedStatuses: [404] };
+    }
+  }
+  // oauth
+  switch (surface) {
+    case "oauth-register":
+      return { accepted: true, expectedStatuses: [201] };
+    default:
+      return { accepted: true, expectedStatuses: [200, 302] };
+  }
+}
+
+// ============================================================================
+// 4. Grants Lifecycle Spec Model (Phase 0 / Phase 4)
+// ============================================================================
+
+export interface SpecGrantCapInput {
+  readonly nowSec: number;
+  readonly signInDays: number;
+  readonly configuredGrantDays: number;
+  readonly requestedTtlSec: number | null;
+}
+
+/** Target grant expiry cap (Phase 4): never exceeds signInDays or configuredGrantDays. */
+export function specCappedGrantEnd(input: SpecGrantCapInput): number {
+  const maxDays = Math.min(input.signInDays, input.configuredGrantDays);
+  const maxEnd = input.nowSec + maxDays * 86_400;
+  if (input.requestedTtlSec == null) return maxEnd;
+  return Math.min(input.nowSec + input.requestedTtlSec, maxEnd);
+}
+
+export interface SpecGrantState {
+  readonly id: string;
+  readonly owner: string;
+  readonly label: string;
+  readonly revoked: boolean;
+  readonly expiresSec: number;
+}
+
+export interface SpecGrantActorOutcome {
+  readonly browserSessionWorks: boolean;
+  readonly grantHttpWorks: boolean;
+  readonly grantRefreshWorks: boolean;
+  readonly grantSocketsOpen: boolean;
+  readonly otherGrantHttpWorks: boolean;
+  readonly otherGrantSocketsOpen: boolean;
+  readonly humanTabOpen: boolean;
+}
+
+export type SpecLifecycleAction = "active" | "revoke-grant" | "remove-user" | "disable-user" | "browser-sign-out";
+
+/** Independent lifecycle model for revocation, removal, disable, and browser sign-out. */
+export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecGrantActorOutcome {
+  switch (action) {
+    case "active":
+      return {
+        browserSessionWorks: true,
+        grantHttpWorks: true,
+        grantRefreshWorks: true,
+        grantSocketsOpen: true,
+        otherGrantHttpWorks: true,
+        otherGrantSocketsOpen: true,
+        humanTabOpen: true,
+      };
+    case "revoke-grant":
+      return {
+        browserSessionWorks: true,
+        grantHttpWorks: false,
+        grantRefreshWorks: false,
+        grantSocketsOpen: false,
+        otherGrantHttpWorks: true,
+        otherGrantSocketsOpen: true,
+        humanTabOpen: true,
+      };
+    case "remove-user":
+      if (opts.hasDomainOrAnyoneRule) {
+        // Without disable, removing only individual role leaves domain/Anyone access unless disabled;
+        // the plan's combined removal/disable rule requires disable to override domain & Anyone rules.
+        return {
+          browserSessionWorks: true,
+          grantHttpWorks: true,
+          grantRefreshWorks: true,
+          grantSocketsOpen: true,
+          otherGrantHttpWorks: true,
+          otherGrantSocketsOpen: true,
+          humanTabOpen: true,
+        };
+      }
+      return {
+        browserSessionWorks: false,
+        grantHttpWorks: false,
+        grantRefreshWorks: false,
+        grantSocketsOpen: false,
+        otherGrantHttpWorks: false,
+        otherGrantSocketsOpen: false,
+        humanTabOpen: false,
+      };
+    case "disable-user":
+      // Disable ALWAYS stops everything regardless of domain or Anyone rules!
+      return {
+        browserSessionWorks: false,
+        grantHttpWorks: false,
+        grantRefreshWorks: false,
+        grantSocketsOpen: false,
+        otherGrantHttpWorks: false,
+        otherGrantSocketsOpen: false,
+        humanTabOpen: false,
+      };
+    case "browser-sign-out":
+      return {
+        browserSessionWorks: false,
+        grantHttpWorks: true,
+        grantRefreshWorks: true,
+        grantSocketsOpen: true,
+        otherGrantHttpWorks: true,
+        otherGrantSocketsOpen: true,
+        humanTabOpen: true,
+      };
+  }
+}
+
+/** Independent attribution formatting law: every grant has a trimmed non-empty name recorded in history. */
+export function specGrantLabel(raw: string | null | undefined): string {
+  return (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || "Agent";
+}
+
+export function specGrantHistoryLine(login: string, label: string): string {
+  return `${login.toLowerCase()}, via a shared agent (${specGrantLabel(label)})`;
+}
+
+// ============================================================================
+// 5. Trusted Client & Rule 1 Spec Model (Phase 0 / Phase 4)
+// ============================================================================
+
+export interface SpecAuthorizeInput {
+  readonly callerKind: "person" | "agent" | "none";
+  readonly callerIsAdmin: boolean;
+  readonly method: "GET" | "POST";
+  readonly redirectUri: string;
+  readonly allowedRedirects: readonly string[];
+  readonly trustedRedirects: readonly string[];
+  readonly requestedScope: "documents" | "admin";
+}
+
+export interface SpecAuthorizeDecision {
+  readonly outcome:
+    | "refused-agent-403"
+    | "unauth-signin"
+    | "refused-redirect-400"
+    | "consent-page-200"
+    | "silent-code-documents"
+    | "post-code";
+  readonly createsGrant: boolean;
+  readonly grantedScope: "documents" | "admin" | null;
+}
+
+const LOOPBACK_RE = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$/;
+const BUILTIN_APP_REDIRECTS = new Set([
+  "https://antigravity.google/oauth-callback",
+  "https://claude.ai/api/mcp/auth_callback",
+  "https://claude.com/api/mcp/auth_callback",
+  "https://chatgpt.com/connector_platform_oauth_redirect",
+]);
+
+export function specIsAllowedRedirect(uri: string, extraAllowed: readonly string[]): boolean {
+  if (!uri || uri.length > 500 || uri.includes("#")) return false;
+  return LOOPBACK_RE.test(uri) || BUILTIN_APP_REDIRECTS.has(uri) || extraAllowed.includes(uri);
+}
+
+/**
+ * Target trusted-client + Rule 1 law:
+ * - Rule 1 first: an agent caller NEVER authorizes or mints a token (403), even for a trusted redirect.
+ * - Unallowed redirect is ALWAYS 400 (even if accidentally placed in trustedRedirects).
+ * - Allowed + trusted redirect on GET by signed-in person silently grants STRICTLY `documents` scope (never `admin`).
+ * - Allowed + untrusted redirect on GET renders the consent page (200) and creates zero grants until explicit POST.
+ */
+export function specTrustedAuthorize(input: SpecAuthorizeInput): SpecAuthorizeDecision {
+  if (input.callerKind === "agent") {
+    return { outcome: "refused-agent-403", createsGrant: false, grantedScope: null };
+  }
+  if (input.callerKind === "none") {
+    return { outcome: "unauth-signin", createsGrant: false, grantedScope: null };
+  }
+  if (!specIsAllowedRedirect(input.redirectUri, input.allowedRedirects)) {
+    return { outcome: "refused-redirect-400", createsGrant: false, grantedScope: null };
+  }
+  const isTrusted = input.trustedRedirects.includes(input.redirectUri);
+  if (input.method === "GET") {
+    if (isTrusted) {
+      return { outcome: "silent-code-documents", createsGrant: true, grantedScope: "documents" };
+    }
+    return { outcome: "consent-page-200", createsGrant: false, grantedScope: null };
+  }
+  const scope = input.callerIsAdmin && input.requestedScope === "admin" ? "admin" : "documents";
+  return { outcome: "post-code", createsGrant: true, grantedScope: scope };
+}
+
+// ============================================================================
+// 6. Private Listener Spec Model (Phase 4)
+// ============================================================================
+
+export const PRIVATE_LISTENER_ALLOWED_PATHS = [
+  "/.well-known/oauth-protected-resource",
+  "/.well-known/oauth-protected-resource/mcp",
+  "/.well-known/oauth-authorization-server",
+  "/oauth/register",
+  "/oauth/token",
+  "/oauth/refresh",
+  "/mcp",
+] as const;
+
+export function specPrivateListenerAllowsPath(path: string): boolean {
+  return (
+    path === "/.well-known/oauth-protected-resource" ||
+    path === "/.well-known/oauth-protected-resource/mcp" ||
+    path === "/.well-known/oauth-authorization-server" ||
+    path === "/oauth/register" ||
+    path === "/oauth/token" ||
+    path === "/oauth/refresh" ||
+    path === "/mcp"
+  );
+}
+
+export interface SpecPrivateMetadata {
+  readonly resource: string;
+  readonly authorizationServers: readonly string[];
+  readonly issuer: string;
+  readonly registrationEndpoint: string;
+  readonly tokenEndpoint: string;
+  readonly authorizationEndpoint: string;
+}
+
+/**
+ * Target private-listener OAuth metadata law (Phase 4):
+ * - All server-to-server endpoints (resource, authorization_servers, issuer, registration_endpoint, token_endpoint)
+ *   name `https://<privateHost>`.
+ * - Browser authorization_endpoint stays on `https://<shell>/oauth/authorize` and emits matching `iss=https://<privateHost>`.
+ */
+export function specPrivateMetadata(shellHost: string, privateHost: string): SpecPrivateMetadata {
+  const priv = `https://${privateHost}`;
+  const pub = `https://${shellHost}`;
+  return {
+    resource: `${priv}/mcp`,
+    authorizationServers: [priv],
+    issuer: priv,
+    registrationEndpoint: `${priv}/oauth/register`,
+    tokenEndpoint: `${priv}/oauth/token`,
+    authorizationEndpoint: `${pub}/oauth/authorize`,
+  };
+}
+
+// ============================================================================
+// 7. Separate Registrable Documents Domain Spec Model (Phase 3)
+// ============================================================================
+
+/** Common multi-label public suffixes for independent eTLD+1 extraction (zero external deps). */
+const MULTI_LABEL_SUFFIXES = new Set([
+  "co.uk",
+  "org.uk",
+  "ac.uk",
+  "gov.uk",
+  "com.au",
+  "net.au",
+  "org.au",
+  "co.nz",
+  "co.jp",
+  "com.br",
+  "com.mx",
+  "com.sg",
+  "workers.dev",
+  "pages.dev",
+  "cloudfront.net",
+  "amazonaws.com",
+]);
+
+/** Extracts the registrable domain (eTLD+1) of a lowercase hostname, or null if invalid. */
+export function registrableDomain(rawHost: string): string | null {
+  const host = rawHost.trim().toLowerCase().replace(/:\d+$/, "").replace(/\.$/, "");
+  const parts = host.split(".");
+  if (parts.length < 2 || parts.some((p) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(p))) return null;
+  if (parts.length >= 3) {
+    const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+    if (MULTI_LABEL_SUFFIXES.has(lastTwo)) {
+      return `${parts[parts.length - 3]}.${lastTwo}`;
+    }
+  }
+  return `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+}
+
+export interface SpecDomainSetupInput {
+  readonly appHost: string;
+  readonly pagesDomain: string;
+  readonly zones: readonly string[];
+}
+
+export interface SpecDomainSetupDecision {
+  readonly accepted: boolean;
+  readonly reason: "ok" | "shared-disallowed" | "invalid-host" | "not-in-zones" | "same-registrable-domain";
+}
+
+/**
+ * Target documents' domain law (Phase 3):
+ * - Documents' domain MUST be a separate registrable domain (different eTLD+1) from the app host.
+ * - Same-site configurations (exact, child subdomain, parent domain, sibling subdomain, shared) are ALWAYS rejected
+ *   regardless of cloud (Cloudflare/AWS) or sign-in mode (OAuth/OIDC/Access).
+ */
+export function specDocumentsDomain(input: SpecDomainSetupInput): SpecDomainSetupDecision {
+  const pages = input.pagesDomain.trim().toLowerCase();
+  if (!pages || pages === "shared") {
+    return { accepted: false, reason: "shared-disallowed" };
+  }
+  const appSite = registrableDomain(input.appHost);
+  const pagesSite = registrableDomain(pages);
+  if (!appSite || !pagesSite) {
+    return { accepted: false, reason: "invalid-host" };
+  }
+  const inZone = input.zones.some((z) => {
+    const zl = z.toLowerCase();
+    return pages === zl || pages.endsWith(`.${zl}`);
+  });
+  if (!inZone) {
+    return { accepted: false, reason: "not-in-zones" };
+  }
+  if (appSite === pagesSite) {
+    return { accepted: false, reason: "same-registrable-domain" };
+  }
+  return { accepted: true, reason: "ok" };
+}
