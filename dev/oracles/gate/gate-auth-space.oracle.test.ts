@@ -653,7 +653,7 @@ defineOracle<MatrixCase, MatrixCase, { ok: true }>({
           case "auth-space-spec-verifies-all-combos": {
             const combos = expandMatrix(AUTH_SPACE_SPEC.matrix);
             const ledger = await verifyDemoSpec(AUTH_SPACE_SPEC, { trace: false });
-            observe("ok", combos.length === 63 && ledger.ok === true && ledger.issues.length === 0 && ledger.gateChecks > 300);
+            observe("ok", combos.length === 40 && ledger.ok === true && ledger.issues.length === 0 && ledger.gateChecks > 200);
             break;
           }
         }

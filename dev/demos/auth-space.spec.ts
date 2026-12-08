@@ -15,9 +15,7 @@ const isAws = (c: Combo) => c.cloud == "aws";
 const isSame = (c: Combo) => c.site == "same";
 const isOther = (c: Combo) => c.site == "other";
 const isParentFetch = (c: Combo) => c.frame == "parent-fetch";
-const isSwRelay = (c: Combo) => c.frame == "sw-relay";
-const agentsErga = (c: Combo) => c.agents == "erga-oauth";
-const agentsBridge = (c: Combo) => c.agents == "bridge-only";
+const agentsErga = (c: Combo) => c.agents == "oauth";
 const agentsOff = (c: Combo) => c.agents == "off";
 
 const branch = (when: (c: Combo) => boolean, steps: readonly DemoStep[], otherwise?: readonly DemoStep[]): DemoStep => ({
@@ -214,8 +212,47 @@ const SCENES: readonly DemoScene[] = [
         ],
         [
           branch(
-            isSwRelay,
+            (c) => !isOpen(c) && isOther(c),
             [
+              {
+                kind: "hop",
+                wire: "frame",
+                from: "sframe",
+                to: "edge",
+                proto: "http",
+                method: "GET",
+                path: "/ada/notes",
+                host: "content",
+                secFetchDest: "iframe",
+                gateExpect: { do: "respond", status: 200 },
+                label: "No member cookie -> 200 hop to /_edge/vouch + 120 s signed nonce cookie",
+              },
+              {
+                kind: "hop",
+                wire: "vouch",
+                from: "sframe",
+                to: "edge",
+                proto: "http",
+                method: "GET",
+                path: "/_edge/vouch",
+                host: "shell",
+                secFetchDest: "iframe",
+                requires: { holds: ["sshell2"] },
+                label: "GET /_edge/vouch with Partitioned __Host-vouch -> 60 s ticket to accept.<pages>",
+              },
+              {
+                kind: "hop",
+                wire: "frame",
+                from: "sframe",
+                to: "edge",
+                proto: "http",
+                method: "GET",
+                path: "/_edge/accept",
+                host: "accept",
+                secFetchDest: "iframe",
+                label: "GET accept.<pages>/_edge/accept -> sets Partitioned member cookie",
+                effects: { gain: ["sframe0"] },
+              },
               {
                 kind: "hop",
                 wire: "frame",
@@ -223,54 +260,19 @@ const SCENES: readonly DemoScene[] = [
                 to: "worker",
                 via: "edge",
                 proto: "http",
-                planned: true,
-                label: "Proposed (open): /erga-boot?erga-pass= -> /erga-sw.js?pass=1 attaches X-Erga-Pass",
-                effects: { gain: ["sframe0"] },
+                method: "GET",
+                path: "/ada/notes",
+                host: "content",
+                secFetchDest: "iframe",
+                requires: { holds: ["sframe0"] },
+                gateExpect: { do: "forward", caller: "person" },
+                label: "Frame loads with Partitioned member + ?erga-pass= -> __Host-erga-pass (1 h)",
               },
             ],
             [
               branch(
-                (c) => !isOpen(c) && isOther(c),
+                isSame,
                 [
-                  {
-                    kind: "hop",
-                    wire: "frame",
-                    from: "sframe",
-                    to: "edge",
-                    proto: "http",
-                    method: "GET",
-                    path: "/ada/notes",
-                    host: "content",
-                    secFetchDest: "iframe",
-                    gateExpect: { do: "respond", status: 200 },
-                    label: "No member cookie -> 200 hop to /_edge/vouch + 120 s signed nonce cookie",
-                  },
-                  {
-                    kind: "hop",
-                    wire: "vouch",
-                    from: "sframe",
-                    to: "edge",
-                    proto: "http",
-                    method: "GET",
-                    path: "/_edge/vouch",
-                    host: "shell",
-                    secFetchDest: "iframe",
-                    requires: { holds: ["sshell2"] },
-                    label: "GET /_edge/vouch with Partitioned __Host-vouch -> 60 s ticket to accept.<pages>",
-                  },
-                  {
-                    kind: "hop",
-                    wire: "frame",
-                    from: "sframe",
-                    to: "edge",
-                    proto: "http",
-                    method: "GET",
-                    path: "/_edge/accept",
-                    host: "accept",
-                    secFetchDest: "iframe",
-                    label: "GET accept.<pages>/_edge/accept -> sets Partitioned member cookie",
-                    effects: { gain: ["sframe0"] },
-                  },
                   {
                     kind: "hop",
                     wire: "frame",
@@ -282,50 +284,28 @@ const SCENES: readonly DemoScene[] = [
                     path: "/ada/notes",
                     host: "content",
                     secFetchDest: "iframe",
-                    requires: { holds: ["sframe0"] },
+                    requires: { holds: ["sshell2"] },
                     gateExpect: { do: "forward", caller: "person" },
-                    label: "Frame loads with Partitioned member + ?erga-pass= -> __Host-erga-pass (1 h)",
+                    label: "Same-site frame sends Lax member cookie + ?erga-pass= -> Lax __Host-erga-pass",
+                    effects: { gain: ["sframe0"] },
                   },
                 ],
                 [
-                  branch(
-                    isSame,
-                    [
-                      {
-                        kind: "hop",
-                        wire: "frame",
-                        from: "sframe",
-                        to: "worker",
-                        via: "edge",
-                        proto: "http",
-                        method: "GET",
-                        path: "/ada/notes",
-                        host: "content",
-                        secFetchDest: "iframe",
-                        requires: { holds: ["sshell2"] },
-                        gateExpect: { do: "forward", caller: "person" },
-                        label: "Same-site frame sends Lax member cookie + ?erga-pass= -> Lax __Host-erga-pass",
-                        effects: { gain: ["sframe0"] },
-                      },
-                    ],
-                    [
-                      {
-                        kind: "hop",
-                        wire: "frame",
-                        from: "sframe",
-                        to: "worker",
-                        via: "edge",
-                        proto: "http",
-                        method: "GET",
-                        path: "/ada/notes",
-                        host: "content",
-                        secFetchDest: "iframe",
-                        gateExpect: { do: "forward", caller: "none" },
-                        label: "Open mode: gate passes as nobody; origin verifies ?erga-pass= -> __Host-erga-pass",
-                        effects: { gain: ["sframe0"] },
-                      },
-                    ]
-                  ),
+                  {
+                    kind: "hop",
+                    wire: "frame",
+                    from: "sframe",
+                    to: "worker",
+                    via: "edge",
+                    proto: "http",
+                    method: "GET",
+                    path: "/ada/notes",
+                    host: "content",
+                    secFetchDest: "iframe",
+                    gateExpect: { do: "forward", caller: "none" },
+                    label: "Open mode: gate passes as nobody; origin verifies ?erga-pass= -> __Host-erga-pass",
+                    effects: { gain: ["sframe0"] },
+                  },
                 ]
               ),
             ]
@@ -493,7 +473,23 @@ const SCENES: readonly DemoScene[] = [
             ],
             [
               branch(
-                agentsBridge,
+                isAccess,
+                [
+                  {
+                    kind: "hop",
+                    wire: "agent",
+                    from: "sagent",
+                    to: "worker",
+                    via: "edge",
+                    proto: "http",
+                    method: "POST",
+                    path: "/mcp",
+                    host: "shell",
+                    authHeader: "agent",
+                    gateExpect: { do: "forward", caller: "agent" },
+                    label: "Access Managed OAuth JWT (oauth.client_id) -> Worker verifies RS256 + D1 grant",
+                  },
+                ],
                 [
                   {
                     kind: "hop",
@@ -503,7 +499,8 @@ const SCENES: readonly DemoScene[] = [
                     via: "edge",
                     proto: "http",
                     planned: true,
-                    label: "Proposed (bridge): reuses existing POST /tokens/new grant approval (works locally & over SSH; 0 open /oauth/*)",
+                    label:
+                      "Proposed (bridge): reuses existing POST /tokens/new grant capped at sign-in length (works locally & over SSH; 0 open /oauth/*)",
                     effects: { gain: ["c-tok"] },
                   },
                   {
@@ -521,39 +518,6 @@ const SCENES: readonly DemoScene[] = [
                     gateExpect: { do: "forward", caller: "agent" },
                     label: "Bridge requests carry Bearer (a.) verified at edge gate + D1 agent_grants (0 unauth origin hits)",
                   },
-                ],
-                [
-                  branch(
-                    isAccess,
-                    [
-                      {
-                        kind: "hop",
-                        wire: "agent",
-                        from: "sagent",
-                        to: "worker",
-                        via: "edge",
-                        proto: "http",
-                        method: "POST",
-                        path: "/mcp",
-                        host: "shell",
-                        authHeader: "agent",
-                        gateExpect: { do: "forward", caller: "agent" },
-                        label: "Access Managed OAuth JWT (oauth.client_id) -> Worker verifies RS256 + D1 grant",
-                      },
-                    ],
-                    [
-                      {
-                        kind: "hop",
-                        wire: "agent",
-                        from: "sagent",
-                        to: "edge",
-                        proto: "http",
-                        planned: true,
-                        label:
-                          "Proposed (idp): OIDC PKCE (/bridge/done) -> header-only POST /_edge/exchange on regional Lambda -> 15-min token",
-                      },
-                    ]
-                  ),
                 ]
               ),
             ]
@@ -650,9 +614,9 @@ export default defineDemo({
     axes: {
       cloud: ["cloudflare", "aws"],
       mode: ["oauth", "sso", "access"],
-      agents: ["erga-oauth", "bridge-only", "idp-oauth", "off"],
+      agents: ["off", "bridge", "oauth"],
       site: ["same", "other", "shared"],
-      frame: ["pass-chips", "sw-relay", "parent-fetch"],
+      frame: ["pass-chips", "parent-fetch"],
     },
     valid: (c) => {
       // Cloudflare Access is Cloudflare-only.
@@ -661,13 +625,9 @@ export default defineDemo({
       if (c.site == "shared" && (c.cloud != "cloudflare" || c.mode != "oauth")) return false;
       // Open mode rejects same-site pages (multi-author untrusted JS must not share shell site).
       if (c.mode == "oauth" && c.site == "same") return false;
-      // Access disables Erga-signed Bearer tokens & Erga's OAuth server; Open GitHub/Google mode has no IdP MCP token issuer.
-      if (c.mode == "access" && (c.agents == "erga-oauth" || c.agents == "bridge-only")) return false;
-      if (c.mode == "oauth" && c.agents == "idp-oauth") return false;
-      // AWS SSO CloudFront Functions exceed the 10 KB cap (10,622 B) if full OAuth 2.1 is compiled in.
-      if (c.cloud == "aws" && c.mode == "sso" && c.agents == "erga-oauth") return false;
-      // SW pass-relay (ios-frame-expired) only applies to Open cross-site/shared; SSO cross-site blocks at Edge Gate first.
-      if (c.frame == "sw-relay" && (c.mode != "oauth" || c.site == "same")) return false;
+      // Public OAuth endpoints for hosted connectors run only on Cloudflare with Erga's own sign-in
+      // (AWS CloudFront Functions exceed the 10 KB cap; company sign-in / Access block unauthenticated OAuth endpoints).
+      if (c.agents == "oauth" && (c.cloud == "aws" || c.mode != "oauth")) return false;
       return true;
     },
   },
