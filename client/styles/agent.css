@@ -372,10 +372,12 @@ dialog.agent-changes pre .add { background: color-mix(in srgb, #1a7f37 16%, tran
 dialog.agent-changes pre .del { background: color-mix(in srgb, #cf222e 14%, transparent); }
 dialog.agent-changes pre .at { color: var(--soft); }
 #agent-undo[aria-disabled="true"], #agent-redo[aria-disabled="true"] { opacity: 0.4; cursor: not-allowed; }
-/* Shown while you've scrolled back and the agent has written more below. */
+/* Shown while you've scrolled back and the agent has written more below. Net flex height is 0 (28 - 36 + 8) so
+   showing or hiding it never resizes #agent-log or shifts scrollTop. */
 .agent-jump {
-  align-self: center; margin: -40px 0 8px; position: relative; z-index: 1; border: 1px solid var(--panel-border); border-radius: 999px;
-  padding: 5px 12px; background: var(--bg); color: var(--fg); box-shadow: var(--shadow); font: 600 12px var(--font-text); cursor: pointer;
+  align-self: center; box-sizing: border-box; height: 28px; margin: -36px 0 8px; position: relative; z-index: 1;
+  border: 1px solid var(--panel-border); border-radius: 999px; padding: 0 12px; display: inline-flex; align-items: center;
+  background: var(--bg); color: var(--fg); box-shadow: var(--shadow); font: 600 12px/1 var(--font-text); cursor: pointer;
 }
 .agent-jump[hidden] { display: none; }
 .agent-log { overflow-anchor: none; }

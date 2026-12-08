@@ -21,12 +21,17 @@ import { sendStep, type SendEvent, type SendState } from "./sends";
 import { esc } from "../../shared/html";
 import { markdown } from "./markdown";
 import {
+  BOTTOM_PX,
   buildRows,
   computeOffsets,
   computeWindow,
   DRAWN_MAX_ROWS,
+  followStep,
   GAP_PX,
+  initialFollow,
   WINDOW_THRESHOLD,
+  type FollowEvent,
+  type FollowState,
   type LayoutMetrics,
   type RowSpec,
   type WindowRange,
@@ -106,7 +111,7 @@ export function chat(opts: ChatOptions): Chat {
   if (!logEl.style.getPropertyValue("--time-w")) column();
   const fonts = () => {
     column();
-    if (following) pin();
+    if (isFollowing()) pin();
   };
   void document.fonts?.ready.then(fonts);
   document.fonts?.addEventListener("loadingdone", fonts);
@@ -257,52 +262,112 @@ export function chat(opts: ChatOptions): Chat {
     return renderRow(row);
   }
 
-  // The log follows the agent's output, as a terminal does, until you scroll back to read something.
-  const atBottom = () => logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight <= 8;
-  let following = !logEl.hasAttribute("data-back"),
-    lastScrollTop = logEl.scrollTop;
+  // Stick-to-bottom state (transcript-window.ts, followStep): any upward user gesture (wheel/trackpad up, touch drag
+  // up, ArrowUp/PageUp/Home, scrollbar drag, or upward `scroll`) unpins immediately and never snaps back even within
+  // `BOTTOM_PX`. Re-pins only on explicit `follow(true)` or when a user downward scroll reaches the bottom.
+  const distFromBottom = () => Math.max(0, logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight);
+  const atBottom = () => distFromBottom() <= BOTTOM_PX;
+  const atTail = () => !win.virtualized || win.end >= rows.length;
+  let followState: FollowState = initialFollow(!logEl.hasAttribute("data-back"), logEl.scrollTop);
+  const isFollowing = () => followState.mode == "following";
+  let pendingProgTop: number | null = null;
   let scrollFrame = 0;
 
+  /** Programmatically writes `scrollTop` without letting its async `scroll` event flip `followState`. */
+  function setScrollTop(target: number) {
+    logEl.scrollTop = target;
+    const actual = logEl.scrollTop;
+    pendingProgTop = actual;
+    followState = { ...followState, lastTop: actual };
+  }
+
+  function dispatchFollow(ev: FollowEvent) {
+    const next = followStep(followState, ev);
+    followState = next.state;
+    for (const fx of next.effects) {
+      if (fx == "hide-jump") jump.hidden = true;
+      else if (fx == "pin") pin();
+    }
+  }
+
   function pin() {
-    if (following) {
+    if (isFollowing()) {
       if (win.virtualized && win.end < rows.length) reconcile();
-      logEl.scrollTop = logEl.scrollHeight;
+      const maxTop = Math.max(0, logEl.scrollHeight - logEl.clientHeight);
+      if (Math.abs(maxTop - logEl.scrollTop) >= 1) setScrollTop(logEl.scrollHeight);
     } else if (!atBottom()) jump.hidden = false;
   }
   function follow(on: boolean) {
-    following = on;
-    if (on) jump.hidden = true;
-    if (on && win.virtualized && win.end < rows.length) reconcile();
-    pin();
+    if (on && win.virtualized && win.end < rows.length) {
+      followState = { mode: "following", lastTop: logEl.scrollTop, leaving: false };
+      reconcile();
+    }
+    dispatchFollow({ t: "set", on, scrollTop: logEl.scrollTop });
   }
-  if (following) pin();
+  if (isFollowing()) pin();
 
   logEl.addEventListener(
     "wheel",
     (e) => {
-      if (e.deltaY < 0 && logEl.scrollHeight > logEl.clientHeight) following = false;
+      if (logEl.scrollHeight <= logEl.clientHeight) return;
+      if (e.deltaY < 0) dispatchFollow({ t: "intent-up" });
+      else if (e.deltaY > 0) dispatchFollow({ t: "intent-down", atBottom: atBottom(), atTail: atTail() });
+    },
+    { passive: true }
+  );
+  let touchY: number | null = null;
+  logEl.addEventListener(
+    "touchstart",
+    (e) => {
+      touchY = e.touches[0]?.clientY ?? null;
     },
     { passive: true }
   );
   logEl.addEventListener(
     "touchmove",
+    (e) => {
+      const y = e.touches[0]?.clientY;
+      if (y == null) return;
+      if (touchY != null) {
+        // Finger moving down drags content down (scrolling up); finger moving up scrolls down.
+        if (y > touchY + 1) dispatchFollow({ t: "intent-up" });
+        else if (y < touchY - 1) dispatchFollow({ t: "intent-down", atBottom: atBottom(), atTail: atTail() });
+        touchY = y;
+      } else if (!atBottom()) {
+        dispatchFollow({ t: "intent-up" });
+      }
+    },
+    { passive: true }
+  );
+  logEl.addEventListener(
+    "touchend",
     () => {
-      if (!atBottom()) following = false;
+      touchY = null;
+    },
+    { passive: true }
+  );
+  // Grabbing the scrollbar track on `#agent-log` unpins immediately so streaming cannot yank the thumb during drag.
+  logEl.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (e.target !== logEl || logEl.scrollHeight <= logEl.clientHeight) return;
+      const rect = logEl.getBoundingClientRect();
+      if (e.clientX >= rect.left + logEl.clientWidth - 16) dispatchFollow({ t: "intent-up" });
     },
     { passive: true }
   );
   logEl.addEventListener("keydown", (e) => {
-    if (["ArrowUp", "PageUp", "Home"].includes(e.key)) following = false;
+    if (["ArrowUp", "PageUp", "Home"].includes(e.key)) dispatchFollow({ t: "intent-up" });
+    else if (["ArrowDown", "PageDown", "End"].includes(e.key)) dispatchFollow({ t: "intent-down", atBottom: atBottom(), atTail: atTail() });
   });
   logEl.addEventListener(
     "scroll",
     () => {
-      if (atBottom() && (!win.virtualized || win.end >= rows.length)) {
-        if (!following) follow(true);
-      } else if (following && logEl.scrollTop < lastScrollTop) {
-        following = false;
-      }
-      lastScrollTop = logEl.scrollTop;
+      const top = logEl.scrollTop;
+      const dist = distFromBottom();
+      const programmatic = pendingProgTop != null && Math.abs(top - pendingProgTop) <= 1;
+      pendingProgTop = null;
+      dispatchFollow({ t: "scroll", scrollTop: top, dist, atBottom: dist <= BOTTOM_PX, atTail: atTail(), programmatic });
       if (win.virtualized && !scrollFrame) {
         scrollFrame = requestAnimationFrame(() => {
           scrollFrame = 0;
@@ -316,8 +381,8 @@ export function chat(opts: ChatOptions): Chat {
   let prevH = logEl.clientHeight;
   new ResizeObserver(() => {
     const h = logEl.clientHeight;
-    if (following) pin();
-    else if (prevH > 0 && h < prevH) logEl.scrollTop += prevH - h;
+    if (isFollowing()) pin();
+    else if (prevH > 0 && h < prevH) setScrollTop(logEl.scrollTop + (prevH - h));
     if (win.virtualized && Math.abs(h - prevH) > 40) reconcile();
     prevH = h;
   }).observe(logEl);
@@ -329,10 +394,10 @@ export function chat(opts: ChatOptions): Chat {
     if (line) {
       const from = Number(line.dataset.from);
       if (!open.delete(from)) open.add(from);
-      following = false;
+      dispatchFollow({ t: "set", on: false, scrollTop: logEl.scrollTop });
       rebuildPlan();
       reconcile();
-      if (atBottom() && (!win.virtualized || win.end >= rows.length)) follow(true);
+      if (atBottom() && atTail()) dispatchFollow({ t: "intent-down", atBottom: true, atTail: true });
       return;
     }
     const b = (e.target as Element).closest<HTMLButtonElement>("button[data-answer]");
@@ -363,6 +428,7 @@ export function chat(opts: ChatOptions): Chat {
    * elements in place and anchoring scrollTop when scrolling upward into variable-height items.
    */
   function reconcile(force = false, scrollOnly = false) {
+    const following = isFollowing();
     const nextWin = computeWindow({
       metrics,
       count: rows.length,
@@ -496,12 +562,12 @@ export function chat(opts: ChatOptions): Chat {
       win = { ...win, topPad: nextTop, bottomPad: nextBot };
     }
 
-    if (following) {
-      logEl.scrollTop = logEl.scrollHeight;
-      lastScrollTop = logEl.scrollTop;
+    if (isFollowing()) {
+      const maxTop = Math.max(0, logEl.scrollHeight - logEl.clientHeight);
+      if (Math.abs(maxTop - logEl.scrollTop) >= 1) setScrollTop(logEl.scrollHeight);
     } else if (anchorEl?.isConnected) {
-      logEl.scrollTop = Math.max(0, anchorEl.offsetTop - anchorOffset);
-      lastScrollTop = logEl.scrollTop;
+      const target = Math.max(0, anchorEl.offsetTop - anchorOffset);
+      if (Math.abs(target - logEl.scrollTop) >= 1) setScrollTop(target);
     }
   }
 
@@ -549,13 +615,13 @@ export function chat(opts: ChatOptions): Chat {
     const savedScrollTop = logEl.scrollTop;
     logEl.textContent = "";
     win = { start: 0, end: 0, topPad: 0, bottomPad: 0, virtualized: rows.length > WINDOW_THRESHOLD };
-    if (following) {
+    if (isFollowing()) {
       reconcile(true);
       settle();
       follow(true);
     } else {
       reconcile(true);
-      logEl.scrollTop = Math.min(savedScrollTop, logEl.scrollHeight);
+      setScrollTop(Math.min(savedScrollTop, logEl.scrollHeight));
       reconcile(false, true);
       settle();
       mark();
@@ -649,12 +715,14 @@ export function chat(opts: ChatOptions): Chat {
       if (!document.hidden) {
         later.add(i);
         if (later.size == 1) requestAnimationFrame(drawLater);
+        settle();
+        mark();
       } else {
         updateItem(i);
+        settle();
+        mark();
+        pin();
       }
-      settle();
-      mark();
-      pin();
       return;
     }
 

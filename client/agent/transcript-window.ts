@@ -165,3 +165,78 @@ export function computeWindow(opts: {
   const bottomPad = end < count ? Math.max(0, Math.round(metrics.total - metrics.offsets[end])) : 0;
   return { start, end, topPad, bottomPad, virtualized: true };
 }
+
+/** Distance from the bottom (px) within which a downward user scroll counts as returning to the bottom. */
+export const BOTTOM_PX = 8;
+
+/**
+ * Stick-to-bottom state for `#agent-log`:
+ * - `"following"`: keeps the log pinned to the bottom as output streams.
+ * - `"reading"`: user scrolled up; streaming deltas and late layout never move `scrollTop`.
+ *
+ * Any upward user intent (`intent-up` from wheel/trackpad deltaY < 0, touch drag up, ArrowUp/PageUp/Home, scrollbar
+ * grab, or a user `scroll` with `scrollTop < lastTop`) immediately transitions to `"reading"` and sets `leaving = true`
+ * while still within `BOTTOM_PX`, preventing near-bottom `scroll` events from snapping the user back down.
+ * Re-pinning happens only on explicit `"set"` (`on: true`) or when a user downward scroll reaches the bottom.
+ */
+export interface FollowState {
+  readonly mode: "following" | "reading";
+  readonly lastTop: number;
+  readonly leaving: boolean;
+}
+
+export type FollowEvent =
+  | { readonly t: "intent-up" }
+  | { readonly t: "intent-down"; readonly atBottom: boolean; readonly atTail: boolean }
+  | {
+      readonly t: "scroll";
+      readonly scrollTop: number;
+      /** Distance from the bottom edge (`max(0, scrollHeight - clientHeight - scrollTop)`). */
+      readonly dist: number;
+      readonly atBottom: boolean;
+      readonly atTail: boolean;
+      readonly programmatic: boolean;
+    }
+  | { readonly t: "set"; readonly on: boolean; readonly scrollTop: number };
+
+export type FollowEffect = "pin" | "hide-jump";
+
+export function initialFollow(following: boolean, scrollTop = 0): FollowState {
+  return { mode: following ? "following" : "reading", lastTop: scrollTop, leaving: false };
+}
+
+export function followStep(state: FollowState, ev: FollowEvent): { readonly state: FollowState; readonly effects: FollowEffect[] } {
+  switch (ev.t) {
+    case "intent-up":
+      return { state: { ...state, mode: "reading", leaving: true }, effects: [] };
+    case "intent-down":
+      if (state.mode == "reading" && ev.atBottom && ev.atTail) {
+        return { state: { ...state, mode: "following", leaving: false }, effects: ["hide-jump"] };
+      }
+      return { state: { ...state, leaving: false }, effects: [] };
+    case "set":
+      if (ev.on) return { state: { mode: "following", lastTop: ev.scrollTop, leaving: false }, effects: ["hide-jump", "pin"] };
+      return { state: { mode: "reading", lastTop: ev.scrollTop, leaving: false }, effects: [] };
+    case "scroll": {
+      if (ev.programmatic) return { state: { ...state, lastTop: ev.scrollTop }, effects: [] };
+      // When content shrinks (e.g. a stretch folds behind `msg-worked` or `Working…` disappears), the browser clamps
+      // `scrollTop` downward while keeping `dist == 0`. That clamp is at the bottom, not an upward user scroll.
+      const movedUp = ev.scrollTop < state.lastTop && ev.dist > 0.5;
+      const movedDown = ev.scrollTop > state.lastTop;
+      if (movedUp) {
+        return { state: { mode: "reading", lastTop: ev.scrollTop, leaving: ev.atBottom }, effects: [] };
+      }
+      if (movedDown) {
+        if (ev.atBottom && ev.atTail) {
+          return {
+            state: { mode: "following", lastTop: ev.scrollTop, leaving: false },
+            effects: state.mode == "reading" ? ["hide-jump"] : [],
+          };
+        }
+        return { state: { ...state, lastTop: ev.scrollTop, leaving: false }, effects: [] };
+      }
+      // Stationary scroll event or bottom clamp (`dist <= 0.5`): preserve current mode.
+      return { state: { ...state, lastTop: ev.scrollTop, leaving: ev.atBottom ? state.leaving : false }, effects: [] };
+    }
+  }
+}

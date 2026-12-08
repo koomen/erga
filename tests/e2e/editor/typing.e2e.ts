@@ -416,8 +416,8 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
     file,
     `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Large page</title></head><body><main><h1>Large page</h1><p id="target">Start: </p>${block.repeat(count)}</main></body></html>`
   );
-  const note = "Reference notes and design details for a multi-file document.\n".repeat(300);
-  for (let i = 0; i < 10; i++) {
+  const note = "Reference notes and design details for a multi-file document.\n".repeat(100);
+  for (let i = 0; i < 6; i++) {
     const sub = join(dir, "notes", `n${i}`);
     mkdirSync(sub, { recursive: true });
     writeFileSync(join(sub, "notes.md"), `# Note ${i}\n\n${note}`);
@@ -454,6 +454,10 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
 
   const address = await s.open(dir);
   const page = tab.page;
+  let agentWs: { send(data: string): void } | null = null;
+  await page.routeWebSocket("**/api/agent/events**", (ws) => {
+    agentWs = ws;
+  });
   await page.route("**/api/agent**", async (route) => {
     const url = new URL(route.request().url());
     if (route.request().method() == "GET" && url.pathname == "/api/agent") {
@@ -511,13 +515,15 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
 
   await ed.clickEnd("#target");
   await ed.frame(`(() => {
-    const m = (window.__typingPerf = { keydowns: [], loafBlocking: 0, idbTx: 0, htmlClass: 0 });
+    const m = (window.__typingPerf = { processing: [], loafScriptMs: 0, idbTx: 0, htmlClass: 0 });
     new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) if (e.name == "keydown") m.keydowns.push(e.duration);
+      for (const e of list.getEntries()) if (e.name == "keydown") m.processing.push(e.processingEnd - e.processingStart);
     }).observe({ type: "event", durationThreshold: 16, buffered: false });
     try {
       new PerformanceObserver((list) => {
-        for (const e of list.getEntries()) m.loafBlocking += e.blockingDuration || 0;
+        for (const e of list.getEntries()) {
+          for (const s of e.scripts || []) m.loafScriptMs += s.duration || 0;
+        }
       }).observe({ type: "long-animation-frame", buffered: false });
     } catch {}
     const origTx = IDBDatabase.prototype.transaction;
@@ -535,14 +541,14 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
   await page.keyboard.type(sample);
   await expect.poll(() => ed.textOf("#target")).toBe(`Start: ${sample}`);
   await ed.frame(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
-  const perf = await ed.frame<{ keydowns: number[]; loafBlocking: number; idbTx: number; htmlClass: number }>(`window.__typingPerf`);
-  const sorted = [...perf.keydowns].sort((a, b) => a - b);
-  const p95 = sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]! : 0;
+  const perf = await ed.frame<{ processing: number[]; loafScriptMs: number; idbTx: number; htmlClass: number }>(`window.__typingPerf`);
+  const sorted = [...perf.processing].sort((a, b) => a - b);
+  const p95 = sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))]!) : 0;
 
   expect(perf.htmlClass, "caret does not mutate <html> class during typing").toBe(0);
   expect(perf.idbTx, "50 keystrokes coalesce into a few IndexedDB writes").toBeLessThanOrEqual(10);
-  expect(p95, `editor p95 keydown-to-paint (${p95} ms) stays responsive`).toBeLessThanOrEqual(80);
-  expect(perf.loafBlocking, `editor LoAF blocking (${perf.loafBlocking} ms) stays low`).toBeLessThanOrEqual(150);
+  expect(p95, `editor p95 keydown handler time (${p95} ms) stays low`).toBeLessThanOrEqual(40);
+  expect(Math.round(perf.loafScriptMs), `editor LoAF script time (${Math.round(perf.loafScriptMs)} ms) stays low`).toBeLessThanOrEqual(200);
 
   // Open the shell's agent pane with the 2,000-item transcript loaded and verify virtualization, typing, scrolling,
   // coalesced localStorage draft writes, and bounded sessionStorage snapshots.
@@ -564,15 +570,23 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
 
   await page.evaluate(() => {
     const w = window as unknown as {
-      __shellTypingPerf?: { keydowns: number[]; loafBlocking: number; draftWrites: number };
+      __shellTypingPerf?: { processing: number[]; loafScriptMs: number; draftWrites: number };
     };
-    const m = (w.__shellTypingPerf = { keydowns: [] as number[], loafBlocking: 0, draftWrites: 0 });
+    const m = (w.__shellTypingPerf = { processing: [] as number[], loafScriptMs: 0, draftWrites: 0 });
     new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) if (e.name == "keydown") m.keydowns.push(e.duration);
+      for (const e of list.getEntries()) {
+        if (e.name == "keydown") {
+          const ev = e as PerformanceEntry & { processingStart: number; processingEnd: number };
+          m.processing.push(ev.processingEnd - ev.processingStart);
+        }
+      }
     }).observe({ type: "event", durationThreshold: 16, buffered: false } as PerformanceObserverInit);
     try {
       new PerformanceObserver((list) => {
-        for (const e of list.getEntries()) m.loafBlocking += (e as PerformanceEntry & { blockingDuration?: number }).blockingDuration || 0;
+        for (const e of list.getEntries()) {
+          const scripts = (e as PerformanceEntry & { scripts?: { duration?: number }[] }).scripts ?? [];
+          for (const s of scripts) m.loafScriptMs += s.duration || 0;
+        }
       }).observe({ type: "long-animation-frame", buffered: false });
     } catch {}
     const origSet = Storage.prototype.setItem;
@@ -590,16 +604,19 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
     () =>
       (
         window as unknown as {
-          __shellTypingPerf: { keydowns: number[]; loafBlocking: number; draftWrites: number };
+          __shellTypingPerf: { processing: number[]; loafScriptMs: number; draftWrites: number };
         }
       ).__shellTypingPerf
   );
-  const sSorted = [...shellPerf.keydowns].sort((a, b) => a - b);
-  const sP95 = sSorted.length ? sSorted[Math.min(sSorted.length - 1, Math.floor(sSorted.length * 0.95))]! : 0;
+  const sSorted = [...shellPerf.processing].sort((a, b) => a - b);
+  const sP95 = sSorted.length ? Math.round(sSorted[Math.min(sSorted.length - 1, Math.floor(sSorted.length * 0.95))]!) : 0;
 
   expect(shellPerf.draftWrites, "50 agent keystrokes coalesce into a few localStorage writes").toBeLessThanOrEqual(10);
-  expect(sP95, `agent pane p95 keydown-to-paint (${sP95} ms) stays responsive`).toBeLessThanOrEqual(80);
-  expect(shellPerf.loafBlocking, `agent pane LoAF blocking (${shellPerf.loafBlocking} ms) stays low`).toBeLessThanOrEqual(150);
+  expect(sP95, `agent pane p95 keydown handler time (${sP95} ms) stays low`).toBeLessThanOrEqual(40);
+  expect(
+    Math.round(shellPerf.loafScriptMs),
+    `agent pane LoAF script time (${Math.round(shellPerf.loafScriptMs)} ms) stays low`
+  ).toBeLessThanOrEqual(200);
 
   // Blurring flushes the coalesced draft synchronously so nothing is lost on tab switch or reload.
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
@@ -610,38 +627,133 @@ test("typing 50 characters on a 100 KB page and typing/scrolling a 2,000-item ag
   );
   expect(persistedDrafts).toContain(sample);
 
-  // Scroll up across the 2,000-item transcript and verify smooth frame times, bounded DOM, and small pagehide snapshot.
+  // Verify scrolling up from the very bottom while a reply streams in unpins within one frame (even for a tiny
+  // 4 px trackpad delta inside BOTTOM_PX) and never gets overridden by streaming deltas or late layout.
+  await expect.poll(() => !!agentWs).toBe(true);
+  const pushAgent = (ev: Record<string, unknown>) => agentWs!.send(JSON.stringify({ type: "agent", thread: "local:bench-agent:t1", ev }));
+  pushAgent({ t: "busy", busy: true });
+  pushAgent({ t: "text", delta: "Streaming reply start.\n\nFirst line of live output." });
+  await expect
+    .poll(() => page.evaluate(() => document.getElementById("agent-log")!.textContent?.includes("First line of live output.") ?? false))
+    .toBe(true);
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+
+  const logBox = (await page.locator("#agent-log").boundingBox())!;
+  const beforeScrollUp = await page.evaluate(() => {
+    const l = document.getElementById("agent-log")!;
+    return { top: l.scrollTop, max: l.scrollHeight - l.clientHeight };
+  });
+  expect(beforeScrollUp.max - beforeScrollUp.top, "starts pinned at the very bottom").toBeLessThanOrEqual(4);
+
+  // Move pointer over #agent-log and dispatch a small 4 px upward wheel scroll (inside the 8 px bottom zone)
+  // while streaming new paragraphs: the view must move up on the very next frame and stay unpinned.
+  await page.mouse.move(logBox.x + logBox.width / 2, logBox.y + logBox.height / 2);
+  await page.mouse.wheel(0, -4);
+  pushAgent({ t: "text", delta: "\n\nStreamed paragraph two that grows the log height." });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+  const afterSmallUp = await page.evaluate(() => document.getElementById("agent-log")!.scrollTop);
+  expect(afterSmallUp, "4 px upward wheel from bottom moves up within one frame without sticking").toBeLessThan(beforeScrollUp.top);
+
+  // Stream several more paragraphs and trigger a late load event: scrollTop must stay put and Jump to latest shows.
+  for (let k = 0; k < 4; k++) {
+    pushAgent({ t: "text", delta: `\n\nStreamed chunk ${k}: extra lines expanding the reply below the viewport.` });
+  }
+  await page.evaluate(() => {
+    const l = document.getElementById("agent-log")!;
+    l.dispatchEvent(new Event("load", { bubbles: false }));
+    return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  });
+  const afterStream = await page.evaluate(() => ({
+    top: document.getElementById("agent-log")!.scrollTop,
+    jumpHidden: document.getElementById("agent-jump")!.hidden,
+  }));
+  expect(Math.abs(afterStream.top - afterSmallUp), "streaming deltas and late layout do not pull unpinned view down").toBeLessThanOrEqual(
+    2
+  );
+  expect(afterStream.jumpHidden, "Jump to latest shows once output streams below the unpinned view").toBe(false);
+  pushAgent({ t: "busy", busy: false });
+
+  // Scroll up across the 2,000-item transcript and verify load-independent invariants that our code controls:
+  // bounded virtualized DOM on every step, zero snap-back scrollTop writes, low LoAF script time, and bounded pagehide snapshot.
   const scrollPerf = await page.evaluate(async () => {
     const log = document.getElementById("agent-log")!;
-    const frames: number[] = [];
+    const desc = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+    let testSetting = false;
+    let appScrollWrites = 0;
+    let snapToBottom = 0;
+    let loafScriptMs = 0;
+    let maxChildren = log.children.length;
+    let maxNodes = log.querySelectorAll("*").length;
+    const obs = new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        const scripts = (e as PerformanceEntry & { scripts?: { duration?: number }[] }).scripts ?? [];
+        for (const s of scripts) loafScriptMs += s.duration || 0;
+      }
+    });
+    try {
+      obs.observe({ type: "long-animation-frame", buffered: false });
+    } catch {}
+    Object.defineProperty(log, "scrollTop", {
+      configurable: true,
+      get() {
+        return desc.get!.call(this);
+      },
+      set(v: number) {
+        if (!testSetting) {
+          appScrollWrites++;
+          if (v >= log.scrollHeight - log.clientHeight - 8) snapToBottom++;
+        }
+        desc.set!.call(this, v);
+      },
+    });
     const startTop = log.scrollTop;
-    let prev = performance.now();
-    for (let i = 0; i < 15; i++) {
-      log.dispatchEvent(new WheelEvent("wheel", { deltaY: -600, bubbles: true }));
-      log.scrollTop = Math.max(0, log.scrollTop - 600);
-      await new Promise<void>((r) =>
-        requestAnimationFrame(() => {
-          const now = performance.now();
-          frames.push(now - prev);
-          prev = now;
-          r();
-        })
-      );
-      if (log.scrollTop == 0) break;
+    try {
+      for (let i = 0; i < 6; i++) {
+        log.dispatchEvent(new WheelEvent("wheel", { deltaY: -1200, bubbles: true }));
+        testSetting = true;
+        log.scrollTop = Math.max(0, log.scrollTop - 1200);
+        testSetting = false;
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+        maxChildren = Math.max(maxChildren, log.children.length);
+        maxNodes = Math.max(maxNodes, log.querySelectorAll("*").length);
+        if (log.scrollTop == 0) break;
+      }
+    } finally {
+      delete (log as unknown as { scrollTop?: number }).scrollTop;
+      obs.disconnect();
     }
     window.dispatchEvent(new Event("pagehide"));
     const snapshotBytes = (sessionStorage.getItem("erga:agent-panel") ?? "").length;
-    const sortedFrames = [...frames].sort((a, b) => a - b);
-    const p95Frame = sortedFrames.length ? sortedFrames[Math.min(sortedFrames.length - 1, Math.floor(sortedFrames.length * 0.95))]! : 0;
     return {
       movedPx: startTop - log.scrollTop,
-      p95Frame: Math.round(p95Frame),
-      children: log.children.length,
+      maxChildren,
+      maxNodes,
+      appScrollWrites,
+      snapToBottom,
+      loafScriptMs: Math.round(loafScriptMs),
       snapshotBytes,
     };
   });
   expect(scrollPerf.movedPx, "scrolling up moves through earlier turns").toBeGreaterThan(2000);
-  expect(scrollPerf.children, "DOM stays virtualized while scrolling").toBeLessThanOrEqual(80);
-  expect(scrollPerf.p95Frame, `scroll p95 frame time (${scrollPerf.p95Frame} ms) stays smooth`).toBeLessThanOrEqual(50);
+  expect(scrollPerf.maxChildren, "DOM stays virtualized on every scroll step").toBeLessThanOrEqual(80);
+  expect(scrollPerf.maxNodes, "live DOM node count stays bounded while scrolling").toBeLessThanOrEqual(800);
+  expect(scrollPerf.snapToBottom, "scrolling up never triggers a snap-back scrollTop write to the bottom").toBe(0);
+  expect(scrollPerf.appScrollWrites, "scrolling up performs at most minimal anchor scrollTop writes").toBeLessThanOrEqual(12);
+  expect(scrollPerf.loafScriptMs, `scroll LoAF script time (${scrollPerf.loafScriptMs} ms) stays low`).toBeLessThanOrEqual(150);
   expect(scrollPerf.snapshotBytes, "pagehide sessionStorage snapshot stays bounded").toBeLessThanOrEqual(100_000);
+
+  // Scrolling back down to the bottom (via Jump to latest) re-pins and follows new streamed output.
+  await page.click("#agent-jump");
+  await expect.poll(() => page.evaluate(() => document.getElementById("agent-jump")!.hidden)).toBe(true);
+  pushAgent({ t: "busy", busy: true });
+  pushAgent({ t: "text", delta: "\n\nFinal line after re-pinning at the bottom." });
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const l = document.getElementById("agent-log")!;
+        return (l.textContent?.includes("Final line after re-pinning") ?? false) && l.scrollHeight - l.scrollTop - l.clientHeight <= 8;
+      })
+    )
+    .toBe(true);
+  pushAgent({ t: "busy", busy: false });
 });

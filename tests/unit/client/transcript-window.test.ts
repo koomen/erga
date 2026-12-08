@@ -4,7 +4,15 @@
 
 import { describe, expect, test } from "bun:test";
 import type { Log } from "../../../contracts/http/agent-log.ts";
-import { buildRows, computeOffsets, computeWindow, GAP_PX, WINDOW_THRESHOLD } from "../../../client/agent/transcript-window.ts";
+import {
+  buildRows,
+  computeOffsets,
+  computeWindow,
+  followStep,
+  GAP_PX,
+  initialFollow,
+  WINDOW_THRESHOLD,
+} from "../../../client/agent/transcript-window.ts";
 
 function makeLongLog(count: number): Log {
   const items: Log["items"] = [];
@@ -91,5 +99,91 @@ describe("transcript-window", () => {
     // One thinking + three tool steps revealed.
     expect(opened.rows.length).toBe(closed.rows.length + 4);
     expect(opened.rows.filter((r) => r.kind == "item" && r.as == "whole").length).toBe(4);
+  });
+});
+
+describe("followStep", () => {
+  test("small upward trackpad scroll within BOTTOM_PX unpins immediately and never snaps back", () => {
+    let st = initialFollow(true, 5000);
+    // Initial wheel deltaY < 0 before scroll moves: immediately leaves following mode.
+    let res = followStep(st, { t: "intent-up" });
+    st = res.state;
+    expect(st).toEqual({ mode: "reading", lastTop: 5000, leaving: true });
+    expect(res.effects).toEqual([]);
+
+    // Browser scrolls up 3 px (still within 8 px of bottom, so atBottom is true): MUST stay reading and never pin!
+    res = followStep(st, { t: "scroll", scrollTop: 4997, dist: 3, atBottom: true, atTail: true, programmatic: false });
+    st = res.state;
+    expect(st).toEqual({ mode: "reading", lastTop: 4997, leaving: true });
+    expect(res.effects).toEqual([]);
+
+    // Stationary/trailing scroll event near bottom while leaving: still stays reading.
+    res = followStep(st, { t: "scroll", scrollTop: 4997, dist: 3, atBottom: true, atTail: true, programmatic: false });
+    st = res.state;
+    expect(st.mode).toBe("reading");
+    expect(res.effects).toEqual([]);
+
+    // Scrolling further up clears leaving once past BOTTOM_PX.
+    res = followStep(st, { t: "scroll", scrollTop: 4900, dist: 100, atBottom: false, atTail: true, programmatic: false });
+    st = res.state;
+    expect(st).toEqual({ mode: "reading", lastTop: 4900, leaving: false });
+  });
+
+  test("scrollbar drag up (pure scroll decrease without wheel) immediately unpins even within BOTTOM_PX", () => {
+    const st = initialFollow(true, 5000);
+    const res = followStep(st, { t: "scroll", scrollTop: 4998, dist: 2, atBottom: true, atTail: true, programmatic: false });
+    expect(res.state).toEqual({ mode: "reading", lastTop: 4998, leaving: true });
+    expect(res.effects).toEqual([]);
+  });
+
+  test("browser clamping scrollTop downward when a stretch folds (dist == 0) stays following", () => {
+    const st = initialFollow(true, 400);
+    // Content shrank by 60 px so the browser clamped scrollTop from 400 to 340, still flush at the bottom (dist == 0).
+    const res = followStep(st, { t: "scroll", scrollTop: 340, dist: 0, atBottom: true, atTail: true, programmatic: false });
+    expect(res.state).toEqual({ mode: "following", lastTop: 340, leaving: false });
+    expect(res.effects).toEqual([]);
+  });
+
+  test("programmatic scroll events never flip reading back to following or vice versa", () => {
+    // ResizeObserver or anchor adjustment pushing scrollTop down while reading must not re-pin.
+    const reading = initialFollow(false, 4980);
+    const r1 = followStep(reading, { t: "scroll", scrollTop: 5000, dist: 0, atBottom: true, atTail: true, programmatic: true });
+    expect(r1.state).toEqual({ mode: "reading", lastTop: 5000, leaving: false });
+    expect(r1.effects).toEqual([]);
+
+    // Programmatic pin while following preserves following.
+    const following = initialFollow(true, 5000);
+    const r2 = followStep(following, { t: "scroll", scrollTop: 5050, dist: 0, atBottom: true, atTail: true, programmatic: true });
+    expect(r2.state).toEqual({ mode: "following", lastTop: 5050, leaving: false });
+    expect(r2.effects).toEqual([]);
+  });
+
+  test("scrolling back down to the bottom re-pins cleanly without mid-gesture pin yank", () => {
+    let st = initialFollow(false, 4500);
+    // Mid-way scroll down (not at bottom yet): stays reading.
+    let res = followStep(st, { t: "scroll", scrollTop: 4800, dist: 200, atBottom: false, atTail: true, programmatic: false });
+    st = res.state;
+    expect(st.mode).toBe("reading");
+
+    // Reaches bottom at tail: re-pins and hides jump without emitting a mid-gesture `pin` write.
+    res = followStep(st, { t: "scroll", scrollTop: 5000, dist: 0, atBottom: true, atTail: true, programmatic: false });
+    st = res.state;
+    expect(st).toEqual({ mode: "following", lastTop: 5000, leaving: false });
+    expect(res.effects).toEqual(["hide-jump"]);
+
+    // Explicit `set` (Jump to latest / sending message) emits both hide-jump and pin.
+    const explicit = followStep(initialFollow(false, 1200), { t: "set", on: true, scrollTop: 1200 });
+    expect(explicit.state.mode).toBe("following");
+    expect(explicit.effects).toEqual(["hide-jump", "pin"]);
+  });
+
+  test("intent-down at bottom re-pins immediately without yanking scrollTop, and stays reading when above bottom", () => {
+    const mid = followStep(initialFollow(false, 2000), { t: "intent-down", atBottom: false, atTail: true });
+    expect(mid.state).toEqual({ mode: "reading", lastTop: 2000, leaving: false });
+    expect(mid.effects).toEqual([]);
+
+    const bottom = followStep({ mode: "reading", lastTop: 5000, leaving: true }, { t: "intent-down", atBottom: true, atTail: true });
+    expect(bottom.state).toEqual({ mode: "following", lastTop: 5000, leaving: false });
+    expect(bottom.effects).toEqual(["hide-jump"]);
   });
 });
