@@ -206,7 +206,7 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
               signedIn: async (login: string) => (login === "ada" && userAllowed ? { login: "ada", name: "Ada", ended: 0 } : null),
             },
             identities: {
-              find: async (_p: string, sub: string) => (sub === "sub-ada" ? { login: "ada" } : null),
+              find: async (_p: string, sub: string) => (sub === "sub-ada" ? { login: "ada", sessionsEnded: 0 } : null),
             },
           },
           grants: {

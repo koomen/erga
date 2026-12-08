@@ -145,10 +145,21 @@ export class Identities {
     private users: Users
   ) {}
 
-  /** The identity a provider's subject id is, if any account has it. */
-  async find(provider: SignInProvider, subject: string): Promise<Identity | null> {
-    const [row] = await this.sql.all<Row>("SELECT * FROM identities WHERE provider = ?1 AND subject = ?2", provider, subject);
-    return row ? fromRow(row) : null;
+  /**
+   * The identity a provider's subject id is, if any account has it, together with the account's live `users.sessions`
+   * cutoff (ms; 0 if never) read in the same query. Evicts any older cached `Users` row on this isolate so sign-out
+   * and admin offboard take effect at once everywhere with no extra query.
+   */
+  async find(provider: SignInProvider, subject: string): Promise<(Identity & { sessionsEnded: number }) | null> {
+    const [row] = await this.sql.all<Row & { user_sessions?: number | null }>(
+      "SELECT i.*, u.sessions AS user_sessions FROM identities i LEFT JOIN users u ON u.login = i.login WHERE i.provider = ?1 AND i.subject = ?2",
+      provider,
+      subject
+    );
+    if (!row) return null;
+    const sessionsEnded = Number(row.user_sessions ?? 0);
+    this.users.evictBefore(row.login, sessionsEnded);
+    return { ...fromRow(row), sessionsEnded };
   }
 
   /** An account's identities, by provider. */

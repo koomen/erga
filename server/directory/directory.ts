@@ -177,7 +177,10 @@ export class Directory {
     this.lookup = opts.lookup ?? null;
     // A user's role, the group rules and Anyone's level decide who may sign in (Users.allowed, Users.signedIn): read or write.
     this.users.gate = async (user, opts) => (await this.accessOf(user, opts)) != "none";
-    this.users.accessChanged = () => this.rules.forget();
+    this.users.accessChanged = (login) => {
+      if (login) this.known.delete(login.toLowerCase());
+      else this.rules.forget();
+    };
     this.users.pagesChanged = (keys) => this.adminChanged(keys);
     this.users.userRemoved = (login) => this.evictRemovedUser(login);
     this.credentials = new Credentials(sql, this.users, opts.credentialSecret ?? null, opts.fallback, opts.keyCheck);

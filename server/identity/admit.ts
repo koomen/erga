@@ -82,10 +82,15 @@ export const signedOut = <A extends Parameters<typeof asking>[0]>(request: Reque
 /** Whether the caller is of local development's issuer (mount.ts), which a gate in front never is: it counts on this machine only. */
 const ofDev = (platform: Platform, who: { p: string }) => platform.signIn.mode == "oauth" && who.p == DEV;
 
-/** The account a person's sign-in is: by the issuer's subject for them; locally, the dev issuer's subject is the login. */
-async function accountOf(platform: Platform, who: { p: string; sub: string }, url: URL): Promise<string | null> {
-  if (ofDev(platform, who)) return platform.dev(url) ? who.sub : null;
-  return (await platform.directory.identities.find(providerFor(platform, who), who.sub))?.login ?? null;
+/** The account a person's sign-in is (with live `users.sessions` cutoff): by the issuer's subject; locally, the dev issuer's subject is the login. */
+async function accountOf(
+  platform: Platform,
+  who: { p: string; sub: string },
+  url: URL
+): Promise<{ login: string; sessionsEnded: number } | null> {
+  if (ofDev(platform, who)) return platform.dev(url) ? { login: who.sub, sessionsEnded: 0 } : null;
+  const id = await platform.directory.identities.find(providerFor(platform, who), who.sub);
+  return id ? { login: id.login, sessionsEnded: id.sessionsEnded } : null;
 }
 
 /**
@@ -94,21 +99,27 @@ async function accountOf(platform: Platform, who: { p: string; sub: string }, ur
  * sign-in makes one. This is the gate's deny list (gate/core.ts, Removal; mount.ts gives it to the gate).
  */
 export async function removed(platform: Platform, who: { p: string; sub: string }, url: URL): Promise<boolean> {
-  const login = await accountOf(platform, who, url);
+  const login = (await accountOf(platform, who, url))?.login ?? null;
   return login != null && !(await platform.directory.users.allowed(login));
 }
 
 async function person(platform: Platform, request: Request, who: Extract<Proven, { kind: "person" }>, url: URL): Promise<Session | null> {
   const dev = platform.dev(url);
-  const login = await accountOf(platform, who, url);
-  if (!login) return null;
+  const account = await accountOf(platform, who, url);
+  if (!account) return null;
+  // Their sign-out or admin offboard since ended it, on every device and every isolate at once (`users.sessions`
+  // read live with `identities` in the same query). Not local development's issuer: mount.ts makes its sign-in anew
+  // for each request.
+  if (!ofDev(platform, who) && who.i <= account.sessionsEnded) {
+    ended.add(request);
+    return null;
+  }
+  const { login } = account;
   // Their first name, as the pages call them; locally, the name the tab gave, whole.
   const name = (ofDev(platform, who) ? who.name : who.name.trim().split(/\s+/)[0]) || login;
   // Locally everyone may sign in, and gets a user's row the first time (last seen, the next). The read rule may say no.
   const user = await platform.directory.users.signedIn(login, dev ? name : null, { create: dev });
   if (!user) return null;
-  // Their sign-out since ended it, on every device (Users.endSessions). Not local development's issuer: mount.ts
-  // makes its sign-in anew for each request.
   if (!ofDev(platform, who) && who.i <= user.ended) {
     ended.add(request);
     return null;
@@ -142,7 +153,7 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
   if (agentModeOf(platform) == "off") return null;
   const users = platform.directory.users;
   if (who.p == "access" && who.c) {
-    const login = await accountOf(platform, who, url);
+    const login = (await accountOf(platform, who, url))?.login ?? null;
     if (!login || !(await users.allowed(login))) return null;
     const grant = await platform.grants
       .forAccessClient({ p: who.p, sub: who.sub, c: who.c }, login, accessAgentLabel(request, who.c))

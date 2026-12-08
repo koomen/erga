@@ -1,10 +1,14 @@
 // Admin offboarding (POST /api/admin/offboard & set_user action "offboard") and instant cross-isolate re-add sign-in.
 
 import { expect, test } from "bun:test";
-import { seal } from "../../../gate/core.ts";
+import { ASK, CALLER, seal } from "../../../gate/core.ts";
+import { writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
-import { Directory } from "../../../server/directory/index.ts";
+import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
+import { text } from "../../../server/http.ts";
+import { removed, sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import { edgeKey } from "../../../server/identity/caller.ts";
+import type { Platform } from "../../../server/platform.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { ROOT, server as app, signIn } from "../../helpers/app.ts";
 import { memory } from "../../helpers/memory-sql.ts";
@@ -171,4 +175,98 @@ test("re-adding a removed user takes effect immediately across separate isolates
   await isoA.users.setUserRole(root, "bob", "write");
   expect(await isoB.users.allowed("bob")).toBe(true);
   expect((await isoB.users.signedIn("bob"))?.login).toBe("bob");
+});
+
+test("offboard and sign-out end pre-existing browser sessions immediately across isolates with zero extra SQL queries on warm requests", async () => {
+  const baseSql = memory();
+  let allCount = 0;
+  const countedSql: Sql = {
+    all: async <T = Record<string, unknown>>(q: string, ...params: Param[]) => {
+      allCount++;
+      return baseSql.all<T>(q, ...params);
+    },
+    run: (q: string, ...params: Param[]) => baseSql.run(q, ...params),
+    batch: (stmts) => baseSql.batch(stmts),
+  };
+
+  const root = { login: "root", admin: true };
+  const isoA = new Directory(baseSql, { admins: ["root"], defaults: { anyone_access: "none" } });
+  const isoB = new Directory(countedSql, { admins: ["root"], defaults: { anyone_access: "none" } });
+
+  await isoA.users.add(root, "bob", { role: "user", access: "write" });
+  await isoA.identities.link("bob", {
+    provider: "sso",
+    subject: "sub-bob",
+    handle: "bob@example.com",
+    name: "Bob",
+    emails: [{ email: "bob@example.com", verified: true }],
+  });
+
+  const platformB = {
+    dev: () => false,
+    signIn: { mode: "gate", at: "inside" },
+    directory: isoB,
+  } as unknown as Platform;
+
+  const signInAt = Date.now() - 5_000;
+  const reqFor = (i: number, path = "/api/tools/whoami") =>
+    new Request(`https://erga.example.com${path}`, {
+      method: path == "/api/tools/whoami" ? "POST" : "GET",
+      headers: {
+        [CALLER]: writeCaller(
+          {
+            kind: "person",
+            p: "sso",
+            sub: "sub-bob",
+            email: "bob@example.com",
+            name: "Bob",
+            i,
+            e: Math.floor(i / 1000) + 3600,
+          },
+          webPort
+        ),
+      },
+    });
+
+  // Warm Isolate B's 10 s Users.known cache (first request populates cache + last_seen).
+  expect((await sessionOf(platformB, reqFor(signInAt)))?.login).toBe("bob");
+  // Second warm request must do only 1 SQL read (identities LEFT JOIN users) — zero extra queries for users!
+  allCount = 0;
+  expect((await sessionOf(platformB, reqFor(signInAt)))?.login).toBe("bob");
+  expect(allCount).toBe(1);
+
+  // 1. Cross-isolate sign-out (`endSessions`) on Isolate A stops Isolate B immediately (0 ms wait).
+  const signOutAt = signInAt + 1_000;
+  await isoA.users.endSessions("bob", signOutAt);
+  const afterSignOutReq = reqFor(signInAt, "/documents");
+  expect(await sessionOf(platformB, afterSignOutReq)).toBeNull();
+  expect(signedOut(afterSignOutReq, text("ok", 200)).headers[ASK]).toBe("out");
+
+  // Re-warm Isolate B with a newer sign-in (`i > signOutAt`).
+  const freshAt = signOutAt + 1_000;
+  expect((await sessionOf(platformB, reqFor(freshAt)))?.login).toBe("bob");
+  expect(await removed(platformB, { p: "sso", sub: "sub-bob" }, new URL("https://erga.example.com/documents"))).toBe(false);
+
+  // 2. Cross-isolate admin offboard on Isolate A stops Isolate B immediately (0 ms wait), even with warm cache.
+  const offboardAt = freshAt + 1_000;
+  await isoA.users.offboard(root, "bob", offboardAt);
+  const afterOffboardApi = reqFor(freshAt, "/api/tools/whoami");
+  expect(await sessionOf(platformB, afterOffboardApi)).toBeNull();
+  expect(signedOut(afterOffboardApi, text("ok", 200)).headers[ASK]).toBe("out");
+  // Isolate B's gate deny list (`removed`) also reflects the offboard immediately via `evictBefore`.
+  expect(await removed(platformB, { p: "sso", sub: "sub-bob" }, new URL("https://erga.example.com/documents"))).toBe(true);
+  // Even a post-offboard timestamp (`i > offboardAt`) stays refused on Isolate B when no domain/Anyone rule admits bob.
+  expect(await sessionOf(platformB, reqFor(offboardAt + 1_000))).toBeNull();
+
+  // 3. With Anyone write enabled, cross-isolate offboard STILL ends old sessions immediately on Isolate B,
+  //    while a fresh post-offboard sign-in is admitted per normal access rules.
+  await isoA.config.set(root, "anyone_access", "write");
+  const openSignIn = offboardAt + 2_000;
+  expect((await sessionOf(platformB, reqFor(openSignIn)))?.login).toBe("bob");
+  const openOffboard = openSignIn + 1_000;
+  await isoA.users.offboard(root, "bob", openOffboard);
+  const staleOpenReq = reqFor(openSignIn, "/api/tools/whoami");
+  expect(await sessionOf(platformB, staleOpenReq)).toBeNull();
+  expect(signedOut(staleOpenReq, text("ok", 200)).headers[ASK]).toBe("out");
+  expect((await sessionOf(platformB, reqFor(openOffboard + 1_000)))?.login).toBe("bob");
 });

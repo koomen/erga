@@ -122,8 +122,8 @@ export class Users {
    * (server/directory/access.ts, which the directory sets here). Everyone with a row, until it's set.
    */
   gate: (user: User, opts?: { fresh?: boolean }) => Promise<boolean> = async () => true;
-  /** Called after a user's access changed here: the directory forgets the access it remembered. */
-  accessChanged: () => void = () => {};
+  /** Called after a user's access changed here: the directory forgets the access it remembered (for `login`, or all). */
+  accessChanged: (login?: string) => void = () => {};
   /**
    * Called after a change the admin pages show (a user, a waiting person, a rule, an API key, a setting), with the keys
    * of their rows ("user:<login>"): the directory tells the open pages (server/news/). The other parts call it too.
@@ -171,13 +171,23 @@ export class Users {
   }
 
   /**
-   * Sign-out: every sign-in of `login` made until now stops, on every device (the gate's caller says when each was
-   * made: server/identity/admit.ts). Another server instance remembers the old time for REMEMBER_MS at most.
+   * Sign-out: every sign-in of `login` made until now stops, on every device and every isolate at once
+   * (the gate's caller says when each was made, and server/identity/admit.ts reads `users.sessions` live with `identities`).
    */
   async endSessions(login: string, now = Date.now()): Promise<void> {
     login = login.toLowerCase();
     await this.sql.run("UPDATE users SET sessions = ?2 WHERE login = ?1", login, now);
     this.known.delete(login);
+  }
+
+  /** Evicts any cached row and access verdict for `login` that pre-date a live `users.sessions` cutoff read from SQL. */
+  evictBefore(login: string, sessionsEnded: number): void {
+    const key = login.toLowerCase();
+    const known = this.known.get(key);
+    if (known?.user && known.user.ended < sessionsEnded) {
+      this.known.delete(key);
+      this.accessChanged(key);
+    }
   }
 
   /** Whether the server has an admin: a user, a person an admin added as one, or a bootstrap admin. */

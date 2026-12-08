@@ -459,7 +459,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
             identities: {
               find: async (p: string, sub: string) => {
                 const login = f.baseState.identities[`${p}:${sub}`];
-                return login ? { login } : null;
+                return login ? { login, sessionsEnded: f.baseState.users[login]?.ended ?? 0 } : null;
               },
             },
             find: async (ref: string) => {
