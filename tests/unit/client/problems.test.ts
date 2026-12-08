@@ -3,6 +3,9 @@
 
 import { expect, test } from "bun:test";
 import { describeProblem, isOwnError } from "../../../client/shell/problems";
+import { mountProblemHold } from "../../../client/shell/problem-hold";
+import { normalizePageProblem } from "../../../shared/browser/page-problems";
+import type { Raise } from "../../../shared/browser/alerts";
 
 // The editor's own scripts are beside the module (in the app, both in /_erga/): one of its chunks.
 const OWN = new URL("../../../client/shell/frame-1a2b3c.js", import.meta.url).href;
@@ -55,4 +58,51 @@ test("an error in Erga's own code is not the page's problem: no message, no fix 
 test("the browser's ResizeObserver loop notice is not the page's problem", () => {
   for (const message of ["ResizeObserver loop completed with undelivered notifications.", "ResizeObserver loop limit exceeded"])
     expect(describeProblem({ kind: "script", message, file: `${ORIGIN}${BASE}index.html`, line: 0 }, BASE, ORIGIN)).toBeNull();
+});
+
+test("normalizePageProblem resolves document-relative paths even from nested subpages", () => {
+  const root = `${ORIGIN}${BASE}`;
+  const raw = {
+    kind: "script" as const,
+    message: "Uncaught SyntaxError: Unexpected token 'const'",
+    file: `${ORIGIN}${BASE}sub/auth.js`,
+    line: 407,
+  };
+  expect(normalizePageProblem(raw, `${BASE}sub/`, root, "sub/page.html", OWN)).toEqual({
+    kind: "script",
+    path: "sub/auth.js",
+    line: 407,
+    message: "Uncaught SyntaxError: Unexpected token 'const'",
+    page: "sub/page.html",
+  });
+  expect(normalizePageProblem({ kind: "script", message: "boom", file: OWN, line: 1 }, BASE, root, "index.html", OWN)).toBeNull();
+});
+
+test("mountProblemHold suppresses transient agent popups cleared within hold and shows persistent or human ones", async () => {
+  const prevScale = (globalThis as { __ergaTimescale?: number }).__ergaTimescale;
+  (globalThis as { __ergaTimescale?: number }).__ergaTimescale = 0.03; // 3000 ms -> 90 ms
+  try {
+    const shown: Raise[] = [];
+    const hold = mountProblemHold((a) => shown.push(a));
+    const mk = (key: string): Raise => ({ key, kind: "error", source: "page", title: "Err", detail: key });
+
+    // Human edit (no externalEdit): shows immediately.
+    hold.enqueue("human-err", ["index.html"], mk("human-err"));
+    expect(shown.map((a) => a.key)).toEqual(["human-err"]);
+
+    // Agent edit -> transient error -> clean fix within hold -> never shown.
+    hold.externalEdit(["flicker.js"], ["flicker.js"]);
+    hold.enqueue("flicker-err", ["flicker.js", "index.html"], mk("flicker-err"));
+    expect(shown.map((a) => a.key)).toEqual(["human-err"]);
+    hold.externalEdit(["flicker.js"], []);
+
+    // Agent edit -> persistent error -> shows once hold expires.
+    hold.externalEdit(["broken.js"], ["broken.js"]);
+    hold.enqueue("broken-err", ["broken.js", "index.html"], mk("broken-err"));
+    const deadline = Date.now() + 2_000;
+    while (Date.now() < deadline && !shown.some((a) => a.key == "broken-err")) await new Promise((r) => setTimeout(r, 10));
+    expect(shown.map((a) => a.key)).toEqual(["human-err", "broken-err"]);
+  } finally {
+    (globalThis as { __ergaTimescale?: number }).__ergaTimescale = prevScale;
+  }
 });

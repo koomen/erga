@@ -78,7 +78,14 @@ export class OperationFailed extends Schema.TaggedError<OperationFailed>()(
  */
 export class Person extends Context.Service<
   Person,
-  { readonly id: string; readonly name: string; readonly avatar?: string; readonly via?: string; readonly turn?: string }
+  {
+    readonly id: string;
+    readonly name: string;
+    readonly avatar?: string;
+    readonly via?: string;
+    readonly turn?: string;
+    readonly grant?: string;
+  }
 >()("erga/Person") {}
 
 /** Who a request is from: the user the app vouched for (its session, a token it checked, or ?user= in local development). */
@@ -130,6 +137,8 @@ export interface Hello {
   };
   /** The room's history (document/room/room.ts): a tab that started from another's must not merge into this one. */
   epoch: string;
+  /** Paths saved by an external writer within the flicker-hold window, mapped to age in ms (zero clock skew). */
+  recentExternalSaves?: Record<string, number>;
 }
 
 // ------------------------------------------------------------ the API

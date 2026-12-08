@@ -304,6 +304,9 @@ branch, and auto-deploy mode configured via `bun erga track`.
   `tests/unit/deploy/erga-flags.test.ts` holds each command to the rule.
 - AGENTS.md has the code's rules. A file's traps are in the comment at
   its top.
+- After editing a page's code, read the save check (`.erga-problems.json`
+  or the edit tool's answer), and run `view_page` when the change is
+  visible.
 
 ## How a deploy runs
 

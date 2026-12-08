@@ -14,7 +14,10 @@ import { decodeFromPage } from "../../contracts/page/messages";
 import { liveSocket } from "../live/socket";
 import { DELETED_NOTE } from "../../contracts/room/socket";
 import { diffDigests, normalizePagePath, scopeViewPaths } from "../../shared/browser/live-scope";
+import { normalizePageProblem } from "../../shared/browser/page-problems";
 import { DONE_MS, QUIET_MS, writerName, writerStep, writerText, type WriterEvent, type WriterPhase } from "../common/writer-phase";
+
+const OWN = new URL(".", import.meta.url).href;
 
 export function viewerLive(base: string): void {
   // (The version is in a meta, not an argument: the page's build is its scripts, server/live.ts.)
@@ -114,11 +117,24 @@ export function viewerLive(base: string): void {
   }
   document.addEventListener("visibilitychange", show);
   // In-frame navigation loaded a fresh page from the server: drop pending paths from the previous page.
+  const queuedProblems: string[] = [];
   addEventListener("message", (e) => {
-    if (!ergaFrames.from(e) || decodeFromPage(e.data)?.type != "erga-nav") return;
-    changed = new Set();
-    pendingBy = "";
-    shown = wanted;
+    if (!ergaFrames.from(e)) return;
+    const m = decodeFromPage(e.data);
+    if (!m) return;
+    if (m.type == "erga-nav") {
+      changed = new Set();
+      pendingBy = "";
+      shown = wanted;
+      return;
+    }
+    if (m.type == "erga-problem" && !editing()) {
+      const pagesUrl = document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]')?.content ?? "";
+      const norm = normalizePageProblem(m.problem, m.base, pagesUrl, currentPage(), OWN);
+      if (!norm) return;
+      const frame = JSON.stringify({ type: "problem", ...norm });
+      if (!sock.send(frame) && queuedProblems.length < 10) queuedProblems.push(frame);
+    }
   });
   // Who writes (shown only when a hard reload is required): a small pill at the top, then "Updated now", then gone.
   let writing: WriterPhase = { at: "none" };
@@ -144,6 +160,15 @@ export function viewerLive(base: string): void {
     // A deleted document, or one no longer theirs to open, never comes back.
     rules: { final: { 4404: "deleted", 4403: "unshared" } },
     ping: true,
+    up(ws) {
+      for (const frame of queuedProblems.splice(0)) {
+        try {
+          ws.send(frame);
+        } catch {
+          /* closing */
+        }
+      }
+    },
     ended: (why) => (why == "deleted" ? DELETED_NOTE : "This document is no longer shared with you."),
     message(e) {
       if (typeof e.data != "string") return;

@@ -21,7 +21,8 @@ export default function pageProblems(): void {
     tell(p);
   }
   addEventListener("message", (e) => {
-    if (e.source == parent && e.origin == shell && e.data?.type == "erga-mode" && e.data.mode == "edit") all.forEach(tell);
+    if (e.source == parent && e.origin == shell && ((e.data?.type == "erga-mode" && e.data.mode == "edit") || e.data?.type == "erga-sync"))
+      all.forEach(tell);
   });
   addEventListener(
     "error",

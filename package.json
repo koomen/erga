@@ -27,6 +27,7 @@
     "@effect/ai-openai": "4.1.0",
     "@effect/ai-openai-compat": "4.1.0",
     "@effect/ai-openrouter": "4.1.0",
+    "acorn": "^8.19.0",
     "effect": "4.1.0",
     "yjs": "13.6.33"
   },

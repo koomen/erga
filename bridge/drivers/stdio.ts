@@ -62,6 +62,8 @@ export interface AgentHandle {
   readonly closed: boolean;
   /** A message; while the agent works it steers the turn. Ends when the agent answered it. */
   prompt(input: { text: string; rawText?: string; attachments?: readonly LocalAttachment[] }): Promise<void>;
+  /** Delivers a direct Erga system notice (e.g. `[erga] path:line ...`) into the session without pane wrapping. */
+  notify?(text: string): Promise<void>;
   answer(callId: string, approve: boolean, choice?: string): Promise<boolean>;
   setModel?(modelId: string): Promise<boolean>;
   onEvent(listener: (ev: DriverEvent) => void): () => void;

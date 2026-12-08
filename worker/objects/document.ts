@@ -129,6 +129,7 @@ export class DocumentObject extends DurableObject<Env> {
         maxMs: Number(env.ERGA_VERSION_MAX_MS) || 5 * 60_000,
         writeDelay: Number(env.ERGA_WRITE_DELAY_MS) || undefined,
         closeIdleMs: Number(env.ERGA_ROOM_IDLE_MS) || 60_000,
+        holdMs: Number(env.ERGA_PROBLEM_HOLD_MS) || undefined,
       },
       background: (work) => this.ctx.waitUntil(work),
       // Its files that aren't text, in R2.
@@ -141,6 +142,47 @@ export class DocumentObject extends DurableObject<Env> {
       avatarOf: (person) => safeAvatar(person.avatar) ?? undefined,
       // view_page's and eval_in_page's browser: Cloudflare's, or the dev server's Chrome (worker/render.ts).
       render: renderer(env),
+      // Runtime problems attributed to an external writer: push to matching bridge room sockets and PersonAgent.
+      onProblem: (problem) => {
+        const frame = JSON.stringify({ type: "problem", ...problem });
+        for (const ws of this.ctx.getWebSockets()) {
+          const tab = ws.deserializeAttachment() as Tab | null;
+          if (!tab || tab.shell || tab.watch || !tab.via || tab.grant != problem.grant) continue;
+          try {
+            ws.send(frame);
+          } catch {
+            /* closing */
+          }
+        }
+        const who = problem.login.toLowerCase();
+        if (who && env.AGENTS) {
+          this.ctx.waitUntil(
+            env.AGENTS.getByName(who)
+              .reportProblem(who, problem)
+              .catch(() => {})
+          );
+        }
+      },
+      onProblemsCleared: (login, docId, grant, paths) => {
+        const frame = JSON.stringify({ type: "problems-clear", docId, paths });
+        for (const ws of this.ctx.getWebSockets()) {
+          const tab = ws.deserializeAttachment() as Tab | null;
+          if (!tab || tab.shell || tab.watch || !tab.via || (grant && tab.grant != grant)) continue;
+          try {
+            ws.send(frame);
+          } catch {
+            /* closing */
+          }
+        }
+        const who = login.toLowerCase();
+        if (who && env.AGENTS) {
+          this.ctx.waitUntil(
+            env.AGENTS.getByName(who)
+              .clearProblems(who, docId, paths, grant ?? undefined)
+              .catch(() => {})
+          );
+        }
+      },
     };
   }
 

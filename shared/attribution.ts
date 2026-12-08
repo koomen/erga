@@ -52,10 +52,11 @@ export function changeLogEntry(
   ];
 }
 
-/** Someone acting: their login, and how when not in person (VIA). */
+/** Someone acting: their login, and how when not in person (VIA), plus optional token grant id. */
 export interface Act {
   login: string;
   via?: string | null;
+  grant?: string | null;
 }
 
 /**

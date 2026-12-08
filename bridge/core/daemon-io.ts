@@ -22,6 +22,8 @@ import {
 import { copyFile, mkdir, readdir, readlink, realpath, rename, rmdir } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { ignored } from "../../document/model/pages.ts";
+import type { Attachment } from "../../shared/attach.ts";
+import type { LocalAttachment } from "../drivers/stdio.ts";
 import { defaultOrigin, ergaFetch, ergaHome, normalizeOrigin, stateDir } from "./auth.ts";
 
 /**
@@ -29,6 +31,7 @@ import { defaultOrigin, ergaFetch, ergaHome, normalizeOrigin, stateDir } from ".
  * answer (mcp-server.ts), a connected agent's prompt and what `open` and `connect` print (daemon.ts) all give it.
  */
 export const LOCAL_COPY_RULES = `Read and edit the files there with your own file tools: that is how you change the document. Each save syncs at once and merges with what others type.
+After editing a page's code (.js, .mjs, .html, .css), read the save check in .erga-problems.json (not synced), and run view_page when the change is visible.
 Use the erga MCP tools for what files can't do: the page as it renders (page: view_page, page_log), a page's own edits (edit op call_edit), comments, versions, sharing, publishing, and documents with no copy here.
 A file you delete there is deleted for everyone: delete only what your user asks. \`erga-bridge unmount\` moves the folder to ~/.erga/trash/ after a last sync. What you change while the bridge is down merges at the next mount; a file that can't merge stays beside its own as <name>.offline-<date>, and never syncs. A file that isn't text (an image, a PDF) uploads whole at each save. Dotfiles and node_modules never sync.`;
 
@@ -431,6 +434,55 @@ export async function moveToTrash(dir: string, trash: string, stay: readonly str
   };
   await move("");
   return dest;
+}
+
+/** This process's working directory ("" when it is gone). */
+export function safeCwd(): string {
+  try {
+    return process.cwd();
+  } catch {
+    return "";
+  }
+}
+
+/** System prompt for a standalone ACP agent connected through the bridge. */
+export function buildSystemPrompt(origin: string, mount?: { title: string; url: string; dir: string }): string {
+  if (!mount) {
+    return `You are connected to Erga (${origin}). No document is mounted for you: the erga MCP tools read and edit documents, and their instructions say how to get a live copy of one on this disk.`;
+  }
+  return `You are in the chat pane of an Erga document.\n${localCopyNote(mount)}`;
+}
+
+/** Prompt body sent to a standalone ACP agent with its local mount note and pane context. */
+export function buildPromptText(msg: { text: string; context: string | null }, mount?: { title: string; dir: string }): string {
+  const notes: string[] = [];
+  if (mount) {
+    notes.push(
+      `Erga document "${mount.title}" has a live copy on this disk: ${mount.dir}. Edit its files there. The erga MCP tool skill says the rest.`
+    );
+  }
+  if (msg.context) notes.push(msg.context);
+  return notes.length ? `${notes.join("\n")}\n\n${msg.text}` : msg.text;
+}
+
+/** Stages text attachments into `<cwd>/.erga-attachments/` and passes image attachments through inline. */
+export function saveAttachmentsToDisk(cwd: string, files: readonly Attachment[] | undefined): LocalAttachment[] {
+  if (!files?.length) return [];
+  const dir = join(cwd, ".erga-attachments");
+  let created = false;
+  return files.map((f, i) => {
+    const safeName = (f.name || `file-${i}`).replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
+    if (f.kind == "text") {
+      if (!created) {
+        mkdirSync(dir, { recursive: true });
+        created = true;
+      }
+      const p = join(dir, `${Date.now()}-${i}-${safeName}`);
+      writeFileSync(p, f.data, "utf8");
+      return { name: f.name, type: f.mimeType, kind: "text", data: f.data, path: p };
+    }
+    return { name: f.name, type: f.mimeType, kind: "image", data: f.data };
+  });
 }
 
 /** Sends one RPC request to the running local bridge daemon over ~/.erga/state/bridge.sock; null if not running. */

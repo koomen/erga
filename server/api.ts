@@ -27,6 +27,7 @@ import { authOps, type Grant, isAccessMode } from "./identity/index.ts";
 import { Base64 } from "effect/encoding";
 import { RESOURCE } from "../gate/core.ts";
 import { bridgeInstallUrl } from "../shared/bridge-install.ts";
+import { formatProblemNotice, type PendingProblem } from "../shared/problem-hold.ts";
 import { githubRepo } from "../shared/release-run.ts";
 
 /** Who calls a tool here: the person signed in (their session, or an agent's token), the platform, and the server's origin. */
@@ -54,6 +55,15 @@ const specOf = (t: Tool): { name: string; description: string; parameters: unkno
 });
 
 const refuse = (message: string, status = 400) => Effect.fail(new OperationError({ message, status }));
+
+/** Drains pending runtime page problems queued for this agent grant, if any. */
+const drainPendingProblems = (platform: Platform, login: string, grantId?: string): Effect.Effect<PendingProblem[]> =>
+  grantId && typeof platform.personAgent == "function"
+    ? Effect.tryPromise({
+        try: () => platform.personAgent(login.toLowerCase()).takeProblems?.(login.toLowerCase(), grantId) ?? Promise.resolve([]),
+        catch: () => [],
+      }).pipe(Effect.orElseSucceed(() => [] as PendingProblem[]))
+    : Effect.succeed([] as PendingProblem[]);
 
 /**
  * Runs a tool by name, as the caller: one of the agents' tools, or an operation or document tool by its own name (the
@@ -178,7 +188,11 @@ const runOne = ({ request, origin, platform, session }: Asked, { name }: Record<
       args = parsed.value;
     }
     return yield* runNamed(decodedName, args, callerOf(platform, session, origin)).pipe(
-      Effect.map((result) => json({ ok: true, result })),
+      Effect.flatMap((result) =>
+        drainPendingProblems(platform, session.login, session.agent?.id).pipe(
+          Effect.map((pending) => json({ ok: true, result, ...(pending.length ? { pendingProblems: pending } : {}) }))
+        )
+      ),
       Effect.catchTag("OperationError", (e) => Effect.succeed(failure(e.message, e.status)))
     );
   });
@@ -367,7 +381,16 @@ const rpc = Effect.fnUntraced(function* (raw: unknown, ctx: ToolContext) {
       const logged = (outcome: "ok" | "error") =>
         Effect.sync(() => console.log(`mcp ${name.replace(/[^\w-]/g, "?").slice(0, 64)} ${Date.now() - started} ms ${outcome}`));
       return yield* runNamed(name, m.params?.arguments ?? {}, ctx).pipe(
-        Effect.map((result) => ok({ content: contentOf(result) })),
+        Effect.flatMap((result) =>
+          drainPendingProblems(ctx.platform, ctx.who.login, ctx.token?.id).pipe(
+            Effect.map((pending) => {
+              const content = contentOf(result);
+              if (!pending.length) return ok({ content });
+              const note = pending.map((p) => formatProblemNotice(p)).join("\n");
+              return ok({ content: [...content, { type: "text", text: note }], pendingProblems: pending });
+            })
+          )
+        ),
         Effect.tap(() => logged("ok")),
         Effect.catchTag("OperationError", (e) =>
           logged("error").pipe(Effect.as(ok({ content: [{ type: "text", text: e.message }], isError: true })))

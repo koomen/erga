@@ -9,6 +9,7 @@ import { idOf, runTool } from "../helpers/tools";
 import { fromBase64 } from "../../../shared/bytes";
 import { pictureSize } from "../../../shared/picture";
 import { apisOf, edit, person, pixel, toolsOf, valueOf, type DocTools, type Person, type Tools } from "./panel";
+import { runAgentPageProblemsChecks } from "./problems-journey";
 import { eventsOf, joinRoom, type Joined } from "./room";
 import { CODE, deckPress, PLAYER, PNG, probe, SITE, tone, viewButton, type LiveFacts } from "./samples";
 
@@ -797,4 +798,8 @@ test("versions with from or to: since a version, between two versions, for one f
   } finally {
     room.leave();
   }
+});
+
+test("agent save checks (MCP + bridge), flicker hold, runtime problem push to bridge, and popup hold in the editor", async ({ tab }) => {
+  await runAgentPageProblemsChecks(tab, s, someone("prob"));
 });

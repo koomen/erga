@@ -57,9 +57,10 @@ export const readerScript = (config: ReaderConfig) => inlineCall("reader", confi
 const LIVE_WATCH = inlineCall("page-live-watch");
 
 /**
- * Erga's one inline script of a page: this script, and, for whoever may edit, the scripts the editor needs from the
- * page's first moment (its problems and its live log, the text guard, ergaEditor), in that order. Each in a try of its
- * own: one that throws never keeps the next from the page, and its error still shows (thrown again, in a task of its own).
+ * Erga's one inline script of a page: the reader and the problem watch for every viewer and editor, plus — for whoever
+ * may edit — the scripts the editor needs from the page's first moment (its live log, the text guard, ergaEditor), in
+ * that order. Each in a try of its own: one that throws never keeps the next from the page, and its error still shows
+ * (thrown again, in a task of its own).
  */
 const bootScript = (calls: string[]) => calls.map((call) => `try{${call}}catch(e){setTimeout(()=>{throw e})}`).join("");
 
@@ -88,7 +89,7 @@ export function readerPage(
   });
   const head =
     (editor ? `<script type="importmap" data-erga>${jsonInScript({ imports: {}, integrity: editor.map })}</script>` : "") +
-    `<script data-erga>${bootScript(editor ? [reader, PROBLEM_WATCH, LIVE_WATCH, TEXT_GUARD, EDITING_API] : [reader])}</script>` +
+    `<script data-erga>${bootScript(editor ? [reader, PROBLEM_WATCH, LIVE_WATCH, TEXT_GUARD, EDITING_API] : [reader, PROBLEM_WATCH])}</script>` +
     `<script type="module" src="${asset("clipboard.js")}" crossorigin data-erga></script>`;
   return pageOf(html, head);
 }

@@ -20,8 +20,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, 
 import { hostname } from "node:os";
 import { realpath, rm } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import type { Attachment } from "../../shared/attach.ts";
 import type { ToBridge } from "../../contracts/bridge/protocol.ts";
+import { formatProblemNotice } from "../../shared/problem-hold.ts";
 import {
   attachConnectionId,
   canRestoreAttachedTarget,
@@ -32,7 +32,7 @@ import {
 import { createAttachedHandle, defaultAttachIO, type AttachedHandle, type AttachIO } from "../attach/driver.ts";
 import { createAcpDriver } from "../drivers/acp.ts";
 import { detectAgents, resolveAgentPreset } from "../drivers/presets.ts";
-import type { AgentDriver, AgentHandle, DriverEvent, LocalAttachment, McpServerSpec } from "../drivers/stdio.ts";
+import type { AgentDriver, AgentHandle, DriverEvent, McpServerSpec } from "../drivers/stdio.ts";
 import {
   defaultOrigin,
   discoverAuth,
@@ -52,12 +52,16 @@ import { ErgaBridgeClient } from "./bridge-client.ts";
 import {
   acquireDaemonLock,
   appendEvent,
+  buildPromptText,
+  buildSystemPrompt,
   copyIntoManaged,
   cwdUsers,
   daemonSocketPath,
   localCopyNote,
   moveToTrash,
   resolveDocument,
+  safeCwd,
+  saveAttachmentsToDisk,
   unlinkSocketIfOwned,
   type DaemonLockHandle,
   type FileIdentity,
@@ -72,6 +76,7 @@ import {
   type UpdateManifest,
   type UpdateState,
 } from "./updater.ts";
+import { PROBLEMS_FILE } from "./problems.ts";
 import { managedBaseDir, managedDocDir, stamp, YjsDiskSync, type SyncProblem } from "./yjs-sync.ts";
 
 const CLIENT_NAME = "Erga Bridge";
@@ -253,6 +258,7 @@ export interface DaemonOptions {
   attachPollMs?: number;
   attachLivenessMs?: number;
   watch?: typeof watch;
+  problemHoldMs?: number;
   log?: (line: string) => void;
   onRestart?: (nextVersion: string) => void;
 }
@@ -263,56 +269,10 @@ const hostSlug = () =>
     .replace(/[^a-zA-Z0-9-]+/g, "")
     .slice(0, 16) || "local";
 
-function saveAttachmentsToDisk(cwd: string, files: readonly Attachment[] | undefined): LocalAttachment[] {
-  if (!files?.length) return [];
-  const dir = join(cwd, ".erga-attachments");
-  let created = false;
-  return files.map((f, i) => {
-    const safeName = (f.name || `file-${i}`).replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
-    if (f.kind == "text") {
-      if (!created) {
-        mkdirSync(dir, { recursive: true });
-        created = true;
-      }
-      const p = join(dir, `${Date.now()}-${i}-${safeName}`);
-      writeFileSync(p, f.data, "utf8");
-      return { name: f.name, type: f.mimeType, kind: "text", data: f.data, path: p };
-    }
-    return { name: f.name, type: f.mimeType, kind: "image", data: f.data };
-  });
-}
-
-/** This process's working directory ("" when it is gone). */
-function safeCwd(): string {
-  try {
-    return process.cwd();
-  } catch {
-    return "";
-  }
-}
-
 const urlOf = (m: MountedDoc) => `${m.origin}/${m.owner}/${m.slug}`;
+const mountRef = (m?: MountedDoc) => (m ? { title: m.title, url: urlOf(m), dir: m.dir } : undefined);
 /** What a mounted document's copy is and how to use it (daemon-io.ts, LOCAL_COPY_RULES), with its folder. */
 const copyNote = (m: MountedDoc) => localCopyNote({ title: m.title, url: urlOf(m), dir: m.dir });
-
-function buildSystemPrompt(origin: string, mount?: MountedDoc): string {
-  if (!mount) {
-    return `You are connected to Erga (${origin}). No document is mounted for you: the erga MCP tools read and edit documents, and their instructions say how to get a live copy of one on this disk.`;
-  }
-  return `You are in the chat pane of an Erga document.\n${copyNote(mount)}`;
-}
-
-function buildPromptText(msg: Extract<ToBridge, { type: "prompt" }>, mount?: MountedDoc): string {
-  const notes: string[] = [];
-  // On each prompt, also when the agent works in the folder itself: only Antigravity takes a system prompt (drivers/presets.ts).
-  if (mount) {
-    notes.push(
-      `Erga document "${mount.title}" has a live copy on this disk: ${mount.dir}. Edit its files there. The erga MCP tool skill says the rest.`
-    );
-  }
-  if (msg.context) notes.push(msg.context);
-  return notes.length ? `${notes.join("\n")}\n\n${msg.text}` : msg.text;
-}
 
 export class ErgaDaemon {
   private readonly version: string;
@@ -518,7 +478,9 @@ export class ErgaDaemon {
           },
           log: this.log,
           watch: this.opts.watch,
+          problemHoldMs: this.opts.problemHoldMs,
           onProblem: (problem) => void this.syncProblem(origin, meta.id, problem),
+          onCodeProblem: (notice) => void this.deliverProblemNotice(origin, meta.id, notice),
         });
         await sync.start();
         if (sync.merged.length || sync.kept.length) {
@@ -545,6 +507,19 @@ export class ErgaDaemon {
     this.mounts.delete(mountKey(origin, docId));
     for (const c of agents) await this.disconnectAgent(c.id);
     this.persistBindings();
+  }
+
+  /** Relays a persisted save/runtime problem notice into connected agent sessions bound to `(origin, docId)`. */
+  private async deliverProblemNotice(origin: string, docId: string, notice: string): Promise<void> {
+    const agents = [...this.connections.values()].filter((c) => c.origin == origin && c.docId == docId);
+    for (const c of agents) {
+      try {
+        if (c.handle.notify) await c.handle.notify(notice);
+        else await c.handle.prompt({ text: notice });
+      } catch (e) {
+        this.log(`could not deliver problem notice to ${c.id}: ${e instanceof Error ? e.message : e}`);
+      }
+    }
   }
 
   /** Opens/creates an Erga document and mounts its local Yjs room clone (optionally binding a standalone agent). */
@@ -664,7 +639,7 @@ export class ErgaDaemon {
         resumeId: req.resumeId,
         model: req.model,
         autoApprove: req.autoApprove,
-        systemPrompt: buildSystemPrompt(origin, mount),
+        systemPrompt: buildSystemPrompt(origin, mountRef(mount)),
         mcpServers,
       });
       id = req.id || `${driver.id}-${hostSlug()}-${crypto.randomUUID().slice(0, 6)}`;
@@ -823,6 +798,24 @@ export class ErgaDaemon {
       return;
     }
 
+    if (msg.type == "problem") {
+      const mount = this.mounts.get(mountKey(conn.origin, msg.doc));
+      if (mount) {
+        await mount.sync.recordRuntimeProblem(msg);
+      } else {
+        const notice = formatProblemNotice(msg);
+        if (conn.handle.notify) await conn.handle.notify(notice);
+        else await conn.handle.prompt({ text: notice });
+      }
+      return;
+    }
+
+    if (msg.type == "problems_clear") {
+      const mount = this.mounts.get(mountKey(conn.origin, msg.doc));
+      if (mount) await mount.sync.clearRuntimeProblems(msg.paths);
+      return;
+    }
+
     if (msg.type == "prompt") {
       if (!conn.docId) conn.activeDocId = msg.doc;
       const mount = msg.doc ? this.mounts.get(mountKey(conn.origin, msg.doc)) : undefined;
@@ -875,7 +868,7 @@ export class ErgaDaemon {
         addDirs: conn.addDirs,
         model: conn.model,
         autoApprove: conn.autoApprove,
-        systemPrompt: buildSystemPrompt(conn.origin, mount),
+        systemPrompt: buildSystemPrompt(conn.origin, mountRef(mount)),
         mcpServers,
       });
       conn.handle = fresh;
@@ -1004,6 +997,7 @@ export class ErgaDaemon {
     }
     if (!users) return stays("This machine can't say whether a process works in the folder: the folder stays.");
     if (users.length) return stays(`A process works in the folder (pid ${users.join(", ")}): the folder stays.`);
+    await rm(join(mount.dir, PROBLEMS_FILE), { force: true }).catch(() => {});
     const trash = await moveToTrash(mount.dir, join(this.home, "trash", stamp(), relative(join(this.home, "docs"), mount.dir)), left);
     if (left.length) {
       return {

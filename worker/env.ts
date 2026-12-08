@@ -135,4 +135,6 @@ export interface Env {
   ERGA_VERSION_MAX_MS?: string;
   /** Local development only: how long a document stays open with nothing done before it closes, so its object may sleep (document/life/document.ts). */
   ERGA_ROOM_IDLE_MS?: string;
+  /** Local development only: flicker-hold duration (ms) before notifying of a problem after an agent's save (default 3000). */
+  ERGA_PROBLEM_HOLD_MS?: string;
 }

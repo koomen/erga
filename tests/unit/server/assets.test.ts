@@ -113,7 +113,7 @@ test("an editor's page names room sync and the text editor's chunks on its own o
   expect(inline(page).length).toBe(1);
   expect(tries(inline(page)[0] ?? "")).toBe(5);
   expect(page.match(/<(script|style|link)\b[^>]*\bdata-erga\b/g)?.length).toBe(3);
-  // A reader's page has none of the editor's.
+  // A reader's page gets the reader and problem watch (still one inline script), and none of the editor's scripts.
   const reader = readerPage("<p>x</p>", {
     shell: "https://erga.test",
     prefix: "/ada/notes/",
@@ -126,9 +126,10 @@ test("an editor's page names room sync and the text editor's chunks on its own o
   expect(reader).not.toContain("frame-bbbb2222");
   expect(reader).not.toContain("text-tttt3333");
   expect(inline(reader).length).toBe(1);
-  expect(tries(inline(reader)[0] ?? "")).toBe(1);
+  expect(tries(inline(reader)[0] ?? "")).toBe(2);
   expect(reader.match(/<(script|style|link)\b[^>]*\bdata-erga\b/g)?.length).toBe(2);
   expect(reader).not.toContain("ergaEditor");
+  expect(reader).not.toContain("__ergaLive");
   // No typeface in it: a page links its own, and the editor links the one of Erga's controls as it starts.
   expect(reader).not.toContain("@font-face");
   expect(reader).not.toContain("<style");

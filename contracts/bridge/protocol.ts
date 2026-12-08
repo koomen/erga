@@ -109,6 +109,18 @@ const ToBridge = Schema.Union([
   Struct({ type: Literal("model"), doc, model: Str }),
   Struct({ type: Literal("disconnect") }),
   Struct({ type: Literal("update"), version: Str, sha256: Str }),
+  Struct({
+    type: Literal("problem"),
+    doc: Str,
+    docAddress: opt(doc),
+    path: Str,
+    line: Schema.Number,
+    column: opt(Schema.Number),
+    message: Str,
+    source: Schema.Literals(["syntax", "runtime"]),
+    savedAt: Schema.Number,
+  }),
+  Struct({ type: Literal("problems_clear"), doc: Str, paths: Schema.Array(Str) }),
 ]);
 export type ToBridge = typeof ToBridge.Type;
 

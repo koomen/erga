@@ -244,6 +244,8 @@ export interface ParticipantsHost {
   cutVersion(): Promise<string | null>;
   /** Sets the document's title from a shell tab's rename card (client/shell/naming.ts). */
   setTitle(title: string): Promise<boolean>;
+  /** A browser shell or viewer tab reported a runtime problem on the page. */
+  reportProblem?(socketId: string, raw: unknown): void;
 }
 
 /** A socket call that may find it closed already: nothing to do then. */
@@ -325,7 +327,7 @@ export class Participants<S extends TabSocket = TabSocket> {
     }
     if (tab.epoch && tab.epoch != room.epoch) return false;
     // A tab that joins as the document wakes brings no request: what its user may do is what its socket says.
-    const e = this.of(tab.person, tab.via ?? null, this.mine(tab.person.id).length ? undefined : !tab.readOnly) as Entry;
+    const e = this.of(tab.person, tab.via ?? null, this.mine(tab.person.id).length ? undefined : !tab.readOnly, tab.grant) as Entry;
     // A tab that hears events (an editor's) first hears what it needs to start: the document's details as its user
     // sees them, and its tree (document/api/http.ts, hello). Its user's events come over the same socket, as text.
     if (tab.events) {
@@ -381,14 +383,18 @@ export class Participants<S extends TabSocket = TabSocket> {
           quietly(() => socket.send(PONG));
           return;
         }
-        if (tab.shell && !tab.readOnly) {
+        if (tab.shell || tab.watch) {
           let msg: { type?: unknown; id?: unknown; title?: unknown } | null = null;
           try {
             msg = JSON.parse(data);
           } catch {
             return;
           }
-          if (msg?.type == "title" && typeof msg.id == "number" && typeof msg.title == "string") {
+          if (msg?.type == "problem") {
+            self.host.reportProblem?.(tab.id, msg);
+            return;
+          }
+          if (tab.shell && !tab.readOnly && msg?.type == "title" && typeof msg.id == "number" && typeof msg.title == "string") {
             if (!self.host.isOpen() && !(yield* self.host.reopen())) return quietly(() => socket.close(4404, "document deleted"));
             self.host.activity();
             const ok = yield* Effect.promise(() => self.host.setTitle(msg.title as string));
@@ -574,7 +580,7 @@ export class Participants<S extends TabSocket = TabSocket> {
    * may edit, when the caller knows (the app said so, or the server's own call checked it): every participant of
    * theirs has that right then.
    */
-  of(user: Person, via?: string | null, edits?: boolean): Participant {
+  of(user: Person, via?: string | null, edits?: boolean, grant?: string | null): Participant {
     const mine = this.mine(user.id);
     if (edits != null) for (const e of mine) e.edits = edits;
     const key = keyOf(user.id, via);
@@ -583,10 +589,11 @@ export class Participants<S extends TabSocket = TabSocket> {
     if (had) {
       // (Who they are as the app says it now: a call of the server's own knows only the login.)
       if ((user.name != user.id || user.avatar) && !sameAuthor(had.author, author)) had.author = author;
+      if (grant != null) had.act.grant = grant;
       return had;
     }
     const e: Entry = {
-      act: via ? { login: user.id, via } : { login: user.id },
+      act: { login: user.id, ...(via ? { via } : {}), ...(grant ? { grant } : {}) },
       author,
       edits: edits ?? mine[0]?.edits ?? false,
       canEdit: () => e.edits,

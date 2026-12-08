@@ -65,6 +65,8 @@ Y3 took 2.2 s, E4 3.2 s and X1 3.9 s.
 V2's budget is 12 since its step for the agent pane's grip in the viewer (2026-11-30): a drag of its edge with the
 places of the pane, the document and the breadcrumbs' bar on every frame, a load again, and the way into the editor
 (0.75 s alone). The second comes from D1 (11), which took 8.9 s of its 12 in a whole run on a busy machine.
+G2's budget is 18.5 since its step for agent save checks, flicker hold, and runtime problem routing (2026-12-08): it
+waits out the real 3 s hold for a persistent syntax breakage in the browser and bridge (~4 s alone).
 
 The rules:
 
@@ -91,7 +93,7 @@ The rules:
 | Y2 | `tests/e2e/sync/restart.e2e.ts` | A deploy or a crash loses edits, doubles the document, or loses pages; in a document that nobody has open, it loses a folder or an agent's edit that the server answered for. A tab that loads again while the server is down fails, though the browser has a copy of its page; or it opens, and loads again by itself after the server is back. | 10 |
 | Y3 | `tests/e2e/sync/bad-input.e2e.ts` | Bad bytes, a storm of sockets or a huge paste stops the server or reaches other files. | 3 |
 | G1 | `tests/e2e/agent/turn.e2e.ts` | The agent's turn is not shown, cannot be undone, or acts without the person's Approve. The agent's steps do not show as they come, do not fold behind their line when the reply lands, or cannot be opened; a line has no time. A sent message shows nothing until the model's first word. An answer's Markdown shows as written, a heading is larger than the text, or an address that is no web page is a link. A document's panel shows another page's thread, or opens or closes because of another page. A message half typed for one session (a document's thread, a connected agent's) shows in another one's box, or is not there in a second tab of its own. A reader's page loaded again shows the pane at its thread's first line, not at its end or where the person read back to. A connected local agent bridge fails to enable the panel, route prompts and approvals, or sync edits. The panel's menu cannot disconnect a connected agent, or the agent comes back by itself; Connect an agent does not open from the panel, or stays open when the agent connects. | 16 |
-| G2 | `tests/e2e/agent/tools.e2e.ts` | An agent tool edits the wrong file, shows a wrong picture, or works on a document it may not open. | 16 |
+| G2 | `tests/e2e/agent/tools.e2e.ts` | An agent tool edits the wrong file, shows a wrong picture, or works on a document it may not open. A broken code save is not checked, a flicker fixed within the hold alarms the person or agent, or a persistent runtime problem does not reach the agent that caused it. | 18.5 |
 | V1 | `tests/e2e/viewer/reader.e2e.ts` | A reader gets a blank or wrong page, links leave the viewer, or the bars hide the text. Connect an agent copies no prompt, or its token reaches more than the document open. | 9 |
 | V2 | `tests/e2e/viewer/live.e2e.ts` | A reader sees an old page; the page's scripts run twice; a page that loads again shows its start, or loses its view. Viewing, the agent pane has no grip, or the bars come behind it; its width is not kept. | 12 |
 | T1 | `tests/e2e/templates/templates.e2e.ts` | A template makes a broken document; a new Document is not empty with the caret in its title, or has another look on a plain server; a deck does not step or leaves full screen in a bad state; an image dropped on a deck lands away from the pointer, or covers the text; a presentation does not run on a plain server. | 7.5 |

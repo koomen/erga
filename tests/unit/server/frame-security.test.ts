@@ -132,8 +132,10 @@ test("a reader's viewer holds the page in one frame on its own origin (allow-sam
   expect(cookie).toStartWith("__Host-erga-pass=");
   const page = await first.text();
   expect(page).toContain("erga-hello");
+  expect(page).toContain("erga-problem");
   expect(page).not.toContain("importmap");
-  expect(page).not.toContain("erga-problem");
+  expect(page).not.toContain("ergaEditor");
+  expect(page).not.toContain("__ergaLive");
   // Subsequent load uses the cookie cleanly (no ?erga-pass=), with ETag -> 304 when unchanged.
   const second = await s.fetch(src, { headers: { "Sec-Fetch-Dest": "iframe", Cookie: cookie } });
   expect(second.status).toBe(200);

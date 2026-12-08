@@ -23,6 +23,7 @@ import type { DocName } from "../../contracts/http/document.ts";
 import { nameOf, UNTITLED, type NamedRow, type NamesDirectory } from "../model/names.ts";
 import type { Asker, Person, Role } from "../model/access.ts";
 import type { ViewRequest, ViewResult } from "../../shared/view-page.ts";
+import type { DeliveredProblem } from "../../shared/problem-hold.ts";
 import { isBlobRef, isText, storeBlob, type BlobRef, type BlobStore } from "../store/blobs.ts";
 import { io, StoreError } from "../store/storage.ts";
 
@@ -153,7 +154,7 @@ export interface DocumentDeps {
    * edit, no request, nothing to cut) before it closes, so its object can
    * sleep while tabs stay connected (never, if unset).
    */
-  timing: { idleMs: number; maxMs: number; writeDelay?: number; fileDelay?: number; closeIdleMs?: number };
+  timing: { idleMs: number; maxMs: number; writeDelay?: number; fileDelay?: number; closeIdleMs?: number; holdMs?: number };
   /** Work that outlives the request (a version's description). */
   background: (work: Promise<unknown>) => void;
   log: (line: string) => void;
@@ -163,6 +164,10 @@ export interface DocumentDeps {
   avatarOf?: (person: Person) => string | undefined;
   /** The files viewers see changed after a quiet while: whatever the server kept of them goes (where it can reach). */
   viewChanged?: (docId: string) => void;
+  /** A runtime problem attributed to an external writer persisted past the flicker hold. */
+  onProblem?: (problem: DeliveredProblem) => void;
+  /** A later clean save cleared problems previously attributed to an external writer on `paths`. */
+  onProblemsCleared?: (login: string, docId: string, grant: string | null, paths: string[]) => void;
   /** Where its files that aren't text are kept (R2 on Cloudflare: document/store/blobs.ts); without it (the tests), every file is in its storage. */
   blobs?: BlobStore;
   /** Renders one of its pages in the server's browser (view_page: worker/render.ts); without it, those tools say there's none. */

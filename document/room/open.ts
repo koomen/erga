@@ -40,8 +40,8 @@ export interface RoomHost {
   participants: Participants;
   /** A file changed: the document has been edited. */
   touch(): Promise<void>;
-  /** An edit to the files reached the room, by `author` (its line: "ada", "ada, via their agent"): `paths`, the files it changed. */
-  edited(author: string, paths: string[]): void;
+  /** An edit to the files reached the room, by `author` (its line: "ada", "ada, via their agent"): `paths`, the files it changed, and `by`, the actor. */
+  edited(author: string, paths: string[], by: Act | null): void;
 }
 
 /** Opens the room on the document's storage, for as long as the document stays open. */
@@ -78,7 +78,7 @@ export async function openRoom(h: RoomHost): Promise<Opened> {
     if (!paths) return;
     // Its name comes from where the change came in: a tab can't put another user's name on its edit.
     const by = room.madeBy(tr.origin);
-    h.edited(by ? byLine(by.login, by.via) : by === null ? (info.disk ? "on disk" : "files uploaded") : byLine(SYSTEM), paths);
+    h.edited(by ? byLine(by.login, by.via) : by === null ? (info.disk ? "on disk" : "files uploaded") : byLine(SYSTEM), paths, by ?? null);
   });
   /** The participant that a call of the server's own names: it checked that they may edit. */
   const who = (by: Act) => participants.of({ id: by.login, name: by.login }, by.via, true);

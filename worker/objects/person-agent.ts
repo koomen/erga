@@ -18,6 +18,7 @@ import {
   type PanelSocketEntry,
   type PersonAgentObject,
 } from "../../agents/person/sessions.ts";
+import type { DeliveredProblem, PendingProblem } from "../../shared/problem-hold.ts";
 import { PING, PONG } from "../../contracts/room/socket.ts";
 import { blobsOf } from "../blobs";
 import { directoryOf } from "../d1";
@@ -110,6 +111,15 @@ export class PersonAgent extends DurableObject<Env> implements PersonAgentObject
   }
   async untrackRoom(login: string, docId: string, grantId: string | null): Promise<void> {
     this.agents.untrackRoom(login, docId, grantId);
+  }
+  async reportProblem(login: string, problem: DeliveredProblem): Promise<void> {
+    this.agents.reportProblem(login, problem);
+  }
+  async clearProblems(login: string, docId: string, paths: readonly string[], grantId?: string): Promise<void> {
+    this.agents.clearProblems(login, docId, paths, grantId);
+  }
+  async takeProblems(login: string, grantId: string): Promise<PendingProblem[]> {
+    return this.agents.takeProblems(login, grantId);
   }
   /** Evicts live bridge, panel (on removal), and tracked document room sockets for `login` (or one `grantId`). */
   async evict(login: string, grantId?: string): Promise<number> {

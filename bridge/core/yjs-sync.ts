@@ -26,6 +26,7 @@ import { rebase, rebaseOnce } from "../../document/model/merge.ts";
 import { cleanPath, ignored } from "../../document/model/pages.ts";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
+import { DocProblemTracker, type BridgeProblemEntry, type RuntimeProblemInput } from "./problems.ts";
 import {
   Awareness,
   Decoder,
@@ -92,6 +93,10 @@ export interface YjsSyncOptions {
   log?: (line: string) => void;
   /** Optional fs.watch override for deterministic testing. */
   watch?: typeof watch;
+  /** Optional override for the save/runtime problem flicker-hold duration (ms; defaults to 3000). */
+  problemHoldMs?: number;
+  /** Called once a syntax or runtime problem persists past the flicker hold. */
+  onCodeProblem?: (notice: string, entry: BridgeProblemEntry) => void;
 }
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
@@ -165,6 +170,8 @@ export class YjsDiskSync {
   readonly merged: string[] = [];
   /** What this mount could not merge: each file as it is now named, beside its own. */
   readonly kept: string[] = [];
+  /** Tracks save-time syntax checks (`.erga-problems.json`) and server-pushed runtime problems. */
+  private readonly problems: DocProblemTracker;
 
   constructor(private readonly opts: YjsSyncOptions) {
     this.awareness.setLocalState(null);
@@ -179,6 +186,23 @@ export class YjsDiskSync {
           await this.writeRemoteTexts(paths);
         }),
     });
+    this.problems = new DocProblemTracker({
+      docId: opts.docId,
+      dir: opts.dir,
+      holdMs: opts.problemHoldMs,
+      onNotify: opts.onCodeProblem,
+      log: (msg) => this.log(msg),
+    });
+  }
+
+  /** Records a server-pushed runtime problem (deduped against local syntax checks) and updates `.erga-problems.json`. */
+  recordRuntimeProblem(input: RuntimeProblemInput): Promise<boolean> {
+    return this.problems.onRuntimeProblem(input);
+  }
+
+  /** Clears server-reported runtime problems for `paths` from `.erga-problems.json`. */
+  clearRuntimeProblems(paths: readonly string[]): Promise<void> {
+    return this.problems.onClear(paths);
   }
 
   private log(msg: string): void {
@@ -229,6 +253,7 @@ export class YjsDiskSync {
   async stop(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.problems.dispose();
     this.setStatus("closed");
     this.remoteCoalescer.discard();
     this.remoteDirty.clear();
@@ -396,6 +421,7 @@ export class YjsDiskSync {
       ws.addEventListener("message", (ev) => {
         if (typeof ev.data == "string") {
           if (ev.data == PONG) return;
+          this.handleTextFrame(ev.data);
           return;
         }
         const bytes = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : new Uint8Array(ev.data as Uint8Array);
@@ -723,6 +749,7 @@ export class YjsDiskSync {
           await this.setBase(rel, merged);
           await this.stampFile(rel);
         }
+        await this.problems.onSaved(rel, merged);
       } else {
         const hash = assetDigest(bytes);
         if (this.assetHashes.get(rel) != hash) {
@@ -757,13 +784,40 @@ export class YjsDiskSync {
     for (const rel of gone) {
       if (this.diskBase.has(rel)) {
         await this.dropBase(rel);
-        if (!refused) this.doc.transact(() => files(this.doc).delete(rel), this.LOCAL);
+        if (!refused) {
+          this.doc.transact(() => files(this.doc).delete(rel), this.LOCAL);
+          await this.problems.onSaved(rel, null);
+        }
       } else if (this.assetHashes.delete(rel)) {
         this.remoteAssetHashes.delete(rel);
         if (!refused) this.doc.transact(() => assets(this.doc).delete(rel), this.LOCAL);
       }
     }
     return true;
+  }
+
+  /** Handles JSON control frames pushed by DocumentObject over `/api/room` (e.g. runtime problem notifications). */
+  private handleTextFrame(raw: string): void {
+    let msg: Record<string, unknown> | null = null;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!msg || typeof msg != "object") return;
+    if (msg.type == "problem" && typeof msg.message == "string") {
+      void this.problems.onRuntimeProblem({
+        path: typeof msg.path == "string" ? msg.path : "",
+        line: typeof msg.line == "number" ? msg.line : 0,
+        ...(typeof msg.column == "number" ? { column: msg.column } : {}),
+        message: msg.message,
+        source: msg.source == "syntax" ? "syntax" : "runtime",
+        savedAt: typeof msg.savedAt == "number" ? msg.savedAt : Date.now(),
+      });
+    } else if (msg.type == "problems-clear" && Array.isArray(msg.paths)) {
+      const paths = msg.paths.filter((p): p is string => typeof p == "string");
+      void this.problems.onClear(paths);
+    }
   }
 
   /** A file that isn't text (an image, a PDF, a font) goes to Erga whole: PUT /d/<id>/api/files/<path>. */

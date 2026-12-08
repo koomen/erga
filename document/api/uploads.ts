@@ -24,9 +24,15 @@ import { type Participant } from "../room/room.ts";
 import { io, NoSuchDocument, type StoreError } from "../store/storage.ts";
 import { KEYS } from "../store/storage.ts";
 import type { UploadsMessage } from "../../contracts/room/socket.ts";
+import { checkFile, isCheckablePath, type SyntaxProblem } from "../../shared/syntax-check.ts";
 import { NO_WAIT, pendingOf, step, waitingFor, type Wait, type WaitEvent, type Waits, type Writer } from "./waits.ts";
 
 const { file: FILE, ref: REF, wait: WAIT } = KEYS;
+
+/** One syntax problem found on save of a file in `write` or `PUT /api/files/*`. */
+export interface FileSyntaxProblem extends Omit<SyntaxProblem, "key"> {
+  path: string;
+}
 
 /** What an upload did with each file. */
 export interface Written {
@@ -36,6 +42,8 @@ export interface Written {
   refused: { path: string; why: string; limit?: Limit }[];
   /** Files whose write waits for its bytes (waits.ts), when there are some. */
   waiting?: string[];
+  /** Syntax problems found in saved .js/.mjs/.html/.css files (non-blocking). */
+  problems?: FileSyntaxProblem[];
 }
 
 /** A limit an admin sets, which a file passed: the setting and its value. */
@@ -176,7 +184,7 @@ export class Uploads {
       Effect.gen(function* () {
         const opened = yield* io(() => self.host.room());
         if (!opened) return yield* new NoSuchDocument({ message: "There's no such document." });
-        const who = !by ? null : "author" in by ? by : opened.participants.of({ id: by.login, name: by.login }, by.via, true);
+        const who = !by ? null : "author" in by ? by : opened.participants.of({ id: by.login, name: by.login }, by.via, true, by.grant);
         return yield* io(() => self.writeNow(opened, files, remove, who, writer));
       })
     );
@@ -191,6 +199,7 @@ export class Uploads {
   ): Promise<Written> {
     const info = (await this.host.info())!;
     const out: Written = { written: [], removed: [], refused: [] };
+    const problems: FileSyntaxProblem[] = [];
     const waiting: Record<string, { hash: string; size: number }> = {};
     // Edits not yet written land first, so an uploaded file replaces what's there now rather than merging with it.
     await Effect.runPromise(opened.room.flush);
@@ -247,8 +256,14 @@ export class Uploads {
       }
       if (text != null && isTextPath(path) && (!blobs || new TextEncoder().encode(text).length <= TEXT_MAX)) {
         const r = await Effect.runPromise(opened.room.push(path, text, null, by));
-        if (r.ok) out.written.push(path);
-        else out.refused.push({ path, why: r.reason ?? "refused" });
+        if (r.ok) {
+          out.written.push(path);
+          if (isCheckablePath(path)) {
+            for (const p of checkFile(path, text).slice(0, 5)) {
+              problems.push({ path, line: p.line, ...(p.column != null ? { column: p.column } : {}), message: p.message, kind: p.kind });
+            }
+          }
+        } else out.refused.push({ path, why: r.reason ?? "refused" });
         continue;
       }
       if (info.disk) {
@@ -295,6 +310,7 @@ export class Uploads {
       out.waiting = Object.keys(waiting);
       await this.tell();
     }
+    if (problems.length) out.problems = problems;
     return out;
   }
 
@@ -469,7 +485,8 @@ export class Uploads {
       const info = (yield* Effect.promise(() => self.host.info()))!;
       const blobs = info.disk ? null : (self.host.deps.blobs ?? null);
       const person = personOf(request.headers);
-      const by = opened.participants.of(person, viaOf(request.headers.get("x-erga-via")), true);
+      const grant = request.headers.get("x-erga-grant");
+      const by = opened.participants.of(person, viaOf(request.headers.get("x-erga-via")), true, grant);
       // Small files (and every file, without a blob store) come whole: a text may be one.
       const given = request.headers.get("x-erga-sha256")?.trim().toLowerCase() ?? "";
       if (!blobs || size <= TEXT_MAX || !/^[0-9a-f]{64}$/.test(given)) {
@@ -482,7 +499,15 @@ export class Uploads {
         if (bytes.length != size) return yield* fail(400, `The body had ${bytes.length} bytes, not the ${size} of its Content-Length.`);
         const r = yield* Effect.promise(() => self.addBytes(opened, path, bytes, by));
         if (!r.ok) return yield* fail(r.status, r.error);
-        return { ok: true, path, kind: r.kind, size, ...(r.hash ? { hash: r.hash } : {}), replaced: check.replaced };
+        return {
+          ok: true,
+          path,
+          kind: r.kind,
+          size,
+          ...(r.hash ? { hash: r.hash } : {}),
+          replaced: check.replaced,
+          ...(r.problems?.length ? { problems: r.problems } : {}),
+        };
       }
       if (path == info.index)
         return yield* fail(409, `${path} is the document's page, which is text: it can't be replaced by a file that isn't.`);
@@ -555,7 +580,9 @@ export class Uploads {
     path: string,
     bytes: Uint8Array,
     by: Participant
-  ): Promise<{ ok: true; kind: "text" | "file"; hash?: string } | { ok: false; status: number; error: string }> {
+  ): Promise<
+    { ok: true; kind: "text" | "file"; hash?: string; problems?: FileSyntaxProblem[] } | { ok: false; status: number; error: string }
+  > {
     const info = (await this.host.info())!;
     const blobs = info.disk ? null : (this.host.deps.blobs ?? null);
     let text: string | null = null;
@@ -569,7 +596,7 @@ export class Uploads {
     if (text != null || !blobs) {
       const r = await Effect.runPromise(this.write({ [path]: text ?? bytes }, [], by));
       if (r.refused.length) return { ok: false, status: 409, error: `Couldn't add ${path}: ${r.refused[0].why}.` };
-      return { ok: true, kind: text != null ? "text" : "file" };
+      return { ok: true, kind: text != null ? "text" : "file", ...(r.problems?.length ? { problems: r.problems } : {}) };
     }
     if (path == info.index)
       return { ok: false, status: 409, error: `${path} is the document's page, which is text: it can't be replaced by a file that isn't.` };

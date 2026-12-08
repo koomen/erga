@@ -33,6 +33,7 @@ import { io, KEYS, NoSuchDocument, StoreError } from "../store/storage.ts";
 import { DOC_HEADERS, type DocName, type Hello } from "../../contracts/http/document.ts";
 import { makeHttp, relativeUrl, type EditorCalls } from "./http.ts";
 import { Permissions } from "./permissions.ts";
+import { decodeIncomingProblem, parseRenderError, ProblemTracker } from "./problems.ts";
 import { isArrival, isUpload, unwait, Uploads, uploadsNow, type Written } from "./uploads.ts";
 import { docFile, DocumentView, typeOf, type ViewAnswer, type ViewGreet } from "./view.ts";
 
@@ -64,6 +65,8 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
   private access: Permissions;
   /** What viewers see (view.ts). */
   private views: DocumentView;
+  /** Last-writer attribution and flicker-held runtime problem routing (problems.ts). */
+  private problems: ProblemTracker;
 
   /** `sockets`: the tabs' sockets, as the adapter holds them (none: a document that no tab joins, in a test). */
   constructor(deps: DocumentDeps, sockets: Sockets<S> = { all: () => [], tabOf: () => null, keep: () => {} }) {
@@ -87,6 +90,18 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       cutVersion: () =>
         this.history.cutSoon("turn").then(async (v) => (v ?? (await Effect.runPromise(this.history.versions.latest)))?.id ?? null),
       setTitle: (title) => (this.opened ? this.opened.setTitle(title) : Promise.resolve(false)),
+      reportProblem: (socketId, raw) => {
+        const parsed = decodeIncomingProblem(raw);
+        if (!parsed) return;
+        deps.background(
+          this.readInfo()
+            .then((info) => {
+              if (!info) return;
+              return this.problems.report(info.id, info.name?.address ?? null, parsed, socketId);
+            })
+            .catch(() => {})
+        );
+      },
     });
     this.history = new History({
       deps,
@@ -132,6 +147,13 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
         this.opened &&
         this.participants.tellAll({ type: "view", ver, paths, ...(digests ? { digests } : {}), by: this.lastAuthor ?? undefined }),
     });
+    this.problems = new ProblemTracker({
+      storage: this.storage,
+      background: deps.background,
+      holdMs: deps.timing.holdMs,
+      onDeliver: deps.onProblem,
+      onClear: deps.onProblemsCleared,
+    });
   }
 
   // ---------------------------------------------------------------- the document's life (document/life/document.ts)
@@ -139,17 +161,23 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
   /** Opens the room on the document's storage (document/room/open.ts), and its HTTP API around it (http.ts). */
   protected async open(info: DocumentInfo): Promise<Served> {
     const { deps, history } = this;
+    let openRef: Opened | null = null;
     const opened = await openRoom({
       deps,
       info,
       participants: this.participants,
       touch: () => this.touch(),
-      edited: (author, paths) => {
+      edited: (author, paths, by) => {
         this.lastAuthor = author;
         this.views.changed(paths);
         history.noteEdit(author);
+        const edit = this.problems.onEdit(info.id, by, paths, (p) => openRef?.room.text(p) ?? null);
+        if (edit.external) {
+          this.participants.tellAll({ type: "file-edit", paths, external: true, broken: edit.broken });
+        }
       },
     });
+    openRef = opened;
     const { room } = opened;
     // Its name from its record once the directory has said it; a rename goes to the directory, and what it answers is kept.
     const named = namingFor(deps.directory, info.id, () => titleOf(room.text(info.index) ?? ""));
@@ -183,7 +211,19 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       sandbox: deps.sandbox,
       // The render's token and pages origin name the owner the directory has: the record's owner can be an old one.
       ...(deps.render
-        ? { render: async (job: RenderJob) => deps.render!({ ...job, owner: (await this.access.owner()) ?? info.owner, id: info.id }) }
+        ? {
+            render: async (job: RenderJob) => {
+              const res = await deps.render!({ ...job, owner: (await this.access.owner()) ?? info.owner, id: info.id });
+              if (!job.req.preview && res.errors.length) {
+                const docAddr = (await this.readInfo())?.name?.address ?? null;
+                for (const err of res.errors) {
+                  const parsed = parseRenderError(err, res.page ?? job.path);
+                  if (parsed) deps.background(this.problems.report(info.id, docAddr, parsed).catch(() => {}));
+                }
+              }
+              return res;
+            },
+          }
         : {}),
       doc: { name: info.index, path: info.index, dir: info.disk?.path ?? info.owner },
       only: info.disk?.only ? info.index : undefined,
@@ -194,6 +234,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
         ...personOf(new Headers(req.headers as Record<string, string>)),
         ...(viaOf(req.headers[DOC_HEADERS.via]) ? { via: viaOf(req.headers[DOC_HEADERS.via])! } : {}),
         ...(req.headers[DOC_HEADERS.turn] ? { turn: req.headers[DOC_HEADERS.turn] } : {}),
+        ...(req.headers[DOC_HEADERS.grant] ? { grant: req.headers[DOC_HEADERS.grant] } : {}),
       }),
       mayPut: (req) => req.headers[DOC_HEADERS.access] == "edit",
       avatarOf: deps.avatarOf,
@@ -215,6 +256,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       putFile: (path, bytes, by) => this.uploads.putFile(path, bytes, by),
       // Its number of pages, as it opens and at each change: the documents list and the viewer read it.
       pagesChanged: (pages) => deps.background(deps.directory.setPages(info.id, pages)),
+      recentExternalSaves: () => this.problems.recentExternalSaves(),
     });
     // A title that a tab set in the room (the title's card: client/shell/naming.ts) goes to the directory, and every tab
     // hears the new name. One at a time. As the room opens too: for a title that the directory did not take.
@@ -298,6 +340,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
   }
 
   protected reset(): void {
+    this.problems.dispose();
     this.history.reset();
     // (Its sockets are closed: none of them leaves the room that closes now.)
     this.participants.detach();

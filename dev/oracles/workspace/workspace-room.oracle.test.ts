@@ -635,7 +635,7 @@ defineOracle<NearestCase, NearestCase, { res: ReturnType<typeof refNearest>; not
 // ============================================================================
 
 const FaultsSchema = Schema.Struct({
-  path: Schema.Literals(["index.html", "page.HTML", "page.htm", "notes.md", "app.js"]),
+  path: Schema.Literals(["index.html", "page.HTML", "page.htm", "notes.md", "data.json"]),
   beforeCount: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
   addedOpen: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 })),
   looseMode: Schema.Literals(["none", "exact30", "over30", "spaced", "liAfterList"]),
@@ -676,7 +676,12 @@ const realFaultsTarget: OracleTarget<FaultsCase> = {
     const expectedCount = isHtml ? c.addedOpen + (hasLoose ? 1 : 0) : 0;
 
     if (expectedCount === 0) {
-      observe("out", { ok: out === "" });
+      const codeOk =
+        broke("app.js", "", "const x = 1;\n") === "" &&
+        broke("app.js", "", "foo(const x = 1);\n").includes("1 problem in app.js:") &&
+        broke("style.css", "", "body { color: red; }\n") === "" &&
+        broke("style.css", "", "body { color: red;\n").includes("1 problem in style.css:");
+      observe("out", { ok: out === "" && codeOk });
       return;
     }
     const lines = out.split("\n");

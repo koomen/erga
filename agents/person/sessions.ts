@@ -52,6 +52,9 @@ import * as Result from "effect/Result";
 import { storeBlob, type BlobStore } from "../../document/store/blobs.ts";
 import * as Cache from "effect/Cache";
 import * as Exit from "effect/Exit";
+import type { DeliveredProblem, PendingProblem } from "../../shared/problem-hold.ts";
+import { PersonProblems } from "./problems.ts";
+import { OpenRooms } from "./rooms.ts";
 
 /** The model menu's state: the model it's on, and the models the person can use now (with whose key runs each). */
 const modelState = (agent: AgentSession) => ({
@@ -175,10 +178,14 @@ export class PersonAgents {
   private panelSeqs = new Map<string, number>();
   private origins = new Map<string, string>();
   private chats: ChatTables;
+  private problems: PersonProblems;
+  private rooms: OpenRooms;
   private settings: Cache.Cache<string, AgentSettings, unknown>;
 
   constructor(private deps: PersonAgentsDeps) {
     this.chats = new ChatTables(deps.sql);
+    this.problems = new PersonProblems(deps.sql);
+    this.rooms = new OpenRooms(deps.sql);
     deps.sql.exec(
       "CREATE TABLE IF NOT EXISTS bridge_sessions (sock_id TEXT PRIMARY KEY, login TEXT NOT NULL, bridge_id TEXT NOT NULL, origin TEXT NOT NULL, bridge TEXT NOT NULL)"
     );
@@ -186,10 +193,6 @@ export class PersonAgents {
     // The bridges a person disconnected from the page (bridge.ts, dismissed), in the order they did.
     deps.sql.exec(
       "CREATE TABLE IF NOT EXISTS bridge_dismissed (login TEXT NOT NULL, bridge_id TEXT NOT NULL, PRIMARY KEY (login, bridge_id))"
-    );
-    // Open document rooms for this person (grant_id = "" for human browser tabs): evicted immediately on grant revoke or user removal.
-    deps.sql.exec(
-      "CREATE TABLE IF NOT EXISTS open_rooms (login TEXT NOT NULL, doc_id TEXT NOT NULL, grant_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (login, doc_id, grant_id))"
     );
     this.settings = Effect.runSync(
       Cache.makeWith((login: string) => Effect.tryPromise({ try: () => deps.platform.agentSettings(login), catch: (e) => e }), {
@@ -812,37 +815,28 @@ export class PersonAgents {
   // -- live room registry & revocation eviction
 
   trackRoom(login: string, docId: string, grantId: string | null): void {
-    this.deps.sql.exec(
-      "INSERT OR REPLACE INTO open_rooms (login, doc_id, grant_id, at) VALUES (?, ?, ?, ?)",
-      login.toLowerCase(),
-      docId,
-      grantId ?? "",
-      Date.now()
-    );
+    this.rooms.track(login, docId, grantId);
   }
-
   untrackRoom(login: string, docId: string, grantId: string | null): void {
-    this.deps.sql.exec("DELETE FROM open_rooms WHERE login = ? AND doc_id = ? AND grant_id = ?", login.toLowerCase(), docId, grantId ?? "");
+    this.rooms.untrack(login, docId, grantId);
   }
-
   openRooms(login: string, grantId?: string): string[] {
-    const who = login.toLowerCase();
-    const rows =
-      grantId == null
-        ? this.deps.sql.exec<{ doc_id: string }>("SELECT DISTINCT doc_id FROM open_rooms WHERE login = ?", who)
-        : this.deps.sql.exec<{ doc_id: string }>("SELECT DISTINCT doc_id FROM open_rooms WHERE login = ? AND grant_id = ?", who, grantId);
-    return rows.map((r) => r.doc_id);
+    return this.rooms.list(login, grantId);
+  }
+  clearRooms(login: string, docIds: readonly string[], grantId?: string): void {
+    this.rooms.clear(login, docIds, grantId);
   }
 
-  clearRooms(login: string, docIds: readonly string[], grantId?: string): void {
-    if (!docIds.length) return;
-    const who = login.toLowerCase();
-    this.deps.sql.transaction(() => {
-      for (const docId of docIds) {
-        if (grantId == null) this.deps.sql.exec("DELETE FROM open_rooms WHERE login = ? AND doc_id = ?", who, docId);
-        else this.deps.sql.exec("DELETE FROM open_rooms WHERE login = ? AND doc_id = ? AND grant_id = ?", who, docId, grantId);
-      }
-    });
+  reportProblem(login: string, p: DeliveredProblem): { deliveredToBridge: boolean } {
+    this.ensureBridges();
+    return this.problems.report(login, p, this.bridgesOf(login.toLowerCase()), (u, id, m) => this.sendBridge(u, id, m));
+  }
+  clearProblems(login: string, docId: string, paths: readonly string[], grantId?: string): void {
+    this.ensureBridges();
+    this.problems.clear(login, docId, paths, grantId, this.bridgesOf(login.toLowerCase()), (u, id, m) => this.sendBridge(u, id, m));
+  }
+  takeProblems(login: string, grantId: string): PendingProblem[] {
+    return this.problems.take(login, grantId);
   }
 
   private clearLiveBridgeChecks(): void {
@@ -1183,6 +1177,9 @@ export type PersonAgentObject = Pick<
 > & {
   trackRoom(login: string, docId: string, grantId: string | null): Promise<void>;
   untrackRoom(login: string, docId: string, grantId: string | null): Promise<void>;
+  reportProblem?(login: string, problem: DeliveredProblem): Promise<void>;
+  clearProblems?(login: string, docId: string, paths: readonly string[], grantId?: string): Promise<void>;
+  takeProblems?(login: string, grantId: string): Promise<PendingProblem[]>;
   fetch(request: Request): Promise<Response>;
 };
 

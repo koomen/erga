@@ -23,6 +23,7 @@ The direct dependencies (`package.json`), and their licenses:
 | Package | License | Shipped |
 | --- | --- | --- |
 | `@codemirror/state` | MIT | yes |
+| `acorn` | MIT | yes |
 | `effect`, `@effect/ai-anthropic`, `@effect/ai-openai`, `@effect/ai-openrouter`, `@effect/ai-openai-compat` | MIT | yes |
 | `yjs` | MIT | yes |
 | `@cloudflare/vite-plugin`, `vite`, `@types/bun`, `@types/node` | MIT | no (development) |

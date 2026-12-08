@@ -41,12 +41,16 @@ export function mountRoom(shell: Shell) {
       path?: string;
       pages?: number;
       entries?: Hello["tree"]["entries"];
+      paths?: string[];
+      external?: boolean;
+      broken?: string[];
     };
     if (msg.type == "hello") {
       const h = m as Hello;
       // The body's erga-listening class: this tab hears its agent (and open_page counts it). Tests wait on it.
       document.body.classList.add("erga-listening");
       shell.treeEntries = h.tree.entries;
+      if (h.recentExternalSaves) shell.problemHold.seedRecent(h.recentExternalSaves);
       if (h.info.docName && shell.docName) shell.naming.showName(h.info.docName);
       if (greeted) {
         shell.docSettings?.event("versions");
@@ -70,6 +74,10 @@ export function mountRoom(shell: Shell) {
     }
     // Your agent (or an external one, as you) opened another page: go there (open_page).
     else if (msg.type == "open" && msg.path && msg.path != shell.pagePath) shell.openPage(msg.path);
+    // An external/agent file edit: hold back transient problem popups for those paths, or cancel them once clean.
+    else if (msg.type == "file-edit" && msg.external && Array.isArray(msg.paths)) {
+      shell.problemHold.externalEdit(msg.paths, Array.isArray(msg.broken) ? msg.broken : []);
+    }
   }
 
   // The document's file tree changed (anyone's doing: document/model/pages.ts). Whatever shows the tree hears it as an

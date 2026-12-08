@@ -173,6 +173,18 @@ export class ShellRoom {
     });
   }
 
+  /** Reports a normalized runtime page problem to the document host over the shell socket. */
+  sendProblem(problem: { kind: "script" | "resource"; path: string; line: number; message: string; page: string }): boolean {
+    const ws = this.ws;
+    if (!ws || !this.connected || ws.readyState != 1) return false;
+    try {
+      ws.send(JSON.stringify({ type: "problem", ...problem }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private failTitleWaits(): void {
     for (const done of this.titleWaits.values()) done(false);
     this.titleWaits.clear();

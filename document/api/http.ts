@@ -13,6 +13,7 @@
 // reach them through the Durable Object's calls (tree, treeOp, files, rename), not over HTTP.
 
 import { headOf } from "../../shared/page-head.ts";
+import { checkFile, isCheckablePath } from "../../shared/syntax-check.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -96,6 +97,8 @@ export interface HostOptions {
   readonly newPage?: string;
   /** Adds or replaces a file from its bytes, as `by`, within the limits an upload has (uploads.ts); throws why not. */
   readonly putFile: (path: string, bytes: Uint8Array, by: Participant) => Promise<{ kind: "text" | "file"; replaced: boolean }>;
+  /** Ages (ms) of files recently saved by an external writer within the flicker-hold window, for shell `hello`. */
+  readonly recentExternalSaves?: () => Record<string, number>;
 }
 
 /** Who a request is from. */
@@ -105,6 +108,7 @@ export interface Asking {
   avatar?: string;
   via?: string;
   turn?: string;
+  grant?: string;
 }
 
 /** HttpApi's platform needs, none of which a document served from storage uses. */
@@ -132,7 +136,7 @@ export function makeHttp(opts: HostOptions) {
     const done = await Effect.runPromise(
       runTreeOp(room, op, {
         // (The server's operation checked that they may edit.)
-        by: participants.of({ id: by.login, name: by.login }, by.via, true),
+        by: participants.of({ id: by.login, name: by.login }, by.via, true, by.grant),
         index: doc.path,
         only: opts.only,
         newPage: opts.newPage,
@@ -273,7 +277,7 @@ export function makeHttp(opts: HostOptions) {
   });
   /** What an operation reaches of the document, as the participant that a request names (its user, and how they act). */
   const reach = (user: Asking): Reach => {
-    const p = participants.of(user, user.via);
+    const p = participants.of(user, user.via, undefined, user.grant);
     return {
       user,
       ws: participants.workspace(p),
@@ -407,12 +411,16 @@ export function makeHttp(opts: HostOptions) {
       };
     });
   /** What a tab hears first: the document's details as its person sees them, its tree (`canEdit`: theirs to change), and the room's epoch. */
-  const helloFor = async (user: { id: string; name: string }, canEdit: boolean): Promise<Hello> => ({
-    type: "hello",
-    info: await infoFor(user),
-    tree: { entries: entries(), canEdit: canEdit && opts.only == null, moved: moves, pages },
-    epoch: room.epoch,
-  });
+  const helloFor = async (user: { id: string; name: string }, canEdit: boolean): Promise<Hello> => {
+    const recent = opts.recentExternalSaves?.();
+    return {
+      type: "hello",
+      info: await infoFor(user),
+      tree: { entries: entries(), canEdit: canEdit && opts.only == null, moved: moves, pages },
+      epoch: room.epoch,
+      ...(recent && Object.keys(recent).length ? { recentExternalSaves: recent } : {}),
+    };
+  };
   /** What the operations call (server/operations/editor.ts, through the Durable Object): the person checked already. */
   const calls: EditorCalls = {
     tree: () => ({ entries: entries(), moved: [...moves], single: opts.only != null }),
@@ -484,8 +492,15 @@ export function makeHttp(opts: HostOptions) {
         if (opts.mayPut && !opts.mayPut(req)) return HttpServerResponse.text("You can only view this document.", { status: 403 });
         const text = yield* req.text;
         const ifMatch = req.headers["if-match"]?.replace(/^W\//, "").replace(/"/g, "") ?? null;
-        const r = yield* room.push(rel, text, ifMatch, participants.of(opts.personOf(req), null, opts.mayPut?.(req) ?? true));
-        return yield* HttpServerResponse.json(r, {
+        const who = opts.personOf(req);
+        const r = yield* room.push(rel, text, ifMatch, participants.of(who, who.via, opts.mayPut?.(req) ?? true, who.grant));
+        const problems =
+          r.ok && isCheckablePath(rel)
+            ? checkFile(rel, text)
+                .slice(0, 5)
+                .map(({ key: _k, ...rest }) => ({ path: rel, ...rest }))
+            : [];
+        return yield* HttpServerResponse.json(problems.length ? { ...r, problems } : r, {
           status: r.ok ? 200 : r.reason == "stale" ? 412 : 415,
           headers: r.etag ? { ETag: `"${r.etag}"` } : {},
         });

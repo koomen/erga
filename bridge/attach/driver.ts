@@ -251,8 +251,16 @@ class LiveAttachedHandle extends DriverEvents implements AttachedHandle {
     if (this.closed) throw new Error("Attached session is closed.");
     const rawText = input.rawText ?? input.text;
     const deliveredText = formatPanePrompt({ rawText, attachments: input.attachments });
+    await this.deliver(deliveredText, rawText);
+  }
 
-    // Record pane prompt BEFORE sending so fast transcripts never race and double-emit the user bubble.
+  async notify(text: string): Promise<void> {
+    if (this.closed) return;
+    await this.deliver(text, text);
+  }
+
+  private async deliver(deliveredText: string, rawText: string): Promise<void> {
+    // Record prompt BEFORE sending so fast transcripts never race and double-emit the user bubble.
     const next = mirrorStep(this.mirror, { on: "pane_prompt", deliveredText, rawText });
     this.mirror = next.state;
     for (const ev of next.events) this.emit(ev);
