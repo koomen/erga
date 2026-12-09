@@ -280,6 +280,7 @@ export default function parentFetchWorker(): void {
           range: req.headers.get("range"),
           navigate: req.mode == "navigate",
           pageHeader: req.headers.get("x-erga-page") == "1",
+          bypass: req.cache == "no-store" || req.cache == "reload" || req.cache == "no-cache",
         });
       } catch {
         dropPort(port);

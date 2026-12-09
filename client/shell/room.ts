@@ -66,8 +66,11 @@ export function mountRoom(shell: Shell) {
     else if (msg.type == "name" && msg.name) shell.naming.showName(msg.name);
     else if (msg.type == "versions" || msg.type == "publishing") shell.docSettings?.event(msg.type);
     else if (msg.type == "access") shell.sharing?.accessChanged();
-    else if (msg.type == "uploads") shell.uploads.heard((m as unknown as UploadsMessage).files);
-    else if (msg.type == "tree") {
+    else if (msg.type == "uploads") {
+      window.ergaFrames?.invalidateVer?.();
+      shell.uploads.heard((m as unknown as UploadsMessage).files);
+    } else if (msg.type == "tree") {
+      window.ergaFrames?.invalidateVer?.();
       if (Array.isArray(msg.entries)) shell.treeEntries = msg.entries;
       treeChanged(msg);
       shell.docSettings?.event("tree");
@@ -76,6 +79,7 @@ export function mountRoom(shell: Shell) {
     else if (msg.type == "open" && msg.path && msg.path != shell.pagePath) shell.openPage(msg.path);
     // An external/agent file edit: hold back transient problem popups for those paths, or cancel them once clean.
     else if (msg.type == "file-edit" && msg.external && Array.isArray(msg.paths)) {
+      window.ergaFrames?.invalidateVer?.();
       shell.problemHold.externalEdit(msg.paths, Array.isArray(msg.broken) ? msg.broken : []);
     }
   }

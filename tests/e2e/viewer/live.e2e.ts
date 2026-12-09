@@ -97,16 +97,16 @@ journey("a reader's open page shows an agent's change", () => {
     expect(firstCss.status).toBe(200);
     expect(firstCss.etag).toBeTruthy();
     expect(first.at).toBe(`${path}/index.html`);
-    // Away, and back: the stylesheet revalidates via ETag (browser sends If-None-Match; server returns 304 Not Modified).
+    // Away, and back: the live page check unlocks the unchanged version and style.css is served directly from the
+    // browser's per-person copy with zero network requests (while direct server ETag revalidation still returns 304).
     const before = cssReqs.length;
     await page.goto("about:blank");
     await page.goto(`${s.root}${path}?user=${reader}`);
     const second = (await seen())!;
-    await expect.poll(() => cssReqs.length).toBeGreaterThan(before);
     const reval = await fetch(`${s.root}/d/${id}/files/style.css?user=${reader}`, {
       headers: { "X-Erga-Parent-Fetch": "1", "If-None-Match": firstCss.etag },
     });
-    expect([cssReqs.at(-1)!.inm, reval.status, second.colour, second.at]).toEqual([firstCss.etag, 304, "rgb(200, 0, 0)", first.at]);
+    expect([cssReqs.length, reval.status, second.colour, second.at]).toEqual([before, 304, "rgb(200, 0, 0)", first.at]);
   });
 
   // The reader saw the first page again after a change to the page that a link had opened.

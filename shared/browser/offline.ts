@@ -7,6 +7,7 @@
 // `caches.open`: that makes the copy again.
 
 import {
+  DOC_FILES_CACHE,
   KEPT_AT,
   keptAddress,
   KEPT_DB,
@@ -174,6 +175,7 @@ const EFFECTS: Partial<Record<OfflineEffect, () => Promise<unknown>>> = {
     return Promise.all([
       deleteKept(),
       typeof caches == "undefined" ? null : caches.delete(OFFLINE_CACHE).catch(() => false),
+      typeof caches == "undefined" ? null : caches.delete(DOC_FILES_CACHE).catch(() => false),
       typeof caches == "undefined" ? null : caches.delete(LOADER_CACHE).catch(() => false),
       navigator.serviceWorker
         ?.getRegistrations()

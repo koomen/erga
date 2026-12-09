@@ -24,7 +24,7 @@ const KEY_MS = 50;
 
 /** What an origin keeps for offline, as a frame of it sees it: the worker's copy, the replicas, Erga's worker. */
 const KEPT = `(async () => ({
-  copy: (await caches.keys()).some((k) => k == "erga-offline-v1" || k == "erga-pf-loader-v1"),
+  copy: (await caches.keys()).some((k) => k == "erga-offline-v1" || k == "erga-doc-files-v1" || k == "erga-pf-loader-v1"),
   replicas: (await indexedDB.databases()).some((d) => d.name == "erga-replicas"),
   worker: (await navigator.serviceWorker.getRegistrations()).some((r) => (r.active ?? r.waiting ?? r.installing)?.scriptURL.endsWith("/erga-sw.js")),
 }))()`;

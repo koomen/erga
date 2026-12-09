@@ -323,15 +323,26 @@ export class ShellRoom {
         }
         return;
       }
-      case "end":
+      case "end": {
+        const frames =
+          typeof window != "undefined" ? (window as { ergaFrames?: { clearDocCache?: () => Promise<void> } }).ergaFrames : undefined;
         if (f.why == "gone") {
+          void frames?.clearDocCache?.();
           this.noHello(new Error("the document was deleted"));
           return this.opts.onStatus("gone");
         }
         if (f.why == "refused") return this.noHello(new Error("the host refused the connection"));
         if (f.open) this.opts.onStatus("down");
-        if (f.why == SIGNED_OUT) return;
-        return this.opts.onReload ? this.opts.onReload() : location.reload();
+        if (f.why == SIGNED_OUT) {
+          void frames?.clearDocCache?.();
+          return;
+        }
+        const reload = () => (this.opts.onReload ? this.opts.onReload() : location.reload());
+        const clearing = frames?.clearDocCache?.();
+        if (clearing) void clearing.finally(reload);
+        else reload();
+        return;
+      }
     }
   }
 

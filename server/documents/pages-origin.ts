@@ -188,13 +188,15 @@ export async function serveParentFetchFile(
   const address = addressOf(doc);
   const prefix = `${address}/`;
   const isPage = request.method == "GET" && request.headers.get(PAGE_HEADER) == "1";
+  const wantVer = request.method == "GET" && !request.headers.has("range") && (isPage || request.headers.get("x-erga-ver") == "1");
   const ownOrigin = !session?.view;
   const ours = `.${readerVersion()}${canEdit || canComment ? "w" : ""}${session?.view ? "v" : ownOrigin ? "pfo" : "pf"}`;
   const asked = new Headers(request.headers);
   asked.delete("cookie");
   asked.delete("x-erga-parent-fetch");
   asked.delete("x-erga-page");
-  asked.delete("x-erga-ver");
+  if (wantVer) asked.set("x-erga-ver", "1");
+  else asked.delete("x-erga-ver");
   const inm = asked.get("if-none-match");
   if (isPage && inm) {
     const theirs = inm

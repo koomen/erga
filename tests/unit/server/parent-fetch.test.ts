@@ -116,7 +116,9 @@ function makePlatform(opts: { role?: "owner" | "viewer" | null; session?: Sessio
             },
           });
         }
-        return new Response(bytes.slice(), { status: 200, headers: { "Content-Type": f.type, ETag: '"e1"', "Accept-Ranges": "bytes" } });
+        const headers: Record<string, string> = { "Content-Type": f.type, ETag: '"e1"', "Accept-Ranges": "bytes" };
+        if (req.headers.get("x-erga-ver") == "1") headers["X-Erga-Ver"] = "lv1";
+        return new Response(bytes.slice(), { status: 200, headers });
       },
     },
   } as unknown as Platform;
@@ -280,6 +282,7 @@ test("GET /d/<id>/files/<path> enforces headers, Vary, auth, sandbox CSP, worker
     "Sec-Fetch-Site": "same-origin",
   });
   expect(pageRes.status).toBe(200);
+  expect(pageRes.headers.get("x-erga-ver")).toBe("lv1");
   expect(pageRes.headers.get("content-security-policy")).toContain("sandbox");
   expect(pageRes.headers.get("x-erga-frame-csp")).toBe("frame-ancestors https://erga.example");
   expect(pageRes.headers.get("vary")).toBe(
@@ -295,6 +298,7 @@ test("GET /d/<id>/files/<path> enforces headers, Vary, auth, sandbox CSP, worker
     Range: "bytes=0-7",
   });
   expect(pdfRange.status).toBe(206);
+  expect(pdfRange.headers.get("x-erga-ver")).toBeNull();
   expect(pdfRange.headers.get("content-type")).toBe("application/pdf");
   expect(pdfRange.headers.get("content-disposition")).toBe("inline");
   expect(pdfRange.headers.get("content-range")).toMatch(/^bytes 0-7\//);

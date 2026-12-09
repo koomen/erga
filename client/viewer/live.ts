@@ -169,7 +169,10 @@ export function viewerLive(base: string): void {
         }
       }
     },
-    ended: (why) => (why == "deleted" ? DELETED_NOTE : "This document is no longer shared with you."),
+    ended: (why) => {
+      void ergaFrames.clearDocCache?.();
+      return why == "deleted" ? DELETED_NOTE : "This document is no longer shared with you.";
+    },
     message(e) {
       if (typeof e.data != "string") return;
       try {
@@ -184,6 +187,7 @@ export function viewerLive(base: string): void {
           const fullDigests =
             !Array.isArray(m.paths) && m.digests && typeof m.digests == "object" ? (m.digests as Record<string, string>) : null;
           if (m.ver != wanted) {
+            ergaFrames.invalidateVer?.();
             const by = typeof m.by == "string" ? m.by : "";
             const paths = Array.isArray(m.paths) ? m.paths : diffDigests(lastDigests, fullDigests);
             changed = changed && paths ? new Set([...changed, ...paths]) : null;

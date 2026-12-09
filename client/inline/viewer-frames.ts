@@ -8,7 +8,17 @@
 // `ergaFrames.frame` each time, and keeps no copy of the element.
 
 import { initial, RETRY_MS, step, WAIT_MS, type SwapEvent } from "../common/frame-swap";
-import { badRel, PAGE_HEADER, PF_HEADER } from "../../shared/offline";
+import {
+  badRel,
+  DOC_FILES_CACHE,
+  docFileCacheKey,
+  docFileCachePrefix,
+  KEPT_AT,
+  PAGE_HEADER,
+  PF_HEADER,
+  SIGNED_OUT,
+  VER_HEADER,
+} from "../../shared/offline";
 
 const PF_HEADERS = [
   "content-type",
@@ -39,8 +49,41 @@ export default function viewerFrames(pages: string): void {
   const frame = () => document.getElementById("frame") as HTMLIFrameElement | null;
   const meta = (name: string) => document.querySelector<HTMLMetaElement>('meta[name="' + name + '"]')?.content ?? "";
   const docId = meta("erga-doc");
+  const person = meta("erga-person");
   const userParam = new URLSearchParams(location.search).get("user");
   const userQuery = userParam ? "?user=" + encodeURIComponent(userParam) : "";
+  /** Live document version unlocked by this page's live HTML response; null until unlocked or after 401/403/eviction. */
+  let unlockedVer: string | null = null;
+  const isSignedOut = async (): Promise<boolean> => {
+    try {
+      return typeof indexedDB != "undefined" && (await indexedDB.databases()).some((d) => d.name == SIGNED_OUT);
+    } catch {
+      return false;
+    }
+  };
+  const clearDocCache = async (keepVer?: string): Promise<void> => {
+    if (!keepVer) unlockedVer = null;
+    if (!docId || typeof caches == "undefined") return;
+    try {
+      const names = await caches.keys();
+      if (!names.includes(DOC_FILES_CACHE)) return;
+      const c = await caches.open(DOC_FILES_CACHE);
+      const pfx = docFileCachePrefix(location.origin, docId);
+      const keep = keepVer && person ? `${pfx}${encodeURIComponent(person)}/${encodeURIComponent(keepVer)}/` : null;
+      for (const req of await c.keys()) {
+        if (req.url.startsWith(pfx) && (!keep || !req.url.startsWith(keep))) await c.delete(req);
+      }
+    } catch {}
+  };
+  const writeDocCache = async (key: string, statusText: string, headers: [string, string][], body: ArrayBuffer, expectedVer: string) => {
+    if (typeof caches == "undefined" || unlockedVer != expectedVer || (await isSignedOut())) return;
+    try {
+      const c = await caches.open(DOC_FILES_CACHE);
+      await c.put(key, new Response(body, { status: 200, statusText, headers }));
+      if (await isSignedOut()) await caches.delete(DOC_FILES_CACHE).catch(() => {});
+      else if (unlockedVer != expectedVer) await c.delete(key).catch(() => {});
+    } catch {}
+  };
   const pfPorts = new Set<MessagePort>();
   const portStreams = new Map<MessagePort, Map<number, ActiveStream>>();
   const pfFetched: { url: string; page: boolean }[] = [];
@@ -96,7 +139,7 @@ export default function viewerFrames(pages: string): void {
       method: "GET",
       credentials: "same-origin",
       cache: "no-cache",
-      headers: { [PF_HEADER]: "1", [PAGE_HEADER]: "1" },
+      headers: { [PF_HEADER]: "1", [PAGE_HEADER]: "1", [VER_HEADER]: "1" },
       signal: ac.signal,
     });
     res.catch(() => {});
@@ -125,7 +168,16 @@ export default function viewerFrames(pages: string): void {
   };
   async function serveParentFetch(
     port: MessagePort,
-    msg: { id: number; path?: unknown; search?: unknown; method?: unknown; range?: unknown; navigate?: unknown; pageHeader?: unknown }
+    msg: {
+      id: number;
+      path?: unknown;
+      search?: unknown;
+      method?: unknown;
+      range?: unknown;
+      navigate?: unknown;
+      pageHeader?: unknown;
+      bypass?: unknown;
+    }
   ): Promise<void> {
     const id = msg.id;
     try {
@@ -144,6 +196,7 @@ export default function viewerFrames(pages: string): void {
     if (typeof msg.path != "string" || !docId) return fail(400, "Bad request");
     let targetUrl: string;
     let isPage = false;
+    let docRel: string | null = null;
     let fetchCache: RequestCache = "no-cache";
     const headers: Record<string, string> = {};
     if (msg.path.startsWith("/_erga/")) {
@@ -165,6 +218,7 @@ export default function viewerFrames(pages: string): void {
       if (!msg.path.startsWith(prefix)) return fail(404, "Not found");
       const rel = msg.path.slice(prefix.length);
       if (badRel(rel)) return fail(403, "Forbidden");
+      docRel = rel;
       headers[PF_HEADER] = "1";
       isPage = msg.navigate === true || msg.pageHeader === true;
       if (isPage) {
@@ -189,21 +243,60 @@ export default function viewerFrames(pages: string): void {
     } else if (method == "GET") {
       notePf(targetUrl, isPage, hit ? hit.uncontrolled : isUncontrolled());
     }
+    const hasQuery = typeof msg.search == "string" && msg.search.length > 0;
+    const bypass = msg.bypass === true;
+    const subVer = docRel != null && !isPage && method == "GET" && !range && !hasQuery && !bypass && person ? unlockedVer : null;
+    const subCacheKey = subVer && docRel != null ? docFileCacheKey(location.origin, person, docId, subVer, docRel) : null;
+    if (bypass && docRel != null && !isPage) fetchCache = "no-store";
+    if (docRel != null && method == "GET" && !range && (isPage || subCacheKey || bypass)) headers[VER_HEADER] = "1";
     const ac = hit ? hit.ac : new AbortController();
     const st: ActiveStream = { ac, credits: STREAM_CREDITS };
     const map = portStreams.get(port);
     map?.set(id, st);
     let streaming = false;
     try {
-      const res = await (hit
-        ? hit.res
-        : fetch(targetUrl, {
-            method,
-            credentials: "same-origin",
-            cache: fetchCache,
-            headers,
-            signal: ac.signal,
-          }));
+      const rawCached =
+        subCacheKey && typeof caches != "undefined"
+          ? await caches.match(subCacheKey, { cacheName: DOC_FILES_CACHE }).catch(() => undefined)
+          : undefined;
+      const cached = rawCached && !(await isSignedOut()) ? rawCached : undefined;
+      if (rawCached && !cached) {
+        unlockedVer = null;
+        void caches.delete(DOC_FILES_CACHE).catch(() => {});
+      }
+      const res =
+        cached ??
+        (await (hit
+          ? hit.res
+          : fetch(targetUrl, {
+              method,
+              credentials: "same-origin",
+              cache: fetchCache,
+              headers,
+              signal: ac.signal,
+            })));
+      if (docRel != null && !cached) {
+        if (res.status == 401 || res.status == 403) {
+          void clearDocCache();
+        } else if (isPage && res.ok && res.headers.get("x-erga-redirect") == null && !res.headers.has(KEPT_AT)) {
+          const liveVer = res.headers.get(VER_HEADER);
+          if (liveVer) {
+            unlockedVer = liveVer;
+            void clearDocCache(liveVer);
+          } else {
+            unlockedVer = null;
+          }
+        } else if (
+          !isPage &&
+          headers[VER_HEADER] == "1" &&
+          res.ok &&
+          !res.headers.has(KEPT_AT) &&
+          unlockedVer &&
+          res.headers.get(VER_HEADER) != unlockedVer
+        ) {
+          void clearDocCache();
+        }
+      }
       if (isPage && !res.ok) {
         const cur = frame();
         if (cur) pfBooted.delete(cur);
@@ -214,14 +307,21 @@ export default function viewerFrames(pages: string): void {
         return;
       }
       const outHeaders: [string, string][] = [];
+      const cacheHeaders: [string, string][] = [];
       const encoded = res.headers.has("content-encoding");
       for (const h of PF_HEADERS) {
         if (h == "content-length" && encoded) continue;
         const v = res.headers.get(h);
-        if (v != null) outHeaders.push([h, v]);
+        if (v != null) {
+          outHeaders.push([h, v]);
+          cacheHeaders.push([h, v]);
+        }
       }
       const frameCsp = res.headers.get("x-erga-frame-csp");
-      if (frameCsp) outHeaders.push(["content-security-policy", frameCsp]);
+      if (frameCsp) {
+        outHeaders.push(["content-security-policy", frameCsp]);
+        cacheHeaders.push(["x-erga-frame-csp", frameCsp]);
+      }
       const noBody = method == "HEAD" || res.status == 204 || res.status == 304 || !res.body;
       if (noBody) {
         port.postMessage({ id, status: res.status, statusText: res.statusText, headers: outHeaders, body: null });
@@ -281,6 +381,17 @@ export default function viewerFrames(pages: string): void {
             off += b.byteLength;
           }
           body = out.buffer;
+        }
+        if (
+          !cached &&
+          subCacheKey &&
+          subVer &&
+          res.status == 200 &&
+          !res.headers.has(KEPT_AT) &&
+          res.headers.get(VER_HEADER) == subVer &&
+          !/no-store/i.test(res.headers.get("cache-control") ?? "")
+        ) {
+          void writeDocCache(subCacheKey, res.statusText, cacheHeaders, body.slice(0), subVer);
         }
         port.postMessage({ id, status: res.status, statusText: res.statusText, headers: outHeaders, body }, [body]);
       }
@@ -411,10 +522,15 @@ export default function viewerFrames(pages: string): void {
       f.src = url;
     },
     reload: (query) => {
+      unlockedVer = null;
       clearPrefetch();
       key = swap.n + "-" + Date.now().toString(36);
       lastUrl = window.ergaFrames.src() + query + (query ? "&" : "?") + "erga-keep=" + key + location.hash;
       act({ type: "reload", deep }, lastUrl);
+    },
+    clearDocCache: () => clearDocCache(),
+    invalidateVer: () => {
+      unlockedVer = null;
     },
   };
   // The page loads again with its view kept (erga-keep: page-runtime/reader/reader.ts), as frame-swap.ts says.

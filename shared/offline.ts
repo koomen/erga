@@ -3,6 +3,8 @@
 
 /** The browser's copy (Cache Storage) of what the editor's pages loaded. */
 export const OFFLINE_CACHE = "erga-offline-v1";
+/** Per-person, version-keyed document subresource cache on the app origin (unlocked only by a live page answer's ver). */
+export const DOC_FILES_CACHE = "erga-doc-files-v1";
 /** The pages origin's public loader cache (one credential-free HTML page for offline reloads). */
 export const LOADER_CACHE = "erga-pf-loader-v1";
 /** The worker's one address, on each origin. */
@@ -20,8 +22,17 @@ export const ORIGINS_KEY = "erga:offline-origins";
 export const PAGE_HEADER = "x-erga-page";
 /** The header on app-origin `/d/<id>/files/*` parent-fetch requests (distinct from direct raw fetches). */
 export const PF_HEADER = "x-erga-parent-fetch";
+/** The header carrying the document's live version digest on parent-fetch page and subresource reads. */
+export const VER_HEADER = "x-erga-ver";
 /** The header that says when an answer went into the copy (ms): the worker forgets the old ones. */
 export const KEPT_AT = "x-erga-kept";
+
+/** App-origin Cache Storage key prefix for one document's versioned subresources (`DOC_FILES_CACHE`). */
+export const docFileCachePrefix = (origin: string, docId: string) => `${origin}/__erga_doc_cache/${encodeURIComponent(docId)}/`;
+
+/** App-origin Cache Storage key for one signed-in person's versioned copy of a document file (`DOC_FILES_CACHE`). */
+export const docFileCacheKey = (origin: string, person: string, docId: string, ver: string, rel: string) =>
+  `${docFileCachePrefix(origin, docId)}${encodeURIComponent(person)}/${encodeURIComponent(ver)}/${rel}`;
 
 /**
  * The address a page (a navigation) is kept under: without the viewer's own marks in its query (?erga-edit, erga-keep) or

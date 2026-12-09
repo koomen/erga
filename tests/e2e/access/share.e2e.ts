@@ -219,6 +219,14 @@ journey("an owner shares a document with a reader", () => {
       "Ada's page opened again"
     );
     expect(await page.locator("main").innerText()).toContain(`${owner} has not shared this document with ${ada}.`);
+    // Room 4403 cleared any per-person versioned file cache entries for this document before reloading.
+    expect(
+      await page.evaluate(async (id) => {
+        if (!(await caches.keys()).includes("erga-doc-files-v1")) return 0;
+        const c = await caches.open("erga-doc-files-v1");
+        return (await c.keys()).filter((r) => new URL(r.url).pathname.startsWith(`/__erga_doc_cache/${id}/`)).length;
+      }, doc.id)
+    ).toBe(0);
     expect((await put(ada, "index.html", "<h1>Still mine</h1>")).status).toBe(403);
   });
 
@@ -327,6 +335,84 @@ journey("an owner shares a document with a reader", () => {
     await share(root, doc.id, cy, "none", owner);
     await soon(listed).toEqual([owner, ada]);
     await page.keyboard.press("Escape");
+  });
+
+  test("versioned file copy reuses subresources while unchanged, shows nothing after unsharing, and never leaks across users on a shared browser", async () => {
+    const cacheKeys = () =>
+      page.evaluate(async () => {
+        if (!(await caches.keys()).includes("erga-doc-files-v1")) return [] as string[];
+        const c = await caches.open("erga-doc-files-v1");
+        return (await c.keys()).map((r) => new URL(r.url).pathname);
+      });
+    expect(
+      (await tool("write", { document: doc.id, path: "theme.css", content: "body{background-color:rgb(250, 250, 240)}" })).error
+    ).toBeUndefined();
+    expect(
+      (
+        await tool("write", {
+          document: doc.id,
+          path: "index.html",
+          content: `<!doctype html><html><head><link rel="stylesheet" href="theme.css"></head><body><h1>Cached doc</h1></body></html>`,
+        })
+      ).error
+    ).toBeUndefined();
+
+    // 1. Ada signs in and visits once -> theme.css is stored under Ada's per-person versioned cache key.
+    await page.goto(`${root}/auth/github?as=${ada}&next=${encodeURIComponent(doc.address)}`);
+    const frameBg = () =>
+      page
+        .frameLocator("#frame")
+        .locator("body")
+        .evaluate((b) => getComputedStyle(b).backgroundColor)
+        .catch(() => "");
+    await soon(frameBg, 10_000).toBe("rgb(250, 250, 240)");
+    await until(
+      async () => (await cacheKeys()).some((p) => p.startsWith(`/__erga_doc_cache/${doc.id}/${ada}/`) && p.endsWith("/theme.css")),
+      5000,
+      "Ada's versioned theme.css cached"
+    );
+
+    // 2. Ada's second visit while version is unchanged: page HTML is checked live, theme.css hits cache (0 network requests).
+    const seen: string[] = [];
+    const onReq = (r: { url(): string }) => {
+      const p = new URL(r.url()).pathname;
+      if (p.startsWith(`/d/${doc.id}/files/`)) seen.push(p);
+    };
+    page.on("request", onReq);
+    try {
+      await page.goto(`${root}${doc.address}`);
+      await soon(frameBg, 10_000).toBe("rgb(250, 250, 240)");
+    } finally {
+      page.off("request", onReq);
+    }
+    expect(seen).toContain(`/d/${doc.id}/files/index.html`);
+    expect(seen).not.toContain(`/d/${doc.id}/files/theme.css`);
+
+    // 3. Unshare Ada -> Ada's next visit shows nothing from the copy.
+    await share(root, doc.id, ada, "none", owner);
+    await page.goto(`${root}${doc.address}`);
+    expect(await page.locator("main").innerText()).toContain(`${owner} has not shared this document with ${ada}.`);
+    expect(await page.locator("#frame").count()).toBe(0);
+
+    // 4. Shared browser: owner caches theme.css, signs out, and Bo (without access) signs in -> nothing is shown and cache is empty.
+    await page.goto(`${root}/auth/github?as=${owner}&next=${encodeURIComponent(doc.address)}`);
+    await soon(frameBg, 10_000).toBe("rgb(250, 250, 240)");
+    await until(
+      async () => (await cacheKeys()).some((p) => p.startsWith(`/__erga_doc_cache/${doc.id}/${owner}/`) && p.endsWith("/theme.css")),
+      5000,
+      "Owner's versioned theme.css cached"
+    );
+    await page.goto(`${root}/auth/logout`);
+    await until(
+      () => page.evaluate(() => location.pathname == "/" && document.readyState == "complete").catch(() => false),
+      10_000,
+      "signed out"
+    );
+    await soon(cacheKeys).toEqual([]);
+    await page.goto(`${root}/auth/github?as=${bo}&next=${encodeURIComponent(doc.address)}`);
+    expect(await page.locator("main").innerText()).toContain(`${owner} has not shared this document with ${bo}.`);
+    expect(await page.locator("#frame").count()).toBe(0);
+    expect(await cacheKeys()).toEqual([]);
   });
 });
 

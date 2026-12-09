@@ -19,6 +19,10 @@ interface ErgaFrames {
   boot(url: string): void;
   /** Loads the page again at `query` ("" or "?..."), with its view kept: the old page shows until the new one has it. */
   reload(query: string): void;
+  /** Clears this document's per-person versioned file cache (on sign-out, 401/403, or room unshare/delete). */
+  clearDocCache?(): Promise<void>;
+  /** Locks versioned subresource reuse for this tab after a live edit until the next live page response. */
+  invalidateVer?(): void;
 }
 
 /** What the editor kept for its reload, as the page opens with it (viewer-editing-head.ts; client/shell/main.ts keeps it). */
