@@ -13,7 +13,7 @@ interface SwClient {
   postMessage(message: unknown, transfer?: Transferable[]): void;
 }
 interface SwScope {
-  addEventListener(type: "install" | "activate" | "fetch" | "message", f: (e: SwEvent) => void): void;
+  addEventListener(type: "install" | "activate" | "fetch" | "message", listener: (event: SwEvent) => void): void;
   skipWaiting(): Promise<void>;
   clients: {
     claim(): Promise<void>;
@@ -28,8 +28,8 @@ interface SwEvent {
   source: SwClient | null;
   data?: { type?: string };
   ports?: readonly MessagePort[];
-  respondWith(r: Promise<Response> | Response): void;
-  waitUntil(p: Promise<unknown>): void;
+  respondWith(response: Promise<Response> | Response): void;
+  waitUntil(promise: Promise<unknown>): void;
 }
 interface PortReply {
   type?: string;
@@ -42,39 +42,36 @@ interface PortReply {
   stream?: ReadableStream<Uint8Array>;
   redirect?: string;
 }
+interface PendingRequest {
+  port: MessagePort;
+  acked: boolean;
+  resolve: (reply: PortReply) => void;
+  reject: (reason: string) => void;
+  ackTimer: ReturnType<typeof setTimeout>;
+  deadline: ReturnType<typeof setTimeout>;
+}
+interface ActiveStream {
+  port: MessagePort;
+  controller: ReadableStreamDefaultController<Uint8Array>;
+  idleTimer: ReturnType<typeof setTimeout>;
+}
 
-const LOADER = "/erga-loader";
-const PF = "erga-pf-";
+const LOADER_PATH = "/erga-loader";
+const MSG_PREFIX = "erga-pf-";
+const NEED_PORT_MSG = { type: `${MSG_PREFIX}need-port` };
 
 export default function parentFetchWorker(): void {
   const sw = self as unknown as SwScope;
-  const cls = sw.clients;
-  const cs = caches;
-  const Res = Response;
-  const st = setTimeout;
-  const ct = clearTimeout;
-  const mk = <K, V>() => new Map<K, V>();
-  const ports = mk<string, MessagePort>();
-  const scopes = mk<MessagePort, string>();
-  const fresh = mk<string, MessagePort>();
-  const pending = mk<
-    number,
-    {
-      p: MessagePort;
-      k: boolean;
-      r: (v: PortReply) => void;
-      j: (w: string) => void;
-      a: ReturnType<typeof setTimeout>;
-      d: ReturnType<typeof setTimeout>;
-    }
-  >();
-  const streams = mk<number, { p: MessagePort; c: ReadableStreamDefaultController<Uint8Array>; t: ReturnType<typeof setTimeout> }>();
-  let seq = 0;
+  const ports = new Map<string, MessagePort>();
+  const scopes = new Map<MessagePort, string>();
+  const freshPorts = new Map<string, MessagePort>();
+  const pending = new Map<number, PendingRequest>();
+  const streams = new Map<number, ActiveStream>();
+  let nextRequestId = 0;
   let loaderFresh = false;
   let waiters: (() => void)[] = [];
-  const askedAt = mk<string, number>();
-  const nop = () => {};
-  const on = (t: "install" | "activate" | "fetch" | "message", fn: (e: SwEvent) => void) => sw.addEventListener(t, fn);
+  const askedAt = new Map<string, number>();
+  const ignore = () => {};
 
   const send = (port: MessagePort, msg: unknown) => {
     try {
@@ -82,205 +79,203 @@ export default function parentFetchWorker(): void {
     } catch {}
   };
   const plain = (status: number, body = "Viewer unavailable.") =>
-    new Res(body, { status, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
-  const isErga = (p: string) => /^\/_?erga\//.test(p);
-  const scopeOf = (p: string): string => {
-    if (isErga(p)) return "";
-    const m = /^(\/_home|\/[^/]+\/[^/]+)(\/|$)/.exec(p);
-    return m ? `${m[1].toLowerCase()}/` : "";
+    new Response(body, { status, headers: { "content-type": "text/plain", "cache-control": "no-store" } });
+  const isErgaAsset = (pathname: string) => /^\/_?erga\//.test(pathname);
+  const scopeOf = (pathname: string): string => {
+    if (isErgaAsset(pathname)) return "";
+    const match = /^(\/_home|\/[^/]+\/[^/]+)(\/|$)/.exec(pathname);
+    return match ? `${match[1].toLowerCase()}/` : "";
   };
   const takePending = (id: number) => {
-    const e = pending.get(id);
-    if (e) {
-      ct(e.a);
-      ct(e.d);
+    const entry = pending.get(id);
+    if (entry) {
+      clearTimeout(entry.ackTimer);
+      clearTimeout(entry.deadline);
       pending.delete(id);
     }
-    return e;
+    return entry;
   };
-  const clientScope = (c?: SwClient | null): string => (c?.url ? scopeOf(new URL(c.url).pathname) : "");
-  const portOf = (cid: string, scope: string, nav: boolean): MessagePort | null => {
-    const p = cid ? ports.get(cid) : undefined;
-    if (p) {
-      const ps = scopes.get(p) ?? "";
-      return !scope || !ps || ps == scope ? p : null;
+  const clientScope = (client?: SwClient | null): string => (client?.url ? scopeOf(new URL(client.url).pathname) : "");
+  const portOf = (clientId: string, scope: string, isNavigate: boolean): MessagePort | null => {
+    const bound = clientId ? ports.get(clientId) : undefined;
+    if (bound) {
+      const portScope = scopes.get(bound) ?? "";
+      return !scope || !portScope || portScope == scope ? bound : null;
     }
-    return nav && scope ? (fresh.get(scope) ?? null) : null;
+    return isNavigate && scope ? (freshPorts.get(scope) ?? null) : null;
   };
 
-  function endStream(id: number, err?: string): void {
-    const s = streams.get(id);
-    if (!s) return;
-    ct(s.t);
+  function endStream(id: number, errorMessage?: string): void {
+    const stream = streams.get(id);
+    if (!stream) return;
+    clearTimeout(stream.idleTimer);
     streams.delete(id);
     try {
-      if (err) s.c.error(new Error(err));
-      else s.c.close();
+      if (errorMessage) stream.controller.error(new Error(errorMessage));
+      else stream.controller.close();
     } catch {}
   }
 
   function resetIdle(id: number): void {
-    const s = streams.get(id);
-    if (!s) return;
-    ct(s.t);
-    s.t = st(() => {
-      send(s.p, { type: PF + "cancel", id });
+    const stream = streams.get(id);
+    if (!stream) return;
+    clearTimeout(stream.idleTimer);
+    stream.idleTimer = setTimeout(() => {
+      send(stream.port, { type: `${MSG_PREFIX}cancel`, id });
       endStream(id, "timeout");
     }, 60_000);
   }
 
   function dropPort(port: MessagePort, notify = true): void {
-    const s = scopes.get(port);
-    if (s && fresh.get(s) == port) fresh.delete(s);
+    const scope = scopes.get(port);
+    if (scope && freshPorts.get(scope) == port) freshPorts.delete(scope);
     scopes.delete(port);
-    for (const [cid, p] of ports) if (p == port) ports.delete(cid);
-    if (notify) send(port, { type: PF + "bye" });
+    for (const [clientId, bound] of ports) if (bound == port) ports.delete(clientId);
+    if (notify) send(port, { type: `${MSG_PREFIX}bye` });
     try {
       port.onmessage = null;
       port.close();
     } catch {}
-    for (const [id, e] of pending) if (e.p == port) takePending(id)?.j("dead");
-    for (const [id, s] of [...streams]) if (s.p == port) endStream(id, "dead");
+    for (const [id, entry] of pending) if (entry.port == port) takePending(id)?.reject("dead");
+    for (const [id, stream] of [...streams]) if (stream.port == port) endStream(id, "dead");
   }
 
   function bindPort(port: MessagePort, client?: SwClient | null): void {
-    const cid = client?.id;
+    const clientId = client?.id;
     const scope = clientScope(client);
-    if (cid) {
-      const prev = ports.get(cid);
+    if (clientId) {
+      const prev = ports.get(clientId);
       if (prev && prev != port) dropPort(prev);
-      ports.set(cid, port);
+      ports.set(clientId, port);
     }
     if (scope) {
       scopes.set(port, scope);
-      fresh.set(scope, port);
+      freshPorts.set(scope, port);
     }
-    port.onmessage = (ev: MessageEvent<PortReply>) => {
-      const d = ev.data;
-      if (!d) return;
-      const kind = d.type?.startsWith(PF) ? d.type.slice(PF.length) : "";
+    port.onmessage = (event: MessageEvent<PortReply>) => {
+      const reply = event.data;
+      if (!reply) return;
+      const kind = reply.type?.startsWith(MSG_PREFIX) ? reply.type.slice(MSG_PREFIX.length) : "";
       if (kind == "bye") return dropPort(port, false);
-      const id = d.id;
+      const id = reply.id;
       if (typeof id != "number") return;
       if (kind == "ack") {
-        const e = pending.get(id);
-        if (e) {
-          e.k = true;
-          ct(e.a);
+        const entry = pending.get(id);
+        if (entry) {
+          entry.acked = true;
+          clearTimeout(entry.ackTimer);
         }
         return;
       }
       if (kind == "chunk") {
-        const s = streams.get(id);
-        if (!s || !(d.data instanceof ArrayBuffer)) return;
+        const stream = streams.get(id);
+        if (!stream || !(reply.data instanceof ArrayBuffer)) return;
         resetIdle(id);
         try {
-          s.c.enqueue(new Uint8Array(d.data));
+          stream.controller.enqueue(new Uint8Array(reply.data));
         } catch {}
         return;
       }
       if (kind == "end" || kind == "err") return endStream(id, kind == "err" ? "err" : undefined);
-      const e = takePending(id);
-      if (!e) return;
+      const entry = takePending(id);
+      if (!entry) return;
       if (kind == "head") {
         const stream = new ReadableStream<Uint8Array>({
-          start(c) {
-            streams.set(id, { p: port, c, t: 0 as unknown as ReturnType<typeof setTimeout> });
+          start(controller) {
+            streams.set(id, { port, controller, idleTimer: 0 as unknown as ReturnType<typeof setTimeout> });
             resetIdle(id);
           },
           pull() {
-            send(port, { type: PF + "pull", id });
+            send(port, { type: `${MSG_PREFIX}pull`, id });
           },
           cancel() {
-            const s = streams.get(id);
-            if (s) ct(s.t);
+            const active = streams.get(id);
+            if (active) clearTimeout(active.idleTimer);
             streams.delete(id);
-            send(port, { type: PF + "cancel", id });
+            send(port, { type: `${MSG_PREFIX}cancel`, id });
           },
         });
-        e.r({ ...d, stream });
+        entry.resolve({ ...reply, stream });
         return;
       }
-      e.r(d);
+      entry.resolve(reply);
     };
-    if (cid) askedAt.delete(cid);
+    if (clientId) askedAt.delete(clientId);
     if (scope) askedAt.delete(scope);
-    for (const fn of waiters.splice(0)) fn();
+    for (const wake of waiters.splice(0)) wake();
   }
-
-  const needMsg = { type: PF + "need-port" };
 
   async function askWindows(scope = ""): Promise<number> {
-    let n = 0;
-    for (const c of await cls.matchAll({ type: "window" })) {
-      if (!scope || clientScope(c) == scope) {
-        c.postMessage(needMsg);
-        n++;
+    let notified = 0;
+    for (const client of await sw.clients.matchAll({ type: "window" })) {
+      if (!scope || clientScope(client) == scope) {
+        client.postMessage(NEED_PORT_MSG);
+        notified++;
       }
     }
-    return n;
+    return notified;
   }
 
-  async function requestPort(clientId: string, scope: string, nav: boolean): Promise<MessagePort | "forbidden" | null> {
-    let p = portOf(clientId, scope, nav);
-    if (p) return p;
+  async function requestPort(clientId: string, scope: string, isNavigate: boolean): Promise<MessagePort | "forbidden" | null> {
+    let port = portOf(clientId, scope, isNavigate);
+    if (port) return port;
     const bound = clientId ? ports.get(clientId) : undefined;
     if (bound && scope && scopes.get(bound) && scopes.get(bound) != scope) return "forbidden";
-    const target = clientId ? await cls.get(clientId) : undefined;
-    const winScope = clientScope(target);
-    if (!nav && scope && winScope && scope != winScope) return "forbidden";
-    const effScope = scope || winScope;
-    const find = () => {
-      const hit = portOf(clientId, effScope, true);
-      if (hit && !nav && clientId) ports.set(clientId, hit);
+    const target = clientId ? await sw.clients.get(clientId) : undefined;
+    const windowScope = clientScope(target);
+    if (!isNavigate && scope && windowScope && scope != windowScope) return "forbidden";
+    const effectiveScope = scope || windowScope;
+    const findPort = () => {
+      const hit = portOf(clientId, effectiveScope, true);
+      if (hit && !isNavigate && clientId) ports.set(clientId, hit);
       return hit;
     };
-    if ((p = find())) return p;
-    const key = clientId || effScope;
+    if ((port = findPort())) return port;
+    const key = clientId || effectiveScope;
     const now = Date.now();
     if (now - (askedAt.get(key) ?? 0) > 400) {
       askedAt.set(key, now);
-      if (target) target.postMessage(needMsg);
-      else if (!effScope || !(await askWindows(effScope))) return null;
+      if (target) target.postMessage(NEED_PORT_MSG);
+      else if (!effectiveScope || !(await askWindows(effectiveScope))) return null;
     }
-    if ((p = find())) return p;
+    if ((port = findPort())) return port;
     await new Promise<void>((resolve) => {
-      const t = st(() => {
-        waiters = waiters.filter((w) => w != wake);
+      const timer = setTimeout(() => {
+        waiters = waiters.filter((waiter) => waiter != wake);
         resolve();
       }, 2500);
       const wake = () => {
-        ct(t);
+        clearTimeout(timer);
         resolve();
       };
       waiters.push(wake);
     });
-    return find();
+    return findPort();
   }
 
-  function askPort(port: MessagePort, req: Request, url: URL): Promise<PortReply> {
-    const id = ++seq;
-    return new Promise((r, j) => {
-      const a = st(() => {
-        if (!pending.get(id)?.k) dropPort(port);
+  function askPort(port: MessagePort, request: Request, url: URL): Promise<PortReply> {
+    const id = ++nextRequestId;
+    return new Promise((resolve, reject) => {
+      const ackTimer = setTimeout(() => {
+        if (!pending.get(id)?.acked) dropPort(port);
       }, 2500);
-      const d = st(() => {
+      const deadline = setTimeout(() => {
         if (!pending.delete(id)) return;
-        ct(a);
-        j("timeout");
+        clearTimeout(ackTimer);
+        reject("timeout");
       }, 30_000);
-      pending.set(id, { p: port, k: false, r, j, a, d });
+      pending.set(id, { port, acked: false, resolve, reject, ackTimer, deadline });
       try {
         port.postMessage({
-          type: PF + "fetch",
+          type: `${MSG_PREFIX}fetch`,
           id,
           path: url.pathname,
           search: url.search,
-          method: req.method,
-          range: req.headers.get("range"),
-          navigate: req.mode == "navigate",
-          pageHeader: req.headers.get("x-erga-page") == "1",
-          bypass: req.cache == "no-store" || req.cache == "reload" || req.cache == "no-cache",
+          method: request.method,
+          range: request.headers.get("range"),
+          navigate: request.mode == "navigate",
+          pageHeader: request.headers.get("x-erga-page") == "1",
+          bypass: request.cache == "no-store" || request.cache == "reload" || request.cache == "no-cache",
         });
       } catch {
         dropPort(port);
@@ -288,115 +283,121 @@ export default function parentFetchWorker(): void {
     });
   }
 
-  const cacheLoader = (r: Response) =>
-    r.ok
-      ? cs
+  const cacheLoader = (response: Response) =>
+    response.ok
+      ? caches
           .open(LOADER_CACHE)
-          .then((c) => c.put(LOADER, r.clone()))
+          .then((cache) => cache.put(LOADER_PATH, response.clone()))
           .then(() => {
             loaderFresh = true;
           })
-          .catch(nop)
+          .catch(ignore)
       : Promise.resolve();
 
   async function fetchLoader(): Promise<Response> {
-    const hit = await cs.match(LOADER, { cacheName: LOADER_CACHE }).catch(() => null);
-    if (hit) {
-      if (!loaderFresh && navigator.onLine) void fetch(LOADER).then(cacheLoader).catch(nop);
-      return hit;
+    const cached = await caches.match(LOADER_PATH, { cacheName: LOADER_CACHE }).catch(() => null);
+    if (cached) {
+      if (!loaderFresh && navigator.onLine) void fetch(LOADER_PATH).then(cacheLoader).catch(ignore);
+      return cached;
     }
     try {
-      const r = await fetch(LOADER);
-      if (r.ok) {
-        void cacheLoader(r);
-        return r;
+      const response = await fetch(LOADER_PATH);
+      if (response.ok) {
+        void cacheLoader(response);
+        return response;
       }
     } catch {}
     return plain(503);
   }
 
-  async function handleSameOrigin(e: SwEvent, url: URL): Promise<Response> {
-    const req = e.request;
-    const nav = req.mode == "navigate";
-    const runtime = isErga(url.pathname);
+  async function handleSameOrigin(event: SwEvent, url: URL): Promise<Response> {
+    const request = event.request;
+    const isNavigate = request.mode == "navigate";
+    const isRuntime = isErgaAsset(url.pathname);
     const scope = scopeOf(url.pathname);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const port = await requestPort(e.clientId, scope, nav);
+      const port = await requestPort(event.clientId, scope, isNavigate);
       if (port == "forbidden") return plain(403, "Forbidden");
-      if (!port) return nav ? fetchLoader() : runtime ? fetch(req).catch(() => Res.error()) : plain(503);
-      if (nav) {
-        if (scope && fresh.get(scope) == port) fresh.delete(scope);
-        if (e.resultingClientId) ports.set(e.resultingClientId, port);
+      if (!port) return isNavigate ? fetchLoader() : isRuntime ? fetch(request).catch(() => Response.error()) : plain(503);
+      if (isNavigate) {
+        if (scope && freshPorts.get(scope) == port) freshPorts.delete(scope);
+        if (event.resultingClientId) ports.set(event.resultingClientId, port);
       }
       try {
-        const reply = await askPort(port, req, url);
-        if (reply.redirect) return Res.redirect(new URL(reply.redirect, req.url).href, 302);
+        const reply = await askPort(port, request, url);
+        if (reply.redirect) return Response.redirect(new URL(reply.redirect, request.url).href, 302);
         const headers = new Headers();
-        for (const [k, v] of reply.headers ?? []) {
+        for (const [name, value] of reply.headers ?? []) {
           try {
-            headers.append(k, v);
+            headers.append(name, value);
           } catch {}
         }
         const status = typeof reply.status == "number" ? reply.status : 502;
-        const noBody = req.method == "HEAD" || status == 204 || status == 304;
-        if (noBody && reply.stream) void reply.stream.cancel().catch(nop);
-        return new Res(noBody ? null : (reply.stream ?? reply.body ?? null), {
+        const noBody = request.method == "HEAD" || status == 204 || status == 304;
+        if (noBody && reply.stream) void reply.stream.cancel().catch(ignore);
+        return new Response(noBody ? null : (reply.stream ?? reply.body ?? null), {
           status,
           statusText: reply.statusText ?? "",
           headers,
         });
-      } catch (why) {
-        if (why != "dead" || attempt) break;
+      } catch (reason) {
+        if (reason != "dead" || attempt) break;
       }
     }
-    return nav ? fetchLoader() : plain(502, "Fetch failed.");
+    return isNavigate ? fetchLoader() : plain(502, "Fetch failed.");
   }
 
-  on("install", (e) => {
-    e.waitUntil(fetch(LOADER).then(cacheLoader).catch(nop));
+  sw.addEventListener("install", (event) => {
+    event.waitUntil(fetch(LOADER_PATH).then(cacheLoader).catch(ignore));
     void sw.skipWaiting();
   });
 
-  on("activate", (e) => e.waitUntil(cls.claim().then(() => askWindows())));
+  sw.addEventListener("activate", (event) => event.waitUntil(sw.clients.claim().then(() => askWindows())));
 
-  on("message", (e) => {
-    if (e.data?.type == PF + "port" && e.ports?.[0]) {
-      bindPort(e.ports[0], e.source);
-      e.ports[1]?.postMessage("ok");
+  sw.addEventListener("message", (event) => {
+    if (event.data?.type == `${MSG_PREFIX}port` && event.ports?.[0]) {
+      bindPort(event.ports[0], event.source);
+      event.ports[1]?.postMessage("ok");
       return;
     }
-    if (e.data?.type == PF + "clear") {
+    if (event.data?.type == `${MSG_PREFIX}clear`) {
       loaderFresh = false;
       askedAt.clear();
-      for (const p of new Set<MessagePort>([...ports.values(), ...scopes.keys()])) dropPort(p);
-      void cs.delete(LOADER_CACHE).catch(nop);
+      for (const port of new Set<MessagePort>([...ports.values(), ...scopes.keys()])) dropPort(port);
+      void caches.delete(LOADER_CACHE).catch(ignore);
     }
   });
 
-  on("fetch", (e) => {
-    const req = e.request;
-    if (req.cache == "only-if-cached" && req.mode != "same-origin") return;
-    const u = new URL(req.url);
-    if (!/^https?:$/.test(u.protocol)) return;
-    if (u.origin != location.origin) {
-      if (req.mode == "navigate") return;
+  sw.addEventListener("fetch", (event) => {
+    const request = event.request;
+    if (request.cache == "only-if-cached" && request.mode != "same-origin") return;
+    const url = new URL(request.url);
+    if (!/^https?:$/.test(url.protocol)) return;
+    if (url.origin != location.origin) {
+      if (request.mode == "navigate") return;
       // Refuse credentialed cross-origin CORS fetches outright; send all other cross-origin requests with credentials: omit,
       // unwrapping redirected non-opaque responses so Firefox SW FetchEvent does not hang on 302s.
-      e.respondWith(
-        req.mode == "cors" && req.credentials == "include"
-          ? Res.error()
-          : fetch(req, { credentials: "omit" }).then((r) =>
-              r.redirected && r.type != "opaque" ? new Res(r.body, { status: r.status, statusText: r.statusText, headers: r.headers }) : r
+      event.respondWith(
+        request.mode == "cors" && request.credentials == "include"
+          ? Response.error()
+          : fetch(request, { credentials: "omit" }).then((response) =>
+              response.redirected && response.type != "opaque"
+                ? new Response(response.body, {
+                    status: response.status,
+                    statusText: response.statusText,
+                    headers: response.headers,
+                  })
+                : response
             )
       );
       return;
     }
-    if (/^\/erga-(sw\.js|loader|clear)$/.test(u.pathname)) return;
-    if (req.headers.get("service-worker")?.trim().toLowerCase() == "script") return e.respondWith(plain(403, "Forbidden"));
-    if (req.mode == "navigate") {
-      if (req.destination == "document") return;
-      if (!portOf(e.clientId, scopeOf(u.pathname), true)) return e.respondWith(fetchLoader());
+    if (/^\/erga-(sw\.js|loader|clear)$/.test(url.pathname)) return;
+    if (request.headers.get("service-worker")?.trim().toLowerCase() == "script") return event.respondWith(plain(403, "Forbidden"));
+    if (request.mode == "navigate") {
+      if (request.destination == "document") return;
+      if (!portOf(event.clientId, scopeOf(url.pathname), true)) return event.respondWith(fetchLoader());
     }
-    e.respondWith(handleSameOrigin(e, u));
+    event.respondWith(handleSameOrigin(event, url));
   });
 }

@@ -164,12 +164,25 @@ export interface PagesFunctions {
 }
 
 const CF_RESPONSE_HELPERS =
-  `function f(c,t,k,b,x){var h={'content-type':{value:'text/'+t+';charset=utf-8'},'cache-control':{value:k},'x-content-type-options':{value:'nosniff'},vary:{value:${jsSingleQuote(PAGES_VARY)}}},o={statusCode:c,headers:h};if(x)for(var i in x)h[i]={value:x[i]};if(b)o.body={encoding:'text',data:b};return o}\n` +
-  `var F=f(403,'plain','no-store','Forbidden');\n`;
+  `function respond(statusCode, subtype, cacheControl, body, extraHeaders) {\n` +
+  `  var headers = {\n` +
+  `    'content-type': { value: 'text/' + subtype + ';charset=utf-8' },\n` +
+  `    'cache-control': { value: cacheControl },\n` +
+  `    'x-content-type-options': { value: 'nosniff' },\n` +
+  `    vary: { value: ${jsSingleQuote(PAGES_VARY)} }\n` +
+  `  };\n` +
+  `  var response = { statusCode: statusCode, headers: headers };\n` +
+  `  if (extraHeaders) {\n` +
+  `    for (var name in extraHeaders) headers[name] = { value: extraHeaders[name] };\n` +
+  `  }\n` +
+  `  if (body) response.body = { encoding: 'text', data: body };\n` +
+  `  return response;\n` +
+  `}\n` +
+  `var FORBIDDEN = respond(403, 'plain', 'no-store', 'Forbidden');\n`;
 
 /** Validates one CloudFront Function against CloudFront's 10 KB cap and `cloudfront-js-2.0` syntax, optionally appending ESM export. */
 export function finalizeFunction(part: string, source: string, module: boolean, onWarn?: (warning: string) => void): string {
-  const code = source + (module ? "export{handler};\n" : "");
+  const code = source + (module ? "export { handler };\n" : "");
   const size = new TextEncoder().encode(code).length;
   if (size > FUNCTION_MAX)
     throw new Error(`The gate's CloudFront Function "${part}" is ${size} bytes: CloudFront takes ${FUNCTION_MAX} at most.`);
@@ -200,26 +213,60 @@ export async function buildPagesFunctions(
   const hash = createHash("sha256").update(script).digest("base64");
   const csp = parentFetchLoaderCsp(hash, appOrigin);
   const html = parentFetchLoaderHtml(script);
-  const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker,c=caches;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await c.keys())await c.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},${jsonInScript(appOrigin)})})()</script>`;
-  // Written directly in cloudfront-js-2.0-safe ES5 so no origin is ever contacted and each function stays well under 10,240 B.
+  const clear =
+    `<!doctype html><script>(async () => {` +
+    ` const sw = navigator.serviceWorker;` +
+    ` try { sw.controller.postMessage({ type: "erga-pf-clear" }); } catch {}` +
+    ` try { for (const name of await caches.keys()) await caches.delete(name); } catch {}` +
+    ` try { for (const reg of await sw.getRegistrations()) await reg.unregister(); } catch {}` +
+    ` parent.postMessage({ type: "erga-cleared" }, ${jsonInScript(appOrigin)});` +
+    ` })();</script>`;
+  // Written directly in readable cloudfront-js-2.0-safe ES5 so no origin is ever contacted and each function stays well under 10,240 B.
   const pagesSource =
-    `var H=${jsSingleQuote(html)};\n` +
+    `var LOADER_HTML = ${jsSingleQuote(html)};\n` +
+    `var CLEAR_HTML = ${jsSingleQuote(clear)};\n` +
     CF_RESPONSE_HELPERS +
-    `function handler(e){\n` +
-    `  var r=e.request,u=r.uri,m=r.method,h=r.headers,w=h['service-worker'],n=h['sec-fetch-mode'],d=h['sec-fetch-dest'];\n` +
-    `  if(u=='/erga-sw.js')return F;\n` +
-    `  if(w&&/^script$/i.test(w.value.trim()))return F;\n` +
-    `  if(u=='/erga-clear'&&m=='GET')return f(200,'html','no-store',${jsSingleQuote(clear)},{'content-security-policy':${JSON.stringify(`frame-ancestors ${appOrigin}`)},'referrer-policy':'no-referrer'});\n` +
-    `  if(m=='GET'&&(u=='/erga-loader'||(n&&n.value=='navigate')||(d&&/^(iframe|frame|document)$/.test(d.value))))return f(200,'html','public,no-cache',H,{'content-security-policy':${JSON.stringify(csp)},'referrer-policy':'no-referrer'});\n` +
-    `  return F;\n` +
+    `function handler(event) {\n` +
+    `  var request = event.request;\n` +
+    `  var uri = request.uri;\n` +
+    `  var method = request.method;\n` +
+    `  var headers = request.headers;\n` +
+    `  var serviceWorker = headers['service-worker'];\n` +
+    `  var fetchMode = headers['sec-fetch-mode'];\n` +
+    `  var fetchDest = headers['sec-fetch-dest'];\n` +
+    `  if (uri == '/erga-sw.js') return FORBIDDEN;\n` +
+    `  if (serviceWorker && /^script$/i.test(serviceWorker.value.trim())) return FORBIDDEN;\n` +
+    `  if (uri == '/erga-clear' && method == 'GET') {\n` +
+    `    return respond(200, 'html', 'no-store', CLEAR_HTML, {\n` +
+    `      'content-security-policy': ${JSON.stringify(`frame-ancestors ${appOrigin}`)},\n` +
+    `      'referrer-policy': 'no-referrer'\n` +
+    `    });\n` +
+    `  }\n` +
+    `  var isNavigation =\n` +
+    `    uri == '/erga-loader' ||\n` +
+    `    (fetchMode && fetchMode.value == 'navigate') ||\n` +
+    `    (fetchDest && /^(iframe|frame|document)$/.test(fetchDest.value));\n` +
+    `  if (method == 'GET' && isNavigation) {\n` +
+    `    return respond(200, 'html', 'public,no-cache', LOADER_HTML, {\n` +
+    `      'content-security-policy': ${JSON.stringify(csp)},\n` +
+    `      'referrer-policy': 'no-referrer'\n` +
+    `    });\n` +
+    `  }\n` +
+    `  return FORBIDDEN;\n` +
     `}\n`;
   const swSource =
-    `var S=${jsSingleQuote(swScript)};\n` +
+    `var SERVICE_WORKER_JS = ${jsSingleQuote(swScript)};\n` +
     CF_RESPONSE_HELPERS +
-    `function handler(e){\n` +
-    `  var r=e.request,u=r.uri,m=r.method;\n` +
-    `  if(u=='/erga-sw.js'&&(m=='GET'||m=='HEAD'))return f(200,'javascript','no-cache',m=='HEAD'?'':S,{'service-worker-allowed':'/'});\n` +
-    `  return F;\n` +
+    `function handler(event) {\n` +
+    `  var request = event.request;\n` +
+    `  var uri = request.uri;\n` +
+    `  var method = request.method;\n` +
+    `  if (uri == '/erga-sw.js' && (method == 'GET' || method == 'HEAD')) {\n` +
+    `    return respond(200, 'javascript', 'no-cache', method == 'HEAD' ? '' : SERVICE_WORKER_JS, {\n` +
+    `      'service-worker-allowed': '/'\n` +
+    `    });\n` +
+    `  }\n` +
+    `  return FORBIDDEN;\n` +
     `}\n`;
   return {
     pages: finalizeFunction("pages", pagesSource, module, onWarn),

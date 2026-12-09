@@ -163,7 +163,7 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
             warns.length === 1 &&
             warns[0]!.includes("pages-sw") &&
             defaultWarned &&
-            finalizeFunction("pages", small, true).includes("export{handler};");
+            finalizeFunction("pages", small, true).includes("export { handler };");
           built = {
             allUnderLimit: pagesBytes <= FUNCTION_MAX && swBytes <= FUNCTION_MAX && originOk && warnOk && finalizeOk,
             allRefusedZero: refused(pages).length === 0 && refused(sw).length === 0,
