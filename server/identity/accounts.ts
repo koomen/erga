@@ -18,7 +18,8 @@
 //      of who may: the server's access rules are private.
 //
 // The emails a provider verified are kept to match a person an admin added
-// by an email (server/directory/people.ts), never to find an account: step 3's row is setup's own word for one
+// by an email (server/directory/people.ts), and give the account the shares that waited under one
+// (Directory.claimShares), never to find an account: step 3's row is setup's own word for one
 // account, not an address that an account happens to have.
 // (The routes /auth/username and /auth/dev are rows of server/app.ts's list.)
 
@@ -77,6 +78,7 @@ export async function resolve(dir: Directory, v: Vouched, o: { join: boolean; cr
     users.forget(known.login);
     const user = await users.signedIn(known.login, v.name, { create: o.create });
     if (!user) return { kind: "refused", login: known.login };
+    await dir.claimShares(user.login, v);
     return { kind: "in", login: user.login };
   }
   // The account that this person keeps across the server's move to another sign-in (step 2).
@@ -87,6 +89,7 @@ export async function resolve(dir: Directory, v: Vouched, o: { join: boolean; cr
     if (!user) return { kind: "refused", login: keeps.login };
     await identities.link(user.login, v);
     await dir.people.kept(user.login);
+    await dir.claimShares(user.login, v);
     dir.forgetAccess(user.login);
     users.forget(user.login);
     return { kind: "in", login: user.login, claimed: true };
@@ -186,7 +189,14 @@ const makeAccount = (platform: Platform, username: string, v: Vouched) =>
     try: async () => {
       const dir = platform.directory;
       const { may, person } = await dir.joining(v);
-      return dir.identities.createAccount(username, v, person ? { role: person.role, waited: person.id } : may ? {} : { role: "user" });
+      const login = await dir.identities.createAccount(
+        username,
+        v,
+        person ? { role: person.role, waited: person.id } : may ? {} : { role: "user" }
+      );
+      // A share that waited under an address this sign-in verified is theirs now (server/directory/sharee.ts).
+      await dir.claimShares(login, v);
+      return login;
     },
     catch: (e) => e,
   }).pipe(

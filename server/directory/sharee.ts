@@ -1,0 +1,54 @@
+// Whom a share goes to (Directory.share): what someone typed in the Share box, or an agent gave as share_document's
+// login. People type an email as often as a username:
+//
+//   a username   its account, when it may sign in (the access rules).
+//   an email     the account whose sign-in verified that address (the emails table); else, when the address may join
+//                at its first sign-in (open sign-in, a Workspace rule for its domain, an admin added it: people.ts),
+//                the address itself. Such a share waits under the address, and its account takes it at the first
+//                sign-in that verifies the address (Directory.claimShares).
+//
+// Anyone else doesn't have access to this server yet: the refusal says so.
+
+import { ANYONE } from "./model.ts";
+import type { Directory } from "./directory.ts";
+import { EMAIL, LOGIN } from "./people.ts";
+import { groupOf } from "./access.ts";
+import { NotAllowed } from "./users.ts";
+
+/** The login (or address) a share of `typed` goes to. `giving`: a role (stopping a share needs no check). A NotAllowed says why not. */
+export async function sharee(dir: Directory, typed: string, giving: boolean): Promise<string> {
+  const t = typed.trim().toLowerCase().replace(/^@/, "");
+  if (t == ANYONE) return t;
+  const email = EMAIL.test(t);
+  if (!email && !LOGIN.test(t))
+    throw new NotAllowed({ message: `"${t}" isn't a username or an email address (or "*" for anyone with the link).` });
+  const login = email ? await accountOf(dir, t) : t;
+  if (!giving) return login ?? t;
+  if (await everyone(dir)) return login ?? t;
+  const user = login ? await dir.users.get(login) : null;
+  if (user ? await dir.maySignIn(user) : email && (await joins(dir, t))) return login ?? t;
+  if (!user && !email)
+    throw new NotAllowed({
+      message: `There's no user ${t} on this server: a username comes at the first sign-in. Share it with their email address instead.`,
+    });
+  throw new NotAllowed({ message: `${t} doesn't have access to this Erga server yet. Ask an admin to add them, then share it again.` });
+}
+
+/** The account whose sign-in verified `email`; null: none. Two accounts with it: refused, naming both. */
+async function accountOf(dir: Directory, email: string): Promise<string | null> {
+  const logins = await dir.identities.loginsOf(email);
+  if (logins.length > 1)
+    throw new NotAllowed({ message: `More than one account here has ${email}: share it with one by username (${logins.join(", ")}).` });
+  return logins[0] ?? null;
+}
+
+/** Whether everyone may sign in: open sign-in or single sign-on, or local development while the rules are as a server starts. */
+async function everyone(dir: Directory): Promise<boolean> {
+  return (await dir.anyoneSignIn()) || (dir.local && (await dir.defaultRules()));
+}
+
+/** Whether someone with no account yet, by this address, may join at their first sign-in: an admin added them, or a Workspace rule for its domain. */
+async function joins(dir: Directory, email: string): Promise<boolean> {
+  if (await dir.people.waits(email)) return true;
+  return dir.rules.matches({ groups: [groupOf("workspace", email.slice(email.lastIndexOf("@") + 1))] });
+}

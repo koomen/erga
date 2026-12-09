@@ -113,6 +113,10 @@ export const makeToyDir = () => ({
   publicSharing: false,
   /** The re-check is on, and the providers' answers about people's groups are older than its hours. */
   oldGroups: false,
+  /** The addresses accounts' sign-ins verified: address → login ("": more than one account's). */
+  emails: new Map<string, string>(),
+  /** The addresses an admin added people by, who wait for their first sign-in. */
+  invited: new Set<string>(),
 });
 export type ToyDir = ReturnType<typeof makeToyDir>;
 export const toySharing = (d: ToyDir) => d.publicSharing;
@@ -163,11 +167,58 @@ export function toyDirRole(d: ToyDir, who: { login: string; onlyDoc?: string } |
   const any = toySharing(d) ? (pm.get("*") ?? null) : null;
   return own && any ? (ROLE_RANK[own] >= ROLE_RANK[any] ? own : any) : (own ?? any);
 }
-export function toyDirShare(d: ToyDir, who: { login: string; onlyDoc?: string }, id: string, target: string, role: Grant | null): boolean {
+/** Whether someone with no account yet may join by this address: open sign-in, an admin added it, or a Workspace rule for its domain. */
+export const toyMayJoin = (d: ToyDir, email: string) =>
+  d.anyoneSignIn || d.invited.has(email) || d.rules.has(`workspace:${email.slice(email.indexOf("@") + 1)}`);
+/**
+ * Dee signs in, where she may join: her account the first time, and then each time the shares that waited under her
+ * address, only while her provider verifies it (an unverified address, or a noreply one, claims nothing).
+ */
+export function toyJoin(d: ToyDir, login: string, email: string, groups: string[], verified: boolean): boolean {
+  if (!d.users.has(login)) {
+    if (!toyMayJoin(d, email)) return false;
+    d.users.set(login, { admin: false, access: false, groups });
+  }
+  if (!verified) {
+    if (d.emails.get(email) === login) d.emails.delete(email);
+    return true;
+  }
+  d.emails.set(email, login);
+  for (const pm of d.perms.values()) {
+    const waited = pm.get(email);
+    if (waited === undefined) continue;
+    pm.delete(email);
+    if (!pm.has(login)) pm.set(login, waited);
+  }
+  return true;
+}
+/** Why a share is refused: a typed name that is neither, an address two accounts have, a username nobody has, someone who can't sign in; or another refusal. */
+export type ShareWhy = "invalid" | "ambiguous" | "no-user" | "no-access" | "other";
+/** A share of a username or an email (its account's, or waiting under the address where it may join), or "*". */
+export function toyDirShare(
+  d: ToyDir,
+  who: { login: string; onlyDoc?: string },
+  id: string,
+  typed: string,
+  role: Grant | null
+): true | ShareWhy {
   const doc = d.docs.get(id);
-  if (!doc || toyDirRole(d, who, id) !== "owner" || target === doc.owner) return false;
-  if (target === "*" && role !== null && !toySharing(d)) return false;
-  if (target !== "*" && role !== null && !d.anyoneSignIn && !toyMaySignIn(d, target)) return false;
+  if (!doc || toyDirRole(d, who, id) !== "owner") return "other";
+  const t = typed.trim().toLowerCase();
+  let target = t;
+  if (t !== "*") {
+    const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t);
+    if (!email && !/^[a-z0-9][a-z0-9-]{0,38}$/.test(t)) return "invalid";
+    const login = email ? d.emails.get(t) : t;
+    if (login === "") return "ambiguous";
+    if (role !== null && !d.anyoneSignIn) {
+      const user = login !== undefined && d.users.has(login);
+      if (user ? !toyMaySignIn(d, login!) : !(email && toyMayJoin(d, t))) return !user && !email ? "no-user" : "no-access";
+    }
+    target = login ?? t;
+  }
+  if (target === doc.owner) return "other";
+  if (target === "*" && role !== null && !toySharing(d)) return "other";
   if (role === null) d.perms.get(id)!.delete(target);
   else d.perms.get(id)!.set(target, role);
   return true;

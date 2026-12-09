@@ -45,6 +45,28 @@ export async function newDoc(root: string, cookie?: string): Promise<{ at: strin
   return { at, address, id };
 }
 
+/**
+ * Someone's first sign-in, by the pretend Google with `email` verified, and the username step: their account `login`
+ * (local development lets everyone join). Their cookie.
+ */
+export async function firstSignIn(root: string, login: string, email: string): Promise<string> {
+  const get = getter(root);
+  const q = new URLSearchParams({ provider: "google", subject: login, handle: email, email, next: "/documents" });
+  const r = await get(`/auth/dev?${q}`);
+  expect(r.headers.get("location")).toBe("/auth/username");
+  const cookie = r.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
+  const made = await get("/auth/username", {
+    method: "POST",
+    headers: { Cookie: cookie, Origin: new URL(root).origin, "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ username: login }),
+  });
+  expect(made.headers.get("location")).toBe("/documents");
+  return cookie;
+}
+
 /** Shares a document as its owner `as` (none: DEV_LOGIN) with someone ("*": anyone with the link); "none" stops it. */
 export const share = (root: string, id: string, who: string, role: "editor" | "commenter" | "viewer" | "none", as?: string) =>
   runTool<{ permissions: { login: string; role: string }[] }>(root, "share_document", { document: id, login: who, role }, { user: as });

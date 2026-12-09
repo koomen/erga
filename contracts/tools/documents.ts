@@ -200,7 +200,7 @@ export const DOCUMENT_TOOL_SPECS = {
       document: DOCUMENT,
       login: Schema.optionalKey(
         str(
-          'A login, or "*" for anyone with the link (signed out, they view it): only while the server lets users share publicly (ls: access.publicSharing).'
+          'A username or an email address, or "*" for anyone with the link (signed out, they view it): only while the server lets users share publicly (ls: access.publicSharing). An email of nobody here yet who may sign in waits under the address until their first sign-in.'
         )
       ),
       role: Schema.optionalKey(Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({ description: "none stops sharing." })),

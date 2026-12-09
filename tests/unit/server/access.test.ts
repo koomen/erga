@@ -347,23 +347,33 @@ test("a share goes only to someone who may sign in, and the page says why not; o
   await dir.add({ id: "cccccccc", owner: "ada", title: "Brief", created: 1, expires: null });
   const shareTo = (login: string) => dir.share({ login: "ada" }, "cccccccc", login, "viewer");
   // Nobody lets them in: refused, saying so.
-  await expect(shareTo("nobody")).rejects.toThrow("isn't allowed to sign in");
+  await expect(shareTo("nobody@example.net")).rejects.toThrow("nobody@example.net doesn't have access to this Erga server yet");
+  await expect(shareTo("nobody")).rejects.toThrow("There's no user nobody on this server");
   // A user with explicit access: yes.
   await dir.identities.createAccount("cal", google("g-cal", "cal@example.com"), { role: "user" });
   await shareTo("cal");
+  // By the address their sign-in verified: the share is their account's.
+  expect((await shareTo("Cal@Example.com")).map((p) => p.login)).toEqual(["ada", "cal"]);
   // A user without one, whom no group lets in: no.
   await dir.identities.createAccount("bea", google("g-bea", "bea@example.com"));
-  await expect(shareTo("bea")).rejects.toThrow("isn't allowed to sign in");
+  await expect(shareTo("bea")).rejects.toThrow("bea doesn't have access");
   // An organization's rule: someone whose last sign-in recorded it, yes; someone else, no.
   await dir.rules.add(ADMIN, { kind: "github_org", value: "acme" });
   await dir.identities.createAccount("dan", github(10, "dan", ["acme"]));
   await shareTo("dan");
   await dir.identities.createAccount("eli", github(11, "eli", ["other"]));
-  await expect(shareTo("eli")).rejects.toThrow("isn't allowed to sign in");
-  // Never signed in: no username yet, so they sign in once first.
-  await expect(shareTo("fox")).rejects.toThrow("There's no user fox on this server yet");
+  await expect(shareTo("eli")).rejects.toThrow("eli doesn't have access");
+  // Never signed in: no username yet, so by their address, if it may join: a Workspace rule for its domain.
+  await expect(shareTo("fox")).rejects.toThrow("Share it with their email address instead");
+  await expect(shareTo("gil@example.org")).rejects.toThrow("doesn't have access");
   await dir.rules.add(ADMIN, { kind: "workspace", value: "example.org" });
-  await expect(shareTo("gil")).rejects.toThrow("sign in once first");
+  await shareTo("gil@example.org");
+  // Their first sign-in with that address verified takes it.
+  const gil = google("g-gil", "gil@example.org", "example.org");
+  await dir.identities.createAccount("gil", gil);
+  await dir.claimShares("gil", gil);
+  expect((await dir.permissions("cccccccc")).map((p) => p.login)).toEqual(["ada", "cal", "dan", "gil"]);
+  expect(await dir.access({ login: "gil" }, (await dir.get("cccccccc"))!)).toBe("viewer");
   // Anyone may sign in: anyone may get a share.
   await dir.setAnyoneSignIn(ADMIN, true);
   await shareTo("fox");
@@ -373,6 +383,29 @@ test("a share goes only to someone who may sign in, and the page says why not; o
   // Stopping a share is always allowed; so is an admin.
   await dir.share({ login: "ada" }, "cccccccc", "fox", null);
   await shareTo("koomen");
+});
+
+test("a share that waits under an address goes only to a sign-in that verified it: never an unverified or noreply one", async () => {
+  const dir = fresh();
+  await dir.users.add(ADMIN, "ada");
+  await dir.add({ id: "dddddddd", owner: "ada", title: "Brief", created: 1, expires: null });
+  await dir.setAnyoneSignIn(ADMIN, true);
+  for (const to of ["ivy@example.com", "ivy@users.noreply.github.com"]) await dir.share({ login: "ada" }, "dddddddd", to, "viewer");
+  const waiting = ["ada", "ivy@example.com", "ivy@users.noreply.github.com"];
+  const ivy = (emails: { email: string; verified: boolean }[]): Vouched => ({ ...google("g-ivy", "ivy@example.com"), emails });
+  // Her address unverified, and a noreply one (verified, as GitHub gives it): nothing moves.
+  const unverified = ivy([
+    { email: "ivy@example.com", verified: false },
+    { email: "ivy@users.noreply.github.com", verified: true },
+  ]);
+  await dir.identities.createAccount("ivy", unverified);
+  await dir.claimShares("ivy", unverified);
+  expect((await dir.permissions("dddddddd")).map((p) => p.login)).toEqual(waiting);
+  expect(await dir.access({ login: "ivy" }, (await dir.get("dddddddd"))!)).toBe(null);
+  // Verified at her next sign-in: that address's share is hers; the noreply one still waits.
+  await dir.claimShares("ivy", ivy([{ email: "ivy@example.com", verified: true }]));
+  expect((await dir.permissions("dddddddd")).map((p) => p.login)).toEqual(["ada", "ivy", "ivy@users.noreply.github.com"]);
+  expect(await dir.access({ login: "ivy" }, (await dir.get("dddddddd"))!)).toBe("viewer");
 });
 
 test("migration 0004_drop_server_roles converts read/write users, waiting people, group rules, and anyone_access cleanly", async () => {

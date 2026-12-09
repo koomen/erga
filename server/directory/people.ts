@@ -50,8 +50,9 @@ export interface Person {
  */
 export type AccountLookup = (provider: SignInProvider, login: string) => Promise<{ subject: string; handle: string } | null>;
 
-const LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** A login, and an email address, as a person is added by (and a share is typed: sharee.ts). */
+export const LOGIN = /^[a-z0-9](?:[a-z0-9-]{0,38})$/;
+export const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 interface Row {
   id: number;
@@ -121,6 +122,11 @@ export class People {
   /** Whether anyone waits (the share check: then someone not yet signed in may come). */
   async any(): Promise<boolean> {
     return (await this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM people WHERE login IS NULL"))[0]?.n > 0;
+  }
+
+  /** Whether someone waits as this address, by any provider (a share with them waits too: sharee.ts). */
+  async waits(email: string): Promise<boolean> {
+    return (await this.sql.all("SELECT 1 FROM people WHERE handle = ?1 AND login IS NULL", email)).length > 0;
   }
 
   /**

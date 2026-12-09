@@ -11,7 +11,7 @@ import { agentClosed, expect, journey, servers, test, until, type Page } from ".
 import { joinRoom } from "../helpers/room";
 import { deployHome } from "../helpers/server";
 import { runTool } from "../helpers/tools";
-import { editorUp, getter, newDoc, sent, share, signedOut, signIn, soon, unique } from "./access";
+import { editorUp, firstSignIn, getter, newDoc, sent, share, signedOut, signIn, soon, unique } from "./access";
 import { clickOn } from "../helpers/press";
 import { markOf } from "../helpers/save-mark";
 
@@ -334,6 +334,34 @@ journey("an owner shares a document with a reader", () => {
     await soon(listed).toEqual([owner, ada, cy]);
     await share(root, doc.id, cy, "none", owner);
     await soon(listed).toEqual([owner, ada]);
+  });
+
+  test("the Share card takes an email: one of nobody here yet waits for their first sign-in, then is theirs; then it is their account's", async () => {
+    const nia = unique("nia"),
+      email = `${nia}@example.com`;
+    const listed = () =>
+      page.evaluate(() => [...document.querySelectorAll("#sharing-list li .who")].map((w) => w.firstChild!.textContent!.trim()));
+    const status = () => page.textContent("#sharing-status");
+    const add = async (who: string) => {
+      await page.focus("#sharing-add input[name=who]");
+      await page.keyboard.type(who);
+      await page.keyboard.press("Enter");
+    };
+    // (Was: '"nia@example.com" isn't a login'.) The row is the address, waiting, from the server's answer on: no row before it.
+    await add(email.toUpperCase());
+    await soon(listed).toEqual([owner, ada, email]);
+    expect(await status()).toBe(`${email} hasn't signed in yet: they'll see it when they first sign in.`);
+    expect(await page.textContent("#sharing-list li:last-child .who small")).toBe("waiting");
+    expect((await share(root, doc.id, email, "viewer", owner)).result?.permissions.map((p) => p.login)).toEqual([owner, ada, email]);
+    // Her first sign-in, that address verified: the share is hers, and the open card says so.
+    await firstSignIn(root, nia, email);
+    expect((await as(nia, doc.address)).status).toBe(200);
+    await soon(listed).toEqual([owner, ada, nia]);
+    // Now her address is her account's: a share by it changes her row.
+    await add(email);
+    await soon(shared).toBe(`${owner}:owner,${ada}:viewer,${nia}:editor`);
+    expect(await status()).toBe("");
+    await share(root, doc.id, nia, "none", owner);
     await page.keyboard.press("Escape");
   });
 

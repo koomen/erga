@@ -234,6 +234,13 @@ export class Identities {
     await this.sql.batch(this.emailStatements(login, v, Date.now()));
   }
 
+  /** The accounts whose sign-ins verified an address. */
+  async loginsOf(email: string): Promise<string[]> {
+    return (await this.sql.all<{ login: string }>("SELECT DISTINCT login FROM emails WHERE email = ?1 ORDER BY login", email)).map(
+      (r) => r.login
+    );
+  }
+
   /** An account's verified addresses, from all its identities. */
   async emailsOf(login: string): Promise<string[]> {
     return (

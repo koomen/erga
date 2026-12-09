@@ -331,11 +331,13 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         throw new OperationError({ message: unavailable(asked, server!.keyed), status: 409 });
       if (login) {
         await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant));
+        // (An email's share is its account's, if it has one.)
+        const typed = login.toLowerCase();
         await forgetDecisions(doc.id, caller.platform, {
           origin: caller.origin,
           address: addressOf(doc),
           who: caller.who,
-          logins: login == "*" ? [] : [login],
+          logins: login == "*" ? [] : [typed, ...(typed.includes("@") ? await dir.identities.loginsOf(typed) : [])],
         });
       }
       if (llm) {

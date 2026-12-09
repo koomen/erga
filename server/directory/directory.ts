@@ -51,7 +51,8 @@ import { Feedback } from "./feedback.ts";
 import { Activity } from "./activity.ts";
 import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
-import { Identities, type SignInProvider, type Vouched } from "./identities.ts";
+import { Identities, type SignInProvider, type Vouched, vouchedEmails } from "./identities.ts";
+import { sharee } from "./sharee.ts";
 import { Recheck, type Renewal } from "./recheck.ts";
 import { providerName, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
@@ -144,7 +145,7 @@ export class Directory {
   private readonly news: ((news: News[]) => Promise<void>) | null;
 
   /** Local development, where everyone may sign in while the access rules let in accounts one by one (accounts.ts, mayJoin). */
-  private readonly local: boolean;
+  readonly local: boolean;
   /** Single sign-on: the organization's sign-in decides who is in, so anyone admitted signs in as a user. */
   private readonly sso: boolean;
 
@@ -748,21 +749,15 @@ export class Directory {
     return { user: await this.users.setRole(by, login, role) };
   }
 
-  /**
-   * Why `login` can't be given a share, or null if they can: they may sign in. That is: open sign-in (or SSO) lets
-   * every account in; or they're a user whose own access or groups (as at their last sign-in) let them in. A username
-   * comes at the first sign-in, so someone who never signed in has none to share with yet: they sign in once first.
-   */
-  async whyNoShare(login: string): Promise<string | null> {
-    login = login.toLowerCase();
-    if (await this.anyoneSignIn()) return null;
-    // Local development: everyone may sign in, unless an admin added a group's rule there.
-    if (this.local && (await this.defaultRules())) return null;
-    const user = await this.users.get(login);
-    if (user && (await this.maySignIn(user))) return null;
-    if (!user && ((await this.rules.all()).length || (await this.people.any())))
-      return `There's no user ${login} on this server yet: a username comes at the first sign-in. If they may sign in, they sign in once first; then share it with them.`;
-    return `${login} isn't allowed to sign in to this server, so they couldn't open it. An admin can add them on the Access page (/admin/access).`;
+  /** Why a share with `typed` (a username or an email) would be refused (sharee.ts), or null: it wouldn't. */
+  async whyNoShare(typed: string): Promise<string | null> {
+    return sharee(this, typed, true).then(
+      () => null,
+      (e) => {
+        if (e instanceof NotAllowed) return e.message;
+        throw e;
+      }
+    );
   }
 
   /** Whether the rules are as a server starts: no group's rule, and open sign-in is off. */
@@ -820,28 +815,22 @@ export class Directory {
   }
 
   /**
-   * Gives someone ("*": anyone who has the link; signed out, they view it only) a role on a
-   * document, or takes theirs away (null), as `who`, whom `may` must allow
+   * Gives someone (by username or email: sharee.ts; "*": anyone who has the link; signed out, they view it only) a
+   * role on a document, or takes theirs away (null), as `who`, whom `may` must allow
    * to share it. The owner's own permission can't be changed. A share with
    * anyone is refused while users may not share so (sharing); one made before
    * stays, and counts for nothing until they may again. Returns everyone's
    * permissions now.
    */
-  async share(who: Who, id: string, login: string, role: Grant | null): Promise<Permission[]> {
+  async share(who: Who, id: string, typed: string, role: Grant | null): Promise<Permission[]> {
     const doc = await this.get(id);
     if (!doc) throw new NotFound({ message: "There's no such document." });
     if (!(await this.may(who, "share", doc))) throw new NotAllowed({ message: "Only its owner can share a document." });
-    login = login.trim().toLowerCase();
-    if (login != ANYONE && !/^[a-z0-9][a-z0-9-]{0,38}$/.test(login))
-      throw new NotAllowed({ message: `"${login}" isn't a login (or "*" for anyone with the link).` });
-    if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
     if (role != null && !GRANTS.includes(role)) throw new NotAllowed({ message: `"${role}" isn't a role: editor, commenter or viewer.` });
+    // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
+    const login = await sharee(this, typed, role != null);
+    if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
     if (login == ANYONE && role != null && !(await this.sharing())) throw new NotAllowed({ message: NO_LINK_SHARING });
-    // A person: only one who may sign in (the access rules). A share made before stays: sign-in checks them anyway.
-    if (login != ANYONE && role != null) {
-      const why = await this.whyNoShare(login);
-      if (why) throw new NotAllowed({ message: why });
-    }
     if (role == null) await this.sql.run("DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login);
     else
       await this.sql.run(
@@ -860,6 +849,26 @@ export class Directory {
     await this.tell(id, now);
     await this.docChanged(id, [login]);
     return now;
+  }
+
+  /**
+   * The shares that wait under an address (sharee.ts) go to the account that just signed in with it verified; one it
+   * has already stays. Their hosts and lists hear.
+   */
+  async claimShares(login: string, v: Vouched): Promise<void> {
+    const emails = vouchedEmails(v);
+    if (!emails.length) return;
+    const of = (from: number) => `login IN (${emails.map((_, i) => `?${i + from}`).join(", ")})`;
+    const ids = await this.sql.all<{ doc_id: string }>(`SELECT doc_id FROM permissions WHERE ${of(1)}`, ...emails);
+    if (!ids.length) return;
+    await this.sql.batch([
+      [`UPDATE OR IGNORE permissions SET login = ?1 WHERE ${of(2)}`, login.toLowerCase(), ...emails],
+      [`DELETE FROM permissions WHERE ${of(1)}`, ...emails],
+    ]);
+    for (const { doc_id } of ids) {
+      await this.tell(doc_id, await this.permissions(doc_id));
+      await this.docChanged(doc_id);
+    }
   }
 
   /** Who has a permission of their own on a document: whose lists show it ("*" has no list). */

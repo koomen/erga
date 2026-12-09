@@ -88,7 +88,10 @@ export function shareList(o: ShareList) {
       }
       const name = el("span", { className: "who", textContent: p.login });
       if (p.login == o.me()) name.append(el("small", { textContent: "you" }));
-      if (pending.has(p.login))
+      // A share by email waits for that address's first sign-in (server/directory/sharee.ts).
+      if (p.login.includes("@"))
+        name.append(el("small", { textContent: "waiting", title: "Hasn't signed in yet: they'll see it when they first sign in" }));
+      else if (pending.has(p.login))
         name.append(
           el("small", { className: "pending", textContent: "can't sign in yet", title: "Not a user of this server: an admin can add them" })
         );
@@ -108,11 +111,15 @@ export function shareList(o: ShareList) {
     o.anyone.value = all;
     o.link(!!publicSharing);
   }
-  /** A change of the sharing: the list shows it at once; if the server refuses, the list is as before, and says why. */
+  /**
+   * A change of the sharing: the list shows it at once; if the server refuses, the list is as before, and says why. An
+   * email shows when the server answers whose it is: its account's username, or the address while it waits.
+   */
   async function change(login: string, role: string): Promise<boolean> {
     const doc = o.doc(),
-      before = last();
-    if (before) {
+      before = last(),
+      email = login.includes("@") ? login.toLowerCase() : null;
+    if (before && !email) {
       const perms = before.permissions ?? [];
       const others = perms.filter((p) => p.login != login);
       const at = perms.findIndex((p) => p.login == login);
@@ -127,7 +134,8 @@ export function shareList(o: ShareList) {
       if (doc == o.doc()) {
         kept = { doc, shared };
         draw(shared);
-        tell("");
+        const waits = email && role != "none" && shared.permissions?.some((p) => p.login == email);
+        tell(waits ? `${email} hasn't signed in yet: they'll see it when they first sign in.` : "");
       }
       return true;
     } catch (e) {

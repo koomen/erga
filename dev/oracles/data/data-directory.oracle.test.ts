@@ -10,188 +10,12 @@ import type { Param, Sql, Statement } from "../../../server/directory/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import "./directory-view-rules.ts";
-import {
-  makeToyDir,
-  toyDirAdd,
-  toyDirLocate,
-  toyDirRemove,
-  toyDirRename,
-  toyDirRole,
-  toyDirShare,
-  toyMaySignIn,
-  toySetRule,
-  toySharing,
-} from "./toy.ts";
+
+import { DirHistorySchema, DirHistory, whyOf, normalizeRuleVal, modelDirectory, dirReaches } from "./directory-history.ts";
 
 // ============================================================================
 // Oracle 3: Directory Slug Uniqueness, History, Sharing & Access Rules
 // ============================================================================
-
-const DOC_IDS = ["doc00001", "doc00002", "doc00003"] as const;
-const ACTORS = ["alice", "bob", "carol"] as const;
-const TITLES = ["Alpha", "Beta", "Admin", "New", "doc00001"] as const;
-const SLUGS = ["alpha", "beta", "custom", "admin", "new", "doc00001"] as const;
-
-const DirOpSchema = Schema.Union([
-  Schema.Struct({
-    t: Schema.Literal("add"),
-    id: Schema.Literals(DOC_IDS),
-    owner: Schema.Literals(["alice", "bob"]),
-    title: Schema.Literals(TITLES),
-  }),
-  Schema.Struct({
-    t: Schema.Literal("rename"),
-    id: Schema.Literals(DOC_IDS),
-    title: Schema.NullOr(Schema.Literals(TITLES)),
-    slug: Schema.Union([Schema.Literal("keep"), Schema.Literal("reset"), Schema.Literals(SLUGS)]),
-  }),
-  Schema.Struct({ t: Schema.Literal("remove"), id: Schema.Literals(DOC_IDS) }),
-  Schema.Struct({
-    t: Schema.Literal("locate"),
-    owner: Schema.Literals(["alice", "bob"]),
-    seg: Schema.Literals([...SLUGS, "alpha-2", "doc00002"]),
-  }),
-  Schema.Struct({ t: Schema.Literal("setAnyoneSignIn"), on: Schema.Boolean }),
-  Schema.Struct({ t: Schema.Literal("setPublicSharing"), on: Schema.Boolean }),
-  Schema.Struct({
-    t: Schema.Literal("rule"),
-    op: Schema.Literals(["add", "remove"]),
-    kind: Schema.Literals(["workspace", "github_org"]),
-    value: Schema.Literals(["example.com", "acme"]),
-  }),
-  // The re-check of sign-ins (off, or every 8 hours), and how many hours ago Carol's provider last answered (0: no
-  // time is kept, which is as an old answer).
-  Schema.Struct({ t: Schema.Literal("checked"), hours: Schema.Literals([0, 8]), ago: Schema.Literals([0, 1, 8, 9]) }),
-  Schema.Struct({
-    t: Schema.Literal("share"),
-    caller: Schema.Literals(["alice", "bob"]),
-    id: Schema.Literals(DOC_IDS),
-    target: Schema.Literals(["alice", "bob", "carol", "*"]),
-    role: Schema.NullOr(Schema.Literals(["editor", "commenter", "viewer"])),
-  }),
-  Schema.Struct({
-    t: Schema.Literal("check"),
-    who: Schema.NullOr(Schema.Literals(ACTORS)),
-    onlyDoc: Schema.NullOr(Schema.Literals(DOC_IDS)),
-    id: Schema.Literals(DOC_IDS),
-  }),
-]);
-
-const DirHistorySchema = Schema.Struct({
-  ops: Schema.Array(DirOpSchema).check(Schema.isMaxLength(14)),
-});
-type DirHistory = typeof DirHistorySchema.Type;
-
-function normalizeRuleVal(kind: "workspace" | "github_org", _val: "example.com" | "acme"): string {
-  return kind === "workspace" ? "example.com" : "acme";
-}
-
-function modelDirectory(plan: DirHistory): { steps: unknown[] } {
-  const d = makeToyDir();
-  d.users.set("admin", { admin: true, access: true, groups: [] });
-  d.users.set("alice", { admin: false, access: true, groups: [] });
-  d.users.set("bob", { admin: false, access: true, groups: [] });
-  d.users.set("carol", { admin: false, access: false, groups: ["workspace:example.com", "github_org:acme"] });
-
-  const steps: unknown[] = [];
-  for (const op of plan.ops) {
-    if (op.t === "add") {
-      const r = toyDirAdd(d, op.id, op.owner, op.title);
-      steps.push({ added: r.added, slug: r.doc.slug, title: r.doc.title });
-    } else if (op.t === "rename") {
-      const slugArg = op.slug === "keep" ? undefined : op.slug === "reset" ? null : op.slug;
-      const r = toyDirRename(d, op.id, op.title ?? undefined, slugArg);
-      steps.push(r ? { ok: true, slug: r.slug, title: r.title } : { ok: false });
-    } else if (op.t === "remove") {
-      toyDirRemove(d, op.id);
-      steps.push({ present: d.docs.has(op.id) });
-    } else if (op.t === "locate") {
-      steps.push({ found: toyDirLocate(d, op.owner, op.seg) });
-    } else if (op.t === "setAnyoneSignIn") {
-      d.anyoneSignIn = op.on;
-      steps.push({ anyoneSignIn: d.anyoneSignIn, sharing: toySharing(d), carolMay: toyMaySignIn(d, "carol") });
-    } else if (op.t === "setPublicSharing") {
-      d.publicSharing = op.on;
-      steps.push({ ok: true, sharing: toySharing(d) });
-    } else if (op.t === "rule") {
-      const val = normalizeRuleVal(op.kind, op.value);
-      const key = `${op.kind}:${val}`;
-      if (op.op === "add") {
-        toySetRule(d, op.kind, val, true);
-        steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
-      } else if (!d.rules.has(key)) {
-        steps.push({ ok: false, carolMay: toyMaySignIn(d, "carol") });
-      } else {
-        toySetRule(d, op.kind, val, false);
-        steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
-      }
-    } else if (op.t === "checked") {
-      d.oldGroups = op.hours > 0 && (!op.ago || op.ago >= op.hours);
-      steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
-    } else if (op.t === "share") {
-      const ok = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role);
-      steps.push({ ok, isPublic: toySharing(d) && (d.perms.get(op.id)?.has("*") ?? false) });
-    } else if (op.t === "check") {
-      const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
-      steps.push({
-        role: toyDirRole(d, who, op.id),
-        carolMay: toyMaySignIn(d, "carol"),
-      });
-    }
-  }
-  return { steps };
-}
-
-function dirReaches(plan: DirHistory): Set<string> {
-  const r = new Set<string>();
-  const d = makeToyDir();
-  d.users.set("admin", { admin: true, access: true, groups: [] });
-  d.users.set("alice", { admin: false, access: true, groups: [] });
-  d.users.set("bob", { admin: false, access: true, groups: [] });
-  d.users.set("carol", { admin: false, access: false, groups: ["workspace:example.com", "github_org:acme"] });
-
-  for (const op of plan.ops) {
-    if (op.t === "add") {
-      const res = toyDirAdd(d, op.id, op.owner, op.title);
-      if (res.added && res.doc.slug.endsWith("-2")) r.add("slug-collision");
-    } else if (op.t === "rename") {
-      const slugArg = op.slug === "keep" ? undefined : op.slug === "reset" ? null : op.slug;
-      const res = toyDirRename(d, op.id, op.title ?? undefined, slugArg);
-      if (!res && (op.slug === "admin" || op.slug === "new")) r.add("reserved-rejected");
-    } else if (op.t === "remove") {
-      toyDirRemove(d, op.id);
-    } else if (op.t === "locate") {
-      const found = toyDirLocate(d, op.owner, op.seg);
-      if (found?.via === "history") r.add("slug-history-redirect");
-    } else if (op.t === "setAnyoneSignIn") {
-      d.anyoneSignIn = op.on;
-    } else if (op.t === "setPublicSharing") {
-      const wasSharing = toySharing(d);
-      d.publicSharing = op.on;
-      if (wasSharing && !toySharing(d)) r.add("public-link-gated");
-    } else if (op.t === "rule") {
-      const val = normalizeRuleVal(op.kind, op.value);
-      const key = `${op.kind}:${val}`;
-      const before = toyMaySignIn(d, "carol");
-      if (op.op === "add") toySetRule(d, op.kind, val, true);
-      else if (op.op === "remove" && d.rules.has(key)) toySetRule(d, op.kind, val, false);
-      if (!before && toyMaySignIn(d, "carol")) r.add("group-rule-admission");
-      if (op.op === "remove") r.add("rule-crud-validation");
-    } else if (op.t === "checked") {
-      const before = toyMaySignIn(d, "carol");
-      d.oldGroups = op.hours > 0 && (!op.ago || op.ago >= op.hours);
-      if (before && !toyMaySignIn(d, "carol")) r.add("old-groups-admit-nobody");
-    } else if (op.t === "share") {
-      toyDirShare(d, { login: op.caller }, op.id, op.target, op.role);
-    } else if (op.t === "check") {
-      const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
-      const role = toyDirRole(d, who, op.id);
-      if (op.who === "bob" && role === "owner" && d.perms.get(op.id)?.get("bob") === "owner") r.add("user-keeps-doc-role");
-      if (op.who && op.onlyDoc && op.onlyDoc !== op.id && role === null && d.docs.has(op.id)) r.add("only-doc-isolated");
-    }
-  }
-  return r;
-}
 
 defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
   id: "data.directory-access",
@@ -199,7 +23,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
   law: {
     id: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
     statement:
-      "Directory slug allocation/history, sharing permissions, AccessRules group admission (with the re-check of sign-ins on, only by groups that a provider said within its hours), independent open sign-in and public-sharing gating, uncapped user document roles, and onlyDoc isolation match the persistence specification.",
+      "Directory slug allocation/history, sharing permissions (by username, or by an email: its account's, or waiting under the address for the first sign-in that verifies it, only where it may join), AccessRules group admission (with the re-check of sign-ins on, only by groups that a provider said within its hours), independent open sign-in and public-sharing gating, uncapped user document roles, and onlyDoc isolation match the persistence specification.",
     authority: "server/directory/access.ts & server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(DirHistorySchema),
@@ -249,6 +73,54 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         }),
       },
       {
+        // A person typed an email in the Share box: an account's goes to it; one of nobody here yet waits, where the
+        // address may join, until its first sign-in; one whom nothing lets in is refused.
+        name: "shares-by-email",
+        enters: ["email-to-account", "email-waits", "email-claimed", "unverified-claims-nothing", "group-rule-admission"],
+        build: () => ({
+          ops: [
+            { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
+            { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "editor" },
+            { t: "rule", op: "add", kind: "workspace", value: "example.com" },
+            { t: "share", caller: "alice", id: "doc00001", target: "carol@example.com", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "editor" },
+            { t: "share", caller: "alice", id: "doc00001", target: "eve@example.net", role: "viewer" },
+            { t: "check", who: "dee", onlyDoc: null, id: "doc00001" },
+            { t: "join", verified: false },
+            { t: "check", who: "dee", onlyDoc: null, id: "doc00001" },
+            { t: "join", verified: true },
+            { t: "check", who: "dee", onlyDoc: null, id: "doc00001" },
+            { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
+            { t: "share", caller: "alice", id: "doc00001", target: "carol@example.com", role: null },
+          ],
+        }),
+      },
+      {
+        // What else a typed name can be: neither a username nor an email, two accounts' address, nobody's username, an
+        // address an admin added; a waiting share taken away; and open sign-in, which lets every address in.
+        name: "shares-by-email-edges",
+        enters: ["email-ambiguous", "email-invited", "email-waits"],
+        build: () => ({
+          ops: [
+            { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
+            { t: "share", caller: "alice", id: "doc00001", target: "-bad", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "pat@example.com", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "fox", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "fay@example.org", role: "viewer" },
+            { t: "invite" },
+            { t: "share", caller: "alice", id: "doc00001", target: "fay@example.org", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "fay@example.org", role: null },
+            { t: "share", caller: "alice", id: "doc00001", target: "eve@example.net", role: null },
+            { t: "setAnyoneSignIn", on: true },
+            { t: "share", caller: "alice", id: "doc00001", target: "carol@example.com", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "eve@example.net", role: "commenter" },
+            { t: "share", caller: "alice", id: "doc00001", target: "fox", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "-bad", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "pat@example.com", role: null },
+          ],
+        }),
+      },
+      {
         name: "old-groups-admit-nobody-with-the-re-check-on",
         enters: ["group-rule-admission", "old-groups-admit-nobody"],
         build: () => ({
@@ -277,6 +149,12 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "only-doc-isolated",
     "old-groups-admit-nobody",
     "rule-crud-validation",
+    "email-to-account",
+    "email-waits",
+    "email-claimed",
+    "unverified-claims-nothing",
+    "email-ambiguous",
+    "email-invited",
   ],
   reached: (plan) => dirReaches(plan),
   model: (plan) => modelDirectory(plan),
@@ -295,9 +173,19 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           subject: "sub-carol",
           handle: "carol@example.com",
           name: "Carol",
-          emails: [],
+          emails: [{ email: "carol@example.com", verified: true }],
           groups: [groupOf("workspace", "example.com"), groupOf("github_org", "acme")],
         });
+        // Two accounts, each a user, whose sign-ins verified the same address.
+        for (const [login, provider] of [
+          ["pat1", "google"],
+          ["pat2", "github"],
+        ])
+          await dir.identities.createAccount(
+            login,
+            { provider, subject: `sub-${login}`, handle: login, name: null, emails: [{ email: "pat@example.com", verified: true }] },
+            { role: "user" }
+          );
 
         let ts = 1_000;
         for (let i = 0; i < plan.ops.length; i++) {
@@ -366,13 +254,41 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             const carol = (await dir.users.get("carol"))!;
             observe(`step:${i}`, { ok: true, carolMay: await dir.maySignIn(carol) });
           } else if (op.t === "share") {
-            let ok = true;
+            let why: string | null = null;
             try {
               await dir.share({ login: op.caller }, op.id, op.target, op.role);
-            } catch {
-              ok = false;
+            } catch (e) {
+              why = whyOf(e instanceof Error ? e.message : String(e));
             }
-            observe(`step:${i}`, { ok, isPublic: await dir.isPublic(op.id) });
+            const logins = (await dir.permissions(op.id)).map((p) => p.login).sort();
+            observe(`step:${i}`, { ok: why === null, why, isPublic: await dir.isPublic(op.id), with: logins });
+          } else if (op.t === "invite") {
+            await dir.people.add(admin, { provider: "google", handle: "fay@example.org", subject: null }, "user");
+            observe(`step:${i}`, { ok: true });
+          } else if (op.t === "join") {
+            // As a sign-in makes an account (server/identity/accounts.ts): where she may join, then the shares she waited for.
+            const v = {
+              provider: "google",
+              subject: "sub-dee",
+              handle: "dee@example.com",
+              name: "Dee",
+              emails: op.verified
+                ? [{ email: "dee@example.com", verified: true }]
+                : [
+                    { email: "dee@example.com", verified: false },
+                    { email: "dee@users.noreply.github.com", verified: true },
+                  ],
+              groups: [groupOf("workspace", "example.com")],
+            };
+            // Her account the first time; then a sign-in again, as accounts.ts's resolve does. Each claims what waited.
+            let joined = !!(await dir.users.get("dee"));
+            if (joined) await dir.identities.refreshEmails("dee", v);
+            else if (await dir.mayJoin(v)) {
+              await dir.identities.createAccount("dee", v);
+              joined = true;
+            }
+            if (joined) await dir.claimShares("dee", v);
+            observe(`step:${i}`, { joined });
           } else if (op.t === "check") {
             const doc = await dir.get(op.id);
             const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
