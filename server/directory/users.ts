@@ -151,6 +151,7 @@ export class Users {
     if (!opts?.fresh && known && Date.now() - known.at < REMEMBER_MS) return known.user;
     const [row] = await this.sql.all<UserRow>("SELECT * FROM users WHERE login = ?1", login);
     const user = row ? this.fromRow(row) : this.isBootstrapAdmin(login) ? this.bootstrapUser(login) : null;
+    this.accessChanged(login);
     if (this.known.size > 10_000) this.known.clear();
     this.known.set(login, { user, at: Date.now() });
     return user;

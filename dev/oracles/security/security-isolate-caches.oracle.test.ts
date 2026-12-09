@@ -45,7 +45,7 @@ const OpSchema = Schema.Union([
     t: Schema.Literal("share"),
     iso: Schema.Literals(["A", "B"]),
     who: Schema.Literals(["alice", "*"]),
-    role: Schema.NullOr(Schema.Literals(["editor", "viewer"])),
+    role: Schema.NullOr(Schema.Literals(["editor", "commenter", "viewer"])),
   }),
   Schema.Struct({ t: Schema.Literal("revokeGrant"), iso: Schema.Literals(["A", "B"]) }),
   Schema.Struct({ t: Schema.Literal("reqCookie"), iso: Schema.Literals(["A", "B"]) }),
@@ -69,7 +69,7 @@ const OpSchema = Schema.Union([
 
 const CacheHistorySchema = Schema.Struct({
   initRole: Schema.Literals(["admin", "write", "read"]),
-  initDocRole: Schema.NullOr(Schema.Literals(["editor", "viewer"])),
+  initDocRole: Schema.NullOr(Schema.Literals(["editor", "commenter", "viewer"])),
   initPublic: Schema.Boolean,
   bearerAdminScope: Schema.Boolean,
   ops: Schema.Array(OpSchema).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
@@ -89,8 +89,8 @@ interface TruthState {
   access: "write" | "read" | null;
   ended: number;
   cookieIssuedAt: number;
-  aliceDocRole: "editor" | "viewer" | null;
-  anyoneDocRole: "editor" | "viewer" | null;
+  aliceDocRole: "editor" | "commenter" | "viewer" | null;
+  anyoneDocRole: "editor" | "commenter" | "viewer" | null;
   grantActive: boolean;
   /** Per-isolate snapshot of Users.known for alice (only relevant for the documented <10s bearer-grant window). */
   bearerCache: Record<Iso, { allowed: boolean; admin: boolean; mayWrite: boolean; ended: number; at: number } | null>;
@@ -106,15 +106,14 @@ function truthMayWrite(s: TruthState): boolean {
   return s.exists && (s.role == "admin" || s.access == "write");
 }
 
-function truthEffectiveDocRole(s: TruthState, mayWrite: boolean): "editor" | "viewer" | null {
-  const best =
-    s.aliceDocRole == "editor" || s.anyoneDocRole == "editor"
-      ? "editor"
-      : s.aliceDocRole == "viewer" || s.anyoneDocRole == "viewer"
-        ? "viewer"
-        : null;
+const DOC_ROLE_RANK = { viewer: 1, commenter: 2, editor: 3 } as const;
+
+function truthEffectiveDocRole(s: TruthState, mayWrite: boolean): "editor" | "commenter" | "viewer" | null {
+  const own = s.aliceDocRole;
+  const any = s.anyoneDocRole;
+  const best = own && any ? (DOC_ROLE_RANK[own] >= DOC_ROLE_RANK[any] ? own : any) : (own ?? any);
   if (!best) return null;
-  return best == "editor" && !mayWrite ? "viewer" : best;
+  return (best == "editor" || best == "commenter") && !mayWrite ? "viewer" : best;
 }
 
 function makeCallerHeader(caller: Proven): string {
@@ -248,6 +247,12 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       };
     };
 
+    const warmIsoBearerCache = (iso: Iso) => {
+      const cur = truth.bearerCache[iso];
+      if (cur != null && now - cur.at < REMEMBER_MS) return;
+      refreshIsoBearerCache(iso);
+    };
+
     const steps: StepCheck[] = [];
 
     for (let idx = 0; idx < plan.ops.length; idx++) {
@@ -266,7 +271,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         await dirs[op.iso].users.add(ROOT, "alice", { access: null });
         truth.role = "user";
         truth.access = null;
-        truth.bearerCache[op.iso] = null;
+        refreshIsoBearerCache(op.iso);
         truth.dirKnownAt[op.iso] = null;
         observe("reach", "role-cleared");
       } else if (op.t == "setRole") {
@@ -327,6 +332,8 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         } catch {
           // Sharing with a user who may not sign in is refused by whyNoShare; leave truth unchanged.
         }
+        // Directory.share calls whyNoShare -> users.get(login) when sharing with a named user, warming Users.known if cold/expired.
+        if (op.who == "alice" && op.role != null) warmIsoBearerCache(op.iso);
         if (shared) {
           await docPerms.setPermissions(await dirs[op.iso].permissions(DOC_ID), now);
           if (op.who == "alice") {
@@ -503,7 +510,8 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         const wantSession = truth.cookieIssuedAt > truth.ended && truthAllowed(truth);
         const effRole = wantSession ? truthEffectiveDocRole(truth, truthMayWrite(truth)) : null;
         const wantStatus = !wantSession ? 401 : effRole ? 200 : 403;
-        const wantAccess = effRole == "editor" ? "edit" : effRole == "viewer" ? "view" : null;
+        const wantAccess = effRole == "editor" ? "edit" : effRole == "commenter" || effRole == "viewer" ? "view" : null;
+        const gotRole = wantSession ? await docPerms.roleOf({ login: "alice" }) : null;
 
         if (docRes.status != wantStatus) err = `reqDocDirect(${op.iso}) status=${docRes.status} expected=${wantStatus}`;
         else if (!wantSession) {
@@ -521,6 +529,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
               err = `reqDocDirect(${op.iso}) forwarded wrong x-erga-who=${sent.headers.get("x-erga-who")}`;
             else if (!effRole && body.includes("secret-file-bytes"))
               err = `reqDocDirect(${op.iso}) returned file to signed-in person with no role`;
+            else if (gotRole != effRole) err = `reqDocDirect(${op.iso}) role=${gotRole} expected=${effRole}`;
             else if (effRole && (lastAuthReq as Request | null)?.headers.get("x-erga-access") != wantAccess)
               err = `reqDocDirect(${op.iso}) authorized access=${(lastAuthReq as Request | null)?.headers.get("x-erga-access")} expected=${wantAccess}`;
           }
@@ -529,7 +538,14 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         if (op.forgedHeaders && wantSession && effRole == "viewer") observe("reach", "forged-doc-direct-viewer-stripped");
         if (wantSession && truth.aliceDocRole != "editor" && truth.anyoneDocRole == "editor" && effRole == "editor")
           observe("reach", "doc-direct-anyone-editor");
-        if (wantSession && truth.anyoneDocRole == "editor" && !truthMayWrite(truth) && effRole == "viewer")
+        if (wantSession && truth.aliceDocRole != "commenter" && truth.anyoneDocRole == "commenter" && effRole == "commenter")
+          observe("reach", "doc-direct-anyone-commenter");
+        if (
+          wantSession &&
+          (truth.anyoneDocRole == "editor" || truth.anyoneDocRole == "commenter") &&
+          !truthMayWrite(truth) &&
+          effRole == "viewer"
+        )
           observe("reach", "doc-direct-anyone-editor-capped-read");
       } else if (op.t == "reqBearer") {
         const caller: Proven = { kind: "agent", p: "erga", sub: "sub-alice", g: "g-alice" };
@@ -542,7 +558,8 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           },
         });
         const cached = truth.bearerCache[op.iso];
-        const withinWindow = cached != null && now - cached.at < REMEMBER_MS;
+        // A negative Users.known entry always re-reads live in Users.allowed(), refreshing Users.known; only a fresh positive entry stays cached.
+        const positiveHit = cached != null && cached.allowed && now - cached.at < REMEMBER_MS;
 
         const sess = await sessionOf(plats[op.iso], req);
         const isAdm = await actingAdmin(dirs[op.iso].users, sess);
@@ -553,15 +570,14 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         if (!truth.grantActive) {
           // Revoked grants are checked live in SQL: 0 ms cutoff everywhere.
           if (sess != null) err = `reqBearer(${op.iso}) admitted revoked grant`;
-        } else if (!withinWindow) {
-          // Outside <10s Users.known window (or cache was evicted/refreshed): MUST match live truth!
+        } else if (!positiveHit) {
+          // Outside <10s positive Users.known window (or cache was evicted/negative): MUST match live truth and refresh Users.known!
           if (Boolean(sess) != liveAllowed)
             err = `reqBearer(${op.iso}) outside 10s window session=${Boolean(sess)} expected=${liveAllowed}`;
           else if (isAdm != liveAdmin) err = `reqBearer(${op.iso}) outside 10s window admin=${isAdm} expected=${liveAdmin}`;
-          if (truthAllowed(truth)) refreshIsoBearerCache(op.iso);
+          refreshIsoBearerCache(op.iso);
         } else {
-          // Inside documented <10s Users.known bearer window: either live verdict OR cached pre-change verdict is legal;
-          // a negative cache re-reads live (allowed() re-reads on false), so false->true is always immediate.
+          // Inside documented <10s Users.known bearer window: either live verdict OR cached pre-change verdict is legal.
           const allowedPermitted = liveAllowed || cached.allowed;
           const adminPermitted = Boolean(sess) && plan.bearerAdminScope && (truth.role == "admin" || cached.admin);
           if (sess && !allowedPermitted) err = `reqBearer(${op.iso}) admitted illegally inside window`;
@@ -596,7 +612,7 @@ defineOracle<CacheHistory, CacheHistory, null>({
   law: {
     id: "security.isolate-caches.law",
     statement:
-      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; on /d/<id>/doc/* a signed-in person gets the higher of their own document role and '*'s role, capped to view when their server role cannot write; forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s.",
+      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; on /d/<id>/doc/* a signed-in person gets the higher of their own document role and '*'s role (viewer, commenter, or editor), capped to viewer when their server role cannot write; forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s (a fresh Users.get read evicts Directory.known so it cannot outlive Users.known).",
     authority:
       "server/directory/users.ts, server/directory/identities.ts, server/directory/directory.ts, server/documents/pages-origin.ts, server/documents/routes.ts, server/identity/admit.ts",
   },
@@ -725,22 +741,62 @@ defineOracle<CacheHistory, CacheHistory, null>({
       },
       {
         name: "doc-direct-anyone-editor-for-write-and-capped-for-read",
-        enters: ["doc-direct-anyone-editor", "doc-direct-anyone-editor-capped-read"],
+        enters: ["doc-direct-anyone-editor", "doc-direct-anyone-commenter", "doc-direct-anyone-editor-capped-read"],
         history: {
           initRole: "write",
           initDocRole: null,
           initPublic: false,
           bearerAdminScope: false,
           ops: [
-            // Shared with "*" as editor: signed-in write person with no personal doc role gets access=edit.
-            { t: "share", iso: "B", who: "*", role: "editor" },
+            // Shared with "*" as commenter: signed-in write person gets commenter role (access=view).
+            { t: "share", iso: "B", who: "*", role: "commenter" },
             { t: "reqDocDirect", iso: "A", forgedHeaders: false },
-            // Personal viewer role does not downgrade "*" editor (higher role wins).
+            // Personal viewer role does not downgrade "*" commenter (higher role wins).
             { t: "share", iso: "B", who: "alice", role: "viewer" },
             { t: "reqDocDirect", iso: "A", forgedHeaders: false },
-            // Demoting server role to read caps "*" editor to access=view at once across isolates.
+            // Shared with "*" as editor: signed-in write person gets access=edit even with personal viewer role.
+            { t: "share", iso: "B", who: "*", role: "editor" },
+            { t: "reqDocDirect", iso: "A", forgedHeaders: false },
+            // Demoting server role to read caps "*" editor (and commenter) to viewer / access=view at once across isolates.
             { t: "setRole", iso: "B", role: "read" },
             { t: "reqDocDirect", iso: "A", forgedHeaders: true },
+            { t: "share", iso: "B", who: "*", role: "commenter" },
+            { t: "reqDocDirect", iso: "A", forgedHeaders: true },
+          ],
+        },
+      },
+      {
+        name: "share-warms-bearer-cache-and-dir-cache-never-outlives-users-cache",
+        enters: ["bearer-10s-window", "ttl-expired", "role-cleared", "deleted-user-row"],
+        history: {
+          initRole: "read",
+          initDocRole: "viewer",
+          initPublic: false,
+          bearerAdminScope: false,
+          ops: [
+            // Merger counterexample 1: share on B warms B's Users.known via whyNoShare; clearRole on A -> reqBearer(B) inside <10s is legal, past 10s refused.
+            { t: "share", iso: "B", who: "alice", role: "editor" },
+            { t: "clearRole", iso: "A" },
+            { t: "reqBearer", iso: "B" },
+            { t: "tick", ms: 10_500 },
+            { t: "reqBearer", iso: "B" },
+            // Real server bug guard: setRole(A, read) warms Users.known at t=0 (not Directory.known); reqBearer(A) at t=5s warms Directory.known at t=5s;
+            // at t=10.5s Users.known expires and reads clearRole from SQL -> Directory.known MUST NOT outlive Users.known and admit past 10s!
+            { t: "setRole", iso: "A", role: "read" },
+            { t: "tick", ms: 5_000 },
+            { t: "reqBearer", iso: "A" },
+            { t: "tick", ms: 5_000 },
+            { t: "tick", ms: 500 },
+            { t: "clearRole", iso: "B" },
+            { t: "reqBearer", iso: "A" },
+            // Merger counterexample 2: share on A warms Users.known; deleteUserRow -> reqBearer(A) inside <10s, refused after 10s.
+            { t: "setRole", iso: "B", role: "admin" },
+            { t: "tick", ms: 10_500 },
+            { t: "share", iso: "A", who: "alice", role: "viewer" },
+            { t: "deleteUserRow" },
+            { t: "reqBearer", iso: "A" },
+            { t: "tick", ms: 10_500 },
+            { t: "reqBearer", iso: "A" },
           ],
         },
       },
@@ -759,6 +815,7 @@ defineOracle<CacheHistory, CacheHistory, null>({
     "forged-doc-direct-norole-denied",
     "forged-doc-direct-viewer-stripped",
     "doc-direct-anyone-editor",
+    "doc-direct-anyone-commenter",
     "doc-direct-anyone-editor-capped-read",
     "bearer-10s-window",
     "ttl-expired",
