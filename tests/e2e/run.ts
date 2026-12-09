@@ -44,6 +44,7 @@ const flag = (name: string) => {
 const e2eOnly = flag("--e2e");
 const named = args.filter((a) => !a.startsWith("-") && /^tests\/e2e\//.test(a));
 const flags = args.filter((a) => !named.includes(a));
+const skipE2e = !e2eOnly && !named.length && process.env.ERGA_SKIP_E2E == "1";
 const mark = `run-${process.pid}-${Date.now()}`;
 /** The run's temp folder, for this process too (the Worker's build). */
 const tmp = (process.env.TMPDIR = mkdtempSync(join(scratchRoot(), "erga-run-")));
@@ -179,8 +180,8 @@ if (!built.ok) {
 }
 env.ERGA_BUILT = "1";
 // The Worker, built once for every test server (worker-build.ts): before the steps, which run at once, since
-// the deploy tests' release build writes the same folder.
-workerBuild = process.env.ERGA_TEST_SERVER == "dev" ? null : buildWorker();
+// the deploy tests' release build writes the same folder. Skipped when browser tests are skipped.
+workerBuild = skipE2e || process.env.ERGA_TEST_SERVER == "dev" ? null : buildWorker();
 /** A static check: when it fails, the browser tests stop at once (the code is wrong before any test runs). */
 const fast = async (s: Promise<Step>) => {
   const r = await s;
@@ -194,8 +195,9 @@ const unit = async (): Promise<Step> => {
   const t = Date.now();
   // The gate model's check, first: its files are the longest. Green oracles run beside unit tests.
   const files = [...MODEL, ...oracles(ROOT), ...[...new Glob("tests/**/*.test.ts").scanSync(ROOT)].sort()];
-  // Beside 8 browser workers, cap unit workers to 3/8 of cores (6 on 16 cores) so browser startup isn't starved.
-  const jobs = Math.max(1, Math.ceil((availableParallelism() * 3) / 8));
+  // Beside 8 browser workers, cap unit workers to 3/8 of cores (6 on 16 cores) so browser startup isn't starved;
+  // when browser tests are skipped, use half the cores (8 on 16 cores).
+  const jobs = skipE2e ? Math.max(1, Math.ceil(availableParallelism() / 2)) : Math.max(1, Math.ceil((availableParallelism() * 3) / 8));
   const r = await runUnit(files, { env, jobs });
   const said = `the gate model's check among them (${MODEL.map((f) => `${f.split("/").pop()?.split(".")[0]} ${Math.round((r.ms[f] ?? 0) / 1000)} s`).join(", ")})`;
   const out = r.failed.length ? r.failed.map((f) => f.out).join("\n\n") : `${r.passed} pass in ${files.length} files, ${said}`;
@@ -218,7 +220,8 @@ const others = (): Promise<Step>[] =>
         fast(step("typecheck", tsc, VITE_CONFIG)),
         unit(),
       ];
-const steps = await Promise.all([browserTests(), ...others()]);
+if (skipE2e) console.log("\n== browser tests: skipped (non-runtime diff on passed base)");
+const steps = await Promise.all([...(skipE2e ? [] : [browserTests()]), ...others()]);
 // The browser tests' output is above: their end first, then the other steps, the failed ones last.
 steps.sort((a, b) => Number(!a.ok) - Number(!b.ok));
 for (const s of steps) {
@@ -230,13 +233,15 @@ sweep();
 let ok = steps.every((s) => s.ok);
 const run = seconds(t0);
 // Each journey's time, from e2e's report, against its budget in the map.
-const report = (() => {
-  try {
-    return JSON.parse(readFileSync(join(ROOT, ".e2e/report.json"), "utf8"));
-  } catch {
-    return null;
-  }
-})();
+const report = skipE2e
+  ? null
+  : (() => {
+      try {
+        return JSON.parse(readFileSync(join(ROOT, ".e2e/report.json"), "utf8"));
+      } catch {
+        return null;
+      }
+    })();
 const over = named.length ? [] : overBudget(report, budgets(readFileSync(join(ROOT, "tests/e2e/COVERAGE.md"), "utf8")));
 const overText = over.map((o) => `${o.file}: ${o.seconds} s of ${o.budget} s`);
 console.log(
@@ -263,10 +268,11 @@ if (!e2eOnly)
       limitSeconds: LIMIT_S,
       steps: Object.fromEntries(steps.map((s) => [s.name, s.seconds])),
       browserTests: report?.run?.summary?.executed ?? 0,
+      ...(skipE2e ? { skippedBrowserTests: true } : {}),
       over,
     };
     writeFileSync(join(ROOT, ".e2e/run.json"), `${JSON.stringify(record, null, 2)}\n`);
-    if (erga && ok) noteRun(erga, run);
+    if (erga && ok && !skipE2e) noteRun(erga, run);
   } catch {}
 console.log(`\n${ok ? "all passing" : "FAILED"} (${Math.round(run)} s)`);
 end(ok ? 0 : 1);

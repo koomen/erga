@@ -16,7 +16,7 @@ export const TAKES: Record<string, { flags?: string[]; options?: string[]; many?
   status: { flags: ["--json"] },
   merge: { options: ["-m"], many: ["-m"], words: Infinity },
   try: { words: 1 },
-  test: { words: 1 },
+  test: { flags: ["--rerun"], words: 1 },
   release: { flags: ["--dry-run"], words: 1 },
   deploy: {
     flags: ["--no-tests", "--write-spec", "--dry-run"],

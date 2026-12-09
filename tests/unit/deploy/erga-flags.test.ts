@@ -26,6 +26,8 @@ test("--help asks for the manual, and a flag that the command does not take is n
   expect(asked("push", ["-h"])).toEqual({ help: true, unknown: [] });
   expect(asked("push", ["--yes"])).toEqual({ help: false, unknown: ["--yes"] });
   expect(asked("push", [])).toEqual({ help: false, unknown: [] });
+  expect(asked("test", ["my-branch", "--rerun"])).toEqual({ help: false, unknown: [] });
+  expect(asked("test", ["--rerun"])).toEqual({ help: false, unknown: [] });
   expect(asked("deploy", ["staging.example.com", "--no-tests", "--domain", "a.example.com", "--dry-run"])).toEqual({
     help: false,
     unknown: [],

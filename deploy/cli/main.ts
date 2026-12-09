@@ -32,9 +32,11 @@
 //                                       time (a lock on GitHub, free after 30 minutes): GitHub's workflow builds it
 //                                       and publishes its release to the package <repository>-verify, with no test;
 //                                       it waits for that run and says its result; it merges and deploys nothing
-//   bun erga test [<branch>|<commit>]   the gate's run, the suite's one run for a change: bun run test on a branch's
+//   bun erga test [--rerun] [<branch>|<commit>]
+//                                       the gate's run, the suite's one run for a change: bun run test on a branch's
 //                                       merge onto main, or on a commit (default: main's head), in a scratch folder,
-//                                       one run at a time; a tree that ran before runs no more
+//                                       one run at a time; a tree that ran before runs no more (--rerun clears a cached
+//                                       failed tree for a confirmed load flake, and logs the rerun)
 //   bun erga release [vX.Y.Z|major|minor|patch] [--dry-run]   tags main and makes a GitHub release, when the tests
 //                                       passed on main's head and each instance that deploys every commit of main
 //                                       runs it, healthy
@@ -175,6 +177,7 @@ async function merge(args: string[]) {
   const record = recordReader();
   const ask = instanceReader();
   const ok = await watchRelease({
+    dir,
     sha,
     branch: "main",
     instances: await Promise.all(
@@ -205,7 +208,7 @@ async function merge(args: string[]) {
 
 // ------------------------------------------------------------------ test
 
-async function test(name: string | undefined) {
+async function test(name: string | undefined, rerun = false) {
   const { ergaDir } = await import("./config");
   const { testRun, treeOf } = await import("../../dev/workflow/test-run");
   const { mergeTree } = await import("./observe");
@@ -219,14 +222,14 @@ async function test(name: string | undefined) {
     const m = mergeTree("origin/main", `origin/${name}`, clone);
     if (!m.tree) fail(`${name} conflicts with main in ${m.conflicts.join(", ")}.`, "Rebase it on origin/main, and push it.");
     const what = `${name} on main ${has("origin/main").out.slice(0, 7)}`;
-    const r = await testRun({ dir, clone, tree: m.tree!, what, branch: name, log }).catch((e: Error) => fail(e.message));
+    const r = await testRun({ dir, clone, tree: m.tree!, what, branch: name, rerun, log }).catch((e: Error) => fail(e.message));
     if (r.state != "passed") fail(gateRefusal(r, what)!);
     return;
   }
   // A commit: the name is read where the command is typed (HEAD is this folder's commit).
   const sha = has(name ?? "origin/main").out;
   if (!sha) fail(`This clone has no branch origin/${name} and no commit ${name ?? "origin/main"}.`, "git fetch");
-  const r = await testRun({ dir, clone, tree: treeOf(clone, sha)!, commit: sha, what: sha.slice(0, 12), log }).catch((e: Error) =>
+  const r = await testRun({ dir, clone, tree: treeOf(clone, sha)!, commit: sha, what: sha.slice(0, 12), rerun, log }).catch((e: Error) =>
     fail(e.message)
   );
   if (r.state != "passed") fail(gateRefusal(r, sha.slice(0, 12))!);
@@ -494,7 +497,7 @@ export async function main(argv: string[]) {
       return void (await tryBranch({ branch: plain[0], log: say }).catch((e: Error) => fail(e.message)));
     }
     case "test":
-      return test(plain[0]);
+      return test(plain[0], flag("--rerun"));
     case "release":
       return release(plain[0], flag("--dry-run"));
     case "deploy":

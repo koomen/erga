@@ -36,6 +36,7 @@ import {
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
 import { checkServiceAgent } from "./service-agent.ts";
 import { type Live, loadLive, PEOPLE, type Person, refusal } from "./setup.ts";
+import { recordTelemetry } from "../../dev/workflow/telemetry.ts";
 
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 export const BROWSERS = Object.keys(TYPES);
@@ -819,7 +820,10 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
   if (bad.length) throw new Error(`No such browser: ${bad.join(", ")} (${BROWSERS.join(", ")}).`);
   const unknown = (o.only ?? []).filter((c) => !CHECKS.includes(c));
   if (unknown.length) throw new Error(`No such check: ${unknown.join(", ")} (${CHECKS.join(", ")}).`);
-  const cfgEntry = entryOf(readConfig(dir ?? ergaDir(ROOT)), host);
+  const t0 = Date.now();
+  const started = new Date(t0).toISOString();
+  const erga = dir ?? ergaDir(ROOT);
+  const cfgEntry = entryOf(readConfig(erga), host);
   const aws = cfgEntry && isAws(cfgEntry) ? cfgEntry : null;
   const run: Run = {
     l,
@@ -899,10 +903,26 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
   }
   const failed = run.report.rows.filter((r) => r.ok === false).length;
   const passed = run.report.rows.filter((r) => r.ok).length;
-  console.log(
-    `${failed ? "FAIL" : "PASS"}  ${passed} passed, ${failed} failed, ${run.report.rows.filter((r) => r.ok == null).length} skipped`
-  );
+  const skipped = run.report.rows.filter((r) => r.ok == null).length;
+  console.log(`${failed ? "FAIL" : "PASS"}  ${passed} passed, ${failed} failed, ${skipped} skipped`);
   if (run.tokens.length)
     console.log(`FAIL  a token the run made was not revoked: ${run.tokens.join(", ")}. Revoke it in Settings, as ada.`);
+  recordTelemetry(erga, {
+    id: `live:${host}:${started}`,
+    kind: "live",
+    ts: started,
+    endedAt: new Date().toISOString(),
+    durationSec: Math.max(0, Math.round((Date.now() - t0) / 1000)),
+    host,
+    mode: l.mode,
+    browsers: o.browsers,
+    only: o.only,
+    passed,
+    failed,
+    skipped,
+    leakedTokens: run.tokens.length,
+    ok: failed + run.tokens.length == 0,
+    failedChecks: run.report.rows.filter((r) => r.ok === false).map((r) => `${r.check}${r.browser ? ` (${r.browser})` : ""}`),
+  });
   return failed + run.tokens.length;
 }

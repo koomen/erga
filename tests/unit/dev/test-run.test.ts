@@ -2,12 +2,13 @@
 // a tree that never runs twice, one run at a time, a failed run, and a run whose process is gone.
 
 import { expect, test } from "bun:test";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { failureOf } from "../../../deploy/cli/flow";
 import { takeLock } from "../../../dev/workflow/jobs";
 import { mergeTree } from "../../../deploy/cli/observe";
-import { failedOf, readRuns, runPath, type Suite, testRun, treeOf } from "../../../dev/workflow/test-run";
+import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, telemetryPath } from "../../../dev/workflow/telemetry";
+import { canSkipBrowserTests, failedOf, readRuns, runPath, type Suite, testRun, treeOf } from "../../../dev/workflow/test-run";
 import { scratchRoot } from "../../../deploy/root";
 import { commit, gitWorld, sh } from "../../helpers/git-world.ts";
 import { runOf } from "../../helpers/pass.ts";
@@ -122,4 +123,173 @@ test("the failure shown is the failed step's part of the test run, its last line
   expect(failureOf(out)).toEqual(["== unit tests", "expected 1, got 2", "== unit tests: FAILED (1 s)", "", "FAILED (2 s)"]);
   expect(failureOf(out, 2)).toEqual(["", "FAILED (2 s)"]);
   expect(failureOf("bun: not found")).toEqual(["bun: not found"]);
+});
+
+test("canSkipBrowserTests allows only non-runtime files on a passed base", () => {
+  expect(canSkipBrowserTests(["dev/oracles/a.oracle.test.ts", "tests/unit/a.test.ts", "tests/rules/r.test.ts", "README.md"], true)).toBe(
+    true
+  );
+  expect(canSkipBrowserTests(["dev/workflow/SKILL.md", "deploy/hosts/aws/README.md"], true)).toBe(true);
+  expect(canSkipBrowserTests(["dev/oracles/a.oracle.test.ts"], false)).toBe(false);
+  expect(canSkipBrowserTests([], true)).toBe(false);
+  expect(canSkipBrowserTests(null, true)).toBe(false);
+  for (const runtime of [
+    "server/app.ts",
+    "client/shell/main.ts",
+    "agents/document/PROMPT.md",
+    "templates/shared/typst/NOTICE.md",
+    "tests/e2e/COVERAGE.md",
+    "tests/e2e/smoke/a.e2e.ts",
+    "dev/unit.ts",
+  ])
+    expect(canSkipBrowserTests(["dev/oracles/a.oracle.test.ts", runtime], true)).toBe(false);
+});
+
+test("testRun skips browser tests only when base passed and diff touches non-runtime files", async () => {
+  const { top, clone, base: main } = gitWorld("erga-skip-e2e-");
+  const dir = join(top, ".erga");
+  const addFile = (path: string, text: string) => {
+    mkdirSync(dirname(join(clone, path)), { recursive: true });
+    commit(clone, path, text);
+  };
+  sh(clone, "git", "switch", "--quiet", "-c", "oracles-only");
+  addFile("dev/oracles/sample.oracle.test.ts", "// oracle\n");
+  addFile("README.md", "# docs\n");
+  sh(clone, "git", "push", "--quiet", "origin", "oracles-only");
+  const oracleTree = mergeTree("origin/main", "origin/oracles-only", clone).tree!;
+
+  // Without a passed base record, browser tests still run.
+  const seen: boolean[] = [];
+  const spy: Suite = (_, log, opts) => {
+    seen.push(!!opts?.skipE2e);
+    writeFileSync(log, "== unit tests: passed (5 s)\n\nthe run: 6 s\n\nall passing (6 s)\n");
+    return null;
+  };
+  await testRun({ dir, clone, tree: oracleTree, what: "oracles-only", branch: "oracles-only", log: () => {}, suite: spy });
+  expect(seen).toEqual([false]);
+
+  // Once origin/main has a passed record, a non-runtime diff skips browser tests.
+  const baseTree = treeOf(clone, main)!;
+  mkdirSync(join(dir, "tests"), { recursive: true });
+  writeFileSync(runPath(dir, baseTree), JSON.stringify(runOf(baseTree)));
+  sh(clone, "git", "switch", "--quiet", "-c", "oracles-only-2", "origin/main");
+  addFile("tests/unit/new.test.ts", "// unit\n");
+  sh(clone, "git", "push", "--quiet", "origin", "oracles-only-2");
+  const unitTree = mergeTree("origin/main", "origin/oracles-only-2", clone).tree!;
+  const said: string[] = [];
+  await testRun({ dir, clone, tree: unitTree, what: "oracles-only-2", branch: "oracles-only-2", log: (l) => said.push(l), suite: spy });
+  expect(seen).toEqual([false, true]);
+  expect(said.some((l) => l.includes("Skipping browser tests"))).toBe(true);
+
+  // Touching a runtime markdown prompt forces browser tests to run even on a passed base.
+  sh(clone, "git", "switch", "--quiet", "-c", "prompt-edit", "origin/main");
+  addFile("agents/document/PROMPT.md", "# prompt\n");
+  sh(clone, "git", "push", "--quiet", "origin", "prompt-edit");
+  const promptTree = mergeTree("origin/main", "origin/prompt-edit", clone).tree!;
+  await testRun({ dir, clone, tree: promptTree, what: "prompt-edit", branch: "prompt-edit", log: () => {}, suite: spy });
+  expect(seen).toEqual([false, true, false]);
+});
+
+test("time-limit-only failures are not cached and can run again, while telemetry classifies and logs them", async () => {
+  const limitOut = [
+    "== format and lint: passed (1 s)",
+    "== typecheck: passed (4 s)",
+    "== unit tests: passed (45 s)",
+    "== browser tests: passed (62 s)",
+    "",
+    "the run: 64 s",
+    "",
+    "== time limit",
+    "The suite took 64 s: its limit is 60 s on this machine.",
+    "== time limit: FAILED (64 s)",
+    "",
+    "FAILED (64 s)",
+  ].join("\n");
+  expect(isTimeLimitOnly(limitOut, [])).toBe(true);
+  expect(isTimeLimitOnly(limitOut, ["tests/e2e/a.e2e.ts: x"])).toBe(false);
+  expect(isTimeLimitOnly(`${limitOut}\n== unit tests: FAILED (45 s)\n`, [])).toBe(false);
+  expect(classifyGateFailure(limitOut, [])).toBe("time-limit");
+  expect(parseStepSeconds(limitOut)).toEqual({
+    "format and lint": 1,
+    typecheck: 4,
+    "unit tests": 45,
+    "browser tests": 62,
+    "time limit": 64,
+    suite: 64,
+  });
+
+  const w = world();
+  const said: string[] = [];
+  const slow: Suite = (_, log) => (writeFileSync(log, `${limitOut}\n`), null);
+  const first = await testRun({
+    dir: w.dir,
+    clone: w.clone,
+    tree: w.tree,
+    what: "feature",
+    branch: "feature",
+    log: (l) => said.push(l),
+    suite: slow,
+  });
+  expect(first.state).toBe("failed");
+  expect(existsSync(runPath(w.dir, w.tree))).toBe(false);
+  expect(said.some((l) => l.includes("not cached"))).toBe(true);
+
+  // Same tree can run again without --rerun and pass once load drops.
+  const second = await testRun({
+    dir: w.dir,
+    clone: w.clone,
+    tree: w.tree,
+    what: "feature",
+    branch: "feature",
+    log: () => {},
+    suite: passing(),
+  });
+  expect(second.state).toBe("passed");
+  expect(existsSync(runPath(w.dir, w.tree))).toBe(true);
+
+  const events = readFileSync(telemetryPath(w.dir), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  expect(events.map((e) => [e.kind, e.ok, e.failReason, e.cached])).toEqual([
+    ["gate", false, "time-limit", false],
+    ["gate", true, null, true],
+  ]);
+});
+
+test("--rerun clears a cached failed tree, logs the rerun, and never re-runs a passed tree", async () => {
+  const w = world();
+  const flakyOut = "== browser tests: FAILED (20 s)\nTest timeout of 30000ms exceeded\nFAILED (20 s)\n";
+  const flaky: Suite = (_, log) => (writeFileSync(log, flakyOut), REPORT);
+  const base = { dir: w.dir, clone: w.clone, tree: w.tree, what: "feature", branch: "feature" };
+
+  const first = await testRun({ ...base, log: () => {}, suite: flaky });
+  expect(first.state).toBe("failed");
+  expect(existsSync(runPath(w.dir, w.tree))).toBe(true);
+
+  // Without --rerun, the cached failure is returned.
+  const p = passing();
+  expect((await testRun({ ...base, log: () => {}, suite: p })).state).toBe("failed");
+  expect(p.count.runs).toBe(0);
+
+  // With --rerun, the failed cache is cleared, logged, and re-executed.
+  const said: string[] = [];
+  const rerun = await testRun({ ...base, rerun: true, log: (l) => said.push(l), suite: p });
+  expect(rerun.state).toBe("passed");
+  expect(p.count.runs).toBe(1);
+  expect(said.some((l) => l.includes("--rerun; previous failure logged"))).toBe(true);
+
+  // A passed tree never re-runs, even with --rerun.
+  expect((await testRun({ ...base, rerun: true, log: () => {}, suite: p })).state).toBe("passed");
+  expect(p.count.runs).toBe(1);
+
+  const events = readFileSync(telemetryPath(w.dir), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  expect(events.map((e) => [e.kind, e.ok ?? null, e.failReason ?? null, e.rerun ?? null])).toEqual([
+    ["gate", false, "flaky", false],
+    ["rerun", null, null, null],
+    ["gate", true, null, true],
+  ]);
 });

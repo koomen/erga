@@ -32,6 +32,7 @@ import {
 import { testRun, type Suite } from "./test-run";
 import { gateRefusal } from "./gate";
 import { startJob, takeLock } from "./jobs";
+import { recordTelemetry } from "./telemetry";
 import { commitsIn, fetchOrigin } from "../../deploy/cli/observe";
 import { ROOT, sh } from "../../deploy/root";
 
@@ -57,6 +58,8 @@ export async function mergeBranches(o: {
   const clone = o.clone ?? ROOT;
   const free = takeLock(o.dir, "main", command);
   const job = startJob(o.dir, { command, host: "main", print: o.print });
+  const started = new Date().toISOString();
+  const t0 = Date.now();
   const log = job.log;
   const git = (...args: string[]) => sh(["git", ...args], { cwd: clone });
   let dir = "";
@@ -170,9 +173,36 @@ export async function mergeBranches(o: {
     }
     for (const l of result.left) log(`FAIL  ${l.branch} is not merged: ${l.why.split("\n")[0]}`);
     job.end("ok");
+    recordTelemetry(o.dir, {
+      id: `merge:${started}:${names}`,
+      kind: "merge",
+      ts: started,
+      endedAt: new Date().toISOString(),
+      durationSec: Math.max(0, Math.round((Date.now() - t0) / 1000)),
+      requested: o.merges.map((m) => m.branch),
+      branches: result.merged.map((m) => m.branch),
+      commits: result.merged.map((m) => m.sha),
+      left: result.left.map((l) => l.branch),
+      batchSize: result.merged.length,
+      ok: true,
+    });
     return result;
   } catch (e) {
     job.end("failed", (e as Error).message);
+    recordTelemetry(o.dir, {
+      id: `merge:${started}:${names}`,
+      kind: "merge",
+      ts: started,
+      endedAt: new Date().toISOString(),
+      durationSec: Math.max(0, Math.round((Date.now() - t0) / 1000)),
+      requested: o.merges.map((m) => m.branch),
+      branches: [],
+      commits: [],
+      left: o.merges.map((m) => m.branch),
+      batchSize: 0,
+      ok: false,
+      error: (e as Error).message.slice(0, 400),
+    });
     throw e;
   } finally {
     if (dir) git("worktree", "remove", "--force", dir);
@@ -198,6 +228,7 @@ const SILENT = 4;
  * it 5 minutes after its release. The merge stays as it is in both cases. `now` and `pause` are for the tests.
  */
 export async function watchRelease(o: {
+  dir?: string;
   sha: string;
   branch: string;
   /** The instances that track the branch, each with its auto-deploy mode (null: its record gave none). */
@@ -214,8 +245,25 @@ export async function watchRelease(o: {
   const { log } = o;
   const now = o.now ?? Date.now;
   const pause = o.pause ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  const t0 = now();
+  const started = new Date(t0).toISOString();
+  const record = (fields: Record<string, unknown>) => {
+    if (!o.dir) return;
+    recordTelemetry(o.dir, {
+      id: `release:${o.sha}:${started}`,
+      kind: "release",
+      ts: started,
+      endedAt: new Date(now()).toISOString(),
+      durationSec: Math.max(0, Math.round((now() - t0) / 1000)),
+      sha: o.sha,
+      branch: o.branch,
+      ...fields,
+    });
+  };
   const short = o.sha.slice(0, 12);
-  const unknown = (why: string) => (log(`FAIL  ${why}: its release is not known.`), false);
+  const unknown = (why: string) => (
+    record({ ok: false, stage: "release", error: why }), log(`FAIL  ${why}: its release is not known.`), false
+  );
   const auto = o.instances.filter((i) => i.mode == "commits");
   const answers = () => Promise.all(auto.map(async ({ host }) => ({ host, ...(await o.ask(host)) })));
 
@@ -233,6 +281,7 @@ export async function watchRelease(o: {
       return unknown(`GitHub's run of ${short} did not end in an hour (${run.url})`);
   }
 
+  const releaseDurationSec = Math.max(0, Math.round((run.ended - run.started) / 1000));
   if (run.at == "failed") {
     const how = run.conclusion == "failure" ? "failed" : `ended with ${run.conclusion}`;
     log(`FAIL  GitHub has no release of ${short}: its run ${how} after ${tookOf(run)}.`);
@@ -244,6 +293,7 @@ export async function watchRelease(o: {
       log(`FAIL  ${stayText(await answers())}: ${o.branch}'s last ${last} no release.`);
     }
     log(`      The merge stays on ${o.branch}. Fix the build on a new branch: the next merge whose release passes deploys all of it.`);
+    record({ ok: false, stage: "release", conclusion: run.conclusion, releaseDurationSec, failedSteps: run.steps });
     return false;
   }
 
@@ -253,15 +303,20 @@ export async function watchRelease(o: {
     else if (mode == "off") log(`NOTE  ${host} has auto-deploy off: bun erga deploy ${host}`);
     else if (!mode) log(`NOTE  ${host} gave no record of its deploys: bun erga status says what it runs.`);
   }
-  if (!auto.length) return true;
+  if (!auto.length) {
+    record({ ok: true, stage: "release", releaseDurationSec, deployDurationSec: 0, deployed: [], late: [] });
+    return true;
+  }
   // Each instance that deploys every commit, until it runs this one.
-  for (let since = now(); ; await pause(LOOK_MS)) {
+  const deployStart = now();
+  for (let since = deployStart; ; await pause(LOOK_MS)) {
     const all = await answers();
     const on = all.filter((a) => a.version && o.sha.startsWith(a.version) && a.healthy);
     const late = now() - since >= DEPLOY_MS;
     if (on.length < all.length && !late) continue;
     if (on.length) log(`PASS  ${listOf(on.map((a) => a.host))} ${on.length == 1 ? "runs" : "run"} ${short}, healthy.`);
-    for (const a of all.filter((x) => !on.includes(x))) {
+    const missed = all.filter((x) => !on.includes(x));
+    for (const a of missed) {
       const said = !a.version
         ? (a.error ?? "it gave no answer")
         : !o.sha.startsWith(a.version)
@@ -269,6 +324,14 @@ export async function watchRelease(o: {
           : `it is not healthy${a.health ? ` (${a.health})` : ""}`;
       log(`FAIL  ${a.host} does not run ${short}, ${DEPLOY_MS / 60_000} minutes after its release: ${said}. bun erga status says why.`);
     }
+    record({
+      ok: on.length == all.length,
+      stage: "deploy",
+      releaseDurationSec,
+      deployDurationSec: Math.max(0, Math.round((now() - deployStart) / 1000)),
+      deployed: on.map((a) => a.host),
+      late: missed.map((a) => a.host),
+    });
     return on.length == all.length;
   }
 }

@@ -1,22 +1,35 @@
 // A run of the tests (bun run test: the one suite, about a minute) on a git tree, in a scratch worktree: the gate's IO
 // (gate.ts decides). Its record is .erga/tests/<tree>.json. A tree with an ended record never runs again: testRun gives
-// the record back. One run at a time on this machine (the lock .erga/jobs/tests.lock), so that one run's load does not
-// fail another's tests: a second run waits for the lock. `bun erga test [<branch>|<commit>]` runs it in a terminal, and
-// a merge or a deploy runs it for a tree with no record.
+// the record back. Two narrow exceptions: a time-limit-only failure (all tests passed, only wall-clock exceeded the limit)
+// is not cached so the same tree can run again when load drops, and `--rerun` clears a cached failed record for a confirmed
+// load flake and logs the rerun to .erga/telemetry.jsonl. When the diff against a passed origin/main tree touches only
+// non-runtime files (oracles, unit/rule tests, docs), browser tests are skipped while format, lint, typecheck and all
+// unit/oracle/model/rule tests still run. One run at a time on this machine (the lock .erga/jobs/tests.lock), so that
+// one run's load does not fail another's tests: a second run waits for the lock. `bun erga test [--rerun] [<branch>|<commit>]`
+// runs it in a terminal, and a merge or a deploy runs it for a tree with no record.
 //
 // Trap: the key is the tree, not the commit. A branch's merge has no commit before the merge: its tree comes from
 // git merge-tree (observe.ts, mergeTree), and is the tree of the commit that `git merge --squash` then makes.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { failureOf } from "../../deploy/cli/flow";
 import { gateRefusal, type TestRun } from "./gate";
 import { takeLock } from "./jobs";
 import { alive, ownStart } from "./pid";
+import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, recordTelemetry } from "./telemetry";
 import { scratchRoot, sh } from "../../deploy/root";
 
 export const runPath = (dir: string, tree: string) => join(dir, "tests", `${tree}.json`);
+
+/** Paths that cannot change runtime or browser behavior (never imported by server, worker, client, gate or e2e). */
+export const NON_RUNTIME_PATH = /^(?:dev\/oracles\/|tests\/unit\/|tests\/rules\/|(?:dev|deploy)\/.*\.md$|[^/]+\.md$)/;
+
+/** True when a tree's diff against a passed base tree touches non-runtime files only, so browser e2e can be skipped. */
+export function canSkipBrowserTests(changed: string[] | null, basePassed: boolean): boolean {
+  return basePassed && !!changed && changed.length > 0 && changed.every((f) => NON_RUNTIME_PATH.test(f));
+}
 
 /** The browser tests that failed, by file and title, from e2e's report (.e2e/report.json). */
 export function failedOf(report: unknown): string[] {
@@ -53,15 +66,23 @@ export function treeOf(clone: string, commit: string): string | null {
   return r.ok ? r.out : null;
 }
 
-/** The suite, in a folder that has the tree's files, with its output into the file `log`: e2e's report (null: none). The tests give a fake. */
-export type Suite = (dir: string, log: string) => unknown;
+export interface SuiteOptions {
+  /** Skip browser tests (non-runtime diff against a passed base tree). */
+  skipE2e?: boolean;
+}
 
-const suite: Suite = (dir, log) => {
+/** The suite, in a folder that has the tree's files, with its output into the file `log`: e2e's report (null: none). The tests give a fake. */
+export type Suite = (dir: string, log: string, opts?: SuiteOptions) => unknown;
+
+const suite: Suite = (dir, log, opts) => {
   // No scripts: workerd's check of its binary takes 3 s of each run, and the tests start it all the same; and a folder
   // that goes after the run needs no git hook (package.json, prepare).
   const i = sh(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], { cwd: dir });
   if (!i.ok) writeFileSync(log, `bun install failed: ${i.err.slice(-600)}\n`);
-  else sh(["sh", "-c", 'exec bun run test > "$0" 2>&1', log], { cwd: dir });
+  else {
+    const env = opts?.skipE2e ? { ...process.env, ERGA_SKIP_E2E: "1" } : process.env;
+    sh(["sh", "-c", 'exec bun run test > "$0" 2>&1', log], { cwd: dir, env });
+  }
   try {
     return JSON.parse(readFileSync(join(dir, ".e2e/report.json"), "utf8"));
   } catch {
@@ -72,6 +93,8 @@ const suite: Suite = (dir, log) => {
 /**
  * The run of the tests on `tree`: its ended record, if it has one, else a new run in a scratch worktree of `clone`.
  * `commit`: a commit with that tree; without one, it makes a commit of the tree on origin/main (a branch's merge).
+ * `rerun`: clears a cached failed record for this tree (for confirmed load flakes) and logs the rerun.
+ * `baseTree`: override for the passed base tree used for selective browser-test skip (default: origin/main).
  * `suite` and `waitMs` are for the tests.
  */
 export async function testRun(o: {
@@ -81,6 +104,8 @@ export async function testRun(o: {
   commit?: string;
   what: string;
   branch?: string;
+  rerun?: boolean;
+  baseTree?: string;
   log: (line: string) => void;
   suite?: Suite;
   waitMs?: number;
@@ -91,11 +116,18 @@ export async function testRun(o: {
     else o.log(`FAIL  ${(gateRefusal(r, o.what) ?? "").split("\n")[0]} The log: ${r.log}`);
     return r;
   };
+  let initialFailedEnd: string | undefined;
   let free: (() => void) | null = null;
   let waited = false;
   while (!free) {
     const had = readRuns(o.dir).find((r) => r.tree == o.tree && r.state != "running");
-    if (had) return (o.log(`      The tests ran on this tree before (${runPath(o.dir, o.tree)}).`), say(had));
+    if (had) {
+      if (had.state == "passed" || !o.rerun)
+        return (o.log(`      The tests ran on this tree before (${runPath(o.dir, o.tree)}).`), say(had));
+      if (initialFailedEnd !== undefined && (had.ended ?? had.started) != initialFailedEnd)
+        return (o.log(`      The tests ran on this tree before (${runPath(o.dir, o.tree)}).`), say(had));
+      initialFailedEnd ??= had.ended ?? had.started;
+    }
     try {
       free = takeLock(o.dir, "tests", `bun erga test: ${o.what}`);
     } catch (e) {
@@ -126,22 +158,97 @@ export async function testRun(o: {
     return run;
   };
   const end = (change: Partial<TestRun>) => say(set({ ...change, ended: new Date().toISOString() }));
+  let skipE2e = false;
+  const recordGate = (r: TestRun, out: string, cached: boolean) => {
+    const durationSec = Math.max(0, Math.round((Date.parse(r.ended!) - Date.parse(r.started)) / 1000));
+    const ok = r.state == "passed";
+    recordTelemetry(o.dir, {
+      id: `gate:${r.tree}:${r.started}`,
+      kind: "gate",
+      ts: r.started,
+      endedAt: r.ended,
+      durationSec,
+      tree: r.tree,
+      branch: r.branch ?? null,
+      what: r.what,
+      ok,
+      failReason: ok ? null : classifyGateFailure(out, r.failed, r.note),
+      cached,
+      skipE2e,
+      rerun: !!o.rerun,
+      failedCount: r.failed.length,
+      failedTests: r.failed.slice(0, 10),
+      steps: parseStepSeconds(out),
+    });
+  };
   try {
+    const had = readRuns(o.dir).find((r) => r.tree == o.tree && r.state != "running");
+    if (had) {
+      if (had.state == "passed" || !o.rerun || (initialFailedEnd !== undefined && (had.ended ?? had.started) != initialFailedEnd))
+        return (o.log(`      The tests ran on this tree before (${runPath(o.dir, o.tree)}).`), say(had));
+      rmSync(runPath(o.dir, o.tree), { force: true });
+      const ts = new Date().toISOString();
+      o.log(`NOTE  Rerunning failed tree ${key} (--rerun; previous failure logged).`);
+      recordTelemetry(o.dir, {
+        id: `rerun:${o.tree}:${ts}`,
+        kind: "rerun",
+        ts,
+        tree: o.tree,
+        branch: o.branch ?? null,
+        what: o.what,
+        prevStarted: had.started,
+        prevEnded: had.ended ?? null,
+        prevFailed: had.failed,
+        prevNote: had.note ?? null,
+        prevLog: had.log,
+      });
+    }
+    const baseTree = o.baseTree ?? treeOf(o.clone, "origin/main");
+    const basePassed = !!baseTree && baseTree != o.tree && readRuns(o.dir).some((r) => r.tree == baseTree && r.state == "passed");
+    const diff = basePassed
+      ? git("-c", "core.quotepath=false", "diff-tree", "--no-commit-id", "--name-only", "-r", baseTree, o.tree)
+      : null;
+    const changed = diff?.ok ? diff.out.split("\n").filter(Boolean) : null;
+    skipE2e = canSkipBrowserTests(changed, basePassed);
     writeFileSync(logFile, "");
     set({});
     const made = o.commit
       ? { ok: true, out: o.commit, err: "" }
       : git("-c", "user.name=erga", "-c", "user.email=erga@localhost", "commit-tree", o.tree, "-p", "origin/main", "-m", o.what);
     const add = made.ok ? git("worktree", "add", "--quiet", "--detach", dir, made.out) : made;
-    if (!add.ok) return end({ state: "failed", note: `git could not make the folder for the tests: ${add.err}` });
+    if (!add.ok) {
+      const failedRun = end({ state: "failed", note: `git could not make the folder for the tests: ${add.err}` });
+      recordGate(failedRun, "", true);
+      return failedRun;
+    }
+    if (skipE2e)
+      o.log(
+        `NOTE  Skipping browser tests: diff against passed base touches non-runtime files only (${changed!.length} ${changed!.length == 1 ? "file" : "files"}).`
+      );
     o.log(`      bun run test on ${o.what} ... (the log: ${logFile})`);
-    const failed = failedOf((o.suite ?? suite)(dir, logFile));
+    const failed = failedOf((o.suite ?? suite)(dir, logFile, { skipE2e }));
     const out = readFileSync(logFile, "utf8");
-    if (/^all passing/m.test(out)) return end({ state: "passed" });
+    if (/^all passing/m.test(out)) {
+      const passedRun = end({ state: "passed" });
+      recordGate(passedRun, out, true);
+      return passedRun;
+    }
     // The end of the step that failed: the whole story when no browser test failed (the format check, a unit test).
-    return end({ state: "failed", failed, note: failureOf(out, 30).join("\n").slice(-2000) });
+    const note = failureOf(out, 30).join("\n").slice(-2000);
+    if (isTimeLimitOnly(out, failed)) {
+      rmSync(runPath(o.dir, o.tree), { force: true });
+      o.log("NOTE  Time-limit-only failure (all tests passed): not cached, so this tree can run again.");
+      const failedRun: TestRun = { ...run, state: "failed", failed, note, ended: new Date().toISOString() };
+      recordGate(failedRun, out, false);
+      return say(failedRun);
+    }
+    const failedRun = end({ state: "failed", failed, note });
+    recordGate(failedRun, out, true);
+    return failedRun;
   } catch (e) {
-    return end({ state: "failed", note: (e as Error).message });
+    const failedRun = end({ state: "failed", note: (e as Error).message });
+    recordGate(failedRun, "", true);
+    return failedRun;
   } finally {
     if (existsSync(dir)) git("worktree", "remove", "--force", dir);
     free();
