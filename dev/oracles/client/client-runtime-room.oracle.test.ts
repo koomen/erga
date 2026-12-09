@@ -16,6 +16,8 @@ import { watchMoves } from "../../../page-runtime/room/moves.ts";
 import { mountPending } from "../../../page-runtime/room/pending.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 import { makeMiniDoc, MiniEl, type MiniNode, MiniText } from "./mini-dom.ts";
+import { checkChangeBoundaries } from "./runtime-room-change-checks.ts";
+import { checkCarryCheckMovesBoundaries, checkPendingBoundaries } from "./runtime-room-checks.ts";
 import { type ToyPendingAction, toyPendingRun } from "./toy.ts";
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint === cp)?.value;
@@ -267,6 +269,10 @@ defineOracle<CarryCheckMovesHistory, CarryCheckMovesHistory, null>({
         }
         const remainingListeners = [...listeners.values()].reduce((n, s) => n + s.size, 0);
         if (remainingListeners === 0 && observed === 1 && disconnected === 1 && rafs.size === 0) obs("reach", "moves-clean");
+        const boundaryError =
+          plan.savePath === "index.html" && plan.readPath === "index.html" && !plan.corruptJson && plan.checkVariant === "nbsp"
+            ? checkCarryCheckMovesBoundaries()
+            : null;
         obs("out", {
           firstCarry: firstCarry ? firstCarry.path : null,
           secondCarry: secondCarry ? secondCarry.path : null,
@@ -279,6 +285,7 @@ defineOracle<CarryCheckMovesHistory, CarryCheckMovesHistory, null>({
           disconnected,
           rafAfterUnsub: rafs.size,
           remainingListeners,
+          boundaryError,
         });
       },
     },
@@ -296,7 +303,14 @@ defineOracle<CarryCheckMovesHistory, CarryCheckMovesHistory, null>({
       disconnected: number;
       rafAfterUnsub: number;
       remainingListeners: number;
+      boundaryError: string | null;
     };
+    if (out.boundaryError !== null) {
+      return violation("page-runtime.room.carry-check-moves.law", "out", `boundary check failed: ${out.boundaryError}`, {
+        actual: out.boundaryError,
+        expected: null,
+      });
+    }
     const wantCarry = !plan.corruptJson && plan.savePath === plan.readPath ? plan.savePath : null;
     if (out.firstCarry !== wantCarry || out.secondCarry !== null) {
       return violation("page-runtime.room.carry-check-moves.law", "out", "carry one-shot/path mismatch", {
@@ -330,6 +344,18 @@ defineOracle<CarryCheckMovesHistory, CarryCheckMovesHistory, null>({
     }
     return pass;
   },
+  calibrations: [
+    {
+      name: "catches-carry-check-moves-boundary-regression",
+      law: "page-runtime.room.carry-check-moves.law",
+      history: "carry-oneshot-differ-and-moves-teardown",
+      target: "real",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "out" ? { ...o, value: { ...(o.value as Record<string, unknown>), boundaryError: "simulated" } } : o
+        ),
+    },
+  ],
   determinism: true,
 });
 
@@ -480,6 +506,9 @@ function drivePendingReal(plan: PendingHistory, obs: (cp: string, v: unknown) =>
   } finally {
     g.URL = origUrl;
   }
+  if (plan.actions.length === 6 && plan.actions[5]?.t === "stop") {
+    obs("boundaryError", checkPendingBoundaries());
+  }
 }
 
 defineOracle<PendingHistory, PendingHistory, ReturnType<typeof toyPendingRun>>({
@@ -544,9 +573,27 @@ defineOracle<PendingHistory, PendingHistory, ReturnType<typeof toyPendingRun>>({
     },
   ],
   differential: { against: ["real", "toy"], project: (t) => obsOf(t, "summary") },
-  check: (_plan, trace, expected) =>
-    differs("page-runtime.room.pending.law", "summary", obsOf(trace, "summary"), expected, "pending summary diverged from toy model") ??
-    pass,
+  check: (_plan, trace, expected) => {
+    const be = obsOf(trace, "boundaryError") as string | null | undefined;
+    if (be)
+      return violation("page-runtime.room.pending.law", "boundaryError", `pending boundary check failed: ${be}`, {
+        actual: be,
+        expected: null,
+      });
+    return (
+      differs("page-runtime.room.pending.law", "summary", obsOf(trace, "summary"), expected, "pending summary diverged from toy model") ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "catches-pending-boundary-regression",
+      law: "page-runtime.room.pending.law",
+      history: "arrived-before-setOwn-drop-keeps-picture-and-stop-cleans-timers",
+      target: "real",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "boundaryError" ? { ...o, value: "simulated" } : o)),
+    },
+  ],
   determinism: true,
 });
 
@@ -603,6 +650,7 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
         const initHtml = '<!doctype html><body><p id="a">hello</p></body>';
         const state = EditorState.create({ doc: initHtml, selection: { anchor: 33 }, extensions: [history()] });
         let resolveEdit!: (r: { changes: { from: number; to: number; insert: string }[] } | { error: string }) => void;
+        let pageEditCalls = 0;
         const win = {} as Window & { __ergaCall?: (edit: unknown, input: unknown) => Promise<{ ok: boolean; error?: string }> };
         const notices: string[] = [];
         const updates: { docChanged: boolean; selectionSet: boolean }[] = [];
@@ -613,10 +661,13 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
             win,
             onNotice: (t) => notices.push(t),
             onUpdate: (u) => updates.push({ docChanged: u.docChanged, selectionSet: u.selectionSet }),
-            pageEdit: () =>
-              new Promise((r) => {
+            pageEdit: () => {
+              pageEditCalls++;
+              if (!plan.editName) return Promise.resolve({ changes: [] });
+              return new Promise((r) => {
                 resolveEdit = r;
-              }),
+              });
+            },
           },
           null
         );
@@ -656,6 +707,10 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
         }
         const editRes = await callPromise;
         obs("reach", editRes.ok ? "page-edit-ok" : "page-edit-refused");
+        const boundaryError =
+          plan.insertDupId && plan.concurrentChangeDuringPageEdit && !plan.pageEditError && plan.editName === "addRow"
+            ? await checkChangeBoundaries()
+            : null;
         obs("out", {
           idCount,
           lastUndoAfterInsert,
@@ -669,6 +724,8 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
           notices: notices.length,
           finalDoc: ed.state.doc.toString(),
           updateCount: updates.length,
+          pageEditCalls,
+          boundaryError,
         });
       },
     },
@@ -687,7 +744,21 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
       notices: number;
       finalDoc: string;
       updateCount: number;
+      pageEditCalls: number;
+      boundaryError: string | null;
     };
+    if (out.boundaryError !== null) {
+      return violation("page-runtime.room.change.law", "out", `change boundary check failed: ${out.boundaryError}`, {
+        actual: out.boundaryError,
+        expected: null,
+      });
+    }
+    if (!plan.editName && out.pageEditCalls !== 0) {
+      return violation("page-runtime.room.change.law", "out", "empty editName must not invoke pageEdit", {
+        actual: out.pageEditCalls,
+        expected: 0,
+      });
+    }
     if (out.idCount !== 1)
       return violation("page-runtime.room.change.law", "out", "duplicate id was not stripped", { actual: out.idCount, expected: 1 });
     if (out.lastUndoAfterInsert || !out.lastUndoAfterUndo || !out.lastUndoAfterRedo) {
@@ -714,5 +785,17 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
     }
     return pass;
   },
+  calibrations: [
+    {
+      name: "catches-change-boundary-regression",
+      law: "page-runtime.room.change.law",
+      history: "dup-id-stripped-and-stale-page-edit-refused",
+      target: "real",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "out" ? { ...o, value: { ...(o.value as Record<string, unknown>), boundaryError: "simulated" } } : o
+        ),
+    },
+  ],
   determinism: true,
 });
