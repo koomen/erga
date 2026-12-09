@@ -9,7 +9,7 @@ import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
 import { holdLoads } from "../helpers/hold";
 import { newToken } from "../helpers/new-token";
-import { clickInPage, pointerOnPage } from "../helpers/press";
+import { clickInPage, clickOn, pointerOnPage } from "../helpers/press";
 import { idOf, runTool, textOf } from "../helpers/tools";
 import {
   agentTurn,
@@ -240,20 +240,69 @@ journey("a document that is slow to open", () => {
   test("the pencil, down the page: the page's editor is in the room already, and every frame the tab paints shows the page where it was", async () => {
     // (The pencil's part: the page of the last edit shows, and its editor is in the room.)
     await rested();
+    // Clicking the pencil while #frame has focus used to queue a stale blur/focus timer in viewer-frames.ts that
+    // fired after click's frame.focus(), re-triggering window focus and locking the tab into a blur/focus spin loop.
+    await page.evaluate(() => {
+      const f = document.getElementById("frame") as HTMLIFrameElement;
+      f.focus();
+      const origBlur = HTMLIFrameElement.prototype.blur;
+      const origST = window.setTimeout;
+      const held: (() => void)[] = [];
+      let blurs = 0;
+      HTMLIFrameElement.prototype.blur = function () {
+        blurs++;
+        return origBlur.apply(this);
+      };
+      window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) => {
+        if (typeof fn == "function" && ms === undefined && document.activeElement == f) {
+          held.push(() => fn(...args));
+          return 0;
+        }
+        return origST(fn, ms, ...args);
+      }) as typeof setTimeout;
+      (window as unknown as Record<string, unknown>).__blurProbe = {
+        release() {
+          window.setTimeout = origST;
+          for (const fn of held.splice(0)) fn();
+        },
+        count: () => blurs,
+        stop() {
+          window.setTimeout = origST;
+          HTMLIFrameElement.prototype.blur = origBlur;
+        },
+      };
+    });
     const starts: string[] = [];
     const asked = (r: { url(): string }) => void (/\/api\/start\b/.test(r.url()) && starts.push(r.url()));
     page.on("request", asked);
-    const back = await views(page, async () => {
-      await page.locator(".erga-edit-button").click();
-      await soon(() => editorUp(page)).toBe(true);
-    });
-    page.off("request", asked);
-    expect(starts, "it asks the room for nothing").toEqual([]);
-    // (And the room sees the person edit again.)
-    await soon(() => page.evaluate<number>("ergaPage.socket.others().length")).toBe(1);
-    expect(back, "no frame with another view, none without the page").toMatchObject({ moved: [], empty: 0 });
-    expect(await more(), "the pencil does not move the page").toBeCloseTo(at, 0);
-    expect(await page.evaluate<boolean>(`window.__before === true`)).toBe(true);
+    try {
+      const back = await views(page, async () => {
+        await page.locator(".erga-edit-button").click();
+        await soon(() => editorUp(page)).toBe(true);
+      });
+      expect(starts, "it asks the room for nothing").toEqual([]);
+      // (And the room sees the person edit again.)
+      await soon(() => page.evaluate<number>("ergaPage.socket.others().length")).toBe(1);
+      expect(back, "no frame with another view, none without the page").toMatchObject({ moved: [], empty: 0 });
+      expect(await more(), "the pencil does not move the page").toBeCloseTo(at, 0);
+      expect(await page.evaluate<boolean>(`window.__before === true`)).toBe(true);
+      // Release any focus-crossing timer queued during the pencil mousedown now that #frame has focus again.
+      await ed.clickEnd("#more");
+      await ed.press("End");
+      await page.evaluate(() => {
+        (window as unknown as { __blurProbe: { release(): void } }).__blurProbe.release();
+        return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      });
+      await ed.type(" Edited here.");
+      await soon(() => ed.textOf("#more")).toBe("X Edited here.");
+      expect(
+        await page.evaluate(() => (window as unknown as { __blurProbe: { count(): number } }).__blurProbe.count()),
+        "clicking Edit while the frame has focus does not trigger blur/focus loops"
+      ).toBe(0);
+    } finally {
+      page.off("request", asked);
+      await page.evaluate(() => (window as unknown as { __blurProbe?: { stop(): void } }).__blurProbe?.stop());
+    }
   });
 });
 
@@ -652,16 +701,59 @@ journey("a deck in the editor", () => {
   /** The page's editor runs. */
   const runs = () => ed.frame<boolean>(`${F}.documentElement.hasAttribute("data-erga-editing")`);
 
-  test("opening the editor needs no edit key: it starts immediately with zero /api/key requests", async ({ tab }) => {
+  test("opening the editor needs no edit key: it starts immediately with zero /api/key requests, and a late frame hands focus cleanly to the agent box", async ({
+    tab,
+  }) => {
     let keyCalls = 0;
     await tab.page.route("**/api/key*", (r) => {
       keyCalls++;
       return r.fulfill({ status: 500, body: "no" });
     });
-    ed = await openEditor(tab, s, "deck");
+    // Hold the fresh pages-origin document until the shell calls frame.focus(), triggering Blink's late-OOPIF
+    // window focus crossing (113b21ab), and verify viewer-frames.ts performs exactly one handoff without looping.
+    await tab.page.addInitScript(() => {
+      if (window.top != window) return;
+      let blurs = 0;
+      const origBlur = HTMLIFrameElement.prototype.blur;
+      HTMLIFrameElement.prototype.blur = function () {
+        blurs++;
+        (window as unknown as Record<string, number>).__lateBlurs = blurs;
+        return origBlur.apply(this);
+      };
+    });
+    const shellOrigin = new URL(s.root).origin;
+    let releaseFrame!: () => void;
+    const frameHeld = new Promise<void>((r) => (releaseFrame = r));
+    let heldOnce = false;
+    await tab.page.route("**/*", async (route) => {
+      const url = route.request().url();
+      if (!heldOnce && url.startsWith("http") && new URL(url).origin != shellOrigin && route.request().resourceType() == "document") {
+        heldOnce = true;
+        await frameHeld;
+      }
+      await route.fallback();
+    });
+    const opening = openEditor(tab, s, "deck");
+    await until(() => tab.page.evaluate(() => document.activeElement?.id == "frame").catch(() => false), 10_000, "shell focuses frame");
+    releaseFrame();
+    ed = await opening;
     expect(await runs()).toBe(true);
     expect(keyCalls).toBe(0);
     expect((await ed.alerts()).view).toBe("none");
+    await tab.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    expect(
+      await tab.page.evaluate(() => (window as unknown as Record<string, number>).__lateBlurs ?? 0),
+      "late frame triggers exactly one focus handoff without looping"
+    ).toBe(1);
+    await clickOn(tab.page, "#agent-fab");
+    await soon(() => tab.page.locator("#agent-input").isVisible()).toBe(true);
+    await clickOn(tab.page, "#agent-input");
+    await tab.page.keyboard.type("Focus check");
+    await soon(() => tab.page.inputValue("#agent-input")).toBe("Focus check");
+    await tab.page.fill("#agent-input", "");
+    await clickOn(tab.page, "#agent-close");
+    await soon(() => tab.page.evaluate(() => !document.body.classList.contains("agent-open"))).toBe(true);
+    await ed.clickEnd(".current h1");
     tab.strict = true;
   });
 

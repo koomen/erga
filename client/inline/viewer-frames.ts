@@ -514,14 +514,27 @@ export default function viewerFrames(pages: string): void {
   // press on the agent's box left the keys in the page (one editor in 30 on a slow machine). This window getting the
   // focus while the frame is its active element is that crossing: the frame takes the focus again, which tells the
   // browser where it is. (The page may be up already: it says hello before the browser's word comes here.)
+  // Trap: leaving a focused cross-origin frame (clicking a control here, or calling f.blur() while the frame has real
+  // focus) also fires `focus` on `window` before clearing `activeElement` from the frame. Ignore any blur/focus cycle
+  // we trigger ourselves (`fixing`), and cancel the queued handoff if any blur ran before its task (`focusSeq`), or a
+  // click that focuses the frame again (the pencil) traps the tab in an infinite blur/focus loop that drops keystrokes.
+  let fixing = false,
+    focusSeq = 0;
+  addEventListener("blur", () => focusSeq++, true);
   addEventListener("focus", (e) => {
-    if (e.target != window || document.activeElement != frame()) return;
+    if (fixing || e.target != window || document.activeElement != frame()) return;
+    const seq = focusSeq;
     // (A task on: the browser takes no change of the focus while it tells of one.)
     setTimeout(() => {
       const f = frame();
-      if (!f || document.activeElement != f) return;
-      f.blur();
-      f.focus();
+      if (!f || focusSeq != seq || document.activeElement != f) return;
+      fixing = true;
+      try {
+        f.blur();
+        f.focus();
+      } finally {
+        fixing = false;
+      }
     });
   });
   addEventListener("message", (e) => {

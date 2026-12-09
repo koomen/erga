@@ -6,12 +6,12 @@
 // - The server's installer (/bridge/install.sh), run for real against /bridge/latest.json and /bridge/bridge.js
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as Y from "yjs";
 import { saveToken } from "../../../bridge/core/auth.ts";
-import { daemonRpc, daemonSocketPath } from "../../../bridge/core/daemon-io.ts";
+import { daemonRpc, daemonSocketPath, isPidAlive, readDaemonLock } from "../../../bridge/core/daemon-io.ts";
 import {
   bridgeDir,
   downloadAndSwap,
@@ -32,6 +32,18 @@ import { fakePlatform } from "../../helpers/platform.ts";
 import { until } from "../../helpers/until.ts";
 
 const CLI = join(import.meta.dir, "../../..", "bridge", "core", "cli.ts");
+
+/** Waits for a stopped daemon to unlink bridge.sock, release daemon.lock, and exit (not merely drop /status). */
+async function waitDaemonStopped(home: string, prevPid?: number): Promise<void> {
+  const sock = daemonSocketPath(home);
+  const pid = prevPid ?? readDaemonLock(home)?.pid;
+  await until(async () => {
+    if (existsSync(sock)) return false;
+    if (readDaemonLock(home)) return false;
+    if (pid != null && isPidAlive(pid)) return false;
+    return !(await daemonRpc("/status", undefined, 500, home));
+  }, 10_000);
+}
 
 /** Writes the launcher where the installer puts it (~/.erga/bridge/erga-bridge). Its path. */
 function writeLauncher(home: string): string {
@@ -356,16 +368,17 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
     expect(replacedJson.sessionId).toBe("sess-connect-1");
     expect(replacedJson.docId).toBe("doc1");
 
-    const waitStopped = async () => {
-      await until(async () => !(await daemonRpc("/status", undefined, 500, home)), 10_000);
+    const stopAndWait = async () => {
+      const pid = readDaemonLock(home)?.pid;
+      expect((await runCli(["stop"])).code).toBe(0);
+      await waitDaemonStopped(home, pid);
       const res = await runCli(["status"]);
       expect(res.code).toBe(0);
       expect((JSON.parse(res.stdout) as { running?: boolean }).running).toBe(false);
     };
 
     // Stop the daemon and verify `erga-bridge connect` starts it from `running: false`.
-    expect((await runCli(["stop"])).code).toBe(0);
-    await waitStopped();
+    await stopAndWait();
 
     // 2. When connecting fails (bridge WS rejects), `erga-bridge connect` must exit non-zero and never return ok: true.
     rejectBridgeWs = true;
@@ -375,8 +388,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
     expect(failedJson.ok).toBe(false);
 
     // 3. With bridge WS healthy and daemon stopped, `erga-bridge connect` starts the daemon and creates a connection.
-    expect((await runCli(["stop"])).code).toBe(0);
-    await waitStopped();
+    await stopAndWait();
     rejectBridgeWs = false;
     const connected = await runCli(["connect", `${origin}/d/doc1`, "--acp", `${process.execPath} ${acpScript}`]);
     expect(connected.code).toBe(0);
@@ -391,8 +403,7 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
 
     // 4. Even if a daemon refuses `/stop` and returns `{"ok": true, "origin": ...}` with no connection,
     //    `erga-bridge connect` must NEVER silently return ok: true.
-    expect((await runCli(["stop"])).code).toBe(0);
-    await waitStopped();
+    await stopAndWait();
     legacyServer = Bun.serve({
       unix: sock,
       fetch(req) {
@@ -479,8 +490,9 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
 
     // Stop v2 daemon and verify fallback handoff when an older idle daemon lacks /update (404),
     // and verify a busy daemon (activeTurns > 0) is NOT killed mid-turn.
+    const v2Pid = readDaemonLock(home)?.pid;
     expect((await runShim(shim, ["stop"])).code).toBe(0);
-    await until(async () => !(await daemonRpc("/status", undefined, 500, home)), 10_000);
+    await waitDaemonStopped(home, v2Pid);
     const stoppedRes = await runShim(shim, ["status"]);
     expect(stoppedRes.code).toBe(0);
     expect((JSON.parse(stoppedRes.stdout) as { running?: boolean }).running).toBe(false);
@@ -538,3 +550,37 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
     rmSync(home, { recursive: true, force: true });
   }
 }, 20_000);
+
+test("waitDaemonStopped waits for bridge.sock to be unlinked after /status stops answering", async () => {
+  const home = mkdtempSync("/tmp/erga-cli-sock-");
+  const sock = daemonSocketPath(home);
+  mkdirSync(dirname(sock), { recursive: true });
+  let rebound: ReturnType<typeof Bun.serve> | null = null;
+  try {
+    // Mirror ErgaDaemon.startSocket(): bind a temp socket and rename it into place so
+    // server.stop(true) stops answering /status while bridge.sock still exists on disk until unlinked.
+    const tmpSock = join(dirname(sock), ".tmp.sock");
+    const first = Bun.serve({ unix: tmpSock, fetch: () => Response.json({ ok: true }) });
+    renameSync(tmpSock, sock);
+    first.stop(true);
+    expect(existsSync(sock)).toBe(true);
+    expect(await daemonRpc("/status", undefined, 500, home)).toBeNull();
+
+    let settled = false;
+    const waiting = waitDaemonStopped(home).then(() => {
+      settled = true;
+    });
+    // Even after /status returns null again, waitDaemonStopped must still hold until bridge.sock is unlinked.
+    expect(await daemonRpc("/status", undefined, 500, home)).toBeNull();
+    expect(settled).toBe(false);
+
+    rmSync(sock, { force: true });
+    await waiting;
+    expect(settled).toBe(true);
+    rebound = Bun.serve({ unix: sock, fetch: () => Response.json({ ok: true }) });
+    expect(await daemonRpc<{ ok?: boolean }>("/status", undefined, 500, home)).toEqual({ ok: true });
+  } finally {
+    rebound?.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
