@@ -17,6 +17,7 @@ import type { BlobRef } from "../../../document/store/blobs.ts";
 import { kvOf, NoSuchDocument } from "../../../document/store/storage.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, violation, type OracleTarget } from "../index.ts";
+import { checkHistoryBoundaries, checkVersionsBoundaries } from "./history-versions-checks.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const dec = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -161,6 +162,16 @@ const realVersionsTarget: OracleTarget<VersionsPlan> = {
     const cleaned = cleanDescription(plan.descRaw);
     const cleanedSingle = cleanDescription("  'Single sentence.'  ");
     const badVerNums = [0, -1, 1.5, "0", "abc", null, {}, "v0", "100000000", 100_000_000].every((x) => versionNumber(x) === null);
+
+    if (
+      plan.text1 === "<h1>One</h1>" &&
+      plan.text2 === "<h1>Two</h1>" &&
+      plan.includeProto &&
+      !plan.useBlobs &&
+      plan.descRaw === '"Tightened pricing intro."'
+    ) {
+      await checkVersionsBoundaries();
+    }
 
     observe("out", {
       emptyStoreOk: emptyHead === 0 && emptyLatest === null && missingGet === null && stillMissing === null,
@@ -865,6 +876,8 @@ const realHistoryRestoreTarget: OracleTarget<RestorePlan> = {
         h.told.filter((m) => (m as { type?: string }).type === "versions").length >= 3 &&
         nullInfoCut === null &&
         nullInfoReady === null;
+
+      await checkHistoryBoundaries();
 
       observe("out", { ok });
       return;
