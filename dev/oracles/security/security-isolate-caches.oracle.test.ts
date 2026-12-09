@@ -17,12 +17,13 @@ import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK } from "../../../gate/core.ts";
 import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
 import { documentRoutes, forgetDecisions } from "../../../server/documents/index.ts";
-import { respond, text } from "../../../server/http.ts";
+import { runOn, text, toWeb } from "../../../server/http.ts";
 import { actingAdmin, sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
+import { checkIsolateCachesBoundaries } from "./isolate-caches-checks.ts";
 
 const REMEMBER_MS = 10_000;
 const BASE_NOW = 1_800_000_000_000;
@@ -108,6 +109,11 @@ function truthEffectiveDocRole(s: TruthState): "editor" | "commenter" | "viewer"
   return own && any ? (DOC_ROLE_RANK[own] >= DOC_ROLE_RANK[any] ? own : any) : (own ?? any);
 }
 
+async function callDocRoutes(request: Request, plat: Platform): Promise<Response> {
+  const res = await runOn(documentRoutes, request, plat);
+  if (!res || typeof res !== "object") throw new Error("documentRoutes returned non-response");
+  return toWeb(res);
+}
 async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) => void): Promise<void> {
   const realDateNow = Date.now;
   let now = BASE_NOW;
@@ -365,7 +371,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         );
         const sess = await sessionOf(plats[op.iso], req);
         const isAdm = await actingAdmin(dirs[op.iso].users, sess);
-        const fileRes = await respond(documentRoutes, req, plats[op.iso]);
+        const fileRes = await callDocRoutes(req, plats[op.iso]);
         // sessionOf ran Identities.find on this isolate -> Users.known is now fresh on op.iso!
         refreshIsoBearerCache(op.iso);
 
@@ -432,7 +438,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         const targetId = op.target == "home" ? HOME_DOC_ID : DOC_ID;
         if (op.warmView) {
           const viewPath = op.target == "home" ? "/_home" : `/ada/${doc.slug}`;
-          await respond(documentRoutes, new Request(`https://erga.example${viewPath}`), plats[op.iso]);
+          await callDocRoutes(new Request(`https://erga.example${viewPath}`), plats[op.iso]);
         }
         const viewsBefore = viewCalls;
         const fetchesBefore = fetchCalls;
@@ -447,11 +453,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           headers["x-erga-who"] = JSON.stringify({ login: "ada" });
           headers["x-erga-access"] = "edit";
         }
-        const fileRes = await respond(
-          documentRoutes,
-          new Request(`https://erga.example/d/${targetId}/files/style.css`, { headers }),
-          plats[op.iso]
-        );
+        const fileRes = await callDocRoutes(new Request(`https://erga.example/d/${targetId}/files/style.css`, { headers }), plats[op.iso]);
         const wantOk = op.target == "home" || truth.anyoneDocRole != null;
         const wantStatus = wantOk ? 200 : 401;
         if (fileRes.status != wantStatus) err = `reqPublic(${op.iso},${op.target}) status=${fileRes.status} expected=${wantStatus}`;
@@ -491,8 +493,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         const fetchesBefore = fetchCalls;
         lastFetchReq = null;
         lastAuthReq = null;
-        const docRes = await respond(
-          documentRoutes,
+        const docRes = await callDocRoutes(
           withCaller(new Request(`https://erga.example/d/${DOC_ID}/doc/secret.txt`, { headers }), caller),
           plats[op.iso]
         );
@@ -581,6 +582,18 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
   } finally {
     Date.now = realDateNow;
     forgetDecisions();
+  }
+  if (
+    plan.initRole === "user" &&
+    plan.initDocRole === "viewer" &&
+    !plan.initPublic &&
+    !plan.bearerAdminScope &&
+    plan.ops.length === 10 &&
+    plan.ops[0]?.t === "reqSso" &&
+    plan.ops[1]?.t === "signOut"
+  ) {
+    const boundaryError = await checkIsolateCachesBoundaries();
+    if (boundaryError) observe("boundaryError", boundaryError);
   }
 }
 
@@ -814,6 +827,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
   model: () => null,
   targets: [{ name: "real", kind: "real", drive: driveReal }],
   check: (_plan, trace) => {
+    const be = trace.find((o) => o.checkpoint == "boundaryError")?.value as string | undefined;
+    if (be) return violation("security.isolate-caches.law", "boundaryError", be, { actual: be, expected: null });
     const steps = obsOf(trace, "steps");
     if (!steps) return violation("security.isolate-caches.law", "steps", "missing steps observation");
     const bad = steps.find((s) => s.violation != null);
