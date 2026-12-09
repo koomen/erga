@@ -274,12 +274,10 @@ export function apiProblem(method: string, path: string, body: unknown, s: Scope
   if (worker) {
     if (!ours(worker[1])) return no(`the Worker ${worker[1]} is not the suite's`);
     if (method != "PUT" || worker[2]) return null;
-    const bad = ((fields(b.metadata).bindings ?? []) as unknown[]).map((x) => bindingProblem(x, s)).find(Boolean);
-    return bad
-      ? no(`the Worker would have ${bad}`)
-      : Array.isArray(fields(b.metadata).bindings)
-        ? null
-        : no("the upload names no bindings");
+    const bindings = fields(b.metadata).bindings;
+    if (!Array.isArray(bindings)) return no("the upload names no bindings");
+    const bad = bindings.map((x) => bindingProblem(x, s)).find(Boolean);
+    return bad ? no(`the Worker would have ${bad}`) : null;
   }
   const database = /^\/d1\/database\/([^/]+)(\/.*)?$/.exec(rest);
   if (database) return ours(s.databases[database[1]] ?? "") ? null : no("the database is not the suite's");
@@ -290,24 +288,29 @@ export function apiProblem(method: string, path: string, body: unknown, s: Scope
   const access = /^\/access\/(organizations|apps|identity_providers)(?:\/([^/]+)(\/.*)?)?$/.exec(rest);
   if (access) {
     if (!s.team) return no("the settings name no Zero Trust team");
-    const [, kind, id] = access;
-    if (id)
-      return kind != "organizations" && ours(s.access[id] ?? "")
-        ? null
-        : no("it is not an application or identity provider of the suite's");
+    const [, kind, id, sub] = access;
+    const checkAccessBody = () => {
+      if (!ours(text(b.name))) return no(`${text(b.name) || "(no name)"} is not a name of the suite's`);
+      const selfHosted = b.self_hosted_domains ?? [];
+      if (kind == "apps" && !Array.isArray(selfHosted)) return no("the application's domains are not a list");
+      const protectedHosts = kind == "apps" ? [b.domain, ...(selfHosted as unknown[])] : [];
+      const strange = [
+        ...protectedHosts.filter((h) => !host(text(h).replace(/\/.*$/, ""))),
+        ...(b.destinations != null ? ["its destinations"] : []),
+      ];
+      return strange.length || (kind == "apps" && !protectedHosts.length)
+        ? no(`the application would be at ${strange.map(text).join(", ") || "no host"}, not at a run's host`)
+        : null;
+    };
+    if (id) {
+      if (kind == "organizations" || !ours(s.access[id] ?? "")) return no("it is not an application or identity provider of the suite's");
+      return !sub && method == "PUT" ? checkAccessBody() : null;
+    }
     if (read) return null;
     if (method != "POST" || kind == "organizations") return no("it changes the team");
     // (A request with no values makes nothing: Cloudflare refuses it after it checked the permission. prereqs.ts)
     if (!Object.keys(b).length) return null;
-    if (!ours(text(b.name))) return no(`${text(b.name) || "(no name)"} is not a name of the suite's`);
-    const protectedHosts = kind == "apps" ? [b.domain, ...((b.self_hosted_domains ?? []) as unknown[])] : [];
-    const strange = [
-      ...protectedHosts.filter((h) => !host(text(h).replace(/\/.*$/, ""))),
-      ...(b.destinations != null ? ["its destinations"] : []),
-    ];
-    return strange.length || (kind == "apps" && !protectedHosts.length)
-      ? no(`the application would be at ${strange.map(text).join(", ") || "no host"}, not at a run's host`)
-      : null;
+    return checkAccessBody();
   }
   return no("the suite's rule does not know this call");
 }
@@ -412,11 +415,24 @@ export function awsProblem(args: string[], s: AwsScope): string | null {
   if (words.some((w) => ["--profile", "--region", "--output", "--endpoint-url"].includes(w) || /^--(profile|region|endpoint-url)=/.test(w)))
     return no("an option of the CLI is there two times, or in a form that the rule does not read");
   if ("--profile" in given && given["--profile"] != s.profile) return no(`the profile ${given["--profile"]} is not the settings'`);
-  /** An option's value. Null: the option is not there, or two times. */
-  const opt = (name: string) =>
-    rest.filter((w) => w == name || w.startsWith(`${name}=`)).length == 1 ? (rest[rest.indexOf(name) + 1] ?? null) : null;
+  /** Whether an option appears in any form (`--name` or `--name=...`). */
+  const hasOpt = (name: string) => rest.some((w) => w == name || w.startsWith(`${name}=`));
+  /** An option's value (`--name <value>`). Null: absent, `=` form, or repeated. */
+  const opt = (name: string) => {
+    const at = rest.indexOf(name);
+    return at >= 0 && rest.filter((w) => w == name || w.startsWith(`${name}=`)).length == 1 ? (rest[at + 1] ?? null) : null;
+  };
   const named = (v: string | null) => (v != null && ours(v) ? null : no(`${v ?? "no name"} is not a name of the suite's`));
   const own = (v: string | null) => (v != null && s.ids.includes(v) ? null : no(`${v ?? "no ID"} is not of a stack of the suite's`));
+  /** Every value of a multi-value option (such as `--instance-ids a b`) must belong to a stack of the suite's. */
+  const ownAll = (name: string) => {
+    if (opt(name) == null) return own(null);
+    for (let i = rest.indexOf(name) + 1; i < rest.length && !rest[i]!.startsWith("-"); i++) {
+      const problem = own(rest[i]!);
+      if (problem) return problem;
+    }
+    return null;
+  };
   const param = (v: string | null) =>
     v != null && parameter(v) ? null : no(`${v ?? "no name"} is not a parameter of a stack of the suite's`);
   const filter = (v: string | null, key: string) =>
@@ -435,17 +451,17 @@ export function awsProblem(args: string[], s: AwsScope): string | null {
         ? null
         : no("it is not AWS's own list");
     case "ec2 describe-instances":
-      return own(opt("--instance-ids"));
+      return ownAll("--instance-ids");
     case "ssm send-command":
       return opt("--document-name") == "AWS-RunShellScript"
-        ? own(opt("--instance-ids"))
+        ? ownAll("--instance-ids")
         : no("it is not a shell script on the suite's machine");
     case "ssm get-command-invocation":
       return own(opt("--instance-id"));
     case "ssm describe-instance-information":
       return own(filter(opt("--filters"), "Key=InstanceIds,Values"));
     case "ssm put-parameter":
-      if (opt("--key-id") != null && !ours((opt("--key-id") ?? "").replace(/^alias\/erga-/, "")))
+      if (hasOpt("--key-id") && !ours((opt("--key-id") ?? "").replace(/^alias\/erga-/, "")))
         return no("the key is not of a stack of the suite's");
       return param(opt("--name"));
     case "ssm get-parameter":
