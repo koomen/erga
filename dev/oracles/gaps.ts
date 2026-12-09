@@ -942,6 +942,7 @@ async function runCoordinator(): Promise<void> {
       const drainSlot = async (initial: PersistentWorker) => {
         let w = initial;
         let fresh = true;
+        const hasLazyCache = [...fullSet].some((id) => (siteToCases[id]?.length ?? 0) > 0);
         for (;;) {
           await yieldIfBusy();
           const idx = cursor++;
@@ -957,11 +958,11 @@ async function runCoordinator(): Promise<void> {
             fresh = false;
             const res = await w.request(req, singleTimeoutMs);
             if (!res.timedOut && !res.crashed && res.json?.result) {
-              if (res.json.dirty) {
-                w.kill();
-                if (!wasFresh && attempt == 0) continue;
-              }
-              results.set(id, res.json.result as SiteResult);
+              const result = res.json.result as SiteResult;
+              const retryFresh = !wasFresh && attempt == 0 && (res.json.dirty || (hasLazyCache && result.status === "survived"));
+              if (res.json.dirty || req.full || retryFresh) w.kill();
+              if (retryFresh) continue;
+              results.set(id, result);
               break;
             }
             w.kill();

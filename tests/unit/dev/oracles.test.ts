@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Arbitrary, Effect, Schema } from "effect";
@@ -521,6 +521,64 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       expect(parsed.counts.timeout).toBe(1);
       expect(parsed.counts.killed).toBeGreaterThanOrEqual(4);
       expect(parsed.counts.survived).toBeGreaterThanOrEqual(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
+  test("gaps.ts respawns a fresh worker for one-time lazy module-cache sites (fullSet)", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "erga-gaps-lazy-")));
+    try {
+      const targetFile = join(dir, "lazy.ts");
+      const oracleFile = join(dir, "lazy.oracle.test.ts");
+      writeFileSync(
+        targetFile,
+        [
+          "let cached: number | null = null;",
+          "const n = 1;",
+          "export function val(): number {",
+          "  if (!cached) cached = n > 2 ? 9 : 7;",
+          "  return cached;",
+          "}",
+        ].join("\n"),
+        "utf8"
+      );
+      const indexUrl = resolve(import.meta.dir, "../../../dev/oracles/index.ts");
+      writeFileSync(
+        oracleFile,
+        [
+          `import { defineOracle, differs, pass } from ${JSON.stringify(indexUrl)};`,
+          `import { val } from ${JSON.stringify(targetFile)};`,
+          "defineOracle({",
+          '  id: "selftest:lazy",',
+          '  law: { id: "lazy", statement: "returns 7", authority: "self-test" },',
+          '  histories: { fixed: [{ name: "one", history: 1 }] },',
+          "  model: () => 7,",
+          '  targets: [{ name: "real", kind: "real", drive(_n, observe) { observe("out", val()); } }],',
+          '  check: (_n, t, exp) => differs("lazy", "out", t[0]?.value, exp) ?? pass,',
+          "});",
+        ].join("\n"),
+        "utf8"
+      );
+      const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
+      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--timeout", "5000", "--json"], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      expect(code, `gaps.ts stderr: ${err}`).toBe(0);
+      const parsed = JSON.parse(out) as {
+        counts: { killed: number; survived: number };
+        gaps: { original: string; mutated: string }[];
+      };
+      // Without fresh-worker respawn on fullSet & lazy-cache guards, `if (!cached) -> if (false)` falsely survives once
+      // the cache is warm, and killing `n > 2 ? 9 : 7 -> 9` without respawning poisons the equivalent `-> 7` sibling.
+      const survivedOps = parsed.gaps.map((g) => `${g.original} -> ${g.mutated}`);
+      expect(survivedOps).not.toContain("if (!cached) -> if (false)");
+      expect(survivedOps).not.toContain("!cached -> Boolean(cached)");
+      expect(survivedOps).not.toContain("n > 2 ? 9 : 7 -> 9");
+      expect(survivedOps).toContain("n > 2 ? 9 : 7 -> 7");
+      expect(parsed.counts.killed).toBeGreaterThanOrEqual(4);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
