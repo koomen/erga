@@ -67,6 +67,10 @@ places of the pane, the document and the breadcrumbs' bar on every frame, a load
 (0.75 s alone). The second comes from D1 (11), which took 8.9 s of its 12 in a whole run on a busy machine.
 G2's budget is 18.5 since its step for agent save checks, flicker hold, and runtime problem routing (2026-12-08): it
 waits out the real 3 s hold for a persistent syntax breakage in the browser and bridge (~4 s alone).
+V3's budget of 3.5 (2026-12-08) is for two journeys that V1 held, moved when reader.e2e.ts reached the size limit: the
+editor's on and off in the tab's history (1.7 s alone: a page load of its own, the editor, then Back and Forward, each
+a load of the frame) and the band (1.5 s alone). It comes from V1 (8: 7.3 to 7.4 s alone without them), R1 (10: 8.8 to
+9.6 s in 27 of the gate's runs), T5 (3.5: 3.2 s at most there), E4 (4: 3.7 s at most) and X1 (5: 4.9 s at most).
 
 The rules:
 
@@ -83,7 +87,7 @@ The rules:
 | E1 | `tests/e2e/editor/typing.e2e.ts` | Typed text is lost, lands in the wrong place, or the page, the source and the file on disk differ. Undo does not give the text back. | 7 |
 | E2 | `tests/e2e/editor/lists.e2e.ts` | A list breaks under Enter, Tab, Shift+Tab or Backspace; the focus leaves the editor on Tab. On a phone, which has no Tab and no ⌘Z, an item cannot be nested or an edit undone. | 6 |
 | E3 | `tests/e2e/editor/caret.e2e.ts` | The caret is drawn in the wrong place or skips text; a selection by keys or mouse takes the wrong range. | 15 |
-| E4 | `tests/e2e/editor/clipboard.e2e.ts` | A paste brings styles or scripts in, or loses the formatting (a spreadsheet's cells come as loose lines); a copy leaves Erga broken outside. | 4.5 |
+| E4 | `tests/e2e/editor/clipboard.e2e.ts` | A paste brings styles or scripts in, or loses the formatting (a spreadsheet's cells come as loose lines); a copy leaves Erga broken outside. | 4 |
 | E5 | `tests/e2e/editor/format.e2e.ts` | The format bar, the link bar, a Markdown shortcut or the slash menu changes the wrong text. | 9 |
 | E6 | `tests/e2e/editor/steady.e2e.ts` | Keys are lost while the page renders again; a browser extension, broken HTML or an edit on disk corrupts the document; a key typed in a page that waits for an agent's turn to end goes into the file away from the caret; a dropped file shows late, moves the text, or fails with no fix. | 13 |
 | S1 | `tests/e2e/shell/open.e2e.ts` | The editor does not open, opens twice, flashes, loads again by itself, or loses its place after a reload, a page switch, the pencil or a slow start. The pencil waits for the room again; a person who views shows in the room. | 11 |
@@ -94,13 +98,14 @@ The rules:
 | Y3 | `tests/e2e/sync/bad-input.e2e.ts` | Bad bytes, a storm of sockets or a huge paste stops the server or reaches other files. | 3 |
 | G1 | `tests/e2e/agent/turn.e2e.ts` | The agent's turn is not shown, cannot be undone, or acts without the person's Approve. The agent's steps do not show as they come, do not fold behind their line when the reply lands, or cannot be opened; a line has no time. A sent message shows nothing until the model's first word. An answer's Markdown shows as written, a heading is larger than the text, or an address that is no web page is a link. A document's panel shows another page's thread, or opens or closes because of another page. A message half typed for one session (a document's thread, a connected agent's) shows in another one's box, or is not there in a second tab of its own. A reader's page loaded again shows the pane at its thread's first line, not at its end or where the person read back to. A connected local agent bridge fails to enable the panel, route prompts and approvals, or sync edits. The panel's menu cannot disconnect a connected agent, or the agent comes back by itself; Connect an agent does not open from the panel, or stays open when the agent connects. | 16 |
 | G2 | `tests/e2e/agent/tools.e2e.ts` | An agent tool edits the wrong file, shows a wrong picture, or works on a document it may not open. A broken code save is not checked, a flicker fixed within the hold alarms the person or agent, or a persistent runtime problem does not reach the agent that caused it. | 18.5 |
-| V1 | `tests/e2e/viewer/reader.e2e.ts` | A reader gets a blank or wrong page, links leave the viewer, or the bars hide the text. Connect an agent copies no prompt, or its token reaches more than the document open. | 9 |
+| V1 | `tests/e2e/viewer/reader.e2e.ts` | A reader gets a blank or wrong page, links leave the viewer. Connect an agent copies no prompt, or its token reaches more than the document open. | 8 |
 | V2 | `tests/e2e/viewer/live.e2e.ts` | A reader sees an old page; the page's scripts run twice; a page that loads again shows its start, or loses its view. Viewing, the agent pane has no grip, or the bars come behind it; its width is not kept. | 12 |
+| V3 | `tests/e2e/viewer/reader-history.e2e.ts` | The pencil or ⌘⇧E adds an entry to the tab's history, so one Back does not leave the page, or Forward does not come back to it. The bars hide a page's text, or the band over it has another colour; a closed connection to the pages origin does not recover. | 3.5 |
 | T1 | `tests/e2e/templates/templates.e2e.ts` | A template makes a broken document; a new Document is not empty with the caret in its title, or has another look on a plain server; a deck does not step or leaves full screen in a bad state; an image dropped on a deck lands away from the pointer, or covers the text; a presentation does not run on a plain server. | 7.5 |
 | T2 | `tests/e2e/templates/canvas.e2e.ts` | A canvas loses a box, an arrow or a move made by hand or by an agent; a dropped image lands away from the pointer; a reader gets the tools, or cannot move the camera; the canvas does not run on a plain server; the canvas loads Erga's text editor. | 2 |
 | T3 | `tests/e2e/templates/slides.e2e.ts` | A new deck does not open in its editor with boxes to type in; a slide cannot be added; Present does not take the window, or does not come back; the list of slides shows old words; an image dropped on a slide lands away from the pointer; the deck does not get Erga's text editor beside its own. | 1.5 |
 | T4 | `tests/e2e/templates/typst.e2e.ts` | A Typst paper is not typeset; a key in it does not reach its file, or an agent's edit does not show; its PDF does not download; a reader gets the pencil; the paper does not run on a plain server; the paper loads Erga's text editor. | 2.5 |
-| T5 | `tests/e2e/templates/talk.e2e.ts` | A talk on a canvas does not move its camera to a stop, or leaves it away from one; the strip, a drag or an agent's edit changes the wrong stop, or the source keeps no trace of it; the talk does not get Erga's text editor beside its own. | 4 |
+| T5 | `tests/e2e/templates/talk.e2e.ts` | A talk on a canvas does not move its camera to a stop, or leaves it away from one; the strip, a drag or an agent's edit changes the wrong stop, or the source keeps no trace of it; the talk does not get Erga's text editor beside its own. | 3.5 |
 | T7 | `tests/e2e/templates/spreadsheet.e2e.ts` | A spreadsheet shows a wrong result, saves a result or loses a typed cell, misses an agent's edit, lets a reader edit, does not run on a plain server, or loads Erga's text editor. | 2 |
 | D1 | `tests/e2e/documents/list.e2e.ts` | A person cannot make, find, archive or delete a document, or find and save a scratch one; the list shows old rows. | 11 |
 | D2 | `tests/e2e/documents/tree.e2e.ts` | A page or folder cannot be made, renamed, moved or deleted; the tree shows old rows; files dragged onto the tree go nowhere. | 13 |
@@ -109,8 +114,8 @@ The rules:
 | A3 | `tests/e2e/access/tokens.e2e.ts` | A token gives more than its scope; an agent cannot sign in; a key shows in a page. The feedback watch reads with no admin power, or keeps a sign-in that its person revoked. | 9 |
 | A4 | `tests/e2e/access/admin.e2e.ts` | An admin page does not save a setting, or shows old values; a setting is not on the page of what it governs; the Deploy page does not ask the deployer, or does not show its job, or says two things of a deployer with no token, or does not say the deployer's state, its code and its last update of it, or says "no release yet" of a commit whose release runs at GitHub. A feedback from the agent lacks the page, the keys or the HTML at the caret. | 9 |
 | C1 | `tests/e2e/comments/comments.e2e.ts` | A comment is lost, lands on the wrong text, or a commenter changes the text. A card covers its text, or leaves the screen at a zoom or on a phone. | 9 |
-| R1 | `tests/e2e/versions/versions.e2e.ts` | A version is not cut; Restore gives the wrong text; a document publishes by itself. | 11 |
+| R1 | `tests/e2e/versions/versions.e2e.ts` | A version is not cut; Restore gives the wrong text; a document publishes by itself. | 10 |
 | H1 | `tests/e2e/publishing/publishing.e2e.ts` | A domain shows the wrong document, or a site that was unpublished; a publish breaks the site; a new server has no homepage; someone who is not an admin publishes. | 7 |
 | P1 | `tests/e2e/page-model/page-model.e2e.ts` | A page spends the owner's model budget for a visitor who may not, or past the limit. | 4 |
-| X1 | `tests/e2e/security/boundaries.e2e.ts` | A page's script reaches the editor, the cookies or a token; another site frames Erga; a hostile page takes the tab. | 5.5 |
+| X1 | `tests/e2e/security/boundaries.e2e.ts` | A page's script reaches the editor, the cookies or a token; another site frames Erga; a hostile page takes the tab. | 5 |
 

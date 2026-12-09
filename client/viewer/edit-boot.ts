@@ -1,6 +1,7 @@
 // Going into the editor and back, on a document's page (server/pages/viewer.ts), for those who may: the pencil, ⌘⇧E, the
 // editor's eye, the browser's back and forward, or a page opened with ?edit. Only the address's ?edit changes
-// (pushState), never the page. client/common/edit-phase.ts decides; this script does what it says. The first time in,
+// (replaceState: no entry in the history, so one Back leaves the page), never the page. client/common/edit-phase.ts
+// decides; this script does what it says. The first time in,
 // the editor's controls and styles (client/editor.html, in the page already) go on, its socket opens (ergaConnect) and
 // its code loads (`scripts`: it and its first chunks), which takes the socket over; it loads the editor's half into the
 // page in the frame, which stays as it is (client/shell/page-frame.ts). The editor's controls fade in over the viewer's
@@ -67,7 +68,7 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
     // Its controls run now; what moves moves again from the next frame.
     unrestore: () => requestAnimationFrame(() => requestAnimationFrame(() => body.classList.remove("erga-restored", "no-motion"))),
     "drop-edit": () => history.replaceState(history.state, "", ergaWithEdit(location.pathname, false) + location.hash),
-    // (The address has ?edit already: the pencil's entry, or Back's. A reload, as going to the same address with a hash
+    // (The address has ?edit already: the pencil put it there, or Back. A reload, as going to the same address with a hash
     // in it loads nothing.)
     retry: () => location.reload(),
   };
@@ -109,9 +110,10 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
     e.preventDefault();
     // Into the editor, or (editing, and not on the way out already) out of it.
     const on = !(looks(state.state).editing && !looks(state.state).closing);
-    // A new entry, for the page shown (the page's place in its address, #3, stays: it is the same page).
+    // The same entry, for the page shown (the page's place in its address, #3, stays: it is the same page): Back goes
+    // to what came before this page, never through the editor's on and off.
     const page = shown() || editor()?.pagePath;
-    history.pushState(
+    history.replaceState(
       { ...history.state, ergaPage: page || undefined },
       "",
       ergaWithEdit(location.pathname == "/" ? "/" : ergaPageAddress(), on) + location.hash

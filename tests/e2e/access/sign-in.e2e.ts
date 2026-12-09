@@ -555,7 +555,7 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
     await page.keyboard.press("Escape");
   });
 
-  test("the pencil switches between viewing and editing without a reload, the document where it was; Back goes to the viewer", async () => {
+  test("the pencil switches between viewing and editing without a reload, the document where it was; one Back then goes to the page before the document", async () => {
     const h1 = async () =>
       (
         await inPage<number | null>(
@@ -598,7 +598,8 @@ journey("a new person signs in, uses the account corner, signs out and signs in"
     );
     expect(await page.evaluate(() => (window as any).__samePage === true), "neither reloaded the page").toBe(true);
     await page.evaluate(() => history.back());
-    await until(async () => (await where(page)) == plain(at) && (await visible(".erga-view-buttons")), 5000, "Back goes to the viewer too");
+    // (Before, each press of the pencil was an entry of its own: Back went to the viewer, then to the editor.)
+    await until(() => path() == "/documents", 5000, "one Back leaves the document, for the documents page");
   });
 
   test("the next sign-in asks for no username; Sign out leaves nobody signed in, and Sign in comes back to the same page", async () => {

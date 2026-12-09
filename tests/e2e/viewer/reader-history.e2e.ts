@@ -1,0 +1,183 @@
+// Two journeys that tests/e2e/viewer/reader.e2e.ts held, moved here whole when it reached the size limit: the editor's on
+// and off in the tab's history (one Back leaves the page, however often the pencil was pressed), and the band over a
+// page whose text starts at its top edge.
+import { expect, journey, servers, test, until, type Page } from "../helpers/fixtures";
+import { clickInPage, clickOn } from "../helpers/press";
+import { diff, layout, layoutOk, type Layout } from "./band";
+import { docFrame, docShows, editorUp, inDoc, openViewer, site, styled, viewing, where } from "./viewer";
+
+const s = await servers.main();
+
+journey("the editor's on and off in a reader's history", () => {
+  let page: Page, doc: Awaited<ReturnType<typeof site>>;
+
+  test("a post, its link to the blog, then the pencil: the blog in the editor, and the viewer did not load again", async ({ tab }) => {
+    page = tab.page;
+    tab.strict = true;
+    doc = await site(s);
+    await openViewer(page, `${doc.address}/blog/spring-migration`);
+    await expect.poll(async () => (await styled(page))?.h1).toBe("Spring migration");
+    await page.evaluate(() => {
+      (window as any).__same = true;
+    });
+    await clickInPage(page, page.frameLocator("#frame").getByRole("link", { name: "Blog", exact: true }));
+    await expect.poll(async () => `${await where(page)} ${(await styled(page))?.h1}`).toBe(`${doc.path}/blog The blog`);
+    await clickOn(page, ".erga-edit-button");
+    await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
+  });
+
+  // Before, each press of the pencil was a new entry: Back went through /blog?edit and /blog, one press for each.
+  test("the pencil and ⌘⇧E add no entry: one Back shows the page before; the viewer does not load again", async () => {
+    const at = (to: string) =>
+      expect.poll(async () => `${await where(page)} ${(await styled(page))?.h1} ${await viewing(page)}`).toBe(doc.path + to);
+    await page.locator("#btn-edit").click();
+    await at("/blog The blog true");
+    await expect.poll(() => page.getAttribute(".erga-edit-button", "aria-pressed")).toBe("false");
+    await page.keyboard.press("ControlOrMeta+Shift+e");
+    await expect.poll(async () => `${await where(page)} ${await editorUp(page)}`).toBe(`${doc.path}/blog?edit true`);
+    await page.keyboard.press("ControlOrMeta+Shift+e");
+    await at("/blog The blog true");
+    await page.evaluate(() => history.back());
+    await at("/blog/spring-migration Spring migration true");
+    await page.evaluate(() => history.forward());
+    await at("/blog The blog true");
+    expect(await page.evaluate(() => (window as any).__same)).toBe(true);
+  });
+});
+
+// The pages of tests/e2e/fixtures/top: their first line sits at the page's very top edge, where the controls once covered it.
+journey("the band over a page whose text starts at its top edge", () => {
+  let page: Page;
+  /** Opens the page at 1200px: no control covers its text, the controls sit above its first line, the band has its colour. */
+  async function band(name: "gradient" | "light", tone: "light" | "dark") {
+    await openViewer(page, (await s.fixture(`top/${name}`)).address);
+    await docShows(page, "A ");
+    // Settled: the controls have come in and the band has its colour.
+    let last: Layout | null = null;
+    await until(async () => layoutOk((last = await layout(page)), tone), 5000, "the band and the controls settle").catch(() => {});
+    const l = last!;
+    expect(l.controls, "found the controls").toBeGreaterThanOrEqual(2);
+    expect(l.text, "found the document's first line").toBeGreaterThanOrEqual(3);
+    expect(l.overlaps, "controls that cover the document's text").toEqual([]);
+    expect(l.lowest, "the controls sit above the document's first line").toBeLessThanOrEqual(l.top);
+    expect(diff(l.band, l.edge), `the band (${l.band}) is the document's colour at its top edge (${l.edge})`).toBeLessThanOrEqual(12);
+    expect(diff(l.band2, l.edge), `the band beside the document (${l.band2}) too`).toBeLessThanOrEqual(12);
+    expect(l.tone).toBe(tone);
+  }
+
+  test("a gradient page, viewing: no control covers the text; the band is the page's colour; the controls are light", async ({ tab }) => {
+    page = tab.page;
+    tab.strict = true;
+    await band("gradient", "dark");
+    // Was a bug (a release run on GitHub): a viewer whose script comes up after the page asks the page for its state
+    // again. The page said its colour again and not its seat: its frame stayed under the controls, which covered its
+    // first line. (As that viewer: no seat yet, and its ask once the page has measured itself in its frame as it is.)
+    await page.evaluate(() => document.documentElement.classList.remove("erga-fills"));
+    await inDoc(page, `new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(1))))`);
+    await page.evaluate(() => (window as unknown as { ergaFrames: { send(m: unknown): void } }).ergaFrames.send({ type: "erga-sync" }));
+    await until(async () => layoutOk(await layout(page), "dark"), 5000, "the page says its seat again");
+  });
+
+  test("a light page, viewing: no control covers the text; the band is the page's colour; the controls are dark", async () => {
+    await band("light", "light");
+  });
+
+  test("a page at rest checks nothing; a change of its colour, its styles or its hash reaches the viewer", async () => {
+    // What the viewer hears from the page.
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__said = [];
+      addEventListener("message", (e) => {
+        if (e.data?.type == "erga-band") w.__said.push(e.data.color);
+        if (e.data?.type == "erga-hash") w.__said.push(e.data.hash);
+      });
+    });
+    const said = () => page.evaluate(() => (window as any).__said as string[]);
+    // The styles that the page's script computes, counted.
+    await inDoc(
+      page,
+      `(() => { window.__styles = 0; const real = window.getComputedStyle; window.getComputedStyle = function (...a) { window.__styles++; return real.apply(this, a); }; return 1; })()`
+    );
+    /** At rest: the count is the same over 10 of the page's frames (each check of the old loop computed a style, on every frame). */
+    const atRest = () =>
+      expect
+        .poll(() =>
+          inDoc<boolean>(
+            page,
+            `new Promise((done) => { const was = window.__styles; let n = 0; (function frame() { if (++n < 10) requestAnimationFrame(frame); else done(window.__styles == was); })(); })`
+          )
+        )
+        .toBe(true);
+    await atRest();
+    await inDoc(page, `(document.documentElement.style.background = "rgb(1, 2, 3)", 1)`);
+    await expect.poll(said).toContain("rgb(1, 2, 3)");
+    // A stylesheet that comes later, anywhere in the page.
+    await inDoc(page, `(document.body.insertAdjacentHTML("beforeend", "<style>html { background: rgb(4, 5, 6) !important }</style>"), 1)`);
+    await expect.poll(said).toContain("rgb(4, 5, 6)");
+    // A colour that changes over time is followed to its end.
+    await inDoc(
+      page,
+      `(document.body.insertAdjacentHTML("beforeend", "<style>html { transition: background-color 0.3s; background: rgb(7, 8, 9) !important }</style>"), 1)`
+    );
+    await expect.poll(said).toContain("rgb(7, 8, 9)");
+    // The page's place, set with no event of its own.
+    await inDoc(page, `(history.replaceState(null, "", "#part-2"), 1)`);
+    await expect.poll(said).toContain("#part-2");
+    await atRest();
+  });
+
+  // A dropped connection to the pages origin (net::ERR_CONNECTION_CLOSED) used to swap Chrome's error page over a
+  // working frame on reload, or leave an initial load stuck on Chrome's error page until a manual reload.
+  test("a closed connection to the pages origin recovers on reload and shows Erga's own Try again on initial load", async ({ tab }) => {
+    const fastTimers = () => {
+      const real = window.setTimeout;
+      window.setTimeout = ((fn: TimerHandler, ms?: number, ...args: unknown[]) =>
+        real(fn, ms == 600 || ms == 1400 ? 20 : ms, ...args)) as typeof setTimeout;
+    };
+    await page.addInitScript(fastTimers);
+    await page.evaluate(fastTimers);
+
+    let mode: "pass" | "dropOnce" | "dropAll" = "pass";
+    let hits = 0;
+    await page.context().route(/\/d\/[^/]+\/files\/index\.html/, (route) => {
+      if (mode == "pass") return route.continue();
+      hits++;
+      if (mode == "dropOnce") {
+        mode = "pass";
+        return route.abort("connectionclosed");
+      }
+      return route.abort("connectionclosed");
+    });
+
+    // 1. Live reload: a single closed connection retries automatically and loads the updated frame.
+    mode = "dropOnce";
+    await page.evaluate(() => (window as any).ergaFrames.reload("?erga-v=retry1"));
+    await expect.poll(() => hits).toBe(1);
+    await expect.poll(() => page.frames().filter((f) => f != page.mainFrame()).length).toBe(1);
+    await expect.poll(() => docFrame(page)?.url() ?? "").toContain("erga-v=retry1");
+
+    // 2. Live reload with persistent closed connections: aborts swap and keeps the working frame intact.
+    hits = 0;
+    mode = "dropAll";
+    await page.evaluate(() => (window as any).ergaFrames.reload("?erga-v=dead"));
+    await expect.poll(() => hits).toBe(3);
+    await expect.poll(() => page.frames().filter((f) => f != page.mainFrame()).length).toBe(1);
+    expect(docFrame(page)?.url()).toContain("erga-v=retry1");
+
+    // 3. Initial boot with persistent closed connections (no offline cache): shows Erga's own recovery alert (never
+    //    Chrome's error page), and clicking Try again once the connection returns loads the document.
+    await page.evaluate(() => caches.delete("erga-offline-v1"));
+    const here = page.url().split("#")[0];
+    await page.goto(here);
+    const alert = page.locator(".erga-frame-failed");
+    await expect.poll(() => alert.isVisible()).toBe(true);
+    expect(await page.evaluate(() => getComputedStyle(document.getElementById("frame")!).opacity)).toBe("0");
+    mode = "pass";
+    await alert.getByRole("button", { name: "Try again" }).click();
+    await expect.poll(() => alert.count()).toBe(0);
+    await expect.poll(() => inDoc<string>(page, `document.body?.innerText ?? ""`)).toBeTruthy();
+    await expect.poll(() => page.evaluate(() => getComputedStyle(document.getElementById("frame")!).opacity)).toBe("1");
+
+    tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/ERR_CONNECTION_CLOSED|ERR_FAILED|status of 502/.test(e)));
+  });
+});

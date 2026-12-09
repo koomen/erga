@@ -480,6 +480,10 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
     const home = readFileSync(join(ROOT, "tests/e2e/fixtures/multi/index.html"), "utf8");
     ({ dir, address } = await fixtureWith(s, "multi", {
       "index.html": home.replace("<h1>", `<nav data-erga-noedit><a href="about.html">About</a></nav>\n    <h1>`),
+      "about.html": readFileSync(join(ROOT, "tests/e2e/fixtures/multi/about.html"), "utf8").replace(
+        "<h1>",
+        `<nav data-erga-noedit><a href="contact.html">Contact</a></nav>\n    <h1>`
+      ),
     }));
     // (With the page's place in the address: the second try loaded nothing then, as the address changed in its hash only.)
     // Block the editor script before opening the viewer so edit-boot's idle prefetch doesn't cache it ahead of the click.
@@ -534,11 +538,15 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
     expect(await h1Of(page)).toBe("Field guide!");
   });
 
-  test("the eye, a link to another page, then two entries back at once: the first page in the editor, its address kept", async () => {
+  test("a page opened in the editor, the eye, a link to another page, then two entries back at once: the first page in the editor, its address kept", async () => {
+    const link = (name: string) => clickInPage(page, page.frameLocator("#frame").getByRole("link", { name }));
+    // In the editor, About opens in place: a new entry. The eye adds none, and the link in the viewer is the frame's own.
+    await link("About");
+    await soon(async () => `${await where(page)} ${await h1Of(page)} ${await editorUp(page)}`).toBe(`${path()}/about?edit About us true`);
     await page.locator("#btn-edit").click();
     await soon(() => viewing(page)).toBe(true);
-    await clickInPage(page, page.frameLocator("#frame").getByRole("link", { name: "About" }));
-    await soon(async () => `${await where(page)} ${await h1Of(page)}`).toBe(`${path()}/about About us`);
+    await link("Contact");
+    await soon(async () => `${await where(page)} ${await h1Of(page)}`).toBe(`${path()}/contact Contact`);
     // Two entries back at once (the Back button's menu): the frame's history and the tab's go back together.
     await page.evaluate(() => history.go(-2));
     await soon(async () => `${await where(page)} ${await h1Of(page)} ${await editorUp(page)}`).toBe(`${path()}?edit Field guide! true`);
