@@ -18,19 +18,21 @@ export const templatesDir = (dir: string) => join(dir, "aws");
 export const templatePath = (dir: string, stack: string, certs = false) => join(templatesDir(dir), `${stack}${certs ? "-certs" : ""}.json`);
 
 /**
- * Writes the templates of `shape` into .erga/aws/. The result: the paths. A template with the gate's code has no
- * indentation (template.ts, TEMPLATE_MAX); one that AWS would refuse for its size fails here.
+ * Writes the templates of `shape` into .erga/aws/. The result: the paths. A template with the gate's code (or one
+ * whose pretty JSON exceeds TEMPLATE_MAX, such as ALB + PrivateLink) uses compact JSON; one still over TEMPLATE_MAX
+ * fails here before AWS would refuse it.
  */
 export function writeTemplates(dir: string, shape: AwsShape): string[] {
   mkdirSync(templatesDir(dir), { recursive: true });
   const gate = shape.edge.kind == "gate" ? shape.edge.code : undefined;
-  const indent = gate ? 0 : 2;
-  const out: [string, string][] = [[templatePath(dir, shape.stack), `${JSON.stringify(stackTemplate(shape), null, indent)}\n`]];
+  const alb = shape.edge.kind == "alb";
+  const format = (doc: unknown) => {
+    const pretty = gate ? null : `${JSON.stringify(doc, null, 2)}\n`;
+    return pretty && Buffer.byteLength(pretty) <= TEMPLATE_MAX ? pretty : `${JSON.stringify(doc)}\n`;
+  };
+  const out: [string, string][] = [[templatePath(dir, shape.stack), format(stackTemplate(shape))]];
   if (shape.domains)
-    out.unshift([
-      templatePath(dir, shape.stack, true),
-      `${JSON.stringify(certificatesTemplate(shape.stack, shape.domains, gate), null, indent)}\n`,
-    ]);
+    out.unshift([templatePath(dir, shape.stack, true), format(certificatesTemplate(shape.stack, shape.domains, gate, { appCert: !alb }))]);
   for (const [path, text] of out) {
     const size = Buffer.byteLength(text);
     if (size > TEMPLATE_MAX) throw new Error(`The template ${path} is ${size} bytes: CloudFormation takes ${TEMPLATE_MAX} at most.`);

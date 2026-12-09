@@ -17,10 +17,19 @@ import {
   trustedRedirectsOf,
   verifyGrantCapExpiry,
 } from "../../../deploy/live/agents.ts";
-import { checkAwsEdgeRefusal, evaluatePrivateProbe, privateListenerProbeScript } from "../../../deploy/live/aws.ts";
-import { BROWSER_PERSON, BROWSERS, CHECKS, frameCssResult, liveChecks } from "../../../deploy/live/checks.ts";
+import {
+  albDirectEc2ProbeScript,
+  checkAwsEdgeRefusal,
+  evaluateAlbCrossSiteProbe,
+  evaluateAlbDirectProbe,
+  evaluatePrivateProbe,
+  privateListenerProbeScript,
+} from "../../../deploy/live/aws.ts";
+import { BROWSER_PERSON, BROWSERS, CHECKS, frameCssResult, liveChecks, maskCallbackUrl } from "../../../deploy/live/checks.ts";
 import { checkServiceAgent, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
+import issuerWorker from "../../../deploy/verify/idp.ts";
+import { SIGNED_OUT_HTML } from "../../../gate/alb.ts";
 import { signInOf } from "../../../server/identity/mode.ts";
 
 const entry = (host: string): Entry => ({
@@ -123,6 +132,7 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   );
   expect(CHECKS).toContain("removal");
   expect(CHECKS).toContain("private-agent");
+  expect(CHECKS).toContain("cross-site");
   expect(CHECKS).toContain("service-agent");
   expect(CHECKS).toContain("edit-comments");
   expect(CHECKS).toContain("offline");
@@ -423,4 +433,164 @@ test("service-agent live check reads unwrapped tool() settings, skips only when 
     { key: "agent_service_url", value: "https://prior.example.com" },
     { key: "agent_service_kind", reset: true },
   ]);
+});
+
+test("test OIDC issuer supports /userinfo, /logout, and optional ALB non-PKCE mode while keeping PKCE mandatory by default", async () => {
+  const pair = await crypto.subtle.generateKey(
+    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const signingKey = JSON.stringify({ ...(await crypto.subtle.exportKey("jwk", pair.privateKey)), kid: "k1" });
+  const baseEnv = {
+    CLIENT: "erga-live",
+    CLIENT_SECRET: "live-secret",
+    REDIRECT: "https://staging-alb.example.com/oauth2/idpresponse",
+    PASSWORD: "pw",
+    KEY: "hmac-key",
+    SIGNING_KEY: signingKey,
+  };
+  const issuer = "https://idp.example.workers.dev";
+  const disc = (await (await issuerWorker.fetch(new Request(`${issuer}/.well-known/openid-configuration`), baseEnv)).json()) as Record<
+    string,
+    string
+  >;
+  expect(disc.userinfo_endpoint).toBe(`${issuer}/userinfo`);
+  expect(disc.end_session_endpoint).toBe(`${issuer}/logout`);
+
+  // Default (ALLOW_NO_PKCE unset): non-PKCE authorize is still refused 400.
+  const noPkceParams = `client_id=erga-live&redirect_uri=${encodeURIComponent(baseEnv.REDIRECT)}&response_type=code&state=s1`;
+  expect((await issuerWorker.fetch(new Request(`${issuer}/authorize?${noPkceParams}`), baseEnv)).status).toBe(400);
+
+  // With ALLOW_NO_PKCE=1 (AWS ALB confidential client): authorize -> token -> /userinfo -> /logout works end to end.
+  const albEnv = { ...baseEnv, ALLOW_NO_PKCE: "1" };
+  const authPost = await issuerWorker.fetch(
+    new Request(`${issuer}/authorize?${noPkceParams}`, {
+      method: "POST",
+      body: new URLSearchParams({ who: "ada", pass: "pw" }),
+    }),
+    albEnv
+  );
+  expect(authPost.status).toBe(302);
+  const back = new URL(authPost.headers.get("location")!);
+  expect(back.origin + back.pathname).toBe(baseEnv.REDIRECT);
+  const code = back.searchParams.get("code")!;
+  expect(code).toBeTruthy();
+
+  const tokRes = await issuerWorker.fetch(
+    new Request(`${issuer}/token`, {
+      method: "POST",
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        client_id: albEnv.CLIENT,
+        client_secret: albEnv.CLIENT_SECRET,
+        redirect_uri: albEnv.REDIRECT,
+      }),
+    }),
+    albEnv
+  );
+  expect(tokRes.status).toBe(200);
+  const tok = (await tokRes.json()) as { access_token: string; id_token: string };
+  expect(tok.access_token).not.toBe("none");
+
+  const uiOk = await issuerWorker.fetch(
+    new Request(`${issuer}/userinfo`, { headers: { authorization: `Bearer ${tok.access_token}` } }),
+    albEnv
+  );
+  expect(uiOk.status).toBe(200);
+  expect(await uiOk.json()).toEqual({ sub: "sub-ada", email: "ada@example.com", name: "Ada", email_verified: true });
+  expect((await issuerWorker.fetch(new Request(`${issuer}/userinfo`, { headers: { authorization: "Bearer bad" } }), albEnv)).status).toBe(
+    401
+  );
+
+  // /logout clears issuer_session and only redirects back to the client's own origin.
+  const outOk = await issuerWorker.fetch(
+    new Request(`${issuer}/logout?post_logout_redirect_uri=${encodeURIComponent("https://staging-alb.example.com/auth/signed-out")}`),
+    albEnv
+  );
+  expect(outOk.status).toBe(302);
+  expect(outOk.headers.get("location")).toBe("https://staging-alb.example.com/auth/signed-out");
+  expect(outOk.headers.get("set-cookie")).toContain("Max-Age=0");
+  const outEvil = await issuerWorker.fetch(
+    new Request(`${issuer}/logout?post_logout_redirect_uri=${encodeURIComponent("https://evil.example.org/")}`),
+    albEnv
+  );
+  expect(outEvil.status).toBe(200);
+});
+
+test("ALB live setup flags, edge refusal sweep, and direct-to-EC2 anti-spoofing probe evaluation", async () => {
+  expect(
+    refusalOf(
+      "live",
+      flagsOf("live", [
+        "setup",
+        "staging-alb.example.com",
+        "--host",
+        "aws",
+        "--front",
+        "alb",
+        "--profile",
+        "erga",
+        "--region",
+        "us-west-2",
+        "--members",
+        "--pages",
+        "aws.pages.example.net",
+        "--test-instance",
+      ])
+    )
+  ).toBeNull();
+  const cmd = setupLine(
+    {
+      host: "staging-alb.example.com",
+      issuer: { worker: "erga-live-staging-alb", url: "https://idp.example.workers.dev" },
+      client: "erga-live",
+      where: "aws",
+      aws: { profile: "erga", region: "us-west-2", stack: "staging-alb-example-com", front: "alb" },
+    },
+    "aws.pages.example.net"
+  );
+  expect(cmd).toContain("--front alb --agents off");
+
+  const okAlbNet = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const h = new Headers(init?.headers);
+    if (h.has("x-forwarded-host")) return new Response("Bad request", { status: 400 });
+    if (url.pathname == "/auth/signed-out") return new Response(SIGNED_OUT_HTML, { status: 200 });
+    if (h.get("upgrade") == "websocket" || (init?.method ?? "GET") != "GET") return new Response("Unauthorized", { status: 401 });
+    if (url.pathname == "/documents")
+      return new Response(null, { status: 302, headers: { location: "https://idp.example.workers.dev/authorize" } });
+    return new Response("Unauthorized", { status: 401 });
+  }) as unknown as typeof fetch;
+  expect((await checkAwsEdgeRefusal("https://staging-alb.example.com", okAlbNet, { alb: true })).problems).toEqual([]);
+
+  expect(albDirectEc2ProbeScript("staging-alb.example.com")).toContain("x-amzn-oidc-data");
+  expect(
+    evaluateAlbDirectProbe({ unauth: 401, forgedJwt: 401, forgedCaller: 401, healthPublicHost: 401, healthLoopback: 200 }).problems
+  ).toEqual([]);
+  expect(
+    evaluateAlbDirectProbe({ unauth: 401, forgedJwt: 200, forgedCaller: 401, healthPublicHost: 200, healthLoopback: 200 }).problems
+  ).toHaveLength(2);
+  expect(maskCallbackUrl("https://staging-alb.example.com/oauth2/idpresponse?state=secret-state&code=secret-code")).toBe(
+    "https://staging-alb.example.com/oauth2/idpresponse?state=%3Cmasked%3E&code=%3Cmasked%3E"
+  );
+  expect(
+    evaluateAlbCrossSiteProbe({
+      sockets: [
+        { path: "/api/agent/events", opened: false, status: 403 },
+        { path: "/api/news", opened: false, status: 403 },
+      ],
+      noCorsFetchStatus: 403,
+    }).problems
+  ).toEqual([]);
+  expect(
+    evaluateAlbCrossSiteProbe({
+      sockets: [
+        { path: "/api/agent/events", opened: true, status: 101 },
+        { path: "/api/news", opened: false, status: 401 },
+      ],
+      noCorsFetchStatus: 200,
+    }).problems
+  ).toHaveLength(4);
 });

@@ -50,6 +50,7 @@
 //                                          already (it can repeat): the person with that address at the
 //                                          organization's sign-in keeps that account, with its documents
 //       --egress <way>         AWS: nat-instance (the default), nat-gateway, or <vpc id>/<private subnet id>
+//       --front cloudfront|alb AWS SSO front door: cloudfront (default) or alb (AWS ALB native OIDC, --agents off)
 //       --stack <name>         AWS: custom CloudFormation stack name (default: derived from host)
 //       --private-mcp <host>   AWS SSO: optional PrivateLink agent host (internal NLB + ACM cert + VPC endpoint service)
 //       --private-principal <id>  AWS SSO with --private-mcp (repeatable): consumer AWS account ID allowed on the endpoint service
@@ -83,7 +84,7 @@
 
 import { closeSync, readFileSync } from "node:fs";
 import { setupUrl } from "../../server/identity/setup-link";
-import { DEFAULT_REPO, entryOf, isAws, originOf, readConfig, repoName, withEntry, writeConfig } from "../cli/config";
+import { DEFAULT_REPO, entryOf, isAws, originOf, readConfig, repoName } from "../cli/config";
 import type { AutoMode } from "../deployer/tags";
 import { fail, pass, ROOT, say } from "../root";
 import { askSecret, oidcSecret, openBrowser, openTerminal, tellUser } from "./browser";
@@ -114,7 +115,18 @@ import {
   type State,
   step,
 } from "./flow";
-import { type Answers, type Keep, noAnswers, parseAnswer, parseKeep, parsePrincipal, parseRedirectUri, sso, type TextAnswer } from "./plan";
+import {
+  type Answers,
+  type Keep,
+  noAnswers,
+  parseAnswer,
+  parseKeep,
+  parsePrincipal,
+  parseRedirectUri,
+  sso,
+  ssoAnswers,
+  type TextAnswer,
+} from "./plan";
 import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from "./store";
 
 /** How long one run waits for the user: under the ten minutes that an agent's command may take. */
@@ -142,6 +154,7 @@ const OPTIONS: Record<string, TextAnswer> = {
   "--agent-service-logo": "agentServiceLogo",
   "--pages": "pages",
   "--stack": "stack",
+  "--front": "front",
   "--egress": "egress",
   "--private-mcp": "privateMcp",
   "--deploys": "deploys",
@@ -205,7 +218,8 @@ async function oidcInTerminal(a: Answers): Promise<string> {
 async function awsEntryOf(a: Answers, seen: Seen) {
   const { awsEntry } = await import("../hosts/aws/setup");
   if (!seen.stack?.outputs.Machine) return fail(`The stack of ${a.host} has no machine: setup has not made the instance yet.`);
-  return awsEntry(a, seen.account, seen.stack.outputs, seen.github || undefined);
+  const oidc = seen.oidc && "authorize" in seen.oidc ? seen.oidc : null;
+  return awsEntry(a, seen.account, seen.stack.outputs, seen.github || undefined, oidc);
 }
 
 /** The Cloudflare API and the servers, or a FAIL. */
@@ -252,6 +266,7 @@ async function build(a: Answers, seen: Seen, o: Run) {
         account: seen.account,
         outputs,
         github,
+        oidc: seen.oidc && "authorize" in seen.oidc ? seen.oidc : null,
         secrets: secretsFor(DIR, a, seen.held),
         noTests: o.noTests,
         print,
@@ -594,19 +609,12 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
           } else {
             const outputs = await aws.applyStacks(DIR, a, (line) => say(`  ${line.slice(0, 200)}`));
             if (cur && isAws(cur)) {
-              const { entry: updated, changed } = aws.syncAwsEntry(cur, a, outputs);
+              const { entry: updated, changed } = await aws.updateAwsEntry(DIR, cur, a, outputs, {
+                noTests: o.noTests,
+                print: (line) => say(`  ${line.slice(0, 200)}`),
+              });
               if (changed.length) {
-                writeConfig(DIR, withEntry(readConfig(DIR), updated));
                 o.deployed = true;
-                const { deployInstance } = await import("../cli/deploy");
-                await deployInstance({
-                  dir: DIR,
-                  host: a.host,
-                  command: `bun erga setup ${a.host}`,
-                  noTests: o.noTests,
-                  print: (line) => say(`  ${line.slice(0, 200)}`),
-                  writeSpec: true,
-                });
                 pass(`Updated ${a.host} settings (${changed.join(", ")}) and deployed ${updated.branch} with --write-spec.`);
               }
             }
@@ -705,7 +713,7 @@ async function remove(host: string, yes: boolean) {
   if (entry && isAws(entry)) {
     const { awsCli } = await import("../hosts/aws/cli");
     const { CERT_REGION, stackState } = await import("../hosts/aws/stack");
-    const { idpSecretParam, paramPath } = await import("../hosts/aws/template");
+    const { albIdpSecretName, idpSecretParam, paramPath } = await import("../hosts/aws/template");
     const name = entry.aws.stack,
       where = { profile: entry.profile, region: entry.aws.region };
     if (!yes)
@@ -749,6 +757,11 @@ async function remove(host: string, yes: boolean) {
         () => {}
       );
       if (where.region != CERT_REGION) await edgeAws("ssm", "delete-parameter", "--name", idpSecretParam(name)).catch(() => {});
+    } else if (ssoAnswers(entry.vars.SSO).front == "alb") {
+      await aws("secretsmanager", "delete-secret", "--secret-id", albIdpSecretName(name), "--force-delete-without-recovery").then(
+        () => pass("the sign-in's client secret deleted from Secrets Manager"),
+        () => {}
+      );
     }
     if (left) say(`NOTE  The stack ${left} is still there. Run the command again later: it deletes what is left.`);
     if (bucket)

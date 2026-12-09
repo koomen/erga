@@ -166,9 +166,10 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
   const privateHost = parsePrivateHost(settings.privateAgentHost);
   const redirects = parseRedirectList(settings.oauthRedirects, "OAUTH_REDIRECTS");
   const trustedRedirects = parseRedirectList(settings.oauthTrustedRedirects, "OAUTH_TRUSTED_REDIRECTS");
+  const signIn = signInOfEnv(env);
   const privateAgent =
-    privateHost && settings.privateAgentKey && settings.gateEdgeKey
-      ? { host: privateHost, key: settings.privateAgentKey, edgeKey: settings.gateEdgeKey }
+    privateHost && settings.privateAgentKey && (settings.gateEdgeKey || (signIn.mode == "gate" && signIn.at == "alb"))
+      ? { host: privateHost, key: settings.privateAgentKey, ...(settings.gateEdgeKey ? { edgeKey: settings.gateEdgeKey } : {}) }
       : null;
   // The server's own storage: its object.
   const own = () => env.OWN.getByName("own");
@@ -191,7 +192,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
       app: appOf(settings.deployFacts),
       deployer: deployerOf(env, settings.deployFacts),
     },
-    signIn: { ...signInOfEnv(env), devLogin: settings.devLogin || null, encryptionKey: secretsKey(env) },
+    signIn: { ...signIn, devLogin: settings.devLogin || null, encryptionKey: secretsKey(env) },
     agents: parseAgentMode(settings.externalAgents),
     oauth: { redirects, trustedRedirects, privateHost },
     privateAgent,

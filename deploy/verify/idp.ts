@@ -21,6 +21,8 @@ interface Env {
   KEY: string;
   /** The ID tokens' key: an RSA private key, as a JWK with a `kid` (a secret that each deploy makes). */
   SIGNING_KEY: string;
+  /** Optional "1" for confidential OIDC clients that do not send PKCE (e.g. AWS ALB authenticate-oidc). */
+  ALLOW_NO_PKCE?: string;
 }
 
 /** The people: each one a member of the organization. */
@@ -80,6 +82,8 @@ export default {
         issuer: issuer,
         authorization_endpoint: `${issuer}/authorize`,
         token_endpoint: `${issuer}/token`,
+        userinfo_endpoint: `${issuer}/userinfo`,
+        end_session_endpoint: `${issuer}/logout`,
         jwks_uri: `${issuer}/jwks`,
         response_types_supported: ["code"],
         id_token_signing_alg_values_supported: ["RS256"],
@@ -91,9 +95,11 @@ export default {
     if (url.pathname == "/authorize") {
       const q = url.searchParams;
       const challenge = q.get("code_challenge") ?? "";
+      const method = q.get("code_challenge_method") ?? "";
       if (q.get("client_id") != env.CLIENT || q.get("redirect_uri") != env.REDIRECT || q.get("response_type") != "code")
         return plain(400, "Not this issuer's client or redirect.");
-      if (q.get("code_challenge_method") != "S256" || challenge.length != 43) return plain(400, "PKCE (S256) is required.");
+      const skipPkce = env.ALLOW_NO_PKCE == "1" && !challenge && !method;
+      if (!skipPkce && (method != "S256" || challenge.length != 43)) return plain(400, "PKCE (S256) is required.");
       const cookie = new RegExp(`(?:^|;\\s*)${SESSION}=([^;]+)`).exec(request.headers.get("cookie") ?? "")?.[1];
       const known = cookie ? ((await read(env.KEY, cookie).catch(() => null))?.who as string | undefined) : undefined;
       const choose = /\b(select_account|login)\b/.test(q.get("prompt") ?? "");
@@ -131,7 +137,8 @@ export default {
       if (id != env.CLIENT || secret !== env.CLIENT_SECRET) return bad("invalid_client");
       const code = f.get("grant_type") == "authorization_code" ? await read(env.KEY, f.get("code") ?? "").catch(() => null) : null;
       if (!code || !((code.e as number) > now) || f.get("redirect_uri") != env.REDIRECT) return bad("invalid_grant");
-      if ((await sha256(f.get("code_verifier") ?? "")) != code.challenge) return bad("invalid_grant");
+      const requirePkce = env.ALLOW_NO_PKCE != "1" || Boolean(code.challenge);
+      if (requirePkce && (await sha256(f.get("code_verifier") ?? "")) != code.challenge) return bad("invalid_grant");
       const person = PEOPLE[code.who as string];
       const claims = {
         iss: issuer,
@@ -142,10 +149,33 @@ export default {
         email_verified: true,
         ...(code.nonce ? { nonce: code.nonce } : {}),
       };
+      const accessToken = await sign(env.KEY, { who: code.who, kind: "at", e: now + 300 });
       return Response.json(
-        { id_token: await idToken(env, claims), access_token: "none", token_type: "Bearer", expires_in: 300 },
+        { id_token: await idToken(env, claims), access_token: accessToken, token_type: "Bearer", expires_in: 300 },
         { headers: { "cache-control": "no-store" } }
       );
+    }
+    if (url.pathname == "/userinfo" && (request.method == "GET" || request.method == "POST")) {
+      const bearer = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ?? "";
+      const tok = bearer ? await read(env.KEY, bearer).catch(() => null) : null;
+      const who = tok && tok.kind == "at" && (tok.e as number) > now ? String(tok.who ?? "") : "";
+      if (!Object.hasOwn(PEOPLE, who)) return plain(401, "Invalid token.");
+      return Response.json({ ...PEOPLE[who], email_verified: true }, { headers: { "cache-control": "no-store" } });
+    }
+    if (url.pathname == "/logout" && request.method == "GET") {
+      const clear = `${SESSION}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0`;
+      const raw = url.searchParams.get("post_logout_redirect_uri") ?? url.searchParams.get("logout_uri") ?? "";
+      let allowedOrigin = "";
+      try {
+        allowedOrigin = new URL(env.REDIRECT).origin;
+      } catch {}
+      let dest = "";
+      try {
+        const u = new URL(raw);
+        if (allowedOrigin && u.origin == allowedOrigin) dest = u.toString();
+      } catch {}
+      if (dest) return new Response(null, { status: 302, headers: { location: dest, "set-cookie": clear, "cache-control": "no-store" } });
+      return new Response("Signed out", { status: 200, headers: { "set-cookie": clear, "cache-control": "no-store" } });
     }
     return plain(404, "Not found");
   },

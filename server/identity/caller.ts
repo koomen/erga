@@ -11,11 +11,12 @@
 // (the callback, /oauth/authorize, and /tokens/new). Each request passes here before the app, and a new server's first
 // ones come before its database has a table (worker/dev.ts, /__erga/migrate): a read on every path stops them all.
 
+import { albEndUrl } from "../../gate/alb.ts";
 import { ASK, CALLBACK, type Config, HEALTH, type Identity, type Proven, SIGN_IN, SIGNED_OUT_AT, signInCookies } from "../../gate/core.ts";
 import { webPort } from "../../gate/port.ts";
 import { readCaller } from "../../gate/mounts/web.ts";
 import { HttpServerResponse } from "effect/http";
-import { isLocal } from "../../shared/http.ts";
+import { isLocal, overHttps } from "../../shared/http.ts";
 import { OIDC, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import type { Vouched } from "../directory/index.ts";
 import type { Platform } from "../platform.ts";
@@ -137,8 +138,13 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
  * people in: the gate's last step (`/auth/signed-out?end`), which sends the tab to the provider's sign-out and ends
  * at `/auth/signed-out`. Where anyone may come in: home.
  */
-export function signedOutAt(platform: Pick<Platform, "signIn">): string {
-  return platform.signIn.mode == "gate" ? `${SIGNED_OUT_AT}?end` : "/";
+export function signedOutAt(platform: Pick<Platform, "signIn">, url?: URL): string {
+  if (platform.signIn.mode != "gate") return "/";
+  if (platform.signIn.at == "alb") {
+    const origin = url ? (overHttps(url.origin) ?? `${url.protocol}//${url.host}`) : "";
+    return origin ? albEndUrl(platform.signIn.alb, origin) : SIGNED_OUT_AT;
+  }
+  return `${SIGNED_OUT_AT}?end`;
 }
 
 /** Whether an access rule reads this provider's groups: then its sign-in asks for them. */

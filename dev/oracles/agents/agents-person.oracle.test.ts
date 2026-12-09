@@ -668,7 +668,7 @@ function expectedRouteStatus(p: RoutePlan): { status: number; expectNotFoundJson
   if (p.caller !== "person") return { status: p.caller === "agent" ? 403 : 401, expectNotFoundJson: false };
   if (p.method !== "GET" && p.origin !== "same") return { status: 403, expectNotFoundJson: false };
   if (p.path === "/api/agent/events") {
-    if (p.method === "GET") return { status: 200, expectNotFoundJson: false };
+    if (p.method === "GET") return { status: p.upgradeWs ? 200 : 426, expectNotFoundJson: false };
     return { status: 404, expectNotFoundJson: true };
   }
   if (p.path === "/api/agent/unknown") return { status: 404, expectNotFoundJson: true };

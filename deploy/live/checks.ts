@@ -34,7 +34,15 @@ import {
   openBridgeSocket,
 } from "./agents.ts";
 import { attachSelf } from "./attach.ts";
-import { checkAwsEdgeRefusal, checkAwsPrivateAgent, checkAwsSsmHealth } from "./aws.ts";
+import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
+import {
+  checkAwsAlbCrossSiteBrowser,
+  checkAwsAlbDirectRefusal,
+  checkAwsEdgeRefusal,
+  checkAwsPrivateAgent,
+  checkAwsSsmHealth,
+  isAlbAwsEntry,
+} from "./aws.ts";
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
 import { checkServiceAgent } from "./service-agent.ts";
 import { type Live, loadLive, PEOPLE, type Person, refusal } from "./setup.ts";
@@ -53,6 +61,7 @@ const ONCE_CHECKS = [
   "trusted-connect",
   "approval-words",
   "gate-answers",
+  "cross-site",
   "private-agent",
   "service-agent",
   "attach",
@@ -173,7 +182,7 @@ async function signIn(run: Run, context: BrowserContext, who: Person, next = "/d
   page.on("response", (res) => {
     try {
       const u = new URL(res.url());
-      if (u.origin == run.origin && u.pathname == "/_edge/callback") {
+      if (u.origin == run.origin && (u.pathname == "/_edge/callback" || u.pathname == "/oauth2/idpresponse")) {
         const status = res.status();
         callbackAnswer = { status, body: "" };
         void res
@@ -322,7 +331,9 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
           return run.l.mode == "open" ? u.origin == run.origin && u.pathname == "/" : /You signed out/.test(said) ? u.pathname : null;
         });
         if (!out) return fail(`sign-out ended at ${page.url()}`);
-        const left = (await context.cookies(run.origin)).filter((c) => /erga$/.test(c.name.replace(/^__Host-/, "")));
+        const left = (await context.cookies(run.origin)).filter(
+          (c) => /erga$/.test(c.name.replace(/^__Host-/, "")) || c.name.startsWith(ALB_COOKIE_PREFIX)
+        );
         if (left.length) return fail(`after sign-out the browser keeps ${left.map((c) => c.name).join(", ")}`);
         if (run.l.mode == "members") {
           // The page that says so stays: nothing signs them in again by itself.
@@ -458,7 +469,21 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
             if (new URL(p.url()).origin == run.issuer) await atIssuer(run, p, person);
           }
           const ended = await Promise.all([a, b].map((p) => backAt(run, p, "/documents")));
-          return ended.every(Boolean) ? pass() : fail(`the tabs ended at ${a.url()} and ${b.url()}`);
+          if (isAlbAwsEntry(run.aws)) {
+            // AWS ALB overwrites its single AWSALBAuthNonce cookie when a second tab starts sign-in: the newer tab
+            // completes at /documents and sets AWSELBAuthSessionCookie-*, while the superseded tab's /oauth2/idpresponse
+            // is refused cleanly by ALB (401) and opens /documents immediately on navigation.
+            if (!ended[1]) return fail(`newer tab ended at ${maskCallbackUrl(b.url())}`);
+            if (!ended[0]) {
+              const u = new URL(a.url());
+              if (u.origin != run.origin || u.pathname != "/oauth2/idpresponse")
+                return fail(`superseded tab ended at ${maskCallbackUrl(a.url())}`);
+              await a.goto(`${run.origin}/documents`);
+              if (!(await backAt(run, a, "/documents"))) return fail(`superseded tab reload ended at ${maskCallbackUrl(a.url())}`);
+              return pass("newer tab signed in; superseded ALB nonce callback refused cleanly and /documents opened with session cookie");
+            }
+          }
+          return ended.every(Boolean) ? pass() : fail(`the tabs ended at ${maskCallbackUrl(a.url())} and ${maskCallbackUrl(b.url())}`);
         } finally {
           await context.close();
         }
@@ -632,10 +657,12 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
       const problems: string[] = [];
       let detail = "";
       if (run.aws) {
-        const edge = await checkAwsEdgeRefusal(run.origin);
+        const alb = isAlbAwsEntry(run.aws);
+        const edge = await checkAwsEdgeRefusal(run.origin, fetch, { alb });
         const ssm = await checkAwsSsmHealth(run.aws);
-        problems.push(...edge.problems, ...ssm.problems);
-        detail = `${edge.summary}; ${ssm.summary}`;
+        const direct = alb ? await checkAwsAlbDirectRefusal(run.aws) : null;
+        problems.push(...edge.problems, ...ssm.problems, ...(direct?.problems ?? []));
+        detail = `${edge.summary}; ${ssm.summary}${direct ? `; ${direct.summary}` : ""}`;
       } else {
         const head = await fetch(`${run.origin}/api/health`, { method: "HEAD" });
         const get = await fetch(`${run.origin}/api/health`);
@@ -668,6 +695,16 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
       return problems.length ? fail(problems.join("; ")) : pass(`${detail}, the frame elsewhere empty`);
     }
   );
+
+  if (isAlbAwsEntry(run.aws))
+    await check(
+      "cross-site",
+      "ALB SameSite=None cross-site browser refusal: WebSockets on every socket route and no-cors fetch refused 403 from another origin",
+      async () => {
+        const d = await newDoc(run, adaPage, "cross-site");
+        return checkAwsAlbCrossSiteBrowser(ada, run.origin, d.id);
+      }
+    );
 
   if (run.aws)
     await check(
@@ -711,12 +748,22 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
       const context = await fresh();
       try {
         const page = await context.newPage();
+        let cancelStatus = 0;
+        page.on("response", (res) => {
+          try {
+            const u = new URL(res.url());
+            if (u.origin == run.origin && u.pathname == "/oauth2/idpresponse") cancelStatus = res.status();
+          } catch {}
+        });
         await page.goto(run.l.mode == "open" ? `${run.origin}/auth/oidc?next=/documents` : `${run.origin}/documents`);
         if (!(await atIssuer(run, page, "cancel"))) return fail(`no issuer's form at ${page.url()}`);
-        const want = run.l.mode == "open" ? /You canceled the sign-in attempt/ : /refused/i;
+        const alb = isAlbAwsEntry(run.aws);
+        const want =
+          run.l.mode == "open" ? /You canceled the sign-in attempt/ : alb ? /refused|unauthorized|authorization required|401/i : /refused/i;
         const said = await until(async () => {
           const t = await page.innerText("body").catch(() => "");
-          return want.test(t) ? t : null;
+          if (want.test(t)) return t;
+          return alb && cancelStatus == 401 ? `ALB ${cancelStatus}` : null;
         }, 10_000);
         return said ? pass(said.replace(/\s+/g, " ").slice(0, 100)) : fail(`a cancel ended at ${page.url()}`);
       } finally {

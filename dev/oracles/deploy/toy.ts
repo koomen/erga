@@ -404,7 +404,7 @@ function toyBlocked(a: Answers, s: Seen): boolean {
   if (!aws && !s.choices.some((c) => c.id === a.account)) return true;
   if (!toyZoneOf(a.host, s.zones)) return true;
   if (s.taken) return true;
-  if (toyPagesProblem(a, s.zones)) return true;
+  if (a.pages !== s.pages && toyPagesProblem(a, s.zones)) return true;
   if (s.oidc && "why" in s.oidc && !(s.admin && !toySignInGiven(a))) return true;
   return false;
 }

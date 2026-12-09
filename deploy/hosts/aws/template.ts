@@ -22,9 +22,10 @@
 // parameters, with defaults, which the user may change in the file.
 
 import { EXCHANGE, FRONT, PATTERNS } from "../../../gate/core.ts";
+import { albEdge, albIdpSecretName, albSecondSubnet, type AlbOidc } from "./template-alb";
 import { PRIVATE_AGENT_PORT, privateAgentResources, type PrivateAgentSpec } from "./template-private";
 
-export { PRIVATE_AGENT_PORT };
+export { albIdpSecretName, PRIVATE_AGENT_PORT, type AlbOidc };
 
 /** The answers that shape an instance's stacks. */
 export interface AwsShape {
@@ -39,7 +40,10 @@ export interface AwsShape {
    * (com.amazonaws.global.cloudfront.origin-facing). `gate`: the gate in front, built for this instance; it needs
    * domains.
    */
-  edge: { kind: "cloudfront"; prefixList: string; pagesFunction?: string } | { kind: "gate"; prefixList: string; code: GateCode };
+  edge:
+    | { kind: "cloudfront"; prefixList: string; pagesFunction?: string }
+    | { kind: "gate"; prefixList: string; code: GateCode }
+    | { kind: "alb"; oidc: AlbOidc; signInDays: number; pagesFunction: string };
   /**
    * Optional private agent path (AWS PrivateLink): internal NLB with regional ACM cert, VPC Endpoint Service allowing
    * configured consumer AWS accounts, and EC2 private agent listener on PRIVATE_AGENT_PORT. Only with edge.kind == "gate".
@@ -52,6 +56,8 @@ export interface Oidc {
   issuer: string;
   authorize: string;
   token: string;
+  /** UserInfo endpoint, required by AWS ALB's native `authenticate-oidc` action. */
+  userinfo?: string;
   /** Its own sign-out (end_session_endpoint), where it publishes one: a sign-out goes on to it (gate/core.ts, Idp.end). */
   end?: string;
   /** Query parameter for the return address on `end` (default `post_logout_redirect_uri`, e.g. `logout_uri`). */
@@ -172,9 +178,12 @@ const tags = (stack: string, name: string) => [
   { Key: "Name", Value: `${stack}-${name}` },
 ];
 
-/** The network: the subnet the machine is in, and the resources that make it. */
-function network(s: AwsShape): { subnet: unknown; vpc: unknown; resources: Json } {
-  if (s.egress.kind == "vpc") return { subnet: s.egress.subnetId, vpc: s.egress.vpcId, resources: {} };
+/** The network: the subnet the machine is in, the public subnets (2 AZs for ALB), and the resources that make it. */
+function network(s: AwsShape): { subnet: unknown; vpc: unknown; publicSubnets: unknown[]; resources: Json } {
+  if (s.egress.kind == "vpc") {
+    if (s.edge.kind == "alb") throw new Error("ALB uses Erga's own two-zone network in v1 (bring-your-own VPC is not supported yet).");
+    return { subnet: s.egress.subnetId, vpc: s.egress.vpcId, publicSubnets: [], resources: {} };
+  }
   const az = { "Fn::Select": [0, { "Fn::GetAZs": "" }] };
   const r: Json = {
     Vpc: {
@@ -259,7 +268,13 @@ function network(s: AwsShape): { subnet: unknown; vpc: unknown; resources: Json 
       Properties: { RouteTableId: ref("PrivateRoutes"), DestinationCidrBlock: "0.0.0.0/0", InstanceId: ref("Nat") },
     };
   }
-  return { subnet: ref("PrivateSubnet"), vpc: ref("Vpc"), resources: r };
+  const publicSubnets: unknown[] = [ref("PublicSubnet")];
+  if (s.edge.kind == "alb") {
+    const second = albSecondSubnet(s.stack);
+    Object.assign(r, second.resources);
+    publicSubnets.push(second.subnet);
+  }
+  return { subnet: ref("PrivateSubnet"), vpc: ref("Vpc"), publicSubnets, resources: r };
 }
 
 const ALL_METHODS = ["GET", "HEAD", "OPTIONS", "PUT", "POST", "PATCH", "DELETE"];
@@ -439,9 +454,28 @@ function pagesDistribution(s: AwsShape): Json {
 
 /** The main stack's template. */
 export function stackTemplate(s: AwsShape): Json {
-  if (s.privateAgent && s.edge.kind != "gate") throw new Error("The private agent listener requires the gate in front (--sign-in sso).");
+  if (s.privateAgent && s.edge.kind == "cloudfront")
+    throw new Error("The private agent listener requires the gate in front (--sign-in sso).");
   const net = network(s);
-  const edge = cloudFront(s, s.edge.prefixList, s.edge.kind == "gate");
+  const edge =
+    s.edge.kind == "alb"
+      ? (() => {
+          if (!s.domains) throw new Error("The ALB front door needs domains for the app and documents' pages.");
+          return albEdge(
+            {
+              stack: s.stack,
+              app: s.domains.app,
+              appZone: s.domains.appZone,
+              celldPort: CELLD_PORT,
+              oidc: s.edge.oidc,
+              signInDays: s.edge.signInDays,
+            },
+            s.domains.pages,
+            net,
+            pagesEdgeResources(s, s.edge.pagesFunction)
+          );
+        })()
+      : cloudFront(s, s.edge.prefixList, s.edge.kind == "gate");
   const priv = s.privateAgent ? privateAgentResources(s.stack, s.privateAgent, net) : null;
   const role = att("Role", "Arn");
   const resources: Json = {
@@ -592,7 +626,7 @@ export function stackTemplate(s: AwsShape): Json {
     Firewall: {
       Type: "AWS::EC2::SecurityGroup",
       Properties: {
-        GroupDescription: `Erga ${s.stack}: celld, from CloudFront${priv ? " and private agent NLB" : ""} only`,
+        GroupDescription: `Erga ${s.stack}: celld, from ${s.edge.kind == "alb" ? "ALB" : "CloudFront"}${priv ? " and private agent NLB" : ""} only`,
         VpcId: net.vpc,
         SecurityGroupIngress: [
           { IpProtocol: "tcp", FromPort: CELLD_PORT, ToPort: CELLD_PORT, ...edge.ingress },
@@ -630,7 +664,11 @@ export function stackTemplate(s: AwsShape): Json {
   };
   return {
     AWSTemplateFormatVersion: "2010-09-09",
-    Description: `Erga ${s.stack}: one celld machine, its bucket, and CloudFront in front${s.edge.kind == "gate" ? ", with the gate and the organization's sign-in" : ""} (written by bun erga setup)`,
+    Description: `Erga ${s.stack}: one celld machine, its bucket, and ${
+      s.edge.kind == "alb"
+        ? "an Application Load Balancer in front, with the organization's sign-in"
+        : `CloudFront in front${s.edge.kind == "gate" ? ", with the gate and the organization's sign-in" : ""}`
+    } (written by bun erga setup)`,
     Parameters: {
       MachineType: {
         Type: "String",
@@ -671,6 +709,35 @@ interface Edge {
   outputs: Json;
 }
 
+/** Shared origin-less pages CloudFront distribution, inline GatePages function, and *.pages Route 53 records. */
+function pagesEdgeResources(s: AwsShape, pagesCode: string): Json {
+  const r: Json = {
+    GatePages: {
+      Type: "AWS::CloudFront::Function",
+      Properties: {
+        Name: `${s.stack}-pages`,
+        AutoPublish: true,
+        FunctionConfig: { Comment: "Erga: inline parent-fetch pages loader and service worker", Runtime: "cloudfront-js-2.0" },
+        FunctionCode: pagesCode,
+      },
+    },
+    PagesDistribution: pagesDistribution(s),
+  };
+  if (s.domains) {
+    for (const type of ["A", "AAAA"])
+      r[`PagesRecord${type}`] = {
+        Type: "AWS::Route53::RecordSet",
+        Properties: {
+          HostedZoneId: s.domains.pagesZone,
+          Name: `*.${s.domains.pages}`,
+          Type: type,
+          AliasTarget: { DNSName: att("PagesDistribution", "DomainName"), HostedZoneId: CLOUDFRONT_ZONE },
+        },
+      };
+  }
+  return r;
+}
+
 /**
  * CloudFront in front: two distributions with the machine as their VPC origin, and with domains their names in
  * Route 53. `gate`: with the gate in front (its functions are the us-east-1 stack's, and their ARNs this stack's
@@ -679,7 +746,7 @@ interface Edge {
 function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
   if (gate && !s.domains) throw new Error("The gate in front needs domains: its functions hold the app's host.");
   const machineArn = sub("arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Machine}");
-  const pagesCode = s.edge.kind == "gate" ? s.edge.code.pages : s.edge.pagesFunction;
+  const pagesCode = s.edge.kind == "gate" ? s.edge.code.pages : s.edge.kind == "cloudfront" ? s.edge.pagesFunction : undefined;
   const resources: Json = {
     Origin: {
       Type: "AWS::CloudFront::VpcOrigin",
@@ -736,26 +803,13 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
             },
           },
         }),
-    ...(pagesCode
-      ? {
-          GatePages: {
-            Type: "AWS::CloudFront::Function",
-            Properties: {
-              Name: `${s.stack}-pages`,
-              AutoPublish: true,
-              FunctionConfig: { Comment: "Erga: inline parent-fetch pages loader and service worker", Runtime: "cloudfront-js-2.0" },
-              FunctionCode: pagesCode,
-            },
-          },
-        }
-      : {}),
     AppDistribution: distribution(s, "App", gate),
-    PagesDistribution: pagesCode ? pagesDistribution(s) : distribution(s, "Pages", gate),
+    ...(pagesCode ? pagesEdgeResources(s, pagesCode) : { PagesDistribution: distribution(s, "Pages", gate) }),
   };
   if (s.domains) {
     for (const [name, zone, distro, record] of [
       ["App", s.domains.appZone, "AppDistribution", s.domains.app],
-      ["Pages", s.domains.pagesZone, "PagesDistribution", `*.${s.domains.pages}`],
+      ...(pagesCode ? [] : ([["Pages", s.domains.pagesZone, "PagesDistribution", `*.${s.domains.pages}`]] as const)),
     ] as const)
       for (const type of ["A", "AAAA"])
         resources[`${name}Record${type}`] = {
@@ -999,8 +1053,14 @@ function gateCodeResources(stack: string, code: GateCode): { resources: Json; pa
  * Route 53; and, with the gate in front, its CloudFront Functions and KeyValueStore (`gate`). The main stack takes
  * its outputs as parameters; `Store` is where the deploy writes the edge key.
  */
-export function certificatesTemplate(stack: string, d: NonNullable<AwsShape["domains"]>, gate?: GateCode): Json {
+export function certificatesTemplate(
+  stack: string,
+  d: NonNullable<AwsShape["domains"]>,
+  gate?: GateCode,
+  opts?: { appCert?: boolean }
+): Json {
   const edge = gate ? gateCodeResources(stack, gate) : null;
+  const appCert = opts?.appCert !== false;
   const cert = (name: string, zone: string) => ({
     Type: "AWS::CertificateManager::Certificate",
     Properties: {
@@ -1012,10 +1072,14 @@ export function certificatesTemplate(stack: string, d: NonNullable<AwsShape["dom
   });
   return {
     AWSTemplateFormatVersion: "2010-09-09",
-    Description: `Erga ${stack}: the certificates CloudFront serves${edge ? ", and the gate's CloudFront Functions" : ""} (written by bun erga setup)`,
-    Resources: { AppCertificate: cert(d.app, d.appZone), PagesCertificate: cert(`*.${d.pages}`, d.pagesZone), ...edge?.resources },
+    Description: `Erga ${stack}: the ${appCert ? "certificates" : "pages certificate"} CloudFront serves${edge ? ", and the gate's CloudFront Functions" : ""} (written by bun erga setup)`,
+    Resources: {
+      ...(appCert ? { AppCertificate: cert(d.app, d.appZone) } : {}),
+      PagesCertificate: cert(`*.${d.pages}`, d.pagesZone),
+      ...edge?.resources,
+    },
     Outputs: {
-      AppCertificate: { Value: ref("AppCertificate") },
+      ...(appCert ? { AppCertificate: { Value: ref("AppCertificate") } } : {}),
       PagesCertificate: { Value: ref("PagesCertificate") },
       ...(edge
         ? {

@@ -1,0 +1,595 @@
+// AWS Application Load Balancer front door (`--front alb`):
+// CloudFormation template security invariants, AWS quota checks, CLI validation, Secrets Manager secret storage,
+// and PrivateLink + PagesDistribution composition.
+import { expect, test } from "bun:test";
+import * as Effect from "effect/Effect";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { decodeSpec } from "../../../deploy/deployer/spec.ts";
+import { pretendAws } from "../../../deploy/hosts/aws/cli.ts";
+import { awsVars } from "../../../deploy/hosts/aws/deployer/aws.ts";
+import { deployerTemplate } from "../../../deploy/hosts/aws/deployer.ts";
+import { applyStacks, awsEntry, discoverOidc, observeAws, putOidcSecret, shapeOf } from "../../../deploy/hosts/aws/setup.ts";
+import { writeTemplates } from "../../../deploy/hosts/aws/stack.ts";
+import {
+  albIdpSecretName,
+  type AwsShape,
+  CELLD_PORT,
+  certificatesTemplate,
+  NO_ORIGIN,
+  PRIVATE_AGENT_PORT,
+  stackTemplate,
+  TEMPLATE_MAX,
+} from "../../../deploy/hosts/aws/template.ts";
+import { ALB_FIXED_BODY_MAX, ALB_RULE_VALUES_MAX } from "../../../deploy/hosts/aws/template-alb.ts";
+import { readOptions } from "../../../deploy/own/cli.ts";
+import { signInOf } from "../../../deploy/own/facts.ts";
+import { changedVars, missing, nothingSeen, planText } from "../../../deploy/own/flow.ts";
+import { agentsOf, callbackOf, ssoAnswers } from "../../../deploy/own/plan.ts";
+import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
+import { buildPagesFunction } from "../../../gate/build.ts";
+import { HEALTH, SIGNED_OUT_AT } from "../../../gate/core.ts";
+
+const DOMAINS = { app: "erga.example.com", appZone: "Z1APP", pages: "example-pages.com", pagesZone: "Z2PAGES" };
+const ALB_OIDC = {
+  issuer: "https://idp.example.com",
+  authorize: "https://idp.example.com/authorize",
+  token: "https://idp.example.com/token",
+  userinfo: "https://idp.example.com/userinfo",
+  end: "https://idp.example.com/logout",
+  logoutParam: "logout_uri",
+  clientId: "alb-client-1",
+  secretId: albIdpSecretName("erga-example-com"),
+};
+
+const albShape = (overrides: Partial<AwsShape> = {}): AwsShape => ({
+  stack: "erga-example-com",
+  egress: { kind: "nat-instance" },
+  domains: DOMAINS,
+  edge: { kind: "alb", oidc: ALB_OIDC, signInDays: ALB_SIGN_IN_DAYS_MAX, pagesFunction: "function handler(){}" },
+  ...overrides,
+});
+
+function countRuleValues(conditions: Array<Record<string, any>>): { values: number; wildcards: number } {
+  let values = 0;
+  let wildcards = 0;
+  for (const c of conditions) {
+    const cfg = c.HostHeaderConfig ?? c.PathPatternConfig ?? c.HttpHeaderConfig ?? c.HttpRequestMethodConfig ?? {};
+    const list: string[] = cfg.Values ?? [];
+    values += list.length;
+    for (const v of list) wildcards += (v.match(/[*?]/g) ?? []).length;
+  }
+  return { values, wildcards };
+}
+
+test("ALB template security invariants: every forward rule authenticates first, zero unauth forward paths, quotas respected", () => {
+  const tmpl = stackTemplate(albShape()) as {
+    Parameters: Record<string, any>;
+    Resources: Record<string, { Type: string; Properties: Record<string, any> }>;
+    Outputs: Record<string, any>;
+  };
+  const r = tmpl.Resources;
+
+  // 1. Every Listener and ListenerRule checked exhaustively: ZERO unauthenticated forward actions exist.
+  const listeners = Object.entries(r).filter(([, v]) => v.Type == "AWS::ElasticLoadBalancingV2::Listener");
+  expect(listeners.map(([k]) => k).sort()).toEqual(["HttpListener", "HttpsListener"]);
+  for (const [, l] of listeners) {
+    const actions: Array<Record<string, any>> = l.Properties.DefaultActions;
+    expect(actions.some((a) => a.Type == "forward")).toBe(false);
+  }
+  expect(r.HttpListener.Properties.DefaultActions).toEqual([
+    { Type: "redirect", RedirectConfig: { Protocol: "HTTPS", Port: "443", StatusCode: "HTTP_301" } },
+  ]);
+  expect(r.HttpsListener.Properties.DefaultActions).toEqual([
+    {
+      Type: "fixed-response",
+      FixedResponseConfig: { StatusCode: "404", ContentType: "text/plain", MessageBody: "Not found" },
+    },
+  ]);
+
+  const rules = Object.entries(r)
+    .filter(([, v]) => v.Type == "AWS::ElasticLoadBalancingV2::ListenerRule")
+    .sort(([, a], [, b]) => a.Properties.Priority - b.Properties.Priority);
+  expect(rules).toHaveLength(6);
+  expect(rules.map(([, v]) => v.Properties.Priority)).toEqual([1, 10, 20, 21, 22, 30]);
+
+  const forwardRules: string[] = [];
+  for (const [name, rule] of rules) {
+    const { values, wildcards } = countRuleValues(rule.Properties.Conditions);
+    expect(values).toBeLessThanOrEqual(ALB_RULE_VALUES_MAX);
+    expect(wildcards).toBeLessThanOrEqual(5);
+
+    const actions: Array<Record<string, any>> = rule.Properties.Actions;
+    const hasForward = actions.some((a) => a.Type == "forward");
+    if (hasForward) {
+      forwardRules.push(name);
+      expect(actions).toHaveLength(2);
+      expect(actions[0].Type).toBe("authenticate-oidc");
+      expect(actions[0].Order).toBe(1);
+      expect(actions[1]).toEqual({ Type: "forward", Order: 2, TargetGroupArn: { Ref: "TargetGroup" } });
+      const cfg = actions[0].AuthenticateOidcConfig;
+      expect(cfg.Issuer).toBe(ALB_OIDC.issuer);
+      expect(cfg.AuthorizationEndpoint).toBe(ALB_OIDC.authorize);
+      expect(cfg.TokenEndpoint).toBe(ALB_OIDC.token);
+      expect(cfg.UserInfoEndpoint).toBe(ALB_OIDC.userinfo);
+      expect(cfg.ClientId).toBe(ALB_OIDC.clientId);
+      // CloudFormation ListenerRule requires Secrets Manager (never ssm-secure or plaintext).
+      expect(cfg.ClientSecret).toBe(`{{resolve:secretsmanager:${ALB_OIDC.secretId}:SecretString}}`);
+      expect(cfg.ClientSecret).not.toContain("ssm-secure");
+      expect(cfg.Scope).toBe("openid email profile");
+      expect(cfg.SessionCookieName).toBe(ALB_COOKIE_PREFIX);
+      expect(cfg.SessionTimeout).toBe(ALB_SIGN_IN_DAYS_MAX * 86_400);
+      expect(typeof cfg.SessionTimeout).toBe("number");
+      expect(cfg.SessionTimeout).toBeLessThanOrEqual(604_800);
+      expect(["deny", "authenticate"]).toContain(cfg.OnUnauthenticatedRequest);
+    } else {
+      expect(actions).toHaveLength(1);
+      expect(actions[0].Type).toBe("fixed-response");
+      expect(actions[0].FixedResponseConfig.MessageBody.length).toBeLessThanOrEqual(ALB_FIXED_BODY_MAX);
+    }
+  }
+  expect(forwardRules).toEqual(["AlbRuleApiDeny", "AlbRuleWebsocketDeny", "AlbRuleMutationsDeny", "AlbRulePagesAuth"]);
+
+  // Specific rules: Rule 1 blocks X-Forwarded-Host, Rule 10 serves static signed-out, Rules 20/21/22 deny, Rule 30 authenticates.
+  expect(r.AlbRuleBlockForwardedHost.Properties.Conditions).toEqual([
+    { Field: "http-header", HttpHeaderConfig: { HttpHeaderName: "X-Forwarded-Host", Values: ["?*"] } },
+  ]);
+  expect(r.AlbRuleBlockForwardedHost.Properties.Actions[0].FixedResponseConfig.StatusCode).toBe("400");
+
+  expect(r.AlbRuleSignedOut.Properties.Conditions).toEqual([
+    { Field: "host-header", HostHeaderConfig: { Values: [DOMAINS.app] } },
+    { Field: "path-pattern", PathPatternConfig: { Values: [SIGNED_OUT_AT] } },
+    { Field: "http-request-method", HttpRequestMethodConfig: { Values: ["GET", "HEAD"] } },
+  ]);
+  expect(r.AlbRuleSignedOut.Properties.Actions[0].FixedResponseConfig).toEqual({
+    StatusCode: "200",
+    ContentType: "text/html",
+    MessageBody: SIGNED_OUT_HTML,
+  });
+
+  for (const name of ["AlbRuleApiDeny", "AlbRuleWebsocketDeny", "AlbRuleMutationsDeny"])
+    expect(r[name].Properties.Actions[0].AuthenticateOidcConfig.OnUnauthenticatedRequest).toBe("deny");
+  expect(r.AlbRulePagesAuth.Properties.Actions[0].AuthenticateOidcConfig.OnUnauthenticatedRequest).toBe("authenticate");
+
+  // 2. Two-zone ALB network, EC2 firewall pinned strictly to AlbFirewall, zero CloudFront app/gate resources.
+  expect(r.Alb.Properties.Subnets).toEqual([{ Ref: "PublicSubnet" }, { Ref: "PublicSubnet2" }]);
+  expect(r.PublicSubnet.Properties.AvailabilityZone).toEqual({ "Fn::Select": [0, { "Fn::GetAZs": "" }] });
+  expect(r.PublicSubnet2.Properties.AvailabilityZone).toEqual({ "Fn::Select": [1, { "Fn::GetAZs": "" }] });
+  expect(r.Alb.Properties.LoadBalancerAttributes).toContainEqual({ Key: "idle_timeout.timeout_seconds", Value: "3600" });
+  expect(r.Alb.Properties.LoadBalancerAttributes).toContainEqual({
+    Key: "routing.http.drop_invalid_header_fields.enabled",
+    Value: "true",
+  });
+  expect(r.TargetGroup.Properties).toMatchObject({
+    Protocol: "HTTP",
+    Port: CELLD_PORT,
+    HealthCheckPath: HEALTH,
+    Matcher: { HttpCode: "200" },
+  });
+  expect(r.Firewall.Properties.SecurityGroupIngress).toEqual([
+    {
+      IpProtocol: "tcp",
+      FromPort: CELLD_PORT,
+      ToPort: CELLD_PORT,
+      SourceSecurityGroupId: { Ref: "AlbFirewall" },
+      Description: "Application Load Balancer",
+    },
+  ]);
+
+  // EC2 IAM role never gets Secrets Manager permission for the ALB OIDC client secret or GateKey.
+  const roleJson = JSON.stringify(r.Role.Properties);
+  expect(roleJson).not.toContain("secretsmanager");
+  expect(roleJson).not.toContain(ALB_OIDC.secretId);
+
+  // Zero CloudFront app distribution / gate Lambda / GateKey / VpcOrigin resources.
+  for (const absent of ["AppDistribution", "Origin", "CachePolicy", "GateKey", "GateLambda", "GateOauthLambda", "Forwarded"])
+    expect(r[absent]).toBeUndefined();
+
+  // Decision 2: origin-less CloudFront PagesDistribution + inline GatePages stay intact; AppCertificate is regional.
+  expect(r.AppCertificate.Properties.DomainName).toBe(DOMAINS.app);
+  expect(r.GatePages.Type).toBe("AWS::CloudFront::Function");
+  expect(r.PagesDistribution.Properties.DistributionConfig.Origins[0].DomainName).toBe(NO_ORIGIN);
+  expect(r.PagesRecordA.Properties.Name).toBe(`*.${DOMAINS.pages}`);
+  expect(r.AppRecordA.Properties).toMatchObject({
+    HostedZoneId: DOMAINS.appZone,
+    Name: DOMAINS.app,
+    Type: "A",
+    AliasTarget: {
+      DNSName: { "Fn::GetAtt": ["Alb", "DNSName"] },
+      HostedZoneId: { "Fn::GetAtt": ["Alb", "CanonicalHostedZoneID"] },
+    },
+  });
+  expect(Object.keys(tmpl.Parameters)).not.toContain("AppCertificate");
+  expect(tmpl.Parameters.PagesCertificate).toBeDefined();
+  expect(tmpl.Outputs).toMatchObject({
+    AppHost: { Value: DOMAINS.app },
+    PagesHost: { Value: DOMAINS.pages },
+    AlbArn: { Value: { Ref: "Alb" } },
+  });
+  expect(tmpl.Outputs.GateKey).toBeUndefined();
+
+  // us-east-1 certs stack with appCert: false holds ONLY PagesCertificate (zero AppCertificate, zero KVS/gate functions).
+  const certs = certificatesTemplate("erga-example-com", DOMAINS, undefined, { appCert: false }) as {
+    Resources: Record<string, any>;
+    Outputs: Record<string, any>;
+  };
+  expect(Object.keys(certs.Resources)).toEqual(["PagesCertificate"]);
+  expect(Object.keys(certs.Outputs)).toEqual(["PagesCertificate"]);
+});
+
+test("ALB composes with PrivateLink, writes indented templates under 51.2 KB with real GatePages, and refuses invalid configs", async () => {
+  const realPages = await buildPagesFunction({ shell: DOMAINS.app, https: true });
+  const withPriv = albShape({
+    edge: { kind: "alb", oidc: ALB_OIDC, signInDays: 5, pagesFunction: realPages },
+    privateAgent: { host: "mcp.erga.example.com", zone: "Z1APP", principals: ["111122223333"] },
+  });
+  const dir = mkdtempSync(join(tmpdir(), "erga-alb-tmpl-"));
+  try {
+    const [certsPath, mainPath] = writeTemplates(dir, withPriv);
+    const certsText = readFileSync(certsPath, "utf8");
+    const mainText = readFileSync(mainPath, "utf8");
+    expect(Buffer.byteLength(certsText)).toBeLessThan(TEMPLATE_MAX);
+    expect(Buffer.byteLength(mainText)).toBeLessThan(TEMPLATE_MAX);
+    // Human-readable indentation preserved for security review.
+    expect(mainText).toContain('\n  "Resources": {');
+    const parsed = JSON.parse(mainText);
+    expect(parsed.Resources.PrivateNlb.Type).toBe("AWS::ElasticLoadBalancingV2::LoadBalancer");
+    expect(parsed.Resources.Firewall.Properties.SecurityGroupIngress).toHaveLength(2);
+    expect(parsed.Resources.Firewall.Properties.SecurityGroupIngress[1]).toMatchObject({
+      FromPort: PRIVATE_AGENT_PORT,
+      ToPort: PRIVATE_AGENT_PORT,
+      SourceSecurityGroupId: { Ref: "PrivateNlbFirewall" },
+    });
+    expect(parsed.Resources.AlbRulePagesAuth.Properties.Actions[0].AuthenticateOidcConfig.SessionTimeout).toBe(5 * 86_400);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  expect(() => stackTemplate(albShape({ egress: { kind: "vpc", vpcId: "vpc-1", subnetId: "subnet-1" } }))).toThrow("two-zone");
+  expect(() =>
+    stackTemplate(albShape({ edge: { kind: "alb", oidc: ALB_OIDC, signInDays: 8, pagesFunction: "function handler(){}" } }))
+  ).toThrow("1 to 7");
+});
+
+test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, discovery, and Secrets Manager storage", async () => {
+  const ok = readOptions("erga.example.com", [
+    "--host",
+    "aws",
+    "--profile",
+    "work",
+    "--deploys",
+    "local",
+    "--sign-in",
+    "sso",
+    "--front",
+    "alb",
+    "--issuer",
+    "https://idp.example.com",
+    "--client",
+    "alb-client-1",
+    "--pages",
+    "example-pages.com",
+  ]);
+  expect(ok.problems).toEqual([]);
+  expect(missing(ok.answers)).toEqual([]);
+  expect(agentsOf(ok.answers)).toBe("off");
+  expect(callbackOf("erga.example.com", "alb")).toBe("https://erga.example.com/oauth2/idpresponse");
+  expect(planText(ok.answers, { ...nothingSeen, account: "123456789012" }).join("\n")).toContain("Application Load Balancer");
+
+  // Rejections: cloudflare, non-sso, non-off agents, BYO-VPC, > 7 sign-in days.
+  expect(missing({ ...ok.answers, where: "cloudflare" }).join(" ")).toContain("--front");
+  expect(missing({ ...ok.answers, signIn: "" }).join(" ")).toContain("--front");
+  expect(missing({ ...ok.answers, agents: "bridge" }).join(" ")).toContain("--agents off");
+  expect(missing({ ...ok.answers, agents: "oauth" }).join(" ")).toContain("--agents off");
+  expect(missing({ ...ok.answers, egress: "vpc-123/subnet-456" }).join(" ")).toContain("two-zone");
+  expect(missing({ ...ok.answers, signInDays: "8" }).join(" ")).toContain("1 to 7");
+  expect(missing({ ...ok.answers, signInDays: "7" })).toEqual([]);
+
+  // awsEntry + ssoAnswers + signInOf + decodeSpec + deployerTemplate (ERGA_GATE = "0", no GATE_KEY).
+  const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga-alb/0123456789abcdef";
+  const oidc = {
+    authorize: ALB_OIDC.authorize,
+    token: ALB_OIDC.token,
+    userinfo: ALB_OIDC.userinfo,
+    end: ALB_OIDC.end,
+  };
+  const entry = awsEntry(
+    { ...ok.answers, region: "us-west-2", logoutParam: "logout_uri" },
+    "123456789012",
+    { AppHost: DOMAINS.app, Bucket: "erga-bucket", Machine: "i-0123456789abcdef0", AlbArn: albArn },
+    undefined,
+    oidc
+  );
+  expect(entry.aws.gate).toBeUndefined();
+  expect(entry.vars.EXTERNAL_AGENTS).toBe("off");
+  expect(JSON.parse(entry.vars.SSO)).toEqual({
+    alb: {
+      signer: albArn,
+      issuer: "https://idp.example.com",
+      client: "alb-client-1",
+      end: ALB_OIDC.end,
+      logoutParam: "logout_uri",
+    },
+  });
+  expect(ssoAnswers(entry.vars.SSO)).toEqual({
+    signIn: "sso",
+    front: "alb",
+    issuer: "https://idp.example.com",
+    client: "alb-client-1",
+    logoutParam: "logout_uri",
+  });
+  expect(signInOf({ ...ok.answers, logoutParam: "logout_uri" }, undefined, entry.vars, oidc, albArn)).toBe("ok");
+  expect(signInOf({ ...ok.answers, logoutParam: "logout_uri" }, undefined, entry.vars, oidc, `${albArn}0`)).not.toBe("ok");
+
+  const spec = Effect.runSync(
+    decodeSpec({
+      repo: entry.repo,
+      branch: entry.branch,
+      target: { kind: "aws", ...entry.aws },
+      settings: entry.vars,
+      secrets: ["SESSION_SECRET"],
+    })
+  );
+  const vars = awsVars(spec.target as any, entry.vars, "abcdef012345");
+  expect(vars.SSO).toBe(entry.vars.SSO);
+  const dep = deployerTemplate({
+    stack: entry.aws.stack,
+    region: entry.aws.region,
+    bucket: entry.aws.bucket,
+    machine: entry.aws.machine,
+    key: "arn:aws:kms:us-west-2:123456789012:key/1234",
+    gateKey: entry.aws.gate,
+  }) as { Resources: Record<string, any> };
+  expect(dep.Resources.Deployer.Properties.Environment.Variables.ERGA_GATE).toBe("0");
+
+  // discoverOidc reads userinfo_endpoint; shapeOf skips cloudFrontPrefixList and refuses missing userinfo_endpoint.
+  const disc = await discoverOidc("https://idp.example.com", async () =>
+    Response.json({
+      issuer: "https://idp.example.com",
+      authorization_endpoint: ALB_OIDC.authorize,
+      token_endpoint: ALB_OIDC.token,
+      userinfo_endpoint: ALB_OIDC.userinfo,
+      end_session_endpoint: ALB_OIDC.end,
+    })
+  );
+  expect(disc.userinfo).toBe(ALB_OIDC.userinfo);
+
+  const awsCalls: string[][] = [];
+  let savedSecret = "";
+  pretendAws((args) => {
+    awsCalls.push(args);
+    if (args[0] == "route53" && args[1] == "list-hosted-zones")
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify({
+          HostedZones: [
+            { Id: "/hostedzone/Z1APP", Name: "example.com.", Config: { PrivateZone: false } },
+            { Id: "/hostedzone/Z2PAGES", Name: "example-pages.com.", Config: { PrivateZone: false } },
+          ],
+        }),
+        stderr: "",
+      };
+    if (args[0] == "secretsmanager" && args[1] == "create-secret") {
+      const f = args[args.indexOf("--secret-string") + 1].replace("file://", "");
+      savedSecret = readFileSync(f, "utf8");
+      return { exitCode: 0, stdout: "{}", stderr: "" };
+    }
+    throw new Error(`unexpected aws call: ${args.join(" ")}`);
+  });
+  try {
+    const built = await shapeOf({ ...ok.answers, region: "us-west-2" }, async () =>
+      Response.json({
+        issuer: "https://idp.example.com",
+        authorization_endpoint: ALB_OIDC.authorize,
+        token_endpoint: ALB_OIDC.token,
+        userinfo_endpoint: ALB_OIDC.userinfo,
+      })
+    );
+    expect(built.edge.kind).toBe("alb");
+    // Must NOT call ec2 describe-managed-prefix-lists for ALB.
+    expect(awsCalls.some((c) => c[1] == "describe-managed-prefix-lists")).toBe(false);
+
+    await expect(
+      shapeOf({ ...ok.answers, region: "us-west-2" }, async () =>
+        Response.json({
+          issuer: "https://idp.example.com",
+          authorization_endpoint: ALB_OIDC.authorize,
+          token_endpoint: ALB_OIDC.token,
+        })
+      )
+    ).rejects.toThrow("userinfo_endpoint");
+
+    const dir = mkdtempSync(join(tmpdir(), "erga-alb-sec-"));
+    try {
+      await putOidcSecret({ ...ok.answers, region: "us-west-2" }, "super-secret-value", dir);
+      expect(savedSecret).toBe("super-secret-value");
+      expect(JSON.stringify(awsCalls)).not.toContain("super-secret-value");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    // putOidcSecret restores a scheduled-for-deletion Secrets Manager secret and updates its value idempotently.
+    const restoreCalls: string[][] = [];
+    let updatedSecret = "";
+    pretendAws((args) => {
+      restoreCalls.push(args);
+      if (args[1] == "create-secret")
+        return { exitCode: 1, stdout: "", stderr: "An error occurred (ResourceExistsException): already exists" };
+      if (args[1] == "describe-secret") return { exitCode: 0, stdout: JSON.stringify({ DeletedDate: "2026-12-01" }), stderr: "" };
+      if (args[1] == "restore-secret") return { exitCode: 0, stdout: "{}", stderr: "" };
+      if (args[1] == "put-secret-value") {
+        updatedSecret = readFileSync(args[args.indexOf("--secret-string") + 1].replace("file://", ""), "utf8");
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+      throw new Error(`unexpected aws call: ${args.join(" ")}`);
+    });
+    const dir2 = mkdtempSync(join(tmpdir(), "erga-alb-restore-"));
+    try {
+      await putOidcSecret({ ...ok.answers, region: "us-west-2" }, "rotated-secret-value", dir2);
+      expect(restoreCalls.map((c) => c[1])).toEqual(["create-secret", "describe-secret", "restore-secret", "put-secret-value"]);
+      expect(updatedSecret).toBe("rotated-secret-value");
+      expect(JSON.stringify(restoreCalls)).not.toContain("rotated-secret-value");
+    } finally {
+      rmSync(dir2, { recursive: true, force: true });
+    }
+
+    // applyStacks for ALB requires Secrets Manager secret, deploys PagesCertificate + main stack, and skips KVS/gateHash.
+    const applyDir = mkdtempSync(join(tmpdir(), "erga-alb-apply-"));
+    try {
+      writeTemplates(applyDir, albShape());
+      const albAnswers = { ...ok.answers, region: "us-west-2" };
+
+      // Missing Secrets Manager secret -> clear refusal before touching CloudFormation.
+      pretendAws((args) => {
+        if (args[0] == "secretsmanager" && args[1] == "describe-secret")
+          return { exitCode: 1, stdout: "", stderr: "ResourceNotFoundException" };
+        throw new Error(`unexpected aws call: ${args.join(" ")}`);
+      });
+      await expect(applyStacks(applyDir, albAnswers, () => {})).rejects.toThrow("Secrets Manager");
+
+      // Present secret -> applies <stack>-certs (PagesCertificate only) then <stack>, skipping KVS putEdgeKey & putGateHash.
+      const calls: string[][] = [];
+      let mainApplied = false;
+      pretendAws((args) => {
+        calls.push(args);
+        if (args[0] == "secretsmanager" && args[1] == "describe-secret") return { exitCode: 0, stdout: "{}", stderr: "" };
+        if (args[0] == "cloudformation" && args[1] == "describe-stacks") {
+          const stack = args[args.indexOf("--stack-name") + 1];
+          if (stack.endsWith("-certs"))
+            return {
+              exitCode: 0,
+              stdout: JSON.stringify({
+                Stacks: [{ StackStatus: "CREATE_COMPLETE", Outputs: [{ OutputKey: "PagesCertificate", OutputValue: "arn:cert:pages" }] }],
+              }),
+              stderr: "",
+            };
+          return mainApplied
+            ? {
+                exitCode: 0,
+                stdout: JSON.stringify({
+                  Stacks: [
+                    {
+                      StackStatus: "CREATE_COMPLETE",
+                      Outputs: [
+                        { OutputKey: "AlbArn", OutputValue: albArn },
+                        { OutputKey: "Machine", OutputValue: "i-0123456789abcdef0" },
+                        { OutputKey: "Bucket", OutputValue: "erga-bucket" },
+                        { OutputKey: "AppHost", OutputValue: DOMAINS.app },
+                      ],
+                    },
+                  ],
+                }),
+                stderr: "",
+              }
+            : { exitCode: 1, stdout: "", stderr: "Stack does not exist" };
+        }
+        if (args[0] == "cloudformation" && args[1] == "create-change-set") return { exitCode: 0, stdout: "{}", stderr: "" };
+        if (args[0] == "cloudformation" && args[1] == "describe-change-set") {
+          const stack = args[args.indexOf("--stack-name") + 1];
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              Status: "CREATE_COMPLETE",
+              Changes: [
+                {
+                  ResourceChange: {
+                    Action: "Add",
+                    LogicalResourceId: stack.endsWith("-certs") ? "PagesCertificate" : "Alb",
+                    ResourceType: stack.endsWith("-certs")
+                      ? "AWS::CertificateManager::Certificate"
+                      : "AWS::ElasticLoadBalancingV2::LoadBalancer",
+                  },
+                },
+              ],
+            }),
+            stderr: "",
+          };
+        }
+        if (args[0] == "cloudformation" && args[1] == "execute-change-set") {
+          if (!args[args.indexOf("--stack-name") + 1].endsWith("-certs")) mainApplied = true;
+          return { exitCode: 0, stdout: "{}", stderr: "" };
+        }
+        throw new Error(`unexpected aws call: ${args.join(" ")}`);
+      });
+      const outs = await applyStacks(applyDir, albAnswers, () => {});
+      expect(outs.AlbArn).toBe(albArn);
+      expect(calls.some((c) => c[0] == "cloudfront-keyvaluestore")).toBe(false);
+      expect(calls.some((c) => c[0] == "ssm" && c[1] == "put-parameter")).toBe(false);
+      const mainCreate = calls.find((c) => c[1] == "create-change-set" && c[c.indexOf("--stack-name") + 1] == "erga-example-com")!;
+      expect(mainCreate).toContain("ParameterKey=PagesCertificate,ParameterValue=arn:cert:pages");
+
+      // observeAws checks Secrets Manager for ALB secret (never SSM idpSecretParam).
+      const obsCalls: string[][] = [];
+      pretendAws((args) => {
+        obsCalls.push(args);
+        if (args[0] == "configure" && args[1] == "list-profiles") return { exitCode: 0, stdout: "work\n", stderr: "" };
+        if (args[0] == "configure" && args[1] == "get") return { exitCode: 0, stdout: "us-west-2\n", stderr: "" };
+        if (args[0] == "sts")
+          return { exitCode: 0, stdout: JSON.stringify({ Account: "123456789012", Arn: "arn:aws:iam::123456789012:root" }), stderr: "" };
+        if (args[0] == "route53")
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              HostedZones: [
+                { Name: "example.com.", Config: { PrivateZone: false } },
+                { Name: "example-pages.com.", Config: { PrivateZone: false } },
+              ],
+            }),
+            stderr: "",
+          };
+        if (args[0] == "cloudformation") return { exitCode: 1, stdout: "", stderr: "does not exist" };
+        if (args[0] == "ssm" && args[1] == "get-parameters-by-path")
+          return { exitCode: 0, stdout: JSON.stringify({ Parameters: [] }), stderr: "" };
+        if (args[0] == "secretsmanager" && args[1] == "describe-secret") return { exitCode: 0, stdout: "{}", stderr: "" };
+        throw new Error(`unexpected aws call: ${args.join(" ")}`);
+      });
+      const seen = await observeAws(applyDir, { ...albAnswers, issuer: "" }, { ...nothingSeen });
+      expect(seen.app).toBe(true);
+      expect(obsCalls.some((c) => c[0] == "secretsmanager" && c[1] == "describe-secret")).toBe(true);
+      expect(obsCalls.some((c) => c[0] == "ssm" && c[1] == "describe-parameters")).toBe(false);
+
+      // changedVars passes seen.stack.outputs.AlbArn to varsOf so re-running setup on a live ALB instance sees no false SSO diff.
+      const entry = awsEntry(
+        albAnswers,
+        "123456789012",
+        {
+          Bucket: "b",
+          Key: "k",
+          Machine: "i-1",
+          AppHost: "erga.example.com",
+          AlbArn: albArn,
+        },
+        undefined,
+        ALB_OIDC
+      );
+      expect(
+        changedVars(albAnswers, {
+          ...nothingSeen,
+          vars: entry.vars,
+          oidc: ALB_OIDC,
+          stack: { status: "CREATE_COMPLETE", outputs: { AlbArn: albArn }, resources: [] },
+        })
+      ).toEqual([]);
+
+      // writeTemplates automatically compacts ALB + PrivateLink templates when pretty JSON would exceed TEMPLATE_MAX.
+      const privPaths = writeTemplates(
+        applyDir,
+        albShape({
+          privateAgent: {
+            host: "mcp.private.example.com",
+            zone: "Z3PRIV",
+            principals: ["arn:aws:iam::111122223333:root", "arn:aws:iam::444455556666:root"],
+          },
+        })
+      );
+      for (const p of privPaths) expect(Buffer.byteLength(readFileSync(p, "utf8"))).toBeLessThanOrEqual(TEMPLATE_MAX);
+    } finally {
+      rmSync(applyDir, { recursive: true, force: true });
+    }
+  } finally {
+    pretendAws((args) => {
+      throw new Error(`unexpected aws call: ${args.join(" ")}`);
+    });
+  }
+});

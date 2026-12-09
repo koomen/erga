@@ -26,6 +26,7 @@
 // providers are on; one that's off signs in only admins (a test).
 
 import * as Effect from "effect/Effect";
+import { SIGNED_OUT_HTML } from "../../gate/alb.ts";
 import { type Answer, SIGN_IN } from "../../gate/core.ts";
 import { esc } from "../../shared/html.ts";
 import { OIDC, PROVIDER_CSS, providerButtons, SSO } from "../../shared/sign-in.ts";
@@ -244,11 +245,5 @@ export const signOut: Route = Effect.gen(function* () {
 export const signedOutPage: Route = Effect.gen(function* () {
   const { request } = yield* ctx;
   if (callerOf(request).kind == "person") return redirect("/", 302, NO_STORE);
-  return html(
-    `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Signed out · Erga</title>` +
-      `<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34em;margin:12vh auto;padding:0 1em}h1{font-size:1.5em}</style>` +
-      `<h1>You signed out</h1><p><a href="/">Sign in again</a></p></html>`,
-    200,
-    NO_STORE
-  );
+  return html(SIGNED_OUT_HTML, 200, NO_STORE);
 });

@@ -20,6 +20,7 @@
 // (accounts.ts). Only this folder reads the mode. The rest of the app asks it what to show: the ways to sign in
 // (signInChoices, settings.ts), the status (authOps), and the providers an admin adds a person by (providersOf).
 
+import { type Alb, parseAlbSetting } from "../../gate/alb.ts";
 import type { AgentMode } from "../../gate/core.ts";
 import { oidcOf, type Sso, ssoOf } from "../../gate/sso.ts";
 import { OIDC, SSO } from "../../shared/sign-in.ts";
@@ -38,8 +39,11 @@ export interface OAuthSignIn {
 /** An OIDC issuer beside the OAuth providers: its button's label, and the gate's sign-in with it (under the name OIDC). */
 export type Issuer = { label: string } & Pick<Sso, "idp" | "exchange">;
 
-/** Only the organization's people: the gate in front, with the key it sends with each request; or inside this Worker, with its sign-in. */
-export type GateSignIn = { mode: "gate"; at: "front"; key: string } | { mode: "gate"; at: "inside"; sso: Sso };
+/** Only the organization's people: the gate in front (CloudFront key or AWS ALB OIDC), or inside this Worker. */
+export type GateSignIn =
+  | { mode: "gate"; at: "front"; key: string }
+  | { mode: "gate"; at: "alb"; alb: Alb; ask?: typeof fetch }
+  | { mode: "gate"; at: "inside"; sso: Sso };
 
 export type SignIn = OAuthSignIn | GateSignIn;
 
@@ -66,7 +70,11 @@ export const signInOf = (o: {
   if ((gate || sso) && oidc)
     throw new Error("OIDC_PROVIDER adds a sign-in where anyone may come in: a server with GATE_KEY or SSO takes none.");
   if (gate) return { mode: "gate", at: "front", key: gate };
-  if (sso) return { mode: "gate", at: "inside", sso: ssoOf(sso, o.ssoSecret.trim()) };
+  if (sso) {
+    const alb = parseAlbSetting(sso);
+    if (alb) return { mode: "gate", at: "alb", alb };
+    return { mode: "gate", at: "inside", sso: ssoOf(sso, o.ssoSecret.trim()) };
+  }
   return { mode: "oauth", apps: o.apps, origins: o.origins, issuer: oidc ? issuerOf(oidc, o.oidcSecret.trim()) : null };
 };
 
@@ -90,6 +98,9 @@ export const providersOf = (signIn: SignIn): string[] =>
 export const isAccessMode = (signIn: SignIn | null | undefined): boolean =>
   signIn?.mode == "gate" && signIn.at == "inside" && signIn.sso.idp == "access";
 
+/** Whether an AWS Application Load Balancer (`--front alb`) is in front of this server. */
+export const isAlbMode = (signIn: SignIn | null | undefined): boolean => signIn?.mode == "gate" && signIn.at == "alb";
+
 /** Parses EXTERNAL_AGENTS ("off" | "bridge" | "oauth"; unset defaults to "oauth"). Throws on invalid values. */
 export function parseAgentMode(raw: string | undefined): AgentMode {
   const v = (raw ?? "").trim().toLowerCase();
@@ -101,8 +112,8 @@ export function parseAgentMode(raw: string | undefined): AgentMode {
 /** The server's external agents mode (defaults to "oauth" when omitted). */
 export const agentModeOf = (platform: { agents?: AgentMode } | null | undefined): AgentMode => platform?.agents ?? "oauth";
 
-/** Whether a person may create pasted tokens on this server (off behind Cloudflare Access or when external agents are off). */
+/** Whether a person may create pasted tokens on this server (off behind Access/ALB or when external agents are off). */
 export const pastedTokensOn = (platform: { signIn?: SignIn; agents?: AgentMode } | null | undefined): boolean =>
-  agentModeOf(platform) != "off" && !isAccessMode(platform?.signIn);
+  agentModeOf(platform) != "off" && !isAccessMode(platform?.signIn) && !isAlbMode(platform?.signIn);
 
 export { parsePrivateHost, parseRedirectList, validRedirectUri } from "../../shared/oauth-redirects.ts";

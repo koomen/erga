@@ -47,8 +47,14 @@ type SignIn = NonNullable<Seen["live"]>["signIn"];
  * if it names one (`githubId`). On AWS the gate's values are in its own code, in the stacks: a run of setup brings
  * them to the answers. A person's own sign-in, on the setup page, proves the rest: setup asks the server nothing.
  */
-export function signInOf(a: Answers, githubId: string | undefined, vars: Record<string, string>, oidc?: Endpoints | null): SignIn {
-  const want: Record<string, string> = varsOf(a, githubId, oidc);
+export function signInOf(
+  a: Answers,
+  githubId: string | undefined,
+  vars: Record<string, string>,
+  oidc?: Endpoints | null,
+  albSigner?: string
+): SignIn {
+  const want: Record<string, string> = varsOf(a, githubId, oidc, albSigner);
   if ((want.SSO ?? "") != (vars.SSO ?? ""))
     return { bad: "the deployed single sign-on (SSO) is not the one that the answers name: deploy again" };
   if ((want.GITHUB_CLIENT_ID ?? "") != (vars.GITHUB_CLIENT_ID ?? ""))

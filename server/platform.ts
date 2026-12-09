@@ -157,11 +157,11 @@ export interface Platform {
     trustedRedirects: string[];
     privateHost: string | null;
   };
-  /** AWS PrivateLink agent listener config (only when PRIVATE_AGENT_HOST, PRIVATE_AGENT_KEY, and GATE_EDGE_KEY are all configured). */
+  /** AWS PrivateLink agent listener config (PRIVATE_AGENT_HOST + PRIVATE_AGENT_KEY, plus GATE_EDGE_KEY behind CloudFront). */
   privateAgent?: {
     host: string;
     key: string;
-    edgeKey: string;
+    edgeKey?: string;
   } | null;
   /** The news hub (server/news/): the open pages' sockets, which hear which of their rows changed. One object per server. */
   news: { fetch(request: Request): Promise<Response> };

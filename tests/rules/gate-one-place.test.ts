@@ -9,6 +9,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
+import { ALB_COOKIE_PREFIX, ALB_HEADERS, ALB_NONCE_COOKIE } from "../../gate/alb.ts";
 import { ACCESS_OPEN, CALLER, FRONT, PATTERNS, PRIVATE } from "../../gate/core.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -26,8 +27,20 @@ const FOLDERS = [
   "templates/shared/text",
   "templates/shared/steps",
 ];
-/** The gate's own: its paths, Access's proof (its header and its cookie), and the gate's two headers to Erga. */
-const OWN = ["/_edge/", ...PATTERNS.forms, "/.well-known/oauth-", "cf-access-jwt-assertion", "CF_Authorization", FRONT, PRIVATE, CALLER];
+/** The gate's own: its paths, Access/ALB proofs (headers and cookies), and the gate's headers to Erga. */
+const OWN = [
+  "/_edge/",
+  ...PATTERNS.forms,
+  "/.well-known/oauth-",
+  "cf-access-jwt-assertion",
+  "CF_Authorization",
+  ...ALB_HEADERS,
+  ALB_COOKIE_PREFIX,
+  ALB_NONCE_COOKIE,
+  FRONT,
+  PRIVATE,
+  CALLER,
+];
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {

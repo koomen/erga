@@ -16,8 +16,19 @@ import { type AwsEntry, type Config, entryOf, readConfig, withEntry, writeConfig
 import { type DeployOptions, deployInstance } from "../../cli/deploy";
 import type { Fetch } from "../../deployer/http";
 import type { Seen } from "../../own/flow";
-import type { Answers } from "../../own/plan";
-import { agentsOf, embeddedAgentConfig, firstRows, pagesOf, sso, stackOf, varsOf } from "../../own/plan";
+import {
+  ALB_SIGN_IN_DAYS_MAX,
+  agentsOf,
+  type Answers,
+  embeddedAgentConfig,
+  type Endpoints,
+  firstRows,
+  isAlb,
+  pagesOf,
+  sso,
+  stackOf,
+  varsOf,
+} from "../../own/plan";
 import { DIR } from "../../own/store";
 import { type Aws, awsCli, awsNow, whoAmI, type Where } from "./cli";
 import { factsOnAws, healthOnAws, liveOnAws } from "./deploy";
@@ -38,7 +49,7 @@ import {
   writeTemplates,
   zoneOf,
 } from "./stack";
-import { type AwsShape, GATE_FUNCTIONS, idpSecretParam, type Oidc, paramPath } from "./template";
+import { albIdpSecretName, type AwsShape, GATE_FUNCTIONS, idpSecretParam, type Oidc, paramPath } from "./template";
 
 /** The AWS CLI's place for the answers: the profile (default: the CLI's own) and the region. */
 export const whereOf = (a: Answers): Where => ({
@@ -68,12 +79,21 @@ export async function discoverOidc(issuer: string, net: Fetch = fetch): Promise<
   };
   if (d.issuer != issuer) throw new Error(`${url} is the document of another issuer (${String(d.issuer)}).`);
   const end = d.end_session_endpoint;
+  const userinfo = d.userinfo_endpoint;
   return {
     issuer,
     authorize: https("authorization_endpoint"),
     token: https("token_endpoint"),
+    ...(typeof userinfo == "string" && userinfo.startsWith("https://") ? { userinfo } : {}),
     ...(typeof end == "string" && end.startsWith("https://") ? { end } : {}),
   };
+}
+
+/** OIDC discovery for AWS ALB: requires an https userinfo_endpoint in addition to authorize and token. */
+async function discoverAlbOidc(issuer: string, net: Fetch = fetch): Promise<Omit<Oidc, "clientId"> & { userinfo: string }> {
+  const d = await discoverOidc(issuer, net);
+  if (!d.userinfo) throw new Error(`${issuer}/.well-known/openid-configuration names no https userinfo_endpoint (required by AWS ALB).`);
+  return { ...d, userinfo: d.userinfo };
 }
 
 /**
@@ -88,16 +108,38 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
   if (!app || !pages) throw new Error(`${!app ? a.host : pagesOf(a)} has no Route 53 hosted zone in this account.`);
   const stack = stackOf(a);
   const domains = { app: a.host, appZone: app.id, pages: pagesOf(a), pagesZone: pages.id };
-  const prefixList = await cloudFrontPrefixList(aws);
+  const alb = isAlb(a);
   let privateAgent: AwsShape["privateAgent"];
   if (a.privateMcp) {
     const privZone = await zoneOf(aws, a.privateMcp);
     if (!privZone) throw new Error(`${a.privateMcp} has no Route 53 hosted zone in this account.`);
     privateAgent = { host: a.privateMcp, zone: privZone.id, principals: a.privatePrincipals };
   }
+  const egress: AwsShape["egress"] = vpcId ? { kind: "vpc", vpcId, subnetId } : { kind: a.egress as "nat-instance" | "nat-gateway" };
+  if (alb) {
+    const oidc = await discoverAlbOidc(a.issuer, net);
+    return {
+      stack,
+      egress,
+      domains,
+      edge: {
+        kind: "alb",
+        oidc: {
+          ...oidc,
+          clientId: a.client,
+          ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
+          secretId: albIdpSecretName(stack),
+        },
+        signInDays: Number(a.signInDays) || ALB_SIGN_IN_DAYS_MAX,
+        pagesFunction: await buildPagesFunction({ shell: domains.app, https: true }),
+      },
+      ...(privateAgent ? { privateAgent } : {}),
+    };
+  }
+  const prefixList = await cloudFrontPrefixList(aws);
   return {
     stack,
-    egress: vpcId ? { kind: "vpc", vpcId, subnetId } : { kind: a.egress as "nat-instance" | "nat-gateway" },
+    egress,
     domains,
     // With the organization's sign-in: the gate in front, built for this instance's hosts and its issuer.
     edge: sso(a)
@@ -176,6 +218,11 @@ export async function observeAws(dir: string, a: Answers, seen: Seen): Promise<S
   const params = await aws<{ Parameters: { Name: string }[] }>("ssm", "get-parameters-by-path", "--path", paramPath(name)).catch(
     () => null
   );
+  if (isAlb(a) && a.issuer)
+    seen.oidc = await discoverAlbOidc(a.issuer).then(
+      ({ authorize, token, userinfo, end }) => ({ authorize, token, userinfo, ...(end ? { end } : {}) }),
+      (e: Error) => ({ why: e.message })
+    );
   seen.held = (params?.Parameters ?? []).map((p) => p.Name.split("/").at(-1)!);
   seen.app = sso(a) && (await idpSecretThere(a));
   if (!st.outputs.Machine) return seen;
@@ -190,10 +237,11 @@ export async function observeAws(dir: string, a: Answers, seen: Seen): Promise<S
   ]);
   const vars = (facts?.facts as { vars?: Record<string, string> } | null)?.vars;
   const { signInOf } = await import("../../own/facts");
+  const oidc = seen.oidc && "authorize" in seen.oidc ? seen.oidc : null;
   seen.live = {
     version,
     healthy: !!h?.ok && h.version == version,
-    signIn: vars ? signInOf(a, seen.github || undefined, vars) : null,
+    signIn: vars ? signInOf(a, seen.github || undefined, vars, oidc, st.outputs.AlbArn) : null,
   };
   if (seen.live.healthy) seen.admin = !!(await adminOnAws(aws, machine).catch(() => null));
   return seen;
@@ -230,27 +278,60 @@ const hasIdpSecretIn = (cli: Aws, stack: string) =>
     () => false
   );
 
-/** Whether Parameter Store has the sign-in's client secret (in the instance's region, or in us-east-1 for a pre-migration stack). */
+/** Whether AWS Secrets Manager in `cli`'s region has an active (non-deleted) OIDC client secret for an ALB front door. */
+const hasAlbIdpSecret = (cli: Aws, stack: string) =>
+  cli<{ DeletedDate?: unknown }>("secretsmanager", "describe-secret", "--secret-id", albIdpSecretName(stack)).then(
+    (r) => !r.DeletedDate,
+    () => false
+  );
+
+/** Whether the sign-in's client secret is present (Secrets Manager for ALB; Parameter Store for CloudFront gate). */
 const idpSecretThere = async (a: Answers) => {
   const stack = stackOf(a);
+  if (isAlb(a)) return hasAlbIdpSecret(awsCli(whereOf(a)), stack);
   if (await hasIdpSecretIn(awsCli(whereOf(a)), stack)) return true;
   return whereOf(a).region != CERT_REGION && hasIdpSecretIn(edgeCli(a), stack);
 };
 
 /**
- * The client secret of the organization's sign-in, from setup's page into Parameter Store (a SecureString) in the
- * instance's own region, where the gate's regional callback Lambda reads it by its name. It goes through a file of
- * this user's only, never a command line, and the file goes at once.
+ * The client secret of the organization's sign-in: into AWS Secrets Manager (for `--front alb`, where CloudFormation
+ * resolves `{{resolve:secretsmanager:...}}` into ALB listener rules) or Parameter Store (for CloudFront's regional
+ * callback Lambda). Goes through a mode-0600 file only, never a command line, and the file is removed immediately.
  */
 export async function putOidcSecret(a: Answers, value: string, dir = DIR) {
   const file = join(dir, `oidc-${process.pid}.tmp`);
   writeFileSync(file, value, { mode: 0o600 });
   try {
-    await awsCli(whereOf(a))(
+    const cli = awsCli(whereOf(a));
+    const stack = stackOf(a);
+    if (isAlb(a)) {
+      const name = albIdpSecretName(stack);
+      try {
+        await cli(
+          "secretsmanager",
+          "create-secret",
+          "--name",
+          name,
+          "--description",
+          `Erga ${stack}: OIDC client secret for AWS ALB`,
+          "--secret-string",
+          `file://${file}`,
+          "--tags",
+          `Key=erga,Value=${stack}`
+        );
+      } catch (e) {
+        if (!/ResourceExistsException|already exists|scheduled for deletion/i.test((e as Error).message)) throw e;
+        const desc = await cli<{ DeletedDate?: unknown }>("secretsmanager", "describe-secret", "--secret-id", name).catch(() => null);
+        if (desc?.DeletedDate) await cli("secretsmanager", "restore-secret", "--secret-id", name);
+        await cli("secretsmanager", "put-secret-value", "--secret-id", name, "--secret-string", `file://${file}`);
+      }
+      return;
+    }
+    await cli(
       "ssm",
       "put-parameter",
       "--name",
-      idpSecretParam(stackOf(a)),
+      idpSecretParam(stack),
       "--type",
       "SecureString",
       "--overwrite",
@@ -281,7 +362,14 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
   const edgeWhere: Where = { ...where, region: CERT_REGION };
   const mainAws = awsCli(where);
   const edgeAws = awsCli(edgeWhere);
-  if (sso(a)) {
+  const alb = isAlb(a);
+  const cfGate = sso(a) && !alb;
+  if (alb) {
+    if (!(await hasAlbIdpSecret(mainAws, stack)))
+      throw new Error(
+        `The sign-in's client secret isn't in AWS Secrets Manager (${where.region}) as ${albIdpSecretName(stack)}: setup's page puts it there.`
+      );
+  } else if (cfGate) {
     const inRegion = await hasIdpSecretIn(mainAws, stack);
     if (!inRegion) {
       // Migrating an existing stack from Lambda@Edge (us-east-1 secret) to regional Lambda: copy the secret into the
@@ -336,11 +424,15 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
     }
     return p;
   };
-  const certsTitle = sso(a) ? "The certificates, validated by DNS, and the gate's code" : "The certificates, validated by DNS";
+  const certsTitle = alb
+    ? "The pages certificate, validated by DNS"
+    : cfGate
+      ? "The certificates, validated by DNS, and the gate's code"
+      : "The certificates, validated by DNS";
   const mainTitle = "The stack: network, machine, bucket and addresses";
-  const sync = a.privateMcp ? { aws: mainAws, stack } : undefined;
+  const sync = cfGate && a.privateMcp ? { aws: mainAws, stack } : undefined;
   const ensureEdgeKey = async (store: string | undefined) => {
-    if (!sso(a)) return;
+    if (!cfGate) return;
     if (!store) throw new Error(`The stack ${stack}-certs has no output Store.`);
     const created = await putEdgeKey(edgeAws, store, sync);
     log(
@@ -365,13 +457,13 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
         );
       throw e;
     }
-    if (sso(a) && migration.retired.includes("EdgeVersion") && where.region != CERT_REGION)
+    if (cfGate && migration.retired.includes("EdgeVersion") && where.region != CERT_REGION)
       await edgeAws("ssm", "delete-parameter", "--name", idpSecretParam(stack)).catch(() => {});
   } else {
     const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
     storeArn = edge.outputs.Store;
     // Before the main stack exists, alias/erga-<stack> KMS key isn't created yet: write KVS first, then sync SSM after main.
-    if (sso(a)) {
+    if (cfGate) {
       if (!storeArn) throw new Error(`The stack ${stack}-certs has no output Store.`);
       log(
         (await putEdgeKey(edgeAws, storeArn))
@@ -385,7 +477,7 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
   if (a.privateMcp && outputs.PrivateEndpointServiceId)
     await verifyPrivateDns(mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log);
   // Which gate the stacks have now: the deployer in the cloud deploys only a release with this gate (deploy/hosts/aws/gate.ts).
-  if (sso(a)) await putGateHash(mainAws, stack);
+  if (cfGate) await putGateHash(mainAws, stack);
   return outputs;
 }
 
@@ -461,8 +553,37 @@ export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<st
   return { entry: { ...existing, aws, vars }, changed };
 }
 
+/** Applies synced AWS entry changes, reprovisions EC2 when PrivateLink changes, and deploys with `--write-spec`. */
+export async function updateAwsEntry(
+  dir: string,
+  cur: AwsEntry,
+  a: Answers,
+  outputs: Record<string, string>,
+  o: { noTests?: boolean; print: (line: string) => void }
+): Promise<{ entry: AwsEntry; changed: string[] }> {
+  const res = syncAwsEntry(cur, a, outputs);
+  if (!res.changed.length) return res;
+  writeConfig(dir, withEntry(readConfig(dir), res.entry));
+  if (res.changed.includes("privateAgent")) await reprovisionMachine(res.entry, o.print);
+  await deployInstance({
+    dir,
+    host: a.host,
+    command: `bun erga setup ${a.host}`,
+    noTests: o.noTests,
+    print: o.print,
+    writeSpec: true,
+  });
+  return res;
+}
+
 /** The instance's entry, from the answers and the stack's outputs. */
-export function awsEntry(a: Answers, account: string, outputs: Record<string, string>, github: string | undefined): AwsEntry {
+export function awsEntry(
+  a: Answers,
+  account: string,
+  outputs: Record<string, string>,
+  github: string | undefined,
+  oidc?: Endpoints | null
+): AwsEntry {
   return {
     host: a.host,
     repo: a.repo,
@@ -489,7 +610,7 @@ export function awsEntry(a: Answers, account: string, outputs: Record<string, st
         : {}),
       pages: { kind: "domain", domain: pagesOf(a) },
     },
-    vars: varsOf(a, github),
+    vars: varsOf(a, github, oidc, outputs.AlbArn),
   };
 }
 
@@ -520,6 +641,7 @@ export interface FirstAws {
   account: string;
   outputs: Record<string, string>;
   github?: string;
+  oidc?: Endpoints | null;
   /** The secrets the server doesn't hold yet (deploy/own/first.ts, secretsFor). */
   secrets: Record<string, string>;
   print: (line: string) => void;
@@ -544,15 +666,9 @@ export const firstSql = (a: Answers): string =>
     })
     .join("; ");
 
-/**
- * A new stack's machine, ready for its first release: the secrets into Parameter Store, the programs into the bucket,
- * then celld and Chrome onto the machine, with their services. Each part only when it isn't done.
- */
-export async function prepareMachine(entry: AwsEntry, secrets: Record<string, string>, print: (line: string) => void) {
+/** Runs the idempotent machine provision script (celld, Chrome, and optional PrivateLink `:8082` nginx proxy). */
+export async function reprovisionMachine(entry: AwsEntry, print: (line: string) => void) {
   const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
-  print("The machine's secrets and programs...");
-  await putSecrets(aws, entry.aws.stack, secrets, print);
-  await putPrograms(aws, entry.aws.bucket, print);
   await untilReachable(aws, entry.aws.machine, print);
   print(
     `the machine: ${(
@@ -570,6 +686,18 @@ export async function prepareMachine(entry: AwsEntry, secrets: Record<string, st
       .split("\n")
       .at(-1)}`
   );
+}
+
+/**
+ * A new stack's machine, ready for its first release: the secrets into Parameter Store, the programs into the bucket,
+ * then celld and Chrome onto the machine, with their services. Each part only when it isn't done.
+ */
+export async function prepareMachine(entry: AwsEntry, secrets: Record<string, string>, print: (line: string) => void) {
+  const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
+  print("The machine's secrets and programs...");
+  await putSecrets(aws, entry.aws.stack, secrets, print);
+  await putPrograms(aws, entry.aws.bucket, print);
+  await reprovisionMachine(entry, print);
   print("The machine's secrets and programs: done");
 }
 
@@ -579,7 +707,7 @@ export async function firstDeployAws(o: FirstAws): Promise<string> {
   if (!o.outputs.Machine) throw new Error("The stack has no machine yet.");
   const had = entryOf(readConfig(o.dir), a.host);
   if (had && !("aws" in had)) throw new Error(`${a.host} is registered already, on Cloudflare. Setup makes a new instance.`);
-  const config: Config = withEntry(readConfig(o.dir), awsEntry(a, o.account, o.outputs, o.github));
+  const config: Config = withEntry(readConfig(o.dir), awsEntry(a, o.account, o.outputs, o.github, o.oidc));
   writeConfig(o.dir, config);
   await prepareMachine(entryOf(config, a.host) as AwsEntry, o.secrets, o.print);
   return deployInstance({

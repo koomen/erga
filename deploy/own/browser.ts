@@ -13,7 +13,7 @@
 
 import { closeSync, openSync, writeSync } from "node:fs";
 import { esc } from "../../shared/html";
-import type { Answers } from "./plan";
+import { type Answers, isAlb } from "./plan";
 
 /** Opens `url` in the user's browser. */
 export const openBrowser = (url: string) =>
@@ -96,7 +96,7 @@ export async function step(
 export function oidcSecret(a: Answers, put: (secret: string) => Promise<void>, ms: number): Promise<string | null> {
   const form = (problem = "") =>
     html(`<h1 style="font-size:20px">The client secret of your organization's sign-in</h1>
-<p>Erga's client <code>${esc(a.client)}</code> at ${esc(a.issuer)}. The secret goes to ${a.where == "aws" ? "AWS Parameter Store" : "your Erga's Worker on Cloudflare, with its first deploy"}, never to your agent.</p>
+<p>Erga's client <code>${esc(a.client)}</code> at ${esc(a.issuer)}. The secret goes to ${a.where == "aws" ? (isAlb(a) ? "AWS Secrets Manager" : "AWS Parameter Store") : "your Erga's Worker on Cloudflare, with its first deploy"}, never to your agent.</p>
 ${problem ? `<p style="color:#b42318">${esc(problem)}</p>` : ""}<form method="post" action="/"><input name="secret" type="password" autocomplete="off" style="width:100%;padding:6px 8px" autofocus>
 <p><button>Save</button></p></form>`);
   return step(

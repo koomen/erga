@@ -6,6 +6,7 @@
 
 import { type CloudflareEntry, DEFAULT_BRANCH, DEFAULT_REPO, repoName } from "../cli/config";
 import { type Target, targetFacts } from "../hosts/cloudflare/pipeline";
+import { ALB_SIGN_IN_DAYS_MAX } from "../../gate/alb.ts";
 import { type AgentMode, CALLBACK, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
 import { LOGOUT_PARAM } from "../../gate/sso.ts";
 import {
@@ -20,6 +21,8 @@ import {
 import { validRedirectUri } from "../../shared/oauth-redirects.ts";
 
 export type Where = "cloudflare" | "aws";
+/** What stands in front of AWS SSO: Erga's CloudFront gate (default) or an AWS Application Load Balancer. */
+export type Front = "cloudfront" | "alb";
 /** Who deploys each new release: a deployer in the user's own account, or the user from a machine. */
 export type Deploys = "cloud" | "local";
 
@@ -33,10 +36,11 @@ export interface Answers {
   where: Where | "";
   /** Cloudflare: the account that holds the host's domain: its id, or its name (found; asked only when two accounts hold it). */
   account: string;
-  /** AWS: the AWS CLI's profile (asked only with more than one), its region, custom stack name, and egress. */
+  /** AWS: the AWS CLI's profile (asked only with more than one), its region, custom stack name, front door, and egress. */
   profile: string;
   region: string;
   stack: string;
+  front: Front | "";
   egress: string;
   /** AWS SSO: optional private AWS PrivateLink agent listener host (--private-mcp) and allowed consumer AWS account IDs (--private-principal). */
   privateMcp: string;
@@ -113,6 +117,7 @@ export const noAnswers = (host: string): Answers => ({
   profile: "",
   region: "",
   stack: "",
+  front: "",
   egress: "nat-instance",
   privateMcp: "",
   privatePrincipals: [],
@@ -141,9 +146,12 @@ export const noAnswers = (host: string): Answers => ({
 
 export const sso = (a: Pick<Answers, "signIn">) => a.signIn == "sso";
 
-/** Effective external-agents mode for these answers: explicit --agents, else "bridge" on AWS SSO and "oauth" elsewhere. */
-export const agentsOf = (a: Pick<Answers, "where" | "signIn" | "agents">): AgentMode =>
-  a.agents || (a.where == "aws" && sso(a) ? "bridge" : "oauth");
+/** AWS SSO behind an Application Load Balancer (`--front alb`). */
+export const isAlb = (a: Pick<Answers, "where" | "signIn" | "front">) => a.where == "aws" && sso(a) && a.front == "alb";
+
+/** Effective external-agents mode for these answers: explicit --agents, else "off" on AWS ALB, "bridge" on AWS CloudFront SSO, and "oauth" elsewhere. */
+export const agentsOf = (a: Pick<Answers, "where" | "signIn" | "front" | "agents">): AgentMode =>
+  a.agents || (isAlb(a) ? "off" : a.where == "aws" && sso(a) ? "bridge" : "oauth");
 
 /** Single sign-on on Cloudflare with Cloudflare Access in front (--team, --aud); else an OIDC issuer signs people in (--issuer, --client). */
 export const viaAccess = (a: Pick<Answers, "signIn" | "where" | "team" | "aud">) => sso(a) && a.where != "aws" && !!(a.team || a.aud);
@@ -182,6 +190,8 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
         v,
         `"${v}" isn't a CloudFormation stack name (letters, digits, dashes, up to 54 chars).`
       );
+    case "front":
+      return is(low == "cloudfront" || low == "alb", low, "front is cloudfront or alb.");
     case "privateMcp":
       return is(HOST.test(low), low, `"${v}" isn't a hostname like mcp.erga.example.com.`);
     case "egress":
@@ -275,11 +285,12 @@ export function parseKeep(raw: string): { value: Keep } | { problem: string } {
  */
 export function ssoAnswers(
   setting: string | undefined
-): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client" | "logoutParam">> {
+): Partial<Pick<Answers, "signIn" | "front" | "team" | "aud" | "issuer" | "client" | "logoutParam">> {
   try {
     const o = JSON.parse(setting || "null") as {
       access?: { team?: string; aud?: string };
       oidc?: { issuer?: string; client?: string; logoutParam?: string };
+      alb?: { issuer?: string; client?: string; logoutParam?: string };
     } | null;
     if (o?.access) return { signIn: "sso", team: o.access.team ?? "", aud: o.access.aud ?? "" };
     if (o?.oidc)
@@ -288,6 +299,14 @@ export function ssoAnswers(
         issuer: o.oidc.issuer ?? "",
         client: o.oidc.client ?? "",
         ...(o.oidc.logoutParam ? { logoutParam: o.oidc.logoutParam } : {}),
+      };
+    if (o?.alb)
+      return {
+        signIn: "sso",
+        front: "alb",
+        issuer: o.alb.issuer ?? "",
+        client: o.alb.client ?? "",
+        ...(o.alb.logoutParam ? { logoutParam: o.alb.logoutParam } : {}),
       };
   } catch {}
   return {};
@@ -371,17 +390,30 @@ export const defaultsOf = (a: Pick<Answers, "signIn">) => ({
 export interface Endpoints {
   authorize: string;
   token: string;
+  /** UserInfo endpoint, required by AWS ALB's native OIDC authentication. */
+  userinfo?: string;
   /** The issuer's own sign-out, where it publishes one. */
   end?: string;
 }
 
 /**
- * Single sign-on on Cloudflare: the server's setting for the gate inside its Worker (SSO: gate/sso.ts); null without
- * it, and on AWS (there the gate is in front, and its values are in its own code: deploy/hosts/aws/gate.ts). `oidc`: the
- * issuer's endpoints; an issuer whose endpoints aren't known yet gives none, and that server does not come up.
+ * Single sign-on setting for the gate inside Erga (`SSO`, gate/sso.ts): used on Cloudflare and on AWS ALB (`--front alb`,
+ * once the stack provides `albSigner`). Null on AWS CloudFront (there the gate runs in front in its own code).
  */
-export function ssoSetting(a: Answers, oidc?: Endpoints | null): string | null {
-  if (!sso(a) || a.where == "aws") return null;
+export function ssoSetting(a: Answers, oidc?: Endpoints | null, albSigner?: string): string | null {
+  if (!sso(a)) return null;
+  if (a.where == "aws") {
+    if (!isAlb(a) || !albSigner) return null;
+    return JSON.stringify({
+      alb: {
+        signer: albSigner,
+        issuer: a.issuer,
+        client: a.client,
+        ...(oidc?.end ? { end: oidc.end } : {}),
+        ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
+      },
+    });
+  }
   if (viaAccess(a)) return JSON.stringify({ access: { team: a.team, aud: a.aud } });
   const end = oidc?.end ? { end: oidc.end } : {};
   const logoutParam = a.logoutParam ? { logoutParam: a.logoutParam } : {};
@@ -412,13 +444,14 @@ export function embeddedAgentConfig(
  * The instance's plain settings: the gate's single sign-on on Cloudflare (SSO), external agents (EXTERNAL_AGENTS when set),
  * extra/trusted OAuth redirect URIs, deploy-locked embedded agent settings (SERVER_CONFIG when set), and the settings' defaults. `github`: the client id of a GitHub app that the deploy itself gives the server.
  */
-export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null): Record<string, string> {
-  const setting = ssoSetting(a, oidc);
+export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null, albSigner?: string): Record<string, string> {
+  const setting = ssoSetting(a, oidc, albSigner);
   const embedded = embeddedAgentConfig(a);
+  const agents = a.agents || (isAlb(a) ? "off" : "");
   return {
     GITHUB_CLIENT_ID: sso(a) ? "" : (github ?? ""),
     ...(setting == null ? {} : { SSO: setting }),
-    ...(a.agents ? { EXTERNAL_AGENTS: a.agents } : {}),
+    ...(agents ? { EXTERNAL_AGENTS: agents } : {}),
     ...(a.oauthRedirects.length ? { OAUTH_REDIRECTS: JSON.stringify(a.oauthRedirects) } : {}),
     ...(a.trustedRedirects.length ? { OAUTH_TRUSTED_REDIRECTS: JSON.stringify(a.trustedRedirects) } : {}),
     ...(Object.keys(embedded).length ? { SERVER_CONFIG: JSON.stringify(embedded) } : {}),
@@ -508,7 +541,9 @@ export function namesOf(
 /** The stack's name of the instance on AWS (custom --stack if given, else derived from host). */
 export const stackOf = (a: Answers) => a.stack || namesOf(a.host).worker;
 
-export const callbackOf = (host: string) => `https://${host}${CALLBACK}`;
+export const callbackOf = (host: string, front?: Front | "") => `https://${host}${front == "alb" ? "/oauth2/idpresponse" : CALLBACK}`;
+
+export { ALB_SIGN_IN_DAYS_MAX };
 
 /**
  * The entry of `.erga/config.json` for a new instance on Cloudflare, from the answers alone: its names, its plain

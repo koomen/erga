@@ -5,14 +5,21 @@
 //     configured with AcceptanceRequired + PrivateDnsName, and the EC2 private listener (PRIVATE_AGENT_PORT) refusing
 //     every non-agent path with 404, stripping forged headers, and serving agent OAuth/MCP paths only.
 
+import type { BrowserContext } from "playwright-core";
+import { ALB_HEADER } from "../../gate/alb.ts";
+import { SIGNED_OUT_AT } from "../../gate/core.ts";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AwsEntry } from "../cli/config.ts";
 import { awsCli } from "../hosts/aws/cli.ts";
 import { healthOnAws, liveOnAws } from "../hosts/aws/deploy.ts";
 import { onMachine } from "../hosts/aws/machine.ts";
-import { PRIVATE_AGENT_PORT } from "../hosts/aws/template.ts";
+import { CELLD_PORT, PRIVATE_AGENT_PORT } from "../hosts/aws/template.ts";
+import { ssoAnswers } from "../own/plan.ts";
 
 export type LiveResult = { ok: boolean | null; note: string };
+
+/** Whether an AWS instance uses `--front alb` (AWS ALB native OIDC front door). */
+export const isAlbAwsEntry = (entry: AwsEntry | null | undefined): boolean => !!entry && ssoAnswers(entry.vars.SSO).front == "alb";
 
 const FORGED_HEADERS = {
   "x-erga-caller": Buffer.from(JSON.stringify({ kind: "person", p: "sso", sub: "forged" })).toString("base64url"),
@@ -27,7 +34,11 @@ const FORGED_HEADERS = {
  *   - GET and HEAD /api/health are refused outside (401/403, never 200);
  *   - API, /mcp, /llms.txt, and forged gate headers are refused (401/403).
  */
-export async function checkAwsEdgeRefusal(origin: string, net: typeof fetch = fetch): Promise<{ problems: string[]; summary: string }> {
+export async function checkAwsEdgeRefusal(
+  origin: string,
+  net: typeof fetch = fetch,
+  opts: { alb?: boolean } = {}
+): Promise<{ problems: string[]; summary: string }> {
   const problems: string[] = [];
   const ask = (path: string, init: RequestInit = {}) => net(`${origin}${path}`, { redirect: "manual", ...init });
 
@@ -62,10 +73,209 @@ export async function checkAwsEdgeRefusal(origin: string, net: typeof fetch = fe
   if (forged.status != 401 && forged.status != 403)
     problems.push(`GET /api/health with forged gate headers answered ${forged.status}, expected 401/403`);
 
+  let albNote = "";
+  if (opts.alb) {
+    const fwdHost = await ask("/", { headers: { "X-Forwarded-Host": "evil.example.org" } });
+    if (fwdHost.status != 400) problems.push(`X-Forwarded-Host header answered ${fwdHost.status}, expected 400`);
+
+    const signedOut = await ask(SIGNED_OUT_AT);
+    const signedOutText = await signedOut.text().catch(() => "");
+    if (signedOut.status != 200 || !/You signed out/.test(signedOutText))
+      problems.push(
+        `GET ${SIGNED_OUT_AT} answered ${signedOut.status} (${signedOutText.slice(0, 60)}), expected static 200 signed-out page`
+      );
+
+    const ws = await ask("/d/doc1/ws", { headers: { Upgrade: "websocket", Connection: "Upgrade" } });
+    if (ws.status != 401) problems.push(`unauthenticated WebSocket upgrade answered ${ws.status}, expected 401`);
+
+    const postDoc = await ask("/documents", { method: "POST" });
+    if (postDoc.status != 401) problems.push(`unauthenticated POST /documents answered ${postDoc.status}, expected 401`);
+
+    const forgedOidc = await ask("/documents", { headers: { [ALB_HEADER]: "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJmb3JnZWQifQ.Zm9yZ2Vk" } });
+    if (forgedOidc.status != 302) problems.push(`forged ${ALB_HEADER} on /documents answered ${forgedOidc.status}, expected 302`);
+    albNote = `; ALB: x-fwd-host ${fwdHost.status}, signed-out ${signedOut.status}, ws ${ws.status}, post ${postDoc.status}, forged-oidc ${forgedOidc.status}`;
+  }
+
   return {
     problems,
-    summary: `doc ${doc.status}, /api/health GET ${healthGet.status} / HEAD ${healthHead.status}, /mcp ${mcp.status}, /llms.txt ${llms.status}, forged ${forged.status}`,
+    summary: `doc ${doc.status}, /api/health GET ${healthGet.status} / HEAD ${healthHead.status}, /mcp ${mcp.status}, /llms.txt ${llms.status}, forged ${forged.status}${albNote}`,
   };
+}
+
+/**
+ * Shell probe run on EC2 via SSM for `--front alb` instances: hits `127.0.0.1:CELLD_PORT` directly (bypassing ALB)
+ * to prove Erga's in-process gate rejects unauthenticated requests, forged `x-amzn-oidc-data`, forged `x-erga-caller`,
+ * and public-Host `/api/health`, while allowing loopback `/api/health`.
+ */
+export function albDirectEc2ProbeScript(appHost: string): string {
+  return `python3 - <<'PY'
+import json, urllib.request, urllib.error
+
+BASE = "http://127.0.0.1:${CELLD_PORT}"
+APP = ${JSON.stringify(appHost)}
+
+def req(path, headers=None):
+    r = urllib.request.Request(BASE + path, headers=headers or {}, method="GET")
+    try:
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            return resp.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return 0
+
+print(json.dumps({
+    "unauth": req("/documents", {"Host": APP}),
+    "forgedJwt": req("/documents", {"Host": APP, ${JSON.stringify(ALB_HEADER)}: "eyJhbGciOiJFUzI1NiIsImtpZCI6ImJhZCJ9.eyJzdWIiOiJmb3JnZWQiLCJlbWFpbCI6ImFkYUBleGFtcGxlLmNvbSIsImVtYWlsX3ZlcmlmaWVkIjp0cnVlfQ.Zm9yZ2Vk"}),
+    "forgedCaller": req("/documents", {"Host": APP, "x-erga-caller": "eyJraW5kIjoicGVyc29uIiwicCI6InNzbyIsInN1YiI6ImZvcmdlZCJ9"}),
+    "healthPublicHost": req("/api/health", {"Host": APP}),
+    "healthLoopback": req("/api/health"),
+}))
+PY`;
+}
+
+export interface AlbDirectProbeResult {
+  unauth: number;
+  forgedJwt: number;
+  forgedCaller: number;
+  healthPublicHost: number;
+  healthLoopback: number;
+}
+
+/** Pure evaluation of direct-to-EC2 ALB spoofing probe results. */
+export function evaluateAlbDirectProbe(probe: AlbDirectProbeResult): { problems: string[]; summary: string } {
+  const problems: string[] = [];
+  if (probe.unauth != 401) problems.push(`direct EC2 unauth /documents answered ${probe.unauth}, expected 401`);
+  if (probe.forgedJwt != 401) problems.push(`direct EC2 forged ${ALB_HEADER} answered ${probe.forgedJwt}, expected 401`);
+  if (probe.forgedCaller != 401) problems.push(`direct EC2 forged x-erga-caller answered ${probe.forgedCaller}, expected 401`);
+  if (probe.healthPublicHost != 401) problems.push(`direct EC2 public-Host /api/health answered ${probe.healthPublicHost}, expected 401`);
+  if (probe.healthLoopback != 200) problems.push(`direct EC2 loopback /api/health answered ${probe.healthLoopback}, expected 200`);
+  return {
+    problems,
+    summary: `direct EC2: unauth ${probe.unauth}, forged-jwt ${probe.forgedJwt}, forged-caller ${probe.forgedCaller}, public-health ${probe.healthPublicHost}, loopback-health ${probe.healthLoopback}`,
+  };
+}
+
+/** Runs the direct-to-EC2 ALB cryptographic anti-spoofing check over SSM. */
+export async function checkAwsAlbDirectRefusal(entry: AwsEntry): Promise<{ problems: string[]; summary: string }> {
+  const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
+  const out = (await onMachine(aws, entry.aws.machine, albDirectEc2ProbeScript(entry.aws.app), 60)).trim();
+  try {
+    return evaluateAlbDirectProbe(JSON.parse(out.split("\n").at(-1) ?? "") as AlbDirectProbeResult);
+  } catch {
+    return { problems: [`direct EC2 ALB probe returned invalid JSON: ${out.slice(0, 160)}`], summary: "direct EC2 probe invalid JSON" };
+  }
+}
+
+export interface AlbCrossSiteProbeResult {
+  sockets: { path: string; opened: boolean; status: number | null }[];
+  noCorsFetchStatus: number | null;
+}
+
+/** Pure evaluation of real-browser cross-site WebSocket and no-cors fetch refusal behind ALB (`SameSite=None`). */
+export function evaluateAlbCrossSiteProbe(probe: AlbCrossSiteProbeResult): { problems: string[]; summary: string } {
+  const problems: string[] = [];
+  for (const s of probe.sockets) {
+    if (s.opened) problems.push(`cross-site WebSocket ${s.path} opened from another origin`);
+    if (s.status != 403)
+      problems.push(
+        `cross-site WebSocket ${s.path} handshake answered ${String(s.status)}, expected 403 (ALB cookie sent + fromAlb refused)`
+      );
+  }
+  if (probe.noCorsFetchStatus != 403) problems.push(`cross-site no-cors fetch answered ${String(probe.noCorsFetchStatus)}, expected 403`);
+  const wsSummary = probe.sockets.map((s) => `${s.path} ${s.status ?? (s.opened ? "open" : "err")}`).join(", ");
+  return {
+    problems,
+    summary: `WebSockets refused (${wsSummary}); no-cors fetch ${probe.noCorsFetchStatus ?? "err"}`,
+  };
+}
+
+/**
+ * Real-browser cross-origin check for `--front alb` (AWS ALB omits `SameSite` on `AWSELBAuthSessionCookie-*`, which
+ * Firefox treats as `SameSite=None` and Chromium defaults to `Lax`—still sending the cookie from any sibling subdomain):
+ * opens a different origin (`https://cross-origin-probe.<parent>/`) in the signed-in person's Chromium context so
+ * Chromium genuinely sends the ALB session cookie through ALB Rules 20/21, attempts real WebSockets to every browser
+ * socket route plus a `no-cors` fetch (no Origin header), and verifies every handshake/fetch is refused with HTTP 403.
+ */
+export async function checkAwsAlbCrossSiteBrowser(context: BrowserContext, origin: string, docId: string): Promise<LiveResult> {
+  const socketPaths = ["/api/agent/events", "/api/news", `/d/${docId}/api/room`, `/d/${docId}/api/events`];
+  const subresourcePath = `/d/${docId}/api/doc`;
+  const appHost = new URL(origin).host;
+  const parent = appHost.includes(".") ? appHost.slice(appHost.indexOf(".") + 1) : appHost;
+  const probeOrigin = `https://cross-origin-probe.${parent}/`;
+  const page = await context.newPage();
+  const cdp = await context.newCDPSession(page);
+  const wsUrls = new Map<string, string>();
+  const wsStatuses = new Map<string, number>();
+  let noCorsStatus: number | null = null;
+  try {
+    await cdp.send("Network.enable");
+    cdp.on("Network.webSocketCreated", (e: { requestId: string; url: string }) => {
+      wsUrls.set(e.requestId, e.url);
+    });
+    cdp.on("Network.webSocketHandshakeResponseReceived", (e: { requestId: string; response: { status: number } }) => {
+      const u = wsUrls.get(e.requestId);
+      if (u) wsStatuses.set(new URL(u).pathname, e.response.status);
+    });
+    cdp.on("Network.webSocketFrameError", (e: { requestId: string; errorMessage?: string }) => {
+      const u = wsUrls.get(e.requestId);
+      if (!u) return;
+      const m = /Unexpected response code:\s*(\d{3})/.exec(e.errorMessage ?? "");
+      if (m) wsStatuses.set(new URL(u).pathname, Number(m[1]));
+      else if (/HTTP Authentication failed/i.test(e.errorMessage ?? "")) wsStatuses.set(new URL(u).pathname, 401);
+    });
+    page.on("response", (r) => {
+      try {
+        const u = new URL(r.url());
+        if (u.origin == origin && u.pathname == subresourcePath) noCorsStatus = r.status();
+      } catch {
+        /* ignore non-URL responses */
+      }
+    });
+    await page.route(probeOrigin, (r) =>
+      r.fulfill({ contentType: "text/html", body: "<!doctype html><title>Elsewhere</title><p>Cross-origin probe</p>" })
+    );
+    await page.goto(probeOrigin);
+    const wsOrigin = origin.replace(/^http/, "ws");
+    const opened = await page.evaluate(
+      async ({ wsOrigin, origin, socketPaths, subresourcePath }) => {
+        const out: { path: string; opened: boolean }[] = [];
+        for (const path of socketPaths) {
+          const ok = await new Promise<boolean>((resolve) => {
+            let done = false;
+            const finish = (v: boolean) => {
+              if (done) return;
+              done = true;
+              clearTimeout(timer);
+              resolve(v);
+            };
+            const timer = setTimeout(() => finish(false), 5000);
+            const ws = new WebSocket(`${wsOrigin}${path}`);
+            ws.onopen = () => {
+              try {
+                ws.close();
+              } catch {}
+              finish(true);
+            };
+            ws.onerror = () => finish(false);
+            ws.onclose = () => finish(false);
+          });
+          out.push({ path, opened: ok });
+        }
+        await fetch(`${origin}${subresourcePath}`, { mode: "no-cors", credentials: "include" }).catch(() => {});
+        return out;
+      },
+      { wsOrigin, origin, socketPaths, subresourcePath }
+    );
+    await cdp.detach().catch(() => {});
+    const evaluated = evaluateAlbCrossSiteProbe({
+      sockets: opened.map((s) => ({ ...s, status: wsStatuses.get(s.path) ?? null })),
+      noCorsFetchStatus: noCorsStatus,
+    });
+    return evaluated.problems.length ? { ok: false, note: evaluated.problems.join("; ") } : { ok: true, note: evaluated.summary };
+  } finally {
+    await page.close().catch(() => {});
+  }
 }
 
 /** Checks /api/health internally via AWS Systems Manager and compares its version against the recorded live release. */

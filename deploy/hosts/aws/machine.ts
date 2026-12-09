@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ALB_HEADERS } from "../../../gate/alb.ts";
 import { FRONT, GATE_HEADERS, PATTERNS, PRIVATE, REFRESH } from "../../../gate/core.ts";
 import { CHROME_DEVTOOLS } from "./deployer/aws";
 import { DEPLOYER } from "./deployer/aws-cloud";
@@ -144,9 +145,7 @@ export const PRIVATE_AGENT_LOCATIONS = `^(${[...PATTERNS.fixed, ...PATTERNS.form
  *   - disables response buffering so Streamable HTTP / SSE over /mcp streams cleanly.
  */
 export function privateAgentNginxConf(host: string): string {
-  const strip = GATE_HEADERS.filter((h) => h != PRIVATE)
-    .map((h) => `      proxy_set_header ${h} "";`)
-    .join("\n");
+  const strip = [...GATE_HEADERS.filter((h) => h != PRIVATE), ...ALB_HEADERS].map((h) => `      proxy_set_header ${h} "";`).join("\n");
   return `user nginx;
 worker_processes auto;
 pid /run/erga-private-agent/nginx.pid;

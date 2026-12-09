@@ -38,7 +38,7 @@ export const TAKES: Record<string, { flags?: string[]; options?: string[]; many?
   verify: { flags: ["--keep", "--yes"], options: ["--browsers"], words: Infinity },
   live: {
     flags: ["--members", "--test-instance"],
-    options: ["--browsers", "--only", "--pages", "--host", "--profile", "--region", "--private-mcp", "--private-principal"],
+    options: ["--browsers", "--only", "--pages", "--host", "--front", "--profile", "--region", "--private-mcp", "--private-principal"],
     many: ["--private-principal"],
     words: 2,
   },

@@ -75,7 +75,8 @@ export function gateInputPaths(dir = join(ROOT, "gate"), root?: string): string[
   const baseRoot = resolve(root ?? (gateDir == resolve(join(ROOT, "gate")) ? ROOT : gateDir));
   const queue: string[] = [];
   for (const entry of (readdirSync(gateDir, { recursive: true }) as string[]).map((p) => p.split("\\").join("/")).sort()) {
-    if (/\.(ts|jsonc?)$/.test(entry)) queue.push(join(gateDir, entry));
+    // gate/alb.ts runs only on EC2 behind AWS ALB and is never bundled into CloudFront edge functions.
+    if (/\.(ts|jsonc?)$/.test(entry) && entry != "alb.ts") queue.push(join(gateDir, entry));
   }
   if (hasManifest) {
     const entries = Object.values(JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, string>);

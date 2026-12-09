@@ -535,14 +535,16 @@ export async function main(argv: string[]) {
       const live = await import("../live/setup");
       const setupOnly = [
         ...["--members", "--test-instance"].filter((f) => flag(f)),
-        ...["--pages", "--host", "--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o)),
+        ...["--pages", "--host", "--front", "--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o)),
       ];
       if (plain[0] == "setup" || plain[0] == "remove") {
         if (!plain[1]) return fail(`Name the test instance: bun erga live ${plain[0]} <host>.`);
         if (plain[0] == "remove" && setupOnly.length) return fail(`remove takes no ${setupOnly.join(", ")}.`);
         const where = opt("--host");
         if (where && where != "cloudflare" && where != "aws") return fail(`--host is cloudflare or aws, not ${where}.`);
-        const awsOpts = ["--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o));
+        const front = opt("--front");
+        if (front && front != "cloudfront" && front != "alb") return fail(`--front is cloudfront or alb, not ${front}.`);
+        const awsOpts = ["--front", "--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o));
         if (where == "cloudflare" && awsOpts.length) return fail(`${awsOpts.join(", ")} go with --host aws only.`);
         if (where == "aws" && !flag("--members")) return fail("--host aws live test instances use --members --pages <domain>.");
         if (!!opt("--pages") != flag("--members"))
@@ -554,6 +556,7 @@ export async function main(argv: string[]) {
               pages: opt("--pages"),
               mark: flag("--test-instance"),
               where: where as "cloudflare" | "aws" | undefined,
+              front: front as "cloudfront" | "alb" | undefined,
               profile: opt("--profile"),
               region: opt("--region"),
               privateMcp: opt("--private-mcp"),

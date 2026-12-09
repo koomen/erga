@@ -187,6 +187,10 @@ export const ROUTES: readonly RouteRow<(a: Asked) => Route>[] = [
     path: "/api/agent/events",
     // A WebSocket (Upgrade: websocket) to that person's pages on this thread only: { type: "agent", ev }
     run: (a) => {
+      if (a.request.headers.get("upgrade")?.toLowerCase() != "websocket")
+        return Effect.succeed(json({ error: "Connect with a WebSocket upgrade." }, 426));
+      const from = a.request.headers.get("origin");
+      if (from && from != a.url.origin) return Effect.succeed(json({ error: "Forbidden" }, 403));
       const headers = new Headers(a.request.headers);
       headers.set("x-erga-login", a.me.login);
       return Effect.map(

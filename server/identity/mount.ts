@@ -26,12 +26,13 @@
 // document's pages origin there (its authors' code) and a deployed server never get it.
 
 import { HttpServerResponse } from "effect/http";
+import { fromAlb, stripAlbHeaders } from "../../gate/alb.ts";
 import { type Exchanged, fromFront, fromPrivate, handle, type Mount, parseCookies } from "../../gate/mounts/web.ts";
 import { webPort } from "../../gate/port.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
 import { type ResolvedAccount, removed, shareAccount } from "./admit.ts";
-import { contentDomain, DEV, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
+import { contentDomain, DEV, edgeKey, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
 import { cookieName } from "./cookies.ts";
 import { GRANT_DAYS } from "./grants.ts";
 import { agentModeOf } from "./mode.ts";
@@ -66,52 +67,80 @@ async function devRequest(platform: Platform, request: Request): Promise<Request
 /** The app's answer to a request, behind the gate: `erga` is the app. */
 export async function gated(platform: Platform, request: Request, erga: (request: Request) => Promise<Response>): Promise<Response> {
   const signIn = platform.signIn;
+  const priv = platform.privateAgent;
+  const viaPrivate = priv ? fromPrivate(request, priv.key) : null;
+  if (viaPrivate && priv) {
+    const url = new URL(viaPrivate.url);
+    if (url.host.toLowerCase() != priv.host) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+    const cleanPrivate = stripAlbHeaders(viaPrivate);
+    // EC2 nginx proxies http://127.0.0.1:CELLD_PORT with Host: privateHost; normalize scheme to https for the gate.
+    const normalized =
+      url.protocol == "https:"
+        ? cleanPrivate
+        : new Request(`https://${priv.host}${url.pathname}${url.search}`, {
+            method: cleanPrivate.method,
+            headers: cleanPrivate.headers,
+            ...(cleanPrivate.method != "GET" && cleanPrivate.method != "HEAD" ? { body: cleanPrivate.body } : {}),
+          });
+    const privateMount: Mount = {
+      config: async (r) => {
+        const u = new URL(r.url);
+        return {
+          key: priv.edgeKey || (await edgeKey(platform.secret)),
+          shell: platform.deploy.app || priv.host,
+          privateHost: priv.host,
+          content: contentDomain(platform, u),
+          https: true,
+          open: false,
+          idp: {},
+          agents: agentModeOf(platform),
+          ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
+          grantDays: GRANT_DAYS,
+        };
+      },
+      port: { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(normalized.url)) },
+      exchange: async () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }),
+      upstream: erga,
+    };
+    return handle(normalized, privateMount);
+  }
   if (signIn.mode == "gate" && signIn.at == "front") {
     const through = fromFront(request, signIn.key);
     if (through) return erga(through);
-    const priv = platform.privateAgent;
-    const viaPrivate = priv ? fromPrivate(request, priv.key) : null;
-    if (viaPrivate && priv) {
-      const url = new URL(viaPrivate.url);
-      if (url.host.toLowerCase() != priv.host) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-      // EC2 nginx proxies http://127.0.0.1:CELLD_PORT with Host: privateHost; normalize scheme to https for the gate.
-      const normalized =
-        url.protocol == "https:"
-          ? viaPrivate
-          : new Request(`https://${priv.host}${url.pathname}${url.search}`, {
-              method: viaPrivate.method,
-              headers: viaPrivate.headers,
-              ...(viaPrivate.method != "GET" && viaPrivate.method != "HEAD" ? { body: viaPrivate.body } : {}),
-            });
-      const privateMount: Mount = {
-        config: async (r) => {
-          const u = new URL(r.url);
-          return {
-            key: priv.edgeKey,
-            shell: platform.deploy.app || priv.host,
-            privateHost: priv.host,
-            content: contentDomain(platform, u),
-            https: true,
-            open: false,
-            idp: {},
-            agents: agentModeOf(platform),
-            ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
-            grantDays: GRANT_DAYS,
-          };
-        },
-        port: { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(normalized.url)) },
-        exchange: async () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }),
-        upstream: erga,
-      };
-      return handle(normalized, privateMount);
-    }
     return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
   }
-  const sso = signIn.mode == "gate" ? signIn.sso : null;
   let checked: { p: string; sub: string; account: ResolvedAccount | null } | null = null;
   const keep = (who: { p: string; sub: string }, account: ResolvedAccount | null) => {
     checked = { ...who, account };
   };
+  const pass = (r: Request) => {
+    if (checked) shareAccount(r, checked, checked.account);
+    return erga(r);
+  };
+  if (signIn.mode == "gate" && signIn.at == "alb") {
+    const url = new URL(request.url);
+    return fromAlb(
+      request,
+      {
+        alb: signIn.alb,
+        shell: platform.deploy.app ?? "",
+        denied: (sub, p) => removed(platform, { p, sub }, url, keep),
+        ...(signIn.ask ? { ask: signIn.ask } : {}),
+        ...(platform.oauth?.privateHost
+          ? {
+              privateHost: platform.oauth.privateHost,
+              redirects: platform.oauth.redirects,
+              trustedRedirects: platform.oauth.trustedRedirects,
+              edgeKey: () => edgeKey(platform.secret),
+              signInDays: () => platform.directory.config.get("sign_in_days", { fresh: true }),
+              grantDays: GRANT_DAYS,
+            }
+          : {}),
+      },
+      pass
+    );
+  }
+  const sso = signIn.mode == "gate" ? signIn.sso : null;
   const mount: Mount = {
     config: (r) => gateConfig(platform, new URL(r.url)),
     // The deny list, where only members come in: Erga's directory.
@@ -128,10 +157,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
           return HttpServerResponse.isHttpServerResponse(ended) ? toWeb(ended) : ended;
         },
     ...(sso?.access ? { access: sso.access } : {}),
-    upstream: (r) => {
-      if (checked) shareAccount(r, checked, checked.account);
-      return erga(r);
-    },
+    upstream: pass,
   };
   // (Local development's own sign-in is only where anyone may come in.)
   return handle(sso ? request : await devRequest(platform, request), mount);
