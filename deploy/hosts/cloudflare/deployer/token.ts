@@ -102,12 +102,14 @@ export async function seal(key: string, token: string): Promise<string> {
 
 /** The token of the store's value; null: none, or it does not open under this secret. */
 export async function open(key: string, sealed: string | null): Promise<string | null> {
-  const [iv, data] = (sealed ?? "").split(".");
-  if (!iv || !data) return null;
-  return crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(iv) }, await keyOf(key), bytes(data)).then(
-    (plain) => new TextDecoder().decode(plain),
-    () => null
-  );
+  const parts = (sealed ?? "").split(".");
+  if (parts.length != 2 || !parts[0] || !parts[1]) return null;
+  try {
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes(parts[0]) }, await keyOf(key), bytes(parts[1]));
+    return new TextDecoder().decode(plain);
+  } catch {
+    return null;
+  }
 }
 
 /**

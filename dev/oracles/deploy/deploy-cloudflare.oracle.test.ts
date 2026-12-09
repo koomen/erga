@@ -24,6 +24,7 @@ import {
 import { Cloudflare } from "../../../deploy/hosts/cloudflare/deployer/cloudflare-api.ts";
 import { ACCESS_OPEN, DEVICE_DONE } from "../../../gate/core.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import "./cloudflare-deployer-core.ts";
 
 // ============================================================================
 // Law 1: deploy/hosts/cloudflare/access.ts (strict full-replacement PUT model)
