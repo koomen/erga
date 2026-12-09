@@ -170,7 +170,8 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
   )
     return plain(403, "Only this site's own pages may do this.");
 
-  // 5. Block external-agent internet paths (`agents: "off"`), permitting `/oauth/authorize` only for PrivateLink.
+  // 5. Always block external-agent paths here, whatever EXTERNAL_AGENTS says (no external agent comes in through the
+  //    load balancer); `/oauth/authorize` only for the PrivateLink host, with its configured redirects.
   if (/^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(path) || /^\/\.well-known\/oauth-/.test(path))
     return plain(404, "Not found");
   let authReq: PrivateAuthRequest | null = null;

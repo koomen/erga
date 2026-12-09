@@ -1,0 +1,474 @@
+// Oracle: `bun erga audit` is a complete answer for an AWS instance (`deploy/hosts/aws/audit.ts` auditInstance,
+// `deploy/hosts/aws/posture.ts`). For every deploy shape the audit records the full set of security facts (the code
+// that runs, the edge, the settings, the network, the front door) and passes on a deployment that is exactly what the
+// code and the entry say; any one change to a deployed unit, a setting, a network rule or a front door answer, or a
+// read that fails, makes it fail and name that fact.
+//
+// The world is real AWS answers from the stack's own template (aws-audit-world.ts), a machine that loaded GitHub's
+// build of the commit with the entry's settings (deployer/aws.ts awsVars, celld.ts celldProject), and a front door
+// that answers as the load balancer's rules (or the open server) do.
+
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { Arbitrary, Effect, Schema } from "effect";
+import type { AwsEntry } from "../../../deploy/cli/config.ts";
+import type { Release } from "../../../deploy/deployer/release-format.ts";
+import { type AuditOutside, auditInstance, writeAuditBundle } from "../../../deploy/hosts/aws/audit.ts";
+import type { Aws } from "../../../deploy/hosts/aws/cli.ts";
+import { awsVars } from "../../../deploy/hosts/aws/deployer/aws.ts";
+import { celldProject } from "../../../deploy/hosts/aws/deployer/celld.ts";
+import { privateAgentNginxConf } from "../../../deploy/hosts/aws/machine.ts";
+import { UNREAD } from "../../../deploy/hosts/aws/posture.ts";
+import type { FrontAnswer, FrontProbe } from "../../../deploy/live/front.ts";
+import { defineOracle, differs, pass } from "../index.ts";
+import { type AuditFront, getShape, makeLiveInfraFromShape, OIDC } from "./aws-audit-world.ts";
+
+const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
+
+const VERSION = "0123456789ab";
+const OTHER = "fedcba987654";
+const ALB_ARN = "arn:aws:elasticloadbalancing:us-west-2:1:loadbalancer/app/erga/abc";
+const EVIL_ARN = `${ALB_ARN.slice(0, -3)}evl`;
+const MACHINE = "i-0123456789abcdef0";
+const PARAMS = "SECRETS_KEY, SESSION_SECRET (+ other secrets), each SecureString";
+const HTTPS = "redirect https://erga.example.com";
+/** Any sha-256: the audit shows hashes, and the oracle checks that they differ, not which. */
+const H = "#";
+const LARGE = "7".repeat(64);
+
+/**
+ * One change to the deployment, and the fact the audit must fail on with what that fact shows (expected, observed);
+ * null: the change touches nothing in that shape.
+ */
+type Shows = readonly [id: string, expected: string, observed: string] | null;
+const CHANGES = {
+  none: () => null,
+  "code-no-live-record": () => ["code.live-record", "a 12-digit commit", UNREAD],
+  "code-live-not-commit": () => ["code.live-record", "a 12-digit commit", "latest"],
+  "code-asset-byte": () => ["code.files", H, H],
+  "code-server-module": () => ["code.server-module", H, H],
+  "code-config-flag": () => ["code.server-config", H, H],
+  "code-large-byte": () => ["code.files", H, H],
+  "settings-deploy-reordered": () => null,
+  "code-health-stale": () => ["code.health-version", VERSION, OTHER],
+  "code-loaded-other": () => ["code.machine-loaded", VERSION, OTHER],
+  "code-no-github-build": () => ["code.github-build", `GitHub's build of ${VERSION}`, UNREAD],
+  "code-machine-unread": () => ["code.machine-loaded", VERSION, UNREAD],
+  "edge-gate-other": () => ["edge.installed-build", H, H],
+  "edge-cf-byte": () => ["edge.GatePages", H, H],
+  "settings-agents-oauth": (f: AuditFront) => [f == "cloudfront" ? "settings.EXTERNAL_AGENTS" : "settings.agents-off", "off", "oauth"],
+  "settings-agents-unset": (f: AuditFront) => [f == "cloudfront" ? "settings.EXTERNAL_AGENTS" : "settings.agents-off", "off", "(unset)"],
+  "settings-dev-login": () => ["settings.no-dev-login", "(unset)", "1"],
+  "settings-sso-signer": (f: AuditFront) => (f == "cloudfront" ? null : ["settings.sso-signer", ALB_ARN, EVIL_ARN]),
+  "settings-param-override": () => [
+    "settings.parameter-store",
+    PARAMS,
+    "EXTERNAL_AGENTS:SecureString, SECRETS_KEY:SecureString, SESSION_SECRET:SecureString",
+  ],
+  "settings-param-plain": () => ["settings.parameter-store", PARAMS, "SECRETS_KEY:SecureString, SESSION_SECRET:String"],
+  "settings-param-missing": () => ["settings.parameter-store", PARAMS, "SESSION_SECRET:SecureString, SSO_CLIENT_SECRET:SecureString"],
+  "settings-secret-in-vars": () => ["settings.GITHUB_CLIENT_SECRET", "(unset)", "(set)"],
+  "settings-entry-drift": () => ["settings.SERVER_DEFAULTS", '{"public_sharing":false}', '{"public_sharing":true}'],
+  "settings-private-host": (f: AuditFront) =>
+    f == "alb-priv" ? ["settings.private-host", "mcp.erga.example.com", "mcp.attacker.example.com"] : null,
+  "settings-redirects-no-host": (f: AuditFront) =>
+    f == "alb" ? ["settings.no-oauth-redirects", "(unset)", '["https://agent.example.com/callback"]'] : null,
+  "network-fw-open": () => ["network.Firewall", H, H],
+  "network-alb-allow": (f: AuditFront) => (f == "cloudfront" ? null : ["network.AlbListeners", H, H]),
+  "network-public-ip": () => ["network.machine-public-address", "(none)", "203.0.113.7"],
+  "network-machine-unread": () => ["network.machine-public-address", "(none)", UNREAD],
+  "network-dns-unread": (f: AuditFront) => (f == "alb-priv" ? ["network.private-host-public-dns", "no public address", UNREAD] : null),
+  "network-alb-unread": (f: AuditFront) => (f == "cloudfront" ? null : ["settings.sso-signer", UNREAD, ALB_ARN]),
+  "network-private-dns": (f: AuditFront) =>
+    f == "alb-priv" ? ["network.private-host-public-dns", "no public address", "198.51.100.9"] : null,
+  "front-mcp-open": (f: AuditFront) => ["front.mcp", f == "cloudfront" ? "404" : "401", "200"],
+  "front-no-https": () => ["front.http-to-https", HTTPS, "200"],
+  "front-forged-host": (f: AuditFront) => (f == "cloudfront" ? null : ["front.forged-host", "400", `redirect ${OIDC.authorize}`]),
+  "front-unreachable": () => ["front.http-to-https", HTTPS, UNREAD],
+} satisfies Record<string, (f: AuditFront) => Shows>;
+type Change = keyof typeof CHANGES;
+
+const Plan = Schema.Struct({
+  front: Schema.Literals(["cloudfront", "alb", "alb-priv"]),
+  change: Schema.Literals(Object.keys(CHANGES) as [Change, ...Change[]]),
+});
+type Plan = typeof Plan.Type;
+
+/** For a failed read: the facts that rest on it, which must all fail. */
+const RESTS_ON: Partial<Record<Change, (id: string) => boolean>> = {
+  "code-machine-unread": (id) =>
+    (id.startsWith("code.") && !["code.live-record", "code.github-build"].includes(id)) ||
+    (id.startsWith("settings.") && id != "settings.parameter-store"),
+  "code-no-github-build": (id) =>
+    ["code.files", "code.server-module", "code.server-config", "edge.installed-build", "settings.ERGA_SITE_RECHECK_MS"].includes(id),
+  "code-no-live-record": (id) => ["code.machine-loaded", "code.health-version", "code.github-build", "settings.ERGA_VERSION"].includes(id),
+  "front-unreachable": (id) => id.startsWith("front."),
+};
+
+/** The facts every audit of a shape records, whatever the deployment shows. */
+function required(front: AuditFront): string[] {
+  const all = [
+    "code.live-record",
+    "code.machine-loaded",
+    "code.health-version",
+    "code.github-build",
+    "code.files",
+    "code.server-module",
+    "code.server-config",
+    "edge.setup-bundle",
+    "edge.GatePages",
+    "edge.GatePagesSw",
+    "edge.installed-build",
+    "network.Firewall",
+    "network.machine-public-address",
+    "settings.EXTERNAL_AGENTS",
+    "settings.parameter-store",
+    "settings.no-dev-login",
+    "front.http-to-https",
+    "front.mcp",
+    "front.oauth-metadata",
+  ];
+  if (front == "cloudfront") return all;
+  const alb = [
+    ...all,
+    "network.AlbListeners",
+    "settings.SSO",
+    "settings.agents-off",
+    "settings.sso-signer",
+    "settings.private-host",
+    "front.mcp-get",
+    "front.agent-bridge",
+    "front.tokens-new",
+    "front.oauth-token",
+    "front.oauth-authorize",
+    "front.page",
+    "front.forged-host",
+    "front.signed-out",
+    "front.forged-cookie",
+  ];
+  return front == "alb"
+    ? [...alb, "settings.no-oauth-redirects", "settings.no-oauth-trusted-redirects"]
+    : [...alb, "edge.PrivateAgentNginx", "network.private-host-public-dns", "settings.PRIVATE_AGENT_HOST"];
+}
+
+interface Outcome {
+  ok: boolean;
+  /** Each fact's group is its id's first word, a fact the audit could not read never passes, and ok is all facts'. */
+  consistent: boolean;
+  /** Facts that passed though the read they rest on failed (a read failure must fail every fact that needs it). */
+  wronglyOk: string[];
+  /** What the changed fact shows: [id, expected, observed], each sha-256 as #. */
+  shows: Shows;
+  /** Required facts the audit did not record. */
+  unrecorded: string[];
+  /** The changed fact, when the audit did not fail on it. */
+  missed: string | null;
+  /** On no change: the facts that failed anyway. */
+  falseAlarms: string[];
+}
+
+const model = (p: Plan): Outcome => {
+  const shows = CHANGES[p.change](p.front) as Shows;
+  return { ok: shows == null, consistent: true, wronglyOk: [], shows, unrecorded: [], missed: null, falseAlarms: [] };
+};
+
+const enc = new TextEncoder();
+
+const githubBuild = (): Release => ({
+  version: VERSION,
+  built: "2026-12-09T00:00:00Z",
+  worker: {
+    name: "erga",
+    compatibilityDate: "2026-11-01",
+    compatibilityFlags: ["nodejs_compat"],
+    env: { DB: { type: "d1" }, OWN: { type: "durable-object", exportName: "Own" }, ERGA_SITE_RECHECK_MS: { type: "text", value: "5000" } },
+    exports: { Own: { type: "durable-object" } },
+  },
+  mainModule: "index.js",
+  modules: {},
+  assets: { "/editor.js": enc.encode("editor()"), "/style.css": enc.encode("body{}") },
+  migrations: { "0001_init.sql": "create table t (x);" },
+  celld: enc.encode("export default { fetch() {} }"),
+  gate: "9".repeat(64),
+  // A shared part too large for the static files: GitHub's build names it by its hash, and only a machine has its bytes.
+  large: [{ path: `/_erga/shared/${LARGE}/big.wasm`, sha256: LARGE, size: 9, source: "templates/shared/big.wasm" }],
+});
+
+/** The instance's entry. `redirects`: OAuth redirects even with no private agent host (a wrong entry). */
+function entryOf(front: AuditFront, stack: string, redirects: boolean): AwsEntry {
+  const sso = JSON.stringify({ alb: { signer: ALB_ARN, issuer: OIDC.issuer, client: OIDC.clientId, hours: 168 } });
+  const priv = front == "alb-priv";
+  return {
+    host: "erga.example.com",
+    repo: "github.com/example/erga",
+    branch: "main",
+    profile: "erga",
+    aws: {
+      account: "111122223333",
+      region: "us-west-2",
+      stack,
+      bucket: "erga-bucket",
+      machine: MACHINE,
+      app: "erga.example.com",
+      pages: { kind: "domain", domain: "pages.example.net" },
+      ...(priv
+        ? {
+            privateAgent: {
+              host: "mcp.erga.example.com",
+              key: "arn:aws:secretsmanager:us-west-2:111122223333:secret:PrivateAgentKey-abc",
+            },
+          }
+        : {}),
+    },
+    vars: {
+      EXTERNAL_AGENTS: "off",
+      SERVER_DEFAULTS: '{"public_sharing":false}',
+      ...(front == "cloudfront" ? { GITHUB_CLIENT_ID: "gh-1" } : { SSO: sso }),
+      ...(priv || (redirects && front == "alb") ? { OAUTH_REDIRECTS: '["https://agent.example.com/callback"]' } : {}),
+    },
+  };
+}
+
+/** The front door: the load balancer's rules (or the open server, with external agents off), as a stranger meets them. */
+function frontDoor(front: AuditFront, p: FrontProbe): FrontAnswer {
+  const url = new URL(p.url);
+  if (p.method != "GET" && p.method != "POST") return { status: 405, location: null };
+  if (url.protocol == "http:") return { status: 301, location: `https://${url.host}:443${url.pathname}` };
+  if (front == "cloudfront") {
+    if (url.pathname == "/mcp" || url.pathname.startsWith("/.well-known/oauth-")) return { status: 404, location: null };
+    return { status: 200, location: null };
+  }
+  if (p.headers?.["x-forwarded-host"]) return { status: 400, location: null };
+  if (url.pathname == "/auth/signed-out") return { status: 200, location: null };
+  if (/^\/(api\/|mcp|llms\.txt)/.test(url.pathname) || p.method != "GET") return { status: 401, location: null };
+  return { status: 302, location: `${OIDC.authorize}?client_id=${OIDC.clientId}` };
+}
+
+defineOracle<Plan, Plan, Outcome>({
+  id: "deploy.aws-audit-posture",
+  owns: ["deploy/hosts/aws/posture.ts", "deploy/hosts/aws/audit.ts"],
+  law: {
+    id: "deploy.aws-audit-posture",
+    statement:
+      "For every AWS deploy shape, auditInstance records every required security fact (running code against GitHub's build, edge, settings, network, front door), passes iff the deployment is exactly what the code and the entry say, and fails naming the changed fact on any single change or failed read.",
+    authority: "deploy/hosts/aws/audit.ts, deploy/hosts/aws/posture.ts, deploy/hosts/aws/deployer/aws.ts",
+  },
+  arbitrary: Arbitrary.schema(Plan),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 40,
+    constructed: [
+      con("clean-cloudfront", ["pass"], () => ({ front: "cloudfront", change: "none" })),
+      con("clean-alb", ["pass"], () => ({ front: "alb", change: "none" })),
+      con("clean-alb-priv", ["pass"], () => ({ front: "alb-priv", change: "none" })),
+      ...(Object.keys(CHANGES) as Change[])
+        .filter((c) => c != "none")
+        .map((c) => {
+          const front: AuditFront = CHANGES[c]("alb-priv") || !CHANGES[c]("alb") ? "alb-priv" : "alb";
+          return con(`change-${c}`, [CHANGES[c](front) ? "fail" : "pass"], () => ({ front, change: c }) as Plan);
+        }),
+    ],
+  },
+  states: ["pass", "fail"],
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (p, observe) => {
+        const shape = await getShape(p.front);
+        const dir = mkdtempSync(join(tmpdir(), "erga-audit-posture-"));
+        try {
+          const manifest = writeAuditBundle(dir, shape, "us-west-2");
+          const entry = entryOf(p.front, shape.stack, p.change == "settings-redirects-no-host");
+          const c = p.change;
+          const gh = githubBuild();
+          const infra = makeLiveInfraFromShape(shape);
+
+          // The machine: GitHub's build, loaded with the entry's settings.
+          const vars: Record<string, string> = {
+            ERGA_SITE_RECHECK_MS: "5000",
+            ...awsVars({ kind: "aws", ...entry.aws }, entry.vars, VERSION),
+          };
+          if (c == "settings-agents-oauth") vars.EXTERNAL_AGENTS = "oauth";
+          if (c == "settings-agents-unset") delete vars.EXTERNAL_AGENTS;
+          if (c == "settings-dev-login") vars.DEV_LOGIN = "1";
+          if (c == "settings-secret-in-vars") vars.GITHUB_CLIENT_SECRET = "leaked-secret-value";
+          if (c == "settings-sso-signer" && vars.SSO) vars.SSO = vars.SSO.replace(ALB_ARN, EVIL_ARN);
+          if (c == "settings-entry-drift") vars.SERVER_DEFAULTS = '{"public_sharing":true}';
+          if (c == "settings-private-host" && vars.PRIVATE_AGENT_HOST) vars.PRIVATE_AGENT_HOST = "mcp.attacker.example.com";
+          if (c == "settings-deploy-reordered") {
+            const turn = (v: unknown): unknown =>
+              v && typeof v == "object" && !Array.isArray(v)
+                ? Object.fromEntries(
+                    Object.entries(v)
+                      .reverse()
+                      .map(([k, x]) => [k, turn(x)])
+                  )
+                : v;
+            vars.ERGA_DEPLOY = JSON.stringify(turn(JSON.parse(vars.ERGA_DEPLOY!)));
+          }
+          const project = Effect.runSync(celldProject({ ...gh, large: [] }, vars));
+          let wrangler = new TextDecoder().decode(project["wrangler.json"]);
+          if (c == "code-config-flag") wrangler = wrangler.replace('"nodejs_compat"', '"nodejs_compat", "unsafe_eval"');
+          const files: Record<string, string> = {};
+          for (const [path, bytes] of Object.entries(project))
+            if (path != "wrangler.json") files[path] = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+          files[`assets/_erga/shared/${LARGE}/big.wasm`] = c == "code-large-byte" ? "6".repeat(64) : LARGE;
+          if (c == "code-asset-byte") files["assets/style.css"] = "0".repeat(64);
+          if (c == "code-server-module") files["index.js"] = "1".repeat(64);
+          const machineOut = gzipSync(
+            JSON.stringify({
+              deployed: c == "code-loaded-other" ? OTHER : VERSION,
+              health: c == "code-health-stale" ? OTHER : VERSION,
+              files,
+              wrangler,
+            })
+          ).toString("base64");
+
+          const params = [
+            { Name: `/erga/${shape.stack}/SESSION_SECRET`, Type: c == "settings-param-plain" ? "String" : "SecureString" },
+            { Name: `/erga/${shape.stack}/${c == "settings-param-missing" ? "SSO_CLIENT_SECRET" : "SECRETS_KEY"}`, Type: "SecureString" },
+            ...(c == "settings-param-override" ? [{ Name: `/erga/${shape.stack}/EXTERNAL_AGENTS`, Type: "SecureString" }] : []),
+          ];
+
+          const liveEdge: Record<string, string> = {
+            GatePages: shape.edge.pagesFunction + (c == "edge-cf-byte" ? " " : ""),
+            GatePagesSw: shape.edge.pagesSwFunction,
+          };
+          const commands = new Map<string, string>();
+          const edgeAws = (async (...args: string[]) => {
+            if (args[0] == "cloudfront" && args[1] == "get-function") {
+              const name = args[args.indexOf("--name") + 1];
+              const unit = manifest.units.find((u) => u.name == name)!;
+              writeFileSync(args.at(-1)!, liveEdge[unit.logicalId]!);
+              return { ETag: "e" };
+            }
+            throw new Error(`unexpected edgeAws ${args.join(" ")}`);
+          }) as Aws;
+          const mainAws = (async (...args: string[]) => {
+            const [svc, op] = args;
+            if (svc == "ssm" && op == "get-parameter") {
+              const name = args[args.indexOf("--name") + 1]!;
+              if (name == `/erga-live/${shape.stack}`) {
+                if (c == "code-no-live-record") throw new Error("ParameterNotFound");
+                return { Parameter: { Value: c == "code-live-not-commit" ? "latest" : VERSION } };
+              }
+              if (name == `/erga-gate/${shape.stack}/installed`)
+                return { Parameter: { Value: c == "edge-gate-other" ? "8".repeat(64) : gh.gate } };
+              throw new Error("ParameterNotFound");
+            }
+            if (svc == "ssm" && op == "describe-parameters") return { Parameters: params };
+            if (svc == "ssm" && op == "send-command") {
+              const script = (JSON.parse(args[args.indexOf("--parameters") + 1]!) as { commands: string[] }).commands[0]!;
+              const id = `cmd-${commands.size}`;
+              commands.set(id, script);
+              return { Command: { CommandId: id } };
+            }
+            if (svc == "ssm" && op == "get-command-invocation") {
+              const script = commands.get(args[args.indexOf("--command-id") + 1]!)!;
+              if (script.includes("/var/lib/erga/deployed")) {
+                if (c == "code-machine-unread") return { Status: "Failed", StandardOutputContent: "", StandardErrorContent: "denied" };
+                return { Status: "Success", StandardOutputContent: machineOut, StandardErrorContent: "" };
+              }
+              const conf = shape.privateAgent ? privateAgentNginxConf(shape.privateAgent.host) : "";
+              return { Status: "Success", StandardOutputContent: `${Buffer.from(conf).toString("base64")}\n`, StandardErrorContent: "" };
+            }
+            if (svc == "cloudformation" && op == "describe-stack-resources") {
+              if (args.includes("--logical-resource-id") && c == "network-alb-unread") throw new Error("AccessDenied");
+              if (args.includes("--logical-resource-id"))
+                return { StackResources: p.front == "cloudfront" ? [] : [{ LogicalResourceId: "Alb", PhysicalResourceId: ALB_ARN }] };
+              return { StackResources: infra.stackResources };
+            }
+            if (svc == "ec2" && op == "describe-instances" && c == "network-machine-unread") throw new Error("UnauthorizedOperation");
+            if (svc == "ec2" && op == "describe-instances")
+              return { Reservations: [{ Instances: [c == "network-public-ip" ? { PublicIpAddress: "203.0.113.7" } : {}] }] };
+            if (svc == "ec2" && op == "describe-security-groups") {
+              const open =
+                c == "network-fw-open" ? [{ IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, IpRanges: [{ CidrIp: "0.0.0.0/0" }] }] : [];
+              return { SecurityGroups: [{ IpPermissions: [...infra.ipPermissions, ...open] }] };
+            }
+            if (svc == "elbv2" && op == "describe-listeners") return { Listeners: infra.listeners };
+            if (svc == "elbv2" && op == "describe-rules") {
+              const rules = (infra.rulesByArn.get(args[3]!) ?? []).map((r) =>
+                c == "network-alb-allow" && r.Priority == "20"
+                  ? { ...r, Actions: r.Actions.filter((a: Record<string, any>) => a.Type != "authenticate-oidc") }
+                  : r
+              );
+              return { Rules: rules };
+            }
+            throw new Error(`unexpected mainAws ${args.join(" ")}`);
+          }) as Aws;
+          const outside: AuditOutside = {
+            github: async (v) => (c == "code-no-github-build" || v != VERSION ? null : gh),
+            resolve: async () => {
+              if (c == "network-dns-unread") throw new Error("ETIMEOUT");
+              return c == "network-private-dns" ? ["198.51.100.9"] : [];
+            },
+            request: async (probe) => {
+              if (c == "front-unreachable") throw new Error("ECONNREFUSED");
+              const a = frontDoor(p.front, probe);
+              if (c == "front-mcp-open" && probe.id == "front.mcp") return { status: 200, location: null };
+              if (c == "front-no-https" && probe.id == "front.http-to-https") return { status: 200, location: null };
+              if (c == "front-forged-host" && probe.id == "front.forged-host") return { status: 302, location: OIDC.authorize };
+              return a;
+            },
+          };
+
+          const run = await auditInstance(entry, dir, mainAws, edgeAws, outside);
+          const ids = new Set(run.facts.map((f) => f.id));
+          const target = (CHANGES[c](p.front) as Shows)?.[0] ?? null;
+          const hash = (v: string) => v.replace(/^[0-9a-f]{64}$/, H);
+          const changed = run.facts.find((f) => f.id == target);
+          observe("reach", run.ok ? "pass" : "fail");
+          observe("outcome", {
+            ok: run.ok,
+            wronglyOk: run.facts.filter((f) => f.ok && RESTS_ON[c]?.(f.id)).map((f) => f.id),
+            consistent:
+              run.facts.every((f) => f.group == f.id.split(".")[0] && !(f.observed == UNREAD && f.ok)) &&
+              run.ok == run.facts.every((f) => f.ok) &&
+              run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string"),
+            shows: changed ? [changed.id, hash(changed.expected), hash(changed.observed)] : null,
+            unrecorded: required(p.front).filter((id) => !ids.has(id)),
+            missed: target && !run.facts.some((f) => f.id == target && !f.ok) ? target : null,
+            falseAlarms: target ? [] : run.facts.filter((f) => !f.ok).map((f) => f.id),
+          } satisfies Outcome);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      },
+    },
+  ],
+  model,
+  check: (_plan, trace, expected) =>
+    differs("deploy.aws-audit-posture", "outcome", trace.find((o) => o.checkpoint == "outcome")?.value, expected) ?? pass,
+  calibrations: [
+    {
+      name: "catches an audit that passes a server running other code",
+      law: "deploy.aws-audit-posture",
+      history: "change-code-server-module",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "outcome" ? { ...o, value: { ...(o.value as Outcome), ok: true, missed: "code.server-module" } } : o
+        ),
+    },
+    {
+      name: "catches an audit that does not record whether agents are off",
+      law: "deploy.aws-audit-posture",
+      history: "clean-alb",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "outcome" ? { ...o, value: { ...(o.value as Outcome), unrecorded: ["settings.agents-off"] } } : o
+        ),
+    },
+    {
+      name: "catches an audit that misses an open front door",
+      law: "deploy.aws-audit-posture",
+      history: "change-front-mcp-open",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint == "outcome" ? { ...o, value: { ...(o.value as Outcome), ok: true, missed: "front.mcp" } } : o)),
+    },
+  ],
+  determinism: true,
+});

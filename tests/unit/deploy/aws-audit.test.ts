@@ -1,11 +1,21 @@
 // Unit tests for per-deployment SHA-256 audit bundles and deployed-drift checks
-// (`deploy/hosts/aws/audit.ts`, `deploy/live/aws.ts`).
+// (`deploy/hosts/aws/audit.ts`, `deploy/live/aws.ts`), and the whole audit's judgment and evidence (`posture.ts`).
 
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { expect, test } from "bun:test";
-import { auditDir, auditProblems, compareAuditBundle, readAuditManifest, writeAuditBundle } from "../../../deploy/hosts/aws/audit.ts";
+import {
+  auditDir,
+  auditProblems,
+  compareAuditBundle,
+  parseMachineRelease,
+  readAuditManifest,
+  writeAuditBundle,
+  writeEvidence,
+} from "../../../deploy/hosts/aws/audit.ts";
+import { judge, type Observed, UNREAD } from "../../../deploy/hosts/aws/posture.ts";
 import { albIdpSecretName, type AwsShape } from "../../../deploy/hosts/aws/template.ts";
 import { checkAwsAuditBundle } from "../../../deploy/live/aws.ts";
 import { buildPagesFunctions } from "../../../gate/build.ts";
@@ -114,6 +124,82 @@ test("checkAwsAuditBundle skips when absent locally", async () => {
       dir
     );
     expect(res).toEqual({ problems: [], summary: "audit bundle absent locally" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const entry = {
+  host: "erga.example.com",
+  repo: "github.com/example/erga",
+  branch: "main",
+  aws: {
+    account: "111122223333",
+    region: "us-west-2",
+    stack: "erga-test",
+    bucket: "erga-bucket",
+    machine: "i-0123456789abcdef0",
+    app: "erga.example.com",
+    pages: { kind: "domain" as const, domain: "pages.example.net" },
+  },
+  vars: { EXTERNAL_AGENTS: "off", SSO: JSON.stringify({ alb: { signer: "arn:alb" } }) },
+};
+const nothing: Observed = {
+  live: null,
+  gateInstalled: null,
+  machine: null,
+  github: null,
+  params: null,
+  albArn: null,
+  publicIp: null,
+  privateHostAddresses: null,
+  front: {},
+};
+
+test("judge fails closed: a deployment the audit could not read fails every fact, and names each security setting", () => {
+  const facts = judge(entry, nothing, [], null);
+  expect(facts.filter((f) => f.ok)).toEqual([]);
+  for (const id of [
+    "code.files",
+    "settings.EXTERNAL_AGENTS",
+    "settings.agents-off",
+    "settings.sso-signer",
+    "front.mcp",
+    "network.machine-public-address",
+  ])
+    expect(facts.find((f) => f.id == id)?.observed).toBe(UNREAD);
+});
+
+test("parseMachineRelease reads the machine's one line of gzipped JSON", () => {
+  const line = gzipSync(
+    JSON.stringify({ deployed: "0123456789ab", health: null, files: { "index.js": "a".repeat(64) }, wrangler: "{}" })
+  ).toString("base64");
+  expect(parseMachineRelease(`${line}\n`)).toEqual({
+    deployed: "0123456789ab",
+    health: null,
+    files: { "index.js": "a".repeat(64) },
+    wrangler: "{}",
+  });
+});
+
+test("writeEvidence: sha256sum -c passes on the folder, and a secret's value is in no file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "erga-evidence-"));
+  try {
+    const secret = "s3cr3t-value-never-written";
+    const wrangler = JSON.stringify({ vars: { EXTERNAL_AGENTS: "off", GITHUB_CLIENT_SECRET: secret, PRIVATE_AGENT_KEY: secret } });
+    const observed: Observed = {
+      ...nothing,
+      live: "0123456789ab",
+      machine: { deployed: "0123456789ab", health: "0123456789ab", files: { "index.js": "b".repeat(64) }, wrangler },
+    };
+    const run = { facts: judge(entry, observed, [], null), ok: false, observed, liveEdge: { GatePages: "function handler() {}" } };
+    const out = join(dir, "evidence");
+    writeEvidence(out, entry, run, join(dir, "no-bundle"), new Date("2026-12-09T00:00:00Z"));
+    const check = Bun.spawnSync(["shasum", "-a", "256", "-c", "SHA256SUMS"], { cwd: out });
+    expect(check.exitCode).toBe(0);
+    const all = Bun.spawnSync(["grep", "-rl", secret, out]).stdout.toString();
+    expect(all).toBe("");
+    expect(JSON.parse(readFileSync(join(out, "settings.json"), "utf8")).vars.GITHUB_CLIENT_SECRET).toBe("(set)");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

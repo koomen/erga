@@ -60,7 +60,9 @@ grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/m
 | `deploy/hosts/aws/template.ts` | Shared VPC/subnets/NAT, KMS key & policy, S3 bucket & deny-non-machine policy, IAM `Role`, EC2 `Firewall`, and open-AWS CloudFront app distribution |
 | `deploy/hosts/aws/machine.ts` | EC2 provisioning, `celld` + headless Chrome startup, Systems Manager command scripts, and `erga-private-agent.conf` nginx listener (`:8082` path allowlist + `x-erga-private` secret injection) |
 | `deploy/hosts/aws/setup.ts` | `bun erga setup` on AWS: OIDC discovery, Secrets Manager client secret CRUD (`erga-gate/<stack>/idp-secret`), CloudFormation change sets, SSM `gateHash` recording, and entry sync |
-| `deploy/hosts/aws/audit.ts` | Per-deployment SHA-256 audit bundle writer (`.erga/aws/<stack>-audit/`) and live read-only verifier (`bun erga audit <host>`) checking CloudFront LIVE functions, EC2 nginx config, EC2 `Firewall` ingress, and ALB listeners/rules |
+| `deploy/hosts/aws/audit.ts` | Per-deployment SHA-256 audit bundle writer (`.erga/aws/<stack>-audit/`) and the reads of `bun erga audit <host>`: CloudFront LIVE functions, EC2 nginx config, EC2 `Firewall` ingress, ALB listeners/rules, the machine's running release and settings, Parameter Store names, and the front door; writes the evidence folder |
+| `deploy/hosts/aws/posture.ts` | What the audit decides: each security fact's expected and observed value (see Auditing a deployment) |
+| `deploy/live/front.ts` | The front door requests the audit makes with no sign-in, and what each must get |
 
 ## Other files in this folder
 
@@ -127,7 +129,7 @@ without `--dry-run`, setup creates and executes CloudFormation change sets and p
   (`no-origin.invalid`, `NO_CACHE`) with two CloudFront Functions: `GatePages` (`*`, loader HTML + `/erga-clear` with
   `frame-ancestors https://<app>`) and `GatePagesSw` (`/erga-sw.js` with `Service-Worker-Allowed: /`). Zero cookies and
   zero document bytes ever touch the pages origin.
-- **Per-deployment audit bundle & live drift check (`bun erga audit <host>`).** `bun erga setup` writes verbatim
+- **Per-deployment audit bundle & live drift check (part of `bun erga audit <host>`).** `bun erga setup` writes verbatim
   `GatePages.js`, `GatePagesSw.js`, optional `erga-private-agent.conf`, canonical `Firewall.json`, canonical
   `AlbListeners.json` (on ALB), `SHA256SUMS`, and `manifest.json` into `.erga/aws/<stack>-audit/`. `bun erga audit
   <host>` (also run inside `bun erga live <host>`) reads live CloudFront `LIVE` functions, EC2 nginx config (via SSM),
@@ -135,6 +137,39 @@ without `--dry-run`, setup creates and executes CloudFormation change sets and p
   and `describe-rules`) and fails on any missing resource, local tamper, or 1-byte drift.
 - **The bucket.** Holds celld's state, releases, and programs. Encrypted with the stack's KMS key; its bucket policy
   denies reads to any principal except EC2's `Role` and denies non-TLS transport. Retained when the stack is deleted.
+
+## Auditing a deployment
+
+`bun erga audit <host> [--out <dir>]` answers one question for an outside reviewer: does this AWS instance run exactly
+what the code and its entry say, with the security posture the code claims? It only reads. It needs read access to the
+stack's account (CloudFormation, EC2, ELB, CloudFront, Parameter Store metadata) plus `ssm:SendCommand` with
+`AWS-RunShellScript` on the instance, for two read-only scripts; a clone of the repository with the running commit;
+and the instance's entry and setup bundle (`.erga/config.json`, `.erga/aws/<stack>-audit/`: no secrets in either),
+which the operator hands over. It prints each fact and writes an evidence folder with `SHA256SUMS`; any fact that
+differs, or that it could not read, fails the command.
+
+What it proves, at the moment it runs:
+
+- **Code.** The deploy record, the machine's list of loads, and the server's health answer name the same commit. Every
+  file the machine loaded (the server module, which includes the ALB gate, the assets, the migrations, and the
+  configuration around the settings) is byte for byte GitHub's build of that commit in `ghcr.io`
+  (`.github/workflows/release.yml`). A commit GitHub did not build fails.
+- **Edge.** The documents' CloudFront Functions and the private agent's nginx configuration equal the setup bundle,
+  and the edge build that setup installed is the one the running release was built with.
+- **Settings.** Every plain setting the server runs with is what the entry deploys (`awsVars`). Parameter Store holds
+  only secrets, as `SecureString` (the machine loads every parameter there as a setting, so any other name fails).
+  On company sign-in: `EXTERNAL_AGENTS` is explicitly `off` (unset means `oauth`), the server trusts only this stack's
+  load balancer, and OAuth redirects exist only with the private agent host. Secrets appear only as `(set)`.
+- **Network.** The machine's firewall and the load balancer's rules equal the stack's template; the machine has no
+  public address; the private agent host has no public DNS answer.
+- **Front door.** Requests with no sign-in from the reviewer's network: `/mcp`, `/api/agent/bridge`, `/tokens/new` and
+  `/oauth/token` are refused (401); pages and OAuth metadata go to the organization's sign-in; a forged
+  `X-Forwarded-Host` is refused (400); plain HTTP goes to HTTPS.
+
+What it does not prove: that GitHub's build is the source (rebuild the commit with `bun deploy/pipeline/build.ts` and
+compare `release-github.sha256`); what a signed-in person gets on an agent path (the gate refuses it in code, which
+the release hashes prove, and `bun erga live` checks it as test people); anything after it ran. On Cloudflare it
+refuses and says so: a Cloudflare instance is not audited yet.
 
 ## Nothing from outside AWS
 

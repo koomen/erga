@@ -370,12 +370,12 @@ aws s3 cp "s3://${o.bucket}/releases/$version.tgz" "$packed" --quiet`
 }
 
 /** The packed release of the machine's last healthy load, as the bucket had it then: what backScript loads again. */
-const KEPT = "/var/lib/erga/healthy.tgz";
+export const KEPT_RELEASE = "/var/lib/erga/healthy.tgz";
 
 /**
  * The way back after a load that did not get healthy: the machine loads again the release of its last healthy load,
  * with that load's settings, as deployScript loads one. Each healthy load keeps its packed release on the machine
- * (KEPT: it has the plain settings and no secret). Trap: the bucket can't give it. A deploy of the same release with
+ * (KEPT_RELEASE: it has the plain settings and no secret). Trap: the bucket can't give it. A deploy of the same release with
  * other settings puts its object in the place of the one before (releases/<version>.tgz). The release's name is the
  * last of the machine's own list, never a caller's word. A machine whose last healthy load was before it kept one
  * takes the bucket's object of that name.
@@ -386,7 +386,7 @@ export function backScript(o: { bucket: string; region: string; stack: string; p
     `version=$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)
 [ -n "$version" ] || { echo "the machine ran no release yet: it has none to go back to" >&2; exit 1; }
 export version
-if [ -f ${KEPT} ]; then cp ${KEPT} "$packed"; else aws s3 cp "s3://${o.bucket}/releases/$version.tgz" "$packed" --quiet; fi`
+if [ -f ${KEPT_RELEASE} ]; then cp ${KEPT_RELEASE} "$packed"; else aws s3 cp "s3://${o.bucket}/releases/$version.tgz" "$packed" --quiet; fi`
   );
 }
 
@@ -442,8 +442,8 @@ for i in $(seq 1 360); do healthy && break; sleep 0.5; done
 healthy || { echo "release $version is not healthy: its load $upload gives no healthy answer. The last answer: $(health | head -c 400)" >&2; exit 1; }
 ${o.first ? `celld d1 execute erga . --bucket ${fleet(o.bucket)} --command "${bashDoubleQuote(o.first)}" 2>&1 | quiet | tail -1` : ""}
 mkdir -p /var/lib/erga
-(umask 077; cp "$packed" ${KEPT}.new)
-mv ${KEPT}.new ${KEPT}
+(umask 077; cp "$packed" ${KEPT_RELEASE}.new)
+mv ${KEPT_RELEASE}.new ${KEPT_RELEASE}
 touch /var/lib/erga/deployed && sed -i "/^$version\\$/d" /var/lib/erga/deployed
 echo "$version" >> /var/lib/erga/deployed
 echo "runs $version"
@@ -460,8 +460,8 @@ export const healthScript = () => `${healthCurl()} || true`;
 export const factsScript = (o: { bucket: string; region: string; version: string }) =>
   `set -euo pipefail
 export AWS_REGION=${o.region}
-if [ -f ${KEPT} ] && [ "$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)" = "${o.version}" ]; then
-  tar -xzO -f ${KEPT} ./wrangler.json
+if [ -f ${KEPT_RELEASE} ] && [ "$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)" = "${o.version}" ]; then
+  tar -xzO -f ${KEPT_RELEASE} ./wrangler.json
 else
   aws s3 cp s3://${o.bucket}/releases/${o.version}.tgz - --quiet | tar -xzO ./wrangler.json
 fi | python3 -c 'import json, sys
@@ -477,7 +477,7 @@ export const sqlScript = (o: { bucket: string; region: string; sql: string }) =>
 export AWS_REGION=${o.region}
 version=$(tail -1 /var/lib/erga/deployed)
 dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT && cd "$dir"
-if [ -f ${KEPT} ]; then tar -xzf ${KEPT} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
+if [ -f ${KEPT_RELEASE} ]; then tar -xzf ${KEPT_RELEASE} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
 celld d1 execute erga . --bucket ${fleet(o.bucket)} --command "${bashDoubleQuote(o.sql)}" 2>&1
 `;
 
@@ -494,7 +494,7 @@ export AWS_REGION=${o.region}
 version=$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)
 if [ -z "$version" ]; then echo "no such table: the machine runs no release yet"; exit 1; fi
 dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT && cd "$dir"
-if [ -f ${KEPT} ]; then tar -xzf ${KEPT} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
+if [ -f ${KEPT_RELEASE} ]; then tar -xzf ${KEPT_RELEASE} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
 celld d1 execute erga . --bucket ${fleet(o.bucket)} --json --command "${o.sql}"
 `;
 

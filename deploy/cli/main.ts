@@ -68,8 +68,10 @@
 //                                       a new instance, on Cloudflare or AWS, from the user's answers: the checks and
 //                                       the plan (--dry-run), then the build; the user finishes on the new server's
 //                                       setup page, which the command opens (bun erga setup --help)
-//   bun erga audit <host>               verifies deployed AWS CloudFront Functions match the instance's
-//                                       per-deployment audit bundle (.erga/aws/<stack>-audit/) byte-for-byte
+//   bun erga audit <host> [--out <dir>] checks that an AWS instance runs exactly what the code and its entry say: its
+//                                       code against GitHub's build of its commit, its edge and network against the
+//                                       setup bundle (.erga/aws/<stack>-audit/), its settings, and a stranger's requests
+//                                       at its front door; writes the evidence with SHA256SUMS (deploy/hosts/aws/README.md)
 //   bun erga verify [<setting>...|all] [--keep] [--browsers a,b] [--yes]
 //                                       the verify suite, which is no part of bun run test: with no setting, it checks
 //                                       the suite's prerequisites and each setting's state, and deploys nothing; with
@@ -609,36 +611,31 @@ export async function main(argv: string[]) {
       if (!plain[0]) return fail("Name the AWS instance: bun erga audit <host>.");
       const { entryOf, ergaDir, readConfig } = await import("./config");
       const entry = entryOf(readConfig(ergaDir()), plain[0]);
-      if (!entry || !("aws" in entry)) return fail(`${plain[0]} is not a registered AWS instance in .erga/config.json.`);
+      if (!entry) return fail(`${plain[0]} is not in .erga/config.json.`);
+      if (!("aws" in entry))
+        return fail(
+          `${plain[0]} runs on Cloudflare: bun erga audit checks AWS instances only (deploy/hosts/aws/README.md, Auditing a deployment).`
+        );
       const { awsCli } = await import("../hosts/aws/cli");
-      const { CERT_REGION } = await import("../hosts/aws/stack");
-      const { auditProblems, readAuditManifest, verifyDeployedAuditBundle } = await import("../hosts/aws/audit");
+      const { CERT_REGION, templatesDir } = await import("../hosts/aws/stack");
+      const { auditDir, auditInstance, writeEvidence } = await import("../hosts/aws/audit");
       const dir = ergaDir();
       const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
       const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
-      const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, entry.aws.machine).catch((e: Error) =>
-        fail(e.message)
-      );
-      let manifest = null;
-      try {
-        manifest = readAuditManifest(dir, entry.aws.stack);
-      } catch {
-        // Malformed manifest is already reported in `res.localErrors`.
-      }
-      say(`      Audit bundle: ${res.bundleDir}${res.bundleHash ? ` (sha256:${res.bundleHash})` : ""}`);
-      if (manifest) {
-        for (const u of manifest.units)
-          say(
-            `      ${u.logicalId.padEnd(18)} ${String(u.bytes).padStart(6)} B  ${u.minified ? "min  " : "unmin"}  sha256:${u.sha256.slice(0, 12)}  ${u.file}`
-          );
-      }
-      if (!res.ok) {
-        for (const p of auditProblems(res)) say(`      DIFF  ${p}`);
-        return fail("Deployed AWS edge and network configuration differs from the audit bundle.");
-      }
-      say(
-        `PASS  Deployed AWS edge and network configuration matches the audit bundle (${res.checked} units, sha256:${res.bundleHash.slice(0, 12)}).`
-      );
+      const at = new Date();
+      const run = await auditInstance(entry, dir, mainAws, edgeAws).catch((e: Error) => fail(e.message));
+      const out = opt("--out") ?? join(templatesDir(dir), `${entry.aws.stack}-evidence-${at.toISOString().replace(/[-:]|\.\d+/g, "")}`);
+      const hash = writeEvidence(out, entry, run, auditDir(dir, entry.aws.stack), at);
+      for (const f of run.facts)
+        say(
+          f.ok
+            ? `      ok    ${f.id.padEnd(38)} ${f.observed.slice(0, 72)}`
+            : `      FAIL  ${f.id}: expected ${f.expected}, observed ${f.observed}`
+        );
+      say(`      Evidence: ${out} (SHA256SUMS sha256:${hash})`);
+      const failed = run.facts.filter((f) => !f.ok);
+      if (failed.length) return fail(`${failed.length} of ${run.facts.length} facts differ from what the code and the entry say.`);
+      say(`PASS  ${run.facts.length} facts: ${entry.aws.app} runs ${run.observed.live}, exactly as the code and the entry say.`);
       return;
     }
     case "feedback": {
