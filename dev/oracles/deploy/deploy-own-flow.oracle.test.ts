@@ -38,6 +38,7 @@ import {
   toyPagesProblem,
   toyZoneOf,
 } from "./toy.ts";
+import "./own-cli.ts";
 
 const AccountSchema = Schema.Struct({
   login: Schema.Literals(["ada", "bo", "cy"]),
