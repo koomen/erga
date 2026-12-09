@@ -19,6 +19,7 @@ import type { Seen } from "../../own/flow";
 import {
   ALB_SIGN_IN_DAYS_MAX,
   agentsOf,
+  albHours,
   type Answers,
   emailClaimOf,
   embeddedAgentConfig,
@@ -476,8 +477,8 @@ export async function verifyPrivateDns(aws: Aws, host: string, serviceId: string
 
 /**
  * Merges explicitly given deploy settings (`--agents`, `--oauth-redirect`, `--trusted-redirect`, `--embedded-agent`,
- * and refreshed `privateAgent` stack outputs) into an existing AWS entry without touching `repo`, `branch`, `live`,
- * or unrelated vars. Reports which fields changed so setup updates `.erga/config.json` and redeploys only when needed.
+ * and refreshed `privateAgent` stack outputs) and, behind the load balancer, its session's hours into an existing AWS
+ * entry without touching `repo`, `branch`, `live`, or unrelated vars. Reports which fields changed so setup updates `.erga/config.json` and redeploys only when needed.
  */
 export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<string, string>): { entry: AwsEntry; changed: string[] } {
   const vars: Record<string, string> = { ...existing.vars };
@@ -489,8 +490,7 @@ export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<st
     }
   };
   if (a.given.includes("agents") && a.agents) setVar("EXTERNAL_AGENTS", a.agents);
-  if (isAlb(a) && a.given.includes("emailClaim")) {
-    const email = emailClaimOf(a);
+  if (isAlb(a)) {
     const prev = (() => {
       try {
         return JSON.parse(vars.SSO || "null") as { alb?: Record<string, unknown> } | null;
@@ -498,7 +498,12 @@ export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<st
         return null;
       }
     })();
-    if (prev?.alb && email) setVar("SSO", JSON.stringify({ alb: { ...prev.alb, email } }));
+    if (prev?.alb) {
+      // The session's hours on every run: this run gave the stack the same days (plan.ts, albHours). Keys as ssoSetting orders them.
+      const { email: had, hours: _, ...rest } = prev.alb;
+      const email = (a.given.includes("emailClaim") && emailClaimOf(a)) || had;
+      setVar("SSO", JSON.stringify({ alb: { ...rest, ...(email ? { email } : {}), hours: albHours(a) } }));
+    }
   }
   if (a.oauthRedirects.length) setVar("OAUTH_REDIRECTS", JSON.stringify(a.oauthRedirects));
   if (a.trustedRedirects.length) setVar("OAUTH_TRUSTED_REDIRECTS", JSON.stringify(a.trustedRedirects));

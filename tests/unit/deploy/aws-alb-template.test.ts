@@ -29,6 +29,7 @@ import { changedVars, missing, nothingSeen, planText } from "../../../deploy/own
 import { agentsOf, callbackOf, ssoAnswers } from "../../../deploy/own/plan.ts";
 import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, HEALTH, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
 import { buildPagesFunction } from "../../../gate/build.ts";
+import { frontSessionHours } from "../../../server/identity/mode.ts";
 
 const DOMAINS = { app: "erga.example.com", appZone: "Z1APP", pages: "example-pages.com", pagesZone: "Z2PAGES" };
 const ALB_OIDC = {
@@ -661,4 +662,50 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
       throw new Error(`unexpected aws call: ${args.join(" ")}`);
     });
   }
+});
+
+test("each run of setup writes the load balancer's session, in hours, into the sign-in setting of an entry that exists", () => {
+  const flags = ["--host", "aws", "--profile", "work", "--deploys", "local", "--sign-in", "sso", "--front", "alb", "--agents", "off"];
+  const rest = ["--issuer", "https://idp.example.com", "--client", "alb-client-1", "--pages", "example-pages.com"];
+  const run = (...more: string[]) => {
+    const read = readOptions("erga.example.com", [...flags, ...rest, ...more]);
+    expect(read.problems).toEqual([]);
+    return { ...read.answers, region: "us-west-2" };
+  };
+  const signer = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga-alb/0123456789abcdef";
+  const oidc = { authorize: ALB_OIDC.authorize, token: ALB_OIDC.token, userinfo: ALB_OIDC.userinfo, end: "https://idp.example.com/logout" };
+  const outputs = { AppHost: DOMAINS.app, Bucket: "erga-bucket", Machine: "i-0123456789abcdef0", AlbArn: signer };
+  const made = (a: ReturnType<typeof run>) => ({ ...awsEntry(a, "123456789012", outputs, undefined, oidc), live: true as const });
+  const sign = (alb: Record<string, unknown>) => JSON.stringify({ alb });
+  const base = { signer, issuer: "https://idp.example.com", client: "alb-client-1", end: oidc.end };
+
+  // An entry from before the hours (its keys: signer, issuer, client, end), and setup's command as it was recorded:
+  // the entry gets what a first deploy writes, and the server shows those hours, locked.
+  const before = { ...made(run()), vars: { ...made(run()).vars, SSO: sign(base) } };
+  expect(frontSessionHours(made(run()).vars.SSO)).toBe(168);
+  const synced = syncAwsEntry(before, run());
+  expect(synced.changed).toEqual(["SSO"]);
+  expect(synced.entry.vars.SSO).toBe(sign({ ...base, hours: 168 }));
+  expect(synced.entry.vars.SSO).toBe(made(run()).vars.SSO);
+  expect(synced.entry).toEqual({ ...before, vars: { ...before.vars, SSO: synced.entry.vars.SSO } });
+  // The same run again changes nothing: no deploy.
+  expect(syncAwsEntry(synced.entry, run()).changed).toEqual([]);
+
+  // --sign-in-days gives the stack that session, and the entry the same, in hours; without it again, the most again.
+  const two = syncAwsEntry(synced.entry, run("--sign-in-days", "2"));
+  expect(two.changed).toEqual(["SSO"]);
+  expect(two.entry.vars.SSO).toBe(made(run("--sign-in-days", "2")).vars.SSO);
+  expect(frontSessionHours(two.entry.vars.SSO)).toBe(48);
+  expect(frontSessionHours(syncAwsEntry(two.entry, run()).entry.vars.SSO)).toBe(168);
+
+  // An email claim that the entry has stays with a run that does not name it, and the keys keep a first deploy's order
+  // (an entry that an older setup wrote has "hours" before "email").
+  const claim = { claim: "username", prefix: "idp_" };
+  const withClaim = made(run("--email-claim", "username:idp_")).vars.SSO;
+  for (const had of [sign({ ...base, email: claim }), sign({ ...base, hours: 168, email: claim })]) {
+    const kept = syncAwsEntry({ ...before, vars: { ...before.vars, SSO: had } }, run());
+    expect(kept.changed).toEqual(["SSO"]);
+    expect(kept.entry.vars.SSO).toBe(withClaim);
+  }
+  expect(withClaim).toBe(sign({ ...base, email: claim, hours: 168 }));
 });

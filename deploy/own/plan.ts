@@ -434,6 +434,13 @@ export function emailClaimOf(a: Pick<Answers, "emailClaim">): AlbEmailClaim | nu
 }
 
 /**
+ * The load balancer's session, in hours: the re-check of a sign-in there. Each run of setup gives the stack the same
+ * days (deploy/hosts/aws/setup.ts) and writes these hours into SSO, of a new entry and of one that exists
+ * (syncAwsEntry). The server shows them, locked (server/identity/mode.ts, frontSessionHours).
+ */
+export const albHours = (a: Pick<Answers, "signInDays">): number => (Number(a.signInDays) || ALB_SIGN_IN_DAYS_MAX) * 24;
+
+/**
  * Single sign-on setting for the gate inside Erga (`SSO`, gate/sso.ts): used on Cloudflare and on AWS ALB (`--front alb`,
  * once the stack provides `albSigner`). Null on AWS CloudFront (there the gate runs in front in its own code).
  */
@@ -450,9 +457,7 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null, albSigner?: stri
         ...(oidc?.end ? { end: oidc.end } : {}),
         ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
         ...(email ? { email } : {}),
-        // The load balancer's session, in hours: the re-check of a sign-in there (deploy/hosts/aws/setup.ts gives the
-        // stack the same days). The server shows it, locked (server/identity/mode.ts, frontSessionHours).
-        hours: (Number(a.signInDays) || ALB_SIGN_IN_DAYS_MAX) * 24,
+        hours: albHours(a),
       },
     });
   }
