@@ -227,11 +227,15 @@ export function albEndUrl(o: Alb, origin: string): string {
   return withQuery(o.end, { client_id: o.client, [param]: `${origin}${SIGNED_OUT_AT}` });
 }
 
-/** Strips every ALB OIDC header from a request (defense-in-depth on the PrivateLink `:8082` listener). */
+/**
+ * Strips every ALB OIDC header from a request (defense-in-depth on the PrivateLink `:8082` listener).
+ * Trap: in Bun, `new Request(request, { headers })` ignores an empty `Headers` and keeps the input's original headers;
+ * copy the request first and delete directly from `out.headers`.
+ */
 export function stripAlbHeaders(request: Request): Request {
-  const headers = new Headers(request.headers);
-  for (const h of ALB_HEADERS) headers.delete(h);
-  return new Request(request, { headers });
+  const out = new Request(request);
+  for (const h of ALB_HEADERS) out.headers.delete(h);
+  return out;
 }
 
 /** Per-fetcher public key cache (real `fetch` caches across requests; each test mock gets a clean cache). */

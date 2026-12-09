@@ -41,12 +41,14 @@ import {
 /**
  * A request that arrived through the EC2 private agent listener (core.ts, `PRIVATE`: `x-erga-private` matched against
  * PRIVATE_AGENT_KEY). Strips every gate header before handing the request to the private `handle()` mount.
+ * Trap: in Bun, `new Request(request, { headers })` ignores an empty `Headers` and keeps the input's original headers;
+ * copy the request first and delete directly from `out.headers`.
  */
 export function fromPrivate(request: Request, key: string): Request | null {
   if (!front(request.headers.get(PRIVATE), key)) return null;
-  const headers = new Headers(request.headers);
-  for (const h of GATE_HEADERS) headers.delete(h);
-  return new Request(request, { headers });
+  const out = new Request(request);
+  for (const h of GATE_HEADERS) out.headers.delete(h);
+  return out;
 }
 
 /** What the sign-in's code exchange gave: who signed in, or a page that says why not. */
