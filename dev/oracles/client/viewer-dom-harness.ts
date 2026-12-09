@@ -17,9 +17,19 @@ export interface MockEvent {
   altKey?: boolean;
   isComposing?: boolean;
   button?: number;
+  pointerType?: string;
+  deltaY?: number;
+  deltaMode?: number;
+  cancelable?: boolean;
+  clientX?: number;
+  clientY?: number;
+  touches?: Array<{ screenX: number; screenY: number; clientX: number; clientY: number }>;
+  scale?: number;
   defaultPrevented: boolean;
   stopped: boolean;
+  immediateStopped?: boolean;
   detail?: unknown;
+  composedPath?(): unknown[];
   preventDefault(): void;
   stopPropagation(): void;
   stopImmediatePropagation(): void;
@@ -30,6 +40,16 @@ export function makeEvent(type: string, init: Partial<MockEvent> = {}): MockEven
     type,
     defaultPrevented: false,
     stopped: false,
+    immediateStopped: false,
+    composedPath() {
+      const out: unknown[] = [];
+      let cur = ev.target as MockEl | null | undefined;
+      while (cur && typeof cur == "object") {
+        out.push(cur);
+        cur = (cur as MockEl).parentElement;
+      }
+      return out;
+    },
     preventDefault() {
       ev.defaultPrevented = true;
     },
@@ -38,6 +58,7 @@ export function makeEvent(type: string, init: Partial<MockEvent> = {}): MockEven
     },
     stopImmediatePropagation() {
       ev.stopped = true;
+      ev.immediateStopped = true;
     },
     ...init,
   };
@@ -92,6 +113,7 @@ export class MockStyle {
   paddingBottom = "";
   transition = "";
   display = "";
+  userSelect = "";
   setProperty(name: string, val: string) {
     this.props[name] = val;
   }
@@ -173,6 +195,11 @@ export class MockEl {
   isContentEditable = false;
   offsetHeight = 56;
   offsetWidth = 800;
+  rect = { left: 0, top: 48, right: 800, bottom: 648, width: 800, height: 600 };
+  rectGetter: (() => { left: number; top: number; right: number; bottom: number; width: number; height: number }) | null = null;
+  getBoundingClientRect() {
+    return this.rectGetter ? this.rectGetter() : this.rect;
+  }
   dataset: Record<string, string> = {};
   attrs = new Map<string, string>();
   style = new MockStyle();
@@ -294,7 +321,13 @@ export class MockEl {
   setAttribute(k: string, v: string) {
     if (k == "id") this.id = v;
     else if (k == "class") this.className = v;
-    else this.attrs.set(k, v);
+    else {
+      this.attrs.set(k, v);
+      if (k.startsWith("data-")) {
+        const camel = k.slice(5).replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+        this.dataset[camel] = v;
+      }
+    }
   }
   removeAttribute(k: string) {
     if (k == "id") this.id = "";
@@ -443,6 +476,10 @@ export class MockDocument {
   hidden = false;
   readyState = "complete";
   fullscreenEnabled = true;
+  pointTarget: MockEl | null = null;
+  elementFromPoint(_x: number, _y: number): MockEl | null {
+    return this.pointTarget;
+  }
   fullscreenElement: MockEl | null = null;
   webkitFullscreenEnabled: boolean | undefined = undefined;
   webkitFullscreenElement: MockEl | null = null;
@@ -560,8 +597,11 @@ export interface ViewerEnv {
   sessionStorage: Map<string, string>;
   storageThrows: boolean;
   selection: { isCollapsed: boolean; text: string };
+  selectionCleared: number;
   userActive: boolean | undefined;
   frameScale: number;
+  narrow: boolean;
+  viewportScale: number;
   computedPadding: { left: string; right: string };
   cssRejects: Set<string>;
   customEvents: Array<{ type: string; detail: unknown }>;
@@ -585,7 +625,11 @@ export interface ViewerEnv {
   flushIdle(): void;
   triggerSignedOut(): void;
   triggerMutation(): void;
+  triggerResize(): void;
+  setNarrow(v: boolean): void;
+  setViewportScale(s: number): void;
   flushRaf(): void;
+  flushOneRaf(): boolean;
   dispatchWindow(ev: MockEvent): boolean;
   dispatchPageMessage(data: unknown, trusted?: boolean): void;
   teardown(): void;
@@ -614,6 +658,11 @@ export function createViewerEnv(
     mockWs?: boolean;
     ergaRestored?: boolean;
     reducedMotion?: boolean;
+    narrow?: boolean;
+    viewportScale?: number;
+    innerWidth?: number;
+    innerHeight?: number;
+    llmToken?: string;
     fetchHandler?: (url: string, init?: RequestInit) => Promise<Response>;
   } = {}
 ): ViewerEnv {
@@ -630,13 +679,18 @@ export function createViewerEnv(
     "HTMLTextAreaElement",
     "CustomEvent",
     "MutationObserver",
+    "ResizeObserver",
     "localStorage",
     "sessionStorage",
     "CSS",
     "getComputedStyle",
     "requestAnimationFrame",
+    "cancelAnimationFrame",
     "requestIdleCallback",
     "matchMedia",
+    "visualViewport",
+    "innerWidth",
+    "innerHeight",
     "addEventListener",
     "removeEventListener",
     "dispatchEvent",
@@ -658,6 +712,8 @@ export function createViewerEnv(
     "ergaBuilt",
     "ergaShell",
     "ergaTree",
+    "ergaLayout",
+    "ergaLayoutEarly",
     ...(opts.mockWs ? ["WebSocket"] : []),
     ...(opts.fetchHandler ? ["fetch"] : []),
     ...(opts.fakeTimers ? ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] : []),
@@ -688,6 +744,8 @@ export function createViewerEnv(
   if (opts.pagesOrigin !== undefined) addMeta("erga-pages", opts.pagesOrigin);
   if (opts.ver !== undefined) addMeta("erga-ver", opts.ver);
   if (opts.base !== undefined) addMeta("erga-base", opts.base);
+  if (opts.llmToken !== undefined) addMeta("erga-llm-token", opts.llmToken);
+  doc.pointTarget = frameEl;
 
   const origin = opts.origin ?? "https://erga.example.com";
   const parsedOrigin = new URL(origin);
@@ -731,8 +789,13 @@ export function createViewerEnv(
 
   const winListeners = new Map<string, Array<{ fn: Listener; capture: boolean; once: boolean }>>();
   const mutObservers: Array<() => void> = [];
+  const resizeObservers: Array<() => void> = [];
+  const narrowListeners: Array<() => void> = [];
+  const vvListeners = new Map<string, Array<() => void>>();
   const signedOutCbs: Array<() => void> = [];
   let timerSeq = 0;
+  let rafSeq = 0;
+  const rafMap = new Map<number, () => void>();
   const timers = new Map<number, { at: number; fn: () => void; interval?: number }>();
   let blobSeq = 0;
 
@@ -757,8 +820,11 @@ export function createViewerEnv(
     sessionStorage: new Map(Object.entries(opts.initialSessionStorage ?? {})),
     storageThrows: opts.storageThrows ?? false,
     selection: { isCollapsed: true, text: "" },
+    selectionCleared: 0,
     userActive: opts.userActive,
     frameScale: opts.frameScale ?? 1,
+    narrow: opts.narrow ?? false,
+    viewportScale: opts.viewportScale ?? 1,
     computedPadding: { left: "0px", right: "0px" },
     cssRejects: new Set<string>(),
     customEvents: [],
@@ -797,17 +863,42 @@ export function createViewerEnv(
     triggerMutation() {
       for (const cb of [...mutObservers]) cb();
     },
+    triggerResize() {
+      for (const cb of [...resizeObservers]) cb();
+    },
+    setNarrow(v: boolean) {
+      env.narrow = v;
+      for (const cb of [...narrowListeners]) cb();
+    },
+    setViewportScale(s: number) {
+      env.viewportScale = s;
+      for (const cb of [...(vvListeners.get("resize") ?? [])]) cb();
+    },
     flushRaf() {
-      const q = env.rafQueue.splice(0);
-      for (const fn of q) fn();
+      const entries = [...rafMap.entries()];
+      rafMap.clear();
+      env.rafQueue.length = 0;
+      for (const [, fn] of entries) fn();
+    },
+    flushOneRaf() {
+      const first = rafMap.entries().next();
+      if (first.done) return false;
+      const [id, fn] = first.value;
+      rafMap.delete(id);
+      const idx = env.rafQueue.indexOf(fn);
+      if (idx >= 0) env.rafQueue.splice(idx, 1);
+      fn();
+      return true;
     },
     dispatchWindow(ev: MockEvent) {
       const arr = [...(winListeners.get(ev.type) ?? [])];
       for (const item of arr.filter((l) => l.capture)) {
+        if (ev.immediateStopped) break;
         if (item.once) remWin(ev.type, item.fn);
         item.fn(ev);
       }
       for (const item of arr.filter((l) => !l.capture)) {
+        if (ev.immediateStopped) break;
         if (item.once) remWin(ev.type, item.fn);
         item.fn(ev);
       }
@@ -891,10 +982,19 @@ export function createViewerEnv(
     return env.dispatchWindow(ev);
   };
 
+  class MockResizeObserver {
+    constructor(cb: () => void) {
+      resizeObservers.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  }
+
   const navObj = {
     platform: navigator?.platform ?? "MacIntel",
     userAgent: navigator?.userAgent ?? "",
     onLine: true,
+    maxTouchPoints: 0,
     get userActivation() {
       return env.userActive === undefined ? undefined : { isActive: env.userActive };
     },
@@ -912,6 +1012,7 @@ export function createViewerEnv(
   define("HTMLTextAreaElement", MockTextareaEl);
   define("CustomEvent", MockCustomEvent);
   define("MutationObserver", MockMutationObserver);
+  define("ResizeObserver", MockResizeObserver);
   define("localStorage", makeStorage(env.storage));
   define("sessionStorage", makeStorage(env.sessionStorage));
   const cssProps = new Set(["color", "background-image", "background-size", "background-position", "background-repeat"]);
@@ -920,19 +1021,56 @@ export function createViewerEnv(
       return cssProps.has(prop) && !env.cssRejects.has(`${prop}:${val}`) && !env.cssRejects.has(val);
     },
   });
-  define("getComputedStyle", () => ({
+  define("getComputedStyle", (el?: MockEl) => ({
     paddingLeft: env.computedPadding.left,
     paddingRight: env.computedPadding.right,
+    userSelect: el?.style?.userSelect || "auto",
   }));
   define("requestAnimationFrame", (fn: () => void) => {
+    const id = ++rafSeq;
+    rafMap.set(id, fn);
     env.rafQueue.push(fn);
-    return env.rafQueue.length;
+    return id;
+  });
+  define("cancelAnimationFrame", (id: number) => {
+    const fn = rafMap.get(id);
+    if (fn) {
+      rafMap.delete(id);
+      const idx = env.rafQueue.indexOf(fn);
+      if (idx >= 0) env.rafQueue.splice(idx, 1);
+    }
   });
   define("requestIdleCallback", (fn: () => void) => {
     env.idleQueue.push(fn);
     return env.idleQueue.length;
   });
-  define("matchMedia", () => ({ matches: env.reducedMotion, addEventListener() {} }));
+  define("matchMedia", (q: string) => {
+    if (q.includes("759.98")) {
+      return {
+        get matches() {
+          return env.narrow;
+        },
+        addEventListener(_t: string, fn: () => void) {
+          narrowListeners.push(fn);
+        },
+      };
+    }
+    return { matches: env.reducedMotion, addEventListener() {} };
+  });
+  define("visualViewport", {
+    get scale() {
+      return env.viewportScale;
+    },
+    height: opts.innerHeight ?? 800,
+    offsetTop: 0,
+    addEventListener(type: string, fn: () => void) {
+      const arr = vvListeners.get(type) ?? [];
+      arr.push(fn);
+      vvListeners.set(type, arr);
+    },
+  });
+  define("innerWidth", opts.innerWidth ?? 1000);
+  define("innerHeight", opts.innerHeight ?? 800);
   define("addEventListener", addWin);
   define("removeEventListener", remWin);
   define("dispatchEvent", dispWin);
@@ -943,6 +1081,9 @@ export function createViewerEnv(
   define("getSelection", () => ({
     isCollapsed: env.selection.isCollapsed,
     toString: () => env.selection.text,
+    removeAllRanges: () => {
+      env.selectionCleared++;
+    },
   }));
   define("ergaFrames", {
     frame: frameEl,

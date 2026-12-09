@@ -191,7 +191,7 @@ export function mountZoom(): void {
           if (zoom.level == 1) localStorage.removeItem(KEY);
           else localStorage.setItem(KEY, String(Math.round(zoom.level * 1000) / 1000));
         } catch {}
-      } else dispatchEvent(new CustomEvent("erga-zoom-level", { detail: { level: zoom.level } }));
+      } else window.dispatchEvent(new CustomEvent("erga-zoom-level", { detail: { level: zoom.level } }));
   }
 
   /** `at`: where in the window (null: the middle of the page's place). */
@@ -221,7 +221,7 @@ export function mountZoom(): void {
     return !windowZoomed();
   }
 
-  addEventListener(
+  window.addEventListener(
     "keydown",
     (e) => {
       const dir = zoomKey(e, isMac);
@@ -246,10 +246,10 @@ export function mountZoom(): void {
   const onTouchEdge = (e: TouchEvent) => {
     touchSpan = e.touches.length == 2 && !(e.target instanceof Element && e.target.closest("#agent")) ? touchApart(e.touches) : 0;
   };
-  addEventListener("touchstart", onTouchEdge, { passive: true });
-  addEventListener("touchend", onTouchEdge, { passive: true });
-  addEventListener("touchcancel", () => (touchSpan = 0), { passive: true });
-  addEventListener(
+  window.addEventListener("touchstart", onTouchEdge, { passive: true });
+  window.addEventListener("touchend", onTouchEdge, { passive: true });
+  window.addEventListener("touchcancel", () => (touchSpan = 0), { passive: true });
+  window.addEventListener(
     "touchmove",
     (e) => {
       if (e.touches.length != 2 || !touchSpan || e.defaultPrevented || full() || windowZoomed()) return;
@@ -264,7 +264,7 @@ export function mountZoom(): void {
     },
     { passive: false }
   );
-  addEventListener("message", (e) => {
+  window.addEventListener("message", (e) => {
     if (!ergaFrames.from(e)) return;
     const m = decodeFromPage(e.data);
     if (!m) return;
@@ -307,8 +307,8 @@ export function mountZoom(): void {
     by.setAttribute("aria-expanded", "true");
     const r = by.getBoundingClientRect(),
       w = menu.offsetWidth,
-      below = r.top < innerHeight / 2;
-    menu.style.left = Math.max(12, Math.min(innerWidth - w - 12, r.right - w)) + "px";
+      below = r.top < window.innerHeight / 2;
+    menu.style.left = Math.max(12, Math.min(window.innerWidth - w - 12, r.right - w)) + "px";
     menu.style.top = below ? r.bottom + 8 + "px" : Math.max(12, r.top - 8 - menu.offsetHeight) + "px";
     menu.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
   }
@@ -337,7 +337,7 @@ export function mountZoom(): void {
     true
   );
   // (Before the editor's own keys, client/shell/main.ts: its Escape would fade the bars.)
-  addEventListener(
+  window.addEventListener(
     "keydown",
     (e) => {
       if (!opener) return;
@@ -367,10 +367,10 @@ export function mountZoom(): void {
       });
     },
     sizes = new ResizeObserver(resized);
-  addEventListener("resize", resized);
+  window.addEventListener("resize", resized);
   sizes.observe(frame());
   window.visualViewport?.addEventListener("resize", draw);
-  addEventListener("erga-full", draw);
+  window.addEventListener("erga-full", draw);
   // Into the editor or out of it (client/viewer/edit-boot.ts): the level stays, the layout changes. (Only then: the body's
   // classes change often, as the bars fade, and keep() reads the layout.)
   let wasEditing = editing();

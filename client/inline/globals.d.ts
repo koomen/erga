@@ -57,4 +57,5 @@ interface Window {
   ergaPage?: unknown;
   ergaBuilt?: Record<string, string>;
   ergaShell?: { ready(): void };
+  ergaLayoutEarly?: () => void;
 }

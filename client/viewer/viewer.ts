@@ -30,7 +30,7 @@ export interface ViewerConfig {
 function mountViewerBars(): void {
   mountBars(document, document.body);
   // Print (⌘P; Ctrl+P off a Mac): the page in the frame prints itself, whole and without Erga's bars (reader.ts).
-  addEventListener("keydown", (e) => {
+  window.addEventListener("keydown", (e) => {
     if (!(isMac ? e.metaKey : e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() != "p") return;
     e.preventDefault();
     ergaFrames.send({ type: "erga-print" });
@@ -40,7 +40,7 @@ function mountViewerBars(): void {
 function mountLlm(doc: string): void {
   // Signed out: the page's token, for a page whose owner lets all viewers call its model.
   const token = document.querySelector<HTMLMetaElement>('meta[name="erga-llm-token"]')?.content || undefined;
-  addEventListener("message", async (e) => {
+  window.addEventListener("message", async (e) => {
     if (!ergaFrames.from(e)) return;
     const m = decodeFromPage(e.data);
     if (m?.type != "erga-llm") return;
@@ -58,7 +58,7 @@ function mountLlm(doc: string): void {
 function mountSelect(): void {
   const body = document.body;
   const end = () => body.classList.remove("shell-selecting");
-  addEventListener(
+  window.addEventListener(
     "pointerdown",
     (e) => {
       if (e.button == 0 && e.pointerType == "mouse" && getComputedStyle(e.target as Element).userSelect != "none")
@@ -66,39 +66,43 @@ function mountSelect(): void {
     },
     true
   );
-  addEventListener("pointerup", end, true);
-  addEventListener("pointercancel", end, true);
-  addEventListener("blur", () => {
+  window.addEventListener("pointerup", end, true);
+  window.addEventListener("pointercancel", end, true);
+  window.addEventListener("blur", () => {
     end();
     if (document.activeElement?.id == "frame") getSelection()?.removeAllRanges();
   });
 }
 
-const el = document.getElementById("erga-viewer");
-const config: ViewerConfig = el?.dataset.config ? JSON.parse(el.dataset.config) : {};
-const docId = document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')?.content ?? "";
+export function mountViewer(): void {
+  const el = document.getElementById("erga-viewer");
+  const config: ViewerConfig = el?.dataset.config ? JSON.parse(el.dataset.config) : {};
+  const docId = document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')?.content ?? "";
 
-newDocPicker(document);
-watchViewport();
-addEventListener("resize", () => {
-  // (Until the agent's script has the layout, client/agent/layout.ts; a page without that script, for good.)
-  if (!window.ergaLayout) window.ergaLayoutEarly?.();
-});
-mountViewerBars();
-mountSelect();
-mountNav(config.iconBase);
-mountLlm(docId);
-mountBand();
-mountFull();
-mountZoom();
-mountFind();
-if (config.edit) mountEditBoot(config.edit.scripts, config.edit.built);
-if (config.commenter) mountComment(`/d/${docId}`, config.commenter);
-if (config.tree) {
-  rememberOrigin(ergaFrames.pages);
-  void keepOffline(location.href);
-  mountTree(config.tree.script, docId, config.tree.address, config.tree.query);
+  newDocPicker(document);
+  watchViewport();
+  window.addEventListener("resize", () => {
+    // (Until the agent's script has the layout, client/agent/layout.ts; a page without that script, for good.)
+    if (!window.ergaLayout) window.ergaLayoutEarly?.();
+  });
+  mountViewerBars();
+  mountSelect();
+  mountNav(config.iconBase);
+  mountLlm(docId);
+  mountBand();
+  mountFull();
+  mountZoom();
+  mountFind();
+  if (config.edit) mountEditBoot(config.edit.scripts, config.edit.built);
+  if (config.commenter) mountComment(`/d/${docId}`, config.commenter);
+  if (config.tree) {
+    rememberOrigin(ergaFrames.pages);
+    void keepOffline(location.href);
+    mountTree(config.tree.script, docId, config.tree.address, config.tree.query);
+  }
+  if (document.querySelector('meta[name="erga-ver"]')) viewerLive(`/d/${docId}`);
+  // If the page in the frame was up before this module loaded, ask it to send its band, canvas, seat, head and zoom state again.
+  ergaFrames.send({ type: "erga-sync" });
 }
-if (document.querySelector('meta[name="erga-ver"]')) viewerLive(`/d/${docId}`);
-// If the page in the frame was up before this module loaded, ask it to send its band, canvas, seat, head and zoom state again.
-ergaFrames.send({ type: "erga-sync" });
+
+if (typeof document != "undefined") mountViewer();

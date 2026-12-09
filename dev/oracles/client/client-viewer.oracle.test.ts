@@ -9,6 +9,7 @@ import { defineOracle, differs, pass } from "../index.ts";
 import { createViewerEnv, makeEvent } from "./viewer-dom-harness.ts";
 import "./viewer-full-find.ts";
 import "./viewer-live-edit.ts";
+import "./viewer-zoom-boot.ts";
 
 // ================================================================ 1. client/viewer/nav.ts
 
