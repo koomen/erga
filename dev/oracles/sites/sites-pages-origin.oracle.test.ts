@@ -10,6 +10,7 @@ import { defineOracle, differs, pass, violation } from "../index.ts";
 import "./pages-origin-frames.ts";
 import { makeHttpsApp, PAGES_DOMAIN } from "../https-app.ts";
 import { specPagesOrigin } from "../auth-model.ts";
+import { checkParentFetchBoundaries, checkWorkerEndpoints } from "./pages-origin-checks.ts";
 import { toyIsPagesSite, toyPagesHost, toyPagesOrigin, type ToyPagesPlatform } from "./toy.ts";
 
 const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
@@ -142,6 +143,7 @@ const ParentFetchPlanSchema = Schema.Struct({
     "notModified304",
     "missingPage404",
     "missingAsset404",
+    "boundaries",
   ]),
   shared: Schema.Boolean,
 });
@@ -165,6 +167,7 @@ interface ParentFetchObs {
   readonly forwardedChecked: string | null;
   readonly viewCalls: number;
   readonly fileRegexOk: boolean;
+  readonly boundaryError: string | null;
 }
 
 defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
@@ -199,6 +202,7 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
       con("html-etag-304", () => ({ scenario: "notModified304", shared: false })),
       con("missing-page-styled-404", () => ({ scenario: "missingPage404", shared: false })),
       con("missing-asset-404", () => ({ scenario: "missingAsset404", shared: false })),
+      con("comprehensive-parent-fetch-boundaries", () => ({ scenario: "boundaries", shared: false })),
     ],
   },
   model: () => null,
@@ -207,6 +211,30 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
       name: "real",
       kind: "real",
       async drive(p, observe) {
+        if (p.scenario === "boundaries") {
+          const boundaryError = await checkParentFetchBoundaries();
+          observe("pf", {
+            status: 200,
+            cacheControl: "private, no-cache",
+            csp: "sandbox",
+            frameCsp: "frame-ancestors https://app.example.com",
+            vary: "X-Erga-Parent-Fetch, Service-Worker",
+            ownAccount: "1",
+            contentDisposition: null,
+            redirectHeader: null,
+            hasSetCookie: false,
+            hasReader: false,
+            readerEditor: false,
+            hasMissingPostMessage: false,
+            forwardedNoCookie: true,
+            forwardedNoPfHeader: true,
+            forwardedChecked: null,
+            viewCalls: 0,
+            fileRegexOk: true,
+            boundaryError,
+          } satisfies ParentFetchObs);
+          return;
+        }
         let forwardedReq: Request | null = null;
         let viewCalls = 0;
         const docRow = { id: "abcd1234", owner: "ada", slug: "notes", title: "Notes", created: 1, expires: null };
@@ -300,12 +328,18 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
           forwardedChecked: forwardedReq ? (forwardedReq as Request).headers.get("x-erga-checked") : null,
           viewCalls,
           fileRegexOk: FILE.test("img/a.png") && !FILE.test("index.html") && !FILE.test("a.htm"),
+          boundaryError: null,
         } satisfies ParentFetchObs);
       },
     },
   ],
   check(p, trace) {
     const o = trace[0]!.value as ParentFetchObs;
+    if (o.boundaryError !== null)
+      return violation("parent-fetch-file-security", "boundaries", `parent-fetch boundary check failed: ${o.boundaryError}`, {
+        actual: o.boundaryError,
+        expected: null,
+      });
     if (!o.fileRegexOk) return violation("parent-fetch-file-security", "FILE", "FILE regex check failed", { actual: o, expected: true });
     if (o.hasSetCookie)
       return violation("parent-fetch-file-security", "set-cookie", "parent-fetch must never set cookies", { actual: o, expected: false });
@@ -380,6 +414,18 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
       });
     return pass;
   },
+  calibrations: [
+    {
+      name: "catches-parent-fetch-boundary-regression",
+      law: "parent-fetch-file-security",
+      history: "comprehensive-parent-fetch-boundaries",
+      target: "real",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "pf" ? { ...o, value: { ...(o.value as ParentFetchObs), boundaryError: "simulated-regression" } } : o
+        ),
+    },
+  ],
 });
 
 // ============================================================================
@@ -398,6 +444,7 @@ interface PagesProbeObs {
   readonly setsCookie: boolean;
   readonly leakedBody: boolean;
   readonly isJs: boolean;
+  readonly workerError: string | null;
 }
 
 const SECRET_BODY = "TOP-SECRET-DOCUMENT-CONTENT";
@@ -483,6 +530,7 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
       setsCookie: d.setsCookie,
       leakedBody: d.exposesDocumentBytes,
       isJs: d.kind === "sw",
+      workerError: null,
     };
   },
   targets: [
@@ -513,11 +561,13 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
         const res = await h.callApp(new Request(url, { method: plan.method, headers }));
         const body = await res.text();
         const ct = res.headers.get("content-type") ?? "";
+        const workerError = plan.kind === "erga-sw" ? await checkWorkerEndpoints() : null;
         observe("result", {
           status: res.status,
           setsCookie: res.headers.getSetCookie().length > 0,
           leakedBody: body.includes(SECRET_BODY),
           isJs: /javascript/.test(ct),
+          workerError,
         } satisfies PagesProbeObs);
       },
     },
@@ -540,6 +590,7 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
           setsCookie: d.setsCookie,
           leakedBody: d.exposesDocumentBytes,
           isJs: d.kind === "sw",
+          workerError: null,
         } satisfies PagesProbeObs);
       },
     },
