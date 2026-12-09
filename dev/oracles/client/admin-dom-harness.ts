@@ -39,22 +39,35 @@ export function makeStubGlobals(keys: readonly string[]) {
 export function makeClock() {
   const origSetTimeout = globalThis.setTimeout;
   const origClearTimeout = globalThis.clearTimeout;
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
   const origDateNow = Date.now;
   let now = BASE_NOW;
   let seq = 0;
-  const tasks = new Map<number, { due: number; fn: () => void }>();
+  const tasks = new Map<number, { due: number; interval: number | null; fn: () => void }>();
 
   const fakeSetTimeout = ((fn: () => void, ms = 0) => {
     const id = ++seq;
-    tasks.set(id, { due: now + Math.max(0, Number(ms) || 0), fn });
+    tasks.set(id, { due: now + Math.max(0, Number(ms) || 0), interval: null, fn });
     return id as unknown as ReturnType<typeof setTimeout>;
   }) as typeof setTimeout;
   const fakeClearTimeout = ((id: ReturnType<typeof setTimeout>) => {
     tasks.delete(id as unknown as number);
   }) as typeof clearTimeout;
+  const fakeSetInterval = ((fn: () => void, ms = 1) => {
+    const period = Math.max(1, Number(ms) || 1);
+    const id = ++seq;
+    tasks.set(id, { due: now + period, interval: period, fn });
+    return id as unknown as ReturnType<typeof setInterval>;
+  }) as typeof setInterval;
+  const fakeClearInterval = ((id: ReturnType<typeof setInterval>) => {
+    tasks.delete(id as unknown as number);
+  }) as typeof clearInterval;
 
   globalThis.setTimeout = fakeSetTimeout;
   globalThis.clearTimeout = fakeClearTimeout;
+  globalThis.setInterval = fakeSetInterval;
+  globalThis.clearInterval = fakeClearInterval;
   Date.now = () => now;
 
   return {
@@ -73,8 +86,9 @@ export function makeClock() {
         }
         if (nextId == null) break;
         const t = tasks.get(nextId)!;
-        tasks.delete(nextId);
-        now = t.due;
+        if (t.interval != null) t.due += t.interval;
+        else tasks.delete(nextId);
+        now = t.due - (t.interval ?? 0);
         t.fn();
         await flush(12);
       }
@@ -83,6 +97,8 @@ export function makeClock() {
     restore() {
       globalThis.setTimeout = origSetTimeout;
       globalThis.clearTimeout = origClearTimeout;
+      globalThis.setInterval = origSetInterval;
+      globalThis.clearInterval = origClearInterval;
       Date.now = origDateNow;
     },
   };
@@ -109,6 +125,7 @@ export interface FakeEvent {
   screenY?: number;
   detail?: number;
   defaultPrevented: boolean;
+  stopped?: boolean;
   immediateStopped: boolean;
   preventDefault(): void;
   stopPropagation(): void;
@@ -124,8 +141,11 @@ export function makeEvent(type: string, init: Partial<FakeEvent> = {}): FakeEven
     preventDefault() {
       ev.defaultPrevented = true;
     },
-    stopPropagation() {},
+    stopPropagation() {
+      ev.stopped = true;
+    },
     stopImmediatePropagation() {
+      ev.stopped = true;
       ev.immediateStopped = true;
     },
     composedPath: () => [],
@@ -238,8 +258,10 @@ export function parseHtml(html: string, opts?: { onShowModal?: (d: El) => void; 
         else if (k == "disabled") node.disabled = true;
         else if (k == "checked") node.checked = true;
         else if (k == "required") node.required = true;
-        else if (k == "value") node.value = v;
-        else if (k == "title") node.title = v;
+        else if (k == "value") {
+          node.value = v;
+          node.setAttribute(k, v);
+        } else if (k == "title") node.title = v;
         else if (k == "placeholder") node.placeholder = v;
         else if (k == "action") node.action = v;
         else if (k == "href") {
@@ -293,6 +315,12 @@ export class El {
   listeners = new Map<string, Listener[]>();
   focused = false;
   modalOpen = false;
+  style: Record<string, unknown> & { setProperty: (k: string, v: string) => void } = {
+    setProperty(k: string, v: string) {
+      (this as Record<string, unknown>)[k] = v;
+    },
+  };
+  rect = { top: 0, left: 0, right: 120, bottom: 40, width: 120, height: 40 };
   private _innerHTML = "";
   private _onShowModal?: (d: El) => void;
   private _templates?: Map<string, () => El>;
@@ -415,8 +443,16 @@ export class El {
   scrollIntoView() {
     this.scrolledIntoView++;
   }
+  getBoundingClientRect() {
+    return this.rect;
+  }
+
+  get options(): El[] {
+    return this.descendants().filter((d) => d.tag == "option");
+  }
 
   get content(): { firstElementChild: El | null } {
+    if (this.tag == "meta") return (this.getAttribute("content") ?? "") as unknown as { firstElementChild: El | null };
     const fn = this._templates?.get(this._innerHTML.trim());
     return { firstElementChild: fn ? fn() : null };
   }
@@ -643,6 +679,17 @@ export class El {
   focus() {
     this.focused = true;
   }
+  select() {}
+  setSelectionRange(_start: number, _end: number) {}
+  click() {
+    if (this.disabled) return;
+    const ev = makeEvent("click", { target: this });
+    let cur: El | null = this;
+    while (cur && !ev.stopped) {
+      cur.dispatchEvent(ev);
+      cur = cur.parentElement;
+    }
+  }
   blur() {
     this.focused = false;
   }
@@ -751,8 +798,11 @@ export function mountEnv(opts: EnvOptions = {}) {
             },
           },
     performance: { now: () => perfNow },
+    innerWidth: 1024,
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
+    setInterval: globalThis.setInterval,
+    clearInterval: globalThis.clearInterval,
     MouseEvent: class FakeMouseEvent {
       type: string;
       defaultPrevented = false;
@@ -815,7 +865,13 @@ export function mountEnv(opts: EnvOptions = {}) {
   stubs.set("window", win);
   stubs.set("document", doc);
   stubs.set("CSS", { escape: (s: string) => s });
-  stubs.set("location", { protocol: "https:", host: "example.com", search: "", reload: () => reloadCalls.push("location") });
+  stubs.set("location", {
+    protocol: "https:",
+    host: "example.com",
+    origin: "https://example.com",
+    search: "",
+    reload: () => reloadCalls.push("location"),
+  });
   stubs.set("navigator", { onLine: true, clipboard: opts.clipboard ?? { writeText: async () => {} } });
   stubs.set("requestAnimationFrame", (fn: () => void) => {
     rafQueue.push(fn);
