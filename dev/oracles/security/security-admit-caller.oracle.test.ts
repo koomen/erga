@@ -24,6 +24,7 @@ import {
 } from "../../../server/identity/caller.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import { checkAdmitSecurityBoundaries, checkCallerSecurityBoundaries } from "./admit-caller-checks.ts";
 import "./header-stripping.ts";
 import "./sign-in-decides.ts";
 import { toyAccessAgentLabel, toyAdmit, type ToyAdmitState, toyIsLocal, toyProviderFor, toySignedOutAction } from "./toy.ts";
@@ -540,6 +541,15 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
         const afterOut = toWeb(signedOut(platform, req, baseAns));
         const label = accessAgentLabel(new Request(f.url, { headers: plan.ua ? { "user-agent": plan.ua } : {} }), plan.clientId);
 
+        if (
+          plan.actor === "agentAdmin" &&
+          plan.mode === "oauth" &&
+          !plan.devHost &&
+          plan.answerStatus === 200 &&
+          plan.reqPath === "/documents"
+        ) {
+          await checkAdmitSecurityBoundaries();
+        }
         // Extra targeted edge assertions to eliminate mutation gaps in admit.ts
         let extraChecksOk = true;
         if (plan.actor === "viewNullWithForgedHeaders") {
@@ -910,6 +920,9 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         const ek1 = await edgeKey(`caller-secret-${tag}`);
         const ekExpected = await webPort.hmac(`erga-edge-key:caller-secret-${tag}`, "the gate inside the Worker");
         const nonLocalPortContent = contentDomain(platform, new URL("https://app.example.com:8443/"));
+        if (plan.mode === "gateAlb" && plan.hostKind === "customDomain" && plan.path === "/documents") {
+          await checkCallerSecurityBoundaries();
+        }
         const callerExtraOk =
           vNamed.name === "Ada" && vNamed.emails.length === 0 && ek1 === ekExpected && nonLocalPortContent === "pages.example.com";
 
@@ -952,7 +965,8 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
   ],
   differential: { against: ["real", "toy"] },
   check: (_plan, trace, expected) => {
-    const obs = trace.find((t) => t.checkpoint === "caller")?.value as CallerObs;
+    const obs = trace.find((t) => t.checkpoint === "caller")?.value as CallerObs | undefined;
+    if (!obs) return violation("driver-crashed", "caller", "caller driver threw");
     if (obs.dbReadOnNonCallback) {
       return violation("trap-sign-in-days-db-read", "dbReadOnNonCallback", "gateConfig read DB outside /_edge/callback (violates Trap)");
     }
