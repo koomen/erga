@@ -16,6 +16,7 @@ import type { BlobStore } from "../../../document/store/blobs.ts";
 import { MemoryBlobs } from "../../../tests/helpers/memory-store.ts";
 import { type EdgeCache, keepFor, type Kv, kvCache } from "../../../worker/kv-cache.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { checkBlobsServingBoundaries, checkWorkerBlobsAndKvBoundaries } from "./blobs-edge-checks.ts";
 import { toyServeBlob } from "./toy.ts";
 
 // Loaded dynamically so `tsconfig.json` (Bun) does not pull Cloudflare Workers globals from `worker/env.ts`;
@@ -262,6 +263,7 @@ defineOracle<BlobsHistory, BlobsHistory, BlobsExpected>({
           if (!res?.headers.get("Server-Timing")?.includes("blob from the edge's cache")) {
             throw new Error("serveBlob missing cached Server-Timing label");
           }
+          await checkBlobsServingBoundaries();
         }
       },
     },
@@ -602,6 +604,7 @@ defineOracle<CacheCase, CacheCase, { ttl: number | null; cached: boolean; blobSe
             delete: async () => {},
           });
           if ((await badMetaCache.match("https://erga.example/x")) !== undefined) throw new Error("kvCache must miss on null metadata");
+          await checkWorkerBlobsAndKvBoundaries({ blobsOf, passes });
         }
 
         observe("result", { ttl, cached, blobSecondCached: !!second.cached, r2Gets: r2GetsAfterSecond });
