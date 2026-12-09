@@ -13,6 +13,8 @@ import { VIA } from "../../../shared/attribution.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
 
+const REAL_DATE_NOW = Date.now.bind(Date);
+
 export function check(failures: string[], cond: boolean, msg: string): void {
   if (!cond) failures.push(msg);
 }
@@ -28,7 +30,6 @@ async function throwsOf(fn: () => Promise<unknown>, ctor: new (...args: never[])
 
 /** Exercises Grants (make/check/maxDays/good/live/revoke/list/setScope/forAccessClient/handoffs) and Admit + Users invariants. */
 export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" | "admin", failures: string[]): Promise<void> {
-  const realNow = Date.now;
   let now = PLAN_NOW_MS;
   Date.now = () => now;
   try {
@@ -572,13 +573,12 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
       "users cache/actsAsAdmin/add/rememberRow/signedIn checks failed"
     );
   } finally {
-    Date.now = realNow;
+    Date.now = REAL_DATE_NOW;
   }
 }
 
 /** Exercises Participants.evict + closed presence & PersonAgents bridge/panel/tombstone/in-flight eviction boundaries. */
 export async function checkSocketEvictionBoundaries(failures: string[]): Promise<void> {
-  const realNow = Date.now;
   let now = PLAN_NOW_MS;
   Date.now = () => now;
   try {
@@ -994,6 +994,6 @@ export async function checkSocketEvictionBoundaries(failures: string[]): Promise
       "PersonAgents unwired grant/access checks failed"
     );
   } finally {
-    Date.now = realNow;
+    Date.now = REAL_DATE_NOW;
   }
 }

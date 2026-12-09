@@ -25,6 +25,7 @@ import { type Platform, whoOf } from "../../../server/platform.ts";
 import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { BASE_NOW_MS } from "../gate/harness.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { checkAgentTokenAndDocScopeBoundaries } from "./agent-token-scope-checks.ts";
 import "./grants-revocation.ts";
 
 const BASE_NOW_S = Math.floor(BASE_NOW_MS / 1000);
@@ -830,6 +831,17 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const c2 = await grants.claimHandoff("ch-1", "http://127.0.0.1:4000/cb", "st-1", plan.handoffSecond, now + 100);
         const handoffSingleUse = c1.claimed === true && c2.claimed === false && c2.outcome === plan.handoffFirst;
 
+        const failures: string[] = [];
+        if (
+          plan.viaLabel === "claude" &&
+          plan.handoffFirst === "approved" &&
+          plan.signedOutDest === "document" &&
+          plan.signedOutStatus === 401
+        ) {
+          await checkAgentTokenAndDocScopeBoundaries(failures);
+        }
+        observe("failures", failures);
+
         observe("checks", {
           agentMakeRefused,
           agentSetScopeRefused,
@@ -847,8 +859,13 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
     },
   ],
   check: (_plan, trace, expected) => {
+    const failures = trace.find((o) => o.checkpoint === "failures")?.value;
     const actual = trace.find((o) => o.checkpoint === "checks")?.value;
-    return differs("SECURITY.RULE1_GRANTS_AND_ISOLATION", "checks", actual, expected) ?? pass;
+    return (
+      differs("SECURITY.RULE1_GRANTS_AND_ISOLATION", "failures", failures, []) ??
+      differs("SECURITY.RULE1_GRANTS_AND_ISOLATION", "checks", actual, expected) ??
+      pass
+    );
   },
   calibrations: [
     {
@@ -868,6 +885,12 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         trace.map((o) =>
           o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), doubleExchangeRevokesGrant: false } } : o
         ),
+    },
+    {
+      name: "catches-operation-or-tools-boundary-regression",
+      law: "SECURITY.RULE1_GRANTS_AND_ISOLATION",
+      history: "rule1-doc-token-revocation-and-page-401-redirect",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "failures" ? { ...o, value: ["planted boundary failure"] } : o)),
     },
   ],
 });

@@ -262,7 +262,7 @@ export async function callDocument(caller: Caller, doc: Route, path: string, ini
   const url = new URL(path, origin);
   const person = { login: caller.who.login, name: caller.name ?? caller.who.login };
   caller.ranIn?.(doc);
-  const request = forwardedAs(new Request(url, init), url, path, person, caller.who, undefined, caller.token?.id ?? null);
+  const request = forwardedAs(new Request(url, init), url, url.pathname, person, caller.who, undefined, caller.token?.id ?? null);
   if (caller.turn) request.headers.set(DOC_HEADERS.turn, caller.turn);
   return platform.docs.fetch(doc, request);
 }
