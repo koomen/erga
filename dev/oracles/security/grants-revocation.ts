@@ -21,6 +21,7 @@ import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, callerHeader, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../plan/phases.ts";
 import { type SpecGrantActorOutcome, specGrantHistoryLine, specGrantLabel, specGrantLifecycle } from "../plan/spec-model.ts";
+import { check, checkGrantsAdmitAndUsers, checkSocketEvictionBoundaries } from "./grants-revocation-checks.ts";
 
 interface FakeSocket extends TabSocket {
   closed: boolean;
@@ -290,8 +291,26 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         const workerOk = workerRefreshRes.status === 200;
         const cfOk = cfRefreshRes.status === 200;
         const grantRefreshWorks = workerOk && cfOk;
-        // Also verify Worker and CloudFront agreed!
+        // Also verify Worker and CloudFront agreed, plus scope/admit/users/socket eviction invariants!
+        const failures: string[] = [];
+        if (plan.action === "active") {
+          const g1Sess = await h.platform.sessionOf(
+            new Request(`https://${APP_HOST}/mcp`, {
+              method: "POST",
+              headers: callerHeader({ kind: "agent", p: bob.provider, sub: bob.sub, g: g1.id }),
+            })
+          );
+          check(
+            failures,
+            (plan.scope === "admin" ? g1Sess?.admin === true : g1Sess?.admin === undefined) &&
+              (plan.scope === "document" ? g1Sess?.onlyDoc === "docgr001" : g1Sess?.onlyDoc === undefined),
+            `scope ${plan.scope} session mismatch`
+          );
+        }
+        await checkGrantsAdmitAndUsers(plan.scope, failures);
+        await checkSocketEvictionBoundaries(failures);
         observe("refreshParity", workerOk === cfOk);
+        observe("failures", failures);
 
         observe("outcome", {
           browserSessionWorks,
@@ -309,6 +328,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
       kind: "toy",
       drive(plan, observe) {
         observe("refreshParity", true);
+        observe("failures", []);
         observe("outcome", specGrantLifecycle(plan.action));
       },
     },
@@ -319,6 +339,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
   },
   check: (_plan, trace, expected) =>
     differs("SECURITY.GRANTS.REVOKE", "refreshParity", trace.find((o) => o.checkpoint === "refreshParity")?.value, true) ??
+    differs("SECURITY.GRANTS.REVOKE", "failures", trace.find((o) => o.checkpoint === "failures")?.value, []) ??
     differs("SECURITY.GRANTS.REVOKE", "outcome", trace.find((o) => o.checkpoint === "outcome")?.value, expected) ??
     pass,
   calibrations: [
@@ -348,6 +369,13 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         trace.map((o) =>
           o.checkpoint === "outcome" ? { ...o, value: { ...(o.value as SpecGrantActorOutcome), otherGrantHttpWorks: false } } : o
         ),
+    },
+    {
+      name: "catches-code-replay-or-socket-eviction-regression",
+      law: "SECURITY.GRANTS.REVOKE",
+      history: "active-grant-all-open",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "failures" ? { ...o, value: ["grants code-exchange replay revocation failed"] } : o)),
     },
   ],
 });
