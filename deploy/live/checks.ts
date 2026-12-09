@@ -27,7 +27,19 @@ import { type AttachWarmup, startAttachWarmup } from "./attach.ts";
 import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
 import { checkAwsAlbCrossSiteBrowser, checkAwsPrivateAgent, isAlbAwsEntry, runAwsGateProbes } from "./aws.ts";
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
-import { frameCssResult, issuerLanding, liveConcurrency, maskCallbackUrl, removeToken, runPool } from "./helpers.ts";
+import {
+  formatPageTrace,
+  frameCssResult,
+  issuerLanding,
+  liveConcurrency,
+  maskCallbackUrl,
+  maskLiveUrl,
+  removeToken,
+  runPool,
+  traceOf,
+  watchCallback,
+  watchPage,
+} from "./helpers.ts";
 import { checkServiceAgent } from "./service-agent.ts";
 import { type Live, loadLive, PEOPLE, type Person, refusal } from "./setup.ts";
 import { machineActive, takeSlot, waitUntilClear } from "../../dev/turn.ts";
@@ -84,26 +96,33 @@ interface Run {
 }
 
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).split("\n")[0].slice(0, 300);
-const maskUrl = (u: string) => u.replace(/([?&](?:erga-pass|t|code|state)=)[^&#]*/gi, "$1<masked>");
 
-/** Summarises every frame's masked URL, body text, and `#frame` opacity for failure diagnostics. */
+/** Summarises every frame's masked URL, body text, DOM state, and recorded network/navigation trace for failure diagnostics. */
 async function describeFrames(page: Page): Promise<string> {
-  const opacity = await page.evaluate(() => document.getElementById("frame")?.style.opacity ?? null).catch(() => null);
+  const dom = await page
+    .evaluate(() => ({
+      readyState: document.readyState,
+      htmlLen: document.documentElement?.outerHTML.length ?? 0,
+      hasFrame: !!document.getElementById("frame"),
+      opacity: document.getElementById("frame")?.style.opacity ?? null,
+    }))
+    .catch(() => null);
   const parts = await Promise.all(
     page.frames().map(async (f) => {
-      const text = (await f.innerText("body").catch(() => "<unreadable>")).replace(/\s+/g, " ").trim().slice(0, 140);
-      return `${maskUrl(f.url())} [${JSON.stringify(text)}]`;
+      const text = (await f.innerText("body", { timeout: 2000 }).catch(() => "<unreadable>")).replace(/\s+/g, " ").trim().slice(0, 140);
+      return `${maskLiveUrl(f.url())} [${JSON.stringify(text)}]`;
     })
   );
-  return `${parts.join(" | ")}${opacity != null && opacity != "" ? ` (frame opacity=${opacity})` : ""}`;
+  return `${parts.join(" | ")}${formatPageTrace(traceOf(page), dom)}`;
 }
 
-/** `page.goto` that appends what the page and its frames showed if navigation times out or fails. */
+/** `page.goto` that watches network/navigation state and reports target URL, frames, and trace on timeout or failure. */
 async function gotoPage(page: Page, url: string): Promise<void> {
+  watchPage(page);
   try {
     await page.goto(url, { waitUntil: "domcontentloaded" });
   } catch (e) {
-    throw new Error(`${short(e)} — frames: ${await describeFrames(page)}`);
+    throw new Error(`goto ${maskLiveUrl(url)}: ${short(e)} — frames: ${await describeFrames(page)}`);
   }
 }
 async function until<T>(ready: () => T | Promise<T>, ms = WAIT): Promise<T | null> {
@@ -158,36 +177,15 @@ async function finishUsername(run: Run, page: Page, who: Person, next: string, a
 /** Signs `who` in from a new page of `context`, at `next`: whether the issuer showed its form. Throws when it doesn't end at `next`. */
 async function signIn(run: Run, context: BrowserContext, who: Person, next = "/documents"): Promise<{ page: Page; form: boolean }> {
   const page = await context.newPage();
-  let callbackAnswer: { status: number; body: string } | null = null;
-  page.on("response", (res) => {
-    try {
-      const u = new URL(res.url());
-      if (u.origin == run.origin && (u.pathname == "/_edge/callback" || u.pathname == "/oauth2/idpresponse")) {
-        const status = res.status();
-        callbackAnswer = { status, body: "" };
-        void res
-          .text()
-          .then((t) => {
-            callbackAnswer = { status, body: t.replace(/\s+/g, " ").trim().slice(0, 200) };
-          })
-          .catch(() => {});
-      }
-    } catch {
-      /* ignore non-URL responses */
-    }
-  });
-  const failed = () => (callbackAnswer?.status ?? 0) >= 400;
+  watchPage(page);
+  const cb = watchCallback(page, run.origin);
   const start = run.l.mode == "open" ? `/auth/oidc?next=${encodeURIComponent(next)}` : next;
   await page.goto(run.origin + start, { waitUntil: "domcontentloaded" });
   const form = await atIssuer(run, page, who, next);
   // A new member's first sign-in, where the setting usernames is choose: they choose their name, as a person does.
-  await finishUsername(run, page, who, next, failed);
-  if (failed() || !(await backAt(run, page, next, failed))) {
-    const body = (await page.innerText("body").catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200);
-    const cb = callbackAnswer as { status: number; body: string } | null;
-    const text = cb?.body || body;
-    const detail = cb ? ` (callback ${cb.status}${text ? `: ${text}` : ""})` : text ? ` (${text})` : "";
-    throw new Error(`${who}'s sign-in ended at ${maskCallbackUrl(page.url())}${detail}`);
+  await finishUsername(run, page, who, next, cb.failed);
+  if (cb.failed() || !(await backAt(run, page, next, cb.failed))) {
+    throw new Error(`${who}'s sign-in ended at ${maskCallbackUrl(page.url())}${await cb.detail()}`);
   }
   return { page, form };
 }
@@ -331,15 +329,17 @@ async function inBrowser(
           const context = await fresh();
           try {
             const page = await context.newPage();
+            const cb = watchCallback(page, run.origin);
             await gotoPage(page, run.origin + d.address);
             if (run.l.mode == "open") {
               const said = await page.innerText("body");
               if (!/Sign in to open this document/.test(said)) return fail(`the page says: ${said.replace(/\s+/g, " ").slice(0, 160)}`);
               await page.click("a.provider.oidc", { noWaitAfter: true });
             }
-            if (!(await atIssuer(run, page, person))) return fail(`no issuer's form at ${page.url()}`);
-            await finishUsername(run, page, person, d.address);
-            if (!(await backAt(run, page, d.address))) return fail(`the sign-in ended at ${page.url()}`);
+            if (!(await atIssuer(run, page, person))) return fail(`no issuer's form at ${maskCallbackUrl(page.url())}`);
+            await finishUsername(run, page, person, d.address, cb.failed);
+            if (cb.failed() || !(await backAt(run, page, d.address, cb.failed)))
+              return fail(`the sign-in ended at ${maskCallbackUrl(page.url())}${await cb.detail()}`);
             return await frameOpens(page, d.marker);
           } finally {
             await context.close();
@@ -361,7 +361,7 @@ async function inBrowser(
           if (/\/t\/|erga-pass/.test(href)) return fail(`the link's address carries a pass: ${href}`);
           const frameCookies = await ownerCtx.cookies(frameOrigin);
           const frameSrc = (await page.getAttribute("#frame", "src")) ?? "";
-          if (/erga-pass/.test(frameSrc)) return fail(`#frame src carries a pass: ${maskUrl(frameSrc)}`);
+          if (/erga-pass/.test(frameSrc)) return fail(`#frame src carries a pass: ${maskLiveUrl(frameSrc)}`);
           const docCookie = await frame.evaluate(() => document.cookie).catch(() => "");
           if (frameCookies.length || docCookie)
             return fail(`parent-fetch frame holds cookies: ${frameCookies.map((c) => c.name).join(",") || docCookie}`);

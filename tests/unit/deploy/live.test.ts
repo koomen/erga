@@ -28,7 +28,19 @@ import {
   privateListenerProbeScript,
 } from "../../../deploy/live/aws.ts";
 import { BROWSER_PERSON, BROWSERS, CHECKS, liveChecks } from "../../../deploy/live/checks.ts";
-import { frameCssResult, issuerLanding, liveConcurrency, maskCallbackUrl, removeToken, runPool } from "../../../deploy/live/helpers.ts";
+import {
+  formatPageTrace,
+  frameCssResult,
+  issuerLanding,
+  liveConcurrency,
+  maskCallbackUrl,
+  maskLiveUrl,
+  removeToken,
+  runPool,
+  traceOf,
+  watchCallback,
+  watchPage,
+} from "../../../deploy/live/helpers.ts";
 import { checkServiceAgent, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
 import issuerWorker from "../../../deploy/verify/idp.ts";
@@ -703,4 +715,79 @@ test("live check pool bounds concurrency and removeToken removes by value safely
   expect(issuerLanding("https://app.example.com/oauth2/idpresponse?code=1", { ...o, doneAt: "/" })).toBeNull();
   expect(issuerLanding("https://app.example.com/_edge/callback?code=1", { ...o, doneAt: "/" })).toBeNull();
   expect(issuerLanding("https://app.example.com/documents", { origin: o.origin, issuer: o.issuer })).toBeNull();
+});
+
+test("live page trace records main-doc status, pending nav, request failures, page errors, and masks secrets", async () => {
+  expect(maskLiveUrl("https://app.example.com/cb?code=abc&state=xyz&erga-pass=p1&t=tok&ok=1")).toBe(
+    "https://app.example.com/cb?code=<masked>&state=<masked>&erga-pass=<masked>&t=<masked>&ok=1"
+  );
+  expect(formatPageTrace(null, null)).toBe("");
+  expect(
+    formatPageTrace(
+      {
+        pendingDoc: { url: "https://pages.example.com/bob/doc/other.html", at: 1_000 },
+        lastDoc: { url: "https://app.example.com/cy/doc", status: 200, cl: "141565" },
+        reqFailed: [{ type: "document", url: "https://app.example.com/cy/doc", err: "The network connection was lost." }],
+        pageErrors: ["ReferenceError: boom"],
+      },
+      { readyState: "complete", htmlLen: 38210, hasFrame: false, opacity: "0" },
+      16_000
+    )
+  ).toBe(
+    " (dom=complete/38210B/iframe=0, opacity=0, doc=200(141565B), pending=https://pages.example.com/bob/doc/other.html(15000ms), reqfail=[document https://app.example.com/cy/doc:The network connection was lost.], pageerr=[ReferenceError: boom])"
+  );
+
+  // Exercise watchPage and watchCallback with a minimal EventEmitter-like Page stub.
+  const listeners = new Map<string, ((...args: unknown[]) => void)[]>();
+  const main = { id: "main" };
+  const stub = {
+    mainFrame: () => main,
+    on: (ev: string, fn: (...args: unknown[]) => void) => {
+      listeners.set(ev, [...(listeners.get(ev) ?? []), fn]);
+    },
+    innerText: async () => "fallback body",
+  };
+  const emit = (ev: string, arg: unknown) => {
+    for (const fn of listeners.get(ev) ?? []) fn(arg);
+  };
+  const page = stub as unknown as Parameters<typeof watchPage>[0];
+  const trace = watchPage(page);
+  expect(watchPage(page)).toBe(trace);
+  expect(traceOf(page)).toBe(trace);
+  const cb = watchCallback(page, "https://app.example.com");
+  expect(cb.failed()).toBe(false);
+
+  const navReq = {
+    isNavigationRequest: () => true,
+    frame: () => main,
+    url: () => "https://app.example.com/cy/doc?t=secret",
+    resourceType: () => "document",
+    failure: () => ({ errorText: "net::ERR_ABORTED" }),
+  };
+  emit("request", navReq);
+  expect(trace.pendingDoc?.url).toBe("https://app.example.com/cy/doc?t=<masked>");
+  emit("response", {
+    request: () => navReq,
+    url: () => "https://app.example.com/cy/doc",
+    status: () => 200,
+    headers: () => ({ "content-length": "1234" }),
+  });
+  expect(trace.pendingDoc).toBeNull();
+  expect(trace.lastDoc).toEqual({ url: "https://app.example.com/cy/doc", status: 200, cl: "1234" });
+
+  emit("requestfailed", navReq);
+  emit("pageerror", new Error("bad\nsecond line"));
+  expect(trace.reqFailed).toEqual([{ type: "document", url: "https://app.example.com/cy/doc?t=<masked>", err: "net::ERR_ABORTED" }]);
+  expect(trace.pageErrors).toEqual(["bad"]);
+
+  emit("response", {
+    request: () => navReq,
+    url: () => "https://app.example.com/oauth2/idpresponse?code=secret",
+    status: () => 500,
+    headers: () => ({}),
+    text: async () => "ALB 500 error",
+  });
+  expect(cb.failed()).toBe(true);
+  await Promise.resolve();
+  expect(await cb.detail()).toBe(" (callback 500: ALB 500 error)");
 });

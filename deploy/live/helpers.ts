@@ -1,6 +1,114 @@
-// Pure decision, URL-masking, and bounded-concurrency helpers for `bun erga live` (deploy/live/checks.ts).
+// Pure decision, URL-masking, failure-trace, and bounded-concurrency helpers for `bun erga live` (deploy/live/checks.ts).
+
+import type { Page } from "playwright-core";
 
 const AUTH_TRANSIT = /^\/(?:auth\/(?:oidc|sign-in|logout|callback)|_edge\/|oauth2\/)/;
+
+/** Masks sensitive query parameters (`erga-pass`, `t`, `code`, `state`) in URLs before printing diagnostics. */
+export const maskLiveUrl = (u: string): string => u.replace(/([?&](?:erga-pass|t|code|state)=)[^&#]*/gi, "$1<masked>");
+
+/** Lightweight per-page navigation/network trace recorded on live-check pages for first-round failure diagnostics. */
+export interface PageTrace {
+  pendingDoc: { url: string; at: number } | null;
+  lastDoc: { url: string; status: number; cl: string } | null;
+  reqFailed: { type: string; url: string; err: string }[];
+  pageErrors: string[];
+}
+
+export interface PageDomState {
+  readyState: string;
+  htmlLen: number;
+  hasFrame: boolean;
+  opacity: string | null;
+}
+
+const traces = new WeakMap<Page, PageTrace>();
+
+/** Attaches idempotent main-document, request-failure, and pageerror listeners to `page` for failure diagnostics. */
+export function watchPage(page: Page): PageTrace {
+  const existing = traces.get(page);
+  if (existing) return existing;
+  const trace: PageTrace = { pendingDoc: null, lastDoc: null, reqFailed: [], pageErrors: [] };
+  traces.set(page, trace);
+  page.on("request", (req) => {
+    if (req.isNavigationRequest() && req.frame() == page.mainFrame()) {
+      trace.pendingDoc = { url: maskLiveUrl(req.url()), at: Date.now() };
+    }
+  });
+  page.on("response", (res) => {
+    const req = res.request();
+    if (req.isNavigationRequest() && req.frame() == page.mainFrame()) {
+      trace.pendingDoc = null;
+      trace.lastDoc = { url: maskLiveUrl(res.url()), status: res.status(), cl: res.headers()["content-length"] ?? "" };
+    }
+  });
+  page.on("requestfailed", (req) => {
+    const url = maskLiveUrl(req.url());
+    if (req.isNavigationRequest() && req.frame() == page.mainFrame()) trace.pendingDoc = null;
+    if (trace.reqFailed.length < 4) {
+      trace.reqFailed.push({ type: req.resourceType(), url, err: (req.failure()?.errorText ?? "failed").slice(0, 80) });
+    }
+  });
+  page.on("pageerror", (e) => {
+    if (trace.pageErrors.length < 2) trace.pageErrors.push(e.message.split("\n")[0].slice(0, 120));
+  });
+  return trace;
+}
+
+/** Returns the recorded trace for `page`, if `watchPage(page)` was attached. */
+export const traceOf = (page: Page): PageTrace | null => traces.get(page) ?? null;
+
+/** Formats main-document DOM and network trace into a compact single-line diagnostic suffix. */
+export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | null, now = Date.now()): string {
+  const bits: string[] = [];
+  if (dom) {
+    bits.push(`dom=${dom.readyState}/${dom.htmlLen}B/iframe=${dom.hasFrame ? 1 : 0}`);
+    if (dom.opacity != null && dom.opacity != "") bits.push(`opacity=${dom.opacity}`);
+  }
+  if (trace?.lastDoc) {
+    bits.push(`doc=${trace.lastDoc.status}${trace.lastDoc.cl ? `(${trace.lastDoc.cl}B)` : ""}`);
+  }
+  if (trace?.pendingDoc) {
+    bits.push(`pending=${trace.pendingDoc.url}(${Math.max(0, now - trace.pendingDoc.at)}ms)`);
+  }
+  if (trace?.reqFailed.length) {
+    bits.push(`reqfail=[${trace.reqFailed.map((f) => `${f.type} ${f.url}:${f.err}`).join("; ")}]`);
+  }
+  if (trace?.pageErrors.length) {
+    bits.push(`pageerr=[${trace.pageErrors.join("; ")}]`);
+  }
+  return bits.length ? ` (${bits.join(", ")})` : "";
+}
+
+/** Tracks OAuth/ALB callback responses on `page` so sign-in and cold-link bail out immediately on 4xx/5xx. */
+export function watchCallback(page: Page, origin: string) {
+  let answer: { status: number; body: string } | null = null;
+  page.on("response", (res) => {
+    try {
+      const u = new URL(res.url());
+      if (u.origin == origin && (u.pathname == "/_edge/callback" || u.pathname == "/oauth2/idpresponse")) {
+        const status = res.status();
+        answer = { status, body: "" };
+        void res
+          .text()
+          .then((t) => {
+            answer = { status, body: t.replace(/\s+/g, " ").trim().slice(0, 200) };
+          })
+          .catch(() => {});
+      }
+    } catch {
+      /* ignore non-URL responses */
+    }
+  });
+  return {
+    failed: () => (answer?.status ?? 0) >= 400,
+    detail: async () => {
+      const body = (await page.innerText("body", { timeout: 2000 }).catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200);
+      const text = answer?.body || body;
+      return answer ? ` (callback ${answer.status}${text ? `: ${text}` : ""})` : text ? ` (${text})` : "";
+    },
+  };
+}
 
 /** Whether a browser navigating to sign in reached `issuer`, already landed at `doneAt`, or is still in transit. */
 export function issuerLanding(rawUrl: string, o: { origin: string; issuer: string; doneAt?: string }): "issuer" | "done" | null {
