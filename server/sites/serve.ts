@@ -167,6 +167,8 @@ async function rootPage(request: Request, platform: Platform): Promise<Response 
   if (!served) return null;
   const { page, bars, from } = served;
   const controls = bars ? controlsOf(request, platform, page, url, null) : Promise.resolve("");
+  // Attach a rejection handler up front: controlsOf may reject before ReadableStream.start awaits it (after pageToken), or on HEAD.
+  controls.catch(() => {});
   const headers = {
     "Content-Type": "text/html; charset=utf-8",
     // Different for each person (the controls): never kept for someone else; checked each time.
@@ -177,10 +179,7 @@ async function rootPage(request: Request, platform: Platform): Promise<Response 
     "Server-Timing": `site;desc="${from}"`,
     [OWN_ACCOUNT]: "1",
   };
-  if (request.method == "HEAD") {
-    controls.catch(() => {});
-    return new Response(null, { headers });
-  }
+  if (request.method == "HEAD") return new Response(null, { headers });
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
     async start(c) {

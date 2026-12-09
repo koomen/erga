@@ -12,6 +12,7 @@ import { forgetSite, liveDoc, nothing, serveDomain, serveLiveFile, serveRoot, se
 import { STALE_MAX_MS, tagOf, type LivePage } from "../../../server/sites/snapshot.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, pass, violation } from "../index.ts";
+import { checkSiteServeBoundaries } from "./serve-checks.ts";
 
 const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 
@@ -360,7 +361,8 @@ defineOracle<ServePlan, ServePlan, null>({
             (await headCss.text()) === "" &&
             n.status === 404 &&
             n.headers.get("cache-control") === "no-store";
-          out = { ok, detail: ok ? "ok" : "head/non-html/nothing failed" };
+          const boundaryErr = !p.bars && p.hasAppHost ? await checkSiteServeBoundaries() : null;
+          out = { ok: ok && !boundaryErr, detail: boundaryErr ?? (ok ? "ok" : "head/non-html/nothing failed") };
         } else {
           // edgeCacheFreshStaleExpiredAndCorrupt:
           // 1. Fresh edge cache entry (isolate memo empty) -> serves from cache with 0 site calls!
