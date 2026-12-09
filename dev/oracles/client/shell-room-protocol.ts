@@ -546,8 +546,10 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             socks[0]!.open();
             const primedPing = socks[0]!.sent[0] == PING;
             socks[0]!.recv(PONG);
-            await time.pass(30_000);
-            const unjoinedDropped = socks[0]!.readyState == 3;
+            await time.pass(14_999);
+            const stillOpenBeforePing = socks[0]!.readyState == 1;
+            await time.pass(1);
+            const unjoinedDropped = stillOpenBeforePing && socks[0]!.readyState == 3;
             await time.pass(1000);
             socks[1]!.open();
             socks[1]!.recv(JSON.stringify(SAMPLE_HELLO));
@@ -572,13 +574,13 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             const titleThrowT = track(r.sendTitle("Throw"));
             const probThrow = r.sendProblem({ kind: "script", path: PAGE, line: 2, message: "x", page: PAGE });
             socks[1]!.throwOnSend = false;
-            // Healthy ping/pong cycle keeps socket alive past PONG_WITHIN.
-            await time.pass(30_000);
+            // Healthy 15s ping/pong cycle stays below ALB's 25s idle timeout and keeps socket alive past PONG_WITHIN.
+            await time.pass(15_000);
             socks[1]!.recv(PONG);
             await time.pass(8_000);
             const aliveAfterPong = socks[1]!.readyState == 1;
             const tDrop = track(r.sendTitle("Drop"));
-            await time.pass(22_000);
+            await time.pass(7_000);
             const stillOpenAtPing = socks[1]!.readyState == 1 && socks[1]!.sent.at(-1) == PING;
             await time.pass(8_000);
             await settle();

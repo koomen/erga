@@ -9,6 +9,9 @@ import { PING, PONG } from "../../contracts/room/socket";
 import { SIGNED_OUT, socketStep, type PhaseEvent, type PhaseRules, type SocketPhase } from "../../shared/socket-phase";
 import { backoff, live } from "./client";
 
+/** How often an idle socket sends PING (ms): below AWS ALB's 25 s idle timeout so idle sockets stay open. */
+export const LIVE_SOCKET_PING_MS = 15_000;
+
 export interface LiveSocket {
   /** Its name for live.ts. */
   name: string;
@@ -63,13 +66,13 @@ export function liveSocket(o: LiveSocket): { start(): void; stop(): void; send(d
     socket = ws;
     let heard = Date.now(),
       opened = false;
-    // An idle socket can die without a close: a ping now and then, and one with no answer for a while is closed.
+    // An idle socket can die without a close (or hit AWS ALB's 25 s idle timeout): ping every 15 s, and close if silent > 75 s.
     const ping = o.ping
       ? setInterval(() => {
           if (ws.readyState != WebSocket.OPEN) return;
           if (Date.now() - heard > 75_000) return ws.close();
           ws.send(PING);
-        }, 30_000)
+        }, LIVE_SOCKET_PING_MS)
       : undefined;
     ws.onopen = () => {
       opened = true;

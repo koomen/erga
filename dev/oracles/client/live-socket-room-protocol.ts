@@ -12,7 +12,8 @@
 // Imported by dev/oracles/client/client-editor-socket.oracle.test.ts.
 
 import { Arbitrary, Schema } from "effect";
-import { liveSocket } from "../../../client/live/socket.ts";
+import { LIVE_SOCKET_PING_MS, liveSocket } from "../../../client/live/socket.ts";
+import { ALB_IDLE_TIMEOUT_SECONDS } from "../../../deploy/hosts/aws/template-alb.ts";
 import { mountRoom } from "../../../client/shell/room.ts";
 import type { Shell } from "../../../client/shell/shell.ts";
 import type { Hello } from "../../../contracts/http/document.ts";
@@ -264,8 +265,9 @@ async function runSocketScenario(scenario: SocketScenario): Promise<string[]> {
       // send() while CONNECTING -> false
       checkEq(bad, "send-while-connecting", sock.send("x"), false);
 
-      // Periodic 30s ping while NOT open is a no-op!
-      await env.clock.advance(30_000);
+      // Periodic 15s ping (below ALB 25s idle timeout) while NOT open is a no-op!
+      checkEq(bad, "ping-below-alb-idle", LIVE_SOCKET_PING_MS < ALB_IDLE_TIMEOUT_SECONDS * 1000, true);
+      await env.clock.advance(15_000);
       checkEq(bad, "no-ping-before-open", ws.sent, []);
 
       // Open primes workerd hibernatable socket with PING, calls up(ws), reports "up".
@@ -278,18 +280,20 @@ async function runSocketScenario(scenario: SocketScenario): Promise<string[]> {
       checkEq(bad, "send-throw-false", sock.send("boom"), false);
       ws.throwOnSend = false;
 
-      // PONG resets heard and is filtered from o.message; regular message resets heard and reaches o.message.
-      await env.clock.advance(30_000); // t=60s: sends PING
-      checkEq(bad, "ping-at-30s", ws.sent.filter((s) => s == PING).length, 2);
-      await env.clock.advance(15_000); // t=75s
+      // Exact 15s ping boundary: not yet at +14_999ms, fires at +15_000ms.
+      await env.clock.advance(14_999);
+      checkEq(bad, "no-early-ping-before-15s", ws.sent.filter((s) => s == PING).length, 1);
+      await env.clock.advance(1); // t=30s: sends PING
+      checkEq(bad, "ping-at-15s", ws.sent.filter((s) => s == PING).length, 2);
+      await env.clock.advance(15_000); // t=45s
       ws.triggerMessage(PONG);
-      ws.triggerMessage("payload-1"); // heard = 75_000
+      ws.triggerMessage("payload-1"); // heard = 45_000
       checkEq(bad, "pong-filtered-msg-delivered", msgs, ["payload-1"]);
 
-      // Exact boundary: interval ticks at 90s (delta=15s), 120s (delta=45s), 150s (delta=75_000 == 75_000, NOT > 75_000) -> stays open!
-      await env.clock.advance(75_000); // t=150s, delta === 75_000
+      // Exact boundary: interval ticks at 60s, 75s, 90s, 105s, 120s (delta=75_000 == 75_000, NOT > 75_000) -> stays open!
+      await env.clock.advance(75_000); // t=120s, delta === 75_000
       checkEq(bad, "still-open-at-exact-75s-silent", ws.closeCalls, 0);
-      await env.clock.advance(30_000); // t=180s, delta=105_000 > 75_000 -> closes silent socket!
+      await env.clock.advance(15_000); // t=135s, delta=90_000 > 75_000 -> closes silent socket!
       checkEq(bad, "closed-after-75s-silent", ws.closeCalls, 1);
       ws.triggerClose(1006);
       await settleMicro(16);
@@ -465,7 +469,7 @@ defineOracle<{ scenario: SocketScenario }, { scenario: SocketScenario }, null>({
   law: {
     id: "client.live-socket.lifecycle.law",
     statement:
-      "liveSocket builds ws/wss URLs via asUser, runs socketStep reconnect/backoff/stop/signed-out transitions cleanly (ignoring stale sockets and double-registering signedOut once), primes and maintains 30 s PING keepalive with 75 s silent close and PONG filtering, guards send() on OPEN state and throws, and throttles unopened-close X-Erga-Check: socket fetches to once per 60 s while online and signed in.",
+      "liveSocket builds ws/wss URLs via asUser, runs socketStep reconnect/backoff/stop/signed-out transitions cleanly (ignoring stale sockets and double-registering signedOut once), primes and maintains 15 s PING keepalive (below ALB 25 s idle timeout) with 75 s silent close and PONG filtering, guards send() on OPEN state and throws, and throttles unopened-close X-Erga-Check: socket fetches to once per 60 s while online and signed in.",
     authority: "client/live/socket.ts",
   },
   histories: {

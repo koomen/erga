@@ -681,49 +681,69 @@ export function realOutside(entry: AwsEntry): AuditOutside {
 
 const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
 
+/** Parses `idle_timeout.timeout_seconds` from `elbv2 describe-load-balancer-attributes` (null when absent or invalid). */
+export function parseAlbIdleTimeout(attrs?: readonly { Key: string; Value: string }[]): number | null {
+  const raw = attrs?.find((a) => a.Key == "idle_timeout.timeout_seconds")?.Value;
+  return raw != null && /^\d+$/.test(raw) ? Number(raw) : null;
+}
+
 /** Reads everything the audit checks for `entry` (only reads: AWS, the machine, GitHub, DNS, the front door). */
 export async function readObserved(entry: AwsEntry, mainAws: Aws, probes: FrontProbe[], outside: AuditOutside): Promise<Observed> {
   const param = (name: string) =>
     orNull(mainAws<{ Parameter: { Value: string } }>("ssm", "get-parameter", "--name", name).then((r) => r?.Parameter.Value ?? null));
   const liveP = param(liveParam(entry.aws.stack));
-  const [live, github, gateInstalled, machine, params, albArn, publicIp, privateHostAddresses, front] = await Promise.all([
-    liveP,
-    liveP.then((v) => (v ? orNull(outside.github(v)) : null)),
-    param(gateParam(entry.aws.stack)),
-    orNull(onMachine(mainAws, entry.aws.machine, machineReleaseScript(), 120).then(parseMachineRelease)),
-    orNull(
-      mainAws<{ Parameters: { Name: string; Type: string }[] }>(
-        "ssm",
-        "describe-parameters",
-        "--parameter-filters",
-        `Key=Path,Option=OneLevel,Values=${paramFolder(entry.aws.stack)}`
-      ).then((r) => (r?.Parameters ?? []).map((p) => ({ name: p.Name.split("/").at(-1)!, type: p.Type })))
-    ),
-    orNull(
-      mainAws<{ StackResources?: { LogicalResourceId: string; PhysicalResourceId: string }[] }>(
-        "cloudformation",
-        "describe-stack-resources",
-        "--stack-name",
-        entry.aws.stack,
-        "--logical-resource-id",
-        "Alb"
-      ).then((r) => r?.StackResources?.[0]?.PhysicalResourceId ?? null)
-    ),
-    orNull(
-      mainAws<{ Reservations: { Instances: { PublicIpAddress?: string }[] }[] }>(
-        "ec2",
-        "describe-instances",
-        "--instance-ids",
-        entry.aws.machine
-      ).then((r) => {
-        const i = r?.Reservations?.[0]?.Instances?.[0];
-        return i ? (i.PublicIpAddress ?? "") : null;
-      })
-    ),
-    entry.aws.privateAgent ? orNull(outside.resolve(entry.aws.privateAgent.host)) : Promise.resolve([]),
-    Promise.all(probes.map(async (p) => [p.id, await orNull(outside.request(p))] as const)).then(Object.fromEntries),
-  ]);
-  return { live, gateInstalled, machine, github, params, albArn, publicIp, privateHostAddresses, front };
+  const albArnP = orNull(
+    mainAws<{ StackResources?: { LogicalResourceId: string; PhysicalResourceId: string }[] }>(
+      "cloudformation",
+      "describe-stack-resources",
+      "--stack-name",
+      entry.aws.stack,
+      "--logical-resource-id",
+      "Alb"
+    ).then((r) => r?.StackResources?.[0]?.PhysicalResourceId ?? null)
+  );
+  const [live, github, gateInstalled, machine, params, albArn, albIdleTimeoutSeconds, publicIp, privateHostAddresses, front] =
+    await Promise.all([
+      liveP,
+      liveP.then((v) => (v ? orNull(outside.github(v)) : null)),
+      param(gateParam(entry.aws.stack)),
+      orNull(onMachine(mainAws, entry.aws.machine, machineReleaseScript(), 120).then(parseMachineRelease)),
+      orNull(
+        mainAws<{ Parameters: { Name: string; Type: string }[] }>(
+          "ssm",
+          "describe-parameters",
+          "--parameter-filters",
+          `Key=Path,Option=OneLevel,Values=${paramFolder(entry.aws.stack)}`
+        ).then((r) => (r?.Parameters ?? []).map((p) => ({ name: p.Name.split("/").at(-1)!, type: p.Type })))
+      ),
+      albArnP,
+      albArnP.then((arn) =>
+        arn
+          ? orNull(
+              mainAws<{ Attributes?: { Key: string; Value: string }[] }>(
+                "elbv2",
+                "describe-load-balancer-attributes",
+                "--load-balancer-arn",
+                arn
+              ).then((r) => parseAlbIdleTimeout(r?.Attributes))
+            )
+          : null
+      ),
+      orNull(
+        mainAws<{ Reservations: { Instances: { PublicIpAddress?: string }[] }[] }>(
+          "ec2",
+          "describe-instances",
+          "--instance-ids",
+          entry.aws.machine
+        ).then((r) => {
+          const i = r?.Reservations?.[0]?.Instances?.[0];
+          return i ? (i.PublicIpAddress ?? "") : null;
+        })
+      ),
+      entry.aws.privateAgent ? orNull(outside.resolve(entry.aws.privateAgent.host)) : Promise.resolve([]),
+      Promise.all(probes.map(async (p) => [p.id, await orNull(outside.request(p))] as const)).then(Object.fromEntries),
+    ]);
+  return { live, gateInstalled, machine, github, params, albArn, albIdleTimeoutSeconds, publicIp, privateHostAddresses, front };
 }
 
 /** The setup bundle's comparison as facts: each unit's sha-256 beside the live one's, and the bundle's own integrity. */
@@ -800,8 +820,9 @@ What it proves, at the moment it ran:
 - settings: every plain setting the server runs with is what the instance's entry deploys; Parameter Store holds only
   secrets (names and types only here, never values); on company sign-in, external agents are off, the server trusts
   only this stack's load balancer, and OAuth redirects exist only with the private agent host.
-- network: the machine's firewall and the load balancer's listener rules equal the stack's template; the machine has
-  no public address; the private agent host has no public DNS answer.
+- network: the machine's firewall and the load balancer's listener rules equal the stack's template; the load
+  balancer's idle timeout stays below celld's 30 s keep-alive; the machine has no public address; the private agent
+  host has no public DNS answer.
 - front: requests with no sign-in from the auditor's network: agent and API paths are refused, pages go to the
   organization's sign-in, a forged host header is refused, plain HTTP goes to HTTPS.
 

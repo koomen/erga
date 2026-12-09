@@ -136,5 +136,6 @@ export function makeLiveInfraFromShape(shape: AwsShape) {
     });
     rulesByArn.set(arn, listRules);
   }
-  return { stackResources, ipPermissions, listeners, rulesByArn, physByLogical };
+  const albAttributes = (resources.Alb?.Properties?.LoadBalancerAttributes ?? []) as { Key: string; Value: string }[];
+  return { stackResources, ipPermissions, listeners, rulesByArn, albAttributes, physByLogical };
 }

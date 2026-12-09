@@ -33,6 +33,7 @@ const ALB_ARN = "arn:aws:elasticloadbalancing:us-west-2:1:loadbalancer/app/erga/
 const EVIL_ARN = `${ALB_ARN.slice(0, -3)}evl`;
 const MACHINE = "i-0123456789abcdef0";
 const PARAMS = "SECRETS_KEY, SESSION_SECRET (+ other secrets), each SecureString";
+const ALB_IDLE = "< 30s (below celld keep-alive)";
 const HTTPS = "redirect https://erga.example.com";
 /** Any sha-256: the audit shows hashes, and the oracle checks that they differ, not which. */
 const H = "#";
@@ -81,6 +82,14 @@ const CHANGES = {
   "network-machine-unread": () => ["network.machine-public-address", "(none)", UNREAD],
   "network-dns-unread": (f: AuditFront) => (f == "alb-priv" ? ["network.private-host-public-dns", "no public address", UNREAD] : null),
   "network-alb-unread": (f: AuditFront) => (f == "cloudfront" ? null : ["settings.sso-signer", UNREAD, ALB_ARN]),
+  "network-alb-idle-unread": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, UNREAD]),
+  "network-alb-idle-missing": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, UNREAD]),
+  "network-alb-idle-bad": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, UNREAD]),
+  "network-alb-idle-zero": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, "0s"]),
+  "network-alb-idle-30": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, "30s"]),
+  "network-alb-idle-high": (f: AuditFront) => (f == "cloudfront" ? null : ["network.alb-idle-timeout", ALB_IDLE, "3600s"]),
+  "network-alb-idle-1": () => null,
+  "network-alb-idle-29": () => null,
   "network-private-dns": (f: AuditFront) =>
     f == "alb-priv" ? ["network.private-host-public-dns", "no public address", "198.51.100.9"] : null,
   "front-mcp-open": (f: AuditFront) => ["front.mcp", f == "cloudfront" ? "404" : "401", "200"],
@@ -104,6 +113,7 @@ const RESTS_ON: Partial<Record<Change, (id: string) => boolean>> = {
   "code-no-github-build": (id) =>
     ["code.files", "code.server-module", "code.server-config", "edge.installed-build", "settings.ERGA_SITE_RECHECK_MS"].includes(id),
   "code-no-live-record": (id) => ["code.machine-loaded", "code.health-version", "code.github-build", "settings.ERGA_VERSION"].includes(id),
+  "network-alb-unread": (id) => id == "settings.sso-signer" || id == "network.alb-idle-timeout",
   "front-unreachable": (id) => id.startsWith("front."),
 };
 
@@ -134,6 +144,7 @@ function required(front: AuditFront): string[] {
   const alb = [
     ...all,
     "network.AlbListeners",
+    "network.alb-idle-timeout",
     "settings.SSO",
     "settings.agents-off",
     "settings.sso-signer",
@@ -337,6 +348,7 @@ defineOracle<Plan, Plan, Outcome>({
             GatePages: shape.edge.pagesFunction + (c == "edge-cf-byte" ? " " : ""),
             GatePagesSw: shape.edge.pagesSwFunction,
           };
+          let albAttrsCalled = false;
           const commands = new Map<string, string>();
           const edgeAws = (async (...args: string[]) => {
             if (args[0] == "cloudfront" && args[1] == "get-function") {
@@ -389,6 +401,26 @@ defineOracle<Plan, Plan, Outcome>({
                 c == "network-fw-open" ? [{ IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, IpRanges: [{ CidrIp: "0.0.0.0/0" }] }] : [];
               return { SecurityGroups: [{ IpPermissions: [...infra.ipPermissions, ...open] }] };
             }
+            if (svc == "elbv2" && op == "describe-load-balancer-attributes") {
+              albAttrsCalled = true;
+              const arn = args[args.indexOf("--load-balancer-arn") + 1];
+              if (arn != ALB_ARN) throw new Error(`unexpected alb arn ${arn}`);
+              if (c == "network-alb-idle-unread") throw new Error("AccessDenied");
+              if (c == "network-alb-idle-missing")
+                return { Attributes: infra.albAttributes.filter((a) => a.Key != "idle_timeout.timeout_seconds") };
+              const override: Partial<Record<Change, string>> = {
+                "network-alb-idle-bad": "25s",
+                "network-alb-idle-zero": "0",
+                "network-alb-idle-1": "1",
+                "network-alb-idle-29": "29",
+                "network-alb-idle-30": "30",
+                "network-alb-idle-high": "3600",
+              };
+              const v = override[c];
+              return {
+                Attributes: v != null ? [{ Key: "idle_timeout.timeout_seconds", Value: v }] : infra.albAttributes,
+              };
+            }
             if (svc == "elbv2" && op == "describe-listeners") return { Listeners: infra.listeners };
             if (svc == "elbv2" && op == "describe-rules") {
               const rules = (infra.rulesByArn.get(args[3]!) ?? []).map((r) =>
@@ -431,6 +463,8 @@ defineOracle<Plan, Plan, Outcome>({
             wronglyOk: run.facts.filter((f) => f.ok && RESTS_ON[c]?.(f.id)).map((f) => f.id),
             consistent:
               githubCalled == (c != "code-no-live-record") &&
+              albAttrsCalled == (p.front != "cloudfront" && c != "network-alb-unread") &&
+              (p.front != "cloudfront" || !ids.has("network.alb-idle-timeout")) &&
               run.facts.every((f) => f.group == f.id.split(".")[0] && !(f.observed == UNREAD && f.ok)) &&
               run.ok == run.facts.every((f) => f.ok) &&
               run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string"),

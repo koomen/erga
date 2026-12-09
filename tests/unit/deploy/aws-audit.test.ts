@@ -9,6 +9,7 @@ import { expect, test } from "bun:test";
 import {
   auditDir,
   compareAuditBundle,
+  parseAlbIdleTimeout,
   parseMachineRelease,
   readAuditManifest,
   writeAuditBundle,
@@ -119,6 +120,7 @@ const nothing: Observed = {
   github: null,
   params: null,
   albArn: null,
+  albIdleTimeoutSeconds: null,
   publicIp: null,
   privateHostAddresses: null,
   front: {},
@@ -134,8 +136,17 @@ test("judge fails closed: a deployment the audit could not read fails every fact
     "settings.sso-signer",
     "front.mcp",
     "network.machine-public-address",
+    "network.alb-idle-timeout",
   ])
     expect(facts.find((f) => f.id == id)?.observed).toBe(UNREAD);
+});
+
+test("parseAlbIdleTimeout parses non-negative integer seconds and rejects missing or malformed values", () => {
+  expect(parseAlbIdleTimeout([{ Key: "idle_timeout.timeout_seconds", Value: "25" }])).toBe(25);
+  expect(parseAlbIdleTimeout([{ Key: "idle_timeout.timeout_seconds", Value: "0" }])).toBe(0);
+  expect(parseAlbIdleTimeout([{ Key: "idle_timeout.timeout_seconds", Value: "25s" }])).toBeNull();
+  expect(parseAlbIdleTimeout([{ Key: "other", Value: "25" }])).toBeNull();
+  expect(parseAlbIdleTimeout(undefined)).toBeNull();
 });
 
 test("parseMachineRelease reads the machine's one line of gzipped JSON", () => {

@@ -233,6 +233,8 @@ defineOracle({
           },
         });
 
+        const viewAc = new AbortController();
+        (globalThis as Record<string, unknown>).ergaView = { signal: viewAc.signal };
         let outcome = "bad";
         try {
           if (h.kind == "delete-move-and-counts") {
@@ -454,6 +456,8 @@ defineOracle({
             if (treeOk && warmOk) outcome = h.kind;
           }
         } finally {
+          viewAc.abort();
+          delete (globalThis as Record<string, unknown>).ergaView;
           env.teardown();
         }
         observe("docs", { outcome });

@@ -21,7 +21,12 @@ import {
   stackTemplate,
   TEMPLATE_MAX,
 } from "../../../deploy/hosts/aws/template.ts";
-import { ALB_FIXED_BODY_MAX, ALB_RULE_VALUES_MAX } from "../../../deploy/hosts/aws/template-alb.ts";
+import {
+  ALB_FIXED_BODY_MAX,
+  ALB_IDLE_TIMEOUT_SECONDS,
+  ALB_RULE_VALUES_MAX,
+  CELLD_KEEP_ALIVE_SECONDS,
+} from "../../../deploy/hosts/aws/template-alb.ts";
 import { NO_ORIGIN } from "../../../deploy/hosts/aws/template-pages.ts";
 import { readOptions } from "../../../deploy/own/cli.ts";
 import { signInOf } from "../../../deploy/own/facts.ts";
@@ -160,7 +165,11 @@ test("ALB template security invariants: every forward rule authenticates first, 
   expect(r.Alb.Properties.Subnets).toEqual([{ Ref: "PublicSubnet" }, { Ref: "PublicSubnet2" }]);
   expect(r.PublicSubnet.Properties.AvailabilityZone).toEqual({ "Fn::Select": [0, { "Fn::GetAZs": "" }] });
   expect(r.PublicSubnet2.Properties.AvailabilityZone).toEqual({ "Fn::Select": [1, { "Fn::GetAZs": "" }] });
-  expect(r.Alb.Properties.LoadBalancerAttributes).toContainEqual({ Key: "idle_timeout.timeout_seconds", Value: "3600" });
+  expect(ALB_IDLE_TIMEOUT_SECONDS).toBeLessThan(CELLD_KEEP_ALIVE_SECONDS);
+  expect(r.Alb.Properties.LoadBalancerAttributes).toContainEqual({
+    Key: "idle_timeout.timeout_seconds",
+    Value: String(ALB_IDLE_TIMEOUT_SECONDS),
+  });
   expect(r.Alb.Properties.LoadBalancerAttributes).toContainEqual({
     Key: "routing.http.drop_invalid_header_fields.enabled",
     Value: "true",

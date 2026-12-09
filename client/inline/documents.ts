@@ -349,15 +349,19 @@ export default function docs(c: DocsConfig): void {
   const findBox = document.querySelector<HTMLInputElement>("input.find")!;
   const find = findRows(findBox, list, counted);
   for (const row of list.querySelectorAll<HTMLElement>(":scope > li[data-live]")) wire(row);
-  liveList(list, {
-    wire: (row) => {
-      wire(row);
-      find.apply(row);
-      times();
+  liveList(
+    list,
+    {
+      wire: (row) => {
+        wire(row);
+        find.apply(row);
+        times();
+      },
+      changed: counted,
+      removing,
     },
-    changed: counted,
-    removing,
-  });
+    window.ergaView?.signal
+  );
   // Changes made elsewhere (another tab, an agent) show here too: the open trees are read again when the tab comes back,
   // and every few seconds while it's in view. Quietly: never while someone is naming, moving or deleting something in one.
   const refreshOpen = () => {

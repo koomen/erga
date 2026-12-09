@@ -111,6 +111,8 @@ without `--dry-run`, setup creates and executes CloudFormation change sets and p
   - The Application Load Balancer terminates OIDC (`authenticate-oidc`) against the issuer's discovered
     `authorization_endpoint`, `token_endpoint`, and `userinfo_endpoint`, storing the client secret in AWS Secrets Manager
     (`erga-gate/<stack>/idp-secret`, never readable by EC2).
+  - The ALB's `idle_timeout.timeout_seconds` is `25` (below `celld`'s hard-coded 30 s `header_read_timeout`, so the
+    ALB closes idle target keep-alive connections before `celld` does; browser and bridge WebSockets ping every 15 s).
   - The HTTPS :443 listener emits 6 declarative rules (`1` block `X-Forwarded-Host`, `10` fixed `/auth/signed-out`,
     `20–22` `authenticate-oidc` deny on APIs/WebSockets/mutations, `30` `authenticate-oidc` authenticate on pages) and
     default fixed `404` — zero unauthenticated internet requests reach EC2 (`--agents off`, pasted tokens disabled).
@@ -160,8 +162,9 @@ What it proves, at the moment it runs:
   only secrets, as `SecureString` (the machine loads every parameter there as a setting, so any other name fails).
   On company sign-in: `EXTERNAL_AGENTS` is explicitly `off` (unset means `oauth`), the server trusts only this stack's
   load balancer, and OAuth redirects exist only with the private agent host. Secrets appear only as `(set)`.
-- **Network.** The machine's firewall and the load balancer's rules equal the stack's template; the machine has no
-  public address; the private agent host has no public DNS answer.
+- **Network.** The machine's firewall and the load balancer's rules equal the stack's template; the load balancer's
+  idle timeout stays below `celld`'s 30 s keep-alive; the machine has no public address; the private agent host has no
+  public DNS answer.
 - **Front door.** Requests with no sign-in from the reviewer's network: `/mcp`, `/api/agent/bridge`, `/tokens/new` and
   `/oauth/token` are refused (401); pages and OAuth metadata go to the organization's sign-in; a forged
   `X-Forwarded-Host` is refused (400); plain HTTP goes to HTTPS.

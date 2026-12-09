@@ -34,6 +34,15 @@ const tags = (stack: string, name: string) => [
 export const ALB_FIXED_BODY_MAX = 1024;
 /** Non-adjustable AWS ALB quota: max condition values evaluated per listener rule. */
 export const ALB_RULE_VALUES_MAX = 5;
+/** Hard-coded HTTP header_read_timeout in celld v0.6.3 (closes idle keep-alive sockets at 30 s). */
+export const CELLD_KEEP_ALIVE_SECONDS = 30;
+/**
+ * AWS ALB idle timeout in seconds: kept below CELLD_KEEP_ALIVE_SECONDS with a 5 s margin so ALB closes idle target
+ * connections before celld does (preventing keep-alive reuse 502s).
+ * Trap: every browser/bridge WebSocket pings every 15 s (client/live/socket.ts, client/shell/shell-room.ts,
+ * page-runtime/room/collab.ts, bridge/core/*) so idle sockets stay open below this cutoff.
+ */
+export const ALB_IDLE_TIMEOUT_SECONDS = 25;
 
 /**
  * AWS Secrets Manager secret name holding the OIDC client secret for an ALB front door (in the instance's region).
@@ -163,7 +172,7 @@ export function albFrontResources(spec: AlbSpec, net: AlbNetwork): { ingress: Js
         Subnets: [...net.publicSubnets],
         SecurityGroups: [ref("AlbFirewall")],
         LoadBalancerAttributes: [
-          { Key: "idle_timeout.timeout_seconds", Value: "3600" },
+          { Key: "idle_timeout.timeout_seconds", Value: String(ALB_IDLE_TIMEOUT_SECONDS) },
           { Key: "routing.http.drop_invalid_header_fields.enabled", Value: "true" },
         ],
         Tags: tags(spec.stack, "alb"),

@@ -7,7 +7,7 @@
 //             edge build setup installed is the one the running release was built with
 //   settings  every plain setting the server runs with is what the instance's entry deploys (awsVars), the stack's
 //             Parameter Store folder holds only the secrets, and the security settings hold on company sign-in
-//   network   the machine's firewall and the load balancer's rules (audit.ts), and the machine has no public address
+//   network   the machine's firewall, the load balancer's rules and idle timeout (< celld keep-alive), and no public address
 //   front     what a stranger's requests get at the front door, with no sign-in
 //
 // Facts, settings and the evidence's form are shared with Cloudflare's audit (deploy/audit.ts).
@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import type { Release } from "../../deployer/release-format.ts";
 import { awsVars } from "./deployer/aws.ts";
 import { celldProject } from "./deployer/celld.ts";
+import { CELLD_KEEP_ALIVE_SECONDS } from "./template-alb.ts";
 import type { AwsEntry } from "../../cli/config.ts";
 import { type FrontAnswer, frontFacts, frontProbes } from "../../live/front.ts";
 import { type Fact, fact, fileList, parseJson, shown, SECRET_NAMES, SECRETS_REQUIRED, settingFacts, sha256, UNREAD } from "../../audit.ts";
@@ -45,6 +46,8 @@ export interface Observed {
   params: { name: string; type: string }[] | null;
   /** The stack's load balancer (its ARN), on company sign-in. */
   albArn: string | null;
+  /** The load balancer's `idle_timeout.timeout_seconds` attribute, on company sign-in. */
+  albIdleTimeoutSeconds: number | null;
   /** The machine's public IPv4 address: "" for none. */
   publicIp: string | null;
   /** What resolves for the private agent host on the public internet: [] for nothing. */
@@ -150,8 +153,17 @@ export function judge(entry: AwsEntry, seen: Observed, edge: Fact[], signInAt: s
     }
   }
 
-  // network: no public address on the machine, and no public answer for the private host.
+  // network: no public address on the machine, ALB idle timeout below celld's keep-alive, and no public answer for the private host.
   facts.push(fact("network.machine-public-address", "network", "(none)", seen.publicIp == null ? null : seen.publicIp || "(none)"));
+  if (alb) {
+    const idle = seen.albIdleTimeoutSeconds;
+    const expected = `< ${CELLD_KEEP_ALIVE_SECONDS}s (below celld keep-alive)`;
+    facts.push(
+      idle == null
+        ? fact("network.alb-idle-timeout", "network", expected, null)
+        : fact("network.alb-idle-timeout", "network", expected, `${idle}s`, idle > 0 && idle < CELLD_KEEP_ALIVE_SECONDS)
+    );
+  }
   if (entry.aws.privateAgent) {
     const addrs = seen.privateHostAddresses;
     facts.push(

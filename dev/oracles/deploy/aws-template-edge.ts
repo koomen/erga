@@ -11,8 +11,11 @@
 // Imported by dev/oracles/deploy/aws-audit-bundle.oracle.test.ts.
 
 import { Arbitrary, Schema } from "effect";
+import { LIVE_SOCKET_PING_MS } from "../../../client/live/socket.ts";
+import { PING_EVERY as SHELL_PING_EVERY, PONG_WITHIN as SHELL_PONG_WITHIN } from "../../../client/shell/shell-room.ts";
 import {
   ALB_FIXED_BODY_MAX,
+  ALB_IDLE_TIMEOUT_SECONDS,
   ALB_RULE_VALUES_MAX,
   type AlbNetwork,
   type AlbSpec,
@@ -20,6 +23,7 @@ import {
   albFrontResources,
   albIdpSecretName,
   albSecondSubnet,
+  CELLD_KEEP_ALIVE_SECONDS,
 } from "../../../deploy/hosts/aws/template-alb.ts";
 import {
   CLOUDFRONT_ZONE,
@@ -173,7 +177,7 @@ function makeAlbInputs(h: AlbHistory): {
 }
 
 interface AlbTrace {
-  readonly constants: readonly [number, number];
+  readonly constants: readonly [number, number, number, number];
   readonly secretName: string;
   readonly secondSubnet: unknown;
   readonly valid: boolean;
@@ -182,6 +186,7 @@ interface AlbTrace {
   readonly securityInvariants: {
     readonly zeroUnauthForwards: boolean;
     readonly withinRuleQuotas: boolean;
+    readonly keepAliveOrder: boolean;
   } | null;
 }
 
@@ -209,7 +214,7 @@ function specAlbEdge(h: AlbHistory): AlbTrace {
       },
     },
   };
-  const base = { constants: [1024, 5] as const, secretName: `erga-gate/${spec.stack}/idp-secret`, secondSubnet };
+  const base = { constants: [1024, 5, 30, 25] as const, secretName: `erga-gate/${spec.stack}/idp-secret`, secondSubnet };
   if (h.subnets < 2) return { ...base, valid: false, errorKind: "subnets", edge: null, securityInvariants: null };
   if (!Number.isInteger(h.sessionHours) || h.sessionHours < 1 || h.sessionHours > ALB_SIGN_IN_DAYS_MAX * 24)
     return { ...base, valid: false, errorKind: "hours", edge: null, securityInvariants: null };
@@ -266,7 +271,7 @@ function specAlbEdge(h: AlbHistory): AlbTrace {
         Subnets: [...net.publicSubnets],
         SecurityGroups: [ref("AlbFirewall")],
         LoadBalancerAttributes: [
-          { Key: "idle_timeout.timeout_seconds", Value: "3600" },
+          { Key: "idle_timeout.timeout_seconds", Value: "25" },
           { Key: "routing.http.drop_invalid_header_fields.enabled", Value: "true" },
         ],
         Tags: tags("alb"),
@@ -411,14 +416,14 @@ function specAlbEdge(h: AlbHistory): AlbTrace {
         AlbZoneId: { Value: att("Alb", "CanonicalHostedZoneID") },
       },
     },
-    securityInvariants: { zeroUnauthForwards: true, withinRuleQuotas: true },
+    securityInvariants: { zeroUnauthForwards: true, withinRuleQuotas: true, keepAliveOrder: true },
   };
 }
 
 function runRealAlb(h: AlbHistory): AlbTrace {
   const { spec, net, pages } = makeAlbInputs(h);
   const base = {
-    constants: [ALB_FIXED_BODY_MAX, ALB_RULE_VALUES_MAX] as const,
+    constants: [ALB_FIXED_BODY_MAX, ALB_RULE_VALUES_MAX, CELLD_KEEP_ALIVE_SECONDS, ALB_IDLE_TIMEOUT_SECONDS] as const,
     secretName: albIdpSecretName(spec.stack),
     secondSubnet: albSecondSubnet(spec.stack),
   };
@@ -440,7 +445,16 @@ function runRealAlb(h: AlbHistory): AlbTrace {
       const wildcards = vals.reduce((n, v) => n + (v.match(/[*?]/g)?.length ?? 0), 0);
       return vals.length <= ALB_RULE_VALUES_MAX && wildcards <= ALB_RULE_VALUES_MAX;
     });
-    return { ...base, valid: true, errorKind: null, edge, securityInvariants: { zeroUnauthForwards, withinRuleQuotas } };
+    const albAttrs = (front.resources as Record<string, { Properties: { LoadBalancerAttributes?: { Key: string; Value: string }[] } }>).Alb
+      ?.Properties.LoadBalancerAttributes;
+    const emittedIdle = Number(albAttrs?.find((a) => a.Key == "idle_timeout.timeout_seconds")?.Value);
+    const keepAliveOrder =
+      emittedIdle == ALB_IDLE_TIMEOUT_SECONDS &&
+      emittedIdle >= 1 &&
+      emittedIdle < CELLD_KEEP_ALIVE_SECONDS &&
+      LIVE_SOCKET_PING_MS < emittedIdle * 1000 &&
+      SHELL_PING_EVERY + SHELL_PONG_WITHIN < emittedIdle * 1000;
+    return { ...base, valid: true, errorKind: null, edge, securityInvariants: { zeroUnauthForwards, withinRuleQuotas, keepAliveOrder } };
   } catch (e) {
     const msg = (e as Error).message;
     const errorKind = msg.includes("subnets") ? "subnets" : msg.includes("--recheck-hours") ? "hours" : "other";
@@ -491,7 +505,13 @@ defineOracle<AlbHistory, AlbHistory, AlbTrace>({
       corrupt: (t) =>
         t.map((o) =>
           o.checkpoint == "out"
-            ? { ...o, value: { ...(o.value as AlbTrace), securityInvariants: { zeroUnauthForwards: false, withinRuleQuotas: true } } }
+            ? {
+                ...o,
+                value: {
+                  ...(o.value as AlbTrace),
+                  securityInvariants: { zeroUnauthForwards: false, withinRuleQuotas: true, keepAliveOrder: true },
+                },
+              }
             : o
         ),
     },
@@ -503,7 +523,13 @@ defineOracle<AlbHistory, AlbHistory, AlbTrace>({
       corrupt: (t) =>
         t.map((o) =>
           o.checkpoint == "out"
-            ? { ...o, value: { ...(o.value as AlbTrace), securityInvariants: { zeroUnauthForwards: true, withinRuleQuotas: false } } }
+            ? {
+                ...o,
+                value: {
+                  ...(o.value as AlbTrace),
+                  securityInvariants: { zeroUnauthForwards: true, withinRuleQuotas: false, keepAliveOrder: true },
+                },
+              }
             : o
         ),
     },

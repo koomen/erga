@@ -84,8 +84,8 @@ const MSG_STORED = 4;
 const waitFor = (tries: number) => Math.min(2500, 100 * 2 ** tries) * (0.75 + Math.random() * 0.5);
 const statusOf = (p: SocketPhase): RoomStatus => (p.at == "open" ? "up" : p.at == "ended" && p.why == "gone" ? "gone" : "down");
 
-/** How often an idle socket sends PING, and how long PONG may take before the socket is dropped. */
-const PING_EVERY = 30_000,
+/** How often an idle socket sends PING (below AWS ALB's 25 s idle timeout), and how long PONG may take before the socket is dropped. */
+export const PING_EVERY = 15_000,
   PONG_WITHIN = 8_000;
 
 export class ShellRoom {
