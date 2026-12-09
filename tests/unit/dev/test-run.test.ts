@@ -2,13 +2,22 @@
 // a tree that never runs twice, one run at a time, a failed run, and a run whose process is gone.
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { failureOf } from "../../../deploy/cli/flow";
 import { takeLock } from "../../../dev/workflow/jobs";
 import { mergeTree } from "../../../deploy/cli/observe";
 import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, telemetryPath } from "../../../dev/workflow/telemetry";
-import { canSkipBrowserTests, failedOf, readRuns, runPath, type Suite, testRun, treeOf } from "../../../dev/workflow/test-run";
+import {
+  canSkipBrowserTests,
+  failedOf,
+  NON_RUNTIME_PATH,
+  readRuns,
+  runPath,
+  type Suite,
+  testRun,
+  treeOf,
+} from "../../../dev/workflow/test-run";
 import { scratchRoot } from "../../../deploy/root";
 import { commit, gitWorld, sh } from "../../helpers/git-world.ts";
 import { runOf } from "../../helpers/pass.ts";
@@ -129,7 +138,20 @@ test("canSkipBrowserTests allows only non-runtime files on a passed base", () =>
   expect(canSkipBrowserTests(["dev/oracles/a.oracle.test.ts", "tests/unit/a.test.ts", "tests/rules/r.test.ts", "README.md"], true)).toBe(
     true
   );
-  expect(canSkipBrowserTests(["dev/workflow/SKILL.md", "deploy/hosts/aws/README.md"], true)).toBe(true);
+  expect(
+    canSkipBrowserTests(
+      [
+        "dev/workflow/SKILL.md",
+        "deploy/hosts/aws/README.md",
+        "deploy/hosts/aws/setup.ts",
+        "deploy/live/checks.ts",
+        "deploy/own/plan.ts",
+        "deploy/verify/idp.ts",
+        "deploy/deployer/look.ts",
+      ],
+      true
+    )
+  ).toBe(true);
   expect(canSkipBrowserTests(["dev/oracles/a.oracle.test.ts"], false)).toBe(false);
   expect(canSkipBrowserTests([], true)).toBe(false);
   expect(canSkipBrowserTests(null, true)).toBe(false);
@@ -141,8 +163,34 @@ test("canSkipBrowserTests allows only non-runtime files on a passed base", () =>
     "tests/e2e/COVERAGE.md",
     "tests/e2e/smoke/a.e2e.ts",
     "dev/unit.ts",
+    "deploy/cli/feedback.ts",
+    "deploy/deployer/instance.ts",
+    "deploy/deployer/control.ts",
+    "deploy/root.ts",
   ])
     expect(canSkipBrowserTests(["dev/oracles/a.oracle.test.ts", runtime], true)).toBe(false);
+
+  // Structural guarantee: no file under tests/e2e/ imports any path matched by NON_RUNTIME_PATH.
+  const root = resolve(import.meta.dir, "../../..");
+  const e2eFiles: string[] = [];
+  const walk = (d: string) => {
+    for (const name of readdirSync(d)) {
+      const p = join(d, name);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (name.endsWith(".ts")) e2eFiles.push(p);
+    }
+  };
+  walk(join(root, "tests/e2e"));
+  const leaks: string[] = [];
+  for (const file of e2eFiles) {
+    const src = readFileSync(file, "utf8");
+    for (const m of src.matchAll(/(?:from\s+|import\s*\(\s*)["'](\.[^"']+)["']/g)) {
+      const resolved = relative(root, resolve(dirname(file), m[1])).replace(/\\/g, "/");
+      const target = resolved.endsWith(".ts") ? resolved : `${resolved}.ts`;
+      if (NON_RUNTIME_PATH.test(target)) leaks.push(`${relative(root, file)} -> ${target}`);
+    }
+  }
+  expect(leaks).toEqual([]);
 });
 
 test("testRun skips browser tests only when base passed and diff touches non-runtime files", async () => {

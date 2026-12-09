@@ -45,6 +45,7 @@ import {
   type Planned,
   planStack,
   stackMigrationOrder,
+  type StackState,
   stackState,
   templatePath,
   writeTemplates,
@@ -358,9 +359,9 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
     neededParams,
   });
 
-  const apply = async (w: Where, name: string, file: string, title: string, p: Record<string, string> = {}) => {
+  const apply = async (w: Where, name: string, file: string, title: string, p: Record<string, string> = {}, existing?: StackState) => {
     log(`${title}...`);
-    const plan = await planStack(w, name, file, p);
+    const plan = await planStack(w, name, file, p, existing);
     for (const l of changeLines(plan)) log(`  ${l}`);
     vet(plan);
     const st = await applyStack(plan, log);
@@ -381,11 +382,11 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
   let outputs: Record<string, string>;
   if (migration.order == "main-first") {
     log(`Migrating ${stack}: updating the main stack before ${stack}-certs so CloudFront detaches ${migration.retired.join(", ")} first.`);
-    outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(existingCerts.outputs))).outputs;
-    await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
+    outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(existingCerts.outputs), existingMain)).outputs;
+    await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle, {}, existingCerts);
   } else {
-    const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
-    outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(edge.outputs))).outputs;
+    const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle, {}, existingCerts);
+    outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(edge.outputs), existingMain)).outputs;
   }
   await Promise.all([
     a.privateMcp && outputs.PrivateEndpointServiceId

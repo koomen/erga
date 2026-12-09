@@ -293,21 +293,25 @@ export async function installDeployer(
   const template = join(templatesDir(dir), `${name}.json`);
   writeFileSync(template, `${JSON.stringify(deployerTemplate(shape), null, 2)}\n`);
   log("The deployer: its role, its function, its schedule and the instance's document...");
+  const codeP = deployerCode();
   const plan = await planStack(where, name, template);
   for (const l of changeLines(plan)) log(`  ${l}`);
   vet(plan);
   await applyStack(plan, log, "about a minute");
-  const zipBytes = zipOne("index.js", await deployerCode());
+  const curP = !plan.changeSet
+    ? aws<{ CodeSha256?: string; State?: string; LastUpdateStatus?: string }>(
+        "lambda",
+        "get-function-configuration",
+        "--function-name",
+        name
+      ).catch(() => null)
+    : Promise.resolve(null);
+  const [codeBytes, cur] = await Promise.all([codeP, curP]);
+  const zipBytes = zipOne("index.js", codeBytes);
   if (!plan.changeSet) {
     // When the deployer stack had no template changes and the live Lambda already has identical zip bytes,
     // skip upload and both Lambda waiters (~10-15 s saved on every setup re-run).
     const wantSha = createHash("sha256").update(zipBytes).digest("base64");
-    const cur = await aws<{ CodeSha256?: string; State?: string; LastUpdateStatus?: string }>(
-      "lambda",
-      "get-function-configuration",
-      "--function-name",
-      name
-    ).catch(() => null);
     if (cur?.CodeSha256 == wantSha && cur.State == "Active" && cur.LastUpdateStatus != "InProgress") {
       log(`The deployer: done. The function ${name} is up to date (looks at GitHub each minute).`);
       return;

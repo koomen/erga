@@ -166,7 +166,6 @@ case "$*" in
     n=$(cat "$0.n" 2>/dev/null || echo 0); echo $((n + 1)) > "$0.n"
     case $n in
       0) echo "An error occurred (ValidationError): Stack with id erga-example-deployer does not exist" >&2; exit 254 ;;
-      1) echo '${stack("REVIEW_IN_PROGRESS")}' ;;
       *) echo '${stack("CREATE_COMPLETE", { Deployer: "erga-example-deployer" })}' ;;
     esac ;;
   "cloudformation describe-change-set"*) echo '${JSON.stringify({ Status: "CREATE_COMPLETE", Changes: [change("Role", "AWS::IAM::Role"), change("Deployer", "AWS::Lambda::Function")] })}' ;;
@@ -212,7 +211,6 @@ await installDeployer(${JSON.stringify(join(dir, ".erga"))}, ${JSON.stringify(en
           "cloudformation describe-stacks",
           "cloudformation create-change-set",
           "cloudformation describe-change-set",
-          "cloudformation describe-stacks",
           "cloudformation execute-change-set",
           "cloudformation describe-stacks",
           "lambda wait",
@@ -220,7 +218,7 @@ await installDeployer(${JSON.stringify(join(dir, ".erga"))}, ${JSON.stringify(en
           "lambda wait",
         ]);
         expect(calls[2]).toContain("--stack-name erga-example-deployer");
-        expect(calls[8]).toContain("--function-name erga-example-deployer --zip-file fileb://");
+        expect(calls[7]).toContain("--function-name erga-example-deployer --zip-file fileb://");
         // The template that the change set took is the deployer's stack, for this instance and its stack's key.
         const template = JSON.parse(readFileSync(join(dir, ".erga/aws/erga-example-deployer.json"), "utf8"));
         expect(template).toEqual(JSON.parse(JSON.stringify(deployerTemplate(shape))));

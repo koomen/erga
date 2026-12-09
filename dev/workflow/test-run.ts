@@ -26,7 +26,8 @@ import { markErgaNoIndex, scratchRoot, sh } from "../../deploy/root";
 export const runPath = (dir: string, tree: string) => join(dir, "tests", `${tree}.json`);
 
 /** Paths that cannot change runtime or browser behavior (never imported by server, worker, client, gate or e2e). */
-export const NON_RUNTIME_PATH = /^(?:dev\/oracles\/|tests\/unit\/|tests\/rules\/|(?:dev|deploy)\/.*\.md$|[^/]+\.md$)/;
+export const NON_RUNTIME_PATH =
+  /^(?:dev\/oracles\/|tests\/unit\/|tests\/rules\/|deploy\/(?:hosts|live|own|verify)\/|deploy\/deployer\/look\.ts$|(?:dev|deploy)\/.*\.md$|[^/]+\.md$)/;
 
 /** True when a tree's diff against a passed base tree touches non-runtime files only, so browser e2e can be skipped. */
 export function canSkipBrowserTests(changed: string[] | null, basePassed: boolean): boolean {

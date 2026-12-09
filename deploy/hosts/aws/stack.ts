@@ -108,6 +108,10 @@ export interface Planned {
   where: Where;
   changeSet: string | null;
   changes: Change[];
+  /** Change-set type already decided from stack state during `planStack`, avoiding an extra `describe-stacks` call in `applyStack`. */
+  kind?: "CREATE" | "UPDATE";
+  /** Pre-change stack state read during `planStack`, returned directly by `applyStack` when `!changeSet`. */
+  existing?: StackState;
 }
 
 export interface StackMigration {
@@ -163,9 +167,16 @@ export function changeSetKind(stack: string, region: string, status: string | nu
  * A change set from the template on disk to the stack: what AWS would make, change or replace. Nothing changes yet.
  * `params` are the template's parameters that come from another stack (the certificates' ARNs).
  */
-export async function planStack(where: Where, stack: string, templateFile: string, params: Record<string, string> = {}): Promise<Planned> {
+export async function planStack(
+  where: Where,
+  stack: string,
+  templateFile: string,
+  params: Record<string, string> = {},
+  existing?: StackState
+): Promise<Planned> {
   const aws = awsCli(where);
-  const kind = changeSetKind(stack, where.region, (await stackState(aws, stack)).status);
+  const state = existing ?? (await stackState(aws, stack));
+  const kind = changeSetKind(stack, where.region, state.status);
   const name = `erga-${Date.now()}`;
   await aws(
     "cloudformation",
@@ -197,6 +208,8 @@ export async function planStack(where: Where, stack: string, templateFile: strin
         stack,
         where,
         changeSet: name,
+        kind,
+        existing: state,
         changes: d.Changes.map(({ ResourceChange: c }) => ({
           action: c.Action,
           resource: c.LogicalResourceId,
@@ -206,7 +219,8 @@ export async function planStack(where: Where, stack: string, templateFile: strin
       };
     if (d.Status == "FAILED") {
       await aws("cloudformation", "delete-change-set", "--stack-name", stack, "--change-set-name", name).catch(() => {});
-      if (/didn't contain changes|No updates/.test(d.StatusReason ?? "")) return { stack, where, changeSet: null, changes: [] };
+      if (/didn't contain changes|No updates/.test(d.StatusReason ?? ""))
+        return { stack, where, changeSet: null, kind, existing: state, changes: [] };
       throw new Error(`AWS refused the template of ${stack}: ${d.StatusReason}`);
     }
     await pause(1500);
@@ -225,9 +239,9 @@ export const changeLines = (p: Planned): string[] =>
  */
 export async function applyStack(p: Planned, log: (line: string) => void, takes = "CloudFront takes 5 to 15 minutes"): Promise<StackState> {
   const aws = awsCli(p.where);
-  if (!p.changeSet) return stackState(aws, p.stack);
+  if (!p.changeSet) return p.existing ?? stackState(aws, p.stack);
   // A CREATE change set leaves a stack in REVIEW_IN_PROGRESS until it runs.
-  const creating = (await stackState(aws, p.stack)).status == "REVIEW_IN_PROGRESS";
+  const creating = p.kind ? p.kind == "CREATE" : (await stackState(aws, p.stack)).status == "REVIEW_IN_PROGRESS";
   await aws("cloudformation", "execute-change-set", "--stack-name", p.stack, "--change-set-name", p.changeSet);
   log(`${p.stack}: AWS makes the changes (${takes})...`);
   let last = "";
