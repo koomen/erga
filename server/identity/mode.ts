@@ -36,7 +36,7 @@ export interface OAuthSignIn {
 }
 
 /** An OIDC issuer beside the OAuth providers: its button's label, and the gate's sign-in with it (under the name OIDC). */
-export type Issuer = { label: string } & Pick<Sso, "idp" | "exchange">;
+export type Issuer = { label: string } & Pick<Sso, "idp" | "exchange"> & Required<Pick<Sso, "refresh">>;
 
 /** Only the organization's people: behind AWS ALB OIDC, or inside this Worker. */
 export type GateSignIn = { mode: "gate"; at: "alb"; alb: Alb; ask?: typeof fetch } | { mode: "gate"; at: "inside"; sso: Sso };
@@ -87,6 +87,15 @@ function issuerOf(value: string, secret: string): Issuer {
     throw new Error('OIDC_PROVIDER must be JSON with "label" (its button\'s, 40 characters at most) and "oidc" (as SSO\'s).');
   return { label, ...oidcOf(OIDC, o.oidc as Record<string, unknown>, secret, { setting: "OIDC_PROVIDER", secret: "OIDC_CLIENT_SECRET" }) };
 }
+
+/**
+ * Where Erga runs the sign-in with an issuer: that issuer's name among the identities, and the question of a sign-in's
+ * refresh token to it (the silent re-check of a person who is away: server/directory/recheck.ts). Null: no issuer.
+ */
+export const renewalOf = (signIn: SignIn): { provider: string; ask: NonNullable<Sso["refresh"]> } | null => {
+  if (signIn.mode == "oauth") return signIn.issuer ? { provider: OIDC, ask: signIn.issuer.refresh } : null;
+  return signIn.at == "inside" && signIn.sso.refresh ? { provider: SSO, ask: signIn.sso.refresh } : null;
+};
 
 /** The providers whose accounts sign in here, by id (shared/sign-in.ts has each one's name): those an admin adds a person by. */
 export const providersOf = (signIn: SignIn): string[] =>

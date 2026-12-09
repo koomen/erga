@@ -33,7 +33,8 @@ const FORM_POST = { "content-type": "application/x-www-form-urlencoded", origin:
 
 /** A new server whose people come in by `sso` only, each with an account named from their address. */
 async function serverWith(sso: ReturnType<typeof ssoOf>) {
-  const s = app();
+  // (The directory has the issuer to ask of a person who is away, as the Worker gives it: worker/d1.ts.)
+  const s = app(sso.refresh ? { renewal: { provider: "sso", ask: sso.refresh, secret: "local:secret" } } : {});
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "inside", sso, devLogin: null, encryptionKey: "local:secret" };
   // The app's host, as the deploy's facts name it: the gate's shell, on a document's host too.
   (s.platform.deploy as { app: string | null }).app = SHELL;
@@ -711,4 +712,54 @@ test("behind Cloudflare Access, another browser of a person who signed out goes 
   expect((await whoami(fresh)).status).toBe(200);
   const b2 = browser(behind(fresh));
   expect([(await b2.go(`${ORIGIN}/documents`)).status, b2.trail]).toEqual([200, [`${SHELL}/documents`]]);
+});
+
+test("the gate inside, with an issuer and the re-check on: the callback keeps the sign-in's refresh token, and an agent of a person who is away goes on", async () => {
+  const asked: string[] = [];
+  const issuer = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const sent = new URLSearchParams(String(init?.body));
+    if (String(input) != IDP.token) return new Response("{}", { status: 400 });
+    if (sent.get("grant_type") == "refresh_token") {
+      asked.push(sent.get("refresh_token") ?? "");
+      return Response.json({ access_token: "at" });
+    }
+    const claims = {
+      iss: ISSUER,
+      aud: "client-1",
+      exp: Date.now() / 1000 + 300,
+      sub: "sub-ada",
+      email: "ada@example.com",
+      email_verified: true,
+    };
+    return Response.json({ id_token: `${b64({ alg: "RS256" })}.${b64(claims)}.sig`, refresh_token: "rt-ada" });
+  }) as typeof fetch;
+  const s = await serverWith(ssoOf(JSON.stringify({ oidc: IDP }), "idp-secret", issuer));
+  await s.dir.config.set({ login: "tester", admin: true }, "sign_in_recheck_hours", 8);
+  const outside: URL[] = [];
+  const net = async (request: Request) => {
+    const url = new URL(request.url);
+    if (url.host != "idp.example.com") return s.fetch(request.url, request);
+    outside.push(url);
+    return new Response("outside");
+  };
+  const signIn = async () => {
+    const b = browser(net);
+    await b.go(`${ORIGIN}/documents`);
+    return b.go(`${ORIGIN}/_edge/callback?code=ada&state=${outside.at(-1)!.searchParams.get("state")}`);
+  };
+  const kept = async () =>
+    (await s.sql.all<{ refresh: string | null }>("SELECT refresh FROM sign_in_tokens WHERE provider = 'sso' AND subject = 'sub-ada'"))[0]
+      ?.refresh;
+  // Her first sign-in makes her account, after the callback: its token is kept already, encrypted.
+  expect((await signIn()).status).toBe(200);
+  expect(await kept()).toBeTruthy();
+  expect(await kept()).not.toContain("rt-ada");
+  // Four days later she has loaded no page: her agent's connection asks the issuer, with her token, and goes on.
+  const grant = await s.platform.grants.make({ login: "ada", provider: "sso", subject: "sub-ada" }, "Claude Code", { scope: "documents" });
+  try {
+    setSystemTime(new Date(Date.now() + 100 * 3_600_000));
+    expect([await s.platform.grants.live("ada", grant.id), asked]).toEqual([true, ["rt-ada"]]);
+  } finally {
+    setSystemTime();
+  }
 });

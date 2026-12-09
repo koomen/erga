@@ -214,7 +214,7 @@ export class World {
           ? x.code == "good" && (x.idp != "google" || x.iss == null || x.iss == "https://accounts.google.com")
             ? { ...ADA, p: x.idp }
             : null
-          : await oidcExchange("sso", { ...IDP, secret: "idp-secret" }, x, this.issuer);
+          : ((await oidcExchange("sso", { ...IDP, secret: "idp-secret" }, x, this.issuer))?.who ?? null);
         return identity ? { identity } : new Response("Sign-in didn't work. Try again.", { status: 400 });
       },
       ...(access ? { access: async (r: Request) => accessProof(r.headers.get("cf-access-jwt-assertion")) } : {}),

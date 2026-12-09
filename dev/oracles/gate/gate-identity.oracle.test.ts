@@ -540,7 +540,8 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
       },
     },
     config: { get: async () => GRANT_DAYS },
-    recheck: { counts: () => true },
+    // (The re-check is off here: nothing is asked again, and every check counts.)
+    recheck: { counts: () => true, hours: () => null, renewed: async (_login: string, checked: number | null) => checked },
     find: async (id: string) => (id === "doc-1" ? { id: "doc-1" } : null),
     access: async () => opts.docReadable,
     publish: async (items: { key: string }[]) => {

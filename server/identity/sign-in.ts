@@ -161,9 +161,12 @@ export const exchange = (x: Extract<Answer, { do: "exchange" }>) =>
     const mode = platform.signIn;
     if (mode.mode == "oauth" && mode.issuer && x.idp == OIDC) {
       const issuer = mode.issuer;
-      const who = yield* call(() => issuer.exchange(x));
-      if (!who) return signInFailed(`${issuer.label}: the issuer gave no person for the code`);
-      return yield* vouchedSignIn(platform, request, vouchedOf(platform, who), x.next, {});
+      const signedIn = yield* call(() => issuer.exchange(x));
+      if (!signedIn) return signInFailed(`${issuer.label}: the issuer gave no person for the code`);
+      const ended = yield* vouchedSignIn(platform, request, vouchedOf(platform, signedIn.who), x.next, {});
+      // (The issuer's refresh token: the silent re-check asks with it, directory/recheck.ts.)
+      yield* call(() => platform.directory.recheck.keep(OIDC, signedIn.who.sub, signedIn.refresh).catch(() => {}));
+      return ended;
     }
     if (!provider || mode.mode != "oauth") return notFound();
     const p = PROVIDERS[provider];

@@ -20,8 +20,8 @@
 // the report is so anyone's to read, as on a server where anyone may come in: the release's name and its checks.
 
 import { type Access, accessOf, type AccessProof } from "./access.ts";
-import type { Answer, Config, Identity } from "./core.ts";
-import { oidcExchange } from "./oidc.ts";
+import type { Answer, Config } from "./core.ts";
+import { oidcExchange, type OidcSignIn, oidcRefresh, type Renewed } from "./oidc.ts";
 
 /** The issuer's name in the gate: one issuer, so the gate's sign-in goes straight to it. */
 export const ISSUER = "sso";
@@ -30,7 +30,9 @@ export interface Sso {
   /** Who signs people in, as the core takes it (Config.idp). */
   idp: Config["idp"];
   /** The callback's network call: who signed in with the code; null: the issuer refused, or there is no issuer. */
-  exchange(x: Extract<Answer, { do: "exchange" }>): Promise<Identity | null>;
+  exchange(x: Extract<Answer, { do: "exchange" }>): Promise<OidcSignIn | null>;
+  /** With an issuer: whether a sign-in's person is still the issuer's, asked with that sign-in's refresh token. */
+  refresh?(x: { refresh: string; sub: string }): Promise<Renewed>;
   /** Behind Access: the person (or OAuth agent) of a request's proof, checked. */
   access?(request: Request): Promise<AccessProof | null>;
 }
@@ -82,7 +84,7 @@ export function oidcOf(
   secret: string,
   names: { setting: string; secret: string },
   ask: typeof fetch = fetch
-): Pick<Sso, "idp" | "exchange"> {
+): Pick<Sso, "idp" | "exchange"> & Required<Pick<Sso, "refresh">> {
   const { issuer, authorize, token, client, end, logoutParam } = oidc;
   const setting = names.setting;
   if (!https(issuer) || !https(authorize) || !https(token) || typeof client != "string" || !client)
@@ -104,5 +106,6 @@ export function oidcOf(
       },
     },
     exchange: (x) => (x.idp == name ? oidcExchange(name, { issuer, token, client, secret }, x, ask) : Promise.resolve(null)),
+    refresh: (x) => oidcRefresh({ issuer, token, client, secret }, x, ask),
   };
 }

@@ -22,6 +22,7 @@ import { type DocumentDeps } from "../../document/life/document";
 import { DocumentHost } from "../../document/api/host";
 import { app } from "../../server/app.ts";
 import { Directory, LOCAL_DEFAULTS, type Route } from "../../server/directory/index.ts";
+import type { Renewal } from "../../server/directory/recheck.ts";
 import { forgetDecisions } from "../../server/documents/index.ts";
 import { respond } from "../../server/http.ts";
 import { gated, Grants, sessionOf } from "../../server/identity/index.ts";
@@ -103,6 +104,8 @@ export interface ServerOptions {
   locked?: Record<string, unknown>;
   /** The sign-in's providers, when not GitHub and Google: ["sso"] behind a gate (server/identity/mode.ts, providersOf). */
   providers?: string[];
+  /** The sign-in's issuer, to ask of a person who is away (server/directory/recheck.ts), as the Worker gives it. */
+  renewal?: Renewal;
 }
 
 /** A server in memory: `fetch` is its answer to a request (redirects not followed, as the old tests' `getter`). */
@@ -116,6 +119,7 @@ export function server(o: ServerOptions = {}) {
     local: true,
     defaults: LOCAL_DEFAULTS,
     ...(o.locked ? { locked: o.locked } : {}),
+    ...(o.renewal ? { renewal: o.renewal } : {}),
     credentialSecret: "local:secret",
     providers: o.providers ?? ["github", "google"],
     // GitHub's public users API, as the pretend GitHub answers it (tests/mocks/github-mock.ts): every login is an account.

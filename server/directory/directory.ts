@@ -52,7 +52,7 @@ import { Activity } from "./activity.ts";
 import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
 import { Identities, type SignInProvider, type Vouched } from "./identities.ts";
-import { Recheck } from "./recheck.ts";
+import { Recheck, type Renewal } from "./recheck.ts";
 import { providerName, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
 import { SLUG_MAX, slugify } from "../../document/model/pages.ts";
@@ -157,6 +157,8 @@ export class Directory {
       local?: boolean;
       /** A front's own session is the re-check of a sign-in (recheck.ts). */
       frontSession?: boolean;
+      /** The silent check of a person who is away, where this server's sign-in has an issuer to ask (recheck.ts). */
+      renewal?: Renewal | null;
       providers?: readonly SignInProvider[];
       lookup?: AccountLookup;
       changed?: (key: string) => Promise<void>;
@@ -201,7 +203,7 @@ export class Directory {
         await this.adminChanged([`setting:${key}`]);
       },
     });
-    this.recheck = new Recheck(sql, this.config, !!opts.frontSession);
+    this.recheck = new Recheck(sql, this.config, !!opts.frontSession, opts.renewal ?? null);
   }
 
   /**

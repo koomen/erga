@@ -203,7 +203,12 @@ export class Grants {
       now,
       login.toLowerCase()
     );
-    return !!row && this.dir.recheck.counts(row.checked, row.recheck, now);
+    return !!row && this.dir.recheck.counts(await this.renewed(login, row, now), row.recheck, now);
+  }
+
+  /** The person's last check, after their silent check with the provider where one is due (directory/recheck.ts). */
+  private renewed(login: string, row: Checked, now: number): Promise<number | null> {
+    return this.dir.recheck.renewed(login, row.checked, this.dir.recheck.hours(row.recheck), now);
   }
 
   /**
@@ -215,7 +220,7 @@ export class Grants {
     const [row] = await this.sql.all<Row & Checked>(`SELECT *, ${CHECK} FROM agent_grants WHERE id = ?1 AND ${LIVE}`, agent.g, now);
     // A scope that this code does not know (a row of other code) gives nothing: never a wider scope in its place.
     if (!row || row.provider != agent.p || row.subject != agent.sub || !SCOPES.includes(row.scope as Scope)) return null;
-    if (!this.dir.recheck.counts(row.checked, row.recheck, now)) return null;
+    if (!this.dir.recheck.counts(await this.renewed(row.login, row, now), row.recheck, now)) return null;
     // One exchange of its code only (see the top). The grant's first token says which: in one statement, so that of
     // two first tokens at once only one does.
     const x = agent.x ?? null;

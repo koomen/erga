@@ -11,6 +11,7 @@ export {
   agentModeOf,
   allowsPrivateAgent,
   frontSessionHours,
+  renewalOf,
   isAccessMode,
   isAlbMode,
   parseAgentMode,

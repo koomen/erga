@@ -8,7 +8,12 @@
 // nobody. Behind Cloudflare Access and AWS's load balancer the session is theirs, and Erga refuses none for its age.
 //
 // The second law: with the setting at N hours, a person's agents' tokens and open connections count only while the
-// person's last sign-in is younger than N hours, and again after their next one, with no new token. With the setting
+// person's last check with the provider is younger than N hours, and again after their next one, with no new token.
+// A check is the person's sign-in, or, where Erga runs the sign-in with an issuer and keeps that sign-in's refresh
+// token, the issuer's yes to it: asked when the check is half used up and something of the person's asks, with no
+// page and no prompt, so a person who is away keeps their agents and open documents. The issuer's no drops the
+// token, and no answer changes nothing: both stop at N hours. A sign-in with no token drops its person's, and with
+// the setting off a sign-in drops everybody's. With the setting
 // off, behind Cloudflare Access and the load balancer (the session is the front's: an agent and an open document go
 // on after it ends, and wait for no page that their person loads), and for a person with no identity (local
 // development's: no provider to check with), the age of a person's last sign-in stops none of them.
@@ -17,6 +22,7 @@ import { Arbitrary, Schema } from "effect";
 import { type Caller, withCaller } from "../../../gate/caller.ts";
 import { ASK } from "../../../gate/core.ts";
 import { Directory } from "../../../server/directory/index.ts";
+import type { Renewal } from "../../../server/directory/recheck.ts";
 import { text } from "../../../server/http.ts";
 import { sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import { Grants } from "../../../server/identity/grants.ts";
@@ -104,7 +110,7 @@ const ssoOf = (front: Front, hours: number) => {
  * A server on `front`, with Bob and his identity: its directory, as the Worker makes it (worker/d1.ts), and its
  * sign-in. `hours`: the re-check (0: off). An admin set it where the sign-in is Erga's own; a front's session has it.
  */
-async function serverOn(front: Front, hours: number) {
+async function serverOn(front: Front, hours: number, renewal?: Renewal) {
   const root = { login: "root", admin: true };
   const sql = memory();
   const sso = ssoOf(front, hours);
@@ -113,6 +119,7 @@ async function serverOn(front: Front, hours: number) {
     admins: ["root"],
     defaults: { anyone_sign_in: false },
     ...(session != null ? { locked: { sign_in_recheck_hours: session }, frontSession: true } : {}),
+    ...(renewal ? { renewal } : {}),
   });
   await directory.users.add(root, "bob", { role: "user" });
   const p = front == "oauth" ? "github" : "sso";
@@ -289,18 +296,35 @@ const FollowSchema = Schema.Struct({
   session: Schema.Literals([1, 8, 24, 720]),
   /** The person has an identity. Local development's people have none: no provider to check with. */
   identity: Schema.Boolean,
+  /** The refresh token of the person's sign-in, which the issuer gave: none, or what the issuer answers it. */
+  token: Schema.Literals(["none", "good", "gone", "down"]),
 });
 type Follow = typeof FollowSchema.Type;
 
 /** A front signs people in, and the session is its own. */
 const fronted = (plan: Follow) => plan.front == "access" || plan.front == "alb";
 
-function followReach(plan: Follow): "off" | "front-session" | "no-provider" | "no-account" | "young" | "old" | "again" {
+/**
+ * Erga keeps the token: it runs the sign-in with an issuer (the gate's), the re-check is on, the issuer gave one.
+ * (Also of a person with no account yet: a first sign-in's account is made after its callback.)
+ */
+const keeps = (plan: Follow) => plan.front == "gate" && plan.hours > 0 && plan.token != "none";
+/** The server has an issuer to ask: the gate's, or one beside the providers (the plan's token is offered to it there). */
+const silent = (plan: Follow) => plan.front == "gate" || (plan.front == "oauth" && plan.token != "none");
+/** The person's last check is half used up, on a server that has an issuer to ask (a new sign-in is a new check). */
+const half = (plan: Follow) => silent(plan) && plan.hours > 0 && plan.identity && !plan.again && plan.quarters >= 2 * plan.hours;
+/** The silent check is due: a token is kept, and the person's last check is half used up. */
+const due = (plan: Follow) => keeps(plan) && half(plan);
+
+function followReach(
+  plan: Follow
+): "off" | "front-session" | "no-provider" | "no-account" | "young" | "old" | "again" | "renewed" | "refused" | "unanswered" {
   // (Behind Access an agent's person is found by their identity: with none, the agent is nobody's.)
   if (plan.front == "access" && plan.ask == "token" && !plan.identity) return "no-account";
   if (fronted(plan)) return "front-session";
   if (!plan.hours) return "off";
   if (!plan.identity) return "no-provider";
+  if (due(plan)) return plan.token == "good" ? "renewed" : plan.token == "gone" ? "refused" : "unanswered";
   if (plan.quarters / 4 < plan.hours) return "young";
   return plan.again ? "again" : "old";
 }
@@ -308,18 +332,33 @@ function followReach(plan: Follow): "off" | "front-session" | "no-provider" | "n
 interface Followed {
   /** Whether the token, or the connection, counts. */
   readonly counts: boolean;
-  /** How many times a last check was written: once, for a sign-in newer than the one kept, where a check is kept. */
+  /** How many times a last check was written: once, for a sign-in newer than the one kept, and for an issuer's yes. */
   readonly writes: number;
+  /** How many times the issuer was asked, by two isolates that each ask twice: once, when the silent check is due. */
+  readonly asks: number;
+  /** How many times the database was asked for the person's token, by the same two: once each while the check is half used up (an isolate tries one time in a minute), and by one alone after the issuer's yes. */
+  readonly claims: number;
+  /** Whether a refresh token is kept afterwards. */
+  readonly kept: boolean;
+  /** The token that a later check asks with: the one that the issuer gave with its yes, else the sign-in's; null: none is kept. */
+  readonly next: string | null;
 }
 
 /** Whether the new sign-in is a newer check than the one kept. A front's session is written as no check. */
 const newer = (plan: Follow) => !fronted(plan) && plan.quarters > 0;
 
 /** The law. */
-const follows = (plan: Follow): Followed => ({
-  counts: followReach(plan) != "old" && followReach(plan) != "no-account",
-  writes: plan.again && plan.identity && newer(plan) ? 1 : 0,
-});
+const follows = (plan: Follow): Followed => {
+  const reach = followReach(plan);
+  return {
+    counts: reach == "refused" || reach == "unanswered" ? plan.quarters / 4 < plan.hours : reach != "old" && reach != "no-account",
+    writes: (plan.again && plan.identity && newer(plan) ? 1 : 0) + (reach == "renewed" ? 1 : 0),
+    asks: due(plan) ? 1 : 0,
+    claims: !half(plan) ? 0 : reach == "renewed" ? 1 : 2,
+    kept: keeps(plan) && reach != "refused",
+    next: keeps(plan) && plan.identity && reach != "refused" ? (reach == "renewed" ? "rt-2" : "rt-1") : null,
+  };
+};
 
 /** A browser's open tab sends a message to its document's room, with the room's own checks: whether the room takes it.
  *  (The room closes the tab when it does not, and the page loads again, through the provider.) */
@@ -343,7 +382,11 @@ async function inRoom(grants: Grants, directory: Directory, now: number): Promis
   return taken;
 }
 
-const fol = (name: string, enters: string, plan: Follow) => ({ name, enters: [enters], build: () => plan });
+const fol = (name: string, enters: string, plan: Omit<Follow, "token"> & { token?: Follow["token"] }) => ({
+  name,
+  enters: [enters],
+  build: (): Follow => ({ token: "none", ...plan }),
+});
 const spoil = (change: (o: Followed) => Followed) => (trace: readonly { checkpoint: string; value: unknown }[]) =>
   trace.map((o) => (o.checkpoint === "followed" ? { ...o, value: change(o.value as Followed) } : o));
 const flip = spoil((o) => ({ ...o, counts: !o.counts }));
@@ -354,9 +397,9 @@ defineOracle<Follow, Follow, Followed>({
   law: {
     id: FOLLOWS,
     statement:
-      "With sign_in_recheck_hours at N, a person's agents' tokens and open connections (an agent's and a browser's) count only while the person's last sign-in is younger than N hours, and count again after their next sign-in, with the same token; a browser's open tab is asked through its document room's own checks, and the room that refuses its message closes it; that sign-in is written as their last check one time, and a request of the sign-in already kept writes nothing. With the setting off, behind Cloudflare Access and AWS's load balancer (the session is the front's: an agent and an open connection go on after it ends, with no page that their person loads, and a front's sign-in is written as no check), and for a person with no identity (no provider to check with), the age of a person's last sign-in stops none of them.",
+      "With sign_in_recheck_hours at N, a person's agents' tokens and open connections (an agent's and a browser's) count only while the person's last check with the provider is younger than N hours, and count again after their next sign-in, with the same token; where Erga runs the sign-in with an issuer it keeps the sign-in's refresh token, encrypted, only while the setting is on, and when the check is half used up and an agent or a connection of the person asks, it asks the issuer with that token, one time (also of two isolates): the issuer's yes is the person's last check, so a person who is away keeps their agents and open documents with no page that they load; the issuer's no drops the token, and no answer keeps it, and both stop at N hours; a sign-in that gives no token drops its person's, and with the setting off a sign-in drops everybody's; an isolate looks for a person's token one time in a minute, and never with the setting off; a browser's open tab is asked through its document room's own checks, and the room that refuses its message closes it; that sign-in is written as their last check one time, and a request of the sign-in already kept writes nothing. With the setting off, behind Cloudflare Access and AWS's load balancer (the session is the front's: an agent and an open connection go on after it ends, with no page that their person loads, and a front's sign-in is written as no check), and for a person with no identity (no provider to check with), the age of a person's last sign-in stops none of them.",
     authority:
-      "Pete, 2026-12-08: when the re-check is on, a person's agents follow it; Pete, 2026-12-09: behind Cloudflare Access an agent must not need its person to load a page; server/directory/recheck.ts; worker/objects/room-checks.ts",
+      "Pete, 2026-12-08: when the re-check is on, a person's agents follow it; Pete, 2026-12-09: silently recheck that an agent's person still has access every N hours, and an agent must not need its person to load a page; server/directory/recheck.ts; worker/objects/room-checks.ts",
   },
   arbitrary: Arbitrary.schema(FollowSchema),
   histories: {
@@ -589,6 +632,126 @@ defineOracle<Follow, Follow, Followed>({
         identity: false,
         session: 24,
       }),
+      fol("away-persons-agent-is-renewed", "renewed", {
+        front: "gate",
+        hours: 8,
+        quarters: 400,
+        ask: "token",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "good",
+      }),
+      fol("away-persons-agent-connection-is-renewed", "renewed", {
+        front: "gate",
+        hours: 1,
+        quarters: 2800,
+        ask: "agent-connection",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "good",
+      }),
+      fol("away-persons-open-document-is-renewed", "renewed", {
+        front: "gate",
+        hours: 24,
+        quarters: 96,
+        ask: "connection",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "good",
+      }),
+      fol("half-used-check-is-renewed", "renewed", {
+        front: "gate",
+        hours: 8,
+        quarters: 16,
+        ask: "token",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "good",
+      }),
+      fol("young-check-asks-nobody", "young", {
+        front: "gate",
+        hours: 8,
+        quarters: 15,
+        ask: "token",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "good",
+      }),
+      fol("refused-token-stops-at-n", "refused", {
+        front: "gate",
+        hours: 8,
+        quarters: 32,
+        ask: "token",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "gone",
+      }),
+      fol("refused-token-counts-until-n", "refused", {
+        front: "gate",
+        hours: 8,
+        quarters: 20,
+        ask: "connection",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "gone",
+      }),
+      fol("issuer-down-stops-at-n", "unanswered", {
+        front: "gate",
+        hours: 8,
+        quarters: 400,
+        ask: "agent-connection",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "down",
+      }),
+      fol("issuer-down-counts-until-n", "unanswered", {
+        front: "gate",
+        hours: 8,
+        quarters: 20,
+        ask: "token",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "down",
+      }),
+      fol("setting-off-keeps-no-token", "off", {
+        front: "gate",
+        hours: 0,
+        quarters: 400,
+        ask: "token",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "good",
+      }),
+      fol("another-providers-token-is-not-kept", "old", {
+        front: "oauth",
+        hours: 8,
+        quarters: 400,
+        ask: "token",
+        again: false,
+        identity: true,
+        session: 24,
+        token: "good",
+      }),
+      fol("new-sign-in-asks-nobody", "again", {
+        front: "gate",
+        hours: 8,
+        quarters: 400,
+        ask: "token",
+        again: true,
+        identity: true,
+        session: 24,
+        token: "good",
+      }),
       fol("alb-old-agent-connection-counts", "front-session", {
         front: "alb",
         hours: 8,
@@ -600,7 +763,7 @@ defineOracle<Follow, Follow, Followed>({
       }),
     ],
   },
-  states: ["off", "front-session", "no-provider", "no-account", "young", "old", "again"],
+  states: ["off", "front-session", "no-provider", "no-account", "young", "old", "again", "renewed", "refused", "unanswered"],
   determinism: true,
   model: follows,
   targets: [
@@ -609,17 +772,49 @@ defineOracle<Follow, Follow, Followed>({
       kind: "real",
       async drive(plan, observe) {
         observe("reach", followReach(plan));
-        const { sql, directory, grants, platform, p } = await serverOn(plan.front, plan.hours);
+        // The gate's issuer, as the Worker gives it to the directory (worker/d1.ts): what it answers a refresh token.
+        // (Where anyone may come in, the issuer is one beside the providers: Bob's identity there is GitHub's, not its.)
+        const asked: string[] = [];
+        const renewal: Renewal | undefined = silent(plan)
+          ? {
+              provider: plan.front == "gate" ? "sso" : "oidc",
+              secret: "secrets-key",
+              ask: async (x) => {
+                asked.push(x.refresh);
+                if (x.sub != "sub-bob") throw new Error("the issuer was asked of another person");
+                if (plan.token == "down") throw new Error("down");
+                return plan.token == "good" ? { is: "good", refresh: "rt-2" } : { is: "gone" };
+              },
+            }
+          : undefined;
+        const { sql, directory, grants, platform, p } = await serverOn(plan.front, plan.hours, renewal);
+        // (Tokens are there from sign-ins before, Bob's and Ann's, when the re-check was on.)
+        if (plan.front == "gate") {
+          const root = { login: "root", admin: true };
+          if (!plan.hours) await directory.config.set(root, "sign_in_recheck_hours", 8);
+          await directory.recheck.keep(p, "sub-bob", "rt-0");
+          await directory.recheck.keep(p, "sub-ann", "rt-0");
+          if (!plan.hours) await directory.config.set(root, "sign_in_recheck_hours", null);
+          directory.config.forget();
+        }
+        // Bob's sign-in gave a refresh token, where the plan says so, and none else.
+        if (plan.front == "gate" || plan.token != "none") await directory.recheck.keep(p, "sub-bob", plan.token == "none" ? null : "rt-1");
         const grant = await grants.make({ login: "bob", provider: p, subject: "sub-bob" }, "Claude Code", { scope: "documents" });
         // Bob's last sign-in was that long ago, to the millisecond.
         const now = Date.now();
         await sql.run("UPDATE identities SET last_used = ?1 WHERE login = 'bob'", now - plan.quarters * QUARTER);
         let writes = 0;
+        let claims = 0;
         const run = sql.run;
         sql.run = (q, ...params) => {
           if (q.startsWith("UPDATE identities SET last_used")) writes++;
           return run.call(sql, q, ...params);
         };
+        const all = sql.all;
+        sql.all = ((q: string, ...params: (string | number | null)[]) => {
+          if (q.startsWith("UPDATE sign_in_tokens SET asked")) claims++;
+          return all.call(sql, q, ...params);
+        }) as typeof sql.all;
         const request = (caller: Caller) => withCaller(new Request("https://erga.example.com/api/tools/documents"), caller);
         // (With no identity, they have no sign-in here at all: local development's people.)
         if (!plan.identity) await sql.run("DELETE FROM identities WHERE login = 'bob'");
@@ -641,7 +836,27 @@ defineOracle<Follow, Follow, Followed>({
             : plan.ask == "agent-connection"
               ? await grants.live("bob", grant.id, now)
               : await inRoom(grants, directory, now);
-        observe("followed", { counts, writes } satisfies Followed);
+        // The same again, and of another isolate with the same database: the same answer, and nobody asks the issuer
+        // a second time.
+        const same = [await directory.recheck.lately("bob", now), await grants.live("bob", grant.id, now)];
+        const other = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, ...(renewal ? { renewal } : {}) });
+        if (renewal) same.push(await other.recheck.lately("bob", now), await new Grants(sql, other).live("bob", grant.id, now));
+        // (But an agent that is nobody's behind Access: its person's connections are another question.)
+        if (followReach(plan) != "no-account" && same.some((again) => again != counts))
+          throw new Error("the same question, at the same time, got another answer");
+        const rows = await sql.all<{ subject: string; refresh: string }>("SELECT subject, refresh FROM sign_in_tokens");
+        const row = rows.find((r) => r.subject == "sub-bob");
+        // (The token is kept encrypted: never as the issuer gave it.)
+        if (rows.some((r) => r.refresh.includes("rt-"))) throw new Error("a refresh token is kept in the clear");
+        // (With the re-check off a sign-in drops everybody's token; with it on, only its own person's.)
+        if (rows.length && !plan.hours) throw new Error("a refresh token is kept with the re-check off");
+        if (plan.front == "gate" && plan.hours && rows.every((r) => r.subject != "sub-ann"))
+          throw new Error("a sign-in dropped another person's refresh token");
+        const seen = { writes, asks: asked.length, claims };
+        // Later, with the check half used up again, an open document asks the isolate that has the check in its
+        // memory: the question goes with the token that is kept now.
+        await directory.recheck.lately("bob", now + 2 * plan.hours * QUARTER + 2 * 60_000);
+        observe("followed", { counts, ...seen, kept: !!row?.refresh, next: asked[seen.asks] ?? null } satisfies Followed);
       },
     },
     {
@@ -660,7 +875,7 @@ defineOracle<Follow, Follow, Followed>({
   check: (plan, trace, expected) =>
     differs(
       FOLLOWS,
-      `${plan.front}/${plan.hours}/${plan.quarters}/${plan.ask}/${plan.again}/${plan.identity}/${plan.session}`,
+      `${plan.front}/${plan.hours}/${plan.quarters}/${plan.ask}/${plan.again}/${plan.identity}/${plan.session}/${plan.token}`,
       trace.find((o) => o.checkpoint === "followed")?.value,
       expected
     ) ?? pass,
@@ -738,5 +953,81 @@ defineOracle<Follow, Follow, Followed>({
     },
     { name: "catches-an-agent-of-nobody-behind-access", law: FOLLOWS, history: "access-agent-of-nobody-stops", corrupt: flip },
     { name: "catches-alb-connections-stopped-for-age", law: FOLLOWS, history: "alb-old-connection-counts", corrupt: flip },
+    { name: "catches-an-away-persons-agent-stopped", law: FOLLOWS, history: "away-persons-agent-is-renewed", corrupt: flip },
+    {
+      name: "catches-an-away-persons-agent-connection-stopped",
+      law: FOLLOWS,
+      history: "away-persons-agent-connection-is-renewed",
+      corrupt: flip,
+    },
+    { name: "catches-an-away-persons-open-document-closed", law: FOLLOWS, history: "away-persons-open-document-is-renewed", corrupt: flip },
+    {
+      name: "catches-an-issuers-yes-not-written",
+      law: FOLLOWS,
+      history: "half-used-check-is-renewed",
+      corrupt: spoil((o) => ({ ...o, writes: 0 })),
+    },
+    {
+      name: "catches-a-question-for-a-young-check",
+      law: FOLLOWS,
+      history: "young-check-asks-nobody",
+      corrupt: spoil((o) => ({ ...o, asks: 1 })),
+    },
+    {
+      name: "catches-an-issuer-asked-twice",
+      law: FOLLOWS,
+      history: "issuer-down-counts-until-n",
+      corrupt: spoil((o) => ({ ...o, asks: 2 })),
+    },
+    { name: "catches-a-refused-person-who-counts", law: FOLLOWS, history: "refused-token-stops-at-n", corrupt: flip },
+    {
+      name: "catches-a-refused-token-kept",
+      law: FOLLOWS,
+      history: "refused-token-counts-until-n",
+      corrupt: spoil((o) => ({ ...o, kept: true })),
+    },
+    { name: "catches-an-unanswered-check-that-counts", law: FOLLOWS, history: "issuer-down-stops-at-n", corrupt: flip },
+    {
+      name: "catches-a-token-dropped-for-no-answer",
+      law: FOLLOWS,
+      history: "issuer-down-counts-until-n",
+      corrupt: spoil((o) => ({ ...o, kept: false })),
+    },
+    {
+      name: "catches-a-token-kept-with-the-setting-off",
+      law: FOLLOWS,
+      history: "setting-off-keeps-no-token",
+      corrupt: spoil((o) => ({ ...o, kept: true })),
+    },
+    {
+      name: "catches-another-providers-token-kept",
+      law: FOLLOWS,
+      history: "another-providers-token-is-not-kept",
+      corrupt: spoil((o) => ({ ...o, kept: true })),
+    },
+    {
+      name: "catches-the-issuers-new-token-not-kept",
+      law: FOLLOWS,
+      history: "away-persons-agent-is-renewed",
+      corrupt: spoil((o) => ({ ...o, next: "rt-1" })),
+    },
+    {
+      name: "catches-a-silent-check-tried-at-each-request",
+      law: FOLLOWS,
+      history: "issuer-down-counts-until-n",
+      corrupt: spoil((o) => ({ ...o, claims: 3 })),
+    },
+    {
+      name: "catches-a-token-looked-for-with-the-setting-off",
+      law: FOLLOWS,
+      history: "setting-off-keeps-no-token",
+      corrupt: spoil((o) => ({ ...o, claims: 1 })),
+    },
+    {
+      name: "catches-a-question-after-a-new-sign-in",
+      law: FOLLOWS,
+      history: "new-sign-in-asks-nobody",
+      corrupt: spoil((o) => ({ ...o, asks: 1 })),
+    },
   ],
 });
