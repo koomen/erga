@@ -85,7 +85,12 @@ export default function adminUsers(c: UsersConfig): void {
       },
     });
     role.addEventListener("change", () => {
-      if (login == me && auto.saved == "admin" && !confirm("Stop being an admin? You won't see the admin pages any more."))
+      if (
+        login == me &&
+        auto.saved == "admin" &&
+        role.value != "admin" &&
+        !confirm("Stop being an admin? You won't see the admin pages any more.")
+      )
         role.value = auto.saved;
       auto.changed(true);
     });
