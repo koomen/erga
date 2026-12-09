@@ -25,6 +25,7 @@ import {
 } from "../../../deploy/own/flow.ts";
 import { type Answers, movedEntry, noAnswers, pagesOf, pagesProblem, type TextAnswer, zoneOf } from "../../../deploy/own/plan.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import { specDocumentsDomain } from "../plan/spec-model.ts";
 import {
   projectState,
   toyChangeOf,
@@ -726,6 +727,250 @@ defineOracle<FlowScenario, FlowScenario>({
       history: "oscillation-access-empty-aud-with-accessAud",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "flow" ? { ...o, value: { ...(o.value as Record<string, unknown>), stabilized: false } } : o)),
+    },
+  ],
+});
+
+// ============================================================================
+// Oracle 2: Open-Mode Setup Rejects Same-Zone / Unknown-Zone Pages Domains
+// ============================================================================
+
+const OpenDomainSchema = Schema.Struct({
+  where: Schema.Literals(["cloudflare", "aws"]),
+  caseKind: Schema.Literals(["distinct-zone", "same-zone-parent", "unknown-zone"]),
+  appSub: Schema.Literals(["app", "erga", "notes"]),
+});
+type OpenDomain = typeof OpenDomainSchema.Type;
+
+function domainCaseOf(plan: OpenDomain): { appHost: string; pages: string; zones: string[] } {
+  const appHost = `${plan.appSub}.example.com`;
+  const zones = ["example.com", "pages-host.example.net"];
+  switch (plan.caseKind) {
+    case "distinct-zone":
+      return { appHost, pages: "pages-host.example.net", zones };
+    case "same-zone-parent":
+      return { appHost, pages: "example.com", zones };
+    case "unknown-zone":
+      return { appHost, pages: "unowned.example.org", zones };
+  }
+}
+
+defineOracle<OpenDomain, OpenDomain, { accepted: boolean }>({
+  id: "deploy.domain.separate-zone-open-setup",
+  owns: ["deploy/own/plan.ts"],
+  law: {
+    id: "DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN",
+    statement:
+      "Open-mode setup (`pagesProblem`) accepts a distinct registrable domain in the account's zones and rejects same-zone or unowned domains on both Cloudflare and AWS.",
+    authority: "deploy/own/plan.ts",
+  },
+  arbitrary: Arbitrary.schema(OpenDomainSchema),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 18,
+    constructed: [
+      {
+        name: "distinct-zone-cf",
+        enters: ["distinct-zone", "cloudflare"],
+        build: () => ({ where: "cloudflare", caseKind: "distinct-zone", appSub: "app" }),
+      },
+      {
+        name: "same-zone-aws",
+        enters: ["same-zone-parent", "aws"],
+        build: () => ({ where: "aws", caseKind: "same-zone-parent", appSub: "erga" }),
+      },
+      {
+        name: "unknown-zone-cf",
+        enters: ["unknown-zone", "cloudflare"],
+        build: () => ({ where: "cloudflare", caseKind: "unknown-zone", appSub: "notes" }),
+      },
+    ],
+  },
+  states: ["distinct-zone", "same-zone-parent", "unknown-zone", "cloudflare", "aws"],
+  reached: (plan) => [plan.caseKind, plan.where],
+  determinism: true,
+  model: (plan) => {
+    const c = domainCaseOf(plan);
+    return { accepted: specDocumentsDomain({ appHost: c.appHost, pagesDomain: c.pages, zones: c.zones }).accepted };
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive(plan, observe) {
+        const c = domainCaseOf(plan);
+        const a = { ...noAnswers(c.appHost), where: plan.where, signIn: "" as const, pages: c.pages };
+        const problem = pagesProblem(a, c.zones);
+        observe("accepted", problem === null);
+      },
+    },
+    {
+      name: "toy",
+      kind: "toy",
+      drive(plan, observe) {
+        const c = domainCaseOf(plan);
+        observe("accepted", specDocumentsDomain({ appHost: c.appHost, pagesDomain: c.pages, zones: c.zones }).accepted);
+      },
+    },
+  ],
+  differential: {
+    against: ["real", "toy"],
+    project: (trace) => trace.find((o) => o.checkpoint === "accepted")?.value,
+  },
+  check: (_plan, trace, expected) =>
+    differs("DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN", "accepted", trace.find((o) => o.checkpoint === "accepted")?.value, expected.accepted) ??
+    pass,
+  calibrations: [
+    {
+      name: "catches-same-zone-accepted",
+      law: "DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN",
+      history: "same-zone-aws",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "accepted" ? { ...o, value: true } : o)),
+    },
+    {
+      name: "catches-distinct-zone-rejected",
+      law: "DEPLOY.DOMAIN.SEPARATE_ZONE_OPEN",
+      history: "distinct-zone-cf",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "accepted" ? { ...o, value: false } : o)),
+    },
+  ],
+});
+
+// ============================================================================
+// Oracle 3: Setup Rejects Every Same-Registrable-Domain Configuration
+// ============================================================================
+
+const DomainRuleSchema = Schema.Struct({
+  where: Schema.Literals(["cloudflare", "aws"]),
+  signIn: Schema.Literals(["", "sso"]),
+  suffixKind: Schema.Literals(["single-label", "multi-label-co-uk", "multi-label-com-au"]),
+});
+type DomainRule = typeof DomainRuleSchema.Type;
+
+interface DomainRuleObs {
+  readonly childSubdomainRejected: boolean;
+  readonly siblingSubdomainRejected: boolean;
+  readonly parentDomainRejected: boolean;
+  readonly exactHostRejected: boolean;
+  readonly defaultNotSameSite: boolean;
+  readonly distinctDomainAccepted: boolean;
+}
+
+function suffixDomains(kind: DomainRule["suffixKind"]): { app: string; base: string; distinct: string } {
+  switch (kind) {
+    case "single-label":
+      return { app: "erga.example.com", base: "example.com", distinct: "example-pages.net" };
+    case "multi-label-co-uk":
+      return { app: "erga.corp.co.uk", base: "corp.co.uk", distinct: "pages-corp.co.uk" };
+    case "multi-label-com-au":
+      return { app: "erga.org.com.au", base: "org.com.au", distinct: "pages-org.com.au" };
+  }
+}
+
+defineOracle<DomainRule, DomainRule, DomainRuleObs>({
+  id: "deploy.domain.rejects-same-registrable-domain-everywhere",
+  owns: ["deploy/own/plan.ts"],
+  law: {
+    id: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
+    statement:
+      "Setup requires the documents' domain to be a separate registrable domain from the app and rejects every same-site configuration (child pages.<app>, sibling pages.<base>, parent <base>, exact host, multi-label eTLD+1 siblings, and same-site defaults) across both Cloudflare and AWS in both OAuth and SSO modes.",
+    authority: "deploy/own/plan.ts",
+  },
+  arbitrary: Arbitrary.schema(DomainRuleSchema),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 12,
+    constructed: [
+      {
+        name: "aws-sso-single-label",
+        enters: ["aws", "sso", "single-label"],
+        build: () => ({ where: "aws", signIn: "sso", suffixKind: "single-label" }),
+      },
+      {
+        name: "aws-sso-multi-label-co-uk",
+        enters: ["aws", "sso", "multi-label-co-uk"],
+        build: () => ({ where: "aws", signIn: "sso", suffixKind: "multi-label-co-uk" }),
+      },
+      {
+        name: "cf-open-multi-label-com-au",
+        enters: ["cloudflare", "open", "multi-label-com-au"],
+        build: () => ({ where: "cloudflare", signIn: "", suffixKind: "multi-label-com-au" }),
+      },
+    ],
+  },
+  states: ["aws", "cloudflare", "sso", "open", "single-label", "multi-label-co-uk", "multi-label-com-au"],
+  reached: (plan) => [plan.where, plan.signIn || "open", plan.suffixKind],
+  determinism: true,
+  model: () => ({
+    childSubdomainRejected: true,
+    siblingSubdomainRejected: true,
+    parentDomainRejected: true,
+    exactHostRejected: true,
+    defaultNotSameSite: true,
+    distinctDomainAccepted: true,
+  }),
+  targets: [
+    {
+      name: "toy",
+      kind: "toy",
+      drive(plan, observe) {
+        const d = suffixDomains(plan.suffixKind);
+        const zones = [d.base, d.distinct];
+        observe("obs", {
+          childSubdomainRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: `pages.${d.app}`, zones }).accepted,
+          siblingSubdomainRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: `pages.${d.base}`, zones }).accepted,
+          parentDomainRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: d.base, zones }).accepted,
+          exactHostRejected: !specDocumentsDomain({ appHost: d.app, pagesDomain: d.app, zones }).accepted,
+          defaultNotSameSite: !specDocumentsDomain({ appHost: d.app, pagesDomain: "shared", zones }).accepted,
+          distinctDomainAccepted: specDocumentsDomain({ appHost: d.app, pagesDomain: d.distinct, zones }).accepted,
+        } satisfies DomainRuleObs);
+      },
+    },
+    {
+      name: "real",
+      kind: "real",
+      drive(plan, observe) {
+        const d = suffixDomains(plan.suffixKind);
+        const zones = [d.base, d.distinct];
+        const baseAns = { ...noAnswers(d.app), where: plan.where, signIn: plan.signIn };
+        const checkRejected = (pages: string) => pagesProblem({ ...baseAns, pages }, zones) !== null;
+        const awsSsoDefault = pagesOf({ ...noAnswers(d.app), where: "aws", signIn: "sso", pages: "" });
+        const awsSsoChildRejected =
+          pagesProblem({ ...noAnswers(d.app), where: "aws", signIn: "sso", pages: `pages.${d.app}` }, zones) !== null;
+        const awsSsoSiblingRejected =
+          pagesProblem({ ...noAnswers(d.app), where: "aws", signIn: "sso", pages: `pages.${d.base}` }, zones) !== null;
+
+        observe("obs", {
+          childSubdomainRejected: checkRejected(`pages.${d.app}`) && awsSsoChildRejected,
+          siblingSubdomainRejected: checkRejected(`pages.${d.base}`) && awsSsoSiblingRejected,
+          parentDomainRejected: checkRejected(d.base),
+          exactHostRejected: checkRejected(d.app),
+          defaultNotSameSite: awsSsoDefault === "" && pagesOf(baseAns) !== "shared",
+          distinctDomainAccepted: pagesProblem({ ...baseAns, pages: d.distinct }, zones) === null,
+        } satisfies DomainRuleObs);
+      },
+    },
+  ],
+  check: (_plan, trace, expected) =>
+    differs("DEPLOY.DOMAIN.SEPARATE_REGISTRABLE", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+  calibrations: [
+    {
+      name: "catches-sibling-subdomain-accepted",
+      law: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
+      history: "aws-sso-single-label",
+      target: "toy",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "obs" ? { ...o, value: { ...(o.value as DomainRuleObs), siblingSubdomainRejected: false } } : o
+        ),
+    },
+    {
+      name: "catches-multi-label-etld-sibling-accepted",
+      law: "DEPLOY.DOMAIN.SEPARATE_REGISTRABLE",
+      history: "aws-sso-multi-label-co-uk",
+      target: "toy",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as DomainRuleObs), childSubdomainRejected: false } } : o)),
     },
   ],
 });

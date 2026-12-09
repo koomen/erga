@@ -29,6 +29,7 @@ import { allowsPrivateAgent, privateAgentOf, type SignIn } from "../../../server
 import { gated } from "../../../server/identity/mount.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import "./private-listener-paths.ts";
 
 const SHELL = "erga.example.com";
 const PRIV = "mcp.erga.example.com";
