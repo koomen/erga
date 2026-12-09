@@ -7,6 +7,7 @@ import { ConfigError, deployedSettings, parseDefaults, parseDeployed, ServerConf
 import { NotAllowed, NotFound, roleValue } from "../../../server/directory/users.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { checkAccountsBoundaries, checkSettingsBoundaries } from "./people-config-checks.ts";
 import { makeToyConfig, toyConfigGet, toyConfigReset, toyConfigSet } from "./toy.ts";
 
 // ============================================================================
@@ -399,6 +400,10 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           lastAdminProtected,
           pureHelpersOk,
         });
+        if (plan.mixedCaseProbe === "Ada" && plan.ops.length === 5 && plan.ops[0]?.t === "addUser" && plan.ops[2]?.t === "used") {
+          const boundaryErr = await checkAccountsBoundaries();
+          if (boundaryErr) observe("boundaryError", boundaryErr);
+        }
       },
     },
   ],
@@ -411,6 +416,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
     return (
       differs("DATA.USERS_PEOPLE_IDENTITIES", "probeInUse", byKey.get("probeInUse"), expected.probeInUse) ??
       differs("DATA.USERS_PEOPLE_IDENTITIES", "invariants", byKey.get("invariants"), expected.invariants) ??
+      differs("DATA.USERS_PEOPLE_IDENTITIES", "boundaryError", byKey.get("boundaryError"), undefined) ??
       pass
     );
   },
@@ -655,6 +661,16 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
             if (!isCfg || msg.length === 0) throw new Error("expected non-empty ConfigError on invalid setting input");
           }
           if ((await dir.config.stored("max_file_mb")) !== null) throw new Error("stored() on locked unset key should be null");
+          if (
+            plan.ops.length === 7 &&
+            plan.ops[0]?.t === "setAnyoneSignIn" &&
+            plan.ops[2]?.t === "reset" &&
+            plan.ops[5]?.t === "setHours" &&
+            plan.ops[5]?.value === null
+          ) {
+            const boundaryErr = await checkSettingsBoundaries();
+            if (boundaryErr) observe("boundaryError", boundaryErr);
+          }
         }
       },
     },
@@ -674,7 +690,11 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
       const v = differs("DATA.SERVER_CONFIG_SETTINGS", `step:${i}`, byKey.get(`step:${i}`), expected.steps[i]);
       if (v) return v;
     }
-    return differs("DATA.SERVER_CONFIG_SETTINGS", "versionsCount", byKey.get("versionsCount"), expected.versionsCount) ?? pass;
+    return (
+      differs("DATA.SERVER_CONFIG_SETTINGS", "versionsCount", byKey.get("versionsCount"), expected.versionsCount) ??
+      differs("DATA.SERVER_CONFIG_SETTINGS", "boundaryError", byKey.get("boundaryError"), undefined) ??
+      pass
+    );
   },
   differential: { against: ["real", "toy"] },
   calibrations: [
