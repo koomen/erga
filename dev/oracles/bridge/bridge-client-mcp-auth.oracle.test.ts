@@ -131,8 +131,9 @@ defineOracle<string>({
               pongSent = sockets[0]!.sentText.includes("pong");
               const ws0Sent = sockets[0]!.sentText.filter((s) => s.startsWith("{")).map((s) => JSON.parse(s) as Record<string, unknown>);
               const ws0Url = sockets[0]!.url;
-              // Drop after open -> MUST schedule reconnect & replay updated sessionId/threadId/model!
+              // Drop after open -> MUST schedule reconnect (default 300ms) & replay updated sessionId/threadId/model!
               sockets[0]!.serverClose(1006, "drop");
+              const defaultReconnectMs = timers.delays()[0];
               timers.fireAll();
               await flushTurns(4);
               const sent2 = sockets[1]!.sentText.map((s) => JSON.parse(s) as Record<string, unknown>);
@@ -141,6 +142,22 @@ defineOracle<string>({
               client.unbind("d1");
               const unbindSent = sockets[1]!.sentText.some((s) => s.includes('"type":"unbind"') && s.includes('"doc":"d1"'));
               client.stop();
+
+              // Custom reconnectMs overrides the base backoff delay cleanly.
+              const fast = new ErgaBridgeClient({
+                origin: "https://erga.example.com",
+                id: "c-fast",
+                agent: "stub",
+                label: "Fast",
+                reconnectMs: 40,
+                token: async () => "tok",
+                onMessage: () => {},
+              });
+              await fast.start();
+              sockets.at(-1)!.serverClose(1006, "fast-drop");
+              const customReconnectMs = timers.delays()[0];
+              fast.stop();
+
               extraClientChecks = {
                 wsUrlWss: ws0Url === "wss://erga.example.com/api/agent/bridge",
                 initialNoReconnect: !initialHello?.reconnect,
@@ -150,6 +167,8 @@ defineOracle<string>({
                 turnDoneOk: turnDoneOk === true && ws0Sent.some((f) => f.type === "turn_done" && f.doc === "d1"),
                 unbindSent,
                 closedReason: sockets[1]!.closeCode === 1000 && sockets[1]!.closeReason === "closed",
+                defaultReconnectMs: defaultReconnectMs === 300,
+                customReconnectMs: customReconnectMs === 40,
               };
             }
           );
@@ -194,6 +213,8 @@ defineOracle<string>({
       turnDoneOk: true,
       unbindSent: true,
       closedReason: true,
+      defaultReconnectMs: true,
+      customReconnectMs: true,
     },
   }),
   check: (_h, trace, expected) => {

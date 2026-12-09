@@ -36,6 +36,9 @@ journey("who may sign in, on a server of its own", () => {
 
   test("one provider on: the sign-in page goes straight to it; two on: a button for each, readable in light and dark", async ({ tab }) => {
     page = tab.page;
+    await page.addInitScript(() => {
+      if (window.top == window) (window as unknown as { __ergaTimescale?: number }).__ergaTimescale = 0.25;
+    });
     root = own.root;
     const one = await getter(root)("/auth/sign-in?next=%2Fdocuments");
     expect(one.status).toBe(302);

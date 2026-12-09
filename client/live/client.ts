@@ -3,6 +3,8 @@
 // page the Worker didn't make, a test's page), so each call waits for it in
 // a queue it takes on as it starts.
 
+import { ms } from "../../shared/browser/timescale";
+
 export type ConnectionState = "up" | "down" | "gone";
 
 export interface Live {
@@ -47,7 +49,7 @@ export function live(fn: (l: Live) => void): void {
 }
 
 /** The delay before attempt `n` (from 0) to reconnect: 0.5 s, doubling to 10 s, with jitter, so a restarted server isn't hit by every tab at once. */
-export const backoff = (n: number) => Math.min(10_000, 500 * 2 ** n) * (0.75 + Math.random() * 0.5);
+export const backoff = (n: number) => ms(Math.min(10_000, 500 * 2 ** n) * (0.75 + Math.random() * 0.5));
 
 /** A failure that is worth trying again after a while: no answer, or a gateway's (502, 503, 504) while a server restarts. */
 export const transient = (r: Response | Error) =>

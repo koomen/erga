@@ -14,6 +14,7 @@
 // the commit's jobs, from the browser, and draws the row's cell with the answer after each draw of the server's.
 
 import type { DeployViewResponse } from "../../contracts/http/server";
+import { ms } from "../../shared/browser/timescale";
 import { type AutoMode, autoText, type DeployerAt, tokenText } from "../../shared/deployer";
 import { ASKED, askAgain, checksApi, type CommitRun, releaseCell, runOf, runSays } from "../../shared/release-run";
 import { runTool, say } from "../common/admin-post";
@@ -183,7 +184,7 @@ export default function adminDeploy(): void {
     clearTimeout(timer);
     if (view.signal.aborted) return;
     const wait = Number(live.querySelector<HTMLElement>("#ops")?.dataset.wait) || 10_000;
-    timer = window.setTimeout(() => void (document.hidden ? next() : draw()), wait);
+    timer = window.setTimeout(() => void (document.hidden ? next() : draw()), ms(wait));
   }
   releases();
   next();

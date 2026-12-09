@@ -227,6 +227,32 @@ async function runAutoOwnerChecks(): Promise<string[]> {
     fieldVal = "40";
     auto.changed(true);
     checkEq(bad, "stop-ignores-later-changes-and-results", [auto.saved, savedCalls.length], ["20", 3]);
+
+    // Timescale scales PAUSE_MS while preserving default 800ms when unset.
+    const g = globalThis as { __ergaTimescale?: number };
+    const prevScale = g.__ergaTimescale;
+    try {
+      g.__ergaTimescale = 0.25;
+      let scaledVal = "1";
+      const scaledCalls: string[] = [];
+      const scaled = autosave({
+        mark,
+        key: "scaled",
+        label: "Scaled",
+        read: () => scaledVal,
+        saved: "1",
+        save: async (v) => void scaledCalls.push(v),
+      });
+      scaledVal = "2";
+      scaled.changed(false);
+      clock.advance(PAUSE_MS * 0.25 - 1);
+      checkEq(bad, "before-scaled-pause-no-save", scaledCalls, []);
+      clock.advance(1);
+      checkEq(bad, "at-scaled-pause-saves", scaledCalls, ["2"]);
+      scaled.stop();
+    } finally {
+      g.__ergaTimescale = prevScale;
+    }
   } finally {
     clock.restore();
   }

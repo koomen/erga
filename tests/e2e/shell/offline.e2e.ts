@@ -20,7 +20,9 @@ const NOT_SAVED =
 const TITLE_NOT_SAVED =
   "Title not saved yet\n\nErga can't reach the server. The new title is safe in this browser: Erga tries again by itself, and saves it when the connection is back.";
 /** Between a person's keys, in steady typing. */
-const KEY_MS = 50;
+const KEY_MS = 35;
+/** Scaled timers for offline checks: short enough to stay fast, wide enough that online steady typing never trips grace under load. */
+const OFFLINE_SCALE = 0.25;
 
 /** What an origin keeps for offline, as a frame of it sees it: the worker's copy, the replicas, Erga's worker. */
 const KEPT = `(async () => ({
@@ -107,16 +109,16 @@ journey("offline, and back; then sign-out", () => {
     tab,
   }) => {
     await watchSockets(tab.page);
-    ed = await openEditor(tab, s, "multi");
+    ed = await openEditor(tab, s, "multi", { timescale: OFFLINE_SCALE });
     await workersIn(ed);
     // Before any edit: all is saved, and there is no mark.
     expect(await mark(ed)).toBe("saved");
     expect(await markThere(ed.page)).toBe(false);
     await ed.clickEnd("main p");
     await watchMark(ed.page);
-    // A person's keys, for longer than GRACE_MS: the first edit's wait ends while a later edit is on its way.
-    const text = " Two loaves of bread, oats, honey and tea. Milk.";
-    expect(text.length * KEY_MS).toBeGreaterThan(GRACE_MS + 200);
+    // A person's keys, for longer than scaled GRACE_MS: the first edit's wait ends while a later edit is on its way.
+    const text = " Oats, honey and tea. Milk.";
+    expect(text.length * KEY_MS).toBeGreaterThan(GRACE_MS * OFFLINE_SCALE + 200);
     await ed.page.keyboard.type(text, { delay: KEY_MS });
     await until(() => ed.disk().includes(`${text}</p>`), DISK_MS, "the first edit on disk");
     await soon(() => mark(ed)).toBe("saved");

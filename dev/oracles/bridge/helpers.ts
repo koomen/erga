@@ -79,7 +79,7 @@ export async function withFetchStub<T>(
 
 /** Captures scheduled setTimeout callbacks so async reconnect backoff can be driven deterministically without wall-clock sleeps. */
 export async function withControlledTimers<T>(
-  fn: (timers: { count(): number; fireNext(): boolean; fireAll(): number }) => Promise<T> | T
+  fn: (timers: { count(): number; delays(): number[]; fireNext(): boolean; fireAll(): number }) => Promise<T> | T
 ): Promise<T> {
   const origSet = globalThis.setTimeout;
   const origClear = globalThis.clearTimeout;
@@ -115,7 +115,7 @@ export async function withControlledTimers<T>(
   };
 
   try {
-    return await fn({ count: () => queued.size, fireNext, fireAll });
+    return await fn({ count: () => queued.size, delays: () => [...queued.values()].map((e) => e.ms), fireNext, fireAll });
   } finally {
     globalThis.setTimeout = origSet;
     globalThis.clearTimeout = origClear;

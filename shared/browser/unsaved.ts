@@ -11,6 +11,7 @@
 // raises no error for a later edit that is still on its way.
 
 import type { At } from "./save-mark";
+import { ms } from "./timescale";
 
 /** How long an edit may take to reach the server before the mark says that it is not saved. */
 export const GRACE_MS = 2000;
@@ -56,7 +57,7 @@ export function watchUnsaved(win: Window, o: { flushed: () => Promise<boolean>; 
       /* no storage: a page that loads again starts saved */
     }
   };
-  const later = (ms: number) => new Promise<void>((r) => win.setTimeout(r, ms));
+  const later = (wait: number) => new Promise<void>((r) => win.setTimeout(r, wait));
   /** Asks until the server has the edits (or the editor stops). */
   async function ask() {
     if (asking) return;
@@ -70,9 +71,9 @@ export function watchUnsaved(win: Window, o: { flushed: () => Promise<boolean>; 
           // Edits up to `before` reached the server; restart grace for the newer edits still in flight.
           const n = state.n;
           win.clearTimeout(graceTimer);
-          graceTimer = win.setTimeout(() => send({ t: "grace", n }), GRACE_MS);
+          graceTimer = win.setTimeout(() => send({ t: "grace", n }), ms(GRACE_MS));
         }
-      } else await later(ASK_MS);
+      } else await later(ms(ASK_MS));
     }
     asking = false;
   }
@@ -83,7 +84,7 @@ export function watchUnsaved(win: Window, o: { flushed: () => Promise<boolean>; 
     for (const f of next.effects) {
       if (f.t == "wait") {
         win.clearTimeout(graceTimer);
-        graceTimer = win.setTimeout(() => send({ t: "grace", n: f.n }), GRACE_MS);
+        graceTimer = win.setTimeout(() => send({ t: "grace", n: f.n }), ms(GRACE_MS));
       } else if (f.t == "ask") void ask();
       else {
         if (f.at != "saving") remember(f.at == "error");

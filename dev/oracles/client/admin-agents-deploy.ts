@@ -835,6 +835,19 @@ async function runDeployScenario(scenario: DeployScenario): Promise<string[]> {
       const newJobScrolledEnd = log2.scrollTop == log2.scrollHeight;
       const idleWait = env.clock.pendingDurations()[0];
 
+      // Timescale scales the deploy poll wait cleanly.
+      const g = globalThis as { __ergaTimescale?: number };
+      const prevScale = g.__ergaTimescale;
+      let scaledIdleWait: number | undefined;
+      try {
+        g.__ergaTimescale = 0.25;
+        env.docEl.dispatch("visibilitychange");
+        await flush();
+        scaledIdleWait = env.clock.pendingDurations()[0];
+      } finally {
+        g.__ergaTimescale = prevScale;
+      }
+
       let releaseSlow!: () => void;
       const slowGate = new Promise<void>((r) => (releaseSlow = r));
       let callNum = 0;
@@ -881,6 +894,7 @@ async function runDeployScenario(scenario: DeployScenario): Promise<string[]> {
           markerKeptOnSameHtml,
           newJobScrolledEnd,
           idleWait,
+          scaledIdleWait,
           jobAfterRace,
           callsAfterLeaveWait == callsBeforeLeaveWait,
         ],
@@ -897,6 +911,7 @@ async function runDeployScenario(scenario: DeployScenario): Promise<string[]> {
           "kept",
           true,
           10_000,
+          2_500,
           "fresh",
           true,
         ]

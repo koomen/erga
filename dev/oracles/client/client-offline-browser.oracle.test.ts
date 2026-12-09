@@ -289,7 +289,61 @@ defineOracle<UnsavedHistory, UnsavedHistory, ReturnType<typeof runUnsavedPure>>(
           }
           await sched.waitIdle();
           w.stop();
-          obs("watch", { scenario: plan.watchScenario, storedAtError, storedAfter: store.get("erga:unsaved:doc1") ?? null, marks });
+          // Verify __ergaTimescale scales initial grace, flushed-during-edit grace restart, and ask retry delay.
+          const g = globalThis as { __ergaTimescale?: number };
+          const prevScale = g.__ergaTimescale;
+          const scaledTimers: number[] = [];
+          try {
+            g.__ergaTimescale = 0.25;
+            const st = new Map<number, { fn: () => void; ms: number }>();
+            let stId = 0;
+            const sw = {
+              sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+              setTimeout: (fn: () => void, delay: number) => {
+                scaledTimers.push(delay);
+                const id = ++stId;
+                st.set(id, { fn, ms: delay });
+                return id;
+              },
+              clearTimeout: (id: number) => void st.delete(id),
+            } as unknown as Window;
+            let step = 0;
+            const uw = watchUnsaved(sw, {
+              key: "scaled",
+              mark: () => {},
+              flushed: async () => {
+                step++;
+                if (step === 1) return false;
+                if (step === 2) {
+                  uw.edit();
+                  return true;
+                }
+                return true;
+              },
+            });
+            uw.edit();
+            await Promise.resolve();
+            await Promise.resolve();
+            for (const [id, t] of [...st]) {
+              if (t.ms === 250) {
+                st.delete(id);
+                t.fn();
+              }
+            }
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+            uw.stop();
+          } finally {
+            g.__ergaTimescale = prevScale;
+          }
+          obs("watch", {
+            scenario: plan.watchScenario,
+            storedAtError,
+            storedAfter: store.get("erga:unsaved:doc1") ?? null,
+            marks,
+            scaledTimers,
+          });
         } else {
           await sched.waitIdle();
           w.stop();
@@ -306,7 +360,7 @@ defineOracle<UnsavedHistory, UnsavedHistory, ReturnType<typeof runUnsavedPure>>(
     const watch = obsOf(trace, "watch") as
       | { scenario: "stop-before-grace"; marksBeforeStop: string[]; marksAfterStop: string[]; storedAfterStop: string | null }
       | { scenario: "edit-during-flush"; graceReset: boolean; marksAfterFirstFlush: string[]; finalMarks: string[] }
-      | { scenario: "grace-then-save"; storedAtError: string | null; storedAfter: string | null; marks: string[] }
+      | { scenario: "grace-then-save"; storedAtError: string | null; storedAfter: string | null; marks: string[]; scaledTimers: number[] }
       | { scenario: "persisted-error"; marks: string[]; stored: string | null }
       | undefined;
     if (!watch) return pass;
@@ -327,10 +381,15 @@ defineOracle<UnsavedHistory, UnsavedHistory, ReturnType<typeof runUnsavedPure>>(
       }
     }
     if (watch.scenario === "grace-then-save") {
-      if (watch.storedAtError !== "1" || watch.storedAfter !== null || watch.marks.join(",") !== "saving,error,saved") {
+      if (
+        watch.storedAtError !== "1" ||
+        watch.storedAfter !== null ||
+        watch.marks.join(",") !== "saving,error,saved" ||
+        watch.scaledTimers.join(",") !== "500,250,500"
+      ) {
         return violation("shared.browser.unsaved.law", "watch", "grace-then-save lifecycle mismatch", {
           actual: watch,
-          expected: "storedAtError='1', cleared, saving->error->saved",
+          expected: "storedAtError='1', cleared, saving->error->saved, scaledTimers=[500,250,500]",
         });
       }
     }

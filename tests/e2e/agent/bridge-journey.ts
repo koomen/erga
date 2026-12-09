@@ -303,6 +303,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
       label: 'Antigravity ("repo")',
       version: "0000000old",
       initialReconnect: true,
+      reconnectMs: 30,
       token: async () => token,
       onMessage: (msg) => {
         if (msg.type == "update") updates.push({ version: msg.version, sha256: msg.sha256 });

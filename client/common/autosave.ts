@@ -13,6 +13,7 @@
 // save and tells the save mark (save-mark.ts).
 
 import type { At, SaveMark } from "../../shared/browser/save-mark";
+import { ms } from "../../shared/browser/timescale";
 
 /** How long the typing rests before a typed value is saved. */
 export const PAUSE_MS = 800;
@@ -105,7 +106,7 @@ export function autosave(o: Autosave) {
     const [next, effects] = autoStep(state, e);
     state = next;
     for (const f of effects) {
-      if (f.t == "wait") setTimeout(() => (o.ready && !o.ready() ? null : send({ t: "pause", n: f.n })), PAUSE_MS);
+      if (f.t == "wait") setTimeout(() => (o.ready && !o.ready() ? null : send({ t: "pause", n: f.n })), ms(PAUSE_MS));
       else if (f.t == "mark") {
         o.row?.toggleAttribute("data-unsaved", f.at != "saved");
         if (f.at != "saving") o.ended?.(f.why ?? null);

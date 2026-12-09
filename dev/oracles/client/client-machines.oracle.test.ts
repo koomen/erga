@@ -565,6 +565,15 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
             Math.random = () => r;
             samples.push(backoff(plan.attempt));
           }
+          const origScale = g.__ergaTimescale;
+          let scaledSample: number;
+          try {
+            g.__ergaTimescale = 0.2;
+            Math.random = () => 0.5;
+            scaledSample = backoff(plan.attempt);
+          } finally {
+            g.__ergaTimescale = origScale;
+          }
           const respTransient = transient(new Response("", { status: plan.status }));
           const err = new Error("boom");
           err.name = plan.errName;
@@ -597,6 +606,7 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
           obs("reach", "proto-safe");
           obs("out", {
             samples,
+            scaledSample,
             respTransient,
             errTransient,
             queuedLen,
@@ -618,6 +628,7 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
   check: (plan, trace) => {
     const out = obsOf(trace, "out") as {
       samples: number[];
+      scaledSample: number;
       respTransient: boolean;
       errTransient: boolean;
       queuedLen: number;
@@ -635,6 +646,12 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
           expected: wantSamples,
         });
       }
+    }
+    if (Math.abs(out.scaledSample - base * 0.2) > 1e-6) {
+      return violation("client.live.client-and-restore.law", "out", "backoff timescale mismatch", {
+        actual: out.scaledSample,
+        expected: base * 0.2,
+      });
     }
     const wantResp = plan.status === 502 || plan.status === 503 || plan.status === 504;
     if (out.respTransient !== wantResp)

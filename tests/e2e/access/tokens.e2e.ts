@@ -540,6 +540,9 @@ journey("on a server with no agent key: a token's reach, the agent's panel, and 
     tab,
   }) => {
     page = tab.page;
+    await page.addInitScript(() => {
+      if (window.top == window) (window as unknown as { __ergaTimescale?: number }).__ergaTimescale = 0.25;
+    });
     await page.setViewportSize({ width: 1200, height: 760 });
     await page.goto(`${root}/documents`);
     // Open, by its circle if it starts closed.

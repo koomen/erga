@@ -59,6 +59,8 @@ export interface BridgeClientOptions {
   model?: string | null;
   attached?: boolean;
   initialReconnect?: boolean;
+  /** Base reconnect backoff in ms (defaults to 300; tests pass a smaller value). */
+  reconnectMs?: number;
   token: () => Promise<string>;
   onMessage: (msg: ToBridge) => void;
   onStatus?: (connected: boolean) => void;
@@ -317,7 +319,7 @@ export class ErgaBridgeClient {
 
   private scheduleReconnect(): void {
     if (this.closed || this.timer) return;
-    const wait = Math.min(5_000, 300 * 2 ** Math.min(this.tries++, 5));
+    const wait = Math.min(5_000, (this.opts.reconnectMs ?? 300) * 2 ** Math.min(this.tries++, 5));
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.connect().catch((e) => {

@@ -151,6 +151,9 @@ journey("an admin on the admin pages", () => {
     await Promise.all(Object.entries(AGAIN).flatMap(([login, n]) => Array.from({ length: n }, () => opens(login))));
 
     await page.setViewportSize({ width: 1200, height: 760 });
+    await page.addInitScript(() => {
+      if (window.top == window) (window as unknown as { __ergaTimescale?: number }).__ergaTimescale = 0.25;
+    });
     await agentClosed(page);
     await page.goto(`${root}/admin/changes`);
     await settle(page);
