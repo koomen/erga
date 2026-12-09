@@ -54,6 +54,7 @@ import {
   type Answers,
   agentsOf,
   defaultsOf,
+  emailClaimOf,
   type Endpoints,
   isAlb,
   type Keep,
@@ -223,6 +224,7 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   issuer: "--issuer",
   client: "--client",
   logoutParam: "--logout-param",
+  emailClaim: "--email-claim",
   signInDays: "--sign-in-days",
   agents: "--agents",
   embeddedAgent: "--embedded-agent",
@@ -283,6 +285,8 @@ export function missing(a: Answers): string[] {
   if (!sso(a)) idle(["team", "aud", "issuer", "client", "logoutParam", "front"], "with --sign-in sso only");
   if (viaAccess(a) && given("logoutParam"))
     need.push("--logout-param goes with an OIDC issuer (--issuer, --client), not Cloudflare Access: leave it out.");
+  if ((a.emailClaim || given("emailClaim")) && !isAlb(a))
+    need.push("--email-claim is only for --front alb (--host aws --sign-in sso --front alb): leave it out.");
   if (isAlb(a)) {
     if (a.agents && a.agents != "off")
       need.push("--front alb supports --agents off only (private agents via --private-mcp still work with --agents off).");
@@ -307,7 +311,7 @@ export function missing(a: Answers): string[] {
 }
 
 /** The options of the sign-in: a run that gives one of them gives the sign-in whole. */
-const SIGN_IN_KEYS: TextAnswer[] = ["signIn", "team", "aud", "issuer", "client", "logoutParam"];
+const SIGN_IN_KEYS: TextAnswer[] = ["signIn", "team", "aud", "issuer", "client", "logoutParam", "emailClaim"];
 const signInGiven = (a: Answers) => SIGN_IN_KEYS.some((k) => a.given.includes(k));
 
 /** What the code can find, so the user need not say it: the one account or profile that fits, the profile's region. */
@@ -768,11 +772,12 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
 export function planText(a: Answers, s: Seen): string[] {
   const secret = `you type its client secret ${a.remote ? "in your terminal" : "on a page that opens"}`;
   const opens = `its setup page opens ${a.remote ? "from a link on your terminal" : "in your browser"}`;
+  const email = emailClaimOf(a);
   const signIn = !sso(a)
     ? `• no sign-in yet: when the server runs, ${opens}. You set up GitHub or Google sign-in there, and you sign in: you become the admin`
     : `${
         isAlb(a)
-          ? `• your organization's sign-in, at AWS ALB in front of Erga (${secret}; a sign-in lasts ${a.signInDays || ALB_SIGN_IN_DAYS_MAX} days)`
+          ? `• your organization's sign-in, at AWS ALB in front of Erga (${secret}; a sign-in lasts ${a.signInDays || ALB_SIGN_IN_DAYS_MAX} days${email ? `; email from ${email.claim} after "${email.prefix}"` : ""})`
           : a.where == "aws"
             ? `• your organization's sign-in, at the gate in front of Erga (${secret})${a.signInDays ? `; a sign-in lasts ${a.signInDays} days` : ""}`
             : viaAccess(a)

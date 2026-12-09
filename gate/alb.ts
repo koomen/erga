@@ -8,7 +8,8 @@
 //   2. Unknown hosts and `/_edge/*` return `404`;
 //   3. `albOf()` verifies `x-amzn-oidc-data` (`alg == "ES256"`, valid `kid`, exact `signer == ALB ARN`, exact `iss` and
 //      `client`, unexpired header & payload `exp`, valid `nbf`, ES256 signature against AWS's regional key derived
-//      strictly from the configured `signer` ARN, non-empty `sub`, verified email only when `email_verified` is true/"true");
+//      strictly from the configured `signer` ARN, non-empty `sub`, and email from either `email` + `email_verified`
+//      (true/"true") or, when configured, a named signed claim after a required prefix, failing closed otherwise);
 //   4. Because AWS hardcodes `AWSELBAuthSessionCookie` to `SameSite=None`, cross-origin mutations fail closed with `403`;
 //   5. External-agent internet paths (`/mcp`, `/tokens/*`, `/api/agent/bridge`, `/.well-known/oauth-*`, `/oauth/*`) return
 //      `404`, except `/oauth/authorize` when `privateHost` is configured (strictly for configured `redirects`/`trustedRedirects`,
@@ -48,6 +49,13 @@ export const SIGNED_OUT_HTML =
   "<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34em;margin:12vh auto;padding:0 1em}h1{font-size:1.5em}</style>" +
   '<h1>You signed out</h1><p><a href="/">Sign in again</a></p></html>';
 
+export interface AlbEmailClaim {
+  /** Signed claim in `x-amzn-oidc-data` payload holding the email address after `prefix` (e.g. `username`). */
+  claim: string;
+  /** Required literal prefix before the email address in `claim` (e.g. `corp|`). */
+  prefix: string;
+}
+
 export interface Alb {
   /** Exact ARN of the Application Load Balancer (`signer` in `x-amzn-oidc-data` JWT header). */
   signer: string;
@@ -59,6 +67,8 @@ export interface Alb {
   end?: string;
   /** Query parameter for the return URL on `end` (default `post_logout_redirect_uri`, e.g. `logout_uri`). */
   logoutParam?: string;
+  /** Optional signed claim + required prefix holding the email address when the issuer omits `email` / `email_verified`. */
+  email?: AlbEmailClaim;
 }
 
 export interface AlbProof {
@@ -106,6 +116,11 @@ const KID = /^[A-Za-z0-9-]{1,128}$/;
 const B64 = /^[A-Za-z0-9_-]+$/;
 const LOGOUT_PARAM = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const GATE_COOKIE = /^(?:__Host-)?(?:erga|signin|erga_out)(?:_\d+)?$/;
+/** Valid signed JWT claim name for `--email-claim` (e.g. `username`, `preferred_username`). */
+export const ALB_EMAIL_CLAIM = /^[A-Za-z_][\w.-]{0,63}$/;
+/** Valid required prefix for `--email-claim` (1-64 chars, no whitespace, `@`, or `:`). */
+export const ALB_EMAIL_PREFIX = /^[^\s@:]{1,64}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const enc = new TextEncoder();
 const b64url = (bytes: Uint8Array): string => {
@@ -162,14 +177,28 @@ export function parseAlbSetting(value: string): Alb | null {
   if (o.access || o.oidc) throw new Error('SSO must be JSON with one of "access", "alb" and "oidc".');
   if (typeof o.alb != "object" || Array.isArray(o.alb))
     throw new Error('SSO\'s "alb" needs an ALB ARN ("signer"), an https:// "issuer", and "client".');
-  const { signer, issuer, client, end, logoutParam } = o.alb as Record<string, unknown>;
+  const { signer, issuer, client, end, logoutParam, email } = o.alb as Record<string, unknown>;
   if (typeof signer != "string" || !albRegionOf(signer) || !isHttpsUrl(issuer) || typeof client != "string" || !client)
     throw new Error('SSO\'s "alb" needs an ALB ARN ("signer"), an https:// "issuer", and "client".');
   if (end != null && !isHttpsUrl(end))
     throw new Error('SSO\'s "alb" has an "end" that is no https://... address (the issuer\'s sign-out).');
   if (logoutParam != null && (typeof logoutParam != "string" || !LOGOUT_PARAM.test(logoutParam) || logoutParam == "client_id"))
     throw new Error('SSO\'s "alb" has a bad "logoutParam" (use a query parameter name like logout_uri).');
-  return { signer, issuer, client, ...(end ? { end } : {}), ...(logoutParam ? { logoutParam } : {}) };
+  let parsedEmail: AlbEmailClaim | undefined;
+  if (email != null) {
+    const { claim, prefix } = email as Record<string, unknown>;
+    if (typeof claim != "string" || !ALB_EMAIL_CLAIM.test(claim) || typeof prefix != "string" || !ALB_EMAIL_PREFIX.test(prefix))
+      throw new Error('SSO\'s "alb" has a bad "email" (use {"claim":"...","prefix":"..."} with a non-empty prefix).');
+    parsedEmail = { claim, prefix };
+  }
+  return {
+    signer,
+    issuer,
+    client,
+    ...(end ? { end } : {}),
+    ...(logoutParam ? { logoutParam } : {}),
+    ...(parsedEmail ? { email: parsedEmail } : {}),
+  };
 }
 
 /** Whether a cookie name belongs to AWS ALB OIDC authentication (dropped before reaching Erga). */
@@ -234,6 +263,15 @@ function keyOf(region: string, kid: string, ask: typeof fetch): Promise<CryptoKe
   return pending;
 }
 
+/** Extracts a person's email from a signed ALB claim after its required prefix, failing closed with null. */
+function emailFromClaim(claims: Record<string, unknown>, cfg: AlbEmailClaim): string | null {
+  if (!ALB_EMAIL_CLAIM.test(cfg.claim) || !ALB_EMAIL_PREFIX.test(cfg.prefix)) return null;
+  const raw = claims[cfg.claim];
+  if (typeof raw != "string" || !raw.startsWith(cfg.prefix)) return null;
+  const email = raw.slice(cfg.prefix.length).toLowerCase();
+  return EMAIL.test(email) ? email : null;
+}
+
 /** Verifies AWS ALB's `x-amzn-oidc-data` ES256 JWT and returns the signed-in person, or null. */
 export async function albOf(request: Request, o: Alb, ask: typeof fetch = fetch, now = Date.now()): Promise<AlbProof | null> {
   const region = albRegionOf(o.signer);
@@ -267,7 +305,12 @@ export async function albOf(request: Request, o: Alb, ask: typeof fetch = fetch,
     if (c.exp !== undefined && (typeof c.exp != "number" || !Number.isFinite(c.exp) || c.exp * 1000 <= now)) return null;
     if (c.nbf !== undefined && (typeof c.nbf != "number" || !Number.isFinite(c.nbf) || c.nbf * 1000 > now + CLOCK_SKEW_MS)) return null;
     // Cognito `/oauth2/userInfo` encodes `email_verified` as the string "true".
-    const email = typeof c.email == "string" && (c.email_verified === true || c.email_verified === "true") ? c.email : "";
+    const email = o.email
+      ? emailFromClaim(c, o.email)
+      : typeof c.email == "string" && (c.email_verified === true || c.email_verified === "true")
+        ? c.email
+        : "";
+    if (email == null) return null;
     const i = typeof c.iat == "number" && Number.isFinite(c.iat) ? Math.floor(c.iat * 1000) : undefined;
     const e = typeof c.exp == "number" ? Math.min(h.exp, c.exp) : h.exp;
     return { p: "sso", sub: c.sub, email, name: typeof c.name == "string" ? c.name : "", e, ...(i != null ? { i } : {}) };

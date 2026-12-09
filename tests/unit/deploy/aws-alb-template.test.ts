@@ -10,7 +10,7 @@ import { decodeSpec } from "../../../deploy/deployer/spec.ts";
 import { pretendAws } from "../../../deploy/hosts/aws/cli.ts";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws.ts";
 import { deployerTemplate } from "../../../deploy/hosts/aws/deployer.ts";
-import { applyStacks, awsEntry, discoverOidc, observeAws, putOidcSecret, shapeOf } from "../../../deploy/hosts/aws/setup.ts";
+import { applyStacks, awsEntry, discoverOidc, observeAws, putOidcSecret, shapeOf, syncAwsEntry } from "../../../deploy/hosts/aws/setup.ts";
 import { writeTemplates } from "../../../deploy/hosts/aws/stack.ts";
 import {
   albIdpSecretName,
@@ -321,6 +321,71 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
   });
   expect(signInOf({ ...ok.answers, logoutParam: "logout_uri" }, undefined, entry.vars, oidc, albArn)).toBe("ok");
   expect(signInOf({ ...ok.answers, logoutParam: "logout_uri" }, undefined, entry.vars, oidc, `${albArn}0`)).not.toBe("ok");
+
+  // --email-claim <claim>:<prefix>: ALB-only setup flag, SSO JSON wiring, ssoAnswers round-trip, planText, and syncAwsEntry.
+  const withEmailClaim = readOptions("erga.example.com", [
+    "--host",
+    "aws",
+    "--profile",
+    "work",
+    "--deploys",
+    "local",
+    "--sign-in",
+    "sso",
+    "--front",
+    "alb",
+    "--issuer",
+    "https://idp.example.com",
+    "--client",
+    "alb-client-1",
+    "--email-claim",
+    "username:idp_",
+    "--pages",
+    "example-pages.com",
+  ]);
+  expect(withEmailClaim.problems).toEqual([]);
+  expect(missing(withEmailClaim.answers)).toEqual([]);
+  expect(planText(withEmailClaim.answers, { ...nothingSeen, account: "123456789012" }).join("\n")).toContain(
+    'email from username after "idp_"'
+  );
+  const entryWithEmail = awsEntry(
+    { ...withEmailClaim.answers, region: "us-west-2" },
+    "123456789012",
+    { AppHost: DOMAINS.app, Bucket: "erga-bucket", Machine: "i-0123456789abcdef0", AlbArn: albArn },
+    undefined,
+    oidc
+  );
+  expect(JSON.parse(entryWithEmail.vars.SSO)).toEqual({
+    alb: {
+      signer: albArn,
+      issuer: "https://idp.example.com",
+      client: "alb-client-1",
+      end: ALB_OIDC.end,
+      email: { claim: "username", prefix: "idp_" },
+    },
+  });
+  expect(ssoAnswers(entryWithEmail.vars.SSO)).toEqual({
+    signIn: "sso",
+    front: "alb",
+    issuer: "https://idp.example.com",
+    client: "alb-client-1",
+    emailClaim: "username:idp_",
+  });
+  expect(signInOf(withEmailClaim.answers, undefined, entryWithEmail.vars, oidc, albArn)).toBe("ok");
+  expect(signInOf(ok.answers, undefined, entryWithEmail.vars, oidc, albArn)).not.toBe("ok");
+  // syncAwsEntry updates SSO on an existing ALB entry when --email-claim is given and stays idempotent.
+  const syncedEmail = syncAwsEntry(entry, withEmailClaim.answers);
+  expect(syncedEmail.changed).toEqual(["SSO"]);
+  expect(JSON.parse(syncedEmail.entry.vars.SSO).alb.email).toEqual({ claim: "username", prefix: "idp_" });
+  expect(syncAwsEntry(syncedEmail.entry, withEmailClaim.answers).changed).toEqual([]);
+  // Invalid --email-claim formats and non-ALB combinations are rejected.
+  for (const bad of ["username", "username:", ":idp_", "username idp_", "a:b:c", "username:bad@prefix", "1bad:idp_"]) {
+    expect(readOptions("erga.example.com", ["--email-claim", bad]).problems[0]).toContain("<claim>:<prefix>");
+  }
+  expect(missing({ ...withEmailClaim.answers, front: "" }).join(" ")).toContain("--email-claim");
+  expect(missing({ ...withEmailClaim.answers, front: "cloudfront" }).join(" ")).toContain("--email-claim");
+  expect(missing({ ...withEmailClaim.answers, signIn: "" }).join(" ")).toContain("--email-claim");
+  expect(missing({ ...withEmailClaim.answers, where: "cloudflare", front: "" }).join(" ")).toContain("--email-claim");
 
   const spec = Effect.runSync(
     decodeSpec({

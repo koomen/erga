@@ -35,6 +35,8 @@
 //                                          sign-in (OpenID Connect). The user types the client's secret
 //         --logout-param <name>            with --issuer: query parameter for the return URL on end_session_endpoint
 //                                          (default: post_logout_redirect_uri; e.g. logout_uri)
+//         --email-claim <claim>:<prefix>   with --front alb: signed claim and required prefix holding the email address
+//                                          when the issuer omits email / email_verified (e.g. preferred_username:corp|)
 //         --sign-in-days <days>            on AWS: how long a sign-in lasts, from 1 to 90 (default: 30)
 //       --agents off|bridge|oauth        external agents on the public edge: off (blocked publicly; --private-mcp still
 //                                        serves configured redirects), bridge (pasted token / Access), or oauth (full MCP OAuth).
@@ -145,6 +147,7 @@ const OPTIONS: Record<string, TextAnswer> = {
   "--issuer": "issuer",
   "--client": "client",
   "--logout-param": "logoutParam",
+  "--email-claim": "emailClaim",
   "--sign-in-days": "signInDays",
   "--agents": "agents",
   "--embedded-agent": "embeddedAgent",

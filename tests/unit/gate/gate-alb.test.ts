@@ -9,11 +9,13 @@ import {
   ALB_HEADER,
   ALB_HEADERS,
   ALB_STRIP_HEADERS,
+  albOf,
   fromAlb,
   parseAlbSetting,
   SIGNED_OUT_HTML,
 } from "../../../gate/alb.ts";
 import { ASK, GATE_HEADERS, PRIVATE, SIGNED_OUT_AT } from "../../../gate/core.ts";
+import { readCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { gated } from "../../../server/identity/index.ts";
 import { isAlbMode, signInOf } from "../../../server/identity/mode.ts";
@@ -452,5 +454,124 @@ describe("gate model: AWS ALB front door", () => {
       })
     );
     expect(cfNonWs.status).toBe(426);
+  });
+
+  test("ALB --email-claim: reads email from signed claim after required prefix, fails closed on mismatch, unset unchanged", async () => {
+    const alb = await makeKeyPair();
+    const attacker = await makeKeyPair();
+    const ask = (async () => new Response(alb.pem, { status: 200 })) as unknown as typeof fetch;
+    const signClaims = async (key: CryptoKey, claims: Record<string, unknown>) => {
+      const head = Buffer.from(
+        JSON.stringify({ alg: "ES256", kid: KID, signer: SIGNER, iss: ISSUER, client: CLIENT, exp: Math.floor(Date.now() / 1000) + 3600 })
+      ).toString("base64");
+      const body = Buffer.from(JSON.stringify(claims)).toString("base64");
+      const sig = new Uint8Array(
+        await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, new TextEncoder().encode(`${head}.${body}`))
+      );
+      return `${head}.${body}.${Buffer.from(sig).toString("base64")}`;
+    };
+
+    const withClaim = parseAlbSetting(
+      JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: "username", prefix: "idp_" } } })
+    )!;
+    expect(withClaim.email).toEqual({ claim: "username", prefix: "idp_" });
+    const parsedSignIn = signInOf({
+      gate: "",
+      sso: JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: "username", prefix: "idp_" } } }),
+      ssoSecret: "",
+      oidc: "",
+      oidcSecret: "",
+      apps: { github: { clientId: "", secret: "" }, google: { clientId: "", secret: "" } },
+      origins: { github: null, google: null },
+    });
+    expect(parsedSignIn).toEqual({ mode: "gate", at: "alb", alb: withClaim });
+
+    // Invalid email claim configs fail parseAlbSetting closed.
+    for (const badEmail of [
+      "username:idp_",
+      [],
+      { claim: "", prefix: "idp_" },
+      { claim: "1bad", prefix: "idp_" },
+      { claim: "username", prefix: "" },
+      { claim: "username", prefix: "bad@prefix" },
+      { claim: "username", prefix: "bad:prefix" },
+    ]) {
+      expect(() => parseAlbSetting(JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: badEmail } }))).toThrow(
+        'bad "email"'
+      );
+    }
+
+    const callWith = async (cfg: typeof withClaim, jwt: string) => {
+      let caller: Record<string, unknown> | null = null;
+      const req = new Request(`https://${APP_HOST}/documents`, { headers: { [ALB_HEADER]: jwt } });
+      const proof = await albOf(req, cfg, ask);
+      const res = await fromAlb(req, { alb: cfg, shell: APP_HOST, ask }, async (uReq) => {
+        caller = readCaller(uReq, webPort) as unknown as Record<string, unknown>;
+        return new Response("ok", { status: 200 });
+      });
+      return { proof, res, caller };
+    };
+
+    // 1. Set and present: email read from signed claim after required prefix (lowercased), even with no email/email_verified.
+    const present = await callWith(
+      withClaim,
+      await signClaims(alb.privateKey, { sub: "sub-1", username: "idp_Ada@Example.COM", name: "Ada" })
+    );
+    expect(present.proof).toMatchObject({ p: "sso", sub: "sub-1", email: "ada@example.com", name: "Ada" });
+    expect(present.res.status).toBe(200);
+    expect(present.caller).toMatchObject({ kind: "person", sub: "sub-1", email: "ada@example.com" });
+
+    // 2. Set and missing: fails closed (null / 401), never falls back to c.email + email_verified.
+    const missing = await callWith(
+      withClaim,
+      await signClaims(alb.privateKey, { sub: "sub-1", email: "ada@example.com", email_verified: "true" })
+    );
+    expect(missing.proof).toBeNull();
+    expect(missing.res.status).toBe(401);
+    expect(missing.caller).toBeNull();
+
+    // 3. Wrong prefix (other prefix, missing prefix, wrong case): fails closed.
+    for (const bad of ["other_ada@example.com", "ada@example.com", "IDP_ada@example.com"]) {
+      const got = await callWith(withClaim, await signClaims(alb.privateKey, { sub: "sub-1", username: bad }));
+      expect(got.proof).toBeNull();
+      expect(got.res.status).toBe(401);
+      expect(got.caller).toBeNull();
+    }
+
+    // 4. Not an email after prefix (or non-string claim): fails closed.
+    for (const bad of ["idp_ada", "idp_", "idp_ada@localhost", "idp_a b@example.com", 42]) {
+      const got = await callWith(withClaim, await signClaims(alb.privateKey, { sub: "sub-1", username: bad }));
+      expect(got.proof).toBeNull();
+      expect(got.res.status).toBe(401);
+      expect(got.caller).toBeNull();
+    }
+
+    // 5. Unsigned / forged JWT carrying matching claim: rejected before claim read.
+    const forged = await callWith(withClaim, await signClaims(attacker.privateKey, { sub: "sub-1", username: "idp_ada@example.com" }));
+    expect(forged.proof).toBeNull();
+    expect(forged.res.status).toBe(401);
+    expect(forged.caller).toBeNull();
+
+    // 6. Unset: today's behaviour unchanged (email + email_verified true/"true", unverified cleared to "", custom claim ignored).
+    const withoutClaim = parseAlbSetting(JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT } }))!;
+    expect(Object.hasOwn(withoutClaim, "email")).toBe(false);
+    const verifiedBool = await callWith(
+      withoutClaim,
+      await signClaims(alb.privateKey, { sub: "sub-2", email: "ada@example.com", email_verified: true, username: "idp_other@example.com" })
+    );
+    expect(verifiedBool.res.status).toBe(200);
+    expect(verifiedBool.proof?.email).toBe("ada@example.com");
+    const verifiedStr = await callWith(
+      withoutClaim,
+      await signClaims(alb.privateKey, { sub: "sub-2", email: "ada@example.com", email_verified: "true" })
+    );
+    expect(verifiedStr.res.status).toBe(200);
+    expect(verifiedStr.proof?.email).toBe("ada@example.com");
+    const unverified = await callWith(
+      withoutClaim,
+      await signClaims(alb.privateKey, { sub: "sub-2", email: "ada@example.com", username: "idp_ada@example.com" })
+    );
+    expect(unverified.res.status).toBe(200);
+    expect(unverified.proof?.email).toBe("");
   });
 });

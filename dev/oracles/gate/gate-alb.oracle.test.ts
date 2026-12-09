@@ -279,7 +279,23 @@ const HealthAndConfigSchema = Schema.Struct({
     "leadingZero",
     "badPort",
   ]),
-  ssoKind: Schema.Literals(["validAlb", "validAlbEnd", "badArn", "httpIssuer", "emptyClient", "badEnd", "clientIdParam", "bothAlbOidc"]),
+  ssoKind: Schema.Literals([
+    "validAlb",
+    "validAlbEnd",
+    "validAlbEmail",
+    "badArn",
+    "httpIssuer",
+    "emptyClient",
+    "badEnd",
+    "clientIdParam",
+    "bothAlbOidc",
+    "badEmailNotObj",
+    "badEmailClaimType",
+    "badEmailClaimRegex",
+    "badEmailPrefixType",
+    "badEmailPrefixEmpty",
+    "badEmailPrefixAt",
+  ]),
 });
 type HealthAndConfigPlan = Schema.Schema.Type<typeof HealthAndConfigSchema>;
 
@@ -302,22 +318,32 @@ const HEALTH_CASES: Record<HealthAndConfigPlan["hostKind"], [string, boolean]> =
   badPort: ["10.80.1.42:70000", false],
 };
 
-defineOracle<HealthAndConfigPlan, HealthAndConfigPlan, { hostOk: boolean; ssoOk: boolean; endUrl: string }>({
+defineOracle<
+  HealthAndConfigPlan,
+  HealthAndConfigPlan,
+  { hostOk: boolean; ssoOk: boolean; endUrl: string; hasEmail: boolean; email: { claim: string; prefix: string } | null; errMsgOk: boolean }
+>({
   id: "gate.alb.config-and-health-hosts",
   owns: ["gate/alb.ts"],
   law: {
     id: "gate.alb.config",
     statement:
-      "isPrivateHealthHost admits only loopback and RFC 1918 IPv4 addresses (optional valid port); SIGNED_OUT_HTML fits ALB's 1,024-char limit; parseAlbSetting validates ALB ARN, https issuer/end, non-empty client, logoutParam, and single-mode exclusivity.",
+      "isPrivateHealthHost admits only loopback and RFC 1918 IPv4 addresses (optional valid port); SIGNED_OUT_HTML fits ALB's 1,024-char limit; parseAlbSetting validates ALB ARN, https issuer/end, non-empty client, logoutParam, optional email { claim, prefix } with non-empty prefix, and single-mode exclusivity.",
     authority: "gate/alb.ts",
   },
   arbitrary: Arbitrary.schema(HealthAndConfigSchema),
   histories: {
     fixedSeeds: [0, 1],
-    runs: 40,
+    runs: 50,
     constructed: [
       con("rfc10-and-valid-alb-end", ["host-ok", "sso-ok"], () => ({ hostKind: "rfc10", ssoKind: "validAlbEnd" })),
+      con("rfc10-and-valid-alb-email", ["host-ok", "sso-ok"], () => ({ hostKind: "rfc10", ssoKind: "validAlbEmail" })),
       con("public-ip-and-bad-arn", ["host-no", "sso-no"], () => ({ hostKind: "publicIp", ssoKind: "badArn" })),
+      con("bad-email-claim-type", ["host-ok", "sso-no"], () => ({ hostKind: "rfc10", ssoKind: "badEmailClaimType" })),
+      con("bad-email-claim-regex", ["host-ok", "sso-no"], () => ({ hostKind: "rfc10", ssoKind: "badEmailClaimRegex" })),
+      con("bad-email-prefix-type", ["host-ok", "sso-no"], () => ({ hostKind: "rfc10", ssoKind: "badEmailPrefixType" })),
+      con("bad-email-prefix-empty", ["host-ok", "sso-no"], () => ({ hostKind: "rfc10", ssoKind: "badEmailPrefixEmpty" })),
+      con("bad-email-not-obj", ["host-ok", "sso-no"], () => ({ hostKind: "rfc10", ssoKind: "badEmailNotObj" })),
     ],
   },
   states: ["host-ok", "host-no", "sso-ok", "sso-no"],
@@ -335,6 +361,9 @@ defineOracle<HealthAndConfigPlan, HealthAndConfigPlan, { hostOk: boolean; ssoOk:
           validAlbEnd: JSON.stringify({
             alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, end: ENDPOINT, logoutParam: "logout_uri" },
           }),
+          validAlbEmail: JSON.stringify({
+            alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: "username", prefix: "corp|" } },
+          }),
           badArn: JSON.stringify({ alb: { signer: "not-an-arn", issuer: ISSUER, client: CLIENT } }),
           httpIssuer: JSON.stringify({ alb: { signer: SIGNER, issuer: "http://idp.example.com", client: CLIENT } }),
           emptyClient: JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: "" } }),
@@ -346,15 +375,37 @@ defineOracle<HealthAndConfigPlan, HealthAndConfigPlan, { hostOk: boolean; ssoOk:
             alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT },
             oidc: { issuer: ISSUER, authorize: `${ISSUER}/auth`, token: `${ISSUER}/token`, client: CLIENT },
           }),
+          badEmailNotObj: JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: "username:corp|" } }),
+          badEmailClaimType: JSON.stringify({
+            alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: true, prefix: "corp|" } },
+          }),
+          badEmailClaimRegex: JSON.stringify({
+            alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: "1bad", prefix: "corp|" } },
+          }),
+          badEmailPrefixType: JSON.stringify({
+            alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: "username", prefix: true } },
+          }),
+          badEmailPrefixEmpty: JSON.stringify({
+            alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: "username", prefix: "" } },
+          }),
+          badEmailPrefixAt: JSON.stringify({
+            alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: "username", prefix: "a@b" } },
+          }),
         };
         let ssoOk = false;
         let endUrl = "";
+        let hasEmail = false;
+        let email: { claim: string; prefix: string } | null = null;
+        let errMsgOk = true;
         try {
           const alb = parseAlbSetting(payloads[plan.ssoKind]);
           ssoOk = alb !== null;
           endUrl = alb ? albEndUrl(alb, "https://erga.example.com") : "";
-        } catch {
+          hasEmail = alb !== null && Object.hasOwn(alb, "email");
+          email = alb?.email ?? null;
+        } catch (e) {
           ssoOk = false;
+          errMsgOk = e instanceof Error && e.message.length > 0;
         }
         observe("reach", ssoOk ? "sso-ok" : "sso-no");
         observe("cfg", {
@@ -363,19 +414,25 @@ defineOracle<HealthAndConfigPlan, HealthAndConfigPlan, { hostOk: boolean; ssoOk:
           signedOutFits: SIGNED_OUT_HTML.length <= 1024,
           ssoOk,
           endUrl,
+          hasEmail,
+          email,
+          errMsgOk,
         });
       },
     },
   ],
   model: (plan) => ({
     hostOk: HEALTH_CASES[plan.hostKind][1],
-    ssoOk: plan.ssoKind == "validAlb" || plan.ssoKind == "validAlbEnd",
+    ssoOk: plan.ssoKind == "validAlb" || plan.ssoKind == "validAlbEnd" || plan.ssoKind == "validAlbEmail",
     endUrl:
-      plan.ssoKind == "validAlb"
+      plan.ssoKind == "validAlb" || plan.ssoKind == "validAlbEmail"
         ? SIGNED_OUT_AT
         : plan.ssoKind == "validAlbEnd"
           ? `${ENDPOINT}?client_id=${encodeURIComponent(CLIENT)}&logout_uri=${encodeURIComponent(`https://erga.example.com${SIGNED_OUT_AT}`)}`
           : "",
+    hasEmail: plan.ssoKind == "validAlbEmail",
+    email: plan.ssoKind == "validAlbEmail" ? { claim: "username", prefix: "corp|" } : null,
+    errMsgOk: true,
   }),
   check: (_plan, trace, expected) => {
     const c = trace.find((o) => o.checkpoint === "cfg")?.value as Record<string, unknown>;
@@ -385,6 +442,9 @@ defineOracle<HealthAndConfigPlan, HealthAndConfigPlan, { hostOk: boolean; ssoOk:
       differs("gate.alb.config", "signedOutFits", c?.signedOutFits, true) ??
       differs("gate.alb.config", "ssoOk", c?.ssoOk, expected.ssoOk) ??
       differs("gate.alb.config", "endUrl", c?.endUrl, expected.endUrl) ??
+      differs("gate.alb.config", "hasEmail", c?.hasEmail, expected.hasEmail) ??
+      differs("gate.alb.config", "email", c?.email, expected.email) ??
+      differs("gate.alb.config", "errMsgOk", c?.errMsgOk, expected.errMsgOk) ??
       pass
     );
   },
@@ -774,6 +834,264 @@ defineOracle<
       corrupt: (trace) => {
         const b = trace.find((o) => o.checkpoint === "boundary");
         if (b) (b.value as Record<string, unknown>).reachedUpstream = true;
+        return trace;
+      },
+    },
+  ],
+});
+
+// ============================================================================
+// Oracle 4: Signed email claim + required prefix (`--email-claim`)
+// ============================================================================
+
+const EmailClaimSchema = Schema.Struct({
+  scenario: Schema.Literals([
+    "setPresent",
+    "setPresentIgnoresEmail",
+    "setMissing",
+    "setNonString",
+    "setWrongPrefix",
+    "setNoPrefix",
+    "setNotAnEmail",
+    "setPrefixOnly",
+    "setBadSig",
+    "setUnsignedHeader",
+    "setBadConfigPrefix",
+    "setBadConfigClaim",
+    "unsetVerified",
+    "unsetUnverified",
+  ]),
+  claim: Schema.Literals(["username", "preferred_username", "custom_email"]),
+  prefix: Schema.Literals(["corp|", "idp_", "sso-"]),
+  local: Schema.Literals(["Ada", "grace.hopper", "user+tag"]),
+});
+type EmailClaimPlan = Schema.Schema.Type<typeof EmailClaimSchema>;
+
+defineOracle<EmailClaimPlan, EmailClaimPlan, { accepted: boolean; status: number; reachedUpstream: boolean; email: string | null }>({
+  id: "gate.alb.email-claim",
+  owns: ["gate/alb.ts"],
+  law: {
+    id: "gate.alb.email-claim",
+    statement:
+      "When alb.email { claim, prefix } is configured, albOf()/fromAlb() read the person's email exclusively from that ALB-signed claim after the exact required prefix (lowercased, verified after ES256 signature) and fail closed (null / 401, never reaching upstream) if the claim is missing, non-string, lacks the prefix, is not an email, or has invalid config; when unset, email_verified behavior is unchanged.",
+    authority: "gate/alb.ts",
+  },
+  arbitrary: Arbitrary.schema(EmailClaimSchema),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 50,
+    constructed: [
+      con("set-present-admitted", ["admitted"], () => ({
+        scenario: "setPresent",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+      con("set-present-ignores-email-claim", ["admitted"], () => ({
+        scenario: "setPresentIgnoresEmail",
+        claim: "preferred_username",
+        prefix: "corp|",
+        local: "grace.hopper",
+      })),
+      con("set-missing-refused", ["refused"], () => ({
+        scenario: "setMissing",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+      con("set-wrong-prefix-refused", ["refused"], () => ({
+        scenario: "setWrongPrefix",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+      con("set-not-an-email-refused", ["refused"], () => ({
+        scenario: "setNotAnEmail",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+      con("set-bad-sig-refused", ["refused"], () => ({
+        scenario: "setBadSig",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+      con("set-bad-config-prefix-refused", ["refused"], () => ({
+        scenario: "setBadConfigPrefix",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+      con("set-bad-config-claim-refused", ["refused"], () => ({
+        scenario: "setBadConfigClaim",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+      con("unset-verified-admitted", ["admitted"], () => ({
+        scenario: "unsetVerified",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+      con("unset-unverified-admitted", ["admitted"], () => ({
+        scenario: "unsetUnverified",
+        claim: "username",
+        prefix: "idp_",
+        local: "Ada",
+      })),
+    ],
+  },
+  states: ["admitted", "refused"],
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(plan, observe) {
+        const f = await fixture();
+        const ask = (async () => new Response(f.pem, { status: 200 })) as unknown as typeof fetch;
+        const addr = `${plan.local}@Example.COM`;
+        const lowerAddr = addr.toLowerCase();
+        // Same-length wrong prefix so slicing by prefix.length without startsWith() would still yield a valid email.
+        const wrongPrefix = `${plan.prefix[0] == "x" ? "y" : "x"}${plan.prefix.slice(1)}`;
+
+        const unset = plan.scenario == "unsetVerified" || plan.scenario == "unsetUnverified";
+        const emailCfg = unset
+          ? undefined
+          : plan.scenario == "setBadConfigPrefix"
+            ? { claim: plan.claim, prefix: "" }
+            : plan.scenario == "setBadConfigClaim"
+              ? { claim: "1bad", prefix: plan.prefix }
+              : { claim: plan.claim, prefix: plan.prefix };
+        const alb = { signer: SIGNER, issuer: ISSUER, client: CLIENT, ...(emailCfg ? { email: emailCfg } : {}) };
+
+        const payload: Record<string, unknown> = { sub: "sub-ada", name: "Ada" };
+        switch (plan.scenario) {
+          case "setPresent":
+          case "setBadSig":
+            payload[plan.claim] = `${plan.prefix}${addr}`;
+            break;
+          case "setPresentIgnoresEmail":
+            payload[plan.claim] = `${plan.prefix}${addr}`;
+            payload.email = "other@example.com";
+            payload.email_verified = true;
+            break;
+          case "setMissing":
+          case "setUnsignedHeader":
+            payload.email = lowerAddr;
+            payload.email_verified = "true";
+            break;
+          case "setNonString":
+            payload[plan.claim] = 12345;
+            break;
+          case "setWrongPrefix":
+            payload[plan.claim] = `${wrongPrefix}${addr}`;
+            break;
+          case "setNoPrefix":
+            payload[plan.claim] = addr;
+            break;
+          case "setNotAnEmail":
+            payload[plan.claim] = `${plan.prefix}not-an-email`;
+            break;
+          case "setPrefixOnly":
+            payload[plan.claim] = plan.prefix;
+            break;
+          case "setBadConfigPrefix":
+            payload[plan.claim] = addr;
+            break;
+          case "setBadConfigClaim":
+            payload["1bad"] = `${plan.prefix}${addr}`;
+            break;
+          case "unsetVerified":
+            payload.email = lowerAddr;
+            payload.email_verified = "true";
+            payload[plan.claim] = `${plan.prefix}ignored@example.com`;
+            break;
+          case "unsetUnverified":
+            payload.email = lowerAddr;
+            payload[plan.claim] = `${plan.prefix}${addr}`;
+            break;
+        }
+
+        const key = plan.scenario == "setBadSig" ? f.otherPrivateKey : f.privateKey;
+        const jwt = await signAlbJwt(
+          key,
+          { alg: "ES256", kid: KID, signer: SIGNER, iss: ISSUER, client: CLIENT, exp: NOW_S + 3600 },
+          payload,
+          true
+        );
+        const headers = new Headers({ [ALB_HEADER]: jwt });
+        if (plan.scenario == "setUnsignedHeader") {
+          headers.set(plan.claim, `${plan.prefix}${addr}`);
+          headers.set("x-amzn-oidc-identity", `${plan.prefix}${addr}`);
+        }
+        const req = new Request("https://erga.example.com/documents", { headers });
+        const proof = await albOf(req, alb, ask, NOW_MS);
+        let sawCaller: { email?: string } | null = null;
+        const res = await fromAlb(req, { alb, shell: "erga.example.com", ask, now: NOW_MS }, async (uReq) => {
+          sawCaller = readCaller(uReq, webPort) as { email?: string };
+          return new Response("ok", { status: 200 });
+        });
+        const upstreamEmail = (sawCaller as { email?: string } | null)?.email ?? null;
+        observe("reach", proof ? "admitted" : "refused");
+        observe("email_claim", {
+          accepted: proof !== null,
+          status: res.status,
+          reachedUpstream: sawCaller !== null,
+          email: proof ? proof.email : null,
+          upstreamMatches: proof ? upstreamEmail === proof.email : sawCaller === null,
+        });
+      },
+    },
+  ],
+  model: (plan) => {
+    const lowerAddr = `${plan.local}@Example.COM`.toLowerCase();
+    switch (plan.scenario) {
+      case "setPresent":
+      case "setPresentIgnoresEmail":
+      case "unsetVerified":
+        return { accepted: true, status: 200, reachedUpstream: true, email: lowerAddr };
+      case "unsetUnverified":
+        return { accepted: true, status: 200, reachedUpstream: true, email: "" };
+      default:
+        return { accepted: false, status: 401, reachedUpstream: false, email: null };
+    }
+  },
+  check: (_plan, trace, expected) => {
+    const e = trace.find((o) => o.checkpoint === "email_claim")?.value as Record<string, unknown>;
+    return (
+      differs("gate.alb.email-claim", "accepted", e?.accepted, expected.accepted) ??
+      differs("gate.alb.email-claim", "status", e?.status, expected.status) ??
+      differs("gate.alb.email-claim", "reachedUpstream", e?.reachedUpstream, expected.reachedUpstream) ??
+      differs("gate.alb.email-claim", "email", e?.email, expected.email) ??
+      differs("gate.alb.email-claim", "upstreamMatches", e?.upstreamMatches, true) ??
+      pass
+    );
+  },
+  calibrations: [
+    {
+      name: "catches missing email-claim accepted (fail-open)",
+      law: "gate.alb.email-claim",
+      history: "set-missing-refused",
+      corrupt: (trace) => {
+        const e = trace.find((o) => o.checkpoint === "email_claim");
+        if (e) {
+          const v = e.value as Record<string, unknown>;
+          v.accepted = true;
+          v.status = 200;
+          v.reachedUpstream = true;
+        }
+        return trace;
+      },
+    },
+    {
+      name: "catches wrong-prefix email-claim accepted",
+      law: "gate.alb.email-claim",
+      history: "set-wrong-prefix-refused",
+      corrupt: (trace) => {
+        const e = trace.find((o) => o.checkpoint === "email_claim");
+        if (e) (e.value as Record<string, unknown>).accepted = true;
         return trace;
       },
     },

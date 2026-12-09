@@ -20,6 +20,7 @@ import {
   ALB_SIGN_IN_DAYS_MAX,
   agentsOf,
   type Answers,
+  emailClaimOf,
   embeddedAgentConfig,
   type Endpoints,
   firstRows,
@@ -518,6 +519,17 @@ export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<st
     }
   };
   if (a.given.includes("agents") && a.agents) setVar("EXTERNAL_AGENTS", a.agents);
+  if (isAlb(a) && a.given.includes("emailClaim")) {
+    const email = emailClaimOf(a);
+    const prev = (() => {
+      try {
+        return JSON.parse(vars.SSO || "null") as { alb?: Record<string, unknown> } | null;
+      } catch {
+        return null;
+      }
+    })();
+    if (prev?.alb && email) setVar("SSO", JSON.stringify({ alb: { ...prev.alb, email } }));
+  }
   if (a.oauthRedirects.length) setVar("OAUTH_REDIRECTS", JSON.stringify(a.oauthRedirects));
   if (a.trustedRedirects.length) setVar("OAUTH_TRUSTED_REDIRECTS", JSON.stringify(a.trustedRedirects));
   const embedded = embeddedAgentConfig(a);

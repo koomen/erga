@@ -466,9 +466,11 @@ test("AWS: the profile, the region from it, the stack as the plan, and the organ
   expect(planText(r.answers, seen(AWS2))).toContain(
     "• your organization's sign-in, at the gate in front of Erga (you type its client secret on a page that opens). When the server runs, its setup page opens in your browser: you sign in with your organization's sign-in, and you become the admin"
   );
-  // The option from before the gate (the load balancer read the address from another claim) is gone: the gate takes
-  // the email claim only, with the issuer's word that it verified it.
-  expect(options("--email-claim", "preferred_username:corp|").problems).toEqual(["--email-claim isn't an option of bun erga setup."]);
+  // --email-claim is for --front alb only: the CloudFront gate takes email + email_verified only.
+  expect(options("--email-claim", "preferred_username:corp|").answers.emailClaim).toBe("preferred_username:corp|");
+  expect(missing({ ...sso, emailClaim: "preferred_username:corp|", pages: "example-pages.com", deploys: "local" })).toEqual([
+    "--email-claim is only for --front alb (--host aws --sign-in sso --front alb): leave it out.",
+  ]);
   // How long a sign-in at the gate lasts: the deploy's to say, from 1 to 90 days.
   expect(options("--sign-in-days", "7").answers.signInDays).toBe("7");
   for (const bad of ["0", "91", "1.5", "week"])

@@ -6,7 +6,7 @@
 
 import { type CloudflareEntry, DEFAULT_BRANCH, DEFAULT_REPO, repoName } from "../cli/config";
 import { type Target, targetFacts } from "../hosts/cloudflare/pipeline";
-import { ALB_SIGN_IN_DAYS_MAX } from "../../gate/alb.ts";
+import { ALB_EMAIL_CLAIM, ALB_EMAIL_PREFIX, ALB_SIGN_IN_DAYS_MAX, type AlbEmailClaim } from "../../gate/alb.ts";
 import { type AgentMode, CALLBACK, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
 import { LOGOUT_PARAM } from "../../gate/sso.ts";
 import {
@@ -55,6 +55,8 @@ export interface Answers {
   client: string;
   /** --logout-param <name>: query parameter for the return address on the issuer's end_session_endpoint ("": post_logout_redirect_uri). */
   logoutParam: string;
+  /** --email-claim <claim>:<prefix> (with --front alb): signed claim and required prefix holding the email address. */
+  emailClaim: string;
   /** sso on AWS: how many days a sign-in at the gate lasts ("": the gate's 30). Elsewhere, an admin sets it on /admin/settings. */
   signInDays: string;
   /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default for the cloud/sign-in). */
@@ -127,6 +129,7 @@ export const noAnswers = (host: string): Answers => ({
   issuer: "",
   client: "",
   logoutParam: "",
+  emailClaim: "",
   signInDays: "",
   agents: "",
   oauthRedirects: [],
@@ -226,6 +229,12 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
       return is(/^[\w.~-]{1,128}$/.test(v), v, `"${v}" isn't a client ID.`);
     case "logoutParam":
       return is(LOGOUT_PARAM.test(v) && v != "client_id", v, `"${v}" isn't a sign-out query parameter name (e.g. logout_uri).`);
+    case "emailClaim":
+      return is(
+        emailClaimOf({ emailClaim: v }) != null,
+        v,
+        `"${v}" isn't <claim>:<prefix>, like preferred_username:corp| for "corp|ada@example.com".`
+      );
     case "signInDays":
       return is(
         /^[1-9]\d?$/.test(v) && Number(v) <= SIGN_IN_DAYS_MAX,
@@ -285,12 +294,12 @@ export function parseKeep(raw: string): { value: Keep } | { problem: string } {
  */
 export function ssoAnswers(
   setting: string | undefined
-): Partial<Pick<Answers, "signIn" | "front" | "team" | "aud" | "issuer" | "client" | "logoutParam">> {
+): Partial<Pick<Answers, "signIn" | "front" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "emailClaim">> {
   try {
     const o = JSON.parse(setting || "null") as {
       access?: { team?: string; aud?: string };
       oidc?: { issuer?: string; client?: string; logoutParam?: string };
-      alb?: { issuer?: string; client?: string; logoutParam?: string };
+      alb?: { issuer?: string; client?: string; logoutParam?: string; email?: { claim?: string; prefix?: string } };
     } | null;
     if (o?.access) return { signIn: "sso", team: o.access.team ?? "", aud: o.access.aud ?? "" };
     if (o?.oidc)
@@ -300,14 +309,17 @@ export function ssoAnswers(
         client: o.oidc.client ?? "",
         ...(o.oidc.logoutParam ? { logoutParam: o.oidc.logoutParam } : {}),
       };
-    if (o?.alb)
+    if (o?.alb) {
+      const emailClaim = o.alb.email?.claim && o.alb.email?.prefix ? `${o.alb.email.claim}:${o.alb.email.prefix}` : "";
       return {
         signIn: "sso",
         front: "alb",
         issuer: o.alb.issuer ?? "",
         client: o.alb.client ?? "",
         ...(o.alb.logoutParam ? { logoutParam: o.alb.logoutParam } : {}),
+        ...(emailClaim ? { emailClaim } : {}),
       };
+    }
   } catch {}
   return {};
 }
@@ -397,6 +409,14 @@ export interface Endpoints {
   end?: string;
 }
 
+/** --email-claim's parts: the signed claim and its required prefix; null when unset or invalid. */
+export function emailClaimOf(a: Pick<Answers, "emailClaim">): AlbEmailClaim | null {
+  const parts = a.emailClaim.split(":");
+  if (parts.length != 2) return null;
+  const [claim, prefix] = parts;
+  return ALB_EMAIL_CLAIM.test(claim) && ALB_EMAIL_PREFIX.test(prefix) ? { claim, prefix } : null;
+}
+
 /**
  * Single sign-on setting for the gate inside Erga (`SSO`, gate/sso.ts): used on Cloudflare and on AWS ALB (`--front alb`,
  * once the stack provides `albSigner`). Null on AWS CloudFront (there the gate runs in front in its own code).
@@ -405,6 +425,7 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null, albSigner?: stri
   if (!sso(a)) return null;
   if (a.where == "aws") {
     if (!isAlb(a) || !albSigner) return null;
+    const email = emailClaimOf(a);
     return JSON.stringify({
       alb: {
         signer: albSigner,
@@ -412,6 +433,7 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null, albSigner?: stri
         client: a.client,
         ...(oidc?.end ? { end: oidc.end } : {}),
         ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
+        ...(email ? { email } : {}),
       },
     });
   }
