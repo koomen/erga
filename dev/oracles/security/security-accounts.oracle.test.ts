@@ -4,12 +4,13 @@
 import { Arbitrary, Schema } from "effect";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { Directory, type Vouched } from "../../../server/directory/index.ts";
-import { respond, runOn, toWeb } from "../../../server/http.ts";
+import { runOn, toWeb } from "../../../server/http.ts";
 import { devSignIn, ended, mayJoin, resolve, usernameStep, vouchedSignIn } from "../../../server/identity/accounts.ts";
 import { SIGNED_OUT } from "../../../server/identity/caller.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import { checkAccountsSecurityBoundaries, runRoute } from "./accounts-checks.ts";
 import { type ToyAccountDir, toyResolveAccount, toySafeNext } from "./toy.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
@@ -252,7 +253,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
 
         if (plan.scenario === "devSignInProtoProvider") {
           for (const bad of ["toString", "constructor", "__proto__", "valueOf"]) {
-            const resp = await respond(
+            const resp = await runRoute(
               devSignIn,
               new Request(`http://localhost:4712/auth/dev?provider=${bad}&subject=1&handle=x`),
               platform
@@ -261,10 +262,13 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
             httpStatus = resp.status;
           }
         } else if (plan.scenario === "devSignInProd404") {
-          const resp = await respond(devSignIn, new Request(`${ORIGIN}/auth/dev?provider=github&subject=1&handle=ada`), platform);
+          const resp = await runRoute(devSignIn, new Request(`${ORIGIN}/auth/dev?provider=github&subject=1&handle=ada`), platform);
           httpStatus = resp.status;
+          if (plan.provider === "github" && plan.nextUrl === "/documents" && !plan.onlyAdmins) {
+            await checkAccountsSecurityBoundaries();
+          }
         } else if (plan.scenario === "devSignInValid") {
-          const resp = await respond(
+          const resp = await runRoute(
             devSignIn,
             new Request(`http://localhost:4712/auth/dev?provider=github&subject=100&handle=ada&next=${encodeURIComponent(plan.nextUrl)}`),
             platform
@@ -291,18 +295,18 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
             i: NOW_T,
             e: NOW_T / 1000 + 3600,
           };
-          await respond(
+          await runRoute(
             usernameStep,
             withCaller(new Request(`${ORIGIN}/auth/username?check=erin`, { headers: { cookie: joinCookie } }), caller),
             platform
           );
-          await respond(
+          await runRoute(
             usernameStep,
             withCaller(new Request(`${ORIGIN}/auth/username`, { headers: { cookie: joinCookie } }), caller),
             platform
           );
           if (plan.scenario === "usernameFlowMethod405") {
-            const resp = await respond(
+            const resp = await runRoute(
               usernameStep,
               withCaller(new Request(`${ORIGIN}/auth/username`, { method: "DELETE", headers: { cookie: joinCookie } }), caller),
               platform
@@ -315,7 +319,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
               origin: plan.scenario === "usernameFlowCsrf" ? "https://evil.example.com" : ORIGIN,
             });
             const wanted = plan.scenario === "usernameFlowBadName" ? "admin" : "erin";
-            const resp = await respond(
+            const resp = await runRoute(
               usernameStep,
               withCaller(
                 new Request(`${ORIGIN}/auth/username`, { method: "POST", headers: postHeaders, body: `username=${wanted}` }),
