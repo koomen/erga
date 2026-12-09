@@ -110,8 +110,11 @@ export function spawnAgent(command: readonly string[], cwd: string, env?: Record
   return Bun.spawn([...command], { cwd, ...(env ? { env } : {}), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 }
 
-/** A text attachment formatted as text for the agent prompt. */
+/** A text or image attachment formatted as a prompt note for the agent. */
 export function attachmentNote(att: LocalAttachment): string {
+  if (att.kind == "image") {
+    return att.path ? `Attached image: ${att.name} (saved at ${att.path})` : `Attached image: ${att.name}`;
+  }
   return att.path ? `Attached file ${att.name} (saved at ${att.path}):\n${att.data}` : `Attached file ${att.name}:\n${att.data}`;
 }
 

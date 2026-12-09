@@ -130,6 +130,8 @@ defineOracle({
           path: ".erga-attachments/a.txt",
         });
         const noteNoPath = attachmentNote({ name: "b.txt", type: "text/plain", kind: "text", data: "yo" });
+        const imgNoteWithPath = attachmentNote({ name: "p.png", type: "image/png", kind: "image", data: "b64", path: "/w/p.png" });
+        const imgNoteNoPath = attachmentNote({ name: "p.png", type: "image/png", kind: "image", data: "b64" });
 
         observe("reach", "acp-permissions-and-close");
         observe("reach", "presets-and-stdio");
@@ -149,6 +151,8 @@ defineOracle({
           emptyPath,
           noteWithPathIncludesPath: noteWithPath.includes(".erga-attachments/a.txt"),
           noteNoPathText: noteNoPath,
+          imgNoteWithPath,
+          imgNoteNoPath,
         });
       },
     },
@@ -175,6 +179,8 @@ defineOracle({
     emptyPath: null,
     noteWithPathIncludesPath: true,
     noteNoPathText: "Attached file b.txt:\nyo",
+    imgNoteWithPath: "Attached image: p.png (saved at /w/p.png)",
+    imgNoteNoPath: "Attached image: p.png",
   }),
   check: (_h, trace, expected) => {
     const obs = trace.find((o) => o.checkpoint === "result")?.value;
@@ -479,8 +485,13 @@ defineOracle({
             rawText: "  hello  ",
             attachments: [
               { name: "a.txt", type: "text/plain", kind: "text", data: "body" },
-              { name: "p.png", type: "image/png", kind: "image", data: "b64" },
+              { name: "p.png", type: "image/png", kind: "image", data: "b64", path: "/w/.erga-attachments/p.png" },
+              { name: "q.png", type: "image/png", kind: "image", data: "b64" },
             ],
+          });
+          const formattedImgOnly = formatPanePrompt({
+            rawText: "   ",
+            attachments: [{ name: "shot.png", type: "image/png", kind: "image", data: "b64", path: "/w/shot.png" }],
           });
           deliveryChecks = {
             sentCount:
@@ -491,7 +502,10 @@ defineOracle({
             explicitEmitted: evs.includes("text:explicit answer") && evs.includes("turn_done"),
             closedPromptThrew,
             detachedWaitKind: detachedWait.kind === "detached",
-            formattedExact: formatted === "[erga-pane] hello\n\nAttached file a.txt:\nbody\n\nAttached image: p.png",
+            formattedExact:
+              formatted ===
+              "[erga-pane] hello\n\nAttached file a.txt:\nbody\n\nAttached image: p.png (saved at /w/.erga-attachments/p.png)\n\nAttached image: q.png",
+            formattedImgOnlyExact: formattedImgOnly === "[erga-pane]\n\nAttached image: shot.png (saved at /w/shot.png)",
           };
         });
 
@@ -522,6 +536,7 @@ defineOracle({
       closedPromptThrew: true,
       detachedWaitKind: true,
       formattedExact: true,
+      formattedImgOnlyExact: true,
     },
   }),
   check: (_h, trace, expected) => {

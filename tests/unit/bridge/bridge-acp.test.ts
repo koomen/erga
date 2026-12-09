@@ -69,7 +69,7 @@ rl.on("line", (line) => {
     return out({ jsonrpc: "2.0", id: msg.id, result: {} });
   }
   if (msg.method == "session/prompt") {
-    const text = (msg.params?.prompt ?? []).map((b) => b.text || "").join(" ");
+    const text = (msg.params?.prompt ?? []).map((b) => (b.type == "image" ? "[image:" + b.mimeType + "]" : b.text || "")).join(" ");
     if (text.includes("long")) return void (longId = msg.id);
     if (longId != null && text.includes("join")) {
       end(longId);
@@ -155,6 +155,16 @@ test("ACP driver handles initialize, mcpServers, streaming, permission choices, 
     expect(events.some((e) => e.t == "tool" && e.name == "edit_file" && e.path == "index.html" && e.status == "done")).toBe(true);
     expect(events.some((e) => e.t == "text" && e.delta == "Echo: hello world")).toBe(true);
     expect(events.at(-1)).toEqual({ t: "turn_done" });
+
+    // Image attachment sends inline image block AND saved file path note when path is present.
+    events.length = 0;
+    await handle.prompt({
+      text: "check",
+      attachments: [{ name: "shot.png", type: "image/png", kind: "image", data: "QUFB", path: "/tmp/shot.png" }],
+    });
+    expect(
+      events.some((e) => e.t == "text" && e.delta == "Echo: check [image:image/png] Attached image: shot.png (saved at /tmp/shot.png)")
+    ).toBe(true);
 
     // Permission prompt -> structured choices including Allow all (session).
     events.length = 0;

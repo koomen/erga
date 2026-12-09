@@ -22,7 +22,7 @@ import {
 import { copyFile, mkdir, readdir, readlink, realpath, rename, rmdir } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { ignored } from "../../document/model/pages.ts";
-import type { Attachment } from "../../shared/attach.ts";
+import { IMAGE_TYPES, type Attachment } from "../../shared/attach.ts";
 import type { LocalAttachment } from "../drivers/stdio.ts";
 import { defaultOrigin, ergaFetch, ergaHome, normalizeOrigin, stateDir } from "./auth.ts";
 
@@ -465,21 +465,72 @@ export function buildPromptText(msg: { text: string; context: string | null }, m
   return notes.length ? `${notes.join("\n")}\n\n${msg.text}` : msg.text;
 }
 
-/** Stages text attachments into `<cwd>/.erga-attachments/` and passes image attachments through inline. */
+const IMAGE_EXT: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** Picks a safe, bounded filename for a staged attachment, preserving a MIME-matching extension for images. */
+export function attachmentFileName(name: string, kind: "image" | "text", mimeType: string, index: number): string {
+  const raw =
+    (name || `file-${index}`)
+      .replace(/[^a-zA-Z0-9._-]+/g, "_")
+      .replace(/\.{2,}/g, ".")
+      .replace(/^[._-]+/, "") || `file-${index}`;
+  const dot = raw.lastIndexOf(".");
+  if (kind == "image") {
+    const wantExt = IMAGE_EXT[mimeType];
+    if (!wantExt) return raw.slice(0, 80);
+    const curExt = dot > 0 ? raw.slice(dot + 1).toLowerCase() : "";
+    const hasMatchingExt = Boolean(curExt && IMAGE_TYPES[curExt] == mimeType);
+    const hasOtherImageExt = Boolean(curExt && !hasMatchingExt && curExt in IMAGE_TYPES);
+    const ext = hasMatchingExt ? curExt : wantExt;
+    const stem = hasMatchingExt || hasOtherImageExt ? raw.slice(0, dot) : raw;
+    const cleanStem = stem.slice(0, Math.max(1, 80 - ext.length - 1)).replace(/[._-]+$/, "") || `image-${index}`;
+    return `${cleanStem}.${ext}`;
+  }
+  if (dot > 0 && raw.length > 80 && raw.length - dot <= 12) {
+    const ext = raw.slice(dot);
+    return `${raw.slice(0, Math.max(1, 80 - ext.length))}${ext}`;
+  }
+  return raw.slice(0, 80);
+}
+
+/** Stages text and image attachments into `<cwd>/.erga-attachments/` so both ACP and attached CLI agents can read them. */
 export function saveAttachmentsToDisk(cwd: string, files: readonly Attachment[] | undefined): LocalAttachment[] {
   if (!files?.length) return [];
-  const dir = join(cwd, ".erga-attachments");
+  const dir = join(resolve(cwd), ".erga-attachments");
   let created = false;
+  const ensureDir = () => {
+    if (created) return;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Self-ignore inside git repos so staged attachments never dirty `git status` or get committed.
+    const ignoreFile = join(dir, ".gitignore");
+    if (!existsSync(ignoreFile)) writeFileSync(ignoreFile, "*\n", { mode: 0o600 });
+    created = true;
+  };
+  const uniquePath = (fileName: string, i: number) => {
+    const ts = Date.now();
+    let p = join(dir, `${ts}-${i}-${fileName}`);
+    for (let n = 1; existsSync(p); n++) p = join(dir, `${ts}-${i}-${n}-${fileName}`);
+    return p;
+  };
   return files.map((f, i) => {
-    const safeName = (f.name || `file-${i}`).replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 80);
+    const fileName = attachmentFileName(f.name, f.kind, f.mimeType, i);
     if (f.kind == "text") {
-      if (!created) {
-        mkdirSync(dir, { recursive: true });
-        created = true;
-      }
-      const p = join(dir, `${Date.now()}-${i}-${safeName}`);
-      writeFileSync(p, f.data, "utf8");
+      ensureDir();
+      const p = uniquePath(fileName, i);
+      writeFileSync(p, f.data, { encoding: "utf8", mode: 0o600 });
       return { name: f.name, type: f.mimeType, kind: "text", data: f.data, path: p };
+    }
+    const bytes = f.data ? Buffer.from(f.data, "base64") : null;
+    if (bytes?.length) {
+      ensureDir();
+      const p = uniquePath(fileName, i);
+      writeFileSync(p, bytes, { mode: 0o600 });
+      return { name: f.name, type: f.mimeType, kind: "image", data: f.data, path: p };
     }
     return { name: f.name, type: f.mimeType, kind: "image", data: f.data };
   });

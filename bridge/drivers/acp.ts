@@ -309,6 +309,7 @@ class AcpHandle extends DriverEvents implements AgentHandle {
     for (const att of input.attachments ?? []) {
       if (att.kind == "image") {
         blocks.push({ type: "image", data: att.data, mimeType: att.type });
+        if (att.path) blocks.push({ type: "text", text: attachmentNote(att) });
       } else {
         blocks.push({ type: "text", text: attachmentNote(att) });
       }

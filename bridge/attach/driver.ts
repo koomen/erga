@@ -71,11 +71,11 @@ export type WaitResult =
 
 /** Formats a pane message concisely for delivery into a live interactive terminal session. */
 export function formatPanePrompt(input: { rawText: string; context?: string | null; attachments?: readonly LocalAttachment[] }): string {
-  const parts: string[] = [`[erga-pane] ${input.rawText.trim()}`];
+  const body = input.rawText.trim();
+  const parts: string[] = [body ? `[erga-pane] ${body}` : "[erga-pane]"];
   if (input.attachments?.length) {
     for (const att of input.attachments) {
-      if (att.kind == "text") parts.push(attachmentNote(att));
-      else parts.push(`Attached image: ${att.name}`);
+      parts.push(attachmentNote(att));
     }
   }
   return parts.join("\n\n");

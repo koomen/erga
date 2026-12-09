@@ -8,8 +8,8 @@
 //   daemon restart never respawning ACP duplicates, and CLI --help / refusal exit code 1.
 
 import { expect, test } from "bun:test";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import * as Y from "yjs";
 import {
   attachConnectionId,
@@ -32,13 +32,16 @@ import {
   type AttachIO,
 } from "../../../bridge/attach/driver.ts";
 import { INITIAL_MIRROR_STATE, mirrorStep, type MirrorState } from "../../../bridge/attach/transcript.ts";
+import { PersonAgents } from "../../../agents/person/sessions.ts";
 import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
-import { HC_TERMINAL_IDENTITY_VARS, withoutHcTerminalIdentity } from "../../../bridge/core/daemon-io.ts";
+import { HC_TERMINAL_IDENTITY_VARS, saveAttachmentsToDisk, withoutHcTerminalIdentity } from "../../../bridge/core/daemon-io.ts";
 import type { AgentDriver } from "../../../bridge/drivers/stdio.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
 import { files, roomInfo } from "../../../document/model/content.ts";
+import { objectSql } from "../../helpers/memory-sql.ts";
+import { fakePlatform } from "../../helpers/platform.ts";
 import { until } from "../../helpers/until.ts";
 
 // ---------------------------------------------------------------- 1. Caller detection, refusal, truthful naming
@@ -809,6 +812,189 @@ test("hcSendEnv and defaultAttachIO.sendHc strip inherited hc terminal identity 
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
     }
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("attached images reach a bridge-connected terminal agent as readable local files with absolute paths", async () => {
+  // Valid 1x1 PNG (67 bytes) and minimal JPEG bytes (for scaled-down screenshot with .png name).
+  const pngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+  const pngBytes = Buffer.from(pngB64, "base64");
+  const jpegBytes = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+  const jpegB64 = Buffer.from(jpegBytes).toString("base64");
+
+  const root = mkdtempSync("/tmp/erga-attach-img-");
+  const home = join(root, "home");
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  const prevHome = process.env.ERGA_HOME;
+  const prevToken = process.env.ERGA_TOKEN;
+  process.env.ERGA_HOME = home;
+  delete process.env.ERGA_TOKEN;
+
+  // Initialize a git repo in `repo` so we verify staged attachments never dirty `git status`.
+  const gitInit = Bun.spawnSync(["git", "-C", repo, "init", "-q"]);
+  expect(gitInit.exitCode).toBe(0);
+
+  const platform = fakePlatform({
+    agentSettings: async () => ({ missing: "no API keys configured" }),
+    directory: { route: async (id: string) => ({ id, owner: "ada", test: false }), users: { isAdmin: async () => false } },
+  });
+  const agents = new PersonAgents({ sql: objectSql(), platform });
+  const handles = new Map<Bun.ServerWebSocket<undefined>, ReturnType<PersonAgents["joinBridge"]>>();
+
+  const server = Bun.serve<undefined>({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, srv) {
+      const url = new URL(req.url);
+      if (url.pathname == "/api/agent/bridge" && srv.upgrade(req, { data: undefined })) return undefined;
+      return new Response("not found", { status: 404 });
+    },
+    websocket: {
+      open(ws) {
+        const origin = `http://127.0.0.1:${server.port}`;
+        handles.set(
+          ws,
+          agents.joinBridge(
+            { login: "ada", grantId: "g1", label: "Erga Bridge", onlyDoc: null, origin },
+            (text) => ws.send(text),
+            (code, reason) => ws.close(code, reason)
+          )
+        );
+      },
+      message(ws, data) {
+        if (typeof data == "string") void handles.get(ws)?.message(data);
+      },
+      close(ws) {
+        void handles.get(ws)?.close();
+        handles.delete(ws);
+      },
+    },
+  });
+
+  const origin = `http://127.0.0.1:${server.port}`;
+  saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
+
+  const ccTranscript = join(root, "cc.jsonl");
+  writeFileSync(ccTranscript, "");
+  const hcSent: Array<{ terminalId: string; text: string }> = [];
+  const daemon = new ErgaDaemon({
+    version: "v1",
+    home,
+    defaultOrigin: origin,
+    attachPollMs: 25,
+    attachLivenessMs: 0,
+    attachIO: {
+      async sendHc(terminalId, text) {
+        hcSent.push({ terminalId, text });
+      },
+      async sendAntigravity() {},
+      async sendCodex() {},
+      async probeHc(id) {
+        return { address: id, name: "dev", state: "live", exitCode: null, pid: 1 };
+      },
+      async checkAntigravity() {
+        return "idle";
+      },
+      isPidAlive: () => true,
+    },
+  });
+
+  try {
+    await daemon.start();
+    const conn = await daemon.connectAgent({
+      origin,
+      attach: {
+        agent: "claude-code",
+        delivery: "hc",
+        sessionId: "cc-img-1",
+        cwd: repo,
+        label: "Claude Code (dev)",
+        transcriptPath: ccTranscript,
+        hcTerminalId: "t1",
+      },
+    });
+    expect(conn.ok).toBe(true);
+    await until(async () => (await agents.agentState("ada", null, origin, "Ada")).enabled);
+
+    // 1. Text + screenshot attachment (exact CleanShot filename pattern from bug report).
+    const res1 = await agents.agentPrompt(
+      "ada",
+      origin,
+      "What is in this screenshot?",
+      null,
+      [{ name: "CleanShot 2026-12-09 at 8.12.57 AM@2x.png", kind: "image", mimeType: "image/png", data: pngB64, size: pngBytes.length }],
+      null,
+      "Ada",
+      "m-img-1"
+    );
+    expect(res1).toEqual({ ok: true });
+    await until(() => hcSent.length == 1);
+
+    const delivered1 = hcSent[0]!.text;
+    expect(delivered1).toContain("[erga-pane] What is in this screenshot?");
+    const match1 = /Attached image: CleanShot 2026-12-09 at 8\.12\.57 AM@2x\.png \(saved at ([^)]+)\)/.exec(delivered1);
+    expect(match1).not.toBeNull();
+    const savedPath1 = match1![1]!;
+    expect(isAbsolute(savedPath1)).toBe(true);
+    expect(savedPath1.endsWith(".png")).toBe(true);
+    expect(existsSync(savedPath1)).toBe(true);
+    expect(new Uint8Array(readFileSync(savedPath1))).toEqual(new Uint8Array(pngBytes));
+
+    // 2. Image-only message (empty text) with scaled-down JPEG carrying original .png filename -> saved with .jpg extension.
+    const res2 = await agents.agentPrompt(
+      "ada",
+      origin,
+      "",
+      null,
+      [{ name: "CleanShot 2026-12-09 at 8.12.57 AM@2x.png", kind: "image", mimeType: "image/jpeg", data: jpegB64, size: jpegBytes.length }],
+      null,
+      "Ada",
+      "m-img-2"
+    );
+    expect(res2).toEqual({ ok: true });
+    await until(() => hcSent.length == 2);
+
+    const delivered2 = hcSent[1]!.text;
+    const match2 = /Attached image: CleanShot 2026-12-09 at 8\.12\.57 AM@2x\.png \(saved at ([^)]+)\)/.exec(delivered2);
+    expect(match2).not.toBeNull();
+    const savedPath2 = match2![1]!;
+    expect(isAbsolute(savedPath2)).toBe(true);
+    expect(savedPath2.endsWith(".jpg")).toBe(true);
+    expect(new Uint8Array(readFileSync(savedPath2))).toEqual(jpegBytes);
+
+    // 3. Staged attachments in a git repo never dirty `git status`.
+    const gitStatus = Bun.spawnSync(["git", "-C", repo, "status", "--porcelain"]);
+    expect(gitStatus.stdout.toString().trim()).toBe("");
+
+    // 4. Transcript echo for both text+image and image-only pane prompts is deduped (no duplicate user bubble).
+    const beforeLog = (await agents.conversation("ada", null)).items.filter((i) => i.kind == "user").length;
+    appendFileSync(
+      ccTranscript,
+      JSON.stringify({ type: "user", message: { role: "user", content: delivered1 } }) +
+        "\n" +
+        JSON.stringify({ type: "user", message: { role: "user", content: delivered2 } }) +
+        "\n" +
+        JSON.stringify({ type: "assistant", message: { stop_reason: "end_turn", content: [{ type: "text", text: "Saw both images." }] } }) +
+        "\n"
+    );
+    await until(async () =>
+      (await agents.conversation("ada", null)).items.some((i) => i.kind == "assistant" && i.text.includes("Saw both images."))
+    );
+    expect((await agents.conversation("ada", null)).items.filter((i) => i.kind == "user").length).toBe(beforeLog);
+
+    // 5. Direct unit checks on saveAttachmentsToDisk: long filename preserves image extension, relative cwd resolves to absolute path.
+    const longSaved = saveAttachmentsToDisk(repo, [
+      { name: `${"x".repeat(120)}.png`, kind: "image", mimeType: "image/png", data: pngB64, size: pngBytes.length },
+    ]);
+    expect(longSaved[0]?.path && isAbsolute(longSaved[0].path) && longSaved[0].path.endsWith(".png")).toBe(true);
+  } finally {
+    await daemon.stop().catch(() => {});
+    server.stop(true);
+    if (prevHome === undefined) delete process.env.ERGA_HOME;
+    else process.env.ERGA_HOME = prevHome;
+    if (prevToken !== undefined) process.env.ERGA_TOKEN = prevToken;
     rmSync(root, { recursive: true, force: true });
   }
 });

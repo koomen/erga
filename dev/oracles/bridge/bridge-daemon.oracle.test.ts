@@ -7,14 +7,21 @@
 //   - bridge/core/cli.ts (installedCommand, selfCommand, CLI help/version/agents)
 
 import { Arbitrary, Schema } from "effect";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import type { AttachTarget } from "../../../bridge/attach/detect.ts";
 import type { AttachIO } from "../../../bridge/attach/driver.ts";
 import { saveToken } from "../../../bridge/core/auth.ts";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { installedCommand, selfCommand } from "../../../bridge/core/cli.ts";
-import { moveToTrash, parseDocumentRef, resolveDocument, withoutHcTerminalIdentity } from "../../../bridge/core/daemon-io.ts";
+import {
+  attachmentFileName,
+  moveToTrash,
+  parseDocumentRef,
+  resolveDocument,
+  saveAttachmentsToDisk,
+  withoutHcTerminalIdentity,
+} from "../../../bridge/core/daemon-io.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { runMcpServer } from "../../../bridge/core/mcp-server.ts";
 import { sha256Hex, writePinnedOrigin } from "../../../bridge/core/updater.ts";
@@ -454,8 +461,11 @@ defineOracle({
               writePinnedOrigin(origin, home);
               const bridgeSockets: VirtualWebSocket[] = [];
               const restarts: string[] = [];
+              const hcSent: string[] = [];
               const attachIO: AttachIO = {
-                async sendHc() {},
+                async sendHc(_tid, text) {
+                  hcSent.push(text);
+                },
                 async sendAntigravity() {},
                 async sendCodex() {},
                 async probeHc() {
@@ -495,21 +505,40 @@ defineOracle({
                       try {
                         const attach: AttachTarget = {
                           agent: "claude-code",
-                          delivery: "waiter",
+                          delivery: "hc",
+                          hcTerminalId: "t1",
                           sessionId: "cs-1",
                           cwd: home,
                           label: "Claude",
                           transcriptPath: join(home, "t.jsonl"),
                         };
                         await daemon.connectAgent({ id: "att-1", origin, attach });
-                        bridgeSockets[0]!.serverSendText(JSON.stringify({ type: "prompt", doc: "doc-1", text: "edit now", context: null }));
+                        const imgB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
+                        bridgeSockets[0]!.serverSendText(
+                          JSON.stringify({
+                            type: "prompt",
+                            doc: "doc-1",
+                            text: "edit now",
+                            context: null,
+                            files: [{ name: "shot.png", kind: "image", mimeType: "image/png", data: imgB64, size: 4 }],
+                          })
+                        );
                         await flushTurns(4);
                         const activeTurnsDuringTurn = daemon.status().activeTurns;
+                        const pathMatch = /Attached image: shot\.png \(saved at ([^)]+)\)/.exec(hcSent[0] ?? "");
+                        const imgPath = pathMatch?.[1] ?? "";
+                        const attachedImageDeliveredReadable = Boolean(
+                          imgPath &&
+                            isAbsolute(imgPath) &&
+                            existsSync(imgPath) &&
+                            Buffer.from(readFileSync(imgPath)).toString("base64") === imgB64
+                        );
                         await daemon.applyUpdateOffer({ version: "v2", sha256: sha });
                         observe("result", {
                           activeTurnsDuringTurn,
                           restartedMidTurn: restarts.length > 0,
                           updateAt: daemon.status().updateState.at,
+                          attachedImageDeliveredReadable,
                         });
                       } finally {
                         await daemon.stop();
@@ -622,7 +651,7 @@ defineOracle({
           replayedBindThreadId: "srv-t2",
         };
       case "attached-pane-busy-update":
-        return { activeTurnsDuringTurn: 1, restartedMidTurn: false, updateAt: "pending_restart" };
+        return { activeTurnsDuringTurn: 1, restartedMidTurn: false, updateAt: "pending_restart", attachedImageDeliveredReadable: true };
       case "model-frame-forwarded":
         return { setModelCalls: ["m2"] };
       case "disconnect-origin-filter":
@@ -658,7 +687,7 @@ defineOracle({
   law: {
     id: "bridge.daemon_io.helpers",
     statement:
-      "parseDocumentRef normalizes URLs and relative refs, withoutHcTerminalIdentity strips HC_TERMINAL_ID/HC_SCOPE/OSC7577_TOKEN while keeping socket, moveToTrash handles same-second collisions without throwing ENOTEMPTY, and resolveDocument list_documents fallback matches /d/<id> refs.",
+      "parseDocumentRef normalizes URLs and relative refs, withoutHcTerminalIdentity strips HC_TERMINAL_ID/HC_SCOPE/OSC7577_TOKEN while keeping socket, moveToTrash handles same-second collisions without throwing ENOTEMPTY, resolveDocument list_documents fallback matches /d/<id> refs, and saveAttachmentsToDisk stages images and text to readable absolute paths with MIME-matched extensions and self-ignoring .gitignore.",
     authority: "bridge/core/daemon-io.ts",
   },
   states: ["io-helpers-verified"],
@@ -721,6 +750,30 @@ defineOracle({
           );
         });
 
+        let imageStagedReadable = false;
+        let scaledJpegExtension = false;
+        let gitignoreWritten = false;
+        let emptyImageNoFile = false;
+        const traversalName = attachmentFileName("../../etc/passwd", "image", "image/png", 0);
+        const longName = attachmentFileName(`${"a".repeat(120)}.png`, "image", "image/png", 0);
+        await withTempDir("erga-att-", async (ws) => {
+          const raw = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+          const b64 = Buffer.from(raw).toString("base64");
+          const staged = saveAttachmentsToDisk(ws, [
+            { name: "CleanShot 2026-12-09 at 8.12.57 AM@2x.png", kind: "image", mimeType: "image/png", data: b64, size: raw.length },
+            { name: "scaled.png", kind: "image", mimeType: "image/jpeg", data: b64, size: raw.length },
+            { name: "empty.png", kind: "image", mimeType: "image/png", data: "", size: 0 },
+          ]);
+          const p0 = staged[0]?.path ?? "";
+          const p1 = staged[1]?.path ?? "";
+          imageStagedReadable = Boolean(
+            p0 && isAbsolute(p0) && p0.endsWith(".png") && Buffer.from(readFileSync(p0)).toString("base64") === b64
+          );
+          scaledJpegExtension = Boolean(p1 && isAbsolute(p1) && p1.endsWith(".jpg") && existsSync(p1));
+          gitignoreWritten = readFileSync(join(ws, ".erga-attachments", ".gitignore"), "utf8") === "*\n";
+          emptyImageNoFile = staged[2]?.path === undefined;
+        });
+
         observe("reach", "io-helpers-verified");
         observe("result", {
           ref1,
@@ -729,6 +782,12 @@ defineOracle({
           keptSocket: cleanEnv.HC_TERMINAL_SOCKET === "/tmp/hc.sock",
           secondSameSecondTrashSucceeds,
           resolveSlashDFallbackFound,
+          imageStagedReadable,
+          scaledJpegExtension,
+          gitignoreWritten,
+          emptyImageNoFile,
+          traversalSafe: !traversalName.includes("/") && !traversalName.includes("..") && traversalName.endsWith(".png"),
+          longNamePreservesExt: longName.length <= 80 && longName.endsWith(".png"),
         });
       },
     },
@@ -740,6 +799,12 @@ defineOracle({
     keptSocket: true,
     secondSameSecondTrashSucceeds: true,
     resolveSlashDFallbackFound: true,
+    imageStagedReadable: true,
+    scaledJpegExtension: true,
+    gitignoreWritten: true,
+    emptyImageNoFile: true,
+    traversalSafe: true,
+    longNamePreservesExt: true,
   }),
   check: (_h, trace, expected) => {
     const obs = trace.find((o) => o.checkpoint === "result")?.value;
@@ -753,6 +818,15 @@ defineOracle({
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "result" ? { ...o, value: { ...(o.value as Record<string, unknown>), secondSameSecondTrashSucceeds: false } } : o
+        ),
+    },
+    {
+      name: "rejects-unstaged-image-attachment",
+      law: "bridge.daemon_io.helpers",
+      history: "all-daemon-io-helpers",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "result" ? { ...o, value: { ...(o.value as Record<string, unknown>), imageStagedReadable: false } } : o
         ),
     },
   ],
