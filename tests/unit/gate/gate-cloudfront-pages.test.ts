@@ -124,6 +124,10 @@ test("gateHash covers every repo file actually loaded by gate/build.ts (CloudFro
   const hashed = new Set(gateInputPaths());
   const missing = [...loaded].filter((p) => !hashed.has(p)).sort();
   expect(missing).toEqual([]);
+  // Every file in gateInputPaths() is either loaded by Bun.build or the builder/manifest itself (no server-only gate/ files).
+  const expectedOnly = new Set([...loaded, "gate/build.ts", "gate/inputs.json"]);
+  const extra = [...hashed].filter((p) => !expectedOnly.has(p)).sort();
+  expect(extra).toEqual([]);
 });
 
 test("changing either inlined pages script or a transitive shared import changes gateHash", () => {

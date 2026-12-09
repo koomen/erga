@@ -49,10 +49,8 @@ const TS_SCANNER = new Bun.Transpiler({ loader: "ts" });
 /** Resolves a relative import specifier from `fromFile` inside `root` to an existing source file, or null. */
 function resolveRelative(fromFile: string, specifier: string, root: string): string | null {
   const base = resolve(dirname(fromFile), specifier);
-  const candidates = /\.[a-z0-9]+$/i.test(base)
-    ? base.endsWith(".js")
-      ? [base, `${base.slice(0, -3)}.ts`]
-      : [base]
+  const candidates = base.endsWith(".js")
+    ? [base, `${base.slice(0, -3)}.ts`]
     : [base, `${base}.ts`, `${base}.json`, `${base}.jsonc`, join(base, "index.ts")];
   for (const candidate of candidates) {
     if (!existsSync(candidate) || !statSync(candidate).isFile()) continue;
@@ -64,21 +62,26 @@ function resolveRelative(fromFile: string, specifier: string, root: string): str
 }
 
 /**
- * Every source file that goes into the AWS edge build, relative to `root` (sorted): every file under `dir` (`gate/`),
- * every external inline entrypoint listed in `<dir>/inputs.json` (which `gate/build.ts` compiles directly), and every
- * relative import reachable transitively from either.
+ * Every source file that goes into the AWS edge build, relative to `root` (sorted): every entrypoint under
+ * `<dir>/mounts/aws/`, `<dir>/build.ts`, `<dir>/inputs.json` and the external inline entrypoints it lists, plus every
+ * relative import reachable transitively from those roots. Server-only files under `gate/` (such as `mounts/web.ts`,
+ * `alb.ts`, `port.ts`, `access.ts`, `sso.ts`) are never bundled into CloudFront/Lambda and are excluded automatically.
  */
 export function gateInputPaths(dir = join(ROOT, "gate"), root?: string): string[] {
   const gateDir = resolve(dir);
   const manifestPath = join(gateDir, "inputs.json");
   const hasManifest = existsSync(manifestPath);
   const baseRoot = resolve(root ?? (gateDir == resolve(join(ROOT, "gate")) ? ROOT : gateDir));
-  const queue: string[] = [];
-  for (const entry of (readdirSync(gateDir, { recursive: true }) as string[]).map((p) => p.split("\\").join("/")).sort()) {
-    // gate/alb.ts runs only on EC2 behind AWS ALB and is never bundled into CloudFront edge functions.
-    if (/\.(ts|jsonc?)$/.test(entry) && entry != "alb.ts") queue.push(join(gateDir, entry));
+  const awsDir = join(gateDir, "mounts", "aws");
+  if (!existsSync(awsDir) || !statSync(awsDir).isDirectory()) throw new Error(`AWS edge mounts directory is missing: ${awsDir}`);
+  const buildFile = join(gateDir, "build.ts");
+  if (!existsSync(buildFile) || !statSync(buildFile).isFile()) throw new Error(`AWS edge builder is missing: ${buildFile}`);
+  const queue: string[] = [buildFile];
+  for (const entry of files(awsDir)) {
+    if (/\.(ts|jsonc?)$/.test(entry)) queue.push(join(awsDir, entry));
   }
   if (hasManifest) {
+    queue.push(manifestPath);
     const entries = Object.values(JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, string>);
     for (const entry of entries) {
       const abs = resolve(baseRoot, entry);
@@ -104,10 +107,11 @@ export function gateInputPaths(dir = join(ROOT, "gate"), root?: string): string[
 }
 
 /**
- * The SHA-256 of every source file that goes into the AWS edge build (`gateInputPaths`: `gate/`, `gate/inputs.json`'s
- * external inline entrypoints, and their transitive relative imports). The release carries it, and setup on AWS records
- * the one that it installed (deploy/hosts/aws/gate.ts, putGateHash). The source, not the build: the same commit gives
- * the same hash on every machine, whatever its Bun.
+ * The SHA-256 of every source file that goes into the AWS edge build (`gateInputPaths`: `gate/mounts/aws/`,
+ * `gate/build.ts`, `gate/inputs.json`'s inline entrypoints, and their transitive relative imports). Server-only files
+ * under `gate/` (e.g. `mounts/web.ts`, `alb.ts`, `port.ts`, `access.ts`, `sso.ts`) do not affect this hash. The release
+ * carries it, and setup on AWS records the one that it installed (deploy/hosts/aws/gate.ts, putGateHash). The source,
+ * not the build: the same commit gives the same hash on every machine, whatever its Bun.
  * Trap: this file imports nothing from gate/ (gate/build.ts needs Vite): a release's build stays small.
  */
 export function gateHash(dir = join(ROOT, "gate"), root?: string): string {
