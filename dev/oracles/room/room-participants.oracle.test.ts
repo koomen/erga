@@ -23,6 +23,7 @@ import { Room } from "../../../document/room/room.ts";
 import { FileStore, StateStore } from "../../../document/store/storage.ts";
 import type { Author } from "../../../shared/author.ts";
 import { defineOracle, differs, pass, violation, type Observation, type OracleTarget } from "../index.ts";
+import { checkParticipantsBoundaries } from "./participants-checks.ts";
 import { toyWorkStep, toyWorking } from "./toy.ts";
 
 const runSyncModel = <H>(target: OracleTarget<H>, plan: H): Observation[] => {
@@ -291,6 +292,10 @@ const realParticipantsTarget: OracleTarget<ParticipantsOps> = {
       const u1 = participants.undoable("ada");
       const undone1 = participants.replay("ada", "undo");
       const afterUndo1 = room.text("index.html");
+      const uAfterUndo1 = participants.undoable("ada");
+      if (uAfterUndo1.count !== 1 || uAfterUndo1.redo !== 1) {
+        throw new Error(`undo must move step to redo stack (got count=${uAfterUndo1.count}, redo=${uAfterUndo1.redo})`);
+      }
       const redone1 = participants.replay("ada", "redo");
       const afterRedo1 = room.text("index.html");
       const turnUndoneCount = participants.undoTurn("ada");
@@ -347,6 +352,9 @@ const realParticipantsTarget: OracleTarget<ParticipantsOps> = {
       participants.closed(adaWs);
       const leftAfterLast = leftCalls;
       participants.detach();
+      if (plan.newRole === "viewer" && plan.spoofNull) {
+        await checkParticipantsBoundaries();
+      }
 
       observe("out", {
         bobBlocked,
