@@ -226,28 +226,28 @@ export function albEndUrl(o: Alb, origin: string): string {
   return withQuery(o.end, { client_id: o.client, [param]: `${origin}${SIGNED_OUT_AT}` });
 }
 
-/** Per-fetcher public key cache (real `fetch` caches across requests; each test mock gets a clean cache). */
-const kept = new WeakMap<typeof fetch, Map<string, Promise<CryptoKey>>>();
+/**
+ * Per-fetcher public key cache (real `fetch` caches across requests; each test mock gets a clean cache).
+ * Trap: cache only the resolved CryptoKey, never an in-flight Promise — on celld (#317), a client disconnecting
+ * mid-fetch leaves a shared Promise permanently unsettled and hangs every later request in that isolate.
+ */
+const kept = new WeakMap<typeof fetch, Map<string, CryptoKey>>();
 
-function keyOf(region: string, kid: string, ask: typeof fetch): Promise<CryptoKey> {
+async function keyOf(region: string, kid: string, ask: typeof fetch): Promise<CryptoKey> {
   let map = kept.get(ask);
   if (!map) kept.set(ask, (map = new Map()));
   const id = `${region}/${kid}`;
-  let pending = map.get(id);
-  if (!pending) {
-    if (map.size >= 16) map.clear();
-    pending = (async () => {
-      const r = await ask(`https://public-keys.auth.elb.${region}.amazonaws.com/${kid}`);
-      if (!r.ok) throw new Error(`ALB key ${kid}: ${r.status}`);
-      const pem = (await r.text()).replace(/-----[A-Z ]+-----|\s+/g, "");
-      if (!pem) throw new Error(`ALB key ${kid}: empty PEM`);
-      const der = Uint8Array.from(atob(pem), (ch) => ch.charCodeAt(0));
-      return crypto.subtle.importKey("spki", der, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
-    })();
-    map.set(id, pending);
-    pending.catch(() => map!.delete(id));
-  }
-  return pending;
+  const hit = map.get(id);
+  if (hit) return hit;
+  const r = await ask(`https://public-keys.auth.elb.${region}.amazonaws.com/${kid}`);
+  if (!r.ok) throw new Error(`ALB key ${kid}: ${r.status}`);
+  const pem = (await r.text()).replace(/-----[A-Z ]+-----|\s+/g, "");
+  if (!pem) throw new Error(`ALB key ${kid}: empty PEM`);
+  const der = Uint8Array.from(atob(pem), (ch) => ch.charCodeAt(0));
+  const key = await crypto.subtle.importKey("spki", der, { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  if (map.size >= 16) map.clear();
+  map.set(id, key);
+  return key;
 }
 
 /** Extracts a person's email from a signed ALB claim after its required prefix, failing closed with null. */

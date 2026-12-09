@@ -26,7 +26,7 @@ const ServePlanSchema = Schema.Struct({
     "doubleSlashFolderNoOpenRedirect",
     "liveFileSecurityCacheAndHead",
     "forgetSiteDuringInFlightRefreshDoesNotResurrect",
-    "concurrentRefreshDedupAndBadShapeKeep",
+    "unsettledRefreshDoesNotBlockAndBadShapeKeep",
     "redirectsAnd404HtmlAndTakenPrecedence",
     "headAndNonHtmlAndNothing",
     "edgeCacheFreshStaleExpiredAndCorrupt",
@@ -64,7 +64,7 @@ defineOracle<ServePlan, ServePlan, null>({
   law: {
     id: "site-serve-security-and-cache",
     statement:
-      "serveRoot/serveSitePath/serveDomain/serveLiveFile enforce Erga vs custom domain isolation, show Edit controls only to editors on Erga domain, never emit protocol-relative open redirects on //folder, never serve _redirects or path-traversal via /_home-files/, handle edge cache fresh/SWR/expired/corrupt states, deduplicate concurrent refresh(), and prevent stale in-flight refresh() from resurrecting a forgotten site.",
+      "serveRoot/serveSitePath/serveDomain/serveLiveFile enforce Erga vs custom domain isolation, show Edit controls only to editors on Erga domain, never emit protocol-relative open redirects on //folder, never serve _redirects or path-traversal via /_home-files/, handle edge cache fresh/SWR/expired/corrupt states, never let an unsettled in-flight refresh() block later requests, and prevent stale in-flight refresh() from resurrecting a forgotten site.",
     authority: "server/sites/serve.ts",
   },
   arbitrary: Arbitrary.schema(ServePlanSchema),
@@ -83,8 +83,8 @@ defineOracle<ServePlan, ServePlan, null>({
         bars: false,
         hasAppHost: true,
       })),
-      con("concurrent-refresh-dedup-and-keep", () => ({
-        scenario: "concurrentRefreshDedupAndBadShapeKeep",
+      con("unsettled-refresh-does-not-block-and-keep", () => ({
+        scenario: "unsettledRefreshDoesNotBlockAndBadShapeKeep",
         bars: false,
         hasAppHost: true,
       })),
@@ -297,16 +297,26 @@ defineOracle<ServePlan, ServePlan, null>({
               detail: after.status === 404 ? "ok" : `stale in-flight refresh resurrected unpublished site: status=${after.status}`,
             };
           }
-        } else if (p.scenario === "concurrentRefreshDedupAndBadShapeKeep") {
-          // Two concurrent requests share one in-flight refresh() call
+        } else if (p.scenario === "unsettledRefreshDoesNotBlockAndBadShapeKeep") {
+          // A disconnected request whose refresh() never settles must not block a later request (celld #317)
           holdRefresh = true;
-          const p1 = respond(serveDomain(domain), new Request(`https://${domain}/about`), plat);
+          void respond(serveDomain(domain), new Request(`https://${domain}/about`), plat);
           await refreshEntered;
-          const p2 = respond(serveDomain(domain), new Request(`https://${domain}/about`), plat);
           holdRefresh = false;
-          releaseRefreshResolve();
-          const [r1, r2] = await Promise.all([p1, p2]);
-          const deduped = r1.status === 200 && r2.status === 200 && siteCalls === 1;
+          const bounded2 = await new Promise<Response | "hung">((resolve) => {
+            const t = setTimeout(() => resolve("hung"), 100);
+            respond(serveDomain(domain), new Request(`https://${domain}/about`), plat).then(
+              (r) => {
+                clearTimeout(t);
+                resolve(r);
+              },
+              () => {
+                clearTimeout(t);
+                resolve("hung");
+              }
+            );
+          });
+          const unblocked = bounded2 !== "hung" && bounded2.status === 200 && siteCalls === 2;
           // Now site returns invalid shape -> settle returns "keep", keeping existing memo copy!
           returnBadShape = true;
           (plat.edge as { siteRecheckMs: number }).siteRecheckMs = 0;
@@ -315,8 +325,8 @@ defineOracle<ServePlan, ServePlan, null>({
           returnBadShape = false;
           servedState = null;
           const rGone = await respond(serveDomain(domain), new Request(`https://${domain}/about`), plat);
-          const ok = deduped && rKeep.status === 200 && rGone.status === 404 && !edgeCache.has(`https://${domain}/_home-files/served`);
-          out = { ok, detail: ok ? "ok" : `dedup=${deduped} keep=${rKeep.status} gone=${rGone.status}` };
+          const ok = unblocked && rKeep.status === 200 && rGone.status === 404 && !edgeCache.has(`https://${domain}/_home-files/served`);
+          out = { ok, detail: ok ? "ok" : `unblocked=${unblocked} keep=${rKeep.status} gone=${rGone.status}` };
         } else if (p.scenario === "redirectsAnd404HtmlAndTakenPrecedence") {
           const takenRes = await runOn(
             serveSitePath({ notFound: false, taken: async () => true }),

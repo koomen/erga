@@ -31,7 +31,6 @@ import { domainOf, ERGA } from "./domains.ts";
 
 /** What this isolate last had of each domain, and when it last asked whether it's still current. */
 const memo = new Map<string, Copy>();
-const refreshing = new Map<string, Promise<Served | null>>();
 /** Bumped by forgetSite so a stale in-flight refresh never resurrects a forgotten/unpublished snapshot. */
 const generations = new Map<string, number>();
 
@@ -45,40 +44,35 @@ function cacheKey(url: URL, domain: string): string {
 /** Forgets what this isolate and its edge remember of a domain (after its state changed, through this isolate). */
 export async function forgetSite(platform: Platform, url: URL, domain: string): Promise<void> {
   generations.set(domain, (generations.get(domain) ?? 0) + 1);
-  refreshing.delete(domain);
   memo.delete(domain);
   await platform.edge.cache?.delete(cacheKey(url, domain)).catch(() => false);
 }
 
-/** Asks the site object what the domain serves (only what's changed), and remembers it here and in the edge's cache. */
-function refresh(platform: Platform, url: URL, domain: string): Promise<Served | null> {
-  const running = refreshing.get(domain);
-  if (running) return running;
+/**
+ * Asks the site object what the domain serves (only what's changed), and remembers it here and in the edge's cache.
+ * Trap: never cache an in-flight refresh Promise across requests — on celld (#317), a client disconnecting mid-RPC
+ * leaves a shared Promise permanently unsettled and hangs every later visitor to the domain in this isolate.
+ */
+async function refresh(platform: Platform, url: URL, domain: string): Promise<Served | null> {
   const gen = generations.get(domain) ?? 0;
-  const run = (async () => {
-    const known = memo.get(domain)?.served ?? null;
-    const copy = settle(known, await platform.site(domain).served(known && tagOf(known)), Date.now());
-    const cache = platform.edge.cache;
-    if (copy == "keep") return memo.get(domain)?.served ?? null;
-    if ((generations.get(domain) ?? 0) != gen) return copy?.served ?? null;
-    if (copy) memo.set(domain, copy);
-    else memo.delete(domain);
-    if (!copy) await cache?.delete(cacheKey(url, domain)).catch(() => false);
-    else
-      await cache
-        ?.put(
-          cacheKey(url, domain),
-          new Response(JSON.stringify(copy.served), {
-            headers: { "Content-Type": "application/json", "Cache-Control": "max-age=86400", "x-checked": String(copy.checked) },
-          })
-        )
-        .catch(() => {});
-    return copy?.served ?? null;
-  })().finally(() => {
-    if (refreshing.get(domain) === run) refreshing.delete(domain);
-  });
-  refreshing.set(domain, run);
-  return run;
+  const known = memo.get(domain)?.served ?? null;
+  const copy = settle(known, await platform.site(domain).served(known && tagOf(known)), Date.now());
+  const cache = platform.edge.cache;
+  if (copy == "keep") return memo.get(domain)?.served ?? null;
+  if ((generations.get(domain) ?? 0) != gen) return copy?.served ?? null;
+  if (copy) memo.set(domain, copy);
+  else memo.delete(domain);
+  if (!copy) await cache?.delete(cacheKey(url, domain)).catch(() => false);
+  else
+    await cache
+      ?.put(
+        cacheKey(url, domain),
+        new Response(JSON.stringify(copy.served), {
+          headers: { "Content-Type": "application/json", "Cache-Control": "max-age=86400", "x-checked": String(copy.checked) },
+        })
+      )
+      .catch(() => {});
+  return copy?.served ?? null;
 }
 
 /** The edge's copy, if it has one of this release's shape. */

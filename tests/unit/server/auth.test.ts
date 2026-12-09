@@ -236,6 +236,43 @@ test("checks are remembered for a minute by the values, but not when GitHub coul
   expect(asked).toBe(3);
 });
 
+test("an unsettled or failing provider check does not block later checks for the same values", async () => {
+  let asked = 0;
+  const check = cachedCheck(() => {
+    const n = ++asked;
+    if (n == 1) return new Promise<AppCheck>(() => {});
+    if (n == 2) return Promise.reject(new Error("network down"));
+    return Promise.resolve({ state: "working", summary: "", reasons: [], at: 0 });
+  });
+  void check(GOOD);
+  await expect(
+    new Promise<AppCheck | "hung">((resolve, reject) => {
+      const t = setTimeout(() => resolve("hung"), 100);
+      check(GOOD).then(
+        (v) => {
+          clearTimeout(t);
+          resolve(v);
+        },
+        (e) => {
+          clearTimeout(t);
+          reject(e);
+        }
+      );
+    })
+  ).rejects.toThrow("network down");
+  const third = await new Promise<AppCheck | "hung">((resolve) => {
+    const t = setTimeout(() => resolve("hung"), 100);
+    check(GOOD).then((v) => {
+      clearTimeout(t);
+      resolve(v);
+    });
+  });
+  expect(third).not.toBe("hung");
+  expect((third as AppCheck).state).toBe("working");
+  expect((await check(GOOD)).state).toBe("working");
+  expect(asked).toBe(3);
+});
+
 /** A production server's platform, its own storage in a Map. */
 function serverOn(own: Platform["own"]): Platform {
   return {

@@ -387,20 +387,19 @@ export type ProvidersOn = Record<Provider, boolean>;
  * often doesn't ask the provider each time. A failure to reach it isn't kept.
  */
 export function cachedCheck(check: (v: AppValues) => Promise<AppCheck>, ttlMs = 60_000): (v: AppValues) => Promise<AppCheck> {
-  const seen = new Map<string, { at: number; check: Promise<AppCheck> }>();
+  // Trap: cache only resolved checks, never in-flight Promises (celld #317: a cancelled request leaves shared Promises unsettled).
+  const seen = new Map<string, { at: number; check: AppCheck }>();
   return async (v) => {
     const key = Base64.encode(await sha256(`${v.clientId}\n${v.secret}`));
     const hit = seen.get(key);
     if (hit && Date.now() - hit.at < ttlMs) return hit.check;
-    const p = check(v);
-    seen.set(key, { at: Date.now(), check: p });
-    p.then(
-      (r) => {
-        if (r.state == "unknown") seen.delete(key);
-      },
-      () => seen.delete(key)
-    );
-    if (seen.size > 50) seen.delete(seen.keys().next().value!);
-    return p;
+    const result = await check(v);
+    if (result.state != "unknown") {
+      if (seen.size >= 50) seen.delete(seen.keys().next().value!);
+      seen.set(key, { at: Date.now(), check: result });
+    } else {
+      seen.delete(key);
+    }
+    return result;
   };
 }
