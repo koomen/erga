@@ -96,8 +96,8 @@ const runNamed = Effect.fnUntraced(function* (name: string, args: unknown, ctx: 
 
 // ---------------------------------------------------------------- HTTP
 
-const failure = (error: string, status: number) =>
-  json({ ok: false, error }, status, status == 401 ? { "WWW-Authenticate": 'Bearer realm="erga"' } : {});
+const failure = (error: string, status: number, offer?: string) =>
+  json({ ok: false, error, ...(offer ? { offer } : {}) }, status, status == 401 ? { "WWW-Authenticate": 'Bearer realm="erga"' } : {});
 const NO_TOKEN = (origin: string) =>
   `This needs Erga's sign-in. Add Erga's MCP server, ${origin}/mcp, to your app (Claude Code): it signs you in through your user's browser. If you had a token, it expired or was revoked.`;
 /**
@@ -195,7 +195,7 @@ const runOne = ({ request, origin, platform, session }: Asked, { name }: Record<
           Effect.map((pending) => json({ ok: true, result, ...(pending.length ? { pendingProblems: pending } : {}) }))
         )
       ),
-      Effect.catchTag("OperationError", (e) => Effect.succeed(failure(e.message, e.status)))
+      Effect.catchTag("OperationError", (e) => Effect.succeed(failure(e.message, e.status, e.offer)))
     );
   });
 

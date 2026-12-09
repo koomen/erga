@@ -203,6 +203,9 @@ export const DOCUMENT_TOOL_SPECS = {
           'A username or an email address, or "*" for anyone with the link (signed out, they view it): only while the server lets users share publicly (ls: access.publicSharing). An email of nobody here yet who may sign in waits under the address until their first sign-in.'
         )
       ),
+      add_user: bool(
+        "Admins: first let someone who can't sign in here yet do so, as the Access page's Add user does (an address waits for its first sign-in)."
+      ),
       role: Schema.optionalKey(Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({ description: "none stops sharing." })),
       llm_api: bool("The Document LLM API: its script may call a model as each viewer (window.ergaLLM)."),
       llm_api_model: Schema.optionalKey(

@@ -64,6 +64,9 @@
   .anyone .who { flex: 1; color: var(--fg-strong); }
   .anyone .who small { display: block; font-size: 12px; color: var(--soft); }
   #share .buttons { justify-content: space-between; }
+  /* The server's offer under a refusal (an admin's "Add … to this server and share": share-list.ts), on a line of its own. */
+  #share-hint .offer { display: block; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--link); font: inherit; font-weight: 500; cursor: pointer; }
+  #share-hint .offer:hover { text-decoration: underline; text-underline-offset: 2px; }
   /* The New menu (server/pages/templates.ts) follows the system, as this page does (:root: over its own style, which comes after this). */
   @media (prefers-color-scheme: dark) { :root .erga-new-menu { --nm-bg: #1f1f23; --nm-fg: #ececf1; --nm-soft: #8f8f99; --nm-ring: #2f2f35; --nm-hover: rgba(161, 161, 169, .16); } }
   /* The heading, and the small links to the other lists after it (/documents/archived, /documents/scratch; or back to /documents). */

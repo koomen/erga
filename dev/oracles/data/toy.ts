@@ -192,15 +192,19 @@ export function toyJoin(d: ToyDir, login: string, email: string, groups: string[
   }
   return true;
 }
-/** Why a share is refused: a typed name that is neither, an address two accounts have, a username nobody has, someone who can't sign in; or another refusal. */
-export type ShareWhy = "invalid" | "ambiguous" | "no-user" | "no-access" | "other";
+/**
+ * Why a share is refused: a typed name that is neither, an address two accounts have, a username nobody has, someone
+ * who can't sign in (to an admin, with the offer to let them in); or another refusal.
+ */
+export type ShareWhy = "invalid" | "ambiguous" | "no-user" | "no-access" | "no-access-offer" | "other";
 /** A share of a username or an email (its account's, or waiting under the address where it may join), or "*". */
 export function toyDirShare(
   d: ToyDir,
   who: { login: string; onlyDoc?: string },
   id: string,
   typed: string,
-  role: Grant | null
+  role: Grant | null,
+  add = false
 ): true | ShareWhy {
   const doc = d.docs.get(id);
   if (!doc || toyDirRole(d, who, id) !== "owner") return "other";
@@ -213,7 +217,15 @@ export function toyDirShare(
     if (login === "") return "ambiguous";
     if (role !== null && !d.anyoneSignIn) {
       const user = login !== undefined && d.users.has(login);
-      if (user ? !toyMaySignIn(d, login!) : !(email && toyMayJoin(d, t))) return !user && !email ? "no-user" : "no-access";
+      if (user ? !toyMaySignIn(d, login!) : !(email && toyMayJoin(d, t))) {
+        if (!user && !email) return "no-user";
+        // An admin lets them in, as the Access page's Add user does: an account gets access; an address waits.
+        const admin = !!d.users.get(who.login)?.admin;
+        if (!add) return admin ? "no-access-offer" : "no-access";
+        if (!admin) return "other";
+        if (user) d.users.get(login!)!.access = true;
+        else d.invited.add(t);
+      }
     }
     target = login ?? t;
   }

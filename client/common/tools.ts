@@ -36,7 +36,11 @@ export async function runTool<K extends ToolName>(
   }).catch(() => null);
   const body = r ? await r.json().catch(() => ({})) : {};
   if (!r || !r.ok || body.ok === false)
-    throw Object.assign(new Error(body.error || "Couldn't reach the server: try again."), { status: r?.status ?? 0 });
+    throw Object.assign(new Error(body.error || "Couldn't reach the server: try again."), {
+      status: r?.status ?? 0,
+      // A page's button that does it another way (server/operations/operation.ts, OperationError).
+      ...(body.offer ? { offer: String(body.offer) } : {}),
+    });
   return body.result as ToolResult<K>;
 }
 

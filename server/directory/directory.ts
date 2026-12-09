@@ -819,16 +819,16 @@ export class Directory {
    * role on a document, or takes theirs away (null), as `who`, whom `may` must allow
    * to share it. The owner's own permission can't be changed. A share with
    * anyone is refused while users may not share so (sharing); one made before
-   * stays, and counts for nothing until they may again. Returns everyone's
+   * stays, and counts for nothing until they may again. `add`: an admin lets them sign in first. Returns everyone's
    * permissions now.
    */
-  async share(who: Who, id: string, typed: string, role: Grant | null): Promise<Permission[]> {
+  async share(who: Who, id: string, typed: string, role: Grant | null, o: { add?: boolean } = {}): Promise<Permission[]> {
     const doc = await this.get(id);
     if (!doc) throw new NotFound({ message: "There's no such document." });
     if (!(await this.may(who, "share", doc))) throw new NotAllowed({ message: "Only its owner can share a document." });
     if (role != null && !GRANTS.includes(role)) throw new NotAllowed({ message: `"${role}" isn't a role: editor, commenter or viewer.` });
     // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
-    const login = await sharee(this, typed, role != null);
+    const login = await sharee(this, typed, role != null, who, !!o.add);
     if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
     if (login == ANYONE && role != null && !(await this.sharing())) throw new NotAllowed({ message: NO_LINK_SHARING });
     if (role == null) await this.sql.run("DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login);

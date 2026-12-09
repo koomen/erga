@@ -389,3 +389,5 @@ button.alerts-pill { cursor: pointer; }
 @media print {
   .chrome, .help, .notes { display: none !important; }
 }
+/* The server's offer under a refusal (an admin's "Add … to this server and share": share-list.ts), on a line of its own. */
+.share-status .offer { display: block; margin-top: 4px; text-align: left; }

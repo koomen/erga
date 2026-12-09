@@ -22,11 +22,14 @@ import type { Platform } from "../../../server/platform.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, type Observation, pass, type Verdict } from "../index.ts";
-import { type ToyActor, type ToyOpSpec, toyAsks, toyDispatch, toyToolResult, toyToolsFor } from "./toy.ts";
+import { type ToyActor, type ToyOpSpec, toyDispatch, toyToolResult, toyToolsFor } from "./toy.ts";
 
 // ================================================================ 3. Tool Permission Gating & Schemas (agents/tools.ts)
 
 const KINDS_DEF = KINDS.map((k) => ({ name: k.name, ops: k.ops }));
+
+/** What waits for the person's Approve (agents/person/prompt.ts says so): deleting, sharing with anyone, letting someone in. */
+const ASKED = new Set(["delete_document", "share_anyone", "share_add_user"]);
 
 /** Static catalog of server + document operations used by the pure toy model (never touches agents/tools.ts caches). */
 const TOY_CATALOG: readonly ToyOpSpec[] = [
@@ -328,7 +331,8 @@ const DispatchScenarioSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("agent-tools-asks-and-guard"),
-    op: Schema.Literals(["delete_document", "share_anyone", "share_person", "bad_op"]),
+    // share_add_user: an admin's agent lets someone sign in to the server, then shares (share_document's add_user).
+    op: Schema.Literals(["delete_document", "share_anyone", "share_person", "share_add_user", "bad_op"]),
     guardFails: Schema.Boolean,
     callerAsFn: Schema.Boolean,
   }),
@@ -611,7 +615,9 @@ async function runRealDispatch(scenario: DispatchScenario, observe: (checkpoint:
             ? { op: "share_document", document: "/ada/plan", login: "*", role: "viewer" }
             : scenario.op === "share_person"
               ? { op: "share_document", document: "/ada/plan", login: "bo", role: "editor" }
-              : { op: "no_such_op" };
+              : scenario.op === "share_add_user"
+                ? { op: "share_document", document: "/ada/plan", login: "kit@example.net", role: "viewer", add_user: true }
+                : { op: "no_such_op" };
 
       const asksText = wrapped.asks?.(params) ?? null;
       let execResult: "ok" | "guard-error" | "op-error" = "ok";
@@ -625,6 +631,8 @@ async function runRealDispatch(scenario: DispatchScenario, observe: (checkpoint:
       }
       observe("outcome", {
         asksNonNull: asksText !== null,
+        // An add_user's question names whom it lets in, and the server.
+        namesWhom: scenario.op !== "share_add_user" || /kit@example\.net sign in to this server/.test(asksText ?? ""),
         guardRan,
         execResult,
         hasContent,
@@ -780,18 +788,13 @@ function runToyDispatch(scenario: DispatchScenario, observe: (checkpoint: string
     }
 
     case "agent-tools-asks-and-guard": {
-      const params: Record<string, unknown> =
-        scenario.op === "delete_document"
-          ? { op: "delete_document", document: "/ada/plan" }
-          : scenario.op === "share_anyone"
-            ? { op: "share_document", document: "/ada/plan", login: "*", role: "viewer" }
-            : scenario.op === "share_person"
-              ? { op: "share_document", document: "/ada/plan", login: "bo", role: "editor" }
-              : { op: "no_such_op" };
-      const asksText = toyAsks(kindMembers("documents"), true, params);
+      // The spec, not the ops' own asks: what waits for the person's Approve. (The run loop runs nothing it asks
+      // about until they approve, and nothing on deny: agents-run-models.)
+      const asksText = ASKED.has(scenario.op) ? "asked" : null;
       const execResult = scenario.guardFails ? "guard-error" : scenario.op === "bad_op" ? "op-error" : "ok";
       observe("outcome", {
         asksNonNull: asksText !== null,
+        namesWhom: true,
         guardRan: true,
         execResult,
         hasContent: execResult === "ok",
@@ -889,6 +892,11 @@ defineOracle<DispatchScenario, DispatchScenario, unknown>({
         name: "asks-none-bad-op-guard-fail",
         enters: ["guard-rejected"],
         build: () => ({ kind: "agent-tools-asks-and-guard", op: "bad_op", guardFails: true, callerAsFn: false }),
+      },
+      {
+        name: "asks-gated-add-user",
+        enters: ["asks-gated"],
+        build: () => ({ kind: "agent-tools-asks-and-guard", op: "share_add_user", guardFails: false, callerAsFn: false }),
       },
       {
         name: "asks-none-person-share",

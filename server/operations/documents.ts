@@ -307,11 +307,13 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
   },
   {
     ...DOCUMENT_TOOL_SPECS.share_document,
-    // Only a share with anyone: a person is named, and sees it in their list.
+    // Only a share with anyone, or letting someone sign in: a person is named, and sees it in their list.
     asks: (args) =>
-      args.login == "*" && args.role != "none"
-        ? `Share ${named(args.document)} with anyone who has the link${typeof args.role == "string" ? ` (${args.role})` : ""}`
-        : null,
+      args.add_user === true
+        ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
+        : args.login == "*" && args.role != "none"
+          ? `Share ${named(args.document)} with anyone who has the link${typeof args.role == "string" ? ` (${args.role})` : ""}`
+          : null,
     run: async (args, caller) => {
       const { dir } = caller;
       const login = String(args.login ?? "")
@@ -330,7 +332,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (asked != null && !server!.models.includes(asked))
         throw new OperationError({ message: unavailable(asked, server!.keyed), status: 409 });
       if (login) {
-        await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant));
+        await dir.share(caller.who, doc.id, login, args.role == "none" ? null : (args.role as Grant), { add: args.add_user === true });
         // (An email's share is its account's, if it has one.)
         const typed = login.toLowerCase();
         await forgetDecisions(doc.id, caller.platform, {

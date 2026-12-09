@@ -71,6 +71,8 @@ const DirOpSchema = Schema.Union([
       "-bad",
     ]),
     role: Schema.NullOr(Schema.Literals(["editor", "commenter", "viewer"])),
+    // Alice is an admin: she may let them sign in first (the Share box's offer).
+    add: Schema.optionalKey(Schema.Boolean),
   }),
   // Dee's first sign-in, with dee@example.com verified, where she may join.
   // (Unverified: her provider gives the address unverified, beside a noreply one: they claim nothing.)
@@ -109,7 +111,7 @@ export function normalizeRuleVal(kind: "workspace" | "github_org", _val: "exampl
 export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
   const d = makeToyDir();
   d.users.set("admin", { admin: true, access: true, groups: [] });
-  d.users.set("alice", { admin: false, access: true, groups: [] });
+  d.users.set("alice", { admin: true, access: true, groups: [] });
   d.users.set("bob", { admin: false, access: true, groups: [] });
   d.users.set("carol", { admin: false, access: false, groups: ["workspace:example.com", "github_org:acme"] });
   d.emails.set("carol@example.com", "carol");
@@ -151,7 +153,7 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
       d.oldGroups = op.hours > 0 && (!op.ago || op.ago >= op.hours);
       steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
     } else if (op.t === "share") {
-      const r = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role);
+      const r = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role, op.add === true);
       steps.push({
         ok: r === true,
         why: r === true ? null : r,
@@ -178,7 +180,7 @@ export function dirReaches(plan: DirHistory): Set<string> {
   const r = new Set<string>();
   const d = makeToyDir();
   d.users.set("admin", { admin: true, access: true, groups: [] });
-  d.users.set("alice", { admin: false, access: true, groups: [] });
+  d.users.set("alice", { admin: true, access: true, groups: [] });
   d.users.set("bob", { admin: false, access: true, groups: [] });
   d.users.set("carol", { admin: false, access: false, groups: ["workspace:example.com", "github_org:acme"] });
   d.emails.set("carol@example.com", "carol");
@@ -219,9 +221,10 @@ export function dirReaches(plan: DirHistory): Set<string> {
       d.invited.add("fay@example.org");
     } else if (op.t === "share") {
       const known = op.target.includes("@") && d.emails.has(op.target.toLowerCase());
-      const done = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role);
+      const done = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role, op.add === true);
       if (done === true && op.role && op.target.includes("@")) r.add(known ? "email-to-account" : "email-waits");
       if (done === "ambiguous") r.add("email-ambiguous");
+      if (done === true && op.add) r.add("admin-lets-in");
       if (done === true && op.role && op.target == "fay@example.org" && !d.anyoneSignIn) r.add("email-invited");
     } else if (op.t === "join") {
       const waited = [...d.perms.values()].some((pm) => pm.has("dee@example.com"));

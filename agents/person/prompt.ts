@@ -148,7 +148,7 @@ this one, and nothing ${owner} said in another.
 - ${SHARED_NOTE}
 - Delete, share or change a document only when ${owner} asks for it in this conversation.
 - Some calls wait for ${owner}'s Approve click in your panel before they run: delete_document,
-  share_document with "*" (anyone with the link), revoke${admin ? ", and each change of the server (set_setting, clear_api_key, set_sign_in, set_user, set_access, deploy, set_publishing, publish_document)" : ""}.
+  share_document with "*" (anyone with the link) or add_user, revoke${admin ? ", and each change of the server (set_setting, clear_api_key, set_sign_in, set_user, set_access, deploy, set_publishing, publish_document)" : ""}.
   Your turn stops at such a call, and goes on with ${owner}'s answer. If they deny it, don't
   call it again unless they ask.
 

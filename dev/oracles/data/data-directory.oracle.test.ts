@@ -6,6 +6,7 @@ import { Arbitrary, Schema } from "effect";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { groupOf, ruleKey, ruleValue } from "../../../server/directory/access.ts";
 import { Directory, roleMay } from "../../../server/directory/directory.ts";
+import { NotAllowed } from "../../../server/directory/users.ts";
 import type { Param, Sql, Statement } from "../../../server/directory/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -121,6 +122,29 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         }),
       },
       {
+        // Someone who can't sign in: a member is refused; an admin (Alice) is offered to let them in, and does: an
+        // account gets access, an address waits for its first sign-in. A username nobody has can't be let in.
+        name: "an-admin-lets-them-in",
+        enters: ["admin-lets-in"],
+        build: () => ({
+          ops: [
+            { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
+            { t: "add", id: "doc00002", owner: "bob", title: "Beta" },
+            { t: "share", caller: "bob", id: "doc00002", target: "eve@example.net", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "eve@example.net", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "eve@example.net", role: "viewer", add: true },
+            { t: "share", caller: "bob", id: "doc00002", target: "eve@example.net", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "carol", role: "editor" },
+            { t: "share", caller: "alice", id: "doc00001", target: "carol@example.com", role: "editor", add: true },
+            { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
+            { t: "share", caller: "bob", id: "doc00002", target: "carol", role: "viewer" },
+            { t: "share", caller: "alice", id: "doc00001", target: "fox", role: "viewer", add: true },
+            { t: "share", caller: "bob", id: "doc00002", target: "Dee@Example.com", role: "viewer", add: true },
+            { t: "share", caller: "bob", id: "doc00002", target: "fox", role: "viewer", add: true },
+          ],
+        }),
+      },
+      {
         name: "old-groups-admit-nobody-with-the-re-check-on",
         enters: ["group-rule-admission", "old-groups-admit-nobody"],
         build: () => ({
@@ -155,6 +179,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "unverified-claims-nothing",
     "email-ambiguous",
     "email-invited",
+    "admin-lets-in",
   ],
   reached: (plan) => dirReaches(plan),
   model: (plan) => modelDirectory(plan),
@@ -164,9 +189,9 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       kind: "real",
       async drive(plan, observe) {
         const sql = memory();
-        const dir = new Directory(sql, { admins: ["admin"] });
+        const dir = new Directory(sql, { admins: ["admin"], providers: ["github", "google"] });
         const admin = { login: "admin", admin: true };
-        await dir.users.add(admin, "alice", { role: "user", access: true });
+        await dir.users.add(admin, "alice", { role: "admin" });
         await dir.users.add(admin, "bob", { role: "user", access: true });
         await dir.identities.createAccount("carol", {
           provider: "google",
@@ -256,9 +281,9 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           } else if (op.t === "share") {
             let why: string | null = null;
             try {
-              await dir.share({ login: op.caller }, op.id, op.target, op.role);
+              await dir.share({ login: op.caller, admin: true }, op.id, op.target, op.role, { add: op.add === true });
             } catch (e) {
-              why = whyOf(e instanceof Error ? e.message : String(e));
+              why = whyOf(e instanceof Error ? e.message : String(e)) + (e instanceof NotAllowed && e.offer ? "-offer" : "");
             }
             const logins = (await dir.permissions(op.id)).map((p) => p.login).sort();
             observe(`step:${i}`, { ok: why === null, why, isPublic: await dir.isPublic(op.id), with: logins });
@@ -297,6 +322,20 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             observe(`step:${i}`, { role, carolMay: await dir.maySignIn(carol) });
           }
         }
+
+        // Where no sign-in adds a person by email (GitHub's alone), an admin can't let an address in: the refusal says
+        // what to do instead, with no offer, and add_user changes nothing.
+        const byLogin = new Directory(memory(), { admins: ["admin"], providers: ["github"] });
+        await byLogin.rules.add(admin, { kind: "github_org", value: "acme" });
+        await byLogin.add({ id: "docgh001", owner: "admin", title: "Mine", created: 1 });
+        for (const add of [false, true]) {
+          let refused: unknown = null;
+          await byLogin.share(admin, "docgh001", "eve@example.net", "viewer", { add }).catch((e) => (refused = e));
+          if (!(refused instanceof NotAllowed) || refused.offer || !refused.message.includes("adds people by login, not email"))
+            throw new Error(`a GitHub-only server's admin must be told to add a login, got: ${String(refused)}`);
+        }
+        if ((await byLogin.people.waits("eve@example.net")) || (await byLogin.permissions("docgh001")).length != 1)
+          throw new Error("a refused add_user must change nothing");
 
         // Exercise pure access.ts validation helpers + suggestions + SSO guard so every boundary rule is verified.
         if (ruleKey("workspace", "example.com") !== "rule:workspace:example.com") {

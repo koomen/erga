@@ -40,10 +40,14 @@ import type { Act } from "../../shared/attribution.ts";
 import type { Role } from "../../document/model/access.ts";
 import { HOME_OWNER, HOME_SLUG, nameOf } from "../../document/model/names.ts";
 
-/** An operation's failure, worded for a person or an agent to act on; `status` is the HTTP status the API answers. */
+/**
+ * An operation's failure, worded for a person or an agent to act on; `status` is the HTTP status the API answers;
+ * `offer`: a page's button that does it another way (NotAllowed's).
+ */
 export class OperationError extends Schema.TaggedError<OperationError>()("OperationError", {
   message: Schema.String,
   status: Schema.Number,
+  offer: Schema.optionalKey(Schema.String),
 }) {}
 
 /** Who calls an operation, and what it runs with. */
@@ -130,7 +134,7 @@ export async function runOperation(op: Operation, args: Record<string, unknown>,
       e instanceof CredentialError ||
       e instanceof AuthError
     )
-      throw new OperationError({ message: e.message, status: e.status });
+      throw new OperationError({ message: e.message, status: e.status, ...(e instanceof NotAllowed && e.offer ? { offer: e.offer } : {}) });
     // (A document open since before a deploy: worker/objects/document-stub.ts.)
     if (e instanceof DocumentBehind) throw new OperationError({ message: e.message, status: e.status });
     throw e;

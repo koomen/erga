@@ -556,6 +556,52 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone c
     expect(await stranger(open.address)).toBe(200);
   });
 
+  test("someone who can't sign in here: a member's Share card says to ask an admin; an admin's adds them and shares, and their first sign-in has it", async () => {
+    const mo = unique("mo"),
+      rex = `${unique("rex")}@example.net`,
+      kit = `${unique("kit")}@example.net`;
+    const admin = <T = any>(name: string, args: Record<string, unknown>) => runTool<T>(root, name, args);
+    // Mo, a user by her own access; then a group's rule, so that not everyone may sign in (as local development lets).
+    const hers = await newDoc(root, await signIn(root, mo));
+    expect((await admin("set_user", { action: "role", login: mo, role: "user" })).status).toBe(200);
+    const rule = await admin<{ id: number }>("set_access", { action: "add", kind: "workspace", value: "example.org", proceed: true });
+    expect(rule.status).toBe(200);
+    const card = async (at: string, who: string) => {
+      await page.goto(`${root}${at}&user=${who}`);
+      await editorUp(page);
+      await clickOn(page, "#btn-share");
+      await page.focus("#sharing-add input[name=who]");
+    };
+    const status = () => page.evaluate(() => document.getElementById("sharing-status")!.textContent);
+    const listed = () =>
+      page.evaluate(() => [...document.querySelectorAll("#sharing-list li .who")].map((w) => w.firstChild!.textContent!.trim()));
+    // (Was: '"rex@example.net" isn't a login'.) Mo's card says why, and to ask an admin; it offers her nothing.
+    await card(hers.at, mo);
+    await page.keyboard.type(rex);
+    await page.keyboard.press("Enter");
+    await soon(status).toBe(`${rex} doesn't have access to this Erga server yet. Ask an admin to add them, then share it again.`);
+    expect(await page.locator("#sharing-status button").count()).toBe(0);
+    // The admin's card says the same, and offers to add them; its button does, and shares.
+    const mine = await newDoc(root);
+    await card(mine.at, "tester");
+    await page.keyboard.type(kit);
+    await page.keyboard.press("Enter");
+    await soon(status).toBe(`${kit} doesn't have access to this Erga server yet.Add ${kit} to this server and share`);
+    expect(await listed()).toEqual(["tester"]);
+    await clickOn(page, "#sharing-status button.offer");
+    await soon(listed).toEqual(["tester", kit]);
+    expect(await status()).toBe(`${kit} hasn't signed in yet: they'll see it when they first sign in.`);
+    expect(await page.inputValue("#sharing-add input[name=who]")).toBe("");
+    // Kit waits on the Access page as the admin's Add user makes her; her first sign-in takes the share.
+    const people = await admin<{ users: { handle?: string; role: string; waiting?: true }[] }>("people", {});
+    expect(people.result?.users.find((p) => p.handle == kit)).toMatchObject({ role: "user", waiting: true });
+    const login = unique("kit");
+    await firstSignIn(root, login, kit);
+    expect((await getter(root)(`${mine.address}?user=${login}`)).status).toBe(200);
+    await page.keyboard.press("Escape");
+    await admin("set_access", { action: "remove", id: rule.result!.id, proceed: true });
+  });
+
   // (Cut list, brought back.) The homepage project has no owner: only an owner shares.
   test("an admin in the homepage project's editor sees Share off, from the first frame on", async () => {
     // The homepage project, as a deploy makes it.

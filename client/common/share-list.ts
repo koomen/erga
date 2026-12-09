@@ -45,9 +45,14 @@ export function shareList(o: ShareList) {
     changes = 0,
     again = false;
   const who = o.add.elements.namedItem("who") as HTMLInputElement;
-  const tell = (text: string, error = false) => {
+  /** The status line: what happened, or why not; and the server's offer, an admin's button that does it another way. */
+  const tell = (text: string, error = false, offer?: { label: string; take(): void }) => {
     o.status.textContent = text;
     o.status.classList.toggle("error", error);
+    if (!offer) return;
+    const b = el("button", { type: "button", className: "text-btn offer", textContent: offer.label });
+    b.addEventListener("click", offer.take);
+    o.status.append(b);
   };
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Record<string, unknown>, label?: string): HTMLElementTagNameMap[K] => {
     const e = Object.assign(document.createElement(tag), props);
@@ -56,12 +61,13 @@ export function shareList(o: ShareList) {
   };
   /** Who it's shared with (ls's access; the first read with the page's other parts: lsAtMount), or that after a change (share_document). */
   let first = true;
-  const call = (change?: { login: string; role: string }): Promise<Shared> => {
+  const call = (change?: { login: string; role: string; add: boolean }): Promise<Shared> => {
     if (change)
       return runTool("share_document", {
         document: o.doc(),
         login: change.login,
         role: change.role as ToolArgs<"share_document">["role"],
+        ...(change.add ? { add_user: true } : {}),
       });
     const ls = first ? lsAtMount(o.doc()) : runTool("ls", { document: o.doc() });
     first = false;
@@ -113,9 +119,10 @@ export function shareList(o: ShareList) {
   }
   /**
    * A change of the sharing: the list shows it at once; if the server refuses, the list is as before, and says why. An
-   * email shows when the server answers whose it is: its account's username, or the address while it waits.
+   * email shows when the server answers whose it is: its account's username, or the address while it waits. `add`: an
+   * admin lets them sign in first (the server's offer, when they can't).
    */
-  async function change(login: string, role: string): Promise<boolean> {
+  async function change(login: string, role: string, add = false): Promise<boolean> {
     const doc = o.doc(),
       before = last(),
       email = login.includes("@") ? login.toLowerCase() : null;
@@ -130,7 +137,7 @@ export function shareList(o: ShareList) {
     saving++;
     changes++;
     try {
-      const shared = await call({ login, role });
+      const shared = await call({ login, role, add });
       if (doc == o.doc()) {
         kept = { doc, shared };
         draw(shared);
@@ -141,7 +148,8 @@ export function shareList(o: ShareList) {
     } catch (e) {
       if (doc != o.doc()) return false;
       if (before) draw(before);
-      tell((e as Error).message, true);
+      const { message, offer } = e as Error & { offer?: string };
+      tell(message, true, offer ? { label: offer, take: () => void change(login, role, true).then((ok) => ok && added()) } : undefined);
       return false;
     } finally {
       saving--;
@@ -178,10 +186,14 @@ export function shareList(o: ShareList) {
       return false;
     }
   }
+  /** Someone was added: the box is empty for the next. */
+  function added() {
+    who.value = "";
+  }
   o.add.addEventListener("submit", async (e) => {
     e.preventDefault();
     const login = who.value.trim().replace(/^@/, "");
-    if (login && (await change(login, (o.add.elements.namedItem("role") as HTMLSelectElement).value))) who.value = "";
+    if (login && (await change(login, (o.add.elements.namedItem("role") as HTMLSelectElement).value))) added();
   });
   o.anyone.addEventListener("change", () => change("*", o.anyone.value));
   return {

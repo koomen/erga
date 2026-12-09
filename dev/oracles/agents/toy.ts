@@ -199,13 +199,6 @@ export function toyDispatch(
   return { ok: true, op: op.name, args };
 }
 
-export function toyAsks(members: readonly ToyOpSpec[], isKind: boolean, params: Record<string, unknown>): string | null {
-  if (!isKind) return members[0]?.asks?.(params) ?? null;
-  const { op: picked, ...rest } = params;
-  const found = members.find((m) => m.name === (picked ?? members[0]?.name));
-  return found?.asks?.(rest) ?? null;
-}
-
 export function toyToolResult(out: unknown): ToolOutput {
   if (Array.isArray(out) && out.every((c) => c !== null && typeof c === "object" && "type" in c)) {
     return { content: out as ToolOutput["content"], details: {} };

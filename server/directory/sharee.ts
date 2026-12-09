@@ -7,16 +7,21 @@
 //                the address itself. Such a share waits under the address, and its account takes it at the first
 //                sign-in that verifies the address (Directory.claimShares).
 //
-// Anyone else doesn't have access to this server yet: the refusal says so.
+// Anyone else doesn't have access to this server yet: the refusal says so, and to an admin it offers to let them in
+// (`offer`: the Share box's button; `add`: what it does), as the Access page's Add user does, and then to share.
 
 import { ANYONE } from "./model.ts";
 import type { Directory } from "./directory.ts";
 import { EMAIL, LOGIN } from "./people.ts";
 import { groupOf } from "./access.ts";
-import { NotAllowed } from "./users.ts";
+import { type Actor, NotAllowed } from "./users.ts";
+import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
 
-/** The login (or address) a share of `typed` goes to. `giving`: a role (stopping a share needs no check). A NotAllowed says why not. */
-export async function sharee(dir: Directory, typed: string, giving: boolean): Promise<string> {
+/**
+ * The login (or address) a share of `typed` goes to, by `who`. `giving`: a role (stopping a share needs no check);
+ * `add`: an admin lets them sign in first. A NotAllowed says why not, and to an admin offers `add`.
+ */
+export async function sharee(dir: Directory, typed: string, giving: boolean, who: Actor | null = null, add = false): Promise<string> {
   const t = typed.trim().toLowerCase().replace(/^@/, "");
   if (t == ANYONE) return t;
   const email = EMAIL.test(t);
@@ -31,8 +36,25 @@ export async function sharee(dir: Directory, typed: string, giving: boolean): Pr
     throw new NotAllowed({
       message: `There's no user ${t} on this server: a username comes at the first sign-in. Share it with their email address instead.`,
     });
-  throw new NotAllowed({ message: `${t} doesn't have access to this Erga server yet. Ask an admin to add them, then share it again.` });
+  // An account gets access; an address waits as a person, by a sign-in that adds people by email.
+  const by = user ? null : dir.providers.find((p) => SIGN_IN_PROVIDERS[p]?.handle == "email");
+  if (add && who) {
+    if (user) await dir.users.setRole(who, user.login, "user");
+    else if (by) await dir.addUser(who, { provider: by, handle: t }, "user");
+    else throw new NotAllowed({ message: byLogin(dir, t) });
+    return login ?? t;
+  }
+  const lacks = `${t} doesn't have access to this Erga server yet.`;
+  if (!who || !(await dir.users.actsAsAdmin(who)))
+    throw new NotAllowed({ message: `${lacks} Ask an admin to add them, then share it again.` });
+  if (!user && !by) throw new NotAllowed({ message: `${lacks} ${byLogin(dir, t)}` });
+  // (An agent reads what add_user does in its description: contracts/tools/documents.ts.)
+  throw new NotAllowed({ message: lacks, offer: `Add ${t} to this server and share` });
 }
+
+/** What an admin does where no sign-in adds a person by an address (GitHub's alone: by login). */
+const byLogin = (dir: Directory, email: string) =>
+  `This server's sign-in (${dir.providers.map(providerName).join(" or ")}) adds people by login, not email: add their login on the Access page; once they've signed in, share it with ${email}.`;
 
 /** The account whose sign-in verified `email`; null: none. Two accounts with it: refused, naming both. */
 async function accountOf(dir: Directory, email: string): Promise<string | null> {

@@ -81,8 +81,14 @@ export interface Actor {
 // Each failure a call refuses with carries the HTTP status it answers (`status`): the words of its message can
 // change, and the status can't. An operation answers it (server/operations/operation.ts).
 
-/** What an admin-only call says to someone who isn't one, or a change it can't make (the message says why). */
-export class NotAllowed extends Schema.TaggedError<NotAllowed>()("NotAllowed", { message: Schema.String }) {
+/**
+ * What an admin-only call says to someone who isn't one, or a change it can't make (the message says why). `offer`: a
+ * page's button that does it another way (the Share box's, for an admin: server/directory/sharee.ts).
+ */
+export class NotAllowed extends Schema.TaggedError<NotAllowed>()("NotAllowed", {
+  message: Schema.String,
+  offer: Schema.optionalKey(Schema.String),
+}) {
   readonly status = 403;
 }
 
