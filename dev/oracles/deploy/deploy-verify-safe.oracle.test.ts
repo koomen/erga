@@ -19,6 +19,7 @@ import {
   zoneProblem,
 } from "../../../deploy/verify/safe.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
+import "./deploy-verify-config-suite.ts";
 import "./deploy-verify-safe-aws.ts";
 
 const CF_ACC = "a".repeat(32);

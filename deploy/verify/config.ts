@@ -71,7 +71,9 @@ export function localOf(text: string | null, instances: string[]): Local {
   let file: Record<string, unknown> = {};
   let unread = "";
   try {
-    file = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    const parsed: unknown = text ? JSON.parse(text) : {};
+    if (!parsed || typeof parsed != "object" || Array.isArray(parsed)) unread = ".erga/verify.json is not a JSON object.";
+    else file = parsed as Record<string, unknown>;
   } catch (e) {
     unread = `.erga/verify.json is not JSON: ${(e as Error).message}`;
   }
