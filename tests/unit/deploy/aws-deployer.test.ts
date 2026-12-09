@@ -21,7 +21,16 @@ import { allowed, cloudAws, DEPLOYER, gateProblem, machineSql, PERSON, statement
 import type { Fetch } from "../../../deploy/deployer/http";
 import { deploy } from "../../../deploy/deployer/deploy";
 import { readControl, takeAsk, writeLook } from "../../../deploy/deployer/control";
-import { LEASE_MS, openJob, readJobs, readLog, readLookJobs, readSpec, writeSpec } from "../../../deploy/deployer/instance";
+import {
+  closeRunningJob,
+  LEASE_MS,
+  openJob,
+  readJobs,
+  readLog,
+  readLookJobs,
+  readSpec,
+  writeSpec,
+} from "../../../deploy/deployer/instance";
 import { look } from "../../../deploy/deployer/look";
 import type { Release } from "../../../deploy/deployer/release-format";
 import type { Spec } from "../../../deploy/deployer/spec";
@@ -489,6 +498,7 @@ describe("the instance's document", () => {
     for (let i = 0; i < 3; i++)
       await (await run(openJob(cloud.sql, { kind: "rollback", command: "rollback", source: "terminal" }))).end({ at: "done" });
     const [row] = await run(readJobs(cloud.sql));
+    await run(closeRunningJob(cloud.sql, row.id, "closed stale"));
     await run(readLookJobs(cloud.sql, Date.now() - LEASE_MS));
     await run(readLog(cloud.sql, row.id, 0));
     return [...new Set(state.commands.map((c) => c.sql))];

@@ -28,6 +28,10 @@ export type Sql = (sql: string, params: readonly (string | number | null)[]) => 
 
 /** How long after its last write a job that did not end still holds the lock. */
 export const LEASE_MS = 30 * 60_000;
+/** How long a running job must have gone quiet before a look checks whether its release is already live. */
+export const STALE_RUNNING_MS = 5 * 60_000;
+/** Backoff between retries of a job's closing write while a freshly loaded Worker settles (~30s total). */
+export const END_RETRIES = [1000, 2000, 4000, 8000, 15_000] as const;
 /**
  * The most bytes of a log that one write sends, and that one read asks for. AWS's Systems Manager gives back 24,000
  * characters of a command's output at most, and a row is the hex of its bytes.
@@ -132,6 +136,7 @@ const JobRow = Schema.Struct({
 export type Job = Omit<typeof JobRow.Type, "state"> & { state: JobState };
 
 const LookJobRow = Schema.Struct({
+  id: Schema.Number,
   command: Schema.String,
   source: Schema.String,
   sha: Schema.NullOr(Schema.String),
@@ -145,12 +150,28 @@ const JOB = row(
   `json_object('id', id, 'kind', kind, 'command', substr(command, 1, ${MAX_COMMAND}), 'source', substr(source, 1, ${MAX_SOURCE}), 'sha', sha, 'started', started, 'alive', alive, 'state', substr(state, 1, ${MAX_STATE}), 'size', length(CAST(log AS BLOB)))`
 );
 const LOOK_JOB = row(
-  `json_object('command', substr(command, 1, ${MAX_COMMAND}), 'source', substr(source, 1, ${MAX_SOURCE}), 'sha', sha, 'alive', alive, 'state', substr(state, 1, 10))`
+  `json_object('id', id, 'command', substr(command, 1, ${MAX_COMMAND}), 'source', substr(source, 1, ${MAX_SOURCE}), 'sha', sha, 'alive', alive, 'state', substr(state, 1, 10))`
 );
 const HOLDS = "state = 'running' AND alive > ?";
 
 /** Whether the job holds the instance's lock at `now`: it runs, and its last write is not too old. */
 export const holds = (job: Pick<Job, "state" | "alive">, now: number) => job.state.at == "running" && job.alive > now - LEASE_MS;
+
+/** Whether a job holding the lock has been quiet long enough to check whether its release is already live. */
+export const staleRunning = (job: Pick<Job, "state" | "alive" | "sha">, now: number): boolean =>
+  holds(job, now) && now - job.alive >= STALE_RUNNING_MS && job.sha != null && job.sha.length >= 12;
+
+/** Whether a commit `sha` matches a live release version (12+ character prefix). */
+export const matchesRelease = (sha: string | null, liveVersion: string | null | undefined): boolean =>
+  sha != null && sha.length >= 12 && liveVersion != null && liveVersion.length >= 12 && sha.startsWith(liveVersion);
+
+/** Closes a running job row whose release is already live on the instance, leaving a row closed concurrently untouched. */
+export const closeRunningJob = (sql: Sql, id: number, note: string): Effect.Effect<void, DeployError | NoTable> =>
+  Effect.flatMap(Clock.currentTimeMillis, (now) =>
+    Effect.asVoid(
+      sql("UPDATE deploy_jobs SET log = log || ?, state = 'done', alive = ? WHERE id = ? AND state = 'running'", [`${note}\n`, now, id])
+    )
+  );
 
 /** The instance's last jobs, newest first, paged in small slices so AWS Systems Manager never truncates a page. */
 export const readJobs = (sql: Sql, limit = 10): Effect.Effect<Job[], DeployError | NoTable> =>
@@ -242,6 +263,8 @@ export type WriterEvent =
   | { type: "line"; line: string }
   | { type: "commit"; sha: string }
   | { type: "end"; state: JobState }
+  /** Retries whatever waits after a failed write (used by `end()` while a freshly loaded Worker settles). */
+  | { type: "retry" }
   /** The write that ran is in the row. `id`: the row that it made. */
   | { type: "written"; id?: number }
   | { type: "failed"; why: string };
@@ -275,7 +298,8 @@ export function stepWriter(w: Writer, event: WriterEvent): { writer: Writer; eff
   } else if (event.type == "commit") next = { ...next, sha: event.sha };
   else if (event.type == "end") next = w.state.at == "running" ? { ...next, state: event.state, stated: false } : next;
   else if (event.type == "written") next = { ...next, id: event.id ?? w.id, flight: null };
-  else if (w.flight) {
+  else if (event.type == "failed") {
+    if (!w.flight) return { writer: w, effect: null };
     // What the failed write carried waits again, in front. A failure starts no write by itself: the next event does.
     const f = w.flight;
     next = {
@@ -287,7 +311,7 @@ export function stepWriter(w: Writer, event: WriterEvent): { writer: Writer; eff
       failed: event.why,
     };
     return { writer: next, effect: null };
-  }
+  } else if (event.type != "retry") return { writer: w, effect: null };
   if (next.flight || settled(next)) return { writer: next, effect: null };
   // No row yet (no table when the job started): the job's end makes it, and then the writes fill it.
   if (next.id == null) {
@@ -324,10 +348,13 @@ export interface JobLog {
  */
 export const openJob = (sql: Sql, start: Start): Effect.Effect<JobLog, DeployError> =>
   Effect.gen(function* () {
+    const clock = yield* Clock.Clock;
+    const withClock = <A, E>(e: Effect.Effect<A, E>) => Effect.provideService(e, Clock.Clock, clock);
     const started = yield* Clock.currentTimeMillis;
     const id = yield* Effect.catchTag(take(sql, start, started), "NoTable", () => Effect.succeed(null));
     let writer = startWriter(id);
     let wake: (() => void) | null = null;
+    let noTable: boolean | undefined;
     const run = (effect: WriterEffect) =>
       effect.do == "take"
         ? Effect.map(take(sql, start, started), (id) => ({ type: "written", id }) as const)
@@ -348,24 +375,46 @@ export const openJob = (sql: Sql, start: Start): Effect.Effect<JobLog, DeployErr
       writer = next.writer;
       if (next.effect)
         void Effect.runPromise(
-          Effect.match(run(next.effect), {
-            onSuccess: (e): WriterEvent => e,
-            onFailure: (e): WriterEvent => ({
-              type: "failed",
-              why: e._tag == "NoTable" ? "the instance's database has no table for its deploys" : e.message,
-            }),
-          })
+          withClock(
+            Effect.match(run(next.effect), {
+              onSuccess: (e): WriterEvent => {
+                noTable = false;
+                return e;
+              },
+              onFailure: (e): WriterEvent => {
+                noTable = e._tag == "NoTable";
+                return {
+                  type: "failed",
+                  why: noTable ? "the instance's database has no table for its deploys" : e.message,
+                };
+              },
+            })
+          )
         ).then(on);
       else if (!writer.flight) wake?.();
     };
+    const waitFlight = () =>
+      writer.flight
+        ? new Promise<void>((resolve) => {
+            wake = () => {
+              wake = null;
+              resolve();
+            };
+          })
+        : Promise.resolve();
     return {
       id: () => writer.id,
       line: (line) => on({ type: "line", line }),
       commit: (sha) => on({ type: "commit", sha }),
       end: async (state) => {
-        const ended = new Promise<void>((resolve) => (wake = resolve));
         on({ type: "end", state });
-        if (writer.flight) await ended;
+        await waitFlight();
+        for (const wait of END_RETRIES) {
+          if (settled(writer) || noTable) break;
+          await Effect.runPromise(withClock(Effect.sleep(wait)));
+          on({ type: "retry" });
+          await waitFlight();
+        }
         return settled(writer) ? null : (writer.failed ?? "a write did not end");
       },
     };

@@ -32,7 +32,21 @@ import { DeployError, type Fetch } from "./http";
 import { type Commit, readControl, startOf, takeAsk, writeLook } from "./control";
 import { deploy, type Ports } from "./deploy";
 import { commitsAtGitHub, refsAtGitHub } from "./github";
-import { holds, type Job, type JobLog, LEASE_MS, type NoTable, openJob, readLookJobs, readSpec, type Sql, type Start } from "./instance";
+import {
+  closeRunningJob,
+  holds,
+  type Job,
+  type JobLog,
+  LEASE_MS,
+  matchesRelease,
+  type NoTable,
+  openJob,
+  readLookJobs,
+  readSpec,
+  type Sql,
+  staleRunning,
+  type Start,
+} from "./instance";
 import { fetchRelease, releaseState } from "./registry";
 import { rollback } from "./rollback";
 import type { Spec } from "./spec";
@@ -145,7 +159,17 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
 
       const at = `${spec.branch} on ${spec.repo} is at ${short(head)}`;
       const now = yield* Clock.currentTimeMillis;
-      const jobs = yield* readLookJobs(sql, now - LEASE_MS);
+      let jobs = yield* readLookJobs(sql, now - LEASE_MS);
+      // A running job that went quiet after its release already became live on AWS (e.g. its deployer stopped before
+      // closing the row) is closed here instead of wedging later looks for the full lease.
+      const stale = jobs.find((j) => staleRunning(j, now));
+      if (stale && ports.cloud.aws) {
+        const live = (yield* Effect.catch(ports.cloud.aws.deployed, () => Effect.succeed([] as string[]))).at(-1);
+        if (matchesRelease(stale.sha, live)) {
+          yield* closeRunningJob(sql, stale.id, `The deployer closed this job: release ${live} is already running on the machine.`);
+          jobs = jobs.map((j) => (j.id == stale.id ? { ...j, state: { at: "done" as const } } : j));
+        }
+      }
 
       /**
        * One job on the instance: the lock, `work` with the job's log, and the job's end, whatever stopped the work

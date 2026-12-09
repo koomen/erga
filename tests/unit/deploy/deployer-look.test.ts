@@ -14,7 +14,7 @@ import { Cloudflare } from "../../../deploy/hosts/cloudflare/deployer/cloudflare
 import { DeployError, type Fetch } from "../../../deploy/deployer/http";
 import { readControl } from "../../../deploy/deployer/control";
 import { commitsAtGitHub, headAtGitHub, TryLater } from "../../../deploy/deployer/github";
-import { LEASE_MS, NoTable, openJob, readJobs, readLog, type Sql, writeSpec } from "../../../deploy/deployer/instance";
+import { LEASE_MS, NoTable, openJob, readJobs, readLog, type Sql, STALE_RUNNING_MS, writeSpec } from "../../../deploy/deployer/instance";
 import { due, look, type LookPorts } from "../../../deploy/deployer/look";
 import { rollback } from "../../../deploy/deployer/rollback";
 import type { Spec } from "../../../deploy/deployer/spec";
@@ -267,9 +267,72 @@ describe("a look", () => {
     // The other job deployed the head and stopped with no end: after its lease the instance is free, and the head was tried.
     other.commit(SHA2);
     other.line("a line");
+    await Bun.sleep(0);
     await run(Effect.provideService(Effect.sleep(LEASE_MS), Clock.Clock, clock.clock));
     expect((await once()).line).toContain("a commit is tried one time");
     expect(await run(readJobs(sql))).toHaveLength(1);
+  });
+
+  test("on AWS, a quiet running job whose release is already live on the machine is closed instead of wedging looks for the lease", async () => {
+    const { sql, hub, clock, once } = await instance({ shas: [SHA2, SHA1] });
+    hub.state.releases.set(SHA2, bundleOf(SHA2));
+    hub.state.releases.set(SHA3, bundleOf(SHA3));
+    const stuck = await run(
+      Effect.provideService(openJob(sql, { kind: "deploy", command: `deploy ${SHA2}`, source: "auto-deploy" }), Clock.Clock, clock.clock)
+    );
+    stuck.commit(SHA2);
+    await Bun.sleep(0);
+
+    let deployedResult: Effect.Effect<string[], DeployError> = Effect.succeed([short(SHA1)]);
+    let deployedCalls = 0;
+    const aws: AwsApi = {
+      putRelease: () => Effect.succeed(1),
+      deployed: Effect.suspend(() => {
+        deployedCalls++;
+        return deployedResult;
+      }),
+      load: () => Effect.succeed("ok"),
+      back: Effect.succeed("ok"),
+      setLive: () => Effect.void,
+    };
+
+    // Younger than STALE_RUNNING_MS: look waits without querying aws.deployed.
+    expect((await once({ cloud: { aws } })).line).toContain("A job runs on the instance");
+    expect(deployedCalls).toBe(0);
+
+    // Past STALE_RUNNING_MS, but the machine still runs SHA1 (not SHA2): job stays running and look waits.
+    await run(Effect.provideService(Effect.sleep(STALE_RUNNING_MS), Clock.Clock, clock.clock));
+    expect((await once({ cloud: { aws } })).line).toContain("A job runs on the instance");
+    expect(deployedCalls).toBe(1);
+    expect((await run(readJobs(sql, 1)))[0].state).toEqual({ at: "running" });
+
+    // A transient error from aws.deployed keeps waiting safely.
+    deployedResult = Effect.fail(new DeployError({ message: "ssm busy" }));
+    expect((await once({ cloud: { aws } })).line).toContain("A job runs on the instance");
+    expect((await run(readJobs(sql, 1)))[0].state).toEqual({ at: "running" });
+
+    // Once the machine reports SHA2 live, the look closes the stale job as done and sees SHA2 is already on the instance.
+    deployedResult = Effect.succeed([short(SHA1), short(SHA2)]);
+    expect((await once({ cloud: { aws } })).line).toContain(`The instance has ${short(SHA2)}: nothing to deploy.`);
+    const [closed] = await run(readJobs(sql, 1));
+    expect(closed.state).toEqual({ at: "done" });
+    expect(await logOf(sql, closed.id)).toContain(`release ${short(SHA2)} is already running on the machine.`);
+
+    // A new commit lands while another stale running job is already live: closing it unblocks the new deploy in the same look.
+    const stuck2 = await run(
+      Effect.provideService(openJob(sql, { kind: "deploy", command: `deploy ${SHA2}`, source: "auto-deploy" }), Clock.Clock, clock.clock)
+    );
+    stuck2.commit(SHA2);
+    await Bun.sleep(0);
+    hub.state.commits.unshift({ sha: SHA3, title: "Next", at: Date.parse("2026-11-19T10:15:00Z") });
+    await run(Effect.provideService(Effect.sleep(STALE_RUNNING_MS), Clock.Clock, clock.clock));
+    const next = await once({ cloud: { aws } });
+    // Spec is Cloudflare here, so starting SHA3's job proves the stale AWS job was closed and did not block the deploy.
+    expect(next.line).toContain("Its deploy failed: The instance is on Cloudflare");
+    expect((await run(readJobs(sql, 2))).map((j) => [j.sha, j.state.at])).toEqual([
+      [SHA3, "failed"],
+      [SHA2, "done"],
+    ]);
   });
 
   test("GitHub gives no answer: the error is on the instance, with the head and the commits of the look before", async () => {

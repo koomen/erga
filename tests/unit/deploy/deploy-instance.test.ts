@@ -7,6 +7,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { awsSql } from "../../../deploy/hosts/aws/deploy";
@@ -14,7 +15,10 @@ import { DeployError } from "../../../deploy/deployer/http";
 import { type Ask, type Commit, COMMITS, readControl, startOf, takeAsk, writeLook } from "../../../deploy/deployer/control";
 import {
   CHUNK,
+  closeRunningJob,
+  END_RETRIES,
   LEASE_MS,
+  matchesRelease,
   NoTable,
   openJob,
   readJobs,
@@ -22,7 +26,9 @@ import {
   readLookJobs,
   readSpec,
   type Sql,
+  STALE_RUNNING_MS,
   settled,
+  staleRunning,
   startWriter,
   stepWriter,
   type Writer,
@@ -30,6 +36,7 @@ import {
   writeSpec,
 } from "../../../deploy/deployer/instance";
 import type { Spec } from "../../../deploy/deployer/spec";
+import { testClock } from "../../helpers/deploys";
 
 const MIGRATION = readFileSync(new URL("../../../server/migrations/0001_erga.sql", import.meta.url), "utf8");
 const run = Effect.runPromise;
@@ -198,9 +205,11 @@ describe("a job on the instance", () => {
     expect((await run(Effect.flip(openJob(sql, deploy)))).message).toBe("the token doesn't have that permission");
   });
 
-  test("a write that fails keeps what it carried: the next write has it, and the end says when the row lacks something", async () => {
-    const { sql, failWith } = database();
-    const job = await run(openJob(sql, deploy));
+  test("a write that fails keeps what it carried: the next write has it, and end() retries transiently before giving up", async () => {
+    const { sql, written, failWith } = database();
+    const clock = testClock();
+    const open = () => run(Effect.provideService(openJob(sql, deploy), Clock.Clock, clock.clock));
+    const job = await open();
     failWith("D1 is busy");
     job.line("one");
     await Bun.sleep(0);
@@ -208,13 +217,89 @@ describe("a job on the instance", () => {
     job.line("two");
     expect(await job.end({ at: "done" })).toBeNull();
     expect((await logOf(sql, 1)).text).toBe("one\ntwo\n");
-    const lost = await run(openJob(sql, deploy));
+    const lost = await open();
     lost.line("three");
     await Bun.sleep(0);
+    const beforeAttempts = written.length;
+    const beforeTime = clock.now();
     failWith("D1 is gone");
     expect(await lost.end({ at: "failed", why: "it broke" })).toBe("D1 is gone");
+    expect(written.length - beforeAttempts).toBe(1 + END_RETRIES.length);
+    expect(clock.now() - beforeTime).toBe(END_RETRIES.reduce((a, b) => a + b, 0));
     failWith(null);
     expect((await run(readJobs(sql)))[0].state).toEqual({ at: "running" });
+  });
+
+  test("end() retries when an in-flight line write or closing write fails while the Worker reloads, and skips retries on NoTable", async () => {
+    const { sql: baseSql } = database();
+    const clock = testClock();
+    // Simulate job 86's exact race: an in-flight UPDATE fails after end() is called, then the Worker comes back.
+    let gate!: () => void;
+    let updateCalls = 0;
+    const racingSql: Sql = (text, params) => {
+      if (!text.startsWith("UPDATE deploy_jobs")) return baseSql(text, params);
+      const call = ++updateCalls;
+      if (call == 1)
+        return Effect.tryPromise({
+          try: async () => {
+            await new Promise<void>((r) => (gate = r));
+            throw new Error("connection closed before message completed");
+          },
+          catch: (e) => new DeployError({ message: (e as Error).message }),
+        });
+      if (call <= 3) return Effect.fail(new DeployError({ message: "no node in the fleet is reachable" }));
+      return baseSql(text, params);
+    };
+    const job = await run(Effect.provideService(openJob(racingSql, deploy), Clock.Clock, clock.clock));
+    job.line("Load it on the machine: done");
+    const before = clock.now();
+    const ending = job.end({ at: "done" });
+    gate();
+    expect(await ending).toBeNull();
+    // Call 1 failed in flight; calls 2 and 3 failed on retry; call 4 succeeded after 1s + 2s + 4s.
+    expect(updateCalls).toBe(4);
+    expect(clock.now() - before).toBe(END_RETRIES[0] + END_RETRIES[1] + END_RETRIES[2]);
+    expect((await run(readJobs(baseSql)))[0].state).toEqual({ at: "done" });
+    expect((await logOf(baseSql, 1)).text).toBe("Load it on the machine: done\n");
+
+    // NoTable stops immediately without sleeping through END_RETRIES.
+    const old = database({ tables: false });
+    const oldStart = clock.now();
+    const noTbl = await run(Effect.provideService(openJob(old.sql, deploy), Clock.Clock, clock.clock));
+    noTbl.line("before migrations");
+    expect(await noTbl.end({ at: "failed", why: "stopped" })).toBe("the instance's database has no table for its deploys");
+    expect(clock.now()).toBe(oldStart);
+  });
+
+  test("staleRunning, matchesRelease, and closeRunningJob only close quiet running rows whose release is live", async () => {
+    const { sql } = database();
+    const clock = testClock();
+    const now = clock.now();
+    const sha = "a".repeat(40);
+    const live = sha.slice(0, 12);
+    expect(staleRunning({ state: { at: "running" }, alive: now - STALE_RUNNING_MS + 1, sha }, now)).toBe(false);
+    expect(staleRunning({ state: { at: "running" }, alive: now - STALE_RUNNING_MS, sha }, now)).toBe(true);
+    expect(staleRunning({ state: { at: "running" }, alive: now - LEASE_MS, sha }, now)).toBe(false);
+    expect(staleRunning({ state: { at: "done" }, alive: now - STALE_RUNNING_MS, sha }, now)).toBe(false);
+    expect(staleRunning({ state: { at: "running" }, alive: now - STALE_RUNNING_MS, sha: null }, now)).toBe(false);
+    expect(staleRunning({ state: { at: "running" }, alive: now - STALE_RUNNING_MS, sha: "short" }, now)).toBe(false);
+    expect(matchesRelease(sha, live)).toBe(true);
+    expect(matchesRelease(sha, "b".repeat(12))).toBe(false);
+    expect(matchesRelease(sha, "aaaa")).toBe(false);
+    expect(matchesRelease(null, live)).toBe(false);
+
+    const open = await run(Effect.provideService(openJob(sql, deploy), Clock.Clock, clock.clock));
+    await run(Effect.provideService(closeRunningJob(sql, open.id()!, "closed stale"), Clock.Clock, clock.clock));
+    const [closed] = await run(readJobs(sql, 1));
+    expect(closed.state).toEqual({ at: "done" });
+    expect((await logOf(sql, closed.id)).text).toBe("closed stale\n");
+    // A row that is already failed is untouched by closeRunningJob.
+    const failed = await run(Effect.provideService(openJob(sql, deploy), Clock.Clock, clock.clock));
+    expect(await failed.end({ at: "failed", why: "bad" })).toBeNull();
+    await run(Effect.provideService(closeRunningJob(sql, failed.id()!, "should not append"), Clock.Clock, clock.clock));
+    const [stillFailed] = await run(readJobs(sql, 1));
+    expect(stillFailed.state).toEqual({ at: "failed", why: "bad" });
+    expect((await logOf(sql, stillFailed.id)).text).toBe("");
   });
 
   test("readJobs pages newest-first and bounds oversized failure states; readLookJobs returns only the three decision rows", async () => {
@@ -240,9 +325,9 @@ describe("a job on the instance", () => {
     expect(page.map((j) => j.id)).toEqual(Array.from({ length: 10 }, (_, i) => page[0].id - i));
     const lookRows = await run(readLookJobs(sql, now - LEASE_MS));
     expect(lookRows).toEqual([
-      { command: "deploy live", source: "terminal", sha: null, alive: now, state: { at: "running" } },
-      { command: "bun erga deploy", source: "terminal", sha: "b".repeat(40), alive: 2, state: { at: "done" } },
-      { command: "deploy old", source: "auto-deploy", sha: "a".repeat(40), alive: 1, state: { at: "failed", why: "ol" } },
+      { id: 39, command: "deploy live", source: "terminal", sha: null, alive: now, state: { at: "running" } },
+      { id: 3, command: "bun erga deploy", source: "terminal", sha: "b".repeat(40), alive: 2, state: { at: "done" } },
+      { id: 2, command: "deploy old", source: "auto-deploy", sha: "a".repeat(40), alive: 1, state: { at: "failed", why: "ol" } },
     ]);
   });
 });
@@ -272,9 +357,14 @@ describe("the writer's state machine", () => {
     expect([c.effect, settled(c.writer), c.writer.state]).toEqual([null, true, { at: "failed", why: "no" }]);
   });
 
-  test("a failed write starts no write by itself; the next event sends what it carried, in front", () => {
+  test("a failed write starts no write by itself; retry or the next event sends what it carried, in front", () => {
     const a = steps(startWriter(1), { type: "line", line: "a" }, { type: "line", line: "b" }, { type: "failed", why: "busy" });
     expect([a.effect, a.writer.failed, settled(a.writer)]).toEqual([null, "busy", false]);
+    // retry re-emits what waits without adding a line or ending the job; failed with nothing in flight is a no-op.
+    const r = stepWriter(a.writer, { type: "retry" });
+    expect(r.effect).toEqual({ do: "write", id: 1, text: "a\nb\n", sha: null, state: { at: "running" } });
+    expect(stepWriter(r.writer, { type: "retry" }).effect).toBeNull();
+    expect(stepWriter(a.writer, { type: "failed", why: "ignored" })).toEqual({ writer: a.writer, effect: null });
     expect(stepWriter(a.writer, { type: "end", state: { at: "done" } }).effect).toEqual({
       do: "write",
       id: 1,
