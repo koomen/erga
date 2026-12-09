@@ -178,13 +178,14 @@ export class Users {
     login = login.toLowerCase();
     await this.sql.run("UPDATE users SET sessions = ?2 WHERE login = ?1", login, now);
     this.known.delete(login);
+    this.accessChanged(login);
   }
 
   /** Remembers a live `users` row already read by another query (Identities.find), evicting cached access if anything changed. */
   rememberRow(row: UserRow): User {
     const user = this.fromRow(row);
     const prev = this.known.get(user.login);
-    if (prev?.user && (prev.user.ended < user.ended || prev.user.role != user.role || prev.user.access != user.access)) {
+    if (!prev?.user || prev.user.ended < user.ended || prev.user.role != user.role || prev.user.access != user.access) {
       this.accessChanged(user.login);
     }
     if (this.known.size > 10_000) this.known.clear();
@@ -393,7 +394,7 @@ export class Users {
   async setUserRole(by: Actor, login: string, role: UserRole): Promise<User> {
     await this.mustAdmin(by);
     login = login.toLowerCase();
-    const user = await this.get(login);
+    const user = await this.get(login, { fresh: true });
     if (!user) throw new NotFound({ message: `${login} isn't a user: add them first.` });
     if (role == "admin" && user.role == "admin") return user;
     if (role != "admin" && user.bootstrap)
