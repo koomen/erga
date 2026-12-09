@@ -1,6 +1,7 @@
 // AWS Application Load Balancer OIDC authentication in front of the app host (AWS SSO):
-// Self-contained EC2 `:8080` admission boundary (zero runtime imports from `gate/core.ts`, so
-// reviewers auditing AWS ALB SSO read only this file plus `server/identity/{mount,mode}.ts`).
+// Self-contained EC2 `:8080` admission boundary (imports only `./private.ts` for optional PrivateLink
+// `/oauth/authorize` code signing; zero runtime imports from `gate/core.ts`, so reviewers auditing AWS
+// ALB SSO read only this file, `gate/private.ts`, and `server/identity/{mount,mode}.ts`).
 //
 // ALB signs each person in with the organization's OIDC provider (`authenticate-oidc`) and injects `x-amzn-oidc-data`,
 // an ES256 JWT signed by AWS's regional load balancer key. On every request, `fromAlb()` enforces:
@@ -12,10 +13,12 @@
 //      (true/"true") or, when configured, a named signed claim after a required prefix, failing closed otherwise);
 //   4. Because AWS hardcodes `AWSELBAuthSessionCookie` to `SameSite=None`, cross-origin mutations fail closed with `403`;
 //   5. External-agent internet paths (`/mcp`, `/tokens/*`, `/api/agent/bridge`, `/.well-known/oauth-*`, `/oauth/*`) return
-//      `404`, except `/oauth/authorize` when `privateHost` is configured (strictly for configured `redirects`/`trustedRedirects`,
-//      refusing duplicate query keys with `400` and sealing `c.*` codes for PrivateLink `:8082`);
+//      `404`, except `/oauth/authorize` when `privateHost` is configured (strictly for configured `redirects`,
+//      refusing duplicate query keys with `400` and delegating `c.*` code signing to `gate/private.ts`);
 //   6. Strips every gate header, ALB OIDC header, Bearer token, and gate/ALB cookie before forwarding with `x-erga-caller`,
 //      strips `x-erga-gate` on every response, and clears all 4 ALB cookie shards on `x-erga-gate: out`.
+
+import { finishPrivateAuthorize, parsePrivateAuthorize, PRIVATE, type PrivateAuthRequest } from "./private.ts";
 
 /** ALB's signed identity JWT header. */
 export const ALB_HEADER = "x-amzn-oidc-data";
@@ -34,7 +37,7 @@ export const ALB_STRIP_HEADERS = [
   "x-erga-gate",
   "x-erga-form",
   "x-erga-token",
-  "x-erga-private",
+  PRIVATE,
   "x-erga-exchange",
   "cf-access-jwt-assertion",
   ...ALB_HEADERS,
@@ -108,7 +111,6 @@ const NO_STORE: Record<string, string> = {
 };
 const ALB_ARN = /^arn:aws(?:-[a-z0-9]+)*:elasticloadbalancing:([a-z0-9-]+):\d{12}:loadbalancer\/app\/[A-Za-z0-9-]{1,32}\/[0-9a-f]{16}$/;
 const KID = /^[A-Za-z0-9-]{1,128}$/;
-const B64 = /^[A-Za-z0-9_-]+$/;
 const LOGOUT_PARAM = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const GATE_COOKIE = /^(?:__Host-)?(?:erga|signin|out)(?:_\d+)?$/;
 /** Valid signed JWT claim name for `--email-claim` (e.g. `username`, `preferred_username`). */
@@ -137,13 +139,6 @@ const isHttpsUrl = (v: unknown): v is string =>
 const withQuery = (path: string, params: Record<string, string>): string => {
   const q = new URLSearchParams(params).toString();
   return q ? `${path}${path.includes("?") ? "&" : "?"}${q}` : path;
-};
-const decQuery = (s: string): string | null => {
-  try {
-    return decodeURIComponent(s.replace(/\+/g, " "));
-  } catch {
-    return null;
-  }
 };
 const plain = (status: number, body: string, extra: Record<string, string> = {}, cookies: string[] = []): Response => {
   const headers = new Headers({ ...NO_STORE, ...extra });
@@ -201,9 +196,13 @@ export function isAlbCookie(name: string): boolean {
   return name == ALB_NONCE_COOKIE || name == ALB_COOKIE_PREFIX || name.startsWith(`${ALB_COOKIE_PREFIX}-`);
 }
 
-/** Set-Cookie headers expiring all four AWS ALB OIDC session shards (`-0` through `-3`) with `SameSite=None`. */
+/**
+ * Set-Cookie headers expiring all four AWS ALB OIDC session shards (`-0` through `-3`) with `SameSite=None`.
+ * Trap: use `Max-Age=-1` (never `Max-Age=0`): Firefox evaluates `Max-Age=0` against `PR_Now()` per header, so a 1 ms
+ * clock tick across the four `Set-Cookie` headers causes Firefox to insert later shards (e.g. `-3`) with `expires = now + 1 ms`.
+ */
 export function albClearCookies(): string[] {
-  const tail = "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure; SameSite=None";
+  const tail = "Max-Age=-1; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure; SameSite=None";
   return [0, 1, 2, 3].map((i) => `${ALB_COOKIE_PREFIX}-${i}=; ${tail}`);
 }
 
@@ -225,17 +224,6 @@ export function albEndUrl(o: Alb, origin: string): string {
   if (!o.end) return SIGNED_OUT_AT;
   const param = o.logoutParam || "post_logout_redirect_uri";
   return withQuery(o.end, { client_id: o.client, [param]: `${origin}${SIGNED_OUT_AT}` });
-}
-
-/**
- * Strips every ALB OIDC header from a request (defense-in-depth on the PrivateLink `:8082` listener).
- * Trap: in Bun, `new Request(request, { headers })` ignores an empty `Headers` and keeps the input's original headers;
- * copy the request first and delete directly from `out.headers`.
- */
-export function stripAlbHeaders(request: Request): Request {
-  const out = new Request(request);
-  for (const h of ALB_HEADERS) out.headers.delete(h);
-  return out;
 }
 
 /** Per-fetcher public key cache (real `fetch` caches across requests; each test mock gets a clean cache). */
@@ -318,60 +306,6 @@ export async function albOf(request: Request, o: Alb, ask: typeof fetch = fetch,
   }
 }
 
-interface AuthRequest {
-  client: string;
-  redirect: string;
-  challenge: string;
-  state?: string;
-}
-
-/** Strict OAuth `/oauth/authorize` query parser for ALB + PrivateLink (rejects duplicate encoded keys and unconfigured redirects). */
-function parseAuthorizeQuery(
-  search: string,
-  redirects: readonly string[] = [],
-  trustedRedirects: readonly string[] = []
-): AuthRequest | "dup" | null {
-  const query: Record<string, string> = Object.create(null);
-  const rawKey: Record<string, string> = Object.create(null);
-  for (const part of search.replace(/^\?/, "").split("&")) {
-    if (!part) continue;
-    const at = part.indexOf("=");
-    const rk = at < 0 ? part : part.slice(0, at);
-    const dk = decQuery(rk);
-    if (!dk) continue;
-    if (dk in rawKey && rawKey[dk] != rk) return "dup";
-    rawKey[dk] = rk;
-    if (!(dk in query)) query[dk] = at < 0 ? "" : (decQuery(part.slice(at + 1)) ?? "");
-  }
-  const { client_id: client, redirect_uri: redirect, code_challenge: challenge, state } = query;
-  const ok =
-    query.response_type == "code" &&
-    !!client &&
-    client.length <= 200 &&
-    !!redirect &&
-    redirect.length <= 500 &&
-    !redirect.includes("#") &&
-    (redirects.includes(redirect) || trustedRedirects.includes(redirect)) &&
-    query.code_challenge_method == "S256" &&
-    !!challenge &&
-    challenge.length == 43 &&
-    B64.test(challenge);
-  return ok ? { client, redirect, challenge, ...(state ? { state } : {}) } : null;
-}
-
-/** HMAC-SHA256 sealed OAuth authorization code (`c.<payload>.<mac>`) compatible with PrivateLink's `privateGate()`. */
-const hmacKeys = new Map<string, Promise<CryptoKey>>();
-async function sealCode(edgeKey: string, claims: Record<string, unknown>): Promise<string> {
-  let k = hmacKeys.get(edgeKey);
-  if (!k) {
-    if (hmacKeys.size > 4) hmacKeys.clear();
-    hmacKeys.set(edgeKey, (k = crypto.subtle.importKey("raw", enc.encode(edgeKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])));
-  }
-  const body = `c.${b64url(enc.encode(JSON.stringify(claims)))}`;
-  const mac = b64url(new Uint8Array(await crypto.subtle.sign("HMAC", await k, enc.encode(body))));
-  return `${body}.${mac}`;
-}
-
 /** Scrubs gate/ALB headers, Bearer Authorization, and gate/ALB cookies before forwarding to Erga with `x-erga-caller`. */
 function scrubRequest(request: Request, caller: Record<string, unknown>): Request {
   const headers = new Headers(request.headers);
@@ -438,11 +372,11 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
   // 5. Block external-agent internet paths (`agents: "off"`), permitting `/oauth/authorize` only for PrivateLink.
   if (/^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(path) || /^\/\.well-known\/oauth-/.test(path))
     return plain(404, "Not found");
-  let authReq: AuthRequest | null = null;
+  let authReq: PrivateAuthRequest | null = null;
   if (path.startsWith("/oauth")) {
     if (path != "/oauth/authorize" || !opts.privateHost) return plain(404, "Not found");
     if (!/^(GET|HEAD|POST)$/.test(method)) return plain(405, "GET or POST only");
-    const parsed = parseAuthorizeQuery(url.search, opts.redirects, opts.trustedRedirects);
+    const parsed = parsePrivateAuthorize(url.search, opts.redirects);
     if (parsed == "dup") return plain(400, "Bad request");
     if (!parsed) return plain(400, "This authorization request isn't valid.");
     authReq = parsed;
@@ -461,39 +395,20 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
     for (const c of albClearCookies()) out.append("set-cookie", c);
     return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: out });
   }
-  if (authReq && opts.privateHost) {
-    const parts = ask.split(" ");
-    const verb = parts[0];
-    const grant = parts[1];
-    const framed = /^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "");
-    const silent = method == "GET" && verb == "code" && !framed && !!opts.trustedRedirects?.includes(authReq.redirect);
-    if (method == "POST" || silent) {
-      const iss = `https://${opts.privateHost}`;
-      const back = (extra: Record<string, string>) => {
-        const params: Record<string, string> = { ...extra, ...(authReq.state ? { state: authReq.state } : {}), iss };
-        return plain(302, "", { location: withQuery(authReq.redirect, params) });
-      };
-      if (verb == "deny" && method == "POST") {
-        await answer.body?.cancel();
-        return back({ error: "access_denied" });
-      }
-      if (verb == "code" && grant && B64.test(grant) && grant.length <= 64 && opts.edgeKey) {
-        const key = await opts.edgeKey();
-        const days = Math.min(opts.grantDays ?? 30, (await opts.signInDays?.()) ?? ALB_SIGN_IN_DAYS_MAX);
-        const code = await sealCode(key, {
-          p: caller.p,
-          sub: caller.sub,
-          g: grant,
-          k: authReq.client,
-          r: authReq.redirect,
-          ch: authReq.challenge,
-          u: nowSec + days * 86400,
-          e: nowSec + 60,
-        });
-        await answer.body?.cancel();
-        return back({ code });
-      }
-    }
+  if (authReq && opts.privateHost && opts.edgeKey) {
+    const signed = await finishPrivateAuthorize({
+      request,
+      answer,
+      ask,
+      authReq,
+      caller,
+      privateHost: opts.privateHost,
+      trustedRedirects: opts.trustedRedirects,
+      edgeKey: opts.edgeKey,
+      maxDays: async () => Math.min(opts.grantDays ?? 30, (await opts.signInDays?.()) ?? ALB_SIGN_IN_DAYS_MAX),
+      nowSec,
+    });
+    if (signed) return signed;
   }
   return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: out });
 }

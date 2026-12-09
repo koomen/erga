@@ -488,7 +488,6 @@ export const PRIVATE_LISTENER_ALLOWED_PATHS = [
   "/.well-known/oauth-authorization-server",
   "/oauth/register",
   "/oauth/token",
-  "/oauth/refresh",
   "/mcp",
 ] as const;
 
@@ -499,7 +498,6 @@ export function specPrivateListenerAllowsPath(path: string): boolean {
     path === "/.well-known/oauth-authorization-server" ||
     path === "/oauth/register" ||
     path === "/oauth/token" ||
-    path === "/oauth/refresh" ||
     path === "/mcp"
   );
 }

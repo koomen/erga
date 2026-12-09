@@ -308,17 +308,15 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
   law: {
     id: "gate.wire-invariants",
     statement:
-      "Front-key verification, HMAC seal/open, form/body limits, OIDC claim checks (iss, aud/azp, exp, nbf, email_verified), and Access caller capping enforce every boundary strictly.",
-    authority: "gate/http.ts (same, front, seal, open, parseForm, typed, formOf, GATE_COOKIES) + gate/oidc.ts + gate/access.ts",
+      "HMAC seal/open, form/body limits, OIDC claim checks (iss, aud/azp, exp, nbf, email_verified), and Access caller capping enforce every boundary strictly.",
+    authority: "gate/http.ts (same, seal, open, parseForm, typed, formOf, GATE_COOKIES) + gate/oidc.ts + gate/access.ts",
   },
   arbitrary: Arbitrary.schema(HelperHistorySchema),
   histories: {
     fixedSeeds: [0, 1],
     runs: 40,
     constructed: [
-      con("all-valid-boundaries", ["front-ok", "seal-open-ok", "oidc-ok", "access-capped"], () => ({
-        keyLen: 32,
-        frontTamper: false,
+      con("all-valid-boundaries", ["seal-open-ok", "oidc-ok", "access-capped"], () => ({
         sealDeltaSec: 1,
         sealCorrupt: "none",
         contentType: "application/json",
@@ -326,9 +324,7 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
         oidcCase: "okMultiAud",
         accessCase: "personLongCap",
       })),
-      con("exact-expiry-and-oversized-seal", ["front-reject", "seal-open-reject", "oidc-reject", "access-agent"], () => ({
-        keyLen: 31,
-        frontTamper: false,
+      con("exact-expiry-and-oversized-seal", ["seal-open-reject", "oidc-reject", "access-agent"], () => ({
         sealDeltaSec: 0,
         sealCorrupt: "none",
         contentType: "text/plain",
@@ -337,8 +333,6 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
         accessCase: "agent",
       })),
       con("oversized-valid-seal", ["seal-open-reject"], () => ({
-        keyLen: 32,
-        frontTamper: false,
         sealDeltaSec: 60,
         sealCorrupt: "tooLong",
         contentType: "application/x-www-form-urlencoded; charset=utf-8",
@@ -348,7 +342,7 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
       })),
     ],
   },
-  states: ["front-ok", "front-reject", "seal-open-ok", "seal-open-reject", "oidc-ok", "oidc-reject", "access-capped", "access-agent"],
+  states: ["seal-open-ok", "seal-open-reject", "oidc-ok", "oidc-reject", "access-capped", "access-agent"],
   targets: [realHelperTarget, toyHelperTarget],
   model: (plan) => {
     const oidcValid =
@@ -358,7 +352,6 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
       plan.oidcCase === "unverifiedEmail" ||
       plan.oidcCase === "verifiedStringTrue";
     return {
-      front: plan.keyLen >= 32 && !plan.frontTamper,
       openOk: plan.sealCorrupt === "none" && plan.sealDeltaSec > 0,
       formOf: /^application\/(x-www-form-urlencoded|json)\b/i.test(plan.contentType) && !plan.bodyOversized ? 8192 : 0,
       oidc: oidcValid ? { sub: "u1", email: plan.oidcCase === "unverifiedEmail" ? "" : "u1@example.com" } : null,
@@ -369,7 +362,6 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
   check: (_plan, trace, expected) => {
     const get = (cp: string) => trace.find((o) => o.checkpoint === cp)?.value;
     return (
-      differs("gate.wire-invariants", "front", get("front"), expected.front, "front() key length or equality mismatch") ??
       differs("gate.wire-invariants", "openOk", get("openOk"), expected.openOk, "seal/open verification mismatch") ??
       differs("gate.wire-invariants", "form", get("form"), { a: "1 2", b: " ok", empty: "" }, "parseForm first-value-wins mismatch") ??
       differs("gate.wire-invariants", "formOf", get("formOf"), expected.formOf, "formOf/typed mismatch") ??
@@ -391,10 +383,10 @@ defineOracle<HelperHistory, HelperHistory, Record<string, unknown>>({
   differential: { against: ["real", "toy"] },
   calibrations: [
     {
-      name: "catches short front key accepted",
+      name: "catches expired seal accepted",
       law: "gate.wire-invariants",
       history: "exact-expiry-and-oversized-seal",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint === "front" ? { checkpoint: o.checkpoint, value: true } : o)),
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "openOk" ? { checkpoint: o.checkpoint, value: true } : o)),
     },
     {
       name: "catches unverified OIDC email or multi-aud missing azp",

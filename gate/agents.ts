@@ -2,12 +2,11 @@
 // with no proof (its metadata, registration, the token endpoint), and the check of an authorization request (`asked`),
 // which the core's `pass` and `after` use.
 
-import type { Answer, Caller, Config, Port, Proven, Req } from "./core.ts";
+import type { Answer, Caller, Config, Port, Req } from "./core.ts";
 import {
   B64,
   elsewhere,
   EXCHANGE,
-  forward,
   framed,
   HOUR,
   json,
@@ -23,7 +22,7 @@ import {
   withQuery,
 } from "./http.ts";
 
-/** External agents mode: off (blocked publicly; privateHost still serves configured redirects), bridge (local OAuth, hosted callbacks off), or oauth (full MCP OAuth). */
+/** External agents mode: off (blocked), bridge (local OAuth, hosted callbacks off), or oauth (full MCP OAuth). */
 export type AgentMode = "off" | "bridge" | "oauth";
 
 /** The header /oauth/token's and /oauth/register's body comes in. */
@@ -75,25 +74,8 @@ export function asked(q: Req, c: Config) {
 /** Whether a shell path belongs to an external-agent feature turned off by Config.agents. */
 export function agentBlocked(q: Req, c: Config): boolean {
   if (c.agents != "off") return false;
-  if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path)) return !(c.privateHost && q.path == "/oauth/authorize");
+  if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path)) return true;
   return /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path);
-}
-
-/** Handles all traffic addressed to `c.privateHost`: strictly agent OAuth metadata/register/token/refresh and /mcp; 404 elsewhere. */
-export async function privateGate(
-  q: Req,
-  c: Config,
-  p: Port,
-  whoOf: (q: Req, c: Config, p: Port, now: number) => Promise<Proven | "bad">,
-  unauth: (c: Config, invalid?: boolean, host?: string) => Answer
-): Promise<Answer> {
-  if (c.idp == "access") return respond(404, "Not found");
-  const ag = await agents(q, c, p);
-  if (ag) return ag;
-  if (q.path != "/mcp" && (q.method != "POST" || q.path != REFRESH)) return respond(404, "Not found");
-  const who = await whoOf(q, c, p, Math.floor(q.now / 1000));
-  if (who == "bad" || who.kind != "agent") return unauth(c, who == "bad", c.privateHost);
-  return forward(who);
 }
 
 /**
@@ -101,9 +83,7 @@ export async function privateGate(
  * token endpoint. Null: another address, or the server is off.
  */
 export async function agents(q: Req, c: Config, p: Port): Promise<Answer | null> {
-  if (c.idp == "access") return null;
-  const priv = !!(c.privateHost && q.host == c.privateHost);
-  if (!priv && !(c.agents != "off" && q.host == c.shell)) return null;
+  if (c.idp == "access" || c.agents == "off" || q.host != c.shell) return null;
   const now = Math.floor(q.now / 1000);
   if (q.path == TOKEN_PATH) return await token(q, c, p, now);
   if (q.path == REGISTER) return await register(q, c, p, now);
@@ -146,11 +126,9 @@ async function register(q: Req, c: Config, p: Port, now: number): Promise<Answer
       return json(400, {
         error: "invalid_redirect_uri",
         error_description:
-          c.agents == "off"
-            ? "Only configured redirect URIs are allowed."
-            : c.agents != "bridge"
-              ? "Only this computer's addresses (http://localhost) or allowed app callbacks."
-              : "Only this computer's addresses (http://localhost) or configured redirect URIs.",
+          c.agents != "bridge"
+            ? "Only this computer's addresses (http://localhost) or allowed app callbacks."
+            : "Only this computer's addresses (http://localhost) or configured redirect URIs.",
       });
   }
   if (m!.token_endpoint_auth_method != null && m!.token_endpoint_auth_method != "none")
@@ -192,9 +170,7 @@ export function clientLabel(clientId: string): string {
 
 /** The metadata an agent's app reads before it has a token: fixed JSON. */
 function metadata(q: Req, c: Config): Answer | null {
-  const priv = !!(c.privateHost && q.host == c.privateHost);
-  const origin = `${scheme(c)}${priv ? c.privateHost : c.shell}`;
-  const authOrigin = `${scheme(c)}${c.shell}`;
+  const origin = `${scheme(c)}${c.shell}`;
   const cache = { "cache-control": "public, max-age=3600" };
   const resource = q.path == RESOURCE || q.path == `${RESOURCE}/mcp`;
   if (!resource && q.path != SERVER) return null;
@@ -210,7 +186,7 @@ function metadata(q: Req, c: Config): Answer | null {
     200,
     {
       issuer: origin,
-      authorization_endpoint: `${authOrigin}/oauth/authorize`,
+      authorization_endpoint: `${origin}/oauth/authorize`,
       token_endpoint: `${origin}${TOKEN_PATH}`,
       registration_endpoint: `${origin}${REGISTER}`,
       response_types_supported: ["code"],
@@ -288,7 +264,7 @@ async function token(q: Req, c: Config, p: Port, now: number): Promise<Answer> {
 }
 
 /**
- * Signs agent credentials asked by Erga (`x-erga-gate`) in `after`: refresh pass (shell or privateHost),
+ * Signs agent credentials asked by Erga (`x-erga-gate`) in `after`: refresh pass,
  * OAuth authorize `code`/`deny` (POST consent or top-level GET for a deploy-trusted redirect), and pasted `token`.
  */
 export async function agentAfter(
@@ -299,67 +275,52 @@ export async function agentAfter(
   who: Caller,
   now: number
 ): Promise<{ status?: number; headers: Record<string, string>; cookies: string[] } | null> {
-  if (c.agents != "off" || c.privateHost) {
-    const verb = parts[0];
-    const g = parts[1];
-    const end = parts[2];
-    const onPriv = !!c.privateHost && q.host == c.privateHost;
-    if (q.host != c.shell && !onPriv) return null;
-    if (
-      (c.agents != "off" || onPriv) &&
-      c.idp != "access" &&
-      verb == "refresh" &&
-      who.kind == "agent" &&
-      q.method == "POST" &&
-      q.path == REFRESH
-    ) {
-      const v = await seal(p, c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60);
-      return { headers: Object.assign({ [TOKEN]: v }, NO_STORE), cookies: [] };
-    }
-    if (q.host != c.shell) return null;
-    const silent =
-      (c.agents != "off" || !!c.privateHost) &&
-      !!(c.trustedRedirects && c.trustedRedirects.length) &&
-      q.method == "GET" &&
-      q.path == "/oauth/authorize" &&
-      verb == "code" &&
-      !framed(q);
-    if (who.kind != "person" || who.i == null || (!silent && q.method != "POST") || c.idp == "access" || elsewhere(q, c)) return null;
-    const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
-    const days = now + maxH * HOUR;
-    if ((c.agents != "off" || c.privateHost) && q.path == "/oauth/authorize") {
-      const a = asked(q, c);
-      if (silent && !(a && c.trustedRedirects && c.trustedRedirects.includes(a.redirect))) return null;
-      if (a) {
-        const iss = `${scheme(c)}${c.privateHost || c.shell}`;
-        const back = (o: Record<string, string>) => ({
-          status: 302,
-          headers: Object.assign(
-            { location: withQuery(a.redirect, Object.assign(o, a.state ? { state: a.state } : {}, { iss })) },
-            NO_STORE
-          ),
-          cookies: [],
-        });
-        if (verb == "deny") return back({ error: "access_denied" });
-        if (verb == "code" && g && B64.test(g) && g.length <= 64) {
-          const code = await seal(
-            p,
-            c.key,
-            "c",
-            { p: who.p, sub: who.sub, g, k: a.client, r: a.redirect, ch: a.challenge, u: days },
-            now + 60
-          );
-          return back({ code });
-        }
+  if (c.agents == "off" || q.host != c.shell || c.idp == "access") return null;
+  const verb = parts[0];
+  const g = parts[1];
+  const end = parts[2];
+  if (verb == "refresh" && who.kind == "agent" && q.method == "POST" && q.path == REFRESH) {
+    const v = await seal(p, c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60);
+    return { headers: Object.assign({ [TOKEN]: v }, NO_STORE), cookies: [] };
+  }
+  const silent =
+    !!(c.trustedRedirects && c.trustedRedirects.length) &&
+    q.method == "GET" &&
+    q.path == "/oauth/authorize" &&
+    verb == "code" &&
+    !framed(q);
+  if (who.kind != "person" || who.i == null || (!silent && q.method != "POST") || elsewhere(q, c)) return null;
+  const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
+  const days = now + maxH * HOUR;
+  if (q.path == "/oauth/authorize") {
+    const a = asked(q, c);
+    if (silent && !(a && c.trustedRedirects && c.trustedRedirects.includes(a.redirect))) return null;
+    if (a) {
+      const iss = `${scheme(c)}${c.shell}`;
+      const back = (o: Record<string, string>) => ({
+        status: 302,
+        headers: Object.assign({ location: withQuery(a.redirect, Object.assign(o, a.state ? { state: a.state } : {}, { iss })) }, NO_STORE),
+        cookies: [],
+      });
+      if (verb == "deny") return back({ error: "access_denied" });
+      if (verb == "code" && g && B64.test(g) && g.length <= 64) {
+        const code = await seal(
+          p,
+          c.key,
+          "c",
+          { p: who.p, sub: who.sub, g, k: a.client, r: a.redirect, ch: a.challenge, u: days },
+          now + 60
+        );
+        return back({ code });
       }
     }
-    if (c.agents != "off" && !silent && verb == "token" && g && B64.test(g) && g.length <= 64 && Number(end) > now) {
-      const tok = await seal(p, c.key, "a", { p: who.p, sub: who.sub, g }, Math.min(Number(end), days));
-      return {
-        headers: Object.assign({ [TOKEN]: tok }, NO_STORE),
-        cookies: [],
-      };
-    }
+  }
+  if (!silent && verb == "token" && g && B64.test(g) && g.length <= 64 && Number(end) > now) {
+    const tok = await seal(p, c.key, "a", { p: who.p, sub: who.sub, g }, Math.min(Number(end), days));
+    return {
+      headers: Object.assign({ [TOKEN]: tok }, NO_STORE),
+      cookies: [],
+    };
   }
   return null;
 }

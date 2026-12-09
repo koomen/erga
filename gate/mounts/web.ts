@@ -10,7 +10,7 @@
 // It decides nothing: each decision is the core's, or (the two that need the network) access.ts's and oidc.ts's.
 //
 // Trap: the caller's header is written on every request that goes on, whatever came in under its name. Erga trusts it
-// only because nothing reaches Erga but through here (or `gate/alb.ts` on AWS SSO).
+// only because nothing reaches Erga but through here (or `gate/alb.ts` / `gate/private.ts` on AWS SSO).
 
 import {
   after,
@@ -23,12 +23,10 @@ import {
   EXCHANGE,
   FORM,
   formOf,
-  front,
   gate,
   GATE_COOKIES,
   GATE_HEADERS,
   type Identity,
-  PRIVATE,
   type Port,
   READ,
   REFRESH,
@@ -37,19 +35,6 @@ import {
   signedIn,
   typed,
 } from "../core.ts";
-
-/**
- * A request that arrived through the EC2 private agent listener (core.ts, `PRIVATE`: `x-erga-private` matched against
- * PRIVATE_AGENT_KEY). Strips every gate header before handing the request to the private `handle()` mount.
- * Trap: in Bun, `new Request(request, { headers })` ignores an empty `Headers` and keeps the input's original headers;
- * copy the request first and delete directly from `out.headers`.
- */
-export function fromPrivate(request: Request, key: string): Request | null {
-  if (!front(request.headers.get(PRIVATE), key)) return null;
-  const out = new Request(request);
-  for (const h of GATE_HEADERS) out.headers.delete(h);
-  return out;
-}
 
 /** What the sign-in's code exchange gave: who signed in, or a page that says why not. */
 export type Exchanged = { identity: Identity; next?: string; cookies?: string[] } | Response;

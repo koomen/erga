@@ -27,7 +27,6 @@ export type AgentsMode = "off" | "bridge" | "oauth";
 /** Gate config with optional trusted-redirect and private-listener fields. */
 export type PlannedGateConfig = Config & {
   trustedRedirects?: string[];
-  privateHost?: string;
 };
 
 export const PLAN_KEY = "plan-oracle-edge-secret-key-at-least-32-bytes-long";

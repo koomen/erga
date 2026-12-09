@@ -2,7 +2,6 @@
 // every deployment, in a browser that keeps cookies as a browser does (world.ts). A journey that comes to an address
 // again with the same cookies would go round for ever: `looped`.
 
-import { handle } from "../../../../gate/mounts/web.ts";
 import {
   agentTokens,
   appPage,
@@ -10,6 +9,7 @@ import {
   codeForm,
   DEPLOYED,
   frameDoc,
+  makeAlbPrivateHarness,
   outcomeOf,
   post,
   refreshForm,
@@ -158,11 +158,18 @@ const nextIsOwn: Journey = async (w) => {
 const PRIVATE_HOST = "mcp.erga.example.com";
 const PRIVATE_TRUSTED = "https://service.example.org/callback";
 
-/** agents=off with privateHost: public edge blocks external agents & loopback/hosted redirects while privateHost serves configured OAuth + /mcp. */
-const privateOffAgent: Journey = async (w) => {
-  const b = await signedIn(w);
-  const privFetch = (request: Request) => handle(request, w.mounted);
-  // 1. Public shell refuses /mcp, /tokens/new, /api/agent/bridge, and OAuth AS metadata/register/token.
+/** AWS ALB + PrivateLink (`fromAlb` + `fromPrivate`): public edge blocks external agents & loopback/hosted redirects while privateHost serves configured OAuth + /mcp. */
+async function privateOffAgent(): Promise<string> {
+  const shell = "erga.example.com";
+  const origin = `https://${shell}`;
+  const { albFetch, privFetch, jwt, albHeader } = await makeAlbPrivateHarness({
+    shell,
+    privateHost: PRIVATE_HOST,
+    redirects: [PRIVATE_TRUSTED],
+    trustedRedirects: [PRIVATE_TRUSTED],
+  });
+  const navHeaders = { [albHeader]: jwt, accept: "text/html", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" };
+  // 1. Public ALB refuses /mcp, /tokens/new, /api/agent/bridge, and OAuth AS metadata/register/token.
   for (const path of [
     "/mcp",
     "/tokens/new",
@@ -171,21 +178,21 @@ const privateOffAgent: Journey = async (w) => {
     "/oauth/register",
     "/oauth/token",
   ]) {
-    const r = await b.go(`${w.origin()}${path}`, { follow: false });
+    const r = await albFetch(new Request(`${origin}${path}`, { headers: navHeaders }));
     if (r.status != 404) return `public ${path} answered ${r.status}, expected 404`;
   }
-  // 2. Public shell /oauth/authorize rejects loopback and built-in hosted redirects with 400.
+  // 2. Public ALB /oauth/authorize rejects loopback and built-in hosted redirects with 400.
   for (const badRedirect of [
     APP,
     "http://127.0.0.1:7777/callback",
     "https://claude.ai/api/mcp/auth_callback",
     "https://chatgpt.com/connector_platform_oauth_redirect",
     "https://antigravity.google/oauth-callback",
-    `${w.origin()}/oauth/device/done`,
+    `${origin}/oauth/device/done`,
   ]) {
-    const r = await b.go(`${w.origin()}/oauth/authorize?${new URLSearchParams({ ...WHOLE, redirect_uri: badRedirect })}`, {
-      follow: false,
-    });
+    const r = await albFetch(
+      new Request(`${origin}/oauth/authorize?${new URLSearchParams({ ...WHOLE, redirect_uri: badRedirect })}`, { headers: navHeaders })
+    );
     if (r.status != 400) return `public authorize accepted ${badRedirect} (${r.status})`;
   }
   // 3. Private host registers configured redirect (201) and refuses loopback/hosted redirects (400).
@@ -209,12 +216,14 @@ const privateOffAgent: Journey = async (w) => {
   if (reg.status != 201) return `private register answered ${reg.status}`;
   const client = ((await reg.json()) as { client_id: string }).client_id;
   // 4. Browser top-level GET /oauth/authorize on shell silently redirects with code and iss=https://<privateHost>.
-  const auth = await b.go(
-    `${w.origin()}/oauth/authorize?${new URLSearchParams({ ...WHOLE, client_id: client, redirect_uri: PRIVATE_TRUSTED })}`,
-    { follow: false }
+  const auth = await albFetch(
+    new Request(`${origin}/oauth/authorize?${new URLSearchParams({ ...WHOLE, client_id: client, redirect_uri: PRIVATE_TRUSTED })}`, {
+      headers: navHeaders,
+    })
   );
-  if (auth.status != 302 || !auth.next?.startsWith(PRIVATE_TRUSTED)) return `silent authorize gave ${auth.status} (${auth.next ?? "none"})`;
-  const back = new URL(auth.next);
+  const next = auth.headers.get("location");
+  if (auth.status != 302 || !next?.startsWith(PRIVATE_TRUSTED)) return `silent authorize gave ${auth.status} (${next ?? "none"})`;
+  const back = new URL(next);
   if (back.searchParams.get("iss") != `https://${PRIVATE_HOST}`) return `silent authorize iss=${back.searchParams.get("iss")}`;
   const code = back.searchParams.get("code") ?? "";
   if (!code) return "silent authorize gave no code";
@@ -233,9 +242,7 @@ const privateOffAgent: Journey = async (w) => {
     new Request(`https://${PRIVATE_HOST}/mcp`, { method: "POST", headers: { authorization: `Bearer ${tok.access_token}` }, body: "{}" })
   );
   if (privMcp.status != 200 || privMcp.headers.get("x-erga-stub") != "agent") return `private /mcp answered ${privMcp.status}`;
-  const pubBearer = await w.fetch(
-    new Request(`${w.origin()}/api/tools/whoami`, { headers: { authorization: `Bearer ${tok.access_token}` } })
-  );
+  const pubBearer = await albFetch(new Request(`${origin}/api/tools/whoami`, { headers: { authorization: `Bearer ${tok.access_token}` } }));
   if (pubBearer.status != 401) return `public shell accepted private Bearer token (${pubBearer.status})`;
   const nonAgent = await privFetch(
     new Request(`https://${PRIVATE_HOST}/documents`, { headers: { authorization: `Bearer ${tok.access_token}` } })
@@ -250,7 +257,7 @@ const privateOffAgent: Journey = async (w) => {
     })
   );
   return refRes.status == 200 ? "" : `private refresh answered ${refRes.status}`;
-};
+}
 
 const oidc = (m: Setup) => m.idp == "oidc";
 const members = (m: Setup) => !m.open;
@@ -330,13 +337,9 @@ export const JOURNEYS: Check[] = [
     id: "private-off-agent",
     kind: "journey",
     title:
-      "With agents=off and privateHost, public edge blocks external agents & loopback/hosted redirects while privateHost serves configured OAuth + /mcp",
+      "With AWS ALB and PrivateLink, public edge blocks external agents & loopback/hosted redirects while privateHost serves configured OAuth + /mcp",
     why: "R11, R16",
-    run: () =>
-      each(privateOffAgent, (m) => oidc(m) && members(m) && m.site == "cross", {
-        agents: "off",
-        config: { privateHost: PRIVATE_HOST, redirects: [PRIVATE_TRUSTED], trustedRedirects: [PRIVATE_TRUSTED] },
-      }),
+    run: async () => outcomeOf([["aws-alb-private", await privateOffAgent()]], "ended where it should"),
   },
   {
     id: "sign-out",

@@ -8,12 +8,6 @@ export const same = (a: string, b: string) => {
   return d == 0;
 };
 
-/**
- * Whether a request came through a trusted proxy in front (the EC2 PrivateLink listener, `PRIVATE`): it carries the
- * key that only that proxy and Erga hold. A key too short to be a secret is no key: then nothing passes.
- */
-export const front = (sent: string | null | undefined, key: string) => key.length >= 32 && same(sent || "", key);
-
 /** The value `<kind>.<claims>.<HMAC>`: `claims` with its end `e` (seconds). */
 export async function seal(p: Port, key: string, kind: string, claims: object, e: number): Promise<string> {
   const body = `${kind}.${p.enc(JSON.stringify(Object.assign({}, claims, { e })))}`;

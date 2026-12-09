@@ -152,7 +152,13 @@ describe("gate model: AWS ALB front door", () => {
       })
     );
     expect(out.status).toBe(200);
-    expect(out.headers.getSetCookie().filter((c) => c.startsWith(`${ALB_COOKIE_PREFIX}-`) && c.includes("Max-Age=0"))).toHaveLength(4);
+    const outCleared = out.headers.getSetCookie().filter((c) => c.startsWith(`${ALB_COOKIE_PREFIX}-`));
+    expect(outCleared).toHaveLength(4);
+    for (const c of outCleared) {
+      expect(c).toContain("Max-Age=-1");
+      expect(c).not.toContain("Max-Age=0");
+      expect(c).toContain("Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+    }
   });
 
   test("ALB mode with PrivateLink (:8082) shares EC2 edgeKey with zero GATE_EDGE_KEY and strips ALB headers on :8082", async () => {
@@ -297,9 +303,14 @@ describe("gate model: AWS ALB front door", () => {
     });
     const outRes = await gated(h.platform, new Request(overHttps(rawLogout.url)!, rawLogout), h.callApp);
     expect(outRes.status).toBe(200);
-    const cleared = outRes.headers.getSetCookie().filter((c) => c.startsWith(`${ALB_COOKIE_PREFIX}-`) && c.includes("Max-Age=0"));
+    const cleared = outRes.headers.getSetCookie().filter((c) => c.startsWith(`${ALB_COOKIE_PREFIX}-`));
     expect(cleared).toHaveLength(4);
-    for (const c of cleared) expect(c).toContain("Secure; SameSite=None");
+    for (const c of cleared) {
+      expect(c).toContain("Max-Age=-1");
+      expect(c).not.toContain("Max-Age=0");
+      expect(c).toContain("Expires=Thu, 01 Jan 1970 00:00:00 GMT");
+      expect(c).toContain("Secure; SameSite=None");
+    }
     const outHtml = await outRes.text();
     expect(outHtml).toContain(`${ISSUER}/logout`);
     expect(outHtml).toContain("logout_uri=");

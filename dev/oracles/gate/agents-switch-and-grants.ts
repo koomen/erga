@@ -5,6 +5,7 @@
 //   3. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
 
 import { Arbitrary, Schema } from "effect";
+import { ALB_HEADER, type Alb, fromAlb } from "../../../gate/alb.ts";
 import { after, gate, open, seal, SERVER, TOKEN } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import { World } from "../../machines/gate/model/world.ts";
@@ -88,14 +89,39 @@ function specOffPrivateResults(): OffPrivateResults {
   };
 }
 
+const ALB_SIGNER = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
+const ALB_ISSUER = "https://idp.example.com";
+const ALB_CLIENT = "alb-client";
+const ALB_KID = "kid-plan-1";
+
+let cachedAlb: Promise<{ alb: Alb; ask: typeof fetch; jwt: string }> | null = null;
+function albFixture(): Promise<{ alb: Alb; ask: typeof fetch; jwt: string }> {
+  return (cachedAlb ??= (async () => {
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
+    const pem = `-----BEGIN PUBLIC KEY-----\n${Buffer.from(spki).toString("base64")}\n-----END PUBLIC KEY-----\n`;
+    const ask = (async () => new Response(pem, { status: 200 })) as unknown as typeof fetch;
+    const alb: Alb = { signer: ALB_SIGNER, issuer: ALB_ISSUER, client: ALB_CLIENT };
+    const head = Buffer.from(
+      JSON.stringify({ alg: "ES256", kid: ALB_KID, signer: ALB_SIGNER, iss: ALB_ISSUER, client: ALB_CLIENT, exp: PLAN_NOW_S + 86400 })
+    ).toString("base64url");
+    const body = Buffer.from(JSON.stringify({ sub: "sub-ada", email: "ada@example.com", email_verified: true, name: "Ada" })).toString(
+      "base64url"
+    );
+    const sig = new Uint8Array(
+      await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(`${head}.${body}`))
+    );
+    return { alb, ask, jwt: `${head}.${body}.${Buffer.from(sig).toString("base64url")}` };
+  })());
+}
+
 const SWITCH_WORLDS = new Map<string, World>();
-async function getSwitchWorld(mode: AgentsMode, extra: Partial<PlannedGateConfig> = {}): Promise<World> {
-  const key = `${mode}:${extra.privateHost ?? ""}`;
-  let w = SWITCH_WORLDS.get(key);
+async function getSwitchWorld(mode: AgentsMode): Promise<World> {
+  let w = SWITCH_WORLDS.get(mode);
   if (!w) {
-    const plannedCfg = { health: undefined, agents: mode, ...extra } as Partial<PlannedGateConfig>;
+    const plannedCfg = { health: undefined, agents: mode } as Partial<PlannedGateConfig>;
     w = new World({ open: false, idp: "oidc", site: "cross" }, { agents: mode, config: plannedCfg });
-    SWITCH_WORLDS.set(key, w);
+    SWITCH_WORLDS.set(mode, w);
   }
   w.forget();
   return w;
@@ -103,10 +129,9 @@ async function getSwitchWorld(mode: AgentsMode, extra: Partial<PlannedGateConfig
 
 async function probeMode(
   mode: AgentsMode,
-  plan: SwitchScenario,
-  extra: Partial<PlannedGateConfig> = {}
+  plan: SwitchScenario
 ): Promise<ModeResults & { "oauth-authorize-configured": boolean; "oauth-register-hosted": boolean; "oauth-authorize-hosted": boolean }> {
-  const w = await getSwitchWorld(mode, extra);
+  const w = await getSwitchWorld(mode);
   const origin = w.origin();
   const nowS = Math.floor(Date.now() / 1000);
   const shellCookie = await seal(
@@ -174,7 +199,6 @@ async function probeMode(
     );
   };
   const authRes = await postAuth(redirectUri);
-  const authConfiguredRes = extra.privateHost ? await postAuth(SWITCH_CONFIGURED_URI) : null;
   const authHostedRes = await postAuth(hostedUri);
   const code = authRes.status === 302 ? (new URL(authRes.headers.get("location") ?? redirectUri).searchParams.get("code") ?? "") : "";
   const tokenRes = await w.fetch(
@@ -201,8 +225,110 @@ async function probeMode(
     "oauth-register": regRes.status === 201,
     "oauth-token": tokenRes.status === 200,
     "oauth-authorize": authRes.status === 302,
-    "oauth-authorize-configured": authConfiguredRes?.status === 302,
+    "oauth-authorize-configured": false,
     "oauth-register-hosted": regHostedRes.status === 201,
+    "oauth-authorize-hosted": authHostedRes.status === 302,
+  };
+}
+
+async function probeOffPrivateAlb(plan: SwitchScenario): Promise<OffPrivateResults> {
+  const { alb, ask, jwt } = await albFixture();
+  const origin = `https://${APP_HOST}`;
+  const bearerTok = await seal(webPort, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g7" }, PLAN_NOW_S + 3600);
+  const redirectUri = `http://127.0.0.1:${plan.portNum}/cb`;
+  const hostedUri = "https://claude.ai/api/mcp/auth_callback";
+  const verifier = `switch-verifier-${plan.portNum}-${"x".repeat(40)}`.slice(0, 56);
+  const challenge = await webPort.sha256(verifier);
+  const send = (req: Request) =>
+    fromAlb(
+      req,
+      {
+        alb,
+        shell: APP_HOST,
+        ask,
+        now: PLAN_NOW_MS,
+        privateHost: SWITCH_PRIVATE_HOST,
+        redirects: [SWITCH_CONFIGURED_URI],
+        trustedRedirects: [SWITCH_CONFIGURED_URI],
+        edgeKey: () => PLAN_KEY,
+      },
+      async (r) => {
+        const p = new URL(r.url).pathname;
+        if (p === "/oauth/authorize" && r.method === "POST")
+          return new Response("ok", { status: 200, headers: { "x-erga-gate": "code g7" } });
+        if (p === "/settings/tokens" && r.method === "POST")
+          return new Response("ok", { status: 200, headers: { "x-erga-gate": `token g7 ${PLAN_NOW_S + 3600}` } });
+        return new Response("ok", { status: 200 });
+      }
+    );
+
+  const [mcpRes, apiRes, mcpCookieRes, tokNewPathRes, tokNewSealRes, metaRes, regRes, tokRes] = await Promise.all([
+    send(new Request(`${origin}/mcp`, { method: "POST", headers: { authorization: `Bearer ${bearerTok}` }, body: "{}" })),
+    send(new Request(`${origin}/api/tools`, { method: "GET", headers: { authorization: `Bearer ${bearerTok}` } })),
+    send(
+      new Request(`${origin}/mcp`, { method: "POST", headers: { [ALB_HEADER]: jwt, origin, "sec-fetch-site": "same-origin" }, body: "{}" })
+    ),
+    send(
+      new Request(`${origin}/tokens/new`, {
+        method: "POST",
+        headers: { [ALB_HEADER]: jwt, origin, "sec-fetch-site": "same-origin" },
+        body: "{}",
+      })
+    ),
+    send(
+      new Request(`${origin}/settings/tokens`, {
+        method: "POST",
+        headers: { [ALB_HEADER]: jwt, origin, "sec-fetch-site": "same-origin" },
+        body: "ok",
+      })
+    ),
+    send(new Request(`${origin}${SERVER}`, { headers: { [ALB_HEADER]: jwt } })),
+    send(
+      new Request(`${origin}/oauth/register`, {
+        method: "POST",
+        headers: { [ALB_HEADER]: jwt, origin, "sec-fetch-site": "same-origin", "content-type": "application/json" },
+        body: JSON.stringify({ client_name: `Client-${plan.clientSuffix}`, redirect_uris: [redirectUri] }),
+      })
+    ),
+    send(
+      new Request(`${origin}/oauth/token`, {
+        method: "POST",
+        headers: { [ALB_HEADER]: jwt, origin, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" },
+        body: "grant_type=authorization_code",
+      })
+    ),
+  ]);
+  const postAuth = (uri: string) => {
+    const u = new URL(`${origin}/oauth/authorize`);
+    u.searchParams.set("response_type", "code");
+    u.searchParams.set("client_id", `Client-${plan.clientSuffix}.abc123`);
+    u.searchParams.set("redirect_uri", uri);
+    u.searchParams.set("code_challenge", challenge);
+    u.searchParams.set("code_challenge_method", "S256");
+    return send(
+      new Request(u, {
+        method: "POST",
+        headers: { [ALB_HEADER]: jwt, origin, "sec-fetch-site": "same-origin" },
+        body: "answer=approve",
+      })
+    );
+  };
+  const [authRes, authConfiguredRes, authHostedRes] = await Promise.all([
+    postAuth(redirectUri),
+    postAuth(SWITCH_CONFIGURED_URI),
+    postAuth(hostedUri),
+  ]);
+  return {
+    "bearer-mcp": mcpRes.status === 200,
+    "bearer-api": apiRes.status === 200,
+    "mcp-cookie": mcpCookieRes.status === 200,
+    "tokens-new-path": tokNewPathRes.status === 200,
+    "tokens-new-seal": tokNewSealRes.status === 200 && Boolean(tokNewSealRes.headers.get(TOKEN)),
+    "oauth-metadata": metaRes.status === 200,
+    "oauth-register": regRes.status === 201,
+    "oauth-token": tokRes.status === 200,
+    "oauth-authorize": authRes.status === 302,
+    "oauth-authorize-configured": authConfiguredRes.status === 302,
     "oauth-authorize-hosted": authHostedRes.status === 302,
   };
 }
@@ -217,14 +343,6 @@ const stripExtra = ({
   "oauth-register-hosted": boolean;
   "oauth-authorize-hosted": boolean;
 }): ModeResults => rest;
-const pickOffPrivate = ({
-  "oauth-register-hosted": _r,
-  ...rest
-}: ModeResults & {
-  "oauth-authorize-configured": boolean;
-  "oauth-register-hosted": boolean;
-  "oauth-authorize-hosted": boolean;
-}): OffPrivateResults => rest;
 const pickHostedSplit = ({
   "oauth-authorize-configured": _a,
   ...rest
@@ -327,20 +445,15 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
       name: "real",
       kind: "real",
       async drive(plan, observe) {
-        const privCfg: Partial<PlannedGateConfig> = {
-          privateHost: SWITCH_PRIVATE_HOST,
-          redirects: [SWITCH_CONFIGURED_URI],
-          trustedRedirects: [SWITCH_CONFIGURED_URI],
-        };
         const [wOff, wOffPriv, wBridge, wOauth] = await Promise.all([
           probeMode("off", plan),
-          probeMode("off", plan, privCfg),
+          probeOffPrivateAlb(plan),
           probeMode("bridge", plan),
           probeMode("oauth", plan),
         ]);
         observe("obs", {
           off: stripExtra(wOff),
-          offPrivate: pickOffPrivate(wOffPriv),
+          offPrivate: wOffPriv,
           bridge: pickHostedSplit(wBridge),
           oauth: pickHostedSplit(wOauth),
         } satisfies ThreeWaySwitchObs);
@@ -762,7 +875,6 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
         const port = planPort();
         const cfg: PlannedGateConfig = planGateConfig({
           agents,
-          ...(isOffPriv ? { privateHost: `mcp.${APP_HOST}` } : {}),
           redirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
           trustedRedirects: [TRUSTED_URI, DISALLOWED_URI, LOOPBACK_URI, HOSTED_URI],
         });
@@ -775,6 +887,22 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           PLAN_NOW_S + 3600
         );
         const agentTok = await seal(port, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g-caller" }, PLAN_NOW_S + 3600);
+        const albEnv = isOffPriv ? await albFixture() : null;
+        const albSend = (req: Request, up: (r: Request) => Promise<Response>) =>
+          fromAlb(
+            req,
+            {
+              alb: albEnv!.alb,
+              shell: APP_HOST,
+              ask: albEnv!.ask,
+              now: PLAN_NOW_MS,
+              privateHost: `mcp.${APP_HOST}`,
+              redirects: [TRUSTED_URI, UNTRUSTED_ALLOWED_URI],
+              trustedRedirects: [TRUSTED_URI, DISALLOWED_URI, LOOPBACK_URI, HOSTED_URI],
+              edgeKey: () => PLAN_KEY,
+            },
+            up
+          );
 
         const h = makeHttpsApp({
           signInMode: "gate",
@@ -809,38 +937,73 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
         };
 
         // 1. Trusted redirect -> silent authorize (app emits `x-erga-gate: code <id>` + strictly documents grant,
-        //    and gate `after()` signs the silent 302 redirect in oauth, bridge, and off+privateHost — never off without privateHost)
+        //    and gate signs the silent 302 redirect in oauth, bridge, and off+privateHost — never off without privateHost)
         const trustedUrl = buildAuthUrl(TRUSTED_URI, "st-trusted");
-        const trustedAppRes = await h.callApp(new Request(trustedUrl, { method: "GET", headers: adaAuth }));
-        const trustedAsk = trustedAppRes.headers.get("x-erga-gate") ?? "";
+        let trustedAsk = "";
+        let trustedLoc: URL | null = null;
+        if (isOffPriv) {
+          const trustedRes = await albSend(
+            new Request(trustedUrl, {
+              method: "GET",
+              headers: { [ALB_HEADER]: albEnv!.jwt, "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" },
+            }),
+            async (r) => {
+              const res = await h.callApp(r);
+              trustedAsk = res.headers.get("x-erga-gate") ?? "";
+              return res;
+            }
+          );
+          trustedLoc = trustedRes.status === 302 ? new URL(trustedRes.headers.get("location")!) : null;
+        } else {
+          const trustedAppRes = await h.callApp(new Request(trustedUrl, { method: "GET", headers: adaAuth }));
+          trustedAsk = trustedAppRes.headers.get("x-erga-gate") ?? "";
+          const trustedGateReq = planReq({
+            method: "GET",
+            path: "/oauth/authorize",
+            query: {
+              response_type: "code",
+              client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
+              redirect_uri: TRUSTED_URI,
+              code_challenge: challenge,
+              code_challenge_method: "S256",
+              scope: plan.requestedScope,
+              state: "st-trusted",
+            },
+          });
+          const personCaller = {
+            kind: "person" as const,
+            p: ada.provider,
+            sub: ada.sub,
+            email: "ada@example.com",
+            name: "Ada",
+            i: PLAN_NOW_MS,
+            e: PLAN_NOW_S + 3600,
+          };
+          const trustedAfter = await after(trustedGateReq, cfg, port, trustedAsk, personCaller);
+          trustedLoc = trustedAfter?.status === 302 ? new URL(trustedAfter.headers.location) : null;
+        }
         const trustedGrants = (await h.grants.list("ada", 20)).grants;
-        const trustedGateReq = planReq({
-          method: "GET",
-          path: "/oauth/authorize",
-          query: {
-            response_type: "code",
-            client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
-            redirect_uri: TRUSTED_URI,
-            code_challenge: challenge,
-            code_challenge_method: "S256",
-            scope: plan.requestedScope,
-            state: "st-trusted",
-          },
-        });
-        const personCaller = {
-          kind: "person" as const,
-          p: ada.provider,
-          sub: ada.sub,
-          email: "ada@example.com",
-          name: "Ada",
-          i: PLAN_NOW_MS,
-          e: PLAN_NOW_S + 3600,
-        };
-        const trustedAfter = await after(trustedGateReq, cfg, port, trustedAsk, personCaller);
-        const trustedLoc = trustedAfter?.status === 302 ? new URL(trustedAfter.headers.location) : null;
         const expectedIss = isOffPriv ? `https://mcp.${APP_HOST}` : `https://${APP_HOST}`;
         const offNoPrivCfg = planGateConfig({ agents: "off", redirects: [TRUSTED_URI], trustedRedirects: [TRUSTED_URI] });
-        const trustedAfterOffNoPriv = await after(trustedGateReq, offNoPrivCfg, port, trustedAsk, personCaller);
+        const trustedAfterOffNoPriv = await after(
+          planReq({
+            method: "GET",
+            path: "/oauth/authorize",
+            query: {
+              response_type: "code",
+              client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
+              redirect_uri: TRUSTED_URI,
+              code_challenge: challenge,
+              code_challenge_method: "S256",
+              scope: plan.requestedScope,
+              state: "st-trusted",
+            },
+          }),
+          offNoPrivCfg,
+          port,
+          trustedAsk,
+          { kind: "person", p: ada.provider, sub: ada.sub, email: "ada@example.com", name: "Ada", i: PLAN_NOW_MS, e: PLAN_NOW_S + 3600 }
+        );
         const trustedSilentGrantsDocumentsOnly =
           trustedAsk.startsWith("code ") &&
           trustedGrants.length === 1 &&
@@ -864,8 +1027,19 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           afterUntrustedCount === trustedGrants.length;
 
         // 3. Disallowed redirect (even if listed in trustedRedirects) -> 400 at gate
-        const gateCheck = (uri: string, state: string) =>
-          gate(
+        const gateStatus = async (uri: string, state: string): Promise<"forward" | number> => {
+          if (isOffPriv) {
+            let reached = false;
+            const res = await albSend(
+              new Request(buildAuthUrl(uri, state), { method: "GET", headers: { [ALB_HEADER]: albEnv!.jwt } }),
+              async () => {
+                reached = true;
+                return new Response("ok", { status: 200 });
+              }
+            );
+            return reached ? "forward" : res.status;
+          }
+          const ans = await gate(
             planReq({
               method: "GET",
               path: "/oauth/authorize",
@@ -882,69 +1056,76 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
             cfg,
             port
           );
-        const disallowedGate = await gateCheck(DISALLOWED_URI, "st-bad");
-        const disallowedRefused400EvenIfMarkedTrusted = disallowedGate.do === "respond" && disallowedGate.status === 400;
+          return ans.do === "forward" ? "forward" : ans.do === "respond" ? ans.status : -1;
+        };
+        const disallowedRefused400EvenIfMarkedTrusted = (await gateStatus(DISALLOWED_URI, "st-bad")) === 400;
 
         // 3a. Loopback & built-in hosted redirects: refused 400 when agents=off, loopback-only when agents=bridge, both allowed when agents=oauth
-        const loopbackGate = await gateCheck(LOOPBACK_URI, "st-loop");
-        const hostedGate = await gateCheck(HOSTED_URI, "st-hosted");
+        const loopbackGate = await gateStatus(LOOPBACK_URI, "st-loop");
+        const hostedGate = await gateStatus(HOSTED_URI, "st-hosted");
         const loopbackApp = await h.callApp(new Request(buildAuthUrl(LOOPBACK_URI, "st-loop-app"), { method: "GET", headers: adaAuth }));
         const hostedApp = await h.callApp(new Request(buildAuthUrl(HOSTED_URI, "st-hosted-app"), { method: "GET", headers: adaAuth }));
         const loopbackAndHostedMatchAgentsPolicy = isOffPriv
-          ? loopbackGate.do === "respond" &&
-            loopbackGate.status === 400 &&
-            hostedGate.do === "respond" &&
-            hostedGate.status === 400 &&
-            loopbackApp.status === 400 &&
-            hostedApp.status === 400
+          ? loopbackGate === 400 && hostedGate === 400 && loopbackApp.status === 400 && hostedApp.status === 400
           : agents === "bridge"
-            ? loopbackGate.do === "forward" && hostedGate.do === "respond" && hostedGate.status === 400 && hostedApp.status === 400
-            : loopbackGate.do === "forward" && hostedGate.do === "forward";
+            ? loopbackGate === "forward" && hostedGate === 400 && hostedApp.status === 400
+            : loopbackGate === "forward" && hostedGate === "forward";
 
         // 3b. Fragment on trusted redirect URI -> refused 400 at gate
-        const fragmentGate = await gateCheck(`${TRUSTED_URI}#frag`, "st-frag");
-        const fragmentRedirectRefused400 = fragmentGate.do === "respond" && fragmentGate.status === 400;
+        const fragmentRedirectRefused400 = (await gateStatus(`${TRUSTED_URI}#frag`, "st-frag")) === 400;
 
-        // 3c. Unauthenticated caller on trusted redirect URI -> redirects to sign-in, never grants
-        const unauthGate = await gate(
-          planReq({
-            method: "GET",
-            path: "/oauth/authorize",
-            headers: { "sec-fetch-dest": "document" },
-            query: {
-              response_type: "code",
-              client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
-              redirect_uri: TRUSTED_URI,
-              code_challenge: challenge,
-              code_challenge_method: "S256",
-              state: "st-anon",
-            },
-          }),
-          cfg,
-          port
-        );
-        const unauthRedirectsToSignInWithoutGrant = unauthGate.do === "respond" && unauthGate.status === 302;
-
-        // 4. Rule 1: Agent caller on trusted redirect -> refused (403 when oauth, 401 when off) at gate
-        const agentGate = await gate(
-          planReq({
-            method: "GET",
-            path: "/oauth/authorize",
-            headers: { authorization: `Bearer ${agentTok}` },
-            query: {
-              response_type: "code",
-              client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
-              redirect_uri: TRUSTED_URI,
-              code_challenge: challenge,
-              code_challenge_method: "S256",
-              state: "st-agent",
-            },
-          }),
-          cfg,
-          port
-        );
-        const agentRefusedOnTrustedRedirect =
-          agentGate.do === "respond" && (isOffPriv ? agentGate.status === 401 : agentGate.status === 403);
+        // 3c. Unauthenticated caller on trusted redirect URI -> redirects to sign-in (or 401 at ALB EC2 boundary), never grants
+        let unauthRedirectsToSignInWithoutGrant = false;
+        let agentRefusedOnTrustedRedirect = false;
+        if (isOffPriv) {
+          const unauthRes = await albSend(
+            new Request(buildAuthUrl(TRUSTED_URI, "st-anon"), { method: "GET", headers: { "sec-fetch-dest": "document" } }),
+            async () => new Response("nope", { status: 500 })
+          );
+          const agentRes = await albSend(
+            new Request(buildAuthUrl(TRUSTED_URI, "st-agent"), { method: "GET", headers: { authorization: `Bearer ${agentTok}` } }),
+            async () => new Response("nope", { status: 500 })
+          );
+          unauthRedirectsToSignInWithoutGrant = unauthRes.status === 401;
+          agentRefusedOnTrustedRedirect = agentRes.status === 401;
+        } else {
+          const unauthGate = await gate(
+            planReq({
+              method: "GET",
+              path: "/oauth/authorize",
+              headers: { "sec-fetch-dest": "document" },
+              query: {
+                response_type: "code",
+                client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
+                redirect_uri: TRUSTED_URI,
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+                state: "st-anon",
+              },
+            }),
+            cfg,
+            port
+          );
+          const agentGate = await gate(
+            planReq({
+              method: "GET",
+              path: "/oauth/authorize",
+              headers: { authorization: `Bearer ${agentTok}` },
+              query: {
+                response_type: "code",
+                client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
+                redirect_uri: TRUSTED_URI,
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+                state: "st-agent",
+              },
+            }),
+            cfg,
+            port
+          );
+          unauthRedirectsToSignInWithoutGrant = unauthGate.do === "respond" && unauthGate.status === 302;
+          agentRefusedOnTrustedRedirect = agentGate.do === "respond" && agentGate.status === 403;
+        }
 
         observe("obs", {
           trustedSilentGrantsDocumentsOnly,

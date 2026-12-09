@@ -1,8 +1,8 @@
 // Erga Oracle suite for Gate Web Mount (`gate/mounts/web.ts`).
 
 import { Arbitrary, Schema } from "effect";
-import { ASK, CALLER, CALLBACK, type Config, GATE_COOKIES, GATE_HEADERS, PRIVATE, seal, signInCookies, TOKEN } from "../../../gate/core.ts";
-import { fromPrivate, handle, parseCookies, readCaller, reqOf, writeCaller } from "../../../gate/mounts/web.ts";
+import { ASK, CALLER, CALLBACK, type Config, GATE_COOKIES, GATE_HEADERS, seal, signInCookies, TOKEN } from "../../../gate/core.ts";
+import { handle, parseCookies, readCaller, reqOf, writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { ALICE, buildConfig } from "./drivers-auth.ts";
@@ -16,7 +16,7 @@ const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ n
 
 const MountScenarioSchema = Schema.Struct({
   scenario: Schema.Literals([
-    "fromPrivateAndHelpers",
+    "mountHelpers",
     "webIsolationAndCaller",
     "webAskOutWithArgNoConflict",
     "webAskCodeAndToken",
@@ -34,7 +34,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
   law: {
     id: "gate.mounts-isolation",
     statement:
-      "Web mount validates x-erga-private in constant time, strips all gate cookies/headers/Bearer/Access tokens before upstream, never emits live member cookies alongside sign-out ('out' or 'out <arg>'), clears __Host-signin on callback failure, enforces body size/type limits, and flags duplicate encoded query keys.",
+      "Web mount parses cookies safely, strips all gate cookies/headers/Bearer/Access tokens before upstream, never emits live member cookies alongside sign-out ('out' or 'out <arg>'), clears __Host-signin on callback failure, enforces body size/type limits, and flags duplicate encoded query keys.",
     authority: "gate/mounts/web.ts, server/identity/admit.ts:71",
   },
   arbitrary: Arbitrary.schema(MountScenarioSchema),
@@ -42,7 +42,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
     fixedSeeds: [0, 1],
     runs: 27,
     constructed: [
-      con("from-private", ["fromPrivateAndHelpers"], () => ({ scenario: "fromPrivateAndHelpers", variant: 0 })),
+      con("mount-helpers", ["mountHelpers"], () => ({ scenario: "mountHelpers", variant: 0 })),
       con("web-isolation", ["webIsolationAndCaller"], () => ({ scenario: "webIsolationAndCaller", variant: 0 })),
       con("web-ask-out-arg", ["webAskOutWithArgNoConflict"], () => ({ scenario: "webAskOutWithArgNoConflict", variant: 1 })),
       con("web-ask-code-token", ["webAskCodeAndToken"], () => ({ scenario: "webAskCodeAndToken", variant: 0 })),
@@ -52,7 +52,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
     ],
   },
   states: [
-    "fromPrivateAndHelpers",
+    "mountHelpers",
     "webIsolationAndCaller",
     "webAskOutWithArgNoConflict",
     "webAskCodeAndToken",
@@ -73,12 +73,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
         const shellVal = parseSetCookie(shellRaw!).value;
 
         switch (plan.scenario) {
-          case "fromPrivateAndHelpers": {
-            const key = "p".repeat(32);
-            const rGood = new Request("https://mcp.erga.example.com/mcp", { headers: { [PRIVATE]: key, "x-keep": "1" } });
-            const outGood = fromPrivate(rGood, key);
-            const rBad = new Request("https://mcp.erga.example.com/mcp", { headers: { [PRIVATE]: "wrong" } });
-            const rShort = new Request("https://mcp.erga.example.com/mcp", { headers: { [PRIVATE]: "short" } });
+          case "mountHelpers": {
             const pc = parseCookies("a=1; a=2; badpart; =noname; constructor=ok; __proto__=safe; b = 3 ");
             const wc = writeCaller(
               { kind: "person", p: "sso", sub: "u1", email: "a@example.com", name: "Ada", i: nowMs, e: nowS + 3600 },
@@ -90,12 +85,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             const ownVal = (k: string) => (Object.getOwnPropertyDescriptor(pc, k)?.value as string[] | undefined)?.[0];
             observe(
               "ok",
-              outGood !== null &&
-                outGood.headers.get(PRIVATE) === null &&
-                outGood.headers.get("x-keep") === "1" &&
-                fromPrivate(rBad, key) === null &&
-                fromPrivate(rShort, "short") === null &&
-                pc.a?.join(",") === "1,2" &&
+              pc.a?.join(",") === "1,2" &&
                 !("" in pc) &&
                 !("badpart" in pc) &&
                 ownVal("constructor") === "ok" &&

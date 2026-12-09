@@ -11,7 +11,7 @@ import { type AgentMode, type Config } from "../../../../gate/core.ts";
 import { toWeb } from "../../../../server/http.ts";
 import { serveClear, serveParentFetchLoader, serveParentFetchWorker } from "../../../../server/pages/index.ts";
 import { PAGES_VARY } from "../../../../shared/offline.ts";
-import { type Check, codeForm, type Outcome, outcomeOf, signedIn, worldOf } from "./checks.ts";
+import { type Check, codeForm, makeAlbPrivateHarness, type Outcome, outcomeOf, signedIn, worldOf } from "./checks.ts";
 import { JOURNEYS } from "./journeys.ts";
 import { APP, CHALLENGE, hopOf, WHOLE } from "./situations.ts";
 import type { Setup } from "./vocabulary.ts";
@@ -125,23 +125,19 @@ async function queryParity(): Promise<Outcome> {
   return outcomeOf(cases, "query-string rules held in every case");
 }
 
-/** F8(d): privateHost + trustedRedirects across off/bridge/oauth, plus end-to-end PrivateLink code exchange. */
+/** F8(d): deploy-trusted redirects across bridge/oauth (Worker gate) and AWS ALB + PrivateLink end-to-end code exchange. */
 async function privateTrustedParity(): Promise<Outcome> {
   const m: Setup = { open: false, idp: "oidc", site: "cross" };
   const cases: [string, string][] = [];
-  const privCfg: Partial<Config> = {
-    health: undefined,
-    privateHost: PRIV_HOST,
-    redirects: [TRUSTED_CB],
-    trustedRedirects: [TRUSTED_CB],
-  };
+  const trustedQ = new URLSearchParams({ ...WHOLE, redirect_uri: TRUSTED_CB }).toString();
+  const evilQ = new URLSearchParams({ ...WHOLE, redirect_uri: "https://evil.example.org/cb" }).toString();
 
-  for (const agents of ["off", "bridge", "oauth"] as AgentMode[]) {
-    const w = await worldOf(m, { agents, config: privCfg });
+  // 1. Worker gate (`bridge` and `oauth`): deploy-trusted silent GET, framed GET, POST approve/deny, code exchange -> /mcp.
+  const cfg: Partial<Config> = { health: undefined, redirects: [TRUSTED_CB], trustedRedirects: [TRUSTED_CB] };
+  for (const agents of ["bridge", "oauth"] as AgentMode[]) {
+    const w = await worldOf(m, { agents, config: cfg });
     const b = await signedIn(w);
     const ck = b.cookies(new URL(w.origin()), w.c.shell, true);
-    const trustedQ = new URLSearchParams({ ...WHOLE, redirect_uri: TRUSTED_CB }).toString();
-    const evilQ = new URLSearchParams({ ...WHOLE, redirect_uri: "https://evil.example.org/cb" }).toString();
     const postHdr = {
       "content-type": "application/x-www-form-urlencoded",
       origin: w.origin(),
@@ -149,26 +145,22 @@ async function privateTrustedParity(): Promise<Outcome> {
       cookie: ck,
     };
 
-    // Silent top-level GET /oauth/authorize to deploy-trusted redirect -> 302 with code + iss=privateHost.
     const silent = await w.fetch(new Request(`${w.origin()}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, cookie: ck } }));
-    const loc = silent.headers.get("location");
-    const locUrl = loc ? new URL(loc) : null;
+    const locUrl = silent.headers.get("location") ? new URL(silent.headers.get("location")!) : null;
     const code = locUrl?.searchParams.get("code") ?? "";
     const iss = locUrl?.searchParams.get("iss") ?? "";
     cases.push([
-      `${agents}: silent trusted GET /oauth/authorize carries code & privateHost iss`,
-      silent.status == 302 && code.startsWith("c.") && iss == `https://${PRIV_HOST}`
+      `${agents}: silent trusted GET /oauth/authorize carries code & shell iss`,
+      silent.status == 302 && code.startsWith("c.") && iss == w.origin()
         ? ""
         : `status=${silent.status} iss=${iss} code=${code.slice(0, 8)}`,
     ]);
 
-    // Framed GET /oauth/authorize to deploy-trusted redirect -> 200 (never silent-redirects inside a frame).
     const framed = await w.fetch(
       new Request(`${w.origin()}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, "sec-fetch-dest": "iframe", cookie: ck } })
     );
     cases.push([`${agents}: framed trusted GET /oauth/authorize`, framed.status == 200 ? "" : `got ${framed.status}`]);
 
-    // POST approve & deny on /oauth/authorize -> 302 with iss=privateHost.
     const approve = await w.fetch(
       new Request(`${w.origin()}/oauth/authorize?${trustedQ}`, { method: "POST", headers: postHdr, body: "approve=1" })
     );
@@ -176,11 +168,11 @@ async function privateTrustedParity(): Promise<Outcome> {
       new Request(`${w.origin()}/oauth/authorize?${trustedQ}`, { method: "POST", headers: postHdr, body: "deny=1" })
     );
     cases.push([
-      `${agents}: POST approve/deny carry privateHost iss`,
+      `${agents}: POST approve/deny carry shell iss`,
       approve.status == 302 &&
       deny.status == 302 &&
-      new URL(approve.headers.get("location")!).searchParams.get("iss") == `https://${PRIV_HOST}` &&
-      new URL(deny.headers.get("location")!).searchParams.get("iss") == `https://${PRIV_HOST}`
+      new URL(approve.headers.get("location")!).searchParams.get("iss") == w.origin() &&
+      new URL(deny.headers.get("location")!).searchParams.get("iss") == w.origin()
         ? ""
         : `approve=${approve.status} deny=${deny.status}`,
     ]);
@@ -188,9 +180,8 @@ async function privateTrustedParity(): Promise<Outcome> {
     const evil = await w.fetch(new Request(`${w.origin()}/oauth/authorize?${evilQ}`, { headers: { ...PAGE, cookie: ck } }));
     cases.push([`${agents}: disallowed redirect refused 400`, evil.status == 400 ? "" : `got ${evil.status}`]);
 
-    // End-to-end: code exchanges on privateHost and opens /mcp.
     const tokRes = await w.fetch(
-      new Request(`https://${PRIV_HOST}/oauth/token`, {
+      new Request(`${w.origin()}/oauth/token`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: codeForm(WHOLE.client_id, code, { redirect_uri: TRUSTED_CB }),
@@ -199,7 +190,7 @@ async function privateTrustedParity(): Promise<Outcome> {
     const tokJson = tokRes.status == 200 ? ((await tokRes.json()) as { access_token?: string }) : null;
     const mcpRes = tokJson?.access_token
       ? await w.fetch(
-          new Request(`https://${PRIV_HOST}/mcp`, {
+          new Request(`${w.origin()}/mcp`, {
             method: "POST",
             headers: { authorization: `Bearer ${tokJson.access_token}` },
             body: "{}",
@@ -207,16 +198,90 @@ async function privateTrustedParity(): Promise<Outcome> {
         )
       : null;
     cases.push([
-      `${agents}: code exchanges on privateHost and opens /mcp`,
+      `${agents}: code exchanges and opens /mcp`,
       tokRes.status == 200 && mcpRes?.status == 200 && mcpRes.headers.get("x-erga-stub") == "agent"
         ? ""
         : `token=${tokRes.status} mcp=${mcpRes?.status} stub=${mcpRes?.headers.get("x-erga-stub")}`,
     ]);
+  }
 
-    for (const blocked of ["/", "/documents", "/oauth/authorize", "/_edge/sign-in", "/auth/signed-out"]) {
-      const r = await w.fetch(new Request(`https://${PRIV_HOST}${blocked}`, { headers: PAGE }));
-      cases.push([`${agents}: privateHost blocks ${blocked}`, r.status == 404 ? "" : `got ${r.status}`]);
-    }
+  // 2. AWS ALB + PrivateLink (`fromAlb` + `fromPrivate`): silent trusted GET, framed GET, POST approve/deny, PrivateLink exchange & 404s.
+  const shell = "erga.example.com";
+  const origin = `https://${shell}`;
+  const { albFetch, privFetch, jwt, albHeader } = await makeAlbPrivateHarness({
+    shell,
+    privateHost: PRIV_HOST,
+    redirects: [TRUSTED_CB],
+    trustedRedirects: [TRUSTED_CB],
+  });
+  const albPostHdr = {
+    "content-type": "application/x-www-form-urlencoded",
+    origin,
+    "sec-fetch-site": "same-origin",
+    [albHeader]: jwt,
+  };
+  const silent = await albFetch(new Request(`${origin}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, [albHeader]: jwt } }));
+  const locUrl = silent.headers.get("location") ? new URL(silent.headers.get("location")!) : null;
+  const code = locUrl?.searchParams.get("code") ?? "";
+  const iss = locUrl?.searchParams.get("iss") ?? "";
+  cases.push([
+    "alb-private: silent trusted GET /oauth/authorize carries code & privateHost iss",
+    silent.status == 302 && code.startsWith("c.") && iss == `https://${PRIV_HOST}`
+      ? ""
+      : `status=${silent.status} iss=${iss} code=${code.slice(0, 8)}`,
+  ]);
+
+  const framed = await albFetch(
+    new Request(`${origin}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, "sec-fetch-dest": "iframe", [albHeader]: jwt } })
+  );
+  cases.push(["alb-private: framed trusted GET /oauth/authorize", framed.status == 200 ? "" : `got ${framed.status}`]);
+
+  const approve = await albFetch(
+    new Request(`${origin}/oauth/authorize?${trustedQ}`, { method: "POST", headers: albPostHdr, body: "approve=1" })
+  );
+  const deny = await albFetch(
+    new Request(`${origin}/oauth/authorize?${trustedQ}`, { method: "POST", headers: albPostHdr, body: "deny=1" })
+  );
+  cases.push([
+    "alb-private: POST approve/deny carry privateHost iss",
+    approve.status == 302 &&
+    deny.status == 302 &&
+    new URL(approve.headers.get("location")!).searchParams.get("iss") == `https://${PRIV_HOST}` &&
+    new URL(deny.headers.get("location")!).searchParams.get("iss") == `https://${PRIV_HOST}`
+      ? ""
+      : `approve=${approve.status} deny=${deny.status}`,
+  ]);
+
+  const evil = await albFetch(new Request(`${origin}/oauth/authorize?${evilQ}`, { headers: { ...PAGE, [albHeader]: jwt } }));
+  cases.push(["alb-private: disallowed redirect refused 400", evil.status == 400 ? "" : `got ${evil.status}`]);
+
+  const tokRes = await privFetch(
+    new Request(`https://${PRIV_HOST}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: codeForm(WHOLE.client_id, code, { redirect_uri: TRUSTED_CB }),
+    })
+  );
+  const tokJson = tokRes.status == 200 ? ((await tokRes.json()) as { access_token?: string }) : null;
+  const mcpRes = tokJson?.access_token
+    ? await privFetch(
+        new Request(`https://${PRIV_HOST}/mcp`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${tokJson.access_token}` },
+          body: "{}",
+        })
+      )
+    : null;
+  cases.push([
+    "alb-private: code exchanges on privateHost and opens /mcp",
+    tokRes.status == 200 && mcpRes?.status == 200 && mcpRes.headers.get("x-erga-stub") == "agent"
+      ? ""
+      : `token=${tokRes.status} mcp=${mcpRes?.status} stub=${mcpRes?.headers.get("x-erga-stub")}`,
+  ]);
+
+  for (const blocked of ["/", "/documents", "/oauth/authorize", "/oauth/refresh", "/_edge/sign-in", "/auth/signed-out"]) {
+    const r = await privFetch(new Request(`https://${PRIV_HOST}${blocked}`, { headers: PAGE }));
+    cases.push([`alb-private: privateHost blocks ${blocked}`, r.status == 404 ? "" : `got ${r.status}`]);
   }
   return outcomeOf(cases, "privateHost & trustedRedirects held across all agent modes");
 }

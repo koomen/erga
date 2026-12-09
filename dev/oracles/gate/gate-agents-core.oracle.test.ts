@@ -89,16 +89,6 @@ defineOracle<string>({
           makeCfg({ agents: "bridge" }),
           port
         );
-        const offPrivRefused = await agents(
-          makeReq({
-            method: "POST",
-            host: "mcp.erga.example.com",
-            path: REGISTER,
-            headers: { [FORM]: JSON.stringify({ redirect_uris: ["http://127.0.0.1:4321/cb"] }) },
-          }),
-          makeCfg({ agents: "off", privateHost: "mcp.erga.example.com" }),
-          port
-        );
         const accessOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ idp: "access" }), port);
         const wrongHostNull = await agents(makeReq({ method: "GET", host: "other.example.com", path: RESOURCE }), cfg, port);
         const regNeedBody = await agents(makeReq({ method: "POST", host: cfg.shell, path: REGISTER }), cfg, port);
@@ -356,9 +346,6 @@ defineOracle<string>({
             bridgeHostedRefused.status === 400 &&
             JSON.parse(bridgeHostedRefused.body).error_description ===
               "Only this computer's addresses (http://localhost) or configured redirect URIs." &&
-            offPrivRefused?.do === "respond" &&
-            offPrivRefused.status === 400 &&
-            JSON.parse(offPrivRefused.body).error_description === "Only configured redirect URIs are allowed." &&
             accessOauthNull === null &&
             wrongHostNull === null,
           needBodyActions: regNeedBody?.do === "body" && tokNeedBody?.do === "body",
@@ -507,7 +494,6 @@ defineOracle<string>({
         // Agent mode boundaries across off / bridge / oauth / access: refresh, deviceDone 403, agentBlocked, after(), www-authenticate
         const bridgeCfg = makeCfg({ agents: "bridge" });
         const offCfg = makeCfg({ agents: "off" });
-        const offPrivCfg = makeCfg({ agents: "off", privateHost: "mcp.erga.example.com", redirects: ["https://emb.example.com/cb"] });
         const qTok = await seal(port, cfg.key, "q", { p: "sso", sub: "u1", g: "g1", x: "x1" }, now + 60);
         const aTok = await seal(port, cfg.key, "a", { p: "sso", sub: "u1", g: "g1" }, now + 3600);
         const sTok = crossShellParsed.value;
@@ -523,7 +509,6 @@ defineOracle<string>({
           apiAgentBridge,
           offAllowDocs,
           offBlockAuthz,
-          offPrivAuthz,
           offBlockMcp,
           offBlockTokNew,
           offBlockBridgeWs,
@@ -589,23 +574,6 @@ defineOracle<string>({
           ),
           gate(makeReq({ method: "GET", host: cfg.shell, path: "/documents", cookies: { "__Host-erga": [sTok] } }), offCfg, port),
           gate(makeReq({ method: "GET", host: cfg.shell, path: "/oauth/authorize", cookies: { "__Host-erga": [sTok] } }), offCfg, port),
-          gate(
-            makeReq({
-              method: "GET",
-              host: cfg.shell,
-              path: "/oauth/authorize",
-              query: {
-                response_type: "code",
-                client_id: "emb.123456",
-                redirect_uri: "https://emb.example.com/cb",
-                code_challenge: challenge,
-                code_challenge_method: "S256",
-              },
-              cookies: { "__Host-erga": [sTok] },
-            }),
-            offPrivCfg,
-            port
-          ),
           gate(
             makeReq({
               method: "POST",
@@ -679,12 +647,6 @@ defineOracle<string>({
         const UNTRUSTED = "https://other.example.com/cb";
         const silentOauthCfg = makeCfg({ agents: "oauth", redirects: [TRUSTED, UNTRUSTED], trustedRedirects: [TRUSTED] });
         const silentBridgeCfg = makeCfg({ agents: "bridge", redirects: [TRUSTED, UNTRUSTED], trustedRedirects: [TRUSTED] });
-        const silentOffPrivCfg = makeCfg({
-          agents: "off",
-          privateHost: "mcp.erga.example.com",
-          redirects: [TRUSTED, UNTRUSTED],
-          trustedRedirects: [TRUSTED],
-        });
         const silentOffCfg = makeCfg({ agents: "off", redirects: [TRUSTED], trustedRedirects: [TRUSTED] });
         const silentNoTrustBridgeCfg = makeCfg({ agents: "bridge", redirects: [TRUSTED], trustedRedirects: [] });
         const silentAccessCfg = makeCfg({ idp: "access", agents: "oauth", redirects: [TRUSTED], trustedRedirects: [TRUSTED] });
@@ -706,7 +668,6 @@ defineOracle<string>({
         const [
           silentOauth,
           silentBridge,
-          silentOffPriv,
           silentOffNoPriv,
           silentUntrusted,
           silentEmptyTrusted,
@@ -720,7 +681,6 @@ defineOracle<string>({
         ] = await Promise.all([
           after(silentReq(TRUSTED), silentOauthCfg, port, "code g1", personCaller),
           after(silentReq(TRUSTED), silentBridgeCfg, port, "code g1", personCaller),
-          after(silentReq(TRUSTED), silentOffPrivCfg, port, "code g1", personCaller),
           after(silentReq(TRUSTED), silentOffCfg, port, "code g1", personCaller),
           after(silentReq(UNTRUSTED), silentBridgeCfg, port, "code g1", personCaller),
           after(silentReq(TRUSTED), silentNoTrustBridgeCfg, port, "code g1", personCaller),
@@ -803,7 +763,6 @@ defineOracle<string>({
             offAllowDocs.caller.kind === "person" &&
             offBlockAuthz.do === "respond" &&
             offBlockAuthz.status === 404 &&
-            offPrivAuthz.do === "forward" &&
             offBlockMcp.do === "respond" &&
             offBlockMcp.status === 404 &&
             offBlockTokNew.do === "respond" &&
@@ -823,7 +782,6 @@ defineOracle<string>({
           silentTrustedExact:
             isSilentCode(silentOauth, `https://${cfg.shell}`) &&
             isSilentCode(silentBridge, `https://${cfg.shell}`) &&
-            isSilentCode(silentOffPriv, "https://mcp.erga.example.com") &&
             silentOffNoPriv === null &&
             silentUntrusted === null &&
             silentEmptyTrusted === null &&

@@ -58,19 +58,7 @@
 // always writes itself.
 
 import { SIGNED_OUT_HTML } from "./alb.ts";
-import {
-  agentAfter,
-  agentBlocked,
-  type AgentMode,
-  agents,
-  asked,
-  DEVICE_DONE,
-  FORM,
-  privateGate,
-  REFRESH,
-  RESOURCE,
-  SERVER,
-} from "./agents.ts";
+import { agentAfter, agentBlocked, type AgentMode, agents, asked, DEVICE_DONE, FORM, REFRESH, RESOURCE, SERVER } from "./agents.ts";
 import {
   cookie,
   each,
@@ -79,7 +67,6 @@ import {
   formOf,
   forward,
   framed,
-  front,
   GATE_COOKIES,
   HOUR,
   isContent,
@@ -102,8 +89,9 @@ import {
   typed,
   withQuery,
 } from "./http.ts";
+import { PRIVATE } from "./private.ts";
 
-export { EXCHANGE, formOf, front, GATE_COOKIES, isPage, open, parseForm, respond, seal, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX, TOKEN, typed };
+export { EXCHANGE, formOf, GATE_COOKIES, isPage, open, parseForm, PRIVATE, respond, seal, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX, TOKEN, typed };
 export { agents, allowedRedirect, clientLabel, type AgentMode } from "./agents.ts";
 export { DEVICE_DONE, FORM, REFRESH, RESOURCE, SERVER };
 
@@ -160,8 +148,6 @@ export interface Config {
   redirects?: string[];
   /** Deploy-trusted redirect URIs (subset of allowed redirects) that may silently receive a documents-only code on top-level GET /oauth/authorize. */
   trustedRedirects?: string[];
-  /** Optional private agent host (AWS PrivateLink): serves only agent OAuth/MCP endpoints with matching issuer while /oauth/authorize stays on shell. */
-  privateHost?: string;
   /** The shell cookie's hours (SIGN_IN_DAYS, as hours), and a grant's days (30). */
   hours?: number;
   grantDays?: number;
@@ -271,8 +257,6 @@ export const ACCESS_OPEN = [HEALTH];
  */
 export const ACCESS_SIGN_OUT = "/cdn-cgi/access/logout";
 
-/** The header the EC2 private agent listener proves itself to Erga with (AWS PrivateLink). Never from outside. */
-export const PRIVATE = "x-erga-private";
 /**
  * Every header of the gate's own. A mount drops each of them from a request that goes on, whoever wrote it, and
  * then writes its own: no part of the gate, and not Erga, reads one that a client sent.
@@ -284,7 +268,6 @@ export const GATE_HEADERS = [CALLER, ASK, FORM, TOKEN, PRIVATE, EXCHANGE];
 /** The gate's answer to a request: its three parts in turn (see the top). */
 export async function gate(q: Req, c: Config, p: Port): Promise<Answer> {
   if (q.dupQuery) return respond(400, "Bad request");
-  if (c.privateHost && q.host == c.privateHost) return await privateGate(q, c, p, callerOf, unauthorized);
   const ag = await agents(q, c, p);
   if (ag) return ag;
   const ed = await edge(q, c, p);
@@ -313,13 +296,8 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
     if (q.method == "POST" && q.path == REFRESH) return who.kind == "agent" ? forward(who) : unauthorized(c);
   }
   if (who.kind == "person" && elsewhere(q, c)) return respond(403, "Only this site's own pages may do this.");
-  if ((c.agents != "off" || c.privateHost) && c.idp != "access") {
-    if (
-      (c.agents != "off" || c.privateHost) &&
-      who.kind == "agent" &&
-      (q.path == "/oauth/authorize" || (c.agents != "off" && q.path == DEVICE_DONE))
-    )
-      return respond(403, "Not for an agent.");
+  if (c.agents != "off" && c.idp != "access") {
+    if (who.kind == "agent" && (q.path == "/oauth/authorize" || q.path == DEVICE_DONE)) return respond(403, "Not for an agent.");
     if (q.path == "/oauth/authorize") {
       if (!/^(GET|HEAD|POST)$/.test(q.method)) return respond(405, "GET or POST only");
       if (who.kind != "person") return isPage(q) ? toSignIn(q, c) : unauthorized(c);
@@ -351,10 +329,10 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   return forward(who);
 }
 
-const unauthorized = (c: Config, invalid?: boolean, host?: string) =>
+const unauthorized = (c: Config, invalid?: boolean) =>
   respond(401, "Sign in first.", {
     "www-authenticate": `${
-      c.agents != "off" || host ? `Bearer resource_metadata="${scheme(c)}${host || c.shell}${RESOURCE}"` : 'Bearer realm="erga"'
+      c.agents != "off" ? `Bearer resource_metadata="${scheme(c)}${c.shell}${RESOURCE}"` : 'Bearer realm="erga"'
     }${invalid ? ', error="invalid_token"' : ""}`,
   });
 
@@ -377,11 +355,10 @@ export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promis
     if (p.access) who = p.access(q, c, t);
     if (c.agents == "off" && who.kind == "agent") return "bad";
   } else if (BEARER.test(auth)) {
-    if (c.agents != "off" || c.privateHost) {
-      if (c.agents == "off" && !(c.privateHost && q.host == c.privateHost)) return "bad";
+    if (c.agents != "off") {
       const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
       if (!m) return "bad";
-      const isRef = (c.agents != "off" || (!!c.privateHost && q.host == c.privateHost)) && q.method == "POST" && q.path == REFRESH;
+      const isRef = q.method == "POST" && q.path == REFRESH;
       const a = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, isRef ? "q" : "a", m[1], t);
       if (!a) return "bad";
       who = { kind: "agent", p: a.p, sub: a.sub, g: a.g, x: a.x };
@@ -572,8 +549,6 @@ export async function after(
       headers: {},
       cookies: c.idp == "access" ? [] : [cookie(c, SHELL(c), "", 0), endState(c), cookie(c, OUT(c), "1", 30 * 24 * HOUR)],
     };
-  if (c.agents != "off" || c.privateHost) {
-    return await agentAfter(q, c, p, parts, who, Math.floor(q.now / 1000));
-  }
+  if (c.agents != "off") return await agentAfter(q, c, p, parts, who, Math.floor(q.now / 1000));
   return null;
 }

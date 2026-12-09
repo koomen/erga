@@ -110,7 +110,7 @@ export async function checkGateBoundaries(
     `content host must forward nobody with 0 cookies: ${JSON.stringify(contentAns)}`
   );
 
-  // /_edge/* on content host 404s; dupQuery 400s across gate(), pass(), edge(); privateHost routes to privateGate; agents metadata handled.
+  // /_edge/* on content host 404s; dupQuery 400s across gate(), pass(), edge(); agents metadata handled.
   const contentVouch = await gate(planReq({ host: contentHost, path: "/_edge/vouch" }), cfg, port);
   const dupGate = await gate(planReq({ host: contentHost, path: "/index.html", dupQuery: true }), cfg, port);
   const dupPass = await pass(planReq({ host: APP_HOST, path: "/documents", dupQuery: true }), cfg, port);
@@ -118,9 +118,6 @@ export async function checkGateBoundaries(
   const passOwn = await pass(planReq({ host: APP_HOST, path: "/_edge/sign-in" }), cfg, port);
   const siteAns = await gate(planReq({ host: "pub.example.org", path: "/" }), cfg, port);
   const unknownAns = await gate(planReq({ host: "evil.example.net", path: "/" }), cfg, port);
-  const privCfg = { ...cfg, privateHost: "mcp.app.example.com" };
-  const privMeta = await gate(planReq({ host: "mcp.app.example.com", path: SERVER }), privCfg, port);
-  const privOther = await gate(planReq({ host: "mcp.app.example.com", path: "/documents" }), privCfg, port);
   const shellMeta = await gate(planReq({ host: APP_HOST, path: SERVER }), cfg, port);
   check(
     failures,
@@ -140,13 +137,9 @@ export async function checkGateBoundaries(
       siteAns.caller.kind === "none" &&
       unknownAns.do === "respond" &&
       unknownAns.status === 404 &&
-      privMeta.do === "respond" &&
-      (isAccess ? privMeta.status === 404 : privMeta.status === 200) &&
-      privOther.do === "respond" &&
-      privOther.status === 404 &&
       shellMeta.do === "respond" &&
       (isAccess ? shellMeta.status === 401 : shellMeta.status === 200),
-    "content/dupQuery/site/unknown/privateHost/metadata gate checks failed"
+    "content/dupQuery/site/unknown/metadata gate checks failed"
   );
 
   // Health endpoint: GET/HEAD forward nobody; POST requires auth when closed.

@@ -1,8 +1,8 @@
 // Protocol & boundary verification helpers for `security.access.no-admin-remove` and `security.grants.readd-callback-succeeds-at-once`.
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/sign-in-decides.ts`.
 
-import { ALB_HEADERS, stripAlbHeaders } from "../../../gate/alb.ts";
-import { fromPrivate } from "../../../gate/mounts/web.ts";
+import { ALB_HEADERS } from "../../../gate/alb.ts";
+import { fromPrivate } from "../../../gate/private.ts";
 import {
   ACCESS_SIGN_OUT,
   ASK,
@@ -756,26 +756,7 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
   };
   const albNoHdr = await gated(albPlatform, new Request(`https://${APP_HOST}/documents`), albBase.callApp);
 
-  // Regression checks for Bun empty-Headers Request copy bug: stripping ALL headers must never leak gate/ALB secrets.
-  const strippedPrivOnly = fromPrivate(
-    new Request(`https://mcp.app.example.com/mcp`, { headers: { [PRIVATE]: `${PLAN_KEY}-priv`, [CALLER]: "forged" } }),
-    `${PLAN_KEY}-priv`
-  );
-  const strippedAlbOnly = stripAlbHeaders(
-    new Request(`https://mcp.app.example.com/mcp`, {
-      headers: Object.fromEntries(ALB_HEADERS.map((h) => [h, "forged"])),
-    })
-  );
-  check(
-    failures,
-    strippedPrivOnly != null &&
-      !strippedPrivOnly.headers.has(PRIVATE) &&
-      !strippedPrivOnly.headers.has(CALLER) &&
-      ALB_HEADERS.every((h) => !strippedAlbOnly.headers.has(h)),
-    "fromPrivate/stripAlbHeaders leaked stripped secret headers when result Headers became empty"
-  );
-
-  // Private agent listener on ALB gate: wrong host -> 404, missing deploy.app -> 404, valid privateHost (http normalized to https + ALB headers stripped) -> gate handles.
+  // Private agent listener on ALB gate: wrong host -> 404, missing deploy.app -> 404, valid privateHost (http normalized to https + ALB/gate headers stripped) -> gate handles.
   const privHost = "mcp.app.example.com";
   const privKey = `${PLAN_KEY}-priv`;
   const privPlatform = {
@@ -783,6 +764,56 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
     privateAgent: { host: privHost, key: privKey },
     oauth: { redirects: [], trustedRedirects: [], privateHost: privHost },
   };
+  const privEdgeKey = await (async () => {
+    const { edgeKey } = await import("../../../server/identity/caller.ts");
+    return edgeKey(privPlatform.secret);
+  })();
+  const privTok = await seal(webPort, privEdgeKey, "a", { p: "sso", sub: "sub-ada", g: "g1" }, Math.floor(Date.now() / 1000) + 3600);
+
+  // Regression checks for Bun empty-Headers Request copy bug: stripping ALL headers must never leak gate/ALB secrets.
+  let strippedDirectSeen: Request | null = null;
+  const strippedNoBearer = await fromPrivate(
+    new Request(`https://${privHost}/mcp`, {
+      headers: {
+        [PRIVATE]: privKey,
+        [CALLER]: "forged",
+        ...Object.fromEntries(ALB_HEADERS.map((h) => [h, "forged"])),
+      },
+    }),
+    { shell: APP_HOST, host: privHost, key: privKey, edgeKey: () => privEdgeKey },
+    async (r) => {
+      strippedDirectSeen = r;
+      return new Response("ok", { status: 200 });
+    }
+  );
+  const strippedWithBearer = await fromPrivate(
+    new Request(`https://${privHost}/mcp`, {
+      headers: {
+        [PRIVATE]: privKey,
+        [CALLER]: "forged",
+        authorization: `Bearer ${privTok}`,
+        ...Object.fromEntries(ALB_HEADERS.map((h) => [h, "forged"])),
+      },
+    }),
+    { shell: APP_HOST, host: privHost, key: privKey, edgeKey: () => privEdgeKey },
+    async (r) => {
+      strippedDirectSeen = r;
+      return new Response("ok", { status: 200 });
+    }
+  );
+  const strippedReq = strippedDirectSeen as Request | null;
+  check(
+    failures,
+    strippedNoBearer.status === 401 &&
+      strippedWithBearer.status === 200 &&
+      strippedReq != null &&
+      !strippedReq.headers.has(PRIVATE) &&
+      !strippedReq.headers.has("authorization") &&
+      strippedReq.headers.get(CALLER) !== "forged" &&
+      ALB_HEADERS.every((h) => !strippedReq.headers.has(h)),
+    "fromPrivate leaked stripped secret or ALB headers when no other headers remained"
+  );
+
   const privWrongHost = await gated(
     privPlatform,
     new Request(`https://${APP_HOST}/mcp`, { headers: { [PRIVATE]: privKey } }),
@@ -792,16 +823,6 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
     { ...privPlatform, deploy: { ...privPlatform.deploy, app: null } },
     new Request(`https://${privHost}/mcp`, { headers: { [PRIVATE]: privKey } }),
     albBase.callApp
-  );
-  const privTok = await seal(
-    webPort,
-    await (async () => {
-      const { edgeKey } = await import("../../../server/identity/caller.ts");
-      return edgeKey(privPlatform.secret);
-    })(),
-    "a",
-    { p: "sso", sub: "sub-ada", g: "g1" },
-    Math.floor(Date.now() / 1000) + 3600
   );
   let privSeenUrl = "";
   let privHadAlb: boolean | null = null;

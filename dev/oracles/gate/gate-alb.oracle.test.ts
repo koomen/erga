@@ -747,7 +747,10 @@ defineOracle<
             sets.some(
               (l) =>
                 l.startsWith(`${ALB_COOKIE_PREFIX}-${i}=;`) &&
-                l.includes("Max-Age=0") &&
+                l.includes("Max-Age=-1") &&
+                !l.includes("Max-Age=0") &&
+                l.includes("Expires=Thu, 01 Jan 1970 00:00:00 GMT") &&
+                l.includes("Path=/") &&
                 l.includes("HttpOnly") &&
                 l.includes("Secure") &&
                 l.includes("SameSite=None")

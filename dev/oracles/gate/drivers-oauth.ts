@@ -7,7 +7,6 @@ import {
   clientLabel,
   edge,
   formOf,
-  front,
   GATE_COOKIES,
   gate,
   open,
@@ -430,8 +429,6 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
 // ---- Oracle 5: Wire Helpers, Crypto, Access Caller & OIDC ----
 
 export const HelperHistorySchema = Schema.Struct({
-  keyLen: Schema.Int.check(Schema.isBetween({ minimum: 8, maximum: 48 })),
-  frontTamper: Schema.Boolean,
   sealDeltaSec: Schema.Int.check(Schema.isBetween({ minimum: -5, maximum: 60 })),
   sealCorrupt: Schema.Literals(["none", "wrongKind", "wrongKey", "badMac", "extraDot", "tooLong"]),
   contentType: Schema.Literals(["application/x-www-form-urlencoded; charset=utf-8", "application/json", "text/plain", ""]),
@@ -496,10 +493,6 @@ export const realHelperTarget: OracleTarget<HelperHistory> = {
   name: "real",
   kind: "real",
   async drive(plan, observe) {
-    const key = "k".repeat(plan.keyLen);
-    const sent = plan.frontTamper ? `x${key.slice(1)}` : key;
-    observe("front", front(sent, key));
-
     const sealed =
       plan.sealCorrupt === "tooLong"
         ? await seal(webPort, TEST_KEY, "s", { sub: "u1", pad: "p".repeat(3100) }, BASE_NOW_S + Math.max(1, plan.sealDeltaSec))
@@ -643,7 +636,6 @@ export const realHelperTarget: OracleTarget<HelperHistory> = {
     const ac = accessCaller(accReq, cfgAcc, BASE_NOW_S);
     observe("accessCaller", { kind: ac.kind, capped: ac.kind === "person" ? ac.e === BASE_NOW_S + 7200 : false });
 
-    observe("reach", front(sent, key) ? "front-ok" : "front-reject");
     observe("reach", opened !== null ? "seal-open-ok" : "seal-open-reject");
     observe("reach", id !== null ? "oidc-ok" : "oidc-reject");
     if (ac.kind === "person" && ac.e === BASE_NOW_S + 7200) observe("reach", "access-capped");
@@ -655,10 +647,6 @@ export const toyHelperTarget: OracleTarget<HelperHistory> = {
   name: "toy",
   kind: "toy",
   async drive(plan, observe) {
-    const key = "k".repeat(plan.keyLen);
-    const sent = plan.frontTamper ? `x${key.slice(1)}` : key;
-    const frontOk = key.length >= 32 && sent === key;
-    observe("front", frontOk);
     const sealed =
       plan.sealCorrupt === "tooLong"
         ? toySeal(TEST_KEY, "s", { sub: "u1", pad: "p".repeat(3100) }, BASE_NOW_S + Math.max(1, plan.sealDeltaSec))
@@ -693,7 +681,6 @@ export const toyHelperTarget: OracleTarget<HelperHistory> = {
       kind: plan.accessCase === "none" || plan.accessCase === "expired" ? "none" : plan.accessCase === "agent" ? "agent" : "person",
       capped: plan.accessCase === "personLongCap",
     });
-    observe("reach", frontOk ? "front-ok" : "front-reject");
     observe("reach", opened !== null ? "seal-open-ok" : "seal-open-reject");
     observe("reach", oidcValid ? "oidc-ok" : "oidc-reject");
     if (plan.accessCase === "personLongCap") observe("reach", "access-capped");

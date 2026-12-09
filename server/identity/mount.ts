@@ -24,15 +24,16 @@
 // document's pages origin there (its authors' code) and a deployed server never get it.
 
 import { HttpServerResponse } from "effect/http";
-import { fromAlb, stripAlbHeaders } from "../../gate/alb.ts";
-import { type Exchanged, fromPrivate, handle, type Mount, parseCookies } from "../../gate/mounts/web.ts";
+import { fromAlb } from "../../gate/alb.ts";
+import { type Exchanged, handle, type Mount, parseCookies } from "../../gate/mounts/web.ts";
 import { webPort } from "../../gate/port.ts";
+import { fromPrivate, isPrivateRequest } from "../../gate/private.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
-import { contentDomain, DEV, edgeKey, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
+import { DEV, edgeKey, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
 import { cookieName } from "./cookies.ts";
 import { GRANT_DAYS } from "./grants.ts";
-import { agentModeOf, allowsPrivateAgent } from "./mode.ts";
+import { allowsPrivateAgent } from "./mode.ts";
 import { exchange, signInFailed } from "./sign-in.ts";
 
 /** A name as a login: letters and digits, the rest as dashes ("Ada Lovelace" → "ada-lovelace"). */
@@ -65,42 +66,18 @@ async function devRequest(platform: Platform, request: Request): Promise<Request
 export async function gated(platform: Platform, request: Request, erga: (request: Request) => Promise<Response>): Promise<Response> {
   const signIn = platform.signIn;
   const priv = allowsPrivateAgent(signIn) ? platform.privateAgent : null;
-  const viaPrivate = priv ? fromPrivate(request, priv.key) : null;
-  if (viaPrivate && priv) {
-    const url = new URL(viaPrivate.url);
-    if (url.host.toLowerCase() != priv.host || !platform.deploy.app)
-      return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
-    const cleanPrivate = stripAlbHeaders(viaPrivate);
-    // EC2 nginx proxies http://127.0.0.1:CELLD_PORT with Host: privateHost; normalize scheme to https for the gate.
-    const normalized =
-      url.protocol == "https:"
-        ? cleanPrivate
-        : new Request(`https://${priv.host}${url.pathname}${url.search}`, {
-            method: cleanPrivate.method,
-            headers: cleanPrivate.headers,
-            ...(cleanPrivate.method != "GET" && cleanPrivate.method != "HEAD" ? { body: cleanPrivate.body } : {}),
-          });
-    const privateMount: Mount = {
-      config: async (r) => {
-        const u = new URL(r.url);
-        return {
-          key: await edgeKey(platform.secret),
-          shell: platform.deploy.app!,
-          privateHost: priv.host,
-          content: contentDomain(platform, u),
-          https: true,
-          open: false,
-          idp: {},
-          agents: agentModeOf(platform),
-          ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
-          grantDays: GRANT_DAYS,
-        };
+  if (priv && isPrivateRequest(request, priv.key)) {
+    return fromPrivate(
+      request,
+      {
+        shell: platform.deploy.app ?? "",
+        host: priv.host,
+        key: priv.key,
+        edgeKey: () => edgeKey(platform.secret),
+        redirects: platform.oauth?.redirects,
       },
-      port: webPort,
-      exchange: async () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }),
-      upstream: erga,
-    };
-    return handle(normalized, privateMount);
+      erga
+    );
   }
   if (signIn.mode == "gate" && signIn.at == "alb") {
     return fromAlb(
