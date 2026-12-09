@@ -33,6 +33,8 @@ declare const GATE_TRUSTED: boolean | undefined;
 declare const GATE_TRUSTED_ALLOWED: boolean | undefined;
 declare const GATE_PRIVATE: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
+declare const GATE_NO_DENY: boolean | undefined;
+declare const GATE_NO_REDIRECTS: boolean | undefined;
 
 /** External agents mode: off (blocked at public edge; privateHost still serves configured redirects), bridge, or oauth. */
 export type AgentMode = "off" | "bridge" | "oauth";
@@ -61,7 +63,7 @@ export const allowedRedirect = (
   (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF)
     ? ALLOWED_URI.test(u) || u == `${scheme(c)}${c.shell}${DEVICE_DONE}`
     : false) ||
-  !!(c.redirects && c.redirects.includes(u)) ||
+  (!(typeof GATE_NO_REDIRECTS != "undefined" && GATE_NO_REDIRECTS) && !!(c.redirects && c.redirects.includes(u))) ||
   ((typeof GATE_TRUSTED_ALLOWED == "undefined" ? false : GATE_TRUSTED_ALLOWED)
     ? !!(c.trustedRedirects && c.trustedRedirects.includes(u))
     : false);
@@ -120,9 +122,13 @@ export async function privateGate(
  * token endpoint. Null: another address, or the server is off.
  */
 export async function agents(q: Req, c: Config, p: Port): Promise<Answer | null> {
-  if (c.idp == "access") return null;
-  const priv = !!(c.privateHost && q.host == c.privateHost);
-  if (!priv && !(c.agents == "oauth" && q.host == c.shell)) return null;
+  if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) return null;
+  const priv = !!(
+    (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) &&
+    c.privateHost &&
+    q.host == c.privateHost
+  );
+  if (!priv && !((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) && q.host == c.shell)) return null;
   const now = Math.floor(q.now / 1000);
   if (q.path == TOKEN_PATH) return await token(q, c, p, now);
   if (q.path == REGISTER) return await register(q, c, p, now);
@@ -164,10 +170,9 @@ async function register(q: Req, c: Config, p: Port, now: number): Promise<Answer
     if (typeof u != "string" || u.length > 500 || u.includes("#") || !allowedRedirect(u, c))
       return json(400, {
         error: "invalid_redirect_uri",
-        error_description:
-          c.agents == "off"
-            ? "Only configured redirect URIs are allowed."
-            : "Only this computer's addresses (http://localhost) or allowed app callbacks.",
+        error_description: (typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF)
+          ? "Only configured redirect URIs are allowed."
+          : "Only this computer's addresses (http://localhost) or allowed app callbacks.",
       });
   }
   if (m!.token_endpoint_auth_method != null && m!.token_endpoint_auth_method != "none")
@@ -209,7 +214,11 @@ export function clientLabel(clientId: string): string {
 
 /** The metadata an agent's app reads before it has a token: fixed JSON. */
 function metadata(q: Req, c: Config): Answer | null {
-  const priv = !!(c.privateHost && q.host == c.privateHost);
+  const priv = !!(
+    (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) &&
+    c.privateHost &&
+    q.host == c.privateHost
+  );
   const origin = `${scheme(c)}${priv ? c.privateHost : c.shell}`;
   const authOrigin = `${scheme(c)}${c.shell}`;
   const cache = { "cache-control": "public, max-age=3600" };
@@ -238,7 +247,9 @@ function metadata(q: Req, c: Config): Answer | null {
         // The approval's answer names this issuer (RFC 9207; agentAfter).
         authorization_response_iss_parameter_supported: true,
       },
-      !priv && c.agents == "oauth" ? { device_authorization_endpoint: `${authOrigin}${DEVICE_AUTH}` } : {}
+      !priv && (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS)
+        ? { device_authorization_endpoint: `${authOrigin}${DEVICE_AUTH}` }
+        : {}
     ),
     cache
   );
@@ -291,8 +302,10 @@ async function token(q: Req, c: Config, p: Port, now: number): Promise<Answer> {
     g = await open<Grant>(p, c.key, "r", f.refresh_token, now);
   } else return bad("unsupported_grant_type");
   if (!g || g.k != f.client_id || !(g.u > now)) return bad();
-  const isGone = await gone(p, g);
-  if (isGone) return bad();
+  if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
+    const isGone = await gone(p, g);
+    if (isGone) return bad();
+  }
   const who = { p: g.p, sub: g.sub, g: g.g, x: g.x };
   if (f.grant_type == "refresh_token") {
     const v = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, "v", q.headers[EXCHANGE], now);
@@ -341,8 +354,10 @@ export async function agentAfter(
       q.method == "POST" &&
       q.path == REFRESH
     ) {
-      const rGone = await gone(p, who);
-      if (rGone) return null;
+      if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
+        const rGone = await gone(p, who);
+        if (rGone) return null;
+      }
       const v = await seal(p, c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60);
       return { headers: Object.assign({ [TOKEN]: v }, NO_STORE), cookies: [] };
     }
@@ -363,8 +378,10 @@ export async function agentAfter(
       elsewhere(q, c)
     )
       return null;
-    const isGone = await gone(p, who);
-    if (isGone) return null;
+    if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
+      const isGone = await gone(p, who);
+      if (isGone) return null;
+    }
     const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
     const days = now + maxH * HOUR;
     if ((typeof GATE_OAUTH_UI == "undefined" ? c.agents == "oauth" || !!c.privateHost : GATE_OAUTH_UI) && q.path == "/oauth/authorize") {

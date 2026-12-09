@@ -1,6 +1,6 @@
 // The gate as CloudFront Functions (SSO on AWS). It is the core and this adapter, and nothing else: HMAC and SHA-256
-// from the runtime's `crypto`, the edge key and the deny list from the functions' KeyValueStore (the one key store),
-// no network and no body. gate/build.ts builds it with the deploy's settings in place of GATE_CONFIG, as four
+// from the runtime's `crypto`, the edge key from the functions' KeyValueStore (the one key store; there is no edge deny
+// list — a removed person's cookie is refused at Erga's server), no network and no body. gate/build.ts builds it with the deploy's settings in place of GATE_CONFIG, as four
 // functions (cloudfront-<part>.ts; this file is what they share), each under CloudFront's 10 KB. Each of the first
 // three is the viewer request of its own paths' behavior, and answers 404 for any other address:
 //
@@ -72,8 +72,8 @@ export const port: Port = {
   sha256: (text) => crypto.createHash("sha256").update(text).digest("base64url"),
   enc: (text) => Buffer.from(text).toString("base64url"),
   dec: (text) => Buffer.from(text, "base64url").toString(),
-  // (No code writes a `deny:` key today: Erga refuses a removed person behind this gate. See core.ts, Removal.)
-  denied: (sub) => kvs.exists(`deny:${sub}`),
+  // No edge deny list on CloudFront: a removed person's cookie is refused at Erga's server (server/identity/admit.ts),
+  // which responds 401 on APIs, closes live WebSockets, and redirects pages with x-erga-gate: out to clear the cookie.
 };
 
 /** The deploy's settings, with the edge key from the KeyValueStore. */

@@ -47,9 +47,12 @@
 //                                         Erga answers nothing else at that host (server/app.ts).
 //
 // Removal (an admin took a person's access away before their proofs end): every value that lets a person through
-// names them (the shell cookie, a token, a code, a grant), and the gate asks the deny list (`Port.denied`) each time
-// it reads one. A removed person gets a refusal, and their shell cookie ends. Inside Erga's Worker, Erga's directory
-// feeds the list (server/identity/mount.ts). Behind CloudFront, Erga checks the directory on every shell request.
+// names them (the shell cookie, a token, a code, a grant). Inside Erga's Worker (Cloudflare SSO and the EC2 private
+// listener), Erga's directory feeds `Port.denied` (server/identity/mount.ts), so the gate refuses a removed person at
+// once and ends their shell cookie. On AWS CloudFront there is no edge deny list (the KeyValueStore holds only the edge
+// signing key): a removed person's existing cookie is refused at Erga's server on the next request
+// (server/identity/admit.ts -> 401 on APIs, live WebSockets closed, and 302 with x-erga-gate: out to clear the cookie on
+// pages).
 //
 // Behind Cloudflare Access, Access must let the paths through that carry no proof of its own (`ACCESS_OPEN`): `/api/health`.
 // Every other path of the shell comes with Access's proof, or goes nowhere.
@@ -126,6 +129,12 @@ declare const GATE_OAUTH_AS: boolean | undefined;
 declare const GATE_OAUTH_UI: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
 declare const GATE_LOGOUT_PARAM: string | undefined;
+declare const GATE_NO_DENY: boolean | undefined;
+declare const GATE_NO_SITES: boolean | undefined;
+declare const GATE_NO_HEALTH: boolean | undefined;
+declare const GATE_NO_CHOOSER: boolean | undefined;
+declare const GATE_NO_END: boolean | undefined;
+declare const GATE_NO_MORE: boolean | undefined;
 
 /** The gate's tools, from where it runs. Each text result is base64url. */
 export interface Port {
@@ -353,10 +362,18 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   // Document pages hosts serve only the public parent-fetch loader and /erga-sw.js (zero credentials, zero document content).
   if (isContent(q.host, c)) return forward(NOBODY);
   // Custom domain's published site goes on as nobody; any other unknown host is 404.
-  if (q.host != c.shell) return c.sites && c.sites.includes(q.host) ? forward(NOBODY) : notFound();
-  if (c.health && (q.method == "GET" || q.method == "HEAD") && q.path == c.health) return forward(NOBODY);
+  if (q.host != c.shell)
+    return !(typeof GATE_NO_SITES != "undefined" && GATE_NO_SITES) && c.sites && c.sites.includes(q.host) ? forward(NOBODY) : notFound();
+  if (
+    !(typeof GATE_NO_HEALTH != "undefined" && GATE_NO_HEALTH) &&
+    c.health &&
+    (q.method == "GET" || q.method == "HEAD") &&
+    q.path == c.health
+  )
+    return forward(NOBODY);
   const who = await callerOf(q, c, p, now);
   if (who == "gone") {
+    if (typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY) return unauthorized(c);
     const clear = (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) ? [] : [cookie(c, SHELL(c), "", 0)];
     return respond(401, GONE, {}, clear);
   }
@@ -384,7 +401,7 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   if (q.method == "GET" && q.path == SIGNED_OUT_AT) {
     if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) return to("/cdn-cgi/access/logout");
     if (who.kind == "none" && !(typeof GATE_OPEN == "undefined" ? c.open : GATE_OPEN)) {
-      if ("end" in q.query) {
+      if (!(typeof GATE_NO_END != "undefined" && GATE_NO_END) && "end" in q.query) {
         const idps = c.idp as Record<string, Idp>;
         const names = Object.keys(idps);
         const idp = names.length == 1 ? idps[names[0]] : undefined;
@@ -430,7 +447,11 @@ const unauthorized = (c: Config, invalid?: boolean, host?: string) =>
 const toSignIn = (q: Req, c: Config) =>
   (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) || framed(q)
     ? unauthorized(c)
-    : to(withQuery(c.chooser != null ? c.chooser : SIGN_IN, { next: withQuery(q.path, q.query) }));
+    : to(
+        withQuery(!(typeof GATE_NO_CHOOSER != "undefined" && GATE_NO_CHOOSER) && c.chooser != null ? c.chooser : SIGN_IN, {
+          next: withQuery(q.path, q.query),
+        })
+      );
 
 const BEARER = /^Bearer(?:\s|$)/i;
 
@@ -466,10 +487,11 @@ export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promis
     if (s) who = { kind: "person", p: s.p, sub: s.sub, email: s.email, name: s.name, i: s.i, e: s.e };
   }
   if (
-    who.kind == "person" ||
-    (((typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
-      (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
-      who.kind == "agent")
+    !(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY) &&
+    (who.kind == "person" ||
+      (((typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
+        (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
+        who.kind == "agent"))
   ) {
     const isGone = await gone(p, who);
     if (isGone) return who.kind == "person" ? "gone" : "bad";
@@ -528,7 +550,7 @@ async function signIn(q: Req, c: Config, p: Port, now: number): Promise<Answer> 
     },
     // After a sign-out the provider asks which account: its own session would sign the same person in at once.
     out && out.length ? { prompt: "select_account" } : {},
-    idp.more || {}
+    typeof GATE_NO_MORE != "undefined" && GATE_NO_MORE ? {} : idp.more || {}
   );
   const at = withQuery(idp.authorize, params);
   return to(at, [cookie(c, STATE(c), state, 600)]);
@@ -559,13 +581,16 @@ async function callback(q: Req, c: Config, p: Port, now: number): Promise<Answer
     // on, a browser that keeps no cookie would start the sign-in again, and again.
     const s = await each<Identity>(p, c.key, "s", q.cookies[SHELL(c)], now);
     if (!s) return respond(400, "This sign-in expired. Start again.");
-    const isGone = await gone(p, s);
-    return isGone ? respond(401, GONE, {}, [cookie(c, SHELL(c), "", 0)]) : to("/");
+    if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
+      const isGone = await gone(p, s);
+      if (isGone) return respond(401, GONE, {}, [cookie(c, SHELL(c), "", 0)]);
+    }
+    return to("/");
   }
   const clear = [endState(c)];
   if (q.query.error || !q.query.code)
     // The issuer said no. With one issuer, a page says so: any address of the site would start the same sign-in again.
-    return c.chooser != null
+    return !(typeof GATE_NO_CHOOSER != "undefined" && GATE_NO_CHOOSER) && c.chooser != null
       ? to(withQuery(c.chooser, { next: st.x, canceled: "" }), clear)
       : respond(403, `The sign-in was refused. To try again, open ${scheme(c)}${c.shell}/`, {}, clear);
   return {
@@ -601,8 +626,10 @@ export async function signedIn(q: Req, c: Config, p: Port, id: Identity, next?: 
   if (st.p != id.p || !id.sub || typeof id.sub != "string") return respond(400, expired, {}, [endState(c)]);
   // The issuer knows them, and an admin removed them: no cookie, and a page that says so (sent on, they would start
   // the sign-in again).
-  const isGone = await gone(p, { p: id.p, sub: id.sub.slice(0, 200) });
-  if (isGone) return respond(403, GONE, {}, [endState(c)]);
+  if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
+    const isGone = await gone(p, { p: id.p, sub: id.sub.slice(0, 200) });
+    if (isGone) return respond(403, GONE, {}, [endState(c)]);
+  }
   const cookies = await signInCookies(q.now, c, p, id);
   return to(local(next != null ? next : st.x), cookies.concat([endState(c), cookie(c, OUT(c), "", 0)]));
 }

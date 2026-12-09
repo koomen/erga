@@ -66,7 +66,9 @@ yes. Then the build writes the templates again, makes AWS's change sets, shows t
     (`/.well-known/oauth-*`, `/oauth/token`), every other request, and every response. Their settings (the hosts, the
     issuer) are in their code. No cache keeps one of the gate's own answers.
   - One KeyValueStore holds the edge key, which signs each cookie and token of the gate. The deploy writes it one
-    time, before a distribution exists. It is in no file, and Erga never holds it.
+    time, before a distribution exists. It is in no file, and Erga never holds it. CloudFront has no edge deny list: a
+    removed person's cookie is still passed to Erga, which refuses it immediately on the server (401 on APIs, closed
+    WebSockets, and a redirect with `x-erga-gate: out` on page loads so CloudFront clears the browser's cookie).
   - One Lambda@Edge function: the sign-in's code exchange, and the token endpoint's form. It holds no edge key and
     signs nothing.
   - The functions, the store and the Lambda are in the us-east-1 stack, with the certificates (CloudFront takes a

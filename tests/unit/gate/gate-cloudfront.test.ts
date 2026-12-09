@@ -42,7 +42,6 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
   let lambda: LambdaFn;
   let oauthLambda: LambdaFn;
   const FRONT_KEY = "f".repeat(64);
-  const denied = new Set<string>();
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "erga-gate-"));
   /** A function as built for a deploy's settings, loaded. */
   const load = async (part: Part, config: Omit<Config, "key">, name: string = part): Promise<Handler> => {
@@ -54,7 +53,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
   beforeAll(async () => {
     // The runtime's two modules: `crypto` is Node's here; `cloudfront` gives the KeyValueStore.
     mock.module("cloudfront", () => ({
-      default: { kvs: () => ({ get: async (k: string) => (k == "key" ? KEY : null), exists: async (k: string) => denied.has(k) }) },
+      default: { kvs: () => ({ get: async (k: string) => (k == "key" ? KEY : null) }) },
     }));
     for (const part of PARTS) fn[part] = await load(part, settings);
     const cbFile = join(dir, "lambda.mjs");
@@ -304,9 +303,12 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     expect(Object.keys(onward.cookies)).toEqual(["theme"]);
     const none = await viewer(event(`https://${SHELL}/api/tools/x`, { method: "POST", dest: "empty", headers: { [CALLER]: forged } }));
     expect(none.statusCode).toBe(401);
-    denied.add("deny:sub-ada");
-    expect((await viewer(event(`https://${SHELL}/documents`, { cookies }))).statusCode).toBe(401);
-    denied.clear();
+    // CloudFront has no edge deny list: built functions never call kvs.exists or look up deny: keys.
+    for (const part of PARTS) {
+      const built = await buildFunction(part, settings);
+      expect(built).not.toContain("deny:");
+      expect(built).not.toContain("exists");
+    }
   });
 
   test("a person's POST that another origin's page sent ends at the request function, and the response function signs nothing for one; a frame with no proof is not sent to sign in", async () => {

@@ -23,9 +23,8 @@ import { defineOracle, differs, pass } from "../index.ts";
 import { ALICE, buildConfig } from "./drivers-auth.ts";
 import { parseSetCookie, TEST_KEY } from "./harness.ts";
 
-const cfDenied = new Set<string>();
 mock.module("cloudfront", () => ({
-  default: { kvs: () => ({ get: async (k: string) => (k === "key" ? TEST_KEY : null), exists: async (k: string) => cfDenied.has(k) }) },
+  default: { kvs: () => ({ get: async (k: string) => (k === "key" ? TEST_KEY : null) }) },
 }));
 const cfMod = await import("../../../gate/mounts/aws/cloudfront.ts");
 const lambdaMod = await import("../../../gate/mounts/aws/lambda.ts");
@@ -479,9 +478,6 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               body: "",
             });
             const cf404 = cfMod.responseOf(null);
-            cfDenied.add("deny:removed-sub");
-            const isDen = await cfMod.port.denied?.("removed-sub", "sso");
-            cfDenied.clear();
             observe(
               "ok",
               loaded.key === TEST_KEY &&
@@ -495,7 +491,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
                 cfRes.cookies.a?.value === "1" &&
                 cfRes.cookies.a?.attributes === "Path=/; HttpOnly" &&
                 cf404.statusCode === 404 &&
-                isDen === true
+                cfMod.port.denied === undefined
             );
             break;
           }

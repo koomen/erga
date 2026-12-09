@@ -68,10 +68,10 @@ async function removal(fed: boolean) {
   return outcomeOf(cases, "a removed person opens nothing");
 }
 
-/** After the gate refuses a removed person, their browser holds none of the gate's cookies. */
+/** After the gate refuses a removed person (mounts with an edge deny list; CloudFront refuses at Erga), their browser holds none of the gate's cookies. */
 async function removalEndsCookies() {
   const cases: [string, string][] = [];
-  for (const [m, o] of DEPLOYED) {
+  for (const [m, o] of DEPLOYED.filter(([, x]) => x.mount != "cloudfront")) {
     const w = await worldOf(m, { ...o, denyList: true });
     const b = await signedIn(w);
     await frameDoc(b);

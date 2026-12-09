@@ -970,7 +970,7 @@ function gateCodeResources(stack: string, code: GateCode): { resources: Json; pa
     resources: {
       Store: {
         Type: "AWS::CloudFront::KeyValueStore",
-        Properties: { Name: stack, Comment: "Erga: the gate's edge key, and its deny list" },
+        Properties: { Name: stack, Comment: "Erga: the gate's edge key" },
       },
       ...Object.fromEntries(
         parts.map((part) => [

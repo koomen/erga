@@ -12,7 +12,8 @@
 //   - the Lambda gets one header of the request, x-erga-exchange, and no cookie or query (deploy/hosts/aws/template.ts,
 //     GateOriginPolicy);
 //   - the Lambda's call back to the shell is a new viewer request.
-// The key and the deny list are the functions' KeyValueStore. Nothing in the repository writes a deny key.
+// The edge signing key is in the functions' KeyValueStore. CloudFront has no edge deny list: Erga refuses a removed
+// person's cookie on the server.
 
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,7 +50,7 @@ type Lambda = (
   o: { fetch: typeof fetch; secret?: (name: string) => Promise<string>; frontSecret?: () => Promise<string> }
 ) => Promise<UrlResponse>;
 
-const store = globalThis as { __gateStore?: { key: string; denied: (sub: string) => boolean } };
+const store = globalThis as { __gateStore?: { key: string } };
 let made = 0;
 
 /** A request as a function's event has it. */
@@ -147,7 +148,7 @@ export async function distribution(world: World): Promise<(request: Request) => 
   writeFileSync(join(dir, "node_modules", "cloudfront", "package.json"), '{"name":"cloudfront","type":"module","main":"index.js"}');
   writeFileSync(
     join(dir, "node_modules", "cloudfront", "index.js"),
-    `export default { kvs: () => ({ get: async (k) => (k == "key" ? globalThis.__gateStore.key : null), exists: async (k) => globalThis.__gateStore.denied(k.replace(/^deny:/, "")) }) };`
+    `export default { kvs: () => ({ get: async (k) => (k == "key" ? globalThis.__gateStore.key : null) }) };`
   );
   const { key: _key, ...settings } = world.c;
   const built = (BUILT[JSON.stringify(settings)] ??= build(dir, settings as Omit<Config, "key">, made++));
@@ -157,7 +158,7 @@ export async function distribution(world: World): Promise<(request: Request) => 
   let id = 0;
   const fits = (path: string, patterns: string[]) => patterns.some((p) => (p.endsWith("*") ? path.startsWith(p.slice(0, -1)) : path == p));
   const front = async (request: Request): Promise<Response> => {
-    store.__gateStore = { key: KEY, denied: (sub) => !!world.o.denyList && world.removed.has(sub) };
+    store.__gateStore = { key: KEY };
     const path = new URL(request.url).pathname;
     const body = request.method == "GET" || request.method == "HEAD" ? undefined : await request.text();
     const event = eventOf(request, `cf-${n}-${id++}`);
@@ -227,7 +228,7 @@ export async function distribution(world: World): Promise<(request: Request) => 
     // Real CloudFront skips viewer-response on origin 4xx/5xx responses (server/identity/admit.ts).
     if (fromOrigin.statusCode >= 400) return responseOf(fromOrigin);
     // The viewer response: with the request as the viewer-request function left it.
-    store.__gateStore = { key: KEY, denied: (sub) => !!world.o.denyList && world.removed.has(sub) };
+    store.__gateStore = { key: KEY };
     const last = (await fn.response!({ context: event.context, request: first, response: fromOrigin })) as CfResponse;
     return responseOf(last);
   };

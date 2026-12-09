@@ -69,7 +69,7 @@ export interface WorldOptions {
   agents?: AgentMode;
   /**
    * The gate's deny list is fed (Port.denied). Not said: as deployed (the Worker's port asks Erga's directory where
-   * only members come in; nothing writes the CloudFront store's deny keys).
+   * only members come in; CloudFront has no edge deny list and Erga refuses removed users on the server).
    */
   denyList?: boolean;
   /** Erga checks a person's POST's Origin itself (it does). Off: what the gate alone lets through. */
