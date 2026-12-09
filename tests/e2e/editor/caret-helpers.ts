@@ -4,7 +4,7 @@
 // Trap: the arrows are the browser's own (templates/shared/text/ui/input.ts, arrow): the selection has moved when DevTools answers
 // the key, but the editor's model hears of it later (selectionchange). `stop` asks the editor for the selection now
 // (selectionNow: the one an edit would apply to), so a walk needs no wait between its keys.
-import { F, type Editor } from "../helpers/editor";
+import { cdpOf, F, type Editor } from "../helpers/editor";
 import { expect } from "../helpers/fixtures";
 
 /** The drawn caret: whether it shows, its size, how far it is from the selection's own place, and where that is. */
@@ -59,17 +59,13 @@ export const selected = (ed: Editor) =>
  * with the caret's stop after it.
  */
 export async function arrows<T>(ed: Editor, run: (press: (key: Key) => Promise<Stop>) => Promise<T>): Promise<T> {
-  const cdp = await ed.page.context().newCDPSession(ed.page);
-  try {
-    return await run(async (key) => {
-      const k = { key, code: key, windowsVirtualKeyCode: KEYS[key] };
-      await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...k });
-      await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...k });
-      return stop(ed);
-    });
-  } finally {
-    await cdp.detach();
-  }
+  const cdp = await cdpOf(ed.page);
+  return run(async (key) => {
+    const k = { key, code: key, windowsVirtualKeyCode: KEYS[key] };
+    await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...k });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...k });
+    return stop(ed);
+  });
 }
 
 /** Puts the caret at the start of a block's text: a click on its first line, then Home. */

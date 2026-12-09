@@ -5,7 +5,7 @@
 // - a daemon whose home moved away writes nothing at the old place, so a new daemon there keeps its bindings.
 
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, type watch } from "node:fs";
 import { join } from "node:path";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { eventLogPath } from "../../../bridge/core/daemon-io.ts";
@@ -18,6 +18,8 @@ const PAGES = ["about.html", "index.html", "notes/a.md", "notes/b.md"];
 const ALL = [...PAGES, "logo.png"].sort();
 const erga = () => ergaWith(Object.fromEntries(PAGES.map((p) => [p, `<p>${p}</p>`])), { "logo.png": new Uint8Array([137, 80, 78, 71]) });
 
+const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
+
 /** A sync of the document with a folder under the home, as the daemon mounts it. `problems`: what it said. */
 function mount(e: ReturnType<typeof erga>) {
   const problems: SyncProblem[] = [];
@@ -29,6 +31,8 @@ function mount(e: ReturnType<typeof erga>) {
     dir,
     base,
     token: async () => "tok",
+    watch: noopWatch,
+    pollEveryMs: 40,
     onProblem: (p) => problems.push(p),
   });
   return { sync, dir, base, problems };
@@ -141,7 +145,7 @@ const bindings = (home: string) => readFileSync(join(home, "state", "bindings.js
 test("a document's folder is removed while the daemon runs: the mount is lost, the log and the panel say so, and nothing is removed", async () => {
   const e = erga();
   const { origin, home } = e;
-  const daemon = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, pollEveryMs: 40, log: () => {} });
+  const daemon = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, watch: noopWatch, pollEveryMs: 40, log: () => {} });
   try {
     await daemon.start();
     const agent = await daemon.connectAgent({ origin, document: "/d/doc1", agent: "antigravity" });
@@ -178,8 +182,15 @@ test("the daemon's home is moved away while it runs: it deletes nothing, writes 
   const e = erga();
   const { origin, home } = e;
   const said: string[] = [];
-  const old = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, pollEveryMs: 40, log: (line) => said.push(line) });
-  const fresh = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, pollEveryMs: 40, log: () => {} });
+  const old = new ErgaDaemon({
+    home,
+    defaultOrigin: origin,
+    driverFactory,
+    watch: noopWatch,
+    pollEveryMs: 40,
+    log: (line) => said.push(line),
+  });
+  const fresh = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, watch: noopWatch, pollEveryMs: 40, log: () => {} });
   try {
     await old.start();
     const agent = await old.connectAgent({ origin, document: "/d/doc1", agent: "antigravity" });

@@ -1,5 +1,5 @@
 // Check-on-save, flicker hold, runtime problem push to bridge, and editor popup hold inside tests/e2e/agent/tools.e2e.ts.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
@@ -53,6 +53,7 @@ export async function runAgentPageProblemsChecks(tab: Tab, s: Server, login: str
     base: join(syncRoot, "synced"),
     token: async () => t.token,
     onCodeProblem: (notice) => localNotices.push(notice),
+    watch: (() => ({ close() {} })) as unknown as typeof watch,
     problemHoldMs: 900,
     pollEveryMs: 40,
   });

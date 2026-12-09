@@ -3,7 +3,18 @@
 // and device-code browser-open and login flows.
 
 import { expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  type watch,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as Y from "yjs";
@@ -21,6 +32,8 @@ import { Decoder, Encoder, readSyncMessage, writeSyncStep1, writeUpdate } from "
 import { fakePlatform } from "../../helpers/platform.ts";
 import { objectSql as sqliteChat } from "../../helpers/memory-sql.ts";
 import { until } from "../../helpers/until.ts";
+
+const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 
 test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/download loops", async () => {
   const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
@@ -102,6 +115,8 @@ test("YjsDiskSync matches Erga's 16-char SHA-1 asset digest without upload/downl
     dir,
     base: join(syncRoot, "synced"),
     token: async () => "tok",
+    watch: noopWatch,
+    pollEveryMs: 40,
   });
   try {
     await sync.start();
@@ -176,6 +191,8 @@ test("YjsDiskSync writes merged text back to disk after concurrent edits and pre
     dir,
     base: join(syncRoot, "synced"),
     token: async () => "tok",
+    watch: noopWatch,
+    pollEveryMs: 40,
   });
   try {
     await sync.start();
@@ -414,7 +431,7 @@ test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permis
   delete process.env.ERGA_TOKEN;
   const origin = `http://127.0.0.1:${server.port}`;
   saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
-  const daemon = new ErgaDaemon({ home, defaultOrigin: origin });
+  const daemon = new ErgaDaemon({ home, defaultOrigin: origin, watch: noopWatch, pollEveryMs: 40 });
 
   try {
     await daemon.start();

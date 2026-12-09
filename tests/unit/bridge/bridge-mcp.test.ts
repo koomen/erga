@@ -1,7 +1,7 @@
 // Tests for the MCP proxy (`erga-bridge mcp`) and CLI unmount (`erga-bridge unmount`).
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
@@ -286,7 +286,12 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
 
   const origin = `http://127.0.0.1:${server.port}`;
   saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
-  const daemon = new ErgaDaemon({ home, defaultOrigin: origin });
+  const daemon = new ErgaDaemon({
+    home,
+    defaultOrigin: origin,
+    watch: (() => ({ close() {} })) as unknown as typeof watch,
+    pollEveryMs: 40,
+  });
   let unmountProc: ReturnType<typeof Bun.spawn> | null = null;
 
   try {

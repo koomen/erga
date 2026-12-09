@@ -16,7 +16,7 @@
 
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Frame, Page } from "playwright-core";
+import type { CDPSession, Frame, Page } from "playwright-core";
 import { ROOT } from "./env";
 import { agentClosed, expect, goto, servers, settle, until, type Server, type Tab } from "./fixtures";
 import { pointerOnPage, pressOn } from "./press";
@@ -95,6 +95,25 @@ export async function openEditor(tab: Tab, server: Server, fixture: string, opts
   await ed.frame(`${F}.fonts.ready.then(() => true)`);
   await settle(page);
   return ed;
+}
+
+/** One cached DevTools session per page, so rawKey/arrows/compose never open and detach a session per keystroke. */
+const cdpSessions = new WeakMap<Page, Promise<CDPSession>>();
+export function cdpOf(page: Page): Promise<CDPSession> {
+  let s = cdpSessions.get(page);
+  if (!s) {
+    s = page
+      .context()
+      .newCDPSession(page)
+      .then((cdp) => {
+        cdp.once("close", () => cdpSessions.delete(page));
+        return cdp;
+      });
+    cdpSessions.set(page, s);
+    s.catch(() => cdpSessions.delete(page));
+    page.once("close", () => cdpSessions.delete(page));
+  }
+  return s;
 }
 
 /** Helpers for an editor tab. */
@@ -376,19 +395,17 @@ export function editor(page: Page, doc: { address: string; dir: string; file: st
     },
     /** A key as the browser gets it from DevTools, with no editing command attached. */
     async rawKey(key: keyof typeof RAW, modifiers: string[] = []) {
-      const cdp = await page.context().newCDPSession(page);
+      const cdp = await cdpOf(page);
       const bits = modifiers.reduce((m, k) => m | (MOD[k] ?? 0), 0);
       const k = { key, code: key, windowsVirtualKeyCode: RAW[key], modifiers: bits };
       await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...k });
       await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...k });
-      await cdp.detach();
     },
     /** IME composition, as DevTools sends it (Playwright has no API for it). */
     async compose(steps: string[], commit: string) {
-      const cdp = await page.context().newCDPSession(page);
+      const cdp = await cdpOf(page);
       for (const text of steps) await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length });
       await cdp.send("Input.insertText", { text: commit });
-      await cdp.detach();
     },
     /** Types text as input events, a character at a time ("\n" presses Enter). */
     async type(text: string) {

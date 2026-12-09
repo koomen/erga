@@ -6,7 +6,7 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
@@ -148,7 +148,14 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
     expiresAt: Date.now() + 600_000,
   });
 
-  const daemon = new ErgaDaemon({ home, defaultOrigin: srv.origin, problemHoldMs: 250, pollEveryMs: 40, attachIO });
+  const daemon = new ErgaDaemon({
+    home,
+    defaultOrigin: srv.origin,
+    watch: (() => ({ close() {} })) as unknown as typeof watch,
+    problemHoldMs: 250,
+    pollEveryMs: 40,
+    attachIO,
+  });
   try {
     await daemon.start();
     const opened = await daemon.openDocument({

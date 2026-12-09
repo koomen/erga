@@ -1,7 +1,7 @@
 // Local ACP bridge checks inside tests/e2e/agent/turn.e2e.ts: no-key panel off, bridge connect, permission cards,
 // Yjs disk sync, a double-click on Send (no Stop) and a message that steers a turn, blocked auto-expand, per-session
 // thread isolation, disconnect notice without auto-switch, and reconnect.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client";
@@ -84,6 +84,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     dir: syncDir,
     base: join(syncRoot, "synced"),
     token: async () => token,
+    watch: (() => ({ close() {} })) as unknown as typeof watch,
     pollEveryMs: 40,
   });
   const received: ToBridge[] = [];

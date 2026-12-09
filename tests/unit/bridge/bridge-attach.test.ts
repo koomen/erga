@@ -8,7 +8,7 @@
 //   daemon restart never respawning ACP duplicates, and CLI --help / refusal exit code 1.
 
 import { expect, test } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import * as Y from "yjs";
 import {
@@ -405,6 +405,8 @@ test("waiterStep queues prompts FIFO, wakes active waiter immediately, and resol
   expect(waiterStep(det.state, { on: "wait_start" }).effect).toEqual({ do: "resolve_detached" });
 });
 
+const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
+
 // ---------------------------------------------------------------- 4. ErgaDaemon end-to-end attach-self
 
 test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, supports wait/reply/detach, and never respawns ACP on restart", async () => {
@@ -513,6 +515,8 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
     attachIO: mockIO,
     attachPollMs: 25,
     attachLivenessMs: 50,
+    watch: noopWatch,
+    pollEveryMs: 40,
   });
 
   try {
@@ -661,6 +665,8 @@ test("ErgaDaemon attaches live sessions, mirrors pane & terminal-typed turns, su
       attachIO: mockIO,
       attachPollMs: 25,
       attachLivenessMs: 50,
+      watch: noopWatch,
+      pollEveryMs: 40,
     });
     await daemon2.start();
     expect(daemon2.status().connections).toEqual([]);
@@ -885,6 +891,8 @@ test("attached images reach a bridge-connected terminal agent as readable local 
     defaultOrigin: origin,
     attachPollMs: 25,
     attachLivenessMs: 0,
+    watch: noopWatch,
+    pollEveryMs: 40,
     attachIO: {
       async sendHc(terminalId, text) {
         hcSent.push({ terminalId, text });

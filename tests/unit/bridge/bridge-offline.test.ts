@@ -3,7 +3,7 @@
 // beside its file, and only an unmount removes the folder: to the trash, after a last sync, and never a folder in use.
 
 import { expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { join } from "node:path";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { assets, files } from "../../../document/model/content.ts";
@@ -11,13 +11,15 @@ import { digest } from "../../../document/room/room.ts";
 import { ergaWith } from "../../helpers/erga-doc.ts";
 import { until } from "../../helpers/until.ts";
 
+const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
+
 test("what changed in the folder while the bridge was down is merged at the next mount, and what can't be merged is kept beside its file", async () => {
   const erga = ergaWith(
     { "index.html": "<h1>Hello world</h1>\n<p>Keep me</p>", "notes.md": "one\n", "old.html": "<p>old</p>" },
     { "logo.png": new Uint8Array([1, 2, 3]), "map.png": new Uint8Array([7, 7]) }
   );
   const { origin, home } = erga;
-  const first = new ErgaDaemon({ home, defaultOrigin: origin });
+  const first = new ErgaDaemon({ home, defaultOrigin: origin, watch: noopWatch, pollEveryMs: 40 });
   let last: ErgaDaemon | null = null;
   try {
     await first.start();
@@ -48,7 +50,7 @@ test("what changed in the folder while the bridge was down is merged at the next
     erga.stored.set("logo.png", new Uint8Array([9, 9]));
 
     // The bridge starts again, and mounts the document again by itself.
-    last = new ErgaDaemon({ home, defaultOrigin: origin });
+    last = new ErgaDaemon({ home, defaultOrigin: origin, watch: noopWatch, pollEveryMs: 40 });
     await last.start();
     const mount = last.status().mounts[0];
     const merged = "<h1>Hello Erga</h1>\n<p>Keep me</p>\n<p>From browser</p>";
@@ -97,7 +99,7 @@ test("what changed in the folder while the bridge was down is merged at the next
 test("an unmount leaves a folder that a process works in, and a folder whose files Erga can't confirm", async () => {
   const erga = ergaWith({ "index.html": "<h1>Hi</h1>" }, {});
   const { origin, home } = erga;
-  const daemon = new ErgaDaemon({ home, defaultOrigin: origin });
+  const daemon = new ErgaDaemon({ home, defaultOrigin: origin, watch: noopWatch, pollEveryMs: 40 });
   let worker: Bun.Subprocess | null = null;
   try {
     await daemon.start();

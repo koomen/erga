@@ -6,7 +6,7 @@
 // - ErgaDaemon end-to-end: connectAgent (fake ACP driver), openDocument, bindings.json restore, turn-safe update deferral, device-code auth
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Effect from "effect/Effect";
@@ -657,6 +657,8 @@ test("Yjs room WebSocket preserves via attribution for local agent edits", async
   await Effect.runPromise(Scope.close(scope, Effect.runSyncExit(Effect.void)));
 });
 
+const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
+
 // ---------------------------------------------------------------- 4. YjsDiskSync & copyIntoManaged
 
 test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits back, and uploads binary assets", async () => {
@@ -722,6 +724,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
     dir,
     base: join(syncRoot, "synced"),
     token: async () => "test-token",
+    watch: noopWatch,
     pollEveryMs: 40,
   });
   try {
@@ -816,6 +819,7 @@ test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewri
     dir,
     base: join(syncRoot, "synced"),
     token: async () => "test-token",
+    watch: noopWatch,
     pollEveryMs: 40,
   });
   try {
@@ -953,6 +957,8 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
     defaultOrigin: origin,
     selfCmd: { command: "bun", prefix: ["bridge.js"] },
     driverFactory,
+    watch: noopWatch,
+    pollEveryMs: 40,
     onRestart: (v) => restarts.push(v),
   });
 
@@ -1016,7 +1022,7 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
     expect(logged.some((e) => e.ev == "erga_up")).toBe(true);
     expect(logText).not.toContain("HOLD");
     fromBridge.length = 0;
-    const daemon2 = new ErgaDaemon({ version: "v2", home, defaultOrigin: origin, driverFactory });
+    const daemon2 = new ErgaDaemon({ version: "v2", home, defaultOrigin: origin, driverFactory, watch: noopWatch, pollEveryMs: 40 });
     try {
       await daemon2.start();
       expect(daemon2.status().mounts.map((m) => m.docId)).toEqual(["doc1"]);
@@ -1031,7 +1037,7 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
     } finally {
       await daemon2.stop();
     }
-    const daemon3 = new ErgaDaemon({ version: "v2", home, defaultOrigin: origin, driverFactory });
+    const daemon3 = new ErgaDaemon({ version: "v2", home, defaultOrigin: origin, driverFactory, watch: noopWatch, pollEveryMs: 40 });
     try {
       await daemon3.start();
       expect([daemon3.status().mounts.length, daemon3.status().connections.length, openedHandles.length]).toEqual([1, 0, 2]);
@@ -1090,7 +1096,7 @@ test("ErgaDaemon.openDocument with nonBlockingAuth returns OAuth approval URL an
   delete process.env.ERGA_TOKEN;
 
   const origin = `http://127.0.0.1:${server.port}`;
-  const daemon = new ErgaDaemon({ home: root });
+  const daemon = new ErgaDaemon({ home: root, watch: noopWatch, pollEveryMs: 40 });
 
   try {
     const first = await daemon.openDocument({ origin, document: "/d/doc1", nonBlockingAuth: true });

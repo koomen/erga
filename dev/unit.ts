@@ -53,7 +53,7 @@ const VERY_SLOW = /helpers\/git-world|dev\/oracles\/gaps\.ts|bridge-updater/;
 
 const MODEL_MAIN = "dev/machines/gate/model/model.test.ts";
 const MODEL_BUGS = "dev/machines/gate/model/bugs.test.ts";
-const BATCH_SIZE = 8;
+const BATCH_SIZE = 14;
 
 function chunk(xs: string[], size: number): string[][] {
   const out: string[][] = [];
@@ -136,7 +136,7 @@ export function planUnitJobs(
   heavyWait.sort(byHeavyDesc);
   isolateReady.sort(byLenDesc);
   isolateWait.sort(byLenDesc);
-  const oracleJobs = [...oracleGroups.values()].flatMap((g) => chunk(g, 6)).sort((a, b) => b.length - a.length);
+  const oracleJobs = [...oracleGroups.values()].flatMap((g) => chunk(g, 10)).sort((a, b) => b.length - a.length);
   const fastReadyJobs = [...fastReadyByDir.values()].flatMap((g) => chunk(g, BATCH_SIZE));
   const fastWaitJobs = chunk(fastWait, BATCH_SIZE);
 

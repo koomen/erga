@@ -191,11 +191,12 @@ const extended = web.extend<{ tab: Tab }>({
       const errors: string[] = [],
         refused: string[] = [];
       heard.set(page, (h = { errors, refused, strict: false }));
-      // Playwright's own waits (a click, a locator's wait, a load, a new tab) get the assertions' limit. The engine
-      // gives them 30 s, which outlasts a test's limit: a wait that hung was a bare timeout of the test, with no word
-      // of what it waited for (reader.e2e.ts, 3 December: a click that opened no tab). Now it fails in words, and
-      // names it. A step that needs longer gives its own limit, with the reason.
+      // Playwright's own waits (a click, a locator's wait, a new tab) get the assertions' limit, and full navigations
+      // (`page.goto`, `page.reload`) get 10 s (matching `ed.loaded()`). Both stay well below ERGA_TEST_MS (25 s), so a
+      // hung wait or load fails in words instead of a bare test timeout (reader.e2e.ts, 3 December), while reloads under
+      // brief gate load spikes don't time out at 5 s (live.e2e.ts:330, caret.e2e.ts:878).
       page.context().setDefaultTimeout(scaleMs(5_000, FACTOR));
+      page.context().setDefaultNavigationTimeout(scaleMs(10_000, FACTOR));
       page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
       page.on("console", (m) => {
         if (m.type() == "error") errors.push(`console.error: ${m.text()}`);

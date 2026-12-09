@@ -167,12 +167,12 @@ const MOVES = `(window.__moves ??= (addEventListener("mousemove", () => window._
  */
 export async function pointerOnPage(page: Page, x: number, y: number) {
   const heard = async () => {
-    let n = 0;
-    for (const f of page.frames()) if (f != page.mainFrame()) n += await f.evaluate<number>(MOVES).catch(() => 0);
-    return n;
+    const sub = page.frames().filter((f) => f != page.mainFrame());
+    if (!sub.length) return 0;
+    const ns = await Promise.all(sub.map((f) => f.evaluate<number>(MOVES).catch(() => 0)));
+    return ns.reduce((a, b) => a + b, 0);
   };
   const was = await heard();
-  const viewer = await page.evaluate<number>(MOVES);
   let tries = 0;
   await until(
     async () => {
@@ -186,7 +186,7 @@ export async function pointerOnPage(page: Page, x: number, y: number) {
     // What the viewer has at the point, and whether it heard the moves itself (the browser has no page there).
     async () => ({
       tries,
-      viewerHeard: (await page.evaluate<number>(MOVES)) - viewer,
+      viewerHeard: await page.evaluate<number>(MOVES),
       ...(await page.evaluate(
         ([x, y]) => {
           const el = document.elementFromPoint(x, y),

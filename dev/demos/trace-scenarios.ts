@@ -5,7 +5,7 @@
 // what routes, storage, or messages it uses, the captured trace changes too.
 
 import { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, type watch } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
@@ -293,6 +293,7 @@ function makePersonAgents(origin: string, getEmit: () => Emit): PersonAgents {
 }
 
 const NOOP_EMIT: Emit = () => {};
+const noopWatch = (() => ({ close() {} })) as unknown as typeof watch;
 
 async function waitBridgeReady(person: PersonAgents, origin: string): Promise<void> {
   for (let i = 0; i < 80; i++) {
@@ -345,7 +346,14 @@ async function runConnectScenario(): Promise<TraceEvent[]> {
           return new TracedAcpHandle("s71e", o, "stream", () => activeEmit);
         },
       };
-      holder.daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, pollEveryMs: 40, log: () => {} });
+      holder.daemon = new ErgaDaemon({
+        home,
+        version: "v8a3f1c2",
+        driverFactory: () => driver,
+        watch: noopWatch,
+        pollEveryMs: 40,
+        log: () => {},
+      });
       await holder.daemon.connectAgent({ origin, document: "/ada/launch-notes" });
       await waitBridgeReady(person, origin);
       emit({ from: "sbridge", to: "sclone", proto: "fs", op: "yjs.mount", milestone: true });
@@ -432,7 +440,7 @@ async function runStreamScenario(): Promise<TraceEvent[]> {
         );
       },
     };
-    daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, pollEveryMs: 40, log: () => {} });
+    daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, watch: noopWatch, pollEveryMs: 40, log: () => {} });
     const connected = await daemon.connectAgent({ origin, document: "/ada/launch-notes" });
     if (!connected.ok) throw new Error("connect failed");
     connectedDir = connected.dir!;
@@ -484,7 +492,7 @@ async function runPermissionScenario(): Promise<TraceEvent[]> {
         return new TracedAcpHandle("s71e", o, "permission", () => activeEmit);
       },
     };
-    daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, pollEveryMs: 40, log: () => {} });
+    daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, watch: noopWatch, pollEveryMs: 40, log: () => {} });
     await daemon.connectAgent({ origin, document: "/ada/launch-notes" });
     await waitBridgeReady(person, origin);
 
@@ -553,6 +561,7 @@ async function runUpdateScenario(): Promise<TraceEvent[]> {
       home,
       version: "v8a3f1c2",
       driverFactory: () => driver,
+      watch: noopWatch,
       pollEveryMs: 40,
       onRestart: (v) => {
         restartedVersion = v;
@@ -578,7 +587,14 @@ async function runUpdateScenario(): Promise<TraceEvent[]> {
       for (let i = 0; i < 60 && !restartedVersion; i++) await new Promise((r) => setTimeout(r, 10));
 
       await daemon!.stop();
-      daemon = new ErgaDaemon({ home, version: restartedVersion, driverFactory: () => driver, pollEveryMs: 40, log: () => {} });
+      daemon = new ErgaDaemon({
+        home,
+        version: restartedVersion,
+        driverFactory: () => driver,
+        watch: noopWatch,
+        pollEveryMs: 40,
+        log: () => {},
+      });
       await daemon.start();
       await waitBridgeReady(person, origin);
     });
