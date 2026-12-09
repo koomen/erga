@@ -11,6 +11,7 @@ import { type Answer, type LivePage, type Served, tagOf } from "../../../server/
 import { docRow, memorySite } from "../../../tests/helpers/sites.ts";
 import { FaultyStorage } from "../data/faulty-storage.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import { checkRenderBoundaries, checkSnapshotBoundaries, checkStateAndPublishingBoundaries } from "./publishing-render-checks.ts";
 import { ToyPublishing, toyPageToken, toySeal, toyTokenOk } from "./toy.ts";
 
 const otherKind = signed("other-purpose", Schema.Struct({ doc: Schema.String }), 3600);
@@ -322,7 +323,8 @@ defineOracle<RenderPlan, RenderPlan, null>({
             !hdr2.includes("erga-edit-button") &&
             !hdr2.includes("data-doc=") &&
             banded.includes(BAND);
-          out = { ok, detail: ok ? "ok" : "withLlm/withControls/siteHeader failed" };
+          const bErr = ok ? await checkRenderBoundaries() : null;
+          out = { ok: ok && bErr === null, detail: bErr ?? (ok ? "ok" : "withLlm/withControls/siteHeader failed") };
         }
 
         observe("render", out);
@@ -628,6 +630,7 @@ defineOracle<PubPlan, PubPlan, PubObs>({
         } else if (p.raceKind !== "none") {
           const store = new Map<string, unknown>();
           let pauseRetired = false;
+          let enteredHit = false;
           let enteredResolve!: () => void;
           const entered = new Promise<void>((r) => {
             enteredResolve = r;
@@ -640,6 +643,7 @@ defineOracle<PubPlan, PubPlan, PubObs>({
             storage: {
               async get<T>(key: string) {
                 if (key === "retired" && pauseRetired) {
+                  enteredHit = true;
                   enteredResolve();
                   await release;
                 }
@@ -668,16 +672,24 @@ defineOracle<PubPlan, PubPlan, PubObs>({
           await pub.link({ doc: "d1", bars: true, replace: false, by: "ada" });
           await pub.publish("d1", "ada");
           pauseRetired = true;
-          const runAlarm = pub.alarm();
+          const runAlarm = pub.alarm().finally(() => {
+            enteredResolve();
+            releaseResolve();
+          });
           await entered;
-          if (p.raceKind === "unlinkDuringRetiredRead") {
-            await pub.unlink("d1");
+          if (!enteredHit) {
+            extraOk = false;
+            await runAlarm;
           } else {
-            await pub.link({ doc: "d2", bars: false, replace: true, by: "bo" });
+            if (p.raceKind === "unlinkDuringRetiredRead") {
+              await pub.unlink("d1");
+            } else {
+              await pub.link({ doc: "d2", bars: false, replace: true, by: "bo" });
+            }
+            pauseRetired = false;
+            releaseResolve();
+            await runAlarm;
           }
-          pauseRetired = false;
-          releaseResolve();
-          await runAlarm;
           const st = await pub.status();
           const served = await pub.served(null);
           if (p.raceKind === "unlinkDuringRetiredRead") {
@@ -815,6 +827,7 @@ defineOracle<PublishCrash, PublishCrash, Record<string, boolean>>({
     unlinkFaultNeverResurrects: true,
     cleanUnlinkDeletesAll: true,
     replaceKeepsOldLiveUntilNewPublished: true,
+    boundariesOk: true,
   }),
   targets: [
     {
@@ -937,6 +950,14 @@ defineOracle<PublishCrash, PublishCrash, Record<string, boolean>>({
         const replaceKeepsOldLiveUntilNewPublished =
           midServed != null && midServed.page.docId === docA.id && finalServed != null && finalServed.page.docId === docB.id;
 
+        const boundariesErr =
+          plan.v1Seed === 10 && plan.v2Seed === 610 && !plan.unlinkByForget
+            ? (checkSnapshotBoundaries() ?? (await checkStateAndPublishingBoundaries()))
+            : null;
+        if (boundariesErr) {
+          observe("checks", { boundariesErr });
+          return;
+        }
         observe("checks", {
           initialPublishLive,
           preLiveCrashPreservesV1,
@@ -944,6 +965,7 @@ defineOracle<PublishCrash, PublishCrash, Record<string, boolean>>({
           unlinkFaultNeverResurrects,
           cleanUnlinkDeletesAll,
           replaceKeepsOldLiveUntilNewPublished,
+          boundariesOk: true,
         });
       },
     },
