@@ -27,7 +27,16 @@ import {
   evaluatePrivateProbe,
   privateListenerProbeScript,
 } from "../../../deploy/live/aws.ts";
-import { BROWSER_PERSON, BROWSERS, CHECKS, frameCssResult, liveChecks, maskCallbackUrl } from "../../../deploy/live/checks.ts";
+import {
+  BROWSER_PERSON,
+  BROWSERS,
+  CHECKS,
+  frameCssResult,
+  liveChecks,
+  maskCallbackUrl,
+  removeToken,
+  runPool,
+} from "../../../deploy/live/checks.ts";
 import { checkServiceAgent, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
 import issuerWorker from "../../../deploy/verify/idp.ts";
@@ -657,4 +666,28 @@ test("approval-words skips 400 loopback refusal only when public OAuth metadata 
     ok: false,
     note: "the authorize page says: Something else",
   });
+});
+
+test("live check pool bounds concurrency and removeToken removes by value safely under parallel runs", async () => {
+  const tokens = ["t1", "t2", "t3"];
+  removeToken(tokens, "t2");
+  expect(tokens).toEqual(["t1", "t3"]);
+  removeToken(tokens, "missing");
+  expect(tokens).toEqual(["t1", "t3"]);
+
+  let active = 0;
+  let peak = 0;
+  const done: number[] = [];
+  const tasks = [0, 1, 2, 3, 4, 5].map((i) => async () => {
+    active++;
+    peak = Math.max(peak, active);
+    await Promise.resolve();
+    await Promise.resolve();
+    done.push(i);
+    active--;
+  });
+  await runPool(tasks, 2);
+  expect(peak).toBe(2);
+  expect(done.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5]);
+  await runPool([], 3);
 });

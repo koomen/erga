@@ -731,3 +731,105 @@ export async function checkApprovalWords(o: {
   const body = status != 200 && res ? await res.text().catch(() => "") : "";
   return evaluateApprovalWords({ status, body, card, metaStatus: null, configuredRedirect: configured });
 }
+
+/** An app approved by ada, its token's scope changed in Settings and revoked there (closing its live bridge socket). */
+export async function checkSettings(o: {
+  origin: string;
+  page: Page;
+  stamp: string;
+  waitMs: number;
+  tokens: string[];
+  removeToken: (id: string) => void;
+  tool: <T = Record<string, unknown>>(name: string, args: Record<string, unknown>) => Promise<T>;
+  until: <T>(ready: () => T | Promise<T>, ms?: number) => Promise<T | null>;
+}): Promise<LiveOk> {
+  const metaRes = await fetch(`${o.origin}/.well-known/oauth-authorization-server`, { redirect: "manual" });
+  if (!metaRes.ok)
+    return checkBridgeRevokeFallback({
+      origin: o.origin,
+      page: o.page,
+      stamp: o.stamp,
+      tokens: o.tokens,
+      tool: o.tool,
+      until: o.until,
+    });
+  const meta = (await metaRes.json()) as Record<string, string>;
+  const heard: URLSearchParams[] = [];
+  const app = createServer((req, res) => {
+    if (req.url!.startsWith("/callback")) heard.push(new URL(req.url!, "http://127.0.0.1").searchParams);
+    res.writeHead(200, { "Content-Type": "text/html" }).end("<h1>Signed in</h1>");
+  });
+  await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+  let bridgeSock: LiveBridgeSocket | null = null;
+  try {
+    const redirect = `http://127.0.0.1:${(app.address() as AddressInfo).port}/callback`;
+    const registered = await fetch(meta.registration_endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_name: "Erga live check", redirect_uris: [redirect], token_endpoint_auth_method: "none" }),
+    });
+    const client = ((await registered.json()) as { client_id: string }).client_id;
+    const verifier = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
+    const challenge = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))).toString("base64url");
+    const q = {
+      response_type: "code",
+      client_id: client,
+      redirect_uri: redirect,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "live",
+      resource: `${o.origin}/mcp`,
+    };
+    await o.page.goto(`${meta.authorization_endpoint}?${new URLSearchParams(q)}`);
+    const card = await o.page.innerText(".approve");
+    const want = "An app that calls itself Erga live check wants to act for you: reading and editing your documents.";
+    if (!card.includes(want)) return fail(`the approval page says: ${card.slice(0, 200)}`);
+    await o.page.click("button[value=approve]");
+    const back = await o.until(() => heard[0]);
+    if (!back?.get("code")) return fail("the app got no code");
+    const got = (await (
+      await fetch(meta.token_endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: back.get("code")!,
+          client_id: client,
+          redirect_uri: redirect,
+          code_verifier: verifier,
+        }),
+      })
+    ).json()) as { access_token?: string };
+    const token = got.access_token;
+    if (!token) return fail("the app got no token");
+    const whoami = () => bearerWhoami(o.origin, token);
+    const first = await whoami();
+    const id = first.id;
+    if (!id) return fail(`whoami with the token: ${first.status}`);
+    o.tokens.push(id);
+    o.page.on("dialog", (d) => void d.accept());
+    await o.page.goto(`${o.origin}/documents#settings`);
+    const row = o.page.locator(`#erga-settings li[data-id="${id}"]`);
+    await row.waitFor({ timeout: o.waitMs });
+    const steps: string[] = [`approved: admin ${first.adminPower}`];
+    await row.locator(".scope-btn").click();
+    const up = await o.until(async () => ((await whoami()).adminPower === true ? true : null), 10_000);
+    steps.push(`Give admin: ${!!up}`);
+    await row.locator(".scope-btn").click();
+    const down = await o.until(async () => ((await whoami()).adminPower === false ? true : null), 10_000);
+    steps.push(`Documents only: ${!!down}`);
+    bridgeSock = await openBridgeSocket(o.origin, token, `live-revoke-${o.stamp}`);
+    await row.locator(".revoke").click();
+    const [stopped, sockClosed] = await Promise.all([
+      o.until(async () => ((await whoami()).status == 401 ? true : null), 10_000),
+      bridgeSock.waitClosed(10_000),
+    ]);
+    steps.push(`Revoke: ${stopped ? "401" : (await whoami()).status}`);
+    steps.push(`Bridge socket: ${sockClosed.closed ? `closed (${sockClosed.code})` : "still open"}`);
+    if (stopped) o.removeToken(id);
+    return up && down && stopped && sockClosed.closed && first.adminPower === false ? pass(steps.join("; ")) : fail(steps.join("; "));
+  } finally {
+    bridgeSock?.close();
+    app.close();
+  }
+}

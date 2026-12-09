@@ -43,56 +43,51 @@ export async function checkAwsEdgeRefusal(
   const problems: string[] = [];
   const ask = (path: string, init: RequestInit = {}) => net(`${origin}${path}`, { redirect: "manual", ...init });
 
-  const doc = await ask("/documents", { headers: { Accept: "text/html", "Sec-Fetch-Dest": "document" } });
+  const [doc, healthGet, healthHead, whoami, mcp, llms, forged] = await Promise.all([
+    ask("/documents", { headers: { Accept: "text/html", "Sec-Fetch-Dest": "document" } }),
+    ask("/api/health", { headers: { "Sec-Fetch-Dest": "empty" } }),
+    ask("/api/health", { method: "HEAD", headers: { "Sec-Fetch-Dest": "empty" } }),
+    ask("/api/tools/whoami", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Sec-Fetch-Dest": "empty" },
+      body: "{}",
+    }),
+    ask("/mcp", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Sec-Fetch-Dest": "empty" },
+      body: "{}",
+    }),
+    ask("/llms.txt", { headers: { "Sec-Fetch-Dest": "empty" } }),
+    ask("/api/health", { headers: { ...FORGED_HEADERS, "Sec-Fetch-Dest": "empty" } }),
+  ]);
   if (doc.status != 302) problems.push(`GET /documents without cookie answered ${doc.status}, expected 302`);
-
-  const healthGet = await ask("/api/health", { headers: { "Sec-Fetch-Dest": "empty" } });
-  const healthHead = await ask("/api/health", { method: "HEAD", headers: { "Sec-Fetch-Dest": "empty" } });
   if (healthGet.status != 401 && healthGet.status != 403)
     problems.push(`GET /api/health outside answered ${healthGet.status}, expected 401/403`);
   if (healthHead.status != 401 && healthHead.status != 403)
     problems.push(`HEAD /api/health outside answered ${healthHead.status}, expected 401/403`);
-
-  const whoami = await ask("/api/tools/whoami", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Sec-Fetch-Dest": "empty" },
-    body: "{}",
-  });
   if (whoami.status != 401) problems.push(`POST /api/tools/whoami unauthenticated answered ${whoami.status}, expected 401`);
-
-  const mcp = await ask("/mcp", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "Sec-Fetch-Dest": "empty" },
-    body: "{}",
-  });
   if (mcp.status != 401) problems.push(`POST /mcp unauthenticated answered ${mcp.status}, expected 401`);
-
-  const llms = await ask("/llms.txt", { headers: { "Sec-Fetch-Dest": "empty" } });
   if (llms.status != 401) problems.push(`GET /llms.txt unauthenticated answered ${llms.status}, expected 401`);
-
-  const forged = await ask("/api/health", { headers: { ...FORGED_HEADERS, "Sec-Fetch-Dest": "empty" } });
   if (forged.status != 401 && forged.status != 403)
     problems.push(`GET /api/health with forged gate headers answered ${forged.status}, expected 401/403`);
 
   let albNote = "";
   if (opts.alb) {
-    const fwdHost = await ask("/", { headers: { "X-Forwarded-Host": "evil.example.org" } });
+    const [fwdHost, signedOut, ws, postDoc, forgedOidc] = await Promise.all([
+      ask("/", { headers: { "X-Forwarded-Host": "evil.example.org" } }),
+      ask(SIGNED_OUT_AT),
+      ask("/d/doc1/ws", { headers: { Upgrade: "websocket", Connection: "Upgrade" } }),
+      ask("/documents", { method: "POST" }),
+      ask("/documents", { headers: { [ALB_HEADER]: "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJmb3JnZWQifQ.Zm9yZ2Vk" } }),
+    ]);
     if (fwdHost.status != 400) problems.push(`X-Forwarded-Host header answered ${fwdHost.status}, expected 400`);
-
-    const signedOut = await ask(SIGNED_OUT_AT);
     const signedOutText = await signedOut.text().catch(() => "");
     if (signedOut.status != 200 || !/You signed out/.test(signedOutText))
       problems.push(
         `GET ${SIGNED_OUT_AT} answered ${signedOut.status} (${signedOutText.slice(0, 60)}), expected static 200 signed-out page`
       );
-
-    const ws = await ask("/d/doc1/ws", { headers: { Upgrade: "websocket", Connection: "Upgrade" } });
     if (ws.status != 401) problems.push(`unauthenticated WebSocket upgrade answered ${ws.status}, expected 401`);
-
-    const postDoc = await ask("/documents", { method: "POST" });
     if (postDoc.status != 401) problems.push(`unauthenticated POST /documents answered ${postDoc.status}, expected 401`);
-
-    const forgedOidc = await ask("/documents", { headers: { [ALB_HEADER]: "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJmb3JnZWQifQ.Zm9yZ2Vk" } });
     if (forgedOidc.status != 302) problems.push(`forged ${ALB_HEADER} on /documents answered ${forgedOidc.status}, expected 302`);
     albNote = `; ALB: x-fwd-host ${fwdHost.status}, signed-out ${signedOut.status}, ws ${ws.status}, post ${postDoc.status}, forged-oidc ${forgedOidc.status}`;
   }
@@ -448,24 +443,31 @@ export async function checkAwsPrivateAgent(entry: AwsEntry, net: typeof fetch = 
   if (!priv) return { ok: null, note: "no privateAgent configured on this instance" };
   const problems: string[] = [];
 
-  // 1. Public internet must not reach the private agent host.
-  const pub = await net(`https://${priv.host}/mcp`, { method: "POST", signal: AbortSignal.timeout(4000) }).catch(() => null);
-  if (pub) problems.push(`private host https://${priv.host}/mcp answered ${pub.status} from the public internet`);
-
-  // 2. VPC Endpoint Service configuration (AcceptanceRequired + PrivateDnsName).
   const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
+  const agentsOff = entry.vars?.EXTERNAL_AGENTS == "off";
+  const configuredRedirect = entry.vars?.OAUTH_REDIRECTS ? parseRedirectList(entry.vars.OAUTH_REDIRECTS, "OAUTH_REDIRECTS")[0] : undefined;
+  const svcId = priv.service ? priv.service.split(".").at(-1)! : null;
+
+  // 1-3 in parallel: public unreachability (4 s timeout), VPC Endpoint Service config, and SSM private listener probe.
+  const [pub, cfg, out] = await Promise.all([
+    net(`https://${priv.host}/mcp`, { method: "POST", signal: AbortSignal.timeout(4000) }).catch(() => null),
+    svcId
+      ? aws<{
+          ServiceConfigurations?: {
+            AcceptanceRequired?: boolean;
+            PrivateDnsName?: string;
+            PrivateDnsNameConfiguration?: { State?: string };
+          }[];
+        }>("ec2", "describe-vpc-endpoint-service-configurations", "--service-ids", svcId)
+          .then((r) => r?.ServiceConfigurations?.[0] ?? null)
+          .catch(() => null)
+      : Promise.resolve(undefined),
+    onMachine(aws, entry.aws.machine, privateListenerProbeScript(priv.host, { configuredRedirect }), 60).then((s) => s.trim()),
+  ]);
+
+  if (pub) problems.push(`private host https://${priv.host}/mcp answered ${pub.status} from the public internet`);
   let dnsState = "unknown";
-  if (priv.service) {
-    const svcId = priv.service.split(".").at(-1)!;
-    const cfg = (
-      await aws<{
-        ServiceConfigurations?: {
-          AcceptanceRequired?: boolean;
-          PrivateDnsName?: string;
-          PrivateDnsNameConfiguration?: { State?: string };
-        }[];
-      }>("ec2", "describe-vpc-endpoint-service-configurations", "--service-ids", svcId).catch(() => null)
-    )?.ServiceConfigurations?.[0];
+  if (svcId) {
     if (!cfg) problems.push(`VPC Endpoint Service ${svcId} not found`);
     else {
       if (!cfg.AcceptanceRequired) problems.push(`VPC Endpoint Service ${svcId} has AcceptanceRequired=false`);
@@ -474,11 +476,6 @@ export async function checkAwsPrivateAgent(entry: AwsEntry, net: typeof fetch = 
       dnsState = cfg.PrivateDnsNameConfiguration?.State ?? "unknown";
     }
   }
-
-  // 3. Probe the EC2 private listener over SSM.
-  const agentsOff = entry.vars?.EXTERNAL_AGENTS == "off";
-  const configuredRedirect = entry.vars?.OAUTH_REDIRECTS ? parseRedirectList(entry.vars.OAUTH_REDIRECTS, "OAUTH_REDIRECTS")[0] : undefined;
-  const out = (await onMachine(aws, entry.aws.machine, privateListenerProbeScript(priv.host, { configuredRedirect }), 60)).trim();
   let probe: PrivateProbeResult | null = null;
   try {
     probe = JSON.parse(out.split("\n").at(-1) ?? "") as PrivateProbeResult;
