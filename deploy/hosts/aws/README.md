@@ -1,189 +1,191 @@
 # Erga on AWS
 
 `bun erga` deploys Erga to Cloudflare or to AWS. The user chooses the host one time, in `bun erga setup`
-(`provider=aws`). After that, `bun erga deploy`, `rollback`, `status` and the ops page work on both hosts.
+(`--host aws`). After that, `bun erga deploy`, `rollback`, `status`, `audit`, and the ops page work on AWS.
 
 On AWS, [celld](https://github.com/denoland/celld) (Deno, Apache-2.0) runs Erga's own Cloudflare release, with no
-change to Erga's code: `deploy/hosts/aws/deployer/celld.ts` only turns the release into a celld project. celld takes one
-module: the release carries the Worker as one (`deploy/release.ts`), so no deploy bundles. The code fixes no account, region,
-name or domain: each instance takes its names from its name in setup, and the AWS CLI's profile names the account.
+change to Erga's code: `deploy/hosts/aws/deployer/celld.ts` turns the release into a celld project. celld takes one
+module: the release carries the Worker as one (`deploy/release.ts`), so no deploy bundles. The code fixes no account,
+region, name or domain: each instance takes its names from its hostname in setup, and the AWS CLI's profile names the
+account.
 
-## The files
+AWS supports two sign-in shapes, both sharing the same private EC2 machine, KMS-encrypted S3 bucket, and isolated
+documents host (`*.<pages>`):
+
+1. **Company single sign-in (ALB OIDC, `--sign-in sso`).** An internet-facing AWS Application Load Balancer terminates
+   OIDC directly against the organization's identity provider (`authenticate-oidc`, with the client secret in AWS
+   Secrets Manager) and forwards verified requests with `x-amzn-oidc-data` to EC2. Zero custom sign-in code runs at the
+   edge. Local internet agents stay `--agents off` on ALB (zero unauthenticated internet traffic reaches EC2), while
+   optional private internal agents connect over AWS PrivateLink (`--private-mcp`).
+2. **Open sign-in (Google / GitHub, no `--sign-in`).** A plain CloudFront distribution sits in front of the private
+   EC2 machine over a VPC origin, and Erga runs its own in-process gate (`gate/mounts/web.ts`) for Google/GitHub sign-in.
+
+## Security review map (ALB SSO)
+
+Every source file a platform security engineer needs to audit an AWS Application Load Balancer deployment end to end,
+grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/mounts/web.ts`, `gate/port.ts`, and
+`gate/access.ts` are **not executed** on AWS ALB or PrivateLink requests.
+
+### 1. Internet edge (ALB & isolated documents host)
+
+| File | Role |
+| --- | --- |
+| `deploy/hosts/aws/template-alb.ts` | Internet-facing ALB, TLS policy, HTTP->HTTPS 301, six declarative HTTPS :443 rules (`authenticate-oidc`, `SIGNED_OUT_HTML`), `AlbFirewall`, and Route 53 alias |
+| `deploy/hosts/aws/template-pages.ts` | Origin-less CloudFront `PagesDistribution` (`no-origin.invalid`, `NO_CACHE`), `GatePages` (`*`) and `GatePagesSw` (`/erga-sw.js`) CloudFront Functions, and `*.<pages>` Route 53 aliases |
+| `gate/build.ts` | Builds the readable ES5 `GatePages` and `GatePagesSw` functions (checking CloudFront JS-2.0 compatibility and 10,240 B cap) |
+| `client/inline/parent-fetch-loader.ts` | Public isolated-document loader served by `GatePages` (zero cookies, zero document bytes; fetches document files via parent app origin) |
+| `client/inline/parent-fetch-sw.ts` | Public offline service worker served by `GatePagesSw` at `/erga-sw.js` with `Service-Worker-Allowed: /` |
+| `shared/offline.ts` | Shared parent-fetch channel message types and offline constants |
+
+### 2. Server admission & agent boundaries (EC2 `:8080` and optional PrivateLink `:8082`)
+
+| File | Role |
+| --- | --- |
+| `worker/index.ts` | Worker `fetch` entry point (routes every HTTP/WebSocket request through `server/identity/mount.ts`) |
+| `shared/http.ts` | `overHttps` canonical URL normalization (deployed servers always treat external URLs as `https://`) |
+| `worker/platform.ts` | Parses runtime settings (`SSO`, `EXTERNAL_AGENTS`, `PRIVATE_AGENT_HOST`/`PRIVATE_AGENT_KEY`, `OAUTH_REDIRECTS`) into `Platform` |
+| `gate/caller.ts` | Zero-import in-memory `WeakMap<Request, Proven>` attaching verified callers (`person`, `agent`, `none`) without HTTP headers |
+| `gate/alb.ts` | Direct EC2 `:8080` ALB admission boundary: VPC/loopback `/api/health`, `x-amzn-oidc-data` ES256 verification against AWS regional keys, `SameSite=None` cross-site guard, header/cookie scrubbing, and 4-shard cookie clearing (`Max-Age=-1`) |
+| `gate/private.ts` | Standalone zero-dependency agent OAuth 2.1 + PKCE and Bearer verification module: PrivateLink `:8082` (`fromPrivate`) and browser `/oauth/authorize` code/deny signing |
+| `server/identity/mount.ts` | Request entry router: dispatches PrivateLink (`:8082`) to `gate/private.ts`, ALB (`:8080`) to `gate/alb.ts`, and open/Cloudflare modes to `gate/mounts/web.ts` |
+| `server/identity/mode.ts` | Parses `SSO` (`alb`, `access`, `oidc`), `EXTERNAL_AGENTS`, `frontSessionHours`, `allowsPrivateAgent`, `privateAgentOf`, and `pastedTokensOn` (always off behind ALB) |
+| `server/identity/caller.ts` | Reads in-memory verified caller from `gate/caller.ts`, derives `edgeKey` (HMAC-SHA256 of `SESSION_SECRET`), and marks `x-erga-gate` directives |
+| `server/identity/admit.ts` | Resolves verified caller to `Session`: enforces live DB user membership, `users.sessions` sign-out cutoff, grant liveness/scope on every agent request, and in-memory `viewRequest` isolation |
+
+### 3. PrivateLink, shared infrastructure, machine provisioning & live audit
+
+| File | Role |
+| --- | --- |
+| `deploy/hosts/aws/template-private.ts` | Optional AWS PrivateLink stack: internal NLB (`preserve_client_ip=false`), empty-ingress `PrivateNlbFirewall`, VPC Endpoint Service (`AcceptanceRequired: true`, `AllowedPrincipals`), regional ACM cert, and `PrivateAgentKey` in Secrets Manager |
+| `deploy/hosts/aws/template.ts` | Shared VPC/subnets/NAT, KMS key & policy, S3 bucket & deny-non-machine policy, IAM `Role`, EC2 `Firewall`, and open-AWS CloudFront app distribution |
+| `deploy/hosts/aws/machine.ts` | EC2 provisioning, `celld` + headless Chrome startup, Systems Manager command scripts, and `erga-private-agent.conf` nginx listener (`:8082` path allowlist + `x-erga-private` secret injection) |
+| `deploy/hosts/aws/setup.ts` | `bun erga setup` on AWS: OIDC discovery, Secrets Manager client secret CRUD (`erga-gate/<stack>/idp-secret`), CloudFormation change sets, SSM `gateHash` recording, and entry sync |
+| `deploy/hosts/aws/audit.ts` | Per-deployment SHA-256 audit bundle writer (`.erga/aws/<stack>-audit/`) and live read-only verifier (`bun erga audit <host>`) checking CloudFront LIVE functions, EC2 nginx config, EC2 `Firewall` ingress, and ALB listeners/rules |
+
+## Other files in this folder
 
 | File | What it does |
 | --- | --- |
-| `template.ts` | Shared AWS VPC, EC2, S3/KMS, and open-sign-in CloudFront templates (pure) |
-| `template-alb.ts` | AWS Application Load Balancer OIDC front door for company SSO (pure) |
-| `template-pages.ts` | Isolated documents pages CloudFront distribution (`GatePages`, pure) |
-| `template-private.ts` | Optional AWS PrivateLink agent listener template (pure) |
-| `audit.ts` | Per-deployment audit bundle writer and live AWS verifier (`bun erga audit`) |
-| `stack.ts` | The templates in `.erga/aws/`, AWS's change sets, the stacks |
-| `machine.ts` | celld and Chrome in the bucket and on the machine; the commands the CLI runs there (Systems Manager) |
-| `deploy.ts` | `bun erga deploy` and `rollback` of an instance on AWS |
-| `deployer.ts` | The deployer in the cloud: its stack (role, function, schedule, the instance's document) and its install |
-| `setup.ts` | `bun erga setup` on AWS: what it observes, the plan, the stacks, the first deploy |
-| `cli.ts` | The AWS CLI with the instance's profile and region |
+| `deploy/hosts/aws/stack.ts` | Writes CloudFormation templates into `.erga/aws/`, creates/executes change sets, and determines safe migration order |
+| `deploy/hosts/aws/deploy.ts` | `bun erga deploy` and `rollback` of an instance on AWS |
+| `deploy/hosts/aws/deployer.ts` | Cloud auto-deployer stack (role, Lambda function, 1-minute EventBridge schedule, Systems Manager document) |
+| `deploy/hosts/aws/cli.ts` | AWS CLI wrapper with instance profile and region |
 
 ## What runs where
 
 | Part of Erga | On Cloudflare | On AWS |
 | --- | --- | --- |
-| The Worker (`worker/index.ts`) | Workers | celld, on one EC2 machine (t4g.small) in a private subnet |
+| The Worker (`worker/index.ts`) | Workers | celld, on one EC2 machine (`t4g.small`) in a private subnet |
 | Each document, each domain's published site, each user's agent, the news hub | Durable Objects | celld cells: SQLite on the machine's disk, copied to S3 |
 | The database (users, settings, the directory) | D1 | celld's D1: a cell, copied to S3 |
-| Blobs (FILES) | R2 | celld's R2: the instance's bucket, under `fleet/r2/` |
-| The editor's files (ASSETS) | Static assets | celld's static assets: the bucket, cached on the disk |
-| A page's own API (LOADER) | Worker Loader | celld's Dynamic Workers |
-| HTTPS | Cloudflare's edge | CloudFront: an ACM certificate for a domain, or CloudFront's own name |
-| The gate, with the organization's sign-in | Inside the Worker, as its first call (`gate/sso.ts`): behind Cloudflare Access, or with an OIDC issuer | In front: AWS Application Load Balancer OIDC (`template-alb.ts`, `gate/alb.ts`) |
-| Each document's pages origin | A Worker route and a wildcard DNS record | With domains: a second CloudFront with a wildcard certificate, `*.<pages domain>`. Without: one shared CloudFront name |
-| view_page's browser (BROWSER) | Browser Rendering | headless Chrome on the same machine (`ERGA_CHROME`), on the loopback only |
-| The Cache API | Cloudflare's cache | celld's KV, namespace EDGE_CACHE (`worker/kv-cache.ts`): celld's own Cache API always misses |
-| Secrets | Worker secrets | Parameter Store, encrypted with the stack's KMS key; the machine adds them at each deploy |
+| Blobs (`FILES`) | R2 | celld's R2: the instance's bucket, under `fleet/r2/` |
+| The editor's files (`ASSETS`) | Static assets | celld's static assets: the bucket, cached on the disk |
+| A page's own API (`LOADER`) | Worker Loader | celld's Dynamic Workers |
+| HTTPS & app front door | Cloudflare's edge | Company SSO: AWS ALB (`template-alb.ts`, regional ACM cert). Open sign-in: CloudFront (`template.ts`, `us-east-1` ACM cert) |
+| The gate, with company SSO | Inside the Worker (`gate/sso.ts`: Cloudflare Access or OIDC issuer) | AWS ALB native `authenticate-oidc` (`template-alb.ts`) + EC2 `gate/alb.ts` |
+| Each document's pages origin (`*.<pages>`) | A Worker route and wildcard DNS record on a separate domain | Origin-less CloudFront `PagesDistribution` (`template-pages.ts`) with `GatePages` (`*`) and `GatePagesSw` (`/erga-sw.js`) on a separate registrable domain |
+| `view_page`'s browser (`BROWSER`) | Browser Rendering | Headless Chrome on the same machine (`ERGA_CHROME`), loopback only |
+| The Cache API | Cloudflare's cache | celld's KV, namespace `EDGE_CACHE` (`worker/kv-cache.ts`): celld's own Cache API always misses |
+| Secrets | Worker secrets | Parameter Store (`/erga/<stack>/*`, KMS-encrypted); ALB OIDC client secret in Secrets Manager (`erga-gate/<stack>/idp-secret`) |
 
 ## The stack
 
-`bun erga setup <host> --host aws ...` writes `.erga/aws/<stack>.json` and `<stack>-certs.json` from the user's
-answers. The dry run (`--dry-run`) lists each resource, and the agent asks for the user's
-yes. Then the build writes the templates again, makes AWS's change sets, shows them in its log, and applies them.
+`bun erga setup <host> --host aws ...` writes `.erga/aws/<stack>.json`, `<stack>-certs.json`, and the audit bundle
+`.erga/aws/<stack>-audit/` from the user's answers. `--dry-run` prints the planned resources and audit bundle hash;
+without `--dry-run`, setup creates and executes CloudFormation change sets and prints every resource change.
 
-- **The network.** A new VPC: a private subnet for the machine, a public one for its way out. The way out is a NAT
-  machine (t4g.micro) or a NAT gateway. Or the user names a VPC and a private subnet of their own, with its own way
-  out and an internet gateway (`--egress vpc-.../subnet-...`): the stack then makes no network.
-- **The machine.** No public address. Its firewall lets in only CloudFront's origin-facing prefix list, on celld's
-  port. Systems Manager runs each deploy's commands: no SSH.
-- **CloudFront.** Two distributions, the app's and the pages'. Each reaches the machine as a VPC origin, over the
-  VPC. A CloudFront Function sets `X-Forwarded-Host` (the viewer's host) on each request, over any value the viewer
-  sent; celld trusts it (`CELLD_TRUST_FORWARDED_HEADERS`), and takes the last value. No header says the scheme:
-  CloudFront refuses a function that sets `X-Forwarded-Proto`, and removes that header from each request. celld hears
-  plain HTTP, and the server takes each address that is not on this machine for https (`shared/http.ts`, `overHttps`).
-  The cache keeps a response only when its Cache-Control lets a shared cache keep it; its key is the host, the
-  path and the query.
-- **Domains.** Each must have a Route 53 hosted zone in the account, and the pages' domain must not be under the
-  app's. The certificates are in a second stack in us-east-1, where CloudFront needs them; DNS validates them.
-- **Or ALB native OIDC, with the organization's sign-in** (`--sign-in sso --issuer <issuer's URL> --client <client
-  ID>`). The Application Load Balancer terminates OIDC in front of the same private machine (`template-alb.ts`,
-  `gate/alb.ts`). Only a request with a verified ALB ES256 JWT (`x-amzn-oidc-data`) goes on to Erga.
-  `bun erga setup --host aws --sign-in sso` builds and deploys this stack; the verify suite tests it (`bun erga verify 5`).
-  - Zero custom sign-in code runs at the edge. The documents host uses one origin-less CloudFront Function (`GatePages`,
-    `template-pages.ts`) serving only the public parent-fetch loader and `/erga-sw.js` with zero credentials and zero
-    document bytes.
-  - `bun erga setup` writes a per-deployment audit bundle to `.erga/aws/<stack>-audit/` containing `GatePages`, the
-    optional private-agent nginx config, `SHA256SUMS`, and `manifest.json`, and prints its path and SHA-256 `bundleHash`.
-    Run `bun erga audit <host>` (also checked by `bun erga live <host>`) to verify the live CloudFront Function and EC2
-    private-agent nginx config against the bundle.
-  - The OIDC client secret is never in a file: the user enters it in setup, which stores it in AWS Secrets Manager in
-    the stack's region (`erga/<stack>/oidc-client-secret`) for ALB's `authenticate-oidc` listener rules. Erga never holds it.
-  - A sign-in lasts up to 168 hours (`--recheck-hours <1 to 168>`, AWS ALB's `SessionTimeout` limit), and `SSO` records
-    those hours so Erga locks `sign_in_recheck_hours` to the load balancer's session.
-  - The setup reads the sign-in's endpoints from its issuer. The first admin is the user who finishes the server's
-    setup page, which setup opens with a one-time link (`server/identity/setup.ts`). Everybody who passes the sign-in
-    may make an account.
-  - Domains are required, and the documents pages domain must be a separate registrable domain (not a subdomain of the
-    app's host).
-- **The bucket** holds celld's state, the releases and the programs. Its key (KMS) lets only the machine's role read;
-  the account's admins use it only to write, through Parameter Store and S3. Its policy denies a read to anyone but
-  the machine's role. The stack keeps the bucket when it is deleted: the documents are in it.
+- **Domains.** Both `<host>` and `--pages <domain>` must be on Route 53 hosted zones in the AWS account, and `--pages`
+  must be a separate registrable domain from `<host>` so untrusted document scripts never share the app's site.
+  CloudFront's ACM certificates live in `<stack>-certs` in `us-east-1`; ALB and PrivateLink ACM certificates live in
+  the main stack in the instance's region.
+- **The network.** A dedicated VPC with a private subnet for EC2 and public subnets (two AZs for ALB, one AZ for open
+  CloudFront) with a NAT machine (`t4g.micro`) or NAT gateway (`--egress nat-instance|nat-gateway`). Open CloudFront
+  deploys also support bring-your-own VPC (`--egress vpc-.../subnet-...`).
+- **The machine.** No public IP address and no SSH (`AmazonSSMManagedInstanceCore` only). Its `Firewall` security group
+  allows ingress on `celld`'s port (`8080`) strictly from `AlbFirewall` (ALB SSO) or AWS's managed CloudFront
+  origin-facing prefix list (open CloudFront), plus `8082` strictly from `PrivateNlbFirewall` when PrivateLink is
+  enabled.
+- **Company SSO (ALB OIDC, `--sign-in sso --issuer <URL> --client <ID>`).**
+  - The Application Load Balancer terminates OIDC (`authenticate-oidc`) against the issuer's discovered
+    `authorization_endpoint`, `token_endpoint`, and `userinfo_endpoint`, storing the client secret in AWS Secrets Manager
+    (`erga-gate/<stack>/idp-secret`, never readable by EC2).
+  - The HTTPS :443 listener emits 6 declarative rules (`1` block `X-Forwarded-Host`, `10` fixed `/auth/signed-out`,
+    `20–22` `authenticate-oidc` deny on APIs/WebSockets/mutations, `30` `authenticate-oidc` authenticate on pages) and
+    default fixed `404` — zero unauthenticated internet requests reach EC2 (`--agents off`, pasted tokens disabled).
+  - Optional private internal agents (`--private-mcp <host> --private-principal <account-id>`) expose a separate
+    PrivateLink internal NLB -> EC2 nginx `:8082` -> `gate/private.ts` path restricted strictly to configured
+    `--oauth-redirect` URIs (with optional silent document-scope approval via `--trusted-redirect`).
+  - Session re-check is controlled by `--recheck-hours <1 to 168>` (default `168`, AWS ALB's `SessionTimeout` maximum);
+    setup writes the hours into both the ALB listener rules and `SSO`, locking the server's `sign_in_recheck_hours`.
+  - Pass `--email-claim <claim>:<prefix>` when an OIDC issuer encodes verified email in a custom claim (for example
+    `username:idp_`), and `--logout-param <name>` if the issuer's `end_session_endpoint` expects a parameter other than
+    `post_logout_redirect_uri`.
+- **Open sign-in (CloudFront, no `--sign-in`).** `AppDistribution` forwards to EC2 via a CloudFront VPC origin with a
+  viewer-request function overwriting `X-Forwarded-Host` with the viewer's `Host`. `celld` hears plain HTTP over the VPC
+  and `shared/http.ts` (`overHttps`) treats deployed external URLs as `https://`.
+- **Isolated documents host (`*.<pages>`).** Both AWS modes deploy the same origin-less `PagesDistribution`
+  (`no-origin.invalid`, `NO_CACHE`) with two CloudFront Functions: `GatePages` (`*`, loader HTML + `/erga-clear` with
+  `frame-ancestors https://<app>`) and `GatePagesSw` (`/erga-sw.js` with `Service-Worker-Allowed: /`). Zero cookies and
+  zero document bytes ever touch the pages origin.
+- **Per-deployment audit bundle & live drift check (`bun erga audit <host>`).** `bun erga setup` writes verbatim
+  `GatePages.js`, `GatePagesSw.js`, optional `erga-private-agent.conf`, canonical `Firewall.json`, canonical
+  `AlbListeners.json` (on ALB), `SHA256SUMS`, and `manifest.json` into `.erga/aws/<stack>-audit/`. `bun erga audit
+  <host>` (also run inside `bun erga live <host>`) reads live CloudFront `LIVE` functions, EC2 nginx config (via SSM),
+  EC2 `Firewall` ingress (`ec2 describe-security-groups`), and every ALB listener and rule (`elbv2 describe-listeners`
+  and `describe-rules`) and fails on any missing resource, local tamper, or 1-byte drift.
+- **The bucket.** Holds celld's state, releases, and programs. Encrypted with the stack's KMS key; its bucket policy
+  denies reads to any principal except EC2's `Role` and denies non-TLS transport. Retained when the stack is deleted.
 
 ## Nothing from outside AWS
 
-The machine reaches only its bucket (S3's gateway endpoint), Parameter Store, Systems Manager, and, for Erga's own
-features, the model APIs and the sign-in providers. celld and Chrome come from the bucket: the CLI downloads each one
-time on the user's machine, checks its SHA-256, and puts it there. There is no outside DNS, no outside certificate
-authority, and no Caddy.
+The machine reaches only its bucket (S3 gateway endpoint), Parameter Store, Systems Manager, Secrets Manager (only
+`PrivateAgentKey` when PrivateLink is enabled), and — for Erga's own features — model APIs and sign-in providers.
+`celld` and Chrome are downloaded once on the operator's machine, SHA-256 verified, and uploaded to the instance's S3
+bucket. No outside DNS, certificate authority, or reverse-proxy daemon is used for the public app front.
 
 ## Deploy and rollback
 
-- `bun erga deploy <commit> <name>`: the tests, the build, the release as a celld project into the bucket
-  (`releases/<version>.tgz`), then on the machine: the migrations, `celld deploy`, and a wait (3 minutes at most) until
-  the new release answers its own health check on the loopback, healthy. The machine gives each load a name, and
-  takes only an answer with that name: the release that ran before can't answer for the new one. A release that
-  doesn't goes back: the machine loads again the release of its last healthy load, with that load's settings (it
-  keeps that release's packed project: a deploy of the same release with other settings replaces the bucket's). Nothing asks the server from outside: `bun erga status` reads its health through Systems Manager, as the
-  machine sees it on the loopback. The server makes its default homepage itself, in its scheduled run (a Cron Trigger
-  in the project's wrangler.json, each minute; celld's Cron Triggers are not tested on a real machine yet).
-- `bun erga rollback <name>`: the release before the one that runs, from the bucket. The database stays as it is.
-- The secrets go into the settings on the machine only, at each deploy: the bucket's release holds none.
+- `bun erga deploy <commit> <name>`: packs the release into a celld project in S3 (`releases/<version>.tgz`), then via
+  Systems Manager runs migrations, `celld deploy`, and waits up to 3 minutes for the new release to pass its loopback
+  `/api/health` check with a unique load token. On failure, the machine automatically rolls back to the last healthy
+  load. `bun erga status` reads live health over Systems Manager from loopback.
+- `bun erga rollback <name>`: restores the previous release from S3; the database stays as it is.
+- Secrets are injected from Parameter Store on the machine at deploy time; S3 release archives contain no secrets.
 
 ## The deployer in the cloud
 
-`bun erga setup ... --deploys cloud` installs it with the person's own login (`deployer.ts`, `installWithAuto`): one
-more stack, `<stack>-deployer`, and the function's code. Before that it sets auto-deploy: the mode that the person chose
-(`--auto-deploy`), else the mode that the instance has, else releases. After that, no person's login
-is in a deploy. A run again with `cloud` brings the stack and the code to this checkout's, and leaves the switch as it
-is, unless the person chose a mode. `--deploys local` deletes the stack: no credential for a deploy stays in the cloud. `bun erga setup <host> remove`
-deletes it too.
+`bun erga setup ... --deploys cloud` installs `<stack>-deployer` (Lambda `deploy/hosts/aws/deployer/lambda.ts`, 512 MB,
+no URL, 1-minute EventBridge schedule) with a narrow IAM role scoped strictly to `s3:PutObject` on `releases/*.tgz`,
+`kms:GenerateDataKey` via S3, `ssm:SendCommand` using only the stack's fixed Systems Manager document,
+`ssm:GetCommandInvocation`, `ssm:PutParameter` on `/erga-live/<stack>`, and `ssm:GetParameter` on
+`/erga-gate/<stack>/installed`.
 
-- **The function** (`deploy/hosts/aws/deployer/lambda.ts`, Node, 512 MB). It has no URL. Its schedule starts it each minute, one
-  time. A run is one look (`deploy/deployer/look.ts`): the instance's spec, the branch's head at GitHub, and with
-  auto-deploy on the deploy of the head's release, with the same steps as `bun erga deploy`. It fetches the release
-  from GitHub, checks its digest, and packs the celld project itself.
-- **The role** is its only credential: AWS changes its keys, and no person holds them. Its statements, each for this
-  one instance: `s3:PutObject` on `releases/*.tgz` of the bucket; `kms:GenerateDataKey` on the stack's key, through S3
-  only; `ssm:SendCommand` with the instance's document to the instance's machine; `ssm:GetCommandInvocation` (AWS has
-  no narrower form than `*`: it reads a command only by its id, which the sender alone gets); `ssm:PutParameter` on
-  `/erga-live/<stack>`; with the gate in front, `ssm:GetParameter` on `/erga-gate/<stack>/installed`; and its own log
-  group. It cannot read the bucket, run a shell, read a secret, or change IAM, a stack, a distribution, the document
-  or its own code.
-- **The instance's document** (Systems Manager; CloudFormation names it) is the fixed script (`machine.ts`,
-  `documentScript`) with four actions: `load` a release, go `back` to the release of the machine's last healthy load (with that load's
-  settings: the way back after a load that did not get healthy), list the `deployed` releases, and one `sql` statement
-  of the deploys' record. Systems Manager checks each parameter (a release is 12 hex characters; a statement has the shape of
-  a read or a write, of plain characters only), and the agent gives them to the script as environment variables, never
-  as text of the script. That needs the agent 3.3.2746.0 or newer: with an older one the script stops at its start.
-  The script checks a statement again: it reads only the three tables of the deploys (`deploy_spec`, `deploy_jobs`,
-  `deploy_control`), and writes only the jobs and the control row. So the deployer reads no user, token or document,
-  and does not write the spec. A change of the script makes a new document, and the one before goes.
-- **The gate.** Only setup installs the gate's code, and it records the hash of the gate's source
-  (`/erga-gate/<stack>/installed`). A release carries the hash of its own gate. With the gate in front, the deployer
-  deploys no release whose hash differs: it stops before any change and says to run setup (plan decision D7).
-- **Each look is four commands on the machine** (the spec, the control row, the look's row, the jobs), each some
-  seconds. Not deployed to a real account yet.
+- **Fixed SSM document (`deploy/hosts/aws/machine.ts`).** Exposes only `load`, `back`, `deployed`, and constrained `sql`
+  on the three deploy tables (`deploy_spec`, `deploy_jobs`, `deploy_control`) — the deployer cannot run arbitrary shells,
+  read secrets, or read user/document data.
+- **Edge hash guard (`deploy/release.ts`, `gateHash`).** Setup records the edge-build hash in
+  `/erga-gate/<stack>/installed`. The cloud deployer refuses to deploy any release whose `gateHash` differs until an
+  operator runs `bun erga setup`.
 
-## Cost (us-west-2, each month)
+## Cost (us-west-2, approximate monthly)
 
 | Part | Cost |
 | --- | --- |
-| EC2 t4g.small and its 16 GB disk | $13.54 |
-| NAT machine: t4g.micro, its disk and its public address | about $10.40 (a NAT gateway: about $33) |
-| S3 (a few GB, few requests) | under $1 |
-| KMS key | $1 |
-| CloudFront (two distributions; free tier: 1 TB out, 10 million requests) | $0 |
-| KV writes of the edge cache (S3 requests) | under $3 |
-| Route 53 hosted zones, with domains | $0.50 each |
+| EC2 `t4g.small` and 16 GB disk | ~$13.54 |
+| NAT machine (`t4g.micro`, disk, public IP) | ~$10.40 (or NAT gateway ~$33) |
+| Application Load Balancer (ALB SSO only) | ~$16–20 |
+| Secrets Manager secret (`erga-gate/<stack>/idp-secret`, ALB SSO only) | $0.40 |
+| S3, KMS key, KV edge cache writes, Route 53 hosted zones | ~$5 |
+| CloudFront (`PagesDistribution`, plus `AppDistribution` for open sign-in) | $0 within free tier |
 
-Total: about $26 each month for open sign-in. With ALB SSO: the Application Load Balancer (~$16–20/month) and its
-Secrets Manager client secret ($0.40/month) replace the app CloudFront distribution.
-
-## What the first run showed (EC2, 2026-11-06)
-
-That run used an earlier deploy script, Caddy and temporary names, with the same release and celld:
-
-- Rooms and live editing, versions, blobs, the homepage, a page's own API and offline editing all worked.
-- Each document's page had its own origin; Erga's service worker was active on it, and a reload offline showed the
-  page and its editor.
-- The edge cache: after a restart of celld, the first `/` came from the KV copy (7 ms); a blob was a hit the second
-  time; CloudFront answered Hit for the homepage's and the editor's files.
-- view_page: a render took 2.2 to 2.5 s the first time and 1.2 to 1.4 s after. Chrome used 265 MB.
-- A scan of the bucket found 811 files: 8 hold a secret, all 8 encrypted with the KMS key, 0 plain.
-- On one machine, 24 calls to a document took 3 to 8 ms, or 57 to 85 ms just after an edit (the wait for S3).
+Total: ~$29/month for open sign-in, ~$46–50/month for ALB SSO (plus PrivateLink NLB/VPC endpoint hours if enabled).
 
 ## Limits
 
-- The app has a domain in Route 53. The documents' pages have a zone of their own; with the organization's sign-in, a name
-  under the app's (pages.<host>) too.
-- A secret set in Parameter Store reaches the Worker at the next deploy.
-- `bun erga status` and the ops page read the release that an instance runs from the parameter `/erga-live/<stack>`
-  (a plain String), which each deploy and rollback writes with the AWS CLI. The admin's login needs
-  `ssm:PutParameter` and `ssm:GetParameter` on it. An instance from before this parameter shows "no release on record
-  yet" until its next deploy. This is not tested on a real AWS account yet.
-- One machine: each write waits for S3 (about 90 ms by celld's docs). A second machine on the same bucket makes
-  writes faster and takes over if the first one stops.
-- A deploy reaches the machine about 10 s after `celld deploy`. An editor that opens in those seconds can fail to
-  load; a reload fixes it.
-- An admin of the account can still change the key's policy or the bucket's.
-- Erga's sign-out ends the organization's sign-in at its issuer only where the issuer's discovery document names an
-  `end_session_endpoint` (stored in `SSO`). An admin allows `https://<address>/auth/signed-out` for Erga's client at
-  the issuer, as its post-logout redirect URI (pass `--logout-param <name>` if the issuer expects another query
-  parameter such as `logout_uri` instead of `post_logout_redirect_uri`): without it, a sign-out ends on the issuer's
-  own page. With no such endpoint the issuer's own session stays.
+- A secret updated in Parameter Store takes effect on the next deploy; the ALB OIDC client secret in Secrets Manager
+  takes effect on the next `bun erga setup`.
+- Single EC2 machine: each durable write flushes to S3 (~90 ms per celld docs).
+- A deploy reaches the machine ~10 s after `celld deploy`; an open editor during that restart recovers on reload.
+- Erga's sign-out ends the organization's IdP session only when the issuer publishes `end_session_endpoint` and allows
+  `https://<host>/auth/signed-out` as a post-logout redirect URI (use `--logout-param <name>` when the issuer uses a
+  different query parameter such as `logout_uri`).
