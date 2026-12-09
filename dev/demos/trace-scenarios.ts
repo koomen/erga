@@ -130,6 +130,7 @@ function makeFakeServer(opts: {
   const bridgeSockMap = new Map<unknown, ReturnType<PersonAgents["joinBridge"]>>();
 
   const server = Bun.serve<{ kind: "yjs" | "bridge"; login?: string }>({
+    hostname: "127.0.0.1",
     port: 0,
     fetch(req, srv) {
       const u = new URL(req.url);
@@ -344,7 +345,7 @@ async function runConnectScenario(): Promise<TraceEvent[]> {
           return new TracedAcpHandle("s71e", o, "stream", () => activeEmit);
         },
       };
-      holder.daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, log: () => {} });
+      holder.daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, pollEveryMs: 40, log: () => {} });
       await holder.daemon.connectAgent({ origin, document: "/ada/launch-notes" });
       await waitBridgeReady(person, origin);
       emit({ from: "sbridge", to: "sclone", proto: "fs", op: "yjs.mount", milestone: true });
@@ -431,7 +432,7 @@ async function runStreamScenario(): Promise<TraceEvent[]> {
         );
       },
     };
-    daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, log: () => {} });
+    daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, pollEveryMs: 40, log: () => {} });
     const connected = await daemon.connectAgent({ origin, document: "/ada/launch-notes" });
     if (!connected.ok) throw new Error("connect failed");
     connectedDir = connected.dir!;
@@ -483,7 +484,7 @@ async function runPermissionScenario(): Promise<TraceEvent[]> {
         return new TracedAcpHandle("s71e", o, "permission", () => activeEmit);
       },
     };
-    daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, log: () => {} });
+    daemon = new ErgaDaemon({ home, version: "v8a3f1c2", driverFactory: () => driver, pollEveryMs: 40, log: () => {} });
     await daemon.connectAgent({ origin, document: "/ada/launch-notes" });
     await waitBridgeReady(person, origin);
 
@@ -552,6 +553,7 @@ async function runUpdateScenario(): Promise<TraceEvent[]> {
       home,
       version: "v8a3f1c2",
       driverFactory: () => driver,
+      pollEveryMs: 40,
       onRestart: (v) => {
         restartedVersion = v;
         activeEmit({ from: "sbridge", to: "sbridge", proto: "rpc", op: "daemon.restart", milestone: true });
@@ -576,7 +578,7 @@ async function runUpdateScenario(): Promise<TraceEvent[]> {
       for (let i = 0; i < 60 && !restartedVersion; i++) await new Promise((r) => setTimeout(r, 10));
 
       await daemon!.stop();
-      daemon = new ErgaDaemon({ home, version: restartedVersion, driverFactory: () => driver, log: () => {} });
+      daemon = new ErgaDaemon({ home, version: restartedVersion, driverFactory: () => driver, pollEveryMs: 40, log: () => {} });
       await daemon.start();
       await waitBridgeReady(person, origin);
     });
@@ -598,11 +600,22 @@ const SCENARIOS: Record<string, () => Promise<TraceEvent[]>> = {
   "chat-native-bridge/update": runUpdateScenario,
 };
 
-/** Executes a named live Erga scenario and returns its captured boundary trace events. */
-export async function captureErgaTrace(traceId: string): Promise<TraceEvent[]> {
+const traceCache = new Map<string, Promise<TraceEvent[]>>();
+
+/** Executes a named live Erga scenario and returns its captured boundary trace events (memoized per process). */
+export async function captureErgaTrace(traceId: string, fresh = false): Promise<TraceEvent[]> {
   const fn = SCENARIOS[traceId];
   if (!fn) throw new Error(`Unknown trace scenario "${traceId}". Known: ${Object.keys(SCENARIOS).join(", ")}`);
-  return fn();
+  if (fresh) return fn();
+  let pending = traceCache.get(traceId);
+  if (!pending) {
+    pending = fn().catch((err) => {
+      traceCache.delete(traceId);
+      throw err;
+    });
+    traceCache.set(traceId, pending);
+  }
+  return pending;
 }
 
 export const TRACE_SCENARIO_IDS = Object.keys(SCENARIOS);

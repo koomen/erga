@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { scratchRoot } from "../../../deploy/root";
 import { cleanEnv, ROOT } from "./env";
 
-const VITE_ARGS = ["--no-experimental-webstorage", "node_modules/vite/bin/vite.js", "build", "--mode", "development"];
+const VITE_ARGS = ["--no-experimental-webstorage", "node_modules/vite/bin/vite.js", "build", "--mode", "development", "--minify", "false"];
 
 function acquireLock(): string {
   const lock = join(ROOT, ".cloudflare/test-build.lock");

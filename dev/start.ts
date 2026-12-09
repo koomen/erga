@@ -34,9 +34,6 @@
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { parseDeployed } from "../server/directory/index.ts";
-import { freePort } from "./browser";
-import { resolveTarget } from "./vite-plugin";
 import { ROOT } from "../deploy/root";
 
 const args = process.argv.slice(2);
@@ -78,17 +75,22 @@ const reload = args.includes("--reload");
 const target = args.find((a) => !a.startsWith("--"));
 
 // Fail fast on a target that won't open, before anything starts.
-if (target)
+if (target) {
+  const { resolveTarget } = await import("./vite-plugin");
   await resolveTarget(target, process.cwd()).catch((e) => {
     console.error((e as Error).message);
     process.exit(2);
   });
+}
 // The settings this server locks (ERGA_SERVER_CONFIG, as a deploy's SERVER_CONFIG does): a bad one stops here, saying why.
-try {
-  parseDeployed(process.env.ERGA_SERVER_CONFIG);
-} catch (e) {
-  console.error(`ERGA_SERVER_CONFIG: ${(e as Error).message}`);
-  process.exit(2);
+if (process.env.ERGA_SERVER_CONFIG?.trim()) {
+  const { parseDeployed } = await import("../server/directory/index.ts");
+  try {
+    parseDeployed(process.env.ERGA_SERVER_CONFIG);
+  } catch (e) {
+    console.error(`ERGA_SERVER_CONFIG: ${(e as Error).message}`);
+    process.exit(2);
+  }
 }
 // Tests give each server its own state (ERGA_STATE_DIR); otherwise it's this checkout's, which one server at a time may hold.
 const ownState = !process.env.ERGA_STATE_DIR;
@@ -104,13 +106,14 @@ if (ownState && existsSync(URL_FILE)) {
     process.exit(2);
   }
 }
-const port = asked ? Number(asked) : (checkoutPort() ?? (await freePort()));
+const pickPort = async () => (await import("./browser")).freePort();
+const port = asked ? Number(asked) : (checkoutPort() ?? (await pickPort()));
 if (asked && !free(port)) {
   console.error(`port ${port} is taken: is another server running? Pick another with --port`);
   process.exit(2);
 }
 // The Worker's debugger (workerd's inspector), beside it: the plugin's own pick (the first free from 9229) races another server starting.
-const inspector = process.env.ERGA_INSPECTOR == "0" ? 0 : ([port + 10000].find(free) ?? (await freePort()));
+const inspector = process.env.ERGA_INSPECTOR == "0" ? 0 : ([port + 10000].find(free) ?? (await pickPort()));
 
 // Who you are locally, and what signs your session: .dev.vars, made the first time.
 if (!process.env.ERGA_ENV_DIR) ensureDevVars(join(ROOT, ".dev.vars"));
@@ -148,25 +151,27 @@ const vite = Bun.spawn(
 );
 
 // The address, once it answers: printed, and in .dev-url for as long as this runs.
+// Test preview servers (ERGA_PREVIEW_ROOT) poll readiness themselves in tests/e2e/helpers/server.ts.
 const url = `http://localhost:${port}`;
-(async () => {
-  while (vite.exitCode == null) {
-    if (
-      await fetch(`http://127.0.0.1:${port}/logo.png`).then(
-        (r) => r.ok,
-        () => false
-      )
-    ) {
-      // As a deployed server's Cron Trigger does within a minute: the scheduled work, so the default homepage, published,
-      // when this server has none (server/health.ts, tick). A test's server asks for it itself, when it needs it.
-      if (ownState) await fetch(`http://127.0.0.1:${port}/__erga/tick?link=${secret}`, { method: "POST" }).catch(() => {});
-      if (ownState) writeFileSync(URL_FILE, url + "\n");
-      console.log(`\n  Erga is running at ${url}${ownState ? " (in .dev-url)" : ""}\n`);
-      return;
+if (!process.env.ERGA_PREVIEW_ROOT)
+  (async () => {
+    while (vite.exitCode == null) {
+      if (
+        await fetch(`http://127.0.0.1:${port}/logo.png`).then(
+          (r) => r.ok,
+          () => false
+        )
+      ) {
+        // As a deployed server's Cron Trigger does within a minute: the scheduled work, so the default homepage, published,
+        // when this server has none (server/health.ts, tick). A test's server asks for it itself, when it needs it.
+        if (ownState) await fetch(`http://127.0.0.1:${port}/__erga/tick?link=${secret}`, { method: "POST" }).catch(() => {});
+        if (ownState) writeFileSync(URL_FILE, url + "\n");
+        console.log(`\n  Erga is running at ${url}${ownState ? " (in .dev-url)" : ""}\n`);
+        return;
+      }
+      await Bun.sleep(100);
     }
-    await Bun.sleep(100);
-  }
-})();
+  })();
 const forgetUrl = () => {
   if (ownState && existsSync(URL_FILE) && readFileSync(URL_FILE, "utf8").trim() == url) rmSync(URL_FILE, { force: true });
 };

@@ -125,8 +125,7 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
     },
   });
   try {
-    await sync.start();
-    await bridge.start();
+    await Promise.all([sync.start(), bridge.start()]);
     bridge.bind(docId, { label: 'Antigravity ("repo")', sessionId: "e2e-s1" });
 
     // The agent connects: Connect an agent closes by itself, and the panel is on the agent.

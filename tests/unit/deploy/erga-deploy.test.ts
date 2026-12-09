@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fastGitEnv, GIT_BIN } from "../../../deploy/root";
 import { type CloudflareEntry, type Entry, entryOf, readConfig, withEntry, writeConfig } from "../../../deploy/cli/config";
 import { commitOf, deployInstance, entryTarget, rollbackInstance, trackedHead } from "../../../deploy/cli/deploy";
 import { entryFrom, specOn, sqlOf, startInstanceJob, trackOn } from "../../../deploy/cli/instance";
@@ -565,10 +566,17 @@ describe("bun erga deploy --domain", () => {
 describe("the branches", () => {
   test("an instance deploys its branch's head, and only a commit of its branch; no deploy moves a branch", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "erga-branches-"));
-    const env = { ...process.env, ERGA_CLI_PUSH: "", PATH: `${dirname(process.execPath)}:${process.env.PATH}` };
+    const env = fastGitEnv({
+      ...process.env,
+      ERGA_CLI_PUSH: "",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      PATH: `${dirname(process.execPath)}:${process.env.PATH}`,
+    });
     const clone = join(tmp, "clone");
     const run = (...cmd: string[]) => {
-      const r = Bun.spawnSync(cmd, { cwd: clone, env, stdout: "pipe", stderr: "pipe" });
+      const bin = cmd[0] == "git" ? [GIT_BIN, "-c", "core.fsync=none", "-c", "gc.auto=0", ...cmd.slice(1)] : cmd;
+      const r = Bun.spawnSync(bin, { cwd: clone, env, stdout: "pipe", stderr: "pipe" });
       return { code: r.exitCode, out: r.stdout.toString().trim(), err: r.stderr.toString() };
     };
     const commit = (m: string) => (
@@ -587,13 +595,16 @@ describe("the branches", () => {
       run("git", "add", "-A");
       const c1 = commit("C1");
       // The origin has GitHub's name for the repository, as the entries do: in this clone, that name is a folder.
-      Bun.spawnSync(["git", "init", "-q", "--bare", join(clone, REPO)]);
+      Bun.spawnSync([GIT_BIN, "-c", "core.fsync=none", "init", "-q", "--bare", join(clone, REPO)], { env });
       run("git", "remote", "add", "origin", REPO);
       run("git", "push", "-q", "origin", `${c1}:refs/heads/main`, `${c1}:refs/heads/next`);
       run("git", "config", "core.hooksPath", "dev/workflow/hooks");
       // C2 is on next, as another clone pushed it: a clone that is not this one has it, so this one must fetch it.
       const c2 = commit("C2: the merged commit");
-      Bun.spawnSync(["git", "push", "-q", "origin", `${c2}:refs/heads/next`], { cwd: clone, env: { ...env, ERGA_CLI_PUSH: "1" } });
+      Bun.spawnSync([GIT_BIN, "-c", "core.fsync=none", "push", "-q", "origin", `${c2}:refs/heads/next`], {
+        cwd: clone,
+        env: { ...env, ERGA_CLI_PUSH: "1" },
+      });
       run("git", "checkout", "-q", "--detach", c1);
 
       // Each entry tracks a branch of the origin: example.com main, next.example.com next.
@@ -634,7 +645,10 @@ describe("the branches", () => {
       expect(plain.err).toContain("erga: Don't push to main directly");
 
       // `main` names origin's branch: the clone's own main, which nothing moves, is still at C1.
-      Bun.spawnSync(["git", "push", "-q", "origin", `${c2}:refs/heads/main`], { cwd: clone, env: { ...env, ERGA_CLI_PUSH: "1" } });
+      Bun.spawnSync([GIT_BIN, "-c", "core.fsync=none", "push", "-q", "origin", `${c2}:refs/heads/main`], {
+        cwd: clone,
+        env: { ...env, ERGA_CLI_PUSH: "1" },
+      });
       run("git", "branch", "main", c1);
       expect(commitOf("main", clone)).toBe(c2);
       // The instance that tracks main gets the commit with its own deploy.

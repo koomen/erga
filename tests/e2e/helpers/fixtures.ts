@@ -112,7 +112,7 @@ const once =
   };
 
 /** The suite's version timings: a version is cut once edits pause for `idle` ms (or after `max`, whatever the typing). */
-export const SHORT = { idle: 1000, max: 8000 };
+export const SHORT = { idle: 500, max: 8000 };
 
 /**
  * The suite's one kind of server (servers.main): the scripted agent model (so the agent's UI is on, and a message plays

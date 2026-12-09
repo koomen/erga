@@ -112,12 +112,26 @@ export async function deployHome(server: Pick<Server, "root" | "secret">): Promi
   if (!r.ok) throw new Error(`POST /__erga/tick: ${r.status}`);
 }
 
-/** Every process under `pid`. */
+/** Every process under `pid` (one `ps` snapshot instead of recursive `pgrep` spawns). */
 export function descendants(pid: number): number[] {
+  const children = new Map<number, number[]>();
+  const raw = spawnSync("ps", ["-eo", "pid=,ppid="], { encoding: "utf8", timeout: 30_000 }).stdout ?? "";
+  for (const line of raw.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)/.exec(line);
+    if (!m) continue;
+    const p = Number(m[1]),
+      pp = Number(m[2]);
+    let list = children.get(pp);
+    if (!list) children.set(pp, (list = []));
+    list.push(p);
+  }
   const out: number[] = [];
-  for (const line of spawnSync("pgrep", ["-P", String(pid)], { encoding: "utf8", timeout: 30_000 }).stdout?.split("\n") ?? []) {
-    const child = Number(line);
-    if (child) out.push(child, ...descendants(child));
+  const stack = [...(children.get(pid) ?? [])];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    out.push(cur);
+    const next = children.get(cur);
+    if (next) stack.push(...next);
   }
   return out;
 }
@@ -329,7 +343,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
           Object.assign(server, { root, port, base: root + doc });
           return;
         }
-        await new Promise((r) => setTimeout(r, 50));
+        await new Promise((r) => setTimeout(r, 20));
       }
       // Another server took the port between freePort and dev/start.ts ("port n is taken"), or after dev/start.ts looked
       // and before Vite listened ("Port n is already in use": seconds, on a slow machine): once more, on another. (A
@@ -340,7 +354,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
         !(fixed && !again) &&
         attempt < (again ? 40 : 3)
       ) {
-        if (again) await new Promise((r) => setTimeout(r, 250));
+        if (again) await new Promise((r) => setTimeout(r, 80));
         continue;
       }
       server.dispose();

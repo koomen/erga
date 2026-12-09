@@ -36,7 +36,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import type { Plugin, PreviewServer, ViteDevServer } from "vite";
-import { ALPHABET } from "../server/directory/index.ts";
+import { ALPHABET } from "../server/directory/model.ts";
 import { ignored } from "../document/model/pages.ts";
 import { mockGithub } from "../tests/mocks/github-mock.ts";
 import type { FromDisk, ToDisk } from "../document/store/disk.ts";
@@ -44,7 +44,6 @@ import { liveReload, type LiveReload } from "./reload.ts";
 import { delayRooms, latencyOf } from "./latency.ts";
 import { writeAtomic } from "./write-atomic.ts";
 import { sleep } from "../shared/time.ts";
-import { localBrowser, stopLocalBrowser } from "./browser.ts";
 import { ROOT } from "../deploy/root.ts";
 
 /** The largest file a document on disk takes: the room reads each whole when it opens, over a WebSocket. */
@@ -192,7 +191,8 @@ export function ergaDev(opts: DevOptions): Plugin {
     /** Whether the pretend deployer holds a token, and what it says of its own code: an older release's, as setup gave it. */
     let deployerHolds = false;
     let deployerCode: object = { version: "1".repeat(12), renewed: null };
-    server.httpServer?.on("close", () => void stopLocalBrowser());
+    let browserMod: Promise<typeof import("./browser.ts")> | null = null;
+    server.httpServer?.on("close", () => void browserMod?.then((m) => m.stopLocalBrowser()));
     server.middlewares.use((req, res, next) => {
       const url = new URL(req.url ?? "/", "http://localhost");
       if (req.method == "POST" && url.pathname == "/__erga/open") return void open(req, res, url).catch(next);
@@ -227,10 +227,12 @@ export function ergaDev(opts: DevOptions): Plugin {
       }
       // The server's browser, for view_page (dev/browser.ts): the Worker asks for it with the link secret.
       if (req.method == "POST" && url.pathname == "/__erga/browser" && url.searchParams.get("link") == opts.secret) {
-        return void localBrowser().then(
-          (ws) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ws })),
-          (e: Error) => res.writeHead(500, { "Content-Type": "text/plain" }).end(e.message)
-        );
+        return void (browserMod ??= import("./browser.ts"))
+          .then((m) => m.localBrowser())
+          .then(
+            (ws) => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ws })),
+            (e: Error) => res.writeHead(500, { "Content-Type": "text/plain" }).end(e.message)
+          );
       }
       if (req.method == "POST" && url.pathname == "/__erga/flush" && url.searchParams.get("link") == opts.secret) {
         return void Promise.all([...mirrors.values()].map((m) => m.flush())).then(() => res.end("ok"), next);
