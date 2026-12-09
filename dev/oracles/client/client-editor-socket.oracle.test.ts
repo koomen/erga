@@ -38,6 +38,7 @@ import { Collab } from "../../../page-runtime/room/collab.ts";
 import { makePortSocket } from "../../../page-runtime/room/port-socket.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, type Observation, type OracleTarget, pass, violation } from "../index.ts";
+import "./shell-room-protocol.ts";
 
 const LAW = "editor-start-and-socket";
 const PAGE = "index.html";
@@ -60,6 +61,8 @@ const StepSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("type") }),
   /** The socket drops. */
   Schema.Struct({ op: Schema.Literal("drop") }),
+  /** The browser goes offline: both the shell and the frame hear the browser's `offline` event. */
+  Schema.Struct({ op: Schema.Literal("offline") }),
   /** The server restarts: as a deploy does (its history stored), or as a crash that loses the room's history. */
   Schema.Struct({ op: Schema.Literal("restart"), lose: Schema.Boolean }),
   /** The person may only view from now on. */
@@ -246,6 +249,11 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
       else if (!conn) reach.add("typed-with-no-socket");
     } else if (s.op == "drop") {
       cut();
+    } else if (s.op == "offline") {
+      if (conn) {
+        reach.add("offline-while-connected");
+        cut();
+      }
     } else if (s.op == "restart") {
       if (conn && !joined && s.lose) reach.add("history-lost-before-the-hello");
       if (!conn && frameFromStart && !end) reach.add("restart-before-socket-joins");
@@ -448,13 +456,27 @@ const realTarget: OracleTarget<Plan> = {
   kind: "real",
   async drive(plan, observe) {
     const g = globalThis as unknown as Record<string, unknown>;
-    const was = { window: g.window, document: g.document, location: g.location, random: Math.random };
+    const was = {
+      window: g.window,
+      document: g.document,
+      location: g.location,
+      addEventListener: g.addEventListener,
+      random: Math.random,
+    };
     const wires = new Wires();
     const time = clock(wires);
+    const evListeners = new Map<string, Set<() => void>>();
     let frameReloads = 0;
     g.window = globalThis;
     g.document = { hidden: false, hasFocus: () => true, addEventListener() {}, removeEventListener() {} };
     g.location = { reload: () => void frameReloads++ };
+    g.addEventListener = (type: string, fn: () => void, opts?: { signal?: AbortSignal }) => {
+      if (opts?.signal?.aborted) return;
+      let set = evListeners.get(type);
+      if (!set) evListeners.set(type, (set = new Set()));
+      set.add(fn);
+      opts?.signal?.addEventListener("abort", () => set!.delete(fn), { once: true });
+    };
     Math.random = () => 0.5;
 
     // The server: a room on storage that lasts across its restarts, and the tabs' sockets.
@@ -620,6 +642,8 @@ const realTarget: OracleTarget<Plan> = {
           }
         } else if (s.op == "drop") {
           for (const sock of [...socks]) sock.close(1006);
+        } else if (s.op == "offline") {
+          for (const fn of [...(evListeners.get("offline") ?? [])]) fn();
         } else if (s.op == "restart") {
           // A deploy stores all on its way out. A crash stores nothing more, and here it loses the room's history too.
           const before = new Map(storage.data);
@@ -661,7 +685,7 @@ const realTarget: OracleTarget<Plan> = {
       await Effect.runPromise(Scope.close(scope, Exit.void));
       time.restore();
       Math.random = was.random;
-      for (const k of ["window", "document", "location"] as const) {
+      for (const k of ["window", "document", "location", "addEventListener"] as const) {
         if (was[k] === undefined) delete g[k];
         else g[k] = was[k];
       }
@@ -691,7 +715,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
   law: {
     id: LAW,
     statement:
-      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's; what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
+      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a browser offline event, a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's; what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
     authority: "client/shell/shell-room.ts, page-runtime/room/port-socket.ts, page-runtime/room/collab.ts, document/room/participants.ts",
     limits: [
       "One person, one tab, one page.",
@@ -714,6 +738,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
     "three-sockets-closed-before-a-hello",
     "hello-failed",
     "other-history-refused",
+    "offline-while-connected",
     "demoted",
     "removed",
   ],
@@ -785,6 +810,11 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
         name: "typing-while-the-socket-is-down",
         enters: ["typed-with-no-socket", "typed-before-socket-arrives"],
         history: steps("attach", "socket", "hello", "type", "drop", "type", "type", "socket", "hello", "type"),
+      },
+      {
+        name: "offline-then-online-keeps-syncing",
+        enters: ["offline-while-connected", "typed-with-no-socket", "typed-before-socket-arrives"],
+        history: steps("attach", "socket", "hello", "type", "offline", "type", "socket", "hello", "type"),
       },
       {
         name: "restart-with-history-under-a-joined-tab",

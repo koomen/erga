@@ -101,6 +101,7 @@ export class ShellRoom {
   private cached: Hello | null = null;
   private titleSeq = 0;
   private titleWaits = new Map<number, (ok: boolean) => void>();
+  private livePort: MessagePort | null = null;
   private roomPort: MessagePort | null = null;
   private earlyBinary: ArrayBuffer[] = [];
   private lastStored: ArrayBuffer | null = null;
@@ -244,36 +245,39 @@ export class ShellRoom {
   close(): void {
     this.listening.abort();
     this.failTitleWaits();
-    if (this.roomPort) {
-      this.roomPort.onmessage = null;
-      this.roomPort.close();
-      this.roomPort = null;
+    if (this.livePort) {
+      this.livePort.onmessage = null;
+      this.livePort.close();
+      this.livePort = this.roomPort = null;
     }
     this.go({ type: "stop" });
   }
 
   /** Attaches the frame editor's MessagePort so binary Yjs sync/awareness frames relay over this shell's socket. */
   attachRoomPort(port: MessagePort): void {
-    if (this.roomPort && this.roomPort != port) {
-      this.roomPort.onmessage = null;
-      this.roomPort.close();
+    if (this.livePort && this.livePort != port) {
+      this.livePort.onmessage = null;
+      this.livePort.close();
     }
+    this.livePort = port;
     this.roomPort = port;
     if (this.startKnown) this.sendStart(port);
     port.onmessage = (e) => {
-      if (this.roomPort != port) return;
+      if (this.livePort != port) return;
       const d = e.data;
       if (d instanceof ArrayBuffer) {
-        if (this.joined) {
+        if (this.roomPort == port && this.joined) {
           try {
             this.ws!.send(d);
           } catch {}
         }
         return;
       }
-      if (d?.type == "attach") this.openPort(port);
-      else if (d?.type == "detach") {
-        port.onmessage = null;
+      if (d?.type == "attach") {
+        this.roomPort = port;
+        this.openPort(port);
+      } else if (d?.type == "detach") {
+        // Keep port.onmessage alive so a reconnecting frame (e.g. after browser `offline` or ping drop) can re-attach.
         this.roomPort = null;
       }
     };
@@ -451,6 +455,7 @@ export class ShellRoom {
     clearTimeout(this.ponger);
     this.failTitleWaits();
     this.earlyBinary = [];
+    this.lastStored = null;
     // (It was open, and never the frame's: the trap above.)
     if (this.roomPort && unheard) this.roomPort.postMessage({ type: "open" });
     if (this.roomPort) this.roomPort.postMessage({ type: "close", code });
