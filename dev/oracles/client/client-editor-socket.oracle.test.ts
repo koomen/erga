@@ -55,7 +55,9 @@ const StepSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("remove") }),
 ]);
 type Step = typeof StepSchema.Type;
-const HistorySchema = Schema.Struct({ steps: Schema.Array(StepSchema).check(Schema.isMaxLength(12)) });
+/** In a history, also: the server lets the socket in and it closes before its hello, this many times in a row. */
+const FlapSchema = Schema.Struct({ op: Schema.Literal("flap"), times: Schema.Literals([1, 2, 3, 4]) });
+const HistorySchema = Schema.Struct({ steps: Schema.Array(Schema.Union([StepSchema, FlapSchema])).check(Schema.isMaxLength(12)) });
 type History = typeof HistorySchema.Type;
 type Plan = { steps: readonly Step[] };
 
@@ -71,7 +73,14 @@ const CLOSING: readonly Step[] = [
   { op: "socket" },
   { op: "hello" },
 ];
-const resolve = (h: History): Plan => ({ steps: [...h.steps, ...CLOSING] });
+const resolve = (h: History): Plan => ({
+  steps: [
+    ...h.steps.flatMap((s): Step[] =>
+      s.op == "flap" ? Array.from({ length: s.times }, () => [{ op: "socket" }, { op: "drop" }] as Step[]).flat() : [s]
+    ),
+    ...CLOSING,
+  ],
+});
 
 type Role = "editor" | "viewer" | "none";
 /** What both targets say at the end of a history. */
@@ -110,6 +119,8 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
     fails = 0;
   /** The socket closed under the tab: one that was open and never said hello counts as a first failure. */
   const cut = () => {
+    // (To a frame that was never in, three sockets that never opened are a refusal. These opened.)
+    if (conn && !joined && attached && !editor && ++unheard == 3) reach.add("three-sockets-closed-before-a-hello");
     if (conn && !greeted) fails = 1;
     conn = null;
     helloDue = joined = false;
@@ -122,7 +133,8 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
     for (const k of mine) room.add(k);
   };
   let end: Final["end"] = null;
-  let editor = false;
+  let editor = false,
+    unheard = 0;
   const mine: number[] = [],
     asEditor: number[] = [];
   let next = 0;
@@ -584,6 +596,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
     "typed-with-no-socket",
     "typed-before-socket-arrives",
     "history-lost-before-the-hello",
+    "three-sockets-closed-before-a-hello",
     "other-history-refused",
     "demoted",
     "removed",
@@ -616,6 +629,21 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
         name: "frame-first-then-history-lost-before-the-hello",
         enters: ["history-lost-before-the-hello"],
         history: steps("attach", "socket", "type", { op: "restart", lose: true }, "type"),
+      },
+      {
+        name: "three-sockets-closed-before-the-first-hello",
+        enters: ["three-sockets-closed-before-a-hello"],
+        history: steps("attach", "socket", "drop", "socket", "drop", "socket", "drop", "socket", "hello", "type"),
+      },
+      {
+        name: "sockets-closed-before-a-hello-under-a-frame-that-was-in",
+        history: {
+          steps: [
+            ...steps("socket", "hello", "attach", "type", "drop").steps,
+            { op: "flap", times: 4 },
+            ...steps("type", "socket", "hello").steps,
+          ],
+        },
       },
       { name: "a-viewer", enters: ["demoted"], history: steps("demote", "attach", "socket", "hello", "type") },
       { name: "a-removed-person", enters: ["removed"], history: steps("remove", "attach") },

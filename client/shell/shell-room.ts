@@ -9,6 +9,12 @@
 // frame could hold a history that this never heard the name of, and a room that lost its history in between would
 // take the frame's old one in (dev/oracles/client/client-editor-socket.oracle.test.ts).
 //
+// Trap: the frame's editor judges its socket as this judges its own (shared/socket-phase.ts: three that never opened
+// refuse one who was never in). So the frame's socket goes through the same opens and closes as this one; only the
+// room's messages wait for the hello. A socket that the server let in and that closed before its hello was open: the
+// frame hears "open" and "close" of it then, with nothing between. (Not "close" alone: its editor would count a
+// refusal, and give up while this goes on. Not nothing: a socket that fails is how it falls back to its kept copy.)
+//
 // Trap: workerd's hibernatable WebSockets (ctx.acceptWebSocket) can drop server-initiated close frames (4403/4404/4408)
 // on a socket that has never sent a client frame. Sending PING when the socket opens primes it (answered by
 // setWebSocketAutoResponse without waking the Durable Object).
@@ -390,11 +396,14 @@ export class ShellRoom {
   }
 
   private closed(code: number): void {
+    const unheard = this.phase.at == "open" && !this.phase.ready;
     this.ws = null;
     clearInterval(this.pinger);
     clearTimeout(this.ponger);
     this.failTitleWaits();
     this.earlyBinary = [];
+    // (It was open, and never the frame's: the trap above.)
+    if (this.roomPort && unheard) this.roomPort.postMessage({ type: "open" });
     if (this.roomPort) this.roomPort.postMessage({ type: "close", code });
     if (this.presence.length) {
       this.presence = [];

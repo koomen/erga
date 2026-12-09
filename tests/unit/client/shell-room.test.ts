@@ -250,6 +250,38 @@ test("a socket is the frame's only from its hello: the room's messages wait for 
   room.close();
 });
 
+// Before, the frame heard only "close" of such a socket: its editor counted three of them as a refusal and gave up for
+// good, while the shell went on and joined.
+test("a socket that closed before its hello was open, to the frame too; what it said is not kept for the next socket", () => {
+  jest.useFakeTimers();
+  try {
+    const { room, sockets } = makeRoom({ relay: true });
+    const frame = framePortNow(room);
+    const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
+    // The server lets the socket in, the room's first messages come, and it closes before its hello.
+    sockets[0].open();
+    sockets[0].receive(new Uint8Array([0, 0, 7]).buffer);
+    sockets[0].close(1006);
+    expect(frame.heard).toEqual([{ type: "open" }, { type: "close", code: 1006 }]);
+    // A socket that never opens is a failure, to the frame too: only its close.
+    jest.advanceTimersByTime(3000);
+    sockets[1].close(1006);
+    expect(frame.heard.slice(2)).toEqual([{ type: "close", code: 1006 }]);
+    // The next one says hello: the frame hears what came on it, and nothing of the first socket's.
+    jest.advanceTimersByTime(3000);
+    sockets[2].open();
+    sockets[2].receive(new Uint8Array([0, 0, 8]).buffer);
+    sockets[2].receive(JSON.stringify(HELLO));
+    expect(frame.heard.slice(3).map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 8]]);
+    // One that said hello closes: the frame hears the close alone.
+    sockets[2].close(1006);
+    expect(frame.heard.slice(5)).toEqual([{ type: "close", code: 1006 }]);
+    room.close();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 test("a socket that never says hello is given up at its first ping, and tried again", () => {
   jest.useFakeTimers();
   try {
