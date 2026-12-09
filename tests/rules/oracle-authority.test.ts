@@ -77,6 +77,11 @@ test("every oracle declares existing files as authorities (owns and law.authorit
   expect(wrong).toEqual([]);
 });
 
+test("no legacy plan or spec-first oracle folders exist (one oracle per code area)", () => {
+  const legacy = ["plan", "spec-first"].filter((dir) => existsSync(join(ROOT, "dev/oracles", dir)));
+  expect(legacy).toEqual([]);
+});
+
 test("the authority check catches missing, directory, empty, duplicate, and dynamic owns", () => {
   const bad = parseOracleSource(
     "dev/oracles/test/fake.oracle.test.ts",

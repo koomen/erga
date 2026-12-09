@@ -11,7 +11,7 @@ import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, view
 import { CODE_USED_TWICE, HANDOFF_TTL_MS, type Maker, ScopeError } from "../../../server/identity/grants.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS, PLAN_NOW_S } from "../plan/phases.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
 
 export function check(failures: string[], cond: boolean, msg: string): void {
   if (!cond) failures.push(msg);

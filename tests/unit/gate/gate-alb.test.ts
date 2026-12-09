@@ -20,7 +20,7 @@ import { webPort } from "../../../gate/port.ts";
 import { gated } from "../../../server/identity/index.ts";
 import { isAlbMode, signInOf } from "../../../server/identity/mode.ts";
 import { overHttps } from "../../../shared/http.ts";
-import { APP_HOST, makeHttpsApp, PRIVATE_HOST } from "../../../dev/oracles/plan/phases.ts";
+import { APP_HOST, makeHttpsApp, PRIVATE_HOST } from "../../../dev/oracles/https-app.ts";
 
 const SIGNER = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga-model-alb/0123456789abcdef";
 const ISSUER = "https://idp.example.com";

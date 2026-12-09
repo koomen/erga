@@ -23,8 +23,8 @@ import { distribution } from "../../machines/gate/model/cloudfront.ts";
 import { KEY } from "../../machines/gate/model/situations.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp } from "../plan/phases.ts";
-import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "../plan/spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp } from "../https-app.ts";
+import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "../auth-model.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: No Admin Removes A User Or Ends Their Sessions; Their Own Sign-Out Does,

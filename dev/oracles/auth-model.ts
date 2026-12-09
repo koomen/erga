@@ -1,8 +1,8 @@
-// Independent, spec-first executable model of Erga's Unified Authentication Plan.
-// Derived purely from the plan specification (#auth-design, Section 1 migration phases, Section 2 deployment plan,
-// and impl-context.md) with ZERO imports from Erga's gate, server, or deploy implementation.
+// Independent executable model of Erga's authentication, pages-origin, access, grants,
+// agent-switch, private-listener, and documents-domain laws.
+// Zero imports from Erga's gate, server, or deploy implementation.
 
-import type { AgentsMode } from "./phases.ts";
+import type { AgentsMode } from "./https-app.ts";
 
 // ============================================================================
 // 1. Frames & Pages Origin Spec Model (Phases 2-3)

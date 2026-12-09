@@ -22,7 +22,7 @@ import { ASK, CALLER, FRONT, PRIVATE, RESOURCE, SERVER, WIRE, open, seal } from 
 import { webPort } from "../../../gate/port.ts";
 import { edgeKey } from "../../../server/identity/caller.ts";
 import { gated, parsePrivateHost, parseRedirectList } from "../../../server/identity/index.ts";
-import { APP_HOST, makeHttpsApp, PAGES_DOMAIN, PLAN_KEY, PRIVATE_HOST } from "../../../dev/oracles/plan/phases.ts";
+import { APP_HOST, makeHttpsApp, PAGES_DOMAIN, PLAN_KEY, PRIVATE_HOST } from "../../../dev/oracles/https-app.ts";
 
 const TRUSTED_URI = "https://embedded-agent.example.org/oauth/callback";
 const ALLOWED_URI = "https://connector.example.org/oauth/callback";

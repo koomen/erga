@@ -7,8 +7,8 @@ import { after, ASK, CALLER, gate, open, RESOURCE, seal, SERVER } from "../../..
 import { handle } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { PLAN_KEY, PLAN_NOW_S, type PlannedGateConfig, planGateConfig, planPort, planReq } from "../plan/phases.ts";
-import { specIsAllowedRedirect, specPrivateListenerAllowsPath, specPrivateMetadata } from "../plan/spec-model.ts";
+import { PLAN_KEY, PLAN_NOW_S, type PlannedGateConfig, planGateConfig, planPort, planReq } from "../https-app.ts";
+import { specIsAllowedRedirect, specPrivateListenerAllowsPath, specPrivateMetadata } from "../auth-model.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: Private Listener Path Allowlist & Consistent privateHost Metadata

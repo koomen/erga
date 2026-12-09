@@ -1,244 +1,34 @@
-// Unified Auth Plan oracle phases, law manifest, planned config types, and shared in-memory test harnesses.
-// Every oracle in `dev/oracles/plan/` declares which plan phase makes it pass so unbuilt-phase laws run as
-// expected-fail on `main` today and flip automatically when their implementation phase lands.
+// Shared deterministic gate fixtures and non-dev HTTPS in-memory Erga test harness (`makeHttpsApp`).
 
 import { createHash, createHmac } from "node:crypto";
 import * as Effect from "effect/Effect";
-import { DocumentHost } from "../../../document/api/host.ts";
-import { BLOB_HEADER, serveBlob } from "../../../document/store/blobs.ts";
-import { CALLER, type Config, type Port, type Proven, type Req } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
-import type { Sso } from "../../../gate/sso.ts";
-import { app } from "../../../server/app.ts";
-import { Directory, type Route, type Sql } from "../../../server/directory/index.ts";
-import { forgetDecisions } from "../../../server/documents/index.ts";
-import { respond } from "../../../server/http.ts";
-import { Grants, sessionOf } from "../../../server/identity/index.ts";
-import { useAssets } from "../../../server/pages/index.ts";
-import type { Platform } from "../../../server/platform.ts";
-import { MANIFEST } from "../../../tests/helpers/app.ts";
-import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
-import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
-import { promised, type Promised } from "../../../tests/helpers/promised.ts";
-import { testSandbox } from "../../../tests/helpers/sandbox.ts";
-import { memorySite, type MemorySite } from "../../../tests/helpers/sites.ts";
-
-export type PlanPhase = "Phase 0" | "Phase 1" | "Phase 2" | "Phase 3" | "Phase 4";
-
-export const PLAN_PHASE_LABEL: Record<PlanPhase, string> = {
-  "Phase 0": "Phase 0 (holds on main today; must not regress across Phases 1-4)",
-  "Phase 1": "Phase 1 (prepare internal readers, comments, and offline caching)",
-  "Phase 2": "Phase 2 (app-tab document loading, /d/<id>/files/*, inline AWS pages function, regional Lambda)",
-  "Phase 3": "Phase 3 (delete old frame auth, same-site/shared pages, and simplify AWS edge)",
-  "Phase 4": "Phase 4 (external-agent switch, grant cap, trusted silent connect, PrivateLink listener, unified admin removal)",
-};
+import { DocumentHost } from "../../document/api/host.ts";
+import { BLOB_HEADER, serveBlob } from "../../document/store/blobs.ts";
+import { CALLER, type Config, type Port, type Proven, type Req } from "../../gate/core.ts";
+import { writeCaller } from "../../gate/mounts/web.ts";
+import { webPort } from "../../gate/port.ts";
+import type { Sso } from "../../gate/sso.ts";
+import { app } from "../../server/app.ts";
+import { Directory, type Route, type Sql } from "../../server/directory/index.ts";
+import { forgetDecisions } from "../../server/documents/index.ts";
+import { respond } from "../../server/http.ts";
+import { Grants, sessionOf } from "../../server/identity/index.ts";
+import { useAssets } from "../../server/pages/index.ts";
+import type { Platform } from "../../server/platform.ts";
+import { MANIFEST } from "../../tests/helpers/app.ts";
+import { memory, objectSql } from "../../tests/helpers/memory-sql.ts";
+import { MemoryBlobs, MemoryStorage } from "../../tests/helpers/memory-store.ts";
+import { promised, type Promised } from "../../tests/helpers/promised.ts";
+import { testSandbox } from "../../tests/helpers/sandbox.ts";
+import { memorySite, type MemorySite } from "../../tests/helpers/sites.ts";
 
 export type AgentsMode = "off" | "bridge" | "oauth";
 
-/**
- * Planned extensions to `gate/core.ts` Config for Phase 4. Subtype of `Config` so oracles compile cleanly
- * against `main` today and exercise the real fields directly once Phase 4 lands.
- */
+/** Gate config with optional trusted-redirect and private-listener fields. */
 export type PlannedGateConfig = Config & {
   trustedRedirects?: string[];
   privateHost?: string;
 };
-
-export interface PlanLawMeta {
-  readonly id: string;
-  readonly area:
-    | "frames"
-    | "access"
-    | "agents-switch"
-    | "grants"
-    | "trusted-client"
-    | "private-listener"
-    | "aws-functions"
-    | "documents-domain";
-  readonly phase: PlanPhase;
-  readonly activeToday: boolean;
-  readonly file: string;
-  readonly summary: string;
-}
-
-/** Authoritative manifest of every unified-auth-plan oracle law and its target phase. */
-export const PLAN_LAWS: readonly PlanLawMeta[] = [
-  {
-    id: "plan.frames.pages-rogue-sw-and-direct-file",
-    area: "frames",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-frames-active.oracle.test.ts",
-    summary: "Pages origin allows /erga-sw.js, refuses rogue Service-Worker: script (403) and unauthenticated direct file requests (403).",
-  },
-  {
-    id: "plan.access.document-view-rules",
-    area: "access",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-access-active.oracle.test.ts",
-    summary:
-      "Document viewing enforces owner/share/public-sharing/Anyone/domain/removal rules identically to the independent access model.",
-  },
-  {
-    id: "plan.grants.revocation",
-    area: "grants",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-grants-active.oracle.test.ts",
-    summary: "Grant revocation immediately stops HTTP/MCP, refresh (Worker + CloudFront), and that grant's live bridge/room sockets.",
-  },
-  {
-    id: "plan.grants.sign-out-and-history",
-    area: "grants",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-grants-active.oracle.test.ts",
-    summary:
-      "Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive; each grant is named and attributed in history.",
-  },
-  {
-    id: "plan.agents.oauth-mode-worker-cloudfront-parity",
-    area: "agents-switch",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-agents-parity-active.oracle.test.ts",
-    summary:
-      "In oauth mode, discovery, DCR, PKCE exchange, live refresh, /tokens/new, and Bearer checks have Worker <-> CloudFront parity.",
-  },
-  {
-    id: "plan.trusted-client.allowed-redirects-and-rule1",
-    area: "trusted-client",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-agents-parity-active.oracle.test.ts",
-    summary:
-      "Disallowed redirects are refused (400), allowed untrusted redirects render the consent page (200), and agents never authorize or mint tokens (Rule 1).",
-  },
-  {
-    id: "plan.private-listener.token-decision-parity",
-    area: "private-listener",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-agents-parity-active.oracle.test.ts",
-    summary:
-      "In-process gate/mounts/web.ts and CloudFront mount sharing GATE_KEY make identical allow/deny decisions for the same Bearer and PKCE tokens.",
-  },
-  {
-    id: "plan.aws.cloudfront-function-budgets",
-    area: "aws-functions",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-aws-domain-active.oracle.test.ts",
-    summary: "Every built CloudFront Function fits under 10,240 B with refused()==0 across generated deployment configurations.",
-  },
-  {
-    id: "plan.domain.separate-zone-open-setup",
-    area: "documents-domain",
-    phase: "Phase 0",
-    activeToday: true,
-    file: "plan-aws-domain-active.oracle.test.ts",
-    summary: "Open-mode setup rejects same-zone and unknown-zone pages domains while accepting distinct registrable zones.",
-  },
-  {
-    id: "plan.phase2.frames.loader-only-and-shell-fetch",
-    area: "frames",
-    phase: "Phase 2",
-    activeToday: false,
-    file: "plan-frames-target.oracle.test.ts",
-    summary:
-      "Pages origin serves only the public loader (zero Set-Cookie, identical bytes across docs) and /erga-sw.js; direct files (even with cookie/pass) are 403; shell /d/<id>/files/* accepts only GET/HEAD for the opened doc.",
-  },
-  {
-    id: "plan.phase2.access.files-route-matches-view",
-    area: "access",
-    phase: "Phase 2",
-    activeToday: false,
-    file: "plan-frames-target.oracle.test.ts",
-    summary: "Access to /d/<id>/files/* matches document viewing exactly across shares, revocations, user removal, and public documents.",
-  },
-  {
-    id: "plan.phase3.frames.zero-frame-credentials",
-    area: "frames",
-    phase: "Phase 3",
-    activeToday: false,
-    file: "plan-frames-target.oracle.test.ts",
-    summary:
-      "In every configuration, document frames receive no cookie, pass, edit key (/api/key), handoff (/vouch, accept.*), or pages-origin socket.",
-  },
-  {
-    id: "plan.phase4.agents.three-way-switch-and-parity",
-    area: "agents-switch",
-    phase: "Phase 4",
-    activeToday: true,
-    file: "plan-agents-target.oracle.test.ts",
-    summary:
-      "Three-way agents switch (off|bridge|oauth) governs public edge with Worker <-> CloudFront parity; off+privateHost still blocks public agents/loopback/hosted redirects while permitting configured-redirect /oauth/authorize.",
-  },
-  {
-    id: "plan.phase4.grants.capped-at-sign-in-length",
-    area: "grants",
-    phase: "Phase 4",
-    activeToday: true,
-    file: "plan-agents-target.oracle.test.ts",
-    summary: "Agent grants, OAuth codes, refresh tokens, and pasted tokens are strictly capped at the server's sign-in length.",
-  },
-  {
-    id: "plan.phase4.access.no-admin-remove",
-    area: "grants",
-    phase: "Phase 4",
-    activeToday: true,
-    file: "plan-sign-in-decides-target.oracle.test.ts",
-    summary:
-      "No admin removes a user or ends their sessions (no endpoint, no set_user action): their role, session, grants and sockets stay. Their own sign-out ends their browser sessions and bans nobody; only the access rules refuse a sign-in.",
-  },
-  {
-    id: "plan.phase4.grants.readd-callback-succeeds-at-once",
-    area: "grants",
-    phase: "Phase 4",
-    activeToday: true,
-    file: "plan-sign-in-decides-target.oracle.test.ts",
-    summary:
-      "After a person's sign-out a fresh sign-in succeeds at once on Worker and CloudFront mounts while the old cookie stays refused; behind single sign-on a person with no role and no rule still comes in, with read only, and has the access an admin gives at once, with no cached refusal at /_edge/callback.",
-  },
-  {
-    id: "plan.phase4.trusted-client.silent-authorize",
-    area: "trusted-client",
-    phase: "Phase 4",
-    activeToday: true,
-    file: "plan-agents-target.oracle.test.ts",
-    summary:
-      "Configured trusted redirect URIs silently authorize strictly documents-scoped grants; untrusted allowed redirects still show consent; disallowed redirects are 400; agents are 403 (Rule 1).",
-  },
-  {
-    id: "plan.phase4.private-listener.paths-and-metadata",
-    area: "private-listener",
-    phase: "Phase 4",
-    activeToday: true,
-    file: "plan-private-aws-domain-target.oracle.test.ts",
-    summary:
-      "Private listener stays active across off|bridge|oauth, serves only agent paths, refuses all other routes (404), advertises consistent privateHost OAuth metadata, restricts redirects to configured lists when agents=off, and verifies CloudFront-sealed codes.",
-  },
-  {
-    id: "plan.phase2.aws.inline-pages-loader-function",
-    area: "aws-functions",
-    phase: "Phase 2",
-    activeToday: false,
-    file: "plan-private-aws-domain-target.oracle.test.ts",
-    summary:
-      "AWS Pages distribution builds one inline CloudFront Function under 10,240 B with refused()==0 serving only loader + /erga-sw.js and 403 on direct files and rogue SW.",
-  },
-  {
-    id: "plan.phase3.domain.rejects-same-registrable-domain-everywhere",
-    area: "documents-domain",
-    phase: "Phase 3",
-    activeToday: false,
-    file: "plan-private-aws-domain-target.oracle.test.ts",
-    summary:
-      "Setup rejects every same-registrable-domain pages configuration (child, sibling, parent, multi-label eTLD+1, shared) on both clouds and both sign-in modes.",
-  },
-];
 
 export const PLAN_KEY = "plan-oracle-edge-secret-key-at-least-32-bytes-long";
 export const PLAN_SECRET = "plan-oracle-session-secret-0123456789abcdef";

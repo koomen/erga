@@ -21,7 +21,7 @@ import {
   seal,
   signedIn,
 } from "../../../gate/core.ts";
-import { APP_HOST, PAGES_DOMAIN, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig, planPort, planReq } from "../plan/phases.ts";
+import { APP_HOST, PAGES_DOMAIN, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig, planPort, planReq } from "../https-app.ts";
 
 export interface ZeroCredConfig {
   readonly signIn: "oauth-open" | "sso-oidc" | "sso-access";

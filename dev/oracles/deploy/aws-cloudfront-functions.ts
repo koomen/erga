@@ -10,8 +10,8 @@ import { CLOUDFRONT_ZONE, NO_CACHE, NO_ORIGIN, pagesEdgeResources } from "../../
 import * as gateBuild from "../../../gate/build.ts";
 import { buildFunction, buildLambda, FUNCTION_MAX, PARTS, partsFor, refused } from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, planGateConfig } from "../plan/phases.ts";
-import { specPagesOrigin } from "../plan/spec-model.ts";
+import { APP_HOST, planGateConfig } from "../https-app.ts";
+import { specPagesOrigin } from "../auth-model.ts";
 
 // ============================================================================
 // Oracle 1: AWS CloudFront Function Size (< 10,240 B) & Syntax (`refused() == 0`)

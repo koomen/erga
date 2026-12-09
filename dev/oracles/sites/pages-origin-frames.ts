@@ -2,8 +2,8 @@
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../plan/phases.ts";
-import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specPagesOrigin, specShellFetch } from "../plan/spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
+import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specPagesOrigin, specShellFetch } from "../auth-model.ts";
 
 const SECRET_FILE = "PRIVATE-DOC-BYTES-987654";
 

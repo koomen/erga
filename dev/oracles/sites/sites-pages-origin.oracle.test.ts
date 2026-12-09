@@ -8,8 +8,8 @@ import type { Platform, Session } from "../../../server/platform.ts";
 import { PAGE_HEADER } from "../../../shared/offline.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import "./pages-origin-frames.ts";
-import { makeHttpsApp, PAGES_DOMAIN } from "../plan/phases.ts";
-import { specPagesOrigin } from "../plan/spec-model.ts";
+import { makeHttpsApp, PAGES_DOMAIN } from "../https-app.ts";
+import { specPagesOrigin } from "../auth-model.ts";
 import { toyIsPagesSite, toyPagesHost, toyPagesOrigin, type ToyPagesPlatform } from "./toy.ts";
 
 const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });

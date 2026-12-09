@@ -22,8 +22,8 @@ import {
   planGateConfig,
   planPort,
   planReq,
-} from "../plan/phases.ts";
-import { specIsAllowedRedirect, specTrustedAuthorize } from "../plan/spec-model.ts";
+} from "../https-app.ts";
+import { specIsAllowedRedirect, specTrustedAuthorize } from "../auth-model.ts";
 
 // Cached CloudFront & Worker worlds so CloudFront Functions compile once per process.
 let cachedOauthWorker: World | null = null;

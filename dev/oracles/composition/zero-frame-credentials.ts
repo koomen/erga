@@ -27,8 +27,8 @@ import { BUILD_HEADER, CHECK_HEADER } from "../../../server/live.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
 import { PAGE_HEADER } from "../../../shared/offline.ts";
 import { defineOracle, differs, pass as oraclePass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../plan/phases.ts";
-import { SPEC_ZERO_FRAME_CREDS } from "../plan/spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
+import { SPEC_ZERO_FRAME_CREDS } from "../auth-model.ts";
 import { checkGateBoundaries, type ZeroCredConfig } from "./zero-frame-gate-checks.ts";
 
 const ZeroCredConfigSchema = Schema.Struct({

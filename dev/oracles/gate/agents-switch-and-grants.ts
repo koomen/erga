@@ -22,8 +22,8 @@ import {
   planGateConfig,
   planPort,
   planReq,
-} from "../plan/phases.ts";
-import { type SpecAgentSurface, specAgentsSwitch, specCappedGrantEnd, specTrustedAuthorize } from "../plan/spec-model.ts";
+} from "../https-app.ts";
+import { type SpecAgentSurface, specAgentsSwitch, specCappedGrantEnd, specTrustedAuthorize } from "../auth-model.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: Three-Way Agents Switch (off | bridge | oauth) & Mount Parity

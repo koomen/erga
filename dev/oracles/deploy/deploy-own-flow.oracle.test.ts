@@ -25,7 +25,7 @@ import {
 } from "../../../deploy/own/flow.ts";
 import { type Answers, movedEntry, noAnswers, pagesOf, pagesProblem, type TextAnswer, zoneOf } from "../../../deploy/own/plan.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
-import { specDocumentsDomain } from "../plan/spec-model.ts";
+import { specDocumentsDomain } from "../auth-model.ts";
 import {
   projectState,
   toyChangeOf,

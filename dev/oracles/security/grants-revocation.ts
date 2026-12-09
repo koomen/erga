@@ -19,8 +19,8 @@ import { distribution } from "../../machines/gate/model/cloudfront.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../plan/phases.ts";
-import { type SpecGrantActorOutcome, specGrantHistoryLine, specGrantLabel, specGrantLifecycle } from "../plan/spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../https-app.ts";
+import { type SpecGrantActorOutcome, specGrantHistoryLine, specGrantLabel, specGrantLifecycle } from "../auth-model.ts";
 import { check, checkGrantsAdmitAndUsers, checkSocketEvictionBoundaries } from "./grants-revocation-checks.ts";
 
 interface FakeSocket extends TabSocket {

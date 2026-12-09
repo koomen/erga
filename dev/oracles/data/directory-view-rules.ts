@@ -4,8 +4,8 @@
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS } from "../plan/phases.ts";
-import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specUserAllowed } from "../plan/spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS } from "../https-app.ts";
+import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specUserAllowed } from "../auth-model.ts";
 
 const AccessStepSchema = Schema.Literals([
   "share-bob-viewer",
