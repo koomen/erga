@@ -152,7 +152,7 @@ const real = (p: string) => {
 /** The clone's work folders (git worktree list), without the main clone itself. `cwd`: where the command runs. */
 export function foldersOf(clone: string, cwd: string, now = Date.now()): Folder[] {
   const git = (at: string, ...args: string[]) => sh(["git", ...args], { cwd: at });
-  const roots = [real(tmpdir()), real(scratchRoot())];
+  const roots = [real(tmpdir()), real(scratchRoot()), ...(process.platform == "darwin" ? [real("/private/tmp")] : [])];
   const here = real(cwd);
   return git(clone, "worktree", "list", "--porcelain")
     .out.split("\n\n")

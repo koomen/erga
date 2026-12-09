@@ -10,9 +10,13 @@
 // and classifies each site: killed | survived | random-only | uncovered | timeout.
 
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { availableParallelism, loadavg } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseAst } from "vite";
+import { ergaDir } from "../../deploy/cli/config.ts";
+import { ROOT, scratchRoot } from "../../deploy/root.ts";
+import { gapsDefaultJobs, machineActive, takeSlot, waitUntilClear } from "../turn.ts";
+import { recordLoadSpike, recordTelemetry } from "../workflow/telemetry.ts";
 import { getRegisteredOracles } from "./core.ts";
 
 export interface MutantSite {
@@ -505,7 +509,7 @@ async function runCoordinator(): Promise<void> {
   let targetFilter = "real";
   let timeoutMs = 15_000;
   let batchSize = 15;
-  let jobs = Math.max(1, Math.ceil(availableParallelism() / 2));
+  let jobs = gapsDefaultJobs(availableParallelism());
   let asJson = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -530,12 +534,37 @@ async function runCoordinator(): Promise<void> {
   }
 
   const t0 = performance.now();
+  const started = new Date().toISOString();
   const oraclePath = realpathSync(resolve(oracleArg));
   const idEnv: Record<string, string> = oracleIds.length > 0 ? { ERGA_GAPS_ID: oracleIds.join(",") } : {};
-  const tmpDir = mkdtempSync(join(tmpdir(), "erga-gaps-"));
+  const tmpDir = mkdtempSync(join(scratchRoot(), "erga-gaps-"));
   const planPath = join(tmpDir, "plan.json");
+  const repoReal = realpathSync(ROOT);
+  const trackMachine = !process.env.ERGA_TEST_RUN && (oraclePath == repoReal || oraclePath.startsWith(`${repoReal}/`));
+  const erga = trackMachine ? ergaDir(ROOT) : "";
+  const slot = trackMachine
+    ? await takeSlot({
+        dir: erga,
+        kind: "gaps",
+        limit: 1,
+        what: `gaps.ts ${relative(ROOT, oraclePath)}`,
+        log: (l) => console.error(`NOTE  ${l}`),
+      })
+    : { waitedMs: 0, free() {} };
+  let waitedMs = slot.waitedMs;
 
   try {
+    if (trackMachine) {
+      waitedMs += await waitUntilClear({
+        dir: erga,
+        locks: ["tests"],
+        slots: ["live"],
+        what: `gaps.ts ${relative(ROOT, oraclePath)}`,
+        log: (l) => console.error(`NOTE  ${l}`),
+      });
+      recordLoadSpike(erga, { trigger: "gaps:start", active: machineActive(erga) });
+    }
+    const load1mStart = Math.round(loadavg()[0] * 100) / 100;
     if (targetFiles.length === 0) {
       writeFileSync(planPath, JSON.stringify({ targets: {} }), "utf8");
       const disc = await spawnWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_MODE: "discover" }, 15_000);
@@ -662,6 +691,28 @@ async function runCoordinator(): Promise<void> {
       counts: pf.counts,
     }));
 
+    if (trackMachine) {
+      recordLoadSpike(erga, { trigger: "gaps:end", active: machineActive(erga) });
+      recordTelemetry(erga, {
+        id: `gaps:${relative(ROOT, oraclePath)}:${started}`,
+        kind: "gaps",
+        ts: started,
+        endedAt: new Date().toISOString(),
+        durationSec: Math.round(ms / 100) / 10,
+        waitedMs,
+        oracle: relative(ROOT, oraclePath),
+        targets: targetFiles.length,
+        sites: allSites.length,
+        covered,
+        killed: counts.killed,
+        survived: counts.survived,
+        timeout: counts.timeout,
+        jobs,
+        load1m: load1mStart,
+        load1mEnd: Math.round(loadavg()[0] * 100) / 100,
+      });
+    }
+
     if (asJson) {
       console.log(JSON.stringify({ ms, total: allSites.length, covered, killRate, counts, files: filesReport, gaps }, null, 2));
       return;
@@ -683,6 +734,7 @@ async function runCoordinator(): Promise<void> {
     }
     if (gaps.length > 40) console.log(`  ... and ${gaps.length - 40} more gaps`);
   } finally {
+    slot.free();
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }

@@ -13,13 +13,15 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { loadavg } from "node:os";
 import { join } from "node:path";
 import { failureOf } from "../../deploy/cli/flow";
+import { machineActive, waitUntilClear } from "../turn";
 import { gateRefusal, type TestRun } from "./gate";
 import { takeLock } from "./jobs";
 import { alive, ownStart } from "./pid";
-import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, recordTelemetry } from "./telemetry";
-import { scratchRoot, sh } from "../../deploy/root";
+import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, recordLoadSpike, recordTelemetry } from "./telemetry";
+import { markErgaNoIndex, scratchRoot, sh } from "../../deploy/root";
 
 export const runPath = (dir: string, tree: string) => join(dir, "tests", `${tree}.json`);
 
@@ -119,6 +121,7 @@ export async function testRun(o: {
   let initialFailedEnd: string | undefined;
   let free: (() => void) | null = null;
   let waited = false;
+  const tWait0 = Date.now();
   while (!free) {
     const had = readRuns(o.dir).find((r) => r.tree == o.tree && r.state != "running");
     if (had) {
@@ -128,6 +131,13 @@ export async function testRun(o: {
         return (o.log(`      The tests ran on this tree before (${runPath(o.dir, o.tree)}).`), say(had));
       initialFailedEnd ??= had.ended ?? had.started;
     }
+    await waitUntilClear({
+      dir: o.dir,
+      slots: ["live"],
+      what: `bun erga test: ${o.what}`,
+      log: (l) => o.log(`NOTE  ${l}`),
+      pollMs: o.waitMs,
+    });
     try {
       free = takeLock(o.dir, "tests", `bun erga test: ${o.what}`);
     } catch (e) {
@@ -137,7 +147,11 @@ export async function testRun(o: {
       await Bun.sleep(o.waitMs ?? 2000);
     }
   }
+  const waitedMs = Date.now() - tWait0;
+  const load1mStart = Math.round(loadavg()[0] * 100) / 100;
+  recordLoadSpike(o.dir, { trigger: "gate:start", active: machineActive(o.dir) });
   const key = o.tree.slice(0, 12);
+  markErgaNoIndex(o.clone, o.dir);
   const logFile = join(tmpdir(), `erga-tests-${key}.log`);
   const dir = join(scratchRoot(), `erga-tests-${key}-${process.pid}`);
   let run: TestRun = {
@@ -162,12 +176,15 @@ export async function testRun(o: {
   const recordGate = (r: TestRun, out: string, cached: boolean) => {
     const durationSec = Math.max(0, Math.round((Date.parse(r.ended!) - Date.parse(r.started)) / 1000));
     const ok = r.state == "passed";
+    const load1mEnd = Math.round(loadavg()[0] * 100) / 100;
+    recordLoadSpike(o.dir, { trigger: "gate:end", active: machineActive(o.dir) });
     recordTelemetry(o.dir, {
       id: `gate:${r.tree}:${r.started}`,
       kind: "gate",
       ts: r.started,
       endedAt: r.ended,
       durationSec,
+      waitedMs,
       tree: r.tree,
       branch: r.branch ?? null,
       what: r.what,
@@ -179,6 +196,8 @@ export async function testRun(o: {
       failedCount: r.failed.length,
       failedTests: r.failed.slice(0, 10),
       steps: parseStepSeconds(out),
+      load1m: load1mStart,
+      load1mEnd,
     });
   };
   try {

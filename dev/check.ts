@@ -13,10 +13,14 @@
 // 2026-12-01 the limit stopped 74 of 112 files of one change, the rules' tests among them: so a push has no limit.
 
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
-import { git, scratchRoot } from "../deploy/root";
+import { ergaDir } from "../deploy/cli/config";
+import { git, markErgaNoIndex, scratchRoot } from "../deploy/root";
 import { reached, ROOT, sourceFiles } from "./graph";
+import { activeLock, activeSlots, checkUnitJobs, machineActive, takeSlot, waitUntilClear } from "./turn";
 import { runUnit } from "./unit";
+import { recordLoadSpike } from "./workflow/telemetry";
 
 /** The commit a change is measured from, or undefined when there's none to measure from. */
 function changeBase(): string | undefined {
@@ -47,7 +51,7 @@ const RULES = [
   "worker-start",
 ].map((n) => `tests/rules/${n}.test.ts`);
 
-const t0 = performance.now();
+let t0 = performance.now();
 /** The check's own temp folder, as the suite has (tests/e2e/run.ts): what the unit tests leave goes with it. */
 const tmp = (process.env.TMPDIR = mkdtempSync(join(scratchRoot(), "erga-check-")));
 const since = () => Math.round(performance.now() - t0);
@@ -90,54 +94,82 @@ const notRun: string[] = [];
 let viteLoaded = false;
 
 // Build inline code once before unit tests so bunfig.toml's preload doesn't rebuild it per process (0.17 s each).
-const inlineReady = process.env.ERGA_BUILT == "1" ? { ok: true, out: "" } : await run(["bun", "client/build.ts", "--inline"]);
-if (!inlineReady.ok) {
-  console.log(`FAIL  build inline (${since()} ms)\n${inlineReady.out}`);
-  rmSync(tmp, { recursive: true, force: true });
-  process.exit(1);
-}
-
-await Promise.all([
-  step("format", () => run(["node_modules/.bin/biome", "format", "--colors=off", "."])),
-  step("lint", async () =>
-    lintable.length
-      ? {
-          ...(await run(["node_modules/.bin/biome", "lint", "--colors=off", "--no-errors-on-unmatched", ...lintable])),
-          note: `${lintable.length} files`,
-        }
-      : { ok: true, out: "", note: "no file to lint" }
-  ),
-  step("typecheck", async () => {
-    // The load of Vite's configuration writes the Worker's types (.cloudflare/types): first in a new folder.
-    viteLoaded = config || !existsSync(join(ROOT, ".cloudflare/types"));
-    const loaded = viteLoaded ? await run(VITE_CONFIG) : { ok: true, out: "" };
-    if (!loaded.ok) return loaded;
-    const rs = await Promise.all(
-      ["tsconfig.json", "tsconfig.workers.json", "tsconfig.browser.json"].map((p) => run(["node_modules/.bin/tsc", "-p", p]))
-    );
-    return {
-      ok: rs.every((r) => r.ok),
-      out: rs
-        .map((r) => r.out)
-        .filter(Boolean)
-        .join("\n"),
-    };
-  }),
-  step("unit tests", async () => {
-    const r = await runUnit([...hit.keys()], {
-      ...(noLimit ? {} : { limitMs: LIMIT_MS - since() }),
-      env: { ERGA_BUILT: "1" },
+const erga = ergaDir(ROOT);
+markErgaNoIndex(ROOT, erga);
+const checkSlot =
+  noLimit && !process.env.ERGA_TEST_RUN
+    ? await takeSlot({ dir: erga, kind: "check", limit: 2, what: "bun dev/check.ts --no-limit", log: console.log, maxWaitMs: 30_000 })
+    : { waitedMs: 0, free() {} };
+try {
+  if (noLimit && !process.env.ERGA_TEST_RUN) {
+    await waitUntilClear({
+      dir: erga,
+      locks: ["tests"],
+      slots: ["live"],
+      what: "bun dev/check.ts --no-limit",
+      log: console.log,
+      maxWaitMs: 90_000,
     });
-    if (r.unfinished.length)
-      notRun.push(`${r.unfinished.length} unit test files that the time limit stopped (bun test ${r.unfinished.join(" ")})`);
-    const done = hit.size - r.unfinished.length;
-    return {
-      ok: !r.failed.length,
-      out: r.failed.map((f) => f.out).join("\n\n"),
-      note: `${done} of ${tests.length} files, ${r.passed} tests`,
-    };
-  }),
-]);
+    t0 = performance.now();
+  }
+  recordLoadSpike(erga, { trigger: "check:start", active: machineActive(erga) });
+  const inlineReady = process.env.ERGA_BUILT == "1" ? { ok: true, out: "" } : await run(["bun", "client/build.ts", "--inline"]);
+  if (!inlineReady.ok) {
+    console.log(`FAIL  build inline (${since()} ms)\n${inlineReady.out}`);
+    rmSync(tmp, { recursive: true, force: true });
+    process.exit(1);
+  }
+  const busy = Boolean(activeLock(erga, "tests") || activeSlots(erga, "live").length);
+  const unitJobs = checkUnitJobs(availableParallelism(), { busy, load1m: loadavg()[0] });
+
+  await Promise.all([
+    process.env.ERGA_FORMATTED == "1"
+      ? Promise.resolve()
+      : step("format", () => run(["node_modules/.bin/biome", "format", "--colors=off", "."])),
+    step("lint", async () =>
+      lintable.length
+        ? {
+            ...(await run(["node_modules/.bin/biome", "lint", "--colors=off", "--no-errors-on-unmatched", ...lintable])),
+            note: `${lintable.length} files`,
+          }
+        : { ok: true, out: "", note: "no file to lint" }
+    ),
+    step("typecheck", async () => {
+      // The load of Vite's configuration writes the Worker's types (.cloudflare/types): first in a new folder.
+      viteLoaded = config || !existsSync(join(ROOT, ".cloudflare/types"));
+      const loaded = viteLoaded ? await run(VITE_CONFIG) : { ok: true, out: "" };
+      if (!loaded.ok) return loaded;
+      const rs = await Promise.all(
+        ["tsconfig.json", "tsconfig.workers.json", "tsconfig.browser.json"].map((p) => run(["node_modules/.bin/tsc", "-p", p]))
+      );
+      return {
+        ok: rs.every((r) => r.ok),
+        out: rs
+          .map((r) => r.out)
+          .filter(Boolean)
+          .join("\n"),
+      };
+    }),
+    step("unit tests", async () => {
+      const r = await runUnit([...hit.keys()], {
+        jobs: unitJobs,
+        ...(noLimit ? {} : { limitMs: LIMIT_MS - since() }),
+        env: { ERGA_BUILT: "1" },
+      });
+      if (r.unfinished.length)
+        notRun.push(`${r.unfinished.length} unit test files that the time limit stopped (bun test ${r.unfinished.join(" ")})`);
+      const done = hit.size - r.unfinished.length;
+      return {
+        ok: !r.failed.length,
+        out: r.failed.map((f) => f.out).join("\n\n"),
+        note: `${done} of ${tests.length} files, ${r.passed} tests`,
+      };
+    }),
+  ]);
+} finally {
+  recordLoadSpike(erga, { trigger: "check:end", active: machineActive(erga) });
+  checkSlot.free();
+}
 
 if (tests.length > hit.size) notRun.push(`${tests.length - hit.size} unit test files that the change does not reach`);
 if (!viteLoaded) notRun.push("the load of Vite's configuration");

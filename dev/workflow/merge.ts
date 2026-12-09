@@ -15,7 +15,6 @@
 // which `bun erga clean` (folders.ts) reads to find squashed branches.
 
 import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isAncestor, pushTo, remoteHead } from "../../deploy/cli/deploy";
 import {
@@ -34,7 +33,7 @@ import { gateRefusal } from "./gate";
 import { startJob, takeLock } from "./jobs";
 import { recordTelemetry } from "./telemetry";
 import { commitsIn, fetchOrigin } from "../../deploy/cli/observe";
-import { ROOT, sh } from "../../deploy/root";
+import { ROOT, scratchRoot, sh } from "../../deploy/root";
 
 /** What a merge did: the commits on main, in their order, and the branches that stay out, each with its reason. */
 export interface Merged {
@@ -69,7 +68,7 @@ export async function mergeBranches(o: {
     const base = git("rev-parse", "origin/main").out;
 
     // A worktree of its own, so this checkout stays as it is.
-    dir = mkdtempSync(join(tmpdir(), "erga-merge-"));
+    dir = mkdtempSync(join(scratchRoot(), "erga-merge-"));
     const add = git("worktree", "add", "--quiet", "--detach", dir, base);
     if (!add.ok) {
       dir = "";

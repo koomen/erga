@@ -18,25 +18,20 @@
 // documents are on another site, it gets the gate's page for an unsupported browser, and that is its pass; and a
 // frame's second request (a link in it) has no pass, where the first one had it in its address.
 
+import { loadavg } from "node:os";
 import { type Browser, type BrowserContext, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
 import { type AwsEntry, type Entry, entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
 import { ROOT } from "../root.ts";
 import { checkApprovalWords, checkGrantCap, checkSettings, checkTrustedSilentConnect } from "./agents.ts";
 import { type AttachWarmup, startAttachWarmup } from "./attach.ts";
 import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
-import {
-  checkAwsAlbCrossSiteBrowser,
-  checkAwsAlbDirectRefusal,
-  checkAwsAuditBundle,
-  checkAwsEdgeRefusal,
-  checkAwsPrivateAgent,
-  checkAwsSsmHealth,
-  isAlbAwsEntry,
-} from "./aws.ts";
+import { checkAwsAlbCrossSiteBrowser, checkAwsPrivateAgent, isAlbAwsEntry, runAwsGateProbes } from "./aws.ts";
 import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.ts";
+import { frameCssResult, issuerLanding, liveConcurrency, maskCallbackUrl, removeToken, runPool } from "./helpers.ts";
 import { checkServiceAgent } from "./service-agent.ts";
 import { type Live, loadLive, PEOPLE, type Person, refusal } from "./setup.ts";
-import { recordTelemetry } from "../../dev/workflow/telemetry.ts";
+import { machineActive, takeSlot, waitUntilClear } from "../../dev/turn.ts";
+import { recordLoadSpike, recordTelemetry } from "../../dev/workflow/telemetry.ts";
 
 const TYPES: Record<string, BrowserType> = { chromium, firefox, webkit };
 export const BROWSERS = Object.keys(TYPES);
@@ -106,7 +101,7 @@ async function describeFrames(page: Page): Promise<string> {
 /** `page.goto` that appends what the page and its frames showed if navigation times out or fails. */
 async function gotoPage(page: Page, url: string): Promise<void> {
   try {
-    await page.goto(url);
+    await page.goto(url, { waitUntil: "domcontentloaded" });
   } catch (e) {
     throw new Error(`${short(e)} — frames: ${await describeFrames(page)}`);
   }
@@ -125,13 +120,17 @@ async function until<T>(ready: () => T | Promise<T>, ms = WAIT): Promise<T | nul
 /** The instance's Worker, by the name of its issuer (setup.ts: erga-live-<Worker>). */
 const workerName = (run: Run) => run.l.issuer.worker.replace(/^erga-live-/, "");
 
-/** The issuer's form, as a person fills it: their name, the password. Null: no form showed. */
-async function atIssuer(run: Run, page: Page, who: Person | "cancel"): Promise<boolean> {
-  const shown = await until(() => new URL(page.url()).origin == run.issuer && page.locator("input[name=who]").isVisible());
-  if (!shown) return false;
+/** The issuer's form, as a person fills it: their name, the password. False: no form showed. */
+async function atIssuer(run: Run, page: Page, who: Person | "cancel", doneAt?: string): Promise<boolean> {
+  const landed = await until(async () => {
+    const at = issuerLanding(page.url(), { origin: run.origin, issuer: run.issuer, doneAt });
+    if (at == "issuer") return (await page.locator("input[name=who]").isVisible()) ? "form" : null;
+    return at;
+  });
+  if (landed != "form") return false;
   await page.fill("input[name=who]", who);
   await page.fill("input[name=pass]", run.l.password);
-  await page.click("#go");
+  await page.click("#go", { noWaitAfter: true });
   return true;
 }
 
@@ -141,17 +140,6 @@ const backAt = (run: Run, page: Page, path: string) =>
     const u = new URL(page.url());
     return u.origin == run.origin && u.pathname.startsWith(path) ? u.pathname : null;
   });
-
-/** Masks sensitive OAuth callback query parameters (`code`, `state`) before printing a URL in diagnostics. */
-export function maskCallbackUrl(raw: string): string {
-  try {
-    const u = new URL(raw);
-    for (const k of ["code", "state"]) if (u.searchParams.has(k)) u.searchParams.set(k, "<masked>");
-    return u.toString();
-  } catch {
-    return raw;
-  }
-}
 
 /** Completes the first-sign-in username step when `usernames` is `choose`, or waits until landing at `next`. */
 async function finishUsername(run: Run, page: Page, who: Person, next: string): Promise<void> {
@@ -187,8 +175,8 @@ async function signIn(run: Run, context: BrowserContext, who: Person, next = "/d
     }
   });
   const start = run.l.mode == "open" ? `/auth/oidc?next=${encodeURIComponent(next)}` : next;
-  await page.goto(run.origin + start);
-  const form = await atIssuer(run, page, who);
+  await page.goto(run.origin + start, { waitUntil: "domcontentloaded" });
+  const form = await atIssuer(run, page, who, next);
   // A new member's first sign-in, where the setting usernames is choose: they choose their name, as a person does.
   await finishUsername(run, page, who, next);
   if (!(await backAt(run, page, next))) {
@@ -229,13 +217,6 @@ async function newDoc(run: Run, page: Page, what: string, own = false): Promise<
   return { address: new URL(made.address, run.origin).pathname, id: made.id, marker };
 }
 
-/** Pure decision for the frame stylesheet check: every browser must load style.css with parent-fetch. */
-export function frameCssResult(o: { h1Color: string }): { ok: true; note: string } | { ok: false; error: string } {
-  if (o.h1Color != "rgb(0, 128, 128)")
-    return { ok: false, error: `style.css did not apply in frame (h1 color: ${o.h1Color || "missing"})` };
-  return { ok: true, note: "CSS ok" };
-}
-
 /** The frame of a document's page in `page` (the viewer's), once it shows `text`; or null. */
 const docFrame = (page: Page, text: string, ms = WAIT) =>
   until(async () => {
@@ -252,25 +233,17 @@ const asksSignIn = async (run: Run, page: Page) =>
   new URL(page.url()).pathname.startsWith("/auth/") ||
   /Sign in to open this document|Continue with /.test(await page.innerText("body").catch(() => ""));
 
-/** Removes `id` from `tokens` by value (safe under concurrent checks pushing/revoking tokens). */
-export function removeToken(tokens: string[], id: string): void {
-  const idx = tokens.indexOf(id);
-  if (idx >= 0) tokens.splice(idx, 1);
-}
-
-/** Runs async tasks with at most `concurrency` active at once, draining in order. */
-export async function runPool(tasks: (() => Promise<void>)[], concurrency: number): Promise<void> {
-  const queue = [...tasks];
-  const worker = async () => {
-    for (let next = queue.shift(); next; next = queue.shift()) await next();
-  };
-  await Promise.all(Array.from({ length: Math.min(Math.max(1, concurrency), queue.length) }, worker));
-}
-
 // ------------------------------------------------------------------ in each browser
 
 /** The checks that each browser runs, each browser using its own test person so parallel sign-outs never collide. */
-async function inBrowser(run: Run, name: string, browser: Browser, only: (c: string) => boolean, onSignInDone?: () => void): Promise<void> {
+async function inBrowser(
+  run: Run,
+  name: string,
+  browser: Browser,
+  only: (c: string) => boolean,
+  browserParallel: boolean,
+  onSignInDone?: () => void
+): Promise<void> {
   const person: Person = BROWSER_PERSON[name] ?? "ada";
   const add = (check: string, r: Ok) => run.report.add(check, name, r);
   const fresh = () => browser.newContext({ viewport: { width: 1100, height: 800 } });
@@ -304,12 +277,12 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
         try {
           const page = await context.newPage();
           if (run.l.mode == "open") {
-            await page.goto(`${run.origin}/auth/sign-in?next=/documents`);
+            await page.goto(`${run.origin}/auth/sign-in?next=/documents`, { waitUntil: "domcontentloaded" });
             const text = await page.innerText("body");
             if (!text.includes("Continue with Test issuer") || !text.includes("Continue with GitHub"))
               return fail(`the sign-in page offers: ${text.replace(/\s+/g, " ").slice(0, 200)}`);
-            await page.click("a.provider.oidc");
-          } else await page.goto(`${run.origin}/documents`);
+            await page.click("a.provider.oidc", { noWaitAfter: true });
+          } else await page.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
           if (!(await atIssuer(run, page, person))) return fail(`no issuer's form at ${page.url()}`);
           await finishUsername(run, page, person, "/documents");
           if (!(await backAt(run, page, "/documents"))) return fail(`the sign-in ended at ${page.url()}`);
@@ -348,149 +321,171 @@ async function inBrowser(run: Run, name: string, browser: Browser, only: (c: str
       onSignInDone?.();
     }
 
-    await Promise.all([
-      check("cold-link", "A cold link: a document's address in a new profile signs in, and ends at the document", async () => {
-        const d = await ownerDoc();
-        const context = await fresh();
-        try {
-          const page = await context.newPage();
-          await gotoPage(page, run.origin + d.address);
-          if (run.l.mode == "open") {
-            const said = await page.innerText("body");
-            if (!/Sign in to open this document/.test(said)) return fail(`the page says: ${said.replace(/\s+/g, " ").slice(0, 160)}`);
-            await page.click("a.provider.oidc");
-          }
-          if (!(await atIssuer(run, page, person))) return fail(`no issuer's form at ${page.url()}`);
-          await finishUsername(run, page, person, d.address);
-          if (!(await backAt(run, page, d.address))) return fail(`the sign-in ended at ${page.url()}`);
-          return await frameOpens(page, d.marker);
-        } finally {
-          await context.close();
-        }
-      }),
-
-      check("frames", "A document's frame: a link's address, that address in a new profile, images, and a PDF", async () => {
-        const d = await ownerDoc();
-        const page = await ownerCtx.newPage();
-        await gotoPage(page, run.origin + d.address);
-        const opened = await frameOpens(page, d.marker);
-        const frame = opened.ok === true ? await docFrame(page, d.marker, 2000) : null;
-        if (!frame) return opened;
-        const frameOrigin = new URL(frame.url()).origin;
-        // What a person copies from a link (its href, as the browser resolves it): the page's own address, with no pass.
-        const href = await frame.$eval("#next", (a) => (a as HTMLAnchorElement).href);
-        const pdfHref = await frame.$eval("#pdf", (a) => (a as HTMLAnchorElement).href);
-        if (/\/t\/|erga-pass/.test(href)) return fail(`the link's address carries a pass: ${href}`);
-        const frameCookies = await ownerCtx.cookies(frameOrigin);
-        const frameSrc = (await page.getAttribute("#frame", "src")) ?? "";
-        if (/erga-pass/.test(frameSrc)) return fail(`#frame src carries a pass: ${maskUrl(frameSrc)}`);
-        const docCookie = await frame.evaluate(() => document.cookie).catch(() => "");
-        if (frameCookies.length || docCookie)
-          return fail(`parent-fetch frame holds cookies: ${frameCookies.map((c) => c.name).join(",") || docCookie}`);
-        const cookieNote = `${frameCookies.length} frame cookie${frameCookies.length == 1 ? "" : "s"} (parent-fetch)`;
-        const h1Color =
-          (await until(
-            () => frame.$eval("h1", (el) => getComputedStyle(el).color).then((c) => (c == "rgb(0, 128, 128)" ? c : null)),
-            5000
-          )) ?? (await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => ""));
-        const css = frameCssResult({ h1Color });
-        if (!css.ok) return fail(css.error);
-        const imgOk = await until(
-          () =>
-            frame.evaluate(() => {
-              const img = document.getElementById("img") as HTMLImageElement | null;
-              return img?.complete && (img?.naturalWidth ?? 0) > 0 ? img.naturalWidth : null;
-            }),
-          WAIT
-        );
-        if (!imgOk) return fail("image dot.svg failed to load in frame");
-        // The PDF: verify Range 206 + full 200 application/pdf through the frame's SW, and inline serving at the app address.
-        const inFrame = await frame.evaluate(async (u: string) => {
-          const r206 = await fetch(u, { headers: { Range: "bytes=0-15" } });
-          const b206 = await r206.text();
-          const r200 = await fetch(u);
-          const b200 = await r200.text();
-          return {
-            status: r200.status,
-            type: r200.headers.get("content-type") ?? "",
-            ok200: b200.startsWith("%PDF-1.1"),
-            rangeStatus: r206.status,
-            rangeHeader: r206.headers.get("content-range") ?? "",
-            ok206: b206.startsWith("%PDF-1.1"),
-          };
-        }, pdfHref);
-        const own = await ownerCtx.request.get(`${run.origin}${d.address}/file.pdf`, { headers: { "Sec-Fetch-Dest": "iframe" } });
-        const h = own.headers();
-        if (
-          inFrame.status != 200 ||
-          !inFrame.type.includes("application/pdf") ||
-          !inFrame.ok200 ||
-          inFrame.rangeStatus != 206 ||
-          !inFrame.rangeHeader ||
-          !inFrame.ok206
-        )
-          return fail(`the PDF in the frame answers ${JSON.stringify(inFrame)}`);
-        if (
-          own.status() != 200 ||
-          !/inline/.test(h["content-disposition"] ?? "") ||
-          !/default-src 'none'; frame-ancestors 'self'/.test(h["content-security-policy"] ?? "")
-        )
-          return fail(`${d.address}/file.pdf answers ${own.status()} ${h["content-disposition"]} / ${h["content-security-policy"]}`);
-        // The copied address, in a new profile: shows nothing of the document and leads to sign-in.
-        const context = await fresh();
-        try {
-          const other = await context.newPage();
-          await gotoPage(other, href);
-          const said = await other.innerText("body").catch(() => "");
-          if (said.includes(d.marker)) return fail(`a new profile sees the document at ${href}`);
-          if (!(await until(() => asksSignIn(run, other), 5000)))
-            return fail(`a new profile at ${href} ends at ${other.url()}: ${said.slice(0, 120)}`);
-          const plain = await fetch(href, { redirect: "manual" });
-          if (plain.status == 200) return fail(`a request with no cookie gets ${href}`);
-          return pass(
-            `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, ${css.note}, image ok, PDF 206+200), asks a new profile to sign in (a bare request: ${plain.status}); the PDF opens in the frame, and inline at the document's address`
-          );
-        } finally {
-          await context.close();
-        }
-      }),
-
-      only("two-tabs") && name == "chromium"
-        ? check("two-tabs", "Two tabs at /documents, signed out: each finishes the issuer's page, and both end signed in", async () => {
-            const context = await fresh();
-            try {
-              const [a, b] = [await context.newPage(), await context.newPage()];
-              for (const p of [a, b]) {
-                await p.goto(`${run.origin}/documents`);
-                if (run.l.mode == "open" && (await p.locator("a.provider.oidc").count())) await p.click("a.provider.oidc");
-              }
-              for (const p of [a, b]) {
-                if (new URL(p.url()).origin == run.issuer) await atIssuer(run, p, person);
-              }
-              const ended = await Promise.all([a, b].map((p) => backAt(run, p, "/documents")));
-              if (isAlbAwsEntry(run.aws)) {
-                // AWS ALB overwrites its single AWSALBAuthNonce cookie when a second tab starts sign-in: the newer tab
-                // completes at /documents and sets AWSELBAuthSessionCookie-*, while the superseded tab's /oauth2/idpresponse
-                // is refused cleanly by ALB (401) and opens /documents immediately on navigation.
-                if (!ended[1]) return fail(`newer tab ended at ${maskCallbackUrl(b.url())}`);
-                if (!ended[0]) {
-                  const u = new URL(a.url());
-                  if (u.origin != run.origin || u.pathname != "/oauth2/idpresponse")
-                    return fail(`superseded tab ended at ${maskCallbackUrl(a.url())}`);
-                  await a.goto(`${run.origin}/documents`);
-                  if (!(await backAt(run, a, "/documents"))) return fail(`superseded tab reload ended at ${maskCallbackUrl(a.url())}`);
-                  return pass(
-                    "newer tab signed in; superseded ALB nonce callback refused cleanly and /documents opened with session cookie"
-                  );
-                }
-              }
-              return ended.every(Boolean) ? pass() : fail(`the tabs ended at ${maskCallbackUrl(a.url())} and ${maskCallbackUrl(b.url())}`);
-            } finally {
-              await context.close();
+    const restTasks: (() => Promise<void>)[] = [
+      () =>
+        check("cold-link", "A cold link: a document's address in a new profile signs in, and ends at the document", async () => {
+          const d = await ownerDoc();
+          const context = await fresh();
+          try {
+            const page = await context.newPage();
+            await gotoPage(page, run.origin + d.address);
+            if (run.l.mode == "open") {
+              const said = await page.innerText("body");
+              if (!/Sign in to open this document/.test(said)) return fail(`the page says: ${said.replace(/\s+/g, " ").slice(0, 160)}`);
+              await page.click("a.provider.oidc", { noWaitAfter: true });
             }
-          })
-        : Promise.resolve(),
-    ]);
+            if (!(await atIssuer(run, page, person))) return fail(`no issuer's form at ${page.url()}`);
+            await finishUsername(run, page, person, d.address);
+            if (!(await backAt(run, page, d.address))) return fail(`the sign-in ended at ${page.url()}`);
+            return await frameOpens(page, d.marker);
+          } finally {
+            await context.close();
+          }
+        }),
+
+      () =>
+        check("frames", "A document's frame: a link's address, that address in a new profile, images, and a PDF", async () => {
+          const d = await ownerDoc();
+          const page = await ownerCtx.newPage();
+          await gotoPage(page, run.origin + d.address);
+          const opened = await frameOpens(page, d.marker);
+          const frame = opened.ok === true ? await docFrame(page, d.marker, 2000) : null;
+          if (!frame) return opened;
+          const frameOrigin = new URL(frame.url()).origin;
+          // What a person copies from a link (its href, as the browser resolves it): the page's own address, with no pass.
+          const href = await frame.$eval("#next", (a) => (a as HTMLAnchorElement).href);
+          const pdfHref = await frame.$eval("#pdf", (a) => (a as HTMLAnchorElement).href);
+          if (/\/t\/|erga-pass/.test(href)) return fail(`the link's address carries a pass: ${href}`);
+          const frameCookies = await ownerCtx.cookies(frameOrigin);
+          const frameSrc = (await page.getAttribute("#frame", "src")) ?? "";
+          if (/erga-pass/.test(frameSrc)) return fail(`#frame src carries a pass: ${maskUrl(frameSrc)}`);
+          const docCookie = await frame.evaluate(() => document.cookie).catch(() => "");
+          if (frameCookies.length || docCookie)
+            return fail(`parent-fetch frame holds cookies: ${frameCookies.map((c) => c.name).join(",") || docCookie}`);
+          const cookieNote = `${frameCookies.length} frame cookie${frameCookies.length == 1 ? "" : "s"} (parent-fetch)`;
+          const h1Color =
+            (await until(
+              () => frame.$eval("h1", (el) => getComputedStyle(el).color).then((c) => (c == "rgb(0, 128, 128)" ? c : null)),
+              5000
+            )) ?? (await frame.$eval("h1", (el) => getComputedStyle(el).color).catch(() => ""));
+          const css = frameCssResult({ h1Color });
+          if (!css.ok) return fail(css.error);
+          const imgOk = await until(
+            () =>
+              frame.evaluate(() => {
+                const img = document.getElementById("img") as HTMLImageElement | null;
+                return img?.complete && (img?.naturalWidth ?? 0) > 0 ? img.naturalWidth : null;
+              }),
+            WAIT
+          );
+          if (!imgOk) return fail("image dot.svg failed to load in frame");
+          // The PDF: verify Range 206 + full 200 application/pdf through the frame's SW, and inline serving at the app address.
+          const inFrame = await frame.evaluate(async (u: string) => {
+            const r206 = await fetch(u, { headers: { Range: "bytes=0-15" } });
+            const b206 = await r206.text();
+            const r200 = await fetch(u);
+            const b200 = await r200.text();
+            return {
+              status: r200.status,
+              type: r200.headers.get("content-type") ?? "",
+              ok200: b200.startsWith("%PDF-1.1"),
+              rangeStatus: r206.status,
+              rangeHeader: r206.headers.get("content-range") ?? "",
+              ok206: b206.startsWith("%PDF-1.1"),
+            };
+          }, pdfHref);
+          const own = await ownerCtx.request.get(`${run.origin}${d.address}/file.pdf`, { headers: { "Sec-Fetch-Dest": "iframe" } });
+          const h = own.headers();
+          if (
+            inFrame.status != 200 ||
+            !inFrame.type.includes("application/pdf") ||
+            !inFrame.ok200 ||
+            inFrame.rangeStatus != 206 ||
+            !inFrame.rangeHeader ||
+            !inFrame.ok206
+          )
+            return fail(`the PDF in the frame answers ${JSON.stringify(inFrame)}`);
+          if (
+            own.status() != 200 ||
+            !/inline/.test(h["content-disposition"] ?? "") ||
+            !/default-src 'none'; frame-ancestors 'self'/.test(h["content-security-policy"] ?? "")
+          )
+            return fail(`${d.address}/file.pdf answers ${own.status()} ${h["content-disposition"]} / ${h["content-security-policy"]}`);
+          // The copied address, in a new profile: shows nothing of the document and leads to sign-in.
+          const context = await fresh();
+          try {
+            const other = await context.newPage();
+            await gotoPage(other, href);
+            const said = await other.innerText("body").catch(() => "");
+            if (said.includes(d.marker)) return fail(`a new profile sees the document at ${href}`);
+            if (!(await until(() => asksSignIn(run, other), 5000)))
+              return fail(`a new profile at ${href} ends at ${other.url()}: ${said.slice(0, 120)}`);
+            const plain = await fetch(href, { redirect: "manual" });
+            if (plain.status == 200) return fail(`a request with no cookie gets ${href}`);
+            return pass(
+              `the link copies as ${new URL(href).host}${new URL(href).pathname} (${cookieNote}, ${css.note}, image ok, PDF 206+200), asks a new profile to sign in (a bare request: ${plain.status}); the PDF opens in the frame, and inline at the document's address`
+            );
+          } finally {
+            await context.close();
+          }
+        }),
+
+      ...(only("two-tabs") && name == "chromium"
+        ? [
+            () =>
+              check("two-tabs", "Two tabs at /documents, signed out: each finishes the issuer's page, and both end signed in", async () => {
+                const context = await fresh();
+                try {
+                  const [a, b] = [await context.newPage(), await context.newPage()];
+                  for (const p of [a, b]) {
+                    await p.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+                    if (run.l.mode == "open" && (await p.locator("a.provider.oidc").count())) {
+                      await p.click("a.provider.oidc", { noWaitAfter: true });
+                      await until(() => new URL(p.url()).origin == run.issuer);
+                    }
+                  }
+                  for (const p of [a, b]) {
+                    if (new URL(p.url()).origin == run.issuer) await atIssuer(run, p, person);
+                  }
+                  if (isAlbAwsEntry(run.aws)) {
+                    // AWS ALB overwrites its single AWSALBAuthNonce cookie when a second tab starts sign-in: the newer tab
+                    // completes at /documents and sets AWSELBAuthSessionCookie-*, while the superseded tab's /oauth2/idpresponse
+                    // is refused cleanly by ALB (401) right away and opens /documents immediately on navigation.
+                    const [aPath, bEnded] = await Promise.all([
+                      until(() => {
+                        const u = new URL(a.url());
+                        return u.origin == run.origin && (u.pathname.startsWith("/documents") || u.pathname == "/oauth2/idpresponse")
+                          ? u.pathname
+                          : null;
+                      }),
+                      backAt(run, b, "/documents"),
+                    ]);
+                    if (!bEnded) return fail(`newer tab ended at ${maskCallbackUrl(b.url())}`);
+                    if (!aPath?.startsWith("/documents")) {
+                      const u = new URL(a.url());
+                      if (u.origin != run.origin || u.pathname != "/oauth2/idpresponse")
+                        return fail(`superseded tab ended at ${maskCallbackUrl(a.url())}`);
+                      await a.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+                      if (!(await backAt(run, a, "/documents"))) return fail(`superseded tab reload ended at ${maskCallbackUrl(a.url())}`);
+                      return pass(
+                        "newer tab signed in; superseded ALB nonce callback refused cleanly and /documents opened with session cookie"
+                      );
+                    }
+                    return pass();
+                  }
+                  const ended = await Promise.all([a, b].map((p) => backAt(run, p, "/documents")));
+                  return ended.every(Boolean)
+                    ? pass()
+                    : fail(`the tabs ended at ${maskCallbackUrl(a.url())} and ${maskCallbackUrl(b.url())}`);
+                } finally {
+                  await context.close();
+                }
+              }),
+          ]
+        : []),
+    ];
+    if (browserParallel) await Promise.all(restTasks.map((fn) => fn()));
+    else for (const fn of restTasks) await fn();
   } finally {
     const made = owned as { page: Page; doc: { id: string } } | null;
     if (made) await tool(run, made.page, "delete_document", { document: made.doc.id }).catch(() => null);
@@ -518,9 +513,9 @@ async function ensureMembers(run: Run, adaPage: Page): Promise<void> {
 
 /**
  * The checks that run once, in Chromium:
- *   - Phase 1 starts as soon as Chromium's `sign-in` finishes (so `ada` won't log out again) and overlaps with
- *     Firefox/WebKit/Chromium's remaining read-only browser checks: `attach-self` (whose Haiku session already warmed
- *     up at t=0) runs alongside a concurrency-3 pool of non-setting-mutating checks, each in its own tab/context.
+ *   - On Cloudflare (`overlapOnceWithBrowsers`), Phase 1 starts as soon as Chromium's `sign-in` finishes and overlaps
+ *     with Firefox/WebKit; on single-node AWS EC2 `celld`, browser-driven `once()` checks wait for `browsersDone`
+ *     while zero-EC2-load AWS API / SSM probes and `attachWarmup` already ran in the background from t=0.
  *   - Phase 2 runs after all browsers and Phase 1 finish: global-setting mutators (`grant-cap` on `sign_in_days` and
  *     `service-agent` on `embedded_agent`, which touch disjoint settings).
  */
@@ -529,9 +524,16 @@ async function once(
   browser: Browser,
   only: (c: string) => boolean,
   membersEnsured: boolean,
-  coord: { adaReady: Promise<void>; browsersDone: Promise<void>; attachWarmup: AttachWarmup | null }
+  coord: {
+    plan: ReturnType<typeof liveConcurrency>;
+    adaReady: Promise<void>;
+    browsersDone: Promise<void>;
+    attachWarmup: AttachWarmup | null;
+    awsGateProbe: Promise<{ problems: string[]; summary: string }> | null;
+    awsPrivateProbe: Promise<Ok> | null;
+  }
 ): Promise<void> {
-  await coord.adaReady;
+  await (coord.plan.overlapOnceWithBrowsers ? coord.adaReady : coord.browsersDone);
   const fresh = () => browser.newContext({ viewport: { width: 1100, height: 800 } });
   const check = async (id: string, title: string, body: () => Promise<Ok>) => {
     if (!only(id)) return;
@@ -631,15 +633,9 @@ async function once(
             const problems: string[] = [];
             const probePromise = (async (): Promise<string> => {
               if (run.aws) {
-                const alb = isAlbAwsEntry(run.aws);
-                const [edge, ssm, direct, audit] = await Promise.all([
-                  checkAwsEdgeRefusal(run.origin, fetch, { alb }),
-                  checkAwsSsmHealth(run.aws),
-                  alb ? checkAwsAlbDirectRefusal(run.aws) : Promise.resolve(null),
-                  checkAwsAuditBundle(run.aws),
-                ]);
-                problems.push(...edge.problems, ...ssm.problems, ...(direct?.problems ?? []), ...audit.problems);
-                return `${edge.summary}; ${ssm.summary}${direct ? `; ${direct.summary}` : ""}; ${audit.summary}`;
+                const res = await (coord.awsGateProbe ?? runAwsGateProbes(run.origin, run.aws));
+                problems.push(...res.problems);
+                return res.summary;
               }
               const sub = new URL(run.l.issuer.url).host.split(".").slice(-3, -2)[0];
               const [head, get, del, other] = await Promise.all([
@@ -696,7 +692,9 @@ async function once(
                   if (u.origin == run.origin && u.pathname == "/oauth2/idpresponse") cancelStatus = res.status();
                 } catch {}
               });
-              await page.goto(run.l.mode == "open" ? `${run.origin}/auth/oidc?next=/documents` : `${run.origin}/documents`);
+              await page.goto(run.l.mode == "open" ? `${run.origin}/auth/oidc?next=/documents` : `${run.origin}/documents`, {
+                waitUntil: "domcontentloaded",
+              });
               if (!(await atIssuer(run, page, "cancel"))) return fail(`no issuer's form at ${page.url()}`);
               const alb = isAlbAwsEntry(run.aws);
               const want =
@@ -735,14 +733,14 @@ async function once(
         check(
           "private-agent",
           "AWS private agent listener: unreachable outside, non-agent paths 404, agent paths over private listener only",
-          () => checkAwsPrivateAgent(run.aws!)
+          () => coord.awsPrivateProbe ?? checkAwsPrivateAgent(run.aws!)
         )
       );
     if (run.l.mode == "open")
       phase1Tasks.push(() =>
         check("admin-auth", "The admins' Sign-in page shows the test issuer, read only, beside GitHub", () =>
           withPage(async (p) => {
-            await p.goto(`${run.origin}/admin/auth`);
+            await p.goto(`${run.origin}/admin/auth`, { waitUntil: "domcontentloaded" });
             const section = await p.innerText(`section[data-provider="oidc"]`).catch(() => "");
             return /Test issuer/.test(section) &&
               /The deploy sets it/.test(section) &&
@@ -772,7 +770,7 @@ async function once(
           )
         : Promise.resolve();
 
-    await Promise.all([attachLane, runPool(phase1Tasks, 3)]);
+    await Promise.all([attachLane, runPool(phase1Tasks, coord.plan.phase1Concurrency)]);
     await coord.browsersDone;
     if (deferTrusted) await trustedConnectTask();
 
@@ -803,7 +801,12 @@ async function once(
     ]);
   } finally {
     // What the run made.
-    await Promise.all(run.docs.map((id) => tool(run, adaPage, "delete_document", { document: id }).catch(() => null)));
+    await runPool(
+      run.docs.map((id) => async () => {
+        await tool(run, adaPage, "delete_document", { document: id }).catch(() => null);
+      }),
+      coord.plan.cleanupConcurrency
+    );
     await ada.close().catch(() => {});
   }
 }
@@ -820,109 +823,132 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
   if (bad.length) throw new Error(`No such browser: ${bad.join(", ")} (${BROWSERS.join(", ")}).`);
   const unknown = (o.only ?? []).filter((c) => !CHECKS.includes(c));
   if (unknown.length) throw new Error(`No such check: ${unknown.join(", ")} (${CHECKS.join(", ")}).`);
-  const t0 = Date.now();
-  const started = new Date(t0).toISOString();
   const erga = dir ?? ergaDir(ROOT);
-  const cfgEntry = entryOf(readConfig(erga), host);
-  const aws = cfgEntry && isAws(cfgEntry) ? cfgEntry : null;
-  const run: Run = {
-    l,
-    entry: cfgEntry,
-    aws,
-    origin: `https://${host}`,
-    issuer: l.issuer.url,
-    report: new Report(),
-    stamp: new Date().toISOString().slice(0, 16),
-    docs: [],
-    tokens: [],
-  };
-  const only = (c: string) => !o.only || o.only.includes(c);
-  console.log(
-    `Live checks of ${host} (${l.mode == "open" ? "anyone may come in; the test issuer beside its own sign-in" : "members only, at the test issuer"}), ${run.stamp}Z`
-  );
-  const browserPromises: Record<string, Promise<Browser>> = {};
-  const launchBrowser = (name: string) =>
-    (browserPromises[name] ??= TYPES[name].launch({
-      headless: true,
-      // Trap: Playwright's Firefox intermittently stalls 11-30+ s against Cloudflare after upgrading via
-      // Alt-Svc: h3=":443" (reproduced 3/18 runs with HTTP/3 on vs 0/23 runs with HTTP/3 off on staging-members).
-      ...(name == "firefox" ? { firefoxUserPrefs: { "network.http.http3.enable": false } } : {}),
-    }));
-  const runBrowsers = BROWSER_CHECKS.some(only) ? o.browsers : [];
-  const runOnce = !o.only || ONCE_CHECKS.some(only);
-  // Start warming up attach-self (local folder + hc Claude Haiku Turn 1) at t=0 so it overlaps with browser checks.
-  const attachWarmup = runOnce && only("attach") ? startAttachWarmup() : null;
-  let membersEnsured = false;
+  const liveSlot = await takeSlot({ dir: erga, kind: "live", limit: 2, what: `bun erga live ${host}`, log: console.log });
+  let waitedMs = liveSlot.waitedMs;
+  let t0 = Date.now();
+  let started = new Date(t0).toISOString();
+  let load1mStart = Math.round(loadavg()[0] * 100) / 100;
   try {
-    // Members only: provision bob and cy before Firefox and WebKit sign in as them in parallel.
-    if (run.l.mode == "members" && runBrowsers.some((b) => (BROWSER_PERSON[b] ?? "ada") != "ada")) {
-      const b = await launchBrowser("chromium");
-      const ctx = await b.newContext({ viewport: { width: 1100, height: 800 } });
-      try {
-        await ensureMembers(run, (await signIn(run, ctx, "ada")).page);
-        membersEnsured = true;
-      } finally {
-        await ctx.close();
-      }
-    }
-    // Chromium's sign-in logs ada out; once it finishes, once() Phase 1 can run alongside the remaining browser work.
-    let resolveAdaReady!: () => void;
-    const adaReady = new Promise<void>((r) => {
-      resolveAdaReady = r;
-    });
-    if (!runBrowsers.includes("chromium") || !only("sign-in")) resolveAdaReady();
-
-    // Each browser's own checks, side by side, overlapped with once() Phase 1 once Chromium finishes sign-in.
-    const browsersDone = Promise.all(
-      runBrowsers.map(async (name) => {
+    waitedMs += await waitUntilClear({ dir: erga, locks: ["tests"], what: `bun erga live ${host}`, log: console.log });
+    t0 = Date.now();
+    started = new Date(t0).toISOString();
+    load1mStart = Math.round(loadavg()[0] * 100) / 100;
+    recordLoadSpike(erga, { trigger: `live:start:${host}`, active: machineActive(erga) });
+    const cfgEntry = entryOf(readConfig(erga), host);
+    const aws = cfgEntry && isAws(cfgEntry) ? cfgEntry : null;
+    const run: Run = {
+      l,
+      entry: cfgEntry,
+      aws,
+      origin: `https://${host}`,
+      issuer: l.issuer.url,
+      report: new Report(),
+      stamp: new Date().toISOString().slice(0, 16),
+      docs: [],
+      tokens: [],
+    };
+    const only = (c: string) => !o.only || o.only.includes(c);
+    console.log(
+      `Live checks of ${host} (${l.mode == "open" ? "anyone may come in; the test issuer beside its own sign-in" : "members only, at the test issuer"}), ${run.stamp}Z`
+    );
+    const browserPromises: Record<string, Promise<Browser>> = {};
+    const launchBrowser = (name: string) =>
+      (browserPromises[name] ??= TYPES[name].launch({
+        headless: true,
+        // Trap: Playwright's Firefox intermittently stalls 11-30+ s against Cloudflare after upgrading via
+        // Alt-Svc: h3=":443" (reproduced 3/18 runs with HTTP/3 on vs 0/23 runs with HTTP/3 off on staging-members).
+        ...(name == "firefox" ? { firefoxUserPrefs: { "network.http.http3.enable": false } } : {}),
+      }));
+    const plan = liveConcurrency(!!run.aws);
+    const runBrowsers = BROWSER_CHECKS.some(only) ? o.browsers : [];
+    const runOnce = !o.only || ONCE_CHECKS.some(only);
+    // Start warming up attach-self (local folder + hc Claude Haiku Turn 1) and read-only AWS API/SSM probes at t=0
+    // so they overlap completely with browser checks without adding browser load to single-node EC2 celld.
+    const attachWarmup = runOnce && only("attach") ? startAttachWarmup() : null;
+    const awsGateProbe =
+      run.aws && runOnce && only("gate-answers")
+        ? runAwsGateProbes(run.origin, run.aws).catch((e) => ({ problems: [short(e)], summary: "AWS probes failed" }))
+        : null;
+    const awsPrivateProbe = run.aws && runOnce && only("private-agent") ? checkAwsPrivateAgent(run.aws).catch((e) => fail(short(e))) : null;
+    let membersEnsured = false;
+    try {
+      // Members only: provision bob and cy before Firefox and WebKit sign in as them in parallel.
+      if (run.l.mode == "members" && runBrowsers.some((b) => (BROWSER_PERSON[b] ?? "ada") != "ada")) {
+        const b = await launchBrowser("chromium");
+        const ctx = await b.newContext({ viewport: { width: 1100, height: 800 } });
         try {
-          const b = await launchBrowser(name);
-          await inBrowser(run, name, b, only, name == "chromium" ? resolveAdaReady : undefined).catch((e) =>
-            run.report.add("The browser's checks", name, fail(short(e)))
-          );
-        } catch (e) {
-          run.report.add("The browser's checks", name, fail(short(e)));
+          await ensureMembers(run, (await signIn(run, ctx, "ada")).page);
+          membersEnsured = true;
         } finally {
-          if (name == "chromium") resolveAdaReady();
+          await ctx.close();
         }
-      })
-    ).then(() => undefined);
+      }
+      // Chromium's sign-in logs ada out; once it finishes, once() Phase 1 can run alongside the remaining browser work.
+      let resolveAdaReady!: () => void;
+      const adaReady = new Promise<void>((r) => {
+        resolveAdaReady = r;
+      });
+      if (!runBrowsers.includes("chromium") || !only("sign-in")) resolveAdaReady();
 
-    const onceDone = runOnce
-      ? (async () => {
-          const b = await launchBrowser("chromium");
-          await once(run, b, only, membersEnsured, { adaReady, browsersDone, attachWarmup });
-        })().catch((e) => run.report.add("The checks once, in Chromium", "", fail(short(e))))
-      : Promise.resolve();
+      // Each browser's own checks, side by side; on Cloudflare overlapped with once(), on AWS followed by once().
+      const browsersDone = Promise.all(
+        runBrowsers.map(async (name) => {
+          try {
+            const b = await launchBrowser(name);
+            await inBrowser(run, name, b, only, plan.browserParallel, name == "chromium" ? resolveAdaReady : undefined).catch((e) =>
+              run.report.add("The browser's checks", name, fail(short(e)))
+            );
+          } catch (e) {
+            run.report.add("The browser's checks", name, fail(short(e)));
+          } finally {
+            if (name == "chromium") resolveAdaReady();
+          }
+        })
+      ).then(() => undefined);
 
-    await Promise.all([browsersDone, onceDone]);
+      const onceDone = runOnce
+        ? (async () => {
+            const b = await launchBrowser("chromium");
+            await once(run, b, only, membersEnsured, { plan, adaReady, browsersDone, attachWarmup, awsGateProbe, awsPrivateProbe });
+          })().catch((e) => run.report.add("The checks once, in Chromium", "", fail(short(e))))
+        : Promise.resolve();
+
+      await Promise.all([browsersDone, onceDone]);
+    } finally {
+      await Promise.all([attachWarmup?.cancel().catch(() => {}), awsGateProbe?.catch(() => null), awsPrivateProbe?.catch(() => null)]);
+      const launched = await Promise.all(Object.values(browserPromises).map((p) => p.catch(() => null)));
+      await Promise.all(launched.map((b) => b?.close().catch(() => {})));
+    }
+    const failed = run.report.rows.filter((r) => r.ok === false).length;
+    const passed = run.report.rows.filter((r) => r.ok).length;
+    const skipped = run.report.rows.filter((r) => r.ok == null).length;
+    console.log(`${failed ? "FAIL" : "PASS"}  ${passed} passed, ${failed} failed, ${skipped} skipped`);
+    if (run.tokens.length)
+      console.log(`FAIL  a token the run made was not revoked: ${run.tokens.join(", ")}. Revoke it in Settings, as ada.`);
+    recordLoadSpike(erga, { trigger: `live:end:${host}`, active: machineActive(erga) });
+    recordTelemetry(erga, {
+      id: `live:${host}:${started}`,
+      kind: "live",
+      ts: started,
+      endedAt: new Date().toISOString(),
+      durationSec: Math.max(0, Math.round((Date.now() - t0) / 1000)),
+      waitedMs,
+      host,
+      mode: l.mode,
+      browsers: o.browsers,
+      only: o.only,
+      passed,
+      failed,
+      skipped,
+      leakedTokens: run.tokens.length,
+      ok: failed + run.tokens.length == 0,
+      failedChecks: run.report.rows.filter((r) => r.ok === false).map((r) => `${r.check}${r.browser ? ` (${r.browser})` : ""}`),
+      load1m: load1mStart,
+      load1mEnd: Math.round(loadavg()[0] * 100) / 100,
+    });
+    return failed + run.tokens.length;
   } finally {
-    await attachWarmup?.cancel().catch(() => {});
-    const launched = await Promise.all(Object.values(browserPromises).map((p) => p.catch(() => null)));
-    await Promise.all(launched.map((b) => b?.close().catch(() => {})));
+    liveSlot.free();
   }
-  const failed = run.report.rows.filter((r) => r.ok === false).length;
-  const passed = run.report.rows.filter((r) => r.ok).length;
-  const skipped = run.report.rows.filter((r) => r.ok == null).length;
-  console.log(`${failed ? "FAIL" : "PASS"}  ${passed} passed, ${failed} failed, ${skipped} skipped`);
-  if (run.tokens.length)
-    console.log(`FAIL  a token the run made was not revoked: ${run.tokens.join(", ")}. Revoke it in Settings, as ada.`);
-  recordTelemetry(erga, {
-    id: `live:${host}:${started}`,
-    kind: "live",
-    ts: started,
-    endedAt: new Date().toISOString(),
-    durationSec: Math.max(0, Math.round((Date.now() - t0) / 1000)),
-    host,
-    mode: l.mode,
-    browsers: o.browsers,
-    only: o.only,
-    passed,
-    failed,
-    skipped,
-    leakedTokens: run.tokens.length,
-    ok: failed + run.tokens.length == 0,
-    failedChecks: run.report.rows.filter((r) => r.ok === false).map((r) => `${r.check}${r.browser ? ` (${r.browser})` : ""}`),
-  });
-  return failed + run.tokens.length;
 }

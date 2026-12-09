@@ -292,7 +292,7 @@ export async function checkServiceAgent(o: {
       if (m.type() == "error" || m.type() == "warning") fakeLog.push(`${m.type()}: ${m.text()}`);
     });
     tab.on("requestfailed", (req) => fakeLog.push(`reqfailed ${req.url()}: ${req.failure()?.errorText ?? ""}`));
-    await tab.goto(`${o.origin}/documents`);
+    await tab.goto(`${o.origin}/documents`, { waitUntil: "domcontentloaded" });
     const waitForBrand = async (p: Page) => {
       const ready = () =>
         p.evaluate(() => {
@@ -352,7 +352,7 @@ export async function checkServiceAgent(o: {
     fake.releaseFirstRun();
 
     tab = await o.context.newPage();
-    await tab.goto(`${o.origin}/documents`);
+    await tab.goto(`${o.origin}/documents`, { waitUntil: "domcontentloaded" });
     if (!(await waitForBrand(tab))) return fail("reopened tab did not load external agent service pane");
     await openPane(tab);
     const restored = await o.until(async () => {

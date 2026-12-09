@@ -3,8 +3,9 @@
 // Telemetry is best-effort: a write error never fails the command that recorded it.
 
 import { appendFileSync, mkdirSync } from "node:fs";
-import { loadavg } from "node:os";
+import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
+import { isLoadSpike } from "../turn";
 
 export type GateFailReason = "time-limit" | "flaky" | "infra" | "real";
 
@@ -52,4 +53,32 @@ export function recordTelemetry(dir: string, event: Record<string, unknown>): vo
   } catch {
     /* telemetry never breaks a workflow command */
   }
+}
+
+/** Appends a `load_spike` event to `<dir>/telemetry.jsonl` when 1-minute load reaches the spike threshold. */
+export function recordLoadSpike(
+  dir: string,
+  o: {
+    trigger: string;
+    active?: Record<string, number | boolean>;
+    cores?: number;
+    load?: readonly [number, number, number];
+  }
+): boolean {
+  const cores = o.cores ?? availableParallelism();
+  const [l1, l5, l15] = o.load ?? (loadavg() as [number, number, number]);
+  if (!isLoadSpike(l1, cores)) return false;
+  const ts = new Date().toISOString();
+  recordTelemetry(dir, {
+    id: `load_spike:${ts}:${o.trigger}`,
+    kind: "load_spike",
+    ts,
+    trigger: o.trigger,
+    load1m: Math.round(l1 * 100) / 100,
+    load5m: Math.round(l5 * 100) / 100,
+    load15m: Math.round(l15 * 100) / 100,
+    cores,
+    ...(o.active ? { active: o.active } : {}),
+  });
+  return true;
 }

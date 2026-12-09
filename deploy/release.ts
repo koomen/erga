@@ -162,8 +162,10 @@ export async function makeRelease(): Promise<ReleaseIndex> {
     ],
   });
   if (!one.success) throw new AggregateError(one.logs, "bundling the Worker as one module (for celld) failed");
-  // Not the inline code (client/build.ts): the Worker's bundle has it.
-  const all = files(SITE).filter((p) => !p.startsWith("release/") && !p.startsWith("release.") && p != "inline-code.ts");
+  // Not the inline code (client/build.ts) or Spotlight marker: the Worker's bundle has inline code, and markers stay local.
+  const all = files(SITE).filter(
+    (p) => !p.startsWith("release/") && !p.startsWith("release.") && p != "inline-code.ts" && p != ".metadata_never_index"
+  );
   // A shared part that is too large for the static files (deployer/large.ts): listed, and left out. Its bytes are
   // the repository's own file, which the manifest names by the address of its build.
   const shared =

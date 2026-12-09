@@ -26,7 +26,7 @@ import { join, resolve } from "node:path";
 import { Glob } from "bun";
 import { ergaDir } from "../../deploy/cli/config";
 import { noteRun, takeTurn, type Turn } from "../../dev/turn";
-import { scratchRoot } from "../../deploy/root";
+import { markErgaNoIndex, scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
 import { budgets, overBudget } from "./budget";
 import { busyCores, suiteLimit, timeFactor } from "./helpers/cores";
@@ -48,6 +48,7 @@ const skipE2e = !e2eOnly && !named.length && process.env.ERGA_SKIP_E2E == "1";
 const mark = `run-${process.pid}-${Date.now()}`;
 /** The run's temp folder, for this process too (the Worker's build). */
 const tmp = (process.env.TMPDIR = mkdtempSync(join(scratchRoot(), "erga-run-")));
+markErgaNoIndex(ROOT, ergaDir(ROOT));
 const env: Record<string, string | undefined> = {
   ...process.env,
   E2E_TELEMETRY_DISABLED: "1",

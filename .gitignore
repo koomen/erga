@@ -1,4 +1,5 @@
 .DS_Store
+.metadata_never_index
 node_modules
 
 # Local environment files. Keep .env.example files committed.

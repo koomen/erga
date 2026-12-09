@@ -19,9 +19,15 @@ const CHECK = ["bun", "dev/check.ts", "--no-limit"];
 
 /** Pushes the branch of the checkout at `root`. The result: the commit pushed. An error says what stopped it, and what to do next. */
 export function pushBranch(o: { root: string; log: (line: string) => void; run?: Run }): string {
-  const at = (cmd: string[]) => sh(cmd, { cwd: o.root });
+  const at = (cmd: string[], env?: Record<string, string | undefined>) => sh(cmd, { cwd: o.root, ...(env ? { env } : {}) });
   // Both of its outputs as one, in the order they came: the check's steps print to the two.
-  const run: Run = o.run ?? ((cmd) => at(["sh", "-c", 'exec "$@" 2>&1', "sh", ...cmd]));
+  const run: Run =
+    o.run ??
+    ((cmd) =>
+      at(
+        ["sh", "-c", 'exec "$@" 2>&1', "sh", ...cmd],
+        cmd === CHECK ? { ...process.env, ERGA_BUILT: "1", ERGA_FORMATTED: "1" } : undefined
+      ));
   const stop = (what: string, next?: string): never => {
     throw new Error(next ? `${what} ${next}` : what);
   };

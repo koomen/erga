@@ -27,16 +27,8 @@ import {
   evaluatePrivateProbe,
   privateListenerProbeScript,
 } from "../../../deploy/live/aws.ts";
-import {
-  BROWSER_PERSON,
-  BROWSERS,
-  CHECKS,
-  frameCssResult,
-  liveChecks,
-  maskCallbackUrl,
-  removeToken,
-  runPool,
-} from "../../../deploy/live/checks.ts";
+import { BROWSER_PERSON, BROWSERS, CHECKS, liveChecks } from "../../../deploy/live/checks.ts";
+import { frameCssResult, issuerLanding, liveConcurrency, maskCallbackUrl, removeToken, runPool } from "../../../deploy/live/helpers.ts";
 import { checkServiceAgent, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
 import issuerWorker from "../../../deploy/verify/idp.ts";
@@ -690,4 +682,25 @@ test("live check pool bounds concurrency and removeToken removes by value safely
   expect(peak).toBe(2);
   expect(done.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5]);
   await runPool([], 3);
+  expect(liveConcurrency(false)).toEqual({
+    browserParallel: true,
+    overlapOnceWithBrowsers: true,
+    phase1Concurrency: 3,
+    cleanupConcurrency: 6,
+  });
+  expect(liveConcurrency(true)).toEqual({
+    browserParallel: true,
+    overlapOnceWithBrowsers: true,
+    phase1Concurrency: 3,
+    cleanupConcurrency: 4,
+  });
+
+  const o = { origin: "https://app.example.com", issuer: "https://idp.example.com", doneAt: "/documents" };
+  expect(issuerLanding("https://idp.example.com/authorize?state=x", o)).toBe("issuer");
+  expect(issuerLanding("https://app.example.com/documents", o)).toBe("done");
+  expect(issuerLanding("https://app.example.com/auth/username", o)).toBe("done");
+  expect(issuerLanding("https://app.example.com/auth/oidc?next=/", { ...o, doneAt: "/" })).toBeNull();
+  expect(issuerLanding("https://app.example.com/oauth2/idpresponse?code=1", { ...o, doneAt: "/" })).toBeNull();
+  expect(issuerLanding("https://app.example.com/_edge/callback?code=1", { ...o, doneAt: "/" })).toBeNull();
+  expect(issuerLanding("https://app.example.com/documents", { origin: o.origin, issuer: o.issuer })).toBeNull();
 });

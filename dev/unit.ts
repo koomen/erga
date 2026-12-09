@@ -42,7 +42,7 @@ const SHARED = /\.build\/release|helpers\/(deploys|release)/;
 const WIPES_BUILD = /resolveConfig\([^)]*["']build["']/;
 /** Files that mutate module cache, env, cwd, or globals: always solo so nothing can bleed across files. */
 const ISOLATE =
-  /mock\.module|process\.chdir|process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])\s*=|delete\s+process\.env|(?:globalThis|global)\.[A-Za-z0-9_$]+\s*=|Object\.defineProperty\(\s*(?:globalThis|global)|setSystemTime|Date\.now\s*=|spyOn\(\s*(?:Date|console|process|globalThis|fetch)/;
+  /mock\.module|process\.chdir|process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])\s*=|delete\s+process\.env|(?:globalThis|global)\.[A-Za-z0-9_$]+\s*=|Object\.defineProperty\(\s*(?:globalThis|global)|setSystemTime|Date\.now\s*=|spyOn\(\s*(?:Date|console|process|globalThis|fetch)|\buseAssets\(/;
 /** Files that start subprocesses, servers, browsers, Miniflare, or git repos: run solo and early (LPT-first). */
 const HEAVY =
   /Bun\.spawn|spawnSync|\bspawn\(|\bexecFile|\bexecSync|\bserve\(|createServer|miniflare|helpers\/(?:erga-doc|git-world|browser|aws-machine|cloudflare-setup|cloudflare-move|join-local|page-keys)/;

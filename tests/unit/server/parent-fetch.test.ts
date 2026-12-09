@@ -1,7 +1,7 @@
 // Parent-fetch frames (server unit tests): public loader & SW routes, /d/<id>/files/<path> auth/headers/Range/PDF/Vary,
 // narrow comments shell bridge, SSO gated() passthrough with zero frame cookies, and direct sign-out chain.
 
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { app } from "../../../server/app.ts";
 import { respond } from "../../../server/http.ts";
 import { signedOutAt } from "../../../server/identity/caller.ts";
@@ -40,6 +40,7 @@ const MANIFEST = {
   shared: {},
   bridge: { file: "/_erga/bridge.js", version: "1", sha256: "a", size: 1 },
 };
+afterAll(() => useAssets(null));
 
 function makePlatform(opts: { role?: "owner" | "viewer" | null; session?: Session | null; publicDoc?: boolean } = {}) {
   useAssets(MANIFEST);

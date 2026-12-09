@@ -250,7 +250,8 @@ test("time-limit-only failures are not cached and can run again, while telemetry
   const events = readFileSync(telemetryPath(w.dir), "utf8")
     .trim()
     .split("\n")
-    .map((l) => JSON.parse(l));
+    .map((l) => JSON.parse(l))
+    .filter((e) => e.kind != "load_spike");
   expect(events.map((e) => [e.kind, e.ok, e.failReason, e.cached])).toEqual([
     ["gate", false, "time-limit", false],
     ["gate", true, null, true],
@@ -286,7 +287,8 @@ test("--rerun clears a cached failed tree, logs the rerun, and never re-runs a p
   const events = readFileSync(telemetryPath(w.dir), "utf8")
     .trim()
     .split("\n")
-    .map((l) => JSON.parse(l));
+    .map((l) => JSON.parse(l))
+    .filter((e) => e.kind != "load_spike");
   expect(events.map((e) => [e.kind, e.ok ?? null, e.failReason ?? null, e.rerun ?? null])).toEqual([
     ["gate", false, "flaky", false],
     ["rerun", null, null, null],

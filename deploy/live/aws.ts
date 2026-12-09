@@ -510,3 +510,18 @@ export async function checkAwsAuditBundle(entry: AwsEntry, dir: string = ergaDir
     };
   return { problems: [], summary: `audit bundle ok (${res.checked} units, sha256:${res.bundleHash.slice(0, 12)})` };
 }
+
+/** Runs the read-only AWS edge, SSM health, direct-EC2, and audit-bundle probes concurrently (zero browser load). */
+export async function runAwsGateProbes(origin: string, aws: AwsEntry): Promise<{ problems: string[]; summary: string }> {
+  const alb = isAlbAwsEntry(aws);
+  const [edge, ssm, direct, audit] = await Promise.all([
+    checkAwsEdgeRefusal(origin, fetch, { alb }),
+    checkAwsSsmHealth(aws),
+    alb ? checkAwsAlbDirectRefusal(aws) : Promise.resolve(null),
+    checkAwsAuditBundle(aws),
+  ]);
+  return {
+    problems: [...edge.problems, ...ssm.problems, ...(direct?.problems ?? []), ...audit.problems],
+    summary: `${edge.summary}; ${ssm.summary}${direct ? `; ${direct.summary}` : ""}; ${audit.summary}`,
+  };
+}

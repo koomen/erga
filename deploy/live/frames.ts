@@ -64,7 +64,7 @@ export async function checkEditComments(c: FrameCheckDeps): Promise<FrameCheckOk
       return r?.ok() && (await r.text()).includes(typed) ? true : null;
     }, c.waitMs);
     if (!saved) return fail("typed edit did not persist to document");
-    await page.reload();
+    await page.reload({ waitUntil: "domcontentloaded" });
     frame = await editorFrame();
     if (!frame || !(await frame.innerText("#body").catch(() => "")).includes(typed))
       return fail(`typed edit missing after reload: ${await c.describeFrames(page)}`);
