@@ -16,6 +16,7 @@ import {
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { FaultyStorage } from "./faulty-storage.ts";
+import { checkStorageBoundaries } from "./storage-checks.ts";
 import { makeToyStore, toyFileStep, toyJournalLoad, toyJournalStep, toyJournalWants } from "./toy.ts";
 
 const enc = new TextEncoder();
@@ -243,6 +244,9 @@ defineOracle<FileStoreHistory, FileStoreHistory, FileStoreExpected>({
           if (edgeStats.get("t.txt")?.at !== 123_456) throw new Error("stats must preserve TimeIndex timestamp");
           await Effect.runPromise(edgeFs.remove!("t.txt"));
           if ((await edgeStorage.get(KEYS.at + "t.txt")) !== undefined) throw new Error("remove must delete KEYS.at entry");
+          if (plan.useBlobs && plan.ops.length === 8 && plan.ops[0]?.t === "copy") {
+            await checkStorageBoundaries();
+          }
         }
       },
     },
