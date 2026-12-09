@@ -22,6 +22,7 @@ import type { Platform } from "../../../server/platform.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, type Observation, pass, type Verdict } from "../index.ts";
+import { checkAgentsToolsBoundaries } from "./tools-checks.ts";
 import { type ToyActor, type ToyOpSpec, toyDispatch, toyToolResult, toyToolsFor } from "./toy.ts";
 
 // ================================================================ 3. Tool Permission Gating & Schemas (agents/tools.ts)
@@ -199,6 +200,9 @@ defineOracle<GatingPlan, GatingPlan, GatingObs>({
           allToolsHasKindsAndDirects = Boolean(directRead && kindRead && opsOf(directRead).length === 1);
         }
 
+        if (plan.actorKind === "admin-full" && plan.open && plan.inspectAll) {
+          await checkAgentsToolsBoundaries();
+        }
         observe("gating", { offered, docToolsExcludeWriteAndDiff, allToolsHasKindsAndDirects });
         observe("reach", plan.open ? "open-true" : "open-false");
         if (actor.onlyDoc != null) observe("reach", "doc-token-scoped");
@@ -583,6 +587,7 @@ async function runRealDispatch(scenario: DispatchScenario, observe: (checkpoint:
     }
 
     case "null-caller-non-admin": {
+      if (scenario.needsCaller) await checkAgentsToolsBoundaries();
       const noCallerTool: Tool = {
         name: "ping",
         description: "Ping",
