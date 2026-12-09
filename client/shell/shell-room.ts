@@ -3,6 +3,12 @@
 // no CodeMirror state, and writes nothing to IndexedDB. For offline reloads, it caches the small JSON hello in
 // localStorage (cleared on sign-out in shared/browser/offline.ts).
 //
+// Trap: the room's messages come on a socket before its hello, and only the hello says which history the socket is
+// on (a socket names the history of the last hello, and the first one names none). So a socket is the frame's only
+// from its hello on: until then nothing of the room goes to the frame, and nothing of the frame to the room. Else the
+// frame could hold a history that this never heard the name of, and a room that lost its history in between would
+// take the frame's old one in (dev/oracles/client/client-editor-socket.oracle.test.ts).
+//
 // Trap: workerd's hibernatable WebSockets (ctx.acceptWebSocket) can drop server-initiated close frames (4403/4404/4408)
 // on a socket that has never sent a client frame. Sending PING when the socket opens primes it (answered by
 // setWebSocketAutoResponse without waking the Durable Object).
@@ -118,6 +124,28 @@ export class ShellRoom {
     this.connect(opts.early);
   }
 
+  /** The socket is open and said its hello: it is the frame's (the trap above). */
+  private get joined(): boolean {
+    return this.ws?.readyState == 1 && this.phase.at == "open" && this.phase.ready;
+  }
+
+  /** The socket is the frame's from now on: the port hears that it is open, and what came on it meanwhile. */
+  private openPort(port: MessagePort): void {
+    if (!this.joined || this.roomPort != port) return;
+    port.postMessage({ type: "open" });
+    if (this.earlyBinary.length) {
+      for (const buf of this.earlyBinary.splice(0)) port.postMessage(buf, [buf]);
+    } else {
+      if (this.lastStored) {
+        const copy = this.lastStored.slice(0);
+        port.postMessage(copy, [copy]);
+      }
+      try {
+        this.ws!.send(new Uint8Array([MSG_QUERY_AWARENESS]));
+      } catch {}
+    }
+  }
+
   /** Whether the socket is open now. */
   get connected(): boolean {
     return statusOf(this.phase) == "up";
@@ -177,39 +205,24 @@ export class ShellRoom {
       this.roomPort.close();
     }
     this.roomPort = port;
-    const sendOpen = () => {
-      if (this.ws?.readyState != 1 || this.roomPort != port) return;
-      port.postMessage({ type: "open" });
-      if (this.earlyBinary.length) {
-        for (const buf of this.earlyBinary.splice(0)) port.postMessage(buf, [buf]);
-      } else {
-        if (this.lastStored) {
-          const copy = this.lastStored.slice(0);
-          port.postMessage(copy, [copy]);
-        }
-        try {
-          this.ws.send(new Uint8Array([MSG_QUERY_AWARENESS]));
-        } catch {}
-      }
-    };
     port.onmessage = (e) => {
       if (this.roomPort != port) return;
       const d = e.data;
       if (d instanceof ArrayBuffer) {
-        if (this.ws?.readyState == 1) {
+        if (this.joined) {
           try {
-            this.ws.send(d);
+            this.ws!.send(d);
           } catch {}
         }
         return;
       }
-      if (d?.type == "attach") sendOpen();
+      if (d?.type == "attach") this.openPort(port);
       else if (d?.type == "detach") {
         port.onmessage = null;
         this.roomPort = null;
       }
     };
-    if (this.ws?.readyState == 1) sendOpen();
+    this.openPort(port);
   }
 
   /** Sends a title rename over the shell socket (handled by document/room/participants.ts). */
@@ -301,7 +314,6 @@ export class ShellRoom {
         clearInterval(this.pinger);
         clearTimeout(this.ponger);
         this.pinger = setInterval(() => this.ping(), PING_EVERY);
-        if (this.roomPort) this.roomPort.postMessage({ type: "open" });
         return this.opts.onStatus("up");
       case "down":
         if (f.open) this.opts.onStatus("down");
@@ -394,7 +406,8 @@ export class ShellRoom {
   private ping(): void {
     const ws = this.ws;
     if (!ws || !this.connected) return;
-    if (!this.answered) {
+    // (Or it never said hello: the frame waits for that, so the socket is tried again.)
+    if (!this.answered || !this.joined) {
       this.drop();
       return;
     }
@@ -423,7 +436,7 @@ export class ShellRoom {
     if (data instanceof ArrayBuffer) {
       if (!this.opts.relay) return;
       if (new Uint8Array(data)[0] == MSG_STORED) this.lastStored = data.slice(0);
-      if (this.roomPort) this.roomPort.postMessage(data, [data]);
+      if (this.roomPort && this.joined) this.roomPort.postMessage(data, [data]);
       else if (this.earlyBinary.length < 128) this.earlyBinary.push(data);
       return;
     }
@@ -458,7 +471,11 @@ export class ShellRoom {
       this.lastHello = h;
       this.greet(h);
       if (this.canPersist) this.persist();
-      if (this.phase.at == "open" && !this.phase.ready) this.go({ type: "ready" });
+      if (this.phase.at == "open" && !this.phase.ready) {
+        this.go({ type: "ready" });
+        // The socket said which history it is on: the frame's from here.
+        if (this.roomPort) this.openPort(this.roomPort);
+      }
     }
     this.opts.onEvent(msg);
   }

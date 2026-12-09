@@ -1,6 +1,6 @@
 // Unit tests for ShellRoom (client/shell/shell-room.ts): lightweight JSON-only room socket for the editor shell.
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import type { Hello } from "../../../contracts/http/document";
 import { PING, PONG } from "../../../contracts/room/socket";
 import { ShellRoom, type EarlySocket, type RoomStatus, type ShellPresence, type SocketEvent } from "../../../client/shell/shell-room";
@@ -62,7 +62,7 @@ afterEach(() => {
   (globalThis as unknown as { localStorage: Storage }).localStorage = origStorage;
 });
 
-function makeRoom(opts: { early?: FakeSocket; keep?: string; onReload?: () => void } = {}) {
+function makeRoom(opts: { early?: FakeSocket; keep?: string; onReload?: () => void; relay?: boolean } = {}) {
   const sockets: FakeSocket[] = [];
   const events: SocketEvent[] = [];
   const statuses: RoomStatus[] = [];
@@ -71,6 +71,7 @@ function makeRoom(opts: { early?: FakeSocket; keep?: string; onReload?: () => vo
     url: () => "ws://erga.test/d/doc1/api/room?events=1&shell=1",
     early: opts.early as unknown as EarlySocket | undefined,
     keep: opts.keep,
+    relay: opts.relay,
     onEvent: (m) => events.push(m),
     onPresence: () => presenceChanges++,
     onStatus: (s) => statuses.push(s),
@@ -214,4 +215,53 @@ test("sendTitle sends JSON title frame, resolves on title-ack, and rejects pendi
   sockets[0].close(1006);
   expect(await dropped).toBe(false);
   room.close();
+});
+
+// ------------------------------------------------------------------ the frame's editor, on the room's port (relay)
+
+/** The frame's end of the room's port, with no wait in it: what the shell says to the frame, and the frame's bytes to the shell. */
+function framePortNow(room: ShellRoom) {
+  const heard: unknown[] = [];
+  const port = { onmessage: null as ((e: MessageEvent) => void) | null, postMessage: (d: unknown) => void heard.push(d), close() {} };
+  room.attachRoomPort(port as unknown as MessagePort);
+  return { heard, send: (bytes: number[]) => port.onmessage?.({ data: new Uint8Array(bytes).buffer } as MessageEvent) };
+}
+
+test("a socket is the frame's only from its hello: the room's messages wait for it, and nothing of the frame goes to the room before", () => {
+  const { room, sockets } = makeRoom({ relay: true });
+  const frame = framePortNow(room);
+  const bytesOf = (m: unknown) => (m instanceof ArrayBuffer ? [...new Uint8Array(m)] : m);
+  const sent = () => sockets[0].sent.filter((m) => typeof m != "string").map((m) => [...new Uint8Array(m as ArrayBuffer)]);
+  sockets[0].open();
+  // The room's first messages come before its hello (document/room/participants.ts), and the frame has edits of its own.
+  sockets[0].receive(new Uint8Array([0, 0, 7]).buffer);
+  frame.send([0, 2, 1]);
+  expect([frame.heard, sent()]).toEqual([[], []]);
+  // The hello says which history the socket is on: the frame hears that it is open, and then what had come.
+  sockets[0].receive(JSON.stringify(HELLO));
+  expect(frame.heard.map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 7]]);
+  // (What the frame sent before never goes: it sends its state again when its socket opens.)
+  frame.send([0, 2, 2]);
+  expect(sent()).toEqual([[0, 2, 2]]);
+  // The next socket is held back the same way.
+  sockets[0].close(1006);
+  frame.send([0, 2, 3]);
+  expect(sent()).toEqual([[0, 2, 2]]);
+  room.close();
+});
+
+test("a socket that never says hello is given up at its first ping, and tried again", () => {
+  jest.useFakeTimers();
+  try {
+    const { room, sockets } = makeRoom({ relay: true });
+    sockets[0].open();
+    sockets[0].receive(PONG);
+    jest.advanceTimersByTime(31_000);
+    expect(sockets[0].readyState).toBe(3);
+    jest.advanceTimersByTime(60_000);
+    expect(sockets.length).toBe(2);
+    room.close();
+  } finally {
+    jest.useRealTimers();
+  }
 });

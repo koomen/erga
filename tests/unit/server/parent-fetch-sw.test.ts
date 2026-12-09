@@ -646,6 +646,8 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
   const storedFrame = new Uint8Array([4, 0]).buffer;
   wsHandler!.onmessage?.({ data: syncFrame });
   wsHandler!.onmessage?.({ data: storedFrame });
+  // (The socket is the frame's from its hello on: client/shell/shell-room.ts.)
+  wsHandler!.onmessage?.({ data: JSON.stringify({ type: "hello", info: {}, tree: {}, epoch: "ep1" }) });
 
   const ch1 = new MessageChannel();
   const got1: unknown[] = [];
