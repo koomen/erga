@@ -4,12 +4,17 @@
 //   - page-runtime/room/moves.ts (real-only)
 //   - page-runtime/room/pending.ts (dual real <-> toy)
 //   - page-runtime/room/change.ts (real-only)
+//   - page-runtime/room/comments.ts (real-only)
 
 import { EditorState } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
+import * as Y from "yjs";
+import { anchorOf, anchorToJSON } from "../../../contracts/page/anchors.ts";
 import { carried, carry, type Carry } from "../../../page-runtime/room/carry.ts";
 import { dispatch, make, redo, takePageEdits, undo } from "../../../page-runtime/room/change.ts";
 import { differ, editors, Ownership } from "../../../page-runtime/room/check.ts";
+import { mountComments } from "../../../page-runtime/room/comments.ts";
+import type { Thread } from "../../../page-runtime/room/comments-state.ts";
 import { createCore } from "../../../page-runtime/room/core.ts";
 import { history } from "../../../page-runtime/room/history.ts";
 import { watchMoves } from "../../../page-runtime/room/moves.ts";
@@ -18,6 +23,14 @@ import { defineOracle, differs, type Observation, pass, violation } from "../ind
 import { makeMiniDoc, MiniEl, type MiniNode, MiniText } from "./mini-dom.ts";
 import { checkChangeBoundaries } from "./runtime-room-change-checks.ts";
 import { checkCarryCheckMovesBoundaries, checkPendingBoundaries } from "./runtime-room-checks.ts";
+import {
+  buildVisibilityNode,
+  checkCommentsVisibilityBoundaries,
+  EXPECTED_VISIBLE,
+  makeCommentsHarness,
+  makeRangeFor,
+  type VisibilityCase,
+} from "./runtime-room-comments-checks.ts";
 import { type ToyPendingAction, toyPendingRun } from "./toy.ts";
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint === cp)?.value;
@@ -794,6 +807,250 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "out" ? { ...o, value: { ...(o.value as Record<string, unknown>), boundaryError: "simulated" } } : o
+        ),
+    },
+  ],
+  determinism: true,
+});
+
+// ===========================================================================
+// ORACLE 6: Comments anchor visibility & live hide/show (`page-runtime/room/comments.ts`)
+// ===========================================================================
+
+const VISIBILITY_CASES: readonly VisibilityCase[] = [
+  "visible",
+  "attr-hidden",
+  "ancestor-hidden",
+  "until-found",
+  "ancestor-until-found",
+  "display-none",
+  "ancestor-display-none",
+  "details-closed-body",
+  "details-closed-summary",
+  "details-open-body",
+  "dialog-closed",
+  "popover-closed",
+  "visibility-hidden",
+  "visibility-collapse",
+  "visibility-override",
+  "content-visibility-hidden",
+  "ancestor-cv-hidden",
+  "opacity-zero",
+  "ancestor-opacity-zero",
+  "display-contents-visible",
+  "display-contents-in-details",
+  "display-contents-in-cv-hidden",
+  "display-contents-in-vis-hidden",
+  "display-contents-in-opacity-zero",
+  "display-contents-vis-override",
+  "zero-rect",
+  "disconnected",
+];
+
+const CommentVisibilitySchema = Schema.Struct({
+  kind: Schema.Literals(VISIBILITY_CASES as [VisibilityCase, ...VisibilityCase[]]),
+  shown: Schema.Boolean,
+  unanchored: Schema.Boolean,
+  clickAtAnchor: Schema.Boolean,
+});
+type CommentVisibilityHistory = typeof CommentVisibilitySchema.Type;
+
+defineOracle<CommentVisibilityHistory, CommentVisibilityHistory, null>({
+  id: "page-runtime.room.comments",
+  owns: ["page-runtime/room/comments.ts"],
+  law: {
+    id: "page-runtime.room.comments.visibility",
+    statement:
+      "An anchored comment (card, highlight, active box, draft, commenter button, and click target) shows iff comments are shown and its anchor element has visible content (covering hidden, until-found, display:none, hidden ancestors, collapsed <details>, closed <dialog>/[popover], visibility:hidden/collapse, content-visibility:hidden, opacity:0, display:contents, zero rects, and detached nodes); unanchored comments still show; runtime hiding/showing reacts live without polling or mutating comment data.",
+    authority: "page-runtime/room/comments.ts",
+  },
+  arbitrary: Arbitrary.schema(CommentVisibilitySchema),
+  histories: {
+    fixedSeeds: [606],
+    runs: 35,
+    fixed: [
+      {
+        name: "hidden-attr-hides-card-and-highlight-keeps-unanchored",
+        enters: ["hidden-omitted", "unanchored-kept", "boundaries-ok"],
+        history: { kind: "attr-hidden", shown: true, unanchored: true, clickAtAnchor: true },
+      },
+      {
+        name: "details-closed-body-hides-despite-nonempty-rects",
+        enters: ["hidden-omitted"],
+        history: { kind: "details-closed-body", shown: true, unanchored: false, clickAtAnchor: true },
+      },
+      {
+        name: "details-closed-summary-stays-visible",
+        enters: ["visible-shown"],
+        history: { kind: "details-closed-summary", shown: true, unanchored: false, clickAtAnchor: true },
+      },
+      {
+        name: "display-contents-visible-and-visibility-hidden",
+        enters: ["visible-shown"],
+        history: { kind: "display-contents-visible", shown: true, unanchored: false, clickAtAnchor: false },
+      },
+      {
+        name: "comments-toggled-off",
+        enters: ["comments-off"],
+        history: { kind: "visible", shown: false, unanchored: true, clickAtAnchor: false },
+      },
+    ],
+  },
+  states: ["visible-shown", "hidden-omitted", "unanchored-kept", "comments-off", "boundaries-ok"],
+  model: () => null,
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(plan, obs) {
+        const env = makeCommentsHarness();
+        const ydoc = new Y.Doc();
+        const ytext = ydoc.getText("p");
+        ytext.insert(0, "Target text for comment");
+        const anchor = anchorToJSON(anchorOf(ytext, 0, 11)!);
+        const node = buildVisibilityNode(plan.kind, "Target text", 140);
+        if (node.root) env.body.append(node.root);
+
+        const threads: Thread[] = [
+          {
+            id: "t1",
+            quote: "Target text",
+            anchor,
+            created_by: "ada",
+            comments: [{ id: "c1", by: "ada", text: "Note", at: "2026-12-09T10:00:00Z" }],
+          },
+          ...(plan.unanchored
+            ? [
+                {
+                  id: "t-page",
+                  quote: "",
+                  anchor: null,
+                  created_by: "ada",
+                  comments: [{ id: "c2", by: "ada", text: "Whole page", at: "2026-12-09T10:00:00Z" }],
+                },
+              ]
+            : []),
+        ];
+
+        const ctrl = mountComments(
+          env.win,
+          {
+            selectionNow: () => ({ from: 0, to: 11 }),
+            textRanges: () => [makeRangeFor(node.textNode, node.el)],
+            focus() {},
+          },
+          {
+            text: () => ytext,
+            person: (login) => ({ name: login, color: "#2f6fec" }),
+            me: "ada",
+            call: async (op, args) => {
+              env.calls.push({ op, args });
+              return op === "comments" ? { threads } : { thread: null };
+            },
+            explain: (m) => env.explains.push(m),
+            zoom: () => 1,
+            shows: () => ({ left: 0, right: 1440 }),
+            shown: plan.shown,
+            box: (b) => env.boxes.push(b),
+          }
+        );
+
+        await Promise.resolve();
+        env.flushRaf();
+
+        if (plan.clickAtAnchor) {
+          env.fireDocEvent("click", { target: node.el, clientX: 150, clientY: 150 });
+          env.flushRaf();
+        }
+
+        const cardIds = env.cards().map((c) => c.dataset.thread ?? "");
+        const hasAnchoredCard = cardIds.includes("t1");
+        const hasPageCard = cardIds.includes("t-page");
+        const dimRanges = env.highlights.get("erga-comment")?.size ?? 0;
+        const onRanges = env.highlights.get("erga-comment-on")?.size ?? 0;
+        const serverMutated = env.calls.some((c) => c.op === "comment");
+        ctrl.remove();
+
+        if (!plan.shown) obs("reach", "comments-off");
+        else if (hasAnchoredCard) obs("reach", "visible-shown");
+        else obs("reach", "hidden-omitted");
+        if (plan.shown && plan.unanchored && hasPageCard) obs("reach", "unanchored-kept");
+
+        const boundaryError =
+          plan.kind === "attr-hidden" && plan.shown && plan.unanchored && plan.clickAtAnchor
+            ? await checkCommentsVisibilityBoundaries()
+            : null;
+        if (plan.kind === "attr-hidden" && plan.shown && plan.unanchored && plan.clickAtAnchor && boundaryError === null)
+          obs("reach", "boundaries-ok");
+
+        obs("out", {
+          hasAnchoredCard,
+          hasPageCard,
+          dimRanges,
+          onRanges,
+          serverMutated,
+          boundaryError,
+        });
+      },
+    },
+  ],
+  check: (plan, trace) => {
+    const out = obsOf(trace, "out") as {
+      hasAnchoredCard: boolean;
+      hasPageCard: boolean;
+      dimRanges: number;
+      onRanges: number;
+      serverMutated: boolean;
+      boundaryError: string | null;
+    };
+    if (out.boundaryError !== null) {
+      return violation("page-runtime.room.comments.visibility", "out", `comments boundary check failed: ${out.boundaryError}`, {
+        actual: out.boundaryError,
+        expected: null,
+      });
+    }
+    if (out.serverMutated) {
+      return violation("page-runtime.room.comments.visibility", "out", "visibility filtering must never mutate comment data", {
+        actual: out.serverMutated,
+        expected: false,
+      });
+    }
+    const wantAnchored = plan.shown && EXPECTED_VISIBLE[plan.kind];
+    const wantPage = plan.shown && plan.unanchored;
+    const wantTotalHighlights = wantAnchored ? 1 : 0;
+    const wantOnRanges = wantAnchored && plan.clickAtAnchor ? 1 : 0;
+    if (
+      out.hasAnchoredCard !== wantAnchored ||
+      out.hasPageCard !== wantPage ||
+      out.dimRanges + out.onRanges !== wantTotalHighlights ||
+      out.onRanges !== wantOnRanges
+    ) {
+      return violation(
+        "page-runtime.room.comments.visibility",
+        "out",
+        `visibility mismatch for kind=${plan.kind} shown=${plan.shown} click=${plan.clickAtAnchor}`,
+        {
+          actual: out,
+          expected: {
+            hasAnchoredCard: wantAnchored,
+            hasPageCard: wantPage,
+            dimRanges: wantTotalHighlights - wantOnRanges,
+            onRanges: wantOnRanges,
+          },
+        }
+      );
+    }
+    return pass;
+  },
+  calibrations: [
+    {
+      name: "catches-hidden-comment-shown",
+      law: "page-runtime.room.comments.visibility",
+      history: "hidden-attr-hides-card-and-highlight-keeps-unanchored",
+      target: "real",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "out" ? { ...o, value: { ...(o.value as Record<string, unknown>), hasAnchoredCard: true } } : o
         ),
     },
   ],

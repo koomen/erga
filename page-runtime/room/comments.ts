@@ -36,6 +36,7 @@ import {
 import { KEPT, LOOK } from "../../shared/browser/look";
 import type { Shows } from "../../shared/browser/zoom";
 import { ms } from "../../shared/browser/timescale";
+import { watchMoves } from "./moves";
 
 /** What the comments ask of the editor on the page. */
 export interface CommentsPage {
@@ -169,6 +170,58 @@ export function shortTime(at: string, now = Date.now()): string {
   return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** The element that owns `r`'s start (an element itself, or a text node's parent). */
+const rangeElement = (r: Range): Element | null =>
+  r.startContainer.nodeType == 1 ? (r.startContainer as Element) : r.startContainer.parentElement;
+
+/** Whether `el` is inside a collapsed `<details>` (any descendant outside its first `<summary>`). */
+function inClosedDetails(el: Element): boolean {
+  for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+    const p: Element | null = cur.parentElement;
+    if (p?.localName == "details" && !p.hasAttribute("open")) {
+      const first: Element | undefined = Array.from(p.children).find((c) => c.localName == "summary");
+      if (cur != first) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether `el`'s own text content is visible on the page. Covers `[hidden]`, `hidden="until-found"`, `display: none`
+ * (inline, CSS, ancestor), collapsed `<details>` (keeping its `<summary>` visible), closed `<dialog>` / `[popover]`,
+ * `visibility: hidden` / `collapse` (respecting a `visibility: visible` override), `content-visibility: hidden`,
+ * `opacity: 0`, `display: contents` (visible and hidden), and detached nodes.
+ */
+function isContentVisible(el: Element, win: Window): boolean {
+  if (!el.isConnected) return false;
+  const cs = win.getComputedStyle(el);
+  if (cs.visibility == "hidden" || cs.visibility == "collapse" || cs.contentVisibility == "hidden") return false;
+  if (typeof el.checkVisibility == "function") {
+    if (cs.display != "contents") return el.checkVisibility({ opacityProperty: true });
+    if (inClosedDetails(el)) return false;
+    let box: Element | null = el.parentElement;
+    while (box && win.getComputedStyle(box).display == "contents") box = box.parentElement;
+    if (!box || win.getComputedStyle(box).contentVisibility == "hidden") return false;
+    return box.checkVisibility({ opacityProperty: true });
+  }
+  if (inClosedDetails(el)) return false;
+  for (let cur: Element | null = el; cur; cur = cur.parentElement) {
+    if (cur.hasAttribute("hidden")) return false;
+    if (cur.localName == "dialog" && !cur.hasAttribute("open")) return false;
+    const s = cur == el ? cs : win.getComputedStyle(cur);
+    if (s.display == "none" || s.contentVisibility == "hidden" || parseFloat(s.opacity) === 0) return false;
+  }
+  return true;
+}
+
+/** Non-zero client rects of `r`, or [] when `r`'s anchor element is hidden. */
+function visibleRects(r: Range, win: Window): DOMRect[] {
+  const el = rangeElement(r);
+  if (!el) return [];
+  const rects = [...r.getClientRects()].filter((b) => b.width > 0 || b.height > 0);
+  return rects.length && isContentVisible(el, win) ? rects : [];
+}
+
 /** The comments on the page in `win`. */
 export function mountComments(win: Window, page: CommentsPage, o: CommentsOptions) {
   const doc = win.document;
@@ -222,8 +275,9 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
   /** The box's height, as the window around the page last said, for its card. */
   let boxHeight = { card: "", height: 36 };
-  /** What the window was told last; and whether the box takes the focus with the next word (a new box, a click on its card). */
+  /** What the window was told last; whether a box is actually open; and whether the box takes focus with the next word. */
   let boxTold = "";
+  let boxOpen = false;
   let boxFocus = false;
   /** The box's place in the open card, where it is now (px of the page's window): the window draws the box there. */
   function askBox() {
@@ -231,6 +285,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const slot = b && cards.get(b.act == "edit" ? state.editing!.thread : b.card)?.el.querySelector<HTMLElement>(".slot");
     const r = slot?.getBoundingClientRect();
     const word = b && r?.width ? { ...b, place: { x: r.left, y: r.top, w: r.width }, dark: box.classList.contains("dark") } : null;
+    boxOpen = !!word;
+    if (!word) boxFocus = false;
     const json = JSON.stringify(word);
     if (json == boxTold && !(word && boxFocus)) return;
     boxTold = json;
@@ -294,13 +350,74 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     return anchors.get(t)!;
   }
 
-  /** The page's ranges over an anchor's text now; [] when its text is deleted. */
-  function rangesOf(a: Anchor): Range[] {
+  /** The page's ranges over an anchor's text now (before visibility filtering); [] when its text is deleted. */
+  function rawRangesOf(a: Anchor): Range[] {
     const text = o.text();
     if (!text) return [];
     const at = resolveAnchor(text, a);
     return at.kind == "found" ? page.textRanges(at.from, at.to) : [];
   }
+
+  /** Visible ranges and their non-zero rects for `a`; empty when its text is deleted or hidden. */
+  function visibleOf(a: Anchor): { ranges: Range[]; rects: DOMRect[] } {
+    const ranges: Range[] = [];
+    const rects: DOMRect[] = [];
+    for (const r of rawRangesOf(a)) {
+      const rs = visibleRects(r, win);
+      if (rs.length) {
+        ranges.push(r);
+        rects.push(...rs);
+      }
+    }
+    return { ranges, rects };
+  }
+
+  /** Nearest element around `el` that ResizeObserver observes (skips non-replaced inline / display:contents wrappers). */
+  function observableBox(el: Element): Element | null {
+    for (let cur: Element | null = el; cur && cur != doc.documentElement; cur = cur.parentElement) {
+      const d = win.getComputedStyle(cur).display;
+      if (d != "inline" && d != "contents") return cur;
+    }
+    return doc.body;
+  }
+
+  const hasWork = () => state.shown && (state.threads.length > 0 || !!state.draft || !!o.button);
+  const onLayout = () => {
+    if (hasWork()) queue();
+  };
+  const ours = (n: Node | null) => !!n && n.nodeType == 1 && (n as Element).localName.startsWith("erga-");
+  const gwin = win as Window & typeof globalThis;
+  const unwatchMoves = watchMoves(doc, gwin, onLayout);
+  const mo =
+    typeof gwin.MutationObserver == "function"
+      ? new gwin.MutationObserver((records) => {
+          if (!hasWork()) return;
+          const hit = records.some((r) => {
+            if (ours(r.target)) return false;
+            if (r.type == "characterData") return r.target.parentElement?.localName == "style";
+            return [...r.addedNodes, ...r.removedNodes].some((n) => !ours(n));
+          });
+          if (hit) queue();
+        })
+      : null;
+  mo?.observe(doc, { childList: true, subtree: true, characterData: true });
+  const observed = new Set<Element>();
+  const ro = typeof gwin.ResizeObserver == "function" ? new gwin.ResizeObserver(onLayout) : null;
+  function syncObserved(wantEls: Set<Element>) {
+    if (!ro) return;
+    for (const el of observed)
+      if (!wantEls.has(el)) {
+        ro.unobserve(el);
+        observed.delete(el);
+      }
+    for (const el of wantEls)
+      if (!observed.has(el)) {
+        ro.observe(el);
+        observed.add(el);
+      }
+  }
+  for (const type of ["toggle", "change", "input"]) doc.addEventListener(type, onLayout, true);
+  for (const type of ["ergastep", "ergaplaced"]) win.addEventListener(type, onLayout);
 
   // ------------------------------------------------------------ drawing
 
@@ -338,15 +455,45 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const view = viewOf(z),
       tall = win.innerHeight * z;
     const narrow = win.innerWidth < NARROW;
-    // The threads that show, each with its ranges on the page (a thread with no anchor: on the page as a whole).
+    // The threads that show, each with its visible ranges on the page (a thread with no anchor: on the page as a whole).
+    const wantObserved = new Set<Element>();
+    const collectObserved = (raw: Range[]) => {
+      for (const r of raw) {
+        const el = rangeElement(r);
+        const boxEl = el && observableBox(el);
+        if (boxEl) wantObserved.add(boxEl);
+      }
+    };
     const placed = state.shown
       ? state.threads.flatMap((t) => {
           const a = anchorOfThread(t);
-          const ranges = a ? rangesOf(a) : [];
-          return !a || ranges.length ? [{ t, ranges }] : [];
+          if (!a) return [{ t, ranges: [] as Range[], rects: [] as DOMRect[] }];
+          const raw = rawRangesOf(a);
+          collectObserved(raw);
+          const ranges: Range[] = [];
+          const rects: DOMRect[] = [];
+          for (const r of raw) {
+            const rs = visibleRects(r, win);
+            if (rs.length) {
+              ranges.push(r);
+              rects.push(...rs);
+            }
+          }
+          return ranges.length ? [{ t, ranges, rects }] : [];
         })
       : [];
-    const draftRanges = state.draft ? rangesOf(anchorFromJSON(state.draft.anchor)) : [];
+    const draftRaw = state.draft ? rawRangesOf(anchorFromJSON(state.draft.anchor)) : [];
+    collectObserved(draftRaw);
+    const draftRanges: Range[] = [];
+    const draftRects: DOMRect[] = [];
+    for (const r of draftRaw) {
+      const rs = visibleRects(r, win);
+      if (rs.length) {
+        draftRanges.push(r);
+        draftRects.push(...rs);
+      }
+    }
+    syncObserved(wantObserved);
     paint(
       placed.filter((p) => p.t.id != state.active).flatMap((p) => p.ranges),
       [...(placed.find((p) => p.t.id == state.active)?.ranges ?? []), ...draftRanges]
@@ -358,7 +505,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
 
     const want = new Set<string>();
     const shown: { el: HTMLElement; id: string; rects: DOMRect[] }[] = [];
-    for (const { t, ranges } of placed) {
+    for (const { t, rects } of placed) {
       const on = t.id == state.active;
       if (!rail && !on) continue;
       want.add(t.id);
@@ -369,14 +516,13 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       el.classList.toggle("dim", !on);
       el.classList.toggle("sheet", narrow);
       el.classList.toggle("under", !rail && !narrow);
-      shown.push({ el, id: t.id, rects: ranges.flatMap((r) => [...r.getClientRects()]) });
+      shown.push({ el, id: t.id, rects });
     }
-    if (state.draft && (!narrow || !state.active)) {
+    if (state.draft && draftRanges.length && (!narrow || !state.active)) {
       want.add("");
       const el = card("", JSON.stringify([state.sending[""], state.errors[""]]), draftHTML);
       el.classList.toggle("sheet", narrow);
-      const last = draftRanges.at(-1)?.getClientRects();
-      const r = last?.[last.length - 1];
+      const r = draftRects.at(-1);
       if (!narrow && r) {
         el.style.width = "";
         el.style.left = Math.max(view.left + 8, Math.min(view.right - RAIL.width - 8, r.left * z)) + "px";
@@ -456,11 +602,11 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     });
   }
 
-  /** The "Comment" button under the end of the page's selection, while it has text and no comment is being written. */
+  /** The "Comment" button under the end of the page's selection, while it has visible text and no comment is being written. */
   function placeButton(z: number, view: { left: number; right: number }) {
     const { from, to } = state.draft ? { from: 0, to: 0 } : page.selectionNow();
-    const rects = from < to ? page.textRanges(from, to).at(-1)?.getClientRects() : undefined;
-    const r = rects?.[rects.length - 1];
+    const rects = from < to ? page.textRanges(from, to).flatMap((r) => visibleRects(r, win)) : [];
+    const r = rects.at(-1);
     cbtn.hidden = !r;
     if (!r) return;
     cbtn.style.left = Math.max(view.left + 8, Math.min(view.right - cbtn.offsetWidth - 8, r.right * z - cbtn.offsetWidth)) + "px";
@@ -600,17 +746,14 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     },
     true
   );
-  // A click on a highlight opens its thread; a click elsewhere on the page closes the one open. (Read from the click's
-  // place: the highlights are no elements.)
+  // A click on a visible highlight opens its thread; a click elsewhere on the page closes the one open. (Read from the
+  // click's place: the highlights are no elements.)
   const onClick = (e: MouseEvent) => {
     if ((e.target as Element | null)?.localName == "erga-comments" || !state.shown) return;
     const hit = state.threads.find((t) => {
       const a = anchorOfThread(t);
       return (
-        a &&
-        rangesOf(a).some((r) =>
-          [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)
-        )
+        a && visibleOf(a).rects.some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)
       );
     });
     if (hit) send({ type: "activate", id: hit.id });
@@ -623,7 +766,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     const text = o.text(),
       { from, to } = page.selectionNow();
     const a = text && anchorOf(text, from, to);
-    if (!a) return o.explain("Select the text to comment on, then press Comment.");
+    if (!a || !visibleOf(a).ranges.length) return o.explain("Select the text to comment on, then press Comment.");
     boxFocus = true;
     send({ type: "compose", anchor: anchorToJSON(a) });
     // (At once: the next key typed goes into its box, not the page.)
@@ -638,7 +781,7 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     compose,
     fromShell,
     /** A box is open and has the keys (the page has no focus): the style bar waits. */
-    writing: () => !!boxOf(state) && !doc.hasFocus(),
+    writing: () => boxOpen && !doc.hasFocus(),
     /** The page's colours: the cards take their dark look on a dark page. */
     dark(on: boolean) {
       box.classList.toggle("dark", on);
@@ -649,7 +792,8 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
     },
     /** Esc on the page: the new comment or the open thread closes. Whether one was open. */
     cancel(): boolean {
-      if (!state.draft && !state.active) return false;
+      const open = (!!state.draft && cards.has("")) || (!!state.active && cards.has(state.active));
+      if (!open) return false;
       send({ type: "cancel" });
       return true;
     },
@@ -657,6 +801,12 @@ export function mountComments(win: Window, page: CommentsPage, o: CommentsOption
       gone = true;
       for (const t of timers) win.clearTimeout(t);
       doc.removeEventListener("click", onClick, true);
+      for (const type of ["toggle", "change", "input"]) doc.removeEventListener(type, onLayout, true);
+      for (const type of ["ergastep", "ergaplaced"]) win.removeEventListener(type, onLayout);
+      unwatchMoves();
+      mo?.disconnect();
+      ro?.disconnect();
+      observed.clear();
       paint([], []);
       o.box(null);
       host.remove();
