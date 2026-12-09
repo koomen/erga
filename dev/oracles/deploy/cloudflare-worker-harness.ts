@@ -1,0 +1,380 @@
+// Shared mock D1, Durable Object state, GitHub refs/Atom, and GHCR bundle helpers
+// for dev/oracles/deploy/cloudflare-worker-deployer.ts.
+
+import { Database } from "bun:sqlite";
+import { Clock, Effect } from "effect";
+import { TestClock } from "effect/testing";
+import type { Release } from "../../../deploy/deployer/release-format.ts";
+import { DEPLOYER_MODULE, sha256Hex } from "../../../deploy/deployer/source.ts";
+import type { CloudflareSpec } from "../../../deploy/hosts/cloudflare/deployer/cloudflare.ts";
+import { type D1 } from "../../../deploy/hosts/cloudflare/deployer/d1-binding.ts";
+import { DeployerState } from "../../../deploy/hosts/cloudflare/deployer/store.ts";
+import { seal } from "../../../deploy/hosts/cloudflare/deployer/token.ts";
+import { CALLS, deployer, type Env, type IO, type State } from "../../../deploy/hosts/cloudflare/deployer/worker.ts";
+
+export const ACC = "a".repeat(32);
+export const WORKER = "erga-example";
+export const DB_ID = "db-1111";
+export const KEY = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
+export const SHA1 = "1".repeat(40);
+export const SHA2 = "2".repeat(40);
+export const VER1 = SHA1.slice(0, 12);
+export const VER2 = SHA2.slice(0, 12);
+
+export function makeD1(db: Database): D1 {
+  const prep = (sql: string, vals: unknown[] = []) => ({
+    bind: (...next: unknown[]) => prep(sql, next),
+    all: async () => ({ results: db.query(sql).all(...(vals as (string | number | null)[])) as Record<string, unknown>[] }),
+    run: async () => {
+      db.query(sql).run(...(vals as (string | number | null)[]));
+      return {};
+    },
+  });
+  return {
+    prepare: (sql: string) => prep(sql),
+    batch: async (stmts) => {
+      const out = [];
+      for (const s of stmts) out.push(await s.all());
+      return out;
+    },
+  };
+}
+
+export function makeDb(opts: {
+  spec?: unknown;
+  control?: { auto?: number; auto_mode?: string; ask?: string | null; ask_by?: string | null; ask_at?: number | null };
+  existingJobs?: Array<{ kind: string; sha: string | null; state: string; alive: number }>;
+}): Database {
+  const db = new Database(":memory:");
+  db.run(`
+    CREATE TABLE deploy_spec (id INTEGER PRIMARY KEY CHECK (id = 1), spec TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE deploy_control (id INTEGER PRIMARY KEY CHECK (id = 1), auto INTEGER NOT NULL DEFAULT 0, ask TEXT, ask_by TEXT, ask_at INTEGER, looked INTEGER, head TEXT, error TEXT, commits TEXT NOT NULL DEFAULT '[]', auto_mode TEXT NOT NULL DEFAULT 'commits', latest_release TEXT);
+    CREATE TABLE deploy_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, command TEXT NOT NULL, source TEXT NOT NULL, sha TEXT, started INTEGER NOT NULL, alive INTEGER NOT NULL, state TEXT NOT NULL, log TEXT NOT NULL DEFAULT '');
+    CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE);
+  `);
+  if (opts.spec !== undefined) {
+    db.query("INSERT INTO deploy_spec (id, spec, at) VALUES (1, ?, 1)").run(JSON.stringify(opts.spec));
+  }
+  if (opts.control) {
+    db.query("INSERT INTO deploy_control (id, auto, auto_mode, ask, ask_by, ask_at) VALUES (1, ?, ?, ?, ?, ?)").run(
+      opts.control.auto ?? 0,
+      opts.control.auto_mode ?? "commits",
+      opts.control.ask ?? null,
+      opts.control.ask_by ?? null,
+      opts.control.ask_at ?? null
+    );
+  }
+  for (const j of opts.existingJobs ?? []) {
+    db.query(
+      "INSERT INTO deploy_jobs (kind, command, source, sha, started, alive, state) VALUES (?, 'cmd', 'auto-deploy', ?, 1000, ?, ?)"
+    ).run(j.kind, j.sha, j.alive, j.state);
+  }
+  return db;
+}
+
+export function validSpec() {
+  return {
+    repo: "github.com/example/erga",
+    branch: "main",
+    target: {
+      kind: "cloudflare",
+      account: ACC,
+      worker: WORKER,
+      database: "erga-example",
+      app: { kind: "domain", zoneName: "example.com", hostname: "erga.example.com" },
+      pages: { kind: "zone", zoneName: "pages.example.com" },
+    },
+    settings: { SITE_NAME: "Demo" },
+    secrets: ["SESSION_SECRET"],
+  };
+}
+
+export function makeStateDO(initial: Record<string, unknown> = {}) {
+  const mem = new Map<string, unknown>(Object.entries(initial));
+  const doObj = new DeployerState({
+    storage: {
+      get: async <T>(k: string) => mem.get(k) as T | undefined,
+      put: async (k: string, v: unknown) => {
+        mem.set(k, v);
+      },
+    },
+  });
+  return {
+    mem,
+    binding: {
+      idFromName: (n: string) => n,
+      get: () => ({ fetch: (url: string, init?: RequestInit) => doObj.fetch(new Request(url, init)) }),
+    },
+  };
+}
+
+export async function makeBundle(
+  sha: string,
+  opts: {
+    withSelf?: boolean;
+    withHeaders?: boolean;
+    migration?: string;
+    migrationSql?: string;
+    large?: { path: string; source: string; sha256: string; size: number }[];
+    badVersion?: string;
+    missingModule?: boolean;
+    unknownBinding?: boolean;
+  } = {}
+) {
+  const appB64 = Buffer.from("console.log(1)").toString("base64");
+  const files: Record<string, string> = {
+    "assets/app.js": appB64,
+    "assets/a1.txt": Buffer.from("a").toString("base64"),
+    "assets/a2.txt": Buffer.from("ab").toString("base64"),
+    "assets/a3.txt": Buffer.from("abc").toString("base64"),
+  };
+  const assets = ["app.js", "a1.txt", "a2.txt", "a3.txt"];
+  if (opts.withHeaders !== false) {
+    files["assets/_headers"] = Buffer.from("/*\n  X-Test: 1\n").toString("base64");
+    assets.push("_headers");
+  }
+  if (!opts.missingModule) files["bundle/index.js"] = Buffer.from("export default {}").toString("base64");
+  const migrations: string[] = [];
+  if (opts.migration) {
+    files[`migrations/${opts.migration}`] = Buffer.from(opts.migrationSql ?? "CREATE TABLE m_test (id INT);").toString("base64");
+    migrations.push(opts.migration);
+  }
+  if (opts.withSelf) {
+    files[DEPLOYER_MODULE] = Buffer.from("export default {}").toString("base64");
+  }
+  const index = {
+    version: opts.badVersion ?? sha.slice(0, 12),
+    built: "2026-12-01T00:00:00Z",
+    worker: {
+      name: "erga",
+      compatibilityDate: "2026-11-01",
+      env: opts.unknownBinding ? { DB: { type: "d1" }, MY_KV: { type: "kv_namespace" } } : { DB: { type: "d1" } },
+    },
+    mainModule: "index.js",
+    modules: ["index.js"],
+    assets,
+    migrations,
+    ...(opts.large ? { large: opts.large } : {}),
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify({ index, files }));
+  const digest = `sha256:${await sha256Hex(bytes)}`;
+  const appHash = (await sha256Hex(new TextEncoder().encode(`${appB64}js`))).slice(0, 32);
+  return { bytes, digest, size: bytes.byteLength, appHash };
+}
+
+export function makeRefsBody(headSha: string, tag?: { name: string; sha: string }): string {
+  const pkt = (s: string) => `${(s.length + 4).toString(16).padStart(4, "0")}${s}`;
+  return `${pkt("# service=git-upload-pack\n")}0000${pkt(`${headSha} refs/heads/main\0symref=HEAD:refs/heads/main\n`)}${tag ? pkt(`${tag.sha} refs/tags/${tag.name}\n`) : ""}0000`;
+}
+
+export function makeCommitsAtom(shas: string[]): string {
+  return `<feed>${shas
+    .map(
+      (s, i) =>
+        `<entry><id>tag:github.com,2008:Grit::Commit/${s}</id><title>Commit ${i}</title><updated>2026-12-01T00:0${i}:00Z</updated></entry>`
+    )
+    .join("")}</feed>`;
+}
+
+export function makeJwt(claims: Record<string, unknown>): string {
+  const b64u = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
+  return `${b64u({ alg: "HS256" })}.${b64u(claims)}.sig`;
+}
+
+export function makeStepsRelease(over: Partial<Release> = {}): Release {
+  return {
+    version: "aaaaaaaaaaaa",
+    built: "2026-12-01T00:00:00Z",
+    worker: {
+      name: "erga",
+      compatibilityDate: "2026-11-01",
+      env: {
+        DB: { type: "d1" },
+        FILES: { type: "r2" },
+        DO: { type: "durable-object", exportName: "DocumentObject" },
+      },
+    },
+    mainModule: "index.js",
+    modules: { "index.js": new TextEncoder().encode("export default {}") },
+    assets: { "/index.html": new TextEncoder().encode("<h1>hi</h1>"), "/app.js": new TextEncoder().encode("1") },
+    migrations: { "0001_init.sql": "CREATE TABLE t (x INT);" },
+    ...over,
+  };
+}
+
+export function makeStepsSpec(): CloudflareSpec {
+  return {
+    target: {
+      kind: "cloudflare",
+      account: ACC,
+      worker: WORKER,
+      database: WORKER,
+      app: { kind: "domain", zoneName: "example.com", hostname: "erga.example.com" },
+      pages: { kind: "zone", zoneName: "pages.example.com", domain: "p.pages.example.com" },
+    },
+    settings: { PUBLIC: "1" },
+  };
+}
+
+export async function runWithTestClock<A, E>(eff: Effect.Effect<A, E>, startMs: number, stepMs = 1_000, maxSteps = 260) {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      yield* TestClock.setTime(startMs);
+      const fib = yield* Effect.forkChild(Effect.result(eff));
+      for (let i = 0; i < maxSteps && !fib.pollUnsafe(); i++) {
+        yield* Effect.promise(() => new Promise((r) => setImmediate(r)));
+        if (fib.pollUnsafe()) break;
+        yield* TestClock.adjust(`${stepMs} millis`);
+      }
+      const exit = fib.pollUnsafe();
+      if (!exit) throw new Error("runWithTestClock exceeded maxSteps");
+      const result = yield* exit;
+      const endMs = yield* Clock.currentTimeMillis;
+      return { result, elapsedMs: endMs - startMs };
+    }).pipe(Effect.provide(TestClock.layer()))
+  );
+}
+
+export interface SubCaseConfig {
+  state?: State;
+  control?: { auto?: number; auto_mode?: string; ask?: string | null; ask_by?: string | null; ask_at?: number | null };
+  existingJobs?: Array<{ kind: string; sha: string | null; state: string; alive: number }>;
+  subBundle?: Awaited<ReturnType<typeof makeBundle>>;
+  manifestMode?: "ok" | "404" | "refused" | "no-token";
+  blob404?: boolean;
+  refsStatus?: number;
+  refsEmpty?: boolean;
+  badFeed?: boolean;
+  sessionMode?: "empty" | "no-jwt" | "unknown-hash" | "no-done" | "too-many";
+  headOk?: boolean;
+  healthOk?: boolean;
+  healthJson?: unknown;
+  rollbackFail?: boolean;
+  cfHttp200False?: boolean;
+  noToken?: boolean;
+}
+
+export async function runWorkerSubCase(
+  base: ReturnType<typeof validSpec>,
+  defaultBundle: Awaited<ReturnType<typeof makeBundle>>,
+  now: number,
+  cfg: SubCaseConfig
+) {
+  const sealedTok = cfg.noToken ? undefined : await seal(KEY, "cf-secret-token");
+  const subDb = makeDb({
+    spec: base,
+    control: cfg.control ?? { auto: 1, auto_mode: "commits" },
+    existingJobs: cfg.existingJobs,
+  });
+  const subDo = makeStateDO({ ...(sealedTok ? { token: sealedTok } : {}), ...(cfg.state ? { state: cfg.state } : {}) });
+  const b = cfg.subBundle ?? defaultBundle;
+  let subNow = now;
+  const subLogs: string[] = [];
+  const prevLog = console.log;
+  console.log = (...a: unknown[]) => subLogs.push(a.map(String).join(" "));
+  try {
+    const subFetch: IO["fetch"] = async (url, init) => {
+      if (url.includes("/info/refs?service=git-upload-pack")) {
+        if (cfg.refsStatus) return new Response("err", { status: cfg.refsStatus });
+        if (cfg.refsEmpty) return new Response("0000", { status: 200 });
+        return new Response(makeRefsBody(SHA2), { status: 200 });
+      }
+      if (url.includes("/commits/main.atom")) {
+        return new Response(cfg.badFeed ? "<entry>broken</entry>" : makeCommitsAtom([SHA2, SHA1]), { status: 200 });
+      }
+      if (url.includes("ghcr.io/token")) {
+        return Response.json(cfg.manifestMode == "no-token" ? {} : { token: "reg-tok" });
+      }
+      if (url.includes("/manifests/")) {
+        if (cfg.manifestMode == "404") return new Response("no", { status: 404 });
+        if (cfg.manifestMode == "refused") return Response.json({ layers: [] });
+        return Response.json({
+          layers: [{ mediaType: "application/vnd.erga.release.v1+json", digest: b.digest, size: b.size }],
+        });
+      }
+      if (url.includes("/blobs/")) {
+        if (cfg.blob404) return new Response("no", { status: 404 });
+        return new Response(b.bytes, { status: 200 });
+      }
+      if (url.includes("/deployments") && (init?.method ?? "GET") == "GET") {
+        if (cfg.cfHttp200False) return Response.json({ success: false, errors: [{ code: 7, message: "cf-logical-err" }] }, { status: 200 });
+        return Response.json({
+          success: true,
+          result: {
+            deployments: [
+              { created_on: "2026-11-01T00:00:00Z", versions: [{ version_id: "v-prev-1", percentage: 100 }] },
+              { created_on: "2026-12-01T00:00:00Z", versions: [{ version_id: "v-cur", percentage: 100 }] },
+            ],
+          },
+        });
+      }
+      if (url.includes("/versions/v-prev-1")) {
+        return Response.json({
+          success: true,
+          result: { resources: { bindings: [{ name: "ERGA_VERSION", text: VER1 }] } },
+        });
+      }
+      if (url.includes("/deployments?force=true") && init?.method == "POST") {
+        if (cfg.rollbackFail) return Response.json({ success: false, errors: [{ code: 9, message: "rb-err" }] }, { status: 500 });
+        return Response.json({ success: true, result: { id: "d-rb" } });
+      }
+      if (url.includes("/assets-upload-session")) {
+        if (cfg.sessionMode == "no-jwt") return Response.json({ success: true, result: {} });
+        if (cfg.sessionMode == "unknown-hash") return Response.json({ success: true, result: { jwt: "tok", buckets: [["deadbeef"]] } });
+        if (cfg.sessionMode == "no-done") return Response.json({ success: true, result: { jwt: "tok", buckets: [[b.appHash]] } });
+        if (cfg.sessionMode == "too-many")
+          return Response.json({
+            success: true,
+            result: { jwt: "tok", buckets: Array.from({ length: CALLS }, () => [b.appHash]) },
+          });
+        return Response.json({ success: true, result: { jwt: "done-jwt", buckets: [] } });
+      }
+      if (url.includes("/assets/upload")) {
+        return Response.json({ success: true, result: {} });
+      }
+      if (url.endsWith(`/scripts/${WORKER}`) && init?.method == "PUT") {
+        return Response.json({ success: true, result: {} });
+      }
+      if (url.endsWith("/api/health")) {
+        if (cfg.healthJson !== undefined) return Response.json(cfg.healthJson);
+        return Response.json(
+          cfg.healthOk
+            ? { ok: true, version: VER2, checks: { db: { ok: true } } }
+            : { ok: false, version: VER1, checks: { db: { ok: false } } }
+        );
+      }
+      return new Response("404", { status: 404 });
+    };
+    const subEnv: Env = {
+      KEY,
+      ACCOUNT: ACC,
+      WORKER,
+      DATABASE: DB_ID,
+      DB: makeD1(subDb),
+      STATE: subDo.binding,
+      INSTANCE: {
+        fetch: async (_u, init) => {
+          if (init?.method == "HEAD") return new Response(null, { status: cfg.headOk ? 200 : 404 });
+          return Response.json({ ok: !!cfg.healthOk, version: VER1, checks: {} });
+        },
+      },
+    };
+    const dw = deployer({
+      fetch: subFetch,
+      now: () => subNow,
+      sleep: async (ms) => {
+        subNow += ms;
+      },
+      version: VER1,
+    });
+    await dw.scheduled({}, subEnv);
+    const jobRow = subDb.query("SELECT state, log FROM deploy_jobs ORDER BY id DESC LIMIT 1").get() as {
+      state: string;
+      log: string;
+    } | null;
+    return { line: subLogs[0] ?? "", jobRow };
+  } finally {
+    console.log = prevLog;
+    subDb.close();
+  }
+}
