@@ -4,7 +4,7 @@
 // tests/unit/deploy/aws-deployer.test.ts.
 
 import { expect, test } from "bun:test";
-import { rmSync, statSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { documentScript } from "../../../deploy/hosts/aws/machine";
 import { fakeMachine } from "../../helpers/aws-machine.ts";
@@ -62,11 +62,15 @@ test(
       expect(command({ SSM_action: "back", SSM_version: "", SSM_sql: "" }).code).toBe(1);
       stale(false);
 
-      // Only this user reads the copy. A machine with no copy (its last healthy load was before it kept one) takes
-      // the bucket's object of the release that it ran last.
+      // Only this user reads the kept release and its plain wrangler.json (which carries no SSM secret).
+      // A machine with no copy (its last healthy load was before it kept one) takes the bucket's object of the release that it ran last.
       const kept = join(machine.state, "healthy.tgz");
+      const keptWrangler = join(machine.state, "wrangler.json");
       expect(statSync(kept).mode & 0o077).toBe(0);
+      expect(statSync(keptWrangler).mode & 0o077).toBe(0);
+      expect(JSON.parse(readFileSync(keptWrangler, "utf8")).vars).toEqual({ ERGA_VERSION: "bbbbbbbbbbbb" });
       rmSync(kept);
+      rmSync(keptWrangler);
       expect(command({ SSM_action: "back", SSM_version: "", SSM_sql: "" }).code).toBe(0);
       expect(said("asked")).toHaveLength(asked + 1);
       expect(said("asked").at(-1)).toBe("s3://bucket/releases/bbbbbbbbbbbb.tgz");

@@ -327,10 +327,6 @@ echo "celld $(/usr/local/bin/celld --version | head -1); $(curl -fsS http://${CH
 `;
 }
 
-/** The stack's secret that holds the private agent listener's key (PRIVATE_AGENT_KEY). */
-const privateKeyOf = (secret: string) =>
-  `PRIVATE_AGENT_KEY=$(aws secretsmanager get-secret-value --secret-id '${secret}' --query SecretString --output text)`;
-
 /** The machine's own request to its server's health check, on the loopback. */
 const healthCurl = () => `curl -sS -m 10 localhost:${CELLD_PORT}/api/health 2>/dev/null`;
 
@@ -362,15 +358,13 @@ export function deployScript(o: {
   first?: string;
   privateAgentKey?: string;
 }): string {
-  return loadScript(
-    o,
-    `export version="${o.version}"
-aws s3 cp "s3://${o.bucket}/releases/$version.tgz" "$packed" --quiet`
-  );
+  return loadScript(o, `export version="${o.version}"`, `aws s3 cp "s3://${o.bucket}/releases/$version.tgz" "$packed" --quiet`);
 }
 
 /** The packed release of the machine's last healthy load, as the bucket had it then: what backScript loads again. */
 export const KEPT_RELEASE = "/var/lib/erga/healthy.tgz";
+/** The plain wrangler.json of the machine's last healthy load (no secrets): avoids re-gunzipping healthy.tgz on every SQL command. */
+export const KEPT_WRANGLER = "/var/lib/erga/wrangler.json";
 
 /**
  * The way back after a load that did not get healthy: the machine loads again the release of its last healthy load,
@@ -385,8 +379,8 @@ export function backScript(o: { bucket: string; region: string; stack: string; p
     o,
     `version=$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)
 [ -n "$version" ] || { echo "the machine ran no release yet: it has none to go back to" >&2; exit 1; }
-export version
-if [ -f ${KEPT_RELEASE} ]; then cp ${KEPT_RELEASE} "$packed"; else aws s3 cp "s3://${o.bucket}/releases/$version.tgz" "$packed" --quiet; fi`
+export version`,
+    `if [ -f ${KEPT_RELEASE} ]; then cp ${KEPT_RELEASE} "$packed"; else aws s3 cp "s3://${o.bucket}/releases/$version.tgz" "$packed" --quiet; fi`
   );
 }
 
@@ -394,39 +388,56 @@ if [ -f ${KEPT_RELEASE} ]; then cp ${KEPT_RELEASE} "$packed"; else aws s3 cp "s3
 const bashDoubleQuote = (s: string) => s.replace(/[\\"$`]/g, "\\$&");
 
 /**
- * One load on the machine. `from`: shell lines that export the release's name as `version` and put its packed
- * project at "$packed".
+ * One load on the machine. `pickVersion`: exports the release's name as `version` (and exits early if none).
+ * `fetchRelease`: puts the packed project at "$packed" (runs in parallel with SSM/S3 reads).
  */
-function loadScript(o: { bucket: string; region: string; stack: string; first?: string; privateAgentKey?: string }, from: string): string {
+function loadScript(
+  o: { bucket: string; region: string; stack: string; first?: string; privateAgentKey?: string },
+  pickVersion: string,
+  fetchRelease: string
+): string {
   return `set -euo pipefail
 export AWS_REGION=${o.region}
-upload=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+upload=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \\t\\n')
 export upload
 live=$(mktemp -d)
 trap 'rm -rf "$live"' EXIT
 packed="$live/release.tgz"
 mkdir "$live/project"
 cd "$live/project"
-${from}
-tar -xzf "$packed"
+${pickVersion}
+(${fetchRelease}) & p_rel=$!
+aws ssm get-parameters-by-path --path ${paramFolder(o.stack)} --with-decryption --output json > "$live/params.json" & p_ssm=$!
+(aws s3 ls ${fleet(o.bucket)}/nodes/ 2>/dev/null > "$live/nodes.txt" || true) & p_nodes=$!
+${
+  o.privateAgentKey
+    ? `aws secretsmanager get-secret-value --secret-id '${o.privateAgentKey}' --query SecretString --output text > "$live/private-key" & p_priv=$!`
+    : ""
+}
+wait "$p_rel"
+wait "$p_ssm"
+wait "$p_nodes"
 ${
   // (Each on a line of its own: `set -e` does not stop at a command that fails before an `&&`.)
   o.privateAgentKey
-    ? `${privateKeyOf(o.privateAgentKey)}
+    ? `wait "$p_priv"
+PRIVATE_AGENT_KEY=$(cat "$live/private-key")
 test -n "$PRIVATE_AGENT_KEY"
 export PRIVATE_AGENT_KEY`
     : "unset PRIVATE_AGENT_KEY"
 }
-aws ssm get-parameters-by-path --path ${paramFolder(o.stack)} --with-decryption --output json | python3 -c 'import json, os, sys
+tar -xzf "$packed"
+cp wrangler.json "$live/plain-wrangler.json"
+python3 -c 'import json, os, sys
 c = json.load(open("wrangler.json"))
 c["vars"].update({p["Name"].rsplit("/", 1)[1]: p["Value"] for p in json.load(sys.stdin)["Parameters"]})
 if "PRIVATE_AGENT_KEY" in os.environ: c["vars"]["PRIVATE_AGENT_KEY"] = os.environ["PRIVATE_AGENT_KEY"]
 c["vars"]["ERGA_UPLOAD"] = os.environ["upload"]
-json.dump(c, open("wrangler.json", "w"))'
+json.dump(c, open("wrangler.json", "w"))' < "$live/params.json"
 quiet() { grep -v 'jemalloc\\|allocator' || true; }
 migrate() { celld d1 migrations apply erga . --bucket ${fleet(o.bucket)} 2>&1 | quiet | tail -3; }
 load() { celld deploy . --bucket ${fleet(o.bucket)} 2>&1 | quiet | tail -2; }
-if aws s3 ls ${fleet(o.bucket)}/nodes/ 2>/dev/null | grep -q .; then
+if [ -s "$live/nodes.txt" ]; then
   migrate
   load
 else
@@ -438,12 +449,14 @@ health() { ${healthCurl()}; }
 healthy() { health | python3 -c 'import json, os, sys
 h = json.load(sys.stdin)
 sys.exit(0 if h.get("ok") is True and h.get("version") == os.environ["version"] and h.get("upload") == os.environ["upload"] else 1)' 2>/dev/null; }
-for i in $(seq 1 360); do healthy && break; sleep 0.5; done
-healthy || { echo "release $version is not healthy: its load $upload gives no healthy answer. The last answer: $(health | head -c 400)" >&2; exit 1; }
+ok=0
+for i in $(seq 1 360); do if healthy; then ok=1; break; fi; sleep 0.5; done
+[ "$ok" = 1 ] || { echo "release $version is not healthy: its load $upload gives no healthy answer. The last answer: $(health | head -c 400)" >&2; exit 1; }
 ${o.first ? `celld d1 execute erga . --bucket ${fleet(o.bucket)} --command "${bashDoubleQuote(o.first)}" 2>&1 | quiet | tail -1` : ""}
 mkdir -p /var/lib/erga
-(umask 077; cp "$packed" ${KEPT_RELEASE}.new)
+(umask 077; cp "$packed" ${KEPT_RELEASE}.new && cp "$live/plain-wrangler.json" ${KEPT_WRANGLER}.new)
 mv ${KEPT_RELEASE}.new ${KEPT_RELEASE}
+mv ${KEPT_WRANGLER}.new ${KEPT_WRANGLER}
 touch /var/lib/erga/deployed && sed -i "/^$version\\$/d" /var/lib/erga/deployed
 echo "$version" >> /var/lib/erga/deployed
 echo "runs $version"
@@ -460,7 +473,9 @@ export const healthScript = () => `${healthCurl()} || true`;
 export const factsScript = (o: { bucket: string; region: string; version: string }) =>
   `set -euo pipefail
 export AWS_REGION=${o.region}
-if [ -f ${KEPT_RELEASE} ] && [ "$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)" = "${o.version}" ]; then
+if [ "$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)" = "${o.version}" ] && [ -f ${KEPT_WRANGLER} ]; then
+  cat ${KEPT_WRANGLER}
+elif [ -f ${KEPT_RELEASE} ] && [ "$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)" = "${o.version}" ]; then
   tar -xzO -f ${KEPT_RELEASE} ./wrangler.json
 else
   aws s3 cp s3://${o.bucket}/releases/${o.version}.tgz - --quiet | tar -xzO ./wrangler.json
@@ -477,7 +492,7 @@ export const sqlScript = (o: { bucket: string; region: string; sql: string }) =>
 export AWS_REGION=${o.region}
 version=$(tail -1 /var/lib/erga/deployed)
 dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT && cd "$dir"
-if [ -f ${KEPT_RELEASE} ]; then tar -xzf ${KEPT_RELEASE} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
+if [ -f ${KEPT_WRANGLER} ]; then cp ${KEPT_WRANGLER} ./wrangler.json; elif [ -f ${KEPT_RELEASE} ]; then tar -xzf ${KEPT_RELEASE} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
 celld d1 execute erga . --bucket ${fleet(o.bucket)} --command "${bashDoubleQuote(o.sql)}" 2>&1
 `;
 
@@ -494,7 +509,7 @@ export AWS_REGION=${o.region}
 version=$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)
 if [ -z "$version" ]; then echo "no such table: the machine runs no release yet"; exit 1; fi
 dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT && cd "$dir"
-if [ -f ${KEPT_RELEASE} ]; then tar -xzf ${KEPT_RELEASE} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
+if [ -f ${KEPT_WRANGLER} ]; then cp ${KEPT_WRANGLER} ./wrangler.json; elif [ -f ${KEPT_RELEASE} ]; then tar -xzf ${KEPT_RELEASE} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
 celld d1 execute erga . --bucket ${fleet(o.bucket)} --json --command "${o.sql}"
 `;
 

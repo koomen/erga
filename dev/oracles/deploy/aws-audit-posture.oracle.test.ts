@@ -400,8 +400,12 @@ defineOracle<Plan, Plan, Outcome>({
             }
             throw new Error(`unexpected mainAws ${args.join(" ")}`);
           }) as Aws;
+          let githubCalled = false;
           const outside: AuditOutside = {
-            github: async (v) => (c == "code-no-github-build" || v != VERSION ? null : gh),
+            github: async (v) => {
+              githubCalled = true;
+              return c == "code-no-github-build" || v != VERSION ? null : gh;
+            },
             resolve: async () => {
               if (c == "network-dns-unread") throw new Error("ETIMEOUT");
               return c == "network-private-dns" ? ["198.51.100.9"] : [];
@@ -426,6 +430,7 @@ defineOracle<Plan, Plan, Outcome>({
             ok: run.ok,
             wronglyOk: run.facts.filter((f) => f.ok && RESTS_ON[c]?.(f.id)).map((f) => f.id),
             consistent:
+              githubCalled == (c != "code-no-live-record") &&
               run.facts.every((f) => f.group == f.id.split(".")[0] && !(f.observed == UNREAD && f.ok)) &&
               run.ok == run.facts.every((f) => f.ok) &&
               run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string"),

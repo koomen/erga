@@ -190,16 +190,8 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
         }
       }
 
-      /**
-       * One job on the instance: the lock, `work` with the job's log, and the job's end, whatever stopped the work
-       * (also a fault of this code). The result: the look's line.
-       */
-      const inJob = (start: Start, what: string, work: (job: JobLog) => Effect.Effect<void, DeployError | NoTable>) =>
+      const finishJob = (job: JobLog, what: string, work: (job: JobLog) => Effect.Effect<void, DeployError | NoTable>) =>
         Effect.gen(function* () {
-          // Another job that took the lock a moment before is no error: the next look sees its end.
-          const opened = yield* Effect.result(openJob(sql, start));
-          if (opened._tag == "Failure") return `${at}. ${opened.failure.message}`;
-          const job = opened.success;
           const failed = yield* work(job).pipe(
             Effect.catchCause((cause) => {
               const e = Cause.squash(cause);
@@ -213,6 +205,17 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
           const gap = yield* Effect.promise(() => job.end(failed ? { at: "failed", why: failed } : { at: "done" }));
           const record = gap ? ` The job's row does not have all of it: ${gap}.` : "";
           return failed ? `${at}. ${what} failed: ${failed}${record}` : `${at}. ${what} is done.${record}`;
+        });
+      /**
+       * One job on the instance: the lock, `work` with the job's log, and the job's end, whatever stopped the work
+       * (also a fault of this code). The result: the look's line.
+       */
+      const inJob = (start: Start, what: string, work: (job: JobLog) => Effect.Effect<void, DeployError | NoTable>) =>
+        Effect.gen(function* () {
+          // Another job that took the lock a moment before is no error: the next look sees its end.
+          const opened = yield* Effect.result(openJob(sql, start));
+          if (opened._tag == "Failure") return `${at}. ${opened.failure.message}`;
+          return yield* finishJob(opened.success, what, work);
         });
       /** The release of `sha`, fetched, checked and deployed. `onBranch`: deploy()'s port. */
       const deployOf = (job: JobLog, sha: string, onBranch: Ports["onBranch"]) =>
@@ -257,15 +260,30 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
       if (target.release == "refused")
         return `${at}. What GitHub's registry has for ${target.tag ?? "it"} is not a release: it is not deployed.`;
       const command = target.tag ? `deploy ${target.tag} (${short(target.sha)})` : `deploy ${target.sha}`;
-      return yield* inJob({ kind: "deploy", command, source: "auto-deploy" }, "Its deploy", (job) => {
+      // Overlap taking the instance lock (SSM round-trip on AWS) with fetching and verifying the release bundle from GHCR.
+      const [opened, fetched] = yield* Effect.all(
+        [
+          Effect.result(openJob(sql, { kind: "deploy", command, source: "auto-deploy" })),
+          Effect.result(fetchRelease(fetch, spec, target.sha)),
+        ],
+        { concurrency: "unbounded" }
+      );
+      if (opened._tag == "Failure") return `${at}. ${opened.failure.message}`;
+      return yield* finishJob(opened.success, "Its deploy", (job) => {
         job.commit(target.sha);
         job.line(
           target.tag
             ? `${at}: auto-deploy deploys release ${target.tag} (${short(target.sha)}).`
             : `${at}: auto-deploy deploys its release.`
         );
+        if (fetched._tag == "Failure") return Effect.fail(fetched.failure);
+        if (!fetched.success) return Effect.fail(wrong(`GitHub's registry has no release of ${short(target.sha)}.`));
         // The commit is the head or release tag that GitHub gave a moment before: the release must say that it is that commit.
-        return deployOf(job, target.sha, (version) => Effect.succeed(version.length >= 12 && target.sha.startsWith(version)));
+        return deploy(spec, fetched.success, {
+          ...ports.cloud,
+          onBranch: (version) => Effect.succeed(version.length >= 12 && target.sha.startsWith(version)),
+          log: job.line,
+        });
       });
     });
     return body.pipe(

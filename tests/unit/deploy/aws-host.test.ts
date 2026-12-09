@@ -201,7 +201,8 @@ test("the NAT machine has room for dnf, its script runs at each start, and adds 
 test("the machine reads its secrets by the path its role allows; the first release loads the Worker before the migrations", () => {
   const script = deployScript({ bucket: "bucket", region: "us-west-2", stack: "erga", version: "v1" });
   // The first release: celld's node has no lease before it has a deployment, and the migrations need that node.
-  const at = script.indexOf("if aws s3 ls s3://bucket/fleet/nodes/");
+  const at = script.indexOf('if [ -s "$live/nodes.txt" ]; then');
+  expect(script).toContain("aws s3 ls s3://bucket/fleet/nodes/");
   const [later, first] = script.slice(at, script.indexOf("\nfi\n", at)).split("\nelse\n");
   expect(later.indexOf("\n  migrate")).toBeLessThan(later.indexOf("\n  load"));
   expect(first.indexOf("  load")).toBeLessThan(first.indexOf("\n  migrate"));
@@ -379,6 +380,13 @@ test("on the machine: a release's deploy facts for bun erga register, and setup'
     // Asking factsScript for a different version falls back to S3.
     expect(JSON.parse(run(factsScript({ bucket: "bucket", region: "us-west-2", version: "v0" })))).toEqual(facts);
     expect(readFileSync(join(dir, "asked"), "utf8").trim()).toBe("s3://bucket/releases/v0.tgz");
+    // Once plain wrangler.json is cached beside healthy.tgz, sqlScript and matching-version factsScript read it directly (no tar or S3).
+    rmSync(join(dir, "asked"), { force: true });
+    rmSync(join(dir, "state", "healthy.tgz"), { force: true });
+    writeFileSync(join(dir, "state", "wrangler.json"), readFileSync(join(release, "wrangler.json")));
+    expect(adminIn(run(sqlScript({ bucket: "bucket", region: "us-west-2", sql: ADMIN_SQL })))).toBe("ada@example.com");
+    expect(JSON.parse(run(factsScript({ bucket: "bucket", region: "us-west-2", version: "v1" })))).toEqual(facts);
+    expect(() => readFileSync(join(dir, "asked"))).toThrow();
     // No admin: no row. celld's echo of the statement is not a row.
     expect(adminIn("| who |\n")).toBeNull();
     expect(adminIn(`Executing: ${ADMIN_SQL}`)).toBeNull();

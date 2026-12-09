@@ -691,8 +691,10 @@ const orNull = <T>(p: Promise<T>): Promise<T | null> => p.catch(() => null);
 export async function readObserved(entry: AwsEntry, mainAws: Aws, probes: FrontProbe[], outside: AuditOutside): Promise<Observed> {
   const param = (name: string) =>
     orNull(mainAws<{ Parameter: { Value: string } }>("ssm", "get-parameter", "--name", name).then((r) => r?.Parameter.Value ?? null));
-  const [live, gateInstalled, machine, params, albArn, publicIp, privateHostAddresses, front] = await Promise.all([
-    param(liveParam(entry.aws.stack)),
+  const liveP = param(liveParam(entry.aws.stack));
+  const [live, github, gateInstalled, machine, params, albArn, publicIp, privateHostAddresses, front] = await Promise.all([
+    liveP,
+    liveP.then((v) => (v ? orNull(outside.github(v)) : null)),
     param(gateParam(entry.aws.stack)),
     orNull(onMachine(mainAws, entry.aws.machine, machineReleaseScript(), 120).then(parseMachineRelease)),
     orNull(
@@ -727,7 +729,6 @@ export async function readObserved(entry: AwsEntry, mainAws: Aws, probes: FrontP
     entry.aws.privateAgent ? orNull(outside.resolve(entry.aws.privateAgent.host)) : Promise.resolve([]),
     Promise.all(probes.map(async (p) => [p.id, await orNull(outside.request(p))] as const)).then(Object.fromEntries),
   ]);
-  const github = live ? await orNull(outside.github(live)) : null;
   return { live, gateInstalled, machine, github, params, albArn, publicIp, privateHostAddresses, front };
 }
 

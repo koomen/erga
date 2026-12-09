@@ -166,7 +166,8 @@ export function deployerTemplate(o: DeployerShape): Json {
           Handler: "index.handler",
           // A deploy waits for the machine: the migrations, the Worker, and its health (the document's 12 minutes at most).
           Timeout: 900,
-          MemorySize: 512,
+          // 1769 MB gives 1 full vCPU (vs 0.29 vCPU at 512 MB) for JSON bundle unpack, SHA-256, and celldTgz gzip.
+          MemorySize: 1769,
           Role: att("Role", "Arn"),
           Code: { ZipFile: STUB },
           LoggingConfig: { LogGroup: { Ref: "Log" } },

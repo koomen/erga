@@ -171,6 +171,13 @@ async function driveRealMachine(h: MachineHistory, observe: (cp: string, v: unkn
     version: "aaaaaaaaaaaa",
     first: h.sqlPayload,
   });
+  const depPriv = deployScript({
+    bucket: "erga-bucket",
+    region: "us-east-1",
+    stack: "erga-example",
+    version: "aaaaaaaaaaaa",
+    privateAgentKey: "arn:aws:secretsmanager:us-east-1:1:secret:priv",
+  });
   const back = backScript({ bucket: "erga-bucket", region: "us-east-1", stack: "erga-example" });
   const doc = documentScript({ bucket: "erga-bucket", region: "us-east-1", stack: "erga-example" });
   const prov = provisionScript({ bucket: "erga-bucket", region: "us-east-1" });
@@ -244,10 +251,20 @@ async function driveRealMachine(h: MachineHistory, observe: (cp: string, v: unkn
       prov.includes(CELLD.sha256) &&
       prov.includes(CHROME.sha256) &&
       prov.includes("--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222"),
-    backHasKept: back.includes("/var/lib/erga/healthy.tgz"),
+    backHasKept: back.includes("/var/lib/erga/healthy.tgz") && back.includes("/var/lib/erga/wrangler.json"),
+    depWranglerPlainBeforeSecrets:
+      dep.includes('cp wrangler.json "$live/plain-wrangler.json"') &&
+      dep.indexOf('cp wrangler.json "$live/plain-wrangler.json"') < dep.indexOf('json.dump(c, open("wrangler.json", "w"))'),
+    depPrivateKeyBranches:
+      dep.includes("unset PRIVATE_AGENT_KEY") &&
+      !dep.includes("secretsmanager get-secret-value") &&
+      !dep.includes('wait "$p_priv"') &&
+      depPriv.includes("secretsmanager get-secret-value") &&
+      depPriv.includes('wait "$p_priv"') &&
+      !depPriv.includes("unset PRIVATE_AGENT_KEY"),
     noGateKey: !dep.includes("GATE_KEY") && !dep.includes("-H @- ") && !hlth.includes("GATE_KEY"),
-    recHasGuard: rec.includes("no such table"),
-    factsHasDeploy: facts.includes("ERGA_DEPLOY"),
+    recHasGuard: rec.includes("no such table") && rec.includes("/var/lib/erga/wrangler.json"),
+    factsHasDeploy: facts.includes("ERGA_DEPLOY") && facts.includes("/var/lib/erga/wrangler.json"),
     dplHasFile: dpl.includes("/var/lib/erga/deployed"),
   });
 }
