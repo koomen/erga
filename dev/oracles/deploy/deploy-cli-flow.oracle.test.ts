@@ -1,19 +1,13 @@
-// Oracles for deploy/cli/flow.ts, deploy/cli/config.ts, and deploy/local-credential.ts:
-//   1. `deploy.cli.merge-push-branch`: differential real-vs-toy for PROTECTED, mergeArgs, mergeProblem,
-//      mergeRefusal, squashMessage, pushRefusal, branchRefusal, and failureOf.
-//   2. `deploy.cli.release-and-version`: differential real-vs-toy for latestTag, nextVersion, releaseRefusal,
-//      runRefusal, and releaseNotes.
-//   3. `deploy.cli.status-and-unreleased`: differential real-vs-toy for stateOf, listOf, tookOf, failedSteps,
-//      stayText, releaseBlock, and statusText (every placeOf/behindWhy/upstreamText/span/health branch).
-//   4. `deploy.cli.config-and-credential`: config schema/file roundtrip (0600 perms), live-flag preservation,
-//      repoName/repoUrl/originOf/entryOrigin/withUpstream/upstreamName/ergaDir/remoteOf, plus keptLogin and
-//      machineCredential (CLOUDFLARE_API_TOKEN) in deploy/local-credential.ts.
+// Oracles for deploy/cli/* (100% of deploy/cli/) and deploy/local-credential.ts.
+// Sibling helpers: cli-domain-and-running.ts, cli-release-and-observe.ts, cli-feedback-and-instance.ts, cli-deploy-and-main.ts.
 
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
+import "./cli-deploy-and-main.ts";
 import "./cli-domain-and-running.ts";
+import "./cli-feedback-and-instance.ts";
 import "./cli-release-and-observe.ts";
 import {
   type AwsEntry,
