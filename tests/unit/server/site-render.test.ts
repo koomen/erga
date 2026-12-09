@@ -3,6 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { join } from "node:path";
+import { assetManifest, useAssets } from "../../../server/pages/index.ts";
 import { renderSite, siteHeader } from "../../../server/sites/index.ts";
 import { withBand, withControls, withLlm } from "../../../server/sites/render.ts";
 
@@ -84,15 +85,21 @@ test("a <base> moves where its URLs resolve; a page that isn't HTML can't be ser
 });
 
 test("the controls: in a declarative shadow root, Edit only when given", () => {
-  const h = siteHeader({ clone: "/new?from=abcdefgh", edit: "/ada/home?edit", account: null, here: "/" });
-  expect(h).toMatch(/^<erga-controls><template shadowrootmode="open">/);
-  expect(siteHeader({ clone: "/c", edit: null, account: null, here: "/", doc: "abcdefgh" })).toMatch(
-    /^<erga-controls data-doc="abcdefgh">/
-  );
-  expect(h).toContain('href="/new?from=abcdefgh"');
-  expect(h).toContain('href="/ada/home?edit"');
-  expect(h).toContain('data-erga-account="out"');
-  expect(siteHeader({ clone: "/c", edit: null, account: null, here: "/" })).not.toContain("erga-edit-button");
+  const prev = assetManifest();
+  useAssets(null);
+  try {
+    const h = siteHeader({ clone: "/new?from=abcdefgh", edit: "/ada/home?edit", account: null, here: "/" });
+    expect(h).toMatch(/^<erga-controls><template shadowrootmode="open">/);
+    expect(siteHeader({ clone: "/c", edit: null, account: null, here: "/", doc: "abcdefgh" })).toMatch(
+      /^<erga-controls data-doc="abcdefgh">/
+    );
+    expect(h).toContain('href="/new?from=abcdefgh"');
+    expect(h).toContain('href="/ada/home?edit"');
+    expect(h).toContain('data-erga-account="out"');
+    expect(siteHeader({ clone: "/c", edit: null, account: null, here: "/" })).not.toContain("erga-edit-button");
+  } finally {
+    useAssets(prev);
+  }
 });
 
 test("the header bar is the site's setting, read when the page is served: only with it does the page start below the band", async () => {

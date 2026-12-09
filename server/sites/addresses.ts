@@ -23,6 +23,7 @@ export type Addresses = typeof Addresses.Type;
 export const REDIRECTS = "_redirects",
   NOT_FOUND = "404.html";
 const STATUSES = new Set([301, 302, 303, 307, 308]);
+const safeTo = (to: string) => !/[\x00-\x1f\x7f]/.test(to) && (/^\/(?![/\\])/.test(to) || /^https?:\/\/[^/\s\\]/i.test(to));
 
 /** The rules of _redirects (its text, or null). A line it can't read counts as not there. */
 export function addressesOf(text: string | null): Addresses {
@@ -30,7 +31,7 @@ export function addressesOf(text: string | null): Addresses {
   for (const line of (text ?? "").split(/\r?\n/)) {
     const [from, to, code] = line.replace(/#.*/, "").trim().split(/\s+/);
     const status = code ? Number(code) : 301;
-    if (from?.startsWith("/") && to && STATUSES.has(status)) redirects.push({ from, to, status });
+    if (from?.startsWith("/") && to && safeTo(to) && STATUSES.has(status)) redirects.push({ from, to, status });
   }
   return { redirects };
 }
@@ -43,7 +44,7 @@ export function redirectOf(site: Addresses, path: string, search: string): { to:
       const stem = r.from.slice(0, -1);
       if (path.startsWith(stem)) to = r.to.replace(":splat", () => path.slice(stem.length));
     } else if (path == r.from || path == `${r.from}/`) to = r.to;
-    if (to != null) return { to: to.includes("?") ? to : to + search, status: r.status };
+    if (to != null && safeTo(to)) return { to: to.includes("?") ? to : to + search, status: r.status };
   }
   return null;
 }

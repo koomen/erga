@@ -13,6 +13,7 @@ import { addressesOf, fileOf, redirectOf } from "../../../server/sites/addresses
 import { decodeEntities, esc, escapeAttr, jsonInScript } from "../../../shared/html.ts";
 import { privateHost, reachable } from "../../../worker/private-address.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { checkNetPathSsrfBoundaries, checkXssSanitizationBoundaries } from "./sanitization-ssrf-checks.ts";
 
 // ============================================================================
 // Oracle 1: HTML / Markdown / CSS / URL / CSP Sanitization Polyglot Boundaries
@@ -249,6 +250,12 @@ defineOracle<XssScenario, XssScenario, Record<string, boolean>>({
           (plan.httpsOrigin ? hsts === HSTS : hsts === null) &&
           (plan.withScriptsNonce ? nonceMatch != null && body.includes(`nonce="${nonceMatch[1]}"`) : nonceMatch === null);
 
+        const failures: string[] = [];
+        if (plan.streaming === false && plan.httpsOrigin === true && plan.withScriptsNonce === true) {
+          await checkXssSanitizationBoundaries(failures);
+        }
+        observe("failures", failures);
+
         observe("checks", {
           checkHtmlRefusedPolyglot,
           checkHtmlAllowsBenign,
@@ -263,8 +270,13 @@ defineOracle<XssScenario, XssScenario, Record<string, boolean>>({
     },
   ],
   check: (_plan, trace, expected) => {
+    const failures = trace.find((o) => o.checkpoint === "failures")?.value;
     const actual = trace.find((o) => o.checkpoint === "checks")?.value;
-    return differs("SECURITY.SANITIZATION.XSS_CSS_CSP", "checks", actual, expected) ?? pass;
+    return (
+      differs("SECURITY.SANITIZATION.XSS_CSS_CSP", "failures", failures, []) ??
+      differs("SECURITY.SANITIZATION.XSS_CSS_CSP", "checks", actual, expected) ??
+      pass
+    );
   },
   calibrations: [
     {
@@ -286,6 +298,12 @@ defineOracle<XssScenario, XssScenario, Record<string, boolean>>({
             ? { ...o, value: { ...(o.value as Record<string, boolean>), cssBandRefusedExfilAndBreakout: false } }
             : o
         ),
+    },
+    {
+      name: "catches-html-security-or-markdown-boundary-regression",
+      law: "SECURITY.SANITIZATION.XSS_CSS_CSP",
+      history: "noscript-css-breakout-and-icon-missing-slashes",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "failures" ? { ...o, value: ["planted boundary failure"] } : o)),
     },
   ],
 });
@@ -515,10 +533,12 @@ defineOracle<NetPathScenario, NetPathScenario, Record<string, boolean>>({
 
         // 2. Open redirect & site-level CSRF checks
         const nextOut = safeNext(plan.openRedirectPayload);
+        const siteWithBad = addressesOf("/old /new 301\n/bad javascript:alert(1) 301");
         const safeNextNeutralizesOpenRedirect =
           nextOut === "/" &&
           safeNext("/alice/my-doc?edit=1") === "/alice/my-doc?edit=1" &&
-          redirectOf(addressesOf("/old /new 301\n/bad javascript:alert(1) 301"), "/old", "")?.to === "/new";
+          redirectOf(siteWithBad, "/old", "")?.to === "/new" &&
+          redirectOf(siteWithBad, "/bad", "") === null;
 
         const siteUrl = new URL("https://app.example.com/new");
         const fromThisSiteEnforcesCsrf =
@@ -544,6 +564,12 @@ defineOracle<NetPathScenario, NetPathScenario, Record<string, boolean>>({
         const pubUrlHost = plan.publicHost.includes(":") ? `[${plan.publicHost}]` : plan.publicHost;
         const publicReachable = privateHost(plan.publicHost) === false && reachable(`https://${pubUrlHost}/index.html`, []) === true;
 
+        const failures: string[] = [];
+        if (plan.ssrfV4Payload === "0xa9fea9fe" && plan.publicHost === "93.184.216.34") {
+          checkNetPathSsrfBoundaries(failures);
+        }
+        observe("failures", failures);
+
         observe("checks", {
           navPathBlocked,
           siteFileOfBlocked,
@@ -560,8 +586,13 @@ defineOracle<NetPathScenario, NetPathScenario, Record<string, boolean>>({
     },
   ],
   check: (_plan, trace, expected) => {
+    const failures = trace.find((o) => o.checkpoint === "failures")?.value;
     const actual = trace.find((o) => o.checkpoint === "checks")?.value;
-    return differs("SECURITY.SANITIZATION.PATHS_REDIRECTS_SSRF", "checks", actual, expected) ?? pass;
+    return (
+      differs("SECURITY.SANITIZATION.PATHS_REDIRECTS_SSRF", "failures", failures, []) ??
+      differs("SECURITY.SANITIZATION.PATHS_REDIRECTS_SSRF", "checks", actual, expected) ??
+      pass
+    );
   },
   calibrations: [
     {
@@ -581,6 +612,12 @@ defineOracle<NetPathScenario, NetPathScenario, Record<string, boolean>>({
         trace.map((o) =>
           o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), navPathBlocked: false } } : o
         ),
+    },
+    {
+      name: "catches-ssrf-redirect-or-pages-boundary-regression",
+      law: "SECURITY.SANITIZATION.PATHS_REDIRECTS_SSRF",
+      history: "backslash-traversal-hex-imds-and-nat64-ssrf",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "failures" ? { ...o, value: ["planted boundary failure"] } : o)),
     },
   ],
 });

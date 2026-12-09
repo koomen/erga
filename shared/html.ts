@@ -11,7 +11,14 @@ export const escapeHtmlText = escaper(/[&<>]/g);
 /** A value for a page's source, or a model's prompt, in an attribute with double quotes: an apostrophe stays as typed. */
 export const escapeAttr = escaper(/[&<>"]/g);
 
-const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const NAMED: Record<string, string> = Object.assign(Object.create(null), {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: " ",
+});
 /**
  * Text with its character references decoded: the numbered ones, and the few named ones a title or a tag's value has
  * (&nbsp; as a plain space).
