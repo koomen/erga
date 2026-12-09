@@ -19,6 +19,7 @@ import { NotAllowed, roleValue } from "../../../server/directory/users.ts";
 import { addressesOf, fileOf, redirectOf } from "../../../server/sites/addresses.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { checkPeopleIdentitiesUsersHardening, checkSettingsActivityListsDirectoryHardening } from "./data-hardening-checks.ts";
 
 // ============================================================================
 // Oracle 1: People TOCTOU match race, Identities 39-char suggest, & Users exact
@@ -147,20 +148,32 @@ defineOracle<string>({
         const anyAfter = await dir.people.any();
         const roleUpdated = await dir.people.setRole(admin, invited.id, "admin");
 
-        const mA_p = dir.people.match({
-          provider: "google",
-          subject: "sub-A",
-          handle: "race@example.com",
-          name: null,
-          emails: [{ email: "race@example.com", verified: true }],
-        });
-        const mB_p = dir.people.match({
-          provider: "google",
-          subject: "sub-B",
-          handle: "race@example.com",
-          name: null,
-          emails: [{ email: "race@example.com", verified: true }],
-        });
+        const mA_p = dir.people
+          .match({
+            provider: "google",
+            subject: "sub-A",
+            handle: "race@example.com",
+            name: null,
+            emails: [{ email: "race@example.com", verified: true }],
+          })
+          .finally(() => {
+            pauseOnSecondSelect = false;
+            releaseSecond();
+            firstUpdated();
+          });
+        const mB_p = dir.people
+          .match({
+            provider: "google",
+            subject: "sub-B",
+            handle: "race@example.com",
+            name: null,
+            emails: [{ email: "race@example.com", verified: true }],
+          })
+          .finally(() => {
+            pauseOnSecondSelect = false;
+            releaseSecond();
+            firstUpdated();
+          });
         const [mA, mB] = await Promise.all([mA_p, mB_p]);
         // Exactly ONE of mA, mB MUST win (the other MUST be null)!
         const raceSingleWinner = (mA !== null) !== (mB !== null);
@@ -316,8 +329,10 @@ defineOracle<string>({
           badLoginAddThrew = e instanceof NotAllowed;
         }
         observe("reach", "users-claim-and-cache");
+        const boundaryErr = await checkPeopleIdentitiesUsersHardening();
 
         observe("result", {
+          boundaryErr,
           phGhUrl,
           phEmail,
           phErrors,
@@ -365,6 +380,7 @@ defineOracle<string>({
     },
   ],
   model: () => ({
+    boundaryErr: null,
     phGhUrl: { provider: "github", handle: "ada-dev" },
     phEmail: { provider: "google", handle: "ada@example.com" },
     phErrors: { unknownProvider: true, emptyLogin: true, badLogin: true, noreplyEmail: true, nullProviderAndRaw: true },
@@ -626,8 +642,10 @@ defineOracle<string>({
           missing: fileOf(has, "/missing"),
         };
         observe("reach", "sites-addresses");
+        const boundaryErr = await checkSettingsActivityListsDirectoryHardening();
 
         observe("result", {
+          boundaryErr,
           listEmptyIds: listEmptyIds.length,
           listInvalidIds: listInvalidIds.length,
           adminListIds: listAdminAll.map((d) => [d.id, d.role]),
@@ -679,6 +697,7 @@ defineOracle<string>({
     },
   ],
   model: () => ({
+    boundaryErr: null,
     listEmptyIds: 0,
     listInvalidIds: 0,
     adminListIds: [
