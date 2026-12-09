@@ -11,6 +11,7 @@ import {
   EditorState,
   Facet,
   StateField,
+  type Text,
   Transaction,
   type Extension,
 } from "@codemirror/state";
@@ -137,6 +138,15 @@ function addMappingToBranch(branch: readonly HistEvent[], mapping: ChangeDesc): 
   return NONE;
 }
 
+/** True when applying `changes` to `doc` produces an identical document (e.g. delete then re-insert of the same text). */
+function isNoopChange(changes: ChangeSet, doc: Text): boolean {
+  let noop = true;
+  changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    if (noop && doc.sliceString(fromA, toA) != inserted.toString()) noop = false;
+  });
+  return noop;
+}
+
 class HistoryState {
   static readonly empty = new HistoryState(NONE, NONE);
 
@@ -151,7 +161,7 @@ class HistoryState {
     return this.prevTime ? new HistoryState(this.done, this.undone) : this;
   }
 
-  addChanges(event: HistEvent, time: number, userEvent: string | undefined, config: Required<HistoryConfig>): HistoryState {
+  addChanges(event: HistEvent, doc: Text, time: number, userEvent: string | undefined, config: Required<HistoryConfig>): HistoryState {
     const last = this.done[this.done.length - 1];
     const group = eventGroup(userEvent);
     const join =
@@ -163,7 +173,7 @@ class HistoryState {
       isAdjacent(last.changes, event.changes);
     if (join) {
       const combined = event.changes.compose(last.changes);
-      if (combined.empty) {
+      if (isNoopChange(combined, doc)) {
         let rest: readonly HistEvent[] = this.done.slice(0, -1);
         if (last.mapped) rest = addMappingToBranch(rest, last.mapped);
         return new HistoryState(rest, NONE);
@@ -235,7 +245,7 @@ export const historyField = StateField.define<HistoryState>({
     if (!tr.changes.empty) {
       const endSelection = tr.selection ?? tr.startState.selection.map(tr.changes);
       const event = new HistEvent(tr.changes.invert(tr.startState.doc), undefined, tr.startState.selection, endSelection);
-      state = state.addChanges(event, time, userEvent, config);
+      state = state.addChanges(event, tr.state.doc, time, userEvent, config);
     } else if (tr.selection) {
       // Moving the caret or selection separates two typing runs without discarding redo history.
       state = state.isolate();

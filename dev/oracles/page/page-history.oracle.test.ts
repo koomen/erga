@@ -60,6 +60,7 @@ function driveRealHistory(h: HistoryScenario, observe: (checkpoint: string, valu
     if (op.kind === "insert") {
       time += op.dt;
       const pos = st.selection.main.head;
+      const beforeHas = hasHistory(st);
       const anns: Annotation<unknown>[] = [Transaction.time.of(time)];
       if (op.iso !== "none") anns.push(isolateHistory.of(op.iso));
       st = st.update({
@@ -68,6 +69,7 @@ function driveRealHistory(h: HistoryScenario, observe: (checkpoint: string, valu
         ...(op.ev === "none" ? {} : { userEvent: op.ev }),
         annotations: anns,
       }).state;
+      if (beforeHas && !hasHistory(st)) observe("reach", "canceling-group-dropped");
       return { doc: st.doc.toString(), sel: st.selection.main.head, canUndo: hasHistory(st), canRedo: hasHistory(st, true), ok: true };
     }
     if (op.kind === "deleteBack") {
@@ -173,7 +175,7 @@ function driveRealHistory(h: HistoryScenario, observe: (checkpoint: string, valu
     capped = capped.update({ changes: { from: capped.doc.length, insert: "a" }, annotations: isolateHistory.of("full") }).state;
   }
   let undoCount = 0;
-  while (undo({ state: capped, dispatch: (tr) => (capped = tr.state) })) undoCount++;
+  while (undoCount < 30 && undo({ state: capped, dispatch: (tr) => (capped = tr.state) })) undoCount++;
 
   observe("out", {
     steps,
@@ -202,7 +204,9 @@ function driveToyHistory(h: HistoryScenario, observe: (checkpoint: string, value
   const steps = h.ops.map((op) => {
     if (op.kind === "insert") {
       time += op.dt;
+      const before = st.done.length > 0;
       st = toyHistEdit(st, st.sel, st.sel, op.text, time, op.ev === "none" ? undefined : op.ev, op.iso === "none" ? undefined : op.iso);
+      if (before && st.done.length === 0) observe("reach", "canceling-group-dropped");
       return { doc: st.doc, sel: st.sel, canUndo: st.done.length > 0, canRedo: st.undone.length > 0, ok: true };
     }
     if (op.kind === "deleteBack") {
@@ -271,6 +275,32 @@ defineOracle({
             { kind: "insert", dt: 10, text: "b", ev: "input.type", iso: "before" },
             { kind: "deleteBack", dt: 10, ev: "delete.backward" },
             { kind: "deleteBack", dt: 10, ev: "delete.forward" },
+            { kind: "undo" },
+            { kind: "redo" },
+          ],
+        }),
+      },
+      {
+        name: "delete-then-reinsert-same-text-cancels-group",
+        enters: ["canceling-group-dropped", "selection-isolated"],
+        build: (): HistoryScenario => ({
+          init: "abc",
+          ops: [
+            { kind: "select", pos: 2 },
+            { kind: "deleteBack", dt: 10, ev: "none" },
+            { kind: "insert", dt: 50, text: "b", ev: "none", iso: "after" },
+          ],
+        }),
+      },
+      {
+        name: "delete-then-insert-different-text-keeps-undo",
+        enters: ["selection-isolated", "undo", "redo"],
+        build: (): HistoryScenario => ({
+          init: "abc",
+          ops: [
+            { kind: "select", pos: 2 },
+            { kind: "deleteBack", dt: 10, ev: "none" },
+            { kind: "insert", dt: 50, text: "a", ev: "none", iso: "after" },
             { kind: "undo" },
             { kind: "redo" },
           ],
