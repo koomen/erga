@@ -16,6 +16,8 @@ import { ShellRoom } from "../../../client/shell/shell-room.ts";
 import { clearOffline } from "../../../shared/browser/offline.ts";
 import { DOC_FILES_CACHE, docFileCacheKey, KEPT_AT, SIGNED_OUT, VER_HEADER } from "../../../shared/offline.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
+import { checkOfflineSharedBoundaries, checkViewerFramesBoundaries } from "./doc-files-cache-checks.ts";
+import { checkShellRoomDocCacheBoundaries } from "./doc-files-cache-shell-checks.ts";
 
 const APP = "https://erga.example";
 const PAGES = "https://abcd1234-ada.pages.example";
@@ -575,8 +577,6 @@ async function driveReal(plan: Q1History, observe: (cp: string, v: unknown) => v
       if (!err) err = checkKeysMatch(`step[${idx}]:${op.t}`);
       steps.push({ idx, op: op.t, err });
     }
-
-    observe("steps", steps);
   } finally {
     tab?.close();
     for (const k of keys) {
@@ -585,6 +585,11 @@ async function driveReal(plan: Q1History, observe: (cp: string, v: unknown) => v
       else delete (globalThis as Record<string, unknown>)[k];
     }
   }
+  if (plan.ops.length >= 29 && plan.ops[2]?.t === "openTab") {
+    const bErr = checkOfflineSharedBoundaries() ?? (await checkViewerFramesBoundaries()) ?? (await checkShellRoomDocCacheBoundaries());
+    if (bErr) steps.push({ idx: -1, op: "boundaries", err: bErr });
+  }
+  observe("steps", steps);
 }
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint == cp)?.value as StepCheck[] | undefined;
