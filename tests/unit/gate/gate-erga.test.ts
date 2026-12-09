@@ -34,7 +34,7 @@ const FORM_POST = { "content-type": "application/x-www-form-urlencoded", origin:
 /** A new server whose people come in by `sso` only, each with an account named from their address. */
 async function serverWith(sso: ReturnType<typeof ssoOf>) {
   // (The directory has the issuer to ask of a person who is away, as the Worker gives it: worker/d1.ts.)
-  const s = app(sso.refresh ? { renewal: { provider: "sso", ask: sso.refresh, secret: "local:secret" } } : {});
+  const s = app(sso.refresh ? { renewal: { ask: { sso: sso.refresh }, secret: "local:secret" } } : {});
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "inside", sso, devLogin: null, encryptionKey: "local:secret" };
   // The app's host, as the deploy's facts name it: the gate's shell, on a document's host too.
   (s.platform.deploy as { app: string | null }).app = SHELL;

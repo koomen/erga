@@ -107,12 +107,18 @@ export async function oidcRefresh(o: Oidc, x: { refresh: string; sub: string }, 
   }).catch(() => null);
   if (!answer) return { is: "unknown" };
   const body = (await answer.json().catch(() => null)) as Record<string, unknown> | null;
-  if (answer.status == 400 && body?.error === "invalid_grant") return { is: "gone" };
-  if (!answer.ok || typeof body?.access_token != "string" || !body.access_token) return { is: "unknown" };
+  const said = refreshAnswer(answer.status, body);
   // A new ID token is of the same person, by the same issuer (OpenID Connect Core 12.2).
-  if (body.id_token !== undefined) {
+  if (said.is == "good" && body?.id_token !== undefined) {
     const c = typeof body.id_token == "string" ? claimsOf(body.id_token) : null;
     if (c?.iss !== o.issuer || c.sub !== x.sub) return { is: "unknown" };
   }
+  return said;
+}
+
+/** What a token endpoint's answer to a refresh token says (RFC 6749 5.2 and 6): its own no, a new access token (with the next refresh token, if it gave one), or nothing. */
+export function refreshAnswer(status: number, body: Record<string, unknown> | null): Renewed {
+  if (status == 400 && body?.error === "invalid_grant") return { is: "gone" };
+  if (status < 200 || status > 299 || typeof body?.access_token != "string" || !body.access_token) return { is: "unknown" };
   return { is: "good", refresh: typeof body.refresh_token == "string" && body.refresh_token ? body.refresh_token : null };
 }

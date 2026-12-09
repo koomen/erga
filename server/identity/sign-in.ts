@@ -179,9 +179,27 @@ export const exchange = (x: Extract<Answer, { do: "exchange" }>) =>
     const app = yield* call(() => signInApp(platform, testing ? "pending" : "active", provider));
     if (!app?.clientId) return testing ? nothingToTest() : notSetUp(provider, url.origin);
     const token: Token = yield* call(() => p.token(origin, app, x.code, x.redirect, x.verifier));
-    // The provider's access token reads who they are, once, and is never stored.
+    // The provider's access token reads who they are, once, and is never stored. (Its refresh token is, while the
+    // re-check is on: the silent re-check asks with it, directory/recheck.ts.)
     const groups = yield* call(() => wantsGroups(platform, provider));
     const v = token.access_token ? yield* call(() => p.who(origin, token.access_token!, { groups })) : null;
+    const recheck = platform.directory.recheck;
+    // A person with no refresh token here, whose sign-in brought none, signs in once more, in the way that brings
+    // one (Google: through its consent page).
+    if (
+      v &&
+      !testing &&
+      !token.refresh_token &&
+      x.x != "consent" &&
+      (yield* call(() => recheck.wants(provider, v.subject).catch(() => false)))
+    ) {
+      const hint = v.emails[0]?.email ?? "";
+      return redirect(
+        `${SIGN_IN}?idp=${provider}&x=consent&hint=${encodeURIComponent(hint)}&next=${encodeURIComponent(x.next)}`,
+        302,
+        NO_STORE
+      );
+    }
     if (!v) {
       // The provider's own reason (e.g. incorrect_client_credentials: a wrong client secret) goes to the logs, and a
       // test sign-in's to /admin/auth: never to the page.
@@ -201,7 +219,10 @@ export const exchange = (x: Extract<Answer, { do: "exchange" }>) =>
     const onlyAdmins = !(yield* call(() => providersOn(platform)))[provider];
     // A test sign-in with the pending values: each end has a result; an admin's sign-in puts them in use.
     const tested = testing ? (end: TestEnd) => testedSignIn(platform, app.clientId, end, provider) : undefined;
-    return yield* vouchedSignIn(platform, request, v, x.next, { onlyAdmins, tested });
+    const ended = yield* vouchedSignIn(platform, request, v, x.next, { onlyAdmins, tested });
+    // (A sign-in that brought no token keeps the one that is there: the provider gives one once.)
+    if (token.refresh_token) yield* call(() => recheck.keep(provider, v.subject, token.refresh_token!).catch(() => {}));
+    return ended;
   });
 
 // ---------------------------------------------------------------- a gate in front

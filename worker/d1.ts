@@ -11,7 +11,7 @@ import {
   type Permission,
   type Sql,
 } from "../server/directory/index.ts";
-import { accountLookup, frontSessionHours, Grants, providersOf, renewalOf } from "../server/identity/index.ts";
+import { accountLookup, frontSessionHours, Grants, providersOf, renewals } from "../server/identity/index.ts";
 import { forgetDecisions } from "../server/documents/index.ts";
 
 import type { Env } from "./env";
@@ -99,8 +99,8 @@ export function directoryOf(env: Env): Directory {
       admins: adminsOf(env),
       locked: { ...parseDeployed(env.SERVER_CONFIG), ...(front != null ? { sign_in_recheck_hours: front } : {}) },
       frontSession: front != null,
-      // Where the sign-in has an issuer of Erga's own: the silent re-check of a person who is away asks it.
-      renewal: ((r) => r && { ...r, secret: secretsKey(env) })(renewalOf(signInOfEnv(env))),
+      // Where Erga runs the sign-in: the silent re-check of a person who is away asks their provider.
+      renewal: { ask: renewals(signInOfEnv(env), () => platform(env)), secret: secretsKey(env) },
       // Local development: everyone may sign in there (server/identity/accounts.ts, mayJoin), so anyone may get a share.
       ...(env.DEV_LOGIN?.trim() ? { local: true } : {}),
       // The deploy's defaults (an instance's preset: SERVER_DEFAULTS). Locally users share with anyone with the link,

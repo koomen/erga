@@ -9,9 +9,10 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { CALLBACK } from "../../gate/core.ts";
+import { refreshAnswer } from "../../gate/oidc.ts";
 import { githubAvatar, googleAvatar } from "../../shared/avatars.ts";
 import { SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
-import { groupOf, NotAllowed, type Vouched } from "../directory/index.ts";
+import { groupOf, NotAllowed, type Renewed, type Vouched } from "../directory/index.ts";
 
 /** Where every provider sends a person back: the gate's callback (gate/core.ts). */
 export const CALLBACK_PATH = CALLBACK;
@@ -36,7 +37,7 @@ export interface AppCheck {
 }
 
 /** What a provider's token exchange answers. */
-export type Token = { access_token?: string; error?: string; error_description?: string };
+export type Token = { access_token?: string; refresh_token?: string; error?: string; error_description?: string };
 
 /** What a call to a provider may be told: a fetch (the tests'), and how long to wait. */
 type Ask = { fetch?: typeof fetch; timeoutMs?: number };
@@ -74,12 +75,18 @@ export interface OAuthProvider {
   check(v: AppValues, o?: Ask & { origin?: string | null }): Promise<AppCheck>;
   /** Where a browser goes to sign in. */
   authorizeUrl(origin: string | null): string;
-  /** Its scope, and what else that address takes besides the gate's own values (the client, the callback, the state, PKCE). `groups`: a rule reads its groups. */
-  authorize(o: { groups: boolean }): { scope: string } & Record<string, string>;
+  /**
+   * Its scope, and what else that address takes besides the gate's own values (the client, the callback, the state,
+   * PKCE). `groups`: a rule reads its groups. `refresh`: the sign-in is the one more that brings a refresh token (the
+   * silent re-check: directory/recheck.ts), for the person at this address ("": unknown); null: a plain sign-in.
+   */
+  authorize(o: { groups: boolean; refresh: string | null }): { scope: string } & Record<string, string>;
   /** Its token for the callback's code, traded with the app's secret and the sign-in's PKCE verifier. */
   token(origin: string | null, app: AppValues, code: string, redirect: string, verifier: string): Promise<Token>;
   /** Who the token's person is; null: it didn't say. The token is used here once, and never stored. */
   who(origin: string | null, token: string, o: { groups: boolean }): Promise<Vouched | null>;
+  /** Whether a sign-in's refresh token is still its person's, as the provider answers now. Absent: it gives none. */
+  renew?(origin: string | null, app: AppValues, refresh: string): Promise<Renewed>;
   /**
    * An account by its login, as the provider answers now (for a person added by a login); null: no such account.
    * `app`: the sign-in app, which the provider counts the lookups against. Absent: it has no logins to look up.
@@ -284,12 +291,12 @@ const googleEndpoints = (origin: string | null) =>
         userinfo: "https://openidconnect.googleapis.com/v1/userinfo",
       };
 
-/** Google's token exchange: a form. */
+/** Google's token endpoint: a form (a sign-in's code, unless the body says another grant). */
 const googleExchange = (origin: string | null, body: Record<string, string>, signal?: AbortSignal, f: typeof fetch = fetch) =>
   f(googleEndpoints(origin).token, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-    body: new URLSearchParams({ ...body, grant_type: "authorization_code" }).toString(),
+    body: new URLSearchParams({ grant_type: "authorization_code", ...body }).toString(),
     signal,
   });
 
@@ -352,7 +359,14 @@ const google: OAuthProvider = {
     );
   },
   authorizeUrl: (origin) => googleEndpoints(origin).authorize,
-  authorize: () => ({ scope: "openid email profile", prompt: "select_account" }),
+  // Google gives a refresh token with access_type=offline, at a person's first consent only: so the one more sign-in
+  // that brings it goes through Google's consent page.
+  authorize: ({ refresh }) => ({
+    scope: "openid email profile",
+    ...(refresh == null
+      ? { prompt: "select_account" }
+      : { prompt: "consent", access_type: "offline", ...(refresh ? { login_hint: refresh } : {}) }),
+  }),
   token: (origin, app, code, redirect, verifier) =>
     googleExchange(origin, {
       client_id: app.clientId,
@@ -389,6 +403,17 @@ const google: OAuthProvider = {
       picture: googleAvatar(user.picture),
     };
   },
+  // Google's no (invalid_grant): the token ended, the person took Erga's access away, or "the user account may have
+  // been deleted or disabled". The token is its person's by Google's own word: the answer's ID token is not read.
+  renew: (origin, app, refresh) =>
+    googleExchange(
+      origin,
+      { grant_type: "refresh_token", refresh_token: refresh, client_id: app.clientId, client_secret: app.secret },
+      AbortSignal.timeout(5000)
+    ).then(
+      async (r) => refreshAnswer(r.status, (await r.json().catch(() => null)) as Record<string, unknown> | null),
+      () => ({ is: "unknown" })
+    ),
 };
 
 /** The OAuth providers, by id. */

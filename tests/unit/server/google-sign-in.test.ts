@@ -9,7 +9,8 @@ import { AuthApps } from "../../../server/identity/apps";
 import type { OAuthSignIn } from "../../../server/identity/mode";
 import { gated } from "../../../server/identity/mount";
 import { PROVIDERS } from "../../../server/identity/providers";
-import { authOps, providersOn, signInApp } from "../../../server/identity/settings";
+import { authOps, providersOn, renewals, signInApp } from "../../../server/identity/settings";
+import { Grants } from "../../../server/identity/grants.ts";
 import { chooseSignIn, startSignIn as start } from "../../../server/identity/sign-in";
 import { Directory } from "../../../server/directory/index.ts";
 import type { Platform } from "../../../server/platform";
@@ -54,24 +55,31 @@ function server() {
       m.delete(k);
     },
   };
-  const directory = new Directory(memory(), { admins: ["koomen"], providers: ["github", "google"] });
+  const signIn: Platform["signIn"] = {
+    mode: "oauth",
+    apps: { github: GITHUB_APP, google: APP },
+    origins: { github: GITHUB, google: GOOGLE },
+    issuer: null,
+    devLogin: null,
+    encryptionKey: "secrets-key",
+  };
+  // (The directory, as the Worker makes it: with each provider to ask of a person who is away, worker/d1.ts.)
+  const sql = memory();
+  const directory: Directory = new Directory(sql, {
+    admins: ["koomen"],
+    providers: ["github", "google"],
+    renewal: { ask: renewals(signIn, () => platform), secret: "secrets-key" },
+  });
   const platform = {
     secret: "session-secret",
     dev: () => false,
     own,
     directory,
-    signIn: {
-      mode: "oauth",
-      apps: { github: GITHUB_APP, google: APP },
-      origins: { github: GITHUB, google: GOOGLE },
-      issuer: null,
-      devLogin: null,
-      encryptionKey: "secrets-key",
-    },
+    signIn,
     deploy: { version: null, domains: [], app: null },
     pagesDomain: () => "pages.example",
   } as unknown as Platform;
-  return { platform, own, directory };
+  return { platform, own, directory, sql, grants: new Grants(sql, directory) };
 }
 
 /** The deploy's apps of a server made here (the OAuth mode's). */
@@ -264,6 +272,87 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
   expect(await test.text()).toContain("sign-in is off");
 });
 
+test("with the re-check on, Google's refresh token is kept: a person who signed in before goes by its consent page once, and her agents go on while Google says yes, with no page that she loads", async () => {
+  const { platform, directory, sql, grants } = server();
+  const koomen = { login: "koomen", admin: true };
+  await authOps(platform, ORIGIN).setProvider(koomen, "google", true);
+  await directory.identities.createAccount(
+    "ada",
+    { provider: "google", subject: "1001", handle: "ada@example.com", name: "Ada", emails: [] },
+    writes("ada")
+  );
+  const kept = async () =>
+    (await sql.all<{ refresh: string }>("SELECT refresh FROM sign_in_tokens WHERE provider = 'google' AND subject = '1001'"))[0]?.refresh ??
+    null;
+  // The re-check off: the sign-in asks Google for no refresh token, and none is kept.
+  expect((await signInWithGoogle(platform)).headers.get("location")).toBe("/documents");
+  expect(google.state.asked.at(-1)).toMatchObject({ prompt: "select_account" });
+  expect(google.state.asked.at(-1)).not.toHaveProperty("access_type");
+  expect(await kept()).toBeNull();
+  // On: she has no token here, so she is not signed in yet, and goes once more, through Google's consent page, as
+  // herself: that sign-in asks for the token.
+  await directory.config.set(koomen, "sign_in_recheck_hours", 8);
+  const again = await signInWithGoogle(platform);
+  expect(again.headers.get("location")).toBe("/_edge/sign-in?idp=google&x=consent&hint=ada%40example.com&next=%2Fdocuments");
+  expect(again.headers.get("set-cookie") ?? "").not.toContain("__Host-erga=s.");
+  expect(google.state.asked.at(-1)).toMatchObject({ prompt: "select_account" });
+  expect(google.state.asked.at(-1)).not.toHaveProperty("access_type");
+  const start = await visit(platform, again.headers.get("location")!);
+  const atGoogle = await google.fetch(new Request(start.headers.get("location")!));
+  const done = await visit(platform, atGoogle.headers.get("location")!, { cookie: cookieOf(start) });
+  expect(done.headers.get("location")).toBe("/documents");
+  expect(done.headers.get("set-cookie")).toContain("__Host-erga=s.");
+  expect(google.state.asked.at(-1)).toMatchObject({ access_type: "offline", prompt: "consent", login_hint: "ada@example.com" });
+  // The token is kept, encrypted. Her next sign-in brings none and goes straight through: the one kept stays.
+  const first = await kept();
+  expect(first).not.toBeNull();
+  expect(first).not.toContain("1//mock-");
+  const pages = google.state.asked.length;
+  expect((await signInWithGoogle(platform)).headers.get("location")).toBe("/documents");
+  expect(google.state.asked.length).toBe(pages + 1);
+  expect(await kept()).toBe(first);
+  // Her agent, while she is away: nobody is asked before half of the 8 hours, then Google is, with her token.
+  const grant = await grants.make({ login: "ada", provider: "google", subject: "1001" }, "Claude Code", { scope: "documents" });
+  const HOUR = 3_600_000;
+  const t = Date.now();
+  expect(await grants.live("ada", grant.id, t + 3 * HOUR)).toBe(true);
+  expect(google.state.renewals).toEqual([]);
+  expect(await grants.live("ada", grant.id, t + 100 * HOUR)).toBe(true);
+  expect(google.state.renewals.length).toBe(1);
+  expect(google.state.renewals[0]).toStartWith("1//mock-");
+  // Google gives no answer: her agent goes on until the last yes is 8 hours old, and again with the next yes.
+  google.state.down = true;
+  expect(await grants.live("ada", grant.id, t + 105 * HOUR)).toBe(true);
+  expect(await grants.live("ada", grant.id, t + 109 * HOUR)).toBe(false);
+  google.state.down = false;
+  expect(await grants.live("ada", grant.id, t + 110 * HOUR)).toBe(true);
+  // The server has no Google client for a while: nobody is asked, which is no answer.
+  const apps = appsOf(platform);
+  const app = apps.google;
+  apps.google = { clientId: "", secret: "" };
+  expect(await grants.live("ada", grant.id, t + 115 * HOUR)).toBe(true);
+  expect(google.state.renewals.length).toBe(4);
+  apps.google = app;
+  // Google disables her account: its no drops the token, and her agent stops when the last yes is 8 hours old.
+  google.state.revoke("1001");
+  expect(await grants.live("ada", grant.id, t + 116 * HOUR)).toBe(true);
+  expect(await kept()).toBeNull();
+  expect(await grants.live("ada", grant.id, t + 119 * HOUR)).toBe(false);
+  expect(google.state.renewals.length).toBe(5);
+  // Google gives her no token, also after its consent page: she is signed in all the same, after that one more time.
+  google.state.none = true;
+  const before = google.state.asked.length;
+  const once = await signInWithGoogle(platform);
+  expect(once.headers.get("location")).toStartWith("/_edge/sign-in?idp=google&x=consent&");
+  const second = await visit(platform, once.headers.get("location")!);
+  const back = await google.fetch(new Request(second.headers.get("location")!));
+  const none = await visit(platform, back.headers.get("location")!, { cookie: cookieOf(second) });
+  expect(none.headers.get("location")).toBe("/documents");
+  expect(none.headers.get("set-cookie")).toContain("__Host-erga=s.");
+  expect(google.state.asked.length).toBe(before + 2);
+  expect(await kept()).toBeNull();
+});
+
 test("Cancel on the provider's page goes back to Sign in; any other refusal is one page, with the reason in the log only", async () => {
   const { platform } = server();
   await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
@@ -342,7 +431,7 @@ test("usernames: email. Erga names the account from the address when the one rul
 });
 
 test("new values for the client wait for an admin's test sign-in with them, as GitHub's do", async () => {
-  const { platform, own, directory } = server();
+  const { platform, own, directory, sql } = server();
   await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
   await directory.users.signedIn("koomen");
   await directory.identities.link("koomen", { provider: "google", subject: "1001", handle: "k@example.com", name: null, emails: [] });
@@ -350,9 +439,14 @@ test("new values for the client wait for an admin's test sign-in with them, as G
   const NEW = { clientId: "123456789012-newnewnewnewnew.apps.googleusercontent.com", secret: "GOCSPX-newnewnewnewnewnew" };
   await apps.keep("google", "pending", NEW, { login: "koomen" });
   google = mockGoogle({ clientId: NEW.clientId, clientSecret: NEW.secret, redirects: [`${ORIGIN}/_edge/callback`], user: ADA });
+  // (With the re-check on too: a test sign-in that brings no refresh token is still the test, with no sign-in more.)
+  await directory.config.set({ login: "koomen", admin: true }, "sign_in_recheck_hours", 8);
+  google.state.none = true;
   const tested = await signInWithGoogle(platform, "&app=pending");
   expect(tested.status).toBe(302);
+  expect(tested.headers.get("location")).toBe("/documents");
   expect(await apps.values("google", "active")).toEqual(NEW);
+  expect(await sql.all("SELECT subject FROM sign_in_tokens")).toEqual([]);
   // GitHub's sign-in is unchanged by Google's switch.
   expect(new URL((await startAt(platform, "/auth/github")).headers.get("location")!).origin).toBe(GITHUB);
 });

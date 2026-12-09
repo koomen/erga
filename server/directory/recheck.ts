@@ -13,12 +13,13 @@
 // setting is locked to that session's hours there (server/identity/mode.ts, frontSessionHours), each request comes
 // with a new proof, and Erga knows no time of a sign-in.
 //
-// A person who is away loads no page, and their agents and open documents go on: where Erga runs the sign-in with an
-// issuer of its own (`renewal`), it keeps the sign-in's refresh token, encrypted, while the re-check is on (the
-// first sign-in after it goes off drops them all). When a check is half used up and something of the person's asks
-// (`renewed`), Erga asks the issuer with it: a yes is the person's last check now, with no page and no prompt. A no
-// drops the token, and no answer changes nothing: so a person the issuer refuses, or one that Erga can ask nothing
-// about, is out when the last check is N hours old.
+// A person who is away loads no page, and their agents and open documents go on: where Erga runs the sign-in with a
+// provider that gives a refresh token (`renewal`: the deploy's issuer, Google), it keeps the sign-in's, encrypted,
+// while the re-check is on (the first sign-in after it goes off drops them all). When a check is half used up and
+// something of the person's asks (`renewed`), Erga asks the provider with it: a yes is the person's last check now,
+// with no page and no prompt. A no drops the token, and no answer changes nothing: so a person the provider refuses,
+// or one that Erga can ask nothing about, is out when the last check is N hours old. A person's check is their
+// newest at any of their providers: one provider's no stops nobody while another says yes.
 //
 // Trap: an account with no identity (local development's people) has no provider to check with. It always counts:
 // never read "no check" as "an old check".
@@ -35,10 +36,9 @@ const STALE = 45 * 24 * HOUR;
 /** What a provider answers a sign-in's refresh token: still its person (with the next token, if it gave one), no longer, or nothing. */
 export type Renewed = { is: "good"; refresh: string | null } | { is: "gone" } | { is: "unknown" };
 
-/** The silent check: the provider whose sign-ins' refresh tokens are kept, the question to it, and the key they are kept under. */
+/** The silent check: each provider whose sign-ins' refresh tokens are kept, with the question to it, and the key they are kept under. */
 export interface Renewal {
-  provider: string;
-  ask(x: { refresh: string; sub: string }): Promise<Renewed>;
+  ask: Record<string, (x: { refresh: string; sub: string }) => Promise<Renewed>>;
   /** SECRETS_KEY; null: this server keeps no token. */
   secret: string | null;
 }
@@ -95,7 +95,7 @@ export class Recheck {
    */
   async keep(provider: string, subject: string, refresh: string | null): Promise<void> {
     if ((await this.config.get("sign_in_recheck_hours")) == null) return this.sql.run("DELETE FROM sign_in_tokens");
-    if (!refresh || this.silent?.provider != provider)
+    if (!refresh || !this.silent?.ask[provider])
       return this.sql.run("DELETE FROM sign_in_tokens WHERE provider = ?1 AND subject = ?2", provider, subject);
     const sealed = JSON.stringify(await this.silent.box.seal(`${provider}:${subject}`, refresh));
     const now = Date.now();
@@ -108,6 +108,16 @@ export class Recheck {
     );
     // (A token that nothing renewed for longer than a sign-in lasts is nobody's check any more.)
     await this.sql.run("DELETE FROM sign_in_tokens WHERE at < ?1", now - STALE);
+  }
+
+  /**
+   * Whether this person's sign-in with this provider should bring a refresh token, and none is kept for them: the
+   * re-check is on, and this server asks that provider.
+   */
+  async wants(provider: string, subject: string): Promise<boolean> {
+    if (!this.silent?.ask[provider] || (await this.config.get("sign_in_recheck_hours")) == null) return false;
+    const kept = await this.sql.all("SELECT 1 AS kept FROM sign_in_tokens WHERE provider = ?1 AND subject = ?2", provider, subject);
+    return !kept.length;
   }
 
   /** The silent check, when a person's is due: half of the hours of their check, at `at`, are over, and this isolate did not try in the last minute. */
@@ -127,38 +137,41 @@ export class Recheck {
     if (!silent) return at;
     if (this.tried.size > 10_000) this.tried.clear();
     this.tried.set(who, now);
-    const provider = silent.provider;
-    const [mine] = await this.sql.all<{ subject: string; refresh: string }>(
-      "UPDATE sign_in_tokens SET asked = ?3 WHERE provider = ?2 AND subject IN (SELECT subject FROM identities WHERE login = ?1 AND provider = ?2) AND COALESCE(asked, 0) <= ?4 RETURNING subject, refresh",
+    const mine = await this.sql.all<{ provider: string; subject: string; refresh: string }>(
+      "UPDATE sign_in_tokens SET asked = ?2 WHERE (provider, subject) IN (SELECT provider, subject FROM identities WHERE login = ?1) AND COALESCE(asked, 0) <= ?3 RETURNING provider, subject, refresh",
       who,
-      provider,
       now,
       now - MINUTE
     );
-    if (!mine) return at;
-    const label = `${provider}:${mine.subject}`;
-    const token = await silent.box.open(label, JSON.parse(mine.refresh)).catch(() => null);
-    // (A token that does not open here was kept under another key: it is as one that the issuer refuses. An issuer
-    // that does not answer says nothing.)
-    const answer: Renewed | null = token ? await silent.ask({ refresh: token, sub: mine.subject }).catch(() => null) : { is: "gone" };
-    if (answer?.is == "gone") await this.sql.run("DELETE FROM sign_in_tokens WHERE provider = ?1 AND subject = ?2", provider, mine.subject);
-    if (answer?.is != "good") return at;
-    const next = answer.refresh ? JSON.stringify(await silent.box.seal(label, answer.refresh)) : null;
-    await this.sql.run(
-      "UPDATE identities SET last_used = MAX(COALESCE(last_used, 0), ?3) WHERE provider = ?1 AND subject = ?2",
-      provider,
-      mine.subject,
-      now
-    );
-    await this.sql.run(
-      "UPDATE sign_in_tokens SET refresh = COALESCE(?4, refresh), at = ?3 WHERE provider = ?1 AND subject = ?2",
-      provider,
-      mine.subject,
-      now,
-      next
-    );
-    this.at.set(who, now);
-    return now;
+    // (A person's check is their newest at any provider: the first yes is enough.)
+    for (const { provider, subject, refresh } of mine) {
+      const ask = silent.ask[provider];
+      if (!ask) continue;
+      const label = `${provider}:${subject}`;
+      const token = await silent.box.open(label, JSON.parse(refresh)).catch(() => null);
+      // (A token that does not open here was kept under another key: it is as one that the issuer refuses. An issuer
+      // that does not answer says nothing.)
+      const answer: Renewed | null = token ? await ask({ refresh: token, sub: subject }).catch(() => null) : { is: "gone" };
+      if (answer?.is == "gone") await this.sql.run("DELETE FROM sign_in_tokens WHERE provider = ?1 AND subject = ?2", provider, subject);
+      if (answer?.is != "good") continue;
+      const next = answer.refresh ? JSON.stringify(await silent.box.seal(label, answer.refresh)) : null;
+      await this.sql.run(
+        "UPDATE identities SET last_used = MAX(COALESCE(last_used, 0), ?3) WHERE provider = ?1 AND subject = ?2",
+        provider,
+        subject,
+        now
+      );
+      await this.sql.run(
+        "UPDATE sign_in_tokens SET refresh = COALESCE(?4, refresh), at = ?3 WHERE provider = ?1 AND subject = ?2",
+        provider,
+        subject,
+        now,
+        next
+      );
+      this.at.set(who, now);
+      return now;
+    }
+    return at;
   }
 
   /**

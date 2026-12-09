@@ -397,7 +397,7 @@ defineOracle<Follow, Follow, Followed>({
   law: {
     id: FOLLOWS,
     statement:
-      "With sign_in_recheck_hours at N, a person's agents' tokens and open connections (an agent's and a browser's) count only while the person's last check with the provider is younger than N hours, and count again after their next sign-in, with the same token; where Erga runs the sign-in with an issuer it keeps the sign-in's refresh token, encrypted, only while the setting is on, and when the check is half used up and an agent or a connection of the person asks, it asks the issuer with that token, one time (also of two isolates): the issuer's yes is the person's last check, so a person who is away keeps their agents and open documents with no page that they load; the issuer's no drops the token, and no answer keeps it, and both stop at N hours; a sign-in that gives no token drops its person's, and with the setting off a sign-in drops everybody's; an isolate looks for a person's token one time in a minute, and never with the setting off; a browser's open tab is asked through its document room's own checks, and the room that refuses its message closes it; that sign-in is written as their last check one time, and a request of the sign-in already kept writes nothing. With the setting off, behind Cloudflare Access and AWS's load balancer (the session is the front's: an agent and an open connection go on after it ends, with no page that their person loads, and a front's sign-in is written as no check), and for a person with no identity (no provider to check with), the age of a person's last sign-in stops none of them.",
+      "With sign_in_recheck_hours at N, a person's agents' tokens and open connections (an agent's and a browser's) count only while the person's last check with the provider is younger than N hours, and count again after their next sign-in, with the same token; where Erga runs the sign-in with an issuer it keeps the sign-in's refresh token, encrypted, only while the setting is on, and when the check is half used up and an agent or a connection of the person asks, it asks the issuer with that token, one time (also of two isolates): the issuer's yes is the person's last check, so a person who is away keeps their agents and open documents with no page that they load; the issuer's no drops the token, and no answer keeps it, and both stop at N hours; a sign-in that gives no token drops its person's, and with the setting off a sign-in drops everybody's; an isolate looks for a person's token one time in a minute, and never with the setting off; the no of another provider of the person's, and a token of a provider that the server asks no more, stop nobody while the issuer says yes; a browser's open tab is asked through its document room's own checks, and the room that refuses its message closes it; that sign-in is written as their last check one time, and a request of the sign-in already kept writes nothing. With the setting off, behind Cloudflare Access and AWS's load balancer (the session is the front's: an agent and an open connection go on after it ends, with no page that their person loads, and a front's sign-in is written as no check), and for a person with no identity (no provider to check with), the age of a person's last sign-in stops none of them.",
     authority:
       "Pete, 2026-12-08: when the re-check is on, a person's agents follow it; Pete, 2026-12-09: silently recheck that an agent's person still has access every N hours, and an agent must not need its person to load a page; server/directory/recheck.ts; worker/objects/room-checks.ts",
   },
@@ -777,17 +777,32 @@ defineOracle<Follow, Follow, Followed>({
         const asked: string[] = [];
         const renewal: Renewal | undefined = silent(plan)
           ? {
-              provider: plan.front == "gate" ? "sso" : "oidc",
               secret: "secrets-key",
-              ask: async (x) => {
-                asked.push(x.refresh);
-                if (x.sub != "sub-bob") throw new Error("the issuer was asked of another person");
-                if (plan.token == "down") throw new Error("down");
-                return plan.token == "good" ? { is: "good", refresh: "rt-2" } : { is: "gone" };
+              ask: {
+                [plan.front == "gate" ? "sso" : "oidc"]: async (x) => {
+                  asked.push(x.refresh);
+                  if (x.sub != "sub-bob") throw new Error("the issuer was asked of another person");
+                  if (plan.token == "down") throw new Error("down");
+                  return plan.token == "good" ? { is: "good", refresh: "rt-2" } : { is: "gone" };
+                },
+                // (Another provider of Bob's, which refuses him: a no of one provider is not the person's.)
+                other: async () => ({ is: "gone" }),
               },
             }
           : undefined;
         const { sql, directory, grants, platform, p } = await serverOn(plan.front, plan.hours, renewal);
+        // (Bob also signed in with another provider once, whose token is asked with first, and which refuses him now.)
+        if (plan.front == "gate" && plan.hours) {
+          await directory.identities.link("bob", { provider: "other", subject: "sub-bob-2", handle: "bob-2", name: "Bob", emails: [] });
+          await directory.recheck.keep("other", "sub-bob-2", "rt-x");
+          // (And with one before that, which this server asks no more: its token is there, and is passed over.)
+          await directory.identities.link("bob", { provider: "old", subject: "sub-bob-3", handle: "bob-3", name: "Bob", emails: [] });
+          const before = new Directory(sql, {
+            admins: ["root"],
+            renewal: { secret: "secrets-key", ask: { old: async () => ({ is: "gone" }) } },
+          });
+          await before.recheck.keep("old", "sub-bob-3", "rt-old");
+        }
         // (Tokens are there from sign-ins before, Bob's and Ann's, when the re-check was on.)
         if (plan.front == "gate") {
           const root = { login: "root", admin: true };

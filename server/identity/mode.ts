@@ -89,12 +89,12 @@ function issuerOf(value: string, secret: string): Issuer {
 }
 
 /**
- * Where Erga runs the sign-in with an issuer: that issuer's name among the identities, and the question of a sign-in's
- * refresh token to it (the silent re-check of a person who is away: server/directory/recheck.ts). Null: no issuer.
+ * Where Erga runs the sign-in with an issuer: that issuer's name among the identities, with the question of a
+ * sign-in's refresh token to it (the silent re-check of a person who is away: server/directory/recheck.ts).
  */
-export const renewalOf = (signIn: SignIn): { provider: string; ask: NonNullable<Sso["refresh"]> } | null => {
-  if (signIn.mode == "oauth") return signIn.issuer ? { provider: OIDC, ask: signIn.issuer.refresh } : null;
-  return signIn.at == "inside" && signIn.sso.refresh ? { provider: SSO, ask: signIn.sso.refresh } : null;
+export const renewalOf = (signIn: SignIn): Record<string, NonNullable<Sso["refresh"]>> => {
+  if (signIn.mode == "oauth") return signIn.issuer ? { [OIDC]: signIn.issuer.refresh } : {};
+  return signIn.at == "inside" && signIn.sso.refresh ? { [SSO]: signIn.sso.refresh } : {};
 };
 
 /** The providers whose accounts sign in here, by id (shared/sign-in.ts has each one's name): those an admin adds a person by. */

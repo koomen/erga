@@ -91,7 +91,7 @@ async function server(oidc = SETTING) {
   const directory = new Directory(sql, {
     admins: ["koomen"],
     providers: ["github", "google", "oidc"],
-    ...(renewal ? { renewal: { ...renewal, secret: "secrets-key" } } : {}),
+    renewal: { ask: renewal, secret: "secrets-key" },
   });
   await directory.identities.createAccount(
     "ada",

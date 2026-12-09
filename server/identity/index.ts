@@ -11,7 +11,6 @@ export {
   agentModeOf,
   allowsPrivateAgent,
   frontSessionHours,
-  renewalOf,
   isAccessMode,
   isAlbMode,
   parseAgentMode,
@@ -24,7 +23,7 @@ export {
   signInOf,
   validRedirectUri,
 } from "./mode.ts";
-export { accountLookup, authOps, signInChoices } from "./settings.ts";
+export { accountLookup, authOps, renewals, signInChoices } from "./settings.ts";
 export { RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, usernameFacts, type UsernameFacts, whyNot } from "./usernames.ts";
 export { DOMAIN_ERGA, DOMAIN_SIGN_OUT, domainPass, domainSignIn, domainVisitor } from "./domain-pass.ts";
 export { authorize } from "./authorize.ts";
