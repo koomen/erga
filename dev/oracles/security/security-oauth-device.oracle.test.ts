@@ -4,7 +4,6 @@
 import { Arbitrary, Schema } from "effect";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK, DEVICE_DONE } from "../../../gate/core.ts";
-import { respond } from "../../../server/http.ts";
 import {
   alreadyUsedCard,
   authorize,
@@ -18,6 +17,7 @@ import { deviceDone } from "../../../server/identity/device.ts";
 import { ScopeError } from "../../../server/identity/grants.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import { checkAuthorizeSecurityBoundaries, runRoute } from "./oauth-device-checks.ts";
 import { createToyOAuth, toyFormatCountdown, toyParseDeadlineMs } from "./toy.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
@@ -426,12 +426,15 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
             }
           }
           const req = new Request(`${ORIGIN}/oauth/authorize?${q}`, { method, headers, body });
-          const resp = await respond(authorize, caller ? withCaller(req, caller) : req, platform);
+          const resp = await runRoute(authorize, caller ? withCaller(req, caller) : req, platform);
           const text = method === "HEAD" ? "" : await resp.text();
           const ask = resp.headers.get(ASK);
           const loc = resp.headers.get("location");
-          if (resp.status === 405 && resp.headers.get("allow") !== "GET, POST") {
-            throw new Error("405 missing Allow: GET, POST");
+          if (resp.status === 404 && method !== "HEAD" && text !== "Not found") {
+            throw new Error("404 body mismatch");
+          }
+          if (resp.status === 405 && (resp.headers.get("allow") !== "GET, POST" || text !== "GET or POST.")) {
+            throw new Error("405 missing Allow: GET, POST or body");
           }
           if (method === "GET" && resp.status === 200 && text.includes("wants to act for you")) {
             const expWhere =
@@ -456,6 +459,15 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
             grantCount: grantsMade.length,
             lastGrantScope: grantsMade.at(-1)?.scope ?? null,
           } satisfies AuthzStepObs);
+        }
+        if (
+          plan.accessMode &&
+          plan.agentMode === "oauth" &&
+          plan.steps.length === 1 &&
+          plan.steps[0]?.op === "get" &&
+          plan.steps[0].actor === "adminUser"
+        ) {
+          await checkAuthorizeSecurityBoundaries();
         }
       },
     },
@@ -690,7 +702,7 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
 
         const qs = dParams.toString();
         const dReq = new Request(`${ORIGIN}${DEVICE_DONE}${qs ? `?${qs}` : ""}`);
-        const dResp = await respond(deviceDone, pCaller ? withCaller(dReq, pCaller) : dReq, platform);
+        const dResp = await runRoute(deviceDone, pCaller ? withCaller(dReq, pCaller) : dReq, platform);
         const dText = await dResp.text();
         if (dResp.status === 404 && dText !== "Not found") {
           throw new Error("deviceDone 404 body mismatch");
