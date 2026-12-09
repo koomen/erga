@@ -674,6 +674,79 @@ defineOracle<string>({
             personCaller
           ),
         ]);
+        const TRUSTED = "https://trusted.example.com/cb";
+        const UNTRUSTED = "https://other.example.com/cb";
+        const silentOauthCfg = makeCfg({ agents: "oauth", redirects: [TRUSTED, UNTRUSTED], trustedRedirects: [TRUSTED] });
+        const silentBridgeCfg = makeCfg({ agents: "bridge", redirects: [TRUSTED, UNTRUSTED], trustedRedirects: [TRUSTED] });
+        const silentOffPrivCfg = makeCfg({
+          agents: "off",
+          privateHost: "mcp.erga.example.com",
+          redirects: [TRUSTED, UNTRUSTED],
+          trustedRedirects: [TRUSTED],
+        });
+        const silentOffCfg = makeCfg({ agents: "off", redirects: [TRUSTED], trustedRedirects: [TRUSTED] });
+        const silentNoTrustBridgeCfg = makeCfg({ agents: "bridge", redirects: [TRUSTED], trustedRedirects: [] });
+        const silentAccessCfg = makeCfg({ idp: "access", agents: "oauth", redirects: [TRUSTED], trustedRedirects: [TRUSTED] });
+        const silentReq = (uri: string, extra: Partial<Req> = {}) =>
+          makeReq({
+            method: "GET",
+            host: cfg.shell,
+            path: "/oauth/authorize",
+            query: {
+              response_type: "code",
+              client_id: "Emb.abc123",
+              redirect_uri: uri,
+              code_challenge: challenge,
+              code_challenge_method: "S256",
+              state: "s1",
+            },
+            ...extra,
+          });
+        const [
+          silentOauth,
+          silentBridge,
+          silentOffPriv,
+          silentOffNoPriv,
+          silentUntrusted,
+          silentEmptyTrusted,
+          silentFramed,
+          silentDeny,
+          silentTokVerb,
+          silentAgent,
+          silentNoIat,
+          silentAccess,
+          silentPostOffNoPriv,
+        ] = await Promise.all([
+          after(silentReq(TRUSTED), silentOauthCfg, port, "code g1", personCaller),
+          after(silentReq(TRUSTED), silentBridgeCfg, port, "code g1", personCaller),
+          after(silentReq(TRUSTED), silentOffPrivCfg, port, "code g1", personCaller),
+          after(silentReq(TRUSTED), silentOffCfg, port, "code g1", personCaller),
+          after(silentReq(UNTRUSTED), silentBridgeCfg, port, "code g1", personCaller),
+          after(silentReq(TRUSTED), silentNoTrustBridgeCfg, port, "code g1", personCaller),
+          after(silentReq(TRUSTED, { headers: { "sec-fetch-dest": "iframe" } }), silentBridgeCfg, port, "code g1", personCaller),
+          after(silentReq(TRUSTED), silentBridgeCfg, port, "deny", personCaller),
+          after(silentReq(TRUSTED), silentBridgeCfg, port, `token g1 ${now + 3600}`, personCaller),
+          after(silentReq(TRUSTED), silentBridgeCfg, port, "code g1", agentCaller),
+          after(silentReq(TRUSTED), silentBridgeCfg, port, "code g1", { ...personCaller, i: null as unknown as number }),
+          after(silentReq(TRUSTED), silentAccessCfg, port, "code g1", personCaller),
+          after(
+            silentReq(TRUSTED, { method: "POST", headers: { "sec-fetch-site": "same-origin" } }),
+            silentOffCfg,
+            port,
+            "code g1",
+            personCaller
+          ),
+        ]);
+        const isSilentCode = (r: Awaited<ReturnType<typeof after>>, iss: string) => {
+          if (r?.status !== 302) return false;
+          const u = new URL(r.headers.location);
+          return (
+            `${u.origin}${u.pathname}` === TRUSTED &&
+            Boolean(u.searchParams.get("code")) &&
+            u.searchParams.get("state") === "s1" &&
+            u.searchParams.get("iss") === iss
+          );
+        };
         observe("reach", "core-wire-exact");
 
         const coreExact = {
@@ -746,6 +819,20 @@ defineOracle<string>({
             afterRefOff === null &&
             afterCodeBridge?.status === 302 &&
             afterTokOff === null,
+          silentTrustedExact:
+            isSilentCode(silentOauth, `https://${cfg.shell}`) &&
+            isSilentCode(silentBridge, `https://${cfg.shell}`) &&
+            isSilentCode(silentOffPriv, "https://mcp.erga.example.com") &&
+            silentOffNoPriv === null &&
+            silentUntrusted === null &&
+            silentEmptyTrusted === null &&
+            silentFramed === null &&
+            silentDeny === null &&
+            silentTokVerb === null &&
+            silentAgent === null &&
+            silentNoIat === null &&
+            silentAccess === null &&
+            silentPostOffNoPriv === null,
         };
 
         observe("result", { agentsExact, coreExact });
@@ -787,6 +874,7 @@ defineOracle<string>({
       badSignedIn400: true,
       openFwdNoCookies: true,
       agentModesExact: true,
+      silentTrustedExact: true,
     },
   }),
   check: (_h, trace, expected) => {

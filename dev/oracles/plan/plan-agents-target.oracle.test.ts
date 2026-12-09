@@ -836,13 +836,49 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           return u;
         };
 
-        // 1. Trusted redirect -> silent authorize (direct `x-erga-gate: code <id>` + strictly documents grant)
+        // 1. Trusted redirect -> silent authorize (app emits `x-erga-gate: code <id>` + strictly documents grant,
+        //    and gate `after()` signs the silent 302 redirect in oauth, bridge, and off+privateHost — never off without privateHost)
         const trustedUrl = buildAuthUrl(TRUSTED_URI, "st-trusted");
         const trustedAppRes = await h.callApp(new Request(trustedUrl, { method: "GET", headers: adaAuth }));
         const trustedAsk = trustedAppRes.headers.get("x-erga-gate") ?? "";
         const trustedGrants = (await h.grants.list("ada", 20)).grants;
+        const trustedGateReq = planReq({
+          method: "GET",
+          path: "/oauth/authorize",
+          query: {
+            response_type: "code",
+            client_id: `EmbeddedAgent-${plan.clientSuffix}.abc123`,
+            redirect_uri: TRUSTED_URI,
+            code_challenge: challenge,
+            code_challenge_method: "S256",
+            scope: plan.requestedScope,
+            state: "st-trusted",
+          },
+        });
+        const personCaller = {
+          kind: "person" as const,
+          p: ada.provider,
+          sub: ada.sub,
+          email: "ada@example.com",
+          name: "Ada",
+          i: PLAN_NOW_MS,
+          e: PLAN_NOW_S + 3600,
+        };
+        const trustedAfter = await after(trustedGateReq, cfg, port, trustedAsk, personCaller);
+        const trustedLoc = trustedAfter?.status === 302 ? new URL(trustedAfter.headers.location) : null;
+        const expectedIss = isOffPriv ? `https://mcp.${APP_HOST}` : `https://${APP_HOST}`;
+        const offNoPrivCfg = planGateConfig({ agents: "off", redirects: [TRUSTED_URI], trustedRedirects: [TRUSTED_URI] });
+        const trustedAfterOffNoPriv = await after(trustedGateReq, offNoPrivCfg, port, trustedAsk, personCaller);
         const trustedSilentGrantsDocumentsOnly =
-          trustedAsk.startsWith("code ") && trustedGrants.length === 1 && trustedGrants[0]!.scope === "documents";
+          trustedAsk.startsWith("code ") &&
+          trustedGrants.length === 1 &&
+          trustedGrants[0]!.scope === "documents" &&
+          trustedLoc !== null &&
+          `${trustedLoc.origin}${trustedLoc.pathname}` === TRUSTED_URI &&
+          Boolean(trustedLoc.searchParams.get("code")) &&
+          trustedLoc.searchParams.get("state") === "st-trusted" &&
+          trustedLoc.searchParams.get("iss") === expectedIss &&
+          trustedAfterOffNoPriv === null;
 
         // 2. Untrusted allowed redirect -> STILL consent page (200 HTML, no `code` ask, no extra grant)
         const untrustedUrl = buildAuthUrl(UNTRUSTED_ALLOWED_URI, "st-untrusted");
