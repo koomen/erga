@@ -39,3 +39,18 @@ export async function runTool<K extends ToolName>(
     throw Object.assign(new Error(body.error || "Couldn't reach the server: try again."), { status: r?.status ?? 0 });
   return body.result as ToolResult<K>;
 }
+
+/** How long ago another part's `ls` may have gone out for a part to share it: the parts of one page mount a few ms apart. */
+const SAME_MOMENT_MS = 50;
+let asked: { document: string; at: number; answer: Promise<ToolResult<"ls">> } | null = null;
+
+/**
+ * `ls` of a document, for a part of the page's first read as it mounts (the pages' tree, the share list, the
+ * settings): they ask at the same moment, and one request answers them all, each with its own copy. Only then: a
+ * read after a change, an event or a hover asks with runTool, alone, or it could show the document from before.
+ */
+export function lsAtMount(document: string): Promise<ToolResult<"ls">> {
+  if (asked?.document != document || Date.now() - asked.at >= SAME_MOMENT_MS)
+    asked = { document, at: Date.now(), answer: runTool("ls", { document }) };
+  return asked.answer.then((a) => structuredClone(a));
+}

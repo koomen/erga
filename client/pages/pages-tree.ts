@@ -28,7 +28,7 @@
 
 import { baseName, encodePath, joinPath, pageUrl, parentOf, readable, slugify } from "../../document/model/pages";
 import { afterPress } from "../common/pressed";
-import { runTool, type ToolRunner } from "../common/tools";
+import { lsAtMount, runTool, type ToolRunner } from "../common/tools";
 import { createTreeMenu, el, injectStyle, type MenuItem, svg } from "./pages-tree-menu";
 import { ICONS } from "./pages-tree-style";
 
@@ -304,10 +304,11 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
 
   /** An answer draws the rows again: after a press on them ends, or its click is lost (pressed.ts). */
   const steady = () => new Promise<void>((done) => afterPress(root, done));
-  async function load() {
+  /** Reads the tree and draws it. `ls`: the read, if not its own. */
+  async function load(ls = run("ls", { document: opts.id })) {
     const at = asked;
     try {
-      const body = await run("ls", { document: opts.id });
+      const body = await ls;
       if (at != asked) {
         stale = true;
         return;
@@ -1101,7 +1102,8 @@ export function mountTree(container: HTMLElement, opts: TreeOptions): TreeHandle
 
   if (opts.initial) set(opts.initial.entries, opts.initial.canEdit);
   render();
-  load();
+  // Its first read, with the page's other parts that mount now (a caller's own runner reads as it says).
+  load(opts.run ? undefined : lsAtMount(opts.id));
 
   return {
     element: root,

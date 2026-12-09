@@ -29,7 +29,7 @@
 
 import type { ToolArgs, ToolResult } from "../../contracts/tools/index";
 import { RECENT, type Version, type Versions } from "./versions";
-import { runTool } from "../common/tools";
+import { lsAtMount, runTool } from "../common/tools";
 import { esc } from "../../shared/html";
 import { timeAgo } from "../../shared/time";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content";
@@ -348,10 +348,10 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     add(r.versions);
     render();
   }
-  /** The document as ls answers it: its tree, and its publishing and access (for whoever may edit it). */
-  async function loadDoc() {
+  /** The document as ls answers it: its tree, and its publishing and access (for whoever may edit it). `ls`: the read, if not its own. */
+  async function loadDoc(ls = runTool("ls", { document: host.docId })) {
     const seq = ++docSeq;
-    const d = await runTool("ls", { document: host.docId }).catch(() => null);
+    const d = await ls.catch(() => null);
     if (seq != docSeq) return;
     if (d) tree = { ...d, entries: d.entries.map((e) => ({ ...e })) };
     publishing.set(d?.publishing ?? null);
@@ -541,7 +541,7 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
   // What it shows, read as it mounts (the editor's idle time, chrome.ts), kept fresh by the event channel and read
   // again behind as the pointer or focus comes to the gear: a click opens it whole, on the next frame.
   loadVersions();
-  loadDoc();
+  loadDoc(lsAtMount(host.docId));
   let readAt = 0;
   const again = () => {
     if (!pop.hidden || Date.now() - readAt < 2000) return;

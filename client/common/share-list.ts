@@ -6,7 +6,7 @@
 
 import type { ToolArgs, ToolResult } from "../../contracts/tools/index";
 import { safeAvatar } from "../../shared/avatars";
-import { runTool } from "./tools";
+import { lsAtMount, runTool } from "./tools";
 
 /** Who a document is shared with: ls's `access`, and share_document's answer. */
 type Shared = NonNullable<ToolResult<"ls">["access"]>;
@@ -54,15 +54,19 @@ export function shareList(o: ShareList) {
     if (label) e.setAttribute("aria-label", label);
     return e;
   };
-  /** Who it's shared with (ls's access), or that after a change (share_document). */
-  const call = (change?: { login: string; role: string }): Promise<Shared> =>
-    change
-      ? runTool("share_document", {
-          document: o.doc(),
-          login: change.login,
-          role: change.role as ToolArgs<"share_document">["role"],
-        })
-      : runTool("ls", { document: o.doc() }).then((r) => r.access!);
+  /** Who it's shared with (ls's access; the first read with the page's other parts: lsAtMount), or that after a change (share_document). */
+  let first = true;
+  const call = (change?: { login: string; role: string }): Promise<Shared> => {
+    if (change)
+      return runTool("share_document", {
+        document: o.doc(),
+        login: change.login,
+        role: change.role as ToolArgs<"share_document">["role"],
+      });
+    const ls = first ? lsAtMount(o.doc()) : runTool("ls", { document: o.doc() });
+    first = false;
+    return ls.then((r) => r.access!);
+  };
   function draw({ permissions = [], notUsers, avatars, publicSharing }: Shared) {
     o.people.replaceChildren();
     const pending = new Set(notUsers ?? []);
