@@ -134,16 +134,18 @@ async function atIssuer(run: Run, page: Page, who: Person | "cancel", doneAt?: s
   return true;
 }
 
-/** Back on the instance, at `path` (a prefix of the path): or null. */
-const backAt = (run: Run, page: Page, path: string) =>
+/** Back on the instance, at `path` (a prefix of the path): or null. Bails early when `aborted()` turns true. */
+const backAt = (run: Run, page: Page, path: string, aborted?: () => boolean) =>
   until(() => {
+    if (aborted?.()) return "aborted";
     const u = new URL(page.url());
     return u.origin == run.origin && u.pathname.startsWith(path) ? u.pathname : null;
-  });
+  }).then((v) => (v == "aborted" ? null : v));
 
 /** Completes the first-sign-in username step when `usernames` is `choose`, or waits until landing at `next`. */
-async function finishUsername(run: Run, page: Page, who: Person, next: string): Promise<void> {
+async function finishUsername(run: Run, page: Page, who: Person, next: string, aborted?: () => boolean): Promise<void> {
   const at = await until(() => {
+    if (aborted?.()) return "aborted";
     const u = new URL(page.url());
     return u.origin != run.origin ? null : u.pathname == "/auth/username" ? "username" : u.pathname.startsWith(next) ? "in" : null;
   });
@@ -174,12 +176,13 @@ async function signIn(run: Run, context: BrowserContext, who: Person, next = "/d
       /* ignore non-URL responses */
     }
   });
+  const failed = () => (callbackAnswer?.status ?? 0) >= 400;
   const start = run.l.mode == "open" ? `/auth/oidc?next=${encodeURIComponent(next)}` : next;
   await page.goto(run.origin + start, { waitUntil: "domcontentloaded" });
   const form = await atIssuer(run, page, who, next);
   // A new member's first sign-in, where the setting usernames is choose: they choose their name, as a person does.
-  await finishUsername(run, page, who, next);
-  if (!(await backAt(run, page, next))) {
+  await finishUsername(run, page, who, next, failed);
+  if (failed() || !(await backAt(run, page, next, failed))) {
     const body = (await page.innerText("body").catch(() => "")).replace(/\s+/g, " ").trim().slice(0, 200);
     const cb = callbackAnswer as { status: number; body: string } | null;
     const text = cb?.body || body;

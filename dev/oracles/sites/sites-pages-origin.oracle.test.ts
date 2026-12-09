@@ -627,3 +627,92 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
     },
   ],
 });
+
+// ============================================================================
+// Oracle 5: Pages-Origin /erga-clear & /erga-loader app-origin scheme & port
+// ============================================================================
+
+const ClearOriginPlanSchema = Schema.Struct({
+  path: Schema.Literals(["/erga-clear", "/erga-loader"]),
+  scheme: Schema.Literals(["http", "https"]),
+  appHost: Schema.Literals(["", "127.0.0.1", "localhost", "app.example.com"]),
+  port: Schema.Literals(["", ":54321"]),
+});
+type ClearOriginPlan = Schema.Schema.Type<typeof ClearOriginPlanSchema>;
+
+defineOracle<ClearOriginPlan, ClearOriginPlan, { status: number; expectedCsp: string; expectedArg: string }>({
+  id: "sites.pages-clear-and-loader-origin",
+  owns: ["server/app.ts", "server/pages/worker.ts"],
+  law: {
+    id: "pages-clear-and-loader-origin",
+    statement:
+      "On a document's pages origin, /erga-clear and /erga-loader preserve http and port when served locally with deploy.app set, fall back to localhost/127.0.0.1 when unset, and use https://<deploy.app> on non-local hosts.",
+    authority: "server/app.ts; server/pages/worker.ts",
+  },
+  arbitrary: Arbitrary.schema(ClearOriginPlanSchema),
+  histories: {
+    fixedSeeds: [0],
+    runs: 20,
+    constructed: [
+      {
+        name: "local-clear-with-port",
+        enters: ["local-http"],
+        build: () => ({ path: "/erga-clear", scheme: "http", appHost: "127.0.0.1", port: ":54321" }),
+      },
+      {
+        name: "local-loader-with-port",
+        enters: ["local-http"],
+        build: () => ({ path: "/erga-loader", scheme: "http", appHost: "127.0.0.1", port: ":54321" }),
+      },
+      {
+        name: "local-no-app-with-port",
+        enters: ["local-no-app"],
+        build: () => ({ path: "/erga-clear", scheme: "http", appHost: "", port: ":54321" }),
+      },
+      {
+        name: "prod-clear-https",
+        enters: ["prod-https"],
+        build: () => ({ path: "/erga-clear", scheme: "https", appHost: "app.example.com", port: "" }),
+      },
+    ],
+  },
+  states: ["local-http", "local-no-app", "prod-https"],
+  determinism: true,
+  model: (plan) => {
+    const local = plan.appHost !== "app.example.com";
+    if (!plan.appHost) {
+      return {
+        status: 200,
+        expectedCsp: `frame-ancestors http://localhost${plan.port} http://127.0.0.1${plan.port}`,
+        expectedArg: JSON.stringify(plan.port),
+      };
+    }
+    const origin = local ? `${plan.scheme}://${plan.appHost}${plan.port}` : `https://${plan.appHost}`;
+    return { status: 200, expectedCsp: `frame-ancestors ${origin}`, expectedArg: JSON.stringify(origin) };
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(plan, observe) {
+        const local = plan.appHost !== "app.example.com";
+        observe("reach", !plan.appHost ? "local-no-app" : local ? "local-http" : "prod-https");
+        const h = makeHttpsApp({ appHost: plan.appHost, pagesDomain: local ? "localhost" : PAGES_DOMAIN });
+        const host = local ? `doc00001-ada.localhost${plan.port}` : `doc00001-ada.${PAGES_DOMAIN}`;
+        const url = `${plan.scheme}://${host}${plan.path}`;
+        const res = await h.callApp(new Request(url, { headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" } }));
+        const csp = res.headers.get("content-security-policy") ?? "";
+        const body = await res.text();
+        observe("res", { status: res.status, csp, body });
+      },
+    },
+  ],
+  check: (_plan, trace, expected) => {
+    const r = trace.find((o) => o.checkpoint === "res")?.value as { status: number; csp: string; body: string } | undefined;
+    if (!r) return violation("pages-clear-and-loader-origin", "res", "missing response");
+    if (r.status !== expected.status) return differs("pages-clear-and-loader-origin", "status", r.status, expected.status)!;
+    if (!r.csp.includes(expected.expectedCsp)) return differs("pages-clear-and-loader-origin", "csp", r.csp, expected.expectedCsp)!;
+    if (!r.body.includes(expected.expectedArg)) return differs("pages-clear-and-loader-origin", "body", r.body, expected.expectedArg)!;
+    return pass;
+  },
+});

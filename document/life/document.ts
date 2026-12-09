@@ -154,7 +154,15 @@ export interface DocumentDeps {
    * edit, no request, nothing to cut) before it closes, so its object can
    * sleep while tabs stay connected (never, if unset).
    */
-  timing: { idleMs: number; maxMs: number; writeDelay?: number; fileDelay?: number; closeIdleMs?: number; holdMs?: number };
+  timing: {
+    idleMs: number;
+    maxMs: number;
+    writeDelay?: number;
+    fileDelay?: number;
+    closeIdleMs?: number;
+    holdMs?: number;
+    viewTellMs?: number;
+  };
   /** Work that outlives the request (a version's description). */
   background: (work: Promise<unknown>) => void;
   log: (line: string) => void;

@@ -619,8 +619,9 @@ const realViewTarget: OracleTarget<ViewPlan> = {
       rSuffix.body?.length === 2 &&
       rBad.status === 200 &&
       rBad.body?.length === 6;
-    // Overflow paths (>100 touched) omits `paths` in view notice.
+    // Overflow paths (>100 touched) omits `paths` in view notice; custom `tellEveryMs` overrides default `TELL_EVERY_MS`.
     const bigTold: { ver: string; paths?: string[] }[] = [];
+    const checkThrottle = plan.rel === "index.html" && plan.inmMatch === "none";
     const viewOver = new DocumentView({
       storage: new MemoryStorage(),
       isOpen: () => true,
@@ -629,11 +630,22 @@ const realViewTarget: OracleTarget<ViewPlan> = {
       info: async () => ({ index: "index.html" }),
       tell: (ver, paths) => bigTold.push({ ver, paths }),
       log: () => {},
+      tellEveryMs: 2,
     });
     await viewOver.current();
     viewOver.changed(Array.from({ length: 105 }, (_, i) => `f${i}.txt`));
     await new Promise((r) => setTimeout(r, 0));
-    const overflowOmittedPaths = bigTold.length >= 1 && bigTold[0]!.paths === undefined;
+    let overflowOmittedPaths = bigTold.length >= 1 && bigTold[0]!.paths === undefined;
+    let defaultThrottled = true;
+    if (checkThrottle) {
+      t.insert(t.length, "?");
+      viewOver.changed(["index.html"]);
+      t.insert(t.length, ".");
+      view.changed(["index.html"]);
+      await new Promise((r) => setTimeout(r, 8));
+      overflowOmittedPaths = overflowOmittedPaths && bigTold.length >= 2;
+      defaultThrottled = told.length === 1;
+    }
     // >200 files omits digests in currentGreet.
     const manyDoc = new Y.Doc();
     for (let i = 0; i < 205; i++) files(manyDoc).set(`f${i}.txt`, new Y.Text("x"));
@@ -652,6 +664,7 @@ const realViewTarget: OracleTarget<ViewPlan> = {
       yamlTypeOk &&
       rangesOk &&
       overflowOmittedPaths &&
+      defaultThrottled &&
       manyOmittedDigests &&
       res.headers["Cache-Control"] === "no-cache" &&
       res.headers["Accept-Ranges"] === "bytes" &&

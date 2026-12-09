@@ -144,4 +144,6 @@ export interface Env {
   ERGA_ROOM_IDLE_MS?: string;
   /** Local development only: flicker-hold duration (ms) before notifying of a problem after an agent's save (default 3000). */
   ERGA_PROBLEM_HOLD_MS?: string;
+  /** Local development only: min interval (ms) between live-viewer update broadcasts (default 2000; tests shorten it). */
+  ERGA_VIEW_TELL_MS?: string;
 }

@@ -148,7 +148,7 @@ test("bridge: broken script writes .erga-problems.json, pushes to attached sessi
     expiresAt: Date.now() + 600_000,
   });
 
-  const daemon = new ErgaDaemon({ home, defaultOrigin: srv.origin, problemHoldMs: 1_200, attachIO });
+  const daemon = new ErgaDaemon({ home, defaultOrigin: srv.origin, problemHoldMs: 250, pollEveryMs: 40, attachIO });
   try {
     await daemon.start();
     const opened = await daemon.openDocument({

@@ -100,6 +100,8 @@ export default defineConfig(({ mode }) => ({
             ERGA_RENDER_ALLOW: local(process.env.ERGA_RENDER_ALLOW ?? ""),
             // How often a site checks for a newer publish (tests shorten it).
             ERGA_SITE_RECHECK_MS: local(process.env.ERGA_SITE_RECHECK_MS ?? ""),
+            // Min interval between live-viewer broadcasts (tests shorten it).
+            ERGA_VIEW_TELL_MS: local(process.env.ERGA_VIEW_TELL_MS ?? ""),
             // When versions are cut: how long edits pause first, and the longest burst one version holds.
             ERGA_VERSION_IDLE_MS: local(process.env.ERGA_VERSION_IDLE_MS ?? ""),
             ERGA_VERSION_MAX_MS: local(process.env.ERGA_VERSION_MAX_MS ?? ""),

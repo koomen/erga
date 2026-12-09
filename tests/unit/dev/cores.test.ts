@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cgroupCores, suiteLimit, testJobs, timeFactor } from "../../e2e/helpers/cores";
+import { cgroupCores, scaleMs, suiteLimit, testJobs, timeFactor } from "../../e2e/helpers/cores";
 
 const GB = 2 ** 30;
 function cgroup(files: Record<string, string>): string {
@@ -72,4 +72,17 @@ test("the suite's time limit scales with the load factor (60 s quiet, explicit o
   expect([5, 20, 50, 100].map((load) => suiteLimit(16, timeFactor(load, 16)))).toEqual([60, 78, 180, 180]);
   expect(suiteLimit(16, 2.5, 45)).toBe(45);
   expect(suiteLimit(8, 3)).toBe(0);
+});
+
+test("scaleMs always yields a positive safe integer across all load factors (25_000 * 1.1 is not an integer in IEEE-754)", () => {
+  for (let i = 10; i <= 30; i++) {
+    const f = i / 10;
+    for (const base of [5_000, 15_000, 25_000, 30_000, 60_000]) {
+      const v = scaleMs(base, f);
+      expect(Number.isSafeInteger(v) && v > 0).toBe(true);
+    }
+  }
+  expect(scaleMs(25_000, 1.1)).toBe(27_500);
+  expect(scaleMs(25_000, 2.2)).toBe(55_000);
+  expect(scaleMs(25_000, 2.3)).toBe(57_500);
 });

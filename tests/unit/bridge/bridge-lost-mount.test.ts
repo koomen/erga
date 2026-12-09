@@ -141,7 +141,7 @@ const bindings = (home: string) => readFileSync(join(home, "state", "bindings.js
 test("a document's folder is removed while the daemon runs: the mount is lost, the log and the panel say so, and nothing is removed", async () => {
   const e = erga();
   const { origin, home } = e;
-  const daemon = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, log: () => {} });
+  const daemon = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, pollEveryMs: 40, log: () => {} });
   try {
     await daemon.start();
     const agent = await daemon.connectAgent({ origin, document: "/d/doc1", agent: "antigravity" });
@@ -178,8 +178,8 @@ test("the daemon's home is moved away while it runs: it deletes nothing, writes 
   const e = erga();
   const { origin, home } = e;
   const said: string[] = [];
-  const old = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, log: (line) => said.push(line) });
-  const fresh = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, log: () => {} });
+  const old = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, pollEveryMs: 40, log: (line) => said.push(line) });
+  const fresh = new ErgaDaemon({ home, defaultOrigin: origin, driverFactory, pollEveryMs: 40, log: () => {} });
   try {
     await old.start();
     const agent = await old.connectAgent({ origin, document: "/d/doc1", agent: "antigravity" });

@@ -722,6 +722,7 @@ test("YjsDiskSync mirrors remote Yjs files to disk, rebases local disk edits bac
     dir,
     base: join(syncRoot, "synced"),
     token: async () => "test-token",
+    pollEveryMs: 40,
   });
   try {
     await sync.start();
@@ -815,6 +816,7 @@ test("YjsDiskSync coalesces rapid remote edits to a 100 KB file instead of rewri
     dir,
     base: join(syncRoot, "synced"),
     token: async () => "test-token",
+    pollEveryMs: 40,
   });
   try {
     await sync.start();

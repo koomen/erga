@@ -35,6 +35,7 @@
 import { surfaceOf, test as web } from "@e2e-dev/web";
 import { describe, expect as e2eExpect } from "e2e";
 import type { Page } from "playwright-core";
+import { scaleMs } from "./cores";
 import { engine } from "./engine";
 import { hear, heardNote, withHeard } from "./heard";
 import { deployHome, startServer, type Server, type ServerOptions } from "./server";
@@ -51,7 +52,7 @@ export const expect = new Proxy(e2eExpect, {
   get(target, key, receiver) {
     if (key != "poll") return Reflect.get(target, key, receiver);
     return (read: () => unknown, options?: { timeout?: number }) =>
-      noted(target.poll(read, { interval: 20, ...options, ...(options?.timeout ? { timeout: options.timeout * FACTOR } : {}) }));
+      noted(target.poll(read, { interval: 20, ...options, ...(options?.timeout ? { timeout: scaleMs(options.timeout, FACTOR) } : {}) }));
   },
 }) as typeof e2eExpect;
 
@@ -124,6 +125,7 @@ const ONE = {
   ERGA_VERSION_IDLE_MS: String(SHORT.idle),
   ERGA_VERSION_MAX_MS: String(SHORT.max),
   ERGA_SITE_RECHECK_MS: "0",
+  ERGA_VIEW_TELL_MS: "200",
 };
 
 export const servers = {
@@ -192,7 +194,7 @@ const extended = web.extend<{ tab: Tab }>({
       // gives them 30 s, which outlasts a test's limit: a wait that hung was a bare timeout of the test, with no word
       // of what it waited for (reader.e2e.ts, 3 December: a click that opened no tab). Now it fails in words, and
       // names it. A step that needs longer gives its own limit, with the reason.
-      page.context().setDefaultTimeout(5_000 * FACTOR);
+      page.context().setDefaultTimeout(scaleMs(5_000, FACTOR));
       page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
       page.on("console", (m) => {
         if (m.type() == "error") errors.push(`console.error: ${m.text()}`);
@@ -257,13 +259,14 @@ export const journey = (name: string, steps: () => void) =>
  */
 export const test = new Proxy(extended, {
   apply(target, self, args: unknown[]) {
-    const ms = Number(process.env.ERGA_TEST_MS) || undefined;
+    const raw = Number(process.env.ERGA_TEST_MS);
+    const ms = raw > 0 ? Math.round(raw) : undefined;
     if (!ms) return Reflect.apply(target, self, args);
     const [title, a, b] = args;
     if (b === undefined) return Reflect.apply(target, self, [title, { timeout: ms }, a]);
     // A test's own limit is for a quiet machine: the factor for a busy one multiplies it, as it does ERGA_TEST_MS.
     const own = (a as { timeout?: number }).timeout;
-    return Reflect.apply(target, self, [title, { ...(a as object), timeout: own ? own * FACTOR : ms }, b]);
+    return Reflect.apply(target, self, [title, { ...(a as object), timeout: own ? scaleMs(own, FACTOR) : ms }, b]);
   },
 }) as typeof extended;
 
@@ -302,7 +305,8 @@ export function withoutOutage(errors: string[]): string[] {
 
 /** Waits until `f` gives something truthy (a thrown error counts as not yet), and returns it; fails after `ms`, with `detail()` if given. */
 export async function until<T>(f: () => Promise<T> | T, ms = 5_000, what = "the condition", detail?: () => unknown): Promise<T> {
-  const end = Date.now() + ms * FACTOR;
+  const limit = scaleMs(ms, FACTOR);
+  const end = Date.now() + limit;
   let last: unknown;
   for (;;) {
     try {
@@ -314,7 +318,7 @@ export async function until<T>(f: () => Promise<T> | T, ms = 5_000, what = "the 
     }
     if (Date.now() > end)
       throw new Error(
-        `${what} didn't hold within ${ms * FACTOR} ms (last: ${last instanceof Error ? last.message : JSON.stringify(last)})${
+        `${what} didn't hold within ${limit} ms (last: ${last instanceof Error ? last.message : JSON.stringify(last)})${
           detail
             ? `\n${JSON.stringify(
                 await Promise.resolve()

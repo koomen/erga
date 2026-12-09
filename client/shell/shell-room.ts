@@ -28,6 +28,7 @@
 
 import type { Hello } from "../../contracts/http/document";
 import type { Author } from "../../shared/author";
+import { ms } from "../../shared/browser/timescale";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
 import { keepWrite } from "../../shared/browser/offline";
@@ -379,7 +380,7 @@ export class ShellRoom {
         return;
       case "retry":
         if (!this.greeted && this.cached) this.greet(this.cached);
-        this.timer = setTimeout(() => this.go({ type: "timer" }), waitFor(f.tries));
+        this.timer = setTimeout(() => this.go({ type: "timer" }), ms(waitFor(f.tries)));
         return;
       case "shut": {
         const ws = this.ws;

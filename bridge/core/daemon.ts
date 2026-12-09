@@ -256,6 +256,7 @@ export interface DaemonOptions {
   attachLivenessMs?: number;
   watch?: typeof watch;
   problemHoldMs?: number;
+  pollEveryMs?: number;
   log?: (line: string) => void;
   onRestart?: (nextVersion: string) => void;
 }
@@ -479,6 +480,7 @@ export class ErgaDaemon {
           log: this.log,
           watch: this.opts.watch,
           problemHoldMs: this.opts.problemHoldMs,
+          pollEveryMs: this.opts.pollEveryMs,
           onProblem: (problem) => void this.syncProblem(origin, meta.id, problem),
           onCodeProblem: (notice) => void this.deliverProblemNotice(origin, meta.id, notice),
         });

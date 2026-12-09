@@ -77,6 +77,7 @@ const waitFor = (tries: number) => Math.min(2500, 100 * 2 ** tries);
 const statusOf = (p: SocketPhase): RoomStatus => (p.at == "open" ? "up" : p.at == "ended" && p.why == "gone" ? "gone" : "down");
 import type { Peer } from "../../contracts/page/editor";
 import { agentLabel } from "../../shared/attribution";
+import { ms } from "../../shared/browser/timescale";
 
 /** Someone in the room, from awareness. */
 export interface Presence {
@@ -491,7 +492,7 @@ export class Collab {
         return;
       case "retry":
         void this.replicaGo({ type: "failed" });
-        this.timer = window.setTimeout(() => this.go({ type: "timer" }), waitFor(f.tries));
+        this.timer = window.setTimeout(() => this.go({ type: "timer" }), ms(waitFor(f.tries)));
         return;
       case "shut": {
         const ws = this.ws;

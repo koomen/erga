@@ -95,6 +95,9 @@ export function suiteLimit(cores: number, factor: number, explicit = 0): number 
   return cores >= 16 ? Math.round(60 * Math.max(1, factor)) : 0;
 }
 
+/** Scales a millisecond timeout by `factor`, always returning a positive safe integer (e.g. `25_000 * 1.1` is a float). */
+export const scaleMs = (ms: number, factor: number): number => Math.max(1, Math.round(ms * Math.max(1, factor)));
+
 /** The cores in use right now, by all processes: the sum of `ps`'s CPU shares. 0 when `ps` gives none. */
 export function busyCores(): number {
   const out = spawnSync("ps", ["-A", "-o", "%cpu="], { encoding: "utf8", timeout: 10_000 }).stdout ?? "";

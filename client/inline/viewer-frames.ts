@@ -8,6 +8,7 @@
 // `ergaFrames.frame` each time, and keeps no copy of the element.
 
 import { initial, RETRY_MS, step, WAIT_MS, type SwapEvent } from "../common/frame-swap";
+import { ms } from "../../shared/browser/timescale";
 import {
   badRel,
   DOC_FILES_CACHE,
@@ -568,7 +569,7 @@ export default function viewerFrames(pages: string): void {
       } else if (effect == "backoff") {
         clearRetry();
         const n = swap.n;
-        const delay = RETRY_MS[Math.min(swap.tries, RETRY_MS.length - 1)];
+        const delay = ms(RETRY_MS[Math.min(swap.tries, RETRY_MS.length - 1)]);
         retryTimer = setTimeout(() => {
           retryTimer = undefined;
           act({ type: "retry", n });

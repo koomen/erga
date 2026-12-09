@@ -143,6 +143,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       changedAfterQuiet: () => void this.readInfo().then((info) => info && deps.viewChanged?.(info.id)),
       info: () => this.readInfo(),
       // (`by`: who changed it last, for the pill that tells a reader who writes: client/viewer/live.ts.)
+      tellEveryMs: deps.timing.viewTellMs,
       tell: (ver, paths, digests) =>
         this.opened &&
         this.participants.tellAll({ type: "view", ver, paths, ...(digests ? { digests } : {}), by: this.lastAuthor ?? undefined }),

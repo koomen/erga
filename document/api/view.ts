@@ -79,6 +79,8 @@ export interface ViewOptions {
   info: () => Promise<{ index: string; disk?: unknown } | null>;
   /** Tells the open viewers' pages the version they should show, the files that changed since the last time, and their new digests (null when deleted). */
   tell: (ver: string, paths?: string[], digests?: Record<string, string | null>) => void;
+  /** Min interval between viewer broadcasts (defaults to TELL_EVERY_MS = 2000; tests may shorten). */
+  tellEveryMs?: number;
   log: (line: string) => void;
 }
 
@@ -97,7 +99,29 @@ export class DocumentView {
   /** The last version broadcast to open viewers. */
   private lastToldVer: string | null = null;
 
-  constructor(private o: ViewOptions) {}
+  /** The open viewers' pages hear the version now, at most every tellEveryMs however fast the files change; the last always lands. */
+  private news: () => void;
+
+  constructor(private o: ViewOptions) {
+    this.news = throttle(async () => {
+      const before = this.changeSeq;
+      const state = await this.currentState();
+      if (!state) return;
+      const ver = state.ver;
+      // (A change to very many files, a folder uploaded again, say: no list, and each page loads again.)
+      // Only clear `touched` when no new edit landed during `await this.currentState()`; otherwise keep it for the trailing tick.
+      const paths = this.touched ? [...this.touched] : undefined;
+      if (this.changeSeq == before) this.touched = new Set();
+      if (ver == this.lastToldVer && paths && paths.length == 0) return;
+      this.lastToldVer = ver;
+      const digests = paths
+        ? Object.fromEntries(paths.map((p) => [p, Object.hasOwn(state.digests, p) ? state.digests[p] : null]))
+        : state.paths.length <= DIGESTS_MAX
+          ? state.digests
+          : undefined;
+      this.o.tell(ver, paths, digests);
+    }, o.tellEveryMs ?? TELL_EVERY_MS);
+  }
 
   /** Storage was emptied or replaced: what was read of it is forgotten. */
   forget(): void {
@@ -212,26 +236,6 @@ export class DocumentView {
       () => {}
     );
   }
-
-  /** The open viewers' pages hear the version now, at most every TELL_EVERY_MS however fast the files change; the last always lands. */
-  private news = throttle(async () => {
-    const before = this.changeSeq;
-    const state = await this.currentState();
-    if (!state) return;
-    const ver = state.ver;
-    // (A change to very many files, a folder uploaded again, say: no list, and each page loads again.)
-    // Only clear `touched` when no new edit landed during `await this.currentState()`; otherwise keep it for the trailing tick.
-    const paths = this.touched ? [...this.touched] : undefined;
-    if (this.changeSeq == before) this.touched = new Set();
-    if (ver == this.lastToldVer && paths && paths.length == 0) return;
-    this.lastToldVer = ver;
-    const digests = paths
-      ? Object.fromEntries(paths.map((p) => [p, Object.hasOwn(state.digests, p) ? state.digests[p] : null]))
-      : state.paths.length <= DIGESTS_MAX
-        ? state.digests
-        : undefined;
-    this.o.tell(ver, paths, digests);
-  }, TELL_EVERY_MS);
 
   /** The answer for someone who may view (`role`, or anyone): which file the address `page` is, in what viewers see now, and that version. */
   answer(

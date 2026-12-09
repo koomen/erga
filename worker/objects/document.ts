@@ -133,6 +133,7 @@ export class DocumentObject extends DurableObject<Env> {
         writeDelay: Number(env.ERGA_WRITE_DELAY_MS) || undefined,
         closeIdleMs: Number(env.ERGA_ROOM_IDLE_MS) || 60_000,
         holdMs: Number(env.ERGA_PROBLEM_HOLD_MS) || undefined,
+        viewTellMs: Number(env.ERGA_VIEW_TELL_MS) || undefined,
       },
       background: (work) => this.ctx.waitUntil(work),
       // Its files that aren't text, in R2.

@@ -95,6 +95,8 @@ export interface YjsSyncOptions {
   watch?: typeof watch;
   /** Optional override for the save/runtime problem flicker-hold duration (ms; defaults to 3000). */
   problemHoldMs?: number;
+  /** Optional override for the fallback disk-poll interval (ms; defaults to POLL_EVERY_MS = 1000). */
+  pollEveryMs?: number;
   /** Called once a syntax or runtime problem persists past the flicker hold. */
   onCodeProblem?: (notice: string, entry: BridgeProblemEntry) => void;
 }
@@ -649,7 +651,7 @@ export class YjsDiskSync {
     }
     this.poller = setInterval(() => {
       void this.pollDisk();
-    }, POLL_EVERY_MS);
+    }, this.opts.pollEveryMs ?? POLL_EVERY_MS);
   }
 
   private scheduleDiskPass(): void {

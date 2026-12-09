@@ -78,7 +78,14 @@ export async function runLocalBridgeChecks(tab: Tab, off: Server): Promise<void>
   expect(error, "agent token for local bridge").toBe("");
   const syncRoot = mkdtempSync(join(tmpdir(), "erga-bridge-e2e-"));
   const syncDir = join(syncRoot, "doc");
-  const sync = new YjsDiskSync({ origin: off.root, docId, dir: syncDir, base: join(syncRoot, "synced"), token: async () => token });
+  const sync = new YjsDiskSync({
+    origin: off.root,
+    docId,
+    dir: syncDir,
+    base: join(syncRoot, "synced"),
+    token: async () => token,
+    pollEveryMs: 40,
+  });
   const received: ToBridge[] = [];
   /** The fake agent asks before it edits; while `plain`, it only works, and the test ends its turn. */
   let plain = false;

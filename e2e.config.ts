@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import type { E2EConfig } from "e2e";
-import { busyCores, testJobs, timeFactor } from "./tests/e2e/helpers/cores";
+import { busyCores, scaleMs, testJobs, timeFactor } from "./tests/e2e/helpers/cores";
 import { cleanEnv, hermetic, ROOT } from "./tests/e2e/helpers/env";
 import { engine } from "./tests/e2e/helpers/engine";
 import { buildWorker } from "./tests/e2e/helpers/worker-build";
@@ -28,7 +28,7 @@ process.env.E2E_TELEMETRY_DISABLED = "1";
 process.env.ERGA_TIME_FACTOR ||= String(timeFactor(loadavg()[0], availableParallelism(), busyCores()));
 const FACTOR = Number(process.env.ERGA_TIME_FACTOR);
 /** Each test's time limit (tests/e2e/helpers/fixtures.ts gives it to every test that doesn't name its own). Leaves headroom above DISK_MS (15 s * FACTOR). */
-process.env.ERGA_TEST_MS ||= String(25_000 * FACTOR);
+process.env.ERGA_TEST_MS ||= String(scaleMs(25_000, FACTOR));
 if (hermetic()) {
   if (!process.env.ERGA_BUILT) {
     const r = spawnSync("bun", ["client/build.ts"], {
@@ -61,8 +61,8 @@ export default {
   // Not a test's limit (ERGA_TEST_MS is): e2e gives this to each test.beforeAll too, which starts the worker's dev
   // servers. Four cold starts at once in a 4-core VM take longer than a test may.
   timeout: 90_000,
-  assertionTimeout: 5_000 * FACTOR,
-  actionTimeout: 5_000 * FACTOR,
+  assertionTimeout: scaleMs(5_000, FACTOR),
+  actionTimeout: scaleMs(5_000, FACTOR),
   // A worker killed for a test that blocked it is replaced after this; teardown gets as long.
   cleanupTimeout: 10_000,
   launchTimeout: 60_000,

@@ -360,8 +360,10 @@ const route = (url: URL, outside: Outside): Route =>
       return yield* call(() => (pagesSite ? serveParentFetchWorker(request) : serveWorker(request)));
     }
     // A pages origin's page that deletes its offline copies: sign-out frames it (client/inline/sign-out.ts).
+    const pagesAppOrigin = () =>
+      p.deploy.app ? `${isLocal(url) ? url.protocol : "https:"}//${p.deploy.app}${isLocal(url) && url.port ? `:${url.port}` : ""}` : null;
     if (path == CLEAR_PATH && request.method == "GET" && pagesSite) {
-      const app = p.deploy.app ? `https://${p.deploy.app}` : null;
+      const app = pagesAppOrigin();
       const localPort = !app && isLocal(url) && url.port ? `:${url.port}` : null;
       return serveClear(app, localPort);
     }
@@ -376,7 +378,7 @@ const route = (url: URL, outside: Outside): Route =>
         request.method == "GET" &&
         (path == "/erga-loader" || request.headers.get("sec-fetch-mode") == "navigate" || /^(iframe|frame|document)$/.test(dest));
       if (nav) {
-        const app = p.deploy.app ? `https://${p.deploy.app}` : null;
+        const app = pagesAppOrigin();
         const localPort = !app && isLocal(url) && url.port ? `:${url.port}` : null;
         return yield* call(() => serveParentFetchLoader(app, localPort, request));
       }
