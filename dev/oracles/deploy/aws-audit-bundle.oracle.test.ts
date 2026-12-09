@@ -20,7 +20,7 @@ import {
   writeAuditBundle,
 } from "../../../deploy/hosts/aws/audit.ts";
 import type { Aws } from "../../../deploy/hosts/aws/cli.ts";
-import type { Fact } from "../../../deploy/hosts/aws/posture.ts";
+import type { Fact } from "../../../deploy/audit.ts";
 import { PRIVATE_AGENT_CONF } from "../../../deploy/hosts/aws/machine.ts";
 import { FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";

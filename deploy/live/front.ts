@@ -1,8 +1,9 @@
-// The front door of an AWS instance as a stranger meets it, with no sign-in: the requests `bun erga audit` makes
-// (deploy/hosts/aws/posture.ts judges the answers), and what each must get. They check the gate from outside, by its
-// addresses, as the live round does.
+// The front door of an instance as a stranger meets it, with no sign-in: the requests `bun erga audit` makes
+// (deploy/hosts/aws/posture.ts and deploy/hosts/cloudflare/posture.ts judge the answers), and what each must get. They
+// check the gate from outside, by its addresses, as the live round does.
 
 import { ALB_COOKIE_PREFIX, SIGNED_OUT_AT } from "../../gate/alb.ts";
+import { type Fact, fact } from "../audit.ts";
 import type { AwsEntry } from "../cli/config.ts";
 
 /** One answer at the front door (deploy/hosts/aws/audit.ts, realOutside's `request`). */
@@ -17,7 +18,10 @@ export interface FrontProbe {
   url: string;
   method: "GET" | "POST";
   headers?: Record<string, string>;
-  /** "401", "404", "400", "200", or "redirect <prefix>": a 30x whose Location starts with the prefix. */
+  /**
+   * "401", "404", "400", "200" (exactly that status), "redirect <prefix>" (a 30x whose Location starts with the
+   * prefix), or "refused" (any 3xx or 4xx: not served to a stranger).
+   */
   expect: string;
 }
 
@@ -64,3 +68,48 @@ export function frontProbes(entry: AwsEntry, alb: boolean, signInAt: string | nu
     },
   ];
 }
+
+/**
+ * The requests a stranger makes at a Cloudflare instance's front door. `members`: only the organization's people come
+ * in (SSO); `agents`: EXTERNAL_AGENTS as the server reads it (unset is "oauth").
+ */
+export function cloudflareProbes(host: string, members: boolean, agents: string): FrontProbe[] {
+  const app = `https://${host}`;
+  const probes: FrontProbe[] = [
+    { id: "front.http", url: `http://${host}/audit`, method: "GET", expect: "refused" },
+    { id: "front.page", url: `${app}/`, method: "GET", expect: members ? "refused" : "200" },
+  ];
+  if (agents == "off")
+    return [
+      ...probes,
+      { id: "front.mcp", url: `${app}/mcp`, method: "POST", headers: { origin: app }, expect: "404" },
+      { id: "front.oauth-metadata", url: `${app}/.well-known/oauth-authorization-server`, method: "GET", expect: "404" },
+      { id: "front.tokens-new", url: `${app}/tokens/new`, method: "POST", headers: { origin: app }, expect: "404" },
+    ];
+  return [
+    ...probes,
+    { id: "front.mcp", url: `${app}/mcp`, method: "POST", headers: { origin: app }, expect: "401" },
+    { id: "front.mcp-get", url: `${app}/mcp`, method: "GET", expect: "401" },
+    { id: "front.agent-bridge", url: `${app}/api/agent/bridge`, method: "GET", expect: "401" },
+    { id: "front.tokens-new", url: `${app}/tokens/new`, method: "POST", headers: { origin: app }, expect: "refused" },
+    { id: "front.oauth-token", url: `${app}/oauth/token`, method: "POST", headers: { origin: app }, expect: "refused" },
+  ];
+}
+
+const answerText = (a: FrontAnswer | null | undefined) =>
+  a == null ? null : a.status >= 300 && a.status < 400 ? `redirect ${a.location ?? ""}` : String(a.status);
+
+/** Each probe's answer as a fact: what it must get beside what it got. */
+export const frontFacts = (probes: FrontProbe[], answers: Record<string, FrontAnswer | null>): Fact[] =>
+  probes.map((p) => {
+    const a = answers[p.id];
+    const got = answerText(a);
+    const ok =
+      got != null &&
+      (p.expect == "refused"
+        ? a!.status >= 300 && a!.status < 500
+        : p.expect.startsWith("redirect ")
+          ? got.startsWith(p.expect)
+          : got == p.expect);
+    return fact(p.id, "front", p.expect, got, ok);
+  });

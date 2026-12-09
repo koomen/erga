@@ -68,10 +68,11 @@
 //                                       a new instance, on Cloudflare or AWS, from the user's answers: the checks and
 //                                       the plan (--dry-run), then the build; the user finishes on the new server's
 //                                       setup page, which the command opens (bun erga setup --help)
-//   bun erga audit <host> [--out <dir>] checks that an AWS instance runs exactly what the code and its entry say: its
-//                                       code against GitHub's build of its commit, its edge and network against the
-//                                       setup bundle (.erga/aws/<stack>-audit/), its settings, and a stranger's requests
-//                                       at its front door; writes the evidence with SHA256SUMS (deploy/hosts/aws/README.md)
+//   bun erga audit <host> [--out <dir>] checks that an instance runs exactly what the code and its entry say: its
+//                                       code against GitHub's build of its commit, its settings, a stranger's requests
+//                                       at its front door, and on AWS its edge and network against the setup bundle
+//                                       (.erga/aws/<stack>-audit/); writes the evidence with SHA256SUMS
+//                                       (deploy/hosts/aws/README.md, deploy/hosts/cloudflare/README.md)
 //   bun erga verify [<setting>...|all] [--keep] [--browsers a,b] [--yes]
 //                                       the verify suite, which is no part of bun run test: with no setting, it checks
 //                                       the suite's prerequisites and each setting's state, and deploys nothing; with
@@ -611,33 +612,47 @@ export async function main(argv: string[]) {
       return setupMain(rest);
     }
     case "audit": {
-      if (!plain[0]) return fail("Name the AWS instance: bun erga audit <host>.");
+      if (!plain[0]) return fail("Name the instance: bun erga audit <host>.");
       const { entryOf, ergaDir, readConfig } = await import("./config");
       const entry = entryOf(readConfig(ergaDir()), plain[0]);
       if (!entry) return fail(`${plain[0]} is not in .erga/config.json.`);
-      if (!("aws" in entry))
-        return fail(
-          `${plain[0]} runs on Cloudflare: bun erga audit checks AWS instances only (deploy/hosts/aws/README.md, Auditing a deployment).`
+      const at = new Date();
+      const stamp = at.toISOString().replace(/[-:]|\.\d+/g, "");
+      const report = (facts: { id: string; ok: boolean; expected: string; observed: string }[], out: string, hash: string) => {
+        for (const f of facts)
+          say(
+            f.ok
+              ? `      ok    ${f.id.padEnd(38)} ${f.observed.slice(0, 72)}`
+              : `      FAIL  ${f.id}: expected ${f.expected}, observed ${f.observed}`
+          );
+        say(`      Evidence: ${out} (SHA256SUMS sha256:${hash})`);
+        const failed = facts.filter((f) => !f.ok);
+        if (failed.length) fail(`${failed.length} of ${facts.length} facts differ from what the code and the entry say.`);
+      };
+      if (!("aws" in entry)) {
+        const { specOf } = await import("./instance");
+        const { netOf } = await import("./deploy");
+        const { auditCloudflare, realCloudflareOutside, writeCloudflareEvidence } = await import("../hosts/cloudflare/audit");
+        const spec = specOf(entry, []);
+        if (spec.target.kind != "cloudflare") return fail(`${plain[0]} is not a Cloudflare instance.`);
+        const { net, token } = await netOf({});
+        const run = await auditCloudflare({ settings: spec.settings, target: spec.target }, net, token, realCloudflareOutside(entry)).catch(
+          (e: Error) => fail(e.message)
         );
+        const out = opt("--out") ?? join(ergaDir(), "audits", `${entry.worker}-evidence-${stamp}`);
+        report(run.facts, out, writeCloudflareEvidence(out, entry, run, at));
+        say(`PASS  ${run.facts.length} facts: ${entry.host} runs ${run.observed.version?.id}, exactly as the code and the entry say.`);
+        return;
+      }
       const { awsCli } = await import("../hosts/aws/cli");
       const { CERT_REGION, templatesDir } = await import("../hosts/aws/stack");
       const { auditDir, auditInstance, writeEvidence } = await import("../hosts/aws/audit");
       const dir = ergaDir();
       const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
       const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
-      const at = new Date();
       const run = await auditInstance(entry, dir, mainAws, edgeAws).catch((e: Error) => fail(e.message));
-      const out = opt("--out") ?? join(templatesDir(dir), `${entry.aws.stack}-evidence-${at.toISOString().replace(/[-:]|\.\d+/g, "")}`);
-      const hash = writeEvidence(out, entry, run, auditDir(dir, entry.aws.stack), at);
-      for (const f of run.facts)
-        say(
-          f.ok
-            ? `      ok    ${f.id.padEnd(38)} ${f.observed.slice(0, 72)}`
-            : `      FAIL  ${f.id}: expected ${f.expected}, observed ${f.observed}`
-        );
-      say(`      Evidence: ${out} (SHA256SUMS sha256:${hash})`);
-      const failed = run.facts.filter((f) => !f.ok);
-      if (failed.length) return fail(`${failed.length} of ${run.facts.length} facts differ from what the code and the entry say.`);
+      const out = opt("--out") ?? join(templatesDir(dir), `${entry.aws.stack}-evidence-${stamp}`);
+      report(run.facts, out, writeEvidence(out, entry, run, auditDir(dir, entry.aws.stack), at));
       say(`PASS  ${run.facts.length} facts: ${entry.aws.app} runs ${run.observed.live}, exactly as the code and the entry say.`);
       return;
     }

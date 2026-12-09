@@ -168,8 +168,8 @@ What it proves, at the moment it runs:
 
 What it does not prove: that GitHub's build is the source (rebuild the commit with `bun deploy/pipeline/build.ts` and
 compare `release-github.sha256`); what a signed-in person gets on an agent path (the gate refuses it in code, which
-the release hashes prove, and `bun erga live` checks it as test people); anything after it ran. On Cloudflare it
-refuses and says so: a Cloudflare instance is not audited yet.
+the release hashes prove, and `bun erga live` checks it as test people); anything after it ran. A Cloudflare instance
+has its own audit (deploy/hosts/cloudflare/README.md).
 
 ## Nothing from outside AWS
 

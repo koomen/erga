@@ -20,7 +20,7 @@ import type { Aws } from "../../../deploy/hosts/aws/cli.ts";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws.ts";
 import { celldProject } from "../../../deploy/hosts/aws/deployer/celld.ts";
 import { privateAgentNginxConf } from "../../../deploy/hosts/aws/machine.ts";
-import { UNREAD } from "../../../deploy/hosts/aws/posture.ts";
+import { UNREAD } from "../../../deploy/audit.ts";
 import type { FrontAnswer, FrontProbe } from "../../../deploy/live/front.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { type AuditFront, getShape, makeLiveInfraFromShape, OIDC } from "./aws-audit-world.ts";

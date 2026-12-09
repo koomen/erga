@@ -15,17 +15,15 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
-import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { type Fact, factsText, fileList, githubBuild, shown, UNREAD, writeEvidenceFiles } from "../../audit";
 import type { AwsEntry } from "../../cli/config";
-import { fetchRelease } from "../../deployer/registry";
 import type { Release } from "../../deployer/release-format";
 import { type FrontAnswer, type FrontProbe, frontProbes } from "../../live/front";
-import { git } from "../../root";
 import type { Aws } from "./cli";
 import { gateParam, liveParam } from "./deployer/aws";
 import { KEPT_RELEASE, onMachine, PRIVATE_AGENT_CONF, privateAgentNginxConf, readPrivateAgentNginxScript } from "./machine";
-import { type Fact, fileList, judge, type MachineRelease, type Observed, onAlb, releaseFiles, shown, UNREAD } from "./posture";
+import { judge, type MachineRelease, type Observed, onAlb, releaseFiles } from "./posture";
 import { templatesDir } from "./stack";
 import { type AwsShape, CELLD_PORT, paramFolder, stackTemplate } from "./template";
 
@@ -664,11 +662,7 @@ export interface AuditOutside {
 /** The real outside: this clone's git for the full commit, ghcr.io, public resolvers, fetch. */
 export function realOutside(entry: AwsEntry): AuditOutside {
   return {
-    github: async (version) => {
-      const full = git("rev-parse", "--verify", "--quiet", `${version}^{commit}`);
-      if (!full.ok || !full.out.startsWith(version)) return null;
-      return Effect.runPromise(fetchRelease(fetch, { repo: entry.repo, branch: entry.branch }, full.out));
-    },
+    github: (version) => githubBuild(entry.repo, entry.branch, version),
     resolve: async (host) => {
       const r = new Resolver();
       r.setServers(["1.1.1.1", "8.8.8.8"]);
@@ -829,8 +823,7 @@ export function writeEvidence(out: string, entry: AwsEntry, run: AuditRun, bundl
     }
   })() as Record<string, string> | null;
   files["facts.json"] = `${JSON.stringify(run.facts, null, 2)}\n`;
-  files["facts.txt"] =
-    `${run.facts.map((f) => `${f.ok ? "PASS" : "FAIL"}  ${f.id}\n      expected ${f.expected}\n      observed ${f.observed}`).join("\n")}\n`;
+  files["facts.txt"] = factsText(run.facts);
   files["release-machine.sha256"] = run.observed.machine ? `${fileList(run.observed.machine.files)}\n` : `${UNREAD}\n`;
   files["release-github.sha256"] = run.observed.github ? `${fileList(releaseFiles(run.observed.github))}\n` : `${UNREAD}\n`;
   files["settings.json"] = `${JSON.stringify(
@@ -857,14 +850,5 @@ export function writeEvidence(out: string, entry: AwsEntry, run: AuditRun, bundl
     null,
     2
   )}\n`;
-  mkdirSync(join(out, "live"), { recursive: true });
-  mkdirSync(join(out, "setup"), { recursive: true });
-  const sums: Record<string, string> = {};
-  for (const [name, text] of Object.entries(files)) {
-    writeFileSync(join(out, name), text);
-    sums[name] = sha256Hex(text);
-  }
-  const all = formatChecksums(sums);
-  writeFileSync(join(out, "SHA256SUMS"), all);
-  return sha256Hex(all);
+  return writeEvidenceFiles(out, files);
 }

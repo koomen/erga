@@ -14,7 +14,8 @@ import {
   writeAuditBundle,
   writeEvidence,
 } from "../../../deploy/hosts/aws/audit.ts";
-import { judge, type Observed, UNREAD } from "../../../deploy/hosts/aws/posture.ts";
+import { UNREAD } from "../../../deploy/audit.ts";
+import { judge, type Observed } from "../../../deploy/hosts/aws/posture.ts";
 import { albIdpSecretName, type AwsShape } from "../../../deploy/hosts/aws/template.ts";
 import { buildPagesFunctions } from "../../../gate/build.ts";
 
