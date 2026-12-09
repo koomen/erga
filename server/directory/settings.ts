@@ -208,7 +208,7 @@ export const SETTINGS = {
   sign_in_recheck_hours: setting<number | null>({
     label: "Re-check sign-in with the provider",
     description:
-      "A sign-in older than this stops counting: the person's next page goes through the provider and straight back, if the provider still lets them in. Their agents' tokens and open documents count only while their last sign-in is younger than this. Behind Cloudflare Access and AWS's load balancer the session is theirs: its length is the re-check, setup sets it, and it is locked here.",
+      "A sign-in older than this stops counting: the person's next page goes through the provider and straight back, if the provider still lets them in. While they are away, Erga asks the provider by itself (Google, GitHub, and an organization's provider that gives a refresh token): their agents and open documents go on while it says yes, and stop once its last yes is older than this. Where it cannot ask, they wait for the person's next page. Behind Cloudflare Access and AWS's load balancer the session is theirs: its length is the re-check, setup sets it, and it is locked here.",
     values: `Hours, from 1 to ${SIGN_IN_DAYS_MAX * 24}, or null: never.`,
     default: null,
     // null, or "never" (as an agent or a deploy might say it), is never.
