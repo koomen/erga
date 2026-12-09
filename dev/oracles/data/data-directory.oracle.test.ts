@@ -10,6 +10,7 @@ import { NotAllowed } from "../../../server/directory/users.ts";
 import type { Param, Sql, Statement } from "../../../server/directory/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { checkDirectoryAndAccessBoundaries } from "./directory-access-checks.ts";
 import "./directory-view-rules.ts";
 
 import { DirHistorySchema, DirHistory, whyOf, normalizeRuleVal, modelDirectory, dirReaches } from "./directory-history.ts";
@@ -546,6 +547,10 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if (!waitGh.person || waitGh.person.subject !== "gh-newdev") throw new Error("addUser github waiting person failed");
           const joined = await colDir.joining({ provider: "github", subject: "gh-newdev", handle: "newdev", name: "New", emails: [] });
           if (!joined.may || joined.person?.id !== waitGh.person.id) throw new Error("joining() did not match waiting person");
+          if (plan.ops.length === 14 && plan.ops[0]?.t === "add" && plan.ops[12]?.t === "setAnyoneSignIn" && plan.ops[13]?.t === "rule") {
+            const dirErr = await checkDirectoryAndAccessBoundaries();
+            if (dirErr) throw new Error(`directory-access boundaries: ${dirErr}`);
+          }
         }
       },
     },

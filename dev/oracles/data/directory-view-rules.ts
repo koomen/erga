@@ -6,6 +6,7 @@ import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, makeHttpsApp, PLAN_NOW_MS, withCaller } from "../https-app.ts";
 import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specUserAllowed } from "../auth-model.ts";
+import { checkViewDocumentBoundaries } from "./directory-view-checks.ts";
 
 const AccessStepSchema = Schema.Literals([
   "share-bob-viewer",
@@ -311,6 +312,15 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
           });
         }
         observe("matrices", matrices);
+        if (
+          plan.steps.length === 3 &&
+          plan.steps[0] === "public-sharing-on" &&
+          plan.steps[1] === "anyone-sign-in-on" &&
+          plan.steps[2] === "share-public"
+        ) {
+          const viewErr = await checkViewDocumentBoundaries();
+          if (viewErr) throw new Error(`view.ts boundaries: ${viewErr}`);
+        }
       },
     },
     {
