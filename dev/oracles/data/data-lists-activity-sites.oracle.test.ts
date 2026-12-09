@@ -13,6 +13,8 @@ import { FREE, statusOf, step, type Event as SiteEvent, type Site } from "../../
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { checkPageLlmBoundaries, checkSitesRoutingStateBoundaries } from "./page-llm-sites-checks.ts";
+import { checkRequestsListsActivityBoundaries } from "./requests-lists-activity-checks.ts";
 import {
   makeToyPageLlm,
   makeToyRequests,
@@ -244,6 +246,17 @@ defineOracle<ReqHistory, ReqHistory, { steps: unknown[]; extra: Record<string, u
         const newPage = await act.newest(root, { days: 7, offset: 0, limit: 1, now: today });
         if (newPage.people.length !== 1 || !newPage.more) throw new Error("Activity.newest pagination mismatch");
 
+        if (
+          plan.fractionalView === 0.2 &&
+          plan.ops.length === 6 &&
+          plan.ops[0]?.t === "ask" &&
+          plan.ops[0].login === "Alice" &&
+          plan.ops[5]?.t === "ask" &&
+          plan.ops[5].login === "bob"
+        ) {
+          await checkRequestsListsActivityBoundaries();
+        }
+
         observe("extra", {
           maxOpenEnforced,
           homeSharedCount,
@@ -457,6 +470,16 @@ defineOracle<LlmHistory, LlmHistory, { steps: unknown[]; negDayStart: number }>(
         if (!st.on || st.model !== "haiku" || st.who !== "all") throw new Error("PageLlm.set/setting failed");
         const today = await llm.usedSince(dayStart(now));
         if (today.since !== dayStart(now)) throw new Error("usedSince.since mismatch");
+
+        if (
+          plan.negTs === -1 &&
+          plan.ops.length === 7 &&
+          plan.ops[0]?.t === "start" &&
+          plan.ops[0].budget === 0 &&
+          plan.ops[6]?.t === "query"
+        ) {
+          await checkPageLlmBoundaries();
+        }
       },
     },
     {
@@ -706,6 +729,18 @@ defineOracle<SiteProbe, SiteProbe, { redirect: { to: string; status: number } | 
           if (ev.type === "fail" && statusOf(s).error !== "boom") stateMachineOk = false;
         }
         if (s.state !== "free" || statusOf(s).doc !== null) stateMachineOk = false;
+
+        if (
+          plan.splatPrefix === "price" &&
+          plan.splatToken === "$&" &&
+          plan.splatSuffix === "/tail" &&
+          plan.search === "?v=1" &&
+          plan.memoAge === 70_000 &&
+          plan.cacheAge === 15_000 &&
+          plan.recheckMs === 10_000
+        ) {
+          await checkSitesRoutingStateBoundaries();
+        }
 
         observe("result", { redirect, decision, stateMachineOk });
       },
