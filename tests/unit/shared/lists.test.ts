@@ -258,7 +258,7 @@ const CASES: [string, string, string[], string][] = [
     "Delete a selection over a whole list",
     "<p>A</p>\n<ul>\n  <li>[One</li>\n  <li>Two]</li>\n</ul>\n<p>B</p>",
     ["Backspace"],
-    "<p>A</p>\n<ul>\n  <li>|</li>\n</ul>\n<p>B</p>",
+    "<p>A</p>\n<ul>\n  <li>|<br></li>\n</ul>\n<p>B</p>",
   ],
   [
     "Delete a selection from a paragraph into a list",
@@ -549,7 +549,7 @@ describe("lists", () => {
       "<p>|<br></p>",
       [["- One", "Enter", "Enter", "Gap", "Enter", "- Two"], lists("Gap").replace("Two", "Two|")],
       lists("[Gap]"),
-      [["Backspace"], lists("|")],
+      [["Backspace"], lists("|<br>")],
       [["Backspace"], "<ul>\n  <li>One|</li>\n  <li>Two</li>\n</ul>"]
     );
   });

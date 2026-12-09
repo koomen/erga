@@ -188,10 +188,11 @@ export function untodo(src: string, u: M.Unit, pos: number): ListEdit | null {
   if (!box || pos > box.to) return null;
   const open = src.slice(u.openFrom, u.openTo);
   const li = open.replace(TODO_ITEM, "");
+  const br = emptyIn(src, u, box.to, u.contentTo) ? "<br>" : "";
   return {
     changes: [
       { from: u.openFrom, to: u.openTo, insert: li },
-      { from: box.from, to: box.to },
+      { from: box.from, to: box.to, insert: br },
     ],
     selection: { anchor: box.from - (open.length - li.length) },
     userEvent: "delete.backward",

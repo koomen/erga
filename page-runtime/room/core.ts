@@ -355,7 +355,7 @@ function atomsOf(ed: EditorCore, u: M.Unit, el: Element): Element[] {
 
 /** A unit's <br> elements, in order, if they are the ones its source has (else null). */
 export function brs(ed: EditorCore, u: M.Unit, el: Element): Element[] | null {
-  const dom = [...el.querySelectorAll("br")];
+  const dom = [...el.querySelectorAll("br")].filter((b) => unitOf(ed, b) == u);
   return dom.length == (ed.state.doc.sliceString(u.contentFrom, u.contentTo).match(/<br\b/gi) ?? []).length ? dom : null;
 }
 
@@ -365,6 +365,9 @@ export function posFromDOM(ed: EditorCore, node: Node, offset: number): number |
   if (!u) return null;
   const el = elOf(ed, u)!;
   if (el.classList.contains("erga-locked")) return null;
+  // An empty block held open by a sole placeholder <br> has one caret position: right before that <br>.
+  const ph = placeholderBr(src(ed), u);
+  if (ph) return ph.from;
   const nodes = runNodes(ed, u);
   if (node.nodeType == 3) {
     const i = nodes.indexOf(node as Text);
@@ -414,10 +417,6 @@ export function posFromDOM(ed: EditorCore, node: Node, offset: number): number |
   });
   if (before >= 0) return u.runs[before].to;
   if (u.runs.length) return u.runs[0].from;
-  // An empty block whose placeholder <br> is in an inline element (`<pre><code><br></code></pre>`): there, in it.
-  const s = src(ed);
-  const br = placeholderBr(s, u);
-  if (br && /</.test(s.slice(u.contentFrom, br.from))) return br.from;
   // A block of a picture or a widget alone: before it, the block's start (where a triple-click on the block above
   // ends its selection: the picture is no part of it); else its end.
   const atom = atomsOf(ed, u, el)[0];
@@ -448,6 +447,11 @@ export function domAtPos(ed: EditorCore, pos: number, side = 1): { node: Node; o
   if (!u) return null;
   const el = elOf(ed, u);
   if (!el?.isConnected) return null;
+  // An empty block held open by a placeholder <br>: right before that <br>, even inside <code> or <span>.
+  if (placeholderBr(src(ed), u)) {
+    const brEl = brs(ed, u, el)?.[0];
+    if (brEl?.parentNode) return { node: brEl.parentNode, offset: [...brEl.parentNode.childNodes].indexOf(brEl) };
+  }
   const live = runNodes(ed, u);
   // In a block of a picture or a widget alone, past its start: after it (posFromDOM tells its two sides apart).
   const atom = !u.runs.length && pos > u.contentFrom ? atomsOf(ed, u, el).pop() : null;
@@ -466,10 +470,13 @@ export function domAtPos(ed: EditorCore, pos: number, side = 1): { node: Node; o
     if (at?.parentNode) return { node: at.parentNode, offset: [...at.parentNode.childNodes].indexOf(at) + 1 };
   }
   let i = M.runAt(u, pos, side < 0);
+  if (i >= 0 && !u.runs[i].editable) i = -1;
   if (i < 0) {
-    i = u.runs.findIndex((r) => r.from >= pos);
+    i = u.runs.findIndex((r) => r.editable && r.from >= pos);
     if (i < 0) {
-      const last = u.runs.length - 1;
+      let last = u.runs.length - 1;
+      while (last >= 0 && !u.runs[last].editable) last--;
+      if (last < 0) return { node: el, offset: 0 };
       return { node: nodes[last], offset: nodes[last].nodeValue!.length };
     }
     return { node: nodes[i], offset: 0 };
@@ -493,7 +500,7 @@ export function posNear(ed: EditorCore, node: Node, offset: number, after: boole
     const el = elOf(ed, u);
     if (!el?.isConnected) continue;
     const side = pointIn(at, el, after ? 0 : el.childNodes.length) ?? 0;
-    if (after ? side > 0 : side < 0) return after ? M.textStart(u) : M.textEnd(u);
+    if (after ? side > 0 : side < 0) return placeholderBr(src(ed), u)?.from ?? (after ? M.textStart(u) : M.textEnd(u));
   }
   return null;
 }
@@ -576,7 +583,7 @@ export function syncDOMSelection(ed: EditorCore, force = false): void {
   const host = ed.host;
   ed.writingSelection = true;
   try {
-    if (host && host != doc.activeElement) {
+    if (host && (host != doc.activeElement || !host.hasAttribute("contenteditable"))) {
       editable(ed, true);
       host.focus({ preventScroll: true });
     }

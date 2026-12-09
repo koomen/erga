@@ -719,3 +719,175 @@ test("the caret is a thin bar as tall as its line at every zoom: a page's own ca
     if (k.gap > 1) expect(k.ratio, `${k.name}: the height against the line's (${all})`).toBeCloseTo(1, 1);
   }
 });
+
+journey("empty blocks keep their height, caret, click-near focus, and DOM/file coherence", () => {
+  let ed: Editor;
+
+  const emptyState = (sel: string) =>
+    ed.frame<{ exists: boolean; hasBr: boolean; h: number; inEl: boolean; caretInEl: boolean; caretH: number }>(`(() => {
+      const el = ${F}.querySelector(${JSON.stringify(sel)});
+      const r = el?.getBoundingClientRect();
+      const c = ${F}.querySelector("erga-caret");
+      const cr = c?.getBoundingClientRect();
+      const shown = !!c && getComputedStyle(c).display != "none" && !!cr && cr.height >= 14 && cr.width >= 1;
+      const fn = ${F}.getSelection()?.focusNode;
+      const fe = fn?.nodeType == 1 ? fn : fn?.parentElement;
+      const caretInEl =
+        shown && !!r && cr.left >= r.left - 4 && cr.left <= r.right + 4 && cr.top >= r.top - 4 && cr.bottom <= r.bottom + 4;
+      return {
+        exists: !!el,
+        hasBr: !!el?.querySelector("br"),
+        h: r ? r.height : 0,
+        inEl: !!el && !!fe && el.contains(fe),
+        caretInEl,
+        caretH: cr ? cr.height : 0,
+      };
+    })()`);
+
+  test("emptying blocks of every kind updates immediately with visible height and caret, deletes on second Backspace, reclaims focus on click-near, and settles cleanly with no flash", async ({
+    tab,
+  }) => {
+    ed = await openEditor(tab, s, "join-cases");
+    const loadedAt = await ed.frame<number>(`performance.timeOrigin`);
+    // Install a MutationObserver and element identity refs to verify Part 1 (immediate same-frame update) and
+    // Part 3 (no flash: no outer element replacement or reload while settling).
+    await ed.frame(`(() => {
+      window.__eb = {
+        div: ${F}.querySelector("#divp-a"),
+        boxP: ${F}.querySelector("#intobox-b"),
+        untouched: ${F}.querySelector("#quote-a"),
+        replaced: [],
+        keyAt: 0,
+        latency: -1,
+      };
+      ${F}.addEventListener("keydown", (e) => { if (e.key == "Backspace") window.__eb.keyAt = performance.now(); }, true);
+      new MutationObserver((recs) => {
+        for (const r of recs) {
+          if (r.target == ${F}.querySelector("#section-b") && [...r.addedNodes].some((n) => n.nodeName == "BR") && window.__eb.latency < 0) {
+            window.__eb.latency = performance.now() - window.__eb.keyAt;
+          }
+          for (const n of r.removedNodes) {
+            if (n === window.__eb.div || n === window.__eb.boxP || n === window.__eb.untouched) window.__eb.replaced.push(n.id);
+          }
+        }
+      }).observe(${F}.body, { childList: true, subtree: true });
+      return true;
+    })()`);
+
+    // 1. Heading (#section-b): triple-click + Backspace -> empty <h3><br></h3> immediately in same frame, visible height & caret.
+    await clickAt(ed, "#section-b", 2, 3);
+    await ed.press("Backspace");
+    await expect
+      .poll(async () => {
+        const st = await emptyState("#section-b");
+        return st.exists && st.hasBr && st.h >= 16 && st.inEl && st.caretInEl;
+      })
+      .toBe(true);
+    expect(await ed.frame<number>(`window.__eb.latency`), "immediate same-frame DOM update on Backspace").toBeGreaterThanOrEqual(0);
+    expect(await ed.frame<number>(`window.__eb.latency`), "no server round-trip before DOM update").toBeLessThan(100);
+
+    // Focus away via Escape, then click in the left margin beside empty #section-b -> caret returns!
+    await ed.press("Escape");
+    await expect.poll(() => ed.frame<boolean>(`!${F}.body.hasAttribute("contenteditable")`)).toBe(true);
+    const h3Box = await ed.frame<{ x: number; y: number }>(
+      `(() => { const el = ${F}.querySelector("#section-b"); el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(); return { x: r.left - 12, y: r.top + r.height / 2 }; })()`
+    );
+    const h3Margin = await onPage(ed, h3Box.x, h3Box.y);
+    await ed.click(h3Margin.x, h3Margin.y);
+    await expect
+      .poll(async () => {
+        const st = await emptyState("#section-b");
+        return st.inEl && st.caretInEl;
+      })
+      .toBe(true);
+
+    // Second Backspace deletes #section-b and moves caret to #section-a; Undo brings empty #section-b back.
+    await ed.press("Backspace");
+    await expect.poll(async () => (await emptyState("#section-b")).exists).toBe(false);
+    expect(await ed.caretIn("#section-a")).toBe(true);
+    await ed.press("ControlOrMeta+z");
+    await expect
+      .poll(async () => {
+        const st = await emptyState("#section-b");
+        return st.exists && st.hasBr && st.h >= 16;
+      })
+      .toBe(true);
+
+    // 2. Empty a <div> (character-by-character last-char Backspace), a <li>, a <td>, and a <p> inside styled .box.
+    await ed.clickEnd("#divp-a");
+    for (let i = 0; i < "A div".length; i++) await ed.press("Backspace");
+    await expect
+      .poll(async () => {
+        const st = await emptyState("#divp-a");
+        return st.exists && st.hasBr && st.h >= 16 && st.inEl && st.caretInEl;
+      })
+      .toBe(true);
+
+    for (const sel of ["#nested-b", "#table-a", "#intobox-b"]) {
+      await ed.selectAllOf(sel);
+      await ed.press("Backspace");
+      await expect
+        .poll(async () => {
+          const st = await emptyState(sel);
+          return st.exists && st.hasBr && st.h >= 16 && st.inEl && st.caretInEl;
+        })
+        .toBe(true);
+    }
+
+    // Focus a <button> widget to leave text, then click styled .box padding right beside empty #intobox-b -> reclaims focus & caret!
+    await ed.frame(`${F}.querySelector(".widget button").focus()`);
+    await expect.poll(() => ed.frame<boolean>(`!${F}.body.hasAttribute("contenteditable")`)).toBe(true);
+    const boxPad = await ed.frame<{ x: number; y: number }>(
+      `(() => { const el = ${F}.querySelector("#intobox-b"); el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(); return { x: r.left - 8, y: r.top + r.height / 2 }; })()`
+    );
+    const padPt = await onPage(ed, boxPad.x, boxPad.y);
+    await ed.click(padPt.x, padPt.y);
+    await expect
+      .poll(async () => {
+        const st = await emptyState("#intobox-b");
+        return st.inEl && st.caretInEl;
+      })
+      .toBe(true);
+    await ed.type("Back");
+    await expect.poll(() => ed.textOf("#intobox-b")).toBe("Back");
+    await ed.press("ControlOrMeta+z");
+    await expect.poll(async () => (await emptyState("#intobox-b")).hasBr).toBe(true);
+
+    // Part 2 & Part 3: settled DOM matches independent parse of saved bytes, with zero reload or element replacement.
+    const saved = await ed.source();
+    expect(await ed.frame<number>(`performance.timeOrigin`), "no frame reload").toBe(loadedAt);
+    expect(
+      await ed.frame<{ sameDiv: boolean; sameBoxP: boolean; sameUntouched: boolean; replaced: string[] }>(`({
+        sameDiv: ${F}.querySelector("#divp-a") === window.__eb.div,
+        sameBoxP: ${F}.querySelector("#intobox-b") === window.__eb.boxP,
+        sameUntouched: ${F}.querySelector("#quote-a") === window.__eb.untouched,
+        replaced: window.__eb.replaced,
+      })`)
+    ).toEqual({ sameDiv: true, sameBoxP: true, sameUntouched: true, replaced: [] });
+
+    const domMatchesFresh = await ed.frame<boolean>(`(() => {
+      const fresh = new DOMParser().parseFromString(${JSON.stringify(saved)}, "text/html");
+      return ["#divp-a", "#intobox-b", "#section-b", "#nested-b", "#table-a"].every((sel) => {
+        const live = ${F}.querySelector(sel), want = fresh.querySelector(sel);
+        return !!live && !!want && live.tagName == want.tagName && !!live.querySelector("br") && !!want.querySelector("br") && live.textContent.trim() == "" && want.textContent.trim() == "";
+      });
+    })()`);
+    expect(domMatchesFresh).toBe(true);
+
+    // Round-trip through full reload: every empty block stays visible and editable.
+    await tab.page.reload();
+    await ed.loaded();
+    await ed.settle();
+    for (const sel of ["#divp-a", "#intobox-b", "#section-b", "#nested-b", "#table-a"]) {
+      const st = await emptyState(sel);
+      expect(st.exists && st.hasBr && st.h >= 16, `${sel} persists after reload`).toBe(true);
+    }
+    const [dx, dy] = await ed.frame<[number, number]>(
+      `(() => { const el = ${F}.querySelector("#divp-a"); el.scrollIntoView({ block: "center" }); const r = el.getBoundingClientRect(); return [r.left + 4, r.top + r.height / 2]; })()`
+    );
+    const divPt = await onPage(ed, dx, dy);
+    await ed.click(divPt.x, divPt.y);
+    await ed.type("Again");
+    await expect.poll(() => ed.textOf("#divp-a")).toBe("Again");
+  });
+});

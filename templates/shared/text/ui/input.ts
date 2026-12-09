@@ -357,6 +357,7 @@ function mousedown(ts: TextState, e: MouseEvent): void {
         e.preventDefault();
         h.leftText = false;
         take(ts, below);
+        if (!h.hasFocus()) h.focus();
         return;
       }
       const beside = caretBeside(ts, e);
@@ -364,6 +365,7 @@ function mousedown(ts: TextState, e: MouseEvent): void {
         e.preventDefault();
         h.leftText = false;
         h.dispatch({ selection: { anchor: beside }, userEvent: "select" });
+        if (!h.hasFocus()) h.focus();
         return;
       }
     }
@@ -380,16 +382,22 @@ function isFlowBox(c: CSSStyleDeclaration): boolean {
   );
 }
 
+/** Whether `t` is non-interactive surface space (not a control, widget, no-edit region, own editable box, or custom cursor). */
+function openSpace(ts: TextState, t: Element): CSSStyleDeclaration | null {
+  const h = ts.host;
+  if (!t?.querySelectorAll || t.localName.startsWith("erga-")) return null;
+  if (t.closest(`a[href], button, input, textarea, select, label, [data-erga], [${M.NO_EDIT_ATTR}]`)) return null;
+  const own = t.closest("[contenteditable]");
+  if (own && own != h.host) return null;
+  const c = h.doc!.defaultView!.getComputedStyle(t);
+  return ["auto", "default", "text"].includes(c.cursor) ? c : null;
+}
+
 /** Whether `t` is empty space in the page's text flow (not a control, widget, no-edit region or custom cursor). */
 function emptyFlowSpace(ts: TextState, t: Element): boolean {
-  const h = ts.host;
-  if (!t?.querySelectorAll || t.localName.startsWith("erga-")) return false;
-  if (t.closest(`a[href], button, input, textarea, select, label, [data-erga], [${M.NO_EDIT_ATTR}]`)) return false;
-  const own = t.closest("[contenteditable]");
-  if (own && own != h.host) return false;
-  const c = h.doc!.defaultView!.getComputedStyle(t);
-  if (!["auto", "default", "text"].includes(c.cursor)) return false;
-  const root = t == h.doc!.documentElement || t == h.doc!.body;
+  const c = openSpace(ts, t);
+  if (!c) return false;
+  const root = t == ts.host.doc!.documentElement || t == ts.host.doc!.body;
   return root || isFlowBox(c);
 }
 
@@ -449,21 +457,29 @@ function belowEnd(ts: TextState, e: MouseEvent): ReturnType<typeof clickBelow> |
  */
 function caretBeside(ts: TextState, e: MouseEvent): number | null {
   const h = ts.host;
+  if (h.readOnly) return null;
   const t = e.target as Element;
-  if (!emptyFlowSpace(ts, t)) return null;
+  const c = openSpace(ts, t);
+  if (!c) return null;
+  const flow = t == h.doc!.documentElement || t == h.doc!.body || isFlowBox(c);
+  const off = (v: number, lo: number, hi: number) => (v < lo ? lo - v : v > hi ? v - hi : 0);
   let best: { el: Element; r: DOMRect } | null = null,
     bd = Infinity;
   for (const el of t.querySelectorAll(`[${TEXT_ATTR}]`)) {
-    if (!(el as HTMLElement).isContentEditable) continue;
+    if (el.classList.contains("erga-locked") || inIsland(ts, el)) continue;
+    if (!flow && !el.classList.contains("erga-empty")) continue;
     const r = el.getBoundingClientRect();
     if (!r.width && !r.height) continue;
-    const off = (v: number, lo: number, hi: number) => (v < lo ? lo - v : v > hi ? v - hi : 0);
+    const dy = off(e.clientY, r.top, r.bottom);
+    if (!flow && dy > 20) continue;
     // (A tie goes to the later unit: a nested list's item over the item that holds it.)
-    const d = off(e.clientY, r.top, r.bottom) * 1e4 + off(e.clientX, r.left, r.right);
+    const d = dy * 1e4 + off(e.clientX, r.left, r.right);
     if (d <= bd) [best, bd] = [{ el, r }, d];
   }
   const u = best && h.unitOf(best.el);
   if (!best || !u || !h.verify(u)) return null;
+  const br = placeholderBr(h.src(), u);
+  if (br) return br.from;
   const { r } = best;
   if (e.clientY < r.top) return M.textStart(u);
   if (e.clientY > r.bottom) return M.textEnd(u);

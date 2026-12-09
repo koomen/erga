@@ -63,10 +63,10 @@ describe("the keys", () => {
     });
   });
 
-  test("Backspace on a block's last bold letter removes the emptied tag, and the next one joins the block before", () => {
+  test("Backspace on a block's last bold letter removes the emptied tag and keeps a placeholder <br>, and the next one joins the block before", () => {
     const back = { kind: "delete", forward: false } as const;
     const one = key("<p>One</p>\n<p><strong>x|</strong></p>", back);
-    expect(one).toEqual({ text: "<p>One</p>\n<p>|</p>", undo: "own" });
+    expect(one).toEqual({ text: "<p>One</p>\n<p>|<br></p>", undo: "own" });
     expect(key((one as { text: string }).text, back)).toEqual({ text: "<p>One|</p>", undo: "own" });
   });
 
@@ -241,7 +241,7 @@ describe("through the editor's handlers", () => {
     expect(link.key("Backspace").text).toBe("<p>See|</p>");
 
     // Adjacent inline tags: Backspace crosses </code> backward, Delete crosses <strong> forward.
-    expect(keys("<p><code>a</code>|<strong>b</strong></p>").key("Backspace").key("Delete").text).toBe("<p>|</p>");
+    expect(keys("<p><code>a</code>|<strong>b</strong></p>").key("Backspace").key("Delete").text).toBe("<p>|<br></p>");
     // Forward Delete before a leading inline tag crosses <code>.
     expect(keys("<p>|<code>foo</code></p>").key("Delete").text).toBe("<p><code>|oo</code></p>");
     // Nested inline formatting tags prune all emptied layers; outer tag with remaining text stays.
@@ -258,11 +258,11 @@ describe("through the editor's handlers", () => {
     expect(keys("<p>He[llo <code>foo]</code> ok</p>").key("Backspace").text).toBe("<p>He| ok</p>");
     expect(keys("<p>Run <code>[foo]</code></p>").key("bar").text).toBe("<p>Run <code>bar|</code></p>");
     // Entities and multi-code-unit emoji inside inline tags.
-    expect(keys("<p><code>&lt;</code>|</p>").key("Backspace").text).toBe("<p>|</p>");
-    expect(keys("<p><code>🚀</code>|</p>").key("Backspace").text).toBe("<p>|</p>");
+    expect(keys("<p><code>&lt;</code>|</p>").key("Backspace").text).toBe("<p>|<br></p>");
+    expect(keys("<p><code>🚀</code>|</p>").key("Backspace").text).toBe("<p>|<br></p>");
     // Code blocks (<pre><code>) and elements with id/name are never pruned.
-    expect(keys("<pre><code>x|</code></pre>").key("Backspace").text).toBe("<pre><code>|</code></pre>");
-    expect(keys('<p><b id="n">0|</b></p>').key("Backspace").text).toBe('<p><b id="n">|</b></p>');
+    expect(keys("<pre><code>x|</code></pre>").key("Backspace").text).toBe("<pre><code>|<br></code></pre>");
+    expect(keys('<p><b id="n">0|</b></p>').key("Backspace").text).toBe('<p><b id="n">|<br></b></p>');
   });
 
   // Pete's bug: typing a space at the end of a line (e.g. before a nested list or indented closing tag) collapsed invisibly.

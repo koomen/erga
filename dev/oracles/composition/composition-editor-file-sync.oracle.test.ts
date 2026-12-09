@@ -86,6 +86,7 @@ const SyncActionSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("externalScriptSave"), mode: Schema.Literals(["reload", "reload-stopped"]) }),
   Schema.Struct({ kind: Schema.Literal("crossIslandDelete") }),
   Schema.Struct({ kind: Schema.Literal("rejectedNativeMutation") }),
+  Schema.Struct({ kind: Schema.Literal("emptyBlockSync") }),
   Schema.Struct({ kind: Schema.Literal("boundaryAudit") }),
 ]);
 
@@ -598,6 +599,32 @@ function driveEditorFileSync(plan: SyncHistory, observe: (cp: string, val: unkno
         }
         break;
       }
+      case "emptyBlockSync": {
+        const stat = sim.doc.querySelector("#stat-text"),
+          txt = stat && findTextNode(stat);
+        if (!stat || !txt?.nodeValue) break;
+        const del = () => sim.browserInput({ inputType: "deleteContentBackward", data: null, cancelable: true });
+        const fail = (a: string, r: string) => failures.push({ step: i, action: `emptyBlockSync:${a}`, reason: r });
+        sim.doc.getSelection().setBaseAndExtent(txt, 0, txt, txt.nodeValue.length);
+        sim.doc.dispatch({ type: "selectionchange", target: sim.doc.body, cancelable: false });
+        del();
+        const emptyHtml = '<div id="stat-text"><br></div>';
+        if (sim.doc.querySelector("#stat-text") !== stat || !stat.querySelector("br") || !yText.toString().includes(emptyHtml)) {
+          fail("empty", "empty #stat-text lost node or <br>");
+          break;
+        }
+        del();
+        if (sim.doc.querySelector("#stat-text") || yText.toString().includes('id="stat-text"')) {
+          fail("delete", "2nd Backspace did not delete #stat-text");
+          break;
+        }
+        triggerHistory(i, "undo", "keydown");
+        if (!sim.doc.querySelector("#stat-text")?.querySelector("br") || !yText.toString().includes(emptyHtml)) {
+          fail("undo", "undo did not restore empty #stat-text");
+        }
+        observe("reach", "empty-block-sync");
+        break;
+      }
       case "boundaryAudit": {
         // 1. External edit on pristine empty history does NOT flag historyReplaced or emit a notice on undo/redo.
         if (i === 0) {
@@ -1001,6 +1028,7 @@ defineOracle<SyncHistory, SyncHistory, null>({
     "undo-replaced-notified",
     "cross-island-prevented",
     "rejected-native-redrawn",
+    "empty-block-sync",
     "boundary-audit",
   ],
   histories: {
@@ -1050,9 +1078,9 @@ defineOracle<SyncHistory, SyncHistory, null>({
       },
       {
         name: "boundary-guards-and-healing",
-        enters: ["boundary-audit"],
+        enters: ["empty-block-sync", "boundary-audit"],
         build: (): SyncHistory => ({
-          actions: [{ kind: "boundaryAudit" }],
+          actions: [{ kind: "boundaryAudit" }, { kind: "emptyBlockSync" }],
         }),
       },
     ],

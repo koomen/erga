@@ -189,9 +189,31 @@ export function placeholderBr(src: string, u: M.Unit): { from: number; to: numbe
   const brs = [...inner.matchAll(/<br\s*\/?>/gi)];
   if (brs.length != 1) return null;
   const rest = inner.slice(0, brs[0].index) + inner.slice(brs[0].index! + brs[0][0].length);
-  if (CONTENT_TAG.test(rest) || /\S|\u00a0/.test(rest.replace(/<\/?[a-z][^>]*>/gi, ""))) return null;
+  if (u.tag == "pre" && u.runs.some((r) => r.text.includes("\n"))) return null;
+  if (CONTENT_TAG.test(rest) || u.runs.some((r) => r.editable && /\S|\u00a0/.test(r.text))) return null;
   const from = u.contentFrom + brs[0].index!;
   return { from, to: from + brs[0][0].length };
+}
+
+/** Whether [from, to) of `u` holds no editable text and no content tag (`<img>`, `<br>`, `<input>`, ...). */
+function editableEmptyIn(src: string, u: M.Unit, from: number, to: number): boolean {
+  if (CONTENT_TAG.test(src.slice(from, to))) return false;
+  return !u.runs.some((r) => {
+    if (!r.editable) return false;
+    const s = Math.max(from, r.from),
+      e = Math.min(to, r.to);
+    return s < e && /\S|\u00a0/.test(r.text.slice(M.runOffset(r, s), M.runOffset(r, e)));
+  });
+}
+
+/**
+ * Whether deleting [from, to) of `u` leaves it with no visible (or, for non-TEXT_TAGS containers like a flex row
+ * holding a `<span>` beside a `<button>`, no editable) content: then a `<br>` holds the unit open with the caret in it.
+ */
+export function holdsEmpty(src: string, u: M.Unit, from: number, to: number): boolean {
+  if (from >= to) return false;
+  if (emptyIn(src, u, u.contentFrom, from) && emptyIn(src, u, to, u.contentTo)) return true;
+  return !M.TEXT_TAGS.has(u.tag) && editableEmptyIn(src, u, u.contentFrom, from) && editableEmptyIn(src, u, to, u.contentTo);
 }
 
 /**

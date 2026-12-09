@@ -255,10 +255,10 @@ const CASES: [string, string, string[], string][] = [
     "<h1>|Title</h1>\n<p>A</p>",
   ],
   [
-    "Backspace in an empty heading lower in the page makes it a paragraph",
+    "Backspace in an empty heading lower in the page deletes it and puts the caret at the end of the block before",
     "<p>A</p>\n<h1>|<br></h1>",
     ["Backspace"],
-    "<p>A</p>\n<p>|<br></p>",
+    "<p>A|</p>",
   ],
   [
     "Cmd+Shift+X strikes the text typed next through, and ends it again",

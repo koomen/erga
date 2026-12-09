@@ -22,6 +22,7 @@ import {
   exitAnchorEnd,
   FORMAT_TAGS,
   HEADING,
+  holdsEmpty,
   lineHolder,
   mergeSpaceChanges,
   placeholderBr,
@@ -35,7 +36,7 @@ import {
   WHOLE_BLOCKS,
   undoOf,
 } from "../../../../contracts/page/source";
-import { backspaceBlock, enterBlock, indentBlocks } from "./blocks";
+import { backspaceBlock, enterBlock, indentBlocks, removeBlankBlock } from "./blocks";
 import {
   carryLists,
   compatibleLists,
@@ -134,6 +135,9 @@ export function blockRange(units: M.Unit[], from: number, to: number, caret?: nu
  */
 export function joinBlocks(src: string, prev: M.Unit, next: M.Unit, pos: number): (Change[] & { at: number }) | null {
   if (/^(td|th|caption)$/.test(prev.tag) || /^(td|th|caption)$/.test(next.tag)) return null;
+  // Don't delete a blank block that still owns non-editable controls (e.g. a row's `<button>` beside an empty `<span>`).
+  if ((placeholderBr(src, next) && next.runs.some((r) => !r.editable)) || (placeholderBr(src, prev) && prev.runs.some((r) => !r.editable)))
+    return null;
   const between = M.gap(src, prev, next);
   if (between.kind == "apart") return null;
   if (between.kind == "rule") {
@@ -158,7 +162,7 @@ export function joinBlocks(src: string, prev: M.Unit, next: M.Unit, pos: number)
     return Object.assign([{ from, to: between.to }], { at: pos });
   }
   const blankItem = dropBlankItem(src, prev, next);
-  if (blankItem) return Object.assign([blankItem], { at: M.textStart(next) });
+  if (blankItem) return Object.assign([blankItem], { at: placeholderBr(src, next)?.from ?? M.textStart(next) });
   // The element that goes: next's, or the one around it that holds nothing else, but not one around prev too. A list
   // item with lists in it goes whole, and its lists go where lists.ts says (carryLists).
   const carried = carryLists(src, prev, next);
@@ -211,6 +215,7 @@ export function joinBlocks(src: string, prev: M.Unit, next: M.Unit, pos: number)
     moved = src.slice(from, next.contentTo);
     if (!pre) moved = moved.trim();
   }
+  if (br && !moved) at = br.from;
   // Spaces and line breaks before the element go with it, so no blank line is left.
   let goFrom = gone.from;
   while (goFrom > prev.to && /\s/.test(src[goFrom - 1])) goFrom--;
@@ -311,12 +316,15 @@ export function replace(page: Page, from: number, to: number, text: string, user
     b = M.unitAt(units, to);
   if (!a || !b || !page.editable(a) || (a != b && !page.editable(b))) return null;
   // A selection that ends at the start of a block's text (a triple-click, a word selected to a block's end) takes
-  // none of that block: it ends with the block before, and the two stay apart. All of one block's text: its content
-  // goes whole, with the inline tags around it.
-  if (a != b && to <= M.textStart(b)) {
-    const whole = b.id - 1 == a.id && from <= M.textStart(a);
+  // none of that block: it ends with the block before, and the two stay apart. All of one block's text: removable
+  // formatting tags around it go too, while non-removable wrappers (<span>, <code> in <pre>, id'd elements) stay.
+  const bStart = placeholderBr(src, b)?.from ?? M.textStart(b);
+  if (a != b && to <= bStart) {
+    const aStart = placeholderBr(src, a)?.from ?? M.textStart(a);
     const end = M.textEnd(units[b.id - 1]);
-    return replace(page, whole ? a.contentFrom : Math.min(from, end), whole ? a.contentTo : end, text, userEvent);
+    const f = Math.min(from, end);
+    const rng = b.id - 1 == a.id && from <= aStart ? pruneEmptyInline(src, a, f, end) : { from: f, to: end };
+    return replace(page, rng.from, rng.to, text, userEvent);
   }
   if (!editableAt(a, from)) return null;
   if (a == b) {
@@ -336,9 +344,8 @@ export function replace(page: Page, from: number, to: number, text: string, user
       (a.tag == "pre" ? /\n$/ : /<br\s*\/?>\s*$/i).test(src.slice(a.contentFrom, from))
     )
       drops.push(holder);
-    // Deleting all of a last line's text after a line break (or all of a list item's text before its nested list):
-    // a <br> holds the line / head unit open, with the caret on it.
-    const brHold = !insert && (holdsLine(src, a, from, to) || holdsHead(src, a, from, to));
+    // Deleting all of a block's text (or a last line's text after a line break): a <br> holds it open with the caret in it.
+    const brHold = !insert && (holdsLine(src, a, from, to) || holdsEmpty(src, a, from, to));
     const main = cut(src, a, from, to, insert || (brHold ? "<br>" : ""));
     const exposed = !insert && !brHold && from < to ? preserveExposedSpace(src, a, from, to) : null;
     const { changes, leftShift } = mergeSpaceChanges(
@@ -351,7 +358,9 @@ export function replace(page: Page, from: number, to: number, text: string, user
   const insert = text ? escapeHtmlText(text) : "";
   // Across blocks.
   const between = units.slice(a.id, b.id + 1);
-  const joinable = between.every((u, i) => i == 0 || M.adjacent(src, between[i - 1], u));
+  const joinable =
+    !/^(td|th|caption)$/.test(a.tag) &&
+    between.every((u, i) => i == 0 || (!/^(td|th|caption)$/.test(u.tag) && M.adjacent(src, between[i - 1], u)));
   if (!joinable) {
     // The text inside the two end blocks goes, and so do the paragraphs, headings and list items in between (climbing
     // to any container like a list left completely empty between `a` and `b`); other blocks (a table's cells, a
@@ -386,13 +395,18 @@ export function replace(page: Page, from: number, to: number, text: string, user
     const unwrap = unwrapItemP(src, a.node, deletedEls);
     const changes: Change[] = [];
     if (unwrap) changes.push(unwrap.open);
-    const aFrom = Math.min(from, M.textEnd(a));
-    const aCut = cut(src, a, aFrom, M.textEnd(a), insert || (holdsHead(src, a, aFrom, M.textEnd(a)) ? "<br>" : ""));
+    let aFrom = Math.min(from, M.textEnd(a)),
+      aTo = M.textEnd(a);
+    if (!insert && aFrom < aTo) ({ from: aFrom, to: aTo } = pruneEmptyInline(src, a, aFrom, aTo));
+    const aHold = !insert && (holdsLine(src, a, aFrom, aTo) || holdsEmpty(src, a, aFrom, aTo));
+    const aDrops = insert ? placeholderDrops(src, [a], aFrom, aTo, true) : [];
+    const aCut = cut(src, a, aFrom, aTo, insert || (aHold ? "<br>" : ""));
     if (unwrap && aCut.to == unwrap.closeFrom) changes.push({ from: aCut.from, to: unwrap.closeTo, insert: aCut.insert });
     else {
       changes.push(aCut);
       if (unwrap) changes.push({ from: unwrap.closeFrom, to: unwrap.closeTo });
     }
+    changes.push(...aDrops);
     const midPieces: { from: number; to: number; whole: boolean }[] = [
       ...keptUnits.map((u) => ({ from: u.contentFrom, to: u.contentTo, whole: false })),
       ...topDeleted
@@ -406,11 +420,15 @@ export function replace(page: Page, from: number, to: number, text: string, user
         const indent = /\n[ \t]*$/.exec(src.slice(cursor, m.from));
         changes.push({ from: indent ? m.from - indent[0].length : m.from, to: m.to, insert: "" });
       } else {
-        changes.push({ from: m.from, to: m.to, insert: "" });
+        changes.push({ from: m.from, to: m.to, insert: "<br>" });
       }
       cursor = m.to;
     }
-    changes.push(cut(src, b, M.textStart(b), to, ""));
+    let bFrom = M.textStart(b),
+      bTo = to;
+    if (bFrom < bTo) ({ from: bFrom, to: bTo } = pruneEmptyInline(src, b, bFrom, bTo));
+    const bHold = holdsLine(src, b, bFrom, bTo) || holdsEmpty(src, b, bFrom, bTo);
+    changes.push(cut(src, b, bFrom, bTo, bHold ? "<br>" : ""));
     const deleted = ChangeSet.of(changes, src.length);
     const caret1 = deleted.mapPos(aFrom, -1) + insert.length;
     const plain = step(changes, { anchor: caret1 }, userEvent, src);
@@ -426,13 +444,21 @@ export function replace(page: Page, from: number, to: number, text: string, user
     const joined = ChangeSet.of(join, src1.length);
     return composed(src, deleted, joined, { anchor: joined.mapPos(join.at, -1) }, userEvent);
   }
+  if (!insert) {
+    from = pruneEmptyEnd(src, a, from, true);
+    to = pruneEmptyEnd(src, b, to, false);
+  }
   const head = M.closeTags(M.inlineStackAt(src, a, from));
   const kept = !!insert || contentIn(src, a, a.contentFrom, from) || contentIn(src, b, to, b.contentTo);
   const drops = placeholderDrops(src, [a, b], from, to, kept);
-  const changes: Change[] = [{ from, to, insert: head + insert + M.openTags(M.inlineStackAt(src, b, to)) }, ...drops];
+  const keptBr = kept ? null : ([a, b].map((u) => placeholderBr(src, u)).find((br) => br && (br.to <= from || br.from >= to)) ?? null);
+  const brInsert = !kept && !keptBr ? "<br>" : "";
+  const changes: Change[] = [{ from, to, insert: head + insert + brInsert + M.openTags(M.inlineStackAt(src, b, to)) }, ...drops];
   // The joined block is the first one's element: its close tag ends it.
   if (a.tag != b.tag) changes.push({ from: b.contentTo, to: b.to, insert: src.slice(a.contentTo, a.to) });
-  return step(changes, { anchor: from + head.length + insert.length - dropped(drops, from) }, userEvent, src);
+  const anchor =
+    keptBr && keptBr.to <= from ? keptBr.from - dropped(drops, keptBr.from) : from + head.length + insert.length - dropped(drops, from);
+  return step(changes, { anchor }, userEvent, src);
 }
 
 /** Backspace or Delete. */
@@ -453,7 +479,7 @@ function deleteKey(page: Page, sel: Sel, forward: boolean): Step | null {
     // An empty title at the top of the page stays a title: a new document's, which names it. Over another title
     // (Enter at the title's start made it), it goes.
     if (blank && u.tag == "h1" && u.id == 0) return units[1]?.tag == "h1" ? join(page, 0, 1, pos, true) : null;
-    const rule = backspaceBlock(src, u, pos);
+    const rule = !blank || u.id == 0 ? backspaceBlock(src, u, pos) : null;
     return rule ? { ...rule, undo: "own" } : join(page, u.id - 1, u.id, pos, false);
   }
   if (forward && (blank || pos >= M.textEnd(u))) return join(page, u.id, u.id + 1, pos, true);
@@ -474,7 +500,8 @@ function deleteKey(page: Page, sel: Sel, forward: boolean): Step | null {
     const end = holder && /<br\s*\/?>(\s*)$/i.exec(src.slice(0, holder.from));
     const partner = end && { from: end.index, to: end.index + end[0].length - end[1].length };
     if (holder && partner && (br.from == holder.from || br.from == partner.from)) {
-      return step([partner, holder], { anchor: forward ? pos : partner.from }, userEvent, src);
+      const keepOne = emptyIn(src, u, u.contentFrom, partner.from) && emptyIn(src, u, holder.to, u.contentTo);
+      return step(keepOne ? [holder] : [partner, holder], { anchor: keepOne || !forward ? partner.from : pos }, userEvent, src);
     }
     // Joining two lines across <br>: revert an adjacent &nbsp; that is now between visible characters.
     let leftRev = null,
@@ -517,7 +544,7 @@ function deleteKey(page: Page, sel: Sel, forward: boolean): Step | null {
   // before is empty too (then the <br> holds that one).
   const holder = !forward && u.tag == "pre" && run.text.slice(Math.min(k, other), Math.max(k, other)) == "\n" ? lineHolder(src, u) : null;
   if (holder && !src.slice(to, holder.from).trim() && !/\n$/.test(src.slice(u.contentFrom, from)))
-    return step([{ from, to: holder.to }], { anchor: from }, userEvent, src);
+    return step([{ from, to: emptyIn(src, u, u.contentFrom, from) ? to : holder.to }], { anchor: from }, userEvent, src);
   const del = pruneEmptyInline(src, u, from, to);
   let extra = emptyInlineAt(src, u, pos, del.from, del.to);
   if (extra?.to == del.from) {
@@ -529,7 +556,7 @@ function deleteKey(page: Page, sel: Sel, forward: boolean): Step | null {
     extra = null;
     Object.assign(del, pruneEmptyInline(src, u, del.from, del.to));
   }
-  const brHold = holdsLine(src, u, del.from, del.to) || holdsHead(src, u, del.from, del.to);
+  const brHold = holdsLine(src, u, del.from, del.to) || holdsEmpty(src, u, del.from, del.to);
   const exposed = !brHold ? preserveExposedSpace(src, u, del.from, del.to) : null;
   const disjoint = (c: { from: number; to: number } | null) => (c && (!extra || c.to <= extra.from || c.from >= extra.to) ? c : null);
   const { changes: mainChanges, leftShift } = mergeSpaceChanges(
@@ -552,8 +579,21 @@ function join(page: Page, prevId: number, nextId: number, pos: number, forward: 
     next = page.units[nextId];
   if (!prev || !next) return null;
   const changes = page.editable(prev) && page.editable(next) ? joinBlocks(page.src, prev, next, pos) : null;
-  if (!changes)
-    return { changes: [], selection: { anchor: forward ? M.textStart(next) : M.textEnd(prev) }, userEvent: "select", undo: "type" };
+  if (!changes) {
+    const gone = forward ? prev : next;
+    const target = forward ? next : prev;
+    if (page.editable(gone) && (!!placeholderBr(page.src, gone) || emptyIn(page.src, gone, gone.contentFrom, gone.contentTo))) {
+      const removed = removeBlankBlock(page.src, gone, target, !forward);
+      if (removed) return { ...removed, undo: "own" };
+    }
+    const br = placeholderBr(page.src, target);
+    return {
+      changes: [],
+      selection: { anchor: br ? br.from : forward ? M.textStart(next) : M.textEnd(prev) },
+      userEvent: "select",
+      undo: "type",
+    };
+  }
   const set = ChangeSet.of(changes, page.src.length);
   return {
     changes,
@@ -596,7 +636,8 @@ function enterAt(page: Page, pos: number, shift: boolean): Step | null {
   const item = enterItem(src, units, u, pos);
   if (item) return { ...item, undo: "own" };
   const stack = M.inlineStackAt(src, u, pos);
-  const atEnd = pos >= M.textEnd(u);
+  const ph = placeholderBr(src, u);
+  const atEnd = !contentIn(src, u, pos, u.contentTo);
   const openTag = HEADING.test(u.tag) && atEnd ? "<p>" : src.slice(u.openFrom, u.openTo);
   const newTag = HEADING.test(u.tag) && atEnd ? "p" : u.tag;
   const indent = M.lineIndent(src, u.openFrom);
@@ -604,13 +645,14 @@ function enterAt(page: Page, pos: number, shift: boolean): Step | null {
   // A to-do item's next item is one too, not done yet; its checkbox holds it open, with no <br>.
   const todo = todoBox(src, u);
   const box = todo && pos >= todo.to ? TODO_BOX : "";
-  const brBefore = emptyIn(src, u, u.contentFrom, pos) ? "<br>" : "";
+  const brBefore = emptyIn(src, u, u.contentFrom, pos) && !(newTag != u.tag && ph && ph.from >= pos) ? "<br>" : "";
   const brAfter = !box && (newTag != u.tag || emptyIn(src, u, pos, u.contentTo)) ? "<br>" : "";
   if (newTag != u.tag) {
     // The end of a heading over an empty paragraph (a new document's title, over its first line): the caret goes into
     // that paragraph, and no second empty one is made.
     const next = emptyParagraphAfter(page, src, units, u);
-    if (next) return { changes: [], selection: { anchor: M.textStart(next) }, userEvent: "select", undo: "type" };
+    if (next)
+      return { changes: [], selection: { anchor: placeholderBr(src, next)?.from ?? M.textStart(next) }, userEvent: "select", undo: "type" };
     // The end of a heading: close it as it was written and start a new, empty paragraph.
     const head = brBefore + src.slice(pos, u.contentTo) + src.slice(u.contentTo, u.to) + `\n${indent}<${newTag}>`;
     return step([{ from: pos, to: u.to, insert: head + `${brAfter}</${newTag}>` }], { anchor: pos + head.length }, "input", src);
@@ -893,12 +935,15 @@ function holdsLine(src: string, u: M.Unit, from: number, to: number): boolean {
   );
 }
 
-/**
- * Whether deleting [from, to) of a list item's head (before its nested list: `u.to < u.node.to`) leaves it with no
- * visible content: without a placeholder `<br>`, `headOf` drops the unit and the caret lands outside any unit.
- */
-function holdsHead(src: string, u: M.Unit, from: number, to: number): boolean {
-  return u.to < u.node.to && emptyIn(src, u, u.contentFrom, from) && emptyIn(src, u, to, u.contentTo);
+/** Expands one end of a cross-block deletion over removable inline formatting tags it leaves empty. */
+function pruneEmptyEnd(src: string, u: M.Unit, pos: number, start: boolean): number {
+  if (u.tag == "pre") return pos;
+  for (;;) {
+    const el = inlineAt(u, pos).at(-1);
+    if (!el || !removableInline(src, el)) return pos;
+    if (start ? hasNothing(src, u, el.openTo, pos) : hasNothing(src, u, pos, el.closeFrom)) pos = start ? el.from : el.to;
+    else return pos;
+  }
 }
 
 /** `src` after `changes`. */

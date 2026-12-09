@@ -111,6 +111,8 @@ export class SimElement extends SimNode {
   readonly localName: string;
   private attrs = new Map<string, string>();
   style: Record<string, string> = {};
+  rect: DOMRect | null = null;
+  computedStyle: Partial<Record<string, string>> | null = null;
   checked = false;
   value = "";
   readonly classList: {
@@ -262,7 +264,7 @@ export class SimElement extends SimNode {
     if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = this.ownerDocument.body;
   }
   getBoundingClientRect(): DOMRect {
-    return { left: 0, top: 0, right: 400, bottom: 24, width: 400, height: 24, x: 0, y: 0, toJSON: () => ({}) };
+    return this.rect ?? { left: 0, top: 0, right: 400, bottom: 24, width: 400, height: 24, x: 0, y: 0, toJSON: () => ({}) };
   }
 }
 
@@ -466,6 +468,8 @@ export interface SimEvent {
   metaKey?: boolean;
   button?: number;
   detail?: number;
+  clientX?: number;
+  clientY?: number;
   preventDefault(): void;
   stopPropagation(): void;
 }
@@ -498,7 +502,11 @@ export class SimWindow {
   dispatchEvent(ev: { type: string }): void {
     for (const fn of [...(this.listeners.get(ev.type) ?? [])]) fn(ev as unknown as Event);
   }
-  focus(): void {}
+  focusCalls = 0;
+  focus(): void {
+    this.focusCalls++;
+    this.document.setFocused(true);
+  }
   scrollBy(): void {}
   scrollTo(): void {}
   requestAnimationFrame(cb: FrameRequestCallback): number {
@@ -506,7 +514,7 @@ export class SimWindow {
     return 1;
   }
   cancelAnimationFrame(): void {}
-  getComputedStyle(): Record<string, string> {
+  getComputedStyle(el?: SimElement): Record<string, string> {
     return {
       position: "static",
       borderStyle: "none",
@@ -520,6 +528,7 @@ export class SimWindow {
       boxShadow: "none",
       paddingTop: "0px",
       paddingBottom: "0px",
+      ...(el?.computedStyle ?? {}),
     };
   }
 }

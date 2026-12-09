@@ -499,7 +499,7 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           crossAdjRes.html === "<h2>A</h2>" &&
           !!crossNonAdjRes &&
           crossNonAdjRes !== "stay" &&
-          crossNonAdjRes.html === "<p>X</p><p></p>" &&
+          crossNonAdjRes.html === "<p>X</p><p><br></p>" &&
           !!tripleClick &&
           applyChanges(tripleSrc, tripleClick.changes) === "<p>Z</p>\n<p>Two</p>" &&
           !!partialToNextStart &&
@@ -521,13 +521,13 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           headPaste.html === "<ul><li><em>pasted</em>\n  <ul><li>c</li></ul></li></ul>" &&
           !!plainDelAll &&
           plainDelAll !== "stay" &&
-          plainDelAll.html === "<p></p>" &&
+          plainDelAll.html === "<p><br></p>" &&
           !!headTableDel &&
           headTableDel !== "stay" &&
           headTableDel.html === "<ul><li><br></li></ul><table><tr><td>ell</td></tr></table>" &&
           !!plainTableDel &&
           plainTableDel !== "stay" &&
-          plainTableDel.html === "<p></p><table><tr><td>ell</td></tr></table>" &&
+          plainTableDel.html === "<p><br></p><table><tr><td>ell</td></tr></table>" &&
           lockedNull === null;
 
         // 2. delete: backward/forward grapheme, <br> + lineHolder double-br, empty h1 at top, untodo, emptyInlineAt, pre holder
@@ -572,7 +572,7 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           headOneBack.html === "<ul><li><br>\n  <ul><li>b</li></ul></li></ul>" &&
           !!plainOneBack &&
           plainOneBack !== "stay" &&
-          plainOneBack.html === "<p></p>" &&
+          plainOneBack.html === "<p><br></p>" &&
           !!brLineBack &&
           brLineBack !== "stay" &&
           brLineBack.html === "<p>a<br><br></p>";

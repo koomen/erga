@@ -119,10 +119,51 @@ export function enterBlock(src: string, u: M.Unit, pos: number, open: boolean): 
   const summary = u.tag == "summary" ? u.node : null,
     details = summary?.parent;
   if (!summary || details?.tag != "details" || details.selfClosing) return null;
-  if (!emptyIn(src, u, pos, u.contentTo)) return edit(src, [{ from: pos, insert: "<br>" }], pos, "input", pos + 4);
+  if (contentIn(src, u, pos, u.contentTo)) return edit(src, [{ from: pos, insert: "<br>" }], pos, "input", pos + 4);
   const from = open ? summary.to : details.to;
   const insert = `\n${M.lineIndent(src, open ? summary.from : details.from)}`;
   return edit(src, [{ from, insert: insert + EMPTY_P }], pos, "input", from + insert.length + 3);
+}
+
+const CELL_WRAP = /^(td|th|caption)$/;
+const NO_CLIMB = /^(body|html|table|thead|tbody|tfoot|tr|td|th|caption|colgroup)$/;
+
+/**
+ * Deletes an empty block `goneUnit` across a boundary `joinBlocks` won't join (a table, image, widget, or locked block)
+ * and puts the caret in `target` (its end when `toEnd`, else its start, or before its placeholder `<br>`). Returns null
+ * for table cells, a cell's sole block, or a list item head still preceding a nested list.
+ */
+export function removeBlankBlock(src: string, goneUnit: M.Unit, target: M.Unit, toEnd: boolean): ListEdit | null {
+  if (CELL_WRAP.test(goneUnit.tag) || goneUnit.to < goneUnit.node.to || goneUnit.runs.some((r) => !r.editable)) return null;
+  const parent = goneUnit.node.parent;
+  if (parent && CELL_WRAP.test(parent.tag) && elements(parent).length <= 1) return null;
+  let gone: M.ElementNode = goneUnit.node;
+  for (let up = gone.parent; up?.parent && !NO_CLIMB.test(up.tag); up = up.parent) {
+    if (up.from <= target.from && up.to >= target.to) break;
+    const only = up.children.every((c) => c == gone || (c.kind == "text" && !/\S/.test(src.slice(c.from, c.to))));
+    if (!only) break;
+    gone = up;
+  }
+  let delFrom = gone.from,
+    delTo = gone.to;
+  if (toEnd) {
+    const floor = Math.max(target.to, gone.parent?.openTo ?? 0);
+    while (delFrom > floor && /\s/.test(src[delFrom - 1])) delFrom--;
+  } else {
+    const lineStart = src.lastIndexOf("\n", delFrom - 1) + 1;
+    if (lineStart >= (gone.parent?.openTo ?? 0) && !/\S/.test(src.slice(lineStart, delFrom))) {
+      const after = /^[ \t]*\r?\n/.exec(src.slice(delTo, target.from));
+      if (after) {
+        delFrom = lineStart;
+        delTo += after[0].length;
+      }
+    }
+  }
+  const changes: Change[] = [{ from: delFrom, to: delTo }];
+  const br = placeholderBr(src, target);
+  const caret = br ? br.from : toEnd ? M.textEnd(target) : M.textStart(target);
+  const at = ChangeSet.of(changes, src.length).mapPos(caret, toEnd ? -1 : 1);
+  return { changes, selection: { anchor: at }, userEvent: toEnd ? "delete.backward" : "delete.forward" };
 }
 
 /** ArrowDown on the last line of a code block that ends the page: a paragraph after it, with the caret in it. */

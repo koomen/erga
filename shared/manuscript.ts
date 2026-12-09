@@ -246,7 +246,7 @@ const NEVER_UNIT = new Set([
   ...ATOMIC,
 ]);
 /** Text holders: a unit even while empty, so a paragraph you just created can take the caret. */
-const TEXT_TAGS = new Set([
+export const TEXT_TAGS = new Set([
   "p",
   "h1",
   "h2",
