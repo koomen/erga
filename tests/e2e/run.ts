@@ -30,7 +30,7 @@ import { markErgaNoIndex, scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
 import { budgets, overBudget } from "./budget";
 import { busyCores, suiteLimit, timeFactor } from "./helpers/cores";
-import { buildWorker } from "./helpers/worker-build";
+import { buildWorkerAsync } from "./helpers/worker-build";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const E2E = join(ROOT, "node_modules/.bin/e2e");
@@ -173,6 +173,25 @@ const factor = Number(process.env.ERGA_TIME_FACTOR) || timeFactor(loadavg()[0], 
 env.ERGA_TIME_FACTOR = String(factor);
 const LIMIT_S = suiteLimit(availableParallelism(), factor, Number(process.env.ERGA_TEST_LIMIT_S) || 0);
 const t0 = Date.now();
+let aborted = false;
+/** A static check: when it fails, the browser tests stop at once (the code is wrong before any test runs). */
+const fast = async (s: Promise<Step>) => {
+  const r = await s;
+  if (!r.ok) {
+    aborted = true;
+    stop();
+  }
+  return r;
+};
+// Format & lint read only source files, so overlap them with client/build.ts right from t = 0.
+const formatStep = e2eOnly
+  ? null
+  : fast(
+      step("format and lint", [
+        ["node_modules/.bin/biome", "format", "--colors=off", "."],
+        ["node_modules/.bin/biome", "lint", "--colors=off", "."],
+      ])
+    );
 // The editor's files and the inline code, built once: the typecheck, the unit tests and every dev server read them.
 const built = await sh(["bun", "client/build.ts"]);
 if (!built.ok) {
@@ -180,15 +199,8 @@ if (!built.ok) {
   end(1);
 }
 env.ERGA_BUILT = "1";
-// The Worker, built once for every test server (worker-build.ts): before the steps, which run at once, since
-// the deploy tests' release build writes the same folder. Skipped when browser tests are skipped.
-workerBuild = skipE2e || process.env.ERGA_TEST_SERVER == "dev" ? null : buildWorker();
-/** A static check: when it fails, the browser tests stop at once (the code is wrong before any test runs). */
-const fast = async (s: Promise<Step>) => {
-  const r = await s;
-  if (!r.ok) stop();
-  return r;
-};
+// Build the Worker asynchronously while non-release unit tests start immediately (only tests/helpers/release.ts waits for it).
+const workerBuildP = skipE2e || process.env.ERGA_TEST_SERVER == "dev" ? Promise.resolve(null) : buildWorkerAsync();
 /** Loads Vite's configuration, as `vite dev` does. */
 const VITE_CONFIG = ["node", "--no-experimental-webstorage", "-e", "import('vite').then((v) => v.resolveConfig({}, 'serve'))"];
 const tsc = ["tsconfig.json", "tsconfig.workers.json", "tsconfig.browser.json"].map((p) => ["node_modules/.bin/tsc", "-p", p]);
@@ -199,30 +211,23 @@ const unit = async (): Promise<Step> => {
   // Beside 8 browser workers, cap unit workers to 3/8 of cores (6 on 16 cores) so browser startup isn't starved;
   // when browser tests are skipped, use half the cores (8 on 16 cores).
   const jobs = skipE2e ? Math.max(1, Math.ceil(availableParallelism() / 2)) : Math.max(1, Math.ceil((availableParallelism() * 3) / 8));
-  const r = await runUnit(files, { env, jobs });
+  const r = await runUnit(files, { env, jobs, releaseGate: workerBuildP });
   const said = `the gate model's check among them (${MODEL.map((f) => `${f.split("/").pop()?.split(".")[0]} ${Math.round((r.ms[f] ?? 0) / 1000)} s`).join(", ")})`;
   const out = r.failed.length ? r.failed.map((f) => f.out).join("\n\n") : `${r.passed} pass in ${files.length} files, ${said}`;
   return { name: "unit tests", ok: !r.failed.length, seconds: seconds(t), out };
 };
-/** The steps that are not the browser tests, all at once. */
-const others = (): Promise<Step>[] =>
-  e2eOnly
-    ? []
-    : [
-        // The formatter (biome.json) and the linter on everything.
-        fast(
-          step("format and lint", [
-            ["node_modules/.bin/biome", "format", "--colors=off", "."],
-            ["node_modules/.bin/biome", "lint", "--colors=off", "."],
-          ])
-        ),
-        // Vite's configuration loads as a server loads it, which also writes the Worker's types (.cloudflare/types);
-        // then the three projects (tsconfig.json).
-        fast(step("typecheck", tsc, VITE_CONFIG)),
-        unit(),
-      ];
 if (skipE2e) console.log("\n== browser tests: skipped (non-runtime diff on passed base)");
-const steps = await Promise.all([...(skipE2e ? [] : [browserTests()]), ...others()]);
+const afterWorkerBuild = async (): Promise<Step[]> => {
+  workerBuild = await workerBuildP;
+  const runBrowsers = !skipE2e && !aborted;
+  return Promise.all([...(runBrowsers ? [browserTests()] : []), ...(e2eOnly ? [] : [fast(step("typecheck", tsc, VITE_CONFIG))])]);
+};
+const [fmt, unitRes, postBuild] = await Promise.all([
+  formatStep ?? Promise.resolve(null),
+  e2eOnly ? Promise.resolve(null) : unit(),
+  afterWorkerBuild(),
+]);
+const steps: Step[] = [...(fmt ? [fmt] : []), ...(unitRes ? [unitRes] : []), ...postBuild];
 // The browser tests' output is above: their end first, then the other steps, the failed ones last.
 steps.sort((a, b) => Number(!a.ok) - Number(!b.ok));
 for (const s of steps) {

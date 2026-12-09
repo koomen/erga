@@ -89,10 +89,10 @@ test("unit runner batches clean files by folder, combines model+bugs, keeps isol
     ["tests/rules/imports.test.ts", "tests/rules/paths.test.ts"],
     ["tests/unit/server/a.test.ts", "tests/unit/server/b.test.ts"],
   ]);
-  // Release-waiting heavy/wipes files stay solo first, clean release readers batch together.
+  // Release-waiting heavy/wipes files stay solo first (largest first, LPT), clean release readers batch together.
   expect(p.waiting).toEqual([
-    ["tests/rules/worker-start.test.ts"],
     ["tests/unit/deploy/worker.test.ts"],
+    ["tests/rules/worker-start.test.ts"],
     ["tests/unit/deploy/fast1.test.ts", "tests/unit/deploy/fast2.test.ts"],
   ]);
 });

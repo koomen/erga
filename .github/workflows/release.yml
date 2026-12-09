@@ -65,7 +65,7 @@ jobs:
           node-version: 26.10.0
           package-manager-cache: false
       - run: bun install --frozen-lockfile
-      - run: bun deploy/pipeline/build.ts bundle.json
+      - run: bun deploy/pipeline/build.ts bundle.json --skip-install
       - run: bun deploy/pipeline/bridge-release.ts "$GITHUB_REPOSITORY" bridge-release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -95,7 +95,24 @@ jobs:
       - name: publish
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          bridge_pid=""
+          if [ "$GITHUB_REF_NAME" != verify ]; then
+            (
+              if gh release view bridge-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                gh release upload bridge-latest bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --clobber --repo "$GITHUB_REPOSITORY"
+              else
+                gh release create bridge-latest bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --title "Erga Bridge (latest)" --notes "Latest SHA-256-verified erga-bridge bundle." --prerelease --repo "$GITHUB_REPOSITORY"
+              fi
+              if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                  gh release upload "$GITHUB_REF_NAME" bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --clobber --repo "$GITHUB_REPOSITORY"
+                fi
+              fi
+            ) &
+            bridge_pid=$!
+          fi
           package="${GITHUB_REPOSITORY,,}"
           if [ "$GITHUB_REF_NAME" = verify ]; then package="$package-verify"; fi
           release="ghcr.io/$package:$GITHUB_SHA"
@@ -115,21 +132,7 @@ jobs:
             ./oras tag "$release" "$GITHUB_REF_NAME"
             echo "\`ghcr.io/$package:$GITHUB_REF_NAME\` -> \`$GITHUB_SHA\`" >>"$GITHUB_STEP_SUMMARY"
           fi
-      - name: publish bridge
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          [ "$GITHUB_REF_NAME" != verify ] || exit 0
-          if gh release view bridge-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload bridge-latest bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --clobber --repo "$GITHUB_REPOSITORY"
-          else
-            gh release create bridge-latest bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --title "Erga Bridge (latest)" --notes "Latest SHA-256-verified erga-bridge bundle." --prerelease --repo "$GITHUB_REPOSITORY"
-          fi
-          if [ "$GITHUB_REF_TYPE" = tag ] && [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              gh release upload "$GITHUB_REF_NAME" bridge-release/install.sh bridge-release/latest.json bridge-release/bridge.js --clobber --repo "$GITHUB_REPOSITORY"
-            fi
-          fi
+          if [ -n "$bridge_pid" ]; then wait "$bridge_pid"; fi
       # verify's package keeps 7 days of releases: each older version goes.
       - name: old verify releases
         env:

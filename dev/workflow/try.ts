@@ -23,7 +23,7 @@ export const LOCK = "refs/erga/verify-lock";
 /** A lock is free this long after its commit's time. */
 export const LOCK_MS = 30 * 60_000;
 /** The time between two looks at the lock, or at GitHub's run. */
-const LOOK_MS = 15_000;
+const LOOK_MS = 4_000;
 
 /** The lock as GitHub has it: its commit, that commit's time, and who holds it (the message's first line, and git's name of who made it). */
 export interface Held {

@@ -210,15 +210,15 @@ export async function mergeBranches(o: {
 }
 
 /** The time between two looks at GitHub's run, or at the instances. */
-const LOOK_MS = 15_000;
+const LOOK_MS = 4_000;
 /** How long GitHub has to start the run of a commit that was pushed. */
 const START_MS = 10 * 60_000;
 /** How long a run has: the workflow's own limits end it in 25 minutes (.github/workflows/release.yml). */
 const RUN_MS = 60 * 60_000;
 /** How long an instance that deploys every commit has to run a commit, after its release: its deployer looks each minute. */
 const DEPLOY_MS = 5 * 60_000;
-/** How many looks in a row may give no answer about the run. */
-const SILENT = 4;
+/** How many looks in a row may give no answer about the run (~48 s at 4 s/look). */
+const SILENT = 12;
 
 /**
  * What comes of a commit that a merge pushed: GitHub's run of it, to its end, and then each instance that deploys

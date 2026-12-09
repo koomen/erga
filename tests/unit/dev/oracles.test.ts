@@ -278,7 +278,7 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       );
 
       const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
-      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--json"], {
+      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--json"], {
         cwd: resolve(import.meta.dir, "../../.."),
         stdout: "pipe",
         stderr: "pipe",
@@ -352,17 +352,6 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       );
 
       const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
-      const proc = Bun.spawn(["bun", gapsScript, "--oracle", oracleFile, "--json"], {
-        cwd: resolve(import.meta.dir, "../../.."),
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-      expect(code, `gaps.ts stderr: ${err}`).toBe(0);
-      const report = JSON.parse(out) as { total: number; counts: Record<string, number>; files: { file: string }[] };
-      expect(report.files.length).toBe(1);
-      expect(report.counts.killed).toBeGreaterThanOrEqual(8);
-
       // --id selects one law in a multi-law oracle file:
       const multiFile = join(dir, "multi.oracle.test.ts");
       writeFileSync(
@@ -391,18 +380,25 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
         ].join("\n"),
         "utf8"
       );
-      const idProc = Bun.spawn(["bun", gapsScript, "--oracle", multiFile, "--id", "selftest:first", "--json"], {
-        cwd: resolve(import.meta.dir, "../../.."),
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-      const [idOut, idErr, idCode] = await Promise.all([
-        new Response(idProc.stdout).text(),
-        new Response(idProc.stderr).text(),
-        idProc.exited,
+      const runGaps = async (args: string[]) => {
+        const p = Bun.spawn(["bun", gapsScript, ...args, "--jobs", "1", "--json"], {
+          cwd: resolve(import.meta.dir, "../../.."),
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+        return { out, err, code };
+      };
+      const [fullRun, idRun] = await Promise.all([
+        runGaps(["--oracle", oracleFile]),
+        runGaps(["--oracle", multiFile, "--id", "selftest:first"]),
       ]);
-      expect(idCode, `gaps.ts --id stderr: ${idErr}`).toBe(0);
-      const idReport = JSON.parse(idOut) as { covered: number; counts: Record<string, number> };
+      expect(fullRun.code, `gaps.ts stderr: ${fullRun.err}`).toBe(0);
+      const report = JSON.parse(fullRun.out) as { total: number; counts: Record<string, number>; files: { file: string }[] };
+      expect(report.files.length).toBe(1);
+      expect(report.counts.killed).toBeGreaterThanOrEqual(8);
+      expect(idRun.code, `gaps.ts --id stderr: ${idRun.err}`).toBe(0);
+      const idReport = JSON.parse(idRun.out) as { covered: number; counts: Record<string, number> };
       expect(idReport.covered).toBeGreaterThan(0);
       expect(idReport.counts.killed).toBeGreaterThanOrEqual(2);
       expect(idReport.counts.killed).toBeLessThan(report.counts.killed);
@@ -527,9 +523,9 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
           "let poisoned = false;",
           "export function compute(x: number): number {",
           "  if (poisoned) return -1;",
-          "  if (x === -999) process.exit(1);",
-          "  if (x === -888) { for (;;) {} }",
-          "  if (x === -777) { poisoned = true; return -1; }",
+          "  if (x < 0) process.exit(1);",
+          "  if (x > 9) { for (;;) {} }",
+          "  if (x > 8) { poisoned = true; return -1; }",
           "  return x + 1;",
           "}",
         ].join("\n"),
@@ -544,7 +540,7 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
           "defineOracle({",
           '  id: "selftest:hazard",',
           '  law: { id: "inc", statement: "returns x + 1", authority: "self-test" },',
-          '  histories: { fixed: [{ name: "one", history: 1 }, { name: "five", history: 5 }] },',
+          '  histories: { fixed: [{ name: "one", history: 1 }] },',
           "  model: (n: number) => n + 1,",
           '  targets: [{ name: "real", kind: "real", drive(n, observe) { observe("out", compute(n)); } }],',
           '  check: (_n, t, exp) => differs("inc", "out", t[0]?.value, exp) ?? pass,',
@@ -553,7 +549,7 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
         "utf8"
       );
       const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
-      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--timeout", "500", "--json"], {
+      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--timeout", "250", "--json"], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -562,9 +558,9 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
       const parsed = JSON.parse(out) as {
         counts: { killed: number; survived: number; uncovered: number; timeout: number };
       };
-      // `if (x === -999) -> if (true)` crashes worker (killed); `if (x === -888) -> if (true)` hangs (timeout);
-      // `if (x === -777) -> if (true)` poisons module state -> worker respawns so innocent `if (false)` guards still survive.
-      expect(parsed.counts.timeout).toBeGreaterThanOrEqual(1);
+      // `if (x < 0) -> if (true)` crashes worker (killed); `if (x > 9) -> if (true)` hangs (timeout);
+      // `if (x > 8) -> if (true)` poisons module state -> worker respawns so innocent `if (false)` guards still survive.
+      expect(parsed.counts.timeout).toBe(1);
       expect(parsed.counts.killed).toBeGreaterThanOrEqual(4);
       expect(parsed.counts.survived).toBeGreaterThanOrEqual(3);
     } finally {

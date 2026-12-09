@@ -18,10 +18,9 @@
 // last install, not of this commit's bun.lock: a commit with a new package then fails at "Cannot find module".
 
 import { readdirSync, readFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { loadRelease, type Release, unpackRelease } from "../deployer/release-format";
-import { git, ROOT } from "../root";
+import { git, ROOT, scratchRoot } from "../root";
 
 /**
  * Builds `commit` of this clone in a scratch worktree: the release. Under the mock, the checkout's own .build/release/,
@@ -35,7 +34,7 @@ export async function buildHere(commit: string, log: Log, mock = false, at: { cl
     log(`build: (mock) .build/release/ as ${commit.slice(0, 12)}`);
     return { ...r!, version: commit.slice(0, 12) };
   }
-  const dir = mkdtempSync(join(tmpdir(), "erga-build-"));
+  const dir = mkdtempSync(join(scratchRoot(), "erga-build-"));
   rmSync(dir, { recursive: true, force: true });
   const clone = at.clone ?? ROOT;
   const add = Bun.spawnSync(["git", "worktree", "add", "--detach", dir, commit], { cwd: clone });
@@ -56,10 +55,10 @@ export type Runner = (
 ) => Promise<void>;
 
 /** Steps 1 to 4 in a checkout of `commit` at `dir`: the release bundle's bytes. */
-export async function buildIn(o: { dir: string; commit: string; log: Log; run?: Runner }): Promise<Uint8Array> {
+export async function buildIn(o: { dir: string; commit: string; log: Log; run?: Runner; skipInstall?: boolean }): Promise<Uint8Array> {
   const run = o.run ?? spawnRunner;
   // The packages that the commit's bun.lock names, in the folder that builds: quick when the folder has them already.
-  await run(["bun", "install", "--frozen-lockfile"], { cwd: o.dir, log: o.log });
+  if (!o.skipInstall) await run(["bun", "install", "--frozen-lockfile"], { cwd: o.dir, log: o.log });
   // The commit's own package.json says how it builds (bun run build, then bun run release).
   await run(["bun", "run", "build"], { cwd: o.dir, log: o.log });
   await run(["bun", "run", "release"], { cwd: o.dir, log: o.log, env: { WORKERS_CI_COMMIT_SHA: o.commit } });
@@ -127,7 +126,9 @@ export const spawnRunner: Runner = async (cmd, o) => {
 };
 
 if (import.meta.main) {
-  const file = process.argv[2];
-  if (!file) throw new Error("usage: bun deploy/pipeline/build.ts <file>");
-  await Bun.write(file, await buildIn({ dir: ROOT, commit: git("rev-parse", "HEAD").out, log: console.log }));
+  const args = process.argv.slice(2);
+  const skipInstall = args.includes("--skip-install");
+  const file = args.find((a) => !a.startsWith("-"));
+  if (!file) throw new Error("usage: bun deploy/pipeline/build.ts <file> [--skip-install]");
+  await Bun.write(file, await buildIn({ dir: ROOT, commit: git("rev-parse", "HEAD").out, log: console.log, skipInstall }));
 }

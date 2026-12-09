@@ -124,7 +124,10 @@ export function planUnitJobs(
     }
   }
 
-  // Largest oracle folders first so big folders (security, deploy) start early.
+  // Largest oracle folders and heaviest solo files first (LPT-first) to avoid straggler tails.
+  const byLenDesc = (a: string[], b: string[]) => (contents.get(b[0]!)?.length ?? 0) - (contents.get(a[0]!)?.length ?? 0);
+  heavyReady.sort(byLenDesc);
+  heavyWait.sort(byLenDesc);
   const oracleJobs = [...oracleGroups.values()].sort((a, b) => b.length - a.length);
   const fastReadyJobs = [...fastReadyByDir.values()].flatMap((g) => chunk(g, BATCH_SIZE));
   const fastWaitJobs = chunk(fastWait, BATCH_SIZE);
@@ -139,7 +142,7 @@ export function planUnitJobs(
 
 export async function runUnit(
   files: string[],
-  o: { jobs?: number; limitMs?: number; env?: Record<string, string | undefined> } = {}
+  o: { jobs?: number; limitMs?: number; env?: Record<string, string | undefined>; releaseGate?: Promise<unknown> } = {}
 ): Promise<UnitRun> {
   const out: UnitRun = { failed: [], unfinished: [], passed: 0, ms: {} };
   const { ready, waiting, shared, waits } = planUnitJobs(files);
@@ -160,13 +163,15 @@ export async function runUnit(
     running.delete(p);
     return { a, b, code };
   };
-  // The release, built one time while non-waiting jobs run. Workers pull waiting jobs first once it finishes.
+  // The release, built one time (after any `releaseGate`, e.g. worker-build) while non-waiting jobs run.
   let releaseDone = !shared.size;
   const release = shared.size
-    ? run(["bun", "tests/helpers/release.ts"]).then((r) => {
-        releaseDone = true;
-        return r;
-      })
+    ? (o.releaseGate ? o.releaseGate.catch(() => {}) : Promise.resolve())
+        .then(() => run(["bun", "tests/helpers/release.ts"]))
+        .then((r) => {
+          releaseDone = true;
+          return r;
+        })
     : null;
   let noRelease = false;
   const factor = Math.max(1, Number(o.env?.ERGA_TIME_FACTOR ?? process.env.ERGA_TIME_FACTOR) || 1);
