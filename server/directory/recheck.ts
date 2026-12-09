@@ -20,7 +20,8 @@
 // of their providers with it: a yes is the person's last check now, with no page and no prompt, and the groups that
 // came with it are that identity's now. A no drops the token, and no answer changes nothing: so a person the
 // provider refuses, or one that Erga can ask nothing about, is out when the last check is N hours old. A person's
-// check is their newest at any of their providers: one provider's no stops nobody while another says yes.
+// check is their newest at any of their providers: one provider's no stops nobody while another says yes. But an
+// identity's groups are its own provider's answer: they count only while that identity's check does (`oldest`).
 //
 // Trap: an account with no identity (local development's people) has no provider to check with. It always counts:
 // never read "no check" as "an old check".
@@ -79,6 +80,12 @@ export class Recheck {
   counts(at: number | null | undefined, stored: string | null, now = Date.now()): boolean {
     const hours = this.hours(stored);
     return hours == null || at == null || now - Number(at) < hours * HOUR;
+  }
+
+  /** The time that a check must be younger than to count now; null: any does (the re-check is off, or a front's). */
+  async oldest(now = Date.now()): Promise<number | null> {
+    const hours = this.front ? null : await this.config.get("sign_in_recheck_hours");
+    return hours == null ? null : now - hours * HOUR;
   }
 
   /**

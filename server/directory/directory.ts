@@ -693,9 +693,13 @@ export class Directory {
     this.known.delete(login.toLowerCase());
   }
 
-  /** What the group rules read of an account: the groups its providers said it is in, at its last sign-in. */
-  async factsOf(login: string): Promise<Facts> {
-    return { groups: (await this.identities.of(login)).flatMap((i) => i.groups) };
+  /**
+   * What the group rules read of an account: the groups each of its providers said it is in, at its last sign-in or
+   * silent check there. With the re-check on, an answer older than its hours says nothing (recheck.ts).
+   */
+  async factsOf(login: string, now = Date.now()): Promise<Facts> {
+    const [identities, oldest] = await Promise.all([this.identities.of(login), this.recheck.oldest(now)]);
+    return { groups: identities.filter((i) => oldest == null || (i.lastUsed ?? 0) > oldest).flatMap((i) => i.groups) };
   }
 
   /** What the group rules read of someone with no account yet, from what their provider vouched for. */

@@ -111,6 +111,8 @@ export const makeToyDir = () => ({
   rules: new Set<string>(),
   anyoneSignIn: false,
   publicSharing: false,
+  /** The re-check is on, and the providers' answers about people's groups are older than its hours. */
+  oldGroups: false,
 });
 export type ToyDir = ReturnType<typeof makeToyDir>;
 export const toySharing = (d: ToyDir) => d.publicSharing;
@@ -118,7 +120,7 @@ export function toyMaySignIn(d: ToyDir, login: string): boolean {
   const u = d.users.get(login.toLowerCase());
   if (!u) return false;
   if (u.admin || u.access || d.anyoneSignIn) return true;
-  return u.groups.some((g) => d.rules.has(g));
+  return !d.oldGroups && u.groups.some((g) => d.rules.has(g));
 }
 function freeSlug(d: ToyDir, owner: string, id: string, base: string, explicit: boolean): string | null {
   const taken = new Set([...d.docs.values()].filter((x) => x.owner === owner && x.id !== id).flatMap((x) => [x.slug, x.id]));

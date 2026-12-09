@@ -586,6 +586,9 @@ test("with the re-check on, GitHub's token is kept: her agents go on while GitHu
     expect(await kept()).toBeNull();
     expect(await grants.live("ada", grant.id, t + 129 * HOUR)).toBe(false);
     expect(gh.state.renewals.length).toBe(asked + 1);
+    // Her organizations are GitHub's answer of that last yes: they count as long as it does, and no longer.
+    expect((await directory.factsOf("ada", t + 127 * HOUR)).groups).toEqual(["github_org:acme", "github_org:zeta"]);
+    expect((await directory.factsOf("ada", t + 129 * HOUR)).groups).toEqual([]);
     // A GitHub App whose tokens end after 8 hours: its sign-in gives a refresh token, which is the one kept. GitHub
     // trades it for a new pair one time, so each check asks with the token of the check before.
     gh.state.expiring = true;

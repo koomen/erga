@@ -894,6 +894,10 @@ defineOracle<Follow, Follow, Followed>({
         );
         const groups = followReach(plan) == "renewed" && plan.ask != "token" ? '["team:now"]' : '["team:before"]';
         if (his && !plan.again && his.groups != groups) throw new Error(`the person's groups are ${his.groups}, not ${groups}`);
+        // (His groups count exactly while his check does: an identity's old answer says nothing of them.)
+        const has = (await directory.factsOf("bob", now)).groups.length > 0;
+        if (plan.identity && !plan.again && has != (fronted(plan) || counts))
+          throw new Error(`his check counts: ${counts}, his groups: ${has}`);
         const seen = { writes, asks: asked.length, claims };
         // Later, with the check half used up again, an open document asks the isolate that has the check in its
         // memory: the question goes with the token that is kept now.
