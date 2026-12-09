@@ -2,23 +2,30 @@
 // flow with zero unauthenticated DB writes), Finding G (revoking a grant or removing a user evicts
 // live bridge and document room sockets), and preservation of browser sign-out leaving agent grants alive.
 
-import { Schema } from "effect";
-import { CALLER } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { Database } from "bun:sqlite";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { Arbitrary, Schema } from "effect";
+import { HttpServerResponse } from "effect/http";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
+import { opsOf, toolsFor } from "../../../agents/tools.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
-import { Directory } from "../../../server/directory/index.ts";
+import { ASK, CALLER } from "../../../gate/core.ts";
+import { writeCaller } from "../../../gate/mounts/web.ts";
+import { webPort } from "../../../gate/port.ts";
+import { Directory, type Param, type Sql, type Statement } from "../../../server/directory/index.ts";
 import { forwarded } from "../../../server/documents/routes.ts";
 import { respond } from "../../../server/http.ts";
-import { sessionOf } from "../../../server/identity/admit.ts";
+import { actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
 import { deviceDone } from "../../../server/identity/device.ts";
-import { Grants, type Maker } from "../../../server/identity/grants.ts";
-import type { Platform } from "../../../server/platform.ts";
+import { Grants, type Maker, ScopeError } from "../../../server/identity/grants.ts";
+import { type Caller, findDocument, offered, OperationError, OPERATIONS, runOperation } from "../../../server/operations/index.ts";
+import { type Platform, whoOf } from "../../../server/platform.ts";
 import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
-import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS } from "../gate/harness.ts";
+import { defineOracle, differs, pass } from "../index.ts";
+import "./grants-revocation.ts";
 
 const BASE_NOW_S = Math.floor(BASE_NOW_MS / 1000);
 const ORIGIN = "https://erga.example.com";
@@ -444,6 +451,423 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
       law: "security.agent-auth-fixes",
       history: "no-access-closes-bridge-and-person-eviction-closes-rooms",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
+    },
+  ],
+});
+
+// ============================================================================
+// Oracle 2: AGENTS.md Rule 1 — Grants, Doc-Scope Isolation, Revocation & Handoff
+// ============================================================================
+
+const ROOT = resolve(import.meta.dir, "../../..");
+const MIGRATIONS_DIR = resolve(ROOT, "server/migrations");
+const MIGRATION_SQL = readdirSync(MIGRATIONS_DIR)
+  .filter((f) => f.endsWith(".sql"))
+  .sort()
+  .map((f) => readFileSync(resolve(MIGRATIONS_DIR, f), "utf8"));
+
+function makeRule1SqliteSql(): Sql {
+  const db = new Database(":memory:");
+  for (const sql of MIGRATION_SQL) db.exec(sql);
+  const runStmt = (sql: string, params: Param[]) => {
+    db.query(sql).run(...(params as [never]));
+  };
+  return {
+    async all<T = Record<string, unknown>>(sql: string, ...params: Param[]): Promise<T[]> {
+      return db.query(sql).all(...(params as [never])) as T[];
+    },
+    async run(sql: string, ...params: Param[]): Promise<void> {
+      runStmt(sql, params);
+    },
+    async batch(statements: Statement[]): Promise<void> {
+      const tx = db.transaction((stmts: Statement[]) => {
+        for (const [sql, ...params] of stmts) runStmt(sql, params);
+      });
+      tx(statements);
+    },
+  };
+}
+
+function makeRule1Platform(dir: Directory, grants: Grants): Platform {
+  const platform = {
+    directory: dir,
+    grants,
+    signIn: { mode: "oauth", providers: [] },
+    dev: () => false,
+    sessionOf: (req: Request) => sessionOf(platform, req),
+  } as unknown as Platform;
+  return platform;
+}
+
+const GrantScenarioSchema = Schema.Struct({
+  viaLabel: Schema.Literals(["claude", "codex", "agent", "script"]),
+  handoffFirst: Schema.Literals(["approved", "denied"]),
+  handoffSecond: Schema.Literals(["approved", "denied"]),
+  signedOutDest: Schema.Literals(["document", "iframe", "empty"]),
+  signedOutStatus: Schema.Literals([200, 401, 403]),
+});
+type GrantScenario = typeof GrantScenarioSchema.Type;
+
+function grantStates(plan: GrantScenario): Set<string> {
+  const s = new Set<string>([
+    "agent-make-refused",
+    "doc-token-isolated",
+    "double-exchange-revoked",
+    "no-access-principal-refused",
+    "handoff-single-use",
+    "ended-session-signed-out",
+  ]);
+  s.add(`dest-${plan.signedOutDest}-${plan.signedOutStatus}`);
+  return s;
+}
+
+defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
+  id: "security.agent-token-and-doc-scope",
+  owns: ["server/identity/grants.ts", "server/identity/admit.ts", "server/operations/operation.ts", "agents/tools.ts"],
+  law: {
+    id: "SECURITY.RULE1_GRANTS_AND_ISOLATION",
+    statement:
+      "Per AGENTS.md Rule 1: agents never create or widen grants and never receive token-minting tools; document-scoped tokens and server-browser views never gain admin power or access other documents; double-exchange revokes grants immediately; principals with no access, and ended sign-ins, are refused with CloudFront-safe signedOut handling; OAuth handoffs are strictly single-use.",
+    authority: "AGENTS.md Rule 1; server/identity/grants.ts; server/identity/admit.ts; server/operations/operation.ts; agents/tools.ts",
+  },
+  arbitrary: Arbitrary.schema(GrantScenarioSchema),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 25,
+    constructed: [
+      {
+        name: "rule1-doc-token-revocation-and-page-401-redirect",
+        enters: [
+          "agent-make-refused",
+          "doc-token-isolated",
+          "double-exchange-revoked",
+          "no-access-principal-refused",
+          "handoff-single-use",
+          "ended-session-signed-out",
+          "dest-document-401",
+        ],
+        build: () => ({
+          viaLabel: "claude",
+          handoffFirst: "approved",
+          handoffSecond: "denied",
+          signedOutDest: "document",
+          signedOutStatus: 401,
+        }),
+      },
+      {
+        name: "rule1-api-403-no-cloudfront-out-header",
+        enters: [
+          "agent-make-refused",
+          "doc-token-isolated",
+          "double-exchange-revoked",
+          "no-access-principal-refused",
+          "handoff-single-use",
+          "ended-session-signed-out",
+          "dest-empty-403",
+        ],
+        build: () => ({
+          viaLabel: "codex",
+          handoffFirst: "denied",
+          handoffSecond: "approved",
+          signedOutDest: "empty",
+          signedOutStatus: 403,
+        }),
+      },
+    ],
+  },
+  states: [
+    "agent-make-refused",
+    "doc-token-isolated",
+    "double-exchange-revoked",
+    "no-access-principal-refused",
+    "handoff-single-use",
+    "ended-session-signed-out",
+    "dest-document-401",
+    "dest-empty-403",
+  ],
+  measured: [
+    "dest-document-200",
+    "dest-document-403",
+    "dest-iframe-200",
+    "dest-iframe-401",
+    "dest-iframe-403",
+    "dest-empty-200",
+    "dest-empty-401",
+  ],
+  reached: grantStates,
+  determinism: true,
+  model: () => ({
+    agentMakeRefused: true,
+    agentSetScopeRefused: true,
+    noTokenMintingToolExposed: true,
+    docTokenNoAdminPower: true,
+    docTokenCannotWiden: true,
+    docTokenBlockedOnOtherDoc: true,
+    viewRequestStripsSpoofAndIsolates: true,
+    doubleExchangeRevokesGrant: true,
+    noAccessUserRefused: true,
+    endedSessionHandledSafely: true,
+    handoffSingleUse: true,
+  }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(plan, observe) {
+        const sql = makeRule1SqliteSql();
+        const dir = new Directory(sql, { admins: ["ada"] });
+        const grants = new Grants(sql, dir);
+        const platform = makeRule1Platform(dir, grants);
+        const now = 1_770_000_000_000;
+
+        // Seed admin `ada` and regular user `alice` with identities + two docs owned by `ada`
+        await dir.users.signedIn("ada", "Ada", { create: true });
+        await dir.identities.link("ada", {
+          provider: "google",
+          subject: "sub-ada",
+          handle: "ada@example.com",
+          name: "Ada",
+          emails: [{ email: "ada@example.com", verified: true }],
+        });
+        await dir.users.signedIn("alice", "Alice", { create: true });
+        await dir.identities.link("alice", {
+          provider: "google",
+          subject: "sub-alice",
+          handle: "alice@example.com",
+          name: "Alice",
+          emails: [{ email: "alice@example.com", verified: true }],
+        });
+        const { doc: docA } = await dir.add({ id: "aaaa2222", owner: "ada", title: "Alpha", created: now });
+        const { doc: docB } = await dir.add({ id: "bbbb3333", owner: "ada", title: "Beta", created: now });
+
+        // 1. AGENTS.md Rule 1: agent (`via`) NEVER creates or widens grants
+        let agentMakeRefused = false;
+        try {
+          await grants.make({ login: "ada", provider: "google", subject: "sub-ada", via: plan.viaLabel }, "Sneaky", { scope: "documents" });
+        } catch (e) {
+          agentMakeRefused = e instanceof ScopeError;
+        }
+        const liveDocsGrant = await grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "CLI", { scope: "documents" });
+        let agentSetScopeRefused = false;
+        try {
+          await grants.setScope({ login: "ada", provider: "google", subject: "sub-ada", via: plan.viaLabel }, liveDocsGrant.id, "admin");
+        } catch (e) {
+          agentSetScopeRefused = e instanceof ScopeError;
+        }
+
+        // 2. No agent (even admin agent!) ever sees a token-creating operation in toolsFor()
+        const adminAgentCaller: Caller = { dir, who: { login: "ada", admin: true, via: plan.viaLabel } };
+        const offeredTools = await toolsFor(adminAgentCaller);
+        const allOpNames = offeredTools.flatMap((t) => [...opsOf(t)]);
+        const noTokenMintingToolExposed = !allOpNames.some((n) => /(?:^|_)(?:new|make|create)_token|set_scope|make_grant/i.test(n));
+
+        // 3. Document-scoped token for admin `ada` on `docA`: NEVER has admin power, NEVER widens, NEVER touches `docB`
+        const docGrant = await grants.make({ login: "ada", provider: "google", subject: "sub-ada" }, "DocBot", {
+          scope: "document",
+          docId: docA.id,
+        });
+        const encodeCaller = (c: object) => Buffer.from(JSON.stringify(c), "utf8").toString("base64url");
+        const docAgentReq = new Request("https://app.example.com/api/tools/list_documents", {
+          headers: {
+            [CALLER]: encodeCaller({ kind: "agent", p: "google", sub: "sub-ada", g: docGrant.id }),
+          },
+        });
+        const docSession = await sessionOf(platform, docAgentReq);
+        const adminOp = OPERATIONS.find((o) => o.admin)!;
+        const wideOp = OPERATIONS.find((o) => o.wide && !o.admin)!;
+        const docCaller: Caller = { dir, who: whoOf(docSession!), token: docGrant };
+        let adminOpBlocked = false;
+        try {
+          await runOperation(adminOp, {}, docCaller);
+        } catch (e) {
+          adminOpBlocked = e instanceof OperationError && e.status === 403;
+        }
+        let wideOpBlocked = false;
+        try {
+          await runOperation(wideOp, {}, docCaller);
+        } catch (e) {
+          wideOpBlocked = e instanceof OperationError && e.status === 403;
+        }
+        const docTokenNoAdminPower =
+          docSession != null &&
+          docSession.admin !== true &&
+          docSession.onlyDoc === docA.id &&
+          !(await actingAdmin(dir.users, docSession)) &&
+          !(await offered(adminOp, docCaller)) &&
+          !(await offered(wideOp, docCaller)) &&
+          adminOpBlocked &&
+          wideOpBlocked;
+
+        let docTokenCannotWiden = false;
+        try {
+          await grants.setScope({ login: "ada", provider: "google", subject: "sub-ada" }, docGrant.id, "documents");
+        } catch (e) {
+          docTokenCannotWiden = e instanceof ScopeError;
+        }
+
+        let docTokenBlockedOnOtherDoc = false;
+        try {
+          await findDocument(docCaller, docB.id, "open");
+        } catch (e) {
+          docTokenBlockedOnOtherDoc = e instanceof OperationError && e.status === 403;
+        }
+        const docATouchable = (await findDocument(docCaller, docA.id, "open")).id === docA.id;
+        docTokenBlockedOnOtherDoc = docTokenBlockedOnOtherDoc && docATouchable;
+
+        // 4. Server's own browser (`viewRequest`): strips spoofed auth/caller headers, isolates to one doc, no admin
+        const spoofHeaders = new Headers({
+          [CALLER]: encodeCaller({
+            kind: "person",
+            p: "google",
+            sub: "sub-ada",
+            email: "ada@example.com",
+            name: "Ada",
+            i: now,
+            e: now / 1000 + 3600,
+          }),
+          authorization: "Bearer forged",
+          cookie: "__Host-erga=forged",
+          "x-forwarded-for": "127.0.0.1",
+        });
+        const viewOnDocA = viewRequest(
+          `https://app.example.com/d/${docA.id}/index.html`,
+          { method: "GET", headers: spoofHeaders },
+          { login: "ada", doc: docA.id }
+        );
+        const viewOnDocB = viewRequest(
+          `https://app.example.com/d/${docB.id}/index.html`,
+          { method: "GET", headers: spoofHeaders },
+          { login: "ada", doc: docA.id }
+        );
+        const viewOnAdmin = viewRequest(
+          "https://app.example.com/admin",
+          { method: "GET", headers: spoofHeaders },
+          { login: "ada", doc: docA.id }
+        );
+        const sViewA = await sessionOf(platform, viewOnDocA);
+        const sViewB = await sessionOf(platform, viewOnDocB);
+        const sViewAdmin = await sessionOf(platform, viewOnAdmin);
+        const viewRequestStripsSpoofAndIsolates =
+          !viewOnDocA.headers.has(CALLER) &&
+          !viewOnDocA.headers.has("authorization") &&
+          !viewOnDocA.headers.has("cookie") &&
+          !viewOnDocA.headers.has("x-forwarded-for") &&
+          sViewA != null &&
+          sViewA.view === true &&
+          sViewA.admin !== true &&
+          sViewA.onlyDoc === docA.id &&
+          !(await actingAdmin(dir.users, sViewA)) &&
+          sViewB === null &&
+          sViewAdmin === null;
+
+        // 5. Double-exchange of one OAuth code's grant immediately revokes BOTH exchanges
+        const x1Ok = await grants.good({ p: "google", sub: "sub-ada", g: liveDocsGrant.id, x: "ex-one" }, now);
+        const x2Bad = await grants.good({ p: "google", sub: "sub-ada", g: liveDocsGrant.id, x: "ex-two" }, now + 1000);
+        const x1AfterRevoke = await grants.good({ p: "google", sub: "sub-ada", g: liveDocsGrant.id, x: "ex-one" }, now + 2000);
+        const revokedReq = new Request("https://app.example.com/api/tools/list_documents", {
+          headers: { [CALLER]: encodeCaller({ kind: "agent", p: "google", sub: "sub-ada", g: liveDocsGrant.id, x: "ex-one" }) },
+        });
+        const doubleExchangeRevokesGrant =
+          x1Ok != null && x2Bad === null && x1AfterRevoke === null && (await refusedAgent(platform, revokedReq));
+
+        // 6. A user whose access was taken away (their own role, with no rule for them) is refused on both person & agent requests
+        const aliceGrant = await grants.make({ login: "alice", provider: "google", subject: "sub-alice" }, "AliceBot", {
+          scope: "documents",
+        });
+        await dir.users.add({ login: "ada", admin: true }, "alice", { access: false });
+        const alicePersonReq = new Request("https://app.example.com/documents", {
+          headers: {
+            [CALLER]: encodeCaller({
+              kind: "person",
+              p: "google",
+              sub: "sub-alice",
+              email: "alice@example.com",
+              name: "Alice",
+              i: now,
+              e: now / 1000 + 3600,
+            }),
+          },
+        });
+        const aliceAgentReq = new Request("https://app.example.com/api/tools/list_documents", {
+          headers: { [CALLER]: encodeCaller({ kind: "agent", p: "google", sub: "sub-alice", g: aliceGrant.id }) },
+        });
+        const noAccessUserRefused =
+          (await sessionOf(platform, alicePersonReq)) === null &&
+          (await sessionOf(platform, aliceAgentReq)) === null &&
+          (await refusedAgent(platform, aliceAgentReq));
+
+        // 7. Ended session refused & signedOut obeys CloudFront <400 / page redirect rule
+        await dir.users.endSessions("ada");
+        const stalePersonReq = new Request("https://app.example.com/documents?tab=1", {
+          headers: {
+            [CALLER]: encodeCaller({
+              kind: "person",
+              p: "google",
+              sub: "sub-ada",
+              email: "ada@example.com",
+              name: "Ada",
+              i: 1,
+              e: now / 1000 + 3600,
+            }),
+            ...(plan.signedOutDest !== "empty" ? { "sec-fetch-dest": plan.signedOutDest } : {}),
+          },
+        });
+        const staleSess = await sessionOf(platform, stalePersonReq);
+        const outResp = signedOut(platform, stalePersonReq, HttpServerResponse.text("x", { status: plan.signedOutStatus }));
+        const hdr = (name: string): string | null => {
+          const h = outResp.headers as unknown as Record<string, string>;
+          return h[name] ?? h[name.toLowerCase()] ?? null;
+        };
+        const expectRedirect = plan.signedOutStatus >= 400 && plan.signedOutDest !== "empty";
+        const expectAskOut = plan.signedOutStatus < 400 || expectRedirect;
+        const endedSessionHandledSafely =
+          staleSess === null &&
+          (expectAskOut ? hdr(ASK) === "out" : hdr(ASK) === null) &&
+          (expectRedirect ? outResp.status === 302 && hdr("location") === "/documents?tab=1" : outResp.status === plan.signedOutStatus);
+
+        // 8. Single-use OAuth handoff
+        const c1 = await grants.claimHandoff("ch-1", "http://127.0.0.1:4000/cb", "st-1", plan.handoffFirst, now);
+        const c2 = await grants.claimHandoff("ch-1", "http://127.0.0.1:4000/cb", "st-1", plan.handoffSecond, now + 100);
+        const handoffSingleUse = c1.claimed === true && c2.claimed === false && c2.outcome === plan.handoffFirst;
+
+        observe("checks", {
+          agentMakeRefused,
+          agentSetScopeRefused,
+          noTokenMintingToolExposed,
+          docTokenNoAdminPower,
+          docTokenCannotWiden,
+          docTokenBlockedOnOtherDoc,
+          viewRequestStripsSpoofAndIsolates,
+          doubleExchangeRevokesGrant,
+          noAccessUserRefused,
+          endedSessionHandledSafely,
+          handoffSingleUse,
+        });
+      },
+    },
+  ],
+  check: (_plan, trace, expected) => {
+    const actual = trace.find((o) => o.checkpoint === "checks")?.value;
+    return differs("SECURITY.RULE1_GRANTS_AND_ISOLATION", "checks", actual, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "catches-doc-token-admin-escalation",
+      law: "SECURITY.RULE1_GRANTS_AND_ISOLATION",
+      history: "rule1-doc-token-revocation-and-page-401-redirect",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), docTokenNoAdminPower: false } } : o
+        ),
+    },
+    {
+      name: "catches-double-exchange-not-revoked",
+      law: "SECURITY.RULE1_GRANTS_AND_ISOLATION",
+      history: "rule1-api-403-no-cloudfront-out-header",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), doubleExchangeRevokesGrant: false } } : o
+        ),
     },
   ],
 });

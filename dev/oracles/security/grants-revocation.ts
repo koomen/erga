@@ -1,5 +1,4 @@
-// Unified Auth Plan Oracle (Active — Phase 0): Grant revocation, sign-out & history attribution.
-// Covers the grant laws that already hold on `main` (and must stay true across all phases):
+// Grant revocation, sign-out & history attribution oracles, imported by dev/oracles/security/security-agent-auth-fixes.oracle.test.ts.
 //   1. Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh (Worker & CloudFront), and that grant's
 //      live bridge & document room WebSockets while leaving other grants and human tabs open.
 //   2. Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive.
@@ -20,8 +19,8 @@ import { distribution } from "../../machines/gate/model/cloudfront.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, PLAN_PHASE_LABEL, planGateConfig } from "./phases.ts";
-import { type SpecGrantActorOutcome, specGrantHistoryLine, specGrantLabel, specGrantLifecycle } from "./spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../plan/phases.ts";
+import { type SpecGrantActorOutcome, specGrantHistoryLine, specGrantLabel, specGrantLifecycle } from "../plan/spec-model.ts";
 
 interface FakeSocket extends TabSocket {
   closed: boolean;
@@ -95,7 +94,7 @@ async function getCfRefreshWorld(): Promise<World> {
 }
 
 defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
-  id: "plan.grants.revocation",
+  id: "security.grants.revocation",
   owns: [
     "server/identity/grants.ts",
     "server/identity/admit.ts",
@@ -104,10 +103,11 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
     "document/room/participants.ts",
   ],
   law: {
-    id: "PLAN.PHASE0.GRANTS_REVOKE",
+    id: "SECURITY.GRANTS.REVOKE",
     statement:
-      "[Phase 0] Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh on Worker and CloudFront, and that grant's live bridge and document room sockets while keeping other grants and human tabs open.",
-    authority: `${PLAN_PHASE_LABEL["Phase 0"]}; unified auth plan (Grants); server/identity/grants.ts; server/identity/admit.ts`,
+      "Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh on Worker and CloudFront, and that grant's live bridge and document room sockets while keeping other grants and human tabs open.",
+    authority:
+      "server/identity/grants.ts; server/identity/admit.ts; server/directory/users.ts; agents/person/sessions.ts; document/room/participants.ts",
   },
   arbitrary: Arbitrary.schema(RevokeScenarioSchema),
   histories: {
@@ -318,13 +318,13 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
     project: (trace) => trace.find((o) => o.checkpoint === "outcome")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE0.GRANTS_REVOKE", "refreshParity", trace.find((o) => o.checkpoint === "refreshParity")?.value, true) ??
-    differs("PLAN.PHASE0.GRANTS_REVOKE", "outcome", trace.find((o) => o.checkpoint === "outcome")?.value, expected) ??
+    differs("SECURITY.GRANTS.REVOKE", "refreshParity", trace.find((o) => o.checkpoint === "refreshParity")?.value, true) ??
+    differs("SECURITY.GRANTS.REVOKE", "outcome", trace.find((o) => o.checkpoint === "outcome")?.value, expected) ??
     pass,
   calibrations: [
     {
       name: "catches-revoked-grant-still-refreshing",
-      law: "PLAN.PHASE0.GRANTS_REVOKE",
+      law: "SECURITY.GRANTS.REVOKE",
       history: "revoke-grant-targeted-cutoff",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -333,7 +333,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
     },
     {
       name: "catches-revoked-grant-socket-surviving",
-      law: "PLAN.PHASE0.GRANTS_REVOKE",
+      law: "SECURITY.GRANTS.REVOKE",
       history: "revoke-grant-targeted-cutoff",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -342,7 +342,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
     },
     {
       name: "catches-revoke-ending-the-other-grant",
-      law: "PLAN.PHASE0.GRANTS_REVOKE",
+      law: "SECURITY.GRANTS.REVOKE",
       history: "revoke-grant-targeted-cutoff",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -374,13 +374,13 @@ interface SignOutHistoryObs {
 }
 
 defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
-  id: "plan.grants.sign-out-and-history",
+  id: "security.grants.sign-out-and-history",
   owns: ["server/identity/grants.ts", "server/identity/admit.ts", "shared/attribution.ts", "server/platform.ts"],
   law: {
-    id: "PLAN.PHASE0.GRANTS_SIGNOUT_AND_HISTORY",
+    id: "SECURITY.GRANTS.SIGNOUT_AND_HISTORY",
     statement:
-      "[Phase 0] Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive; each grant carries a clean trimmed name attributed in whoOf/byLine and recorded with id and label in server changelog history.",
-    authority: `${PLAN_PHASE_LABEL["Phase 0"]}; unified auth plan (Grants); server/identity/grants.ts; shared/attribution.ts`,
+      "Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive; each grant carries a clean trimmed name attributed in whoOf/byLine and recorded with id and label in server changelog history.",
+    authority: "server/identity/grants.ts; server/identity/admit.ts; shared/attribution.ts; server/platform.ts",
   },
   arbitrary: Arbitrary.schema(SignOutHistorySchema),
   histories: {
@@ -544,11 +544,11 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
     project: (trace) => trace.find((o) => o.checkpoint === "obs")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE0.GRANTS_SIGNOUT_AND_HISTORY", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("SECURITY.GRANTS.SIGNOUT_AND_HISTORY", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-signout-killing-agent-grant",
-      law: "PLAN.PHASE0.GRANTS_SIGNOUT_AND_HISTORY",
+      law: "SECURITY.GRANTS.SIGNOUT_AND_HISTORY",
       history: "named-label-no-scope-change",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -557,14 +557,14 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
     },
     {
       name: "catches-missing-history-attribution",
-      law: "PLAN.PHASE0.GRANTS_SIGNOUT_AND_HISTORY",
+      law: "SECURITY.GRANTS.SIGNOUT_AND_HISTORY",
       history: "named-label-no-scope-change",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as SignOutHistoryObs), historyLine: "ada" } } : o)),
     },
     {
       name: "catches-missing-revoke-changelog",
-      law: "PLAN.PHASE0.GRANTS_SIGNOUT_AND_HISTORY",
+      law: "SECURITY.GRANTS.SIGNOUT_AND_HISTORY",
       history: "blank-label-and-scope-change",
       corrupt: (trace) =>
         trace.map((o) =>

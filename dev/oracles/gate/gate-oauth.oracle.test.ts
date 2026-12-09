@@ -7,6 +7,7 @@ import { accessCaller, accessOf } from "../../../gate/access.ts";
 import { oidcExchange } from "../../../gate/oidc.ts";
 import { ISSUER, oidcOf, ssoOf } from "../../../gate/sso.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import "./oauth-csrf-boundaries.ts";
 import { BASE_NOW_S, buildConfig, ENGINES } from "./drivers-auth.ts";
 import {
   driveOAuth,
