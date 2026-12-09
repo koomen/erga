@@ -5,7 +5,7 @@ import { Arbitrary, Schema } from "effect";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ASK, SIGN_IN } from "../../../gate/core.ts";
 import { Directory, NotAllowed } from "../../../server/directory/index.ts";
-import { respond, runOn, toWeb } from "../../../server/http.ts";
+import { runOn, toWeb } from "../../../server/http.ts";
 import { AuthApps } from "../../../server/identity/apps.ts";
 import { memberships, providerOf, PROVIDERS } from "../../../server/identity/providers.ts";
 import {
@@ -22,6 +22,7 @@ import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import { githubKeptOk, googleRefreshOk } from "./signin-kept-token-checks.ts";
+import { checkSignInAndProvidersBoundaries, runRoute } from "./signin-providers-checks.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 const ORIGIN = "https://erga.example.com";
@@ -324,27 +325,27 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
           globalThis.fetch = (async () =>
             Response.json({ error: "bad_verification_code", error_description: "expired" })) as unknown as typeof fetch;
           if (plan.signInCase === "chooseOneRedirects") {
-            signResp = await respond(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?next=//evil.example`), platform);
+            signResp = await runRoute(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?next=//evil.example`), platform);
           } else if (plan.signInCase === "chooseCanceledShowsPage") {
-            signResp = await respond(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?canceled=1`), platform);
+            signResp = await runRoute(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?canceled=1`), platform);
           } else if (plan.signInCase === "chooseDocumentShowsPath") {
-            signResp = await respond(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?open=document&next=/ada/notes`), platform);
+            signResp = await runRoute(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in?open=document&next=/ada/notes`), platform);
           } else if (plan.signInCase === "chooseNoneShowsEmpty") {
-            signResp = await respond(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in`), platform);
+            signResp = await runRoute(chooseSignIn, new Request(`${ORIGIN}/auth/sign-in`), platform);
           } else if (plan.signInCase === "startOauthOk") {
-            signResp = await respond(startSignIn("github"), new Request(`${ORIGIN}/auth/github?next=/docs`), platform);
+            signResp = await runRoute(startSignIn("github"), new Request(`${ORIGIN}/auth/github?next=/docs`), platform);
           } else if (plan.signInCase === "startOauthOff403") {
-            signResp = await respond(startSignIn("github"), new Request(`${ORIGIN}/auth/github`), platform);
+            signResp = await runRoute(startSignIn("github"), new Request(`${ORIGIN}/auth/github`), platform);
           } else if (plan.signInCase === "startOauthPending404") {
-            signResp = await respond(startSignIn("github"), new Request(`${ORIGIN}/auth/github?app=pending`), platform);
+            signResp = await runRoute(startSignIn("github"), new Request(`${ORIGIN}/auth/github?app=pending`), platform);
           } else if (plan.signInCase === "startOauthNotSetUp503") {
-            signResp = await respond(startSignIn("github"), new Request(`${ORIGIN}/auth/github?app=test`), platform);
+            signResp = await runRoute(startSignIn("github"), new Request(`${ORIGIN}/auth/github?app=test`), platform);
           } else if (plan.signInCase === "startOauthDev") {
-            signResp = await respond(startSignIn("github"), new Request(`http://localhost:4712/auth/github?as=ada`), platform);
+            signResp = await runRoute(startSignIn("github"), new Request(`http://localhost:4712/auth/github?as=ada`), platform);
           } else if (plan.signInCase === "startGate404") {
-            signResp = await respond(startSignIn("github"), new Request(`${ORIGIN}/auth/github`), platform);
+            signResp = await runRoute(startSignIn("github"), new Request(`${ORIGIN}/auth/github`), platform);
           } else if (plan.signInCase === "startOidcOk" || plan.signInCase === "startOidcMissing404") {
-            signResp = await respond(startIssuerSignIn, new Request(`${ORIGIN}/auth/oidc?next=/docs`), platform);
+            signResp = await runRoute(startIssuerSignIn, new Request(`${ORIGIN}/auth/oidc?next=/docs`), platform);
           } else if (plan.signInCase === "exchangeGoogleIssMixup") {
             const r = await runOn(
               exchange({
@@ -438,11 +439,11 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
               i: NOW_T,
               e: NOW_T / 1000 + 3600,
             };
-            signResp = await respond(ssoSignIn, withCaller(new Request(`${ORIGIN}/auth/sso?next=/docs`), c), platform);
+            signResp = await runRoute(ssoSignIn, withCaller(new Request(`${ORIGIN}/auth/sso?next=/docs`), c), platform);
           } else if (plan.signInCase === "ssoSignInNoPerson" || plan.signInCase === "ssoInOauth404") {
-            signResp = await respond(ssoSignIn, new Request(`${ORIGIN}/auth/sso`), platform);
+            signResp = await runRoute(ssoSignIn, new Request(`${ORIGIN}/auth/sso`), platform);
           } else if (plan.signInCase === "signOutCrossSiteConfirm") {
-            signResp = await respond(
+            signResp = await runRoute(
               signOut,
               new Request(`${ORIGIN}/auth/logout`, { headers: { "sec-fetch-site": "cross-site" } }),
               platform
@@ -454,18 +455,18 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
               { role: "user" }
             );
             const c: Proven = { kind: "person", p: "github", sub: "77", email: "", name: "Ada2", i: NOW_T, e: NOW_T / 1000 + 3600 };
-            signResp = await respond(
+            signResp = await runRoute(
               signOut,
               withCaller(new Request(`${ORIGIN}/auth/logout`, { method: "POST", headers: { origin: ORIGIN } }), c),
               platform
             );
           } else if (plan.signInCase === "signedOutPageAnon") {
-            signResp = await respond(signedOutPage, new Request(`${ORIGIN}/auth/signed-out`), platform);
+            signResp = await runRoute(signedOutPage, new Request(`${ORIGIN}/auth/signed-out`), platform);
           } else if (plan.signInCase === "signedOutPageEnd") {
-            signResp = await respond(signedOutPage, new Request(`${ORIGIN}/auth/signed-out?end=1`), platform);
+            signResp = await runRoute(signedOutPage, new Request(`${ORIGIN}/auth/signed-out?end=1`), platform);
           } else {
             const c: Proven = { kind: "person", p: "github", sub: "1", email: "", name: "A", i: NOW_T, e: NOW_T / 1000 + 3600 };
-            signResp = await respond(signedOutPage, withCaller(new Request(`${ORIGIN}/auth/signed-out`), c), platform);
+            signResp = await runRoute(signedOutPage, withCaller(new Request(`${ORIGIN}/auth/signed-out`), c), platform);
           }
           const failed = toWeb(signInFailed("secret-internal-reason"));
           if ((await failed.text()).includes("secret-internal-reason")) throw new Error("signInFailed leaked internal reason");
@@ -707,6 +708,9 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
           globalThis.fetch = realFetch;
         }
 
+        if (plan.signInCase === "startOauthOk" && plan.providerCase === "githubCheckWorking") {
+          await checkSignInAndProvidersBoundaries();
+        }
         const tokens = await sql.all<{ refresh: string }>("SELECT refresh FROM sign_in_tokens");
         if (tokens.some((t) => t.refresh.includes("rt-1"))) throw new Error("a refresh token is kept in the clear");
         observe("signin-prov", {
