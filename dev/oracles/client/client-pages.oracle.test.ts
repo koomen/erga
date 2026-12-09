@@ -1,14 +1,18 @@
-// Erga Oracles for Client Pages (Document Settings, Publishing & Versions):
+// Erga Oracles for Client Pages (100% of client/pages/):
 //   - client/pages/versions.ts
 //   - client/pages/settings-publishing.ts
 //   - client/pages/settings.ts (imported from ./pages-settings.ts)
+//   - client/pages/page-head.ts, pages-tree-style.ts, pages-tree-menu.ts (imported from ./pages-head-and-menu.ts)
+//   - client/pages/pages-tree.ts (imported from ./pages-tree.ts)
 
 import { Arbitrary, Schema } from "effect";
 import { type Publishing, PUBLISHING_HTML, publishingSection } from "../../../client/pages/settings-publishing.ts";
 import { clock, RECENT } from "../../../client/pages/versions.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW, flush, mountEnv } from "./admin-dom-harness.ts";
+import "./pages-head-and-menu.ts";
 import { jsonRes, makePub, withPagesLock } from "./pages-settings.ts";
+import "./pages-tree.ts";
 
 // ================================================================ 1. client/pages/versions.ts & client/pages/settings-publishing.ts
 

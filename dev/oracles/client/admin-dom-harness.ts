@@ -123,7 +123,13 @@ export interface FakeEvent {
   clientY?: number;
   screenX?: number;
   screenY?: number;
-  detail?: number;
+  detail?: unknown;
+  dataTransfer?: {
+    types: string[];
+    setData(k: string, v: string): void;
+    effectAllowed?: string;
+    dropEffect?: string;
+  };
   defaultPrevented: boolean;
   stopped?: boolean;
   immediateStopped: boolean;
@@ -229,7 +235,10 @@ function unescHtml(s: string): string {
     .replace(/&amp;/g, "&");
 }
 
-export function parseHtml(html: string, opts?: { onShowModal?: (d: El) => void; templates?: Map<string, () => El> }): El[] {
+export function parseHtml(
+  html: string,
+  opts?: { onShowModal?: (d: El) => void; onFocus?: (el: El) => void; templates?: Map<string, () => El> }
+): El[] {
   const root = new El("fragment", opts);
   const stack: El[] = [root];
   const re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^<>]*?)?)(\/?)>|([^<]+)/g;
@@ -277,6 +286,7 @@ export function parseHtml(html: string, opts?: { onShowModal?: (d: El) => void; 
     } else if (m[5]) {
       const txt = unescHtml(m[5]);
       top.textContent += txt;
+      if (top.tag == "textarea") top.value += txt;
     }
   }
   return root.children;
@@ -302,7 +312,13 @@ export class El {
   title = "";
   textContent = "";
   returnValue = "";
-  tabIndex = 0;
+  private _tabIndex: number | null = null;
+  offsetWidth = 180;
+  offsetHeight = 120;
+  draggable = false;
+  rel = "";
+  spellcheck = false;
+  autocomplete = "";
   scrollTop = 0;
   clientHeight = 100;
   scrollHeight = 100;
@@ -314,6 +330,7 @@ export class El {
   classes = new Set<string>();
   listeners = new Map<string, Listener[]>();
   focused = false;
+  selected = false;
   modalOpen = false;
   style: Record<string, unknown> & { setProperty: (k: string, v: string) => void } = {
     setProperty(k: string, v: string) {
@@ -323,6 +340,7 @@ export class El {
   rect = { top: 0, left: 0, right: 120, bottom: 40, width: 120, height: 40 };
   private _innerHTML = "";
   private _onShowModal?: (d: El) => void;
+  private _onFocus?: (el: El) => void;
   private _templates?: Map<string, () => El>;
 
   dataset: Record<string, string | undefined>;
@@ -333,9 +351,10 @@ export class El {
     toggle: (c: string, force?: boolean) => boolean;
   };
 
-  constructor(tag: string, opts?: { onShowModal?: (d: El) => void; templates?: Map<string, () => El> }) {
+  constructor(tag: string, opts?: { onShowModal?: (d: El) => void; onFocus?: (el: El) => void; templates?: Map<string, () => El> }) {
     this.tag = tag.toLowerCase();
     this._onShowModal = opts?.onShowModal;
+    this._onFocus = opts?.onFocus;
     this._templates = opts?.templates;
     this.dataset = new Proxy({} as Record<string, string | undefined>, {
       get: (_, prop) => (typeof prop == "string" ? (this.attrs.get(`data-${toKebab(prop)}`) ?? undefined) : undefined),
@@ -388,14 +407,14 @@ export class El {
     }
     if (v.includes("<")) {
       this.textContent = "";
-      this.replaceChildren(...parseHtml(v, { onShowModal: this._onShowModal, templates: this._templates }));
+      this.replaceChildren(...parseHtml(v, { onShowModal: this._onShowModal, onFocus: this._onFocus, templates: this._templates }));
     } else {
       this.replaceChildren();
       this.textContent = v;
     }
   }
   set outerHTML(v: string) {
-    const parsed = parseHtml(v, { onShowModal: this._onShowModal, templates: this._templates });
+    const parsed = parseHtml(v, { onShowModal: this._onShowModal, onFocus: this._onFocus, templates: this._templates });
     if (parsed[0]) this.replaceWith(parsed[0]);
   }
 
@@ -451,10 +470,26 @@ export class El {
     return this.descendants().filter((d) => d.tag == "option");
   }
 
+  get tabIndex(): number {
+    return this._tabIndex ?? 0;
+  }
+  set tabIndex(v: number) {
+    this._tabIndex = v;
+    this.attrs.set("tabindex", String(v));
+  }
+  get offsetParent(): El | null {
+    return this.isConnected && !this.hidden ? this.parentElement : null;
+  }
+
   get content(): { firstElementChild: El | null } {
     if (this.tag == "meta") return (this.getAttribute("content") ?? "") as unknown as { firstElementChild: El | null };
     const fn = this._templates?.get(this._innerHTML.trim());
-    return { firstElementChild: fn ? fn() : null };
+    if (fn) return { firstElementChild: fn() };
+    if (this._innerHTML.includes("<")) {
+      const parsed = parseHtml(this._innerHTML, { onShowModal: this._onShowModal, onFocus: this._onFocus, templates: this._templates });
+      return { firstElementChild: parsed[0] ?? null };
+    }
+    return { firstElementChild: null };
   }
 
   get isConnected(): boolean {
@@ -517,19 +552,24 @@ export class El {
     return on;
   }
 
-  append(...nodes: El[]) {
+  append(...nodes: (El | string)[]) {
     for (const n of nodes) {
+      if (typeof n == "string") {
+        this.textContent += n;
+        continue;
+      }
       if (n.parentElement) n.remove();
       n.parentElement = this;
       this.children.push(n);
     }
   }
-  replaceChildren(...nodes: El[]) {
+  replaceChildren(...nodes: (El | string)[]) {
     for (const c of this.children) c.parentElement = null;
     this.children = [];
     this.textContent = "";
     for (const n of nodes) {
-      if (n.tag == "#text") this.textContent += n.textContent;
+      if (typeof n == "string") this.textContent += n;
+      else if (n.tag == "#text") this.textContent += n.textContent;
       else this.append(n);
     }
   }
@@ -678,17 +718,24 @@ export class El {
   }
   focus() {
     this.focused = true;
+    this._onFocus?.(this);
   }
-  select() {}
+  select() {
+    this.selected = true;
+  }
   setSelectionRange(_start: number, _end: number) {}
-  click() {
-    if (this.disabled) return;
-    const ev = makeEvent("click", { target: this });
+  bubble(type: string, init: Partial<FakeEvent> = {}): FakeEvent {
+    const ev = makeEvent(type, { target: this, ...init });
     let cur: El | null = this;
     while (cur && !ev.stopped) {
       cur.dispatchEvent(ev);
       cur = cur.parentElement;
     }
+    return ev;
+  }
+  click(init: Partial<FakeEvent> = {}) {
+    if (this.disabled) return;
+    this.bubble("click", init);
   }
   blur() {
     this.focused = false;
@@ -780,6 +827,7 @@ export function mountEnv(opts: EnvOptions = {}) {
   const leaveFns: (() => void)[] = [];
   const rafQueue: (() => void)[] = [];
   const reloadCalls: string[] = [];
+  const navCalls: Array<{ kind: "assign" | "replace" | "open"; url: string; target?: string; features?: string }> = [];
   const confirms: string[] = [];
   let wsInstance: { onopen?: () => void; onmessage?: (e: { data: string }) => void; close(): void } | null = null;
   const winEl = new El("window");
@@ -799,6 +847,11 @@ export function mountEnv(opts: EnvOptions = {}) {
           },
     performance: { now: () => perfNow },
     innerWidth: 1024,
+    innerHeight: 768,
+    open: (url: string, target?: string, features?: string) => {
+      navCalls.push({ kind: "open", url, target, features });
+      return null;
+    },
     setTimeout: globalThis.setTimeout,
     clearTimeout: globalThis.clearTimeout,
     setInterval: globalThis.setInterval,
@@ -842,7 +895,14 @@ export function mountEnv(opts: EnvOptions = {}) {
     getElementById: (id: string) => docEl.querySelector(`#${id}`),
     querySelector: (sel: string) => docEl.querySelector(sel),
     querySelectorAll: (sel: string) => docEl.querySelectorAll(sel),
-    createElement: (tag: string) => new El(tag, { onShowModal: opts.onShowModal, templates }),
+    createElement: (tag: string) =>
+      new El(tag, {
+        onShowModal: opts.onShowModal,
+        onFocus: (el) => {
+          doc.activeElement = el;
+        },
+        templates,
+      }),
     importNode: (node: El, deep?: boolean) => node.cloneNode(deep),
     addEventListener: (t: string, fn: (e: FakeEvent) => void, o?: boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal }) =>
       docEl.addEventListener(t, fn, o),
@@ -861,16 +921,26 @@ export function mountEnv(opts: EnvOptions = {}) {
     "sessionStorage",
     "localStorage",
     "requestAnimationFrame",
+    "getComputedStyle",
+    "innerWidth",
+    "innerHeight",
   ]);
   stubs.set("window", win);
   stubs.set("document", doc);
   stubs.set("CSS", { escape: (s: string) => s });
+  stubs.set("innerWidth", 1024);
+  stubs.set("innerHeight", 768);
+  stubs.set("getComputedStyle", (el: El) => ({
+    getPropertyValue: (k: string) => String(el.style?.[k] ?? ""),
+  }));
   stubs.set("location", {
     protocol: "https:",
     host: "example.com",
     origin: "https://example.com",
     search: "",
     reload: () => reloadCalls.push("location"),
+    assign: (url: string) => navCalls.push({ kind: "assign", url }),
+    replace: (url: string) => navCalls.push({ kind: "replace", url }),
   });
   stubs.set("navigator", { onLine: true, clipboard: opts.clipboard ?? { writeText: async () => {} } });
   stubs.set("requestAnimationFrame", (fn: () => void) => {
@@ -935,6 +1005,7 @@ export function mountEnv(opts: EnvOptions = {}) {
     templates,
     localStore,
     reloadCalls,
+    navCalls,
     confirms,
     setPerfNow: (ms: number) => {
       perfNow = ms;
