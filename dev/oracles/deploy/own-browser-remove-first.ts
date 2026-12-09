@@ -4,9 +4,9 @@
 //   - deploy/own/first.ts
 // Imported by dev/oracles/deploy/deploy-own-facts.oracle.test.ts.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { type CloudflareEntry, entryOf, readConfig, writeConfig } from "../../../deploy/cli/config.ts";
 import type { Fetch } from "../../../deploy/deployer/http.ts";
@@ -32,7 +32,7 @@ import {
 } from "../../../deploy/own/first.ts";
 import { type Answers, noAnswers } from "../../../deploy/own/plan.ts";
 import { removalText, removeOnCloudflare } from "../../../deploy/own/remove.ts";
-import { putSecret, SSO_SECRET } from "../../../deploy/own/store.ts";
+import { DIR, putSecret, SSO_SECRET } from "../../../deploy/own/store.ts";
 import { SSO } from "../../../shared/sign-in.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
@@ -494,6 +494,15 @@ defineOracle({
       kind: "real",
       drive: async (h, observe) => {
         const dir = mkdtempSync(join(tmpdir(), "erga-first-oracle-"));
+        const snap = (p: string) => {
+          if (!existsSync(p)) return null;
+          const s = statSync(p);
+          return `${s.mtimeMs}:${s.size}`;
+        };
+        const realCfg = join(DIR, "config.json");
+        const realSec = join(DIR, "secrets.json");
+        const beforeCfg = snap(realCfg);
+        const beforeSec = snap(realSec);
         let outcome = "bad";
         try {
           if (h.kind == "entry-secrets-adopt") {
@@ -854,7 +863,11 @@ defineOracle({
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }
-        observe("first", { outcome });
+        const realUntouched =
+          Boolean(process.env.ERGA_NO_REAL_ERGA && resolve(process.env.ERGA_NO_REAL_ERGA) == resolve(DIR)) &&
+          snap(realCfg) == beforeCfg &&
+          snap(realSec) == beforeSec;
+        observe("first", { outcome: realUntouched ? outcome : "touched-real-erga" });
       },
     },
   ],

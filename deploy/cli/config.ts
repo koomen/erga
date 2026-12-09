@@ -8,7 +8,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as Schema from "effect/Schema";
-import { sh } from "../root";
+import { forbidRealErga, sh } from "../root";
 
 /** The app's address: its workers.dev address, or a hostname on one of the account's zones (deploy/hosts/cloudflare/pipeline.ts, Target). */
 const App = Schema.Union([
@@ -128,6 +128,7 @@ export function readConfig(dir: string): Config {
 }
 
 export function writeConfig(dir: string, config: Config) {
+  forbidRealErga(dir, "config.json");
   mkdirSync(dir, { recursive: true });
   const path = configPath(dir);
   writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });

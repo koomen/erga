@@ -6,10 +6,15 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
+import { writeConfig } from "../../../deploy/cli/config.ts";
+import { writePlan } from "../../../deploy/hosts/aws/setup.ts";
+import { noAnswers } from "../../../deploy/own/plan.ts";
 import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from "../../../deploy/own/store.ts";
+import { keepLast } from "../../../deploy/pipeline/keep-last.ts";
 import {
   fail,
   fastGitEnv,
+  forbidRealErga,
   GIT_BIN,
   git,
   markErgaNoIndex,
@@ -21,6 +26,21 @@ import {
   sh,
 } from "../../../deploy/root.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+
+let envLock: Promise<void> = Promise.resolve();
+async function withEnvLock<T>(fn: () => Promise<T>): Promise<T> {
+  let release!: () => void;
+  const prev = envLock;
+  envLock = new Promise<void>((r) => {
+    release = r;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
 
 // ================================================================ 1. deploy/own/store.ts
 
@@ -221,7 +241,7 @@ defineOracle({
   law: {
     id: "deploy-root-helpers",
     statement:
-      "ROOT points to the repo, markNoIndex/markErgaNoIndex stamp only existing known folders without throwing on read-only paths, scratchRoot provides an indexed-excluded temp folder, sh/git capture trimmed stdio/exit codes, and say/pass/fail format output and exit 1.",
+      "ROOT points to the repo, forbidRealErga refuses writes inside ERGA_NO_REAL_ERGA (and its subdirectories) across writeConfig/saveSecrets/putSecret/keepLast/writePlan while allowing temp and prefix-lookalike dirs, markNoIndex/markErgaNoIndex stamp only existing known folders without throwing on read-only paths, scratchRoot provides an indexed-excluded temp folder, sh/git capture trimmed stdio/exit codes, and say/pass/fail format output and exit 1.",
     authority: "deploy/root.ts",
   },
   arbitrary: Arbitrary.schema(RootHistorySchema),
@@ -249,6 +269,7 @@ defineOracle({
   states: ["root:separate-main", "root:same-repo", "root:no-erga", "sh:ok", "sh:fail", "fail:with-next", "fail:no-next"],
   model: (h: RootHistory) => ({
     rootValid: true,
+    realErgaGuardOk: true,
     noIndexMissingUntouched: true,
     noIndexExistingMarked: process.platform == "darwin",
     noIndexReadOnlySafe: true,
@@ -269,11 +290,78 @@ defineOracle({
     {
       name: "real",
       kind: "real",
-      drive: (h, observe) => {
+      drive: async (h, observe) => {
         const base = mkdtempSync(join(tmpdir(), "erga-root-oracle-"));
         const roDir = join(base, "readonly");
         try {
           const rootValid = existsSync(join(ROOT, "deploy/root.ts")) && existsSync(join(ROOT, "package.json"));
+
+          // forbidRealErga: ERGA_NO_REAL_ERGA is preloaded pointing at DIR, and refuses writes to exact dir
+          // and subdirectories (across writeConfig, saveSecrets, putSecret, keepLast, writePlan) while allowing
+          // prefix-lookalike and temp dirs, and allowing writes when ERGA_NO_REAL_ERGA is unset.
+          const realErgaGuardOk = await withEnvLock(async () => {
+            const preloaded = process.env.ERGA_NO_REAL_ERGA;
+            const preloadPointsToReal = Boolean(preloaded && resolve(preloaded) == resolve(DIR));
+            const fakeReal = join(base, "fake-real-.erga");
+            const lookalike = `${fakeReal}-other`;
+            const subDir = join(fakeReal, "releases", "app.example.com");
+            mkdirSync(fakeReal, { recursive: true });
+            const cfgSentinel = '{"sentinel":"keep-cfg"}\n';
+            const secSentinel = '{"sentinel":"keep-sec"}\n';
+            writeFileSync(join(fakeReal, "config.json"), cfgSentinel);
+            writeFileSync(join(fakeReal, "secrets.json"), secSentinel);
+            try {
+              process.env.ERGA_NO_REAL_ERGA = fakeReal;
+              const refused = (fn: () => unknown, what: string) => {
+                try {
+                  fn();
+                  return false;
+                } catch (e) {
+                  return (e as Error).message.includes(`Refused to write ${what} inside real .erga`);
+                }
+              };
+              const refusedAsync = async (fn: () => Promise<unknown>, what: string) => {
+                try {
+                  await fn();
+                  return false;
+                } catch (e) {
+                  return (e as Error).message.includes(`Refused to write ${what} inside real .erga`);
+                }
+              };
+              const dummyRelease = {
+                version: "0123456789ab",
+                built: "2026-12-09T00:00:00Z",
+                worker: { name: "w", compatibilityDate: "2026-01-01", env: {} },
+                mainModule: "index.js",
+                modules: {},
+                migrations: {},
+                assets: {},
+              };
+              const rDirect = refused(() => forbidRealErga(fakeReal, "direct"), "direct");
+              const rSub = refused(() => forbidRealErga(subDir, "sub"), "sub");
+              const rCfg = refused(() => writeConfig(fakeReal, { instances: [] }), "config.json");
+              const rSec = refused(() => saveSecrets({}, fakeReal), "secrets.json");
+              const rPut = refused(() => putSecret("evil.example.com", "K", "V", fakeReal), "secrets.json");
+              const rKeep = refused(
+                () => keepLast(dummyRelease, { dir: fakeReal, host: "app.example.com", serving: null }, () => {}),
+                "releases"
+              );
+              const rPlan = await refusedAsync(() => writePlan(fakeReal, noAnswers("app.example.com")), "aws plan");
+              // Lookalike prefix dir must NOT be blocked
+              forbidRealErga(lookalike, "config.json");
+              // Unset env var allows writes (normal non-test CLI runs)
+              delete process.env.ERGA_NO_REAL_ERGA;
+              forbidRealErga(fakeReal, "config.json");
+              const sentinelsIntact =
+                readFileSync(join(fakeReal, "config.json"), "utf8") == cfgSentinel &&
+                readFileSync(join(fakeReal, "secrets.json"), "utf8") == secSentinel &&
+                !existsSync(join(fakeReal, "releases"));
+              return preloadPointsToReal && rDirect && rSub && rCfg && rSec && rPut && rKeep && rPlan && sentinelsIntact;
+            } finally {
+              if (preloaded === undefined) delete process.env.ERGA_NO_REAL_ERGA;
+              else process.env.ERGA_NO_REAL_ERGA = preloaded;
+            }
+          });
 
           // markNoIndex: missing, existing (idempotent), read-only
           const missing = join(base, "does-not-exist");
@@ -411,6 +499,7 @@ defineOracle({
 
           observe("root", {
             rootValid,
+            realErgaGuardOk,
             noIndexMissingUntouched,
             noIndexExistingMarked,
             noIndexReadOnlySafe,

@@ -7,6 +7,20 @@ import { dirname, join, resolve } from "node:path";
 
 export const ROOT = resolve(import.meta.dirname, "..");
 
+/**
+ * Refuses writes to the main clone's real .erga/ during unit tests and oracle mutation runs
+ * (tests/helpers/no-real-erga.ts sets ERGA_NO_REAL_ERGA). Even if a test or gaps.ts mutant
+ * bypasses --dry-run or omits a temp dir, real instance config/secrets/releases stay untouched.
+ */
+export function forbidRealErga(dir: string, what: string): void {
+  const blocked = process.env.ERGA_NO_REAL_ERGA;
+  if (!blocked) return;
+  const target = resolve(dir);
+  const real = resolve(blocked);
+  if (target == real || target.startsWith(`${real}/`))
+    throw new Error(`Refused to write ${what} inside real .erga (${real}) during tests: pass a temp dir.`);
+}
+
 /** Direct macOS CLT bin dir when `/usr/bin/git` is Apple's `xcrun` stub (~8 ms/spawn overhead); null elsewhere. */
 const CLT_BIN = (() => {
   if (process.platform != "darwin" || !existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) return null;

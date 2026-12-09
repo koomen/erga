@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import { ASSET_PREFIX } from "../../shared/assets";
 import type { Release } from "../deployer/release-format";
+import { forbidRealErga } from "../root";
 
 /** A hashed file's address: under ASSET_PREFIX, plain names only. */
 const HASHED = /^\/_erga\/[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
@@ -47,6 +48,7 @@ export const withKept = (release: Release, kept: Record<string, Uint8Array>): Re
  * files are kept, for the next deploy, and every other release's folder of the host goes: the machine holds two.
  */
 export function keepLast(release: Release, o: { dir: string; host: string; serving: string | null }, log: (line: string) => void): Release {
+  forbidRealErga(o.dir, "releases");
   const root = releasesDir(o.dir, o.host);
   const last = o.serving && named(o.serving) && o.serving != release.version ? join(root, o.serving) : null;
   const kept: Record<string, Uint8Array> = {};

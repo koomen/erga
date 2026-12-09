@@ -1,4 +1,5 @@
 # The unit tests need the built inline code (.build/inline-code.ts), which git ignores.
-# And they ask no server outside this machine (tests/helpers/no-network.ts).
+# They ask no server outside this machine (tests/helpers/no-network.ts) and never write
+# to the main clone's real .erga/ instance state (tests/helpers/no-real-erga.ts).
 [test]
-preload = ["./tests/helpers/build-inline.ts", "./tests/helpers/no-network.ts"]
+preload = ["./tests/helpers/build-inline.ts", "./tests/helpers/no-network.ts", "./tests/helpers/no-real-erga.ts"]

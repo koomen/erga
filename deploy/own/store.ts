@@ -11,7 +11,7 @@
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { entryOf, ergaDir, isAws, readConfig } from "../cli/config";
-import { ROOT } from "../root";
+import { forbidRealErga, ROOT } from "../root";
 import { namesOf } from "./plan";
 
 export const DIR = ergaDir(ROOT);
@@ -36,6 +36,7 @@ export function loadSecrets(dir = DIR): Secrets {
   }
 }
 export function saveSecrets(s: Secrets, dir = DIR) {
+  forbidRealErga(dir, "secrets.json");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, "secrets.json");
   writeFileSync(path, `${JSON.stringify(s, null, 2)}\n`, { mode: 0o600 });

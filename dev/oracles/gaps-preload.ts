@@ -1,6 +1,8 @@
 // Bun preload hook for `dev/oracles/gaps.ts`: swaps only the exact instrumented target file path(s)
 // in memory via `Bun.plugin` `onLoad`, with zero working-tree modifications.
+// Also loads tests/helpers/no-real-erga.ts so mutated code can never write into the main clone's real .erga/.
 
+import "../../tests/helpers/no-real-erga.ts";
 import { readFileSync } from "node:fs";
 
 interface PlanFile {

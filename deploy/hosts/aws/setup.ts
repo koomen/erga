@@ -30,6 +30,7 @@ import {
 } from "../../own/plan";
 import { DIR } from "../../own/store";
 import { gateHash } from "../../release";
+import { forbidRealErga } from "../../root";
 import { auditDir, readAuditManifest, writeAuditBundle } from "./audit";
 import { type Aws, awsCli, awsNow, whoAmI, type Where } from "./cli";
 import { factsOnAws, healthOnAws, liveOnAws } from "./deploy";
@@ -317,6 +318,7 @@ export async function putOidcSecret(a: Answers, value: string, dir = DIR) {
 
 /** The plan: the templates of the answers into .erga/aws/ and the verbatim edge audit bundle into .erga/aws/<stack>-audit/. */
 export const writePlan = async (dir: string, a: Answers, log?: (l: string) => void) => {
+  forbidRealErga(dir, "aws plan");
   const shape = await shapeOf(a);
   const paths = writeTemplates(dir, shape);
   const manifest = writeAuditBundle(dir, shape, whereOf(a).region);
