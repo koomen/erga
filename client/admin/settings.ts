@@ -40,7 +40,7 @@ export default function adminSettings(): void {
     if (li.dataset.control == "radio") return wireRadio(li);
     const form = li.querySelector("form")!,
       input = form.elements.namedItem("value") as HTMLInputElement,
-      mode = li.querySelector<HTMLSelectElement>("select.mode"),
+      mode = li.querySelector<HTMLSelectElement>('select[name="mode"]'),
       reset = li.querySelector(".reset"),
       hint = li.querySelector(".hint")!,
       key = li.dataset.key!,

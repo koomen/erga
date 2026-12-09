@@ -89,27 +89,46 @@ export function makeClock() {
   };
 }
 
-type Listener = { fn: (e: FakeEvent) => void; once?: boolean };
+type Listener = { fn: (e: FakeEvent) => void; once?: boolean; capture?: boolean };
 
 export interface FakeEvent {
   type: string;
+  target?: El | null;
   key?: string;
   relatedTarget?: El | null;
   pointerType?: string;
+  pointerId?: number;
+  button?: number;
+  isPrimary?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  clientX?: number;
+  clientY?: number;
+  screenX?: number;
+  screenY?: number;
+  detail?: number;
   defaultPrevented: boolean;
+  immediateStopped: boolean;
   preventDefault(): void;
   stopPropagation(): void;
+  stopImmediatePropagation(): void;
   composedPath(): El[];
 }
 
-function makeEvent(type: string, init: Partial<FakeEvent> = {}): FakeEvent {
+export function makeEvent(type: string, init: Partial<FakeEvent> = {}): FakeEvent {
   const ev: FakeEvent = {
     type,
     defaultPrevented: false,
+    immediateStopped: false,
     preventDefault() {
       ev.defaultPrevented = true;
     },
     stopPropagation() {},
+    stopImmediatePropagation() {
+      ev.immediateStopped = true;
+    },
     composedPath: () => [],
     ...init,
   };
@@ -136,6 +155,9 @@ function matchesSimple(el: El, simple: string): boolean {
       const m = /^#([a-zA-Z0-9_-]+)/.exec(rest)!;
       if (el.id != m[1]) return false;
       rest = rest.slice(m[0].length);
+    } else if (rest.startsWith(":disabled")) {
+      if (!el.disabled) return false;
+      rest = rest.slice(":disabled".length);
     } else if (rest.startsWith("[")) {
       const m = /^\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/.exec(rest)!;
       const attr = m[1];
@@ -161,7 +183,11 @@ export class El {
   name = "";
   value = "";
   checked = false;
+  disabled = false;
+  required = false;
+  valid = true;
   hidden = false;
+  insertedHtml: string[] = [];
   placeholder = "";
   action = "";
   dateTime = "";
@@ -409,12 +435,13 @@ export class El {
     return this.querySelectorAll(selector)[0] ?? null;
   }
 
-  addEventListener(type: string, fn: (e: FakeEvent) => void, opts?: { once?: boolean; signal?: AbortSignal }) {
-    if (opts?.signal?.aborted) return;
+  addEventListener(type: string, fn: (e: FakeEvent) => void, opts?: boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal }) {
+    const o = typeof opts == "boolean" ? { capture: opts } : opts;
+    if (o?.signal?.aborted) return;
     const list = this.listeners.get(type) ?? [];
-    list.push({ fn, once: opts?.once });
+    list.push({ fn, once: o?.once, capture: !!o?.capture });
     this.listeners.set(type, list);
-    opts?.signal?.addEventListener("abort", () => this.removeEventListener(type, fn), { once: true });
+    o?.signal?.addEventListener("abort", () => this.removeEventListener(type, fn), { once: true });
   }
   removeEventListener(type: string, fn: (e: FakeEvent) => void) {
     const list = this.listeners.get(type);
@@ -425,16 +452,36 @@ export class El {
     );
   }
   dispatch(type: string, init: Partial<FakeEvent> = {}): FakeEvent {
-    const ev = makeEvent(type, init);
-    for (const l of [...(this.listeners.get(type) ?? [])]) {
-      if (l.once) this.removeEventListener(type, l.fn);
+    const ev = makeEvent(type, { target: this, ...init });
+    return this.dispatchEvent(ev);
+  }
+  dispatchEvent(ev: FakeEvent): FakeEvent {
+    if (!ev.target) ev.target = this;
+    for (const l of [...(this.listeners.get(ev.type) ?? [])]) {
+      if (ev.immediateStopped) break;
+      if (l.once) this.removeEventListener(ev.type, l.fn);
       l.fn(ev);
     }
     return ev;
   }
 
+  checkValidity() {
+    return this.valid;
+  }
+  insertAdjacentHTML(position: string, html: string) {
+    this.insertedHtml.push(`${position}:${html}`);
+    for (const m of html.matchAll(/<time[^>]*datetime="([^"]+)"[^>]*>/g)) {
+      this.append(el("li", {}, [el("time", { dateTime: m[1]!, text: "raw" })]));
+    }
+    if (!html.includes("<time")) {
+      for (const _ of html.matchAll(/<li\b/g)) this.append(el("li"));
+    }
+  }
   focus() {
     this.focused = true;
+  }
+  blur() {
+    this.focused = false;
   }
   showModal() {
     this.modalOpen = true;
@@ -456,6 +503,8 @@ export function el(
     name?: string;
     value?: string;
     checked?: boolean;
+    disabled?: boolean;
+    required?: boolean;
     hidden?: boolean;
     placeholder?: string;
     action?: string;
@@ -473,6 +522,8 @@ export function el(
   if (props.name) n.name = props.name;
   if (props.value !== undefined) n.value = props.value;
   if (props.checked !== undefined) n.checked = props.checked;
+  if (props.disabled !== undefined) n.disabled = props.disabled;
+  if (props.required !== undefined) n.required = props.required;
   if (props.hidden !== undefined) n.hidden = props.hidden;
   if (props.placeholder !== undefined) n.placeholder = props.placeholder;
   if (props.action !== undefined) n.action = props.action;
@@ -501,33 +552,27 @@ export interface EnvOptions {
   fetch?: (url: string, init?: RequestInit) => Promise<Response>;
   clipboard?: { writeText(text: string): Promise<void> };
   storage?: Storage;
+  localStorage?: Storage;
   withErgaAdmin?: boolean;
+  elementFromPoint?: (x: number, y: number) => El | null;
 }
 
 export function mountEnv(opts: EnvOptions = {}) {
   const clock = makeClock();
+  const rootEl = new El("html");
   const body = new El("body");
+  rootEl.append(body);
   const docEl = new El("document");
-  docEl.append(body);
+  docEl.append(rootEl);
   const templates = opts.templates ?? new Map<string, () => El>();
   const ac = new AbortController();
   const leaveFns: (() => void)[] = [];
+  const rafQueue: (() => void)[] = [];
   const reloadCalls: string[] = [];
   const confirms: string[] = [];
   let wsInstance: { onopen?: () => void; onmessage?: (e: { data: string }) => void; close(): void } | null = null;
-
-  const doc = {
-    body,
-    hidden: false,
-    activeElement: null as El | null,
-    getElementById: (id: string) => docEl.querySelector(`#${id}`),
-    querySelector: (sel: string) => docEl.querySelector(sel),
-    querySelectorAll: (sel: string) => docEl.querySelectorAll(sel),
-    createElement: (tag: string) => new El(tag, { onShowModal: opts.onShowModal, templates }),
-    addEventListener: (t: string, fn: (e: FakeEvent) => void, o?: { once?: boolean; signal?: AbortSignal }) =>
-      docEl.addEventListener(t, fn, o),
-    removeEventListener: (t: string, fn: (e: FakeEvent) => void) => docEl.removeEventListener(t, fn),
-  };
+  const winEl = new El("window");
+  let perfNow = 1000;
 
   const win: Record<string, unknown> = {
     ergaLive: { connection() {}, signedOut() {} },
@@ -541,6 +586,47 @@ export function mountEnv(opts: EnvOptions = {}) {
               reloadCalls.push("ergaAdmin");
             },
           },
+    performance: { now: () => perfNow },
+    MouseEvent: class FakeMouseEvent {
+      type: string;
+      defaultPrevented = false;
+      immediateStopped = false;
+      [key: string]: unknown;
+      constructor(type: string, init: Record<string, unknown> = {}) {
+        this.type = type;
+        Object.assign(this, init);
+      }
+      preventDefault() {
+        this.defaultPrevented = true;
+      }
+      stopPropagation() {}
+      stopImmediatePropagation() {
+        this.immediateStopped = true;
+      }
+      composedPath() {
+        return [];
+      }
+    },
+    addEventListener: (t: string, fn: (e: FakeEvent) => void, o?: boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal }) =>
+      winEl.addEventListener(t, fn, o),
+    removeEventListener: (t: string, fn: (e: FakeEvent) => void) => winEl.removeEventListener(t, fn),
+  };
+
+  const doc = {
+    documentElement: rootEl,
+    body,
+    defaultView: win,
+    hidden: false,
+    activeElement: null as El | null,
+    contains: (node: El | null) => docEl.contains(node),
+    elementFromPoint: (x: number, y: number) => (opts.elementFromPoint ? opts.elementFromPoint(x, y) : null),
+    getElementById: (id: string) => docEl.querySelector(`#${id}`),
+    querySelector: (sel: string) => docEl.querySelector(sel),
+    querySelectorAll: (sel: string) => docEl.querySelectorAll(sel),
+    createElement: (tag: string) => new El(tag, { onShowModal: opts.onShowModal, templates }),
+    addEventListener: (t: string, fn: (e: FakeEvent) => void, o?: boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal }) =>
+      docEl.addEventListener(t, fn, o),
+    removeEventListener: (t: string, fn: (e: FakeEvent) => void) => docEl.removeEventListener(t, fn),
   };
 
   const stubs = makeStubGlobals([
@@ -554,12 +640,17 @@ export function mountEnv(opts: EnvOptions = {}) {
     "CSS",
     "sessionStorage",
     "localStorage",
+    "requestAnimationFrame",
   ]);
   stubs.set("window", win);
   stubs.set("document", doc);
   stubs.set("CSS", { escape: (s: string) => s });
   stubs.set("location", { protocol: "https:", host: "example.com", search: "", reload: () => reloadCalls.push("location") });
   stubs.set("navigator", { onLine: true, clipboard: opts.clipboard ?? { writeText: async () => {} } });
+  stubs.set("requestAnimationFrame", (fn: () => void) => {
+    rafQueue.push(fn);
+    return rafQueue.length;
+  });
   stubs.set("confirm", (msg: string) => {
     confirms.push(msg);
     return opts.confirm ? opts.confirm(msg) : true;
@@ -595,15 +686,35 @@ export function mountEnv(opts: EnvOptions = {}) {
       removeItem: (k: string) => void store.delete(k),
     });
   }
+  const localStore = new Map<string, string>();
+  if (opts.localStorage) {
+    stubs.set("localStorage", opts.localStorage);
+  } else {
+    stubs.set("localStorage", {
+      getItem: (k: string) => localStore.get(k) ?? null,
+      setItem: (k: string, v: string) => void localStore.set(k, v),
+      removeItem: (k: string) => void localStore.delete(k),
+    });
+  }
 
   return {
     clock,
+    rootEl,
     body,
     doc,
+    docEl,
     win,
+    winEl,
     templates,
+    localStore,
     reloadCalls,
     confirms,
+    setPerfNow: (ms: number) => {
+      perfNow = ms;
+    },
+    flushRaf() {
+      for (const fn of rafQueue.splice(0)) fn();
+    },
     ws: () => wsInstance,
     leave() {
       for (const fn of leaveFns.splice(0)) fn();
