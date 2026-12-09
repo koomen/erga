@@ -18,6 +18,7 @@ import {
 import { findRows } from "../../../client/common/find-rows.ts";
 import { changed as liveChanged, liveList, refresh as liveRefresh } from "../../../client/common/live-rows.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
+import "./autosave-pressed-protocol.ts";
 import { toyInitialVoice, toyIsArmed, toyJoinSpeech, toyNextBackoff, toyParseVoiceTrigger, toyVoiceStep } from "./toy.ts";
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint === cp)?.value;

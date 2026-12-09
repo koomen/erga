@@ -123,9 +123,10 @@ export function shareList(o: ShareList) {
     saving++;
     changes++;
     try {
-      kept = { doc, shared: await call({ login, role }) };
+      const shared = await call({ login, role });
       if (doc == o.doc()) {
-        draw(kept.shared);
+        kept = { doc, shared };
+        draw(shared);
         tell("");
       }
       return true;
@@ -149,6 +150,8 @@ export function shareList(o: ShareList) {
       at = changes;
     try {
       const shared = await call();
+      // The list moved to another document while this read was in flight: its answer belongs to the old one.
+      if (doc != o.doc()) return true;
       // A change overlapped the read: its answer may lack the change, and would undo what the list shows (a person
       // just added goes again). It is dropped, and the list is read again once no change is on its way.
       if (saving || at != changes) {
@@ -157,8 +160,8 @@ export function shareList(o: ShareList) {
         return true;
       }
       kept = { doc, shared };
-      if (doc == o.doc() && o.shown()) {
-        draw(kept.shared);
+      if (o.shown()) {
+        draw(shared);
         if (o.status.textContent == LOADING) tell("");
       }
       return true;

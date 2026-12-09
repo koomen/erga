@@ -19,6 +19,7 @@ import { asUser, lsAtMount, runTool, WHOLE_LIST } from "../../../client/common/t
 import authorizePage from "../../../client/inline/authorize.ts";
 import { providerButtons, type SignInChoice } from "../../../shared/sign-in.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
+import "./share-list-access-protocol.ts";
 
 // client/common/admin-post.ts references window.ergaAdmin (augmented in client/admin/admin.ts under tsconfig.browser.json).
 declare global {
