@@ -1,8 +1,12 @@
 // Dual-target Erga Oracles for System 7 (Storage & Data): SQLite directory & access rules.
+import { Database } from "bun:sqlite";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
-import { groupOf, ruleKey, ruleValue } from "../../../server/directory/access.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
+import { groupOf, ruleKey, ruleValue } from "../../../server/directory/access.ts";
 import { Directory, roleMay } from "../../../server/directory/directory.ts";
+import type { Param, Sql, Statement } from "../../../server/directory/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
@@ -591,4 +595,238 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     },
   ],
   determinism: true,
+});
+
+// ============================================================================
+// Oracle 4: Multi-Tenant Directory Isolation, Admin Non-Bypass & Batch Rollback
+// ============================================================================
+
+const ROOT = resolve(import.meta.dir, "../../..");
+const MIGRATIONS_DIR = resolve(ROOT, "server/migrations");
+const MIGRATION_SQL = readdirSync(MIGRATIONS_DIR)
+  .filter((f) => f.endsWith(".sql"))
+  .sort()
+  .map((f) => readFileSync(resolve(MIGRATIONS_DIR, f), "utf8"));
+
+const TenantScenarioSchema = Schema.Struct({
+  slugA: Schema.Literals(["notes", "roadmap", "q1-plan"]),
+  slugA2: Schema.Literals(["notes-v2", "plan-final", "draft"]),
+  publicRole: Schema.Literals(["viewer", "commenter", "editor"]),
+  failBatchOnRename: Schema.Boolean,
+});
+type TenantScenario = typeof TenantScenarioSchema.Type;
+
+function tenantStates(plan: TenantScenario): Set<string> {
+  return new Set([
+    "cross-tenant-denied",
+    "admin-non-bypass",
+    "slug-history-isolated",
+    "public-sharing-gated",
+    "delete-no-resurrection",
+    "batch-fault-atomic",
+    plan.failBatchOnRename ? "fault-injected" : "fault-clean",
+  ]);
+}
+
+defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
+  id: "data.directory.multi-tenant-isolation",
+  owns: ["server/directory/directory.ts", "server/directory/access.ts"],
+  law: {
+    id: "DATA.DIRECTORY.MULTI_TENANT_ISOLATION",
+    statement:
+      "Owners are strictly isolated across slugs, slug history, and permissions; server admins gain zero access to private documents by being admins; onlyDoc tokens never cross document boundaries; public '*' shares are ignored when public_sharing is off; deleted documents never resurrect; failed SQL batches roll back atomically.",
+    authority: "server/directory/directory.ts; server/directory/access.ts",
+  },
+  arbitrary: Arbitrary.schema(TenantScenarioSchema),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 25,
+    constructed: [
+      {
+        name: "tenant-isolation-with-batch-rollback",
+        enters: [
+          "cross-tenant-denied",
+          "admin-non-bypass",
+          "slug-history-isolated",
+          "public-sharing-gated",
+          "delete-no-resurrection",
+          "batch-fault-atomic",
+          "fault-injected",
+        ],
+        build: () => ({ slugA: "notes", slugA2: "notes-v2", publicRole: "viewer", failBatchOnRename: true }),
+      },
+      {
+        name: "tenant-isolation-clean-rename-and-delete",
+        enters: [
+          "cross-tenant-denied",
+          "admin-non-bypass",
+          "slug-history-isolated",
+          "public-sharing-gated",
+          "delete-no-resurrection",
+          "batch-fault-atomic",
+          "fault-clean",
+        ],
+        build: () => ({ slugA: "roadmap", slugA2: "plan-final", publicRole: "editor", failBatchOnRename: false }),
+      },
+    ],
+  },
+  states: [
+    "cross-tenant-denied",
+    "admin-non-bypass",
+    "slug-history-isolated",
+    "public-sharing-gated",
+    "delete-no-resurrection",
+    "batch-fault-atomic",
+    "fault-injected",
+    "fault-clean",
+  ],
+  reached: tenantStates,
+  determinism: true,
+  model: () => ({
+    crossTenantDenied: true,
+    adminGetsZeroPrivateAccess: true,
+    onlyDocIsolated: true,
+    slugsIsolatedAcrossTenants: true,
+    publicSharingStrictlyGated: true,
+    batchFailureRollsBackCleanly: true,
+    deleteRemovesAllTraces: true,
+  }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(plan, observe) {
+        const db = new Database(":memory:");
+        for (const sqlText of MIGRATION_SQL) db.exec(sqlText);
+        let failNextBatch = false;
+        const sql: Sql = {
+          async all<T = Record<string, unknown>>(q: string, ...params: Param[]): Promise<T[]> {
+            return db.query(q).all(...(params as [never])) as T[];
+          },
+          async run(q: string, ...params: Param[]): Promise<void> {
+            db.query(q).run(...(params as [never]));
+          },
+          async batch(statements: Statement[]): Promise<void> {
+            const tx = db.transaction((stmts: Statement[]) => {
+              for (let i = 0; i < stmts.length; i++) {
+                const [q, ...params] = stmts[i]!;
+                db.query(q).run(...(params as [never]));
+                if (failNextBatch && i === 0) {
+                  failNextBatch = false;
+                  throw new Error("injected mid-batch failure");
+                }
+              }
+            });
+            tx(statements);
+          },
+        };
+
+        const dir = new Directory(sql, { admins: ["ada"] });
+        const now = 1_770_000_000_000;
+        await dir.users.signedIn("ada", "Ada", { create: true });
+        await dir.users.signedIn("alice", "Alice", { create: true });
+        await dir.users.signedIn("bob", "Bob", { create: true });
+
+        const { doc: a1 } = await dir.add({ id: "aaaa2222", owner: "alice", title: "A1", slug: plan.slugA, slugSet: true, created: now });
+        const { doc: a2 } = await dir.add({ id: "aaaa3333", owner: "alice", title: "A2", slug: "second", slugSet: true, created: now });
+        // Bob creates a document with the EXACT SAME slug under bob's namespace — must not collide with alice!
+        const { doc: b1 } = await dir.add({ id: "bbbb2222", owner: "bob", title: "B1", slug: plan.slugA, slugSet: true, created: now });
+
+        // 1. Cross-tenant access denied for bob on alice's doc (by id and by /alice/<slug>)
+        const bobOpenId = await dir.openAs({ login: "bob" }, "d", a1.id);
+        const bobOpenSlug = await dir.openAs({ login: "bob" }, "alice", a1.slug);
+        const crossTenantDenied =
+          bobOpenId?.role === null && bobOpenSlug?.role === null && (await dir.access({ login: "bob" }, a1)) === null;
+
+        // 2. Server admin `ada` gets ZERO access to alice's private document
+        const adaAccess = await dir.access({ login: "ada", admin: true }, a1);
+        const adaOpen = await dir.openAs({ login: "ada", admin: true }, "alice", a1.slug);
+        const adminGetsZeroPrivateAccess = adaAccess === null && adaOpen?.role === null;
+
+        // 3. onlyDoc token for alice on a1 NEVER accesses a2
+        const onlyA1OnA1 = await dir.access({ login: "alice", onlyDoc: a1.id }, a1);
+        const onlyA1OnA2 = await dir.access({ login: "alice", onlyDoc: a1.id }, a2);
+        const onlyA1OpenA2 = await dir.openAs({ login: "alice", onlyDoc: a1.id }, "alice", a2.slug);
+        const onlyDocIsolated = onlyA1OnA1 === "owner" && onlyA1OnA2 === null && onlyA1OpenA2?.role === null;
+
+        // 4. Batch rollback on rename fault preserves original slug + zero orphaned history
+        let batchFailureRollsBackCleanly = true;
+        if (plan.failBatchOnRename) {
+          failNextBatch = true;
+          let threw = false;
+          try {
+            await dir.rename(a1.id, { slug: plan.slugA2 }, null);
+          } catch {
+            threw = true;
+          }
+          const afterFail = await dir.get(a1.id);
+          const oldStillMaps = (await dir.locate("alice", plan.slugA))?.doc.id === a1.id;
+          const newNotMapped = (await dir.locate("alice", plan.slugA2)) === null;
+          batchFailureRollsBackCleanly = threw && afterFail?.slug === plan.slugA && oldStillMaps && newNotMapped;
+        }
+
+        // Clean rename of alice's a1 -> slugA2; bob's /bob/<slugA> must stay b1 while /alice/<slugA> redirects via history to a1!
+        await dir.rename(a1.id, { slug: plan.slugA2 }, null);
+        const aliceHistory = await dir.locate("alice", plan.slugA);
+        const bobUnchanged = await dir.locate("bob", plan.slugA);
+        const slugsIsolatedAcrossTenants =
+          aliceHistory?.doc.id === a1.id && aliceHistory.via === "history" && bobUnchanged?.doc.id === b1.id && bobUnchanged.via === "slug";
+
+        // 5. Public '*' share strictly gated by public_sharing (independent of anyone_sign_in)
+        await dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
+        await dir.share({ login: "alice" }, a1.id, "*", plan.publicRole);
+        const whileOn = await dir.access({ login: "bob" }, a1);
+        await dir.config.set({ login: "ada", admin: true }, "public_sharing", false);
+        const whileSharingOff = await dir.access({ login: "bob" }, a1);
+        await dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
+        await dir.config.set({ login: "ada", admin: true }, "anyone_sign_in", false);
+        const whileAnyoneSignInOff = await dir.access({ login: "bob" }, a1);
+        const publicSharingStrictlyGated =
+          whileOn === plan.publicRole && whileSharingOff === null && whileAnyoneSignInOff === plan.publicRole;
+
+        // 6. Delete removes document, slug history, and permissions — zero resurrection
+        await dir.remove(a1.id);
+        const deleteRemovesAllTraces =
+          (await dir.get(a1.id)) === null &&
+          (await dir.locate("alice", plan.slugA)) === null &&
+          (await dir.locate("alice", plan.slugA2)) === null &&
+          (await dir.openAs({ login: "alice" }, "d", a1.id)) === null &&
+          (await dir.locate("bob", plan.slugA))?.doc.id === b1.id;
+
+        observe("checks", {
+          crossTenantDenied,
+          adminGetsZeroPrivateAccess,
+          onlyDocIsolated,
+          slugsIsolatedAcrossTenants,
+          publicSharingStrictlyGated,
+          batchFailureRollsBackCleanly,
+          deleteRemovesAllTraces,
+        });
+      },
+    },
+  ],
+  check: (_plan, trace, expected) => {
+    const actual = trace.find((o) => o.checkpoint === "checks")?.value;
+    return differs("DATA.DIRECTORY.MULTI_TENANT_ISOLATION", "checks", actual, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "catches-admin-bypass-on-private-doc",
+      law: "DATA.DIRECTORY.MULTI_TENANT_ISOLATION",
+      history: "tenant-isolation-with-batch-rollback",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), adminGetsZeroPrivateAccess: false } } : o
+        ),
+    },
+    {
+      name: "catches-public-share-bypass-when-disabled",
+      law: "DATA.DIRECTORY.MULTI_TENANT_ISOLATION",
+      history: "tenant-isolation-clean-rename-and-delete",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), publicSharingStrictlyGated: false } } : o
+        ),
+    },
+  ],
 });

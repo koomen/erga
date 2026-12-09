@@ -1,13 +1,15 @@
 // Erga Sites Oracle 3: Published Site LLM Tokens, Site Rendering & Publishing Lifecycle.
-// Owns: server/sites/llm-token.ts, server/sites/render.ts, server/sites/publishing.ts.
+// Owns: server/sites/llm-token.ts, server/sites/render.ts, server/sites/publishing.ts, server/sites/state.ts, server/sites/snapshot.ts.
 
 import { Arbitrary, Schema } from "effect";
+import type { DocRow } from "../../../server/directory/index.ts";
 import { signed } from "../../../server/signed.ts";
 import { PAGE_TOKEN_MS, pageToken, TOKEN_SLOT, tokenOk } from "../../../server/sites/llm-token.ts";
-import { Publishing, type PublishingDeps } from "../../../server/sites/publishing.ts";
+import { Publishing, type PublishingDeps, type SiteFiles } from "../../../server/sites/publishing.ts";
 import { BAND, LIVE_FILES, renderSite, siteHeader, withBand, withControls, withLlm, withToken } from "../../../server/sites/render.ts";
-import { tagOf, type LivePage } from "../../../server/sites/snapshot.ts";
+import { type Answer, type LivePage, type Served, tagOf } from "../../../server/sites/snapshot.ts";
 import { docRow, memorySite } from "../../../tests/helpers/sites.ts";
+import { FaultyStorage } from "../data/faulty-storage.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import { ToyPublishing, toyPageToken, toySeal, toyTokenOk } from "./toy.ts";
 
@@ -705,4 +707,271 @@ defineOracle<PubPlan, PubPlan, PubObs>({
       });
     return differs("publishing-lifecycle-and-races", "pub", o, expected) ?? pass;
   },
+});
+
+// ============================================================================
+// Oracle 10: Publishing Crash-Safety, Prune Fault Tolerance & Unlink No-Resurrection
+// ============================================================================
+
+const enc = new TextEncoder();
+const servedOf = (ans: Answer): Served | null => (ans && !ans.same ? (ans.served as Served) : null);
+
+const PublishCrashSchema = Schema.Struct({
+  v1Seed: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 })),
+  v2Seed: Schema.Int.check(Schema.isBetween({ minimum: 501, maximum: 999 })),
+  bars: Schema.Boolean,
+  unlinkByForget: Schema.Boolean,
+});
+type PublishCrash = typeof PublishCrashSchema.Type;
+
+function publishCrashStates(plan: PublishCrash): Set<string> {
+  return new Set([
+    "publish-happy",
+    "render-crash-preserves-prev",
+    "prune-fault-safe",
+    "unlink-no-resurrection",
+    "replace-epoch-isolated",
+    plan.unlinkByForget ? "via-forget" : "via-unlink",
+  ]);
+}
+
+function makeFaultyPublishingHarness(st: FaultyStorage, docs: Map<string, { row: DocRow; files: SiteFiles }>) {
+  const deps: PublishingDeps = {
+    storage: {
+      get: <T>(k: string) => st.get<T>(k),
+      put: ((a: string | Record<string, unknown>, b?: unknown) =>
+        typeof a === "string" ? st.put(a, b) : st.put(a)) as PublishingDeps["storage"]["put"],
+      delete: (k) => (Array.isArray(k) ? st.delete(k) : st.delete(k)),
+      list: async (prefix) => [...(await st.list({ prefix })).keys()],
+    },
+    alarm: {
+      set: (at) => st.setAlarm(at),
+      delete: () => st.deleteAlarm(),
+    },
+    document: async (id) => docs.get(id)?.row ?? null,
+    current: async (id) => docs.get(id)?.files ?? null,
+    notify: async () => {},
+    mimeOf: (p) => (p.endsWith(".html") ? "text/html; charset=utf-8" : "text/plain"),
+    log: () => {},
+  };
+  return new Publishing(deps);
+}
+
+defineOracle<PublishCrash, PublishCrash, Record<string, boolean>>({
+  id: "sites.publishing-crash-and-unlink",
+  owns: ["server/sites/publishing.ts", "server/sites/state.ts", "server/sites/snapshot.ts"],
+  law: {
+    id: "SITES.PUBLISHING_ATOMICITY",
+    statement:
+      "A failed render before LIVE commit preserves the previous live snapshot across restarts; a best-effort prune failure after LIVE commit never regresses published state to failed; unlink/forget failures never desync in-memory state to resurrect deleted sites on reload; and successful unlink/forget permanently deletes live snapshots and files.",
+    authority: "server/sites/publishing.ts; server/sites/state.ts; server/sites/snapshot.ts",
+  },
+  arbitrary: Arbitrary.schema(PublishCrashSchema),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 25,
+    constructed: [
+      {
+        name: "publish-crash-prune-and-unlink",
+        enters: [
+          "publish-happy",
+          "render-crash-preserves-prev",
+          "prune-fault-safe",
+          "unlink-no-resurrection",
+          "replace-epoch-isolated",
+          "via-unlink",
+        ],
+        build: () => ({ v1Seed: 10, v2Seed: 610, bars: true, unlinkByForget: false }),
+      },
+      {
+        name: "publish-crash-prune-and-forget",
+        enters: [
+          "publish-happy",
+          "render-crash-preserves-prev",
+          "prune-fault-safe",
+          "unlink-no-resurrection",
+          "replace-epoch-isolated",
+          "via-forget",
+        ],
+        build: () => ({ v1Seed: 20, v2Seed: 720, bars: false, unlinkByForget: true }),
+      },
+    ],
+  },
+  states: [
+    "publish-happy",
+    "render-crash-preserves-prev",
+    "prune-fault-safe",
+    "unlink-no-resurrection",
+    "replace-epoch-isolated",
+    "via-unlink",
+    "via-forget",
+  ],
+  reached: publishCrashStates,
+  determinism: true,
+  model: () => ({
+    initialPublishLive: true,
+    preLiveCrashPreservesV1: true,
+    pruneFailureKeepsPublishedConsistent: true,
+    unlinkFaultNeverResurrects: true,
+    cleanUnlinkDeletesAll: true,
+    replaceKeepsOldLiveUntilNewPublished: true,
+  }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(plan, observe) {
+        const now = 1_770_000_000_000;
+        const docA: DocRow = {
+          id: "docaaaaaaaa1",
+          owner: "alice",
+          slug: "site-a",
+          title: "Site A",
+          titleSet: true,
+          slugSet: true,
+          created: now,
+          modified: now,
+          expires: null,
+          pages: 1,
+          scratch: false,
+        };
+        const docB: DocRow = { ...docA, id: "docbbbbbbbb2", slug: "site-b", title: "Site B" };
+        const makeFiles = (label: string, version: number): SiteFiles => ({
+          index: "index.html",
+          files: { "index.html": `<!doctype html><h1>${label}</h1>`, "a.txt": label },
+          version,
+        });
+        const docs = new Map<string, { row: DocRow; files: SiteFiles }>([
+          [docA.id, { row: docA, files: makeFiles(`v1-${plan.v1Seed}`, 1) }],
+          [docB.id, { row: docB, files: makeFiles(`docB-${plan.v2Seed}`, 1) }],
+        ]);
+
+        // 1. Happy initial publish of v1
+        const baseSt = new FaultyStorage();
+        const p1 = makeFaultyPublishingHarness(baseSt, docs);
+        await p1.load();
+        await p1.link({ doc: docA.id, bars: plan.bars, replace: false, by: "alice" });
+        await p1.publish(docA.id, "alice");
+        await p1.alarm();
+        const s1 = servedOf(await p1.served());
+        const gen1 = s1?.page.gen ?? null;
+        const initialPublishLive = gen1 != null && (await p1.status()).state === "published" && (await p1.status()).live?.version === 1;
+
+        // 2. Update docA to v2; fault at op 2 (during file write before LIVE) -> v1 stays live across restart
+        docs.set(docA.id, { row: docA, files: makeFiles(`v2-${plan.v2Seed}`, 2) });
+        const stPre = baseSt.clone();
+        const pPre = makeFaultyPublishingHarness(stPre, docs);
+        await pPre.load();
+        await pPre.publish(docA.id, "alice");
+        // Op 1 in alarm() is put(STATE, publishing+running), op 2 is put(files), op 3 is put(LIVE+RETIRED)
+        stPre.arm(2);
+        await pPre.alarm();
+        stPre.arm(null);
+        const pPreReload = makeFaultyPublishingHarness(stPre, docs);
+        await pPreReload.load();
+        const servedPre = servedOf(await pPreReload.served());
+        const preLiveCrashPreservesV1 = servedPre != null && servedPre.page.gen === gen1 && servedPre.page.version === 1;
+
+        // 3. Fault during post-LIVE prune (delete of stale files after LIVE committed) -> must stay published & match LIVE!
+        const stPrune = baseSt.clone();
+        const pPruneSeed = makeFaultyPublishingHarness(stPrune, docs);
+        await pPruneSeed.load();
+        // Inject an old retired file from an ancient gen so prune has a key to delete
+        await stPrune.put("f:oldgen000:stale.txt", enc.encode("old"));
+        await pPruneSeed.publish(docA.id, "alice");
+        // In alarm(): op 1 = put(STATE running), op 2 = put(entries), op 3 = put(LIVE+RETIRED), op 4 = delete(stale files in prune!)
+        stPrune.arm(4);
+        await pPruneSeed.alarm();
+        stPrune.arm(null);
+        const stAfterPruneFault = await pPruneSeed.status();
+        const servedAfterPruneFault = servedOf(await pPruneSeed.served());
+        const pruneFailureKeepsPublishedConsistent =
+          stAfterPruneFault.state === "published" &&
+          stAfterPruneFault.live?.version === 2 &&
+          servedAfterPruneFault != null &&
+          servedAfterPruneFault.page.version === 2;
+
+        // 4. Fault on storage.delete([LIVE, RETIRED]) during unlink/forget -> in-memory MUST stay consistent with storage (no silent resurrection!)
+        const stUnlinkFault = baseSt.clone();
+        const pUnlinkFault = makeFaultyPublishingHarness(stUnlinkFault, docs);
+        await pUnlinkFault.load();
+        stUnlinkFault.arm(1); // fails storage.delete([LIVE, RETIRED]) inside drop()
+        let unlinkThrew = false;
+        try {
+          if (plan.unlinkByForget) await pUnlinkFault.forget(docA.id);
+          else await pUnlinkFault.unlink(docA.id);
+        } catch {
+          unlinkThrew = true;
+        }
+        stUnlinkFault.arm(null);
+        const liveMem = servedOf(await pUnlinkFault.served());
+        const pUnlinkReload = makeFaultyPublishingHarness(stUnlinkFault, docs);
+        await pUnlinkReload.load();
+        const liveReload = servedOf(await pUnlinkReload.served());
+        // Both live memory and reloaded storage must agree on what is served (no phantom unpublished state that resurrects on reload!)
+        const memGen = liveMem?.page.gen ?? null;
+        const reloadGen = liveReload?.page.gen ?? null;
+        const unlinkFaultNeverResurrects = unlinkThrew && memGen === reloadGen;
+
+        // 5. Clean unlink/forget permanently deletes LIVE and all snapshot files across restart
+        if (plan.unlinkByForget) await pUnlinkReload.forget(docA.id);
+        else await pUnlinkReload.unlink(docA.id);
+        const pAfterClean = makeFaultyPublishingHarness(stUnlinkFault, docs);
+        await pAfterClean.load();
+        const remainingFiles = await stUnlinkFault.list({ prefix: "f:" });
+        const cleanUnlinkDeletesAll =
+          (await pAfterClean.served()) === null &&
+          (await pAfterClean.status()).state === "free" &&
+          remainingFiles.size === 0 &&
+          (await pAfterClean.file(gen1!, "index.html")) === null;
+
+        // 6. Replace docA with docB: docA stays live until docB publishes, then docB replaces it cleanly
+        const stReplace = baseSt.clone();
+        const pRep = makeFaultyPublishingHarness(stReplace, docs);
+        await pRep.load();
+        await pRep.link({ doc: docB.id, bars: false, replace: true, by: "alice" });
+        const midServed = servedOf(await pRep.served());
+        await pRep.publish(docB.id, "alice");
+        await pRep.alarm();
+        const finalServed = servedOf(await pRep.served());
+        const replaceKeepsOldLiveUntilNewPublished =
+          midServed != null && midServed.page.docId === docA.id && finalServed != null && finalServed.page.docId === docB.id;
+
+        observe("checks", {
+          initialPublishLive,
+          preLiveCrashPreservesV1,
+          pruneFailureKeepsPublishedConsistent,
+          unlinkFaultNeverResurrects,
+          cleanUnlinkDeletesAll,
+          replaceKeepsOldLiveUntilNewPublished,
+        });
+      },
+    },
+  ],
+  check: (_plan, trace, expected) => {
+    const actual = trace.find((o) => o.checkpoint === "checks")?.value;
+    return differs("SITES.PUBLISHING_ATOMICITY", "checks", actual, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "catches-unlink-resurrection-on-reload",
+      law: "SITES.PUBLISHING_ATOMICITY",
+      history: "publish-crash-prune-and-unlink",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), unlinkFaultNeverResurrects: false } } : o
+        ),
+    },
+    {
+      name: "catches-prune-fault-corrupting-published-state",
+      law: "SITES.PUBLISHING_ATOMICITY",
+      history: "publish-crash-prune-and-forget",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "checks"
+            ? { ...o, value: { ...(o.value as Record<string, boolean>), pruneFailureKeepsPublishedConsistent: false } }
+            : o
+        ),
+    },
+  ],
 });
