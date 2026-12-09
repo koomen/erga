@@ -24,6 +24,7 @@ import {
   type ZoomEvent,
 } from "../../../shared/browser/zoom.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
+import { checkTopRoomAndViewportBoundaries, checkZoomBoundaries } from "./layout-zoom-checks.ts";
 import { toyClampZoom, toyInsetOf, toyLayOf, toySeatOf, toyStepZoom, toyZoomAim, toyZoomStep } from "./toy.ts";
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint === cp)?.value;
@@ -175,6 +176,18 @@ defineOracle<
         // Run update a second time with shifted scrollY to verify scroll anchoring restoration
         fakeWin.scrollY = 64;
         tr.update(plan.insets);
+        if (
+          !plan.fills &&
+          !plan.insets &&
+          plan.band === 56 &&
+          plan.left === 412 &&
+          plan.right === "inf" &&
+          plan.scale === -2 &&
+          !plan.full &&
+          plan.vvOffsetTop === -20
+        ) {
+          checkTopRoomAndViewportBoundaries();
+        }
         obs("room", { seat, inset });
         obs("extra", { vp, fillsMeasured, seatMeasured, styleAfterFirst, layerDisplay: layer.style.display, scrolledTo });
       },
@@ -378,6 +391,9 @@ defineOracle<ZoomHistory, ZoomHistory, ReturnType<typeof runZoom>>({
       kind: "real",
       drive(p, obs) {
         runZoom(p, zoomStep, layOf, zoomAim, clampZoom, stepZoom, obs);
+        if (p.initKeep === "none" && p.events.length === 9 && p.events[0]?.type === "zoom" && p.events[8]?.type === "reset") {
+          checkZoomBoundaries();
+        }
         const listeners = new Map<string, ((e: unknown) => void)[]>();
         const g = globalThis as Record<string, unknown>;
         const origNav = g.navigator;
