@@ -21,6 +21,7 @@ import {
   agentPlays,
   CENTRED,
   checkNoEditControls,
+  checkUndoCoherenceAndNoFlash,
   clickBadge,
   DRAWN_PAGE,
   fixButton,
@@ -426,6 +427,10 @@ journey("a deck that changes on disk and by an agent while the person types", ()
     expect(await working(ed)).toBe(true);
     await ed.page.click("#agent-reset");
     await until(async () => !(await working(ed)), 10_000, "the agent's turn ends");
+  });
+
+  test("undo/redo on a script-revealed element updates in the same frame, saves with zero node replacements, and matches the file", async () => {
+    await checkUndoCoherenceAndNoFlash(ed);
   });
 });
 

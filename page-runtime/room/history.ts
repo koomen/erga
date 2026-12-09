@@ -154,11 +154,13 @@ class HistoryState {
     readonly done: readonly HistEvent[],
     readonly undone: readonly HistEvent[],
     readonly prevTime = 0,
-    readonly prevUserEvent: string | undefined = undefined
+    readonly prevUserEvent: string | undefined = undefined,
+    readonly droppedDone = false,
+    readonly droppedUndone = false
   ) {}
 
   isolate(): HistoryState {
-    return this.prevTime ? new HistoryState(this.done, this.undone) : this;
+    return this.prevTime ? new HistoryState(this.done, this.undone, 0, undefined, this.droppedDone, this.droppedUndone) : this;
   }
 
   addChanges(event: HistEvent, doc: Text, time: number, userEvent: string | undefined, config: Required<HistoryConfig>): HistoryState {
@@ -189,11 +191,15 @@ class HistoryState {
   }
 
   addMapping(mapping: ChangeDesc): HistoryState {
+    const done = addMappingToBranch(this.done, mapping);
+    const undone = addMappingToBranch(this.undone, mapping);
     return new HistoryState(
-      addMappingToBranch(this.done, mapping),
-      addMappingToBranch(this.undone, mapping),
+      done,
+      undone,
       this.prevTime,
-      this.prevUserEvent
+      this.prevUserEvent,
+      this.droppedDone || (this.done.length > 0 && !done.length),
+      this.droppedUndone || (this.undone.length > 0 && !undone.length)
     );
   }
 
@@ -286,6 +292,12 @@ function command(side: Side) {
 export const hasHistory = (state: EditorState, redo = false): boolean => {
   const hist = state.field(historyField, false);
   return !!hist && (redo ? hist.undone : hist.done).length > 0;
+};
+
+/** Whether the undo (or redo) branch is empty specifically because another change overwrote the user's edits. */
+export const historyReplaced = (state: EditorState, redo: boolean): boolean => {
+  const hist = state.field(historyField, false);
+  return !!hist && !(redo ? hist.undone : hist.done).length && (redo ? hist.droppedUndone : hist.droppedDone);
 };
 
 /** Undoes the last history group; returns false when the undo stack is empty. */

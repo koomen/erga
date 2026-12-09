@@ -253,12 +253,22 @@ export function islands(ed: EditorCore, root: Element): void {
   for (const c of root.children) markIsland(ed, c, inUnit);
 }
 
+/** Clears an editor-added `contenteditable="false"` island mark when an element gains editable text blocks again. */
+function unmarkIsland(ed: EditorCore, el: Element): void {
+  if (el.getAttribute("contenteditable") != "false") return;
+  if (el.classList.contains("erga-locked") || el.hasAttribute(M.NO_EDIT_ATTR)) return;
+  const own = ed.own.get(el);
+  if (own && own[0] == null) el.removeAttribute("contenteditable");
+}
+
 /** One element for islands: an island, or text, whose children are looked at in turn. */
 export function markIsland(ed: EditorCore, c: Element, inUnit: boolean): void {
   if (!ed.text) return;
   if (c.localName.startsWith("erga-") || c.hasAttribute("data-erga") || pageOwnBox(c)) return;
-  if (ed.unitByEl.has(c) || c.querySelector(`[${TEXT_ATTR}]`)) islands(ed, c);
-  else if (!(inUnit && (M.INLINE.has(c.localName) || M.ATOMIC.has(c.localName) || c.localName == "br"))) {
+  if (ed.unitByEl.has(c) || c.querySelector(`[${TEXT_ATTR}]`)) {
+    unmarkIsland(ed, c);
+    islands(ed, c);
+  } else if (!(inUnit && (M.INLINE.has(c.localName) || M.ATOMIC.has(c.localName) || c.localName == "br"))) {
     keepOwn(ed, c);
     c.setAttribute("contenteditable", "false");
   }
@@ -270,6 +280,7 @@ export function prepareUnit(ed: EditorCore, el: Element): void {
   // (Code is never spelling: on a page that checks its prose.)
   if (el.localName == "pre" && !el.hasAttribute("spellcheck")) el.setAttribute("spellcheck", "false");
   if (el.getAttribute("contenteditable") == "false" && !el.classList.contains("erga-locked")) el.removeAttribute("contenteditable");
+  for (let p = el.parentElement; p && p != ed.host; p = p.parentElement) unmarkIsland(ed, p);
   for (const atom of el.querySelectorAll("*"))
     if (M.ATOMIC.has(atom.localName)) {
       keepOwn(ed, atom);
@@ -358,6 +369,10 @@ export function posFromDOM(ed: EditorCore, node: Node, offset: number): number |
   if (node.nodeType == 3) {
     const i = nodes.indexOf(node as Text);
     if (i >= 0) return M.runPos(u.runs[i], offset);
+  }
+  if (node.nodeType == 1 && node != el && !node.childNodes.length) {
+    const s = ed.mirror?.sourceOf(node);
+    if (s?.kind == "element" && !s.selfClosing) return s.openTo;
   }
   // Right after a line break: right after that <br> in the source (the start of the line, which may have no text).
   const prev = offset > 0 ? node.childNodes[offset - 1] : null;

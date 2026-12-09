@@ -32,6 +32,16 @@ const CHECKBOX = /<input\b[^>]*\btype\s*=\s*["']?checkbox\b[^>]*>/gi;
 /** The Mac's Control keys that move the caret as the arrows do (Control-N a line down, ...): at a unit's edge, into the next. */
 const EMACS: Record<string, string> = { n: "ArrowDown", p: "ArrowUp", f: "ArrowRight", b: "ArrowLeft" };
 
+/** Whether a keydown event is an undo or redo shortcut (platform-aware). */
+function historyKey(e: KeyboardEvent): "undo" | "redo" | null {
+  const mod = isMac ? e.metaKey : e.ctrlKey;
+  if (!mod || e.altKey) return null;
+  const k = e.key.toLowerCase();
+  if (k == "z") return e.shiftKey ? "redo" : "undo";
+  if (k == "y" && !e.shiftKey && !isMac) return "redo";
+  return null;
+}
+
 export function bind(ts: TextState): void {
   const h = ts.host;
   const doc = h.doc!;
@@ -39,10 +49,16 @@ export function bind(ts: TextState): void {
   const on = <K extends keyof DocumentEventMap>(type: K, f: (e: DocumentEventMap[K]) => void, opts?: AddEventListenerOptions) => {
     h.onCleanup(h.listenAsEditor(doc, type, f as EventListener, opts));
   };
-  // Read-only (readOnly: someone edits the source), nothing changes the text: no key, no input, no paste, cut or drop.
+  // Read-only (readOnly: someone edits the source, or reload was stopped): nothing changes the text; undo/redo refuses visibly.
   on("beforeinput", (e) => {
-    if (h.readOnly) return e.preventDefault();
-    if (!holdKey(ts, e, { input: e.inputType, data: e.data })) beforeinput(ts, e as InputEvent);
+    const ie = e as InputEvent;
+    if (h.readOnly) {
+      e.preventDefault();
+      if (ie.inputType == "historyUndo") h.undo();
+      else if (ie.inputType == "historyRedo") h.redo();
+      return;
+    }
+    if (!holdKey(ts, e, { input: ie.inputType, data: ie.data })) beforeinput(ts, ie);
   });
   // Reconciles native DOM mutations the editor couldn't prevent (non-cancelable beforeinput, macOS inline predictive
   // text, autocorrect, Safari composition commit events, or direct browser replacements).
@@ -51,7 +67,16 @@ export function bind(ts: TextState): void {
     reconcileInput(ts, e as InputEvent);
   });
   on("keydown", (e) => {
-    if (h.readOnly) return;
+    if (h.readOnly) {
+      const hk = historyKey(e);
+      if (hk) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (hk == "redo") h.redo();
+        else h.undo();
+      }
+      return;
+    }
     if (!holdKey(ts, e, { key: e.key, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey })) keydown(ts, e);
   });
   on("compositionstart", (e) => {
@@ -236,9 +261,12 @@ function ours(ts: TextState, e: Event): boolean {
   if (!el || inIsland(ts, el)) return false;
   if (el.closest(`[${TEXT_ATTR}]`)) return true;
   if (el != h.host || /^(mouse|pointer|click|drag|drop)/.test(e.type)) return false;
-  const at = h.doc?.getSelection?.()?.focusNode;
-  const fe = at && (at.nodeType == 1 ? (at as Element) : at.parentElement);
-  return !!fe && h.host.contains(fe) && !inIsland(ts, fe);
+  const sel = h.doc?.getSelection?.();
+  const inEditable = (n: Node | null | undefined) => {
+    const fe = n && (n.nodeType == 1 ? (n as Element) : n.parentElement);
+    return !!fe && h.host!.contains(fe) && !inIsland(ts, fe);
+  };
+  return inEditable(sel?.focusNode) || inEditable(sel?.anchorNode);
 }
 
 /** Whether an element is in an island of the editing host, or is a control of its own, or a box the page edits itself. */
@@ -507,6 +535,7 @@ function keydown(ts: TextState, e: KeyboardEvent): boolean {
   if (!h.inText() || !ours(ts, e)) return false;
   const mod = isMac ? e.metaKey : e.ctrlKey;
   const key = e.key.toLowerCase();
+  const hk = historyKey(e);
   let handled = false;
   if (key == "enter" && !mod && !e.altKey) handled = enter(ts, e.shiftKey);
   else if (isMac && (key == "home" || key == "end") && !e.altKey && !e.ctrlKey) handled = lineEnd(ts, key == "end", e.shiftKey, e.metaKey);
@@ -515,9 +544,11 @@ function keydown(ts: TextState, e: KeyboardEvent): boolean {
     handled = arrow(ts, { key: EMACS[key] } as KeyboardEvent);
   else if (key == "tab" && !mod && !e.altKey)
     handled = (!e.shiftKey && tableRow(ts)) || cellStep(ts, e.shiftKey) || indentItem(ts, e.shiftKey);
-  else if (mod && !e.altKey && key == "z") handled = e.shiftKey ? h.redo() : h.undo();
-  else if (mod && !e.altKey && !e.shiftKey && key == "y" && !isMac) handled = h.redo();
-  else if (mod && !e.altKey && !e.shiftKey && key == "b") handled = styleKey(ts, "strong");
+  else if (hk) {
+    if (hk == "redo") h.redo();
+    else h.undo();
+    handled = true;
+  } else if (mod && !e.altKey && !e.shiftKey && key == "b") handled = styleKey(ts, "strong");
   else if (mod && !e.altKey && !e.shiftKey && key == "i") handled = styleKey(ts, "em");
   else if (mod && !e.altKey && !e.shiftKey && key == "e") handled = styleKey(ts, "code");
   else if (mod && !e.altKey && !e.shiftKey && key == "u") handled = styleKey(ts, "u");
@@ -936,7 +967,8 @@ function readBack(ts: TextState, u: M.Unit, userEvent: string, syncFocus = true)
   for (let i = 0; i < u.runs.length; i++)
     if (u.runs[i].from <= hint && hint <= u.runs[i].to) hintK = starts[i] + M.runOffset(u.runs[i], hint);
   const diff = findDiff(norm(before), after, hintK);
-  let moved = false;
+  let moved = false,
+    applied = false;
   if (diff) {
     const from = toPos(diff.from),
       to = toPos(diff.toA);
@@ -949,6 +981,7 @@ function readBack(ts: TextState, u: M.Unit, userEvent: string, syncFocus = true)
       { kind: "type", from, to, text: rawInsert, userEvent }
     );
     if (step && step != "stay") {
+      applied = true;
       take(ts, step);
       if (/[ \u00a0]$/.test(rawInsert)) {
         const link = MD.linkRule(page(ts), h.state.selection.main.head, h.typedSpan);
@@ -956,7 +989,7 @@ function readBack(ts: TextState, u: M.Unit, userEvent: string, syncFocus = true)
       }
     }
   }
-  const now = (own || moved || (!diff && perRunDrift)) && h.unitForEl(el);
+  const now = (own || moved || (diff && !applied) || (!diff && perRunDrift)) && h.unitForEl(el);
   if (now && h.units[now.id] == now) {
     h.redraw(now, el);
     if (syncFocus) h.syncDOMSelection(true);

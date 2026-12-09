@@ -801,9 +801,15 @@ export function inlineAt(u: M.Unit, pos: number): M.ElementNode[] {
   return out;
 }
 
-/** Whether an inline element can be dropped when deleting leaves it empty (formatting tag, no id or name). */
-const removableInline = (src: string, el: M.ElementNode): boolean =>
-  FORMAT_TAGS.has(el.tag) && !M.ID_ATTR.test(src.slice(el.from, el.openTo));
+/** Attributes that mark an inline element as script/UI-addressed rather than bare prose formatting. */
+const SEMANTIC_ATTR = /\s(?:data-[a-z0-9_-]*|hidden|role|aria-[a-z0-9_-]*)(?=[\s=/>])/i;
+
+/** Whether an inline element can be dropped when deleting leaves it empty (formatting tag, no id, name, or semantic/hidden attr). */
+const removableInline = (src: string, el: M.ElementNode): boolean => {
+  if (!FORMAT_TAGS.has(el.tag)) return false;
+  const open = src.slice(el.from, el.openTo);
+  return !M.ID_ATTR.test(open) && !SEMANTIC_ATTR.test(open);
+};
 
 /** Whether [from, to) of `u` holds no text (even spaces) and no content element (<img>, <br>, ...). */
 const hasNothing = (src: string, u: M.Unit, from: number, to: number): boolean =>

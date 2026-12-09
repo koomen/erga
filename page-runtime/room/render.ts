@@ -486,7 +486,17 @@ function reconcile(ed: EditorCore, changes: ChangeSet, oldUnits: M.Unit[], oldSr
   if (!ed.doc || !mirror || oldUnits != ed.units) return false;
   const texts = textChanges(ed, changes, oldSrc, html);
   if (texts) {
-    for (const id of texts) setTexts(ed, ed.units[id], html);
+    for (const id of texts) {
+      const u = ed.units[id];
+      setTexts(ed, u, html);
+      const el = elOf(ed, u);
+      if (el && !shows(ed, u, el)) {
+        if (!redraw(ed, u, el)) {
+          requestReload(ed, "mismatch");
+          return false;
+        }
+      }
+    }
     updateEmpty(ed, texts);
     return "text";
   }
@@ -602,13 +612,18 @@ function reconcileEach(ed: EditorCore, changes: ChangeSet, oldSrc: string): "tex
   }
   let cur = oldSrc,
     shift = 0,
+    applied = 0,
     how: "text" | "region" = "text";
   for (const p of parts) {
     const from = p.from + shift,
       to = p.to + shift;
     const next = cur.slice(0, from) + p.insert + cur.slice(to);
     const r = reconcile(ed, ChangeSet.of({ from, to, insert: p.insert }, cur.length), ed.units, cur, next);
-    if (!r) return false;
+    if (!r) {
+      if (applied > 0 && !ed.rendering) requestReload(ed, "mismatch");
+      return false;
+    }
+    applied++;
     if (r == "region") how = "region";
     cur = next;
     shift += p.insert.length - (p.to - p.from);

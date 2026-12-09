@@ -5,7 +5,7 @@
 
 import * as M from "../../shared/manuscript";
 import { Transaction, type TransactionSpec } from "@codemirror/state";
-import { undo as historyUndo, redo as historyRedo, isolateHistory } from "./history";
+import { historyReplaced, undo as historyUndo, redo as historyRedo, isolateHistory } from "./history";
 import { caretNear, stepTypedSpan, undoOf } from "../../contracts/page/source";
 import {
   analyze,
@@ -141,12 +141,27 @@ function scrollCaretIntoView(ed: EditorCore): void {
 
 const target = (ed: EditorCore) => ({ state: ed.state, dispatch: (tr: Transaction) => dispatch(ed, tr) });
 
+function runHistory(ed: EditorCore, isRedo: boolean): boolean {
+  if (ed.readOnly) {
+    ed.config.onNotice?.(
+      ed.unshown
+        ? "This page is out of date with the saved file. Reload to undo or keep editing."
+        : `This page is read-only, so that can't be ${isRedo ? "redone" : "undone"}.`
+    );
+    return false;
+  }
+  const ok = (isRedo ? historyRedo : historyUndo)(target(ed));
+  if (!ok && historyReplaced(ed.state, isRedo))
+    ed.config.onNotice?.(`Nothing to ${isRedo ? "redo" : "undo"} — another edit replaced your last change.`);
+  return ok;
+}
+
 export function undo(ed: EditorCore): boolean {
-  return historyUndo(target(ed));
+  return runHistory(ed, false);
 }
 
 export function redo(ed: EditorCore): boolean {
-  return historyRedo(target(ed));
+  return runHistory(ed, true);
 }
 
 /**

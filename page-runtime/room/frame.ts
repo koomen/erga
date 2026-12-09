@@ -494,6 +494,11 @@ function edit(c: Collab, m: Editing, back: Carry | null) {
         collab?.push(u.changes);
         unsaved?.edit();
       }
+      if (u.docChanged && collab && page && collab.currentLength() != u.state.doc.length) {
+        const cur = collab.current(),
+          was = u.state.doc.toString();
+        if (cur != was) page.applyExternal(changesBetween(was, cur));
+      }
       if (u.changes) for (const d of drops) d.at = u.changes.mapPos(d.at, 1);
       // A file's element left the text while its bytes are on their way (Undo, a deletion): its upload stops.
       if (u.docChanged && placed.size) {
@@ -870,6 +875,7 @@ function reloadNow() {
         view: reloadView,
         held: editor?.takeHeld() ?? [],
         focus: !!editor && document.hasFocus(),
+        ...(collab ? { room: collab.held() ?? undefined } : {}),
       })
     );
   // The viewer loads the page again, with its view kept (client/inline/viewer-frames.ts): this page shows until the
@@ -879,10 +885,20 @@ function reloadNow() {
 
 /** The viewer stopped a reload loop (page-frame.ts): discard carried state, show the page, and keep it as it is. */
 function keep() {
+  refreshing = false;
+  controls?.waiting(null);
   carried(editing()?.path);
   leaving = null;
   window.__ergaReader?.placed?.();
   page?.keepAsIs();
+  if (page?.readOnly)
+    alerts.raise({
+      key: "reload-stopped",
+      kind: "error",
+      source: "editor",
+      title: "This page is out of date",
+      detail: "Erga couldn't refresh the page to match the saved file. Reload to keep editing.",
+    });
   console.error(`page editor: stopped reloading ${editing()?.path ?? ""} (${reloadReason || "repeated reload"})`);
 }
 

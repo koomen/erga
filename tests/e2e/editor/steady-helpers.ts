@@ -1,7 +1,7 @@
 // Helpers of the steady journeys (steady.e2e.ts): the agent's box and its scripted run, and files dropped or pasted
 // on a page of a document that the server keeps.
 import { dragTo } from "../helpers/drops";
-import { editor, F, type Editor } from "../helpers/editor";
+import { DISK_MS, editor, F, type Editor } from "../helpers/editor";
 import { agentClosed, expect, settle, until, type Server, type Tab } from "../helpers/fixtures";
 import { idOf, runTool } from "../helpers/tools";
 
@@ -265,4 +265,141 @@ export async function checkNoEditControls(ed: Editor) {
   // 6. Real text still gets the style bar afterwards.
   await dbl("#target");
   await expect.poll(styleBar).toBe(true);
+}
+
+/**
+ * Checks Pete's three-part editor-file coherence law in a real browser on a scripted mock row with script-toggled
+ * `hidden` attributes + an outside whole-file save:
+ *   (1) Immediate: typing, emptying a semantic inline element, ⌘Z undo, and ⌘⇧Z redo update the DOM in the same frame.
+ *   (2) Correct: once settled, live DOM matches an independent DOMParser render of the saved bytes on disk.
+ *   (3) No flash: MutationObserver records 0 element replacements, live element references stay identical, and
+ *       script-toggled `hidden = false` survives empty -> undo -> redo -> outside disk save without reloading.
+ */
+export async function checkUndoCoherenceAndNoFlash(ed: Editor) {
+  const loaded = await ed.frame<number>(`performance.timeOrigin`);
+  const mockHtml = `<div class="e-who" id="mock-who"><span data-org-title="named">Everyone in example.com</span><small data-link-sub="signin-org">Sign in</small><small data-link-sub="pub-edit" hidden>Edit rule</small></div>`;
+  ed.write(ed.disk().replace("<p>The last one.</p>", `<p>The last one.</p>${mockHtml}`));
+  await expect.poll(() => ed.frame<boolean>(`!!${F}.getElementById("mock-who")`), { timeout: DISK_MS }).toBe(true);
+
+  // Script reveals pub-edit and hides signin-org (exact link-sharing mock pattern), then watch DOM mutations & same-frame timing.
+  await ed.frame(`(() => {
+    const who = ${F}.getElementById("mock-who");
+    const signIn = who.querySelector('[data-link-sub="signin-org"]');
+    const pub = who.querySelector('[data-link-sub="pub-edit"]');
+    signIn.hidden = true;
+    pub.hidden = false;
+    window.__coh = { pub, named: who.querySelector('[data-org-title="named"]'), elReplacements: 0, sameFrame: [], pending: null };
+    const mo = new MutationObserver((recs) => {
+      for (const r of recs) {
+        for (const n of [...r.addedNodes, ...r.removedNodes]) {
+          if (n.nodeType === 1) window.__coh.elReplacements++;
+        }
+      }
+      const p = window.__coh.pending;
+      if (p && pub.textContent !== p.before) {
+        window.__coh.pending = null;
+        const ms = p.t0 == null ? 0 : performance.now() - p.t0;
+        window.__coh.sameFrame.push({ label: p.label, ms, inSameFrame: !p.framePassed });
+      }
+    });
+    mo.observe(who, { childList: true, subtree: true, characterData: true });
+    ${F}.addEventListener("keydown", (e) => {
+      const p = window.__coh.pending;
+      if (!p || p.t0 != null) return;
+      if (e.key === "Meta" || e.key === "Control" || e.key === "Shift" || e.key === "Alt") return;
+      p.t0 = performance.now();
+      requestAnimationFrame(() => { p.framePassed = true; });
+    }, true);
+    window.__cohArm = (label) => {
+      window.__coh.pending = { label, before: pub.textContent, t0: null, framePassed: false };
+    };
+    return true;
+  })()`);
+
+  // Select all text inside pub-edit, type "e", separate undo group, Backspace (empties pub-edit), Undo, Redo, Undo.
+  const selectPub = () =>
+    ed.frame(`(() => {
+      const pub = ${F}.querySelector('#mock-who [data-link-sub="pub-edit"]');
+      const t = pub.firstChild;
+      ${F}.getSelection().setBaseAndExtent(t, 0, t, t.nodeValue.length);
+      return true;
+    })()`);
+  const at = await ed.charAt('#mock-who [data-link-sub="pub-edit"]', 1);
+  await ed.click(at.x, at.y);
+  await selectPub();
+  await ed.frame(`window.__cohArm("type-e")`);
+  await ed.press("e");
+  await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("e");
+
+  // Break undo grouping via selection move, then Backspace to empty pub-edit.
+  await ed.press("ArrowLeft");
+  await ed.press("ArrowRight");
+  await ed.frame(`window.__cohArm("empty")`);
+  await ed.press("Backspace");
+  await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("");
+
+  // Undo restores "e", Redo empties again, Undo restores "e" — all in-frame with zero element replacements.
+  await ed.frame(`window.__cohArm("undo-1")`);
+  await ed.press("ControlOrMeta+z");
+  await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("e");
+
+  await ed.frame(`window.__cohArm("redo")`);
+  await ed.press("ControlOrMeta+Shift+z");
+  await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("");
+
+  await ed.frame(`window.__cohArm("undo-2")`);
+  await ed.press("ControlOrMeta+z");
+  await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("e");
+
+  // Wait for disk to settle with "e", then apply an outside whole-file disk save to another block.
+  await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`<small data-link-sub="pub-edit" hidden>e</small>`);
+  ed.write(ed.disk().replace("<p>The last one.</p>", "<p>The last one, merged.</p>"));
+  await expect.poll(() => ed.frame<string>(`${F}.body.textContent`), { timeout: DISK_MS }).toContain("The last one, merged.");
+
+  // Undo one more time (back to "Edit rule") after the outside file save: must save to disk & keep the merged disk edit!
+  await ed.frame(`window.__cohArm("undo-after-disk")`);
+  await ed.press("ControlOrMeta+z");
+  await expect.poll(() => ed.textOf('#mock-who [data-link-sub="pub-edit"]')).toBe("Edit rule");
+  await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`<small data-link-sub="pub-edit" hidden>Edit rule</small>`);
+  expect(ed.disk()).toContain("<p>The last one, merged.</p>");
+
+  // Verify (1) Immediate, (2) Correct (independent DOMParser render of saved bytes), and (3) No flash!
+  const diskHtml = ed.disk();
+  const report = await ed.frame<{
+    samePub: boolean;
+    sameNamed: boolean;
+    pubHidden: boolean;
+    elReplacements: number;
+    reloaded: boolean;
+    sameFrame: { label: string; ms: number; inSameFrame: boolean }[];
+    liveSummary: string[];
+    freshSummary: string[];
+  }>(`((saved, prevOrigin) => {
+    const who = ${F}.getElementById("mock-who");
+    const pub = who.querySelector('[data-link-sub="pub-edit"]');
+    const named = who.querySelector('[data-org-title="named"]');
+    const fresh = new DOMParser().parseFromString(saved, "text/html").getElementById("mock-who");
+    const summarize = (el) => [...el.children].map((c) => c.localName + ":" + (c.getAttribute("data-org-title") || c.getAttribute("data-link-sub") || "") + "=" + c.textContent);
+    return {
+      samePub: pub === window.__coh.pub,
+      sameNamed: named === window.__coh.named,
+      pubHidden: pub.hidden,
+      elReplacements: window.__coh.elReplacements,
+      reloaded: performance.timeOrigin !== prevOrigin,
+      sameFrame: window.__coh.sameFrame,
+      liveSummary: summarize(who),
+      freshSummary: summarize(fresh),
+    };
+  })(${JSON.stringify(diskHtml)}, ${loaded})`);
+
+  expect(report.reloaded, "settled without reloading").toBe(false);
+  expect(report.elReplacements, "zero element replacements (no flash)").toBe(0);
+  expect(report.samePub, "pub-edit element node preserved").toBe(true);
+  expect(report.sameNamed, "org-title element node preserved").toBe(true);
+  expect(report.pubHidden, "script-toggled hidden=false preserved").toBe(false);
+  expect(report.liveSummary, "live DOM equals independent fresh render of saved bytes").toEqual(report.freshSummary);
+  expect(report.sameFrame.length, "observed immediate DOM mutation for every edit/undo/redo").toBe(6);
+  for (const s of report.sameFrame) {
+    expect(s.inSameFrame, `${s.label} updated DOM in the same frame (${s.ms.toFixed(1)}ms)`).toBe(true);
+  }
 }

@@ -222,7 +222,9 @@ export class Page {
   keepAsIs(): void {
     const ed = this.core;
     ed.rendering = false;
-    if (ed.doc) ed.text?.release();
+    // Never allow blind edits or undos to mutate the saved file while the rendered DOM lacks unshown changes.
+    if (ed.unshown) setReadOnly(ed, true);
+    else if (ed.doc) ed.text?.release();
   }
 
   stop(): void {

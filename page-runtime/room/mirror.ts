@@ -95,7 +95,7 @@ export class Mirror {
     };
     unbind(s);
     (el as Element).replaceChildren();
-    s.children = this.build(s.children, s, el, src, new Map(), new Map(), decode);
+    s.children = this.build(s.children, s, el, src, new Map(), new Map(), decode, new Set());
     for (const k of s.children) if (k.kind == "element") k.parent = s;
   }
 
@@ -198,13 +198,17 @@ export class Mirror {
     const { target: e, live: liveE, fresh, old, keep, wholeOld } = planned;
     // The tree's positions, outside the region and in what is kept whole, move through the change.
     mapTree(this.root, changes);
+    // Keep old live bindings available during `build` so elements and text nodes whose open tag / start wasn't
+    // touched are reused in place (preserving script state like `.hidden` and avoiding needless DOM replacements).
+    const keptWhole = new Set<M.SourceNode>();
+    const kids = this.build(fresh.children, e, liveE, newSrc, keep, wholeOld, decode, keptWhole);
     for (const n of old) {
-      if (wholeOld.has(n)) continue;
+      if (keptWhole.has(n)) continue;
       const l = this.dom.get(n);
+      if (!l) continue;
       this.dom.delete(n);
-      if (l) this.live.delete(l);
+      this.live.delete(l);
     }
-    const kids = this.build(fresh.children, e, liveE, newSrc, keep, wholeOld, decode);
     e.children = kids;
     for (const k of kids) if (k.kind == "element") k.parent = e;
     return e;
@@ -258,9 +262,7 @@ export class Mirror {
     let e = container;
     if (inBody) {
       for (;;) {
-        const c = e.children.find(
-          (c): c is M.ElementNode => c.kind == "element" && !c.selfClosing && c.openTo <= lo && hi <= c.closeFrom && c.closeFrom > c.openTo
-        );
+        const c = e.children.find((c): c is M.ElementNode => c.kind == "element" && !c.selfClosing && c.openTo <= lo && hi <= c.closeFrom);
         if (!c || !this.dom.has(c) || WHOLE.has(c.tag) || RUN.has(c.tag) || M.ATOMIC.has(c.tag) || c.tag == "textarea" || c.tag == "title")
           break;
         if (!this.dom.get(c)!.isConnected) return null;
@@ -352,10 +354,15 @@ export class Mirror {
     src: string,
     keep: Map<number, M.SourceNode[]>,
     wholeOld: Map<M.SourceNode, { from: number; to: number }>,
-    decode: M.EntityDecoder
+    decode: M.EntityDecoder,
+    keptWhole: Set<M.SourceNode>
   ): M.SourceNode[] {
     const out: M.SourceNode[] = [],
       liveKids: Node[] = [];
+    const markWhole = (n: M.SourceNode) => {
+      keptWhole.add(n);
+      if (n.kind == "element") for (const c of n.children) markWhole(c);
+    };
     const take = (n: M.SourceNode) => {
       const list = keep.get(n.from);
       const i =
@@ -382,8 +389,9 @@ export class Mirror {
         continue;
       }
       const w = o && wholeOld.get(o);
-      // A table, an SVG, a select whose content changed is made again from its HTML, as the browser makes it.
-      const o2 = o && WHOLE.has(n.tag) && !(w && w.from == n.from && w.to == n.to) ? undefined : o;
+      // A table, an SVG, a select, or an opaque/atomic element whose content changed is made again from its HTML.
+      const o2 =
+        o && (WHOLE.has(n.tag) || OPAQUE.has(n.tag) || M.ATOMIC.has(n.tag)) && !(w && w.from == n.from && w.to == n.to) ? undefined : o;
       if (o && !o2) {
         const gone = this.dom.get(o);
         if (gone) this.live.delete(gone);
@@ -391,18 +399,16 @@ export class Mirror {
       }
       if (o2 && w && w.from == n.from && w.to == n.to) {
         // The same in all of its range: kept whole, with its subtree and its binding.
+        markWhole(o);
         out.push(o);
         liveKids.push(this.dom.get(o)!);
         continue;
       }
       let l = o2 && (this.dom.get(o2) as Element | undefined);
-      if (o2) {
-        this.dom.delete(o2);
-        for (const k of [...(o2 as M.ElementNode).children]) if (!wholeOld.has(k)) this.dom.delete(k);
-      }
+      if (o2) this.dom.delete(o2);
       if (!l) {
         const tpl = this.doc.createElement("template");
-        if (WHOLE.has(n.tag) || M.ATOMIC.has(n.tag)) {
+        if (WHOLE.has(n.tag) || OPAQUE.has(n.tag) || M.ATOMIC.has(n.tag)) {
           // Made from its HTML whole, as the browser makes it, and bound inside the same way as at the start.
           tpl.innerHTML = src.slice(n.from, n.to);
           l = tpl.content.firstElementChild!;
@@ -418,7 +424,7 @@ export class Mirror {
       }
       this.set(n, l);
       if (!VOID.test(n.tag)) {
-        const kids = this.build(n.children, n, l, src, keep, wholeOld, decode);
+        const kids = this.build(n.children, n, l, src, keep, wholeOld, decode, keptWhole);
         n.children = kids;
         for (const k of kids) if (k.kind == "element") k.parent = n;
       }
