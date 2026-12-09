@@ -26,6 +26,7 @@ import { ACCESS_OPEN, DEVICE_DONE } from "../../../gate/core.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import "./cloudflare-account-steps.ts";
 import "./cloudflare-deployer-core.ts";
+import "./cloudflare-pipeline-deployer.ts";
 import "./cloudflare-store-api.ts";
 import "./cloudflare-worker-deployer.ts";
 
