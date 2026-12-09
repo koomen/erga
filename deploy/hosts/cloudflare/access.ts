@@ -119,6 +119,7 @@ function putBodyOf(app: AccessApp, patch: Record<string, unknown>): Record<strin
     ...(app.same_site_cookie_attribute ? { same_site_cookie_attribute: app.same_site_cookie_attribute } : {}),
     ...(app.options_preflight_bypass != null ? { options_preflight_bypass: app.options_preflight_bypass } : {}),
     ...(app.eager_redirect_cookie_setting != null ? { eager_redirect_cookie_setting: app.eager_redirect_cookie_setting } : {}),
+    ...(app.oauth_configuration ? { oauth_configuration: app.oauth_configuration } : {}),
     ...(reusable.length ? { policies: reusable } : {}),
     ...patch,
   };
