@@ -70,26 +70,37 @@ const COMMITS = 10;
 const short = (sha: string) => sha.slice(0, 12);
 const wrong = (message: string) => new DeployError({ message });
 
+/** Whether a failed job was refused only because AWS's installed edge hash did not match yet (`bun erga setup` resolves it). */
+export const isGateRefusal = (why: string): boolean =>
+  /^Release [0-9a-f]{12} is not deployed: (?:the release has another edge function than the one installed|setup has not recorded which edge function is installed)\./.test(
+    why
+  );
+
+const triedFor = (jobs: readonly Pick<Job, "sha" | "source" | "state" | "alive" | "command">[], head: string) =>
+  [jobs.find((j) => j.sha != null), jobs.find((j) => j.source == "auto-deploy")].find(
+    (j) => j?.sha != null && j.sha.length >= 12 && head.startsWith(j.sha)
+  );
+
 /**
  * Why auto-deploy does not deploy `head` (the branch's head, or the newest release tag's commit) now, or null: it is
  * due. A job that holds the lock: wait. The instance's last job with a commit has it, or its last auto-deploy has it,
- * however that ended: a commit is tried one time. A commit from before those is due again: the release before, when
- * the newest tag went away, or the head of a branch that was written again.
+ * however that ended: a commit is tried one time — except when it failed only because AWS's installed edge hash was
+ * stale and `bun erga setup` has since written a newer edge hash (`gateUpdatedAt > tried.alive`). A commit from before
+ * those is due again: the release before, when the newest tag went away, or the head of a branch that was written again.
  */
 export function due(
   jobs: readonly Pick<Job, "state" | "alive" | "sha" | "command" | "source">[],
   head: string,
-  now: number
+  now: number,
+  gateUpdatedAt?: number | null
 ): string | null {
   const runs = jobs.find((j) => holds(j, now));
   if (runs) return `A job runs on the instance (${runs.command}): the look waits.`;
-  const tried = [jobs.find((j) => j.sha != null), jobs.find((j) => j.source == "auto-deploy")].find(
-    (j) => j?.sha != null && j.sha.length >= 12 && head.startsWith(j.sha)
-  );
+  const tried = triedFor(jobs, head);
   if (!tried) return null;
-  return tried.state.at == "done"
-    ? `The instance has ${short(head)}: nothing to deploy.`
-    : `A job of the instance has ${short(head)} and did not end well: a commit is tried one time.`;
+  if (tried.state.at == "done") return `The instance has ${short(head)}: nothing to deploy.`;
+  if (tried.state.at == "failed" && isGateRefusal(tried.state.why) && gateUpdatedAt != null && gateUpdatedAt > tried.alive) return null;
+  return `A job of the instance has ${short(head)} and did not end well: a commit is tried one time.`;
 }
 
 /**
@@ -225,7 +236,14 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
 
       const target = pickAutoTarget(mode, head, release, latestRelease);
       if ("wait" in target) return `${at}. ${target.wait}`;
-      const wait = due(jobs, target.sha, now);
+      let wait = due(jobs, target.sha, now);
+      if (wait && ports.cloud.aws?.gateUpdatedAt && !jobs.some((j) => holds(j, now))) {
+        const tried = triedFor(jobs, target.sha);
+        if (tried?.state.at == "failed" && isGateRefusal(tried.state.why)) {
+          const updatedAt = yield* Effect.catch(ports.cloud.aws.gateUpdatedAt, () => Effect.succeed(null));
+          wait = due(jobs, target.sha, now, updatedAt);
+        }
+      }
       if (wait) return `${at}. ${wait}`;
       if (target.release == "none") return `${at}. GitHub has no release of ${target.tag ?? "it"} yet: the look waits.`;
       if (target.release == "refused")

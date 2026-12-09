@@ -32,6 +32,7 @@ import { look } from "../../../deploy/deployer/look.ts";
 import type { Spec } from "../../../deploy/deployer/spec.ts";
 import type { AwsApi } from "../../../deploy/hosts/aws/deployer/aws.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import "./deploy-look-gate-retry.ts";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);

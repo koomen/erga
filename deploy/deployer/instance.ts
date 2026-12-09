@@ -150,7 +150,7 @@ const JOB = row(
   `json_object('id', id, 'kind', kind, 'command', substr(command, 1, ${MAX_COMMAND}), 'source', substr(source, 1, ${MAX_SOURCE}), 'sha', sha, 'started', started, 'alive', alive, 'state', substr(state, 1, ${MAX_STATE}), 'size', length(CAST(log AS BLOB)))`
 );
 const LOOK_JOB = row(
-  `json_object('id', id, 'command', substr(command, 1, ${MAX_COMMAND}), 'source', substr(source, 1, ${MAX_SOURCE}), 'sha', sha, 'alive', alive, 'state', substr(state, 1, 10))`
+  `json_object('id', id, 'command', substr(command, 1, ${MAX_COMMAND}), 'source', substr(source, 1, ${MAX_SOURCE}), 'sha', sha, 'alive', alive, 'state', substr(state, 1, ${MAX_STATE}))`
 );
 const HOLDS = "state = 'running' AND alive > ?";
 

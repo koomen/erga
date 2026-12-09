@@ -327,7 +327,7 @@ describe("a job on the instance", () => {
     expect(lookRows).toEqual([
       { id: 39, command: "deploy live", source: "terminal", sha: null, alive: now, state: { at: "running" } },
       { id: 3, command: "bun erga deploy", source: "terminal", sha: "b".repeat(40), alive: 2, state: { at: "done" } },
-      { id: 2, command: "deploy old", source: "auto-deploy", sha: "a".repeat(40), alive: 1, state: { at: "failed", why: "ol" } },
+      { id: 2, command: "deploy old", source: "auto-deploy", sha: "a".repeat(40), alive: 1, state: { at: "failed", why: "old" } },
     ]);
   });
 });

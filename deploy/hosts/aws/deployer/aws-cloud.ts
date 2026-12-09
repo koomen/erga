@@ -133,7 +133,12 @@ const Invocation = Schema.Struct({
   StandardOutputContent: Schema.optionalKey(Schema.String),
   StandardErrorContent: Schema.optionalKey(Schema.String),
 });
-const Parameter = Schema.Struct({ Parameter: Schema.Struct({ Value: Schema.String }) });
+const Parameter = Schema.Struct({
+  Parameter: Schema.Struct({
+    Value: Schema.String,
+    LastModifiedDate: Schema.optionalKey(Schema.Number),
+  }),
+});
 const Nothing = Schema.Struct({});
 /** A command that did not end yet. */
 const WAITS = ["Pending", "InProgress", "Delayed", "Cancelling"];
@@ -189,8 +194,11 @@ export function cloudAws(aws: Aws, own: Own): CloudAws {
       }
     });
 
-  const installed = aws.ssm("GetParameter", { Name: gateParam(own.stack) }, Parameter, "read which gate setup installed").pipe(
-    Effect.map((p) => p.Parameter.Value as string | null),
+  const installedMeta = aws.ssm("GetParameter", { Name: gateParam(own.stack) }, Parameter, "read which gate setup installed").pipe(
+    Effect.map((p) => ({
+      value: p.Parameter.Value,
+      at: p.Parameter.LastModifiedDate != null ? Math.floor(p.Parameter.LastModifiedDate * 1000) : null,
+    })),
     Effect.catchIf(
       (e) => e instanceof AwsRefusal && e.code == "ParameterNotFound",
       () => Effect.succeed(null)
@@ -202,7 +210,7 @@ export function cloudAws(aws: Aws, own: Own): CloudAws {
       Effect.gen(function* () {
         if (!VERSION.test(release.version))
           return yield* new DeployError({ message: `"${release.version}" is not a release's name (12 hex characters).` });
-        const problem = gateProblem(release, yield* installed);
+        const problem = gateProblem(release, (yield* installedMeta)?.value ?? null);
         if (problem) return yield* new DeployError({ message: problem });
         const tgz = yield* celldTgz(release, vars);
         yield* aws.putObject(
@@ -228,6 +236,7 @@ export function cloudAws(aws: Aws, own: Own): CloudAws {
           `write which release runs (${liveParam(own.stack)})`
         )
       ),
+    gateUpdatedAt: Effect.map(installedMeta, (m) => m?.at ?? null),
   };
   return {
     api,

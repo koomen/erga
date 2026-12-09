@@ -94,6 +94,7 @@ function fakeAws(o: { installed?: string; ran?: string[]; sick?: string[] } = {}
   const state = {
     objects: new Map<string, Uint8Array>(),
     params: new Map<string, string>(o.installed ? [[gateParam(own.stack), o.installed]] : []),
+    paramAt: new Map<string, number>(o.installed ? [[gateParam(own.stack), Date.now() - 60_000]] : []),
     deployed: [...(o.ran ?? [])],
     /** Each call, as one line; each command's parameters; each call that the role refused; the statements that allowed one. */
     calls: [] as string[],
@@ -221,9 +222,17 @@ function fakeAws(o: { installed?: string; ran?: string[]; sick?: string[] } = {}
     state.calls.push(`${operation} ${asked.Name}`);
     if (!may(`ssm:${operation}`, arn("parameter", asked.Name.slice(1))))
       return refuse("AccessDeniedException", `not authorized to perform: ssm:${operation}`);
-    if (operation == "PutParameter") return (state.params.set(asked.Name, asked.Value), json(200, { Version: 1, Tier: "Standard" }));
+    if (operation == "PutParameter")
+      return (
+        state.params.set(asked.Name, asked.Value), state.paramAt.set(asked.Name, Date.now()), json(200, { Version: 1, Tier: "Standard" })
+      );
     const value = state.params.get(asked.Name);
-    return value == null ? refuse("ParameterNotFound") : json(200, { Parameter: { Name: asked.Name, Type: "String", Value: value } });
+    const at = state.paramAt.get(asked.Name);
+    return value == null
+      ? refuse("ParameterNotFound")
+      : json(200, {
+          Parameter: { Name: asked.Name, Type: "String", Value: value, ...(at != null ? { LastModifiedDate: at / 1000 } : {}) },
+        });
   };
   const aws = new Aws({ id: "AKIDEXAMPLE", secret: "a-secret-key", token: "session-token" }, REGION, fetch);
   const ports = cloudAws(aws, {
@@ -696,12 +705,12 @@ describe("a look from the cloud", () => {
    * GitHub and AWS as one way out, an instance with its spec, and the deployer's ports for the look. The head's
    * release is a small one with the gate `gate`, or (`built`) the release that this checkout builds.
    */
-  async function world(o: { auto: boolean; built?: boolean; gate?: string }) {
+  async function world(o: { auto: boolean; built?: boolean; gate?: string; installed?: string }) {
     const hub = github([SHA2, SHA1]);
     const small = JSON.parse(new TextDecoder().decode(bundleOf(SHA2)));
     small.index.gate = o.gate ?? GATE;
     hub.state.releases.set(SHA2, o.built ? builtBundle(SHA2) : new TextEncoder().encode(JSON.stringify(small)));
-    const aws = fakeAws({ installed: o.built ? release.gate : GATE, ran: ["aaaaaaaaaaaa"] });
+    const aws = fakeAws({ installed: o.installed ?? (o.built ? release.gate : GATE), ran: ["aaaaaaaaaaaa"] });
     await run(writeSpec(aws.person, specOf()));
     aws.db.exec(`INSERT INTO deploy_control (id, auto) VALUES (1, ${o.auto ? 1 : 0})`);
     aws.state.commands.length = 0;
@@ -751,19 +760,30 @@ describe("a look from the cloud", () => {
     SLOW
   );
 
-  test("a release with another edge function than the installed one: the job fails with what to do, and the machine keeps its release", async () => {
-    const { aws, look } = await world({ auto: true, gate: "c".repeat(64) });
-    const line = await look();
-    expect(line).toContain(
-      "Its deploy failed: Release 222222222222 is not deployed: the release has another edge function than the one installed."
-    );
-    expect(line).toContain("Run bun erga setup for the instance on a machine");
-    expect([aws.state.deployed, aws.state.objects.size]).toEqual([["aaaaaaaaaaaa"], 0]);
-    const [job] = await run(readJobs(aws.cloud.sql));
-    expect(job.state).toMatchObject({ at: "failed" });
-    // A commit is tried one time: the next look deploys nothing, until a person ran setup and asks again.
-    expect(await look()).toContain("did not end well: a commit is tried one time.");
-  });
+  test(
+    "a release with another edge function than the installed one: the job fails with what to do, and the machine keeps its release",
+    async () => {
+      const { aws, look } = await world({ auto: true, built: true, installed: "c".repeat(64) });
+      const line = await look();
+      expect(line).toContain(
+        "Its deploy failed: Release 222222222222 is not deployed: the release has another edge function than the one installed."
+      );
+      expect(line).toContain("Run bun erga setup for the instance on a machine");
+      expect([aws.state.deployed, aws.state.objects.size]).toEqual([["aaaaaaaaaaaa"], 0]);
+      const [job] = await run(readJobs(aws.cloud.sql));
+      expect(job.state).toMatchObject({ at: "failed" });
+      // Before setup updates the installed edge hash, the commit is not retried.
+      expect(await look()).toContain("did not end well: a commit is tried one time.");
+      // Once bun erga setup writes the matching edge hash (newer LastModifiedDate), the next look deploys it automatically.
+      aws.state.params.set(gateParam("erga-example"), release.gate!);
+      aws.state.paramAt.set(gateParam("erga-example"), Date.now() + 5_000);
+      expect(await look()).toBe("main on github.com/example/erga is at 222222222222. Its deploy is done.");
+      expect(aws.state.deployed).toEqual(["aaaaaaaaaaaa", "222222222222"]);
+      // Next look sees the release is done and does not redeploy.
+      expect(await look()).toBe("main on github.com/example/erga is at 222222222222. The instance has 222222222222: nothing to deploy.");
+    },
+    SLOW
+  );
 
   test("a spec that names another instance than the deployer's own is refused", async () => {
     const { aws, look } = await world({ auto: true });

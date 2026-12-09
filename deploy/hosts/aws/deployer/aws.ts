@@ -64,6 +64,8 @@ export interface AwsApi {
   back: Effect.Effect<string, DeployError>;
   /** Writes which release runs, where `bun erga status` reads it. */
   setLive: (version: string) => Effect.Effect<void, DeployError>;
+  /** Epoch ms when setup last wrote `/erga-gate/<stack>/installed`, or null (cloud deployer only). */
+  gateUpdatedAt?: Effect.Effect<number | null, DeployError>;
 }
 
 /**
