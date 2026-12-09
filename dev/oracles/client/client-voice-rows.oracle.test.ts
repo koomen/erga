@@ -20,6 +20,7 @@ import { changed as liveChanged, liveList, refresh as liveRefresh } from "../../
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 import "./autosave-pressed-protocol.ts";
 import { toyInitialVoice, toyIsArmed, toyJoinSpeech, toyNextBackoff, toyParseVoiceTrigger, toyVoiceStep } from "./toy.ts";
+import { checkFindAndLiveRowsBoundaries, checkVoiceStateBoundaries } from "./voice-rows-checks.ts";
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint === cp)?.value;
 
@@ -245,7 +246,10 @@ defineOracle<VoiceHistory, VoiceHistory, ReturnType<typeof runVoice>>({
     {
       name: "real",
       kind: "real",
-      drive: (p, obs) => void runVoice(p, initialVoiceState, voiceStep, isArmed, joinSpeech, parseVoiceTrigger, nextBackoff, obs),
+      drive: (p, obs) => {
+        runVoice(p, initialVoiceState, voiceStep, isArmed, joinSpeech, parseVoiceTrigger, nextBackoff, obs);
+        if (!p.supported && p.steps.length === 1 && p.steps[0]?.ev.t === "toggle") checkVoiceStateBoundaries();
+      },
     },
     {
       name: "toy",
@@ -581,7 +585,7 @@ defineOracle<RowsHistory, RowsHistory, null>({
             blurredAfterEsc2,
             escCounts: fdom.counts(),
             fetchedUrls,
-            wsSent,
+            wsSent: wsSent.map((m) => m.replace(/"since":\d+/, '"since":<n>')),
             orderAfterInsert,
             wiredKeys,
             removedKeys,
@@ -598,6 +602,16 @@ defineOracle<RowsHistory, RowsHistory, null>({
           g.navigator = origNav;
           g.CSS = origCSS;
           g.setTimeout = origST;
+        }
+        if (
+          plan.query === "alpha beta" &&
+          plan.order === "desc" &&
+          plan.badKey === "docs" &&
+          plan.versionTag === "nan" &&
+          plan.malformedHref &&
+          !plan.fetchFail
+        ) {
+          await checkFindAndLiveRowsBoundaries();
         }
       },
     },
