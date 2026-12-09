@@ -124,6 +124,9 @@ describe("dev/oracles evaluation, law-latch shrinking, replay, and dual-target",
           expect(replayed.failure.law).toBe("law-big");
           expect(replayed.shrunkInput).toBe(20);
         }
+        // Once the bug is fixed, replaying the same token passes (Effect 4 ReplayMismatch("PropertyPassed")).
+        const fixed = await runCampaign({ ...spec, check: () => pass }, spec.targets[0]!, { replay: res.replay, unit: "replay-fixed" });
+        expect(fixed.ok).toBe(true);
         tested = true;
         break;
       }

@@ -470,6 +470,8 @@ export async function runCampaign<H, P, E>(
   );
 
   if (checkRes._tag === "Passed") return { ok: true };
+  // Effect 4 returns ReplayMismatch("PropertyPassed") when a previously failing counterexample now passes.
+  if (checkRes._tag === "ReplayMismatch" && checkRes.reason === "PropertyPassed") return { ok: true };
   if (checkRes._tag === "Falsified") {
     const failure: FailureDetail = lastLatchedFailure ?? {
       kind: "violation",
