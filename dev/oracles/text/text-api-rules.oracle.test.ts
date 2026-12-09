@@ -259,13 +259,13 @@ defineOracle<RulesHistory, RulesHistory, { ok: true }>({
               intent = { kind: "indent", out: true };
               break;
             case "paste-inline":
-              intent = { kind: "paste", blocks: [{ tag: "p", html: "<em>pasted</em>", text: "pasted", md: "*pasted*" }] };
+              intent = { kind: "paste", blocks: [{ tag: "p", html: "<em>pasted</em>", text: "pasted" }] };
               break;
             case "paste-blocks": {
               const blocks: Block[] = [
-                { tag: "p", html: "First", text: "First", md: "First" },
-                { tag: "h2", html: "Mid", text: "Mid", md: "## Mid" },
-                { tag: "p", html: "Last", text: "Last", md: "Last" },
+                { tag: "p", html: "First", text: "First" },
+                { tag: "h2", html: "Mid", text: "Mid" },
+                { tag: "p", html: "Last", text: "Last" },
               ];
               intent = { kind: "paste", blocks };
               break;
@@ -275,8 +275,8 @@ defineOracle<RulesHistory, RulesHistory, { ok: true }>({
                 {
                   tag: "ul",
                   items: [
-                    { html: "L1", text: "L1", md: "L1", lists: [] },
-                    { html: "L2", text: "L2", md: "L2", lists: [] },
+                    { html: "L1", text: "L1", lists: [] },
+                    { html: "L2", text: "L2", lists: [] },
                   ],
                 },
               ];
@@ -461,7 +461,7 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
         });
         const headPaste = runRule(headSrc, headSrc.indexOf("ab"), headSrc.indexOf("ab") + 2, {
           kind: "paste",
-          blocks: [{ tag: "p", html: "<em>pasted</em>", text: "pasted", md: "*pasted*" }],
+          blocks: [{ tag: "p", html: "<em>pasted</em>", text: "pasted" }],
         });
         const plainDelAll = runRule("<p>ab</p>", 3, 5, { kind: "type", from: 3, to: 5, text: "", userEvent: "delete" });
         const headTableSrc = "<ul><li>L1\n  <ul><li>L2</li></ul></li></ul><table><tr><td>Cell</td></tr></table>";
@@ -632,22 +632,22 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
         // 5. paste: inline link inside <a> stripped, paste list merging into neighboring <ul>s, heading multi-line firstLine split, table cell flatHtml
         const inLink = runRule('<p><a href="x">hi</a></p>', 16, 16, {
           kind: "paste",
-          blocks: [{ tag: "p", html: '<a href="y">yo</a>', text: "yo", md: "[yo](y)" }],
+          blocks: [{ tag: "p", html: '<a href="y">yo</a>', text: "yo" }],
         });
         const mergeListSrc = "<ul>\n  <li>A</li>\n</ul>\n<p><br></p>\n<ul>\n  <li>C</li>\n</ul>";
         const mergeList = runRule(mergeListSrc, 27, 27, {
           kind: "paste",
-          blocks: [{ tag: "ul", items: [{ html: "B", text: "B", md: "B", lists: [] }] }],
+          blocks: [{ tag: "ul", items: [{ html: "B", text: "B", lists: [] }] }],
         });
         const h1Paste = runRule("<h1>Hi</h1>\n<p><br></p>", 6, 6, {
           kind: "paste",
-          blocks: [{ tag: "p", html: "One<br>Two", text: "One\nTwo", md: "One  \nTwo" }],
+          blocks: [{ tag: "p", html: "One<br>Two", text: "One\nTwo" }],
         });
         const tdPaste = runRule("<table><tr><td>A</td></tr></table>", 16, 16, {
           kind: "paste",
           blocks: [
-            { tag: "p", html: "X", text: "X", md: "X" },
-            { tag: "p", html: "Y", text: "Y", md: "Y" },
+            { tag: "p", html: "X", text: "X" },
+            { tag: "p", html: "Y", text: "Y" },
           ],
         });
         // Direct helper checks: blockRange (with caret & triple-click), editableAt (button non-editable), inlineAt, placeholderDrops

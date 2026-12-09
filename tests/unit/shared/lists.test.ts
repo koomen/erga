@@ -369,7 +369,7 @@ const CASES: [string, string, string[], string][] = [
   ],
 ];
 
-const P = (t: string) => ({ tag: "p" as const, html: t, text: t, md: t });
+const P = (t: string) => ({ tag: "p" as const, html: t, text: t });
 const NESTED = "<ul>\n  <li><p>One</p>\n    <ul>\n      <li>A</li>\n    </ul>\n  </li>\n</ul>";
 /** An item's text beside its nested list, with no <p>: as Tab writes it (the text is a unit of its own: manuscript.ts, headOf). */
 const BARE = "<ul>\n  <li>One\n    <ul>\n      <li>A</li>\n    </ul>\n  </li>\n  <li>Two</li>\n</ul>";
@@ -402,26 +402,26 @@ const PASTES: [string, string, Parameters<ReturnType<typeof keys>["pasteIn"]>[0]
   [
     "a list at the end of an item",
     "<ul>\n  <li>One|</li>\n</ul>",
-    [{ tag: "ul", items: ["X", "Y"].map((t) => ({ html: t, text: t, md: t, lists: [] })) }],
+    [{ tag: "ul", items: ["X", "Y"].map((t) => ({ html: t, text: t, lists: [] })) }],
     "<ul>\n  <li>OneX</li>\n  <li>Y|</li>\n</ul>",
   ],
   // (Browser tests before, git has them: the blocks are what the page read from the clipboard's HTML there.)
   [
     "two paragraphs, the first with bold, in the middle of a paragraph split it",
     '<h1>Clipboard</h1>\n<p id="target">Before |after.</p>\n<p id="empty"><br></p>',
-    [{ tag: "p", html: "one <strong>bold</strong>", text: "one bold", md: "one **bold**" }, P("two")],
+    [{ tag: "p", html: "one <strong>bold</strong>", text: "one bold" }, P("two")],
     '<h1>Clipboard</h1>\n<p id="target">Before one <strong>bold</strong></p>\n<p>two|after.</p>\n<p id="empty"><br></p>',
   ],
   [
     "a paragraph and a list into a table cell, which can't split, are lines in it",
     '<table><tr><td id="cell">Cell|</td></tr></table>',
-    [P("a"), { tag: "ul", items: [{ html: "<em>b</em>", text: "b", md: "*b*", lists: [] }] }],
+    [P("a"), { tag: "ul", items: [{ html: "<em>b</em>", text: "b", lists: [] }] }],
     '<table><tr><td id="cell">Cella<br><em>b</em>|</td></tr></table>',
   ],
   [
     "items in the empty paragraph right above a list join that list",
     "<p>Intro</p>\n<p>|<br></p>\n<ul>\n  <li>One</li>\n  <li>Two</li>\n</ul>",
-    [{ tag: "ul", items: ["One", "Two"].map((t) => ({ html: t, text: t, md: t, lists: [] })) }],
+    [{ tag: "ul", items: ["One", "Two"].map((t) => ({ html: t, text: t, lists: [] })) }],
     "<p>Intro</p>\n<ul>\n  <li>One</li>\n  <li>Two|</li>\n  <li>One</li>\n  <li>Two</li>\n</ul>",
   ],
 ];

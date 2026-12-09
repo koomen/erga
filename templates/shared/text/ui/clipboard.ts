@@ -43,9 +43,7 @@ export function paste(ts: TextState, e: ClipboardEvent): void {
     bare &&
     !M.inlineStackAt(h.src(), u, exitAnchorEnd(h.src(), u, sel.from)).some((t) => t.tag == "a" || t.tag == "code")
   )
-    return pasteBlocks(ts, [
-      { tag: "p", html: `<a href="${escapeAttr(bare.href)}">${escapeHtmlText(bare.url)}</a>`, text: bare.url, md: bare.url },
-    ]);
+    return pasteBlocks(ts, [{ tag: "p", html: `<a href="${escapeAttr(bare.href)}">${escapeHtmlText(bare.url)}</a>`, text: bare.url }]);
   // A link to a place in this page, copied from it (as its public address), is #id again.
   const place = pagePlace(ts),
     self = place?.address ? pageUrl(place.address, place.page) + "#" : null;
@@ -146,7 +144,8 @@ function clipboard(ts: TextState): { text: string; html: string } | null {
       for (let p = item.parentElement; p && p != doc.body; p = p.parentElement)
         if (p.localName == "ul" || p.localName == "ol") list.unshift(p.localName);
     const tag = item ? "li" : pre || HEADING.test(u.tag) ? (u.tag as C.Line["tag"]) : "p";
-    lines.push({ tag, list, quote: !!el.closest("blockquote"), html: out.html, text: pre ? out.text : out.text.trim(), md: out.md });
+    // (A copy has no quotes: a quote's lines are lines as any other, contracts/page/clipboard.ts.)
+    lines.push({ tag, list, quote: false, html: out.html, text: out.text });
   }
   return C.clipboardOf(lines);
 }

@@ -1,5 +1,5 @@
 // What the clipboard carries in and out of the page editor (contracts/page/clipboard.ts), with no browser: plain text
-// read as Markdown, and the text a copy writes. The reading of the clipboard's HTML and of a page's selection needs a
+// read as Markdown, and the plain text a copy writes. The reading of the clipboard's HTML and of a page's selection needs a
 // page (ui/clipboard-read.ts): the browser tests have those. "|" is the caret (helpers/page-keys.ts).
 import { expect, test } from "bun:test";
 import * as C from "../../../contracts/page/clipboard";
@@ -8,13 +8,13 @@ import { keys } from "../../helpers/page-keys";
 /** A copied paragraph of plain text, as the copy reads it from the page (clipboard-read.ts, inline: its runs, rendered). */
 const line = (text: string): C.Line => ({ tag: "p", list: [], quote: false, ...C.render([{ text, marks: C.NONE }], false, false) });
 
-test("one paragraph without formatting copies as its text alone; Markdown's characters in a copy are escaped only where they would read as Markdown", () => {
+test("a copy's plain text is the text as it is: Markdown's characters stay unescaped", () => {
   const first = "2 * 3 = 6, snake_case, a [note] and 1. not a list",
     second = "Under *stars* and #1";
   expect(C.clipboardOf([line(first)])).toEqual({ html: first, text: first });
   expect(C.clipboardOf([line(first), line(second)])).toEqual({
     html: `<p>${first}</p><p>${second}</p>`,
-    text: "2 * 3 = 6, snake_case, a \\[note\\] and 1. not a list\n\nUnder \\*stars\\* and #1",
+    text: `${first}\n\n${second}`,
   });
 });
 

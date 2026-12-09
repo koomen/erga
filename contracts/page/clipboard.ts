@@ -8,8 +8,9 @@
 // spans, widgets.
 //
 // A copy writes that HTML ("rich text" on the web: browsers write no RTF),
-// which Gmail and Google Docs map onto their own styles, and Markdown as the
-// plain text. Its links and pictures work where they go: a link to another
+// which Gmail and Google Docs map onto their own styles, but no quotes: a
+// quote's text goes as plain paragraphs (Slack and mail would mark each line).
+// Its plain text is only text: list items as "- " and "1. ", no Markdown. Its links and pictures work where they go: a link to another
 // page of the document goes to its public address (the viewer's), and a
 // picture of the document is in the HTML itself (a data: URL).
 //
@@ -39,13 +40,12 @@ export type Run = { text: string; marks: Marks } | { br: true } | { img: string;
 
 /**
  * A paragraph, heading, code block, rule or table; `html` holds only the inline allow-list, `text` is the same as plain
- * text, `md` as Markdown. A table has its cells' HTML in `rows`, the first row its header.
+ * text. A table has its cells' HTML in `rows`, the first row its header.
  */
 export interface Leaf {
   tag: "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "hr" | "table";
   html: string;
   text: string;
-  md: string;
   rows?: string[][];
 }
 export interface List {
@@ -70,10 +70,10 @@ export function firstLine(b: Leaf): [Leaf, Leaf | null] {
     const i = text.indexOf(mark);
     return i < 0 ? [text, ""] : [text.slice(0, i), text.slice(i + mark.length)];
   };
-  const [text, md] = [cut(b.text, "\n"), cut(b.md, "  \n")];
+  const text = cut(b.text, "\n");
   return [
-    { tag: "p", html: before, text: text[0], md: md[0] },
-    { tag: "p", html: b.html.slice(at + 4), text: text[1], md: md[1] },
+    { tag: "p", html: before, text: text[0] },
+    { tag: "p", html: b.html.slice(at + 4), text: text[1] },
   ];
 }
 const isList = (b: Block): b is List => b.tag == "ul" || b.tag == "ol";
@@ -81,7 +81,6 @@ const isList = (b: Block): b is List => b.tag == "ul" || b.tag == "ol";
 export interface Item {
   html: string;
   text: string;
-  md: string;
   lists: List[];
 }
 
@@ -92,7 +91,6 @@ export interface Line {
   quote: boolean;
   html: string;
   text: string;
-  md: string;
   rows?: string[][];
 }
 
@@ -115,7 +113,7 @@ const sameMarks = (a: Marks, b: Marks) =>
  * of a line go. In a code block (`pre`) the text stays alone; `noBold`
  * (a heading, already bold) drops bold.
  */
-export function render(runs: Run[], pre: boolean, noBold: boolean): { html: string; text: string; md: string } {
+export function render(runs: Run[], pre: boolean, noBold: boolean): { html: string; text: string } {
   const out: Run[] = [];
   let space = true;
   const trimEnd = () => {
@@ -196,136 +194,18 @@ export function render(runs: Run[], pre: boolean, noBold: boolean): { html: stri
     text += r.text;
   }
   while (stack.length) html += close(stack.pop()!);
-  return { html, text, md: pre ? text : markdown(out) };
+  return { html, text };
 }
-
-// ------------------------------------------------------------------ Markdown
 
 /** ASCII punctuation: what a backslash escapes in Markdown. */
 const PUNCT = /[!-/:-@[-`{-~]/;
 const WORD = /[\p{L}\p{N}]/u;
 
-/**
- * Text as Markdown text: a backslash before each character that would read as
- * Markdown there, and only there (a "*" between spaces, a "_" inside a word
- * stay as they are), so ordinary text reads as it is.
- */
-function escapeMarkdown(t: string): string {
-  const brackets = t.includes("[") && t.includes("]");
-  let out = "";
-  for (let i = 0; i < t.length; i++) {
-    const c = t[i],
-      prev = t[i - 1] ?? " ",
-      next = t[i + 1] ?? " ";
-    const spaced = /\s/.test(prev) && /\s/.test(next);
-    const escape =
-      c == "\\"
-        ? PUNCT.test(next)
-        : c == "`"
-          ? true
-          : c == "*"
-            ? !spaced
-            : c == "_"
-              ? !spaced && !(WORD.test(prev) && WORD.test(next))
-              : c == "[" || c == "]"
-                ? brackets
-                : c == "<"
-                  ? /[a-z/!?]/i.test(next)
-                  : c == "&"
-                    ? /^&(#\d+|#x[\da-f]+|[a-z][a-z\d]*);/i.test(t.slice(i))
-                    : c == "~"
-                      ? next == "~" || prev == "~"
-                      : false;
-    out += escape ? "\\" + c : c;
-  }
-  return out;
-}
-
-/** The start of a line that would read as a block's (a heading, a quote, a list item, a rule), with its backslash. */
-const escapeLineStart = (line: string) =>
-  line.replace(/^(\s*)(#{1,6}(?=\s|$)|[-+>=](?=\s|$)|-{2,}\s*$|={2,}\s*$)/, "$1\\$2").replace(/^(\s*\d{1,9})([.)])(?=\s|$)/, "$1\\$2");
-
-/** Code as a Markdown code span: in more backticks than any run in it. */
-function codeSpan(t: string): string {
-  const fence = "`".repeat(Math.max(0, ...(t.match(/`+/g) ?? []).map((r) => r.length)) + 1);
-  const pad = /^`|`$/.test(t) || /^ .*\S.* $/.test(t) ? " " : "";
-  return fence + pad + t + pad + fence;
-}
-
-/** A code block's fence: three backticks, or more than any run in it. */
-const codeFence = (t: string) => "`".repeat(Math.max(3, ...(t.match(/`+/g) ?? []).map((r) => r.length + 1)));
-
-/** An address in a Markdown link: no space or bracket in it to end it. */
-const markdownUrl = (url: string) => url.replace(/[\s()<>]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0"));
-
-/**
- * Runs (as render keeps them: whitespace collapsed) as Markdown: **bold**,
- * *italic*, `code`, [links](url), a line break as two spaces at the end of
- * the line; a picture at a web address as ![alt](url), others left out.
- * Bold and italic never start or end with a space (Markdown would not read them).
- */
-function markdown(runs: Run[]): string {
-  let md = "";
-  const stack: string[] = [];
-  const delim = (k: string, closing: boolean) =>
-    k == "strong" ? "**" : k == "em" ? "*" : k == "s" ? "~~" : closing ? `](${markdownUrl(k.slice(2))})` : "[";
-  // A span closes before the spaces at its end, and opens after those at its start.
-  const close = () => {
-    const space = /\s*$/.exec(md)![0];
-    md = md.slice(0, md.length - space.length) + delim(stack.pop()!, true) + space;
-  };
-  for (let i = 0; i < runs.length; i++) {
-    const r = runs[i];
-    if ("br" in r) {
-      while (stack.length) close();
-      md += "  \n";
-      continue;
-    }
-    if ("img" in r) {
-      if (/^https?:/i.test(r.img)) md += `![${escapeMarkdown(r.alt)}](${markdownUrl(r.img)})`;
-      continue;
-    }
-    // The spans open stay open while the text keeps their formatting (Markdown nests them in any order).
-    const want = [
-      r.marks.href ? `a ${r.marks.href}` : "",
-      r.marks.strong ? "strong" : "",
-      r.marks.em ? "em" : "",
-      r.marks.strike ? "s" : "",
-    ].filter(Boolean);
-    let k = 0;
-    while (k < stack.length && want.includes(stack[k])) k++;
-    while (stack.length > k) close();
-    let text = r.text;
-    // Code: one span for the code runs together (render splits them where the formatting outside changes).
-    while (r.marks.code && i + 1 < runs.length) {
-      const n = runs[i + 1];
-      if (!("text" in n) || !sameMarks(n.marks, r.marks)) break;
-      text += n.text;
-      i++;
-    }
-    if (want.length > stack.length) {
-      const space = /^\s*/.exec(text)![0];
-      md += space;
-      text = text.slice(space.length);
-      for (const w of want)
-        if (!stack.includes(w)) {
-          md += delim(w, false);
-          stack.push(w);
-        }
-    }
-    md += r.marks.code ? codeSpan(text) : escapeMarkdown(text);
-  }
-  while (stack.length) close();
-  return md.split("\n").map(escapeLineStart).join("\n");
-}
-
-/** Whether an element is one that gives no text, or one the caller leaves out. */
-
 // ------------------------------------------------------------------ reading plain text
 
 const BULLET = /^([ \t]*)([-*+•◦▪]|\d{1,3}[.)])[ \t]+(.*)$/;
 /** A horizontal rule, as a line. */
-export const RULE: Line = { tag: "hr", list: [], quote: false, html: "", text: "", md: "---" };
+export const RULE: Line = { tag: "hr", list: [], quote: false, html: "", text: "" };
 /** The line under a Markdown table's header: "| --- | :---: |". */
 const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 /** A Markdown table's row as its cells' Markdown: between the pipes, "\|" a pipe in a cell. */
@@ -483,7 +363,7 @@ function markdownRuns(s: string, marks: Marks, out: Run[]): void {
 }
 
 /** Lines of Markdown text (one block: a paragraph, an item, a heading) in, with line breaks between them. */
-function markdownBlock(raw: string[], heading: boolean): { html: string; text: string; md: string } {
+function markdownBlock(raw: string[], heading: boolean): { html: string; text: string } {
   const runs: Run[] = [];
   raw.forEach((line, k) => {
     if (k) runs.push({ br: true });
@@ -525,7 +405,7 @@ export function textLines(text: string, quote = false): Line[] {
       const body: string[] = [];
       for (i++; i < all.length && !new RegExp(`^ {0,3}${fence[1][0]}{${fence[1].length},}\\s*$`).test(all[i]); i++) body.push(all[i]);
       const code = body.join("\n");
-      lines.push({ tag: "pre", list: [], quote, html: escapeHtmlText(code), text: code, md: code });
+      lines.push({ tag: "pre", list: [], quote, html: escapeHtmlText(code), text: code });
       continue;
     }
     if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}$/.test(line)) {
@@ -541,8 +421,8 @@ export function textLines(text: string, quote = false): Line[] {
       for (i += 2; i < all.length && all[i].includes("|") && all[i].trim(); i++) rows.push(cells(all[i]));
       i--;
       const width = rows[0].length;
-      const md = rows.map((r) => r.slice(0, width).concat(Array(Math.max(0, width - r.length)).fill("")));
-      const read = md.map((r) => r.map((c) => markdownBlock([c], false)));
+      const full = rows.map((r) => r.slice(0, width).concat(Array(Math.max(0, width - r.length)).fill("")));
+      const read = full.map((r) => r.map((c) => markdownBlock([c], false)));
       const text = read.map((r) => r.map((c) => c.text).join("\t")).join("\n");
       lines.push({
         tag: "table",
@@ -550,7 +430,6 @@ export function textLines(text: string, quote = false): Line[] {
         quote,
         html: "",
         text,
-        md: all.slice(i - rows.length, i + 1).join("\n"),
         rows: read.map((r) => r.map((c) => c.html)),
       });
       continue;
@@ -614,7 +493,7 @@ export function nest(lines: Line[]): Block[] {
     }
     if (lines[i].tag != "li") {
       const l = lines[i++];
-      blocks.push({ tag: l.tag as Leaf["tag"], html: l.html, text: l.text, md: l.md, ...(l.rows && { rows: l.rows }) });
+      blocks.push({ tag: l.tag as Leaf["tag"], html: l.html, text: l.text, ...(l.rows && { rows: l.rows }) });
       continue;
     }
     // A run of list items: one list open at each depth.
@@ -628,12 +507,12 @@ export function nest(lines: Line[]): Block[] {
         const parent = open.at(-1);
         if (!parent) blocks.push(list);
         else {
-          if (!parent.items.length) parent.items.push({ html: "", text: "", md: "", lists: [] });
+          if (!parent.items.length) parent.items.push({ html: "", text: "", lists: [] });
           parent.items.at(-1)!.lists.push(list);
         }
         open.push(list);
       }
-      open.at(-1)!.items.push({ html: l.html, text: l.text, md: l.md, lists: [] });
+      open.at(-1)!.items.push({ html: l.html, text: l.text, lists: [] });
     }
   }
   return blocks;
@@ -643,11 +522,11 @@ export function nest(lines: Line[]): Block[] {
 /** Clipboard plain text in, blocks out. */
 export const fromText = (text: string): Block[] => nest(textLines(text));
 
-/** Blocks as clipboard HTML: only the allow-list, no attributes but a link's href. */
+/** Blocks as clipboard HTML: only the allow-list, no attributes but a link's href; a quote's blocks as any others (no quote). */
 export function toHtml(blocks: Block[]): string {
   return blocks
     .map((b) => {
-      if (b.tag == "blockquote") return `<blockquote>${toHtml(b.blocks)}</blockquote>`;
+      if (b.tag == "blockquote") return toHtml(b.blocks);
       if (isList(b)) return `<${b.tag}>${b.items.map((i) => `<li>${i.html}${toHtml(i.lists)}</li>`).join("")}</${b.tag}>`;
       if (b.tag == "hr") return "<hr>";
       if (b.rows) return tableSource(b.rows, "", "");
@@ -657,28 +536,20 @@ export function toHtml(blocks: Block[]): string {
 }
 
 /**
- * Blocks as Markdown: a blank line between blocks, "#" for headings, "> " for
- * quotes, code blocks fenced, list items as "- " and "1. ", nested four spaces
- * in (CommonMark's readers and the older ones that want four alike).
+ * Blocks as plain text: a blank line between blocks, list items as "- " and "1. " nested two spaces in, a quote's
+ * blocks as any others, a table's cells apart by tabs. No Markdown: no "**", "[x](url)" or "> " in it.
  */
-export function toMarkdown(blocks: Block[]): string {
+export function toPlain(blocks: Block[]): string {
   const list = (l: List, indent: string): string =>
     l.items
       .map((it, n) => {
-        const pad = indent + "    ";
-        const own = it.md ? indent + (l.tag == "ol" ? `${n + 1}. ` : "- ") + it.md.replace(/\n/g, "\n" + pad) : "";
-        return [own, ...it.lists.map((s) => list(s, it.md ? pad : indent))].filter(Boolean).join("\n");
+        const pad = indent + "  ";
+        const own = it.text ? indent + (l.tag == "ol" ? `${n + 1}. ` : "- ") + it.text.replace(/\n/g, "\n" + pad) : "";
+        return [own, ...it.lists.map((s) => list(s, it.text ? pad : indent))].filter(Boolean).join("\n");
       })
       .join("\n");
   return blocks
-    .map((b) => {
-      if (b.tag == "blockquote") return toMarkdown(b.blocks).replace(/^/gm, "> ").replace(/^> $/gm, ">");
-      if (isList(b)) return list(b, "");
-      if (b.tag == "pre") return `${codeFence(b.text)}\n${b.text}\n${codeFence(b.text)}`;
-      if (b.tag == "hr" || b.tag == "table") return b.md;
-      if (b.tag != "p" && b.md) return "#".repeat(Number(b.tag[1])) + " " + b.md;
-      return b.md;
-    })
+    .map((b) => (b.tag == "blockquote" ? toPlain(b.blocks) : isList(b) ? list(b, "") : b.tag == "hr" ? "" : b.text))
     .filter(Boolean)
     .join("\n\n");
 }
@@ -689,8 +560,8 @@ export function items(blocks: Block[]): Item[] {
     if (b.tag == "blockquote") return items(b.blocks);
     if (isList(b)) return b.items;
     if (b.tag == "hr") return [];
-    if (b.rows) return b.rows.map((r) => ({ html: r.filter(Boolean).join(" "), text: r.join(" "), md: r.join(" "), lists: [] }));
-    return [{ html: b.tag == "pre" ? b.html.replace(/\n/g, "<br>") : b.html, text: b.text, md: b.md, lists: [] }];
+    if (b.rows) return b.rows.map((r) => ({ html: r.filter(Boolean).join(" "), text: r.join(" "), lists: [] }));
+    return [{ html: b.tag == "pre" ? b.html.replace(/\n/g, "<br>") : b.html, text: b.text, lists: [] }];
   });
 }
 
@@ -739,14 +610,17 @@ export function itemSource(i: Item, indent: string): string {
   return `<li>${i.html}${i.lists.map((l) => `\n${indent}  ${toSource([l], indent + "  ")}`).join("")}\n${indent}</li>`;
 }
 
-/** Copied lines as the clipboard's HTML and text: one line alone as its text (Markdown if it has formatting), else blocks. */
+/** Copied lines as the clipboard's HTML and plain text (toHtml, toPlain): one line alone as its inline HTML and its text. */
 export function clipboardOf(lines: Line[]): { html: string; text: string } | null {
   if (!lines.length) return null;
-  if (lines.length == 1 && lines[0].tag != "pre")
-    return { html: lines[0].html, text: lines[0].html.includes("<") ? lines[0].md : lines[0].text };
-  // The shallowest item copied is at the top level.
-  const top = Math.min(...lines.filter((l) => l.tag == "li").map((l) => l.list.length));
-  for (const l of lines) if (l.tag == "li") l.list = l.list.slice(top - 1);
+  if (lines.length == 1 && lines[0].tag != "pre") return { html: lines[0].html, text: lines[0].text };
+  // In each list copied (a run of items in one outermost list), the shallowest item copied is at the top level.
+  for (let i = 0, j = 0; i < lines.length; i = Math.max(j, i + 1)) {
+    for (j = i; j < lines.length && lines[j].tag == "li" && lines[j].list[0] == lines[i].list[0]; j++);
+    const run = lines.slice(i, j),
+      top = Math.min(...run.map((l) => l.list.length));
+    for (const l of run) l.list = l.list.slice(top - 1);
+  }
   const blocks = nest(lines);
-  return { html: toHtml(blocks), text: toMarkdown(blocks) };
+  return { html: toHtml(blocks), text: toPlain(blocks) };
 }

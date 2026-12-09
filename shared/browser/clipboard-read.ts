@@ -85,7 +85,7 @@ function dropped(el: Element, d: Record<string, string>, skip?: (el: Element) =>
 export function inline(
   root: Node,
   o: { pre: boolean; heading: boolean; link: LinkOf; image: (img: HTMLImageElement) => string | null; skip?: (el: Element) => boolean }
-): { html: string; text: string; md: string } {
+): { html: string; text: string } {
   const runs: Run[] = [],
     rules = new Map<string, string>();
   const walk = (n: Node, marks: Marks) => {
@@ -220,16 +220,14 @@ export function linesOf(html: string, o: { link?: LinkOf; images?: boolean } = {
       const width = Math.max(0, ...rows.map((r) => r.length));
       if (width > 1 && rows.some((r) => r.some((c) => c.text.trim()))) {
         flush();
-        const blank = { html: "", text: "", md: "" };
+        const blank = { html: "", text: "" };
         const full = rows.map((r) => r.concat(Array(width - r.length).fill(blank)));
-        const md = (r: (typeof full)[number]) => `| ${r.map((c) => c.md.replace(/\|/g, "\\|").replace(/\n/g, " ")).join(" | ")} |`;
         lines.push({
           tag: "table",
           list: [],
           quote: ctx.quote,
           html: "",
           text: full.map((r) => r.map((c) => c.text).join("\t")).join("\n"),
-          md: [md(full[0]), `| ${full[0].map(() => "---").join(" | ")} |`, ...full.slice(1).map(md)].join("\n"),
           rows: full.map((r) => r.map((c) => c.html)),
         });
         return;

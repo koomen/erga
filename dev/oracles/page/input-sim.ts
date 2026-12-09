@@ -122,6 +122,7 @@ export class SimElement extends SimNode {
     contains: (c: string) => boolean;
     toggle: (c: string, force?: boolean) => boolean;
     readonly length: number;
+    [Symbol.iterator]: () => IterableIterator<string>;
   };
   constructor(tag: string, doc: SimDocument) {
     super(1, tag.toUpperCase(), doc);
@@ -152,6 +153,7 @@ export class SimElement extends SimNode {
       get length() {
         return set.size;
       },
+      [Symbol.iterator]: () => set.values(),
     };
   }
   get children(): SimElement[] {
@@ -379,7 +381,52 @@ export class SimRange {
   }
   comparePoint(node: SimNode, offset: number): number {
     if (!this.startContainer.isConnected || !node.isConnected) throw new Error("WrongDocumentError");
-    return comparePoints(this.doc.documentElement, node, offset, this.startContainer, this.startOffset);
+    const root = this.doc.documentElement;
+    if (comparePoints(root, node, offset, this.startContainer, this.startOffset) < 0) return -1;
+    return comparePoints(root, node, offset, this.endContainer, this.endOffset) > 0 ? 1 : 0;
+  }
+  selectNodeContents(n: SimNode): void {
+    this.setStart(n, 0);
+    this.setEnd(n, n instanceof SimText ? n.length : n.childNodes.length);
+  }
+  setEndBefore(n: SimNode): void {
+    this.setEnd(n.parentNode!, n.parentNode!.childNodes.indexOf(n));
+  }
+  /** Whether a node is partly in the range: it starts before the range's end and ends after its start. */
+  intersectsNode(n: SimNode): boolean {
+    const p = n.parentNode;
+    if (!p) return true;
+    const i = p.childNodes.indexOf(n),
+      root = this.doc.documentElement;
+    return (
+      comparePoints(root, p, i, this.endContainer, this.endOffset) < 0 &&
+      comparePoints(root, p, i + 1, this.startContainer, this.startOffset) > 0
+    );
+  }
+  /** A copy of what is in the range: the nodes in it, cloned, with the text cut at its ends. */
+  cloneContents(): SimElement {
+    const frag = new SimElement("#fragment", this.doc);
+    const slice = (t: SimText) =>
+      t.nodeValue.slice(t === this.startContainer ? this.startOffset : 0, t === this.endContainer ? this.endOffset : t.length);
+    const into = (n: SimNode, out: SimElement) => {
+      for (const c of n.childNodes) {
+        if (!this.intersectsNode(c)) continue;
+        if (c instanceof SimText) out.appendChild(this.doc.createTextNode(slice(c)));
+        else if (c instanceof SimElement) {
+          const el = out.appendChild(this.doc.createElement(c.localName));
+          for (const a of c.attributes) el.setAttribute(a.name, a.value);
+          into(c, el);
+        }
+      }
+    };
+    if (this.startContainer === this.endContainer && this.startContainer instanceof SimText)
+      frag.appendChild(this.doc.createTextNode(slice(this.startContainer)));
+    else {
+      let top: SimNode = this.startContainer;
+      while (!top.contains(this.endContainer)) top = top.parentNode!;
+      into(top, frag);
+    }
+    return frag;
   }
   toString(): string {
     if (this.startContainer === this.endContainer && this.startContainer instanceof SimText) {
@@ -483,6 +530,7 @@ class NoopObserver {
 }
 
 export class SimWindow {
+  location = { pathname: "/", origin: "https://example.com" };
   scrollX = 0;
   scrollY = 0;
   innerHeight = 800;

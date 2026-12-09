@@ -110,8 +110,8 @@ describe("the keys", () => {
 
   test("a paste of two paragraphs splits the block at the caret", () => {
     const blocks = [
-      { tag: "p", html: "A", text: "A", md: "A" },
-      { tag: "p", html: "B", text: "B", md: "B" },
+      { tag: "p", html: "A", text: "A" },
+      { tag: "p", html: "B", text: "B" },
     ];
     expect(key("<p>x|y</p>", { kind: "paste", blocks } as Intent)).toEqual({ text: "<p>xA</p>\n<p>B|y</p>", undo: "own" });
   });
@@ -184,7 +184,7 @@ describe("through the editor's handlers", () => {
     // What a copy of the block puts on the clipboard has no id (the copy reads the page: ui/clipboard-read.ts). A block
     // that comes with the page's id and name all the same loses them here.
     for (const link of ['<a href="#target">', '<a id="link" name="link" href="#target">']) {
-      const block = { tag: "p" as const, html: `See ${link}the target block</a> above.`, text: "See the target block above.", md: "" };
+      const block = { tag: "p" as const, html: `See ${link}the target block</a> above.`, text: "See the target block above." };
       expect(keys(IDS.replace("Another block.", "Another block.|")).pasteIn([block]).text).toBe(pasted);
     }
   });
@@ -208,7 +208,7 @@ describe("through the editor's handlers", () => {
     expect(keys(`<p>${atEnd}</p>`).pasteText("https://other.example/").text).toBe(
       `<p>${A}<a href="https://other.example/">https://other.example/</a>|</p>`
     );
-    expect(keys(`<p>${atEnd}</p>`).pasteIn([{ tag: "p", html: "<strong>bold</strong>", text: "bold", md: "**bold**" }]).text).toBe(
+    expect(keys(`<p>${atEnd}</p>`).pasteIn([{ tag: "p", html: "<strong>bold</strong>", text: "bold" }]).text).toBe(
       `<p>${A}<strong>bold</strong>|</p>`
     );
     // Strictly inside <a> still edits the link; Backspace at the end still deletes its last char.

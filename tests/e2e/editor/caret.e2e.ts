@@ -573,9 +573,9 @@ journey("a selection by keys across blocks, and its copy and cut", () => {
     const m = await ed.selection();
     expect(m.text.startsWith("unch notes") && m.text.endsWith("Faster")).toBe(true);
     const copied = await clip("copy");
-    // The plain text is Markdown (contracts/page/clipboard.ts).
+    // The plain text is the text alone, no Markdown (contracts/page/clipboard.ts).
     expect(copied.text).toBe(
-      "# unch notes\n\nBuild *cool* things & ship them. This paragraph has [a link](https://example.com/) and `code`.\n\n**0**clicks\n\n## What changed\n\n- Faster"
+      "unch notes\n\nBuild cool things & ship them. This paragraph has a link and code.\n\n0clicks\n\nWhat changed\n\n- Faster"
     );
     expect(copied.text + copied.html).not.toContain("Bump");
     expect(copied.html).toBe(

@@ -1,5 +1,5 @@
 // The clipboard: a paste from another app keeps the basic formatting and drops the styles and scripts; a copy or a cut
-// writes clean HTML, and Markdown as its plain text, with links and pictures that work outside Erga
+// writes clean HTML without quotes, and the text alone as its plain text, with links and pictures that work outside Erga
 // (contracts/page/clipboard.ts). Two pages: the document in the editor, and the document as a reader has it.
 import type { Frame } from "playwright-core";
 import { expect, journey, type Page, servers, test, until } from "../helpers/fixtures";
@@ -33,7 +33,12 @@ const TARGET = `<p id="target">Before after.</p>`;
 /** A copy of the rich paragraph and the two lists after it: the same for a reader and in the editor. */
 const RICH = {
   html: `<p>Some <strong>bold</strong>, <em>italic</em> and <a href="https://example.com/x">a link</a>.<br>A second line.</p><ul><li>Top<ul><li>Inner</li></ul></li><li>Last</li></ul><ol><li>One</li><li>Two</li></ol>`,
-  text: "Some **bold**, *italic* and [a link](https://example.com/x).  \nA second line.\n\n- Top\n    - Inner\n- Last\n\n1. One\n2. Two",
+  text: "Some bold, italic and a link.\nA second line.\n\n- Top\n  - Inner\n- Last\n\n1. One\n2. Two",
+};
+/** A copy of the quote (a chat message, with its fonts and colours): plain paragraphs, no quote and no "> ". */
+const QUOTE = {
+  html: `<p>Send to <strong>YC platform</strong>:</p><p>Line two with <a href="https://example.com/y">a link</a>.</p>`,
+  text: "Send to YC platform:\n\nLine two with a link.",
 };
 /** A copy of the paragraph of links, the picture and the last heading, in a document at `doc`: its HTML. */
 const linksHtml = (doc: string) =>
@@ -120,7 +125,8 @@ journey("the clipboard in the editor", () => {
     await ed.press("ControlOrMeta+c");
     const out = await pasteInto(ed.page);
     expect(out.html).not.toMatch(/style|class|font|color|Georgia|<meta|<span/i);
-    expect(out.text).toContain("Some **bold**");
+    expect(out.text).toContain("Some bold, italic and a link.");
+    expect(out.text).not.toMatch(/\*\*|\]\(|^> /m);
     expect(out.pasted).toContain(`<strong>bold</strong>`);
     expect(out.pasted).toContain(`<a href="https://example.com/x">a link</a>`);
     expect(out.pasted).toMatch(/<ul><li>Top<ul><li>Inner<\/li><\/ul><\/li>/);
@@ -132,7 +138,7 @@ journey("the clipboard in the editor", () => {
     await until(() => ed.frame<boolean>("!!window.__ergaReader.config.address"), 5000, "the viewer says the address");
     const out = await copy(ed, "#links", "#end");
     expect(out.html).toMatch(linksHtml(doc));
-    expect(out.text).toBe(`See [the other page](${doc}/other), [the rich part](${doc}#rich) and the notes.\n\n## The end`);
+    expect(out.text).toBe("See the other page, the rich part and the notes.\n\nThe end");
     await ed.clickEnd("#empty");
     await paste(ed, out);
     await ed.idle();
@@ -143,7 +149,7 @@ journey("the clipboard in the editor", () => {
     await restored();
   });
 
-  test("a copy writes clean HTML and Markdown; pasted back, either gives the same blocks", async () => {
+  test("a copy writes clean HTML and plain text; pasted back, the HTML gives the same blocks, the text the same blocks without the formatting", async () => {
     const out = await copy(ed, "#rich", "#numbered");
     expect(out).toEqual(RICH);
     const back = `<p id="empty">${RICH.html.slice("<p>".length)}`;
@@ -153,13 +159,15 @@ journey("the clipboard in the editor", () => {
     await ed.idle();
     expect(between(await ed.source(), TARGET, `<ul id="list">`)).toBe(back);
     expect(await copy(ed, "#empty", "main > ol:first-of-type li:last-child")).toEqual(out);
-    // The Markdown alone gives the same blocks too.
+    // The plain text alone: the same paragraphs and lists, without bold, italic or the link.
     await ed.press("ControlOrMeta+z");
     await restored();
     await ed.clickEnd("#empty");
     await paste(ed, { text: out.text });
     await ed.idle();
-    expect(between(await ed.source(), TARGET, `<ul id="list">`)).toBe(back);
+    expect(between(await ed.source(), TARGET, `<ul id="list">`)).toBe(
+      `<p id="empty">Some bold, italic and a link.<br>A second line.</p><ul><li>Top<ul><li>Inner</li></ul></li><li>Last</li></ul><ol><li>One</li><li>Two</li></ol>`
+    );
     await ed.press("ControlOrMeta+z");
     await restored();
   });
@@ -175,6 +183,10 @@ journey("the clipboard in the editor", () => {
       .toBe(`<p id="target">Very <strong>loud</strong> no <a href="https://example.com/">yes</a> after.</p>`);
     await ed.press("ControlOrMeta+z");
     await restored();
+  });
+
+  test('a copy of a quote with fonts and colours (a chat message) is its paragraphs: no quote, no styles, no "> "', async () => {
+    expect(await copy(ed, "#msg p", "#msg p:last-child")).toEqual(QUOTE);
   });
 
   test("a cut writes the same clipboard as a copy, and takes the text out", async () => {
@@ -204,7 +216,7 @@ const readerFrame = (page: Page) =>
     "the page in the viewer, with the document's address"
   );
 
-test("a reader's copy (out of the editor) is the editor's: clean HTML, Markdown, links and pictures that work elsewhere", async ({
+test("a reader's copy (out of the editor) is the editor's: clean HTML, plain text, links and pictures that work elsewhere", async ({
   tab,
 }) => {
   const { address } = await s.fixture("clipboard");
@@ -215,6 +227,7 @@ test("a reader's copy (out of the editor) is the editor's: clean HTML, Markdown,
   /** What the reader's copy of the text from one element to another writes to the clipboard. */
   const copied = (from: string, to: string) => frame.evaluate(call(from, to, "copy")) as Promise<Required<P.Payload>>;
   expect(await copied("#rich", "#numbered")).toEqual(RICH);
+  expect(await copied("#msg p", "#msg p:last-child")).toEqual(QUOTE);
   const links = await copied("#links", "#end");
   expect(links.html).toMatch(linksHtml(doc));
   // Cmd+C and Cmd+V into a plain page: none of the page's fonts and colours.
