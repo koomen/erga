@@ -14,12 +14,13 @@
 // with a new proof, and Erga knows no time of a sign-in.
 //
 // A person who is away loads no page, and their agents and open documents go on: where Erga runs the sign-in with a
-// provider that gives a refresh token (`renewal`: the deploy's issuer, Google), it keeps the sign-in's, encrypted,
-// while the re-check is on (the first sign-in after it goes off drops them all). When a check is half used up and
-// something of the person's asks (`renewed`), Erga asks the provider with it: a yes is the person's last check now,
-// with no page and no prompt. A no drops the token, and no answer changes nothing: so a person the provider refuses,
-// or one that Erga can ask nothing about, is out when the last check is N hours old. A person's check is their
-// newest at any of their providers: one provider's no stops nobody while another says yes.
+// provider that it can ask later (`renewal`: the deploy's issuer and Google, with the sign-in's refresh token; GitHub,
+// with the sign-in's token), it keeps that token, encrypted, while the re-check is on (the first sign-in after it goes
+// off drops them all). When a check is half used up and something of the person's asks (`renewed`), Erga asks each
+// of their providers with it: a yes is the person's last check now, with no page and no prompt, and the groups that
+// came with it are that identity's now. A no drops the token, and no answer changes nothing: so a person the
+// provider refuses, or one that Erga can ask nothing about, is out when the last check is N hours old. A person's
+// check is their newest at any of their providers: one provider's no stops nobody while another says yes.
 //
 // Trap: an account with no identity (local development's people) has no provider to check with. It always counts:
 // never read "no check" as "an old check".
@@ -33,8 +34,14 @@ const MINUTE = 60_000;
 /** Longer than a sign-in, and an agent's token, last (30 days at most). */
 const STALE = 45 * 24 * HOUR;
 
-/** What a provider answers a sign-in's refresh token: still its person (with the next token, if it gave one), no longer, or nothing. */
-export type Renewed = { is: "good"; refresh: string | null } | { is: "gone" } | { is: "unknown" };
+/**
+ * What a provider answers a sign-in's token: still its person (with the next token, if it gave one, and the groups
+ * they are in there now, if it said), no longer, or nothing (a next token that came all the same is kept).
+ */
+export type Renewed =
+  | { is: "good"; refresh: string | null; groups?: string[] }
+  | { is: "gone"; refresh?: never }
+  | { is: "unknown"; refresh?: string };
 
 /** The silent check: each provider whose sign-ins' refresh tokens are kept, with the question to it, and the key they are kept under. */
 export interface Renewal {
@@ -143,7 +150,8 @@ export class Recheck {
       now,
       now - MINUTE
     );
-    // (A person's check is their newest at any provider: the first yes is enough.)
+    // (A person's check is their newest at any provider: one yes is enough. Each is asked: its groups are its own.)
+    let last = at;
     for (const { provider, subject, refresh } of mine) {
       const ask = silent.ask[provider];
       if (!ask) continue;
@@ -153,14 +161,17 @@ export class Recheck {
       // that does not answer says nothing.)
       const answer: Renewed | null = token ? await ask({ refresh: token, sub: subject }).catch(() => null) : { is: "gone" };
       if (answer?.is == "gone") await this.sql.run("DELETE FROM sign_in_tokens WHERE provider = ?1 AND subject = ?2", provider, subject);
-      if (answer?.is != "good") continue;
-      const next = answer.refresh ? JSON.stringify(await silent.box.seal(label, answer.refresh)) : null;
-      await this.sql.run(
-        "UPDATE identities SET last_used = MAX(COALESCE(last_used, 0), ?3) WHERE provider = ?1 AND subject = ?2",
-        provider,
-        subject,
-        now
-      );
+      const next = answer?.refresh ? JSON.stringify(await silent.box.seal(label, answer.refresh)) : null;
+      if (answer?.is == "good") {
+        await this.sql.run(
+          "UPDATE identities SET last_used = MAX(COALESCE(last_used, 0), ?3), groups = COALESCE(?4, groups) WHERE provider = ?1 AND subject = ?2",
+          provider,
+          subject,
+          now,
+          answer.groups ? JSON.stringify(answer.groups) : null
+        );
+        this.at.set(who, (last = now));
+      } else if (!next) continue;
       await this.sql.run(
         "UPDATE sign_in_tokens SET refresh = COALESCE(?4, refresh), at = ?3 WHERE provider = ?1 AND subject = ?2",
         provider,
@@ -168,10 +179,8 @@ export class Recheck {
         now,
         next
       );
-      this.at.set(who, now);
-      return now;
     }
-    return at;
+    return last;
   }
 
   /**

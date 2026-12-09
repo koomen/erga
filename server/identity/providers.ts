@@ -83,10 +83,12 @@ export interface OAuthProvider {
   authorize(o: { groups: boolean; refresh: string | null }): { scope: string } & Record<string, string>;
   /** Its token for the callback's code, traded with the app's secret and the sign-in's PKCE verifier. */
   token(origin: string | null, app: AppValues, code: string, redirect: string, verifier: string): Promise<Token>;
-  /** Who the token's person is; null: it didn't say. The token is used here once, and never stored. */
+  /** Who the token's person is; null: it didn't say. */
   who(origin: string | null, token: string, o: { groups: boolean }): Promise<Vouched | null>;
-  /** Whether a sign-in's refresh token is still its person's, as the provider answers now. Absent: it gives none. */
-  renew?(origin: string | null, app: AppValues, refresh: string): Promise<Renewed>;
+  /** What of a sign-in's token answer the silent re-check asks with later (directory/recheck.ts); null: nothing. */
+  kept(token: Token): string | null;
+  /** Whether that is still its person's, as the provider answers now, and with `groups` their groups there. */
+  renew(origin: string | null, app: AppValues, kept: string, o: { groups: boolean }): Promise<Renewed>;
   /**
    * An account by its login, as the provider answers now (for a person added by a login); null: no such account.
    * `app`: the sign-in app, which the provider counts the lookups against. Absent: it has no logins to look up.
@@ -118,16 +120,16 @@ const GITHUB_HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "E
 /**
  * The organizations someone is an active member of, private memberships too, as GitHub answers their token
  * (/user/memberships/orgs). An OAuth app's token needs read:org, and an organization that restricts OAuth apps must
- * have approved it; a GitHub App's token sees the organizations it's installed on, with Members (read). No answer:
- * none, so a rule that needs one refuses them, and says why.
+ * have approved it; a GitHub App's token sees the organizations it's installed on, with Members (read). null: no
+ * answer.
  */
-export async function memberships(api: string, token: string): Promise<string[]> {
+export async function memberships(api: string, token: string): Promise<string[] | null> {
   const r = await fetch(`${api}/user/memberships/orgs?state=active&per_page=100`, {
     headers: { Authorization: `Bearer ${token}`, ...GITHUB_HEADERS },
   }).catch(() => null);
   if (!r?.ok) {
-    console.log(`GitHub's /user/memberships/orgs answered ${r?.status ?? "nothing"}: no organizations for this sign-in`);
-    return [];
+    console.log(`GitHub's /user/memberships/orgs answered ${r?.status ?? "nothing"}: no organizations from it`);
+    return null;
   }
   const list = (await r.json().catch(() => [])) as { state?: string; organization?: { login?: string } }[];
   return Array.isArray(list)
@@ -236,8 +238,8 @@ const github: OAuthProvider = {
     if (!user.login || typeof user.id != "number") return null;
     const login = user.login.toLowerCase();
     // No email: GitHub's profile email isn't one it vouches for. Its organizations, when a rule names any: asked now,
-    // with their token.
-    const orgs = groups ? await memberships(api, token) : null;
+    // with their token. No answer: none, so a rule that needs one refuses them, and says why.
+    const orgs = groups ? ((await memberships(api, token)) ?? []) : null;
     return {
       provider: "github",
       subject: String(user.id),
@@ -247,6 +249,46 @@ const github: OAuthProvider = {
       groups: orgs?.map((o) => groupOf("github_org", o)) ?? null,
       picture: githubAvatar(user.id),
     };
+  },
+  // A GitHub App's sign-in gives a refresh token (ghr_…: its tokens for a person end after 8 hours); an OAuth app's
+  // token has no end, and is kept itself.
+  kept: (t) => t.refresh_token || t.access_token || null,
+  // GitHub trades a refresh token for a new pair, one time (bad_refresh_token: its no). Of an OAuth app's token it
+  // says whether it still works (POST /applications/<client id>/token, as the app: 404 is its no): no longer once
+  // the person, or GitHub, took it back. Then their organizations, with the token, when a rule names any: with no
+  // answer there, the person's has none (a new refresh token is kept all the same).
+  async renew(origin, app, kept, { groups }) {
+    const api = githubApi(origin);
+    const signal = AbortSignal.timeout(5000);
+    const post = (url: string, body: unknown, headers: Record<string, string>) =>
+      fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), signal }).catch(
+        () => null
+      );
+    let token = kept;
+    let refresh: string | null = null;
+    if (kept.startsWith("ghr_")) {
+      const r = await post(
+        `${githubWww(origin)}/login/oauth/access_token`,
+        { client_id: app.clientId, client_secret: app.secret, grant_type: "refresh_token", refresh_token: kept },
+        { Accept: "application/json", "User-Agent": "Erga" }
+      );
+      const said = ((await r?.json().catch(() => null)) ?? {}) as Token;
+      if (said.error == "bad_refresh_token") return { is: "gone" };
+      if (!r?.ok || !said.access_token || !said.refresh_token) return { is: "unknown" };
+      token = said.access_token;
+      refresh = said.refresh_token;
+    } else {
+      const r = await post(
+        `${api}/applications/${app.clientId}/token`,
+        { access_token: kept },
+        { Authorization: `Basic ${btoa(`${app.clientId}:${app.secret}`)}`, ...GITHUB_HEADERS }
+      );
+      if (r?.status == 404) return { is: "gone" };
+      if (r?.status != 200) return { is: "unknown" };
+    }
+    const orgs = groups ? await memberships(api, token) : [];
+    if (!orgs) return refresh ? { is: "unknown", refresh } : { is: "unknown" };
+    return { is: "good", refresh, ...(groups ? { groups: orgs.map((o) => groupOf("github_org", o)) } : {}) };
   },
   // GitHub's public users API (GET /users/<login>): asked as the sign-in app, so GitHub counts the lookups against the
   // app's 5,000 an hour, not the 60 an hour of the server's IP, which other Cloudflare Workers share.
@@ -403,6 +445,7 @@ const google: OAuthProvider = {
       picture: googleAvatar(user.picture),
     };
   },
+  kept: (t) => t.refresh_token || null,
   // Google's no (invalid_grant): the token ended, the person took Erga's access away, or "the user account may have
   // been deleted or disabled". The token is its person's by Google's own word: the answer's ID token is not read.
   renew: (origin, app, refresh) =>

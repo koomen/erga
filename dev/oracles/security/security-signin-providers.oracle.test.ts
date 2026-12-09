@@ -21,6 +21,7 @@ import {
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import { githubKeptOk, googleRefreshOk } from "./signin-kept-token-checks.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 const ORIGIN = "https://erga.example.com";
@@ -49,7 +50,10 @@ const SignInProvPlanSchema = Schema.Struct({
     "exchangeGoogleTokenKept",
     "exchangeGoogleRecheckOff",
     "exchangeGoogleKeepsOld",
-    "exchangeGithubNoDetour",
+    "exchangeGithubTokenKept",
+    "exchangeGithubRecheckOff",
+    "exchangeGithubTestKeepsNone",
+    "exchangeGoogleNoKey",
     "ssoSignInValid",
     "ssoSignInNoPerson",
     "ssoInOauth404",
@@ -85,6 +89,7 @@ const SignInProvPlanSchema = Schema.Struct({
     "manifestValid",
     "membershipsDedupe",
     "googleRefreshToken",
+    "githubKeptToken",
   ]),
 });
 type SignInProvPlan = Schema.Schema.Type<typeof SignInProvPlanSchema>;
@@ -106,7 +111,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
   law: {
     id: "sign-in-and-providers",
     statement:
-      "sign-in routes enforce mode boundaries, safeNext, RFC 9207 issuer mix-up checks, secret-free error pages, and CSRF confirmation on /auth/logout; providers handle non-JSON 502/null/non-OK responses without crashing and reject prototype keys and invalid manifest codes; Google's sign-in asks for a refresh token, through its consent page, only in the one more sign-in that brings it, and of its answers to a refresh token only its own invalid_grant is a no; with the re-check on, a Google sign-in that brought no refresh token, of a person with none here, goes once more through Google's consent page, and one that brought a token keeps it, encrypted; a sign-in with a provider that the server asks nothing (GitHub) goes straight on.",
+      "sign-in routes enforce mode boundaries, safeNext, RFC 9207 issuer mix-up checks, secret-free error pages, and CSRF confirmation on /auth/logout; providers handle non-JSON 502/null/non-OK responses without crashing and reject prototype keys and invalid manifest codes; Google's sign-in asks for a refresh token, through its consent page, only in the one more sign-in that brings it, and of its answers to a refresh token only its own invalid_grant is a no; with the re-check on, a Google sign-in that brought no refresh token, of a person with none here, goes once more through Google's consent page, and one that brought a token keeps it, encrypted; a GitHub sign-in goes straight on, and its token is the one kept (a GitHub App's refresh token, else the token itself), but a test sign-in's; a server with no key for the tokens asks for none; of GitHub's answers about a kept token only its own no is one (404 for a token, bad_refresh_token for a refresh token), and the person's organizations are read again with the token, where no answer is no answer at all.",
     authority: "server/identity/sign-in.ts & server/identity/providers.ts",
   },
   arbitrary: Arbitrary.schema(SignInProvPlanSchema),
@@ -134,8 +139,20 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
         signInCase: "exchangeGoogleKeepsOld",
         providerCase: "membershipsDedupe",
       })),
-      con("github-sign-in-makes-no-detour", [], () => ({
-        signInCase: "exchangeGithubNoDetour",
+      con("github-token-is-kept", [], () => ({
+        signInCase: "exchangeGithubTokenKept",
+        providerCase: "githubKeptToken",
+      })),
+      con("github-recheck-off-keeps-nothing", [], () => ({
+        signInCase: "exchangeGithubRecheckOff",
+        providerCase: "membershipsDedupe",
+      })),
+      con("github-test-sign-in-keeps-nothing", [], () => ({
+        signInCase: "exchangeGithubTestKeepsNone",
+        providerCase: "membershipsDedupe",
+      })),
+      con("google-no-key-makes-no-detour", [], () => ({
+        signInCase: "exchangeGoogleNoKey",
         providerCase: "membershipsDedupe",
       })),
       con("google-recheck-off-keeps-and-asks-nothing", [], () => ({
@@ -210,15 +227,21 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
       name: "real",
       kind: "real",
       drive: async (plan, observe) => {
-        // (The directory, as the Worker makes it where anyone may come in: Google is asked of a person who is away.)
+        // (The directory, as the Worker makes it where anyone may come in: Google and GitHub are asked of a person who
+        // is away. In one case with no key for their tokens: then it asks nobody.)
         const sql = memory();
+        const unknown = async () => ({ is: "unknown" as const });
         const dir = new Directory(sql, {
           admins: ["koomen"],
           providers: ["github", "google", "sso"],
-          renewal: { secret: "enc-key", ask: { google: async () => ({ is: "unknown" }) } },
+          renewal: { secret: plan.signInCase === "exchangeGoogleNoKey" ? null : "enc-key", ask: { google: unknown, github: unknown } },
         });
         const googleCase = plan.signInCase.startsWith("exchangeGoogle") && plan.signInCase !== "exchangeGoogleIssMixup";
-        if ((googleCase && plan.signInCase !== "exchangeGoogleRecheckOff") || plan.signInCase === "exchangeGithubNoDetour")
+        const githubCase =
+          plan.signInCase === "exchangeGithubTokenKept" ||
+          plan.signInCase === "exchangeGithubRecheckOff" ||
+          plan.signInCase === "exchangeGithubTestKeepsNone";
+        if ((googleCase || githubCase) && !plan.signInCase.endsWith("RecheckOff"))
           await dir.config.set({ login: "koomen", admin: true }, "sign_in_recheck_hours", 8);
         // (A token is there from the person's sign-in before.)
         if (plan.signInCase === "exchangeGoogleKeepsOld") await dir.recheck.keep("google", "g-new", "rt-1");
@@ -253,7 +276,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
         };
         if (!githubOn) ownMap.set("auth:providers", { github: false, google: false });
         if (plan.signInCase === "chooseDocumentShowsPath" || googleCase) ownMap.set("auth:providers", { github: true, google: true });
-        if (plan.signInCase === "exchangeGithubPendingFail") {
+        if (plan.signInCase === "exchangeGithubPendingFail" || plan.signInCase === "exchangeGithubTestKeepsNone") {
           await new AuthApps(own, "enc-key").keep(
             "github",
             "pending",
@@ -353,12 +376,13 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
               platform
             );
             signResp = toWeb(r as never);
-          } else if (plan.signInCase === "exchangeGithubNoDetour") {
-            // GitHub gives no refresh token, and the server asks it nothing: its sign-in goes straight on.
+          } else if (githubCase) {
+            // GitHub's token is the one kept: its sign-in goes straight on. A test sign-in's (the values under
+            // test) is not.
             globalThis.fetch = (async (url: unknown) =>
               String(url).endsWith("/user")
                 ? Response.json({ id: 5, login: "newgh", name: "New" })
-                : Response.json({ access_token: "tok" })) as unknown as typeof fetch;
+                : Response.json({ access_token: "gho_rt-1" })) as unknown as typeof fetch;
             const r = await runOn(
               exchange({
                 do: "exchange",
@@ -367,7 +391,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
                 redirect: `${ORIGIN}/_edge/callback`,
                 verifier: "v",
                 next: "/docs",
-                x: "",
+                x: plan.signInCase === "exchangeGithubTestKeepsNone" ? "pending" : "",
               }),
               new Request(`${ORIGIN}/_edge/callback`),
               platform
@@ -528,68 +552,14 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
             case "googleCheck429":
               providerState = (await PROVIDERS.google.check(ggApp, { fetch: fakeFetch(new Response("{}", { status: 429 })) })).state;
               break;
-            case "googleRefreshToken": {
-              // What the sign-in asks Google: a refresh token, through its consent page, only in the one more sign-in
-              // that brings it. GitHub is asked for none, and answers none.
-              const asks = (refresh: string | null) => JSON.stringify(PROVIDERS.google.authorize({ groups: false, refresh }));
-              const consent = { scope: "openid email profile", prompt: "consent", access_type: "offline" };
-              const gh = PROVIDERS.github.authorize({ groups: false, refresh: "a@example.com" });
-              providerOk =
-                providerOk &&
-                asks(null) === JSON.stringify({ scope: "openid email profile", prompt: "select_account" }) &&
-                asks("a@example.com") === JSON.stringify({ ...consent, login_hint: "a@example.com" }) &&
-                asks("") === JSON.stringify(consent) &&
-                JSON.stringify(gh) === JSON.stringify({ scope: "read:user", allow_signup: "false" }) &&
-                !("renew" in PROVIDERS.github);
-              // The question of a refresh token, and each answer: only Google's own no is one.
-              const sent: { url: string; method: string; form: URLSearchParams }[] = [];
-              const renewed = async (answer: Response | Error) => {
-                globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-                  sent.push({ url: String(url), method: init?.method ?? "", form: new URLSearchParams(String(init?.body)) });
-                  if (answer instanceof Error) throw answer;
-                  return answer;
-                }) as unknown as typeof fetch;
-                return JSON.stringify(await PROVIDERS.google.renew!("https://gg.test", ggApp, "rt-1"));
-              };
-              const answered = (status: number, body: unknown) =>
-                renewed(new Response(typeof body == "string" ? body : JSON.stringify(body), { status }));
-              const good = JSON.stringify({ is: "good", refresh: null });
-              const unknown = JSON.stringify({ is: "unknown" });
-              providerOk =
-                providerOk &&
-                (await answered(200, { access_token: "at", id_token: "unused" })) === good &&
-                (await answered(200, { access_token: "at", refresh_token: "rt-2" })) === JSON.stringify({ is: "good", refresh: "rt-2" }) &&
-                (await answered(400, { error: "invalid_grant" })) === JSON.stringify({ is: "gone" }) &&
-                (await answered(401, { error: "invalid_client" })) === unknown &&
-                (await answered(401, { error: "invalid_grant" })) === unknown &&
-                (await answered(200, { error: "invalid_grant" })) === unknown &&
-                (await answered(200, {})) === unknown &&
-                (await answered(503, "busy")) === unknown &&
-                (await answered(302, { access_token: "at" })) === unknown &&
-                (await renewed(new Error("down"))) === unknown &&
-                sent.length === 10 &&
-                sent.every(
-                  (r) =>
-                    r.url === "https://gg.test/token" &&
-                    r.method === "POST" &&
-                    [...r.form.keys()].sort().join() === "client_id,client_secret,grant_type,refresh_token" &&
-                    r.form.get("grant_type") === "refresh_token" &&
-                    r.form.get("refresh_token") === "rt-1" &&
-                    r.form.get("client_id") === ggApp.clientId &&
-                    r.form.get("client_secret") === "sec"
-                );
-              // A sign-in's code is still traded as a code, and its answer's refresh token comes through.
-              sent.length = 0;
-              globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
-                sent.push({ url: String(url), method: init?.method ?? "", form: new URLSearchParams(String(init?.body)) });
-                return Response.json({ access_token: "at", refresh_token: "rt-1" });
-              }) as unknown as typeof fetch;
-              const tok = await PROVIDERS.google.token("https://gg.test", ggApp, "c", `${ORIGIN}/cb`, "v");
-              providerOk =
-                providerOk && tok.refresh_token === "rt-1" && sent.length === 1 && sent[0]!.form.get("grant_type") === "authorization_code";
+            case "googleRefreshToken":
+              providerOk = providerOk && (await googleRefreshOk(ggApp, ORIGIN));
               providerState = "refresh-ok";
               break;
-            }
+            case "githubKeptToken":
+              providerOk = providerOk && (await githubKeptOk(ghApp, platform, dir));
+              providerState = "github-kept";
+              break;
             case "tokenHtml502": {
               globalThis.fetch = fakeFetch(new Response("<html>502 Bad Gateway</html>", { status: 502 }));
               const t1 = await PROVIDERS.github.token("https://gh.test", ghApp, "c", `${ORIGIN}/cb`, "v");
@@ -710,7 +680,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
               const ggSetup = PROVIDERS.google.setup({ name: "Erga", origin: ORIGIN, pagePlace: "below" });
               providerOk =
                 providerOk &&
-                m.length === 1 &&
+                m?.length === 1 &&
                 m[0] === "acme" &&
                 ghWho?.subject === "77" &&
                 ghWho.handle === "ada" &&
@@ -795,7 +765,10 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
       exchangeGoogleTokenKept: 200,
       exchangeGoogleRecheckOff: 200,
       exchangeGoogleKeepsOld: 200,
-      exchangeGithubNoDetour: 200,
+      exchangeGithubTokenKept: 200,
+      exchangeGithubRecheckOff: 200,
+      exchangeGithubTestKeepsNone: 200,
+      exchangeGoogleNoKey: 200,
       ssoSignInValid: 302,
       ssoSignInNoPerson: 400,
       ssoInOauth404: 404,
@@ -819,14 +792,15 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
     }
     // With the re-check on, a Google sign-in that brought no refresh token, of a person with none here, goes once
     // more, through Google's consent page; one that brought a token keeps it, encrypted; nothing else keeps one.
-    // A sign-in that brought none, of a person with one here, keeps that one and goes straight on.
-    const kept = plan.signInCase === "exchangeGoogleTokenKept" || plan.signInCase === "exchangeGoogleKeepsOld" ? 1 : 0;
+    // A sign-in that brought none, of a person with one here, keeps that one and goes straight on. GitHub's token is
+    // kept itself, so its sign-in goes straight on; a test sign-in's is not kept. With no key, nothing is.
+    const kept = ["exchangeGoogleTokenKept", "exchangeGoogleKeepsOld", "exchangeGithubTokenKept"].includes(plan.signInCase) ? 1 : 0;
     if (obs.signInKept !== kept) return differs("refresh-token-kept", "signInKept", obs.signInKept, kept) ?? pass;
     if (plan.signInCase === "exchangeGoogleConsentOnce") {
       const to = `${SIGN_IN}?idp=google&x=consent&hint=new%40example.com&next=%2Fdocs`;
       return differs("google-consent-once", "signInLocation", obs.signInLocation, to) ?? pass;
     }
-    if ((plan.signInCase.startsWith("exchangeGoogle") || plan.signInCase === "exchangeGithubNoDetour") && obs.signInLocation !== null)
+    if ((plan.signInCase.startsWith("exchangeGoogle") || plan.signInCase.startsWith("exchangeGithub")) && obs.signInLocation !== null)
       return differs("google-no-sign-in-more", "signInLocation", obs.signInLocation, null) ?? pass;
     if (plan.signInCase === "ssoSignInValid") {
       return differs("sso-valid", "signInLocation", obs.signInLocation, "/docs") ?? pass;

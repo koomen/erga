@@ -775,6 +775,7 @@ defineOracle<Follow, Follow, Followed>({
         // The gate's issuer, as the Worker gives it to the directory (worker/d1.ts): what it answers a refresh token.
         // (Where anyone may come in, the issuer is one beside the providers: Bob's identity there is GitHub's, not its.)
         const asked: string[] = [];
+        const later: string[] = [];
         const renewal: Renewal | undefined = silent(plan)
           ? {
               secret: "secrets-key",
@@ -783,10 +784,17 @@ defineOracle<Follow, Follow, Followed>({
                   asked.push(x.refresh);
                   if (x.sub != "sub-bob") throw new Error("the issuer was asked of another person");
                   if (plan.token == "down") throw new Error("down");
-                  return plan.token == "good" ? { is: "good", refresh: "rt-2" } : { is: "gone" };
+                  // (Its yes says his groups there now, for one kind of question, and nothing of them for the others.)
+                  const groups = plan.ask == "token" ? {} : { groups: ["team:now"] };
+                  return plan.token == "good" ? { is: "good", refresh: "rt-2", ...groups } : { is: "gone" };
                 },
                 // (Another provider of Bob's, which refuses him: a no of one provider is not the person's.)
                 other: async () => ({ is: "gone" }),
+                // (And one that is asked after the issuer: it gives no answer, but a new token for the next time.)
+                later: async (x) => {
+                  later.push(x.refresh);
+                  return { is: "unknown", refresh: "rt-later-2" };
+                },
               },
             }
           : undefined;
@@ -814,10 +822,19 @@ defineOracle<Follow, Follow, Followed>({
         }
         // Bob's sign-in gave a refresh token, where the plan says so, and none else.
         if (plan.front == "gate" || plan.token != "none") await directory.recheck.keep(p, "sub-bob", plan.token == "none" ? null : "rt-1");
+        if (plan.front == "gate" && plan.hours) {
+          await directory.identities.link("bob", { provider: "later", subject: "sub-bob-4", handle: "bob-4", name: "Bob", emails: [] });
+          await directory.recheck.keep("later", "sub-bob-4", "rt-later");
+        }
         const grant = await grants.make({ login: "bob", provider: p, subject: "sub-bob" }, "Claude Code", { scope: "documents" });
-        // Bob's last sign-in was that long ago, to the millisecond.
+        // (No token was renewed yet.)
+        await sql.run("UPDATE sign_in_tokens SET at = 1");
+        // Bob's last sign-in was that long ago, to the millisecond, and said his groups then.
         const now = Date.now();
-        await sql.run("UPDATE identities SET last_used = ?1 WHERE login = 'bob'", now - plan.quarters * QUARTER);
+        await sql.run(
+          `UPDATE identities SET last_used = ?1, groups = '["team:before"]' WHERE login = 'bob'`,
+          now - plan.quarters * QUARTER
+        );
         let writes = 0;
         let claims = 0;
         const run = sql.run;
@@ -859,18 +876,31 @@ defineOracle<Follow, Follow, Followed>({
         // (But an agent that is nobody's behind Access: its person's connections are another question.)
         if (followReach(plan) != "no-account" && same.some((again) => again != counts))
           throw new Error("the same question, at the same time, got another answer");
-        const rows = await sql.all<{ subject: string; refresh: string }>("SELECT subject, refresh FROM sign_in_tokens");
+        const rows = await sql.all<{ subject: string; refresh: string; at: number }>("SELECT subject, refresh, at FROM sign_in_tokens");
         const row = rows.find((r) => r.subject == "sub-bob");
+        // (Only a yes renews a token: one that got none is as old as it was.)
+        if (row && Number(row.at) != 1 && followReach(plan) != "renewed") throw new Error("a token that got no yes counts as renewed");
         // (The token is kept encrypted: never as the issuer gave it.)
         if (rows.some((r) => r.refresh.includes("rt-"))) throw new Error("a refresh token is kept in the clear");
         // (With the re-check off a sign-in drops everybody's token; with it on, only its own person's.)
         if (rows.length && !plan.hours) throw new Error("a refresh token is kept with the re-check off");
         if (plan.front == "gate" && plan.hours && rows.every((r) => r.subject != "sub-ann"))
           throw new Error("a sign-in dropped another person's refresh token");
+        // (His groups are the ones of the issuer's yes, where it said them: no other answer, and no other provider's,
+        // changes them.)
+        const [his] = await sql.all<{ groups: string | null }>(
+          "SELECT groups FROM identities WHERE provider = ?1 AND subject = 'sub-bob'",
+          p
+        );
+        const groups = followReach(plan) == "renewed" && plan.ask != "token" ? '["team:now"]' : '["team:before"]';
+        if (his && !plan.again && his.groups != groups) throw new Error(`the person's groups are ${his.groups}, not ${groups}`);
         const seen = { writes, asks: asked.length, claims };
         // Later, with the check half used up again, an open document asks the isolate that has the check in its
         // memory: the question goes with the token that is kept now.
         await directory.recheck.lately("bob", now + 2 * plan.hours * QUARTER + 2 * 60_000);
+        // (Each of his providers is asked, also after one's yes; a new token that came with no answer is the one kept.)
+        const asks = plan.front == "gate" && plan.hours && plan.identity ? (half(plan) ? ["rt-later", "rt-later-2"] : ["rt-later"]) : [];
+        if (later.join() != asks.join()) throw new Error(`the provider after the issuer was asked with [${later}], not [${asks}]`);
         observe("followed", { counts, ...seen, kept: !!row?.refresh, next: asked[seen.asks] ?? null } satisfies Followed);
       },
     },

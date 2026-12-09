@@ -32,6 +32,7 @@ import { esc } from "../../shared/html.ts";
 import { OIDC, PROVIDER_CSS, providerButtons, SSO } from "../../shared/sign-in.ts";
 import { call, ctx, html, NO_STORE, redirect, type Route } from "../http.ts";
 import { confirmAction, fromThisSite, inlineScript, notFound, page, safeNext } from "../pages/index.ts";
+import type { Renewal } from "../directory/index.ts";
 import type { Platform } from "../platform.ts";
 import { devSignedIn, ended, vouchedSignIn } from "./accounts.ts";
 import { sessionOf } from "./admit.ts";
@@ -40,7 +41,8 @@ import { asking, callerOf, DEV, SIGNED_OUT, vouchedOf, wantsGroups } from "./cal
 import { withCookie } from "./cookies.ts";
 import { afterSignOut } from "./domain-pass.ts";
 import { CALLBACK_PATH, type Provider, providerOf, PROVIDERS, type Token } from "./providers.ts";
-import { providersOn, signInApp, signInChoices, testedSignIn } from "./settings.ts";
+import { renewalOf, type SignIn } from "./mode.ts";
+import { providersOn, signInApp, signInChoices, type SignInPlatform, testedSignIn } from "./settings.ts";
 
 const DAY = 24 * 60 * 60;
 
@@ -179,20 +181,15 @@ export const exchange = (x: Extract<Answer, { do: "exchange" }>) =>
     const app = yield* call(() => signInApp(platform, testing ? "pending" : "active", provider));
     if (!app?.clientId) return testing ? nothingToTest() : notSetUp(provider, url.origin);
     const token: Token = yield* call(() => p.token(origin, app, x.code, x.redirect, x.verifier));
-    // The provider's access token reads who they are, once, and is never stored. (Its refresh token is, while the
-    // re-check is on: the silent re-check asks with it, directory/recheck.ts.)
+    // The provider's access token reads who they are. (What the silent re-check asks with later is kept, while the
+    // re-check is on: Google's refresh token, GitHub's token. directory/recheck.ts.)
     const groups = yield* call(() => wantsGroups(platform, provider));
     const v = token.access_token ? yield* call(() => p.who(origin, token.access_token!, { groups })) : null;
     const recheck = platform.directory.recheck;
-    // A person with no refresh token here, whose sign-in brought none, signs in once more, in the way that brings
-    // one (Google: through its consent page).
-    if (
-      v &&
-      !testing &&
-      !token.refresh_token &&
-      x.x != "consent" &&
-      (yield* call(() => recheck.wants(provider, v.subject).catch(() => false)))
-    ) {
+    const kept = p.kept(token);
+    // A person with no token kept here, whose sign-in brought none to keep, signs in once more, in the way that
+    // brings one (Google: through its consent page).
+    if (v && !testing && !kept && x.x != "consent" && (yield* call(() => recheck.wants(provider, v.subject).catch(() => false)))) {
       const hint = v.emails[0]?.email ?? "";
       return redirect(
         `${SIGN_IN}?idp=${provider}&x=consent&hint=${encodeURIComponent(hint)}&next=${encodeURIComponent(x.next)}`,
@@ -220,10 +217,32 @@ export const exchange = (x: Extract<Answer, { do: "exchange" }>) =>
     // A test sign-in with the pending values: each end has a result; an admin's sign-in puts them in use.
     const tested = testing ? (end: TestEnd) => testedSignIn(platform, app.clientId, end, provider) : undefined;
     const ended = yield* vouchedSignIn(platform, request, v, x.next, { onlyAdmins, tested });
-    // (A sign-in that brought no token keeps the one that is there: the provider gives one once.)
-    if (token.refresh_token) yield* call(() => recheck.keep(provider, v.subject, token.refresh_token!).catch(() => {}));
+    // (A sign-in that brought no token keeps the one that is there: the provider gives one once. A test sign-in's is
+    // of the values under test: the app in use could ask nothing with it.)
+    if (kept && !testing) yield* call(() => recheck.keep(provider, v.subject, kept).catch(() => {}));
     return ended;
   });
+
+/**
+ * The silent re-check's questions (server/directory/recheck.ts), by provider: the deploy's issuer's (mode.ts), and
+ * where anyone may come in, each OAuth provider's (providers.ts, `renew`), asked as the sign-in app in use, and for
+ * the person's groups there while a rule reads them. No app: no answer.
+ */
+export const renewals = (signIn: SignIn, platform: () => SignInPlatform): Renewal["ask"] => ({
+  ...renewalOf(signIn),
+  ...(signIn.mode == "oauth"
+    ? Object.fromEntries(
+        (Object.keys(PROVIDERS) as Provider[]).map((id) => {
+          const ask: Renewal["ask"][string] = async (x) => {
+            const app = await signInApp(platform(), "active", id);
+            if (!app?.clientId || !app.secret) return { is: "unknown" };
+            return PROVIDERS[id].renew(signIn.origins[id], app, x.refresh, { groups: await wantsGroups(platform(), id) });
+          };
+          return [id, ask];
+        })
+      )
+    : {}),
+});
 
 // ---------------------------------------------------------------- a gate in front
 

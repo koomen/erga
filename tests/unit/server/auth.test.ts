@@ -474,6 +474,156 @@ test("a GitHub sign-in from start to the gate's cookie, against the pretend GitH
   }
 });
 
+test("with the re-check on, GitHub's token is kept: her agents go on while GitHub says it works, her organizations are read again, and a GitHub App's refresh token is traded each time", async () => {
+  const { mockGithub } = await import("../../mocks/github-mock");
+  const { Directory } = await import("../../../server/directory/index.ts");
+  const { memory } = await import("../../helpers/memory-sql.ts");
+  const { Grants, renewals } = await import("../../../server/identity/index.ts");
+  const GH = "https://gh.test/__github";
+  const ORIGIN = "https://erga.example";
+  const gh = mockGithub({
+    app: { slug: "erga", clientId: GOOD.clientId, clientSecret: GOOD.secret },
+    origin: "https://gh.test",
+    callback: `${ORIGIN}/_edge/callback`,
+    user: "ada",
+    orgs: ["acme"],
+  });
+  const signIn: Platform["signIn"] = {
+    mode: "oauth",
+    apps: { github: { ...GOOD }, google: { clientId: "", secret: "" } },
+    origins: { github: GH, google: null },
+    issuer: null,
+    devLogin: null,
+    encryptionKey: "secrets-key",
+  };
+  const sql = memory();
+  const directory = new Directory(sql, {
+    admins: ["koomen"],
+    providers: ["github", "google"],
+    renewal: { ask: renewals(signIn, () => env), secret: "secrets-key" },
+  });
+  const env = { ...serverOn(store().storage), directory, secret: "s".repeat(40), signIn } as unknown as Platform;
+  const koomen = { login: "koomen", admin: true };
+  // People of the organization acme come in, by their GitHub username.
+  const rule = await directory.rules.add(koomen, { kind: "github_org", value: "acme" });
+  await directory.config.set(koomen, "usernames", "github");
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    return request.url.startsWith("https://gh.test/")
+      ? ((await gh.fetch(request)) ?? new Response("", { status: 404 }))
+      : real(input, init);
+  }) as typeof fetch;
+  const cookies = (r: Response) =>
+    r.headers
+      .getSetCookie()
+      .map((c) => c.split(";")[0])
+      .join("; ");
+  const visit = (at: string, cookie = "") =>
+    gated(env, new Request(at.startsWith("/") ? ORIGIN + at : at, { headers: cookie ? { cookie } : {} }), (r) =>
+      respond(startSignIn, r, env)
+    );
+  /** A whole sign-in with GitHub: the callback's answer. */
+  const signInWithGithub = async () => {
+    const start = await visit((await visit("/auth/github?next=/documents")).headers.get("location")!);
+    const page = await (await gh.fetch(new Request(start.headers.get("location")!)))!.text();
+    return visit(/id="authorize" href="([^"]+)"/.exec(page)![1].replace(/&amp;/g, "&"), cookies(start));
+  };
+  const kept = async () =>
+    (await sql.all<{ refresh: string }>("SELECT refresh FROM sign_in_tokens WHERE provider = 'github'"))[0]?.refresh ?? null;
+  const groups = async () => (await directory.factsOf("ada")).groups;
+  try {
+    // The re-check off: her token is read once, and not kept.
+    expect((await signInWithGithub()).headers.get("location")).toBe("/documents");
+    expect(await kept()).toBeNull();
+    expect(await groups()).toEqual(["github_org:acme"]);
+    // On: her next sign-in goes straight through (GitHub has no page more to show), and its token is kept, encrypted.
+    await directory.config.set(koomen, "sign_in_recheck_hours", 8);
+    const done = await signInWithGithub();
+    expect([done.status, done.headers.get("location")]).toEqual([302, "/documents"]);
+    expect(done.headers.getSetCookie().join("\n")).toContain("__Host-erga=s.");
+    const token = gh.state.tokens.at(-1)!.token;
+    expect(await kept()).not.toBeNull();
+    expect(await kept()).not.toContain(token);
+    // Her agent, while she is away: nobody is asked before half of the 8 hours, then GitHub is, as the app, about
+    // her token.
+    const grants = new Grants(sql, directory);
+    const grant = await grants.make({ login: "ada", provider: "github", subject: "101" }, "Claude Code", { scope: "documents" });
+    const HOUR = 3_600_000;
+    const t = Date.now();
+    expect(await grants.live("ada", grant.id, t + 3 * HOUR)).toBe(true);
+    expect(gh.state.renewals).toEqual([]);
+    expect(await grants.live("ada", grant.id, t + 100 * HOUR)).toBe(true);
+    expect(gh.state.renewals).toEqual([token]);
+    expect(await groups()).toEqual(["github_org:acme"]);
+    // She leaves the organization: her token still works, and the next check reads that she is in none. Back in it,
+    // the check after reads that.
+    gh.state.orgs = [];
+    expect(await grants.live("ada", grant.id, t + 105 * HOUR)).toBe(true);
+    expect(await groups()).toEqual([]);
+    gh.state.orgs = ["Acme", "zeta"];
+    expect(await grants.live("ada", grant.id, t + 110 * HOUR)).toBe(true);
+    expect(await groups()).toEqual(["github_org:acme", "github_org:zeta"]);
+    // Her organizations give no answer: that is no answer at all. Her agent goes on until the last yes is 8 hours
+    // old, with the organizations that she had, and again with the next yes.
+    gh.state.orgsDown = true;
+    expect(await grants.live("ada", grant.id, t + 115 * HOUR)).toBe(true);
+    expect(await grants.live("ada", grant.id, t + 119 * HOUR)).toBe(false);
+    expect(await groups()).toEqual(["github_org:acme", "github_org:zeta"]);
+    gh.state.orgsDown = false;
+    expect(await grants.live("ada", grant.id, t + 120 * HOUR)).toBe(true);
+    // The server has no GitHub app for a while: nobody is asked.
+    const asked = gh.state.renewals.length;
+    const app = signIn.apps.github;
+    signIn.apps.github = { clientId: "", secret: "" };
+    expect(await grants.live("ada", grant.id, t + 125 * HOUR)).toBe(true);
+    expect(gh.state.renewals.length).toBe(asked);
+    signIn.apps.github = app;
+    // She takes the app's access away (or GitHub suspends her): GitHub's no drops the token, and her agent stops when
+    // the last yes is 8 hours old.
+    gh.state.revoke("ada");
+    expect(await grants.live("ada", grant.id, t + 126 * HOUR)).toBe(true);
+    expect(await kept()).toBeNull();
+    expect(await grants.live("ada", grant.id, t + 129 * HOUR)).toBe(false);
+    expect(gh.state.renewals.length).toBe(asked + 1);
+    // A GitHub App whose tokens end after 8 hours: its sign-in gives a refresh token, which is the one kept. GitHub
+    // trades it for a new pair one time, so each check asks with the token of the check before.
+    gh.state.expiring = true;
+    expect((await signInWithGithub()).headers.get("location")).toBe("/documents");
+    const first = gh.state.tokens.at(-1)!.refresh!;
+    expect(first).toStartWith("ghr_");
+    expect(await grants.live("ada", grant.id, t + 200 * HOUR)).toBe(true);
+    expect(gh.state.renewals.at(-1)).toBe(first);
+    const second = gh.state.tokens.at(-1)!.refresh!;
+    expect(second).not.toBe(first);
+    expect(await grants.live("ada", grant.id, t + 205 * HOUR)).toBe(true);
+    expect(gh.state.renewals.at(-1)).toBe(second);
+    // Her organizations give no answer after a trade: no answer, but the new refresh token is kept, and the next
+    // check asks with it.
+    gh.state.orgsDown = true;
+    expect(await grants.live("ada", grant.id, t + 210 * HOUR)).toBe(true);
+    const third = gh.state.tokens.at(-1)!.refresh!;
+    expect(await grants.live("ada", grant.id, t + 214 * HOUR)).toBe(false);
+    expect(gh.state.renewals.at(-1)).toBe(third);
+    const fourth = gh.state.tokens.at(-1)!.refresh!;
+    expect(fourth).not.toBe(third);
+    gh.state.orgsDown = false;
+    expect(await grants.live("ada", grant.id, t + 215 * HOUR)).toBe(true);
+    expect(gh.state.renewals.at(-1)).toBe(fourth);
+    // No rule reads her organizations any more: the check does not ask for them.
+    await directory.rules.remove(koomen, rule.id);
+    gh.state.orgs = ["other"];
+    expect(await grants.live("ada", grant.id, t + 220 * HOUR)).toBe(true);
+    expect(await groups()).toEqual(["github_org:acme", "github_org:zeta"]);
+    // A refresh token that GitHub refuses is dropped.
+    gh.state.revoke("ada");
+    expect(await grants.live("ada", grant.id, t + 225 * HOUR)).toBe(true);
+    expect(await kept()).toBeNull();
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 test("a new server's setup page: the link one time, GitHub's app in one click, the deployer's token handed to the deployer, then the sign-in makes the admin and closes the page", async () => {
   const { mockGithub } = await import("../../mocks/github-mock");
   const { Directory } = await import("../../../server/directory/index.ts");

@@ -6,7 +6,7 @@
 
 import { OIDC, SIGN_IN_PROVIDERS, type SignInChoice, SSO } from "../../shared/sign-in.ts";
 import type { Act } from "../../shared/attribution.ts";
-import { type AccountLookup, label, NotAllowed, type Renewal } from "../directory/index.ts";
+import { type AccountLookup, label, NotAllowed } from "../directory/index.ts";
 import type { Platform } from "../platform.ts";
 import {
   type AppContext,
@@ -24,33 +24,12 @@ import {
   statusOf,
 } from "./apps.ts";
 import { testEnded, type PendingTest, type TestEnd } from "./app-test.ts";
-import { type OAuthSignIn, renewalOf, type SignIn } from "./mode.ts";
-import { type AppCheck, type AppValues, type OAuthProvider, type Provider, providerOf, PROVIDERS } from "./providers.ts";
+import type { OAuthSignIn } from "./mode.ts";
+import { type AppCheck, type AppValues, type Provider, providerOf, PROVIDERS } from "./providers.ts";
 
-type SignInPlatform = Pick<Platform, "deploy" | "signIn" | "own" | "directory" | "dev">;
+export type SignInPlatform = Pick<Platform, "deploy" | "signIn" | "own" | "directory" | "dev">;
 
 const IDS = Object.keys(PROVIDERS) as Provider[];
-
-/**
- * The silent re-check's questions (server/directory/recheck.ts), by provider: the deploy's issuer's (mode.ts), and
- * where anyone may come in, each OAuth provider's that answers one (providers.ts, `renew`), asked as the sign-in app
- * in use. No app: no answer.
- */
-export const renewals = (signIn: SignIn, platform: () => SignInPlatform): Renewal["ask"] => ({
-  ...renewalOf(signIn),
-  ...(signIn.mode == "oauth"
-    ? Object.fromEntries(
-        IDS.flatMap((id) => {
-          const renew = (PROVIDERS[id] as OAuthProvider).renew;
-          const ask: Renewal["ask"][string] = async (x) => {
-            const app = await signInApp(platform(), "active", id);
-            return app?.clientId && app.secret && renew ? renew(signIn.origins[id], app, x.refresh) : { is: "unknown" };
-          };
-          return renew ? [[id, ask]] : [];
-        })
-      )
-    : {}),
-});
 
 /** The OAuth mode's values. A server with a gate in front has none: what asks for them there is refused. */
 function oauthOf(platform: Pick<Platform, "signIn">): OAuthSignIn {

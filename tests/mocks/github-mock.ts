@@ -2,14 +2,18 @@
 // with GitHub touches (server/identity/sign-in.ts, providers.ts). One origin, the dev server's, under /__github:
 //
 //   GET  /login/oauth/authorize              GitHub's sign-in page: Authorize goes back to the app's callback with a code
-//   POST /login/oauth/access_token           the code for the person's token (the app's client id and secret checked)
+//   POST /login/oauth/access_token           the code for the person's token (the app's client id and secret checked);
+//                                            with state.expiring, as a GitHub App whose tokens end: a refresh token
+//                                            (ghr_…) comes too, and trades for a new pair, one time
 //   POST /settings/apps/new                  a new GitHub App from a manifest (a new server's setup page): Create goes
 //                                            back to the manifest's redirect_url with a code
 //   GET  /<owner>/<name>.git/info/refs       git's list of a repository's refs, for the About page's release
 //                                            (server/admin/about.ts): the same for each repository, REFS below
 //   /api/...                                 api.github.com: a person's profile (/users/<login>), the person (/user),
-//                                            their organizations (/user/memberships/orgs), and the values of the app
-//                                            that a manifest made (/app-manifests/<code>/conversions): the one app's
+//                                            their organizations (/user/memberships/orgs), the values of the app
+//                                            that a manifest made (/app-manifests/<code>/conversions): the one app's,
+//                                            and whether a token still works (/applications/<client id>/token, as
+//                                            the app)
 //
 // Everything it was asked is in `state`, which the tests read.
 
@@ -37,8 +41,18 @@ export interface MockGithubOptions {
   orgs?: string[];
 }
 export interface MockGithubState {
-  /** The tokens minted for people. */
-  tokens: { token: string; kind: "user"; login?: string }[];
+  /** The tokens minted for people (with the refresh token that came with one, of a GitHub App whose tokens end). */
+  tokens: { token: string; kind: "user"; login?: string; refresh?: string }[];
+  /** A GitHub App whose tokens for a person end: each comes with a refresh token. */
+  expiring: boolean;
+  /** The organizations the person is in. */
+  orgs: string[];
+  /** The organizations do not answer (503). */
+  orgsDown: boolean;
+  /** Each token that the app asked about, or asked with: a refresh token's trade, a token's check. */
+  renewals: string[];
+  /** Takes back every token of a person: they revoked the app, or GitHub suspended them. */
+  revoke(login: string): void;
 }
 
 /** Each repository's refs: main at commit 333…, the release v0.1.0 (a tag with a message) at 111… and v0.2.0 at 222…. */
@@ -81,7 +95,33 @@ export function mockGithub(opts: MockGithubOptions) {
     }
   };
   let nextId = 1000;
-  const state: MockGithubState = { tokens: [] };
+  const state: MockGithubState = {
+    tokens: [],
+    expiring: false,
+    orgs: opts.orgs ?? [],
+    orgsDown: false,
+    renewals: [],
+    revoke: (login) => {
+      state.tokens = state.tokens.filter((t) => t.login != login);
+    },
+  };
+  /** A new token for a person; with state.expiring, its refresh token too. */
+  const mint = (login: string) => {
+    const n = ++nextId;
+    const made = {
+      token: `ghu_mock_${login}_${n}`,
+      kind: "user" as const,
+      login,
+      ...(state.expiring ? { refresh: `ghr_mock_${login}_${n}` } : {}),
+    };
+    state.tokens.push(made);
+    return {
+      access_token: made.token,
+      token_type: "bearer",
+      scope: "",
+      ...(made.refresh ? { expires_in: 28800, refresh_token: made.refresh, refresh_token_expires_in: 15897600 } : {}),
+    };
+  };
   const codes = new Map<string, string>();
   const tokenOf = (request: Request) => /^(?:Bearer|token)\s+(\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1] ?? null;
   const userToken = (request: Request) => {
@@ -113,19 +153,26 @@ export function mockGithub(opts: MockGithubOptions) {
       );
     }
     if (path == "/login/oauth/access_token" && request.method == "POST") {
-      const b = (await request.json().catch(() => ({}))) as { client_id?: string; client_secret?: string; code?: string };
+      type Asked = { client_id?: string; client_secret?: string; code?: string; grant_type?: string; refresh_token?: string };
+      const b = (await request.json().catch(() => ({}))) as Asked;
+      if (b.grant_type == "refresh_token") state.renewals.push(b.refresh_token ?? "");
       if (b.client_id != opts.app.clientId) return json({ error: "Not Found" }, 404);
       if (b.client_secret != opts.app.clientSecret)
         return json({
           error: "incorrect_client_credentials",
           error_description: "The client_id and/or client_secret passed are incorrect.",
         });
+      // A refresh token trades for a new pair one time: it and its token work no more.
+      if (b.grant_type == "refresh_token") {
+        const old = state.tokens.find((t) => t.refresh && t.refresh == b.refresh_token);
+        if (!old) return json({ error: "bad_refresh_token", error_description: "The refresh token passed is incorrect or expired." });
+        state.tokens = state.tokens.filter((t) => t != old);
+        return json(mint(old.login!));
+      }
       const login = b.code ? codes.get(b.code) : undefined;
       if (!login) return json({ error: "bad_verification_code", error_description: "The code passed is incorrect or expired." });
       codes.delete(b.code!);
-      const token = `ghu_mock_${login}_${++nextId}`;
-      state.tokens.push({ token, kind: "user", login });
-      return json({ access_token: token, token_type: "bearer", scope: "", expires_in: 28800 });
+      return json(mint(login));
     }
 
     // ---- github.com: a new GitHub App from a manifest
@@ -167,14 +214,25 @@ export function mockGithub(opts: MockGithubOptions) {
       codes.delete(m[1]);
       return json({ slug: opts.app.slug, client_id: opts.app.clientId, client_secret: opts.app.clientSecret }, 201);
     }
+    // Whether a token still works, asked as the app: 404 for one that does not.
+    if ((m = /^\/applications\/([^/]+)\/token$/.exec(p)) && request.method == "POST") {
+      const asked = ((await request.json().catch(() => ({}))) as { access_token?: string }).access_token ?? "";
+      state.renewals.push(asked);
+      if (request.headers.get("authorization") != `Basic ${btoa(`${opts.app.clientId}:${opts.app.clientSecret}`)}`)
+        return json({ message: "Bad credentials" }, 401);
+      const found = m[1] == opts.app.clientId ? state.tokens.find((t) => t.token == asked) : undefined;
+      return found ? json({ token: found.token, user: { login: found.login } }) : json({ message: "Not Found" }, 404);
+    }
     const me = userToken(request);
     if (!me) return json({ message: "Bad credentials" }, 401);
     if (p == "/user" && request.method == "GET")
       return json({ login: me.login, name: me.login == "ada" ? "Ada Lovelace" : me.login, id: 101 });
     // Their organizations: the ones the person is in (opts.orgs), active; one more where their invitation still waits.
+    if (p.startsWith("/user/memberships/orgs") && request.method == "GET" && state.orgsDown)
+      return json({ message: "Service Unavailable" }, 503);
     if (p.startsWith("/user/memberships/orgs") && request.method == "GET")
       return json([
-        ...(opts.orgs ?? []).map((o) => ({ state: "active", role: "member", organization: { login: o } })),
+        ...state.orgs.map((o) => ({ state: "active", role: "member", organization: { login: o } })),
         { state: "pending", role: "member", organization: { login: "invited-org" } },
       ]);
     return json({ message: "Not Found" }, 404);

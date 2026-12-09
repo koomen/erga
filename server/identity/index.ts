@@ -4,7 +4,7 @@
 export { actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "./admit.ts";
 export { asking, SIGNED_OUT } from "./caller.ts";
 export { gated } from "./mount.ts";
-export { chooseSignIn, signedOutPage, signOut, ssoSignIn, SSO_PATH, startIssuerSignIn, startSignIn } from "./sign-in.ts";
+export { chooseSignIn, renewals, signedOutPage, signOut, ssoSignIn, SSO_PATH, startIssuerSignIn, startSignIn } from "./sign-in.ts";
 export { devSignIn, usernameStep } from "./accounts.ts";
 export { setupRoute, TOKEN_FIELD, tokenSteps } from "./setup.ts";
 export {
@@ -23,7 +23,7 @@ export {
   signInOf,
   validRedirectUri,
 } from "./mode.ts";
-export { accountLookup, authOps, renewals, signInChoices } from "./settings.ts";
+export { accountLookup, authOps, signInChoices } from "./settings.ts";
 export { RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, usernameFacts, type UsernameFacts, whyNot } from "./usernames.ts";
 export { DOMAIN_ERGA, DOMAIN_SIGN_OUT, domainPass, domainSignIn, domainVisitor } from "./domain-pass.ts";
 export { authorize } from "./authorize.ts";
