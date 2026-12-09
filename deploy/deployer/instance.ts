@@ -235,8 +235,11 @@ const take = (sql: Sql, start: Start, started: number): Effect.Effect<number, De
 
 // ------------------------------------------------------------------ the writer
 
-/** What one write puts in the job's row. */
+const UTF8 = new TextEncoder();
+
+/** What one write puts in the job's row at UTF-8 byte `offset` (idempotent on retry if an earlier write landed). */
 export interface Write {
+  offset: number;
   text: string;
   sha: string | null;
   state: JobState;
@@ -253,6 +256,8 @@ export interface Writer {
   stated: boolean;
   /** How much text the job's log took: MAX_LOG at most. */
   size: number;
+  /** UTF-8 bytes of `log` confirmed written to the row; the next write starts here so a retry never duplicates text. */
+  offset: number;
   /** The write that runs now, or null. */
   flight: Write | null;
   /** The last write failed: what it carried waits again. A new event tries again. */
@@ -278,6 +283,7 @@ export const startWriter = (id: number | null): Writer => ({
   state: { at: "running" },
   stated: true,
   size: 0,
+  offset: 0,
   flight: null,
   failed: null,
 });
@@ -297,7 +303,13 @@ export function stepWriter(w: Writer, event: WriterEvent): { writer: Writer; eff
     next = { ...next, text: w.text + text, size: line.length <= room ? w.size + line.length : MAX_LOG };
   } else if (event.type == "commit") next = { ...next, sha: event.sha };
   else if (event.type == "end") next = w.state.at == "running" ? { ...next, state: event.state, stated: false } : next;
-  else if (event.type == "written") next = { ...next, id: event.id ?? w.id, flight: null };
+  else if (event.type == "written")
+    next = {
+      ...next,
+      id: event.id ?? w.id,
+      offset: w.offset + (w.flight ? UTF8.encode(w.flight.text).byteLength : 0),
+      flight: null,
+    };
   else if (event.type == "failed") {
     if (!w.flight) return { writer: w, effect: null };
     // What the failed write carried waits again, in front. A failure starts no write by itself: the next event does.
@@ -316,15 +328,15 @@ export function stepWriter(w: Writer, event: WriterEvent): { writer: Writer; eff
   // No row yet (no table when the job started): the job's end makes it, and then the writes fill it.
   if (next.id == null) {
     if (next.state.at == "running") return { writer: next, effect: null };
-    const flight = { text: "", sha: null, state: { at: "running" } as const };
+    const flight: Write = { offset: 0, text: "", sha: null, state: { at: "running" } as const };
     return { writer: { ...next, flight }, effect: { do: "take" } };
   }
   // As many whole characters as CHUNK bytes hold. The job's end goes with the last of the text, never before it.
-  const fits = new TextEncoder().encodeInto(next.text, new Uint8Array(CHUNK)).read;
+  const fits = UTF8.encodeInto(next.text, new Uint8Array(CHUNK)).read;
   const text = next.text.slice(0, fits);
   const rest = next.text.slice(fits);
   const state: JobState = rest ? { at: "running" } : next.state;
-  const flight: Write = { text, sha: next.sha, state };
+  const flight: Write = { offset: next.offset, text, sha: next.sha, state };
   return {
     writer: { ...next, text: rest, sha: null, stated: next.stated || !rest, flight },
     effect: { do: "write", id: next.id, ...flight },
@@ -360,13 +372,10 @@ export const openJob = (sql: Sql, start: Start): Effect.Effect<JobLog, DeployErr
         ? Effect.map(take(sql, start, started), (id) => ({ type: "written", id }) as const)
         : Effect.flatMap(Clock.currentTimeMillis, (now) =>
             Effect.as(
-              sql("UPDATE deploy_jobs SET log = log || ?, sha = coalesce(?, sha), state = ?, alive = ? WHERE id = ?", [
-                effect.text,
-                effect.sha,
-                stateText(effect.state),
-                now,
-                effect.id,
-              ]),
+              sql(
+                "UPDATE deploy_jobs SET log = coalesce(CAST(substr(CAST(log AS BLOB), 1, ?) AS TEXT), '') || ?, sha = coalesce(?, sha), state = ?, alive = ? WHERE id = ?",
+                [effect.offset, effect.text, effect.sha, stateText(effect.state), now, effect.id]
+              ),
               { type: "written" } as const
             )
           );

@@ -557,6 +557,8 @@ exit 0
     expect(logs.at(-1)).toBe("Private agent nginx config is up to date.");
 
     const syncedHosts: string[] = [];
+    const reprovisioned: string[] = [];
+    const deployed: { host: string; writeSpec?: boolean }[] = [];
     const res = await updateAwsEntry(
       dir,
       existing,
@@ -568,10 +570,107 @@ exit 0
           syncedHosts.push(e.aws.privateAgent?.host ?? "");
           return "updated";
         },
+        reprovision: async (e) => {
+          reprovisioned.push(e.aws.privateAgent?.host ?? "");
+        },
+        deploy: async (o) => {
+          deployed.push({ host: o.host, writeSpec: o.writeSpec });
+          return "abc123";
+        },
       }
     );
     expect(res.changed).toEqual([]);
     expect(syncedHosts).toEqual([host]);
+    expect(reprovisioned).toEqual([]);
+    expect(deployed).toEqual([]);
+
+    // Changing another entry field (not privateAgent) writes config, syncs nginx (not full reprovision), and deploys.
+    syncedHosts.length = 0;
+    const withRedirect = await updateAwsEntry(
+      dir,
+      existing,
+      { ...viaGate, pages: "example-pages.com", oauthRedirects: ["https://service.example.org/cb"] },
+      {},
+      {
+        print: () => {},
+        syncNginx: async (e) => {
+          syncedHosts.push(e.aws.privateAgent?.host ?? "");
+          return "updated";
+        },
+        reprovision: async (e) => {
+          reprovisioned.push(e.aws.privateAgent?.host ?? "");
+        },
+        deploy: async (o) => {
+          deployed.push({ host: o.host, writeSpec: o.writeSpec });
+          return "abc123";
+        },
+      }
+    );
+    expect(withRedirect.changed).toEqual(["OAUTH_REDIRECTS"]);
+    expect(syncedHosts).toEqual([host]);
+    expect(reprovisioned).toEqual([]);
+    expect(deployed).toEqual([{ host: "erga.example.com", writeSpec: true }]);
+    const savedConfig = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) as { instances: { vars: Record<string, string> }[] };
+    expect(savedConfig.instances[0]?.vars.OAUTH_REDIRECTS).toBe(JSON.stringify(["https://service.example.org/cb"]));
+
+    // Changing privateAgent itself runs full reprovision (not lightweight nginx sync) and deploys.
+    syncedHosts.length = 0;
+    deployed.length = 0;
+    const newPriv = await updateAwsEntry(
+      dir,
+      withRedirect.entry,
+      { ...viaGate, pages: "example-pages.com", oauthRedirects: ["https://service.example.org/cb"] },
+      { PrivateHost: host, PrivateAgentKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:Priv-2" },
+      {
+        print: () => {},
+        syncNginx: async (e) => {
+          syncedHosts.push(e.aws.privateAgent?.host ?? "");
+          return "updated";
+        },
+        reprovision: async (e) => {
+          reprovisioned.push(e.aws.privateAgent?.host ?? "");
+        },
+        deploy: async (o) => {
+          deployed.push({ host: o.host, writeSpec: o.writeSpec });
+          return "abc123";
+        },
+      }
+    );
+    expect(newPriv.changed).toEqual(["privateAgent"]);
+    expect(syncedHosts).toEqual([]);
+    expect(reprovisioned).toEqual([host]);
+    expect(deployed).toEqual([{ host: "erga.example.com", writeSpec: true }]);
+
+    // Without privateAgent, changing another entry field skips both syncNginx and reprovision and still deploys.
+    syncedHosts.length = 0;
+    reprovisioned.length = 0;
+    deployed.length = 0;
+    const { privateAgent: _drop, ...plainAws } = existing.aws;
+    const plainEntry = { ...existing, aws: plainAws };
+    const plainRes = await updateAwsEntry(
+      dir,
+      plainEntry,
+      { ...viaGate, pages: "example-pages.com", oauthRedirects: ["https://service.example.org/cb"] },
+      {},
+      {
+        print: () => {},
+        syncNginx: async (e) => {
+          syncedHosts.push(e.aws.privateAgent?.host ?? "");
+          return "updated";
+        },
+        reprovision: async (e) => {
+          reprovisioned.push(e.aws.privateAgent?.host ?? "");
+        },
+        deploy: async (o) => {
+          deployed.push({ host: o.host, writeSpec: o.writeSpec });
+          return "abc123";
+        },
+      }
+    );
+    expect(plainRes.changed).toEqual(["OAUTH_REDIRECTS"]);
+    expect(syncedHosts).toEqual([]);
+    expect(reprovisioned).toEqual([]);
+    expect(deployed).toEqual([{ host: "erga.example.com", writeSpec: true }]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

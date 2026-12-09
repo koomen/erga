@@ -73,8 +73,10 @@ function makeFullDeployDb(withTables = true): { db: Database; sql: Sql } {
 
 // ================================================================ 1. Pure Writer State Machine
 
+const UTF8 = new TextEncoder();
+
 const WriterEventSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("line"), line: Schema.Literals(["step", "done"]) }),
+  Schema.Struct({ type: Schema.Literal("line"), line: Schema.Literals(["step", "ok ✓"]) }),
   Schema.Struct({ type: Schema.Literal("commit"), sha: Schema.Literals([SHA_A, SHA_B]) }),
   Schema.Struct({
     type: Schema.Literal("end"),
@@ -121,16 +123,17 @@ function toyStepWriter(w: Writer, ev: WriterEvent): { writer: Writer; effect: Wr
     next.stated = false;
   } else if (ev.type === "written") {
     next.id = ev.id ?? w.id;
+    next.offset = w.offset + (w.flight ? UTF8.encode(w.flight.text).byteLength : 0);
     next.flight = null;
   }
   const isSettled = !next.flight && !next.text && !next.sha && next.stated && (next.id != null || next.state.at === "running");
   if (next.flight || isSettled) return { writer: next, effect: null };
   if (next.id == null) {
     if (next.state.at === "running") return { writer: next, effect: null };
-    const flight = { text: "", sha: null, state: { at: "running" } as const };
+    const flight = { offset: 0, text: "", sha: null, state: { at: "running" } as const };
     return { writer: { ...next, flight }, effect: { do: "take" } };
   }
-  const flight = { text: next.text, sha: next.sha, state: next.state };
+  const flight = { offset: next.offset, text: next.text, sha: next.sha, state: next.state };
   return {
     writer: { ...next, text: "", sha: null, stated: true, flight },
     effect: { do: "write", id: next.id, ...flight },
@@ -151,7 +154,7 @@ function driveWriterEvents(
     if (ev.type === "failed" && !prev.flight) observe("reach", "writer:ignored-failed");
     if (ev.type === "end" && prev.state.at !== "running") observe("reach", "writer:second-end-ignored");
     w = out.writer;
-    return { effect: out.effect, failed: w.failed, settled: settled(w), state: w.state };
+    return { effect: out.effect, offset: w.offset, failed: w.failed, settled: settled(w), state: w.state };
   });
   observe("steps", steps);
 }
@@ -162,7 +165,7 @@ defineOracle({
   law: {
     id: "deploy-writer-state-machine",
     statement:
-      "stepWriter serializes one write at a time, preserves failed writes in front for retry, ignores out-of-state failures and second ends, and retries deferred take when id is null.",
+      "stepWriter serializes one write at a time, advances UTF-8 byte offset only on written confirmations, preserves failed writes at the same offset for idempotent retry, ignores out-of-state failures and second ends, and retries deferred take when id is null.",
     authority: "deploy/deployer/instance.ts",
   },
   arbitrary: Arbitrary.schema(WriterEventsHistorySchema),
@@ -176,6 +179,8 @@ defineOracle({
         history: {
           startId: 1,
           events: [
+            { type: "line", line: "ok ✓" },
+            { type: "written", id: undefined },
             { type: "line", line: "step" },
             { type: "end", state: { at: "done" } },
             { type: "end", state: { at: "failed", why: "boom" } },
@@ -190,7 +195,7 @@ defineOracle({
         enters: ["writer:ignored-failed"],
         history: {
           startId: 1,
-          events: [{ type: "failed", why: "busy" }, { type: "line", line: "step" }, { type: "retry" }],
+          events: [{ type: "written", id: undefined }, { type: "failed", why: "busy" }, { type: "line", line: "step" }, { type: "retry" }],
         },
       },
       {
@@ -216,7 +221,7 @@ defineOracle({
     return h.events.map((ev) => {
       const out = toyStepWriter(w, ev);
       w = out.writer;
-      return { effect: out.effect, failed: w.failed, settled: settled(w), state: w.state };
+      return { effect: out.effect, offset: w.offset, failed: w.failed, settled: settled(w), state: w.state };
     });
   },
   targets: [
@@ -241,7 +246,7 @@ defineOracle({
           o.checkpoint === "steps"
             ? {
                 ...o,
-                value: (o.value as Record<string, unknown>[]).map((s, idx) => (idx === 4 ? { ...s, effect: null } : s)),
+                value: (o.value as Record<string, unknown>[]).map((s, idx) => (idx === 6 ? { ...s, effect: null } : s)),
               }
             : o
         ),
@@ -253,6 +258,7 @@ defineOracle({
 
 const WriterScenarioSchema = Schema.Struct({
   inFlightFail: Schema.Boolean,
+  landedBeforeFail: Schema.Boolean,
   failCount: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 })),
   noTable: Schema.Boolean,
   endKind: Schema.Literals(["done", "failed"]),
@@ -300,8 +306,8 @@ function modelWriterScenario(h: WriterScenario) {
       err: succeeded ? null : "connection closed",
       attempts: succeeded ? totalFails + 1 : maxAttempts,
       elapsed,
-      finalState: succeeded ? endState.at : "running",
-      log: h.inFlightFail ? (succeeded ? "loaded\n" : "") : "loaded\n",
+      finalState: succeeded || h.landedBeforeFail ? endState.at : "running",
+      log: h.inFlightFail ? (succeeded || h.landedBeforeFail ? "first ✓\nloaded\n" : "first ✓\n") : "first ✓\nloaded\n",
     };
   }
 
@@ -321,7 +327,7 @@ defineOracle({
   law: {
     id: "deploy-instance-closing-retry-and-stale",
     statement:
-      "openJob.end() retries transient closing/in-flight failures up to END_RETRIES on Effect Clock while skipping NoTable; staleRunning/matchesRelease/closeRunningJob only close quiet running jobs whose release is live.",
+      "openJob.end() retries transient closing/in-flight failures up to END_RETRIES on Effect Clock idempotently (no duplicate log text if a write landed before losing its reply) while skipping NoTable; staleRunning/matchesRelease/closeRunningJob only close quiet running jobs whose release is live.",
     authority: "deploy/deployer/instance.ts",
   },
   arbitrary: Arbitrary.schema(WriterScenarioSchema),
@@ -334,6 +340,22 @@ defineOracle({
         enters: ["end:recovered-inflight", "stale:yes", "match:yes", "close:closed"],
         history: {
           inFlightFail: true,
+          landedBeforeFail: false,
+          failCount: 2,
+          noTable: false,
+          endKind: "done",
+          staleAge: "threshold",
+          staleState: "running",
+          shaKind: "full",
+          liveKind: "match12",
+        },
+      },
+      {
+        name: "landed-write-dropped-reply-retried-idempotently",
+        enters: ["end:idempotent-retry", "stale:yes", "match:yes", "close:closed"],
+        history: {
+          inFlightFail: true,
+          landedBeforeFail: true,
           failCount: 2,
           noTable: false,
           endKind: "done",
@@ -348,6 +370,7 @@ defineOracle({
         enters: ["end:exhausted", "stale:no", "match:no", "close:untouched"],
         history: {
           inFlightFail: false,
+          landedBeforeFail: false,
           failCount: 6,
           noTable: false,
           endKind: "failed",
@@ -362,6 +385,7 @@ defineOracle({
         enters: ["end:no-table", "stale:no", "match:no"],
         history: {
           inFlightFail: false,
+          landedBeforeFail: false,
           failCount: 0,
           noTable: true,
           endKind: "failed",
@@ -376,6 +400,7 @@ defineOracle({
         enters: ["end:clean", "match:yes"],
         history: {
           inFlightFail: false,
+          landedBeforeFail: false,
           failCount: 0,
           noTable: false,
           endKind: "done",
@@ -390,6 +415,7 @@ defineOracle({
   states: [
     "end:clean",
     "end:recovered-inflight",
+    "end:idempotent-retry",
     "end:exhausted",
     "end:no-table",
     "stale:yes",
@@ -416,20 +442,30 @@ defineOracle({
             if (!failing || !query.startsWith("UPDATE deploy_jobs")) return baseSql(query, params);
             const attempt = ++updateAttempts;
             if (h.inFlightFail && attempt === 1) {
+              const gate = new Promise<void>((r) => (releaseInFlight = r));
               return Effect.tryPromise({
                 try: async () => {
-                  await new Promise<void>((r) => (releaseInFlight = r));
+                  if (h.landedBeforeFail) await Effect.runPromise(baseSql(query, params));
+                  await gate;
                   throw new Error("connection closed");
                 },
                 catch: (e) => new DeployError({ message: (e as Error).message }),
               });
             }
-            if (attempt <= totalFails) return Effect.fail(new DeployError({ message: "connection closed" }));
+            if (attempt <= totalFails) {
+              return h.landedBeforeFail
+                ? Effect.flatMap(baseSql(query, params), () => Effect.fail(new DeployError({ message: "connection closed" })))
+                : Effect.fail(new DeployError({ message: "connection closed" }));
+            }
             return baseSql(query, params);
           };
           const start = { kind: "deploy", command: "deploy test", source: "auto-deploy" } as const;
           const job = await Effect.runPromise(Effect.provideService(openJob(wrappedSql, start), Clock.Clock, clock.clock));
           const endState = h.endKind === "done" ? ({ at: "done" } as const) : ({ at: "failed", why: "err" } as const);
+          if (!h.noTable) {
+            job.line("first ✓");
+            await Bun.sleep(0);
+          }
           let before = clock.now();
           let err: string | null;
           if (h.inFlightFail && !h.noTable) {
@@ -457,6 +493,7 @@ defineOracle({
           const retryOut = { err, attempts: updateAttempts, elapsed, finalState, log };
           if (h.noTable) observe("reach", "end:no-table");
           else if (err) observe("reach", "end:exhausted");
+          else if (h.inFlightFail && h.landedBeforeFail) observe("reach", "end:idempotent-retry");
           else if (h.inFlightFail) observe("reach", "end:recovered-inflight");
           else if (h.failCount === 0) observe("reach", "end:clean");
 
@@ -532,7 +569,27 @@ defineOracle({
                 ...o,
                 value: {
                   ...(o.value as Record<string, unknown>),
-                  retryOut: { err: "connection closed", attempts: 1, elapsed: 0, finalState: "running", log: "" },
+                  retryOut: { err: "connection closed", attempts: 1, elapsed: 0, finalState: "running", log: "first ✓\n" },
+                },
+              }
+            : o
+        ),
+    },
+    {
+      name: "duplicated-log-on-landed-retry-caught",
+      law: "deploy-instance-closing-retry-and-stale",
+      history: "landed-write-dropped-reply-retried-idempotently",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "result"
+            ? {
+                ...o,
+                value: {
+                  ...(o.value as Record<string, unknown>),
+                  retryOut: {
+                    ...((o.value as Record<string, unknown>).retryOut as Record<string, unknown>),
+                    log: "first ✓\nloaded\nloaded\n",
+                  },
                 },
               }
             : o
@@ -579,6 +636,7 @@ const LookRecoverySchema = Schema.Struct({
   jobState: Schema.Literals(["running", "done", "failed"]),
   ageKind: Schema.Literals(["fresh", "threshold", "stale", "expired"]),
   jobShaKind: Schema.Literals(["head", "prev", "none"]),
+  olderFailedHead: Schema.Boolean,
   hasAws: Schema.Boolean,
   deployedKind: Schema.Literals(["matches-last", "matches-not-last", "other", "empty", "error"]),
   hasAsk: Schema.Boolean,
@@ -608,6 +666,8 @@ function modelLookRecovery(h: LookRecoveryHistory) {
     outcome = "waits-auto";
   } else if (h.jobShaKind === "head") {
     outcome = effectiveState === "done" ? "nothing-to-deploy" : "tried-once";
+  } else if (h.olderFailedHead) {
+    outcome = "tried-once";
   } else {
     outcome = "waits-no-release";
   }
@@ -621,7 +681,7 @@ defineOracle({
   law: {
     id: "deploy-look-stale-job-recovery",
     statement:
-      "look() queries aws.deployed only for quiet running jobs past STALE_RUNNING_MS, closes a stale job as done iff its commit matches the latest deployed release, leaves other rows untouched, and immediately unblocks asks and auto-deploy.",
+      "look() queries aws.deployed only for quiet running jobs past STALE_RUNNING_MS, closes only that stale job as done iff its commit matches the latest deployed release, leaves other listed and DB rows untouched, and immediately unblocks asks and auto-deploy.",
     authority: "deploy/deployer/look.ts",
   },
   arbitrary: Arbitrary.schema(LookRecoverySchema),
@@ -636,6 +696,20 @@ defineOracle({
           jobState: "running",
           ageKind: "threshold",
           jobShaKind: "head",
+          olderFailedHead: false,
+          hasAws: true,
+          deployedKind: "matches-last",
+          hasAsk: false,
+        },
+      },
+      {
+        name: "stale-running-terminal-preserves-older-failed-auto-deploy-of-head",
+        enters: ["look:closed-stale", "look:tried-once"],
+        history: {
+          jobState: "running",
+          ageKind: "stale",
+          jobShaKind: "prev",
+          olderFailedHead: true,
           hasAws: true,
           deployedKind: "matches-last",
           hasAsk: false,
@@ -648,6 +722,7 @@ defineOracle({
           jobState: "running",
           ageKind: "stale",
           jobShaKind: "prev",
+          olderFailedHead: false,
           hasAws: true,
           deployedKind: "matches-last",
           hasAsk: true,
@@ -660,6 +735,7 @@ defineOracle({
           jobState: "running",
           ageKind: "fresh",
           jobShaKind: "head",
+          olderFailedHead: false,
           hasAws: true,
           deployedKind: "matches-last",
           hasAsk: false,
@@ -672,6 +748,7 @@ defineOracle({
           jobState: "running",
           ageKind: "stale",
           jobShaKind: "prev",
+          olderFailedHead: false,
           hasAws: true,
           deployedKind: "matches-not-last",
           hasAsk: true,
@@ -684,6 +761,7 @@ defineOracle({
           jobState: "running",
           ageKind: "stale",
           jobShaKind: "head",
+          olderFailedHead: false,
           hasAws: true,
           deployedKind: "error",
           hasAsk: false,
@@ -697,6 +775,7 @@ defineOracle({
     "look:queried-not-live",
     "look:queried-error",
     "look:nothing-to-deploy",
+    "look:tried-once",
     "look:ask-ran",
     "look:waits-auto",
     "look:waits-ask",
@@ -728,12 +807,12 @@ defineOracle({
           const jobSha = h.jobShaKind === "head" ? SHA_A : h.jobShaKind === "prev" ? SHA_B : null;
           const dbState = h.jobState === "failed" ? "failed: old" : h.jobState;
           db.run(
-            "INSERT INTO deploy_jobs (kind, command, source, sha, started, alive, state, log) VALUES ('deploy', 'deploy c', 'auto-deploy', ?, ?, ?, 'failed: old', '')",
-            [SHA_C, now - LEASE_MS - 10_000, now - LEASE_MS - 10_000]
+            "INSERT INTO deploy_jobs (kind, command, source, sha, started, alive, state, log) VALUES ('deploy', 'deploy older', 'auto-deploy', ?, ?, ?, 'failed: old', '')",
+            [h.olderFailedHead ? SHA_A : SHA_C, now - LEASE_MS - 10_000, now - LEASE_MS - 10_000]
           );
           db.run(
-            "INSERT INTO deploy_jobs (kind, command, source, sha, started, alive, state, log) VALUES ('deploy', 'deploy job', 'auto-deploy', ?, ?, ?, ?, '')",
-            [jobSha, now - ageMs, now - ageMs, dbState]
+            "INSERT INTO deploy_jobs (kind, command, source, sha, started, alive, state, log) VALUES ('deploy', 'deploy job', ?, ?, ?, ?, ?, '')",
+            [h.olderFailedHead ? "terminal" : "auto-deploy", jobSha, now - ageMs, now - ageMs, dbState]
           );
           const targetId = 2;
 
@@ -789,7 +868,13 @@ defineOracle({
           else if (closedAsDone) observe("reach", "look:closed-stale");
           else if (h.deployedKind === "error") observe("reach", "look:queried-error");
           else observe("reach", "look:queried-not-live");
-          if (outcome === "nothing-to-deploy" || outcome === "ask-ran" || outcome === "waits-auto" || outcome === "waits-ask") {
+          if (
+            outcome === "nothing-to-deploy" ||
+            outcome === "tried-once" ||
+            outcome === "ask-ran" ||
+            outcome === "waits-auto" ||
+            outcome === "waits-ask"
+          ) {
             observe("reach", `look:${outcome}`);
           }
 
@@ -826,6 +911,23 @@ defineOracle({
                   targetStateAfter: "running",
                   targetHasNote: false,
                   outcome: "waits-auto",
+                },
+              }
+            : o
+        ),
+    },
+    {
+      name: "closing-all-listed-jobs-instead-of-stale-id-caught",
+      law: "deploy-look-stale-job-recovery",
+      history: "stale-running-terminal-preserves-older-failed-auto-deploy-of-head",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "result"
+            ? {
+                ...o,
+                value: {
+                  ...(o.value as Record<string, unknown>),
+                  outcome: "nothing-to-deploy",
                 },
               }
             : o

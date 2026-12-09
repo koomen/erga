@@ -543,6 +543,8 @@ export async function updateAwsEntry(
     noTests?: boolean;
     print: (line: string) => void;
     syncNginx?: (entry: AwsEntry, print: (line: string) => void) => Promise<"updated" | "unchanged">;
+    reprovision?: (entry: AwsEntry, print: (line: string) => void) => Promise<void>;
+    deploy?: (o: DeployOptions) => Promise<string>;
   }
 ): Promise<{ entry: AwsEntry; changed: string[] }> {
   const res = syncAwsEntry(cur, a, outputs);
@@ -552,9 +554,9 @@ export async function updateAwsEntry(
     return res;
   }
   writeConfig(dir, withEntry(readConfig(dir), res.entry));
-  if (res.changed.includes("privateAgent")) await reprovisionMachine(res.entry, o.print);
+  if (res.changed.includes("privateAgent")) await (o.reprovision ?? reprovisionMachine)(res.entry, o.print);
   else if (res.entry.aws.privateAgent) await syncNginx(res.entry, o.print);
-  await deployInstance({
+  await (o.deploy ?? deployInstance)({
     dir,
     host: a.host,
     command: `bun erga setup ${a.host}`,

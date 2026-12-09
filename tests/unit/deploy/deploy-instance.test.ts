@@ -53,7 +53,7 @@ function database(o: { tables?: boolean } = {}) {
     Effect.try({
       try: () => {
         statements.push(text);
-        if (text.startsWith("UPDATE deploy_jobs")) written.push(String(params[0]));
+        if (text.startsWith("UPDATE deploy_jobs")) written.push(String(params[1]));
         if (fail) throw new Error(fail);
         return db
           .query(text)
@@ -338,11 +338,11 @@ describe("the writer's state machine", () => {
 
   test("one write at a time: what comes while it runs waits, and goes together in the next one", () => {
     const first = stepWriter(startWriter(7), { type: "line", line: "a" });
-    expect(first.effect).toEqual({ do: "write", id: 7, text: "a\n", sha: null, state: { at: "running" } });
+    expect(first.effect).toEqual({ do: "write", id: 7, offset: 0, text: "a\n", sha: null, state: { at: "running" } });
     const waiting = steps(first.writer, { type: "line", line: "b" }, { type: "commit", sha: "c0ffee" }, { type: "line", line: "c" });
     expect(waiting.effect).toBeNull();
     const next = stepWriter(waiting.writer, { type: "written" });
-    expect(next.effect).toEqual({ do: "write", id: 7, text: "b\nc\n", sha: "c0ffee", state: { at: "running" } });
+    expect(next.effect).toEqual({ do: "write", id: 7, offset: 2, text: "b\nc\n", sha: "c0ffee", state: { at: "running" } });
     const idle = stepWriter(next.writer, { type: "written" });
     expect([idle.effect, settled(idle.writer)]).toEqual([null, true]);
   });
@@ -362,12 +362,13 @@ describe("the writer's state machine", () => {
     expect([a.effect, a.writer.failed, settled(a.writer)]).toEqual([null, "busy", false]);
     // retry re-emits what waits without adding a line or ending the job; failed with nothing in flight is a no-op.
     const r = stepWriter(a.writer, { type: "retry" });
-    expect(r.effect).toEqual({ do: "write", id: 1, text: "a\nb\n", sha: null, state: { at: "running" } });
+    expect(r.effect).toEqual({ do: "write", id: 1, offset: 0, text: "a\nb\n", sha: null, state: { at: "running" } });
     expect(stepWriter(r.writer, { type: "retry" }).effect).toBeNull();
     expect(stepWriter(a.writer, { type: "failed", why: "ignored" })).toEqual({ writer: a.writer, effect: null });
     expect(stepWriter(a.writer, { type: "end", state: { at: "done" } }).effect).toEqual({
       do: "write",
       id: 1,
+      offset: 0,
       text: "a\nb\n",
       sha: null,
       state: { at: "done" },
@@ -382,6 +383,7 @@ describe("the writer's state machine", () => {
     expect(stepWriter(b.writer, { type: "written", id: 3 }).effect).toEqual({
       do: "write",
       id: 3,
+      offset: 0,
       text: "a\n",
       sha: "c0ffee",
       state: { at: "done" },
