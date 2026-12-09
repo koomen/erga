@@ -60,7 +60,7 @@ function getShape(front: AuditPlan["front"]): Promise<AwsShape> {
         edge: {
           kind: "alb",
           oidc: OIDC,
-          signInDays: 7,
+          sessionHours: 168,
           pagesFunction: await buildPagesFunction({ shell: DOMAINS.app, https: true }),
         },
         ...(priv ? { privateAgent: priv } : {}),

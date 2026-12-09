@@ -262,13 +262,17 @@ export function toyPagesProblem(a: Answers, zones: readonly string[]): string | 
   return null;
 }
 
-export function toySsoAnswers(setting: string | undefined): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client">> {
+export function toySsoAnswers(
+  setting: string | undefined
+): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client" | "recheckHours">> {
   try {
     const parsed = JSON.parse(setting || "null") as {
-      access?: { team?: string; aud?: string };
+      access?: { team?: string; aud?: string; hours?: number };
       oidc?: { issuer?: string; client?: string };
     } | null;
-    if (parsed?.access) return { signIn: "sso", team: parsed.access.team ?? "", aud: parsed.access.aud ?? "" };
+    // (The hours of Access's session, which setup wrote: a run that names no sign-in keeps them.)
+    const hours = parsed?.access?.hours ? { recheckHours: String(parsed.access.hours) } : {};
+    if (parsed?.access) return { signIn: "sso", team: parsed.access.team ?? "", aud: parsed.access.aud ?? "", ...hours };
     if (parsed?.oidc) return { signIn: "sso", issuer: parsed.oidc.issuer ?? "", client: parsed.oidc.client ?? "" };
   } catch {
     // ignore malformed SSO JSON
@@ -278,7 +282,8 @@ export function toySsoAnswers(setting: string | undefined): Partial<Pick<Answers
 
 export function toySsoSetting(a: Answers, oidc?: Endpoints | null): string | null {
   if (!toySso(a) || a.where === "aws") return null;
-  if (toyViaAccess(a)) return JSON.stringify({ access: { team: a.team, aud: a.aud } });
+  if (toyViaAccess(a))
+    return JSON.stringify({ access: { team: a.team, aud: a.aud, ...(a.recheckHours ? { hours: Number(a.recheckHours) } : {}) } });
   const end = oidc?.end ? { end: oidc.end } : {};
   return JSON.stringify({
     oidc: { issuer: a.issuer, authorize: oidc?.authorize ?? "", token: oidc?.token ?? "", client: a.client, ...end },
@@ -547,16 +552,16 @@ export function toyMissingCodes(a: Answers): string[] {
   if (toySso(a) && !aws && !issuer && !a.team) codes.push("access-steps");
   if (issuer && !access && !a.issuer) codes.push("issuer");
   if (issuer && !access && !a.client) codes.push("client");
-  if (a.signInDays && !(toySso(a) && aws)) codes.push("sign-in-days");
   if (aws && !toyPagesOf(a)) codes.push("aws-pages");
   if (a.where === "cloudflare" && !toyPagesOf(a)) codes.push("cf-pages");
   const given = (k: TextAnswer) => a.given.includes(k);
   if (!toySso(a) && (["team", "aud", "issuer", "client", "logoutParam"] as const).some(given)) codes.push("idle-sso");
   if (toyViaAccess(a) && given("logoutParam")) codes.push("logout-param-access");
+  if (a.recheckHours && !toyViaAccess(a) && !(aws && toySso(a))) codes.push("recheck-hours");
   if (aws && toySso(a)) {
     if (a.agents && a.agents !== "off") codes.push("alb-agents");
     if (a.egress.includes("/")) codes.push("alb-egress");
-    if (a.signInDays && Number(a.signInDays) > 7) codes.push("alb-sign-in-days");
+    if (Number(a.recheckHours) > 168) codes.push("alb-recheck-hours");
   }
   if (a.embeddedAgent === "service" && !a.agentServiceUrl) codes.push("agent-service-url");
   if (

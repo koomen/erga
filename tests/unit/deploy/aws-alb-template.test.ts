@@ -29,7 +29,7 @@ import { changedVars, missing, nothingSeen, planText } from "../../../deploy/own
 import { agentsOf, callbackOf, ssoAnswers } from "../../../deploy/own/plan.ts";
 import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, HEALTH, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
 import { buildPagesFunction } from "../../../gate/build.ts";
-import { frontSessionHours } from "../../../server/identity/mode.ts";
+import { frontSession } from "../../../server/identity/mode.ts";
 
 const DOMAINS = { app: "erga.example.com", appZone: "Z1APP", pages: "example-pages.com", pagesZone: "Z2PAGES" };
 const ALB_OIDC = {
@@ -45,7 +45,7 @@ const albShape = (overrides: Partial<AwsShape> = {}): AwsShape => ({
   stack: "erga-example-com",
   egress: { kind: "nat-instance" },
   domains: DOMAINS,
-  edge: { kind: "alb", oidc: ALB_OIDC, signInDays: ALB_SIGN_IN_DAYS_MAX, pagesFunction: "function handler(){}" },
+  edge: { kind: "alb", oidc: ALB_OIDC, sessionHours: ALB_SIGN_IN_DAYS_MAX * 24, pagesFunction: "function handler(){}" },
   ...overrides,
 });
 
@@ -222,7 +222,7 @@ test("ALB template security invariants: every forward rule authenticates first, 
 test("ALB composes with PrivateLink, writes indented templates under 51.2 KB with real GatePages, and refuses invalid configs", async () => {
   const realPages = await buildPagesFunction({ shell: DOMAINS.app, https: true });
   const withPriv = albShape({
-    edge: { kind: "alb", oidc: ALB_OIDC, signInDays: 5, pagesFunction: realPages },
+    edge: { kind: "alb", oidc: ALB_OIDC, sessionHours: 5, pagesFunction: realPages },
     privateAgent: { host: "mcp.erga.example.com", zone: "Z1APP", principals: ["111122223333"] },
   });
   const dir = mkdtempSync(join(tmpdir(), "erga-alb-tmpl-"));
@@ -242,15 +242,21 @@ test("ALB composes with PrivateLink, writes indented templates under 51.2 KB wit
       ToPort: PRIVATE_AGENT_PORT,
       SourceSecurityGroupId: { Ref: "PrivateNlbFirewall" },
     });
-    expect(parsed.Resources.AlbRulePagesAuth.Properties.Actions[0].AuthenticateOidcConfig.SessionTimeout).toBe(5 * 86_400);
+    expect(parsed.Resources.AlbRulePagesAuth.Properties.Actions[0].AuthenticateOidcConfig.SessionTimeout).toBe(5 * 3600);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 
   expect(() => stackTemplate(albShape({ egress: { kind: "vpc", vpcId: "vpc-1", subnetId: "subnet-1" } }))).toThrow("two-zone");
-  expect(() =>
-    stackTemplate(albShape({ edge: { kind: "alb", oidc: ALB_OIDC, signInDays: 8, pagesFunction: "function handler(){}" } }))
-  ).toThrow("1 to 7");
+  // The session is whole hours, from one to the load balancer's most (a week), and the listener gets them in seconds.
+  const withHours = (sessionHours: number) =>
+    stackTemplate(albShape({ edge: { kind: "alb", oidc: ALB_OIDC, sessionHours, pagesFunction: "function handler(){}" } }));
+  for (const bad of [0, 169, 1.5, Number.NaN]) expect(() => withHours(bad)).toThrow("1 to 168");
+  for (const hours of [1, 5, 168]) {
+    const timeouts = [...JSON.stringify(withHours(hours)).matchAll(/"SessionTimeout":(\d+)/g)].map((m) => Number(m[1]));
+    expect(timeouts.length).toBeGreaterThan(0);
+    expect(new Set(timeouts)).toEqual(new Set([hours * 3600]));
+  }
 });
 
 test("CLI AWS SSO (ALB) validation, defaults, awsEntry/spec/deployer wiring, discovery, and Secrets Manager storage", async () => {
@@ -276,12 +282,18 @@ test("CLI AWS SSO (ALB) validation, defaults, awsEntry/spec/deployer wiring, dis
   expect(callbackOf("erga.example.com", true)).toBe("https://erga.example.com/oauth2/idpresponse");
   expect(planText(ok.answers, { ...nothingSeen, account: "123456789012" }).join("\n")).toContain("Application Load Balancer");
 
-  // Rejections: non-off agents, BYO-VPC, > 7 sign-in days.
+  // Rejections: non-off agents, BYO-VPC, a session longer than the load balancer's most.
   expect(missing({ ...ok.answers, agents: "bridge" }).join(" ")).toContain("--agents off");
   expect(missing({ ...ok.answers, agents: "oauth" }).join(" ")).toContain("--agents off");
   expect(missing({ ...ok.answers, egress: "vpc-123/subnet-456" }).join(" ")).toContain("two-zone");
-  expect(missing({ ...ok.answers, signInDays: "8" }).join(" ")).toContain("1 to 7");
-  expect(missing({ ...ok.answers, signInDays: "7" })).toEqual([]);
+  expect(missing({ ...ok.answers, recheckHours: "169" })).toEqual([
+    "--recheck-hours on AWS SSO is 1 to 168: the load balancer's session lasts no longer.",
+  ]);
+  for (const hours of ["1", "168"]) expect(missing({ ...ok.answers, recheckHours: hours, given: ["recheckHours"] })).toEqual([]);
+  expect(planText({ ...ok.answers, recheckHours: "5" }, { ...nothingSeen, account: "123456789012" }).join("\n")).toContain(
+    "the load balancer's session lasts 5 hours, and a sign-in is checked again then"
+  );
+  expect(planText(ok.answers, { ...nothingSeen, account: "123456789012" }).join("\n")).toContain("session lasts 168 hours");
 
   // awsEntry + ssoAnswers + signInOf + decodeSpec + deployerTemplate (unconditional D7 gateParam).
   const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga-alb/0123456789abcdef";
@@ -442,15 +454,18 @@ test("CLI AWS SSO (ALB) validation, defaults, awsEntry/spec/deployer wiring, dis
     throw new Error(`unexpected aws call: ${args.join(" ")}`);
   });
   try {
-    const built = await shapeOf({ ...ok.answers, region: "us-west-2" }, async () =>
+    const published = async () =>
       Response.json({
         issuer: "https://idp.example.com",
         authorization_endpoint: ALB_OIDC.authorize,
         token_endpoint: ALB_OIDC.token,
         userinfo_endpoint: ALB_OIDC.userinfo,
-      })
-    );
+      });
+    const built = await shapeOf({ ...ok.answers, region: "us-west-2" }, published);
     expect(built.edge.kind).toBe("alb");
+    // The stack's session is the run's hours (--recheck-hours), and the load balancer's most without them.
+    const five = await shapeOf({ ...ok.answers, region: "us-west-2", recheckHours: "5" }, published);
+    expect([built.edge, five.edge].map((e) => e.kind == "alb" && e.sessionHours)).toEqual([168, 5]);
     // Must NOT call ec2 describe-managed-prefix-lists for ALB.
     expect(awsCalls.some((c) => c[1] == "describe-managed-prefix-lists")).toBe(false);
 
@@ -677,7 +692,7 @@ test("each run of setup writes the load balancer's session, in hours, into the s
   // An entry from before the hours (its keys: signer, issuer, client, end), and setup's command as it was recorded:
   // the entry gets what a first deploy writes, and the server shows those hours, locked.
   const before = { ...made(run()), vars: { ...made(run()).vars, SSO: sign(base) } };
-  expect(frontSessionHours(made(run()).vars.SSO)).toBe(168);
+  expect(frontSession(made(run()).vars.SSO)?.hours).toBe(168);
   const synced = syncAwsEntry(before, run());
   expect(synced.changed).toEqual(["SSO"]);
   expect(synced.entry.vars.SSO).toBe(sign({ ...base, hours: 168 }));
@@ -686,12 +701,12 @@ test("each run of setup writes the load balancer's session, in hours, into the s
   // The same run again changes nothing: no deploy.
   expect(syncAwsEntry(synced.entry, run()).changed).toEqual([]);
 
-  // --sign-in-days gives the stack that session, and the entry the same, in hours; without it again, the most again.
-  const two = syncAwsEntry(synced.entry, run("--sign-in-days", "2"));
+  // --recheck-hours gives the stack that session, and the entry the same hours; without it again, the most again.
+  const two = syncAwsEntry(synced.entry, run("--recheck-hours", "5"));
   expect(two.changed).toEqual(["SSO"]);
-  expect(two.entry.vars.SSO).toBe(made(run("--sign-in-days", "2")).vars.SSO);
-  expect(frontSessionHours(two.entry.vars.SSO)).toBe(48);
-  expect(frontSessionHours(syncAwsEntry(two.entry, run()).entry.vars.SSO)).toBe(168);
+  expect(two.entry.vars.SSO).toBe(made(run("--recheck-hours", "5")).vars.SSO);
+  expect(frontSession(two.entry.vars.SSO)?.hours).toBe(5);
+  expect(frontSession(syncAwsEntry(two.entry, run()).entry.vars.SSO)?.hours).toBe(168);
 
   // An email claim that the entry has stays with a run that does not name it, and the keys keep a first deploy's order
   // (an entry that an older setup wrote has "hours" before "email").

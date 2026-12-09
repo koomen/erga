@@ -37,7 +37,7 @@ export interface AwsShape {
    */
   edge:
     | { kind: "cloudfront"; prefixList: string; pagesFunction: string }
-    | { kind: "alb"; oidc: AlbOidc; signInDays: number; pagesFunction: string };
+    | { kind: "alb"; oidc: AlbOidc; sessionHours: number; pagesFunction: string };
   /**
    * Optional private agent path (AWS PrivateLink): internal NLB with regional ACM cert, VPC Endpoint Service allowing
    * configured consumer AWS accounts, and EC2 private agent listener on PRIVATE_AGENT_PORT. With ALB SSO only.
@@ -291,7 +291,7 @@ export function stackTemplate(s: AwsShape): Json {
             appZone: s.domains.appZone,
             celldPort: CELLD_PORT,
             oidc: s.edge.oidc,
-            signInDays: s.edge.signInDays,
+            sessionHours: s.edge.sessionHours,
           },
           { domain: s.domains.pages, zone: s.domains.pagesZone, code: s.edge.pagesFunction },
           net

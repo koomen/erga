@@ -14,6 +14,7 @@ import { DEPLOYER_TAG, deployerName } from "../../../deploy/hosts/cloudflare/dep
 import { addressOf, entryFacts, liveOf, observe as observeFacts, signInOf } from "../../../deploy/own/facts.ts";
 import {
   type Answers,
+  albHours,
   callbackOf,
   defaultsOf,
   namesOf,
@@ -35,7 +36,7 @@ const ParseHistorySchema = Schema.Struct({
   valid: Schema.Boolean,
   branchCase: Schema.Literals(["main", "release/v1.0", "a..b", "../evil", ".hidden", "_under", "a".repeat(201), "a".repeat(200)]),
   keepCase: Schema.Literals(["Ada=Ada@Example.com", "bad=a=b@example.com", "-bad=a@example.com", "ada=not-an-email"]),
-  signInDays: Schema.Literals(["1", "30", "90", "91", "0", "-1", "abc"]),
+  recheckHours: Schema.Literals(["1", "24", "720", "721", "0", "-1", "abc"]),
   team: Schema.Literals(["Acme.cloudflareaccess.com", "my-team", "-bad", ""]),
   issuer: Schema.Literals(["https://idp.example.com/", "http://insecure.example.com", "https://idp.example.com/a/b"]),
   egress: Schema.Literals(["nat-instance", "nat-gateway", "vpc-0123abcd/subnet-4567ef01", "invalid"]),
@@ -50,7 +51,7 @@ type ParseHistory = typeof ParseHistorySchema.Type;
 type ParseModel = {
   branchValid: boolean;
   keepValid: boolean;
-  daysValid: boolean;
+  hoursValid: boolean;
   teamValid: boolean;
   issuerValid: boolean;
   egressValid: boolean;
@@ -77,7 +78,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           valid: false,
           branchCase: "../evil",
           keepCase: "Ada=Ada@Example.com",
-          signInDays: "90",
+          recheckHours: "720",
           team: "Acme.cloudflareaccess.com",
           issuer: "https://idp.example.com/",
           egress: "vpc-0123abcd/subnet-4567ef01",
@@ -95,7 +96,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           valid: true,
           branchCase: "a".repeat(201),
           keepCase: "bad=a=b@example.com",
-          signInDays: "91",
+          recheckHours: "721",
           team: "-bad",
           issuer: "http://insecure.example.com",
           egress: "invalid",
@@ -113,7 +114,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           valid: true,
           branchCase: "release/v1.0",
           keepCase: "Ada=Ada@Example.com",
-          signInDays: "30",
+          recheckHours: "24",
           team: "my-team",
           issuer: "https://idp.example.com/a/b",
           egress: "nat-gateway",
@@ -130,7 +131,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
   model: (h) => ({
     branchValid: h.branchCase === "main" || h.branchCase === "release/v1.0" || h.branchCase === "a".repeat(200),
     keepValid: h.keepCase === "Ada=Ada@Example.com",
-    daysValid: h.signInDays === "1" || h.signInDays === "30" || h.signInDays === "90",
+    hoursValid: h.recheckHours === "1" || h.recheckHours === "24" || h.recheckHours === "720",
     teamValid: h.team === "Acme.cloudflareaccess.com" || h.team === "my-team",
     issuerValid: h.issuer.startsWith("https://"),
     egressValid: h.egress !== "invalid",
@@ -239,7 +240,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
         );
 
         const k = parseKeep(h.keepCase);
-        const d = parseAnswer("signInDays", h.signInDays);
+        const d = parseAnswer("recheckHours", h.recheckHours);
         const t = parseAnswer("team", h.team);
         const iss = parseAnswer("issuer", h.issuer);
         const eg = parseAnswer("egress", h.egress);
@@ -249,7 +250,10 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           all17Ok,
           zoneLongest,
           keepAccepted: "value" in k,
-          daysAccepted: "value" in d,
+          hoursAccepted: "value" in d,
+          // The load balancer's session: the hours that the run names, else its longest (7 days).
+          albHoursOk:
+            albHours({ recheckHours: "" }) === 168 && (!("value" in d) || albHours({ recheckHours: d.value }) === Number(h.recheckHours)),
           teamAccepted: "value" in t,
           issuerAccepted: "value" in iss,
           issuerNoTrailingSlash: "value" in iss ? !iss.value.endsWith("/") : true,
@@ -297,7 +301,8 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
       !p.namesOk ||
       !p.entryOk ||
       p.keepAccepted !== expected.keepValid ||
-      p.daysAccepted !== expected.daysValid ||
+      p.hoursAccepted !== expected.hoursValid ||
+      !p.albHoursOk ||
       p.teamAccepted !== expected.teamValid ||
       p.issuerAccepted !== expected.issuerValid ||
       !p.issuerNoTrailingSlash ||

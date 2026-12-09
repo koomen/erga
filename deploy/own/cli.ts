@@ -37,11 +37,10 @@
 //                                          (default: post_logout_redirect_uri; e.g. logout_uri)
 //         --email-claim <claim>:<prefix>   on AWS SSO: signed claim and required prefix holding the email address
 //                                          when the issuer omits email / email_verified (e.g. preferred_username:corp|)
-//         --recheck-hours <hours>          with --team: how long Cloudflare Access's session lasts, from 1 to 720: the
-//                                          re-check of a sign-in there, which the server shows locked (default: the
-//                                          application's own, 24 for a new one). On AWS SSO, --sign-in-days
-//                                          is that session's length, from 1 to 7
-//         --sign-in-days <days>            on AWS SSO: how long an ALB sign-in lasts, from 1 to 7 (default: 7)
+//         --recheck-hours <hours>          how long the session of the front lasts: the re-check of a sign-in there,
+//                                          which the server shows locked. With --team: Cloudflare Access's, from 1 to
+//                                          720 (default: the application's own, 24 for a new one). On AWS SSO: the
+//                                          load balancer's, from 1 to 168 (default: 168, in each run)
 //       --agents off|bridge|oauth        external agents: off (blocked publicly; --private-mcp still works),
 //                                        bridge (local OAuth, hosted connectors off), or oauth (full MCP OAuth).
 //                                        Default: off on AWS SSO, oauth elsewhere.

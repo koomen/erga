@@ -16,7 +16,6 @@ import { type DeployOptions, deployInstance } from "../../cli/deploy";
 import type { Fetch } from "../../deployer/http";
 import type { Seen } from "../../own/flow";
 import {
-  ALB_SIGN_IN_DAYS_MAX,
   albHours,
   type Answers,
   emailClaimOf,
@@ -133,7 +132,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
           clientId: a.client,
           secretId: albIdpSecretName(stack),
         },
-        signInDays: Number(a.signInDays) || ALB_SIGN_IN_DAYS_MAX,
+        sessionHours: albHours(a),
         pagesFunction: await buildPagesFunction({ shell: domains.app, https: true }),
       },
       ...(privateAgent ? { privateAgent } : {}),
@@ -445,7 +444,7 @@ export function syncAwsEntry(
       else if (!vars.SSO) changed.push("SSO");
       if (!a.given.includes("agents") && !vars.EXTERNAL_AGENTS) setVar("EXTERNAL_AGENTS", "off");
     } else {
-      // The session's hours on every run: this run gave the stack the same days (plan.ts, albHours). Keys as ssoSetting orders them.
+      // The session's hours on every run: this run gave the stack the same hours (plan.ts, albHours). Keys as ssoSetting orders them.
       const { email: had, hours: _, ...rest } = prev.alb;
       const email = (a.given.includes("emailClaim") && emailClaimOf(a)) || had;
       setVar("SSO", JSON.stringify({ alb: { ...rest, ...(email ? { email } : {}), hours: albHours(a) } }));

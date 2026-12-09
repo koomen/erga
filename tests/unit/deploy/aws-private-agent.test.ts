@@ -36,7 +36,7 @@ const gated: AwsShape = {
   stack: "erga-example-com",
   egress: { kind: "nat-instance" },
   domains,
-  edge: { kind: "alb", oidc, signInDays: 7, pagesFunction: "P()" },
+  edge: { kind: "alb", oidc, sessionHours: 168, pagesFunction: "P()" },
 };
 const viaGate = {
   ...noAnswers("erga.example.com"),

@@ -59,7 +59,7 @@ const FlowScenarioSchema = Schema.Struct({
   aud: Schema.Literals(["", "a".repeat(64)]),
   issuer: Schema.Literals(["", "https://idp.example.com"]),
   client: Schema.Literals(["", "client-1"]),
-  signInDays: Schema.Literals(["", "7", "14"]),
+  recheckHours: Schema.Literals(["", "168", "336"]),
   agents: Schema.Literals(["", "off", "oauth"]),
   pages: Schema.Literals(["", "shared", "pages.example.com", "example-pages.com", "example.com"]),
   deploys: Schema.Literals(["", "cloud", "local"]),
@@ -82,7 +82,7 @@ const FlowScenarioSchema = Schema.Struct({
   oidcState: Schema.Literals(["null", "ok", "err"]),
   liveState: Schema.Literals(["null", "unhealthy", "ok", "behind-pages", "behind-sso"]),
   admin: Schema.Boolean,
-  entrySso: Schema.Literals(["none", "access-empty-aud", "access-same", "access-other-team", "oidc-same"]),
+  entrySso: Schema.Literals(["none", "access-empty-aud", "access-same", "access-hours", "access-other-team", "oidc-same"]),
   entryPages: Schema.NullOr(Schema.Literals(["shared", "example-pages.com"])),
   entryAccount: Schema.Literals(["", "acc1", "acc2"]),
   accessAud: Schema.NullOr(Schema.Literals(["b".repeat(64)])),
@@ -121,7 +121,7 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
     aud: sc.signIn === "sso" && useAccess ? sc.aud : "",
     issuer: sc.signIn === "sso" && useOidc ? sc.issuer : "",
     client: sc.signIn === "sso" && useOidc ? sc.client : "",
-    signInDays: sc.signInDays,
+    recheckHours: sc.recheckHours,
     agents: sc.agents,
     pages: sc.pages,
     deploys: sc.deploys,
@@ -138,16 +138,18 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
         ? JSON.stringify({ access: { team: "acme" } })
         : sc.entrySso === "access-same"
           ? JSON.stringify({ access: { team: "acme", aud: "a".repeat(64) } })
-          : sc.entrySso === "access-other-team"
-            ? JSON.stringify({ access: { team: "other", aud: "c".repeat(64) } })
-            : JSON.stringify({
-                oidc: {
-                  issuer: "https://idp.example.com",
-                  authorize: "https://idp.example.com/auth",
-                  token: "https://idp.example.com/tok",
-                  client: "client-1",
-                },
-              });
+          : sc.entrySso === "access-hours"
+            ? JSON.stringify({ access: { team: "acme", aud: "a".repeat(64), hours: 8 } })
+            : sc.entrySso === "access-other-team"
+              ? JSON.stringify({ access: { team: "other", aud: "c".repeat(64) } })
+              : JSON.stringify({
+                  oidc: {
+                    issuer: "https://idp.example.com",
+                    authorize: "https://idp.example.com/auth",
+                    token: "https://idp.example.com/tok",
+                    client: "client-1",
+                  },
+                });
 
   const choices =
     sc.choicesCount === 0
@@ -234,8 +236,8 @@ function classifyMissingLines(lines: readonly string[]): string[] {
     if (l.startsWith("For Cloudflare Access:")) return "access-steps";
     if (l.startsWith("--issuer <URL>:")) return "issuer";
     if (l.startsWith("--client <ID>:")) return "client";
-    if (l.startsWith("--sign-in-days on AWS SSO is 1 to ")) return "alb-sign-in-days";
-    if (l.startsWith("--sign-in-days")) return "sign-in-days";
+    if (l.startsWith("--recheck-hours on AWS SSO is 1 to ")) return "alb-recheck-hours";
+    if (l.startsWith("--recheck-hours")) return "recheck-hours";
     if (l.startsWith("--logout-param")) return "logout-param-access";
     if (l.startsWith("AWS SSO supports --agents off only")) return "alb-agents";
     if (l.startsWith("AWS SSO uses Erga's own two-zone network")) return "alb-egress";
@@ -309,6 +311,7 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
     finalState,
     finalAccount: cur.account,
     finalAud: cur.aud,
+    finalRecheckHours: cur.recheckHours,
     finalPages: cur.pages,
     missCodes,
     change,
@@ -380,7 +383,7 @@ const BASE_SC: FlowScenario = {
   aud: "",
   issuer: "",
   client: "",
-  signInDays: "",
+  recheckHours: "",
   agents: "",
   pages: "example-pages.com",
   deploys: "local",
@@ -545,6 +548,12 @@ defineOracle<FlowScenario, FlowScenario>({
         },
       },
       {
+        // The hours of Access's session that setup wrote stay, in a run that names no sign-in: its setting is the same.
+        name: "admin-instance-keeps-its-access-hours",
+        enters: ["state:keep"],
+        history: { ...BASE_SC, admin: true, entrySso: "access-hours", entryPages: "example-pages.com", pages: "example-pages.com" },
+      },
+      {
         name: "admin-cannot-switch-sso-team",
         enters: ["state:stop"],
         history: {
@@ -587,7 +596,7 @@ defineOracle<FlowScenario, FlowScenario>({
       {
         name: "stop-when-taken-and-aws-multi-profile",
         enters: ["state:stop"],
-        history: { ...BASE_SC, where: "aws", profile: "", choicesCount: 2, signInDays: "14", keepAda: true, auto: "commits" },
+        history: { ...BASE_SC, where: "aws", profile: "", choicesCount: 2, recheckHours: "336", keepAda: true, auto: "commits" },
       },
       {
         name: "autofill-accessAud-and-single-account",
@@ -632,7 +641,7 @@ defineOracle<FlowScenario, FlowScenario>({
           aud: "",
           issuer: "https://idp.example.com",
           client: "",
-          signInDays: "14",
+          recheckHours: "336",
           pages: "pages.example.com",
           deploys: "cloud",
           auto: "commits",

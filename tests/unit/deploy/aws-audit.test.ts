@@ -29,7 +29,7 @@ test("writeAuditBundle writes verbatim GatePages.js and private nginx conf, remo
       stack: "erga-test",
       egress: { kind: "nat-instance" },
       domains,
-      edge: { kind: "alb", oidc, signInDays: 7, pagesFunction },
+      edge: { kind: "alb", oidc, sessionHours: 168, pagesFunction },
       privateAgent: { host: "mcp.erga.example.com", zone: "Z1", principals: ["111122223333"] },
     };
     const mPriv = writeAuditBundle(dir, albPrivShape, "us-west-2");

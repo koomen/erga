@@ -23,6 +23,7 @@ import { type Alb, ALB_SIGN_IN_DAYS_MAX, parseAlbSetting } from "../../gate/alb.
 import type { AgentMode } from "../../gate/core.ts";
 import { oidcOf, type Sso, ssoOf } from "../../gate/sso.ts";
 import { OIDC, SSO } from "../../shared/sign-in.ts";
+import type { Front } from "../directory/index.ts";
 import { type AppValues, type Provider, PROVIDERS } from "./providers.ts";
 
 /** The OAuth mode's values from the deploy: each provider's app, and a stand-in's origin for it (the tests'; null: its own). */
@@ -103,21 +104,23 @@ export const isAlbMode = (signIn: SignIn | null | undefined): boolean => signIn?
 export const ACCESS_SESSION_HOURS = 24;
 
 /**
- * Where a front's own session is the re-check of a sign-in (Cloudflare Access, the load balancer), its hours: the
- * admins' setting sign_in_recheck_hours is locked to them, and Erga refuses nobody for the age of a check
- * (server/directory/recheck.ts). Setup writes them in SSO ("hours": deploy/own/plan.ts, ssoSetting); a setting from
- * before has what setup made then (a day at Access, the load balancer's most). Null: the sign-in is Erga's own.
+ * Where a front's own session is the re-check of a sign-in (Cloudflare Access, the load balancer): the front, and its
+ * session's hours. The admins' setting sign_in_recheck_hours is locked to them, and Erga sends nobody's page by the
+ * provider again (server/directory/recheck.ts). Setup writes the hours in SSO ("hours": deploy/own/plan.ts,
+ * ssoSetting); a setting from before has what setup made then (a day at Access, the load balancer's most). Null: the
+ * sign-in is Erga's own.
  */
-export function frontSessionHours(sso: string): number | null {
+export function frontSession(sso: string): { front: Front; hours: number } | null {
   let o: { access?: { hours?: unknown }; alb?: { hours?: unknown } } | null = null;
   try {
     o = JSON.parse(sso.trim() || "null");
   } catch {}
-  const front = o?.access ?? o?.alb;
-  if (!front || typeof front != "object") return null;
-  const { hours } = front;
-  if (typeof hours == "number" && Number.isInteger(hours) && hours > 0) return hours;
-  return o?.access ? ACCESS_SESSION_HOURS : ALB_SIGN_IN_DAYS_MAX * 24;
+  const of = o?.access ?? o?.alb;
+  if (!of || typeof of != "object") return null;
+  const front = o?.access ? "access" : "alb";
+  const { hours } = of;
+  if (typeof hours == "number" && Number.isInteger(hours) && hours > 0) return { front, hours };
+  return { front, hours: o?.access ? ACCESS_SESSION_HOURS : ALB_SIGN_IN_DAYS_MAX * 24 };
 }
 
 /** Whether a sign-in mode allows the AWS PrivateLink agent listener (only AWS ALB SSO). */

@@ -162,10 +162,10 @@ async function person(platform: Platform, request: Request, who: Extract<Proven,
     ended.add(request);
     return null;
   }
-  // This sign-in is their last check with a provider, when the gate made it by itself: their agents' tokens and open
-  // connections count by it (directory/recheck.ts).
+  // This sign-in is their last check with a provider, when the gate made it by itself, or Cloudflare Access did: their
+  // agents' tokens and open connections count by it (directory/recheck.ts).
   if (!ofDev(platform, who))
-    await platform.directory.recheck.passed(providerFor(platform, who), who.sub, who.i, account.checked).catch(() => {});
+    await platform.directory.recheck.passed(providerFor(platform, who), who.sub, who, account.checked, account.recheck).catch(() => {});
   const as = dev ? url.searchParams.get("user")?.trim().slice(0, 40) : null;
   return {
     login: user.login,
@@ -196,8 +196,12 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
   if (agentModeOf(platform) == "off" && !onPrivate) return null;
   const users = platform.directory.users;
   if (who.p == "access" && who.c) {
-    const login = (await accountOf(platform, who, url))?.login ?? null;
+    const account = await accountOf(platform, who, url);
+    const login = account?.login ?? null;
     if (!login || !(await users.allowed(login))) return null;
+    // Access asks nobody again for an agent: it works only while its person's own session at Access, as Erga last saw
+    // it, lasts (directory/recheck.ts). It works again by itself after the person's next page here.
+    if (!platform.directory.recheck.counts(account!.checked, account!.recheck)) return null;
     const grant = await platform.grants
       .forAccessClient({ p: who.p, sub: who.sub, c: who.c }, login, accessAgentLabel(request, who.c))
       .catch(() => null);

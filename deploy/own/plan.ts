@@ -7,7 +7,7 @@
 import { type CloudflareEntry, DEFAULT_BRANCH, DEFAULT_REPO, repoName } from "../cli/config";
 import { type Target, targetFacts } from "../hosts/cloudflare/pipeline";
 import { ALB_EMAIL_CLAIM, ALB_EMAIL_PREFIX, ALB_SIGN_IN_DAYS_MAX, type AlbEmailClaim } from "../../gate/alb.ts";
-import { type AgentMode, CALLBACK, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
+import { type AgentMode, CALLBACK } from "../../gate/core.ts";
 import { LOGOUT_PARAM } from "../../gate/sso.ts";
 import {
   AGENT_SERVICE_KINDS,
@@ -55,12 +55,11 @@ export interface Answers {
   /** --email-claim <claim>:<prefix> (AWS SSO): signed claim and required prefix holding the email address. */
   emailClaim: string;
   /**
-   * --recheck-hours <hours> (with Cloudflare Access): how long Access's session for the application lasts, which is
-   * the re-check of a sign-in there ("": the application's own, a day for a new one). The server shows it, locked.
+   * --recheck-hours <hours> (where a front holds the session): how long the front's session lasts, which is the
+   * re-check of a sign-in there. The server shows it, locked. With Cloudflare Access, the application's session (1 to
+   * 720; "": the application's own, a day for a new one). On AWS SSO, the load balancer's (1 to 168; "": 168, each run).
    */
   recheckHours: string;
-  /** sso on AWS: how many days a sign-in at ALB lasts (1..7; "": 7). Elsewhere, an admin sets it on /admin/settings. */
-  signInDays: string;
   /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default for the cloud/sign-in). */
   agents: AgentMode | "";
   /** --oauth-redirect <uri> (repeatable): extra allowed OAuth redirect URIs for external agent services. */
@@ -132,7 +131,6 @@ export const noAnswers = (host: string): Answers => ({
   logoutParam: "",
   emailClaim: "",
   recheckHours: "",
-  signInDays: "",
   agents: "",
   oauthRedirects: [],
   trustedRedirects: [],
@@ -239,12 +237,6 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
         /^[1-9]\d{0,2}$/.test(v) && Number(v) <= ACCESS_SESSION_HOURS_MAX,
         v,
         `"${v}" isn't a whole number of hours from 1 to ${ACCESS_SESSION_HOURS_MAX}.`
-      );
-    case "signInDays":
-      return is(
-        /^[1-9]\d?$/.test(v) && Number(v) <= SIGN_IN_DAYS_MAX,
-        v,
-        `"${v}" isn't a whole number of days from 1 to ${SIGN_IN_DAYS_MAX}.`
       );
     case "agents":
       return is(low == "off" || low == "bridge" || low == "oauth", low, "agents is off, bridge, or oauth.");
@@ -425,12 +417,15 @@ export function emailClaimOf(a: Pick<Answers, "emailClaim">): AlbEmailClaim | nu
   return ALB_EMAIL_CLAIM.test(claim) && ALB_EMAIL_PREFIX.test(prefix) ? { claim, prefix } : null;
 }
 
+/** The load balancer's longest session, in hours (AWS's `SessionTimeout` takes no more). */
+export const ALB_SESSION_HOURS_MAX = ALB_SIGN_IN_DAYS_MAX * 24;
+
 /**
- * The load balancer's session, in hours: the re-check of a sign-in there. Each run of setup gives the stack the same
- * days (deploy/hosts/aws/setup.ts) and writes these hours into SSO, of a new entry and of one that exists
- * (syncAwsEntry). The server shows them, locked (server/identity/mode.ts, frontSessionHours).
+ * The load balancer's session, in hours (--recheck-hours; its longest without): the re-check of a sign-in there. Each
+ * run of setup gives the stack the same hours (deploy/hosts/aws/setup.ts) and writes them into SSO, of a new entry and
+ * of one that exists (syncAwsEntry). The server shows them, locked (server/identity/mode.ts, frontSession).
  */
-export const albHours = (a: Pick<Answers, "signInDays">): number => (Number(a.signInDays) || ALB_SIGN_IN_DAYS_MAX) * 24;
+export const albHours = (a: Pick<Answers, "recheckHours">): number => Number(a.recheckHours) || ALB_SESSION_HOURS_MAX;
 
 /**
  * Single sign-on setting for Erga (`SSO`, gate/sso.ts): used on Cloudflare and on AWS SSO (ALB, once the stack
@@ -559,8 +554,6 @@ export function namesOf(
 export const stackOf = (a: Answers) => a.stack || namesOf(a.host).worker;
 
 export const callbackOf = (host: string, alb = false) => `https://${host}${alb ? "/oauth2/idpresponse" : CALLBACK}`;
-
-export { ALB_SIGN_IN_DAYS_MAX };
 
 /**
  * The entry of `.erga/config.json` for a new instance on Cloudflare, from the answers alone: its names, its plain

@@ -19,5 +19,6 @@ export * from "./identities.ts";
 export * from "./lists.ts";
 export * from "./requests.ts";
 export * from "./people.ts";
+export type { Front } from "./recheck.ts";
 export * from "./settings.ts";
 export * from "./users.ts";

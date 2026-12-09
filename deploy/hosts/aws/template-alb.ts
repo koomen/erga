@@ -59,7 +59,8 @@ export interface AlbSpec {
   appZone: string;
   celldPort: number;
   oidc: AlbOidc;
-  signInDays: number;
+  /** The session's length, in hours (--recheck-hours): a person signs in again at its end. */
+  sessionHours: number;
 }
 
 /** Network seam for the ALB: VPC ID and at least two public subnets across two availability zones. */
@@ -121,12 +122,13 @@ export function albSecondSubnet(stack: string): { resources: Json; subnet: unkno
 
 export function albFrontResources(spec: AlbSpec, net: AlbNetwork): { ingress: Json; resources: Json; outputs: Json } {
   if (net.publicSubnets.length < 2) throw new Error("AWS ALB requires at least 2 public subnets across 2 availability zones.");
-  if (!Number.isInteger(spec.signInDays) || spec.signInDays < 1 || spec.signInDays > ALB_SIGN_IN_DAYS_MAX)
-    throw new Error(`ALB --sign-in-days must be an integer from 1 to ${ALB_SIGN_IN_DAYS_MAX} (got ${spec.signInDays}).`);
+  const most = ALB_SIGN_IN_DAYS_MAX * 24;
+  if (!Number.isInteger(spec.sessionHours) || spec.sessionHours < 1 || spec.sessionHours > most)
+    throw new Error(`ALB --recheck-hours must be an integer from 1 to ${most} (got ${spec.sessionHours}).`);
   if (SIGNED_OUT_HTML.length > ALB_FIXED_BODY_MAX)
     throw new Error(`SIGNED_OUT_HTML (${SIGNED_OUT_HTML.length} chars) exceeds ALB fixed-response limit (${ALB_FIXED_BODY_MAX}).`);
 
-  const sessionSeconds = spec.signInDays * 86_400;
+  const sessionSeconds = spec.sessionHours * 3600;
   const deny = authenticatedForward(spec.oidc, sessionSeconds, "deny");
   const auth = authenticatedForward(spec.oidc, sessionSeconds, "authenticate");
 

@@ -442,7 +442,7 @@ test("AWS: the profile, the region from it, the stack as the plan, and the organ
     why: "Several AWS profiles: default, work. Add --profile with one of them.",
   });
   expect(planText(r.answers, seen(AWS2))).toContain(
-    "• your organization's sign-in, at AWS ALB in front of Erga (you type its client secret on a page that opens; a sign-in lasts 7 days). When the server runs, its setup page opens in your browser: you sign in with your organization's sign-in, and you become the admin"
+    "• your organization's sign-in, at AWS ALB in front of Erga (you type its client secret on a page that opens; the load balancer's session lasts 168 hours, and a sign-in is checked again then). When the server runs, its setup page opens in your browser: you sign in with your organization's sign-in, and you become the admin"
   );
   // --email-claim is for AWS SSO (--host aws --sign-in sso) only.
   expect(options("--email-claim", "preferred_username:corp|").answers.emailClaim).toBe("preferred_username:corp|");
@@ -452,24 +452,17 @@ test("AWS: the profile, the region from it, the stack as the plan, and the organ
       options("--host", "aws", "--email-claim", "preferred_username:corp|", "--pages", "example-pages.com", "--deploys", "local").answers
     )
   ).toEqual(["--email-claim is only for --sign-in sso on AWS (--host aws --sign-in sso): leave it out."]);
-  // How long a sign-in lasts: 1 to 7 days on AWS SSO (ALB limit); parseAnswer checks 1 to 90.
-  expect(options("--sign-in-days", "5").answers.signInDays).toBe("5");
-  for (const bad of ["0", "91", "1.5", "week"])
-    expect(options("--sign-in-days", bad).problems).toEqual([`--sign-in-days: "${bad}" isn't a whole number of days from 1 to 90.`]);
-  expect(planText({ ...r.answers, signInDays: "5" }, seen(AWS2)).join("\n")).toContain("; a sign-in lasts 5 days");
+  // How long the load balancer's session lasts, which is the re-check of a sign-in there: --recheck-hours, in hours.
+  expect(options("--recheck-hours", "5").answers.recheckHours).toBe("5");
+  for (const bad of ["0", "721", "1.5", "week"])
+    expect(options("--recheck-hours", bad).problems).toEqual([`--recheck-hours: "${bad}" isn't a whole number of hours from 1 to 720.`]);
+  expect(planText({ ...r.answers, recheckHours: "5" }, seen(AWS2)).join("\n")).toContain("; the load balancer's session lasts 5 hours");
+  // Not where the sign-in is Erga's own: an open server on AWS says so.
   expect(
-    missing({
-      ...sso,
-      where: "cloudflare",
-      issuer: "",
-      client: "",
-      team: "acme",
-      aud: "f".repeat(64),
-      pages: "example-pages.com",
-      signInDays: "7",
-      deploys: "local",
-    })
-  ).toEqual(["--sign-in-days is only for --sign-in sso on AWS: leave it out. An admin sets it on the server's Settings page."]);
+    missing({ ...sso, signIn: "", issuer: "", client: "", given: [], pages: "example-pages.com", recheckHours: "5", deploys: "local" })
+  ).toEqual([
+    "--recheck-hours is only where a front holds the session (Cloudflare Access: --sign-in sso --team; AWS SSO): leave it out. Elsewhere an admin sets the re-check on the server's Sign-in page.",
+  ]);
   // The client's secret is the page's alone: the app step.
   expect(run(r.answers, AWS2).state).toEqual({ at: "app", kind: "oidc" });
   expect(planText(r.answers, seen(AWS2))).toContain("• the documents' pages on example-pages.com");
@@ -566,7 +559,7 @@ test("--remote: the user's steps need their terminal; an agent's shell, with non
   expect(run(a, { ...AWS, ...LIVE, app: true, terminal: true }).state).toEqual({ at: "page" });
   expect(run({ ...a, remote: false }, AWS).state).toEqual({ at: "app", kind: "oidc" });
   expect(planText(a, seen(AWS))).toContain(
-    "• your organization's sign-in, at AWS ALB in front of Erga (you type its client secret in your terminal; a sign-in lasts 7 days). When the server runs, its setup page opens from a link on your terminal: you sign in with your organization's sign-in, and you become the admin"
+    "• your organization's sign-in, at AWS ALB in front of Erga (you type its client secret in your terminal; the load balancer's session lasts 168 hours, and a sign-in is checked again then). When the server runs, its setup page opens from a link on your terminal: you sign in with your organization's sign-in, and you become the admin"
   );
   // The terminal is /dev/tty, the user's own: never stdin, stdout or stderr. None (an agent's shell): null.
   const asked: string[] = [];

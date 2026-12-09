@@ -1,6 +1,6 @@
 // Oracles for deploy/hosts/aws/template-alb.ts, template-private.ts, and template-pages.ts:
 //   1. `deploy.aws.template-alb`: differential real-vs-toy law for albIdpSecretName, albSecondSubnet,
-//      albFrontResources, and albEdge — verifying subnet/signInDays bounds, zero unauthenticated forwards,
+//      albFrontResources, and albEdge — verifying subnet/sessionHours bounds, zero unauthenticated forwards,
 //      Secrets Manager dynamic reference, ALB 5-value/5-wildcard rule quotas, TLS/HSTS/redirect & Route 53 alias.
 //   2. `deploy.aws.template-private`: differential real-vs-toy law for PRIVATE_AGENT_PORT and privateAgentResources —
 //      verifying PrivateAgentKey, empty NLB SG ingress, preserve_client_ip=false trap, AcceptanceRequired=true,
@@ -38,7 +38,7 @@ const sub = (s: string) => ({ "Fn::Sub": s });
 const AlbHistorySchema = Schema.Struct({
   stack: Schema.Literals(["erga-app", "erga-verify-5"]),
   subnets: Schema.Literals([0, 1, 2, 3]),
-  signInDays: Schema.Literals([-1, 0, 1, 3, 7, 8, 1.5]),
+  sessionHours: Schema.Literals([-1, 0, 1, 5, 24, 168, 169, 1.5]),
   celldPort: Schema.Literals([8080, 9000]),
 });
 type AlbHistory = typeof AlbHistorySchema.Type;
@@ -125,7 +125,7 @@ function makeAlbInputs(h: AlbHistory): { spec: AlbSpec; net: AlbNetwork; pages: 
       clientId: "cid-1",
       secretId: `erga-gate/${h.stack}/idp-secret`,
     },
-    signInDays: h.signInDays,
+    sessionHours: h.sessionHours,
   };
   const publicSubnets = Array.from({ length: h.subnets }, (_, i) => `subnet-${i + 1}`);
   return {
@@ -174,10 +174,10 @@ function specAlbEdge(h: AlbHistory): AlbTrace {
   };
   const base = { constants: [1024, 5] as const, secretName: `erga-gate/${spec.stack}/idp-secret`, secondSubnet };
   if (h.subnets < 2) return { ...base, valid: false, errorKind: "subnets", edge: null, securityInvariants: null };
-  if (!Number.isInteger(h.signInDays) || h.signInDays < 1 || h.signInDays > ALB_SIGN_IN_DAYS_MAX)
-    return { ...base, valid: false, errorKind: "days", edge: null, securityInvariants: null };
+  if (!Number.isInteger(h.sessionHours) || h.sessionHours < 1 || h.sessionHours > ALB_SIGN_IN_DAYS_MAX * 24)
+    return { ...base, valid: false, errorKind: "hours", edge: null, securityInvariants: null };
 
-  const sessionSeconds = spec.signInDays * 86_400;
+  const sessionSeconds = spec.sessionHours * 3600;
   const authFwd = (onUnauthenticated: "deny" | "authenticate") => [
     {
       Type: "authenticate-oidc",
@@ -400,7 +400,7 @@ function runRealAlb(h: AlbHistory): AlbTrace {
     return { ...base, valid: true, errorKind: null, edge, securityInvariants: { zeroUnauthForwards, withinRuleQuotas } };
   } catch (e) {
     const msg = (e as Error).message;
-    const errorKind = msg.includes("subnets") ? "subnets" : msg.includes("sign-in-days") ? "days" : "other";
+    const errorKind = msg.includes("subnets") ? "subnets" : msg.includes("--recheck-hours") ? "hours" : "other";
     return { ...base, valid: false, errorKind, edge: null, securityInvariants: null };
   }
 }
@@ -411,7 +411,7 @@ defineOracle<AlbHistory, AlbHistory, AlbTrace>({
   law: {
     id: "deploy.aws.template-alb.law",
     statement:
-      "albFrontResources/albEdge enforce >=2 public subnets and integer signInDays in [1, ALB_SIGN_IN_DAYS_MAX], place OIDC client secrets under erga-gate/<stack>/idp-secret via Secrets Manager dynamic references, emit zero unauthenticated forwarding rules while staying within ALB's 5-value/5-wildcard rule quotas, and compose with origin-less pagesEdgeResources.",
+      "albFrontResources/albEdge enforce >=2 public subnets and integer sessionHours in [1, ALB_SIGN_IN_DAYS_MAX * 24], place OIDC client secrets under erga-gate/<stack>/idp-secret via Secrets Manager dynamic references, emit zero unauthenticated forwarding rules while staying within ALB's 5-value/5-wildcard rule quotas, and compose with origin-less pagesEdgeResources.",
     authority: "deploy/hosts/aws/template-alb.ts",
   },
   arbitrary: Arbitrary.schema(AlbHistorySchema),
@@ -420,12 +420,12 @@ defineOracle<AlbHistory, AlbHistory, AlbTrace>({
     runs: 25,
     random: true,
     fixed: [
-      { name: "valid-1-day-2-subnets", history: { stack: "erga-app", subnets: 2, signInDays: 1, celldPort: 8080 } },
-      { name: "valid-7-days-3-subnets", history: { stack: "erga-verify-5", subnets: 3, signInDays: 7, celldPort: 9000 } },
-      { name: "refuse-1-subnet", history: { stack: "erga-app", subnets: 1, signInDays: 1, celldPort: 8080 } },
-      { name: "refuse-0-days", history: { stack: "erga-app", subnets: 2, signInDays: 0, celldPort: 8080 } },
-      { name: "refuse-8-days", history: { stack: "erga-app", subnets: 2, signInDays: 8, celldPort: 8080 } },
-      { name: "refuse-fractional-days", history: { stack: "erga-app", subnets: 2, signInDays: 1.5, celldPort: 8080 } },
+      { name: "valid-1-hour-2-subnets", history: { stack: "erga-app", subnets: 2, sessionHours: 1, celldPort: 8080 } },
+      { name: "valid-168-hours-3-subnets", history: { stack: "erga-verify-5", subnets: 3, sessionHours: 168, celldPort: 9000 } },
+      { name: "refuse-1-subnet", history: { stack: "erga-app", subnets: 1, sessionHours: 1, celldPort: 8080 } },
+      { name: "refuse-0-hours", history: { stack: "erga-app", subnets: 2, sessionHours: 0, celldPort: 8080 } },
+      { name: "refuse-169-hours", history: { stack: "erga-app", subnets: 2, sessionHours: 169, celldPort: 8080 } },
+      { name: "refuse-fractional-hours", history: { stack: "erga-app", subnets: 2, sessionHours: 1.5, celldPort: 8080 } },
     ],
   },
   model: specAlbEdge,
@@ -444,7 +444,7 @@ defineOracle<AlbHistory, AlbHistory, AlbTrace>({
       name: "catches-unauthenticated-forward-rule",
       law: "deploy.aws.template-alb.law",
       difference: /diverged/,
-      history: "valid-1-day-2-subnets",
+      history: "valid-1-hour-2-subnets",
       corrupt: (t) =>
         t.map((o) =>
           o.checkpoint == "out"
@@ -456,7 +456,7 @@ defineOracle<AlbHistory, AlbHistory, AlbTrace>({
       name: "catches-alb-rule-over-5-value-quota",
       law: "deploy.aws.template-alb.law",
       difference: /diverged/,
-      history: "valid-1-day-2-subnets",
+      history: "valid-1-hour-2-subnets",
       corrupt: (t) =>
         t.map((o) =>
           o.checkpoint == "out"

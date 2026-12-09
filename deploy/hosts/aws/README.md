@@ -74,8 +74,8 @@ yes. Then the build writes the templates again, makes AWS's change sets, shows t
     private-agent nginx config against the bundle.
   - The OIDC client secret is never in a file: the user enters it in setup, which stores it in AWS Secrets Manager in
     the stack's region (`erga/<stack>/oidc-client-secret`) for ALB's `authenticate-oidc` listener rules. Erga never holds it.
-  - A sign-in lasts up to 7 days (`--sign-in-days <1 to 7>`, AWS ALB's `SessionTimeout` limit), and `SSO` records those
-    hours so Erga locks `sign_in_recheck_hours` to the load balancer's session.
+  - A sign-in lasts up to 168 hours (`--recheck-hours <1 to 168>`, AWS ALB's `SessionTimeout` limit), and `SSO` records
+    those hours so Erga locks `sign_in_recheck_hours` to the load balancer's session.
   - The setup reads the sign-in's endpoints from its issuer. The first admin is the user who finishes the server's
     setup page, which setup opens with a one-time link (`server/identity/setup.ts`). Everybody who passes the sign-in
     may make an account.

@@ -49,10 +49,11 @@ import { ACCESS_OPEN, allowedRedirect } from "../../gate/core.ts";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AutoMode } from "../deployer/tags";
 import {
-  ALB_SIGN_IN_DAYS_MAX,
+  ALB_SESSION_HOURS_MAX,
   ANSWER_VARS,
   type Answers,
   agentsOf,
+  albHours,
   defaultsOf,
   emailClaimOf,
   type Endpoints,
@@ -225,7 +226,6 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   logoutParam: "--logout-param",
   emailClaim: "--email-claim",
   recheckHours: "--recheck-hours",
-  signInDays: "--sign-in-days",
   agents: "--agents",
   embeddedAgent: "--embedded-agent",
   agentServiceKind: "--agent-service-kind",
@@ -264,8 +264,6 @@ export function missing(a: Answers): string[] {
   if (sso(a) && !aws && !issuer && !a.team) need.push(`For Cloudflare Access: ${accessSteps(a.host)}`);
   if (issuer && !access && !a.issuer) need.push("--issuer <URL>: the issuer URL of the organization's sign-in (OpenID Connect).");
   if (issuer && !access && !a.client) need.push("--client <ID>: Erga's client ID at the organization's sign-in.");
-  if (a.signInDays && !(sso(a) && aws))
-    need.push("--sign-in-days is only for --sign-in sso on AWS: leave it out. An admin sets it on the server's Settings page.");
   if (a.privateMcp && !(sso(a) && aws)) need.push("--private-mcp is only for --sign-in sso on AWS: leave it out.");
   if (a.privatePrincipals.length && !a.privateMcp) need.push("--private-principal goes with --private-mcp only: leave it out.");
   for (const uri of a.trustedRedirects) {
@@ -287,16 +285,16 @@ export function missing(a: Answers): string[] {
     need.push("--logout-param goes with an OIDC issuer (--issuer, --client), not Cloudflare Access: leave it out.");
   if ((a.emailClaim || given("emailClaim")) && !isAlb(a))
     need.push("--email-claim is only for --sign-in sso on AWS (--host aws --sign-in sso): leave it out.");
-  if ((a.recheckHours || given("recheckHours")) && !viaAccess(a))
+  if (a.recheckHours && !viaAccess(a) && !isAlb(a))
     need.push(
-      "--recheck-hours is only for Cloudflare Access (--sign-in sso --team): leave it out. On AWS SSO, --sign-in-days sets the session; elsewhere an admin sets the re-check on the server's Sign-in page."
+      "--recheck-hours is only where a front holds the session (Cloudflare Access: --sign-in sso --team; AWS SSO): leave it out. Elsewhere an admin sets the re-check on the server's Sign-in page."
     );
   if (isAlb(a)) {
     if (a.agents && a.agents != "off")
       need.push("AWS SSO supports --agents off only (private agents via --private-mcp still work with --agents off).");
     if (a.egress.includes("/")) need.push("AWS SSO uses Erga's own two-zone network (--egress nat-instance or nat-gateway).");
-    if (a.signInDays && Number(a.signInDays) > ALB_SIGN_IN_DAYS_MAX)
-      need.push(`--sign-in-days on AWS SSO is 1 to ${ALB_SIGN_IN_DAYS_MAX}.`);
+    if (Number(a.recheckHours) > ALB_SESSION_HOURS_MAX)
+      need.push(`--recheck-hours on AWS SSO is 1 to ${ALB_SESSION_HOURS_MAX}: the load balancer's session lasts no longer.`);
   }
   if (a.embeddedAgent == "service" && !a.agentServiceUrl)
     need.push("--agent-service-url <origin>: base address of the external agent service (required with --embedded-agent service).");
@@ -779,7 +777,7 @@ export function planText(a: Answers, s: Seen): string[] {
     ? `• no sign-in yet: when the server runs, ${opens}. You set up GitHub or Google sign-in there, and you sign in: you become the admin`
     : `${
         isAlb(a)
-          ? `• your organization's sign-in, at AWS ALB in front of Erga (${secret}; a sign-in lasts ${a.signInDays || ALB_SIGN_IN_DAYS_MAX} days${email ? `; email from ${email.claim} after "${email.prefix}"` : ""})`
+          ? `• your organization's sign-in, at AWS ALB in front of Erga (${secret}; the load balancer's session lasts ${albHours(a)} hours, and a sign-in is checked again then${email ? `; email from ${email.claim} after "${email.prefix}"` : ""})`
           : viaAccess(a)
             ? `• your organization's sign-in, with Cloudflare Access in front of ${a.host} (the team ${a.team}${a.recheckHours ? `; Access's session lasts ${a.recheckHours} hours, and a sign-in is checked again then` : ""}): Erga takes only a request with Access's proof for your application. Setup enables Managed OAuth on ${a.host} and configures the Bypass application for ${ACCESS_OPEN.join(", ")} automatically while keeping your identity providers and allow policies`
             : `• your organization's sign-in, at ${a.issuer} (${secret}): Erga's gate, inside its Worker, lets in only who signs in there. Nothing else is in front of the Worker`
