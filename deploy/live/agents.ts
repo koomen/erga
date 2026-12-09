@@ -319,74 +319,82 @@ export async function checkGrantCap(o: {
     const problems: string[] = [];
     const notes: string[] = [`sign_in_days=${capDays}${canLower ? ` (lowered from ${origValue})` : " (fixed)"}`];
 
-    // 1. Pasted token requesting 29 days must be capped at capDays (both DB grant expiry and gate-signed token `e`).
-    const beforePasted = Date.now();
-    const askExpires = new Date(beforePasted + 29 * DAY_MS).toISOString();
-    const minted = await o.adaPage.request.post(`${o.origin}/tokens/new`, {
-      headers: { Origin: o.origin },
-      data: { label: "Live check cap", scope: "documents", expires: askExpires },
-    });
-    const afterPasted = Date.now();
-    if (minted.ok()) {
-      const tok = minted.headers()["x-erga-token"] ?? "";
-      const body = (await minted.json().catch(() => ({}))) as { info?: { id?: string; expires?: number } };
-      if (body.info?.id) {
-        createdIds.push(body.info.id);
-        o.tokens.push(body.info.id);
+    // 1 & 2 in parallel: pasted token (29 d requested) and OAuth refresh token must both be capped at capDays.
+    const checkPasted = async () => {
+      const beforePasted = Date.now();
+      const askExpires = new Date(beforePasted + 29 * DAY_MS).toISOString();
+      const minted = await o.adaPage.request.post(`${o.origin}/tokens/new`, {
+        headers: { Origin: o.origin },
+        data: { label: "Live check cap", scope: "documents", expires: askExpires },
+      });
+      const afterPasted = Date.now();
+      if (minted.ok()) {
+        const tok = minted.headers()["x-erga-token"] ?? "";
+        const body = (await minted.json().catch(() => ({}))) as { info?: { id?: string; expires?: number } };
+        if (body.info?.id) {
+          createdIds.push(body.info.id);
+          o.tokens.push(body.info.id);
+        }
+        const err = verifyGrantCapExpiry({
+          beforeMs: beforePasted,
+          afterMs: afterPasted,
+          capDays,
+          grantExpiresMs: body.info?.expires ?? null,
+          tokenExpSec: extractTokenExpSec(tok, "e"),
+          label: "pasted token",
+        });
+        if (err) problems.push(err);
+        else notes.push(`pasted capped at ${(((body.info?.expires ?? afterPasted) - afterPasted) / DAY_MS).toFixed(2)} d`);
+      } else if (minted.status() != 403 && minted.status() != 404) {
+        problems.push(`POST /tokens/new answered ${minted.status()}`);
       }
-      const err = verifyGrantCapExpiry({
-        beforeMs: beforePasted,
-        afterMs: afterPasted,
-        capDays,
-        grantExpiresMs: body.info?.expires ?? null,
-        tokenExpSec: extractTokenExpSec(tok, "e"),
-        label: "pasted token",
+    };
+    const checkOAuth = async () => {
+      const beforeOAuth = Date.now();
+      const oauth = await approveLoopbackOAuth({
+        origin: o.origin,
+        page: tempPage,
+        clientName: "Erga live cap",
+        until: o.until,
       });
-      if (err) problems.push(err);
-      else notes.push(`pasted capped at ${(((body.info?.expires ?? afterPasted) - afterPasted) / DAY_MS).toFixed(2)} d`);
-    } else if (minted.status() != 403 && minted.status() != 404) {
-      problems.push(`POST /tokens/new answered ${minted.status()}`);
-    }
-
-    // 2. OAuth grant (when public OAuth is on): refresh token `u` / `e` must also be capped at capDays.
-    const beforeOAuth = Date.now();
-    const oauth = await approveLoopbackOAuth({
-      origin: o.origin,
-      page: tempPage,
-      clientName: "Erga live cap",
-      until: o.until,
-    });
-    const afterOAuth = Date.now();
-    if (oauth) {
-      createdIds.push(oauth.tokenId);
-      o.tokens.push(oauth.tokenId);
-      const refExp = extractTokenExpSec(oauth.refreshToken, "u") ?? extractTokenExpSec(oauth.refreshToken, "e");
-      const err = verifyGrantCapExpiry({
-        beforeMs: beforeOAuth,
-        afterMs: afterOAuth,
-        capDays,
-        grantExpiresMs: null,
-        tokenExpSec: refExp,
-        label: "OAuth refresh token",
-      });
-      if (err) problems.push(err);
-      else if (refExp != null) notes.push(`OAuth refresh capped at ${((refExp * 1000 - afterOAuth) / DAY_MS).toFixed(2)} d`);
-    }
+      const afterOAuth = Date.now();
+      if (oauth) {
+        createdIds.push(oauth.tokenId);
+        o.tokens.push(oauth.tokenId);
+        const refExp = extractTokenExpSec(oauth.refreshToken, "u") ?? extractTokenExpSec(oauth.refreshToken, "e");
+        const err = verifyGrantCapExpiry({
+          beforeMs: beforeOAuth,
+          afterMs: afterOAuth,
+          capDays,
+          grantExpiresMs: null,
+          tokenExpSec: refExp,
+          label: "OAuth refresh token",
+        });
+        if (err) problems.push(err);
+        else if (refExp != null) notes.push(`OAuth refresh capped at ${((refExp * 1000 - afterOAuth) / DAY_MS).toFixed(2)} d`);
+      }
+    };
+    await Promise.all([checkPasted(), checkOAuth()]);
 
     if (!createdIds.length) return { ok: null, note: "neither pasted tokens nor public OAuth are active on this instance" };
     return problems.length ? fail(problems.join("; ")) : pass(notes.join("; "));
   } finally {
-    await tempPage.close().catch(() => null);
-    for (const id of createdIds) {
-      await o.tool("revoke", { token: id }).catch(() => null);
-      const idx = o.tokens.indexOf(id);
-      if (idx >= 0) o.tokens.splice(idx, 1);
-    }
-    if (changedSetting) {
-      await o
-        .tool("set_setting", origValue == origDefault ? { key: "sign_in_days", reset: true } : { key: "sign_in_days", value: origValue })
-        .catch(() => null);
-    }
+    await Promise.all([
+      tempPage.close().catch(() => null),
+      ...createdIds.map(async (id) => {
+        await o.tool("revoke", { token: id }).catch(() => null);
+        const idx = o.tokens.indexOf(id);
+        if (idx >= 0) o.tokens.splice(idx, 1);
+      }),
+      changedSetting
+        ? o
+            .tool(
+              "set_setting",
+              origValue == origDefault ? { key: "sign_in_days", reset: true } : { key: "sign_in_days", value: origValue }
+            )
+            .catch(() => null)
+        : Promise.resolve(),
+    ]);
   }
 }
 
@@ -471,36 +479,38 @@ export async function checkPublicOffLockdown(
     ) => Promise<{ status: () => number }>;
   }
 ): Promise<string[]> {
-  const problems: string[] = [];
   const postBlocked: [string, unknown][] = [
     ["/mcp", {}],
     ["/tokens/new", { label: "off-check", scope: "documents" }],
     ["/oauth/token", {}],
   ];
-  for (const [path, data] of postBlocked) {
-    const r = await req.post(`${origin}${path}`, { headers: { Origin: origin }, data, maxRedirects: 0 });
-    if (r.status() != 404) problems.push(`public POST ${path} with agents=off answered ${r.status()}, expected 404`);
-  }
-  for (const path of ["/api/agent/bridge", "/.well-known/oauth-authorization-server"]) {
-    const r = await req.get(`${origin}${path}`, { maxRedirects: 0 });
-    if (r.status() != 404) problems.push(`public GET ${path} with agents=off answered ${r.status()}, expected 404`);
-  }
   const challenge = "a".repeat(43);
-  for (const [label, uri] of [
+  const authBlocked: [string, string][] = [
     ["loopback", "http://127.0.0.1:49999/callback"],
     ["hosted", "https://claude.ai/api/mcp/auth_callback"],
-  ] as const) {
-    const q = new URLSearchParams({
-      response_type: "code",
-      client_id: "Erga-live-off.a1b2c3",
-      redirect_uri: uri,
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-    });
-    const r = await req.get(`${origin}/oauth/authorize?${q}`, { headers: { "Sec-Fetch-Dest": "document" }, maxRedirects: 0 });
-    if (r.status() != 400) problems.push(`public /oauth/authorize ${label} with agents=off answered ${r.status()}, expected 400`);
-  }
-  return problems;
+  ];
+  const results = await Promise.all([
+    ...postBlocked.map(async ([path, data]) => {
+      const r = await req.post(`${origin}${path}`, { headers: { Origin: origin }, data, maxRedirects: 0 });
+      return r.status() != 404 ? `public POST ${path} with agents=off answered ${r.status()}, expected 404` : null;
+    }),
+    ...["/api/agent/bridge", "/.well-known/oauth-authorization-server"].map(async (path) => {
+      const r = await req.get(`${origin}${path}`, { maxRedirects: 0 });
+      return r.status() != 404 ? `public GET ${path} with agents=off answered ${r.status()}, expected 404` : null;
+    }),
+    ...authBlocked.map(async ([label, uri]) => {
+      const q = new URLSearchParams({
+        response_type: "code",
+        client_id: "Erga-live-off.a1b2c3",
+        redirect_uri: uri,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      });
+      const r = await req.get(`${origin}/oauth/authorize?${q}`, { headers: { "Sec-Fetch-Dest": "document" }, maxRedirects: 0 });
+      return r.status() != 400 ? `public /oauth/authorize ${label} with agents=off answered ${r.status()}, expected 400` : null;
+    }),
+  ]);
+  return results.filter((p): p is string => p != null);
 }
 
 /**

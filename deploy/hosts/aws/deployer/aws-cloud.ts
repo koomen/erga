@@ -182,7 +182,7 @@ export function cloudAws(aws: Aws, own: Own): CloudAws {
             () => Effect.succeed(null)
           )
         );
-      for (let wait = 250; ; wait = Math.min(3000, wait * 2)) {
+      for (let wait = 250; ; wait = Math.min(1500, wait * 2)) {
         const r = yield* ask;
         if (r && !WAITS.includes(r.Status)) {
           const out = r.StandardOutputContent ?? "";

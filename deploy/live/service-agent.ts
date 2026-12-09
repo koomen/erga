@@ -275,10 +275,12 @@ export async function checkServiceAgent(o: {
 
   let tab: Page | null = null;
   try {
-    await set("agent_service_kind", "quartermaster");
-    await set("agent_service_url", fake.url);
-    await set("agent_service_name", "Fake Quartermaster");
-    await set("agent_service_logo", fake.logo);
+    await Promise.all([
+      set("agent_service_kind", "quartermaster"),
+      set("agent_service_url", fake.url),
+      set("agent_service_name", "Fake Quartermaster"),
+      set("agent_service_logo", fake.logo),
+    ]);
     await set("embedded_agent", "service");
 
     // 1. Open /documents, verify custom logo, custom name, and live SSE streaming.
@@ -400,10 +402,16 @@ export async function checkServiceAgent(o: {
   } catch (e) {
     return fail(e instanceof Error ? e.message : String(e));
   } finally {
-    await tab?.close().catch(() => null);
-    for (const k of [...new Set(changed)].reverse()) {
-      await o.tool("set_setting", restoreSettingArgs(k, saved.get(k))).catch(() => null);
-    }
-    await fake.close().catch(() => null);
+    const unique = [...new Set(changed)];
+    if (unique.includes("embedded_agent"))
+      await o.tool("set_setting", restoreSettingArgs("embedded_agent", saved.get("embedded_agent"))).catch(() => null);
+    await Promise.all([
+      tab?.close().catch(() => null),
+      fake.close().catch(() => null),
+      ...unique
+        .filter((k) => k != "embedded_agent")
+        .reverse()
+        .map((k) => o.tool("set_setting", restoreSettingArgs(k, saved.get(k))).catch(() => null)),
+    ]);
   }
 }

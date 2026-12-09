@@ -223,9 +223,10 @@ export async function observeAws(dir: string, a: Answers, seen: Seen): Promise<S
   const [deployer, version] = await Promise.all([hasDeployer(aws, name).catch(() => false), liveOnAws(aws, name).catch(() => null)]);
   seen.deployer = deployer;
   if (!version) return { ...seen, live: { version: null, healthy: false, signIn: null } };
-  const [h, facts] = await Promise.all([
+  const [h, facts, admin] = await Promise.all([
     healthOnAws(aws, machine.machine).catch(() => null),
     factsOnAws(aws, name, machine).catch(() => null),
+    adminOnAws(aws, machine).catch(() => null),
   ]);
   const vars = (facts?.facts as { vars?: Record<string, string> } | null)?.vars;
   const { signInOf } = await import("../../own/facts");
@@ -235,7 +236,7 @@ export async function observeAws(dir: string, a: Answers, seen: Seen): Promise<S
     healthy: !!h?.ok && h.version == version,
     signIn: vars ? signInOf(a, seen.github || undefined, vars, oidc, st.outputs.AlbArn) : null,
   };
-  if (seen.live.healthy) seen.admin = !!(await adminOnAws(aws, machine).catch(() => null));
+  if (seen.live.healthy) seen.admin = !!admin;
   return seen;
 }
 
@@ -386,10 +387,13 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
     const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
     outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(edge.outputs))).outputs;
   }
-  if (a.privateMcp && outputs.PrivateEndpointServiceId)
-    await verifyPrivateDns(mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log);
-  // Record which GatePages edge build is installed so the cloud deployer refuses out-of-sync releases (D7).
-  await putGateHash(mainAws, stack);
+  await Promise.all([
+    a.privateMcp && outputs.PrivateEndpointServiceId
+      ? verifyPrivateDns(mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log)
+      : Promise.resolve(),
+    // Record which GatePages edge build is installed so the cloud deployer refuses out-of-sync releases (D7).
+    putGateHash(mainAws, stack),
+  ]);
   const manifest = readAuditManifest(dir, stack);
   if (manifest) log(`Audit bundle: ${auditDir(dir, stack)} (sha256:${manifest.bundleHash})`);
   return outputs;
@@ -565,22 +569,24 @@ export function awsEntry(
 
 /** Each secret the server doesn't hold, into Parameter Store under the stack's path, encrypted with the stack's key. */
 async function putSecrets(aws: Aws, stack: string, secrets: Record<string, string>, log: (l: string) => void) {
-  for (const [name, value] of Object.entries(secrets)) {
-    await aws(
-      "ssm",
-      "put-parameter",
-      "--name",
-      `${paramPath(stack)}${name}`,
-      "--type",
-      "SecureString",
-      "--key-id",
-      `alias/erga-${stack}`,
-      "--overwrite",
-      "--value",
-      value
-    );
-    log(`${name} is in Parameter Store (${paramPath(stack)}${name}), encrypted with alias/erga-${stack}.`);
-  }
+  await Promise.all(
+    Object.entries(secrets).map(async ([name, value]) => {
+      await aws(
+        "ssm",
+        "put-parameter",
+        "--name",
+        `${paramPath(stack)}${name}`,
+        "--type",
+        "SecureString",
+        "--key-id",
+        `alias/erga-${stack}`,
+        "--overwrite",
+        "--value",
+        value
+      );
+      log(`${name} is in Parameter Store (${paramPath(stack)}${name}), encrypted with alias/erga-${stack}.`);
+    })
+  );
 }
 
 export interface FirstAws {
@@ -647,8 +653,7 @@ export async function reprovisionMachine(entry: AwsEntry, print: (line: string) 
 export async function prepareMachine(entry: AwsEntry, secrets: Record<string, string>, print: (line: string) => void) {
   const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
   print("The machine's secrets and programs...");
-  await putSecrets(aws, entry.aws.stack, secrets, print);
-  await putPrograms(aws, entry.aws.bucket, print);
+  await Promise.all([putSecrets(aws, entry.aws.stack, secrets, print), putPrograms(aws, entry.aws.bucket, print)]);
   await reprovisionMachine(entry, print);
   print("The machine's secrets and programs: done");
 }

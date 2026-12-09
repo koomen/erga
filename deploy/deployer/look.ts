@@ -118,9 +118,8 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
       latestRelease: null as LatestRelease | null,
     };
     const body: Effect.Effect<string, DeployError | NoTable> = Effect.gen(function* () {
-      const spec = yield* readSpec(sql);
+      const [spec, control] = yield* Effect.all([readSpec(sql), readControl(sql)], { concurrency: "unbounded" });
       if (!spec) return "The instance has no spec: nothing to look at.";
-      const control = yield* readControl(sql);
       Object.assign(known, {
         read: true,
         head: control?.head ?? null,
@@ -150,12 +149,21 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
       // The newest release tag (vX.Y.Z) of the repository, as its refs list it: GitHub is asked nothing more about it.
       const latestTag = tags[0] ?? null;
       const mode = control?.autoMode ?? "off";
-      const commits: Commit[] = [];
-      for (const c of list) {
-        const retry = c.sha == head || (mode == "releases" && c.sha == latestTag?.sha);
-        const tag = bySha.get(c.sha);
-        commits.push({ sha: c.sha, title: c.title, at: c.at, release: yield* stateOf(c.sha, retry), ...(tag ? { tag } : {}) });
-      }
+      const commits: Commit[] = yield* Effect.forEach(
+        list,
+        (c) => {
+          const retry = c.sha == head || (mode == "releases" && c.sha == latestTag?.sha);
+          const tag = bySha.get(c.sha);
+          return Effect.map(stateOf(c.sha, retry), (release) => ({
+            sha: c.sha,
+            title: c.title,
+            at: c.at,
+            release,
+            ...(tag ? { tag } : {}),
+          }));
+        },
+        { concurrency: "unbounded" }
+      );
       const release = commits.find((c) => c.sha == head)?.release ?? (yield* stateOf(head, true));
       let latestRelease: LatestRelease | null = null;
       if (latestTag) {
@@ -166,11 +174,11 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
       }
       known.commits = commits;
       known.latestRelease = latestRelease;
-      yield* writeLook(sql, { head, commits, latestRelease, error: null });
-
       const at = `${spec.branch} on ${spec.repo} is at ${short(head)}`;
       const now = yield* Clock.currentTimeMillis;
-      let jobs = yield* readLookJobs(sql, now - LEASE_MS);
+      let [, jobs] = yield* Effect.all([writeLook(sql, { head, commits, latestRelease, error: null }), readLookJobs(sql, now - LEASE_MS)], {
+        concurrency: "unbounded",
+      });
       // A running job that went quiet after its release already became live on AWS (e.g. its deployer stopped before
       // closing the row) is closed here instead of wedging later looks for the full lease.
       const stale = jobs.find((j) => staleRunning(j, now));

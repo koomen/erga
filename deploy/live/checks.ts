@@ -751,6 +751,10 @@ async function once(
         )
       );
 
+    let doneOAuth!: () => void;
+    let doneDetach!: () => void;
+    const attachOAuthDone = new Promise<void>((r) => (doneOAuth = r));
+    const attachDetached = new Promise<void>((r) => (doneDetach = r));
     const attachLane =
       only("attach") && coord.attachWarmup
         ? withPage((p) =>
@@ -766,16 +770,18 @@ async function once(
               until,
               line: (step, r) => run.report.add(step, "", r),
               tokens: run.tokens,
+              onOAuthDone: doneOAuth,
+              onDetached: doneDetach,
             })
-          )
-        : Promise.resolve();
+          ).finally(() => (doneOAuth(), doneDetach()))
+        : (doneOAuth(), doneDetach(), Promise.resolve());
 
-    await Promise.all([attachLane, runPool(phase1Tasks, coord.plan.phase1Concurrency)]);
-    await coord.browsersDone;
+    await Promise.all([runPool(phase1Tasks, coord.plan.phase1Concurrency), coord.browsersDone, attachOAuthDone]);
     if (deferTrusted) await trustedConnectTask();
 
-    // Phase 2: global-setting mutators (sign_in_days vs embedded_agent/agent_service_*, disjoint settings & routes).
+    // Phase 2: `grant-cap` overlaps `attachLane` Steps 4–6; `service-agent` waits for Detach (overlaps Step 7 teardown).
     await Promise.all([
+      attachLane,
       check("grant-cap", "A grant cannot outlive the server's sign-in length (sign_in_days)", () =>
         checkGrantCap({
           origin: run.origin,
@@ -786,17 +792,19 @@ async function once(
           until,
         })
       ),
-      check(
-        "service-agent",
-        "Embedded external agent service pane: custom logo/name, SSE streaming, background run survives tab close, past runs and Stop",
-        () =>
-          checkServiceAgent({
-            origin: run.origin,
-            context: ada,
-            adminPage: adaPage,
-            tool: (name, args) => tool(run, adaPage, name, args),
-            until,
-          })
+      attachDetached.then(() =>
+        check(
+          "service-agent",
+          "Embedded external agent service pane: custom logo/name, SSE streaming, background run survives tab close, past runs and Stop",
+          () =>
+            checkServiceAgent({
+              origin: run.origin,
+              context: ada,
+              adminPage: adaPage,
+              tool: (name, args) => tool(run, adaPage, name, args),
+              until,
+            })
+        )
       ),
     ]);
   } finally {

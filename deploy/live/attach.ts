@@ -33,6 +33,10 @@ export interface AttachRun {
   line: (step: string, r: Ok) => void;
   /** The ids of the tokens the run made and has not revoked yet. */
   tokens: string[];
+  /** Called once Step 3 (OAuth minting / skip) finishes, so `grant-cap` can safely overlap Steps 4–6. */
+  onOAuthDone?: () => void;
+  /** Called once Step 6 (Detach) finishes, before Step 7 teardown, so `service-agent` can overlap teardown. */
+  onDetached?: () => void;
 }
 
 export interface AttachWarmup {
@@ -117,6 +121,8 @@ export function startAttachWarmup(): AttachWarmup {
           ok: null,
           note: `no ${hasHc ? "claude" : "hc"} on this machine`,
         });
+        r.onOAuthDone?.();
+        r.onDetached?.();
       },
       async cancel() {},
     };
@@ -135,13 +141,16 @@ export function startAttachWarmup(): AttachWarmup {
 
   const cleanLocal = async () => {
     const problems: string[] = [];
-    if (terminal) {
+    const killTerminal = async () => {
+      if (!terminal) return;
       await hc("kill", terminal);
       await poll(async () => (await hcJson<HcTerminal>("get", terminal))?.state != "live", 10_000);
       await hc("rm", terminal);
       if (await hcJson<HcTerminal>("get", terminal)) problems.push(`${terminal} is still there`);
-    }
-    if (existsSync(bin)) await runAsync([`${bin}/erga-bridge`, "stop"], { ...plainEnv(), ERGA_HOME: home });
+    };
+    const stopBridge = () =>
+      existsSync(bin) ? runAsync([`${bin}/erga-bridge`, "stop"], { ...plainEnv(), ERGA_HOME: home }) : Promise.resolve();
+    await Promise.all([killTerminal(), stopBridge()]);
     // The session's transcripts: Claude Code keeps them under ~/.claude/projects, by the folder's path.
     for (const d of [tmp, home, bin, join(homedir(), ".claude", "projects", tmp.replace(/[^a-zA-Z0-9-]/g, "-"))])
       rmSync(d, { recursive: true, force: true });
@@ -356,6 +365,19 @@ export function startAttachWarmup(): AttachWarmup {
         ],
       ];
 
+      let oauthSignaled = false;
+      let detachSignaled = false;
+      const signalOAuth = () => {
+        if (oauthSignaled) return;
+        oauthSignaled = true;
+        r.onOAuthDone?.();
+      };
+      const signalDetached = () => {
+        signalOAuth();
+        if (detachSignaled) return;
+        detachSignaled = true;
+        r.onDetached?.();
+      };
       try {
         r.line(title(1, "a temporary folder, and an ERGA_HOME of the run's own"), step1Res);
         if (step1Res.ok !== true) {
@@ -367,14 +389,18 @@ export function startAttachWarmup(): AttachWarmup {
           if (res2.ok !== true) {
             for (const [m, desc] of rest) r.line(title(m, desc), { ok: null, note: "step 2 failed" });
           } else {
-            for (const [i, [n, what, body]] of rest.entries())
-              if (!(await step(n, what, body))) {
+            for (const [i, [n, what, body]] of rest.entries()) {
+              const ok = await step(n, what, body);
+              if (n == 3) signalOAuth();
+              if (!ok) {
                 for (const [m, desc] of rest.slice(i + 1)) r.line(title(m, desc), { ok: null, note: `step ${n} failed` });
                 break;
               }
+            }
           }
         }
       } finally {
+        signalDetached();
         await step(
           7,
           "teardown: the terminal killed and removed, the token revoked, the document deleted, the folders removed",
@@ -382,15 +408,19 @@ export function startAttachWarmup(): AttachWarmup {
             const problems: string[] = [];
             const auth = `${home}/state/auth.json`;
             const token = existsSync(auth) ? bridgeToken(r.origin, auth) : null;
-            if (tokenId) {
+            const revokeToken = async () => {
+              if (!tokenId) return;
               await r.tool("revoke", { token: tokenId }).catch((e) => problems.push(`revoke ${tokenId}: ${e}`));
               if (token && (await whoami(r.origin, token)).status == 401) {
                 const idx = r.tokens.indexOf(tokenId);
                 if (idx >= 0) r.tokens.splice(idx, 1);
               } else problems.push(`the token ${tokenId} still works`);
-            }
-            if (doc) await r.tool("delete_document", { document: doc.id }).catch((e) => problems.push(`delete ${doc!.id}: ${e}`));
-            problems.push(...(await cleanLocal()));
+            };
+            const deleteDoc = async () => {
+              if (doc) await r.tool("delete_document", { document: doc.id }).catch((e) => problems.push(`delete ${doc!.id}: ${e}`));
+            };
+            const [, , localProblems] = await Promise.all([revokeToken(), deleteDoc(), cleanLocal()]);
+            problems.push(...localProblems);
             return problems.length ? { ok: false, note: problems.join("; ") } : { ok: true, note: "" };
           }
         );

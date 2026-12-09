@@ -235,30 +235,33 @@ export async function checkAwsAlbCrossSiteBrowser(context: BrowserContext, origi
     const wsOrigin = origin.replace(/^http/, "ws");
     const opened = await page.evaluate(
       async ({ wsOrigin, origin, socketPaths, subresourcePath }) => {
-        const out: { path: string; opened: boolean }[] = [];
-        for (const path of socketPaths) {
-          const ok = await new Promise<boolean>((resolve) => {
-            let done = false;
-            const finish = (v: boolean) => {
-              if (done) return;
-              done = true;
-              clearTimeout(timer);
-              resolve(v);
-            };
-            const timer = setTimeout(() => finish(false), 5000);
-            const ws = new WebSocket(`${wsOrigin}${path}`);
-            ws.onopen = () => {
-              try {
-                ws.close();
-              } catch {}
-              finish(true);
-            };
-            ws.onerror = () => finish(false);
-            ws.onclose = () => finish(false);
-          });
-          out.push({ path, opened: ok });
-        }
-        await fetch(`${origin}${subresourcePath}`, { mode: "no-cors", credentials: "include" }).catch(() => {});
+        const [out] = await Promise.all([
+          Promise.all(
+            socketPaths.map(
+              (path) =>
+                new Promise<{ path: string; opened: boolean }>((resolve) => {
+                  let done = false;
+                  const finish = (v: boolean) => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(timer);
+                    resolve({ path, opened: v });
+                  };
+                  const timer = setTimeout(() => finish(false), 5000);
+                  const ws = new WebSocket(`${wsOrigin}${path}`);
+                  ws.onopen = () => {
+                    try {
+                      ws.close();
+                    } catch {}
+                    finish(true);
+                  };
+                  ws.onerror = () => finish(false);
+                  ws.onclose = () => finish(false);
+                })
+            )
+          ),
+          fetch(`${origin}${subresourcePath}`, { mode: "no-cors", credentials: "include" }).catch(() => {}),
+        ]);
         return out;
       },
       { wsOrigin, origin, socketPaths, subresourcePath }

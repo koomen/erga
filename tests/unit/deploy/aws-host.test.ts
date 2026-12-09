@@ -369,12 +369,16 @@ test("on the machine: a release's deploy facts for bun erga register, and setup'
     expect(readFileSync(join(dir, "asked"), "utf8").trim()).toBe("s3://bucket/releases/v1.tgz");
     expect(readFileSync(join(dir, "celld"), "utf8").trim()).toBe(`d1 execute erga . --bucket s3://bucket/fleet --command ${ADMIN_SQL}`);
     expect(adminIn(out)).toBe("ada@example.com");
-    // Once healthy.tgz is on disk, sqlScript extracts wrangler.json locally with zero S3 downloads.
+    // Once healthy.tgz is on disk, sqlScript and matching-version factsScript extract wrangler.json locally with zero S3 downloads.
     rmSync(join(dir, "asked"), { force: true });
     writeFileSync(join(dir, "state", "healthy.tgz"), readFileSync(join(dir, "release.tgz")));
     expect(adminIn(run(sqlScript({ bucket: "bucket", region: "us-west-2", sql: ADMIN_SQL })))).toBe("ada@example.com");
     expect(readFileSync(join(dir, "celld"), "utf8").trim()).toBe(`d1 execute erga . --bucket s3://bucket/fleet --command ${ADMIN_SQL}`);
+    expect(JSON.parse(run(factsScript({ bucket: "bucket", region: "us-west-2", version: "v1" })))).toEqual(facts);
     expect(() => readFileSync(join(dir, "asked"))).toThrow();
+    // Asking factsScript for a different version falls back to S3.
+    expect(JSON.parse(run(factsScript({ bucket: "bucket", region: "us-west-2", version: "v0" })))).toEqual(facts);
+    expect(readFileSync(join(dir, "asked"), "utf8").trim()).toBe("s3://bucket/releases/v0.tgz");
     // No admin: no row. celld's echo of the statement is not a row.
     expect(adminIn("| who |\n")).toBeNull();
     expect(adminIn(`Executing: ${ADMIN_SQL}`)).toBeNull();

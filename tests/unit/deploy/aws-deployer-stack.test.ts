@@ -126,8 +126,8 @@ require("./index.js").handler().then((line) => console.log("line: " + line), (e)
           return { out: r.stdout.toString().trim().split("\n"), asked: r.stderr.toString().trim().split("\n").filter(Boolean) };
         };
         const ran = node(env);
-        // The first thing a look does is read the instance's spec, through the machine. (Its own log line, then the result.)
-        expect(ran.asked).toEqual([`https://ssm.${REGION}.amazonaws.com/`]);
+        // The first thing a look does is read the instance's spec and control row in parallel, through the machine.
+        expect(ran.asked).toEqual([`https://ssm.${REGION}.amazonaws.com/`, `https://ssm.${REGION}.amazonaws.com/`]);
         expect(ran.out.length).toBe(2);
         expect(ran.out[1]).toContain(`AWS refused to run "sql" on the machine ${shape.machine} (400: AccessDeniedException: no).`);
         expect(ran.out.join("\n")).not.toContain("a-secret-key");

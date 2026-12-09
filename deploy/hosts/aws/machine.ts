@@ -66,15 +66,19 @@ export const putObject = (aws: Aws, bucket: string, key: string, file: string) =
 
 /** Puts celld and Chrome in the bucket, unless they are there. */
 export async function putPrograms(aws: Aws, bucket: string, log: (l: string) => void) {
-  for (const [key, url, sha] of [
-    [celldKey, CELLD.url(CELLD.version), CELLD.sha256],
-    [chromeKey, CHROME.url(CHROME.revision), CHROME.sha256],
-  ] as const) {
-    const there = await aws("s3api", "head-object", "--bucket", bucket, "--key", key).catch(() => null);
-    if (there) continue;
-    await putObject(aws, bucket, key, await fetched(url, sha, log));
-    log(`put ${key} in the bucket`);
-  }
+  await Promise.all(
+    (
+      [
+        [celldKey, CELLD.url(CELLD.version), CELLD.sha256],
+        [chromeKey, CHROME.url(CHROME.revision), CHROME.sha256],
+      ] as const
+    ).map(async ([key, url, sha]) => {
+      const there = await aws("s3api", "head-object", "--bucket", bucket, "--key", key).catch(() => null);
+      if (there) return;
+      await putObject(aws, bucket, key, await fetched(url, sha, log));
+      log(`put ${key} in the bucket`);
+    })
+  );
 }
 
 /**
@@ -95,7 +99,7 @@ export async function onMachine(aws: Aws, machine: string, script: string, timeo
     "--parameters",
     JSON.stringify({ commands: [script], executionTimeout: [String(timeoutS)] })
   );
-  for (let wait = 250; ; wait = Math.min(3000, wait * 2)) {
+  for (let wait = 250; ; wait = Math.min(1500, wait * 2)) {
     const r = await aws<{ Status: string; StandardOutputContent: string; StandardErrorContent: string }>(
       "ssm",
       "get-command-invocation",
@@ -434,7 +438,7 @@ health() { ${healthCurl()}; }
 healthy() { health | python3 -c 'import json, os, sys
 h = json.load(sys.stdin)
 sys.exit(0 if h.get("ok") is True and h.get("version") == os.environ["version"] and h.get("upload") == os.environ["upload"] else 1)' 2>/dev/null; }
-for i in $(seq 1 90); do healthy && break; sleep 2; done
+for i in $(seq 1 360); do healthy && break; sleep 0.5; done
 healthy || { echo "release $version is not healthy: its load $upload gives no healthy answer. The last answer: $(health | head -c 400)" >&2; exit 1; }
 ${o.first ? `celld d1 execute erga . --bucket ${fleet(o.bucket)} --command "${bashDoubleQuote(o.first)}" 2>&1 | quiet | tail -1` : ""}
 mkdir -p /var/lib/erga
@@ -456,7 +460,11 @@ export const healthScript = () => `${healthCurl()} || true`;
 export const factsScript = (o: { bucket: string; region: string; version: string }) =>
   `set -euo pipefail
 export AWS_REGION=${o.region}
-aws s3 cp s3://${o.bucket}/releases/${o.version}.tgz - --quiet | tar -xzO ./wrangler.json | python3 -c 'import json, sys
+if [ -f ${KEPT} ] && [ "$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)" = "${o.version}" ]; then
+  tar -xzO -f ${KEPT} ./wrangler.json
+else
+  aws s3 cp s3://${o.bucket}/releases/${o.version}.tgz - --quiet | tar -xzO ./wrangler.json
+fi | python3 -c 'import json, sys
 print(json.load(sys.stdin)["vars"]["ERGA_DEPLOY"])'
 `;
 
