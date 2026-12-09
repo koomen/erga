@@ -16,7 +16,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
 import { ergaDir } from "../deploy/cli/config";
-import { git, markErgaNoIndex, scratchRoot } from "../deploy/root";
+import { fastGitEnv, git, markErgaNoIndex, scratchRoot } from "../deploy/root";
 import { reached, ROOT, sourceFiles } from "./graph";
 import { activeLock, activeSlots, checkUnitJobs, machineActive, takeSlot, waitUntilClear } from "./turn";
 import { runUnit } from "./unit";
@@ -57,7 +57,7 @@ const tmp = (process.env.TMPDIR = mkdtempSync(join(scratchRoot(), "erga-check-")
 const since = () => Math.round(performance.now() - t0);
 /** A step's command: it does not block (the steps run at once), and its answer is all that it printed. */
 const run = async (cmd: string[]) => {
-  const p = Bun.spawn(cmd, { cwd: ROOT, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn(cmd, { cwd: ROOT, env: fastGitEnv(), stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [a, b, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { ok: code == 0, out: (a + b).trim() };
 };

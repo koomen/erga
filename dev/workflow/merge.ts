@@ -324,9 +324,12 @@ export async function watchRelease(o: {
     log(`NOTE  ${b.host} cannot auto-deploy ${short}: ${b.needsSetup} (skipping ${DEPLOY_MS / 60_000}-minute wait).`);
   // Each instance that deploys every commit, until it runs this one.
   const deployStart = now();
+  const hostDeploySec: Record<string, number> = {};
   for (let since = deployStart; ; await pause(LOOK_MS)) {
     const all = await answers();
     const on = all.filter((a) => a.version && o.sha.startsWith(a.version) && a.healthy);
+    const elapsed = Math.max(0, Math.round((now() - deployStart) / 1000));
+    for (const a of on) hostDeploySec[a.host] ??= elapsed;
     const late = now() - since >= DEPLOY_MS;
     if (on.length < all.length && !late) continue;
     if (on.length) log(`PASS  ${listOf(on.map((a) => a.host))} ${on.length == 1 ? "runs" : "run"} ${short}, healthy.`);
@@ -347,6 +350,7 @@ export async function watchRelease(o: {
       releaseDurationSec,
       deployDurationSec: Math.max(0, Math.round((now() - deployStart) / 1000)),
       deployed: on.map((a) => a.host),
+      hostDeploySec,
       late: [...missed.map((a) => a.host), ...blocked.map((b) => b.host)],
     });
     return ok;

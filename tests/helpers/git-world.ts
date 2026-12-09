@@ -3,10 +3,14 @@
 import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fastGitEnv, GIT_BIN } from "../../deploy/root";
+
+const GIT_ENV = fastGitEnv({ ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
 
 /** Runs a command in `cwd`; the result: its output. A command that fails throws its error text. */
 export const sh = (cwd: string, ...cmd: string[]) => {
-  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+  const argv = cmd[0] == "git" ? [GIT_BIN, ...cmd.slice(1)] : cmd;
+  const r = Bun.spawnSync(argv, { cwd, env: GIT_ENV, stdout: "pipe", stderr: "pipe" });
   if (r.exitCode != 0) throw new Error(`${cmd.join(" ")}: ${r.stderr.toString()}`);
   return r.stdout.toString().trim();
 };
@@ -26,9 +30,13 @@ function ensureTemplate() {
   const top = realpathSync(mkdtempSync(join(tmpdir(), "erga-git-tpl-")));
   const [origin, clone] = [join(top, "origin.git"), join(top, "clone")];
   sh(top, "git", "init", "--quiet", "--bare", "-b", "main", origin);
+  sh(origin, "git", "config", "core.fsync", "none");
+  sh(origin, "git", "config", "gc.auto", "0");
   sh(top, "git", "clone", "--quiet", origin, clone);
   sh(clone, "git", "config", "user.name", "t");
   sh(clone, "git", "config", "user.email", "t@t");
+  sh(clone, "git", "config", "core.fsync", "none");
+  sh(clone, "git", "config", "gc.auto", "0");
   sh(clone, "git", "switch", "--quiet", "-c", "main");
   const base = commit(clone, "a.txt", "one");
   sh(clone, "git", "push", "--quiet", "origin", "main");

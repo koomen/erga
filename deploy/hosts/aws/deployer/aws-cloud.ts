@@ -210,9 +210,10 @@ export function cloudAws(aws: Aws, own: Own): CloudAws {
       Effect.gen(function* () {
         if (!VERSION.test(release.version))
           return yield* new DeployError({ message: `"${release.version}" is not a release's name (12 hex characters).` });
-        const problem = gateProblem(release, (yield* installedMeta)?.value ?? null);
+        // Overlap SSM gate-hash lookup with pure in-memory tarball creation; still refuses before any S3 upload (D7).
+        const [meta, tgz] = yield* Effect.all([installedMeta, celldTgz(release, vars)], { concurrency: "unbounded" });
+        const problem = gateProblem(release, meta?.value ?? null);
         if (problem) return yield* new DeployError({ message: problem });
-        const tgz = yield* celldTgz(release, vars);
         yield* aws.putObject(
           own.bucket,
           `releases/${release.version}.tgz`,

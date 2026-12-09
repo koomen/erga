@@ -106,7 +106,10 @@ import { mergeArgs, mergeProblem, statusText } from "./flow";
 import { gateRefusal } from "../../dev/workflow/gate";
 import { ghRun, headOf, readState, releasedAt, repoOf } from "./observe";
 import { isAutoMode } from "../deployer/tags";
-import { fail, pass, ROOT, say, sh } from "../root";
+import { fail, fastGitEnv, pass, ROOT, say, sh } from "../root";
+
+const fastPath = fastGitEnv().PATH;
+if (fastPath) process.env.PATH = fastPath;
 
 const needRepo = () => repoOf() ?? fail("This checkout's origin is not a GitHub repository.", "git remote -v");
 

@@ -234,7 +234,7 @@ defineOracle({
 });
 
 describe("dev/oracles/gaps AST instrumentation and CLI", () => {
-  test("instrumentFile emits valid TS with mutant sites and gaps.ts classifies killed, survived, and uncovered", async () => {
+  test.concurrent("instrumentFile emits valid TS with mutant sites and gaps.ts classifies killed, survived, and uncovered", async () => {
     const src = [
       "export function absAdd(a: number, b: number, dead = false): number {",
       "  if (dead) return -999;",
@@ -296,7 +296,7 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     }
   });
 
-  test("new mutation operators (nullish, ternary, string, array), monotonic mapLine, and owns auto-discovery", async () => {
+  test.concurrent("new mutation operators (nullish, ternary, string, array), monotonic mapLine, and owns auto-discovery", async () => {
     const src = [
       "export function pickLabel(x: string | null, items: string[]): string {",
       '  const a = x ?? "fallback";',
@@ -412,7 +412,7 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     }
   });
 
-  test("dev/oracles/map.ts emits per-area coverage and file -> oracle JSON including sibling helper oracles", async () => {
+  test.concurrent("dev/oracles/map.ts emits per-area coverage and file -> oracle JSON including sibling helper oracles", async () => {
     const mapScript = resolve(import.meta.dir, "../../../dev/oracles/map.ts");
     const root = resolve(import.meta.dir, "../../..");
     const proc = Bun.spawn(["bun", mapScript, "shared/bytes.ts", "client/shell/shell-room.ts", "--json"], {
@@ -469,55 +469,8 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-});
 
-// Verify expectFailureOn keeps an executable finding green in bun:test when toy passes and real still reproduces the bug.
-defineOracle({
-  id: "self-test:expect-failure-finding",
-  law: { id: "finding.positive", statement: "output must be > 0", authority: "self-test" },
-  expectFailureOn: ["real"],
-  histories: { fixed: [{ name: "zero-bug", history: 0 }] },
-  model: () => true,
-  targets: [
-    {
-      name: "real",
-      kind: "real",
-      drive(_h, observe) {
-        observe("ok", false);
-      },
-    },
-    {
-      name: "toy",
-      kind: "toy",
-      drive(_h, observe) {
-        observe("ok", true);
-      },
-    },
-  ],
-  check: (_h, t, exp) => differs("finding.positive", "ok", t[0]?.value, exp) ?? pass,
-});
-
-describe("dev/oracles/schedule deterministic promise interleaving", () => {
-  test("scheduleFrom replays exact queue orderings from plain number[] choices", async () => {
-    const run = async (choices: number[]) => {
-      const s = scheduleFrom(choices);
-      const order: string[] = [];
-      const p1 = s.schedule("A1", "net fetch1").then((v) => order.push(v));
-      const p2 = s.schedule("A2", "net fetch2").then((v) => order.push(v));
-      const p3 = s.schedule("B1", "disk read1").then((v) => order.push(v));
-      await s.waitIdle();
-      await Promise.all([p1, p2, p3]);
-      return { order, released: s.released() };
-    };
-    const r0 = await run([0, 0, 0]);
-    const r1 = await run([1, 0, 0]);
-    expect(r0.order).toEqual(["A1", "A2", "B1"]);
-    expect(r1.order).toEqual(["B1", "A1", "A2"]);
-    // Same choices produce identical deterministic release order
-    expect(await run([1, 0, 0])).toEqual(r1);
-  });
-
-  test("gaps.ts persistent worker pool recovers from crashing and timing-out mutants on a single slot", async () => {
+  test.concurrent("gaps.ts persistent worker pool recovers from crashing and timing-out mutants on a single slot", async () => {
     const dir = mkdtempSync(join(tmpdir(), "erga-gaps-recover-"));
     try {
       const targetFile = join(dir, "hazard.ts");
@@ -573,7 +526,7 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
     }
   }, 20_000);
 
-  test("cached passing traces still catch differential divergence on fixed and seed campaigns with replay", async () => {
+  test.concurrent("cached passing traces still catch differential divergence on fixed and seed campaigns with replay", async () => {
     const dir = mkdtempSync(join(tmpdir(), "erga-oracle-diff-"));
     try {
       const oracleFile = join(dir, "diverge.oracle.test.ts");
@@ -610,5 +563,52 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+// Verify expectFailureOn keeps an executable finding green in bun:test when toy passes and real still reproduces the bug.
+defineOracle({
+  id: "self-test:expect-failure-finding",
+  law: { id: "finding.positive", statement: "output must be > 0", authority: "self-test" },
+  expectFailureOn: ["real"],
+  histories: { fixed: [{ name: "zero-bug", history: 0 }] },
+  model: () => true,
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive(_h, observe) {
+        observe("ok", false);
+      },
+    },
+    {
+      name: "toy",
+      kind: "toy",
+      drive(_h, observe) {
+        observe("ok", true);
+      },
+    },
+  ],
+  check: (_h, t, exp) => differs("finding.positive", "ok", t[0]?.value, exp) ?? pass,
+});
+
+describe("dev/oracles/schedule deterministic promise interleaving", () => {
+  test("scheduleFrom replays exact queue orderings from plain number[] choices", async () => {
+    const run = async (choices: number[]) => {
+      const s = scheduleFrom(choices);
+      const order: string[] = [];
+      const p1 = s.schedule("A1", "net fetch1").then((v) => order.push(v));
+      const p2 = s.schedule("A2", "net fetch2").then((v) => order.push(v));
+      const p3 = s.schedule("B1", "disk read1").then((v) => order.push(v));
+      await s.waitIdle();
+      await Promise.all([p1, p2, p3]);
+      return { order, released: s.released() };
+    };
+    const r0 = await run([0, 0, 0]);
+    const r1 = await run([1, 0, 0]);
+    expect(r0.order).toEqual(["A1", "A2", "B1"]);
+    expect(r1.order).toEqual(["B1", "A1", "A2"]);
+    // Same choices produce identical deterministic release order
+    expect(await run([1, 0, 0])).toEqual(r1);
   });
 });

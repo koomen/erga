@@ -8,8 +8,9 @@ export function processStart(pid: number): string | null {
   return r.exitCode == 0 && out ? out : null;
 }
 
-/** This process's start time: a lock and a job record write it beside the pid. */
-export const ownStart = () => processStart(process.pid);
+let cachedOwnStart: string | null | undefined;
+/** This process's start time: a lock and a job record write it beside the pid (cached once per process). */
+export const ownStart = () => (cachedOwnStart === undefined ? (cachedOwnStart = processStart(process.pid)) : cachedOwnStart);
 
 /** Whether the process `pid` lives and started at `start`. */
 export const alive = (pid: number, start: unknown) => typeof start == "string" && processStart(pid) == start;

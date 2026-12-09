@@ -10,9 +10,9 @@
 // and classifies each site: killed | survived | random-only | uncovered | timeout.
 
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { availableParallelism, loadavg } from "node:os";
 import { join, relative, resolve } from "node:path";
-import { parseAst } from "vite";
 import { ergaDir } from "../../deploy/cli/config.ts";
 import { ROOT, scratchRoot } from "../../deploy/root.ts";
 import { activeLock, activeSlots, gapsDefaultJobs, machineActive, takeSlot, waitUntilClear } from "../turn.ts";
@@ -98,6 +98,10 @@ const __gmArr = (id, v) => { __gmHit(id); return __gmId() === id ? [] : v; };
 `;
 
 const transpiler = new Bun.Transpiler({ loader: "ts" });
+const localRequire = createRequire(import.meta.url);
+let parseAstFn: ((code: string) => unknown) | null = null;
+/** Lazy-load `vite` only in the coordinator / AST instrumenter so spawned worker processes skip Vite's import cost. */
+const loadParseAst = () => (parseAstFn ??= (localRequire("vite") as typeof import("vite")).parseAst);
 
 function isEstreeNode(v: unknown): v is EstreeNode {
   return !!v && typeof v === "object" && typeof (v as EstreeNode).type === "string" && typeof (v as EstreeNode).start === "number";
@@ -152,7 +156,7 @@ export function instrumentFile(
   displayFile = filePath
 ): { code: string; sites: MutantSite[]; nextId: number } {
   const js = transpiler.transformSync(source);
-  const ast = parseAst(js) as unknown as EstreeNode;
+  const ast = loadParseAst()(js) as EstreeNode;
   const origLines = source.split("\n");
   const jsLineStarts = lineIndexOf(js);
   const sites: MutantSite[] = [];

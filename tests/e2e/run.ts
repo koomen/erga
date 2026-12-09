@@ -26,7 +26,7 @@ import { join, resolve } from "node:path";
 import { Glob } from "bun";
 import { ergaDir } from "../../deploy/cli/config";
 import { noteRun, pauseHeavyJobs, type PauseGuard, takeTurn, type Turn } from "../../dev/turn";
-import { markErgaNoIndex, scratchRoot } from "../../deploy/root";
+import { fastGitEnv, markErgaNoIndex, scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
 import { budgets, overBudget } from "./budget";
 import { busyCores, suiteLimit, timeFactor } from "./helpers/cores";
@@ -49,11 +49,11 @@ const mark = `run-${process.pid}-${Date.now()}`;
 /** The run's temp folder, for this process too (the Worker's build). */
 const tmp = (process.env.TMPDIR = mkdtempSync(join(scratchRoot(), "erga-run-")));
 markErgaNoIndex(ROOT, ergaDir(ROOT));
-const env: Record<string, string | undefined> = {
+const env: Record<string, string | undefined> = fastGitEnv({
   ...process.env,
   E2E_TELEMETRY_DISABLED: "1",
   ERGA_TEST_RUN: mark,
-};
+});
 const BROWSER = named.length ? "end-to-end tests" : "browser tests";
 
 interface Step {

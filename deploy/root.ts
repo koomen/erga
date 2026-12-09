@@ -7,6 +7,24 @@ import { dirname, join, resolve } from "node:path";
 
 export const ROOT = resolve(import.meta.dirname, "..");
 
+/** Direct macOS CLT bin dir when `/usr/bin/git` is Apple's `xcrun` stub (~8 ms/spawn overhead); null elsewhere. */
+const CLT_BIN = (() => {
+  if (process.platform != "darwin" || !existsSync("/Library/Developer/CommandLineTools/usr/bin/git")) return null;
+  const first = (process.env.PATH ?? "").split(":").find((d) => d && existsSync(join(d, "git")));
+  return first == "/usr/bin" ? "/Library/Developer/CommandLineTools/usr/bin" : null;
+})();
+
+/** Resolved `git` executable (bypasses macOS `/usr/bin/git` xcrun stub when CLT is installed). */
+export const GIT_BIN = CLT_BIN ? join(CLT_BIN, "git") : "git";
+
+/** Returns `env` with macOS CLT bin prepended to `PATH` when active so child processes skip the `/usr/bin/git` stub. */
+export function fastGitEnv(env: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  if (!CLT_BIN) return env;
+  const path = env.PATH ?? "";
+  if (path == CLT_BIN || path.startsWith(`${CLT_BIN}:`)) return env;
+  return { ...env, PATH: path ? `${CLT_BIN}:${path}` : CLT_BIN };
+}
+
 /** Marks an existing folder so macOS Spotlight skips indexing it; never creates the folder or throws on read-only paths. */
 export function markNoIndex(dir: string): void {
   if (process.platform != "darwin" || !existsSync(dir)) return;
@@ -50,7 +68,8 @@ export function scratchRoot(): string {
 
 /** A command's result: its exit, and what it printed. It runs in the repository's folder, unless `cwd` names another. */
 export function sh(cmd: string[], o: { cwd?: string; input?: string; env?: Record<string, string | undefined> } = {}) {
-  const r = Bun.spawnSync(cmd, {
+  const argv = cmd[0] == "git" ? [GIT_BIN, ...cmd.slice(1)] : cmd;
+  const r = Bun.spawnSync(argv, {
     cwd: o.cwd ?? ROOT,
     stdin: o.input != null ? new TextEncoder().encode(o.input) : "ignore",
     stdout: "pipe",

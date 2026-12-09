@@ -6,6 +6,7 @@ import { expect, test } from "bun:test";
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fastGitEnv, GIT_BIN, sh } from "../../../deploy/root";
 import { MODEL, oracles, planUnitJobs } from "../../../dev/unit";
 import { budgets, overBudget, TOTAL_S } from "../../e2e/budget";
 
@@ -70,18 +71,22 @@ test("unit runner batches clean files by folder, combines model+bugs, keeps isol
     "tests/rules/worker-start.test.ts": "resolveConfig({}, 'build')",
     "tests/unit/bridge/slow.test.ts": "import { ergaWith } from '../../helpers/erga-doc.ts'",
     "tests/unit/bridge/typed-serve.test.ts": "Bun.serve<{ k: number }>({ port: 0, fetch() { return new Response(); } })",
+    "tests/unit/dev/git-small.test.ts": "import { gitWorld } from '../../helpers/git-world.ts'",
     "tests/unit/server/env.test.ts": "process.env.FOO = '1'",
     "tests/unit/server/a.test.ts": "expect(1).toBe(1)",
     "tests/unit/server/b.test.ts": "expect(2).toBe(2)",
+    "tests/unit/templates/keys1.test.ts": "import { keys } from '../../helpers/page-keys.ts'",
+    "tests/unit/templates/keys2.test.ts": "import { keys } from '../../helpers/page-keys.ts'",
     "tests/unit/deploy/worker.test.ts": "import { Miniflare } from 'miniflare'; import '../../helpers/deploys.ts'",
     "tests/unit/deploy/fast1.test.ts": "import '../../helpers/deploys.ts'",
     "tests/unit/deploy/fast2.test.ts": "import '../../helpers/deploys.ts'",
   };
   const p = planUnitJobs(Object.keys(texts), (f) => texts[f]!);
-  // Model+bugs share one process; agreement stays solo; heavy comes before oracles/isolated/clean batches.
+  // Model+bugs share one process; agreement stays solo; very-slow git/gaps heavy files come before other heavy/oracles/isolated/clean batches (pure page-keys batch together).
   expect(p.ready).toEqual([
     ["dev/machines/gate/model/agreement.test.ts"],
     ["dev/machines/gate/model/model.test.ts", "dev/machines/gate/model/bugs.test.ts"],
+    ["tests/unit/dev/git-small.test.ts"],
     ["tests/unit/bridge/typed-serve.test.ts"],
     ["tests/unit/bridge/slow.test.ts"],
     ["dev/oracles/alpha/a.oracle.test.ts", "dev/oracles/alpha/b.oracle.test.ts"],
@@ -90,6 +95,7 @@ test("unit runner batches clean files by folder, combines model+bugs, keeps isol
     ["tests/unit/server/env.test.ts"],
     ["tests/rules/imports.test.ts", "tests/rules/paths.test.ts"],
     ["tests/unit/server/a.test.ts", "tests/unit/server/b.test.ts"],
+    ["tests/unit/templates/keys1.test.ts", "tests/unit/templates/keys2.test.ts"],
   ]);
   // Release-waiting heavy/wipes files stay solo first (largest first, LPT), clean release readers batch together.
   expect(p.waiting).toEqual([
@@ -97,4 +103,12 @@ test("unit runner batches clean files by folder, combines model+bugs, keeps isol
     ["tests/rules/worker-start.test.ts"],
     ["tests/unit/deploy/fast1.test.ts", "tests/unit/deploy/fast2.test.ts"],
   ]);
+});
+
+test("GIT_BIN runs git and fastGitEnv preserves existing PATH entries", () => {
+  expect(sh([GIT_BIN, "--version"]).ok).toBe(true);
+  const env = fastGitEnv({ PATH: "/custom/bin:/usr/bin" });
+  expect(env.PATH).toContain("/custom/bin:/usr/bin");
+  // Idempotent when called twice.
+  expect(fastGitEnv(env).PATH).toBe(env.PATH);
 });

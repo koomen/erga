@@ -14,6 +14,7 @@ import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join } from "node:path";
+import { fastGitEnv } from "../deploy/root";
 import { ROOT } from "./graph";
 
 export interface UnitRun {
@@ -45,7 +46,9 @@ const ISOLATE =
   /mock\.module|process\.chdir|process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])\s*=|delete\s+process\.env|(?:globalThis|global)\.[A-Za-z0-9_$]+\s*=|Object\.defineProperty\(\s*(?:globalThis|global)|setSystemTime|Date\.now\s*=|spyOn\(\s*(?:Date|console|process|globalThis|fetch)|\buseAssets\(/;
 /** Files that start subprocesses, servers, browsers, Miniflare, or git repos: run solo and early (LPT-first). */
 const HEAVY =
-  /Bun\.spawn|spawnSync|\bspawn\(|\bexecFile|\bexecSync|\bserve(?:<[^>]*>)?\(|createServer|miniflare|verifyDemoSpec|helpers\/(?:erga-doc|git-world|browser|aws-machine|cloudflare-setup|cloudflare-move|join-local|page-keys)/;
+  /Bun\.spawn|spawnSync|\bspawn\(|\bexecFile|\bexecSync|\bserve(?:<[^>]*>)?\(|createServer|miniflare|verifyDemoSpec|helpers\/(?:erga-doc|git-world|browser|aws-machine|cloudflare-setup|cloudflare-move)/;
+/** Subprocess-heavy files whose runtime exceeds what file byte size alone predicts: schedule first in LPT order. */
+const VERY_SLOW = /helpers\/git-world|dev\/oracles\/gaps\.ts|bridge-updater/;
 
 const MODEL_MAIN = "dev/machines/gate/model/model.test.ts";
 const MODEL_BUGS = "dev/machines/gate/model/bugs.test.ts";
@@ -126,8 +129,10 @@ export function planUnitJobs(
 
   // Largest oracle folders and heaviest solo files first (LPT-first) to avoid straggler tails.
   const byLenDesc = (a: string[], b: string[]) => (contents.get(b[0]!)?.length ?? 0) - (contents.get(a[0]!)?.length ?? 0);
-  heavyReady.sort(byLenDesc);
-  heavyWait.sort(byLenDesc);
+  const byHeavyDesc = (a: string[], b: string[]) =>
+    Number(VERY_SLOW.test(contents.get(b[0]!) ?? "")) - Number(VERY_SLOW.test(contents.get(a[0]!) ?? "")) || byLenDesc(a, b);
+  heavyReady.sort(byHeavyDesc);
+  heavyWait.sort(byHeavyDesc);
   isolateReady.sort(byLenDesc);
   isolateWait.sort(byLenDesc);
   const oracleJobs = [...oracleGroups.values()].flatMap((g) => chunk(g, 6)).sort((a, b) => b.length - a.length);
@@ -159,7 +164,13 @@ export async function runUnit(
     : null;
   /** A command's end: its exit code, and all that it printed (the second part: its errors). */
   const run = async (cmd: string[], more: Record<string, string> = {}) => {
-    const p = Bun.spawn(cmd, { cwd: ROOT, env: { ...process.env, ...o.env, ...more }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawn(cmd, {
+      cwd: ROOT,
+      env: fastGitEnv({ ...process.env, ...o.env, ...more }),
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     running.add(p);
     const [a, b, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     running.delete(p);
