@@ -1064,10 +1064,10 @@ if (BASE) {
     });
   wire(undoBtn, "undo", () => undoable);
   wire(redoBtn, "redo", () => redoable);
-  // After each of the agent's tool calls, and as the panel opens.
+  // After each of the agent's tool calls, and as the panel opens. The first time: when the conversation is in
+  // (busyChanged), one request, which also has a turn that ended while the page loaded.
   window.addEventListener("erga:agent-tool", () => void readUndo());
   window.addEventListener("erga:agent-shown", () => void readUndo());
-  void readUndo();
 }
 
 // ---------------------------------------------------------------- for the editor

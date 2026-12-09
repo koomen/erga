@@ -538,10 +538,19 @@ journey("a turn of the agent in the editor", () => {
     await page.focus("#agent-input");
     await ada.type("half a thought");
     // Checked as soon as the new page's script has run.
+    let undoReads = 0;
+    const undoRead = (r: { url(): string; method(): string }) =>
+      void (r.method() == "GET" && /\/api\/undo(\?|$)/.test(r.url()) && undoReads++);
+    page.on("request", undoRead);
     await ada.eval(`window.__beforeReload = true; location.reload()`);
     await expect.poll(() => ada.eval<boolean>(`!window.__beforeReload && !!window.ergaPage`).catch(() => false)).toBe(true);
     expect(await paneOpen(page)).toBe(true);
     await ada.loaded();
+    // The page asks one time what Undo can take back (it asked as it started, and again with the conversation).
+    await expect.poll(() => button(page, "agent-undo")).toMatch(/^Undo the agent's last change/);
+    await page.waitForLoadState("networkidle");
+    expect(undoReads).toBe(1);
+    page.off("request", undoRead);
     expect(await input()).toBe("half a thought");
     // The messages sent before show their files as they did.
     await expect.poll(() => sentFiles("What do these show?")).toEqual(SENT);
