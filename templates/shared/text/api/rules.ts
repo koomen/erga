@@ -315,7 +315,8 @@ export function replace(page: Page, from: number, to: number, text: string, user
   // goes whole, with the inline tags around it.
   if (a != b && to <= M.textStart(b)) {
     const whole = b.id - 1 == a.id && from <= M.textStart(a);
-    return replace(page, whole ? a.contentFrom : from, whole ? a.contentTo : M.textEnd(units[b.id - 1]), text, userEvent);
+    const end = M.textEnd(units[b.id - 1]);
+    return replace(page, whole ? a.contentFrom : Math.min(from, end), whole ? a.contentTo : end, text, userEvent);
   }
   if (!editableAt(a, from)) return null;
   if (a == b) {

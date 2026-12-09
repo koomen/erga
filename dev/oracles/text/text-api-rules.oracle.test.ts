@@ -151,6 +151,19 @@ defineOracle<RulesHistory, RulesHistory, { ok: true }>({
           ],
         }),
       },
+      {
+        name: "shift-enter-after-tab-in-todo-list",
+        enters: ["cross-block-delete"],
+        build: () => ({
+          docKind: "todo-and-list",
+          actions: [
+            { kind: "tab", unitPick: 5, posKind: "span-one", text: "x" },
+            { kind: "delete-range", unitPick: 5, posKind: "span-one", text: " hi " },
+            { kind: "tab", unitPick: 4, posKind: "start", text: "" },
+            { kind: "shift-enter", unitPick: 4, posKind: "span-two", text: " hi " },
+          ],
+        }),
+      },
     ],
   },
   states: ["rich-article", "table-and-hr", "cross-block-delete", "paste-list", "delete-forward"],
@@ -404,7 +417,14 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
         const crossAdjRes = runRule(crossAdj, 5, 15, { kind: "type", from: 5, to: 15, text: "", userEvent: "delete" });
         const crossNonAdj = "<p>A</p><p>Mid</p><hr><p>B</p>";
         const crossNonAdjRes = runRule(crossNonAdj, 3, 26, { kind: "type", from: 3, to: 26, text: "X", userEvent: "input.type" });
-        const tripleClick = replace(makePage("<p>One</p>\n<p>Two</p>"), 3, 14, "Z", "input.type");
+        const tripleSrc = "<p><em>One</em></p>\n<p>Two</p>";
+        const tripleClick = replace(makePage(tripleSrc), tripleSrc.indexOf("One"), tripleSrc.indexOf("Two"), "Z", "input.type");
+        const partialToNextStart = replace(makePage("<p>One</p>\n<p>Two</p>"), 4, 14, "Z", "input.type");
+        const trailSrc = "<ul><li>One\n  <ul><li></li></ul></li></ul>";
+        const trailingIndentShiftEnter = runRule(trailSrc, trailSrc.indexOf("\n") + 1, trailSrc.indexOf("</li>"), {
+          kind: "enter",
+          shift: true,
+        });
         const lockedNull = replace(makePage("<h2>A</h2>", { lockedTag: "h2" }), 4, 5, "x", "input.type");
         const replaceOk =
           !!cutRes &&
@@ -426,7 +446,12 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           crossNonAdjRes !== "stay" &&
           crossNonAdjRes.html === "<p>X</p><p></p>" &&
           !!tripleClick &&
-          applyChanges("<p>One</p>\n<p>Two</p>", tripleClick.changes) === "<p>Z</p>\n<p>Two</p>" &&
+          applyChanges(tripleSrc, tripleClick.changes) === "<p>Z</p>\n<p>Two</p>" &&
+          !!partialToNextStart &&
+          applyChanges("<p>One</p>\n<p>Two</p>", partialToNextStart.changes) === "<p>OZ</p>\n<p>Two</p>" &&
+          !!trailingIndentShiftEnter &&
+          trailingIndentShiftEnter !== "stay" &&
+          trailingIndentShiftEnter.html === "<ul><li>One<br><br>\n  <ul><li></li></ul></li></ul>" &&
           lockedNull === null;
 
         // 2. delete: backward/forward grapheme, <br> + lineHolder double-br, empty h1 at top, untodo, emptyInlineAt, pre holder
