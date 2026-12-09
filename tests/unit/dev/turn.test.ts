@@ -202,15 +202,38 @@ test("markNoIndex and scratchRoot place Spotlight exclusion markers on macOS wit
 
 test("isHeavyJobCommand and heavyProcessesToPause select unslotted heavy trees and protect gate, live, shells, and yielding slots", () => {
   expect(isHeavyJobCommand("/Users/x/.bun/bin/bun dev/oracles/gaps.ts server/app.ts --oracle a.oracle.test.ts")).toBe(true);
+  expect(isHeavyJobCommand("/Users/x/.bun/bin/bun dev/oracles/map.ts --scores")).toBe(true);
   expect(isHeavyJobCommand("bun test tests/unit/a.test.ts")).toBe(true);
+  expect(isHeavyJobCommand("bun -b test tests/unit/a.test.ts")).toBe(true);
   expect(isHeavyJobCommand("bun run check")).toBe(true);
+  expect(isHeavyJobCommand("bun run typecheck")).toBe(true);
+  expect(isHeavyJobCommand("bun run build")).toBe(true);
+  expect(isHeavyJobCommand("bun client/build.ts --inline")).toBe(true);
+  expect(isHeavyJobCommand("bunx tsc --noEmit")).toBe(true);
+  expect(isHeavyJobCommand("/repo/node_modules/@typescript/typescript-darwin-arm64/lib/tsc --noEmit")).toBe(true);
+  expect(isHeavyJobCommand("/repo/node_modules/@biomejs/cli-darwin-arm64/biome format .")).toBe(true);
   expect(isHeavyJobCommand("/opt/homebrew/bin/node /tmp/w/node_modules/.bin/e2e run")).toBe(true);
+  expect(isHeavyJobCommand("/opt/homebrew/bin/node /tmp/w/node_modules/typescript/bin/tsc -p .")).toBe(true);
   expect(isHeavyJobCommand("vitest run")).toBe(true);
-  // Shells, live rounds, bridges, and agent processes are never matched.
+  // Shells, live rounds, bridges, IDE language servers, and agent processes are never matched.
   expect(isHeavyJobCommand("/opt/homebrew/bin/bash -c 'bun erga test foo && bun dev/oracles/gaps.ts'")).toBe(false);
   expect(isHeavyJobCommand("bun erga live staging.erga.dev")).toBe(false);
   expect(isHeavyJobCommand("bun deploy/live/checks.ts")).toBe(false);
   expect(isHeavyJobCommand("bun bridge/cli.ts erga-bridge")).toBe(false);
+  expect(isHeavyJobCommand("biome lsp-proxy")).toBe(false);
+  expect(isHeavyJobCommand("biome __run_server")).toBe(false);
+  expect(isHeavyJobCommand("tsgo --lsp --stdio")).toBe(false);
+  expect(
+    isHeavyJobCommand(
+      "/opt/homebrew/bin/node /Users/x/.local/share/nvim/mason/packages/typescript-language-server/node_modules/typescript/lib/tsserver.js --serverMode partialSemantic"
+    )
+  ).toBe(false);
+  expect(
+    isHeavyJobCommand(
+      "/opt/homebrew/bin/node --max-old-space-size=3072 /Users/x/.local/share/nvim/mason/packages/vtsls/node_modules/@vtsls/language-server/node_modules/typescript/lib/tsserver.js"
+    )
+  ).toBe(false);
+  expect(isHeavyJobCommand("bun start")).toBe(false);
 
   const psText = [
     "  100     1 S    /bin/zsh",
@@ -360,4 +383,40 @@ test("heavyProcessesToPause skips check slots that declare yields:true while sti
   const res = heavyProcessesToPause({ entries, selfPid: 100, dir: d, isAlive: () => true });
   expect(res.roots.map((r) => r.pid)).toEqual([7002]);
   expect(res.pids).toEqual([7002, 7012]);
+});
+
+test("pauseHeavyJobs logs cooperative yielding slots once and pauses unslotted tsc/biome jobs", () => {
+  const d = dir();
+  const gapsFolder = join(d, "jobs", "gaps.slots");
+  mkdirSync(gapsFolder, { recursive: true });
+  writeFileSync(
+    join(gapsFolder, "000000000000001-coop.json"),
+    JSON.stringify({
+      pid: 8001,
+      pidStart: null,
+      command: "gaps.ts dev/oracles/room/room-wire.oracle.test.ts",
+      started: "2026-12-09T00:00:00Z",
+      active: false,
+      yields: true,
+    })
+  );
+  const logs: string[] = [];
+  const events: string[] = [];
+  const guard = pauseHeavyJobs({
+    dir: d,
+    log: (l) => logs.push(l),
+    pollMs: 5000,
+    isAlive: () => true,
+    readPs: () =>
+      [
+        " 8001     1 S    bun dev/oracles/gaps.ts --oracle dev/oracles/room/room-wire.oracle.test.ts",
+        " 8002     1 R    /repo/node_modules/@typescript/typescript-darwin-arm64/lib/tsc --noEmit",
+      ].join("\n"),
+    signal: (pid, sig) => events.push(`${sig}:${pid}`),
+  });
+  expect(events).toEqual(["SIGSTOP:8002"]);
+  expect(logs.some((l) => l.includes("Cooperative gaps job during gate (yielded): 8001"))).toBe(true);
+  expect(logs.some((l) => l.includes("Paused 1 unslotted heavy process(es) during gate: 8002"))).toBe(true);
+  guard.resume();
+  expect(events).toEqual(["SIGSTOP:8002", "SIGCONT:8002"]);
 });

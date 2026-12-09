@@ -149,16 +149,20 @@ try {
   await Promise.all([
     process.env.ERGA_FORMATTED == "1"
       ? Promise.resolve()
-      : step("format", () => run(["node_modules/.bin/biome", "format", "--colors=off", "."])),
-    step("lint", async () =>
-      lintable.length
-        ? {
-            ...(await run(["node_modules/.bin/biome", "lint", "--colors=off", "--no-errors-on-unmatched", ...lintable])),
-            note: `${lintable.length} files`,
-          }
-        : { ok: true, out: "", note: "no file to lint" }
-    ),
+      : step("format", async () => {
+          await yieldIfBusy();
+          return run(["node_modules/.bin/biome", "format", "--colors=off", "."]);
+        }),
+    step("lint", async () => {
+      if (!lintable.length) return { ok: true, out: "", note: "no file to lint" };
+      await yieldIfBusy();
+      return {
+        ...(await run(["node_modules/.bin/biome", "lint", "--colors=off", "--no-errors-on-unmatched", ...lintable])),
+        note: `${lintable.length} files`,
+      };
+    }),
     step("typecheck", async () => {
+      await yieldIfBusy();
       // The load of Vite's configuration writes the Worker's types (.cloudflare/types): first in a new folder.
       viteLoaded = config || !existsSync(join(ROOT, ".cloudflare/types"));
       const loaded = viteLoaded ? await run(VITE_CONFIG) : { ok: true, out: "" };

@@ -815,6 +815,7 @@ async function runCoordinator(): Promise<void> {
   const trackMachine = !process.env.ERGA_TEST_RUN && (oraclePath == repoReal || oraclePath.startsWith(`${repoReal}/`));
   const erga = trackMachine ? ergaDir(ROOT) : "";
   let waitedMs = 0;
+  let yieldedMs = 0;
   if (trackMachine) {
     waitedMs += await waitUntilClear({
       dir: erga,
@@ -844,13 +845,15 @@ async function runCoordinator(): Promise<void> {
     yieldPromise = (async () => {
       slot.setActive?.(false);
       try {
-        waitedMs += await waitUntilClear({
+        const y = await waitUntilClear({
           dir: erga,
           locks: ["tests"],
           slots: ["live"],
           what: `gaps.ts ${relative(ROOT, oraclePath)}`,
           log: (l) => console.error(`NOTE  ${l}`),
         });
+        yieldedMs += y;
+        waitedMs += y;
       } finally {
         slot.setActive?.(true);
         yieldPromise = null;
@@ -867,6 +870,7 @@ async function runCoordinator(): Promise<void> {
     const t0 = performance.now();
     const load1mStart = Math.round(loadavg()[0] * 100) / 100;
     if (targetFiles.length === 0) {
+      await yieldIfBusy();
       writeFileSync(planPath, JSON.stringify({ targets: {} }), "utf8");
       const disc = await spawnWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_MODE: "discover" }, 15_000);
       const owned = (disc.json?.owns ?? []) as string[];
@@ -895,6 +899,7 @@ async function runCoordinator(): Promise<void> {
     }
 
     writeFileSync(planPath, JSON.stringify({ targets: targetsMap }), "utf8");
+    await yieldIfBusy();
     const tBase = performance.now();
     const results = new Map<number, SiteResult>();
     const baseWorker = new PersistentWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_BASELINE: "1" });
@@ -927,6 +932,7 @@ async function runCoordinator(): Promise<void> {
       // Close the baseline worker so every mutant worker starts with clean, identical module state.
       baseWorker.close();
       const spawnReady = async (): Promise<PersistentWorker> => {
+        await yieldIfBusy();
         const w = new PersistentWorker(planPath, oraclePath, targetFilter, idEnv);
         pool.push(w);
         const ready = await w.nextMessage(Math.max(timeoutMs, 30_000));
@@ -1019,7 +1025,9 @@ async function runCoordinator(): Promise<void> {
         ts: started,
         endedAt: new Date().toISOString(),
         durationSec: Math.round(ms / 100) / 10,
+        activeSec: Math.round(Math.max(0, ms - yieldedMs) / 100) / 10,
         waitedMs,
+        yieldedMs,
         oracle: relative(ROOT, oraclePath),
         targets: targetFiles.length,
         sites: allSites.length,

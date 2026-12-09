@@ -366,26 +366,31 @@ export function parsePsTable(output: string): PsEntry[] {
 }
 
 /**
- * True when a process command line is a heavy local test, oracle, or check job (never a shell wrapper, agent,
- * editor daemon, bridge, or `bun erga live` check).
+ * True when a process command line is a heavy local test, oracle, typecheck, build, or lint job (never a shell wrapper,
+ * agent, IDE language server, editor daemon, bridge, or `bun erga live` check).
  */
 export function isHeavyJobCommand(args: string): boolean {
   const trimmed = args.trim();
   if (!trimmed) return false;
-  if (/deploy\/live\/|\berga\s+live\b|erga-bridge/.test(trimmed)) return false;
+  if (/deploy\/live\/|\berga\s+live\b|erga-bridge|\blsp(?:-proxy)?\b|__run_server|tsserver|language-server/i.test(trimmed)) return false;
   const sp = trimmed.search(/\s/);
   const bin = basename(sp < 0 ? trimmed : trimmed.slice(0, sp));
   const rest = sp < 0 ? "" : trimmed.slice(sp + 1).trim();
   if (bin == "bun") {
-    if (/(?:^|\s|\/)dev\/oracles\/gaps\.ts(?:\s|$)/.test(rest)) return true;
-    if (/(?:^|\s|\/)(?:dev\/(?:check|unit)\.ts|tests\/e2e\/run\.ts)(?:\s|$)/.test(rest)) return true;
-    if (/^(?:--\S+\s+)*(?:test(?:\s|$)|run\s+(?:test|test:e2e|check)(?:\s|$))/.test(rest)) return true;
+    if (/(?:^|\s|\/)dev\/oracles\/(?:gaps|map)\.ts(?:\s|$)/.test(rest)) return true;
+    if (/(?:^|\s|\/)(?:dev\/(?:check|unit)\.ts|client\/build\.ts|tests\/e2e\/(?:run|look)\.ts)(?:\s|$)/.test(rest)) return true;
+    if (/^(?:-\S+\s+)*(?:test(?:\s|$)|run\s+(?:test|test:e2e|check|typecheck|build|lint|format|look)(?:\s|$))/.test(rest)) return true;
     return false;
   }
-  if (bin == "node") {
-    return /node_modules\/(?:\.bin\/(?:e2e|vitest)|(?:e2e|vitest)\/)/.test(rest);
+  if (bin == "bunx") {
+    return /^(?:-\S+\s+)*(?:tsc|tsgo|biome|vitest|e2e)(?:\s|$)/.test(rest);
   }
-  return bin == "vitest" || bin == "e2e";
+  if (bin == "node") {
+    return /node_modules\/(?:\.bin\/(?:e2e|vitest|tsc|tsgo|biome)|(?:e2e|vitest)\/|typescript\/bin\/tsc(?:\s|$)|@typescript\/[^/\s]+\/lib\/tsc(?:\s|$)|@biomejs\/[^/\s]+\/biome(?:\s|$))/.test(
+      rest
+    );
+  }
+  return bin == "vitest" || bin == "e2e" || bin == "tsc" || bin == "tsgo" || bin == "biome";
 }
 
 /**
@@ -503,6 +508,7 @@ export function pauseHeavyJobs(o: {
   pollMs?: number;
   readPs?: () => string;
   signal?: (pid: number, sig: "SIGSTOP" | "SIGCONT") => void;
+  isAlive?: (pid: number, start: unknown) => boolean;
 }): PauseGuard {
   if (process.env.ERGA_NO_LOAD_WAIT == "1" || process.platform == "win32") {
     return { pausedCount: () => 0, pausedCommands: () => [], resume() {} };
@@ -519,6 +525,7 @@ export function pauseHeavyJobs(o: {
 
   const paused = new Set<number>();
   const loggedRoots = new Set<number>();
+  const loggedCoop = new Set<number>();
   const rootCommands: string[] = [];
   let pidFile = "";
   let watchdog: ReturnType<typeof Bun.spawn> | null = null;
@@ -548,8 +555,17 @@ export function pauseHeavyJobs(o: {
 
   const sweep = () => {
     if (resumed) return;
+    for (const kind of ["gaps", "check"] as const) {
+      for (const h of liveSlotHolders(o.dir, kind, o.isAlive)) {
+        if (!h.yields || loggedCoop.has(h.pid)) continue;
+        loggedCoop.add(h.pid);
+        o.log(
+          `NOTE  Cooperative ${kind} job during gate (${h.active === false ? "yielded" : "yielding"}): ${h.pid} (${h.command.slice(0, 80)})`
+        );
+      }
+    }
     const entries = parsePsTable(readPs());
-    const { roots, pids } = heavyProcessesToPause({ entries, selfPid: process.pid, dir: o.dir });
+    const { roots, pids } = heavyProcessesToPause({ entries, selfPid: process.pid, dir: o.dir, isAlive: o.isAlive });
     const fresh = pids.filter((p) => !paused.has(p));
     if (!fresh.length) return;
     for (const p of fresh) paused.add(p);
