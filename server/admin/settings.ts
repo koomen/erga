@@ -15,8 +15,8 @@ import { setAt, shown } from "./parts.ts";
  * control of its own on its page (OWN): tests/unit/server/settings.test.ts holds this, so a new setting gets a place.
  */
 export const PAGE_SETTINGS = {
-  /** Sign-in: how long a sign-in lasts (after the row of how a new account gets its username: ./auth.ts, usernamesRow). */
-  auth: ["sign_in_days"],
+  /** Sign-in: how long a sign-in lasts, and its re-check (after the row of how a new account gets its username: ./auth.ts, usernamesRow). */
+  auth: ["sign_in_days", "sign_in_recheck_hours"],
   /** Documents: new documents, and the files' limits. */
   documents: ["delete_docs_after_hours", "max_file_mb", "max_project_gb"],
   /** Agents and models: the sidebar agent mode, external service settings, built-in limits, and Document LLM API. */
@@ -52,10 +52,10 @@ function valueInput(e: ConfigEntry, never: boolean): string {
   }
   if (never) {
     const off = e.value === null;
-    // A time (hours) is "After" or "Never"; another amount (a limit) is "At most" or "No limit".
+    // A time (hours) is "After" or "Never"; another amount (a limit) is "At most" or "No limit". (Never by default: a day, when it is first set.)
     const [some, none] = unit == "hours" ? ["After", "Never"] : ["At most", "No limit"];
     return `<select class="mode" name="mode" aria-label="${esc(e.label ?? e.key)}: ${some.toLowerCase()}, or ${none.toLowerCase()}"${locked ? " disabled" : ""}><option value="after"${off ? "" : " selected"}>${some}</option><option value="never"${off ? " selected" : ""}>${none}</option></select>
-      <span class="amount"${off ? " hidden" : ""}><input class="input" type="number" step="1" min="1" ${attrs} data-kind="number-or-never" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore value="${esc(String(off ? e.default : e.value))}"${off ? "" : " required"}>${unit ? `<span class="unit">${unit}</span>` : ""}</span>`;
+      <span class="amount"${off ? " hidden" : ""}><input class="input" type="number" step="1" min="1" ${attrs} data-kind="number-or-never" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore value="${esc(String(off ? (e.default ?? 24) : e.value))}"${off ? "" : " required"}>${unit ? `<span class="unit">${unit}</span>` : ""}</span>`;
   }
   return `<span class="amount"><input class="input" type="number" step="${unit == "US$" ? "0.01" : "1"}" min="0" ${attrs} data-kind="number" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore value="${esc(String(e.value))}" required>${unit ? `<span class="unit">${unit}</span>` : ""}</span>`;
 }

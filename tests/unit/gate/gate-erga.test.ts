@@ -9,7 +9,7 @@
 // a new server with no admin: the setup page (server/identity/setup.ts) behind the gate, with an issuer and behind
 // Access: its link, the deployer's token, and the button that makes the admin.
 
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { ACCESS_OPEN } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
 import { makeHome } from "../../../server/documents/index.ts";
@@ -301,6 +301,41 @@ async function behindAccess() {
   };
   return { s, behind, proof, ada, access, pair };
 }
+
+test("the re-check: after its hours a page goes by the issuer and back with a new sign-in, and asks no account; the old sign-in's requests open nothing", async () => {
+  const { s, b, phone, outside } = await setUp();
+  const HOUR = 3_600_000;
+  const signIn = async (browser: typeof b) => {
+    await browser.go(`${ORIGIN}/documents`);
+    return browser.go(`${ORIGIN}/_edge/callback?code=ada&state=${outside.at(-1)!.searchParams.get("state")}`);
+  };
+  expect([(await signIn(b)).status, (await signIn(phone)).status]).toEqual([200, 200]);
+  const whoami = (browser: typeof b) =>
+    browser.go(`${ORIGIN}/api/tools/whoami`, { method: "POST", headers: JSON_POST, body: "{}", dest: "empty" });
+  await s.dir.config.set({ login: "tester", admin: true }, "sign_in_recheck_hours", 8);
+  expect((await whoami(b)).status).toBe(200);
+  setSystemTime(Date.now() + 9 * HOUR);
+  try {
+    // Her sign-in is 9 hours old: a request of it is nobody's, with no ask of the gate (its cookie stays).
+    expect((await whoami(b)).status).toBe(401);
+    expect(b.cookie("__Host-erga", SHELL)).toBeDefined();
+    // Her page goes to the gate's sign-in and on to the issuer, which is not asked which account.
+    const seen = outside.length;
+    b.trail.length = 0;
+    await b.go(`${ORIGIN}/documents?tab=mine`);
+    expect(b.trail).toEqual([`${SHELL}/documents`, `${SHELL}/_edge/sign-in`, "idp.example.com/authorize"]);
+    expect([outside.length - seen, outside.at(-1)!.searchParams.get("prompt")]).toEqual([1, null]);
+    // The issuer still knows her: back, the same address opens, and her requests are hers again.
+    b.trail.length = 0;
+    const back = await b.go(`${ORIGIN}/_edge/callback?code=ada&state=${outside.at(-1)!.searchParams.get("state")}`);
+    expect([back.status, b.trail]).toEqual([200, [`${SHELL}/_edge/callback`, `${SHELL}/documents`]]);
+    expect((await whoami(b)).status).toBe(200);
+    // Her phone, which the issuer does not sign in again: nothing opens there.
+    expect((await whoami(phone)).status).toBe(401);
+  } finally {
+    setSystemTime();
+  }
+});
 
 test("the gate inside, behind Cloudflare Access: Access's proof is the sign-in; the paths that Access lets through take the gate's own values", async () => {
   const { s, behind, proof, ada } = await behindAccess();

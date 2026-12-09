@@ -457,9 +457,11 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
             identities: {
               find: async (p: string, sub: string) => {
                 const login = f.baseState.identities[`${p}:${sub}`];
-                return login ? { login, sessionsEnded: f.baseState.users[login]?.ended ?? 0 } : null;
+                return login ? { login, sessionsEnded: f.baseState.users[login]?.ended ?? 0, recheck: null } : null;
               },
             },
+            // (The re-check of a sign-in's age is off here: security-recheck.oracle.test.ts has its law.)
+            config: { ofRow: () => null },
             find: async (ref: string) => {
               const id = f.baseState.docs[ref];
               return id ? { id } : null;

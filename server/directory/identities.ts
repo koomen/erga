@@ -148,9 +148,11 @@ export class Identities {
   /**
    * The identity a provider's subject id is, if any account has it, together with the account's live `users` row read
    * in the same query. Hydrates `Users`'s cache with the live row (evicting stale access when `sessions`, `role` or
-   * `access` moved) so a sign-out and a role's change take effect at once everywhere with no extra query.
+   * `access` moved) so a sign-out and a role's change take effect at once everywhere with no extra query. `recheck`:
+   * the stored row of the setting sign_in_recheck_hours, read live in the same query for the same reason
+   * (Config.ofRow reads it; server/identity/admit.ts asks).
    */
-  async find(provider: SignInProvider, subject: string): Promise<(Identity & { sessionsEnded: number }) | null> {
+  async find(provider: SignInProvider, subject: string): Promise<(Identity & { sessionsEnded: number; recheck: string | null }) | null> {
     const [row] = await this.sql.all<
       Row & {
         u_login?: string | null;
@@ -163,11 +165,13 @@ export class Identities {
         u_last_seen?: number | null;
         u_avatar?: string | null;
         u_sessions?: number | null;
+        recheck?: string | null;
       }
     >(
       `SELECT i.*, u.login AS u_login, u.name AS u_name, u.role AS u_role, u.access AS u_access,
          u.created AS u_created, u.added_by AS u_added_by, u.added_via AS u_added_via,
-         u.last_seen AS u_last_seen, u.avatar AS u_avatar, u.sessions AS u_sessions
+         u.last_seen AS u_last_seen, u.avatar AS u_avatar, u.sessions AS u_sessions,
+         (SELECT c.value FROM server_config c WHERE c.key = 'sign_in_recheck_hours') AS recheck
        FROM identities i LEFT JOIN users u ON u.login = i.login
        WHERE i.provider = ?1 AND i.subject = ?2`,
       provider,
@@ -192,7 +196,7 @@ export class Identities {
       this.users.forget(row.login);
       this.users.accessChanged(row.login);
     }
-    return { ...fromRow(row), sessionsEnded };
+    return { ...fromRow(row), sessionsEnded, recheck: row.recheck ?? null };
   }
 
   /** An account's identities, by provider. */

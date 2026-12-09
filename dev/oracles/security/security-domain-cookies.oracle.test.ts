@@ -206,8 +206,10 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
               signedIn: async (login: string) => (login === "ada" && userAllowed ? { login: "ada", name: "Ada", ended: 0 } : null),
             },
             identities: {
-              find: async (_p: string, sub: string) => (sub === "sub-ada" ? { login: "ada", sessionsEnded: 0 } : null),
+              find: async (_p: string, sub: string) => (sub === "sub-ada" ? { login: "ada", sessionsEnded: 0, recheck: null } : null),
             },
+            // (The re-check of a sign-in's age is off here: security-recheck.oracle.test.ts has its law.)
+            config: { ofRow: () => null },
           },
           grants: {
             good: async (who: { g: string }) => (who.g === "g1" ? { id: "g1", login: "ada", scope: "documents", docId: null } : null),

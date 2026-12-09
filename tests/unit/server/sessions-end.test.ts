@@ -161,3 +161,79 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
   expect(signedOut(platformB, staleOpenReq, text("ok", 200)).headers[ASK]).toBe("out");
   expect((await sessionOf(platformB, reqFor(openOut + 1_000)))?.login).toBe("bob");
 });
+
+test("the re-check (sign_in_recheck_hours): a sign-in older than its hours opens nothing, and its page goes by the provider and back; off, a sign-in's age refuses nobody; never behind Cloudflare Access or the load balancer", async () => {
+  const root = { login: "root", admin: true };
+  const dir = new Directory(memory(), { admins: ["root"], defaults: { anyone_access: "none" } });
+  await dir.users.add(root, "bob", { role: "user", access: "write" });
+  for (const provider of ["sso", "github"])
+    await dir.identities.link("bob", {
+      provider,
+      subject: "sub-bob",
+      handle: "bob@example.com",
+      name: "Bob",
+      emails: [{ email: "bob@example.com", verified: true }],
+    });
+  const on = (signIn: unknown) =>
+    ({ dev: () => false, signIn, directory: dir, pagesDomain: () => "pages.example.com" }) as unknown as Platform;
+  const gate = on({ mode: "gate", at: "inside", sso: { idp: "oidc" } });
+  const open = on({ mode: "oauth", issuer: null });
+  const HOUR = 3_600_000;
+  // A request with a sign-in made `hours` ago: a page load (`dest` document), or a page's own request.
+  const req = (hours: number, o: { path?: string; dest?: string; p?: string; host?: string } = {}) =>
+    new Request(`https://${o.host ?? "erga.example.com"}${o.path ?? "/ada/notes?x=1"}`, {
+      headers: {
+        ...(o.dest ? { "sec-fetch-dest": o.dest } : {}),
+        [CALLER]: writeCaller(
+          { kind: "person", p: o.p ?? "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: Date.now() - hours * HOUR, e: 1e12 },
+          webPort
+        ),
+      },
+    });
+  const answer = (platform: Platform, r: Request): (number | string | null)[] => {
+    const a = signedOut(platform, r, text("for nobody", 401));
+    return [a.status, a.headers.location ?? null, a.headers[ASK] ?? null];
+  };
+
+  // Off (the default): a sign-in of 89 days is its person's.
+  expect((await sessionOf(gate, req(89 * 24, { dest: "document" })))?.login).toBe("bob");
+
+  await dir.config.set(root, "sign_in_recheck_hours", 8);
+  // Younger than half: in, on a page and on a request.
+  expect((await sessionOf(gate, req(3, { dest: "document" })))?.login).toBe("bob");
+  expect((await sessionOf(gate, req(7)))?.login).toBe("bob");
+  // From half on, a page load goes by the provider early (the gate's own sign-in, back to the same address); a
+  // page's own request is still its person's.
+  const early = req(5, { dest: "document" });
+  expect(await sessionOf(gate, early)).toBeNull();
+  expect(answer(gate, early)).toEqual([302, "/_edge/sign-in?next=%2Fada%2Fnotes%3Fx%3D1", null]);
+  expect((await sessionOf(gate, req(5)))?.login).toBe("bob");
+  // Older than its hours: nobody, whatever it asks. A request keeps the answer that nobody gets, with no ask of the gate.
+  for (const dest of [undefined, "empty", "iframe"]) {
+    const r = req(9, { dest });
+    expect(await sessionOf(gate, r)).toBeNull();
+    expect(answer(gate, r)).toEqual([401, null, null]);
+  }
+  // Where anyone may come in, the page goes to the same provider's sign-in, with Erga's checks of it.
+  const again = req(9, { dest: "document", p: "github" });
+  expect(await sessionOf(open, again)).toBeNull();
+  expect(answer(open, again)).toEqual([302, "/auth/github?next=%2Fada%2Fnotes%3Fx%3D1", null]);
+  // A step of the sign-in itself, and a document's own origin, are never sent on: nobody's answer stays.
+  for (const o of [{ path: "/auth/sign-in?canceled" }, { host: "abcd1234-ada.pages.example.com" }]) {
+    const r = req(9, { dest: "document", ...o });
+    expect(await sessionOf(gate, r)).toBeNull();
+    expect(answer(gate, r)).toEqual([401, null, null]);
+  }
+  // A new sign-in is in at once.
+  expect((await sessionOf(gate, req(0, { dest: "document" })))?.login).toBe("bob");
+  // Behind Cloudflare Access and the load balancer the session is theirs: Erga refuses none for its age.
+  for (const signIn of [
+    { mode: "gate", at: "inside", sso: { idp: "access" } },
+    { mode: "gate", at: "alb", alb: {} },
+  ])
+    expect((await sessionOf(on(signIn), req(89 * 24, { dest: "document" })))?.login).toBe("bob");
+  // Off again: age refuses nobody.
+  await dir.config.set(root, "sign_in_recheck_hours", null);
+  dir.config.forget();
+  expect((await sessionOf(gate, req(89 * 24)))?.login).toBe("bob");
+});

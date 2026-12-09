@@ -10,7 +10,9 @@
 //     account at the first sign-in). Only users may sign in (users.ts), and a sign-in lasts only while its person
 //     still is one, and until they sign out (Users.endSessions ends every sign-in made before it, on every device:
 //     the caller says when its sign-in was made). The gate keeps no state, and no list of people: it still takes an
-//     ended sign-in's cookie for good, so the app's answer asks the gate to end that browser's cookies (`signedOut`);
+//     ended sign-in's cookie for good, so the app's answer asks the gate to end that browser's cookies (`signedOut`).
+//     With the admins' re-check (the setting sign_in_recheck_hours), a sign-in older than its hours is nobody's too,
+//     and its page goes by the provider again (`tooOld`);
 //   - nobody the gate knows, in a request of the server's own browser: while it renders a document's page in the viewer
 //     for an agent (view_page), Erga answers its requests for Erga's own addresses in process (worker/render.ts),
 //     and marks each request that the viewer's own page made (`viewRequest`). The mark names the person and one
@@ -25,13 +27,13 @@
 // ?user=Ada, else as the dev login, unless the browser signed in or out itself): its subject is the account's login.
 // It counts on this machine only.
 
-import { ACCESS_SIGN_OUT, CALLER, type Proven } from "../../gate/core.ts";
+import { ACCESS_SIGN_OUT, CALLER, type Proven, SIGN_IN } from "../../gate/core.ts";
 import type { Users } from "../directory/index.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
 import { redirect } from "../http.ts";
 import { safeNext } from "../pages/index.ts";
 import { asking, callerOf, DEV, providerFor } from "./caller.ts";
-import { agentModeOf, isAccessMode } from "./mode.ts";
+import { agentModeOf, isAccessMode, isAlbMode } from "./mode.ts";
 
 /** Asked more than once for one request (the route, then the account corner): worked out once. */
 const sessions = new WeakMap<Request, Promise<Session | null>>();
@@ -68,6 +70,8 @@ const ended = new WeakSet<Request>();
  * signed it in already.
  */
 export const signedOut = <A extends Parameters<typeof asking>[0]>(platform: Pick<Platform, "signIn">, request: Request, answer: A) => {
+  const again = old.get(request);
+  if (again != null) return again ? redirect(again, 302, { "Cache-Control": "no-store" }) : answer;
   if (!ended.has(request)) return answer;
   const page = request.method == "GET" && /^(document|iframe|frame)$/.test(request.headers.get("sec-fetch-dest") ?? "");
   const url = new URL(request.url);
@@ -87,6 +91,39 @@ export const signedOut = <A extends Parameters<typeof asking>[0]>(platform: Pick
   return asking(redirect(here, 302, { "Cache-Control": "no-store" }), "out");
 };
 
+/**
+ * The requests that came with a sign-in older than the admins' re-check (sign_in_recheck_hours). A page of the app's
+ * own: the address that signs its person in again, at the same provider, and comes back to it. Any other: "", and it
+ * keeps the answer that nobody gets.
+ */
+const old = new WeakMap<Request, string>();
+const HOUR = 3_600_000;
+
+/**
+ * Whether the sign-in is older than the admins' re-check. A page load asks from half its hours on, so that few open
+ * documents meet the end: nothing renews a sign-in under a page that stays open. Never behind Cloudflare Access or
+ * AWS's load balancer: the session is theirs, and its length is the re-check there (the load balancer gives no time
+ * of the sign-in at all).
+ *
+ * Trap: a page under /auth/ is a step of the sign-in itself (the chooser after Cancel, a refusal's page), and a
+ * document's own origin has no sign-in: neither is ever sent to the provider, or a sign-in that fails goes round.
+ */
+function tooOld(platform: Platform, request: Request, url: URL, who: { p: string; i: number }, recheck: string | null): boolean {
+  if (isAccessMode(platform.signIn) || isAlbMode(platform.signIn)) return false;
+  // (Its row came with the account's, in the one query of a person's request: read live, on every isolate.)
+  const hours = platform.directory.config.ofRow("sign_in_recheck_hours", recheck);
+  if (hours == null) return false;
+  const page =
+    request.method == "GET" &&
+    request.headers.get("sec-fetch-dest") == "document" &&
+    !url.pathname.startsWith("/auth/") &&
+    !url.hostname.endsWith(`.${platform.pagesDomain(url)}`);
+  if (Date.now() - who.i < (page ? hours / 2 : hours) * HOUR) return false;
+  const start = platform.signIn.mode == "oauth" ? `/auth/${who.p}` : SIGN_IN;
+  old.set(request, page ? `${start}?next=${encodeURIComponent(safeNext(url.pathname + url.search))}` : "");
+  return true;
+}
+
 /** Whether the caller is of local development's issuer (mount.ts), which a gate in front never is: it counts on this machine only. */
 const ofDev = (platform: Platform, who: { p: string }) => platform.signIn.mode == "oauth" && who.p == DEV;
 
@@ -95,10 +132,10 @@ async function accountOf(
   platform: Platform,
   who: { p: string; sub: string },
   url: URL
-): Promise<{ login: string; sessionsEnded: number } | null> {
-  if (ofDev(platform, who)) return platform.dev(url) ? { login: who.sub, sessionsEnded: 0 } : null;
+): Promise<{ login: string; sessionsEnded: number; recheck: string | null } | null> {
+  if (ofDev(platform, who)) return platform.dev(url) ? { login: who.sub, sessionsEnded: 0, recheck: null } : null;
   const id = await platform.directory.identities.find(providerFor(platform, who), who.sub);
-  return id ? { login: id.login, sessionsEnded: id.sessionsEnded } : null;
+  return id ? { login: id.login, sessionsEnded: id.sessionsEnded, recheck: id.recheck } : null;
 }
 
 async function person(platform: Platform, request: Request, who: Extract<Proven, { kind: "person" }>, url: URL): Promise<Session | null> {
@@ -112,6 +149,7 @@ async function person(platform: Platform, request: Request, who: Extract<Proven,
     ended.add(request);
     return null;
   }
+  if (!ofDev(platform, who) && tooOld(platform, request, url, who, account.recheck)) return null;
   const { login } = account;
   // Their first name, as the pages call them; locally, the name the tab gave, whole.
   const name = (ofDev(platform, who) ? who.name : who.name.trim().split(/\s+/)[0]) || login;
