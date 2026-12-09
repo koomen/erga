@@ -17,6 +17,9 @@ import { KEYS } from "../../../document/store/storage.ts";
 import { sha256Hex } from "../../../shared/bytes.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, scheduleFrom, violation, type OracleTarget } from "../index.ts";
+import "./room-host-protocol.ts";
+import "./room-http-protocol.ts";
+import "./room-uploads-protocol.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const BIG_HTML = enc(`<p>${"x".repeat(TEXT_MAX + 100)}</p>`);
