@@ -4,10 +4,7 @@
 // who's asking itself (Users.mustAdmin). Reads stay apart from changes: an app may allow the reads with no prompt.
 
 import {
-  ACCESS_LABEL,
   type AccessRule,
-  ANYONE_LABEL,
-  anyoneValue,
   type ConfigEntry,
   ConfigError,
   type Directory,
@@ -126,44 +123,29 @@ export const ADMIN_OPERATIONS: Operation[] = [
     run: async (args, caller) => {
       const { dir, who, platform } = caller;
       const key = String(args.key ?? "");
-      // Anyone's level and public sharing hold each other (set_access): the directory sets them, a reset too.
       const set = async (value: unknown) => {
         if (key == "usernames") await ruleApplies(platform, value);
-        if (key == "anyone_access")
+        if (key == "anyone_sign_in" && typeof value == "boolean")
           await keepsUsernames(
             caller,
             args.proceed,
-            (f) => ({ ...f, anyone: anyoneValue(value) }),
-            () => dir.setAnyone(who, value)
+            (f) => ({ ...f, anyoneSignIn: value }),
+            () => dir.setAnyoneSignIn(who, value)
           );
-        else if (key == "public_sharing" && typeof value == "boolean") await dir.setPublicSharing(who, value);
         else return dir.config.set(who, key, value);
         return dir.config.entry(key);
       };
       if (args.reset === true) {
-        if (key == "anyone_access") {
-          const def = (await dir.config.entry(key)).default;
+        if (key == "anyone_sign_in") {
+          const def = (await dir.config.entry(key)).default === true;
           return entryOf(
             await keepsUsernames(
               caller,
               args.proceed,
-              (f) => ({ ...f, anyone: anyoneValue(def) }),
-              async () => {
-                const entry = await dir.config.reset(who, key);
-                if (
-                  (await dir.anyone()) == "none" &&
-                  (await dir.config.get("public_sharing")) &&
-                  !(await dir.config.entry("public_sharing")).locked
-                )
-                  await dir.setPublicSharing(who, false);
-                return entry;
-              }
+              (f) => ({ ...f, anyoneSignIn: def }),
+              () => dir.config.reset(who, key)
             )
           );
-        }
-        if (key == "public_sharing") {
-          const def = (await dir.config.entry(key)).default;
-          if (def === true && (await dir.anyone()) == "none") await dir.setPublicSharing(who, true);
         }
         return entryOf(await dir.config.reset(who, key));
       }
@@ -255,7 +237,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
       ]);
       return {
         users: [
-          // (An account with no role of its own came in through a group or Anyone: the page has no row for it either.)
+          // (An account with no explicit access came in through a group, open sign-in or SSO: the page has no row for it either.)
           ...users.flatMap((u) =>
             u.role == "admin" || u.access
               ? [{ ...userOf(u), accounts: (ids.get(u.login) ?? []).map((i) => ({ provider: i.provider, handle: i.handle })) }]
@@ -266,7 +248,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
         rules: rules.map(ruleOf),
         suggestions,
         ...everyone,
-        note: "Access is the highest of a user's role, every group rule that matches them and Anyone's level; none: they can't sign in. users: only accounts with a role of their own; an account that came in through a group or Anyone isn't listed. waiting: added, not signed in yet (use its id as person). bootstrap: the dev server's own admin (DEV_LOGIN), fixed. Tell the user the labels (roleLabel, accessLabel, anyoneLabel).",
+        note: "On the server every person is an admin or a user; each document's own shares decide what they can do on it. users: admins and accounts explicitly added by an admin; an account that came in through a group, open sign-in or SSO isn't listed. waiting: added, not signed in yet (use its id as person). bootstrap: the dev server's own admin (DEV_LOGIN), fixed. Tell the user the role labels (Admin, User).",
       };
     },
   },
@@ -306,7 +288,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
       if (action == "role") {
         const role = need(args, "role", action);
         if (args.person != null) return personOf(await dir.people.setRole(who, Number(args.person), roleValue(role)));
-        return userOf(await dir.users.setUserRole(who, String(need(args, "login", action)), roleValue(role)));
+        return userOf(await dir.users.setRole(who, String(need(args, "login", action)), roleValue(role)));
       }
       if (action == "remove") {
         const person = Number(need(args, "person", action));
@@ -320,11 +302,9 @@ export const ADMIN_OPERATIONS: Operation[] = [
     ...ADMIN_TOOL_SPECS.set_access,
     asks: (args) => {
       if (args.action == "public") return `Turn public sharing ${args.on ? "on" : "off"} for the whole server`;
-      if (args.action == "anyone")
-        return `Set what anyone may do on the server to ${said(args.level)}${args.level == "none" ? " (public sharing goes off too)" : ""}${proceeds(args)}`;
-      if (args.action == "add") return `Add the access rule ${said(args.kind)} ${said(args.value)}: ${said(args.access)}${proceeds(args)}`;
-      if (args.action == "remove") return `Remove the access rule ${said(args.id)}${proceeds(args)}`;
-      return `Change the access rule ${said(args.id)} to ${said(args.access)}`;
+      if (args.action == "anyone") return `Turn open sign-in ${args.on ? "on" : "off"} for the whole server${proceeds(args)}`;
+      if (args.action == "add") return `Add the access rule ${said(args.kind)} ${said(args.value)}${proceeds(args)}`;
+      return `Remove the access rule ${said(args.id)}${proceeds(args)}`;
     },
     run: async (args, caller) => {
       const { dir, who } = caller;
@@ -333,7 +313,6 @@ export const ADMIN_OPERATIONS: Operation[] = [
         const rule = {
           kind: need<RuleKind>(args, "kind", action),
           value: need(args, "value", action),
-          access: need(args, "access", action),
         };
         return keepsUsernames(
           caller,
@@ -346,12 +325,6 @@ export const ADMIN_OPERATIONS: Operation[] = [
           },
           async () => ruleOf(await dir.rules.add(who, rule))
         );
-      }
-      if (action == "change") {
-        const id = Number(need(args, "id", action));
-        const before = (await dir.rules.list(who)).find((r) => r.id == id);
-        const after = await dir.rules.change(who, id, need(args, "access", action));
-        return { rule: ruleOf(after), from: before ? `${before.access} (${ACCESS_LABEL[before.access]})` : null };
       }
       if (action == "remove") {
         const id = Number(need(args, "id", action));
@@ -367,14 +340,15 @@ export const ADMIN_OPERATIONS: Operation[] = [
         );
       }
       if (action == "anyone") {
-        const before = await dir.anyone(),
-          level = need(args, "level", action);
+        if (typeof args.on != "boolean") throw new OperationError({ message: "anyone needs on: true or false.", status: 400 });
+        const before = await dir.anyoneSignIn();
+        const on = args.on;
         return keepsUsernames(
           caller,
           args.proceed,
-          (f) => ({ ...f, anyone: anyoneValue(level) }),
+          (f) => ({ ...f, anyoneSignIn: on }),
           async () => {
-            await dir.setAnyone(who, level);
+            await dir.setAnyoneSignIn(who, on);
             return { ...(await everyoneOf(dir)), before };
           }
         );
@@ -385,15 +359,15 @@ export const ADMIN_OPERATIONS: Operation[] = [
         await dir.setPublicSharing(who, args.on);
         return { ...(await everyoneOf(dir)), before };
       }
-      throw new OperationError({ message: "action: add, change, remove, anyone or public.", status: 400 });
+      throw new OperationError({ message: "action: add, remove, anyone or public.", status: 400 });
     },
   },
 ];
 
-/** Everyone else, as people and set_access answer: Anyone's level, and whether users may share with anyone with the link now. */
+/** Everyone else, as people and set_access answer: whether anyone can sign in, and whether users may share with anyone with the link now. */
 async function everyoneOf(dir: Directory) {
-  const [anyone, publicSharing] = await Promise.all([dir.anyone(), dir.sharing()]);
-  return { anyone, anyoneLabel: ANYONE_LABEL[anyone], publicSharing };
+  const [anyoneSignIn, publicSharing] = await Promise.all([dir.anyoneSignIn(), dir.sharing()]);
+  return { anyoneSignIn, publicSharing };
 }
 
 function entryOf(e: ConfigEntry) {
@@ -420,8 +394,6 @@ function ruleOf(r: AccessRule) {
     who: `${KIND_LABEL[r.kind]}: ${r.value}`,
     kind: r.kind,
     value: r.value,
-    access: r.access,
-    accessLabel: ACCESS_LABEL[r.access],
     added: r.created ? iso(r.created) : null,
     addedBy: r.addedBy,
     ...(r.addedVia ? { addedVia: r.addedVia } : {}),
@@ -429,12 +401,11 @@ function ruleOf(r: AccessRule) {
 }
 
 function userOf(u: User) {
-  const role = u.role == "admin" ? "admin" : u.access;
   return {
     login: u.login,
     name: u.name,
-    // (None: an account with no role of its own.)
-    ...(role ? { role, roleLabel: ROLE_LABEL[role] } : {}),
+    role: u.role,
+    roleLabel: ROLE_LABEL[u.role],
     bootstrap: u.bootstrap,
     added: u.created ? iso(u.created) : null,
     addedBy: u.addedBy,

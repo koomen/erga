@@ -416,7 +416,7 @@ journey("an owner shares a document with a reader", () => {
   });
 });
 
-journey("the Access page's Everyone else: users can share publicly, and Anyone's level", () => {
+journey("the Access page's Everyone else: users can share publicly, and Anyone can sign in", () => {
   let page: Page;
   const root = own?.root;
   let open: Awaited<ReturnType<typeof newDoc>>, closed: Awaited<ReturnType<typeof newDoc>>;
@@ -454,14 +454,12 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone's
     await soon(shown).toBe(on ? "on" : "off");
     await saved(`public sharing ${on ? "on" : "off"}`);
   };
-  /** Chooses Anyone's level with a key: the menu takes the first letter of a level's name ("c": the next that starts with it). */
-  const setAnyone = async (key: string, value: string) => {
-    // (The focus comes to the menu anew: within a second, a menu reads a second letter as the next letter of one name.)
-    await page.locator("#anyone-access").blur();
-    await page.focus("#anyone-access");
-    await page.keyboard.press(key);
-    await soon(() => page.inputValue("#anyone-access")).toBe(value);
-    await saved(`Anyone: ${value}`);
+  /** Flips the Anyone can sign in switch on the Access page with the Space key. */
+  const setAnyoneSignIn = async (on: boolean) => {
+    await page.focus("#anyone-sign-in");
+    await page.keyboard.press("Space");
+    await soon(() => page.isChecked("#anyone-sign-in")).toBe(on);
+    await saved(`Anyone can sign in ${on ? "on" : "off"}`);
   };
 
   test("on: a document shared with anyone with the link opens for people who are not signed in; off: it opens for nobody by the link, but the share is kept", async ({
@@ -484,11 +482,19 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone's
       "The general public",
     ]);
     expect(await page.$$eval("section.everyone li.setting", (ls) => ls.map((l) => (l as HTMLElement).innerText.split("\n")[0]))).toEqual([
-      "Anyone",
+      "Anyone can sign in",
       "Users can share publicly",
       "Published sites",
     ]);
     expect(await page.innerText("section.everyone li.setting:last-child .value")).toBe("Always public");
+    // The current user's "you" badge stays clear of the Last seen column even with the agent panel open.
+    expect(
+      await page.evaluate(() => {
+        const badge = document.querySelector("ol.users .who .badge")?.getBoundingClientRect();
+        const seen = document.querySelector("ol.users > li > time")?.getBoundingClientRect();
+        return !!badge && !!seen && (seen.width == 0 || badge.right <= seen.left);
+      })
+    ).toBe(true);
     await setPublic(false);
     expect(await asked()).toBe("");
     expect(await stranger(open.address)).toBe(302);
@@ -512,21 +518,13 @@ journey("the Access page's Everyone else: users can share publicly, and Anyone's
     expect(await signedIn(open.address)).toBe(200);
   });
 
-  test("Anyone's menu, with the keys: No access turns the switch off, and it can't turn on; a level above leaves it off until the admin turns it on", async () => {
-    await setAnyone("n", "none");
-    // The switch follows at once, and stays so when its row comes again from the server.
-    await soon(shown).toBe("off, disabled");
-    expect(await page.$eval("#public-sharing", (b) => b.closest("li")!.className)).toBe("setting off");
-    expect(await stranger(open.address)).toBe(302);
-    expect(await signedIn(open.address)).toBe(403);
-    // The server holds it too: the switch can't turn on beside the page.
-    const on = await runTool(root, "set_access", { action: "public", on: true });
-    expect([on.status, on.error]).toEqual([403, expect.stringContaining("Anyone has No access")]);
-    // A level above: the switch can turn on again, and is still off.
-    await setAnyone("c", "public");
-    await soon(shown).toBe("off");
-    expect(await stranger(open.address)).toBe(302);
-    await setPublic(true);
+  test("Anyone can sign in switch toggles independently of public sharing", async () => {
+    expect(await page.isChecked("#anyone-sign-in")).toBe(false);
+    await setAnyoneSignIn(true);
+    expect(await shown()).toBe("on");
+    expect(await stranger(open.address)).toBe(200);
+    await setAnyoneSignIn(false);
+    expect(await shown()).toBe("on");
     expect(await stranger(open.address)).toBe(200);
   });
 

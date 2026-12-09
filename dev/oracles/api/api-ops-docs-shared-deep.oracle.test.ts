@@ -34,7 +34,6 @@ function makeDocCaller(
     isAdmin?: boolean;
     actsAsAdmin?: boolean;
     accessMode?: boolean;
-    mayWrite?: boolean;
     mayDelete?: boolean;
     mayOpen?: boolean;
     mayShare?: boolean;
@@ -97,7 +96,6 @@ function makeDocCaller(
           : action === "share"
             ? (overrides.mayShare ?? true)
             : true,
-    mayWrite: async () => overrides.mayWrite ?? true,
     sharing: async () => overrides.sharing ?? true,
     remove: async (id: string) => overrides.onRemove?.(id),
     share: async (_who: unknown, _id: string, login: string, role: string | null) => overrides.onShare?.(login, role),
@@ -373,10 +371,6 @@ defineOracle<DocsDeepCase>({
           const scratchSlugErr = await expectOpErr(() => createOp.run({ scratch: true, slug: "my-slug" }, makeDocCaller()), 400);
           const bothTmplFrom = await expectOpErr(() => createOp.run({ template: "slides", from: "/ada/notes" }, makeDocCaller()), 400);
           const badTmpl = await expectOpErr(() => createOp.run({ template: "does-not-exist" }, makeDocCaller()), 400);
-          const noWrite = await expectOpErr(
-            () => createOp.run({ files: { "index.html": "<p>x</p>" } }, makeDocCaller({ mayWrite: false })),
-            403
-          );
           const noIndex = await expectOpErr(() => createOp.run({ files: { "a.css": "body{}" } }, makeDocCaller()), 400, "no page");
           const badIndexExt = await expectOpErr(() => createOp.run({ files: { "a.css": "body{}" }, index: "a.css" }, makeDocCaller()), 400);
           const missingIndex = await expectOpErr(
@@ -436,7 +430,6 @@ defineOracle<DocsDeepCase>({
             scratchSlugErr &&
             bothTmplFrom &&
             badTmpl &&
-            noWrite &&
             noIndex &&
             badIndexExt &&
             missingIndex &&

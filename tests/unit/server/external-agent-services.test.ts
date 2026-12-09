@@ -131,7 +131,7 @@ describe("external agent services: redirects, trusted silent authorize, and env/
         trustedRedirects: [TRUSTED_URI, DISALLOWED_URI],
       },
     });
-    const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
+    const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
     const edgeKey = await webPort.hmac(`erga-edge-key:${h.platform.secret}`, "the gate inside the Worker");
     const nowS = Math.floor(Date.now() / 1000);
     const shellVal = await seal(
@@ -254,7 +254,7 @@ describe("external agent services: redirects, trusted silent authorize, and env/
       signInAt: "inside",
       agents: "off",
     });
-    const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
+    const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
     const edgeKey = await webPort.hmac(`erga-edge-key:${h.platform.secret}`, "the gate inside the Worker");
     const nowS = Math.floor(Date.now() / 1000);
     const cookie = `__Host-erga=${await seal(webPort, edgeKey, "s", { p: ada.provider, sub: ada.sub, email: "ada@example.com", name: "Ada", i: Date.now() }, nowS + 3600)}`;
@@ -317,7 +317,7 @@ describe("external agent services: redirects, trusted silent authorize, and env/
       });
       const ec2AgentKey = await edgeKey(h.platform.secret);
       expect(ec2AgentKey).not.toBe(PLAN_KEY);
-      const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
+      const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
       await h.seedDoc("ada", "docoff01", "Off-Mode Private Doc");
 
       // 1. With agents: "off" + privateHost, CloudFront folds out all public agent/Bearer code (only browser
@@ -661,7 +661,7 @@ describe("AWS front gate + private agent listener (x-erga-private + separate EC2
       });
       const ec2AgentKey = await edgeKey(h.platform.secret);
       expect(ec2AgentKey).not.toBe(PLAN_KEY);
-      const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
+      const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
       await h.seedDoc("ada", "docpriv01", "Private Notes");
 
       // 1. Missing or forged x-erga-front / x-erga-private -> 403 fail closed

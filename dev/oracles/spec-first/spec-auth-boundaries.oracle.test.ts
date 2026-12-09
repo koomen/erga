@@ -880,7 +880,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const aliceGrant = await grants.make({ login: "alice", provider: "google", subject: "sub-alice" }, "AliceBot", {
           scope: "documents",
         });
-        await dir.users.add({ login: "ada", admin: true }, "alice", { access: null });
+        await dir.users.add({ login: "ada", admin: true }, "alice", { access: false });
         const alicePersonReq = new Request("https://app.example.com/documents", {
           headers: {
             [CALLER]: encodeCaller({

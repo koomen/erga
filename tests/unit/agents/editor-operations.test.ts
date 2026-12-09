@@ -77,7 +77,7 @@ test("ls asks the database in three trips for the owner and two for an editor: w
     run: (q, ...p) => trip(() => sql.run(q, ...p)),
     batch: (b) => trip(() => sql.batch(b)),
   };
-  const dir = new Directory(counted, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } });
+  const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true } });
   for (const login of ["ada", "bo", "cy"]) await dir.users.add({ login: "root", admin: true }, login);
   const { doc } = await dir.add({ id: "lsdoc123", owner: "ada", title: "Plan", created: 1, expires: null });
   await dir.share({ login: "ada" }, doc.id, "bo", "editor");

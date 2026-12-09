@@ -90,7 +90,7 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
   const sso = ssoOf(JSON.stringify({ oidc: IDP }), "idp-secret", issuer);
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "inside", sso, devLogin: null, encryptionKey: "local:secret" };
   (s.platform.deploy as { app: string | null }).app = SHELL;
-  await s.dir.setAnyone(ADMIN, "write");
+  await s.dir.setAnyoneSignIn(ADMIN, true);
   await s.dir.config.set(ADMIN, "usernames", "email");
   const outside: URL[] = [];
   const b = browser(async (request) => {
@@ -123,13 +123,13 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
 
   // Her access taken away (nobody but the admin has any now, and her account has no role of its own): Erga refuses
   // the document's next request, and her next page is Erga's own, which says so: no trip to the issuer, and no loop.
-  await s.dir.setAnyone(ADMIN, "none");
+  await s.dir.setAnyoneSignIn(ADMIN, false);
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(401);
   const trips = outside.length;
   const refused = await b.go(`${ORIGIN}/documents`);
   expect([refused.status, /You need permission to join/.test(await refused.text()), outside.length - trips]).toEqual([403, true, 0]);
   // Added back: her sign-in opens the app, and the document's parent-fetch, again.
-  await s.dir.setAnyone(ADMIN, "write");
+  await s.dir.setAnyoneSignIn(ADMIN, true);
   expect((await b.go(`${ORIGIN}/documents`)).status).toBe(200);
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(200);
 });
@@ -137,7 +137,7 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
 test("a gate in front: Erga refuses a person whose access ended on app-origin parent-fetch at the next request", async () => {
   const KEY = "front-gate-key-".repeat(3);
   const s = app();
-  await s.dir.setAnyone(ADMIN, "write");
+  await s.dir.setAnyoneSignIn(ADMIN, true);
   await s.dir.config.set(ADMIN, "usernames", "email");
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
   const ada: Caller = {
@@ -158,9 +158,9 @@ test("a gate in front: Erga refuses a person whose access ended on app-origin pa
   const id = /<meta name="erga-doc" content="([^"]+)"/.exec(html)![1];
   const file = () => ask(`${ORIGIN}/d/${id}/files/index.html`, ada, PF_HEADERS);
   expect((await file()).status).toBe(200);
-  await s.dir.setAnyone(ADMIN, "none");
+  await s.dir.setAnyoneSignIn(ADMIN, false);
   expect((await file()).status).toBe(401);
-  await s.dir.setAnyone(ADMIN, "write");
+  await s.dir.setAnyoneSignIn(ADMIN, true);
   expect((await file()).status).toBe(200);
 });
 
@@ -173,8 +173,8 @@ test("where anyone may come in, taking Ada's role away refuses her app-origin pa
   const file = () => b.go(`http://localhost/d/${id}/files/index.html`, { dest: "empty", headers: PF_HEADERS });
   expect((await file()).status).toBe(200);
 
-  await s.dir.setAnyone(ADMIN, "none");
-  await s.dir.users.add(ADMIN, "ada", { access: null });
+  await s.dir.setAnyoneSignIn(ADMIN, false);
+  await s.dir.users.add(ADMIN, "ada", { access: false });
   expect((await file()).status).toBe(401);
   await s.dir.users.add(ADMIN, "ada");
   expect((await file()).status).toBe(200);

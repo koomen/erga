@@ -27,8 +27,8 @@ export const PAGE_SETTINGS = {
   llmApiOn: ["document_llm_guests", "document_llm_daily_usd", "document_llm_max_tokens"],
   feedback: ["feedback", "feedback_context"],
 } as const;
-/** Settings with a control of their own: the Access page's menu and switch, the Sign-in page's radio, and the Agents and models page's choice and models' boxes. */
-export const OWN = ["anyone_access", "public_sharing", "usernames", "agent_keys", "agent_models_off", "document_llm_models"] as const;
+/** Settings with a control of their own: the Access page's switches, the Sign-in page's radio, and the Agents and models page's choice and models' boxes. */
+export const OWN = ["anyone_sign_in", "public_sharing", "usernames", "agent_keys", "agent_models_off", "document_llm_models"] as const;
 
 /**
  * The control a setting's value is set with: a boolean is a switch; a number that can also be null gets a choice in

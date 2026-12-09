@@ -40,7 +40,7 @@
 
 import * as Effect from "effect/Effect";
 import { ServerConfig } from "./settings.ts";
-import { type Access, AccessRules, type Anyone, ANYONE_LABEL, anyoneAccess, anyoneValue, type Facts, higher, sharingOn } from "./access.ts";
+import { AccessRules, type Facts } from "./access.ts";
 import { type AccountLookup, People, type Person, personHandle } from "./people.ts";
 import { type Actor, NotAllowed, NotFound, type User, type UserRole, Users } from "./users.ts";
 
@@ -145,7 +145,7 @@ export class Directory {
 
   /** Local development, where everyone may sign in while the access rules let in accounts one by one (accounts.ts, mayJoin). */
   private readonly local: boolean;
-  /** Single sign-on: the organization's sign-in decides who is in, so Anyone's level is read or write (anyone). */
+  /** Single sign-on: the organization's sign-in decides who is in, so anyone admitted signs in as a user. */
   private readonly sso: boolean;
 
   constructor(
@@ -179,8 +179,8 @@ export class Directory {
     this.providers = opts.providers ?? [];
     this.sso = this.providers.includes(SSO);
     this.lookup = opts.lookup ?? null;
-    // A user's role, the group rules and Anyone's level decide who may sign in (Users.allowed, Users.signedIn): read or write.
-    this.users.gate = async (user, opts) => (await this.accessOf(user, opts)) != "none";
+    // A user's own access, the group rules, open sign-in or SSO decide who may sign in (Users.allowed, Users.signedIn).
+    this.users.gate = (user, opts) => this.maySignIn(user, opts);
     this.users.accessChanged = (login) => {
       if (login) this.known.delete(login.toLowerCase());
       else this.rules.forget();
@@ -195,16 +195,10 @@ export class Directory {
     this.config = new ServerConfig(sql, this.users, {
       locked: opts.locked,
       defaults: opts.defaults,
-      changed: async (key, by) => {
-        // Anyone's level is part of every account's access.
-        if (key == "anyone_access") {
-          this.rules.forget();
-          if ((await this.anyone()) == "none" && (await this.config.get("public_sharing")) && !this.config.isLocked("public_sharing"))
-            await this.config.set(by, "public_sharing", false);
-        }
+      changed: async (key) => {
+        if (key == "anyone_sign_in") this.rules.forget();
         await opts.changed?.(key);
-        // (The Access page's switch shows Anyone's level too: with none, it is off.)
-        await this.adminChanged(key == "anyone_access" ? ["setting:anyone_access", "setting:public_sharing"] : [`setting:${key}`]);
+        await this.adminChanged([`setting:${key}`]);
       },
     });
     this.recheck = new Recheck(sql, this.config, !!opts.frontSession);
@@ -646,72 +640,50 @@ export class Directory {
     // The owner as the permissions say: a host's copy of its owner is the one it was made with, and on a server older
     // than /_home, the default homepage was an admin's document first, so its host still names that admin.
     const owner = permissions.find((p) => p.role == "owner")?.login ?? doc.owner;
-    // The access rules: someone without write opens their documents, and those shared with them, as a viewer. Asked
-    // with the default homepage's rule, not after it, so a stall of the database counts once; only where the answer
-    // can be owner or editor (an admin's session edits the default homepage).
-    const writes = best == "owner" || best == "editor" || best == "commenter" || (owner == HOME_OWNER && who.admin == true);
-    const [role, mayWrite] = await Promise.all([this.homeRole(who, { owner }, best), writes ? this.mayWrite(login) : true]);
-    return (role == "owner" || role == "editor" || role == "commenter") && !mayWrite ? "viewer" : role;
+    return this.homeRole(who, { owner }, best);
   }
 
   // ------------------------------------------------------------ the access rules (server/directory/access.ts)
 
-  private known = new Map<string, { access: Access; at: number; version: number }>();
+  private known = new Map<string, { may: boolean; at: number; version: number }>();
 
-  /** Anyone's level now: what everyone may do whom no group rule and no role of their own covers (the setting anyone_access). */
-  async anyone(opts?: { fresh?: boolean }): Promise<Anyone> {
-    const level = await this.config.get("anyone_access", opts);
-    // With single sign-on the provider decides who is in: the level says only what they may do, read at least.
-    return this.sso && level != "write" ? "read" : level;
+  /** Whether anyone on an enabled sign-in provider may sign in as a user (always true with single sign-on). */
+  async anyoneSignIn(opts?: { fresh?: boolean }): Promise<boolean> {
+    return this.sso || this.config.get("anyone_sign_in", opts);
   }
 
-  /** Whether users may share a document with anyone with the link now (sharingOn): else no such share is made, and none made before counts. */
-  async sharing(): Promise<boolean> {
-    const [level, on] = await Promise.all([this.anyone(), this.config.get("public_sharing")]);
-    return sharingOn(level, on);
+  /** Whether users may share a document with anyone with the link now: else no such share is made, and none made before counts. */
+  async sharing(opts?: { fresh?: boolean }): Promise<boolean> {
+    return this.config.get("public_sharing", opts);
   }
 
-  /**
-   * Sets Anyone's level. At none, nobody outside the groups and the users may view a document: public sharing is off
-   * from that moment (sharingOn), and its switch goes off with it, so it stays off until an admin turns it on again.
-   * (A switch that the deploy fixes stays as the deploy says, and counts again above none.)
-   */
-  async setAnyone(by: Actor, level: unknown): Promise<Anyone> {
+  /** Turns open sign-in on or off (OAuth servers only: with single sign-on, the provider decides who is in). */
+  async setAnyoneSignIn(by: Actor, on: boolean): Promise<boolean> {
     await this.users.mustAdmin(by);
-    const to = anyoneValue(level);
-    if (this.sso && to != "read" && to != "write")
-      throw new NotAllowed({
-        message: `With single sign-on, the sign-in decides who is in. The level of everyone who signs in is read (${ANYONE_LABEL.read}) or write (${ANYONE_LABEL.write}).`,
-      });
-    await this.config.set(by, "anyone_access", to);
-    return to;
+    if (this.sso) throw new NotAllowed({ message: "With single sign-on, the organization's sign-in decides who is in." });
+    return (await this.config.set(by, "anyone_sign_in", on)).value as boolean;
   }
 
-  /** Turns public sharing on or off. On needs Anyone's level to be public at least. */
+  /** Turns public sharing on or off. */
   async setPublicSharing(by: Actor, on: boolean): Promise<boolean> {
     await this.users.mustAdmin(by);
-    if (on && (await this.anyone()) == "none")
-      throw new NotAllowed({
-        message: `Anyone has ${ANYONE_LABEL.none}, so users can't share publicly. Set Anyone to ${ANYONE_LABEL.public} first, or higher.`,
-      });
     return (await this.config.set(by, "public_sharing", on)).value as boolean;
   }
 
   /**
-   * An account's access now: write for an admin, else the highest of its own role, the group rules that match it and
-   * Anyone's level (remembered a few seconds; `fresh: true` bypasses every cache).
+   * Whether an account may sign in now: always for admins, users with explicit access, and under single sign-on;
+   * otherwise iff open sign-in is on or a group rule matches its groups (remembered a few seconds; `fresh: true` bypasses caches).
    */
-  async accessOf(user: User, opts?: { fresh?: boolean }): Promise<Access> {
-    if (user.role == "admin" || user.access == "write") return "write";
+  async maySignIn(user: User, opts?: { fresh?: boolean }): Promise<boolean> {
+    if (user.role == "admin" || user.access || this.sso) return true;
     const had = this.known.get(user.login);
-    if (!opts?.fresh && had && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.access;
+    if (!opts?.fresh && had && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.may;
     const version = this.rules.version;
-    // The rules (remembered a few seconds) are read with the account's identities, not after them.
-    const [facts, level] = await Promise.all([this.factsOf(user.login), this.anyone(opts), this.rules.all(opts)]);
-    const access = higher(higher(user.access ?? "none", anyoneAccess(level)), await this.rules.accessFor(facts));
+    const [facts, open] = await Promise.all([this.factsOf(user.login), this.config.get("anyone_sign_in", opts), this.rules.all(opts)]);
+    const may = open || (await this.rules.matches(facts));
     if (this.known.size > 10_000) this.known.clear();
-    this.known.set(user.login, { access, at: Date.now(), version });
-    return access;
+    this.known.set(user.login, { may, at: Date.now(), version });
+    return may;
   }
 
   /** Forgets what was remembered of an account's access: a sign-in just recorded what its provider vouches for now. */
@@ -767,48 +739,43 @@ export class Directory {
   private async roleOfUser(by: Actor, login: string, role: UserRole): Promise<{ user: User; note?: string }> {
     const user = await this.users.get(login);
     if (user?.role == "admin" && role == "admin") return { user, note: `${login} is already an admin.` };
-    return { user: await this.users.setUserRole(by, login, role) };
+    return { user: await this.users.setRole(by, login, role) };
   }
 
   /**
-   * Whether `login` may make documents and edit them: write. One with no account row isn't the rules' to stop here: it
-   * signs in nowhere.
-   */
-  async mayWrite(login: string): Promise<boolean> {
-    const user = await this.users.get(login);
-    return !user || (await this.accessOf(user)) == "write";
-  }
-
-  /**
-   * Why `login` can't be given a share, or null if they can: they may sign in. That is: Anyone's level lets every
-   * account in; or they're a user whose role or groups (as at their last sign-in) let them in. A username comes at
-   * the first sign-in, so someone who never signed in has none to share with yet: they sign in once first.
+   * Why `login` can't be given a share, or null if they can: they may sign in. That is: open sign-in (or SSO) lets
+   * every account in; or they're a user whose own access or groups (as at their last sign-in) let them in. A username
+   * comes at the first sign-in, so someone who never signed in has none to share with yet: they sign in once first.
    */
   async whyNoShare(login: string): Promise<string | null> {
     login = login.toLowerCase();
-    if (anyoneAccess(await this.anyone()) != "none") return null;
+    if (await this.anyoneSignIn()) return null;
     // Local development: everyone may sign in, unless an admin added a group's rule there.
     if (this.local && (await this.defaultRules())) return null;
     const user = await this.users.get(login);
-    if (user && (await this.accessOf(user)) != "none") return null;
+    if (user && (await this.maySignIn(user))) return null;
     if (!user && ((await this.rules.all()).length || (await this.people.any())))
       return `There's no user ${login} on this server yet: a username comes at the first sign-in. If they may sign in, they sign in once first; then share it with them.`;
-    return `${login} isn't allowed to sign in to this server, so they couldn't open it. An admin can give them a role on the Access page (/admin/access).`;
+    return `${login} isn't allowed to sign in to this server, so they couldn't open it. An admin can add them on the Access page (/admin/access).`;
   }
 
-  /** Whether the rules are as a server starts: no group's rule, and Anyone's level lets no account in. */
+  /** Whether the rules are as a server starts: no group's rule, and open sign-in is off. */
   async defaultRules(): Promise<boolean> {
-    const [rules, level] = await Promise.all([this.rules.all(), this.anyone()]);
-    return !rules.length && anyoneAccess(level) == "none";
+    const [rules, open] = await Promise.all([this.rules.all(), this.anyoneSignIn()]);
+    return !rules.length && !open;
   }
 
   /**
    * What someone with no account yet gets at their first sign-in: the role an admin added them with (`person`), and
-   * whether that, a group rule or Anyone's level lets them in at all.
+   * whether that, a group rule, open sign-in or single sign-on lets them in at all.
    */
   async joining(v: Vouched): Promise<{ may: boolean; person: Person | null }> {
-    const [person, groups, level] = await Promise.all([this.people.match(v), this.rules.accessFor(this.factsOfVouched(v)), this.anyone()]);
-    return { may: !!person || groups != "none" || anyoneAccess(level) != "none", person };
+    const [person, groups, open] = await Promise.all([
+      this.people.match(v),
+      this.rules.matches(this.factsOfVouched(v)),
+      this.anyoneSignIn(),
+    ]);
+    return { may: !!person || groups || open, person };
   }
 
   /** Whether someone with no account yet may make one at their first sign-in. */
@@ -910,9 +877,9 @@ export class Directory {
    */
   private async adminChanged(keys: string[]): Promise<void> {
     if (!this.news) return;
-    // How a new account gets its username depends on the providers that are on, the group rules and Anyone's level
+    // How a new account gets its username depends on the providers that are on, the group rules and anyone_sign_in
     // (server/identity/usernames.ts): its row on the Sign-in page says so again.
-    if (keys.some((k) => k.startsWith("auth:") || k.startsWith("rule:") || k == "setting:anyone_access"))
+    if (keys.some((k) => k.startsWith("auth:") || k.startsWith("rule:") || k == "setting:anyone_sign_in"))
       keys = [...keys, "setting:usernames"];
     // The models' boxes on the Agents and models page (server/admin/agents.ts): the Document LLM API's row has a line
     // of boxes for each provider with a key, and each provider's row shows the agents' models.

@@ -16,7 +16,6 @@ import {
   type Answers,
   callbackOf,
   defaultsOf,
-  firstRows,
   namesOf,
   noAnswers,
   parseAnswer,
@@ -63,7 +62,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
   law: {
     id: "plan-parser-contracts",
     statement:
-      "parseAnswer (all 17 keys), parseKeep, zoneOf, ssoAnswers, ssoSetting, varsOf, firstRows, namesOf, and setupEntry validate inputs strictly, pick longest matching zone, and align with decodeSpec.",
+      "parseAnswer (all 17 keys), parseKeep, zoneOf, ssoAnswers, ssoSetting, varsOf, namesOf, and setupEntry validate inputs strictly, pick longest matching zone, and align with decodeSpec.",
     authority: "deploy/own/plan.ts, deploy/deployer/spec.ts",
   },
   arbitrary: Arbitrary.schema(ParseHistorySchema),
@@ -205,7 +204,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           zoneOf("sub.example.com", ["example.com", "sub.example.com"]) === "sub.example.com" &&
           zoneOf("other.net", ["example.com", "sub.example.com"]) === null;
 
-        // ssoSetting, ssoAnswers, varsOf, firstRows, namesOf, setupEntry
+        // ssoSetting, ssoAnswers, varsOf, namesOf, setupEntry
         const ans: Answers = {
           ...noAnswers("erga.example.com"),
           where: h.where,
@@ -227,7 +226,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
         const badBack = ssoAnswers("{bad");
         const emptyBack = ssoAnswers(undefined);
         const vars = varsOf(ans, "gh-1", oidc);
-        const rows = firstRows(ans, 999);
         const nDefault = namesOf("erga.example.com");
         const nCustom = namesOf("erga.example.com", { worker: "w-custom", database: "db-custom" });
         const entry = setupEntry(
@@ -266,7 +264,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           badSsoEmpty: Object.keys(badBack).length === 0 && Object.keys(emptyBack).length === 0,
           varsOk:
             vars.GITHUB_CLIENT_ID === (h.ssoMode === "none" ? "gh-1" : "") && vars.SERVER_DEFAULTS === JSON.stringify(defaultsOf(ans)),
-          firstRowsOk: h.ssoMode === "none" ? rows.length === 0 : rows.length === 1 && rows[0]!.row.updated === 999,
           namesOk:
             nDefault.worker === "erga-example-com" &&
             nDefault.bucket === "erga-example-com-files" &&
@@ -297,7 +294,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
       !p.ssoRoundtripOk ||
       !p.badSsoEmpty ||
       !p.varsOk ||
-      !p.firstRowsOk ||
       !p.namesOk ||
       !p.entryOk ||
       p.keepAccepted !== expected.keepValid ||

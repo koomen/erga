@@ -112,7 +112,6 @@ test("from the answers to a healthy deploy: the entry, the secrets one time, no 
   // No sign-in app goes with the deploy: the user makes it on the server's setup page.
   expect(bindingsOf(mock.state, "erga-ada-example-com").GITHUB_CLIENT_ID.text).toBe("");
   expect(JSON.parse(bindingsOf(mock.state, "erga-ada-example-com").SERVER_DEFAULTS.text)).toEqual({
-    anyone_access: "public",
     public_sharing: true,
     delete_docs_after_hours: null,
   });
@@ -318,8 +317,6 @@ test("single sign-on on Cloudflare: the gate's setting and the client's secret g
   expect(mock.state.domains.map((d) => [d.hostname, d.service])).toEqual([[SSO, WORKER]]);
   expect(JSON.stringify(mock.state.routes)).toContain("*.ada-pages.net/*");
   expect(Object.keys(mock.state.scripts)).toEqual([WORKER]);
-  // Anyone whom the organization's sign-in lets through may write.
-  expect(rowsOf(mock.state, WORKER).join("\n")).toContain("anyone_access");
   // The release runs with the answers' sign-in: the next step is the setup page.
   seen = await observe(answers, dir, connect);
   expect([seen.live?.signIn, seen.app]).toEqual(["ok", true]);
@@ -691,7 +688,7 @@ test("the command itself, on an instance with an admin: it moves to single sign-
       "• its 3 accounts",
       "  - by the address that you gave (--keep)",
       "  - with no address",
-      "• who may come in stays as the server's Access page says (/admin/access)",
+      "• with single sign-on, anyone your organization's sign-in admits can sign in as a user",
       `• I write the change into this clone's entry of ${MOVES}, and deploy the newest commit of the branch that it tracks`,
     ]);
     expect(plan[5]).toBe("  - by the address that you gave (--keep): koomen (an admin)");

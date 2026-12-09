@@ -52,8 +52,8 @@ export type Outcome =
 
 /**
  * Whether someone a provider vouched for may make a new account here: an admin added them (Users), a group rule
- * matches them, or Anyone's level lets every account in (Access). Local development stands in for an admin while the
- * rules are as a server starts: everyone may join there, and may write. A group's rule decides there as anywhere.
+ * matches them, or open sign-in / single sign-on lets every account in (Access). Local development stands in for an
+ * admin while the rules are as a server starts: everyone may join there. A group's rule decides there as anywhere.
  */
 export async function mayJoin(platform: Pick<Platform, "dev" | "directory">, url: URL, v: Vouched): Promise<boolean> {
   if (await platform.directory.mayJoin(v)) return true;
@@ -69,7 +69,7 @@ export async function resolve(dir: Directory, v: Vouched, o: { join: boolean; cr
   const { users, identities } = dir;
   const known = await identities.find(v.provider, v.subject);
   if (known) {
-    // Its verified email now, for the domain rules, first: the read rule may depend on it.
+    // Its groups now, for the group rules, first: admission may depend on them.
     await identities.used(v);
     await identities.refreshEmails(known.login, v);
     await dir.people.signedIn(v);
@@ -178,15 +178,15 @@ export const devSignedIn = Effect.fnUntraced(function* (platform: Platform, requ
 
 /**
  * A new account under `username` for whoever `v` is: its login, or why not (the name has a problem). The role an admin
- * added them with (their wait ends), or none (a group's rule or Anyone's level let them in), or local development's
- * (everyone may there): write.
+ * added them with (their wait ends), or none (a group's rule, open sign-in, or SSO let them in), or local development's
+ * (everyone may there): user.
  */
 const makeAccount = (platform: Platform, username: string, v: Vouched) =>
   Effect.tryPromise({
     try: async () => {
       const dir = platform.directory;
       const { may, person } = await dir.joining(v);
-      return dir.identities.createAccount(username, v, person ? { role: person.role, waited: person.id } : may ? {} : { role: "write" });
+      return dir.identities.createAccount(username, v, person ? { role: person.role, waited: person.id } : may ? {} : { role: "user" });
     },
     catch: (e) => e,
   }).pipe(

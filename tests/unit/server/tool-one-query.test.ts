@@ -61,11 +61,11 @@ test("every name of a document finds it, with the caller's rights", async () => 
   await expect(findDocument(caller("ada", doc.id), `/ada/${other.slug}`, "open")).rejects.toThrow(/one document only/);
 });
 
-test("someone with Can authenticate only views what is shared with them, by the one query too", async () => {
+test("a user's server role does not cap their editor role on a shared document, by the one query too", async () => {
   const { dir, doc, caller, root } = await server();
-  await dir.users.setUserRole(root, "bo", "read");
+  await dir.users.setRole(root, "bo", "user");
   const again = new Directory((dir as unknown as { sql: Sql }).sql, { admins: ["root"] });
-  expect((await again.openAs({ login: "bo" }, "ada", doc.slug))?.role).toBe("viewer");
-  expect(await again.access({ login: "bo" }, doc)).toBe("viewer");
-  await expect(findDocument({ ...caller("bo"), dir: again }, `/ada/${doc.slug}`, "edit")).rejects.toThrow("You can't edit that document.");
+  expect((await again.openAs({ login: "bo" }, "ada", doc.slug))?.role).toBe("editor");
+  expect(await again.access({ login: "bo" }, doc)).toBe("editor");
+  expect((await findDocument({ ...caller("bo"), dir: again }, `/ada/${doc.slug}`, "edit")).id).toBe(doc.id);
 });

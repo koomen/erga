@@ -3,7 +3,7 @@ import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
 import { groupsOf, usernameFrom, vouchedEmails } from "../../../server/directory/identities.ts";
 import { personHandle } from "../../../server/directory/people.ts";
-import { deployedSettings, parseDeployed, ServerConfig, SETTINGS } from "../../../server/directory/settings.ts";
+import { ConfigError, deployedSettings, parseDefaults, parseDeployed, ServerConfig, SETTINGS } from "../../../server/directory/settings.ts";
 import { NotAllowed, NotFound, roleValue } from "../../../server/directory/users.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -18,17 +18,17 @@ const AccountOpSchema = Schema.Union([
     t: Schema.Literal("addUser"),
     login: Schema.Literals(["ada", "bob", "cy"]),
     role: Schema.Literals(["admin", "user"]),
-    access: Schema.Literals(["write", "read"]),
+    access: Schema.Boolean,
   }),
   Schema.Struct({
-    t: Schema.Literal("setUserRole"),
+    t: Schema.Literal("setRole"),
     login: Schema.Literals(["ada", "bob", "cy"]),
-    role: Schema.Literals(["admin", "write", "read"]),
+    role: Schema.Literals(["admin", "user"]),
   }),
   Schema.Struct({
     t: Schema.Literal("addPerson"),
     email: Schema.Literals(["p1@example.com", "p2@example.com"]),
-    role: Schema.Literals(["admin", "write", "read"]),
+    role: Schema.Literals(["admin", "user"]),
   }),
   Schema.Struct({
     t: Schema.Literal("link"),
@@ -49,14 +49,14 @@ const AccountHistorySchema = Schema.Struct({
 type AccountHistory = typeof AccountHistorySchema.Type;
 
 interface AccountModelState {
-  users: Map<string, { role: "admin" | "user"; access: "write" | "read" | null; avatar: string | null }>;
+  users: Map<string, { role: "admin" | "user"; access: boolean; avatar: string | null }>;
   linked: Map<string, string>; // login -> subject
-  people: Map<string, "admin" | "write" | "read">;
+  people: Map<string, "admin" | "user">;
 }
 
 function modelAccounts(plan: AccountHistory): { steps: unknown[]; probeInUse: boolean } {
   const s: AccountModelState = {
-    users: new Map([["root", { role: "admin", access: null, avatar: null }]]),
+    users: new Map([["root", { role: "admin", access: false, avatar: null }]]),
     linked: new Map(),
     people: new Map(),
   };
@@ -66,14 +66,14 @@ function modelAccounts(plan: AccountHistory): { steps: unknown[]; probeInUse: bo
       const prev = s.users.get(op.login);
       s.users.set(op.login, { role: op.role, access: op.access, avatar: prev?.avatar ?? null });
       steps.push({ role: op.role, access: op.access });
-    } else if (op.t === "setUserRole") {
+    } else if (op.t === "setRole") {
       const u = s.users.get(op.login);
       if (!u) steps.push({ ok: false, code: 404 });
       else {
         if (op.role === "admin") u.role = "admin";
         else {
           u.role = "user";
-          u.access = op.role;
+          u.access = true;
         }
         steps.push({ ok: true, role: u.role, access: u.access });
       }
@@ -105,7 +105,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
   law: {
     id: "DATA.USERS_PEOPLE_IDENTITIES",
     statement:
-      "Users keeps at least one admin (setUserRole refuses the last one, and nothing removes a user) and logs claim() iff promoted; People isolates keeps rows (login IS NOT NULL) from get/setRole/remove/list/hasAdmin; Identities.inUse is case-insensitive and link/used invalidate Users.known avatar cache.",
+      "Users keeps at least one admin (setRole refuses the last one, and nothing removes a user) and logs claim() iff promoted; People isolates keeps rows (login IS NOT NULL) from get/setRole/remove/list/hasAdmin; Identities.inUse is case-insensitive and link/used invalidate Users.known avatar cache.",
     authority: "server/directory/users.ts, people.ts & identities.ts",
   },
   arbitrary: Arbitrary.schema(AccountHistorySchema),
@@ -118,11 +118,11 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         history: {
           mixedCaseProbe: "Ada",
           ops: [
-            { t: "addUser", login: "ada", role: "user", access: "write" },
+            { t: "addUser", login: "ada", role: "user", access: true },
             { t: "link", login: "ada", pic: "https://avatars.githubusercontent.com/u/1" },
             { t: "used", login: "ada", pic: "https://avatars.githubusercontent.com/u/3" },
-            { t: "addPerson", email: "p1@example.com", role: "read" },
-            { t: "setUserRole", login: "ada", role: "admin" },
+            { t: "addPerson", email: "p1@example.com", role: "user" },
+            { t: "setRole", login: "ada", role: "admin" },
           ],
         },
       },
@@ -152,9 +152,9 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           if (op.t === "addUser") {
             const u = await dir.users.add(root, op.login, { role: op.role, access: op.access });
             observe(`step:${i}`, { role: u.role, access: u.access });
-          } else if (op.t === "setUserRole") {
+          } else if (op.t === "setRole") {
             try {
-              const u = await dir.users.setUserRole(root, op.login, op.role);
+              const u = await dir.users.setRole(root, op.login, op.role);
               observe(`step:${i}`, { ok: true, role: u.role, access: u.access });
             } catch (e) {
               observe(`step:${i}`, { ok: false, code: e instanceof NotFound ? 404 : 403 });
@@ -202,8 +202,8 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
 
         const sRace = memory();
         const dRace = new Directory(sRace);
-        await sRace.run("INSERT INTO users (login, name, role, access, created) VALUES ('alice', 'Alice', 'user', 'write', 1)");
-        await sRace.run("INSERT INTO users (login, name, role, access, created) VALUES ('bob', 'Bob', 'user', 'write', 1)");
+        await sRace.run("INSERT INTO users (login, name, role, access, created) VALUES ('alice', 'Alice', 'user', 'user', 1)");
+        await sRace.run("INSERT INTO users (login, name, role, access, created) VALUES ('bob', 'Bob', 'user', 'user', 1)");
         const [aWon, bWon] = await Promise.all([dRace.users.claim("alice"), dRace.users.claim("bob")]);
         const raceLogs = await sRace.all("SELECT * FROM server_config_versions");
         const claimRaceSingleWinnerSingleLog = Number(aWon) + Number(bWon) === 1 && raceLogs.length === 1;
@@ -211,7 +211,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         // Keeps row (people.login IS NOT NULL) must stay invisible to get/setRole/remove/list/any/match AND Users.hasAdmin()
         const sKeeps = memory();
         const dKeeps = new Directory(sKeeps);
-        await sKeeps.run("INSERT INTO users (login, name, role, access, created) VALUES ('ada', 'Ada', 'user', 'write', 1)");
+        await sKeeps.run("INSERT INTO users (login, name, role, access, created) VALUES ('ada', 'Ada', 'user', 'user', 1)");
         await sKeeps.run(
           "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('sso', 'ada@example.com', NULL, 'admin', 1, 'ada')"
         );
@@ -219,12 +219,12 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         const hasAdminWithKeeps = await dKeeps.users.hasAdmin();
         const getKeeps = await dKeeps.people.get(keepsId);
         const anyWithKeeps = await dKeeps.people.any();
-        await sKeeps.run("INSERT INTO users (login, name, role, access, created) VALUES ('boss', 'Boss', 'admin', 'write', 1)");
+        await sKeeps.run("INSERT INTO users (login, name, role, access, created) VALUES ('boss', 'Boss', 'admin', 'user', 1)");
         const boss = { login: "boss", admin: true };
         let setRoleBlocked = false;
         let removeBlocked = false;
         try {
-          await dKeeps.people.setRole(boss, keepsId, "read");
+          await dKeeps.people.setRole(boss, keepsId, "user");
         } catch (e) {
           setRoleBlocked = e instanceof NotAllowed;
         }
@@ -260,7 +260,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         // Last-admin protection & token-without-admin-scope refusal & endSessions & signedIn & createAccount/suggest
         let lastAdminProtected = true;
         try {
-          await dKeeps.users.setUserRole(boss, "boss", "write");
+          await dKeeps.users.setRole(boss, "boss", "user");
           lastAdminProtected = false;
         } catch (e) {
           lastAdminProtected = e instanceof NotAllowed;
@@ -311,7 +311,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
             emails: [{ email: "grace@example.com", verified: true }],
             groups: ["workspace:example.com"],
           },
-          { role: "write" }
+          { role: "user" }
         );
         const suggested = await dKeeps.identities.suggest({ handle: "grace@example.com", name: "Grace" });
         const byLogin = await dKeeps.identities.byLogin();
@@ -320,9 +320,9 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           pureHelpersOk = false;
         }
         // Waiting person match -> signedIn removes wait row, plus setRole & remove happy paths
-        const waiting = await dKeeps.people.add(boss, { provider: "google", handle: "wait@example.com", subject: null }, "read");
-        const updatedWait = await dKeeps.people.setRole(boss, waiting.id, "write");
-        if (updatedWait.role !== "write") pureHelpersOk = false;
+        const waiting = await dKeeps.people.add(boss, { provider: "google", handle: "wait@example.com", subject: null }, "user");
+        const updatedWait = await dKeeps.people.setRole(boss, waiting.id, "admin");
+        if (updatedWait.role !== "admin") pureHelpersOk = false;
         const matched = await dKeeps.people.match({
           provider: "google",
           subject: "g-wait",
@@ -337,7 +337,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           name: "Wait",
           emails: [],
         });
-        const wait2 = await dKeeps.people.add(boss, { provider: "google", handle: "drop@example.com", subject: null }, "read");
+        const wait2 = await dKeeps.people.add(boss, { provider: "google", handle: "drop@example.com", subject: null }, "user");
         await dKeeps.people.remove(boss, wait2.id);
         if (
           matched?.id !== waiting.id ||
@@ -347,7 +347,9 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
         ) {
           pureHelpersOk = false;
         }
-        // Users: signedIn (create/update), avatars (* & safeAvatar), allowed, setRole, list
+        // Users: bootstrapUser, signedIn (create/update), avatars (* & safeAvatar), allowed, setRole, list
+        const bootUser = await dir.users.get("root");
+        if (!bootUser || !bootUser.bootstrap || bootUser.role !== "admin" || bootUser.access !== false) pureHelpersOk = false;
         const signed = await dKeeps.users.signedIn("newbie", "New Bie", { create: true });
         if (!signed || signed.name !== "New Bie" || !(await dKeeps.users.allowed("newbie"))) pureHelpersOk = false;
         const promoted = await dKeeps.users.setRole(boss, "newbie", "admin");
@@ -430,13 +432,13 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
 // ============================================================================
 
 const ConfigOpSchema = Schema.Union([
-  Schema.Struct({ t: Schema.Literal("setAnyone"), value: Schema.Literals(["none", "public", "read", "write"]) }),
+  Schema.Struct({ t: Schema.Literal("setAnyoneSignIn"), value: Schema.Boolean }),
   Schema.Struct({ t: Schema.Literal("setPublicSharing"), value: Schema.Boolean }),
   Schema.Struct({ t: Schema.Literal("setHours"), value: Schema.NullOr(Schema.Literals([1, 24, 72])) }),
   Schema.Struct({ t: Schema.Literal("setMaxMb"), value: Schema.Literals([1, 100, 500]) }),
   Schema.Struct({
     t: Schema.Literal("reset"),
-    key: Schema.Literals(["anyone_access", "public_sharing", "delete_docs_after_hours", "max_file_mb"]),
+    key: Schema.Literals(["anyone_sign_in", "public_sharing", "delete_docs_after_hours", "max_file_mb"]),
   }),
 ]);
 
@@ -448,7 +450,7 @@ type ConfigHistory = typeof ConfigHistorySchema.Type;
 
 function modelConfig(plan: ConfigHistory): { steps: unknown[]; versionsCount: number } {
   const defaults = {
-    anyone_access: "none",
+    anyone_sign_in: false,
     public_sharing: false,
     delete_docs_after_hours: 24,
     max_file_mb: 100,
@@ -457,9 +459,9 @@ function modelConfig(plan: ConfigHistory): { steps: unknown[]; versionsCount: nu
   const c = makeToyConfig(defaults, locked);
   const steps: unknown[] = [];
   for (const op of plan.ops) {
-    if (op.t === "setAnyone") {
-      toyConfigSet(c, "anyone_access", op.value);
-      steps.push({ ok: true, anyone: toyConfigGet(c, "anyone_access"), pub: toyConfigGet(c, "public_sharing") });
+    if (op.t === "setAnyoneSignIn") {
+      toyConfigSet(c, "anyone_sign_in", op.value);
+      steps.push({ ok: true, anyone: toyConfigGet(c, "anyone_sign_in"), pub: toyConfigGet(c, "public_sharing") });
     } else if (op.t === "setPublicSharing") {
       toyConfigSet(c, "public_sharing", op.value);
       steps.push({ ok: true, pub: toyConfigGet(c, "public_sharing") });
@@ -483,7 +485,7 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
   law: {
     id: "DATA.SERVER_CONFIG_SETTINGS",
     statement:
-      "ServerConfig validates every setting, ignores Object.prototype keys in defaults, refuses writes to locked keys, handles NaN history limits safely, and keeps public_sharing off whenever anyone_access becomes or resets to none.",
+      "ServerConfig validates every setting, ignores Object.prototype keys in defaults, refuses writes to locked keys, handles NaN history limits safely, maps retired anyone_access defaults (read|write -> true, none|public -> false unless anyone_sign_in is given), and keeps anyone_sign_in and public_sharing independent.",
     authority: "server/directory/settings.ts",
   },
   arbitrary: Arbitrary.schema(ConfigHistorySchema),
@@ -492,13 +494,13 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
     runs: 30,
     fixed: [
       {
-        name: "reset-anyone-access-clears-public-sharing-and-locked-refused",
+        name: "reset-anyone-sign-in-keeps-public-sharing-and-locked-refused",
         history: {
           lockMaxMb: true,
           ops: [
-            { t: "setAnyone", value: "public" },
+            { t: "setAnyoneSignIn", value: true },
             { t: "setPublicSharing", value: true },
-            { t: "reset", key: "anyone_access" },
+            { t: "reset", key: "anyone_sign_in" },
             { t: "setMaxMb", value: 500 },
             { t: "reset", key: "max_file_mb" },
             { t: "setHours", value: null },
@@ -529,9 +531,9 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
 
         for (let i = 0; i < plan.ops.length; i++) {
           const op = plan.ops[i]!;
-          if (op.t === "setAnyone") {
-            await dir.config.set(root, "anyone_access", op.value);
-            observe(`step:${i}`, { ok: true, anyone: await proj("anyone_access"), pub: await proj("public_sharing") });
+          if (op.t === "setAnyoneSignIn") {
+            await dir.config.set(root, "anyone_sign_in", op.value);
+            observe(`step:${i}`, { ok: true, anyone: await proj("anyone_sign_in"), pub: await proj("public_sharing") });
           } else if (op.t === "setPublicSharing") {
             await dir.config.set(root, "public_sharing", op.value);
             observe(`step:${i}`, { ok: true, pub: await proj("public_sharing") });
@@ -577,6 +579,41 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
           if (SETTINGS.usernames.parse(" EMAIL ") !== "email") throw new Error("usernames parse failed");
           if (parseDeployed(undefined).max_file_mb !== undefined) throw new Error("parseDeployed(undefined) failed");
           if (parseDeployed('{"max_file_mb": 42}').max_file_mb !== 42) throw new Error("parseDeployed JSON failed");
+          if (Object.keys(parseDefaults(undefined)).length !== 0) throw new Error("parseDefaults(undefined) failed");
+          if (Object.keys(parseDefaults("   ")).length !== 0) throw new Error("parseDefaults(whitespace) failed");
+          const defsWrite = parseDefaults('{"anyone_access": "write", "public_sharing": true, "max_file_mb": 50}');
+          if (
+            defsWrite.anyone_sign_in !== true ||
+            defsWrite.public_sharing !== true ||
+            defsWrite.max_file_mb !== 50 ||
+            "anyone_access" in defsWrite
+          )
+            throw new Error("parseDefaults anyone_access=write mapping failed");
+          const defsRead = parseDefaults('{"anyone_access": " READ "}');
+          if (defsRead.anyone_sign_in !== true) throw new Error("parseDefaults anyone_access=read mapping failed");
+          const defsNone = parseDefaults('{"anyone_access": "none"}');
+          if (defsNone.anyone_sign_in !== false || !("anyone_sign_in" in defsNone))
+            throw new Error("parseDefaults anyone_access=none mapping failed");
+          const defsPublic = parseDefaults('{"anyone_access": " PUBLIC "}');
+          if (defsPublic.anyone_sign_in !== false || !("anyone_sign_in" in defsPublic))
+            throw new Error("parseDefaults anyone_access=public mapping failed");
+          const defsExplicitFalse = parseDefaults('{"anyone_access": "write", "anyone_sign_in": false}');
+          if (defsExplicitFalse.anyone_sign_in !== false) throw new Error("parseDefaults explicit anyone_sign_in=false must win");
+          const defsExplicitTrue = parseDefaults('{"anyone_access": "none", "anyone_sign_in": true}');
+          if (defsExplicitTrue.anyone_sign_in !== true) throw new Error("parseDefaults explicit anyone_sign_in=true must win");
+          if ("anyone_sign_in" in parseDefaults('{"anyone_access": ""}'))
+            throw new Error("parseDefaults empty anyone_access must not set anyone_sign_in");
+          if ("anyone_sign_in" in parseDefaults('{"anyone_access": "other"}'))
+            throw new Error("parseDefaults unknown anyone_access must not set anyone_sign_in");
+          if ("anyone_sign_in" in parseDefaults('{"anyone_access": 123}'))
+            throw new Error("parseDefaults non-string anyone_access must not set anyone_sign_in");
+          if ("anyone_sign_in" in parseDefaults('{"public_sharing": true}'))
+            throw new Error("parseDefaults without anyone_access must not set anyone_sign_in");
+          if (Object.keys(parseDefaults('{"anyone_access": "write"}', {})).length !== 0)
+            throw new Error("parseDefaults must not emit anyone_sign_in when absent from settings");
+          const legacyCfg = new ServerConfig(memory(), dir.users, { defaults: defsWrite });
+          if ((await legacyCfg.get("anyone_sign_in")) !== true)
+            throw new Error("ServerConfig with retired anyone_access=write default lost open sign-in");
           if (Object.keys(deployedSettings({ max_file_mb: undefined })).length !== 0) {
             throw new Error("deployedSettings should skip undefined");
           }
@@ -590,9 +627,14 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
           const badCalls = [
             () => parseDeployed("not-json"),
             () => parseDeployed("[]"),
+            () => parseDefaults("not-json"),
+            () => parseDefaults("[]"),
+            () => parseDefaults("null"),
+            () => parseDefaults('"str"'),
+            () => parseDefaults('{"max_file_mb": 0}'),
             () => deployedSettings({ bogus_key: 1 }),
             () => deployedSettings({ max_file_mb: 0 }),
-            () => SETTINGS.anyone_access.parse("invalid"),
+            () => SETTINGS.anyone_sign_in.parse("invalid"),
             () => SETTINGS.public_sharing.parse("yes"),
             () => SETTINGS.document_llm_daily_usd.parse(-1),
             () => SETTINGS.document_llm_models.parse(["no-such-model"]),
@@ -602,13 +644,15 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
             () => SETTINGS.delete_docs_after_hours.parse(0),
           ];
           for (const fn of badCalls) {
-            let threw = false;
+            let msg = "";
+            let isCfg = false;
             try {
               fn();
-            } catch {
-              threw = true;
+            } catch (e) {
+              isCfg = e instanceof ConfigError;
+              msg = e instanceof Error ? e.message : String(e);
             }
-            if (!threw) throw new Error("expected ConfigError on invalid setting input");
+            if (!isCfg || msg.length === 0) throw new Error("expected non-empty ConfigError on invalid setting input");
           }
           if ((await dir.config.stored("max_file_mb")) !== null) throw new Error("stored() on locked unset key should be null");
         }
@@ -635,13 +679,13 @@ defineOracle<ConfigHistory, ConfigHistory, { steps: unknown[]; versionsCount: nu
   differential: { against: ["real", "toy"] },
   calibrations: [
     {
-      name: "rejects-leaked-public-sharing-after-reset",
+      name: "rejects-corrupted-public-sharing-after-reset",
       law: "DATA.SERVER_CONFIG_SETTINGS",
-      history: "reset-anyone-access-clears-public-sharing-and-locked-refused",
+      history: "reset-anyone-sign-in-keeps-public-sharing-and-locked-refused",
       corrupt(trace) {
         return trace.map((o) =>
           o.checkpoint === "step:2" && typeof o.value === "object" && o.value !== null
-            ? { ...o, value: { ...(o.value as Record<string, unknown>), pub: { value: true, source: "set" } } }
+            ? { ...o, value: { ...(o.value as Record<string, unknown>), pub: { value: false, source: "set" } } }
             : o
         );
       },

@@ -4,11 +4,10 @@
 import * as Effect from "effect/Effect";
 import type { FileData } from "../../document/life/document.ts";
 import { pageCount, titleOf } from "../../document/model/pages.ts";
-import { type DocRow, ID, newDocId, NO_WRITE, type Who } from "../directory/index.ts";
+import { type DocRow, ID, newDocId, type Who } from "../directory/index.ts";
 import { addressOf, UNTITLED } from "../../document/model/names.ts";
 import { type Platform, whoOf } from "../platform.ts";
 import { confirmAction, fromThisSite, link, page, signInFirst, type Template, templateById, TEMPLATES, withEdit } from "../pages/index.ts";
-import { esc } from "../../shared/html.ts";
 import { call, ctx, redirect } from "../http.ts";
 import { forgetAddress } from "./view.ts";
 
@@ -58,8 +57,6 @@ export const newDoc = Effect.gen(function* () {
       `/new${url.search}`
     );
   }
-  if (!(yield* call(() => platform.directory.mayWrite(session.login))))
-    return page("You can't make documents here", `${esc(NO_WRITE)} <a href="/documents">Your documents</a>`, 403);
   const wanted = params.get("id");
   const from = params.get("from");
   const start = yield* call(() => startingFiles(platform, from, whoOf(session), template));
@@ -88,8 +85,6 @@ export const scratchDoc = Effect.gen(function* () {
   if (!session) return signInFirst("/scratch");
   if (session.onlyDoc != null) return page("One document only", "This token is for one document: it can't make others.", 403);
   if (!fromThisSite(request, url)) return confirmAction("Scratch document", "Make a scratch document", `/scratch${url.search}`);
-  if (!(yield* call(() => platform.directory.mayWrite(session.login))))
-    return page("You can't make documents here", `${esc(NO_WRITE)} <a href="/documents">Your documents</a>`, 403);
   const start = yield* call(() => startingFiles(platform, null));
   if (!start) return page("Couldn't make a document", "This server has no blank page to start from.", 500);
   // Local development may say how soon it goes (?unedited=<ms>), to test it.

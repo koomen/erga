@@ -8,17 +8,7 @@ import { join } from "node:path";
 import { openTerminal } from "../../../deploy/own/browser";
 import { readOptions } from "../../../deploy/own/cli";
 import { checksOf, deploysText, missing, nothingSeen, planText, type Seen, step } from "../../../deploy/own/flow";
-import {
-  agentsOf,
-  type Answers,
-  firstRows,
-  namesOf,
-  noAnswers,
-  parseAnswer,
-  setupEntry,
-  ssoSetting,
-  varsOf,
-} from "../../../deploy/own/plan";
+import { agentsOf, type Answers, namesOf, noAnswers, parseAnswer, setupEntry, ssoSetting, varsOf } from "../../../deploy/own/plan";
 import { MARK } from "../../helpers/aws-setup";
 
 const HOST = "erga.example.com";
@@ -334,15 +324,12 @@ test("the command stops where only the user can go on: two accounts, no domain, 
     });
 });
 
-test("a new server's settings and first rows: invited users only; single sign-on lets its people write", () => {
+test("a new server's settings: public sharing on for OAuth, off for single sign-on", () => {
   const a = { ...noAnswers(HOST), where: "cloudflare" as const };
   expect(JSON.parse(varsOf(a, undefined).SERVER_DEFAULTS)).toEqual({
-    anyone_access: "public",
     public_sharing: true,
     delete_docs_after_hours: null,
   });
-  // No row names an admin, or lets anyone in: the user who finishes the setup page becomes the admin, and invites the others.
-  expect(firstRows(a)).toEqual([]);
   // Setup gives the server no GitHub app: only a deploy that has one of its own names it.
   expect([varsOf(a, undefined).GITHUB_CLIENT_ID, varsOf(a, "Iv1.x").GITHUB_CLIENT_ID]).toEqual(["", "Iv1.x"]);
   // Single sign-on on Cloudflare, with Cloudflare Access in front: the team and the Audience tag are options; no app
@@ -354,7 +341,7 @@ test("a new server's settings and first rows: invited users only; single sign-on
   ]);
   const sso = options(...access, "--pages", "example-pages.com").answers;
   expect(run(sso, CF2, CF2).state).toEqual({ at: "build" });
-  expect(JSON.parse(varsOf(sso, undefined).SERVER_DEFAULTS)).toMatchObject({ anyone_access: "write", public_sharing: false });
+  expect(JSON.parse(varsOf(sso, undefined).SERVER_DEFAULTS)).toMatchObject({ public_sharing: false });
   expect(run({ ...sso, pages: "example.com" }, CF2, CF2).state).toMatchObject({
     at: "stop",
     why: expect.stringContaining("separate registrable domain"),
@@ -424,15 +411,6 @@ test("a new server's settings and first rows: invited users only; single sign-on
   expect(need("--issuer", "https://idp.example.com")).toEqual(["--client <ID>: Erga's client ID at the organization's sign-in."]);
   expect(need("--team", "acme", "--aud", "f".repeat(64), "--issuer", "https://idp.example.com", "--client", "c")).toEqual([
     "--team and --aud (Cloudflare Access), or --issuer and --client (the organization's own sign-in): not both.",
-  ]);
-  // Single sign-on is the wall: anyone who passes it may write (Anyone's level).
-  expect(firstRows(sso, 5)).toEqual([
-    {
-      who: "anyone",
-      table: "server_config",
-      row: { key: "anyone_access", value: '"write"', updated: 5 },
-      onConflict: "(key) DO UPDATE SET value = excluded.value",
-    },
   ]);
   // No single sign-on, or on AWS (the gate in front has its values in its own code): no such setting.
   expect([ssoSetting(a), ssoSetting({ ...sso, where: "aws" })]).toEqual([null, null]);
@@ -628,7 +606,7 @@ test("an instance's names come from its entry, or from its address; its entry fr
     pages: { kind: "zone", zoneName: "example-pages.com" },
     vars: {
       GITHUB_CLIENT_ID: "Iv1.ada",
-      SERVER_DEFAULTS: '{"anyone_access":"public","public_sharing":true,"delete_docs_after_hours":null}',
+      SERVER_DEFAULTS: '{"public_sharing":true,"delete_docs_after_hours":null}',
     },
   });
 });

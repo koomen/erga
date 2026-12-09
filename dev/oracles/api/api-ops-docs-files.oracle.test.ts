@@ -138,7 +138,7 @@ const realDocOpsTarget: OracleTarget<DocOpsCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setUserRole({ login: "tester", admin: true }, "ada", "admin");
+      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
       const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "Notes", slug: "notes", created: 1000 })).doc;
       const ada = callerFor(s, "ada", true);
       const bob = callerFor(s, "bob", false);
@@ -464,7 +464,7 @@ const realEditorSharedTarget: OracleTarget<EditorSharedCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setUserRole({ login: "tester", admin: true }, "ada", "admin");
+      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
       const doc1 = (await s.dir.add({ id: "doc11111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
       const doc2 = (await s.dir.add({ id: "doc22222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
       await s.platform.docs.create(
@@ -740,8 +740,8 @@ const FlagStepSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("unshare"), to: SHARED_WITH }),
   // The switch that lets a share with anyone with the link count.
   Schema.Struct({ op: Schema.Literal("link"), on: Schema.Boolean }),
-  // The account's own role (read: views only), or no role of its own.
-  Schema.Struct({ op: Schema.Literal("account"), who: Schema.Literals(["bob", "cy"]), to: Schema.Literals(["write", "read", "none"]) }),
+  // The account's own server role (admin, user, or no explicit access: none caps document roles).
+  Schema.Struct({ op: Schema.Literal("account"), who: Schema.Literals(["bob", "cy"]), to: Schema.Literals(["admin", "user", "none"]) }),
 ]);
 // `single`: the document is one file from disk, which nobody edits here.
 const FlagsPlanSchema = Schema.Struct({ single: Schema.Boolean, steps: Schema.Array(FlagStepSchema).check(Schema.isMaxLength(6)) });
@@ -764,10 +764,6 @@ const RANKS = { viewer: 1, commenter: 2, editor: 3, owner: 4 } as const;
 /** The toy: the shares, the switch and the accounts, and from them each person's flags after each step. */
 function modelFlags(plan: FlagsPlan): FlagsNow[] {
   const shares = new Map<string, Grant>();
-  const writes = new Map<string, boolean>([
-    ["bob", true],
-    ["cy", true],
-  ]);
   let link = true;
   const flagsOf = (person: FlagPerson): Flags => {
     const login = person == "ada" ? "ada" : person == "cy" ? "cy" : "bob";
@@ -775,8 +771,6 @@ function modelFlags(plan: FlagsPlan): FlagsNow[] {
     const anyone = link ? shares.get("*") : undefined;
     let role: keyof typeof RANKS | null =
       login == "ada" ? "owner" : own && anyone ? (RANKS[own] >= RANKS[anyone] ? own : anyone) : (own ?? anyone ?? null);
-    // An account that may not write views what it is given, and no more.
-    if (role && role != "owner" && RANKS[role] >= RANKS.commenter && !writes.get(login)) role = "viewer";
     if (person == "bob-token-elsewhere") role = null;
     const old: Flags["old"] = [role != null, role != null && RANKS[role] >= RANKS.editor, role == "owner"];
     return { old, ls: lsFor(old, plan.single), versions: old[1] ? 200 : 403 };
@@ -787,7 +781,6 @@ function modelFlags(plan: FlagsPlan): FlagsNow[] {
     if (s.op == "share" && (s.to != "*" || link)) shares.set(s.to, s.role);
     else if (s.op == "unshare") shares.delete(s.to);
     else if (s.op == "link") link = s.on;
-    else if (s.op == "account") writes.set(s.who, s.to == "write");
     out.push(now());
   }
   return out;
@@ -801,7 +794,7 @@ const realFlagsTarget: OracleTarget<FlagsPlan> = {
     try {
       const admin = { login: "tester", admin: true };
       for (const login of ["ada", "bob", "cy"]) await s.dir.users.signedIn(login, login, { create: true });
-      for (const login of ["bob", "cy"]) await s.dir.users.setUserRole(admin, login, "write");
+      for (const login of ["bob", "cy"]) await s.dir.users.setRole(admin, login, "user");
       const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
       const other = (await s.dir.add({ id: "doc22222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
       await s.platform.docs.create(doc, { "index.html": "<h1>One</h1>" }, "index.html", { expires: null });
@@ -849,8 +842,8 @@ const realFlagsTarget: OracleTarget<FlagsPlan> = {
         if (step.op == "share") await s.dir.share({ login: "ada" }, doc.id, step.to, step.role).catch(() => {});
         else if (step.op == "unshare") await s.dir.share({ login: "ada" }, doc.id, step.to, null);
         else if (step.op == "link") await s.dir.setPublicSharing(admin, step.on);
-        else if (step.to == "none") await s.dir.users.add(admin, step.who, { access: null });
-        else await s.dir.users.setUserRole(admin, step.who, step.to);
+        else if (step.to == "none") await s.dir.users.add(admin, step.who, { access: false });
+        else await s.dir.users.setRole(admin, step.who, step.to);
         await look();
       }
     } finally {
@@ -869,7 +862,7 @@ const FLAG_STATES = [
   "unshared-gets-nothing",
   "link-off-gets-nothing",
   "token-of-another-document-gets-nothing",
-  "account-that-may-not-write-only-views",
+  "server-role-never-caps-doc-role",
   "single-file-nobody-edits",
 ];
 
@@ -917,14 +910,14 @@ defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
         },
       },
       {
-        name: "an-editor-whose-account-may-not-write",
-        enters: ["account-that-may-not-write-only-views"],
+        name: "an-editor-whose-server-role-changes",
+        enters: ["server-role-never-caps-doc-role"],
         history: {
           single: false,
           steps: [
             { op: "share", to: "bob", role: "editor" },
-            { op: "account", who: "bob", to: "read" },
-            { op: "account", who: "bob", to: "write" },
+            { op: "account", who: "bob", to: "admin" },
+            { op: "account", who: "bob", to: "user" },
             { op: "account", who: "bob", to: "none" },
             { op: "unshare", to: "bob" },
           ],
@@ -962,17 +955,16 @@ defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
       }
     });
     const shares = new Map<string, string>();
-    const writes = new Map<string, boolean>();
+    const changed = new Set<string>();
     let link = true;
     for (const s of plan.steps) {
       if (s.op == "share" && (s.to != "*" || link)) shares.set(s.to, s.role);
       else if (s.op == "unshare") shares.delete(s.to);
       else if (s.op == "link") link = s.on;
-      else if (s.op == "account") writes.set(s.who, s.to == "write");
+      else if (s.op == "account") changed.add(s.who);
       if ([...shares.values()].includes("commenter")) seen.add("commenter");
       if (link && shares.has("*") && !(shares.has("bob") && shares.has("cy"))) seen.add("by-the-link-only");
-      for (const who of ["bob", "cy"])
-        if (writes.get(who) === false && shares.get(who) == "editor") seen.add("account-that-may-not-write-only-views");
+      for (const who of ["bob", "cy"]) if (changed.has(who) && shares.get(who) == "editor") seen.add("server-role-never-caps-doc-role");
     }
     return seen;
   },

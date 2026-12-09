@@ -9,8 +9,8 @@ import { runTool, server } from "../../helpers/app.ts";
 import { github, google } from "./accounts.test.ts";
 
 const ADMIN = { login: "tester", admin: true };
-/** A server as the conditions read it: GitHub alone, no group rule, Anyone at "No access", unless said. */
-const facts = (f: Partial<UsernameFacts> = {}): UsernameFacts => ({ ways: ["github"], rules: [], anyone: "none", ...f });
+/** A server as the conditions read it: GitHub alone, no group rule, Anyone can sign in off, unless said. */
+const facts = (f: Partial<UsernameFacts> = {}): UsernameFacts => ({ ways: ["github"], rules: [], anyoneSignIn: false, ...f });
 const WORKSPACE = { kind: "workspace" as const, value: "example.org" };
 /** One Google Workspace is the one way in. */
 const ORG = facts({ ways: ["google"], rules: [WORKSPACE] });
@@ -22,28 +22,28 @@ test("github: only while GitHub is the only provider that is on", () => {
   expect(whyNot("github", facts({ ways: ["github", "google"] }))).toBe("Google is on");
   expect(whyNot("github", facts({ ways: ["google"] }))).toBe("GitHub is off; Google is on");
   expect(whyNot("github", facts({ ways: ["sso"] }))).toBe("this server uses single sign-on");
-  // The group rules and Anyone's level change nothing: a GitHub login is one person's, whoever may sign in.
-  expect(whyNot("github", facts({ rules: [WORKSPACE, { kind: "github_org", value: "acme" }], anyone: "write" }))).toBeNull();
+  // The group rules and Anyone can sign in change nothing: a GitHub login is one person's, whoever may sign in.
+  expect(whyNot("github", facts({ rules: [WORKSPACE, { kind: "github_org", value: "acme" }], anyoneSignIn: true }))).toBeNull();
 });
 
-test("email: only while Google is the only provider, one Google Workspace is the only group rule, and Anyone lets no account in", () => {
+test("email: only while Google is the only provider, one Google Workspace is the only group rule, and Anyone can sign in is off", () => {
   expect(whyNot("email", ORG)).toBeNull();
-  // Anyone may view public documents: still no account comes in by it.
-  expect(whyNot("email", { ...ORG, anyone: "public" })).toBeNull();
   const now = (f: Partial<UsernameFacts>) => whyNot("email", { ...ORG, ...f });
   expect(now({ ways: ["github", "google"] })).toBe("GitHub is on");
   expect(now({ ways: ["github"] })).toBe("Google is off; GitHub is on");
   expect(now({ rules: [] })).toBe("no group rule gives access");
   expect(now({ rules: [WORKSPACE, { kind: "workspace", value: "example.net" }] })).toBe("2 group rules give access");
   expect(now({ rules: [{ kind: "github_org", value: "acme" }] })).toBe("the one group rule is a GitHub organization");
-  for (const anyone of ["read", "write"] as const) expect(now({ anyone })).toBe("Anyone can sign in");
+  expect(now({ anyoneSignIn: true })).toBe("Anyone can sign in");
   // Each condition that fails is said.
-  expect(whyNot("email", facts({ anyone: "write" }))).toBe("Google is off; GitHub is on; no group rule gives access; Anyone can sign in");
+  expect(whyNot("email", facts({ anyoneSignIn: true }))).toBe(
+    "Google is off; GitHub is on; no group rule gives access; Anyone can sign in"
+  );
 });
 
 test("email fits single sign-on, whatever the rules are; users choose, always", () => {
-  expect(whyNot("email", facts({ ways: ["sso"], anyone: "write" }))).toBeNull();
-  for (const f of [facts(), ORG, facts({ ways: ["sso"] }), facts({ ways: ["github", "google"], anyone: "write" })])
+  expect(whyNot("email", facts({ ways: ["sso"], anyoneSignIn: true }))).toBeNull();
+  for (const f of [facts(), ORG, facts({ ways: ["sso"] }), facts({ ways: ["github", "google"], anyoneSignIn: true })])
     expect(whyNot("choose", f)).toBeNull();
 });
 
@@ -143,8 +143,8 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
   expect(refused.error).toBe(`usernames can't be "email" now: Google is off; GitHub is on; no group rule gives access. Nothing changed.`);
   expect(await dir.config.get("usernames")).toBe("choose");
   await s.platform.own.put("auth:providers", { github: false, google: true });
-  await dir.rules.add(ADMIN, { kind: "workspace", value: "example.org", access: "write" });
-  await dir.setAnyone(ADMIN, "none");
+  await dir.rules.add(ADMIN, { kind: "workspace", value: "example.org" });
+  await dir.setAnyoneSignIn(ADMIN, false);
   expect((await set("email")).status).toBe(200);
   // A member of the Workspace: her address's prefix, at once.
   expect((await signIn(of("g1", "Erin.Smith@example.org"))).headers.get("location")).toBe("/documents");
@@ -155,30 +155,30 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
     offered: "erin-smith2",
   });
   // Someone an admin added from outside the Workspace (a personal account): they choose.
-  await dir.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "read");
+  await dir.addUser(ADMIN, { provider: "google", handle: "erin.smith@example.net" }, "user");
   expect((await step(s, await signIn(of("g3", "erin.smith@example.net", "")))).offered).toBe("erin-smith2");
   // A second group rule would stop the rule: the server asks first, with what will happen, and nothing changed. The
-  // same for Anyone's level, by either operation, and for the one rule's removal. A change that stops nothing is made.
+  // same for Anyone can sign in, by either operation, and for the one rule's removal. A change that stops nothing is made.
   const ENDS =
     "Usernames are assigned based on email prefix, which requires access limited to a single Google Workspace. If you proceed, each new user will choose their own username.";
-  const second = { action: "add", kind: "workspace", value: "Example.net", access: "read" };
+  const second = { action: "add", kind: "workspace", value: "Example.net" };
   const [{ id }] = await dir.rules.all();
   for (const [tool, args] of [
     ["set_access", second],
-    ["set_access", { action: "anyone", level: "read" }],
-    ["set_setting", { key: "anyone_access", value: "write" }],
+    ["set_access", { action: "anyone", on: true }],
+    ["set_setting", { key: "anyone_sign_in", value: true }],
     ["set_access", { action: "remove", id }],
   ] as const)
     expect(await runTool(s, tool, args)).toMatchObject({ status: 428, error: ENDS });
-  expect([(await dir.rules.all()).length, await dir.anyone(), await dir.config.get("usernames")]).toEqual([1, "none", "email"]);
-  expect((await runTool(s, "set_access", { action: "add", kind: "workspace", value: "example.org", access: "read" })).status).toBe(200);
-  expect((await runTool(s, "set_access", { action: "anyone", level: "public" })).status).toBe(200);
+  expect([(await dir.rules.all()).length, await dir.anyoneSignIn(), await dir.config.get("usernames")]).toEqual([1, false, "email"]);
+  expect((await runTool(s, "set_access", { action: "add", kind: "workspace", value: "example.org" })).status).toBe(200);
+  expect((await runTool(s, "set_access", { action: "anyone", on: false })).status).toBe(200);
   expect(await dir.config.get("usernames")).toBe("email");
   // To proceed makes the change, and each new person chooses from then on. No rule is set now: the next change asks nothing.
   expect((await runTool(s, "set_access", { ...second, proceed: true })).status).toBe(200);
   expect([(await dir.rules.all()).length, await dir.config.get("usernames")]).toEqual([2, "choose"]);
   expect((await step(s, await signIn(of("g4", "flo@example.org")))).offered).toBe("flo");
-  expect((await runTool(s, "set_access", { action: "anyone", level: "read" })).status).toBe(200);
+  expect((await runTool(s, "set_access", { action: "anyone", on: true })).status).toBe(200);
   // An agent may not set a rule that can't apply; a value that is no rule is refused as any setting's.
   expect((await set("github")).error).toContain("now: GitHub is off; Google is on.");
   expect((await set("login")).error).toBe("usernames must be one of: github, email, choose.");
@@ -190,7 +190,7 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
   const s = server();
   const dir = s.platform.directory;
   const key = "sso-usernames-front-gate-key-".repeat(2);
-  await dir.setAnyone(ADMIN, "write");
+  await dir.setAnyoneSignIn(ADMIN, true);
   await dir.identities.link("tester", {
     provider: "sso",
     subject: "sub-tester",

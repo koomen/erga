@@ -6,7 +6,7 @@
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS, PLAN_PHASE_LABEL } from "./phases.ts";
-import { type SpecAccessWorld, type SpecAnyone, type SpecUserState, specCanViewDocument, specUserAllowed } from "./spec-model.ts";
+import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specUserAllowed } from "./spec-model.ts";
 
 const AccessStepSchema = Schema.Literals([
   "share-bob-viewer",
@@ -16,9 +16,8 @@ const AccessStepSchema = Schema.Literals([
   "unshare-public",
   "public-sharing-on",
   "public-sharing-off",
-  "anyone-none",
-  "anyone-public",
-  "anyone-read",
+  "anyone-sign-in-off",
+  "anyone-sign-in-on",
   "add-domain-rule",
   "remove-domain-rule",
   "clear-bob-role",
@@ -39,23 +38,23 @@ interface AccessMatrix {
 }
 
 function makeInitialSpecWorld(): {
-  anyone: SpecAnyone;
+  anyoneSignIn: boolean;
   publicSharing: boolean;
-  rules: { group: string; access: "read" | "write" }[];
+  rules: string[];
   users: Map<string, SpecUserState>;
   shares: Map<string, "viewer" | "commenter" | "editor">;
 } {
   return {
-    anyone: "none",
+    anyoneSignIn: false,
     publicSharing: false,
     rules: [],
     users: new Map<string, SpecUserState>([
-      ["ada", { login: "ada", isAdmin: true, ownAccess: "write", groups: [] }],
-      ["bob", { login: "bob", isAdmin: false, ownAccess: "write", groups: [] }],
-      ["cy", { login: "cy", isAdmin: false, ownAccess: null, groups: ["workspace:example.com"] }],
-      ["dan", { login: "dan", isAdmin: false, ownAccess: null, groups: [] }],
+      ["ada", { login: "ada", isAdmin: true, ownAccess: true, groups: [] }],
+      ["bob", { login: "bob", isAdmin: false, ownAccess: true, groups: [] }],
+      ["cy", { login: "cy", isAdmin: false, ownAccess: false, groups: ["workspace:example.com"] }],
+      ["dan", { login: "dan", isAdmin: false, ownAccess: false, groups: [] }],
     ]),
-    // cy and dan have pre-existing document shares so domain-rule & Anyone transitions directly gate their view access!
+    // cy and dan have pre-existing document shares so domain-rule & Anyone can sign in transitions directly gate their view access!
     shares: new Map([
       ["cy", "viewer"],
       ["dan", "viewer"],
@@ -72,7 +71,7 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
         if (
           specUserAllowed(
             {
-              anyone: s.anyone,
+              anyoneSignIn: s.anyoneSignIn,
               publicSharing: s.publicSharing,
               rules: s.rules,
               users: s.users,
@@ -88,7 +87,7 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
         if (
           specUserAllowed(
             {
-              anyone: s.anyone,
+              anyoneSignIn: s.anyoneSignIn,
               publicSharing: s.publicSharing,
               rules: s.rules,
               users: s.users,
@@ -104,7 +103,7 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
         s.shares.delete("bob");
         break;
       case "share-public":
-        if (s.publicSharing && s.anyone !== "none") s.shares.set("*", "viewer");
+        if (s.publicSharing) s.shares.set("*", "viewer");
         break;
       case "unshare-public":
         s.shares.delete("*");
@@ -115,33 +114,29 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
       case "public-sharing-off":
         s.publicSharing = false;
         break;
-      case "anyone-none":
-        s.anyone = "none";
-        s.publicSharing = false;
+      case "anyone-sign-in-off":
+        s.anyoneSignIn = false;
         break;
-      case "anyone-public":
-        s.anyone = "public";
-        break;
-      case "anyone-read":
-        s.anyone = "read";
+      case "anyone-sign-in-on":
+        s.anyoneSignIn = true;
         break;
       case "add-domain-rule":
-        if (!s.rules.some((r) => r.group === "workspace:example.com")) {
-          s.rules.push({ group: "workspace:example.com", access: "read" });
+        if (!s.rules.includes("workspace:example.com")) {
+          s.rules.push("workspace:example.com");
         }
         break;
       case "remove-domain-rule":
-        s.rules = s.rules.filter((r) => r.group !== "workspace:example.com");
+        s.rules = s.rules.filter((g) => g !== "workspace:example.com");
         break;
       case "clear-bob-role":
-        s.users.set("bob", { ...s.users.get("bob")!, ownAccess: null });
+        s.users.set("bob", { ...s.users.get("bob")!, ownAccess: false });
         break;
       case "restore-bob":
-        s.users.set("bob", { ...s.users.get("bob")!, ownAccess: "write" });
+        s.users.set("bob", { ...s.users.get("bob")!, ownAccess: true });
         break;
     }
     const world: SpecAccessWorld = {
-      anyone: s.anyone,
+      anyoneSignIn: s.anyoneSignIn,
       publicSharing: s.publicSharing,
       rules: s.rules,
       users: s.users,
@@ -181,21 +176,21 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         build: () => ({ steps: ["share-bob-viewer", "share-bob-editor", "unshare-bob", "share-bob-viewer", "clear-bob-role"] }),
       },
       {
-        name: "public-doc-toggle-and-anyone-none",
-        enters: ["anyone-public", "public-sharing-on", "share-public", "public-sharing-off", "anyone-none"],
+        name: "public-doc-toggle-and-anyone-sign-in-off",
+        enters: ["public-sharing-on", "share-public", "public-sharing-off", "anyone-sign-in-off"],
         build: () => ({
-          steps: ["anyone-public", "public-sharing-on", "share-public", "public-sharing-off", "public-sharing-on", "anyone-none"],
+          steps: ["public-sharing-on", "share-public", "public-sharing-off", "public-sharing-on", "anyone-sign-in-off"],
         }),
       },
       {
         name: "domain-rule-add-and-remove",
-        enters: ["add-domain-rule", "remove-domain-rule", "anyone-read"],
-        build: () => ({ steps: ["add-domain-rule", "remove-domain-rule", "anyone-read", "anyone-none"] }),
+        enters: ["add-domain-rule", "remove-domain-rule", "anyone-sign-in-on"],
+        build: () => ({ steps: ["add-domain-rule", "remove-domain-rule", "anyone-sign-in-on", "anyone-sign-in-off"] }),
       },
       {
-        name: "public-sharing-before-anyone-read",
-        enters: ["public-sharing-on", "anyone-read", "share-public"],
-        build: () => ({ steps: ["public-sharing-on", "anyone-read", "share-public"] }),
+        name: "public-sharing-with-anyone-sign-in-on",
+        enters: ["public-sharing-on", "anyone-sign-in-on", "share-public"],
+        build: () => ({ steps: ["public-sharing-on", "anyone-sign-in-on", "share-public"] }),
       },
     ],
   },
@@ -203,14 +198,13 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     "share-bob-viewer",
     "unshare-bob",
     "clear-bob-role",
-    "anyone-public",
     "public-sharing-on",
     "share-public",
     "public-sharing-off",
-    "anyone-none",
+    "anyone-sign-in-off",
     "add-domain-rule",
     "remove-domain-rule",
-    "anyone-read",
+    "anyone-sign-in-on",
   ],
   measured: ["share-bob-editor", "unshare-public", "restore-bob"],
   reached: (plan) => plan.steps,
@@ -223,19 +217,19 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
       async drive(plan, observe) {
         const h = makeHttpsApp({ signInMode: "oauth" });
         const root = { login: "root", admin: true };
-        const ada = await h.seedUser("ada", { role: "admin", access: "write" });
-        const bob = await h.seedUser("bob", { role: "user", access: "write" });
-        const cy = await h.seedUser("cy", { role: "user", access: "read", groups: ["workspace:example.com"] });
-        const dan = await h.seedUser("dan", { role: "user", access: "read", groups: [] });
+        const ada = await h.seedUser("ada", { role: "admin" });
+        const bob = await h.seedUser("bob", { role: "user" });
+        const cy = await h.seedUser("cy", { role: "user", groups: ["workspace:example.com"] });
+        const dan = await h.seedUser("dan", { role: "user", groups: [] });
         await h.seedDoc("ada", "docacc01", "notes");
 
         const whoAda = { login: "ada", admin: true };
-        // Grant cy and dan document shares first, then clear their individual server access so domain rules & Anyone decide!
+        // Grant cy and dan document shares first, then clear their individual server access so domain rules & Anyone can sign in decide!
         let clockMs = PLAN_NOW_MS;
         await h.dir.share(whoAda, "docacc01", "cy", "viewer");
         await h.dir.share(whoAda, "docacc01", "dan", "viewer");
-        await h.dir.users.add(root, "cy", { access: null });
-        await h.dir.users.add(root, "dan", { access: null });
+        await h.dir.users.add(root, "cy", { access: false });
+        await h.dir.users.add(root, "dan", { access: false });
         let ruleId: number | null = null;
         const viewAs = async (who: { provider: string; sub: string; login: string } | null): Promise<boolean> => {
           const headers: Record<string, string> = {
@@ -287,17 +281,14 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
             case "public-sharing-off":
               await h.dir.config.set(root, "public_sharing", false);
               break;
-            case "anyone-none":
-              await h.dir.config.set(root, "anyone_access", "none");
+            case "anyone-sign-in-off":
+              await h.dir.config.set(root, "anyone_sign_in", false);
               break;
-            case "anyone-public":
-              await h.dir.config.set(root, "anyone_access", "public");
-              break;
-            case "anyone-read":
-              await h.dir.config.set(root, "anyone_access", "read");
+            case "anyone-sign-in-on":
+              await h.dir.config.set(root, "anyone_sign_in", true);
               break;
             case "add-domain-rule": {
-              const r = await h.dir.rules.add(root, { kind: "workspace", value: "example.com", access: "read" });
+              const r = await h.dir.rules.add(root, { kind: "workspace", value: "example.com" });
               ruleId = r.id;
               break;
             }
@@ -308,10 +299,10 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
               }
               break;
             case "clear-bob-role":
-              await h.dir.users.add(root, "bob", { access: null });
+              await h.dir.users.add(root, "bob", { access: false });
               break;
             case "restore-bob":
-              await h.dir.users.add(root, "bob", { role: "user", access: "write" });
+              await h.dir.users.add(root, "bob", { role: "user" });
               break;
           }
           matrices.push({
@@ -355,12 +346,12 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     {
       name: "catches-public-doc-visible-when-public-sharing-off",
       law: "PLAN.PHASE0.ACCESS_DOCUMENT_VIEW",
-      history: "public-doc-toggle-and-anyone-none",
+      history: "public-doc-toggle-and-anyone-sign-in-off",
       corrupt: (trace) =>
         trace.map((o) => {
           if (o.checkpoint !== "matrices") return o;
           const arr = [...(o.value as AccessMatrix[])];
-          arr[3] = { ...arr[3]!, anon: true };
+          arr[2] = { ...arr[2]!, anon: true };
           return { ...o, value: arr };
         }),
     },

@@ -90,20 +90,18 @@ test("users: add by provider account with a role, make admin, demote, remove; bo
   });
   const root = { dir, who: { login: "root", admin: true } };
   // Before their first sign-in: their GitHub account (its id found) or Google email, and one role.
-  const { person } = await run(root, "set_user", { action: "add", provider: "github", handle: "Cy", role: "read" });
+  const { person } = await run(root, "set_user", { action: "add", provider: "github", handle: "Cy", role: "user" });
   expect(person).toMatchObject({
     waiting: true,
     provider: "github",
     handle: "cy",
-    role: "read",
-    roleLabel: "Can view documents",
+    role: "user",
+    roleLabel: "User",
     addedBy: "root",
   });
-  expect((await run(root, "set_user", { action: "role", person: person.person, role: "write" })).roleLabel).toBe(
-    "Can create, edit and comment"
-  );
+  expect((await run(root, "set_user", { action: "role", person: person.person, role: "admin" })).roleLabel).toBe("Admin");
   expect(
-    (await failure(run(root, "set_user", { action: "add", provider: "github", handle: "no-such-one", role: "read" }))).message
+    (await failure(run(root, "set_user", { action: "add", provider: "github", handle: "no-such-one", role: "user" }))).message
   ).toMatch(/GitHub has no account/);
   expect((await run(root, "set_user", { action: "add", provider: "github", handle: "root", role: "admin" })).note).toBe(
     "root is already an admin."
@@ -112,8 +110,8 @@ test("users: add by provider account with a role, make admin, demote, remove; bo
   await dir.users.add(root.who, "bo", { name: "Bo B" });
   expect((await run(root, "people")).users.find((u: { login?: string }) => u.login == "bo")).toMatchObject({
     name: "Bo B",
-    role: "write",
-    roleLabel: "Can create, edit and comment",
+    role: "user",
+    roleLabel: "User",
   });
   expect((await run(root, "set_user", { action: "role", login: "bo", role: "admin" })).role).toBe("admin");
   // Bo, an admin now, has the tools.
@@ -126,60 +124,55 @@ test("users: add by provider account with a role, make admin, demote, remove; bo
       (u: { login: string; bootstrap: boolean }) => `${u.login}${u.bootstrap ? "*" : ""}`
     )
   ).toEqual(["bo", "root*"]);
-  let e = await failure(run(root, "set_user", { action: "role", login: "root", role: "write" }));
+  let e = await failure(run(root, "set_user", { action: "role", login: "root", role: "user" }));
   expect([e.status, /DEV_LOGIN/.test(e.message)]).toEqual([403, true]);
-  e = await failure(run(root, "set_user", { action: "role", login: "nobody", role: "read" }));
+  e = await failure(run(root, "set_user", { action: "role", login: "nobody", role: "user" }));
   expect(e.status).toBe(404);
   // Remove is for a waiting invite: it takes no login, and no tool removes a user.
   e = await failure(run(root, "set_user", { action: "remove", login: "bo" }));
   expect(e.status).toBe(400);
-  e = await failure(run(root, "set_user", { action: "add", provider: "github", handle: "not a login", role: "read" }));
+  e = await failure(run(root, "set_user", { action: "add", provider: "github", handle: "not a login", role: "user" }));
   expect(e.status).toBe(403);
   // "No role" is no role to set.
   e = await failure(run(root, "set_user", { action: "role", login: "bo", role: "none" }));
   expect([e.status, /A user's role is admin/.test(e.message)]).toEqual([403, true]);
-  // With his own role cleared (no tool does it), Bo's account stays, off the list, and nothing lets him in.
-  await dir.users.add(root.who, "bo", { access: null });
+  // With his explicit access cleared (no tool does it), Bo's account stays, off the list, and nothing lets him in.
+  await dir.users.add(root.who, "bo", { access: false });
   expect(await dir.users.allowed("bo")).toBe(false);
   expect((await dir.users.get("bo"))?.name).toBe("Bo B");
   expect((await run(root, "people")).users.map((u: { login: string }) => u.login)).toEqual(["root"]);
-  // Anyone lets them in: they sign in again, still with no row.
-  await run(root, "set_access", { action: "anyone", level: "read" });
+  // Anyone can sign in lets them in: they sign in again, still with no row.
+  await run(root, "set_access", { action: "anyone", on: true });
   expect(await dir.users.allowed("bo")).toBe(true);
   expect((await run(root, "people")).users.map((u: { login: string }) => u.login)).toEqual(["root"]);
 });
 
-test("access: a group rule added, changed and removed, Anyone's level set, public sharing switched, in one tool; people reads them", async () => {
+test("access: a group rule added and removed, Anyone can sign in and public sharing switched independently; people reads them", async () => {
   const dir = fresh({ admins: ["root"] });
   const root = { dir, who: { login: "root", admin: true } };
-  const rule = await run(root, "set_access", { action: "add", kind: "github_org", value: "acme", access: "read" });
-  expect([rule.who, rule.accessLabel]).toEqual(["GitHub organization: acme", "Can view documents"]);
-  expect((await run(root, "set_access", { action: "change", id: rule.id, access: "write" })).from).toBe("read (Can view documents)");
-  // A group has no "No access": its rule is removed.
-  expect((await failure(run(root, "set_access", { action: "change", id: rule.id, access: "none" }))).message).toMatch(/remove its rule/);
+  const rule = await run(root, "set_access", { action: "add", kind: "github_org", value: "acme" });
+  expect(rule.who).toBe("GitHub organization: acme");
   let people = await run(root, "people");
-  expect([people.anyone, people.anyoneLabel, people.publicSharing]).toEqual(["none", "No access", false]);
-  expect(people.rules.find((r: { id: number }) => r.id == rule.id).access).toBe("write");
-  // Public sharing needs Anyone at public or higher; an admin turns it on then. set_setting holds the same.
-  expect((await failure(run(root, "set_access", { action: "public", on: true }))).message).toMatch(/Anyone has No access/);
-  expect((await failure(run(root, "set_setting", { key: "public_sharing", value: true }))).message).toMatch(/Anyone has No access/);
-  expect(await run(root, "set_access", { action: "anyone", level: "public" })).toEqual({
-    anyone: "public",
-    anyoneLabel: "Can view public documents",
-    publicSharing: false,
-    before: "none",
+  expect([people.anyoneSignIn, people.publicSharing]).toEqual([false, false]);
+  expect(people.rules.find((r: { id: number }) => r.id == rule.id).value).toBe("acme");
+  // Public sharing and open sign-in are independent switches.
+  expect(await run(root, "set_access", { action: "public", on: true })).toEqual({
+    anyoneSignIn: false,
+    publicSharing: true,
+    before: false,
   });
-  expect(await run(root, "set_access", { action: "public", on: true })).toMatchObject({ publicSharing: true, before: false });
-  // Anyone back at No access: public sharing goes off with it (set_setting too), and stays off at a higher level.
-  expect((await run(root, "set_setting", { key: "anyone_access", value: "none" })).value).toBe("none");
+  expect(await run(root, "set_access", { action: "anyone", on: true })).toEqual({
+    anyoneSignIn: true,
+    publicSharing: true,
+    before: false,
+  });
+  expect((await run(root, "set_setting", { key: "anyone_sign_in", value: false })).value).toBe(false);
   people = await run(root, "people");
-  expect([people.anyone, people.publicSharing]).toEqual(["none", false]);
-  expect(await run(root, "set_access", { action: "anyone", level: "write" })).toMatchObject({ anyone: "write", publicSharing: false });
-  expect((await failure(run(root, "set_access", { action: "anyone", level: "some" }))).message).toMatch(/Anyone's level is/);
-  expect((await failure(run(root, "set_access", { action: "anyone" }))).message).toBe("anyone needs level.");
+  expect([people.anyoneSignIn, people.publicSharing]).toEqual([false, true]);
+  expect((await failure(run(root, "set_access", { action: "anyone", on: "yes" }))).message).toBe("anyone needs on: true or false.");
+  expect((await failure(run(root, "set_access", { action: "anyone" }))).message).toBe("anyone needs on: true or false.");
   expect((await run(root, "set_access", { action: "remove", id: rule.id })).removed.id).toBe(rule.id);
-  // An action without what it needs says which argument.
-  expect((await failure(run(root, "set_access", { action: "change", id: 1 }))).message).toBe("change needs access.");
+  expect((await failure(run(root, "set_access", { action: "change", id: 1 }))).status).toBe(400);
   expect((await failure(run(root, "set_user", { action: "deploy", login: "root" }))).status).toBe(400);
 });
 

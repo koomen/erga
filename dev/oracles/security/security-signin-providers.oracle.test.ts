@@ -185,7 +185,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
             name: "Ada",
             emails: [{ email: "ada@example.com", verified: true }],
           },
-          { role: "write" }
+          { role: "user" }
         );
         let sessionsEnded = false;
         const origEnd = dir.users.endSessions.bind(dir.users);
@@ -329,7 +329,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
             await dir.identities.createAccount(
               "ada2",
               { provider: "github", subject: "77", handle: "ada2", name: "Ada2", emails: [] },
-              { role: "write" }
+              { role: "user" }
             );
             const c = hdr({ kind: "person", p: "github", sub: "77", email: "", name: "Ada2", i: NOW_T, e: NOW_T / 1000 + 3600 });
             signResp = await respond(

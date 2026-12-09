@@ -173,7 +173,7 @@ describe("gate model: AWS ALB front door", () => {
     h.platform.signIn = { mode: "gate", at: "alb", alb: albCfg, ask, devLogin: null, encryptionKey: null };
     // Notice: NO edgeKey set — PrivateLink shares edgeKey(platform.secret) directly with the ALB in-process gate!
     h.platform.privateAgent = { host: PRIVATE_HOST, key: privKey };
-    await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
+    await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
 
     const jwt = await signJwt(alb.privateKey, "sub-ada", "ada@example.com", "Ada");
     const verifier = "alb-privatelink-pkce-verifier-0123456789abcdef";
@@ -417,7 +417,7 @@ describe("gate model: AWS ALB front door", () => {
     const h = makeHttpsApp({ signInMode: "gate", signInAt: "inside", agents: "off" });
     h.platform.signIn = { mode: "gate", at: "alb", alb: albCfg, ask, devLogin: null, encryptionKey: null };
     h.platform.deploy.app = null;
-    await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
+    await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
     let hit = false;
     const noAppRes = await gated(h.platform, new Request(`https://${APP_HOST}/documents`, { headers: { [ALB_HEADER]: jwt } }), async () => {
       hit = true;
@@ -438,7 +438,7 @@ describe("gate model: AWS ALB front door", () => {
     expect(nonWs.status).toBe(426);
     // Non-ALB front (CloudFront `at: "front"`): cross-origin WebSocket to /api/agent/events is refused 403 by the route itself.
     const cf = makeHttpsApp({ signInMode: "gate", signInAt: "front", agents: "off" });
-    await cf.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
+    await cf.seedUser("ada", { role: "admin", sub: "sub-ada" });
     const cfCaller = Buffer.from(
       JSON.stringify({ kind: "person", p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: Date.now() })
     ).toString("base64url");

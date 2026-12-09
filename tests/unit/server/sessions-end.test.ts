@@ -20,8 +20,8 @@ test("no admin removes a user or ends their sessions: no endpoint and no set_use
   const s = app();
   const root = { login: "tester", admin: true };
   await s.dir.users.add(root, "ada", { role: "admin" });
-  await s.dir.users.add(root, "bob", { role: "user", access: "write" });
-  const waiter = await s.dir.people.add(root, { provider: "sso", handle: "waiter@example.com", subject: null }, "write");
+  await s.dir.users.add(root, "bob", { role: "user" });
+  const waiter = await s.dir.people.add(root, { provider: "sso", handle: "waiter@example.com", subject: null }, "user");
   const { cookie } = await signIn(s, "ada");
   const post = (path: string, body: Record<string, unknown>) =>
     s.fetch(path, {
@@ -35,7 +35,7 @@ test("no admin removes a user or ends their sessions: no endpoint and no set_use
   // Remove takes no login: a user who signed in stays, with their role, their sessions and their agents' grants.
   const grant = await s.platform.grants.make({ login: "bob", provider: "github", subject: "7" }, "Bob CLI", { scope: "documents" });
   expect((await post("/api/tools/set_user", { action: "remove", login: "bob" })).status).toBe(400);
-  expect(await s.dir.users.get("bob", { fresh: true })).toMatchObject({ role: "user", access: "write", ended: 0 });
+  expect(await s.dir.users.get("bob", { fresh: true })).toMatchObject({ role: "user", access: true, ended: 0 });
   expect(await s.platform.grants.good({ p: "github", sub: "7", g: grant.id })).not.toBeNull();
   // A waiting invite, by its id: deleted, and the changelog says so.
   const gone = await post("/api/tools/set_user", { action: "remove", person: waiter.id });
@@ -48,21 +48,21 @@ test("no admin removes a user or ends their sessions: no endpoint and no set_use
 test("a role taken away and given back takes effect immediately across separate isolates without waiting for 10s cache expiry", async () => {
   const sql = memory();
   const root = { login: "root", admin: true };
-  const isoA = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "none" } });
-  const isoB = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "none" } });
+  const isoA = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
+  const isoB = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
 
-  await isoA.users.add(root, "bob", { role: "user", access: "write" });
+  await isoA.users.add(root, "bob", { role: "user" });
   expect(await isoB.users.allowed("bob")).toBe(true);
 
-  // Take bob's role away on Isolate A; prime Isolate B's 10s negative cache for both users & access rules.
-  await isoA.users.add(root, "bob", { access: null });
+  // Take bob's access away on Isolate A; prime Isolate B's 10s negative cache for both users & access rules.
+  await isoA.users.add(root, "bob", { access: false });
   isoB.users.forget("bob");
   isoB.forgetAccess("bob");
   expect(await isoB.users.allowed("bob")).toBe(false);
   expect(await isoB.users.signedIn("bob")).toBeNull();
 
   // Re-add bob on Isolate A: Isolate B admits bob immediately (0 ms) via allowed() and signedIn().
-  await isoA.users.setUserRole(root, "bob", "write");
+  await isoA.users.setRole(root, "bob", "user");
   expect(await isoB.users.allowed("bob")).toBe(true);
   expect((await isoB.users.signedIn("bob"))?.login).toBe("bob");
 });
@@ -80,10 +80,10 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
   };
 
   const root = { login: "root", admin: true };
-  const isoA = new Directory(baseSql, { admins: ["root"], defaults: { anyone_access: "none" } });
-  const isoB = new Directory(countedSql, { admins: ["root"], defaults: { anyone_access: "none" } });
+  const isoA = new Directory(baseSql, { admins: ["root"], defaults: { anyone_sign_in: false } });
+  const isoB = new Directory(countedSql, { admins: ["root"], defaults: { anyone_sign_in: false } });
 
-  await isoA.users.add(root, "bob", { role: "user", access: "write" });
+  await isoA.users.add(root, "bob", { role: "user" });
   await isoA.identities.link("bob", {
     provider: "sso",
     subject: "sub-bob",
@@ -144,18 +144,18 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
   expect(signedOut(platformB, afterAgainApi, text("ok", 200)).headers[ASK]).toBe("out");
   // It bans nobody: a sign-in made after it (`i > againAt`) is admitted on Isolate B at once, with bob's own role.
   expect((await sessionOf(platformB, reqFor(againAt + 1_000)))?.login).toBe("bob");
-  // His role taken away on Isolate A, with no domain/Anyone rule for him: Isolate B refuses that sign-in at once.
-  await isoA.users.add(root, "bob", { access: null });
+  // His explicit access taken away on Isolate A, with no domain/Anyone rule for him: Isolate B refuses that sign-in at once.
+  await isoA.users.add(root, "bob", { access: false });
   expect(await sessionOf(platformB, reqFor(againAt + 1_000))).toBeNull();
   // Given back on Isolate A: Isolate B admits him at once, and holds no refusal on. Then taken away again.
-  await isoA.users.setUserRole(root, "bob", "read");
+  await isoA.users.setRole(root, "bob", "user");
   expect((await sessionOf(platformB, reqFor(againAt + 1_000)))?.login).toBe("bob");
-  await isoA.users.add(root, "bob", { access: null });
+  await isoA.users.add(root, "bob", { access: false });
   expect(await sessionOf(platformB, reqFor(againAt + 1_000))).toBeNull();
 
-  // 3. With Anyone write, a sign-out on Isolate A still ends old sessions immediately on Isolate B, while a fresh
+  // 3. With Anyone can sign in on, a sign-out on Isolate A still ends old sessions immediately on Isolate B, while a fresh
   //    sign-in after it is admitted per normal access rules.
-  await isoA.config.set(root, "anyone_access", "write");
+  await isoA.config.set(root, "anyone_sign_in", true);
   const openSignIn = againAt + 2_000;
   expect((await sessionOf(platformB, reqFor(openSignIn)))?.login).toBe("bob");
   const openOut = openSignIn + 1_000;
@@ -169,8 +169,8 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
 test("the re-check (sign_in_recheck_hours): a sign-in older than its hours opens nothing, and its page goes by the provider and back; off, a sign-in's age refuses nobody; never behind Cloudflare Access or the load balancer", async () => {
   const root = { login: "root", admin: true };
   const sql = memory();
-  const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "none" } });
-  await dir.users.add(root, "bob", { role: "user", access: "write" });
+  const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
+  await dir.users.add(root, "bob", { role: "user" });
   for (const provider of ["sso", "github"])
     await dir.identities.link("bob", {
       provider,
@@ -233,7 +233,7 @@ test("the re-check (sign_in_recheck_hours): a sign-in older than its hours opens
   expect((await sessionOf(gate, req(0, { dest: "document" })))?.login).toBe("bob");
   // Behind Cloudflare Access and the load balancer the session is theirs (the server's directory knows it from the
   // sign-in's setting): Erga refuses none for its age.
-  const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "none" }, frontSession: true });
+  const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, frontSession: true });
   for (const signIn of [
     { mode: "gate", at: "inside", sso: { idp: "access" } },
     { mode: "gate", at: "alb", alb: {} },
@@ -248,8 +248,8 @@ test("the re-check (sign_in_recheck_hours): a sign-in older than its hours opens
 test("the re-check follows a person: their agents' tokens and open connections count only while their last sign-in is younger than its hours, and again after the next one", async () => {
   const root = { login: "root", admin: true };
   const sql = memory();
-  const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "none" } });
-  await dir.users.add(root, "bob", { role: "user", access: "write" });
+  const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
+  await dir.users.add(root, "bob", { role: "user" });
   await dir.identities.link("bob", {
     provider: "sso",
     subject: "sub-bob",
@@ -355,7 +355,7 @@ test("the re-check follows a person: their agents' tokens and open connections c
     // A person with no identity (local development's people) has no provider to check with: they count.
     expect(await dir.recheck.lately("root")).toBe(true);
     // Where a front's own session is the re-check, Erga refuses none for the age of a check.
-    const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "none" }, frontSession: true });
+    const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, frontSession: true });
     expect([await new Grants(sql, fronts).live("bob", grant.id), await fronts.recheck.lately("bob"), await room(fronts)]).toEqual([
       true,
       true,
@@ -375,7 +375,7 @@ test("the re-check follows a person: their agents' tokens and open connections c
     expect(await room(dir, grant.id)).toBe(true);
     await grants.revoke("bob", grant.id);
     expect([await room(dir, grant.id), await room()]).toEqual([false, true]);
-    await dir.users.add(root, "bob", { access: null });
+    await dir.users.add(root, "bob", { access: false });
     expect(await room()).toBe(false);
   } finally {
     setSystemTime();

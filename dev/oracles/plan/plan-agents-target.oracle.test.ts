@@ -519,7 +519,7 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
         // 4. DB grant row cap (`Grants.make` respecting `sign_in_days`)
         const h = makeHttpsApp({ signInMode: "oauth" });
         const root = { login: "root", admin: true };
-        const ada = await h.seedUser("ada", { role: "admin", access: "write" });
+        const ada = await h.seedUser("ada", { role: "admin" });
         await h.dir.config.set(root, "sign_in_days", plan.signInDays);
         const beforeMs = Date.now();
         const dbGrant = await h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "Capped Grant", {
@@ -760,7 +760,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
             ...(isOffPriv ? { privateHost: `mcp.${APP_HOST}` } : {}),
           },
         });
-        const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
+        const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
         const adaAuth = callerHeader({
           kind: "person",
           p: ada.provider,

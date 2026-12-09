@@ -21,10 +21,7 @@ export { FEEDBACK_TOOL_SPECS, FeedbackItemSchema } from "./feedback.ts";
 export { KINDS, toolOf, type ToolKind } from "./kinds.ts";
 export { PUBLISHING_TOOL_SPECS } from "./publishing.ts";
 export {
-  ACCESS_LABEL,
   ANY_DOCUMENT,
-  ANYONE_LABEL,
-  ANYONE_LEVELS,
   DOCUMENT,
   EDITS,
   FEEDBACK_MAX,
@@ -39,8 +36,6 @@ export {
   WRITE_FILES,
   bool,
   str,
-  type Access,
-  type Anyone,
   type DocumentToolSpec,
   type FeedbackStatus,
   type PageLlmWho,

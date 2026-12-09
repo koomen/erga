@@ -2,7 +2,7 @@
 // directory slugs/history/permissions/access rules, and site redirects. Zero IO, zero runtime prod imports.
 
 import type { Role } from "../../../document/model/access.ts";
-import type { Access, Anyone, RuleKind } from "../../../server/directory/access.ts";
+import type { RuleKind } from "../../../server/directory/access.ts";
 import type { Grant } from "../../../server/directory/model.ts";
 
 // 1. File, Blob & Journal Store ------------------------------------------------
@@ -98,7 +98,6 @@ const RESERVED = new Set(
   )
 );
 const ROLE_RANK: Record<Role, number> = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
-const ACC_RANK: Record<Access, number> = { none: 0, read: 1, write: 2 };
 const slugify = (t: string) =>
   t
     .toLowerCase()
@@ -108,22 +107,18 @@ export const makeToyDir = () => ({
   docs: new Map<string, { id: string; owner: string; slug: string; title: string; slugSet: boolean }>(),
   history: new Map<string, string>(),
   perms: new Map<string, Map<string, Role>>(),
-  users: new Map<string, { admin: boolean; access: "write" | "read" | null; groups: string[] }>(),
-  rules: new Map<string, "read" | "write">(),
-  anyone: "none" as Anyone,
+  users: new Map<string, { admin: boolean; access: boolean; groups: string[] }>(),
+  rules: new Set<string>(),
+  anyoneSignIn: false,
   publicSharing: false,
 });
 export type ToyDir = ReturnType<typeof makeToyDir>;
-export const toySharing = (d: ToyDir) => d.publicSharing && d.anyone !== "none";
-export function toyAccessOf(d: ToyDir, login: string): Access {
+export const toySharing = (d: ToyDir) => d.publicSharing;
+export function toyMaySignIn(d: ToyDir, login: string): boolean {
   const u = d.users.get(login.toLowerCase());
-  if (!u || u.admin) return "write";
-  const all: Access[] = [
-    u.access ?? "none",
-    d.anyone === "read" || d.anyone === "write" ? d.anyone : "none",
-    ...u.groups.map((g) => d.rules.get(g) ?? "none"),
-  ];
-  return all.reduce((a, b) => (ACC_RANK[a] >= ACC_RANK[b] ? a : b), "none");
+  if (!u) return false;
+  if (u.admin || u.access || d.anyoneSignIn) return true;
+  return u.groups.some((g) => d.rules.has(g));
 }
 function freeSlug(d: ToyDir, owner: string, id: string, base: string, explicit: boolean): string | null {
   const taken = new Set([...d.docs.values()].filter((x) => x.owner === owner && x.id !== id).flatMap((x) => [x.slug, x.id]));
@@ -164,14 +159,13 @@ export function toyDirRole(d: ToyDir, who: { login: string; onlyDoc?: string } |
   if (!pm) return null;
   const own = pm.get(who.login) ?? null;
   const any = toySharing(d) ? (pm.get("*") ?? null) : null;
-  const best = own && any ? (ROLE_RANK[own] >= ROLE_RANK[any] ? own : any) : (own ?? any);
-  return best && best !== "viewer" && toyAccessOf(d, who.login) !== "write" ? "viewer" : best;
+  return own && any ? (ROLE_RANK[own] >= ROLE_RANK[any] ? own : any) : (own ?? any);
 }
 export function toyDirShare(d: ToyDir, who: { login: string; onlyDoc?: string }, id: string, target: string, role: Grant | null): boolean {
   const doc = d.docs.get(id);
   if (!doc || toyDirRole(d, who, id) !== "owner" || target === doc.owner) return false;
   if (target === "*" && role !== null && !toySharing(d)) return false;
-  if (target !== "*" && role !== null && toyAccessOf(d, target) === "none") return false;
+  if (target !== "*" && role !== null && !d.anyoneSignIn && !toyMaySignIn(d, target)) return false;
   if (role === null) d.perms.get(id)!.delete(target);
   else d.perms.get(id)!.set(target, role);
   return true;
@@ -187,8 +181,8 @@ export function toyDirLocate(d: ToyDir, owner: string, seg: string): { id: strin
   const h = d.history.get(`${owner}/${seg}`);
   return h && d.docs.has(h) ? { id: h, via: "history" } : null;
 }
-export const toySetRule = (d: ToyDir, kind: RuleKind, value: string, access: "read" | "write" | null) =>
-  access === null ? d.rules.delete(`${kind}:${value.toLowerCase()}`) : d.rules.set(`${kind}:${value.toLowerCase()}`, access);
+export const toySetRule = (d: ToyDir, kind: RuleKind, value: string, on: boolean) =>
+  on ? d.rules.add(`${kind}:${value.toLowerCase()}`) : d.rules.delete(`${kind}:${value.toLowerCase()}`);
 export function toyRedirect(rules: readonly { from: string; to: string; status: number }[], path: string, search: string) {
   for (const r of rules) {
     const stem = r.from.endsWith("*") ? r.from.slice(0, -1) : null;
@@ -258,14 +252,6 @@ export function toyConfigSet(c: ToyConfig, key: string, value: unknown): boolean
   const from = c.stored.has(key) ? c.stored.get(key) : c.defaults[key];
   c.stored.set(key, value);
   if (JSON.stringify(from) !== JSON.stringify(value)) c.versions.push({ key, from, to: value });
-  if (
-    key === "anyone_access" &&
-    value === "none" &&
-    toyConfigGet(c, "public_sharing").value === true &&
-    !Object.hasOwn(c.locked, "public_sharing")
-  ) {
-    toyConfigSet(c, "public_sharing", false);
-  }
   return true;
 }
 export function toyConfigReset(c: ToyConfig, key: string): boolean {
@@ -274,14 +260,6 @@ export function toyConfigReset(c: ToyConfig, key: string): boolean {
   const to = c.defaults[key];
   c.stored.delete(key);
   if (JSON.stringify(from) !== JSON.stringify(to)) c.versions.push({ key, from, to, reset: true });
-  if (
-    key === "anyone_access" &&
-    to === "none" &&
-    toyConfigGet(c, "public_sharing").value === true &&
-    !Object.hasOwn(c.locked, "public_sharing")
-  ) {
-    toyConfigSet(c, "public_sharing", false);
-  }
   return true;
 }
 

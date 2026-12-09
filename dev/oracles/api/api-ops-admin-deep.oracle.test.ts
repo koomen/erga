@@ -31,7 +31,7 @@ function makeAdminCaller(
     authMode?: "gate" | "oauth";
     usernamesRule?: string;
     usernamesLocked?: boolean;
-    anyone?: string;
+    anyoneSignIn?: boolean;
     publicSharing?: boolean;
     publicLocked?: boolean;
     providersOn?: string[];
@@ -41,31 +41,31 @@ function makeAdminCaller(
       id: number;
       kind: "workspace" | "github_org";
       value: string;
-      access: "edit" | "view";
       created: number | null;
       addedBy: string;
       addedVia?: string;
     }[];
     onSet?: (key: string, val: unknown) => void;
-    onSetAnyone?: (val: unknown) => void;
+    onSetAnyone?: (on: boolean) => void;
     onSetPublic?: (on: boolean) => void;
     onReset?: (key: string) => void;
   } = {}
 ): Caller {
   let thrownOnce = false;
-  let currentAnyone = overrides.anyone ?? "none";
+  let currentAnyone = overrides.anyoneSignIn ?? false;
   let currentPublic = overrides.publicSharing ?? false;
   let currentUsernames = overrides.usernamesRule ?? "choose";
   const rules = overrides.rules ?? [
-    { id: 7, kind: "workspace" as const, value: "example.com", access: "edit" as const, created: 1000, addedBy: "ada", addedVia: "web" },
+    { id: 7, kind: "workspace" as const, value: "example.com", created: 1000, addedBy: "ada", addedVia: "web" },
   ];
   const entryFor = (key: string) => ({
     key,
     label: `Label ${key}`,
     description: `Desc ${key}`,
     values: key === "usernames" ? ["choose", "email"] : undefined,
-    value: key === "usernames" ? currentUsernames : key === "anyone_access" ? currentAnyone : key === "public_sharing" ? currentPublic : 48,
-    default: key === "anyone_access" ? "none" : key === "public_sharing" ? true : "choose",
+    value:
+      key === "usernames" ? currentUsernames : key === "anyone_sign_in" ? currentAnyone : key === "public_sharing" ? currentPublic : 48,
+    default: key === "anyone_sign_in" ? false : key === "public_sharing" ? true : "choose",
     source: "default",
     locked:
       key === "usernames" ? (overrides.usernamesLocked ?? false) : key === "public_sharing" ? (overrides.publicLocked ?? false) : false,
@@ -76,15 +76,17 @@ function makeAdminCaller(
     ...(overrides.configEntries?.[key] ?? {}),
   });
   const dir = {
-    anyone: async () => currentAnyone,
+    anyoneSignIn: async () => currentAnyone,
     sharing: async () => currentPublic,
-    setAnyone: async (_who: unknown, v: unknown) => {
-      currentAnyone = String(v);
-      overrides.onSetAnyone?.(v);
+    setAnyoneSignIn: async (_who: unknown, on: boolean) => {
+      currentAnyone = on;
+      overrides.onSetAnyone?.(on);
+      return on;
     },
     setPublicSharing: async (_who: unknown, v: boolean) => {
       currentPublic = v;
       overrides.onSetPublic?.(v);
+      return v;
     },
     addUser: async (_who: unknown, id: { provider: string; handle: string }, role: string) => ({
       person: { id: 9, provider: id.provider, handle: id.handle, role, created: 1000, addedBy: "ada", addedVia: "web" },
@@ -99,7 +101,7 @@ function makeAdminCaller(
       entry: async (k: string) => entryFor(k),
       get: async (k: string) => {
         if (k === "public_sharing") return currentPublic;
-        if (k === "anyone_access") return currentAnyone;
+        if (k === "anyone_sign_in") return currentAnyone;
         if (k === "document_llm_daily_usd") return 10;
         if (k === "oauth_providers") return overrides.providersOn ?? ["google"];
         return null;
@@ -115,7 +117,8 @@ function makeAdminCaller(
       },
       reset: async (_who: unknown, k: string) => {
         overrides.onReset?.(k);
-        if (k === "anyone_access") currentAnyone = "none";
+        if (k === "anyone_sign_in") currentAnyone = false;
+        if (k === "public_sharing") currentPublic = true;
         return entryFor(k);
       },
     },
@@ -156,21 +159,21 @@ function makeAdminCaller(
           login: "ada",
           name: "Ada",
           role: "admin",
-          access: null,
+          access: false,
           bootstrap: true,
           created: 1000,
           addedBy: "sys",
           addedVia: "init",
           lastSeen: 2000,
         },
-        { login: "bob", name: "Bob", role: null, access: "edit", bootstrap: false, created: null, addedBy: "ada", lastSeen: 2000 },
-        { login: "implicit", name: "Imp", role: null, access: null, bootstrap: false, created: 1000, addedBy: "ada", lastSeen: 2000 },
+        { login: "bob", name: "Bob", role: "user", access: true, bootstrap: false, created: null, addedBy: "ada", lastSeen: 2000 },
+        { login: "implicit", name: "Imp", role: "user", access: false, bootstrap: false, created: 1000, addedBy: "ada", lastSeen: 2000 },
       ],
-      setUserRole: async (_who: unknown, login: string, role: string) => ({
+      setRole: async (_who: unknown, login: string, role: string) => ({
         login,
         name: login,
-        role: role === "admin" ? "admin" : null,
-        access: role === "admin" ? null : role,
+        role,
+        access: role !== "admin",
         bootstrap: false,
         created: 1000,
         addedBy: "ada",
@@ -181,7 +184,7 @@ function makeAdminCaller(
     },
     people: {
       list: async () => [
-        { id: 1, provider: "google", handle: "carol@example.com", role: "edit", created: 1000, addedBy: "ada", addedVia: "web" },
+        { id: 1, provider: "google", handle: "carol@example.com", role: "user", created: 1000, addedBy: "ada", addedVia: "web" },
       ],
       setRole: async (_who: unknown, id: number, role: string) => ({
         id,
@@ -200,15 +203,7 @@ function makeAdminCaller(
       all: async () => rules,
       list: async () => rules,
       suggestions: async () => [],
-      add: async (_who: unknown, r: { kind: string; value: string; access: string }) => ({ id: 8, ...r, created: 1000, addedBy: "ada" }),
-      change: async (_who: unknown, id: number, access: string) => ({
-        id,
-        kind: "workspace",
-        value: "example.com",
-        access,
-        created: 1000,
-        addedBy: "ada",
-      }),
+      add: async (_who: unknown, r: { kind: string; value: string }) => ({ id: 8, ...r, created: 1000, addedBy: "ada" }),
       remove: async () => {},
     },
     deploys: {
@@ -329,7 +324,7 @@ defineOracle<AdminDeepCase>({
           };
           const full = (await settingsOp.run(
             {},
-            makeAdminCaller({ usernamesRule: "email", anyone: "write", providersOn: ["google"] })
+            makeAdminCaller({ usernamesRule: "email", anyoneSignIn: true, providersOn: ["google"] })
           )) as {
             settings: { key: string; inEffect?: string; note?: string; locked: boolean }[];
             apiKeys: { unreadable?: string; updatedVia?: string }[];
@@ -356,7 +351,7 @@ defineOracle<AdminDeepCase>({
 
         if (kind === "set-setting-and-usernames") {
           const setOp = findOp(ADMIN_OPERATIONS, "set_setting");
-          const askReset = setOp.asks?.({ key: "anyone_access", reset: true, proceed: true }) ?? "";
+          const askReset = setOp.asks?.({ key: "anyone_sign_in", reset: true, proceed: true }) ?? "";
           const askSet = setOp.asks?.({ key: "delete_docs_after_hours", value: 48 }) ?? "";
           const missingVal = await expectErr(() => setOp.run({ key: "delete_docs_after_hours" }, makeAdminCaller()), 400);
           // JSON.parse coercion: "48" -> 48; bad JSON rethrows; "\"str\"" rethrows
@@ -377,21 +372,62 @@ defineOracle<AdminDeepCase>({
           } catch (e) {
             quotedStrThrew = e instanceof ConfigError;
           }
-          // Reset anyone_access turns off public_sharing when reset to "none" and unlocked
+          // Reset anyone_sign_in (default false) resets anyone_sign_in without touching public_sharing or breaking email usernames
+          let resetKey: string | null = null;
           let pubToggled: boolean | null = null;
           await setOp.run(
-            { key: "anyone_access", reset: true },
-            makeAdminCaller({ anyone: "edit", publicSharing: true, onSetPublic: (v) => (pubToggled = v) })
+            { key: "anyone_sign_in", reset: true },
+            makeAdminCaller({
+              usernamesRule: "email",
+              anyoneSignIn: true,
+              publicSharing: true,
+              providersOn: ["google"],
+              onReset: (k) => (resetKey = k),
+              onSetPublic: (v) => (pubToggled = v),
+            })
           );
-          // Reset public_sharing when default is true & anyone is "none" calls setPublicSharing(true)
-          let pubResetOn: boolean | null = null;
+          // Reset anyone_sign_in when default is true while usernames="email" returns 428, and falls back to choose with proceed:true
+          const resetDefaultTrue428 = await expectErr(
+            () =>
+              setOp.run(
+                { key: "anyone_sign_in", reset: true },
+                makeAdminCaller({
+                  usernamesRule: "email",
+                  anyoneSignIn: false,
+                  providersOn: ["google"],
+                  configEntries: { anyone_sign_in: { default: true } },
+                })
+              ),
+            428
+          );
+          let resetFellBackToChoose = false;
+          await setOp.run(
+            { key: "anyone_sign_in", reset: true, proceed: true },
+            makeAdminCaller({
+              usernamesRule: "email",
+              anyoneSignIn: false,
+              providersOn: ["google"],
+              configEntries: { anyone_sign_in: { default: true } },
+              onSet: (k, v) => {
+                if (k === "usernames" && v === "choose") resetFellBackToChoose = true;
+              },
+            })
+          );
+          // Reset public_sharing (default true) while usernames="email" does NOT invoke keepsUsernames (no 428)
+          let pubResetKey: string | null = null;
           await setOp.run(
             { key: "public_sharing", reset: true },
-            makeAdminCaller({ anyone: "none", publicSharing: false, onSetPublic: (v) => (pubResetOn = v) })
+            makeAdminCaller({
+              usernamesRule: "email",
+              anyoneSignIn: false,
+              publicSharing: false,
+              providersOn: ["google"],
+              onReset: (k) => (pubResetKey = k),
+            })
           );
-          // usernames rule validation: email rule refused when anyone != none (400), and missing platform -> 404
+          // usernames rule validation: email rule refused when anyoneSignIn is true (400), and missing platform -> 404
           const ruleBlocked = await expectErr(
-            () => setOp.run({ key: "usernames", value: "email" }, makeAdminCaller({ anyone: "write", providersOn: ["google"] })),
+            () => setOp.run({ key: "usernames", value: "email" }, makeAdminCaller({ anyoneSignIn: true, providersOn: ["google"] })),
             400,
             "Nothing changed"
           );
@@ -399,21 +435,21 @@ defineOracle<AdminDeepCase>({
             () => setOp.run({ key: "usernames", value: "email" }, makeAdminCaller({ withPlatform: false })),
             404
           );
-          // keepsUsernames: changing anyone_access from none -> write while usernames="email" applies returns 428, and succeeds with proceed:true!
+          // keepsUsernames: changing anyone_sign_in from false -> true while usernames="email" applies returns 428, and succeeds with proceed:true!
           const ends428 = await expectErr(
             () =>
               setOp.run(
-                { key: "anyone_access", value: "write" },
-                makeAdminCaller({ usernamesRule: "email", anyone: "none", providersOn: ["google"] })
+                { key: "anyone_sign_in", value: true },
+                makeAdminCaller({ usernamesRule: "email", anyoneSignIn: false, providersOn: ["google"] })
               ),
             428
           );
           let fellBackToChoose = false;
           await setOp.run(
-            { key: "anyone_access", value: "write", proceed: true },
+            { key: "anyone_sign_in", value: true, proceed: true },
             makeAdminCaller({
               usernamesRule: "email",
-              anyone: "none",
+              anyoneSignIn: false,
               providersOn: ["google"],
               onSet: (k, v) => {
                 if (k === "usernames" && v === "choose") fellBackToChoose = true;
@@ -427,8 +463,11 @@ defineOracle<AdminDeepCase>({
             coerced: coerced === 48,
             badJsonThrew,
             quotedStrThrew,
-            pubToggled: pubToggled === false,
-            pubResetOn: pubResetOn === true,
+            resetKey: resetKey === "anyone_sign_in",
+            resetDefaultTrue428,
+            resetFellBackToChoose,
+            pubUntouched: pubToggled === null,
+            pubResetKey: pubResetKey === "public_sharing",
             ruleBlocked,
             ruleNoPlat,
             ends428,
@@ -494,7 +533,7 @@ defineOracle<AdminDeepCase>({
 
         // people-analytics-users-access
         const peopleRes = (await findOp(ADMIN_OPERATIONS, "people").run({}, makeAdminCaller())) as {
-          users: { login?: string; waiting?: boolean }[];
+          users: { login?: string; role?: string; roleLabel?: string; waiting?: boolean }[];
           rules: { who: string; addedVia?: string }[];
         };
         const anSummary = (await findOp(ADMIN_OPERATIONS, "analytics").run({ days: 7 }, makeAdminCaller())) as { note: string };
@@ -503,16 +542,16 @@ defineOracle<AdminDeepCase>({
           makeAdminCaller()
         )) as Record<string, unknown>;
         const userOp = findOp(ADMIN_OPERATIONS, "set_user");
-        const uAskAdd = userOp.asks?.({ action: "add", handle: "x@example.com", role: "edit" }) ?? "";
+        const uAskAdd = userOp.asks?.({ action: "add", handle: "x@example.com", role: "user" }) ?? "";
         const uAskRem = userOp.asks?.({ action: "remove", person: 1 }) ?? "";
         const uAskRole = userOp.asks?.({ action: "role", person: 1, role: "admin" }) ?? "";
         const uAdd = (await userOp.run(
-          { action: "add", provider: "google", handle: "x@example.com", role: "write" },
+          { action: "add", provider: "google", handle: "x@example.com", role: "user" },
           makeAdminCaller()
         )) as {
           person?: { waiting: boolean };
         };
-        const uRolePerson = (await userOp.run({ action: "role", person: 1, role: "read" }, makeAdminCaller())) as { person: number };
+        const uRolePerson = (await userOp.run({ action: "role", person: 1, role: "admin" }, makeAdminCaller())) as { person: number };
         const uRoleLogin = (await userOp.run({ action: "role", login: "bob", role: "admin" }, makeAdminCaller())) as { role?: string };
         const uRemPerson = (await userOp.run({ action: "remove", person: 1 }, makeAdminCaller())) as { removed: { person: number } };
         // Remove is for a waiting invite only: a login is refused, in place.
@@ -522,23 +561,34 @@ defineOracle<AdminDeepCase>({
 
         const accOp = findOp(ADMIN_OPERATIONS, "set_access");
         const aAskPub = accOp.asks?.({ action: "public", on: true }) ?? "";
-        const aAskAny = accOp.asks?.({ action: "anyone", level: "none" }) ?? "";
-        const aAskAdd = accOp.asks?.({ action: "add", kind: "workspace", value: "example.com", access: "edit" }) ?? "";
+        const aAskPubOff = accOp.asks?.({ action: "public", on: false }) ?? "";
+        const aAskAnyOn = accOp.asks?.({ action: "anyone", on: true }) ?? "";
+        const aAskAny = accOp.asks?.({ action: "anyone", on: false }) ?? "";
+        const aAskAdd = accOp.asks?.({ action: "add", kind: "workspace", value: "example.com" }) ?? "";
         const aAskRem = accOp.asks?.({ action: "remove", id: 7 }) ?? "";
-        const aAskChg = accOp.asks?.({ action: "change", id: 7, access: "view" }) ?? "";
-        const aAdd = (await accOp.run({ action: "add", kind: "workspace", value: "acme.example", access: "write" }, makeAdminCaller())) as {
+        const aAdd = (await accOp.run({ action: "add", kind: "workspace", value: "acme.example" }, makeAdminCaller())) as {
           id: number;
         };
-        const aChg = (await accOp.run({ action: "change", id: 7, access: "read" }, makeAdminCaller())) as { from: string | null };
         const aRem = (await accOp.run({ action: "remove", id: 7 }, makeAdminCaller())) as { removed: { id: number } };
-        const aAny = (await accOp.run({ action: "anyone", level: "read" }, makeAdminCaller())) as { before: string };
-        const aPub = (await accOp.run({ action: "public", on: true }, makeAdminCaller())) as { before: boolean };
-        const aBadPub = await expectErr(() => accOp.run({ action: "public", on: "yes" }, makeAdminCaller()), 400);
-        const aBadAct = await expectErr(() => accOp.run({ action: "nope" }, makeAdminCaller()), 400);
+        const aAny = (await accOp.run({ action: "anyone", on: true }, makeAdminCaller())) as { before: boolean; anyoneSignIn: boolean };
+        const aPub = (await accOp.run({ action: "public", on: true }, makeAdminCaller())) as { before: boolean; publicSharing: boolean };
+        const aBadAny = await expectErr(() => accOp.run({ action: "anyone", on: "yes" }, makeAdminCaller()), 400, "on: true or false");
+        const aBadPub = await expectErr(() => accOp.run({ action: "public", on: "yes" }, makeAdminCaller()), 400, "on: true or false");
+        const aBadAct = await expectErr(
+          () => accOp.run({ action: "nope" }, makeAdminCaller()),
+          400,
+          "action: add, remove, anyone or public"
+        );
 
+        const adaEntry = peopleRes.users.find((u) => u.login === "ada");
+        const bobEntry = peopleRes.users.find((u) => u.login === "bob");
         const ok =
           peopleRes.users.length === 3 &&
           !peopleRes.users.some((u) => u.login === "implicit") &&
+          adaEntry?.role === "admin" &&
+          adaEntry?.roleLabel === "Admin" &&
+          bobEntry?.role === "user" &&
+          bobEntry?.roleLabel === "User" &&
           peopleRes.rules[0]?.addedVia === "web" &&
           anSummary.note.includes("UTC") &&
           anActive != null &&
@@ -552,16 +602,19 @@ defineOracle<AdminDeepCase>({
           uRemLogin &&
           uMissingArg &&
           uBadAct &&
-          aAskPub.includes("on") &&
-          aAskAny.includes("public sharing goes off too") &&
+          aAskPub.includes("public sharing on") &&
+          aAskPubOff.includes("public sharing off") &&
+          aAskAnyOn.includes("open sign-in on") &&
+          aAskAny.includes("open sign-in off") &&
           aAskAdd.includes("Add the access rule") &&
           aAskRem.includes("Remove the access rule") &&
-          aAskChg.includes("Change the access rule") &&
           aAdd.id === 8 &&
-          aChg.from !== null &&
           aRem.removed.id === 7 &&
-          aAny.before === "none" &&
+          aAny.before === false &&
+          aAny.anyoneSignIn === true &&
           aPub.before === false &&
+          aPub.publicSharing === true &&
+          aBadAny &&
           aBadPub &&
           aBadAct;
         observe("result", { ok });

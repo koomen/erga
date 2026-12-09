@@ -327,10 +327,10 @@ export function makeHttpsApp(
   const blobs = new MemoryBlobs();
   const dir = new Directory(sql, {
     admins: ["root"],
-    defaults: { anyone_access: "none", public_sharing: false, delete_docs_after_hours: null },
+    defaults: { anyone_sign_in: false, public_sharing: false, delete_docs_after_hours: null },
     providers: opts.signInMode == "gate" ? ["sso"] : ["github", "google"],
     changed: async (key) => {
-      if (key == "public_sharing" || key == "anyone_access") forgetDecisions();
+      if (key == "public_sharing" || key == "anyone_sign_in") forgetDecisions();
     },
     permissionsChanged: async (id, permissions) => {
       forgetDecisions(id);
@@ -501,7 +501,7 @@ export function makeHttpsApp(
     login: string,
     optsUser: {
       role?: "user" | "admin";
-      access?: "write" | "read" | null;
+      access?: boolean;
       sub?: string;
       email?: string;
       groups?: string[];
@@ -510,7 +510,7 @@ export function makeHttpsApp(
     const root = { login: "root", admin: true };
     const u = await dir.users.add(root, login, {
       role: optsUser.role ?? "user",
-      access: optsUser.access === undefined ? "write" : optsUser.access,
+      access: optsUser.access ?? true,
     });
     const sub = optsUser.sub ?? `sub-${login}`;
     await dir.identities.link(login, {

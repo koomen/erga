@@ -23,7 +23,6 @@ import {
   emailClaimOf,
   embeddedAgentConfig,
   type Endpoints,
-  firstRows,
   isAlb,
   pagesOf,
   sso,
@@ -625,23 +624,6 @@ export interface FirstAws {
   suite?: DeployOptions["suite"];
 }
 
-/** SQL quoting of a value checked already (an organization, a domain): ' doubled. */
-const q = (v: string) => `'${v.replace(/'/g, "''")}'`;
-
-/**
- * The first rows (deploy/own/plan.ts, firstRows) as one SQL text for the machine to run after the release answers. The
- * machine can't ask first whether the database has an admin, so each statement says so itself.
- */
-export const firstSql = (a: Answers): string =>
-  firstRows(a)
-    .map(({ table, row, onConflict }) => {
-      const values = Object.values(row)
-        .map((v) => (typeof v == "number" ? String(v) : q(v)))
-        .join(", ");
-      return `INSERT INTO ${table} (${Object.keys(row).join(", ")}) SELECT ${values} WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin') ON CONFLICT ${onConflict}`;
-    })
-    .join("; ");
-
 /** Runs the idempotent machine provision script (celld, Chrome, and optional PrivateLink `:8082` nginx proxy). */
 export async function reprovisionMachine(entry: AwsEntry, print: (line: string) => void) {
   const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
@@ -695,6 +677,5 @@ export async function firstDeployAws(o: FirstAws): Promise<string> {
     print: o.print,
     // (The entry is setup's, from the answers: it becomes the instance's spec. deploy/own/first.ts does the same.)
     writeSpec: true,
-    first: firstSql(a),
   });
 }

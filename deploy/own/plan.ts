@@ -406,13 +406,11 @@ export function pagesProblem(a: Answers, zones: string[]): string | null {
 
 /**
  * The settings' defaults of a new server (SERVER_DEFAULTS): an admin can change each on its admin page (/admin).
- * Only users that the admin invites sign in (/admin/access); they share with anyone with the link: Anyone may view
- * public documents, and the switch is on. With single sign-on, everyone who signs in creates and edits (an admin can
- * make it view only: server/directory/access.ts), and nobody outside the organization sees a document, but the one
- * that an admin publishes to a custom domain (gate/core.ts, Config.sites).
+ * Only users that the admin invites (or a group rule covers) sign in (/admin/access); they share with anyone with the
+ * link by default. With single sign-on, everyone who passes the provider signs in as a user, and link sharing starts
+ * off; nobody outside the organization sees a document, except one published to a custom domain (gate/core.ts, Config.sites).
  */
 export const defaultsOf = (a: Pick<Answers, "signIn">) => ({
-  anyone_access: sso(a) ? "write" : "public",
   public_sharing: !sso(a),
   delete_docs_after_hours: null,
 });
@@ -512,7 +510,7 @@ export function varsOf(a: Answers, github: string | undefined, oidc?: Endpoints 
  * The entry of an instance that runs, with what the answers change in it and nothing more (flow.ts, changeOf):
  * `change.pages`, the documents' pages on their domain; `change.vars`, the answers' plain settings by name. Everything
  * else of the entry stays: its names, what it tracks, its upstream, its custom domains, each other setting, and each
- * default of SERVER_DEFAULTS that is not the sign-in's (the sign-in decides Anyone's level and the public sharing).
+ * default of SERVER_DEFAULTS that is not the sign-in's (the sign-in decides public sharing).
  */
 export function movedEntry(
   had: CloudflareEntry,
@@ -530,42 +528,15 @@ export function movedEntry(
         const parsed: unknown = JSON.parse(had.vars.SERVER_DEFAULTS || "{}");
         if (parsed && typeof parsed == "object" && !Array.isArray(parsed)) was = parsed as Record<string, unknown>;
       } catch {}
-      const { anyone_access, public_sharing } = defaultsOf(a);
-      vars[k] = JSON.stringify({ ...JSON.parse(want[k]), ...was, anyone_access, public_sharing });
+      const { anyone_access: _retired, ...kept } = was;
+      const { public_sharing } = defaultsOf(a);
+      vars[k] = JSON.stringify({ ...JSON.parse(want[k]), ...kept, public_sharing });
     }
   }
   if (!change.pages) return { ...had, vars };
   // The workers.dev subdomain is for a shared pages address, or a workers.dev app: an entry with neither names none.
   const { subdomain, ...rest } = had;
   return { ...(had.app.kind == "domain" ? rest : had), pages: { kind: "zone", zoneName: change.pages }, vars };
-}
-
-/** A row of a new server's database: who it lets write, its table, its values by column, what happens if it is there already. */
-export interface FirstRow {
-  who: string;
-  table: string;
-  row: Record<string, string | number>;
-  /** After ON CONFLICT. */
-  onConflict: string;
-}
-
-/**
- * The rows a new server's database gets with its first deploy, only while it has no admin (each host writes them in its
- * own way: first.ts, deploy/hosts/aws/setup.ts). With single sign-on, anyone who passes the gate may sign in and write:
- * Anyone's level (the setting anyone_access, server/directory/access.ts). Else none: only users that the admin invites
- * sign in. No admin: the user who finishes the server's setup page becomes it (server/identity/setup.ts).
- */
-export function firstRows(a: Answers, now = Date.now()): FirstRow[] {
-  if (sso(a))
-    return [
-      {
-        who: "anyone",
-        table: "server_config",
-        row: { key: "anyone_access", value: '"write"', updated: now },
-        onConflict: "(key) DO UPDATE SET value = excluded.value",
-      },
-    ];
-  return [];
 }
 
 /**

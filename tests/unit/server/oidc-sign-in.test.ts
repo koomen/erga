@@ -62,7 +62,7 @@ async function server(oidc = SETTING) {
   await directory.identities.createAccount(
     "ada",
     { provider: "oidc", subject: "sub-ada", handle: "ada@example.com", name: "Ada", emails: [] },
-    { role: "write" }
+    { role: "user" }
   );
   const signIn = signInOf({
     gate: "",

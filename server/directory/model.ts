@@ -61,10 +61,6 @@ export interface Who {
   /** The acting agent's grant id, when acting with a token. Recorded beside `via` in history and changelogs. */
   grant?: string;
 }
-/** What making a document answers someone the write rule (/admin/access) leaves out. */
-export const NO_WRITE =
-  "Your access on this server is Can view documents: you may open what is shared with you or public, but not make or edit documents. An admin can give you Can create, edit and comment on the Access page.";
-
 /**
  * The login a permission for anyone with the link is under: anyone signed in, and people who aren't signed in too (as
  * viewers). It counts only while the server lets users share publicly (Directory.sharing).

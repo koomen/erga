@@ -80,7 +80,7 @@ async function front(allow: string[] | null = [], content = "localhost") {
       }),
   });
   const admin = { login: "tester", admin: true };
-  await s.dir.setAnyone(admin, "write");
+  await s.dir.setAnyoneSignIn(admin, true);
   await s.dir.config.set(admin, "usernames", "email");
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
   s.platform.pagesDomain = () => content;

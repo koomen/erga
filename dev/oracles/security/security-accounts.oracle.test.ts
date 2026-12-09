@@ -221,17 +221,17 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
         await dir.identities.createAccount(
           "ada",
           { provider: "github", subject: "100", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
-          { role: "write" }
+          { role: "user" }
         );
         await dir.identities.createAccount(
           "bo",
           { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
-          { role: "write" }
+          { role: "user" }
         );
-        // Bo's role taken away, with no rule that lets him in: his linked identity signs in to nothing.
-        await dir.users.add(ADMIN, "bo", { access: null });
+        // Bo's access taken away, with no rule that lets him in: his linked identity signs in to nothing.
+        await dir.users.add(ADMIN, "bo", { access: false });
         sql.db.exec(
-          "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via, login) VALUES ('sso', 'ada@example.com', NULL, 'write', 1, 'koomen', NULL, 'ada')"
+          "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via, login) VALUES ('sso', 'ada@example.com', NULL, 'user', 1, 'koomen', NULL, 'ada')"
         );
 
         const platform = {
@@ -275,7 +275,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           httpStatus = resp.status;
           httpLocation = resp.headers.get("location");
         } else if (plan.scenario.startsWith("usernameFlow")) {
-          await dir.setAnyone(ADMIN, "write");
+          await dir.setAnyoneSignIn(ADMIN, true);
           const reqStart = new Request(`${ORIGIN}/auth/callback`, { headers: { cookie: `${SIGNED_OUT}=1` } });
           const end = await runOn(vouchedSignIn(platform, reqStart, baseV, plan.nextUrl, {}), reqStart, platform);
           const endWeb = toWeb(ended(end, reqStart, plan.nextUrl));
@@ -350,14 +350,37 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           }
           if (plan.scenario === "newRefused") {
             if (endWeb.status !== 403) throw new Error("refused user must get 403");
-            await dir.setAnyone(ADMIN, "write");
+            await dir.setAnyoneSignIn(ADMIN, true);
             await dir.config.set(ADMIN, "usernames", "github");
             const autoV: Vouched = { provider: "github", subject: "auto-1", handle: "zoe", name: "Zoe", emails: [] };
             const autoEnd = await runOn(vouchedSignIn(platform, req, autoV, "/docs", {}), req, platform);
-            if (!("identity" in autoEnd) || autoEnd.next !== undefined || !(await dir.identities.find("github", "auto-1"))) {
-              throw new Error("auto-assigned username failed");
+            const zoeUser = await dir.users.get("zoe");
+            if (
+              !("identity" in autoEnd) ||
+              autoEnd.next !== undefined ||
+              !(await dir.identities.find("github", "auto-1")) ||
+              !zoeUser ||
+              zoeUser.access !== false
+            ) {
+              throw new Error("auto-assigned username failed or gave explicit access to open-sign-in user");
             }
-            await dir.setAnyone(ADMIN, "none");
+            await dir.setAnyoneSignIn(ADMIN, false);
+            // Waiting invited person gets their invited role and their waiting row is removed
+            const waitPerson = await dir.people.add(ADMIN, { provider: "github", handle: "waiter", subject: "wait-1" }, "admin");
+            const waitV: Vouched = { provider: "github", subject: "wait-1", handle: "waiter", name: "Waiter", emails: [] };
+            const waitEnd = await runOn(vouchedSignIn(platform, req, waitV, "/docs", {}), req, platform);
+            const waiterUser = await dir.users.get("waiter");
+            if (!("identity" in waitEnd) || waiterUser?.role !== "admin" || (await dir.people.get(waitPerson.id)) !== null) {
+              throw new Error("waiting person invite did not grant invited role or clear waiting row");
+            }
+            // Local dev open join (may == false, no person): gets explicit user access
+            const localReq = new Request("http://localhost:4712/auth/callback");
+            const localV: Vouched = { provider: "github", subject: "local-1", handle: "localdev", name: "Local Dev", emails: [] };
+            const localEnd = await runOn(vouchedSignIn(platform, localReq, localV, "/docs", {}), localReq, platform);
+            const localUser = await dir.users.get("localdev");
+            if (!("identity" in localEnd) || localUser?.role !== "user" || localUser?.access !== true) {
+              throw new Error("local dev join did not grant explicit user access");
+            }
             const noHandleEnd = await runOn(
               vouchedSignIn(platform, req, { provider: "sso", subject: "sub-x", handle: "", name: null, emails: [] }, "/", {}),
               req,

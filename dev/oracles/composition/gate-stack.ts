@@ -66,7 +66,7 @@ export function buildFullStack() {
     credentialSecret: "composition:secret",
     providers: ["github"],
     changed: async (key) => {
-      if (key == "public_sharing" || key == "anyone_access") forgetDecisions();
+      if (key == "public_sharing" || key == "anyone_sign_in") forgetDecisions();
     },
     permissionsChanged: async (id, permissions) => {
       forgetDecisions(id);

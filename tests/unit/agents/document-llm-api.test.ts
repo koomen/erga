@@ -35,7 +35,7 @@ const cfg = (o: Partial<AgentConfig>): AgentConfig => ({
 });
 
 test("a document's author: a new server has the API off and no model; then the models the admin ticked for documents, whatever the agents have; a chosen model that goes off, and the API off, are said; nobody turns on what is off", async () => {
-  const dir = new Directory(memory(), { defaults: { anyone_access: "public", public_sharing: true }, admins: ["root"] });
+  const dir = new Directory(memory(), { defaults: { public_sharing: true }, admins: ["root"] });
   await dir.add({ id: "aaaaaaaa", owner: "ada", title: "Plan", created: 1 });
   const fast = MODELS_OFF_AT_FIRST;
   let keys = cfg({ server: { anthropic: Redacted.make("k1"), google: Redacted.make("k2") }, off: ["opus", ...fast] });

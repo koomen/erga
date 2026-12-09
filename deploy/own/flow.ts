@@ -755,7 +755,7 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
   if (change.vars.includes("SERVER_DEFAULTS")) {
     const to = defaultsOf(a);
     lines.push(
-      `• the settings' defaults: Anyone's level becomes "${to.anyone_access}", and sharing with anyone with the link is ${to.public_sharing ? "on" : "off"}. A setting that an admin set on the server stays as it is`
+      `• the settings' defaults: sharing with anyone with the link is ${to.public_sharing ? "on" : "off"}. A setting that an admin set on the server stays as it is`
     );
   }
   const accounts = sso(a) && s.accounts?.length ? accountsText(a, s, o.again) : [];
@@ -765,9 +765,7 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
       ...accounts.map((l) => `  - ${l}`)
     );
   if (change.vars.includes("SSO") && !had)
-    lines.push(
-      "• who may come in stays as the server's Access page says (/admin/access): a person of your organization who has no account comes in only when an admin adds them there, or sets Anyone's level"
-    );
+    lines.push("• with single sign-on, anyone your organization's sign-in admits can sign in as a user");
   if (change.vars.length || change.pages)
     lines.push(`• I write the change into this clone's entry of ${a.host}, and deploy the newest commit of the branch that it tracks`);
   return lines;

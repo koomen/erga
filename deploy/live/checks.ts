@@ -481,13 +481,13 @@ async function frameOpens(page: Page, marker: string): Promise<Ok> {
 // ------------------------------------------------------------------ once, in Chromium
 
 /**
- * Members only: bob and cy have a role of their own (write), so each has a row on the Access page, before browsers
- * sign them in. Who comes in is the test issuer's to say: with single sign-on no level of Anyone's refuses a person.
+ * Members only: bob and cy have an explicit user role, so each has a row on the Access page, before browsers sign them
+ * in. Who comes in is the test issuer's to say: with single sign-on everyone admitted is a user.
  */
 async function ensureMembers(run: Run, adaPage: Page): Promise<void> {
   if (run.l.mode != "members") return;
   for (const p of ["bob", "cy"] as const)
-    await tool(run, adaPage, "set_user", { action: "add", provider: "sso", handle: PEOPLE[p].email, role: "write" }).catch(() => null);
+    await tool(run, adaPage, "set_user", { action: "add", provider: "sso", handle: PEOPLE[p].email, role: "user" }).catch(() => null);
 }
 
 /** The checks that change what the instance holds: once, in Chromium. */

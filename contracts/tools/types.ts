@@ -100,31 +100,12 @@ export const EDITS = Schema.Array(
 export const PAGE_LLM_WHO = ["signed_in", "all"] as const;
 export type PageLlmWho = (typeof PAGE_LLM_WHO)[number];
 
-/** What a person may do on the server. A rule gives read or write: none is what nothing gives. */
-export type Access = "none" | "read" | "write";
-export const ACCESS_LABEL: Record<Access, string> = {
-  none: "No access",
-  read: "Can view documents",
-  write: "Can create, edit and comment",
-};
-
-/** Anyone's level: what everyone may do whom no group rule and no role of their own covers. */
-export type Anyone = "none" | "public" | "read" | "write";
-export const ANYONE_LEVELS = ["none", "public", "read", "write"] as const satisfies readonly Anyone[];
-export const ANYONE_LABEL: Record<Anyone, string> = {
-  none: "No access",
-  public: "Can view public documents",
-  read: "Can view documents shared with them",
-  write: "Can create and edit documents",
-};
-
-/** A user's one role, as the Access page and the admin agent name it. */
-export type UserRole = "admin" | "write" | "read";
-export const USER_ROLES = ["admin", "write", "read"] as const satisfies readonly UserRole[];
+/** A user's role on the server, as the Access page and the admin agent name it. */
+export type UserRole = "admin" | "user";
+export const USER_ROLES = ["admin", "user"] as const satisfies readonly UserRole[];
 export const ROLE_LABEL: Record<UserRole, string> = {
   admin: "Admin",
-  write: "Can create, edit and comment",
-  read: "Can view documents",
+  user: "User",
 };
 
 /** The longest feedback (characters). */

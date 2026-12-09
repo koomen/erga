@@ -7,7 +7,7 @@
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { Base64 } from "effect/encoding";
-import { ADMIN_OFF, ANYONE, type DocRow, type Grant, modelOff, NO_WRITE, type PageLlmWho } from "../directory/index.ts";
+import { ADMIN_OFF, ANYONE, type DocRow, type Grant, modelOff, type PageLlmWho } from "../directory/index.ts";
 import { forgetAddress, forgetDecisions, makeDoc, startingFiles } from "../documents/index.ts";
 import { TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
@@ -222,7 +222,6 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         if (!start) throw new OperationError({ message: "There's nothing there you can copy.", status: 404 });
         ({ files, index } = start);
       }
-      if (!(await caller.dir.mayWrite(who.login))) throw new OperationError({ message: NO_WRITE, status: 403 });
       const doc = await makeDoc(platform, who.login.toLowerCase(), files, {
         index,
         uploaded,

@@ -20,7 +20,6 @@ import * as Schema from "effect/Schema";
 import type { Sql, Statement } from "./model.ts";
 import type { SignInProvider } from "./identities.ts";
 import { NotAllowed, type Actor, type Users } from "./index.ts";
-import { type Anyone, ANYONE_LABEL, ANYONE_LEVELS } from "./access.ts";
 import { isModelChoice, MODELS, MODELS_OFF_AT_FIRST } from "../../shared/models.ts";
 import {
   AGENT_SERVICE_KINDS,
@@ -112,23 +111,19 @@ export const SETTINGS = {
     default: 5,
     parse: integer(1, 1000),
   }),
-  anyone_access: setting<Anyone>({
-    label: "Anyone",
-    description: "Anyone not covered by the group and user rules above",
-    values: `${ANYONE_LEVELS.map((l) => `${l}: ${ANYONE_LABEL[l]}`).join(". ")}. Each level has all of the one before it; read and write let every account sign in. Set it with set_access (anyone): none turns public sharing off too. With single sign-on the sign-in decides who is in: only read and write, and a level below reads as read.`,
-    default: "none",
-    parse: (v) => {
-      if (typeof v == "string" && (ANYONE_LEVELS as readonly string[]).includes(v.trim().toLowerCase()))
-        return v.trim().toLowerCase() as Anyone;
-      throw new ConfigError({ message: `must be one of: ${ANYONE_LEVELS.join(", ")}` });
-    },
-    choices: [...ANYONE_LEVELS],
+  anyone_sign_in: setting<boolean>({
+    label: "Anyone can sign in",
+    description: "Anyone with a sign-in account can sign in as a user, without a group or user rule above",
+    values:
+      "false: only people covered by a group rule or added under Users may sign in. true: any account on an enabled sign-in provider may sign in as a user. With single sign-on the organization's sign-in decides who is in, so this setting is not used.",
+    default: false,
+    parse: boolean,
   }),
   public_sharing: setting<boolean>({
     label: "Users can share publicly",
     description: "Users can make documents accessible to anyone with a link",
     values:
-      "false: nobody can share a document with anyone with the link, and such a share made before doesn't work (it comes back with true). true needs anyone_access to be public at least. A published document is always public on its domain.",
+      "false: nobody can share a document with anyone with the link, and such a share made before doesn't work (it comes back with true). A published document is always public on its domain.",
     default: false,
     parse: boolean,
   }),
@@ -193,7 +188,7 @@ export const SETTINGS = {
     description:
       "Changing this setting does not affect existing accounts. If a new user signs in and their default username is already taken, they'll be asked to choose a username.",
     values:
-      "How a new account gets its username. github: the GitHub username; only while GitHub is the only sign-in provider that is on. email: the part of the email address before the @ (pete@example.com: pete); only with single sign-on, or while Google is the only provider that is on, one Google Workspace rule is the only group rule, and Anyone's level is none or public (a user outside that Workspace chooses). choose: each new user chooses. A rule is set only while its condition holds. A change to the sign-in or the access that would stop the rule (set_sign_in, set_access, anyone_access) is refused until it is sent with proceed: the rule then becomes choose. When the deploy's sign-in stops the condition, the rule stays but has no effect, and new users choose (settings says which rule is in effect).",
+      "How a new account gets its username. github: the GitHub username; only while GitHub is the only sign-in provider that is on. email: the part of the email address before the @ (pete@example.com: pete); only with single sign-on, or while Google is the only provider that is on, one Google Workspace rule is the only group rule, and anyone_sign_in is false (a user outside that Workspace chooses). choose: each new user chooses. A rule is set only while its condition holds. A change to the sign-in or the access that would stop the rule (set_sign_in, set_access, anyone_sign_in) is refused until it is sent with proceed: the rule then becomes choose. When the deploy's sign-in stops the condition, the rule stays but has no effect, and new users choose (settings says which rule is in effect).",
     default: "choose",
     parse: (v) => {
       const rule = typeof v == "string" ? v.trim().toLowerCase() : v;
@@ -328,7 +323,6 @@ export const SETTINGS = {
  * the Document LLM API is on, with every model. A server starts with all of these off, and no model.
  */
 export const LOCAL_DEFAULTS = {
-  anyone_access: "public",
   public_sharing: true,
   document_llm_api: true,
   document_llm_models: Object.keys(MODELS),
@@ -407,6 +401,31 @@ export function parseDeployed(json: string | undefined, settings: Settings = SET
   return deployedSettings(values as Record<string, unknown>, settings);
 }
 
+/**
+ * The deploy's default settings (SERVER_DEFAULTS): a JSON object of settings by key. Retired keys that an older deploy
+ * still carries are ignored (as ServerConfig ignores them), except `anyone_access` ("read"/"write" -> `anyone_sign_in: true`,
+ * "none"/"public" -> `false`) when `anyone_sign_in` isn't given; every known key is validated.
+ */
+export function parseDefaults(json: string | undefined, settings: Settings = SETTINGS): Record<string, unknown> {
+  if (!json?.trim()) return {};
+  let values: unknown;
+  try {
+    values = JSON.parse(json);
+  } catch {
+    throw new ConfigError({ message: `the deploy's server defaults aren't JSON: ${json.slice(0, 200)}` });
+  }
+  if (!values || typeof values != "object" || Array.isArray(values))
+    throw new ConfigError({ message: "the deploy's server defaults must be an object of settings by key" });
+  const raw = values as Record<string, unknown>;
+  const known = Object.fromEntries(Object.entries(raw).filter(([k]) => Object.hasOwn(settings, k)));
+  if (Object.hasOwn(settings, "anyone_sign_in") && !Object.hasOwn(known, "anyone_sign_in") && typeof raw.anyone_access == "string") {
+    const level = raw.anyone_access.trim().toLowerCase();
+    if (level == "read" || level == "write") known.anyone_sign_in = true;
+    else if (level == "none" || level == "public") known.anyone_sign_in = false;
+  }
+  return deployedSettings(known, settings);
+}
+
 /** One setting's change, in a version of the settings: its value as it applied before and after. */
 export interface SettingChange {
   key: string;
@@ -418,8 +437,8 @@ export interface SettingChange {
   credential?: "set" | "replaced" | "cleared";
   /** A user (key "user"): added, their role changed, or removed (a waiting person; in older rows, a user too). `from` and `to` are null. */
   user?: { login: string; event: "added" | "role" | "removed"; role?: string };
-  /** An access rule (key "access"; server/directory/access.ts): added, its access changed, or removed. `from` and `to` are null. */
-  access?: { event: "added" | "changed" | "removed"; kind: string; value: string; access: string; from?: string };
+  /** An access rule (key "access"; server/directory/access.ts): added or removed (in older rows, changed with access). `from` and `to` are null. */
+  access?: { event: "added" | "changed" | "removed"; kind: string; value: string; access?: string; from?: string };
   /** An agent token (key "token"): revoked (`by` revoked it; `of`, whose it was) or scope changed (`from` -> `to`). */
   token?: { id: string; label: string; event: "revoked" | "scope"; of: string };
   /** A server's sign-in app (key "sign-in"; server/identity/sign-in.ts): set, waiting for a test sign-in, put in use by one, discarded or cleared. Never the secret. */

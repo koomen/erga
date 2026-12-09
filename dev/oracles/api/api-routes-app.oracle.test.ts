@@ -469,7 +469,7 @@ const realApiEdgeTarget: OracleTarget<ApiEdge> = {
       const [ada, bob] = await Promise.all([signIn(s, "ada"), signIn(s, "bob")]);
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setUserRole({ login: "tester", admin: true }, "ada", "admin");
+      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
       const adaDocs = (await mint(s, ada.cookie, { label: "docs", scope: "documents" })).token;
 
       if (c.kind === "doc_token_default_op_rest" || c.kind === "doc_token_default_op_mcp") {

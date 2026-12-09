@@ -1,7 +1,16 @@
 // The directory, with the server's users and
 // settings, on D1, through D1's API. A batch is one transaction.
 
-import { Directory, keyCheck, LOCAL_DEFAULTS, parseDeployed, type Param, type Permission, type Sql } from "../server/directory/index.ts";
+import {
+  Directory,
+  keyCheck,
+  LOCAL_DEFAULTS,
+  parseDefaults,
+  parseDeployed,
+  type Param,
+  type Permission,
+  type Sql,
+} from "../server/directory/index.ts";
 import { accountLookup, frontSessionHours, Grants, providersOf } from "../server/identity/index.ts";
 import { forgetDecisions } from "../server/documents/index.ts";
 
@@ -75,9 +84,9 @@ const adminsOf = (env: Env): string[] => (env.DEV_LOGIN?.trim() ? [env.DEV_LOGIN
 /** The directory, on this Worker's database, with the settings the deploy locks (SERVER_CONFIG). */
 export function directoryOf(env: Env): Directory {
   if (directory?.db !== env.DB) {
-    // Public sharing on or off, or Anyone's level: the views kept no longer hold (server/documents/view.ts).
+    // Public sharing or open sign-in changed: the views kept no longer hold (server/documents/view.ts).
     const changed = async (key: string) => {
-      if (key == "public_sharing" || key == "anyone_access") forgetDecisions();
+      if (key == "public_sharing" || key == "anyone_sign_in") forgetDecisions();
     };
     // A document's permissions changed: its object keeps a copy, and decides with it (document/life/document.ts, authorize).
     const permissionsChanged = async (id: string, permissions: Permission[]) => {
@@ -92,11 +101,10 @@ export function directoryOf(env: Env): Directory {
       frontSession: front != null,
       // Local development: everyone may sign in there (server/identity/accounts.ts, mayJoin), so anyone may get a share.
       ...(env.DEV_LOGIN?.trim() ? { local: true } : {}),
-      // The deploy's defaults (an instance's preset: SERVER_DEFAULTS). Locally users share with anyone with the link: Anyone
-      // may view public documents, and public sharing is on; and the Document LLM API is on, with every model (a server
-      // starts with all of these off, and no model).
+      // The deploy's defaults (an instance's preset: SERVER_DEFAULTS). Locally users share with anyone with the link,
+      // and the Document LLM API is on, with every model (a server starts with all of these off, and no model).
       defaults: {
-        ...parseDeployed(env.SERVER_DEFAULTS),
+        ...parseDefaults(env.SERVER_DEFAULTS),
         ...(env.DEV_LOGIN?.trim() ? LOCAL_DEFAULTS : {}),
       },
       // The providers an admin adds a person by here (the sign-in mode's), and an account added by its login: its id,

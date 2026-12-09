@@ -8,13 +8,13 @@ import { type LiveRow, type LiveRows, type Platform, type Session, whoOf } from 
 import { byLine } from "../../shared/attribution.ts";
 import { avatarHtml } from "./parts.ts";
 
-/** A role's select: the three roles. */
+/** A role's select: Admin or User. */
 function roleSelect(now: UserRole, label: string, fixed = ""): string {
   return `<select class="role" aria-label="Role for ${esc(label)}"${fixed ? ` disabled title="${esc(fixed)}"` : ""}>${USER_ROLES.map((r) => `<option value="${r}"${r == now ? " selected" : ""}>${esc(ROLE_LABEL[r])}</option>`).join("")}</select>`;
 }
 
-/** A user's own role: admin, or their own access. None: an account that came in through a group or Anyone, which has no row here. */
-const ownRole = (u: User): UserRole | null => (u.role == "admin" ? "admin" : u.access);
+/** A user's own role: admin, or user if explicitly added. None: an account that came in through a group, open sign-in or SSO, which has no row here. */
+const ownRole = (u: User): UserRole | null => (u.role == "admin" ? "admin" : u.access ? "user" : null);
 
 /**
  * What a user signs in with: their provider's account, the handle only where it isn't the login. One with no identity
@@ -85,7 +85,7 @@ export async function usersSection(platform: Platform, session: Session): Promis
     <form class="add-user">
       <select name="provider" aria-label="Provider">${dir.providers.map((p) => `<option value="${esc(p)}" data-placeholder="${esc(handlePlaceholder(p))}">${esc(providerName(p))}</option>`).join("")}</select>
       <input class="input" name="handle" placeholder="${esc(handlePlaceholder(dir.providers[0] ?? ""))}" aria-label="The account's login or email" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore autocapitalize="off" spellcheck="false" required>
-      <select name="role" aria-label="Role">${USER_ROLES.map((r) => `<option value="${r}"${r == "write" ? " selected" : ""}>${esc(ROLE_LABEL[r])}</option>`).join("")}</select>
+      <select name="role" aria-label="Role">${USER_ROLES.map((r) => `<option value="${r}"${r == "user" ? " selected" : ""}>${esc(ROLE_LABEL[r])}</option>`).join("")}</select>
       <button class="new">Add user</button>
     </form>
     <p class="hint" id="users-hint" role="status"></p>

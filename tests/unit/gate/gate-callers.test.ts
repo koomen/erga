@@ -84,7 +84,7 @@ test("a document's pages origin reaches Erga as nobody with no session, and bloc
   (s.platform as { signIn: unknown }).signIn = { ...sign, encryptionKey: "local:secret" };
   (s.platform.deploy as { app: string | null }).app = HOST;
   const admin = { login: "tester", admin: true };
-  await s.dir.setAnyone(admin, "write");
+  await s.dir.setAnyoneSignIn(admin, true);
   await s.dir.config.set(admin, "usernames", "email");
   const heard: { host: string; gate: Caller; app: Caller; session: string | null }[] = [];
   const outside: URL[] = [];

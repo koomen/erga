@@ -3,14 +3,11 @@
 import * as Schema from "effect/Schema";
 import { ACTIVE_DAYS, SPANS } from "../../shared/analytics.ts";
 import { OAUTH_PROVIDERS, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
-import { ACCESS_LABEL, ANYONE_LABEL, ANYONE_LEVELS, LOGIN, ROLE_LABEL, type ToolSpec } from "./types.ts";
+import { LOGIN, ROLE_LABEL, USER_ROLES, type ToolSpec } from "./types.ts";
 
 const PROVIDER = Schema.Literals(OAUTH_PROVIDERS).annotate({ description: OAUTH_PROVIDERS.join(" or ") });
 const ACCOUNT_PROVIDER = Schema.Literals(Object.keys(SIGN_IN_PROVIDERS) as ("github" | "google" | "sso")[]).annotate({
   description: `${OAUTH_PROVIDERS.join(" or ")}; sso on a server whose sign-in mode is gate (sign_in)`,
-});
-const ACCESS = Schema.Literals(["read", "write"]).annotate({
-  description: `add, change: read ('${ACCESS_LABEL.read}') or write ('${ACCESS_LABEL.write}'). No access: remove the rule`,
 });
 const PROCEED = Schema.optionalKey(
   Schema.Boolean.annotate({
@@ -111,8 +108,6 @@ export const AccessRuleSchema = Schema.Struct({
   who: Schema.String,
   kind: Schema.Literals(["workspace", "github_org"]),
   value: Schema.String,
-  access: Schema.Literals(["read", "write"]),
-  accessLabel: Schema.String,
   added: Schema.NullOr(Schema.String),
   addedBy: Schema.NullOr(Schema.String),
   addedVia: Schema.optionalKey(Schema.String),
@@ -121,7 +116,7 @@ export const AccessRuleSchema = Schema.Struct({
 export const UserEntrySchema = Schema.Struct({
   login: Schema.String,
   name: Schema.String,
-  role: Schema.optionalKey(Schema.Literals(["admin", "write", "read"])),
+  role: Schema.optionalKey(Schema.Literals(USER_ROLES)),
   roleLabel: Schema.optionalKey(Schema.String),
   bootstrap: Schema.Boolean,
   added: Schema.NullOr(Schema.String),
@@ -136,7 +131,7 @@ export const PersonEntrySchema = Schema.Struct({
   waiting: Schema.Literal(true),
   provider: Schema.String,
   handle: Schema.String,
-  role: Schema.Literals(["admin", "write", "read"]),
+  role: Schema.Literals(USER_ROLES),
   roleLabel: Schema.String,
   added: Schema.NullOr(Schema.String),
   addedBy: Schema.NullOr(Schema.String),
@@ -144,8 +139,7 @@ export const PersonEntrySchema = Schema.Struct({
 });
 
 const EveryoneSchema = Schema.Struct({
-  anyone: Schema.Literals(ANYONE_LEVELS),
-  anyoneLabel: Schema.String,
+  anyoneSignIn: Schema.Boolean,
   publicSharing: Schema.Boolean,
 });
 
@@ -310,11 +304,11 @@ export const ADMIN_TOOL_SPECS = {
   },
   people: {
     name: "people",
-    ui: "Access (/admin/access): the group rules, the users, and everyone else (Anyone, public sharing)",
+    ui: "Access (/admin/access): the group rules, the users, and everyone else (Anyone can sign in, public sharing)",
     label: "Read the users and access rules",
     activity: "reading the users and access rules",
     admin: true,
-    description: "The users with a role, the group rules, Anyone's level, and whether public sharing is on.",
+    description: "The users with a role, the group rules, whether anyone can sign in, and whether public sharing is on.",
     parameters: Schema.Struct({}),
     result: Schema.Struct({
       users: Schema.Array(Schema.Union([UserEntrySchema, PersonEntrySchema])),
@@ -367,8 +361,8 @@ export const ADMIN_TOOL_SPECS = {
       login: Schema.optionalKey(LOGIN),
       person: Schema.optionalKey(PERSON),
       role: Schema.optionalKey(
-        Schema.Literals(["admin", "write", "read"]).annotate({
-          description: `admin ('${ROLE_LABEL.admin}'), write ('${ROLE_LABEL.write}') or read ('${ROLE_LABEL.read}')`,
+        Schema.Literals(USER_ROLES).annotate({
+          description: `admin ('${ROLE_LABEL.admin}') or user ('${ROLE_LABEL.user}')`,
         })
       ),
     }),
@@ -385,15 +379,15 @@ export const ADMIN_TOOL_SPECS = {
   },
   set_access: {
     name: "set_access",
-    ui: "Access (/admin/access): Add group, a group's access, Remove a rule; Everyone else: Anyone, and Users can share publicly",
+    ui: "Access (/admin/access): Add group, Remove a group; Everyone else: Anyone can sign in, and Users can share publicly",
     label: "Change the access rules",
     activity: "changing the access rules",
     admin: true,
-    description: "Adds, changes or removes a group rule, sets Anyone's level, or turns public sharing on or off.",
+    description: "Adds or removes a group rule, turns open sign-in on or off, or turns public sharing on or off.",
     parameters: Schema.Struct({
-      action: Schema.Literals(["add", "change", "remove", "anyone", "public"]).annotate({
+      action: Schema.Literals(["add", "remove", "anyone", "public"]).annotate({
         description:
-          "add (kind, value, access; a rule for the same group changes it), change (id, access), remove (id: the group gives no access), anyone (level), public (on)",
+          "add (kind, value: members of the group may sign in), remove (id: the group no longer lets people sign in), anyone (on: let anyone sign in as a user), public (on: let users share by link)",
       }),
       kind: Schema.optionalKey(
         Schema.Literals(["workspace", "github_org"]).annotate({
@@ -401,26 +395,19 @@ export const ADMIN_TOOL_SPECS = {
         })
       ),
       value: Schema.optionalKey(Schema.String.annotate({ description: "add: the domain or the organization's login" })),
-      access: Schema.optionalKey(ACCESS),
-      id: Schema.optionalKey(Schema.Int.annotate({ description: "change, remove: the rule's id (people)" })),
-      level: Schema.optionalKey(
-        Schema.Literals(ANYONE_LEVELS).annotate({
-          description: `anyone: what everyone may do whom no group rule and no user's role covers; each level has all of the one before it. ${ANYONE_LEVELS.map((l) => `${l} ('${ANYONE_LABEL[l]}')`).join(", ")}. public: signed out, they view documents shared with anyone with the link. read, write: every account signs in. none turns public sharing off too. With single sign-on (the mode gate) the sign-in decides who is in: only read and write`,
-        })
-      ),
+      id: Schema.optionalKey(Schema.Int.annotate({ description: "remove: the rule's id (people)" })),
       on: Schema.optionalKey(
         Schema.Boolean.annotate({
           description:
-            "public: true lets users share a document with anyone with the link (signed out, they view it); it needs Anyone at public or higher. false: nobody can share so, and such shares made before stop working until it is on again",
+            "anyone: true lets any account on an enabled sign-in provider sign in as a user; false limits sign-in to groups and users (not used with single sign-on). public: true lets users share a document with anyone with the link; false stops such shares",
         })
       ),
       proceed: PROCEED,
     }),
     result: Schema.Union([
       AccessRuleSchema,
-      Schema.Struct({ rule: AccessRuleSchema, from: Schema.NullOr(Schema.String) }),
       Schema.Struct({ removed: Schema.Union([AccessRuleSchema, Schema.Number]) }),
-      Schema.Struct({ ...EveryoneSchema.fields, before: Schema.Union([Schema.Literals(ANYONE_LEVELS), Schema.Boolean]) }),
+      Schema.Struct({ ...EveryoneSchema.fields, before: Schema.Boolean }),
     ]),
   },
 } as const satisfies Record<string, ToolSpec>;

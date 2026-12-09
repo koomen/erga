@@ -12,7 +12,7 @@
 //   deploy   setup's steps, in setup's order: the answers; with SSO the client's secret into Parameter Store
 //            (putOidcSecret); the templates (writePlan) and the stacks (applyStacks: the us-east-1 stack, the main
 //            one, the gate's edge key); the entry (awsEntry); the secrets, the programs and the machine
-//            (prepareMachine); then the release onto the machine (deployToAws), with the first rows (firstSql)
+//            (prepareMachine); then the release onto the machine (deployToAws), with ada's seed row on unit 6
 //   update   on a deploy that a run kept (`--keep`): the same steps, each only when what it deploys changed
 //            (update.ts: the hash of its build's output). The release goes onto the kept machine as `bun erga deploy`
 //            puts one there (deployToAws). The gate's code goes as setup puts it there: the templates carry it, so
@@ -49,7 +49,7 @@ import { removeDeployer } from "../hosts/aws/deployer.ts";
 import type { AwsEntry } from "../cli/config.ts";
 import { liveParam } from "../hosts/aws/deployer/aws.ts";
 import { CELLD, CHROME, provisionScript } from "../hosts/aws/machine.ts";
-import { applyStacks, awsEntry, firstSql, prepareMachine, putOidcSecret, whereOf, writePlan } from "../hosts/aws/setup.ts";
+import { applyStacks, awsEntry, prepareMachine, putOidcSecret, whereOf, writePlan } from "../hosts/aws/setup.ts";
 import { CERT_REGION, changeLines, type Planned, stackState, templatePath } from "../hosts/aws/stack.ts";
 import { GATE_PARTS, idpSecretParam, paramPath } from "../hosts/aws/template.ts";
 import { type Answers, callbackOf, defaultsOf, noAnswers, stackOf } from "../own/plan.ts";
@@ -211,7 +211,7 @@ export async function deployOnAws(unit: AwsUnit, update = false): Promise<AwsRun
       : made;
   };
   const secrets = { SESSION_SECRET: run.session, SECRETS_KEY: run.factory, ...(unit == "6" ? { GITHUB_CLIENT_SECRET: key() } : {}) };
-  const rows = (now?: number) => [firstSql(a), unit == "5" ? "" : adaSql(now)].filter(Boolean).join("; ");
+  const rows = (now?: number) => (unit == "5" ? "" : adaSql(now));
   let built: Promise<Release> | null = null;
   const release = () => (built ??= buildRelease(log));
   await redeploy(

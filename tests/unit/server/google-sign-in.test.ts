@@ -107,9 +107,8 @@ async function signInWithGoogle(platform: Platform, q = ""): Promise<Response> {
   return visit(platform, atGoogle.headers.get("location")!, { cookie: cookieOf(start) });
 }
 
-/** A rule for one account, with write, made with it (as an admin's rule, or local development's, would be). */
-/** An account that may write: its own role. */
-const writes = (_login: string) => ({ role: "write" as const });
+/** An account with explicit user access. */
+const writes = (_login: string) => ({ role: "user" as const });
 
 test("the live check tells a working client from an unknown client ID, a wrong secret and none", async () => {
   const f = google.fetch as unknown as typeof fetch;
@@ -176,7 +175,7 @@ test("the sign-in page says what the person will open, or that they canceled; th
   expect(list).toContain("<h1>Sign in to Erga</h1><p><style>");
   expect(list).not.toContain('class="asked"');
   // The same page where anyone may make an account: it says nothing of who may join.
-  await directory.setAnyone(koomen, "read");
+  await directory.setAnyoneSignIn(koomen, true);
   expect(main(await pageOf("next=%2Fdocuments"))).toBe(list);
   // After Cancel on a provider's page: the same page, which says so, and keeps the way back.
   const canceled = main(await pageOf("next=%2Fkoomen%2Ftrip&canceled"));
@@ -225,7 +224,7 @@ test("a sign-in from start to session, by the sub; someone unknown is refused; G
   await authOps(platform, ORIGIN).setProvider({ login: "koomen", admin: true }, "google", true);
   // Nobody has this Google account yet, and no rule lets it in: the page says how she signed in and what to do, and
   // nothing of who may join (a rule's domain stays private).
-  await directory.rules.add({ login: "koomen", admin: true }, { kind: "workspace", value: "secret-corp.example", access: "write" });
+  await directory.rules.add({ login: "koomen", admin: true }, { kind: "workspace", value: "secret-corp.example" });
   const refused = await signInWithGoogle(platform);
   expect(refused.status).toBe(403);
   const said = await refused.text();
@@ -319,7 +318,7 @@ test("usernames: email. Erga names the account from the address when the one rul
     redirects: [`${ORIGIN}/_edge/callback`],
     user: { ...ADA, hd: "example.com" },
   });
-  const one = await only((d) => d.rules.add(koomen, { kind: "workspace", value: "example.com", access: "write" }));
+  const one = await only((d) => d.rules.add(koomen, { kind: "workspace", value: "example.com" }));
   const named = await signInWithGoogle(one.platform);
   expect(named.headers.get("location")).toBe("/documents");
   expect(named.headers.get("set-cookie")).toContain("__Host-erga=s.");
@@ -331,12 +330,12 @@ test("usernames: email. Erga names the account from the address when the one rul
   // Open to two Workspaces: the part before the @ is not one person's, so she chooses.
   google.state.user = { ...ADA, hd: "example.com" };
   const two = await only(async (d) => {
-    await d.rules.add(koomen, { kind: "workspace", value: "example.com", access: "write" });
-    await d.rules.add(koomen, { kind: "workspace", value: "other.example", access: "write" });
+    await d.rules.add(koomen, { kind: "workspace", value: "example.com" });
+    await d.rules.add(koomen, { kind: "workspace", value: "other.example" });
   });
   expect((await signInWithGoogle(two.platform)).headers.get("location")).toBe("/auth/username");
   // Both providers on: she chooses.
-  const both = await only((d) => d.rules.add(koomen, { kind: "workspace", value: "example.com", access: "write" }));
+  const both = await only((d) => d.rules.add(koomen, { kind: "workspace", value: "example.com" }));
   await both.own.put("auth:providers", { github: true, google: true });
   expect((await signInWithGoogle(both.platform)).headers.get("location")).toBe("/auth/username");
   expect(await both.directory.identities.find("google", "1001")).toBeNull();
@@ -373,7 +372,7 @@ test("a test sign-in by someone refused, or with no account yet, notes why besid
     error: expect.stringContaining("may not sign in here"),
   });
   // An admin added her: she has no account yet, and goes on to choose a username; the test notes that.
-  await directory.addUser({ login: "koomen", admin: true }, { provider: "google", handle: "ada@example.com" }, "write");
+  await directory.addUser({ login: "koomen", admin: true }, { provider: "google", handle: "ada@example.com" }, "user");
   expect((await signInWithGoogle(platform, "&app=pending")).headers.get("location")).toBe("/auth/username");
   expect((await apps.read("google")).pending?.test?.error).toContain("has no account here");
   expect(await apps.values("google", "active")).toBeNull();

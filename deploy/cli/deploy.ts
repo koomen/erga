@@ -47,7 +47,7 @@ import { testRun, type Suite, treeOf } from "../../dev/workflow/test-run";
 import { gateRefusal } from "../../dev/workflow/gate";
 import { heldSecrets, putSpec, specDiff, specOf, specOn, sqlOf, startInstanceJob } from "./instance";
 import { askUnpublish, detach, removalOf, withoutDomains } from "./remove-domain";
-import { parseDeployed } from "../../server/directory/index.ts";
+import { parseDefaults, parseDeployed } from "../../server/directory/index.ts";
 import { ROOT, sh } from "../root";
 
 /**
@@ -236,9 +236,12 @@ export async function deployInstance(o: DeployOptions): Promise<string> {
   const bad = domains.map(domainRefusal).find((why) => why);
   if (bad) throw new Error(bad);
   // The settings the entry locks, and its defaults (server/directory/settings.ts): a bad one stops here, not the server.
-  for (const key of ["SERVER_CONFIG", "SERVER_DEFAULTS"])
+  for (const [key, parse] of [
+    ["SERVER_CONFIG", parseDeployed],
+    ["SERVER_DEFAULTS", parseDefaults],
+  ] as const)
     try {
-      parseDeployed(entry.vars[key]);
+      parse(entry.vars[key]);
     } catch (e) {
       throw new Error(`${o.host}'s ${key} in .erga/config.json: ${(e as Error).message}`);
     }

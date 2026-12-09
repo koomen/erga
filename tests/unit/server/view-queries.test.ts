@@ -17,7 +17,7 @@ async function server(id: string) {
   const sql = memory();
   const seen = { reads: 0, queries: [] as string[] };
   const counted: Sql = { ...sql, all: <T>(q: string, ...p: Param[]) => (seen.reads++, seen.queries.push(q), sql.all<T>(q, ...p)) };
-  const dir = new Directory(counted, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } });
+  const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true } });
   const root = { login: "root", admin: true };
   for (const login of ["ada", "bo"]) await dir.users.add(root, login);
   const { doc } = await dir.add({ id, owner: "ada", title: `Plan ${id}`, created: 1, expires: null });
@@ -98,7 +98,7 @@ test("the session and the document's row are asked for at the same time", async 
 
 test("deleting and recreating a document at the same slug evicts both isolate memory and edge cache", async () => {
   const sql = memory();
-  const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } });
+  const dir = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
   await dir.users.add({ login: "root", admin: true }, "ada", { role: "admin" });
   const edgeStore = new Map<string, Response>();
   const bg: Promise<unknown>[] = [];
@@ -194,10 +194,10 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   const sql = memory();
   const seen = { reads: 0, queries: [] as string[] };
   const counted: Sql = { ...sql, all: <T>(q: string, ...p: Param[]) => (seen.reads++, seen.queries.push(q), sql.all<T>(q, ...p)) };
-  const dir = new Directory(counted, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } });
+  const dir = new Directory(counted, { admins: ["root"], defaults: { public_sharing: true } });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "ada", { role: "user", access: "write" });
-  await dir.users.add(root, "bo", { role: "user", access: "write" });
+  await dir.users.add(root, "ada", { role: "user" });
+  await dir.users.add(root, "bo", { role: "user" });
   const { doc } = await dir.add({ id: "pffile01", owner: "ada", title: "Deck", created: 1, expires: null });
   await dir.share({ login: "ada" }, doc.id, "bo", "viewer");
   await dir.share({ login: "ada" }, doc.id, "*", "viewer");
@@ -262,16 +262,16 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   expect([revoked.status, viewCalls, fetchCalls]).toEqual([401, 0, prevFetch]);
 });
 
-test("cold isolate Identities.find hydrates Users, accessOf short-circuits write, and signedIn writes last_seen in background", async () => {
+test("cold isolate Identities.find hydrates Users, maySignIn short-circuits explicit user access, and signedIn writes last_seen in background", async () => {
   const sql = memory();
   const root = { login: "root", admin: true };
   const setup = new Directory(sql, { admins: ["root"] });
-  await setup.users.add(root, "bob", { role: "user", access: "write" });
+  await setup.users.add(root, "bob", { role: "user" });
   const recent = Date.now() - 10_000;
   await sql.run("UPDATE users SET last_seen = ?2 WHERE login = ?1", "bob", recent);
   await sql.run("INSERT INTO identities (provider, subject, login, handle, created) VALUES ('github', '42', 'bob', 'bob', 1)");
 
-  // Fresh isolate (empty caches) with bob seen 10s ago: find + signedIn + mayWrite = 1 SQL read, 0 writes.
+  // Fresh isolate (empty caches) with bob seen 10s ago: find + signedIn = 1 SQL read, 0 writes.
   const seen = { reads: 0, writes: 0 };
   const counted: Sql = {
     all: <T>(q: string, ...p: Param[]) => (seen.reads++, sql.all<T>(q, ...p)),
@@ -284,7 +284,7 @@ test("cold isolate Identities.find hydrates Users, accessOf short-circuits write
   const bg: Promise<unknown>[] = [];
   const u = await cold.users.signedIn("bob", null, { background: (w) => bg.push(w) });
   expect(u?.login).toBe("bob");
-  expect(await cold.mayWrite("bob")).toBe(true);
+  expect(await cold.users.allowed("bob")).toBe(true);
   expect([seen.reads, seen.writes, bg.length]).toEqual([1, 0, 0]);
 
   // Fresh isolate with bob's last_seen > 5 minutes ago: 1 SQL read (no re-SELECT), last_seen written in background.
@@ -315,7 +315,7 @@ test("SSO gated() asks the database once for a request (1 identities.find, in se
   };
   const dir = new Directory(counted, { admins: ["root"] });
   const root = { login: "root", admin: true };
-  await dir.users.add(root, "bob", { role: "user", access: "write" });
+  await dir.users.add(root, "bob", { role: "user" });
   await sql.run("UPDATE users SET last_seen = ?2 WHERE login = ?1", "bob", Date.now());
   await sql.run(
     "INSERT INTO identities (provider, subject, login, handle, created) VALUES ('sso', 'sub-bob', 'bob', 'bob@example.com', 1)"
@@ -379,8 +379,8 @@ test("cross-isolate sign-out, role demotion, a role taken away, and public unsha
   const sql = memory();
   const root = { login: "root", admin: true };
   // Separate Directory instances simulate two independent Worker isolates sharing one D1 database.
-  const isoA = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } });
-  const isoB = new Directory(sql, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } });
+  const isoA = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
+  const isoB = new Directory(sql, { admins: ["root"], defaults: { public_sharing: true } });
 
   await isoA.users.add(root, "ada", { role: "admin" });
   await isoA.users.add(root, "bob", { role: "admin" });
@@ -392,10 +392,9 @@ test("cross-isolate sign-out, role demotion, a role taken away, and public unsha
   await isoA.share({ login: "ada" }, doc.id, "bob", "editor");
   await isoA.share({ login: "ada" }, doc.id, "*", "viewer");
 
-  // Warm Isolate B's caches: Users.known + Directory.known.
+  // Warm Isolate B's caches: Users.known.
   await isoB.identities.find("sso", "sub-bob");
   expect(await isoB.users.isAdmin("bob")).toBe(true);
-  expect(await isoB.mayWrite("bob")).toBe(true);
 
   let viewCalls = 0;
   let fetchCalls = 0;
@@ -432,19 +431,18 @@ test("cross-isolate sign-out, role demotion, a role taken away, and public unsha
   expect((await pfB()).status).toBe(200);
   expect([viewCalls, fetchCalls]).toEqual([0, 1]);
 
-  // 1. Role demotion on Isolate A (admin -> read, no sign-out) is seen immediately on Isolate B's next Identities.find.
-  await isoA.users.setUserRole(root, "bob", "read");
+  // 1. Role demotion on Isolate A (admin -> user, no sign-out) is seen immediately on Isolate B's next Identities.find.
+  await isoA.users.setRole(root, "bob", "user");
   await isoB.identities.find("sso", "sub-bob");
   expect(await isoB.users.isAdmin("bob")).toBe(false);
-  expect(await isoB.mayWrite("bob")).toBe(false);
 
   // 2. A sign-out on Isolate A is seen immediately on Isolate B's next Identities.find (0 ms, no 10s stale cache): bob's
-  //    sessions ended, and he may sign in as before. His role taken away on Isolate A: Isolate B lets him in no more.
+  //    sessions ended, and he may sign in as before. His explicit access taken away on Isolate A: Isolate B lets him in no more.
   await isoA.users.endSessions("bob");
   const found = await isoB.identities.find("sso", "sub-bob");
   expect(found!.sessionsEnded).toBeGreaterThan(0);
   expect(await isoB.users.allowed("bob")).toBe(true);
-  await isoA.users.add(root, "bob", { access: null });
+  await isoA.users.add(root, "bob", { access: false });
   await isoB.identities.find("sso", "sub-bob");
   expect(await isoB.users.allowed("bob")).toBe(false);
   expect(await isoB.users.signedIn("bob")).toBeNull();

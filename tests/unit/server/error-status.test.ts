@@ -28,9 +28,9 @@ test("an operation answers the failure's status: not found 404, not allowed 403,
   const dir = new Directory(memory(), { admins: ["root"] });
   await dir.users.add({ login: "root", admin: true }, "bo");
   const root: Caller = { dir, who: { login: "root", admin: true } };
-  expect(await run("set_user", root, { action: "role", login: "nobody", role: "write" })).toBe(404);
+  expect(await run("set_user", root, { action: "role", login: "nobody", role: "user" })).toBe(404);
   expect(await run("share_document", root, { document: "aaaaaaaa", login: "bo", role: "viewer" })).toBe(404);
   // The server keeps an admin.
-  expect(await run("set_user", root, { action: "role", login: "root", role: "write" })).toBe(403);
+  expect(await run("set_user", root, { action: "role", login: "root", role: "user" })).toBe(403);
   expect(await run("set_setting", root, { key: "no_such_setting", value: 1 })).toBe(400);
 });

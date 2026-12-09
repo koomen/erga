@@ -8,7 +8,7 @@ import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { liveOnAws } from "../../../deploy/hosts/aws/deploy";
 import { gateCode, gateSettings, INLINE_MAX, putEdgeKey } from "../../../deploy/hosts/aws/gate";
 import { deployScript, factsScript, healthScript, provisionScript, putObject, sqlScript } from "../../../deploy/hosts/aws/machine";
-import { ADMIN_SQL, adminIn, awsEntry, discoverOidc, firstSql } from "../../../deploy/hosts/aws/setup";
+import { ADMIN_SQL, adminIn, awsEntry, discoverOidc } from "../../../deploy/hosts/aws/setup";
 import { changeSetKind, writeTemplates } from "../../../deploy/hosts/aws/stack";
 import {
   type AwsShape,
@@ -122,11 +122,6 @@ test("on AWS the entry comes from the stack's outputs, and the pages need a doma
   expect(pagesProblem({ ...aws, signIn: "sso", pages: "pages.erga.example.com" }, zones)).toContain("separate registrable domain");
   expect(pagesProblem({ ...aws, signIn: "sso", pages: "example.com" }, zones)).toContain("separate registrable domain");
   expect(pagesProblem({ ...aws, signIn: "sso", pages: "pages.other.org" }, zones)).toContain("Route 53");
-});
-
-test("a new server gets no first row: nobody is let in, and nobody is named an admin", () => {
-  // Only users that the admin invites sign in, and the user who finishes the setup page becomes the admin.
-  expect(firstSql(aws)).toBe("");
 });
 
 // ------------------------------------------------------------------ the gate in front: the organization's sign-in (SSO)
@@ -517,7 +512,7 @@ const viaGate = {
   client: "client-1",
 };
 
-test("the organization's sign-in on AWS: the entry says where the gate's key is, and anyone who passes the gate may write", () => {
+test("the organization's sign-in on AWS: the entry says where the gate's key is", () => {
   // The machine's deploy reads the key that the gate sends from the stack's secret: the entry names it.
   const secret = "arn:aws:secretsmanager:us-west-2:123456789012:secret:GateKey-AbCdEf";
   const entry = awsEntry(viaGate, "123456789012", { AppHost: "erga.example.com", GateKey: secret }, undefined);
@@ -526,10 +521,6 @@ test("the organization's sign-in on AWS: the entry says where the gate's key is,
   expect(entry.aws.pages).toEqual({ kind: "domain", domain: "example-pages.com" });
   // With no gate in front, the entry names no key.
   expect("gate" in awsEntry(aws, "1", { AppHost: "erga.example.com" }, undefined).aws).toBe(false);
-  const sql = firstSql(viaGate);
-  expect(sql).toContain("INSERT INTO server_config (key, value, updated) SELECT 'anyone_access', '\"write\"',");
-  expect(sql).toContain("WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'admin')");
-  expect(sql).not.toContain("INSERT INTO people");
 });
 
 test("the sign-in's endpoints come from its issuer; setup's check of the sign-in reads the deployed settings, not the server", async () => {

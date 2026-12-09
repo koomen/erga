@@ -1,57 +1,23 @@
-// Who may use the server, by group, and what everyone else may do: the access rules (the access_rules table,
-// server/migrations/0001_erga.sql; the Access page). The specific people are users, each with a role of their own
+// Who may sign in to the server, by group: the access rules (the access_rules table,
+// server/migrations/0004_drop_server_roles.sql; the Access page). Specific people are users
 // (server/directory/users.ts, people.ts).
 //
-//   A group rule is WHO and ACCESS.
-//   WHO     a Google Workspace organization (named by its domain, matched on the hd claim Google gives a Workspace
-//           account at sign-in: a personal account, gmail.com's, has none, so it never matches); a GitHub organization
-//           (its active members, private ones too, as GitHub answers the person's token at each sign-in)
-//   ACCESS  read: "Can view documents" (sign in, and open the documents shared with them and the public ones); write:
-//           "Can create, edit and comment" (also make documents and edit them; write includes read). A group can't
-//           deny: to take its access away, remove its rule. ACCESS_LABEL has the words, the same everywhere they show.
+//   A group rule is WHO:
+//     - a Google Workspace organization (named by its domain, matched on the hd claim Google gives a Workspace
+//       account at sign-in: a personal account, gmail.com's, has none, so it never matches)
+//     - a GitHub organization (its active members, private ones too, as GitHub answers the person's token at each sign-in)
 //
-//   Anyone  everyone the groups and the users leave out: one level (the setting anyone_access), each with all of the
-//           one before it. none: "No access"; public: "Can view public documents" (signed out, they view the documents
-//           shared with anyone with the link); read: "Can view documents shared with them" (any account signs in, with
-//           read); write: "Can create and edit documents" (any account, with write). With single sign-on the
-//           organization's sign-in decides who is in, so the level is read or write: a level below reads as read, and
-//           none is set (Directory.anyone, setAnyone).
-//
-// A person gets the highest of their own role, the rules that match them and Anyone's level; none: they can't sign in.
-// Admins always have write. The directory applies it (Directory.accessOf): read to every session and token
-// (Users.allowed), write to every document (Directory.decide) and every new one.
-//
-// Users share a document with anyone with the link only while public sharing is on (the setting public_sharing), and
-// that needs Anyone's level to be public at least (sharingOn): the directory refuses the share, and ignores one made
-// before, while it is off (Directory.share, decide).
+// A group lets its members sign in as users; it can't deny (to take a group's access away, remove its rule).
+// On the server every signed-in person is either an admin or a user: what they can do on each document is decided by
+// the document's own shares (Directory.decide).
 
-import { ACCESS_LABEL, ANYONE_LABEL, ANYONE_LEVELS, type Access, type Anyone } from "../../contracts/tools/index.ts";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import { groupsOf } from "./identities.ts";
 import type { Sql } from "./model.ts";
 import { type Actor, NotAllowed, type Users } from "./users.ts";
 
-export { ACCESS_LABEL, ANYONE_LABEL, ANYONE_LEVELS, type Access, type Anyone };
 export type RuleKind = "workspace" | "github_org";
 export const RULE_KINDS: readonly RuleKind[] = ["workspace", "github_org"];
-const RANK: Record<Access, number> = { none: 0, read: 1, write: 2 };
-/** The higher of two accesses. */
-export const higher = (a: Access, b: Access): Access => (RANK[a] >= RANK[b] ? a : b);
-/** Anyone's level as given, checked; a NotAllowed says what's wrong. */
-export function anyoneValue(raw: unknown): Anyone {
-  const a = String(raw ?? "")
-    .trim()
-    .toLowerCase();
-  if ((ANYONE_LEVELS as readonly string[]).includes(a)) return a as Anyone;
-  throw new NotAllowed({ message: `Anyone's level is ${ANYONE_LEVELS.map((l) => `${l} (${ANYONE_LABEL[l]})`).join(", ")}.` });
-}
-/** What Anyone's level gives an account that signs in: read and write let every account in. */
-export const anyoneAccess = (level: Anyone): Access => (level == "read" || level == "write" ? level : "none");
-/** Whether users share with anyone with the link: the switch is on, and Anyone may view public documents at least. */
-export const sharingOn = (level: Anyone, publicSharing: boolean): boolean => publicSharing && level != "none";
-
-/** A group's access: read or write. */
-export type RuleAccess = Exclude<Access, "none">;
 
 /** A rule, as the Access page and the admin agent see it. */
 export interface AccessRule {
@@ -59,7 +25,6 @@ export interface AccessRule {
   kind: RuleKind;
   /** The domain or the organization. */
   value: string;
-  access: RuleAccess;
   created: number;
   addedBy: string | null;
   addedVia?: string | null;
@@ -95,17 +60,6 @@ export function ruleValue(kind: RuleKind, raw: unknown): string {
   return v;
 }
 
-/** A rule's access as given, checked; a NotAllowed says what's wrong. */
-export function accessValue(raw: unknown): RuleAccess {
-  const a = String(raw ?? "")
-    .trim()
-    .toLowerCase();
-  if (a == "read" || a == "write") return a;
-  throw new NotAllowed({
-    message: `A group's access is read (${ACCESS_LABEL.read}) or write (${ACCESS_LABEL.write}). To take its access away, remove its rule.`,
-  });
-}
-
 /** Whether a rule matches a person. */
 const matches = (r: AccessRule, f: Facts) => f.groups.includes(groupOf(r.kind, r.value));
 
@@ -113,7 +67,6 @@ interface Row {
   id: number;
   kind: RuleKind;
   value: string;
-  access: RuleAccess;
   created: number;
   added_by: string | null;
   added_via: string | null;
@@ -122,7 +75,6 @@ const fromRow = (r: Row): AccessRule => ({
   id: Number(r.id),
   kind: r.kind,
   value: r.value,
-  access: r.access,
   created: Number(r.created),
   addedBy: r.added_by,
   ...(r.added_via ? { addedVia: r.added_via } : {}),
@@ -133,7 +85,7 @@ export const ruleKey = (kind: string, value: string) => `rule:${kind}:${value}`;
 
 export class AccessRules {
   private remembered: { at: number; rules: AccessRule[] } | null = null;
-  /** Goes up at each change here, so what's remembered of a person's access is asked again (Directory.accessOf). */
+  /** Goes up at each change here, so what's remembered of a person's sign-in admission is asked again (Directory.maySignIn). */
   version = 0;
 
   constructor(
@@ -150,17 +102,16 @@ export class AccessRules {
     return rules;
   }
 
-  /** Forgets the rules remembered: something they decide with changed elsewhere (a user's role, Anyone's level). */
+  /** Forgets the rules remembered: something they decide with changed elsewhere (a user, Anyone can sign in). */
   forget(): void {
     this.remembered = null;
     this.version++;
   }
 
-  /** The highest access of the group rules that match a person (their own role and Anyone's level aside: the directory adds them). */
-  async accessFor(f: Facts, opts?: { fresh?: boolean }): Promise<Access> {
-    let best: Access = "none";
-    for (const r of await this.all(opts)) if (matches(r, f)) best = higher(best, r.access);
-    return best;
+  /** Whether any group rule matches a person. */
+  async matches(f: Facts, opts?: { fresh?: boolean }): Promise<boolean> {
+    for (const r of await this.all(opts)) if (matches(r, f)) return true;
+    return false;
   }
 
   // ------------------------------------------------------------ admin only
@@ -170,56 +121,40 @@ export class AccessRules {
     return this.all();
   }
 
-  /** Adds a rule (or changes the access of the one for that WHO). */
-  async add(by: Actor, input: { kind: unknown; value?: unknown; access: unknown }): Promise<AccessRule> {
+  /** Adds a group rule (idempotent if one for that WHO is already there). */
+  async add(by: Actor, input: { kind: unknown; value?: unknown }): Promise<AccessRule> {
     await this.users.mustAdmin(by);
     const kind = String(input.kind ?? "") as RuleKind;
     if (!RULE_KINDS.includes(kind)) throw new NotAllowed({ message: `"${input.kind}" isn't a kind of rule: ${RULE_KINDS.join(", ")}.` });
-    const value = ruleValue(kind, input.value),
-      access = accessValue(input.access);
-    const had = (await this.all()).find((r) => r.kind == kind && r.value == value);
+    const value = ruleValue(kind, input.value);
+    const had = (await this.all({ fresh: true })).find((r) => r.kind == kind && r.value == value);
+    if (had) return had;
     const at = Date.now();
     await this.sql.batch([
       [
-        `INSERT INTO access_rules (kind, value, access, created, added_by, added_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-        ON CONFLICT (kind, value) DO UPDATE SET access = ?3`,
+        `INSERT INTO access_rules (kind, value, created, added_by, added_via) VALUES (?1, ?2, ?3, ?4, ?5)
+        ON CONFLICT (kind, value) DO NOTHING`,
         kind,
         value,
-        access,
         at,
         by.login.toLowerCase(),
         by.via ?? null,
       ],
-      logged(by, at, had ? { event: "changed", kind, value, access, from: had.access } : { event: "added", kind, value, access }),
+      logged(by, at, { event: "added", kind, value }),
     ]);
     this.forget();
     await this.users.pagesChanged([ruleKey(kind, value)]);
     return (await this.all()).find((r) => r.kind == kind && r.value == value)!;
   }
 
-  /** Changes a rule's access. */
-  async change(by: Actor, id: number, accessIn: unknown): Promise<AccessRule> {
-    await this.users.mustAdmin(by);
-    const rule = (await this.all()).find((r) => r.id == id);
-    if (!rule) throw new NotAllowed({ message: `There's no rule ${id}: people lists them.` });
-    const access = accessValue(accessIn);
-    await this.sql.batch([
-      ["UPDATE access_rules SET access = ?2 WHERE id = ?1", id, access],
-      logged(by, Date.now(), { event: "changed", kind: rule.kind, value: rule.value, access, from: rule.access }),
-    ]);
-    this.forget();
-    await this.users.pagesChanged([ruleKey(rule.kind, rule.value)]);
-    return (await this.all()).find((r) => r.id == id)!;
-  }
-
-  /** Removes a rule: the group gives no access any more. */
+  /** Removes a rule: the group lets nobody sign in any more. */
   async remove(by: Actor, id: number): Promise<void> {
     await this.users.mustAdmin(by);
-    const rule = (await this.all()).find((r) => r.id == id);
+    const rule = (await this.all({ fresh: true })).find((r) => r.id == id);
     if (!rule) throw new NotAllowed({ message: `There's no rule ${id}: people lists them.` });
     await this.sql.batch([
       ["DELETE FROM access_rules WHERE id = ?1", id],
-      logged(by, Date.now(), { event: "removed", kind: rule.kind, value: rule.value, access: rule.access }),
+      logged(by, Date.now(), { event: "removed", kind: rule.kind, value: rule.value }),
     ]);
     this.forget();
     await this.users.pagesChanged([ruleKey(rule.kind, rule.value)]);
@@ -243,8 +178,5 @@ export class AccessRules {
 }
 
 /** The changelog's entry for a change to the rules. */
-const logged = (
-  by: Actor,
-  at: number,
-  access: { event: "added" | "changed" | "removed"; kind: RuleKind; value: string; access: Access; from?: Access }
-) => changeLogEntry(at, by.login, by.via, [{ key: "access", from: null, to: null, access }], by.grant);
+const logged = (by: Actor, at: number, access: { event: "added" | "removed"; kind: RuleKind; value: string }) =>
+  changeLogEntry(at, by.login, by.via, [{ key: "access", from: null, to: null, access }], by.grant);

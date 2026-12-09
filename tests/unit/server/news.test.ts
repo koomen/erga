@@ -58,12 +58,12 @@ test("each change on the admin pages sends its row's key to the admins, with the
   const log = async () => (await dir.config.history(admin, { limit: 1 })).versions[0].n;
   await dir.users.add(admin, "dee");
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
-  await dir.rules.add(admin, { kind: "github_org", value: "acme", access: "read" });
+  await dir.rules.add(admin, { kind: "github_org", value: "acme" });
   // (How a new account gets its username depends on the group rules: its row on the Sign-in page too.)
   expect(take()).toEqual(["rule:github_org:acme>admins", "setting:usernames>admins", `change:${await log()}>admins`]);
   await dir.config.set(admin, "public_sharing", true);
   expect(take()).toEqual(["setting:public_sharing>admins", `change:${await log()}>admins`]);
-  await dir.users.setUserRole(admin, "dee", "admin");
+  await dir.users.setRole(admin, "dee", "admin");
   expect(take()).toEqual(["user:dee>admins", `change:${await log()}>admins`]);
   // Dee is an admin now: a change to any user sends Dee's row too, which says whether Dee is the last admin.
   await dir.users.add(admin, "eve");

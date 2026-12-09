@@ -725,7 +725,7 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
   law: {
     id: "SPEC.ISOLATION.MULTI_TENANT_DIRECTORY",
     statement:
-      "Owners are strictly isolated across slugs, slug history, and permissions; server admins gain zero access to private documents by being admins; onlyDoc tokens never cross document boundaries; public '*' shares are ignored when public_sharing is off or anyone_access is none; deleted documents never resurrect; failed SQL batches roll back atomically.",
+      "Owners are strictly isolated across slugs, slug history, and permissions; server admins gain zero access to private documents by being admins; onlyDoc tokens never cross document boundaries; public '*' shares are ignored when public_sharing is off; deleted documents never resurrect; failed SQL batches roll back atomically.",
     authority: "server/directory/directory.ts; server/directory/access.ts",
   },
   arbitrary: Arbitrary.schema(TenantScenarioSchema),
@@ -863,17 +863,17 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
         const slugsIsolatedAcrossTenants =
           aliceHistory?.doc.id === a1.id && aliceHistory.via === "history" && bobUnchanged?.doc.id === b1.id && bobUnchanged.via === "slug";
 
-        // 5. Public '*' share strictly gated by public_sharing AND anyone_access != "none"
-        await dir.config.set({ login: "ada", admin: true }, "anyone_access", "public");
+        // 5. Public '*' share strictly gated by public_sharing (independent of anyone_sign_in)
         await dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
         await dir.share({ login: "alice" }, a1.id, "*", plan.publicRole);
         const whileOn = await dir.access({ login: "bob" }, a1);
         await dir.config.set({ login: "ada", admin: true }, "public_sharing", false);
         const whileSharingOff = await dir.access({ login: "bob" }, a1);
         await dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
-        await dir.config.set({ login: "ada", admin: true }, "anyone_access", "none");
-        const whileAnyoneNone = await dir.access({ login: "bob" }, a1);
-        const publicSharingStrictlyGated = whileOn === plan.publicRole && whileSharingOff === null && whileAnyoneNone === null;
+        await dir.config.set({ login: "ada", admin: true }, "anyone_sign_in", false);
+        const whileAnyoneSignInOff = await dir.access({ login: "bob" }, a1);
+        const publicSharingStrictlyGated =
+          whileOn === plan.publicRole && whileSharingOff === null && whileAnyoneSignInOff === plan.publicRole;
 
         // 6. Delete removes document, slug history, and permissions — zero resurrection
         await dir.remove(a1.id);

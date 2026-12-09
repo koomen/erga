@@ -210,7 +210,7 @@ function keepDecision(platform: Platform, key: string, d: Decision, stamp: Decis
 
 /**
  * Forgets cached decisions for a document (permissions changed, deleted, renamed, or saved) — or every decision when
- * `id` is omitted (public sharing or anyone access changed). When `platform` is passed, also deletes matching entries
+ * `id` is omitted (public sharing or open sign-in changed). When `platform` is passed, also deletes matching entries
  * from `platform.edge.cache` so other isolates in the same POP drop stale mappings immediately.
  */
 export function forgetDecisions(id?: string, platform?: Platform, opts?: ForgetOptions): Promise<void> {

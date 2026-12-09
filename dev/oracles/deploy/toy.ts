@@ -291,7 +291,6 @@ export function toyVarsOf(a: Answers, github: string | undefined, oidc?: Endpoin
     GITHUB_CLIENT_ID: toySso(a) ? "" : (github ?? ""),
     ...(setting == null ? {} : { SSO: setting }),
     SERVER_DEFAULTS: JSON.stringify({
-      anyone_access: toySso(a) ? "write" : "public",
       public_sharing: !toySso(a),
       delete_docs_after_hours: null,
     }),
@@ -317,7 +316,7 @@ export function toyMovedEntry(
       } catch {
         // ignore invalid JSON
       }
-      const defs = { anyone_access: toySso(a) ? "write" : "public", public_sharing: !toySso(a) };
+      const defs = { public_sharing: !toySso(a) };
       vars[k] = JSON.stringify({ ...JSON.parse(want[k]!), ...was, ...defs });
     }
   }

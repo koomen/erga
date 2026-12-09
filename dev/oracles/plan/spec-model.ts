@@ -138,20 +138,19 @@ export const SPEC_ZERO_FRAME_CREDS: SpecFrameZeroCredExpectation = {
 // 2. Document & /d/<id>/files/* Access Spec Model (Phase 0 / Phase 2 / Phase 4)
 // ============================================================================
 
-export type SpecAnyone = "none" | "public" | "read" | "write";
 export type SpecDocRole = "viewer" | "commenter" | "editor" | "owner";
 
 export interface SpecUserState {
   readonly login: string;
   readonly isAdmin: boolean;
-  readonly ownAccess: "write" | "read" | null;
+  readonly ownAccess: boolean;
   readonly groups: readonly string[];
 }
 
 export interface SpecAccessWorld {
-  readonly anyone: SpecAnyone;
+  readonly anyoneSignIn: boolean;
   readonly publicSharing: boolean;
-  readonly rules: readonly { readonly group: string; readonly access: "read" | "write" }[];
+  readonly rules: readonly string[];
   readonly users: ReadonlyMap<string, SpecUserState>;
   readonly doc: {
     readonly id: string;
@@ -162,25 +161,24 @@ export interface SpecAccessWorld {
 
 /**
  * Independent server-admission rule:
- * - No `users.disabled` flag overrides domain or Anyone rules: if someone has a company sign-in on a server
- *   and a domain or Anyone rule admits them, they can sign in again.
- * - Highest of own role (admin -> write), matching group rules, and Anyone (read/write).
+ * - No `users.disabled` flag overrides domain or Anyone can sign in rules: if someone has a company sign-in on a server
+ *   and a domain or Anyone can sign in rule admits them, they can sign in again.
+ * - Admitted if admin, explicit own access, Anyone can sign in, or a matching group rule.
  */
 export function specUserAllowed(world: SpecAccessWorld, login: string): boolean {
   const u = world.users.get(login);
   if (!u) return false;
-  if (u.isAdmin || u.ownAccess != null) return true;
-  if (world.anyone === "read" || world.anyone === "write") return true;
-  for (const r of world.rules) {
-    if (u.groups.includes(r.group)) return true;
+  if (u.isAdmin || u.ownAccess) return true;
+  if (world.anyoneSignIn) return true;
+  for (const group of world.rules) {
+    if (u.groups.includes(group)) return true;
   }
   return false;
 }
 
 /** Independent document view rule; `/d/<id>/files/*` must match this decision identically. */
 export function specCanViewDocument(world: SpecAccessWorld, callerLogin: string | null): boolean {
-  const publicOn = world.publicSharing && world.anyone !== "none";
-  const docIsPublic = publicOn && world.doc.shares.has("*");
+  const docIsPublic = world.publicSharing && world.doc.shares.has("*");
   if (callerLogin == null) {
     return docIsPublic;
   }
@@ -386,27 +384,14 @@ export interface SpecReAddOutcome {
 /**
  * Independent fresh sign-in model after a sign-out (Phase 4):
  * A fresh sign-in succeeds at once on every mount exactly when the access rules admit the person. Behind single
- * sign-on they always do (specSsoAccess): at once after their sign-out (their role stays), at once with no role
- * and no rule, and at once when an admin gives access. No isolate holds a refusal on.
+ * sign-on they always do: at once after their sign-out (their role stays), at once with no explicit access
+ * and no rule, and at once when an admin changes their role or adds a rule. No isolate holds a refusal on.
  */
 export function specFreshSignInOutcome(opts: { readonly allowed: boolean }): SpecReAddOutcome {
   return {
     callbackSucceedsAtOnce: opts.allowed,
     followUpAdmitted: opts.allowed,
   };
-}
-
-/**
- * Independent access model behind single sign-on: the organization's sign-in decides who is in, so nobody it lets
- * through has no access. A person has the highest of their own role, a group rule that matches them and what
- * everyone who signs in has: write only when Anyone's level is write, else read.
- */
-export function specSsoAccess(o: {
-  readonly own: "read" | "write" | null;
-  readonly rule: "read" | "write" | null;
-  readonly anyone: string;
-}): "read" | "write" {
-  return o.own == "write" || o.rule == "write" || o.anyone == "write" ? "write" : "read";
 }
 
 /** Independent attribution formatting law: every grant has a trimmed non-empty name recorded in history. */

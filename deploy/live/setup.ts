@@ -41,8 +41,8 @@ import { OIDC } from "../../shared/sign-in.ts";
 /** The issuer's people (idp.ts), with what each one is on an open test instance. */
 export const PEOPLE = {
   ada: { sub: "sub-ada", email: "ada@example.com", role: "admin" },
-  bob: { sub: "sub-bob", email: "bob@example.com", role: "write" },
-  cy: { sub: "sub-cy", email: "cy@example.com", role: "write" },
+  bob: { sub: "sub-bob", email: "bob@example.com", role: "user" },
+  cy: { sub: "sub-cy", email: "cy@example.com", role: "user" },
 } as const;
 export type Person = keyof typeof PEOPLE;
 
@@ -321,7 +321,7 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
   }
   return [
     ...lines,
-    `PASS  ${entry!.worker} has the secret OIDC_CLIENT_SECRET; its entry has OIDC_PROVIDER and the mark of a test instance; ada is its admin, bob and cy may write.`,
+    `PASS  ${entry!.worker} has the secret OIDC_CLIENT_SECRET; its entry has OIDC_PROVIDER and the mark of a test instance; ada is its admin, bob and cy are users.`,
     `NEXT  bun erga deploy ${host} --write-spec (the setting goes to the instance with it)`,
   ];
 }

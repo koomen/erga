@@ -19,7 +19,7 @@
 import type { Sql, Statement } from "./model.ts";
 import { RESERVED } from "./model.ts";
 import { providerLabel } from "../../shared/sign-in.ts";
-import { NotAllowed, type ServerRole, type Users } from "./users.ts";
+import { NotAllowed, type UserRole, type Users } from "./users.ts";
 
 /** A provider's id: an OAuth provider's ("github", "google"), or "sso" (shared/sign-in.ts, SIGN_IN_PROVIDERS). */
 export type SignInProvider = string;
@@ -157,7 +157,7 @@ export class Identities {
       Row & {
         u_login?: string | null;
         u_name?: string | null;
-        u_role?: ServerRole | null;
+        u_role?: UserRole | null;
         u_access?: string | null;
         u_created?: number | null;
         u_added_by?: string | null;
@@ -349,7 +349,7 @@ export class Identities {
    * group rules let them in. The username must have no problem (usernameProblem); two people who choose one at once
    * can't both have it.
    */
-  async createAccount(username: string, v: Vouched, o: { role?: "admin" | "write" | "read"; waited?: number } = {}): Promise<string> {
+  async createAccount(username: string, v: Vouched, o: { role?: UserRole; waited?: number } = {}): Promise<string> {
     const login = username.trim().toLowerCase();
     const problem = await this.usernameProblem(login);
     if (problem) throw new NotAllowed({ message: problem });
@@ -365,7 +365,7 @@ export class Identities {
           name,
           at,
           o.role == "admin" ? "admin" : "user",
-          o.role == "write" || o.role == "read" ? o.role : null,
+          o.role == "user" ? "user" : null,
         ],
         this.linkStatement(login, v, at),
         ...this.emailStatements(login, v, at),

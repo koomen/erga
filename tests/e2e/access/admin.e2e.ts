@@ -263,18 +263,18 @@ journey("an admin on the admin pages", () => {
       action: "add",
       provider: "github",
       handle: login,
-      role: "read",
+      role: "user",
     });
     const person = added.person.person;
-    await soon(row).toBe(`person:${person} read`);
-    await agent("set_user", { action: "role", person, role: "write" });
-    await soon(row).toBe(`person:${person} write`);
+    await soon(row).toBe(`person:${person} user`);
+    await agent("set_user", { action: "role", person, role: "admin" });
+    await soon(row).toBe(`person:${person} admin`);
     await agent("set_user", { action: "remove", person });
     await soon(row).toBe("");
     expect(await page.evaluate(() => document.querySelector<HTMLElement>("ol.users")!.dataset.mark)).toBe("same");
   });
 
-  test("Documents, Agents and models and Access follow an agent's changes: a setting's value, No limit, a rule added and removed, Anyone's level, the public switch", async () => {
+  test("Documents, Agents and models and Access follow an agent's changes: a setting's value, No limit, a rule added and removed, Anyone can sign in, the public switch", async () => {
     await go("/admin/documents", 'li[data-live="setting:delete_docs_after_hours"]');
     const hours = () =>
       page.evaluate(
@@ -297,26 +297,29 @@ journey("an admin on the admin pages", () => {
     await agent("set_setting", { key: "agent_daily_tokens", reset: true });
     await soon(() => page.evaluate((s) => document.querySelector<HTMLSelectElement>(`${s} select.mode`)!.value, tokens)).toBe("after");
 
-    // Access: a rule the agent adds comes in at its place; Anyone's level and sharing publicly, set by the agent, show so.
+    // Access: a rule the agent adds comes in at its place; Anyone can sign in and sharing publicly, set by the agent, show so.
     await go("/admin/access", "ol.users > li");
     const org = unique("org");
     const rules = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("ol.rules > li .title")].map((t) => t.innerText));
-    /** Everyone else, as the page shows it: Anyone's level, and the switch. */
+    /** Everyone else, as the page shows it: Anyone can sign in, and public sharing. */
     const everyone = () =>
       page.evaluate(() => {
-        const box = document.getElementById("public-sharing") as HTMLInputElement;
-        return `${(document.getElementById("anyone-access") as HTMLSelectElement).value} ${box.checked ? "on" : "off"}${box.disabled ? " disabled" : ""}`;
+        const any = document.getElementById("anyone-sign-in") as HTMLInputElement;
+        const pub = document.getElementById("public-sharing") as HTMLInputElement;
+        return `${any.checked ? "on" : "off"} ${pub.checked ? "on" : "off"}`;
       });
-    await agent("set_access", { action: "add", kind: "github_org", value: org, access: "read" });
+    await agent("set_access", { action: "add", kind: "github_org", value: org });
     await soon(rules).toContain(org);
-    // Local development starts with both on. Anyone at No access: the switch is off with it, and can't turn on.
-    expect(await everyone()).toBe("public on");
-    await agent("set_access", { action: "anyone", level: "none" });
-    await soon(everyone).toBe("none off disabled");
-    await agent("set_access", { action: "anyone", level: "public" });
-    await soon(everyone).toBe("public off");
+    // Local development starts with Anyone can sign in off and public sharing on. They toggle independently.
+    expect(await everyone()).toBe("off on");
+    await agent("set_access", { action: "anyone", on: true });
+    await soon(everyone).toBe("on on");
+    await agent("set_access", { action: "public", on: false });
+    await soon(everyone).toBe("on off");
+    await agent("set_access", { action: "anyone", on: false });
+    await soon(everyone).toBe("off off");
     await agent("set_access", { action: "public", on: true });
-    await soon(everyone).toBe("public on");
+    await soon(everyone).toBe("off on");
     const id = (await agent<{ rules: { id: number; value: string }[] }>("people")).rules.find((r) => r.value == org)!.id;
     await agent("set_access", { action: "remove", id });
     await soon(rules).not.toContain(org);
@@ -383,12 +386,12 @@ journey("an admin on the admin pages", () => {
     await go("/admin/changes", "ol.changes > li");
     const top = () => page.evaluate(() => document.querySelector<HTMLElement>("ol.changes > li")!.innerText);
     const other = unique("u");
-    await agent("set_user", { action: "add", provider: "github", handle: other, role: "read" });
+    await agent("set_user", { action: "add", provider: "github", handle: other, role: "user" });
     await soon(top).toContain(other);
-    // A group rule's change says which group and its access (it showed as a setting before: "access never → never").
+    // A group rule's change says which group was added.
     const group = unique("org");
-    await agent("set_access", { action: "add", kind: "github_org", value: group, access: "read" });
-    await soon(top).toContain(`${group} added: Can view documents`);
+    await agent("set_access", { action: "add", kind: "github_org", value: group });
+    await soon(top).toContain(`${group} added`);
   });
 
   test("Send feedback in the account menu: type, Send, thanks; the Feedback page lists it with the sender's name, unresolved; Resolve saves by itself and moves it to Resolved; the agent reopens it", async () => {

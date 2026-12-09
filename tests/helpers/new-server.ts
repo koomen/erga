@@ -1,9 +1,8 @@
-// A server as `bun erga setup` leaves it with single sign-on (deploy/own/plan.ts, firstRows): no admin and no user,
+// A server as `bun erga setup` leaves it with single sign-on: no admin and no user,
 // and everybody whom the organization's sign-in lets through may join. With its deployer as the binding answers
 // (deploy/hosts/cloudflare/deployer/token.ts): it holds no token, and takes only TOKEN. For the tests of the setup page behind the
 // gate, wherever the gate runs (tests/unit/gate/gate-erga.test.ts, tests/unit/gate/gate-front.test.ts).
 
-import { firstRows, noAnswers } from "../../deploy/own/plan";
 import { Directory } from "../../server/directory/index.ts";
 import { Grants, sessionOf } from "../../server/identity/index.ts";
 import type { Platform } from "../../server/platform";
@@ -13,11 +12,9 @@ import { memory } from "./memory-sql.ts";
 export const TOKEN = "t".repeat(40);
 
 /** Makes `s` such a server. `deployer`: what its deployer was asked, and whether it holds the token now. */
-export async function asNewServer(s: ReturnType<typeof server>, host: string) {
+export async function asNewServer(s: ReturnType<typeof server>, _host: string) {
   const sql = memory();
-  const directory = new Directory(sql, { admins: [], providers: ["github", "google"] });
-  for (const { table, row } of firstRows({ ...noAnswers(host), signIn: "sso" }))
-    await sql.run(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`, ...Object.values(row));
+  const directory = new Directory(sql, { admins: [], providers: ["sso"] });
   const deployer = { held: false, asked: [] as string[] };
   const says = () => ({
     ok: true as const,

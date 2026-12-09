@@ -5,7 +5,7 @@
 //   the Worker     this checkout, deployed by the repository's own pipeline (deploy/pipeline/), as setup deploys an
 //                  instance. On Cloudflare the gate is inside it (OAuth, OIDC SSO, or Access: gate/sso.ts), and it has
 //                  the setting's hosts. On AWS the gate is in front, and GATE_KEY says so (server/identity/mode.ts)
-//   the database   D1. With SSO/Access: one row, which setup's own code writes (deploy/own/first.ts, writeFirstRows).
+//   the database   D1. With SSO/Access: everyone admitted by SSO signs in as a user.
 //                  With OAuth: ada's admin row and identity (run.ts, adaSql)
 //   the bucket     R2, erga-verify-<n>-files: the documents' files that are not text
 //
@@ -27,8 +27,6 @@ import { heldSecrets, specOf } from "../cli/instance.ts";
 import { type Carry, d1, d1Api, d1Sql, healthRow, readHealth } from "../hosts/cloudflare/deployer/cloudflare.ts";
 import { DeployError } from "../deployer/http.ts";
 import type { Release } from "../deployer/release-format.ts";
-import { writeFirstRows } from "../own/first.ts";
-import { noAnswers } from "../own/plan.ts";
 import { findDatabase } from "../hosts/cloudflare/account.ts";
 import { runPipeline, type Target, targetFacts } from "../hosts/cloudflare/pipeline.ts";
 import { edgeKey } from "../../server/identity/caller.ts";
@@ -240,12 +238,6 @@ export async function seed(run: Run): Promise<void> {
     saveRun(run);
     return;
   }
-  // The rule that lets the gate's people in, as setup writes it for single sign-on. (On AWS it went in with the
-  // release: deploy/hosts/aws/setup.ts, firstSql.)
-  if (run.where == "cloudflare") {
-    const { cf, acc } = await account();
-    await writeFirstRows(cf, acc, ergaName(run), { ...noAnswers(run.shell), where: "cloudflare", signIn: "sso" }, console.log);
-  }
   const ada = await person(run, "ada");
   // The setup page's link, as setup opens it, and its last step: ada, whom the gate signed in, becomes the admin.
   const link = new URL(await setupUrl(run.shell, run.erga.session));
@@ -400,7 +392,7 @@ export async function ergaChecks(run: Run, report: Report): Promise<void> {
   const admin = JSON.stringify(await tool(run, ada, "people", { op: "people" }).catch((e: Error) => e.message));
   report.add(
     `ada is ada to Erga with ${access ? "Access's" : "the gate's"} cookies alone, and the admin`,
-    // (bob came in through Anyone's level: the list has only accounts with a role of their own.)
+    // (bob came in through SSO: the list has only admins and explicitly added accounts.)
     loginOf(me) == "ada" && ergas(me) && /"login":"ada"[^}]*"role":"admin"/.test(admin),
     `whoami: ${loginOf(me)}; the users she lists: ${admin.slice(0, 100)}`
   );

@@ -1,17 +1,6 @@
 // /admin/changes, the Changelog.
 
-import {
-  type Access,
-  ACCESS_LABEL,
-  type Anyone,
-  ANYONE_LABEL,
-  KIND_LABEL,
-  ROLE_LABEL,
-  type RuleKind,
-  type SettingChange,
-  type Settings,
-  type SettingsVersion,
-} from "../directory/index.ts";
+import { KIND_LABEL, ROLE_LABEL, type RuleKind, type SettingChange, type Settings, type SettingsVersion } from "../directory/index.ts";
 import { link } from "../pages/index.ts";
 import { esc } from "../../shared/html.ts";
 import { providerName } from "../../shared/sign-in.ts";
@@ -61,13 +50,16 @@ function eventItem(c: SettingChange): string {
     return `<li><span class="key">User</span> <span class="title">${esc(u.login)}</span> ${what}</li>`;
   }
   if (c.access) {
-    // (An old line can name everybody's rule, which Anyone's level replaced, and a group's "No access".)
+    // (An old line can name everybody's rule or an access level from before read/write roles were removed.)
     const a = c.access,
       who =
         a.kind == "everybody" ? "Everybody" : `${esc(KIND_LABEL[a.kind as RuleKind] ?? a.kind)} <span class="title">${esc(a.value)}</span>`;
-    const shown = (x?: string) => esc(ACCESS_LABEL[x as Access] ?? x ?? "");
     const what =
-      a.event == "added" ? `added: ${shown(a.access)}` : a.event == "removed" ? "removed" : `${shown(a.from)} → ${shown(a.access)}`;
+      a.event == "added"
+        ? `added${a.access ? `: ${esc(a.access)}` : ""}`
+        : a.event == "removed"
+          ? "removed"
+          : `${esc(a.from ?? "")} → ${esc(a.access ?? "")}`;
     return `<li><span class="key">Access</span> ${who} ${what}</li>`;
   }
   if (c.signIn) {
@@ -98,9 +90,7 @@ function eventItem(c: SettingChange): string {
  */
 function changeRow(v: SettingsVersion, settings: Settings, avatars: Record<string, string>): string {
   const at = new Date(v.at).toISOString();
-  // (Anyone's level by its words on the Access page.)
-  const value = (key: string, x: unknown) =>
-    `<span class="was">${esc(key == "anyone_access" ? (ANYONE_LABEL[x as Anyone] ?? String(x)) : shown(x))}</span>`;
+  const value = (x: unknown) => `<span class="was">${esc(shown(x))}</span>`;
   // A setting by its name on the admin page, its key on hover.
   const name = (key: string) => `<span class="key" title="${esc(key)}">${esc(settings[key]?.label ?? key)}</span>`;
   const what = v.changes
@@ -109,7 +99,7 @@ function changeRow(v: SettingsVersion, settings: Settings, avatars: Record<strin
         ? eventItem(c)
         : c.credential
           ? `<li><span class="key">API key</span> <code>${esc(c.key)}</code> ${esc(c.credential)}</li>`
-          : `<li>${name(c.key)} ${value(c.key, c.from)} <span class="to" aria-label="to">→</span> ${value(c.key, c.to)}${c.reset ? ` <span class="badge">reset</span>` : ""}</li>`
+          : `<li>${name(c.key)} ${value(c.from)} <span class="to" aria-label="to">→</span> ${value(c.to)}${c.reset ? ` <span class="badge">reset</span>` : ""}</li>`
     )
     .join("");
   return `  <li class="change" data-n="${v.n}" data-live="change:${v.n}" data-sort="${v.n}">

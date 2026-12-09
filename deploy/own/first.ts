@@ -6,9 +6,7 @@
 //    with single sign-on at an issuer the client's secret there. Each is made one time (the client's secret: typed by
 //    the user) and kept in .erga/secrets.json under its host; a Worker that holds a secret keeps it, and no later
 //    deploy sends one. No sign-in app goes with it: the user makes it on the server's setup page.
-// 3. After the deploy, healthy: the first rows that the answers name (plan.ts, firstRows), written into the new
-//    database with the Cloudflare D1 API. A database that has an admin already gets nothing.
-// 4. The first admin: the user finishes on the server's setup page, which setup opens with a one-time link
+// 3. The first admin: the user finishes on the server's setup page, which setup opens with a one-time link
 //    (server/identity/setup.ts). Setup sees the admin in the database (adminOn), with the Cloudflare D1 API: it asks
 //    the server nothing.
 
@@ -29,7 +27,7 @@ import { type Account, type Seen } from "./flow";
 import { ensureAccessApps } from "../hosts/cloudflare/access";
 import { installDeployer, removeDeployer } from "../hosts/cloudflare/deployer";
 import { ensurePagesAddress, type PagesTarget, runWith } from "../hosts/cloudflare/pipeline";
-import { type Answers, type Endpoints, firstRows, type Keep, movedEntry, setupEntry, viaAccess } from "./plan";
+import { type Answers, type Endpoints, type Keep, movedEntry, setupEntry, viaAccess } from "./plan";
 import { loadSecrets, saveSecrets, SSO_SECRET } from "./store";
 
 export interface First {
@@ -120,8 +118,7 @@ export async function firstDeploy(o: First): Promise<string> {
     }
   }
   const entry = entryOf(writeEntry({ ...o, answers: a }), a.host) as CloudflareEntry;
-  const acc = `/accounts/${entry.account}`;
-  const sha = await deployInstance({
+  return deployInstance({
     dir: o.dir,
     host: a.host,
     command: `bun erga setup ${a.host}`,
@@ -136,8 +133,6 @@ export async function firstDeploy(o: First): Promise<string> {
     writeSpec: true,
     createSubdomain: !!entry.subdomain && !o.seen.subdomain,
   });
-  await writeFirstRows(cf, acc, entry.worker, a, print);
-  return sha;
 }
 
 /** The database that `worker` binds as DB, or null: no such Worker, or no database. */
@@ -161,28 +156,6 @@ export async function adminOn(cf: Cloudflare, acc: string, worker: string): Prom
   if (!db) return null;
   const [admin] = (await d1(cf, acc, db, "SELECT login FROM users WHERE role = 'admin' LIMIT 1", [], "look for an admin")) ?? [];
   return admin ? String(admin.login) : null;
-}
-
-/**
- * The access rule that the answers name (plan.ts, firstRows): written only into a database with no admin yet, the one
- * `worker` binds as DB. A run again, or an admin's later change, stays as it is.
- */
-export async function writeFirstRows(cf: Cloudflare, acc: string, worker: string, a: Answers, print: (line: string) => void) {
-  const rows = firstRows(a);
-  if (!rows.length) return;
-  const db = await databaseOf(cf, acc, worker);
-  if (!db) throw new Error(`The Worker ${worker} binds no database (DB) after the deploy.`);
-  const q = (sql: string, ...p: (string | number)[]) => d1(cf, acc, db, sql, p, "write the access rule");
-  const admin = await adminOn(cf, acc, worker);
-  if (admin) return print(`The database of ${worker} has an admin already (${admin}): setup writes nothing into it.`);
-  for (const { table, row, onConflict } of rows)
-    await q(
-      `INSERT INTO ${table} (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row)
-        .map((_, i) => `?${i + 1}`)
-        .join(", ")}) ON CONFLICT ${onConflict}`,
-      ...Object.values(row)
-    );
-  print(`The access rule is in the database of ${worker}: ${rows.map((r) => r.who).join(", ")} may write.`);
 }
 
 /** One statement of the instance's database, with its values: the rows it gives. */
@@ -226,7 +199,7 @@ export async function writeKeeps(q: Query, rows: Keep[], now = Date.now()): Prom
     await q("DELETE FROM people WHERE provider = ?1 AND (login = ?2 OR handle = ?3)", [SSO, login, email]);
     await q(
       "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via, login) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-      [SSO, email, null, "read", now, null, "bun erga setup", login]
+      [SSO, email, null, "user", now, null, "bun erga setup", login]
     );
   }
 }

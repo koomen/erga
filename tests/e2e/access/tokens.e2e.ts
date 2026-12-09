@@ -536,7 +536,7 @@ journey("on a server with no agent key: a token's reach, the agent's panel, and 
     const view = await tool(root, share, "view_page", { document });
     expect(view.text).toContain("Shown as its user sees it, in Erga's viewer.");
     expect(view.text).not.toContain("The page threw");
-    expect((await tool(root, share, "set_user", { action: "role", login: "tester", role: "write" })).status).toBe(403);
+    expect((await tool(root, share, "set_user", { action: "role", login: "tester", role: "user" })).status).toBe(403);
   });
 
   test("no key: the panel's link opens Settings, the person pastes their own key, and the agent turns on; the other link opens Connect an agent", async ({

@@ -4,7 +4,7 @@
 //   - server/directory/users.ts: cache TTL, hasAdmin, claim, actsAsAdmin, signedIn throttle/create/gate, roleValue, bootstrap admin
 //   - server/directory/lists.ts: list ids filter, admin homepage ordering/dedup/views, search URL/LIKE escaping, archive idempotency & publish
 //   - server/directory/activity.ts: statements filtering, serverTokens, days window arithmetic, active/newest pagination boundary & null defaults
-//   - server/directory/settings.ts + server/directory/directory.ts: exact validator bounds, parseDeployed, anyone_access -> public_sharing cascade
+//   - server/directory/settings.ts + server/directory/directory.ts: exact validator bounds, parseDeployed, setting change notifications
 //   - server/sites/addresses.ts: addressesOf, redirectOf exact/slash/splat/query, fileOf decode/traversal/index/html/slash
 
 import { HOME_OWNER } from "../../../document/model/names.ts";
@@ -143,9 +143,9 @@ defineOracle<string>({
         };
 
         const anyBefore = await dir.people.any();
-        const invited = await dir.people.add(admin, { provider: "google", handle: "race@example.com", subject: null }, "write");
+        const invited = await dir.people.add(admin, { provider: "google", handle: "race@example.com", subject: null }, "user");
         const anyAfter = await dir.people.any();
-        const roleUpdated = await dir.people.setRole(admin, invited.id, "read");
+        const roleUpdated = await dir.people.setRole(admin, invited.id, "admin");
 
         const mA_p = dir.people.match({
           provider: "google",
@@ -177,11 +177,11 @@ defineOracle<string>({
         const p2 = await dir.people.add(
           { login: "root", admin: true },
           { provider: "google", handle: "drop@example.com", subject: null },
-          "read"
+          "user"
         );
         await dir.people.remove(admin, p2.id);
         await rawSql.run(
-          "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'write', 1, 'ada')"
+          "INSERT INTO people (provider, handle, subject, role, created, login) VALUES ('google', 'keep@example.com', NULL, 'user', 1, 'ada')"
         );
         const keptMatch = await dir.people.keeps({
           provider: "google",
@@ -212,7 +212,7 @@ defineOracle<string>({
         await dir.identities.createAccount(
           long32,
           { provider: "github", subject: "gh-32", handle: long32, name: "Long User", emails: [], groups: ["eng"] },
-          { role: "write" }
+          { role: "user" }
         );
         const suggestedFrom32 = await dir.identities.suggest({ handle: long32, name: "Long User" });
         const suggestedFromName = await dir.identities.suggest({ handle: "", name: "Grace Hopper" });
@@ -296,7 +296,7 @@ defineOracle<string>({
         const actsNoPowerFalse = await freshDir.users.actsAsAdmin({ login: "alice", admin: false });
         const actsTrue = await freshDir.users.actsAsAdmin({ login: "alice", admin: true });
         // roleValue check
-        const rvOk = roleValue(" ADMIN ") === "admin" && roleValue("write") === "write" && roleValue("read") === "read";
+        const rvOk = roleValue(" ADMIN ") === "admin" && roleValue("user") === "user";
         const rvBadThrew = (() => {
           try {
             roleValue(null);
@@ -348,7 +348,7 @@ defineOracle<string>({
           dupSubjCreateFailed,
           hasAdminBefore,
           signedNoCreateNull: signedNoCreate === null,
-          createdAccessWrite: createdUser?.access === "write",
+          createdAccessWrite: createdUser?.access === true,
           claimWon,
           hasAdminAfter,
           claimSecondLost,
@@ -371,7 +371,7 @@ defineOracle<string>({
     anyBefore: false,
     anyAfter: true,
     invitedAddedVia: "admin-cli",
-    roleUpdatedRole: "read",
+    roleUpdatedRole: "admin",
     raceSingleWinner: true,
     signedInIdMatches: true,
     signedInMissNull: true,
@@ -447,7 +447,7 @@ defineOracle<string>({
   law: {
     id: "data.lists_activity_settings_addresses",
     statement:
-      "Lists enforces ids filtering, admin homepage placement/dedup/view rules, URL/LIKE search escaping, and archive notifications; Activity enforces exact day windows, pagination boundaries, and zero/null defaults; Settings & Directory enforce exact bounds and anyone_access->public_sharing cascades; Sites addressesOf/redirectOf/fileOf enforce exact status, splat, query, and traversal rules.",
+      "Lists enforces ids filtering, admin homepage placement/dedup/view rules, URL/LIKE search escaping, and archive notifications; Activity enforces exact day windows, pagination boundaries, and zero/null defaults; Settings & Directory enforce exact bounds and independent anyone_sign_in/public_sharing notifications; Sites addressesOf/redirectOf/fileOf enforce exact status, splat, query, and traversal rules.",
     authority:
       "server/directory/lists.ts; server/directory/activity.ts; server/directory/settings.ts; server/directory/directory.ts; server/sites/addresses.ts",
   },
@@ -543,8 +543,8 @@ defineOracle<string>({
         const zoeRow = newestAll.people.find((p) => p.login === "zoe");
         observe("reach", "lists-and-activity");
 
-        // 3. Settings validators & Directory anyone_access -> public_sharing cascade
-        const cfg = new ServerConfig(sql, dir.users, { defaults: { public_sharing: true, anyone_access: "write" } });
+        // 3. Settings validators & Directory anyone_sign_in / public_sharing independence
+        const cfg = new ServerConfig(sql, dir.users, { defaults: { public_sharing: true, anyone_sign_in: true } });
         const modelKeys = Object.keys(MODELS).slice(0, 2);
         const throwsMsg = (fn: () => unknown): string | null => {
           try {
@@ -580,11 +580,11 @@ defineOracle<string>({
           cfgDefaultPublic: (await cfg.get("public_sharing")) === true,
         };
 
-        // Directory: anyone_access -> "none" auto-clears unlocked public_sharing and emits BOTH setting keys!
-        await dir.setAnyone(admin, "public");
+        // Directory: anyone_sign_in -> false leaves public_sharing untouched and notifies setting:anyone_sign_in + setting:usernames!
+        await dir.setAnyoneSignIn(admin, true);
         await dir.setPublicSharing(admin, true);
         published.length = 0;
-        await dir.setAnyone(admin, "none");
+        await dir.setAnyoneSignIn(admin, false);
         const pubAfterNone = await dir.config.get("public_sharing");
         const pagesAfterNone = published.map((n) => n.key).filter((k) => k.startsWith("setting:"));
         published.length = 0;
@@ -726,8 +726,8 @@ defineOracle<string>({
       parseDeployedUnknownKey: true,
       cfgDefaultPublic: true,
     },
-    pubAfterNone: false,
-    pagesAfterNone: ["setting:public_sharing", "setting:anyone_access", "setting:public_sharing", "setting:usernames"],
+    pubAfterNone: true,
+    pagesAfterNone: ["setting:anyone_sign_in", "setting:usernames"],
     pagesAfterSingle: ["setting:sign_in_days"],
     emptyAddrLen: 0,
     parsedAddrLen: 3,
@@ -765,12 +765,12 @@ defineOracle<string>({
   determinism: false,
   calibrations: [
     {
-      name: "catches-unlocked-public-sharing-not-cleared",
+      name: "catches-public-sharing-incorrectly-cleared",
       law: "data.lists_activity_settings_addresses",
       history: "all-lists-activity-settings-addresses",
       corrupt: (trace) =>
         trace.map((o) =>
-          o.checkpoint === "result" ? { ...o, value: { ...(o.value as Record<string, unknown>), pubAfterNone: true } } : o
+          o.checkpoint === "result" ? { ...o, value: { ...(o.value as Record<string, unknown>), pubAfterNone: false } } : o
         ),
     },
   ],

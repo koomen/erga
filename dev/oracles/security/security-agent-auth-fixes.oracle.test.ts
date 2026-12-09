@@ -460,7 +460,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
             // Ada's access is taken away (her role, and no rule nor Anyone's level lets her in): the next frame sent on her
             // bridge socket must close it (4401) and refuse.
             await dir.users.setRole(root, "ada", "user");
-            await dir.users.add(root, "ada", { access: null });
+            await dir.users.add(root, "ada", { access: false });
             await cAda.message(JSON.stringify({ type: "bind", doc: "doc11111" }));
             // Room eviction for whole person "ada" closes both agent & human tabs of ada, leaving bob open.
             const evictedRoomCount = room.participants.evict("ada");

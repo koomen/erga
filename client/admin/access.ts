@@ -1,6 +1,6 @@
-// The Access page's script (/admin/access, server/admin/access.ts): the group rules (add one, change its access, remove
-// one), and everyone else: Anyone's level, and whether users can share publicly. Each menu and the switch save as they
-// change, with no Save button (client/common/autosave.ts): the save mark left of the buttons' bar says how far it is;
+// The Access page's script (/admin/access, server/admin/access.ts): the group rules (add one, remove one), and
+// everyone else: Anyone can sign in (OAuth servers), and whether users can share publicly. Each switch saves as it
+// changes, with no Save button (client/common/autosave.ts): the save mark left of the buttons' bar says how far it is;
 // refused, the value stays, with the server's reason under it. A change that would stop the usernames rule that is set
 // (the Sign-in page) asks first (proceeds).
 
@@ -14,46 +14,36 @@ export default function adminAccess(): void {
   const mark = saveMark();
   const publicHint = document.getElementById("public-hint")!;
   const everyone = document.querySelector<HTMLElement>("section.everyone ol")!;
-  /**
-   * Anyone's level (its row comes again when it changes elsewhere). With No access the server turns public sharing off
-   * too: the switch shows it at once, and its row comes again from the server when the save ends.
-   */
+  /** Open sign-in switch (its row comes again when it changes elsewhere). */
   const wireAnyone = (li: HTMLElement) => {
-    const select = li.querySelector<HTMLSelectElement>("select")!;
+    const box = li.querySelector<HTMLInputElement>("input")!;
+    const state = li.querySelector(".state");
+    const shown = () => {
+      if (state) state.textContent = box.checked ? "On" : "Off";
+    };
     mark.set("access:anyone", "saved");
     const auto = autosave({
       mark,
       key: "access:anyone",
-      label: "Access for anyone",
+      label: "Anyone can sign in",
       row: li,
-      read: () => select.value,
-      saved: select.value,
+      read: () => String(box.checked),
+      saved: String(box.checked),
       async save(value) {
-        if (
-          await proceeds((proceed) =>
-            runTool("set_access", { action: "anyone", level: value as ToolArgs<"set_access">["level"], ...proceed })
-          )
-        )
-          return;
-        // Cancel: the menu goes back. A refused save whose field shows the saved value is no failure (autosave).
-        select.value = auto.saved;
+        if (await proceeds((proceed) => runTool("set_access", { action: "anyone", on: value == "true", ...proceed }))) return;
+        // Cancel: the switch goes back. A refused save whose field shows the saved value is no failure (autosave).
+        box.checked = auto.saved == "true";
+        shown();
         auto.changed(true);
         throw new Error("");
       },
       ended(why) {
         say(publicHint, why ?? "", !!why);
-        select.toggleAttribute("aria-invalid", !!why);
-        void refresh("setting:public_sharing");
+        box.toggleAttribute("aria-invalid", !!why);
       },
     });
-    select.addEventListener("change", () => {
-      const box = everyone.querySelector<HTMLInputElement>("#public-sharing");
-      if (box && select.value == "none") {
-        box.checked = false;
-        box.disabled = true;
-        box.closest("li")!.classList.add("off");
-        box.closest("li")!.querySelector(".state")!.textContent = "Off";
-      }
+    box.addEventListener("change", () => {
+      shown();
       auto.changed(true);
     });
   };
@@ -105,7 +95,6 @@ export default function adminAccess(): void {
           action: "add",
           kind: field("kind").value as ToolArgs<"set_access">["kind"],
           value: field("value").value.trim(),
-          access: field("access").value as ToolArgs<"set_access">["access"],
           ...proceed,
         })
       );
@@ -117,26 +106,8 @@ export default function adminAccess(): void {
       say(rulesHint, (err as Error).message, true);
     }
   });
-  /** A rule's row: its access, and Remove. */
+  /** A rule's row: Remove. */
   function wire(li: HTMLElement) {
-    const select = li.querySelector<HTMLSelectElement>("select.access")!,
-      live = li.dataset.live!;
-    mark.set(live, "saved");
-    const auto = autosave({
-      mark,
-      key: live,
-      label: select.getAttribute("aria-label") ?? "Access",
-      row: li,
-      read: () => select.value,
-      saved: select.value,
-      save: (value) =>
-        runTool("set_access", { action: "change", id: Number(li.dataset.id), access: value as ToolArgs<"set_access">["access"] }),
-      ended(why) {
-        say(rulesHint, why ?? "", !!why);
-        select.toggleAttribute("aria-invalid", !!why);
-      },
-    });
-    select.addEventListener("change", () => auto.changed(true));
     li.querySelector(".remove-rule")?.addEventListener("click", async () => {
       if (!confirm("Remove this rule? The people only it lets in can't sign in any more.")) return;
       try {
@@ -149,8 +120,8 @@ export default function adminAccess(): void {
   }
   const rules = document.querySelector<HTMLElement>("ol.rules")!;
   for (const li of rules.querySelectorAll<HTMLElement>(":scope > li")) wire(li);
-  /** A row of Everyone else: Anyone's menu, or the switch. */
-  const wireSetting = (li: HTMLElement) => (li.querySelector("select") ? wireAnyone(li) : wirePublic(li));
+  /** A row of Everyone else: Anyone can sign in, or Public sharing. */
+  const wireSetting = (li: HTMLElement) => (li.dataset.live == "setting:anyone_sign_in" ? wireAnyone(li) : wirePublic(li));
   for (const li of everyone.querySelectorAll<HTMLElement>(":scope > [data-live]")) wireSetting(li);
   // Changes made elsewhere (another admin, an agent) show here as they're made (client/common/live-rows.ts).
   const signal = window.ergaView?.signal;

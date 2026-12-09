@@ -400,7 +400,7 @@ test("parentFetchWorker forwards bypass=true on cache: no-store/reload/no-cache 
 });
 
 test("server/documents/view.ts emits meta erga-person only for a person's own browser session (no signed-out, view-link, or agent)", async () => {
-  const dir = new Directory(memory(), { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } });
+  const dir = new Directory(memory(), { admins: ["root"], defaults: { public_sharing: true } });
   const root = { login: "root", admin: true };
   for (const login of ["ada", "bo"]) await dir.users.add(root, login);
   const { doc } = await dir.add({ id: "epmeta01", owner: "ada", title: "Meta Check", created: 1, expires: null });

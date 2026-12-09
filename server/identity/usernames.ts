@@ -4,7 +4,7 @@
 //            person's.
 //   email    the part of the email address before the @. With a gate in front (single sign-on), always: the
 //            organization's own sign-in is the one way in. Else only while Google is the only provider that is on, one
-//            Google Workspace rule is the only group rule, and Anyone's level lets no account in (none or public): then
+//            Google Workspace rule is the only group rule, and Anyone can sign in is off: then
 //            that Workspace's addresses are the one way in, and each prefix is one person's. A person outside that
 //            Workspace (one an admin added), or whose address has another domain, chooses.
 //   choose   each new person chooses (/auth/username).
@@ -18,7 +18,7 @@
 // addresses that give the same name) goes to the username step, where its person chooses another (accounts.ts).
 // `whyNot` and `assigned` decide, with no IO; `usernameFacts` reads what they decide with.
 
-import { type Anyone, anyoneAccess, groupOf, type RuleKind, usernameFrom, type UsernameRule, type Vouched } from "../directory/index.ts";
+import { groupOf, type RuleKind, usernameFrom, type UsernameRule, type Vouched } from "../directory/index.ts";
 import type { Platform } from "../platform.ts";
 import { providerName, SSO } from "../../shared/sign-in.ts";
 import { signInChoices } from "./settings.ts";
@@ -29,8 +29,8 @@ export interface UsernameFacts {
   ways: string[];
   /** The group rules (the Access page). */
   rules: { kind: RuleKind; value: string }[];
-  /** Anyone's level. */
-  anyone: Anyone;
+  /** Whether anyone on an enabled provider may sign in. */
+  anyoneSignIn: boolean;
 }
 
 /** Each rule, as the page names it, and the line under its name: what it does, and what it requires. */
@@ -68,7 +68,7 @@ export function whyNot(rule: UsernameRule, f: UsernameFacts): string | null {
   if (rule == "email") {
     if (f.rules.length != 1) now.push(f.rules.length ? `${f.rules.length} group rules give access` : "no group rule gives access");
     else if (f.rules[0].kind != "workspace") now.push("the one group rule is a GitHub organization");
-    if (anyoneAccess(f.anyone) != "none") now.push("Anyone can sign in");
+    if (f.anyoneSignIn) now.push("Anyone can sign in");
   }
   return now.length ? now.join("; ") : null;
 }
@@ -95,6 +95,10 @@ export function assigned(rule: UsernameRule, f: UsernameFacts, v: Vouched): stri
 
 /** What the rules' conditions read, as the server is now. */
 export async function usernameFacts(platform: Pick<Platform, "own" | "signIn" | "directory">): Promise<UsernameFacts> {
-  const [ways, rules, anyone] = await Promise.all([signInChoices(platform), platform.directory.rules.all(), platform.directory.anyone()]);
-  return { ways: ways.map((w) => w.id), rules, anyone };
+  const [ways, rules, anyoneSignIn] = await Promise.all([
+    signInChoices(platform),
+    platform.directory.rules.all(),
+    platform.directory.anyoneSignIn(),
+  ]);
+  return { ways: ways.map((w) => w.id), rules, anyoneSignIn };
 }

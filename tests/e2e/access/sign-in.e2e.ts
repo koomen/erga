@@ -113,58 +113,56 @@ journey("who may sign in, on a server of its own", () => {
     const ann = `ol.users > li[data-login="ann${id}"] select.role`;
     const annSignsIn = () => signIn(`provider=google&subject=a${id}&handle=ann.${id}@example.net&email=ann.${id}@example.net`);
     await page.goto(`${root}/admin/access?user=tester`);
-    // A Google account by its email, with Can view documents: it waits on the Access page.
-    await add("google", `ann.${id}@example.net`, "read");
+    // A Google account by its email, with User: it waits on the Access page.
+    await add("google", `ann.${id}@example.net`, "user");
     const waiting = `ol.users > li.waiting:has(.handle:text-is("ann.${id}@example.net"))`;
     await page.locator(waiting).waitFor();
-    expect(await page.inputValue(`${waiting} select.role`)).toBe("read");
+    expect(await page.inputValue(`${waiting} select.role`)).toBe("user");
     // A GitHub login GitHub doesn't know: refused, in place.
-    await add("github", `no-such-${id}`, "read");
+    await add("github", `no-such-${id}`, "user");
     await until(async () => (await hint())?.includes("GitHub has no account"), 5000, "an unknown login refused");
     // The dev server's admin (DEV_LOGIN): already an admin, said, not refused.
-    await add("github", "tester", "read");
+    await add("github", "tester", "user");
     await until(async () => (await hint()) == "tester is already an admin.", 5000, "tester is already an admin");
-    // Ann's first sign-in, with that email verified: her account, with that role (no new documents).
+    // Ann's first sign-in, with that email verified: her account is a user and she can create documents right away.
     await annSignsIn();
     await join(`ann${id}`);
-    expect(await makes()).toBe("403");
+    expect(await makes()).toMatch(new RegExp(`^/ann${id}/`));
     await page.goto(`${root}/admin/access?user=tester`);
     expect(await page.$(waiting)).toBeNull();
-    expect(await page.inputValue(ann)).toBe("read");
-    // Her role changed on the page: she may write now.
-    // (No Save button: the role saves as it changes, and the save mark says so.)
+    expect(await page.inputValue(ann)).toBe("user");
+    // Her role changed on the page to Admin and back to User: saves automatically.
     const saved = page.waitForResponse((r) => r.url().includes("/api/tools/set_user"));
-    await page.selectOption(ann, "write");
+    await page.selectOption(ann, "admin");
     await saved;
-    await until(async () => (await page.inputValue(ann)) == "write" && (await markOf(page)) == "saved", 5000, "the role saved");
-    expect(await makes()).toMatch(new RegExp(`^/ann${id}/`));
+    await until(async () => (await page.inputValue(ann)) == "admin" && (await markOf(page)) == "saved", 5000, "the role saved");
+    const demoted = page.waitForResponse((r) => r.url().includes("/api/tools/set_user"));
+    await page.selectOption(ann, "user");
+    await demoted;
+    await until(async () => (await page.inputValue(ann)) == "user" && (await markOf(page)) == "saved", 5000, "the role saved");
   });
 
-  test("rules: a Workspace with write, a GitHub organization with read; anyone else is refused, and the page says nothing of the rules", async () => {
+  test("rules: a Workspace and a GitHub organization let members sign in as users; anyone else is refused, and the page says nothing of the rules", async () => {
     const hint = () => page.textContent("#rules-hint");
-    const addRule = async (kind: string, value: string, access: "read" | "write") => {
+    const addRule = async (kind: string, value: string) => {
       await page.selectOption("form.add-rule select[name=kind]", kind);
       await page.fill("form.add-rule input[name=value]", value);
-      await page.selectOption("form.add-rule select[name=access]", access);
       await page.click("form.add-rule button");
     };
-    // No group has a rule yet, and Anyone lets no account in: this server is invite-only. A group gets one of two levels.
+    // No group has a rule yet, and Anyone can sign in is off: this server is invite-only.
     await page.goto(`${root}/admin/access?user=tester`);
     expect(await page.$("ol.rules > li")).toBeNull();
-    expect(await page.inputValue("#anyone-access")).toBe("public");
-    expect(await page.$$eval("form.add-rule select[name=access] option", (os) => os.map((o) => o.textContent))).toEqual([
-      "Can view documents",
-      "Can create, edit and comment",
-    ]);
+    expect(await page.isChecked("#anyone-sign-in")).toBe(false);
+    expect(await page.$("form.add-rule select[name=access]")).toBeNull();
     // A Workspace is named by its domain: one that isn't is refused, in place.
-    await addRule("workspace", "not a domain", "write");
+    await addRule("workspace", "not a domain");
     await until(async () => (await hint())?.includes("isn't a domain"), 5000, "a bad domain refused");
-    await addRule("workspace", "example.org", "write");
+    await addRule("workspace", "example.org");
     await page.locator(rule("workspace", "example.org")).waitFor();
-    await addRule("github_org", "acme", "read");
+    await addRule("github_org", "acme");
     await page.locator(rule("github_org", "acme")).waitFor();
 
-    // A Workspace account of example.org (its group): write, so a new document.
+    // A Workspace account of example.org (its group): signs in as a user and makes a new document.
     await signIn(AMY(id));
     await join(`amy${id}`);
     expect(await makes()).toMatch(new RegExp(`^/amy${id}/`));
@@ -188,49 +186,47 @@ journey("who may sign in, on a server of its own", () => {
     await page.focus(option("choose"));
     await page.keyboard.press("ArrowUp");
     await until(async () => (await page.isChecked(option("github"))) && (await markOf(page)) == "saved", 5000, "the rule saved");
-    // A member of acme: read, so no new document. GitHub is the one way in here (Google is off), so Erga names her
-    // account by her login, and she is on her documents at once: no username step.
+    // A member of acme: signs in as a user (can make documents). GitHub is the one way in here (Google is off), so Erga
+    // names her account by her login, and she is on her documents at once: no username step.
     await signIn(`provider=github&subject=${Date.now()}&handle=Dee-${id}&group=acme`);
     await until(() => path() == "/documents", 10_000, "dee's account made, with no username step");
     expect((await corner(page)).label).toBe(`You (dee-${id})`);
-    expect((await page.goto(`${root}/new`))?.status()).toBe(403);
-    expect(await page.textContent("main")).toContain("not make or edit documents");
+    expect(await makes()).toMatch(new RegExp(`^/dee-${id}/`));
     // Not a member: refused, with the same page.
     await signIn(`provider=github&subject=${Date.now() + 1}&handle=eve-${id}&group=other`);
     expect(await page.innerText("main")).toContain(`You signed in with GitHub as eve-${id}. Ask an admin of this Erga server to add you`);
     expect(await page.innerText("main")).not.toMatch(/acme|example\.org|organization|Workspace/);
   });
 
-  test("Anyone's menu lets a refused person in; a rule removed lets nobody in any more; Users lists only the accounts with a role of their own, each with its role and no Remove", async () => {
-    // Anyone: Can view documents shared with them, with its menu. Bob (a personal account) may come in now.
+  test("removing a rule refuses its members; Anyone can sign in switch lets a refused person in; Users lists only explicit accounts with no Remove", async () => {
     await page.goto(`${root}/admin/access?user=tester`);
-    // Amy and Dee came in through their groups: no row. Ann has the role an admin gave her.
+    // Amy and Dee came in through their groups: no row. Ann has the explicit role an admin gave her.
     expect(await page.$$eval("ol.users > li[data-login]", (ls) => ls.map((l) => (l as HTMLElement).dataset.login))).toEqual([
       `ann${id}`,
       "tester",
     ]);
-    const saved = page.waitForResponse((r) => r.url().includes("/api/tools/set_access"));
-    await page.selectOption("#anyone-access", "read");
-    await saved;
-    await until(
-      async () => (await markOf(page)) == "saved" && (await page.textContent("#public-hint")) == "",
-      5000,
-      "Anyone's level saved"
-    );
+    // Ann's row has her role, and no button: no admin removes a user who signed in.
+    expect(await page.inputValue(`ol.users > li[data-login="ann${id}"] select.role`)).toBe("user");
+    expect(await page.locator("ol.users > li[data-login] button").count()).toBe(0);
+    // Remove the Workspace rule while Anyone can sign in is off: Amy can no longer sign in.
     await page.evaluate(() => {
       window.confirm = () => true;
     });
-    // Ann's row has her role, and no button: no admin removes a user who signed in.
-    expect(await page.inputValue(`ol.users > li[data-login="ann${id}"] select.role`)).toBe("write");
-    expect(await page.locator("ol.users > li[data-login] button").count()).toBe(0);
-    // The Workspace rule removed: Amy keeps only Anyone's read.
     await page.click(`${rule("workspace", "example.org")} .remove-rule`);
     await page.locator(rule("workspace", "example.org")).waitFor({ state: "detached" });
+    await signIn(AMY(id));
+    expect(await page.innerText("main")).toContain("You need permission to join");
+    // Turn Anyone can sign in on: Bob (a personal account) and Amy can both sign in and make documents.
+    await page.goto(`${root}/admin/access?user=tester`);
+    const saved = page.waitForResponse((r) => r.url().includes("/api/tools/set_access"));
+    await page.click("#anyone-sign-in");
+    await saved;
+    await until(async () => (await page.isChecked("#anyone-sign-in")) && (await markOf(page)) == "saved", 5000, "Anyone can sign in saved");
     await signIn(BOB(id));
     await join(`bob${id}`);
+    expect(await makes()).toMatch(new RegExp(`^/bob${id}/`));
     await signIn(AMY(id));
     await until(() => path() == "/documents", 10_000, "Amy signs in");
-    expect(await makes()).toBe("403");
   });
 
   // (Cut list, brought back.) The values are the pretend GitHub's app (dev/vite-plugin.ts), which its live check accepts.

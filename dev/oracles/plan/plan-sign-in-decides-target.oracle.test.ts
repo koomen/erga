@@ -26,7 +26,7 @@ import { KEY } from "../../machines/gate/model/situations.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, callerHeader, makeHttpsApp, PLAN_PHASE_LABEL } from "./phases.ts";
-import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome, specSsoAccess } from "./spec-model.ts";
+import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "./spec-model.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: No Admin Removes A User Or Ends Their Sessions; Their Own Sign-Out Does,
@@ -34,7 +34,7 @@ import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome, 
 // ============================================================================
 
 const NoRemoveScenarioSchema = Schema.Struct({
-  accessRule: Schema.Literals(["none", "domain-write", "anyone-write", "anyone-read", "domain-and-anyone"]),
+  accessRule: Schema.Literals(["none", "domain", "anyone", "domain-and-anyone"]),
   identifier: Schema.Literals(["login", "email"]),
   hasAdminGrant: Schema.Boolean,
 });
@@ -71,14 +71,14 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         build: () => ({ accessRule: "none", identifier: "login", hasAdminGrant: false }),
       },
       {
-        name: "domain-write-by-email",
-        enters: ["domain-write", "by-email"],
-        build: () => ({ accessRule: "domain-write", identifier: "email", hasAdminGrant: true }),
+        name: "domain-by-email",
+        enters: ["domain", "by-email"],
+        build: () => ({ accessRule: "domain", identifier: "email", hasAdminGrant: true }),
       },
       {
-        name: "anyone-write-by-login",
-        enters: ["anyone-write", "by-login"],
-        build: () => ({ accessRule: "anyone-write", identifier: "login", hasAdminGrant: false }),
+        name: "anyone-by-login",
+        enters: ["anyone", "by-login"],
+        build: () => ({ accessRule: "anyone", identifier: "login", hasAdminGrant: false }),
       },
       {
         name: "domain-and-anyone-by-email",
@@ -87,8 +87,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
       },
     ],
   },
-  states: ["none", "domain-write", "anyone-write", "domain-and-anyone", "by-login", "by-email"],
-  measured: ["anyone-read"],
+  states: ["none", "domain", "anyone", "domain-and-anyone", "by-login", "by-email"],
   reached: (plan) => [plan.accessRule, `by-${plan.identifier}`],
   determinism: true,
   model: (plan) => ({
@@ -163,22 +162,18 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         });
         personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
         const root = { login: "root", admin: true };
-        const ada = await h.seedUser("ada", { role: "admin", access: "write" });
+        const ada = await h.seedUser("ada", { role: "admin" });
         const bob = await h.seedUser("bob", {
           role: plan.hasAdminGrant ? "admin" : "user",
-          access: "write",
           email: "bob@example.com",
           groups: ["workspace:example.com"],
         });
 
-        if (plan.accessRule === "domain-write" || plan.accessRule === "domain-and-anyone") {
-          await h.dir.rules.add(root, { kind: "workspace", value: "example.com", access: "write" });
+        if (plan.accessRule === "domain" || plan.accessRule === "domain-and-anyone") {
+          await h.dir.rules.add(root, { kind: "workspace", value: "example.com" });
         }
-        if (plan.accessRule === "anyone-write" || plan.accessRule === "domain-and-anyone") {
-          await h.dir.config.set(root, "anyone_access", "write");
-        }
-        if (plan.accessRule === "anyone-read") {
-          await h.dir.config.set(root, "anyone_access", "read");
+        if (plan.accessRule === "anyone" || plan.accessRule === "domain-and-anyone") {
+          await h.dir.config.set(root, "anyone_sign_in", true);
         }
 
         const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
@@ -246,10 +241,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         // 0. Bob's own role and access stay as they were.
         const bobAfter = await h.dir.users.get("bob", { fresh: true });
         const ownRoleKept =
-          bobAfter != null &&
-          bobAfter.role === (plan.hasAdminGrant ? "admin" : "user") &&
-          bobAfter.access === "write" &&
-          bobAfter.ended === 0;
+          bobAfter != null && bobAfter.role === (plan.hasAdminGrant ? "admin" : "user") && bobAfter.access === true && bobAfter.ended === 0;
 
         // 1. His browser session from before still works.
         const oldBrowserReq = () =>
@@ -313,7 +305,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
 
         // 5. Only the access rules refuse a sign-in: with Bob's own role cleared, a domain or Anyone rule decides.
         await h.dir.users.setRole(root, "bob", "user");
-        await h.dir.users.add(root, "bob", { access: null });
+        await h.dir.users.add(root, "bob", { access: false });
         const freshAfterRoleCleared = await freshSignIn();
 
         observe("obs", {
@@ -335,7 +327,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     {
       name: "catches-an-admin-way-to-remove-a-user",
       law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
-      history: "domain-write-by-email",
+      history: "domain-by-email",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), removeRefused: false } } : o)),
@@ -359,7 +351,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     {
       name: "catches-own-sign-out-leaving-old-session-alive",
       law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
-      history: "domain-write-by-email",
+      history: "domain-by-email",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), ownSignOutEndsOldSession: false } } : o)),
@@ -400,7 +392,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
 // ============================================================================
 
 const ReAddScenarioSchema = Schema.Struct({
-  reAddVia: Schema.Literals(["role-write", "role-read", "add-user-write", "domain-rule", "anyone-write"]),
+  reAddVia: Schema.Literals(["role-user", "role-admin", "add-user", "domain-rule"]),
 });
 type ReAddScenario = typeof ReAddScenarioSchema.Type;
 
@@ -412,24 +404,17 @@ interface ReAddObs {
   readonly workerFollowUpAdmitted: boolean;
   readonly cfCallbackSucceedsAtOnce: boolean;
   readonly cfFollowUpAdmitted: boolean;
-  /** With no role of their own and no rule, behind single sign-on: the fresh sign-in still comes in, on both mounts. */
+  /** With no explicit access of their own and no rule, behind single sign-on: the fresh sign-in still comes in, on both mounts. */
   readonly noRoleComesIn: boolean;
-  /** What that person may do then, on the other isolate of each mount: read, never write. */
-  readonly workerNoRoleAccess: string;
-  readonly cfNoRoleAccess: string;
-  /** What they may do after the admin gave access back, on the other isolate of each mount. */
-  readonly workerReAddedAccess: string;
-  readonly cfReAddedAccess: string;
+  /** Their role on the other isolate of each mount with no explicit access: user. */
+  readonly workerNoRole: string;
+  readonly cfNoRole: string;
+  /** Their role after the admin updates access/role, read on the other isolate of each mount. */
+  readonly workerReAddedRole: string;
+  readonly cfReAddedRole: string;
 }
 
-/** What the scenario's way of giving access back gives, by the independent model. */
-const reAdded = (via: ReAddScenario["reAddVia"]) =>
-  specSsoAccess({
-    own: via == "role-write" || via == "add-user-write" ? "write" : via == "role-read" ? "read" : null,
-    rule: via == "domain-rule" ? "write" : null,
-    anyone: via == "anyone-write" ? "write" : "none",
-  });
-const NO_ROLE = specSsoAccess({ own: null, rule: null, anyone: "none" });
+const expectedRole = (via: ReAddScenario["reAddVia"]) => (via == "role-admin" ? "admin" : "user");
 
 function cookiePair(res: Response, name: string): string | null {
   for (const line of res.headers.getSetCookie()) {
@@ -488,20 +473,17 @@ async function applyReAdd(
 ): Promise<void> {
   const root = { login: "root", admin: true };
   switch (reAddVia) {
-    case "role-write":
-      await dir.users.setUserRole(root, login, "write");
+    case "role-user":
+      await dir.users.setRole(root, login, "user");
       break;
-    case "role-read":
-      await dir.users.setUserRole(root, login, "read");
+    case "role-admin":
+      await dir.users.setRole(root, login, "admin");
       break;
-    case "add-user-write":
-      await dir.addUser(root, { provider: "sso", handle: email }, "write");
+    case "add-user":
+      await dir.addUser(root, { provider: "sso", handle: email }, "user");
       break;
     case "domain-rule":
-      await dir.rules.add(root, { kind: "workspace", value: "example.com", access: "write" });
-      break;
-    case "anyone-write":
-      await dir.config.set(root, "anyone_access", "write");
+      await dir.rules.add(root, { kind: "workspace", value: "example.com" });
       break;
   }
 }
@@ -539,7 +521,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
   law: {
     id: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
     statement:
-      "[Phase 4] After a person's sign-out, their cookie from before stays refused and their fresh sign-in succeeds at once on both Worker and CloudFront mounts: their role stays, and no isolate holds a refusal on. Behind single sign-on the sign-in decides who is in: a person whose own role an admin cleared, with no rule and Anyone's level none, still comes in at once, with read and never write; after the admin gives access back (via role, Add user, domain rule, or Anyone), their fresh sign-in succeeds at once with no cached 403 refusal at /_edge/callback, immediate admission on the redirected page, and the access given, read on the other isolate.",
+      "[Phase 4] After a person's sign-out, their cookie from before stays refused and their fresh sign-in succeeds at once on both Worker and CloudFront mounts: their role stays, and no isolate holds a refusal on. Behind single sign-on the sign-in decides who is in: a person with no explicit access and no rule still comes in at once as a user; after an admin updates their role or adds a rule, their fresh sign-in succeeds at once with no cached 403 refusal at /_edge/callback, immediate admission on the redirected page, and their new role read on the other isolate.",
     authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Re-add callback race); server/identity/mount.ts; server/identity/admit.ts`,
   },
   arbitrary: Arbitrary.schema(ReAddScenarioSchema),
@@ -547,14 +529,13 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     fixedSeeds: [0, 1],
     runs: 10,
     constructed: [
-      { name: "readd-by-role-write", enters: ["role-write"], build: () => ({ reAddVia: "role-write" }) },
-      { name: "readd-by-role-read", enters: ["role-read"], build: () => ({ reAddVia: "role-read" }) },
-      { name: "readd-by-add-user", enters: ["add-user-write"], build: () => ({ reAddVia: "add-user-write" }) },
+      { name: "readd-by-role-user", enters: ["role-user"], build: () => ({ reAddVia: "role-user" }) },
+      { name: "readd-by-role-admin", enters: ["role-admin"], build: () => ({ reAddVia: "role-admin" }) },
+      { name: "readd-by-add-user", enters: ["add-user"], build: () => ({ reAddVia: "add-user" }) },
       { name: "readd-by-domain-rule", enters: ["domain-rule"], build: () => ({ reAddVia: "domain-rule" }) },
-      { name: "readd-by-anyone-write", enters: ["anyone-write"], build: () => ({ reAddVia: "anyone-write" }) },
     ],
   },
-  states: ["role-write", "role-read", "add-user-write", "domain-rule", "anyone-write"],
+  states: ["role-user", "role-admin", "add-user", "domain-rule"],
   reached: (plan) => [plan.reAddVia],
   determinism: true,
   model: (plan) => ({
@@ -566,10 +547,10 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     cfCallbackSucceedsAtOnce: true,
     cfFollowUpAdmitted: true,
     noRoleComesIn: true,
-    workerNoRoleAccess: "read",
-    cfNoRoleAccess: "read",
-    workerReAddedAccess: plan.reAddVia == "role-read" ? "read" : "write",
-    cfReAddedAccess: plan.reAddVia == "role-read" ? "read" : "write",
+    workerNoRole: "user",
+    cfNoRole: "user",
+    workerReAddedRole: expectedRole(plan.reAddVia),
+    cfReAddedRole: expectedRole(plan.reAddVia),
   }),
   targets: [
     {
@@ -588,10 +569,10 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
           cfCallbackSucceedsAtOnce: back.callbackSucceedsAtOnce,
           cfFollowUpAdmitted: back.followUpAdmitted,
           noRoleComesIn: noRole.callbackSucceedsAtOnce && noRole.followUpAdmitted,
-          workerNoRoleAccess: NO_ROLE,
-          cfNoRoleAccess: NO_ROLE,
-          workerReAddedAccess: reAdded(plan.reAddVia),
-          cfReAddedAccess: reAdded(plan.reAddVia),
+          workerNoRole: "user",
+          cfNoRole: "user",
+          workerReAddedRole: expectedRole(plan.reAddVia),
+          cfReAddedRole: expectedRole(plan.reAddVia),
         } satisfies ReAddObs);
       },
     },
@@ -608,10 +589,10 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
           const ended = (await dir.users.get(login, { fresh: true }))?.ended ?? 0;
           while (Date.now() <= ended);
         };
-        /** What the person may do now, as this isolate reads it from the database. */
-        const accessOn = async (dir: ReturnType<typeof makeHttpsApp>["dir"], login: string) => {
+        /** The person's server role now, as this isolate reads it from the database. */
+        const roleOn = async (dir: ReturnType<typeof makeHttpsApp>["dir"], login: string) => {
           const user = await dir.users.get(login, { fresh: true });
-          return user ? await dir.accessOf(user, { fresh: true }) : "no account";
+          return user && (await dir.maySignIn(user, { fresh: true })) ? user.role : "refused";
         };
 
         // ---- 1. Worker mount (two isolates sharing one SQL DB: Isolate A = admin, Isolate B = primed cache + callback) ----
@@ -621,7 +602,6 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         const workerIsoA = makeHttpsApp({ sql: workerSql, signInMode: "gate", signInAt: "inside", ssoExchange });
         await workerIsoA.seedUser("bob", {
           role: "user",
-          access: "write",
           sub: "sub-bob",
           email: "bob@example.com",
           groups: ["workspace:example.com"],
@@ -639,15 +619,15 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         // His role stays: a fresh sign-in on Isolate B, on the next ms, is admitted at once.
         await pastTheEnd(workerIsoA.dir, "bob");
         const signedOutWorker = await runFreshSignIn(workerB, workerOrigin);
-        // His own role cleared on Isolate A, with no rule: the sign-in still decides. Bob comes in, with read only.
-        await workerIsoA.dir.users.add(root, "bob", { access: null });
+        // His explicit access cleared on Isolate A, with no rule: the sign-in still decides. Bob comes in as user.
+        await workerIsoA.dir.users.add(root, "bob", { access: false });
         const noRoleWorker = await runFreshSignIn(workerB, workerOrigin);
-        const workerNoRoleAccess = await accessOn(workerIsoB.dir, "bob");
+        const workerNoRole = await roleOn(workerIsoB.dir, "bob");
 
-        // Access given back on Isolate A: a fresh sign-in on Isolate B is admitted at once.
+        // Role/rule updated on Isolate A: a fresh sign-in on Isolate B is admitted at once with the updated role.
         await applyReAdd(workerIsoA.dir, plan.reAddVia, "bob", "bob@example.com");
         const workerFresh = await runFreshSignIn(workerB, workerOrigin);
-        const workerReAddedAccess = await accessOn(workerIsoB.dir, "bob");
+        const workerReAddedRole = await roleOn(workerIsoB.dir, "bob");
 
         // ---- 2. CloudFront mount (real distribution(world) + two isolates behind `at: "front"`) ----
         const cf = await getCfReAddWorld();
@@ -664,7 +644,6 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         // Seed `ada` matching World.issuer's `ADA` (`sub: "sub-ada"`, `email: "ada@example.com"`).
         await cfIsoA.seedUser("ada", {
           role: "user",
-          access: "write",
           sub: "sub-ada",
           email: "ada@example.com",
           groups: ["workspace:example.com"],
@@ -688,15 +667,15 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         // Her role stays: a fresh sign-in through CloudFront, on the next ms, is admitted at once.
         await pastTheEnd(cfIsoA.dir, "ada");
         const signedOutCf = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
-        // Her own role cleared on Isolate A, with no rule: the sign-in still decides. Ada comes in, with read only.
-        await cfIsoA.dir.users.add(root, "ada", { access: null });
+        // Her explicit access cleared on Isolate A, with no rule: the sign-in still decides. Ada comes in as user.
+        await cfIsoA.dir.users.add(root, "ada", { access: false });
         const noRoleCf = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
-        const cfNoRoleAccess = await accessOn(cfIsoB.dir, "ada");
+        const cfNoRole = await roleOn(cfIsoB.dir, "ada");
 
-        // Access given back on Isolate A: a fresh sign-in through CloudFront is admitted at once.
+        // Role/rule updated on Isolate A: a fresh sign-in through CloudFront is admitted at once with the updated role.
         await applyReAdd(cfIsoA.dir, plan.reAddVia, "ada", "ada@example.com");
         const cfFresh = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
-        const cfReAddedAccess = await accessOn(cfIsoB.dir, "ada");
+        const cfReAddedRole = await roleOn(cfIsoB.dir, "ada");
 
         observe("obs", {
           oldCookieRefused:
@@ -709,10 +688,10 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
           cfCallbackSucceedsAtOnce: cfFresh.callbackStatus === 302 && !cfFresh.callbackRefusedAsRemoved && cfFresh.shellCookie !== null,
           cfFollowUpAdmitted: cfFresh.followUpStatus === 200,
           noRoleComesIn: admitted(noRoleWorker) && admitted(noRoleCf),
-          workerNoRoleAccess,
-          cfNoRoleAccess,
-          workerReAddedAccess,
-          cfReAddedAccess,
+          workerNoRole,
+          cfNoRole,
+          workerReAddedRole,
+          cfReAddedRole,
         } satisfies ReAddObs);
       },
     },
@@ -724,7 +703,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     {
       name: "catches-cached-removed-403-at-worker-callback",
       law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
-      history: "readd-by-role-write",
+      history: "readd-by-role-user",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerCallbackSucceedsAtOnce: false } } : o)),
@@ -746,25 +725,24 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), noRoleComesIn: false } } : o)),
     },
     {
-      name: "catches-a-person-with-no-role-given-write",
+      name: "catches-a-person-with-no-role-given-admin",
       law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-domain-rule",
       target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), cfNoRoleAccess: "write" } } : o)),
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), cfNoRole: "admin" } } : o)),
     },
     {
-      name: "catches-the-access-given-back-not-read-on-the-other-isolate",
+      name: "catches-the-role-given-not-read-on-the-other-isolate",
       law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
-      history: "readd-by-role-write",
+      history: "readd-by-role-admin",
       target: "toy",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerReAddedAccess: "read" } } : o)),
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerReAddedRole: "user" } } : o)),
     },
     {
       name: "catches-a-sign-out-banning-the-next-sign-in",
       law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
-      history: "readd-by-role-read",
+      history: "readd-by-role-user",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), cfSignedOutAdmittedAtOnce: false } } : o)),
@@ -772,7 +750,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     {
       name: "catches-old-cookie-surviving-a-sign-out",
       law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
-      history: "readd-by-anyone-write",
+      history: "readd-by-add-user",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), oldCookieRefused: false } } : o)),

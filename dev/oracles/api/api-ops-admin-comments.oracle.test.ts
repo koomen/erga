@@ -40,9 +40,9 @@ function callerFor(s: ReturnType<typeof server>, login: string, admin: boolean, 
 
 const AdminCaseSchema = Schema.Struct({
   kind: Schema.Literals([
-    "reset_anyone_access_source_default",
+    "reset_anyone_sign_in_source_default",
     "reset_public_sharing_source_default",
-    "reset_anyone_turns_off_public_when_none",
+    "reset_anyone_sign_in_keeps_public_sharing",
     "reset_regular_setting_and_string_number",
     "settings_read_and_changes_limit_zero",
     "analytics_read_and_limit_zero",
@@ -55,12 +55,12 @@ type AdminCase = typeof AdminCaseSchema.Type;
 
 function modelAdmin(c: AdminCase) {
   switch (c.kind) {
-    case "reset_anyone_access_source_default":
-      return { key: "anyone_access", source: "default", value: "public" };
+    case "reset_anyone_sign_in_source_default":
+      return { key: "anyone_sign_in", source: "default", value: false };
     case "reset_public_sharing_source_default":
       return { key: "public_sharing", source: "default", value: true };
-    case "reset_anyone_turns_off_public_when_none":
-      return { source: "default", value: "none", publicSharing: false };
+    case "reset_anyone_sign_in_keeps_public_sharing":
+      return { source: "default", value: false, publicSharing: true };
     case "reset_regular_setting_and_string_number":
       return { parsedValue: 48, resetSource: "default", missingValueStatus: 400 };
     case "settings_read_and_changes_limit_zero":
@@ -68,9 +68,9 @@ function modelAdmin(c: AdminCase) {
     case "analytics_read_and_limit_zero":
       return { hasDays: true, monotonic: true, len0: 1, len1: 1 };
     case "set_user_lifecycle_and_validation":
-      return { badAction: 400, missingLogin: 400, roleChanged: "read", removeLogin: 400 };
+      return { badAction: 400, missingLogin: 400, roleChanged: "admin", removeLogin: 400 };
     case "set_access_lifecycle_and_validation":
-      return { badAction: 400, badPublic: 400, ruleAdded: true, ruleChanged: "write", ruleRemoved: true, publicOff: false };
+      return { badAction: 400, badPublic: 400, badAnyone: 400, ruleAdded: true, ruleRemoved: true, anyoneOn: true, publicOff: false };
     case "people_read_and_non_admin_403":
       return { hasAda: true, hasNote: true, nonAdminStatus: 403 };
   }
@@ -80,15 +80,15 @@ const realAdminTarget: OracleTarget<AdminCase> = {
   name: "real",
   kind: "real",
   async drive(c, observe) {
-    if (c.kind === "reset_anyone_turns_off_public_when_none") {
+    if (c.kind === "reset_anyone_sign_in_keeps_public_sharing") {
       const dir = new Directory(memory(), { admins: ["ada"] });
       await dir.users.signedIn("ada", "Ada", { create: true });
       const ada: Caller = { dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT };
-      await runOperation(op("set_setting"), { key: "anyone_access", value: "public" }, ada);
+      await runOperation(op("set_setting"), { key: "anyone_sign_in", value: true }, ada);
       await runOperation(op("set_setting"), { key: "public_sharing", value: true }, ada);
-      const out = (await runOperation(op("set_setting"), { key: "anyone_access", reset: true }, ada)) as {
+      const out = (await runOperation(op("set_setting"), { key: "anyone_sign_in", reset: true }, ada)) as {
         source: string;
-        value: string;
+        value: boolean;
       };
       observe("res", { source: out.source, value: out.value, publicSharing: await dir.sharing() });
       return;
@@ -97,17 +97,17 @@ const realAdminTarget: OracleTarget<AdminCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setUserRole({ login: "tester", admin: true }, "ada", "admin");
+      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
       const ada = callerFor(s, "ada", true);
       const bob = callerFor(s, "bob", false);
 
       switch (c.kind) {
-        case "reset_anyone_access_source_default": {
-          await runOperation(op("set_setting"), { key: "anyone_access", value: "read" }, ada);
-          const out = (await runOperation(op("set_setting"), { key: "anyone_access", reset: true }, ada)) as {
+        case "reset_anyone_sign_in_source_default": {
+          await runOperation(op("set_setting"), { key: "anyone_sign_in", value: true }, ada);
+          const out = (await runOperation(op("set_setting"), { key: "anyone_sign_in", reset: true }, ada)) as {
             key: string;
             source: string;
-            value: string;
+            value: boolean;
           };
           observe("res", { key: out.key, source: out.source, value: out.value });
           return;
@@ -171,8 +171,8 @@ const realAdminTarget: OracleTarget<AdminCase> = {
         }
         case "set_user_lifecycle_and_validation": {
           const bad = await safe(() => runOperation(op("set_user"), { action: "bogus", login: "bob" }, ada));
-          const miss = await safe(() => runOperation(op("set_user"), { action: "role", role: "read" }, ada));
-          const ch = (await runOperation(op("set_user"), { action: "role", login: "bob", role: "read" }, ada)) as { role: string };
+          const miss = await safe(() => runOperation(op("set_user"), { action: "role", role: "user" }, ada));
+          const ch = (await runOperation(op("set_user"), { action: "role", login: "bob", role: "admin" }, ada)) as { role: string };
           // Remove deletes a waiting invite only: no operation removes a user.
           const rm = await safe(() => runOperation(op("set_user"), { action: "remove", login: "bob" }, ada));
           observe("res", {
@@ -186,22 +186,20 @@ const realAdminTarget: OracleTarget<AdminCase> = {
         case "set_access_lifecycle_and_validation": {
           const bad = await safe(() => runOperation(op("set_access"), { action: "bogus" }, ada));
           const badPub = await safe(() => runOperation(op("set_access"), { action: "public", on: "yes" }, ada));
-          const added = (await runOperation(
-            op("set_access"),
-            { action: "add", kind: "github_org", value: "example-org", access: "read" },
-            ada
-          )) as { id: number };
-          const ch = (await runOperation(op("set_access"), { action: "change", id: added.id, access: "write" }, ada)) as {
-            rule: { access: string };
+          const badAny = await safe(() => runOperation(op("set_access"), { action: "anyone", on: "yes" }, ada));
+          const added = (await runOperation(op("set_access"), { action: "add", kind: "github_org", value: "example-org" }, ada)) as {
+            id: number;
           };
           const rm = await safe(() => runOperation(op("set_access"), { action: "remove", id: added.id }, ada));
+          const any = (await runOperation(op("set_access"), { action: "anyone", on: true }, ada)) as { anyoneSignIn: boolean };
           const pub = (await runOperation(op("set_access"), { action: "public", on: false }, ada)) as { publicSharing: boolean };
           observe("res", {
             badAction: bad.ok ? 200 : bad.status,
             badPublic: badPub.ok ? 200 : badPub.status,
+            badAnyone: badAny.ok ? 200 : badAny.status,
             ruleAdded: typeof added.id === "number",
-            ruleChanged: ch.rule.access,
             ruleRemoved: rm.ok,
+            anyoneOn: any.anyoneSignIn,
             publicOff: pub.publicSharing,
           });
           return;
@@ -229,7 +227,7 @@ defineOracle({
   law: {
     id: "ops-admin",
     statement:
-      "set_setting reset restores source:'default' (preserving anyone_access/public_sharing coupling) and coerces numeric strings; settings changelog and analytics pagination limit:0 is monotonic; set_user/set_access/people validate actions and enforce admin-only 403.",
+      "set_setting reset restores source:'default' (with anyone_sign_in independent of public_sharing) and coerces numeric strings; settings changelog and analytics pagination limit:0 is monotonic; set_user/set_access/people validate actions and enforce admin-only 403.",
     authority: "server/operations/admin.ts",
   },
   arbitrary: Arbitrary.schema(AdminCaseSchema),
@@ -238,9 +236,9 @@ defineOracle({
     runs: 22,
     constructed: (
       [
-        "reset_anyone_access_source_default",
+        "reset_anyone_sign_in_source_default",
         "reset_public_sharing_source_default",
-        "reset_anyone_turns_off_public_when_none",
+        "reset_anyone_sign_in_keeps_public_sharing",
         "reset_regular_setting_and_string_number",
         "settings_read_and_changes_limit_zero",
         "analytics_read_and_limit_zero",
@@ -251,9 +249,9 @@ defineOracle({
     ).map((kind) => ({ name: kind, enters: [kind], build: () => ({ kind }) })),
   },
   states: [
-    "reset_anyone_access_source_default",
+    "reset_anyone_sign_in_source_default",
     "reset_public_sharing_source_default",
-    "reset_anyone_turns_off_public_when_none",
+    "reset_anyone_sign_in_keeps_public_sharing",
     "reset_regular_setting_and_string_number",
     "settings_read_and_changes_limit_zero",
     "analytics_read_and_limit_zero",
@@ -269,8 +267,8 @@ defineOracle({
     {
       name: "catches-reset-source-set",
       law: "ops-admin",
-      history: "reset_anyone_access_source_default",
-      corrupt: (t) => t.map((o) => ({ ...o, value: { key: "anyone_access", source: "set", value: "public" } })),
+      history: "reset_anyone_sign_in_source_default",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { key: "anyone_sign_in", source: "set", value: false } })),
     },
   ],
   determinism: false,
@@ -349,7 +347,7 @@ const realCommentFeedbackTarget: OracleTarget<CommentFeedbackCase> = {
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
       await s.dir.users.signedIn("bob", "Bob", { create: true });
-      await s.dir.users.setUserRole({ login: "tester", admin: true }, "ada", "admin");
+      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
       const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "Notes", slug: "notes", created: 1000 })).doc;
       await s.platform.docs.create(doc, { "index.html": "<h1>Notes</h1>" }, "index.html", { expires: null });
       const platform = {
@@ -554,7 +552,7 @@ const realDeployPubTarget: OracleTarget<DeployPubCase> = {
     const s = server({ domains: ["site.example"] });
     try {
       await s.dir.users.signedIn("ada", "Ada", { create: true });
-      await s.dir.users.setUserRole({ login: "tester", admin: true }, "ada", "admin");
+      await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
       const shaOk = "1".repeat(40);
       const shaNone = "2".repeat(40);
       const shaRefused = "3".repeat(40);

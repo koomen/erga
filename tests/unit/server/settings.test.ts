@@ -4,7 +4,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { adminRoutes } from "../../../server/admin/index.ts";
 import { deploySection, OWN, PAGE_SETTINGS, settingsSection } from "../../../server/admin/settings.ts";
-import { SETTINGS, type ConfigEntry } from "../../../server/directory/index.ts";
+import { parseDefaults, SETTINGS, type ConfigEntry } from "../../../server/directory/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { respond } from "../../../server/http.ts";
 
@@ -88,4 +88,14 @@ test("each setting has one place: a page's list, or a control of its own; each p
   expect(signIn).not.toContain(`data-env="SESSION_SECRET"`);
   // The pages that are gone: their settings are on the page of what they govern.
   for (const gone of ["/admin/settings", "/admin/users"]) expect((await fetch(`http://localhost:${server.port}${gone}`)).status).toBe(404);
+});
+
+test("parseDefaults maps retired anyone_access to anyone_sign_in unless anyone_sign_in is given", () => {
+  expect(parseDefaults('{"anyone_access":"read"}')).toEqual({ anyone_sign_in: true });
+  expect(parseDefaults('{"anyone_access":"write"}')).toEqual({ anyone_sign_in: true });
+  expect(parseDefaults('{"anyone_access":"none"}')).toEqual({ anyone_sign_in: false });
+  expect(parseDefaults('{"anyone_access":"public"}')).toEqual({ anyone_sign_in: false });
+  expect(parseDefaults('{"anyone_access":"write","anyone_sign_in":false}')).toEqual({ anyone_sign_in: false });
+  expect(parseDefaults('{"anyone_access":"none","anyone_sign_in":true}')).toEqual({ anyone_sign_in: true });
+  expect(parseDefaults('{"anyone_access":"unknown","public_sharing":true}')).toEqual({ public_sharing: true });
 });

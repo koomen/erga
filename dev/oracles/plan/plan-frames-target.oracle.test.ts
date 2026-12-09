@@ -238,8 +238,8 @@ defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
       kind: "real",
       async drive(plan, observe) {
         const h = makeHttpsApp({ signInMode: "oauth" });
-        const ada = await h.seedUser("ada", { role: "admin", access: "write" });
-        await h.seedUser("bob", { role: "user", access: "write" });
+        const ada = await h.seedUser("ada", { role: "admin" });
+        await h.seedUser("bob", { role: "user" });
         await h.seedDoc("ada", "docpf001", "doc-a", { "style.css": `/* ${SECRET_FILE} */` });
         await h.seedDoc("bob", "docpf002", "doc-b", { "style.css": "/* other */" });
 
@@ -381,14 +381,14 @@ interface FilesAccessObs {
 
 function evalFilesAccessSpec(plan: FilesAccess): { bob: boolean; anon: boolean } {
   const users = new Map<string, SpecUserState>([
-    ["ada", { login: "ada", isAdmin: true, ownAccess: "write", groups: [] }],
-    ["bob", { login: "bob", isAdmin: false, ownAccess: plan.bobRoleCleared ? null : "write", groups: [] }],
+    ["ada", { login: "ada", isAdmin: true, ownAccess: true, groups: [] }],
+    ["bob", { login: "bob", isAdmin: false, ownAccess: !plan.bobRoleCleared, groups: [] }],
   ]);
   const shares = new Map<string, "viewer" | "commenter" | "editor">();
   if (plan.bobShared) shares.set("bob", "viewer");
   if (plan.docPublic && plan.publicSharingEnabled) shares.set("*", "viewer");
   const world: SpecAccessWorld = {
-    anyone: plan.publicSharingEnabled ? "public" : "none",
+    anyoneSignIn: false,
     publicSharing: plan.publicSharingEnabled,
     rules: [],
     users,
@@ -466,17 +466,16 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
       async drive(plan, observe) {
         const h = makeHttpsApp({ signInMode: "oauth" });
         const root = { login: "root", admin: true };
-        const ada = await h.seedUser("ada", { role: "admin", access: "write" });
-        const bob = await h.seedUser("bob", { role: "user", access: "write" });
+        const ada = await h.seedUser("ada", { role: "admin" });
+        const bob = await h.seedUser("bob", { role: "user" });
         await h.seedDoc("ada", "docfa001", "shared-doc");
 
         if (plan.publicSharingEnabled) {
-          await h.dir.config.set(root, "anyone_access", "public");
           await h.dir.config.set(root, "public_sharing", true);
         }
         if (plan.bobShared) await h.dir.share({ login: "ada", admin: true }, "docfa001", "bob", "viewer");
         if (plan.docPublic && plan.publicSharingEnabled) await h.dir.share({ login: "ada", admin: true }, "docfa001", "*", "viewer");
-        if (plan.bobRoleCleared) await h.dir.users.add(root, "bob", { access: null });
+        if (plan.bobRoleCleared) await h.dir.users.add(root, "bob", { access: false });
 
         const probe = async (who: { provider: string; sub: string; login: string } | null) => {
           const auth = who
@@ -591,7 +590,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, typeof SPEC_ZERO_FRAME_CREDS>({
               : { sso: { authorize: "https://idp.example.com/auth", client: "cid", scope: "openid email profile" } },
         });
         const h = makeHttpsApp({ signInMode: plan.signIn === "oauth-open" ? "oauth" : "gate" });
-        const ada = await h.seedUser("ada", { role: "admin", access: "write" });
+        const ada = await h.seedUser("ada", { role: "admin" });
         const docId = `doczc${String(plan.docSuffix).padStart(3, "0")}`;
         await h.seedDoc("ada", docId, `doc-${plan.docSuffix}`);
 

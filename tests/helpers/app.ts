@@ -122,7 +122,7 @@ export function server(o: ServerOptions = {}) {
     // GitHub's public users API, as the pretend GitHub answers it (tests/mocks/github-mock.ts): every login is an account.
     lookup: async (_provider, login) => ({ subject: String(mockGithubId(login)), handle: login }),
     changed: async (key) => {
-      if (key == "public_sharing" || key == "anyone_access") forgetDecisions();
+      if (key == "public_sharing" || key == "anyone_sign_in") forgetDecisions();
     },
     permissionsChanged: async (id, permissions) => {
       forgetDecisions(id);

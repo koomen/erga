@@ -28,9 +28,8 @@ export const google = (sub: string, email: string, verified = true): Vouched => 
   emails: [{ email, verified }],
 });
 
-/** A rule for one account, with write, made with it (as an admin's rule, or local development's, would be). */
-/** An account that may write: its own role. */
-const writes = (_login: string) => ({ role: "write" as const });
+/** An account with explicit user access. */
+const writes = (_login: string) => ({ role: "user" as const });
 
 test("a linked identity signs in to its account by its id, whatever its GitHub login is now", async () => {
   const dir = new Directory(memory(), { admins: ["koomen"] });
@@ -53,7 +52,7 @@ test("an account made with Google is never claimed by a GitHub login of the same
 test("an account with its role taken away signs in to nothing, until an admin adds it back", async () => {
   const dir = new Directory(memory(), { admins: ["koomen"] });
   await dir.identities.createAccount("dee", github(40, "dee"), writes("dee"));
-  await dir.users.add(ADMIN, "dee", { access: null });
+  await dir.users.add(ADMIN, "dee", { access: false });
   expect(await resolve(dir, github(40, "dee"), { join: true })).toEqual({ kind: "refused", login: "dee" });
   await dir.users.add(ADMIN, "dee");
   expect(await resolve(dir, github(40, "dee"), { join: false })).toEqual({ kind: "in", login: "dee" });
@@ -85,7 +84,7 @@ test("a username is valid for addresses, not reserved, and not a name in use any
   await dir.add({ id: "aaaaaaaa", owner: "hank", title: "Plan", created: 1, expires: null });
   expect(await ids.usernameProblem("hank")).toContain("taken");
   // Everybody may sign in here, so Ivy may get a share without an account of her own yet.
-  await dir.setAnyone({ login: "koomen", admin: true }, "read");
+  await dir.setAnyoneSignIn({ login: "koomen", admin: true }, true);
   await dir.share({ login: "hank" }, "aaaaaaaa", "ivy", "viewer");
   expect(await ids.usernameProblem("ivy")).toContain("taken");
 });
@@ -149,7 +148,7 @@ test("a Google account and a GitHub account with the same email are two accounts
 test("a person who waits as an email an account verified later waits no more once that account signs in", async () => {
   const dir = new Directory(memory(), { admins: ["koomen"], providers: ["google"] });
   await dir.identities.createAccount("erin", google("g-5", "erin@a.example"), writes("erin"));
-  const { person } = await dir.addUser(ADMIN, { provider: "google", handle: "erin@b.example" }, "read");
+  const { person } = await dir.addUser(ADMIN, { provider: "google", handle: "erin@b.example" }, "user");
   expect(person).toBeDefined();
   // Erin's Google account changes its email to the one the admin added, and signs in: her account, and no wait.
   expect(await resolve(dir, google("g-5", "erin@b.example"), { join: false })).toEqual({ kind: "in", login: "erin" });
@@ -236,7 +235,7 @@ test("a server that moves to single sign-on: each account keeps its person by th
   await writeKeeps(q, [{ login: "bo", email: "bo@example.com" }], 9);
   expect(await resolve(dir, sso("s-rob", "robert@example.com"), { join: false })).toEqual({ kind: "refused" });
   // An admin who adds that address as a person changes the account's role: no second account waits.
-  expect(await dir.addUser({ login: "koomen", admin: true }, { provider: "sso", handle: "bo@example.com" }, "read")).toMatchObject({
+  expect(await dir.addUser({ login: "koomen", admin: true }, { provider: "sso", handle: "bo@example.com" }, "user")).toMatchObject({
     user: { login: "bo" },
   });
   expect(await resolve(dir, sso("s-bo", "bo@example.com"), { join: false })).toEqual({ kind: "in", login: "bo", claimed: true });

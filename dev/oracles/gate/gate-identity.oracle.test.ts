@@ -43,7 +43,7 @@ const ModeAndUsernamesSchema = Schema.Struct({
   usernameRule: Schema.Literals(["github", "email", "choose"]),
   waysKind: Schema.Literals(["githubOnly", "googleOnly", "both", "ssoOnly", "mixedGoogleSso", "empty"]),
   rulesKind: Schema.Literals(["none", "oneWorkspace", "oneGithubOrg", "twoWorkspaces"]),
-  anyone: Schema.Literals(["none", "public", "read", "write"]),
+  anyoneSignIn: Schema.Boolean,
   verified: Schema.Boolean,
   inGroup: Schema.Boolean,
   domainMatch: Schema.Boolean,
@@ -87,7 +87,7 @@ defineOracle<
         usernameRule: "github",
         waysKind: "githubOnly",
         rulesKind: "none",
-        anyone: "write",
+        anyoneSignIn: true,
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -97,7 +97,7 @@ defineOracle<
         usernameRule: "github",
         waysKind: "ssoOnly",
         rulesKind: "none",
-        anyone: "none",
+        anyoneSignIn: false,
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -107,7 +107,7 @@ defineOracle<
         usernameRule: "email",
         waysKind: "ssoOnly",
         rulesKind: "none",
-        anyone: "write",
+        anyoneSignIn: true,
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -117,7 +117,7 @@ defineOracle<
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "oneWorkspace",
-        anyone: "public",
+        anyoneSignIn: false,
         verified: true,
         inGroup: true,
         domainMatch: true,
@@ -127,7 +127,7 @@ defineOracle<
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "oneWorkspace",
-        anyone: "none",
+        anyoneSignIn: false,
         verified: true,
         inGroup: true,
         domainMatch: false,
@@ -137,7 +137,7 @@ defineOracle<
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "oneWorkspace",
-        anyone: "none",
+        anyoneSignIn: false,
         verified: true,
         inGroup: false,
         domainMatch: true,
@@ -147,7 +147,7 @@ defineOracle<
         usernameRule: "email",
         waysKind: "mixedGoogleSso",
         rulesKind: "none",
-        anyone: "none",
+        anyoneSignIn: false,
         verified: true,
         inGroup: false,
         domainMatch: false,
@@ -157,7 +157,7 @@ defineOracle<
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "twoWorkspaces",
-        anyone: "write",
+        anyoneSignIn: true,
         verified: true,
         inGroup: true,
         domainMatch: true,
@@ -167,7 +167,7 @@ defineOracle<
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "oneGithubOrg",
-        anyone: "read",
+        anyoneSignIn: true,
         verified: false,
         inGroup: true,
         domainMatch: true,
@@ -177,7 +177,7 @@ defineOracle<
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "none",
-        anyone: "write",
+        anyoneSignIn: true,
         verified: false,
         inGroup: true,
         domainMatch: true,
@@ -331,7 +331,7 @@ defineOracle<
                     { kind: "workspace" as const, value: "example.org" },
                     { kind: "workspace" as const, value: "example.net" },
                   ];
-        const f = { ways, rules, anyone: plan.anyone };
+        const f = { ways, rules, anyoneSignIn: plan.anyoneSignIn };
         const reason = whyNot(plan.usernameRule, f);
         const eff = ruleNow(plan.usernameRule, f);
         const prov = ways[0] ?? "github";
@@ -358,7 +358,7 @@ defineOracle<
               ((plan.rulesKind !== "none" || reason.includes("no group rule")) &&
                 (plan.rulesKind !== "oneGithubOrg" || reason.includes("GitHub organization")) &&
                 (plan.rulesKind !== "twoWorkspaces" || reason.includes("2 group rules")) &&
-                ((plan.anyone !== "read" && plan.anyone !== "write") || reason.includes("Anyone can sign in")))));
+                (!plan.anyoneSignIn || reason.includes("Anyone can sign in")))));
         observe("usernames", {
           reasonNull: reason === null,
           reasonTextOk,
@@ -391,8 +391,7 @@ defineOracle<
       plan.usernameRule === "choose" ||
       (plan.usernameRule === "github" && plan.waysKind === "githubOnly") ||
       (plan.usernameRule === "email" &&
-        (plan.waysKind === "ssoOnly" ||
-          (plan.waysKind === "googleOnly" && plan.rulesKind === "oneWorkspace" && (plan.anyone === "none" || plan.anyone === "public"))));
+        (plan.waysKind === "ssoOnly" || (plan.waysKind === "googleOnly" && plan.rulesKind === "oneWorkspace" && !plan.anyoneSignIn)));
     let expectedAssigned: string | null = null;
     if (reasonNull && plan.usernameRule === "github") expectedAssigned = "ada-l";
     else if (reasonNull && plan.usernameRule === "email" && plan.verified) {

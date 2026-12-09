@@ -146,7 +146,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
           },
         });
         personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
-        const bob = await h.seedUser("bob", { role: plan.scope === "admin" ? "admin" : "user", access: "write" });
+        const bob = await h.seedUser("bob", { role: plan.scope === "admin" ? "admin" : "user" });
         await h.seedDoc("bob", "docgr001", "notes");
         const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
         const g1 = await h.grants.make(maker, "Laptop A", {
@@ -437,7 +437,7 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
           },
         });
         personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
-        const ada = await h.seedUser("ada", { role: "admin", access: "write" });
+        const ada = await h.seedUser("ada", { role: "admin" });
         const maker: Maker = { login: "ada", provider: ada.provider, subject: ada.sub };
         const grant = await h.grants.make(maker, plan.rawLabel, { scope: "documents" });
         let sockClosed = false;

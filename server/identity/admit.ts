@@ -152,7 +152,7 @@ async function person(platform: Platform, request: Request, who: Extract<Proven,
   const { login } = account;
   // Their first name, as the pages call them; locally, the name the tab gave, whole.
   const name = (ofDev(platform, who) ? who.name : who.name.trim().split(/\s+/)[0]) || login;
-  // Locally everyone may sign in, and gets a user's row the first time (last seen, the next). The read rule may say no.
+  // Locally everyone may sign in, and gets a user's row the first time (last seen, the next). The access rules may say no.
   const user = await platform.directory.users.signedIn(login, dev ? name : null, {
     create: dev,
     background: platform.edge?.background,

@@ -79,7 +79,6 @@ defineOracle<ViewPlan, ViewPlan, null>({
         const dir = new Directory(sql, {
           admins: ["ada"],
           defaults: {
-            anyone_access: "public",
             public_sharing: true,
             feedback: true,
             feedback_context: true,
@@ -451,7 +450,6 @@ const MakePlanSchema = Schema.Struct({
     "newDocCrossSiteConfirms",
     "newDocOnlyDoc403",
     "newDocUnknownTemplate404",
-    "newDocNoWrite403",
     "newDocSignedOutRedirects",
     "newDocFromUnauthorized404",
     "newDocFromAuthorizedAndTemplate",
@@ -476,7 +474,7 @@ defineOracle<MakePlan, MakePlan, null>({
   law: {
     id: "make-doc-safety",
     statement:
-      "makeDoc sets expiry strictly per uploaded/scratch/unedited/config rules, rolls back directory rows when docs.create fails, and caps retries; newDoc/scratchDoc enforce sign-in, onlyDoc, CSRF confirmation, mayWrite, template existence, and copy permissions.",
+      "makeDoc sets expiry strictly per uploaded/scratch/unedited/config rules, rolls back directory rows when docs.create fails, and caps retries; newDoc/scratchDoc enforce sign-in, onlyDoc, CSRF confirmation, template existence, and copy permissions.",
     authority: "server/documents/make.ts",
   },
   arbitrary: Arbitrary.schema(MakePlanSchema),
@@ -516,7 +514,6 @@ defineOracle<MakePlan, MakePlan, null>({
         scratch: false,
         deleteAfterHours: null,
       })),
-      con("new-doc-no-write-403", () => ({ scenario: "newDocNoWrite403", uploaded: false, scratch: false, deleteAfterHours: null })),
       con("new-doc-signed-out", () => ({ scenario: "newDocSignedOutRedirects", uploaded: false, scratch: false, deleteAfterHours: null })),
       con("new-doc-from-unauthorized", () => ({
         scenario: "newDocFromUnauthorized404",
@@ -622,15 +619,6 @@ defineOracle<MakePlan, MakePlan, null>({
             plat
           );
           out = { ok: r.status === 404, detail: `status=${r.status}` };
-        } else if (p.scenario === "newDocNoWrite403") {
-          await dir.users.setUserRole({ login: "ada", admin: true }, "bo", "read");
-          session = { login: "bo", name: "Bo" };
-          const r = await respond(
-            newDoc,
-            new Request("https://app.example.com/new", { headers: { "Sec-Fetch-Site": "same-origin" } }),
-            plat
-          );
-          out = { ok: r.status === 403, detail: `status=${r.status}` };
         } else if (p.scenario === "newDocSignedOutRedirects") {
           session = null;
           const r1 = await respond(newDoc, new Request("https://app.example.com/new?template=page"), plat);

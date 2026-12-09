@@ -2,12 +2,12 @@
 // behind the directory's `Sql`, so the tests run it on
 // bun:sqlite as D1 runs it on a deployed server.
 //
-// Each account has a row in users. An admin may give it a role of its own
-// (the Access page): "Admin", who may see and change the server's settings
-// and its users, and may write; "Can create, edit and comment" (write); or
-// "Can view documents" (read). An account with no role of its own came in
-// through a group rule or Anyone's level (server/directory/access.ts), which
-// decide its access: the Access page lists no such account. An admin changes
+// Each account has a row in users. On the server a person is either an admin
+// ("Admin", who may see and change the server's settings and users) or a user
+// ("User"). An account an admin added explicitly (or demoted from admin) has
+// its own access (users.access non-null) and appears on the Access page; one
+// that came in through a group rule, Anyone can sign in, or single sign-on has
+// no row there, and those rules decide whether it may sign in. An admin changes
 // a role and takes none away: the sign-in decides who comes in. A person an
 // admin added before their first sign-in waits in people.ts. The server always keeps an
 // admin: nobody may demote the last one. Every admin is a row: a new
@@ -27,7 +27,6 @@ import { changeLogEntry } from "../../shared/attribution.ts";
 import type { Sql, Statement } from "./model.ts";
 import { safeAvatar } from "../../shared/avatars.ts";
 
-export type ServerRole = "user" | "admin";
 export { ROLE_LABEL, USER_ROLES, type UserRole };
 /** A role as given, checked; a NotAllowed says what's wrong. */
 export function roleValue(raw: unknown): UserRole {
@@ -36,19 +35,19 @@ export function roleValue(raw: unknown): UserRole {
     .toLowerCase();
   if ((USER_ROLES as readonly string[]).includes(r)) return r as UserRole;
   throw new NotAllowed({
-    message: `A user's role is admin (${ROLE_LABEL.admin}), write (${ROLE_LABEL.write}) or read (${ROLE_LABEL.read}).`,
+    message: `A user's role is admin (${ROLE_LABEL.admin}) or user (${ROLE_LABEL.user}).`,
   });
 }
 
 export interface User {
-  /** Their GitHub login, lowercase. */
+  /** Their Erga username, lowercase. */
   login: string;
-  /** What to call them: their GitHub display name at their last sign-in (their login until then). */
+  /** What to call them: their display name at their last sign-in (their login until then). */
   name: string;
   /** Their role on the server (a bootstrap admin's is always "admin"). */
-  role: ServerRole;
-  /** Their own access besides admin (users.access): write, read, or null (the group rules and Anyone's level decide). */
-  access: "write" | "read" | null;
+  role: UserRole;
+  /** Whether an admin gave them explicit individual access (users.access non-null); false: group rules, open sign-in or SSO decide. */
+  access: boolean;
   /** The dev server's DEV_LOGIN (local development only): always an admin, and can't be demoted or removed here. */
   bootstrap: boolean;
   created: number;
@@ -104,7 +103,7 @@ const SEEN_EVERY_MS = 5 * 60_000;
 export interface UserRow {
   login: string;
   name: string;
-  role: ServerRole;
+  role: UserRole;
   access?: string | null;
   created: number;
   added_by: string | null;
@@ -118,8 +117,8 @@ export class Users {
   private readonly admins: Set<string>;
   private known = new Map<string, { user: User | null; at: number }>();
   /**
-   * Whether an account may sign in now: its role, the group rules or Anyone's level give it read or write
-   * (server/directory/access.ts, which the directory sets here). Everyone with a row, until it's set.
+   * Whether an account may sign in now: admin, explicit user access, a matching group rule, Anyone can sign in, or
+   * single sign-on (Directory.maySignIn sets this). Everyone with a row, until it's set.
    */
   gate: (user: User, opts?: { fresh?: boolean }) => Promise<boolean> = async () => true;
   /** Called after a user's access changed here: the directory forgets the access it remembered (for `login`, or all). */
@@ -158,9 +157,9 @@ export class Users {
   }
 
   /**
-   * Whether `login` may sign in: an account, and the access rules give it read or write (admins always).
-   * A negative verdict from cached state always re-reads live state so giving a person a role again takes effect at once
-   * on every isolate (never rejecting fresh sign-ins at /_edge/callback with a stale removed cache).
+   * Whether `login` may sign in: an account, and the access rules admit it (admins always).
+   * A negative verdict from cached state always re-reads live state so giving a person access again takes effect at once
+   * on every isolate (never rejecting fresh sign-ins at /_edge/callback with a stale cached refusal).
    */
   async allowed(login: string): Promise<boolean> {
     const user = await this.get(login);
@@ -303,7 +302,7 @@ export class Users {
     this.seenAt.set(login, now);
     if (this.seenAt.size > 10_000) this.seenAt.clear();
     await this.sql.batch([
-      // Local development, where everyone may sign in: a new row may write, as an admin's user would.
+      // Local development, where everyone may sign in: a new row gets explicit user access.
       [
         `INSERT INTO users (login, name, role, access, created, added_by, last_seen) VALUES (?1, COALESCE(?2, ?1), ?3, ?5, ?4, NULL, ?4)
        ON CONFLICT (login) DO UPDATE SET name = COALESCE(?2, name), last_seen = ?4`,
@@ -311,7 +310,7 @@ export class Users {
         given,
         this.isBootstrapAdmin(login) ? "admin" : "user",
         now,
-        opts.create ? "write" : null,
+        opts.create ? "user" : null,
       ],
     ]);
     if (opts.create && !user) this.accessChanged();
@@ -354,10 +353,10 @@ export class Users {
   }
 
   /**
-   * An account by its username, with a role (write unless given; or changes the role of one that's there). Admins only.
-   * A person who hasn't signed in yet is added by their provider account instead (Directory.addUser, people.ts).
+   * An account by its username, with explicit access unless `access: false` (or changes the role of one that's there).
+   * Admins only. A person who hasn't signed in yet is added by their provider account instead (Directory.addUser, people.ts).
    */
-  async add(by: Actor, login: string, opts: { role?: ServerRole; name?: string; access?: "write" | "read" | null } = {}): Promise<User> {
+  async add(by: Actor, login: string, opts: { role?: UserRole; name?: string; access?: boolean } = {}): Promise<User> {
     await this.mustAdmin(by);
     login = login.trim().toLowerCase();
     if (!LOGIN.test(login)) throw new NotAllowed({ message: `"${login}" isn't a GitHub login.` });
@@ -376,7 +375,7 @@ export class Users {
         at,
         by.login.toLowerCase(),
         by.via ?? null,
-        opts.access === undefined ? "write" : opts.access,
+        opts.access === false ? null : "user",
       ],
       this.logged(by, at, had && had.created != 0 ? { login, event: "role", role } : { login, event: "added", role }),
     ]);
@@ -387,10 +386,11 @@ export class Users {
   }
 
   /**
-   * A user's one role: admin; or a user who may write, or read. Admins only; the server keeps an admin, and a
-   * bootstrap admin stays one.
+   * Changes a user's server role: admin or user. Admins only; the server keeps an admin, and a bootstrap admin stays
+   * one. Demoting an admin to user (or explicitly giving someone the user role) gives them explicit user access so they
+   * stay allowed and listed on the Access page.
    */
-  async setUserRole(by: Actor, login: string, role: UserRole): Promise<User> {
+  async setRole(by: Actor, login: string, role: UserRole): Promise<User> {
     await this.mustAdmin(by);
     login = login.toLowerCase();
     const user = await this.get(login, { fresh: true });
@@ -399,30 +399,11 @@ export class Users {
     if (role != "admin" && user.bootstrap)
       throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay one.` });
     if (role != "admin" && user.role == "admin") await this.mustKeepAnAdmin(by, login);
-    const access = role == "admin" ? user.access : role;
+    const access = role == "admin" ? (user.access ? "user" : null) : "user";
     await this.sql.batch([
       // A bootstrap admin with no row yet gets it, as signing in would.
       ["INSERT INTO users (login, name, role, created) VALUES (?1, ?1, 'user', ?2) ON CONFLICT (login) DO NOTHING", login, Date.now()],
-      ["UPDATE users SET role = ?2, access = ?3 WHERE login = ?1", login, role == "admin" ? "admin" : "user", access],
-      this.logged(by, Date.now(), { login, event: "role", role }),
-    ]);
-    this.known.delete(login);
-    this.accessChanged();
-    await this.pagesChanged([`user:${login}`]);
-    return (await this.get(login))!;
-  }
-
-  /** Makes someone who may sign in an admin, or not. Admins only. */
-  async setRole(by: Actor, login: string, role: ServerRole): Promise<User> {
-    await this.mustAdmin(by);
-    login = login.toLowerCase();
-    if (role != "admin" && this.isBootstrapAdmin(login))
-      throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay one.` });
-    const user = await this.get(login);
-    if (!user) throw new NotFound({ message: `${login} isn't a user: add them first.` });
-    if (role != "admin" && user.role == "admin") await this.mustKeepAnAdmin(by, login);
-    await this.sql.batch([
-      ["UPDATE users SET role = ?2 WHERE login = ?1", login, role],
+      ["UPDATE users SET role = ?2, access = ?3 WHERE login = ?1", login, role, access],
       this.logged(by, Date.now(), { login, event: "role", role }),
     ]);
     this.known.delete(login);
@@ -461,7 +442,7 @@ export class Users {
       login: r.login,
       name: r.name,
       role,
-      access: r.access == "write" || r.access == "read" ? r.access : null,
+      access: r.access != null,
       bootstrap,
       created: Number(r.created),
       addedBy: r.added_by,
@@ -478,7 +459,7 @@ export class Users {
       login,
       name: login,
       role: "admin",
-      access: null,
+      access: false,
       bootstrap: true,
       created: 0,
       addedBy: null,

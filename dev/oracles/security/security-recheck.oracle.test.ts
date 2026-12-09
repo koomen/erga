@@ -103,10 +103,10 @@ async function serverOn(front: Front) {
   const sql = memory();
   const directory = new Directory(sql, {
     admins: ["root"],
-    defaults: { anyone_access: "none" },
+    defaults: { anyone_sign_in: false },
     frontSession: frontSessionHours(SSO[front]) != null,
   });
-  await directory.users.add(root, "bob", { role: "user", access: "write" });
+  await directory.users.add(root, "bob", { role: "user" });
   const p = front == "oauth" ? "github" : "sso";
   await directory.identities.link("bob", {
     provider: p,

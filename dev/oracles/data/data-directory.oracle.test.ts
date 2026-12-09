@@ -1,28 +1,19 @@
 // Dual-target Erga Oracles for System 7 (Storage & Data): SQLite directory & access rules.
 import { Arbitrary, Schema } from "effect";
-import {
-  accessValue,
-  anyoneAccess,
-  anyoneValue,
-  groupOf,
-  higher,
-  ruleKey,
-  ruleValue,
-  sharingOn,
-} from "../../../server/directory/access.ts";
+import { groupOf, ruleKey, ruleValue } from "../../../server/directory/access.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Directory, roleMay } from "../../../server/directory/directory.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
   makeToyDir,
-  toyAccessOf,
   toyDirAdd,
   toyDirLocate,
   toyDirRemove,
   toyDirRename,
   toyDirRole,
   toyDirShare,
+  toyMaySignIn,
   toySetRule,
   toySharing,
 } from "./toy.ts";
@@ -55,14 +46,13 @@ const DirOpSchema = Schema.Union([
     owner: Schema.Literals(["alice", "bob"]),
     seg: Schema.Literals([...SLUGS, "alpha-2", "doc00002"]),
   }),
-  Schema.Struct({ t: Schema.Literal("setAnyone"), level: Schema.Literals(["none", "public", "read", "write"]) }),
+  Schema.Struct({ t: Schema.Literal("setAnyoneSignIn"), on: Schema.Boolean }),
   Schema.Struct({ t: Schema.Literal("setPublicSharing"), on: Schema.Boolean }),
   Schema.Struct({
     t: Schema.Literal("rule"),
-    op: Schema.Literals(["add", "change", "remove"]),
+    op: Schema.Literals(["add", "remove"]),
     kind: Schema.Literals(["workspace", "github_org"]),
     value: Schema.Literals(["example.com", "acme"]),
-    access: Schema.Literals(["read", "write"]),
   }),
   Schema.Struct({
     t: Schema.Literal("share"),
@@ -84,16 +74,16 @@ const DirHistorySchema = Schema.Struct({
 });
 type DirHistory = typeof DirHistorySchema.Type;
 
-function normalizeRuleVal(kind: "workspace" | "github_org", val: "example.com" | "acme"): string {
+function normalizeRuleVal(kind: "workspace" | "github_org", _val: "example.com" | "acme"): string {
   return kind === "workspace" ? "example.com" : "acme";
 }
 
 function modelDirectory(plan: DirHistory): { steps: unknown[] } {
   const d = makeToyDir();
-  d.users.set("admin", { admin: true, access: "write", groups: [] });
-  d.users.set("alice", { admin: false, access: "write", groups: [] });
-  d.users.set("bob", { admin: false, access: "read", groups: [] });
-  d.users.set("carol", { admin: false, access: null, groups: ["workspace:example.com", "github_org:acme"] });
+  d.users.set("admin", { admin: true, access: true, groups: [] });
+  d.users.set("alice", { admin: false, access: true, groups: [] });
+  d.users.set("bob", { admin: false, access: true, groups: [] });
+  d.users.set("carol", { admin: false, access: false, groups: ["workspace:example.com", "github_org:acme"] });
 
   const steps: unknown[] = [];
   for (const op of plan.ops) {
@@ -109,34 +99,23 @@ function modelDirectory(plan: DirHistory): { steps: unknown[] } {
       steps.push({ present: d.docs.has(op.id) });
     } else if (op.t === "locate") {
       steps.push({ found: toyDirLocate(d, op.owner, op.seg) });
-    } else if (op.t === "setAnyone") {
-      d.anyone = op.level;
-      if (op.level === "none") d.publicSharing = false;
-      steps.push({ anyone: d.anyone, sharing: toySharing(d) });
+    } else if (op.t === "setAnyoneSignIn") {
+      d.anyoneSignIn = op.on;
+      steps.push({ anyoneSignIn: d.anyoneSignIn, sharing: toySharing(d), carolMay: toyMaySignIn(d, "carol") });
     } else if (op.t === "setPublicSharing") {
-      if (op.on && d.anyone === "none") steps.push({ ok: false, sharing: toySharing(d) });
-      else {
-        d.publicSharing = op.on;
-        steps.push({ ok: true, sharing: toySharing(d) });
-      }
+      d.publicSharing = op.on;
+      steps.push({ ok: true, sharing: toySharing(d) });
     } else if (op.t === "rule") {
       const val = normalizeRuleVal(op.kind, op.value);
       const key = `${op.kind}:${val}`;
       if (op.op === "add") {
-        toySetRule(d, op.kind, val, op.access);
-        steps.push({ ok: true, carolAccess: toyAccessOf(d, "carol") });
-      } else if (op.op === "change") {
-        if (!d.rules.has(key)) steps.push({ ok: false, carolAccess: toyAccessOf(d, "carol") });
-        else {
-          toySetRule(d, op.kind, val, op.access);
-          steps.push({ ok: true, carolAccess: toyAccessOf(d, "carol") });
-        }
+        toySetRule(d, op.kind, val, true);
+        steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
+      } else if (!d.rules.has(key)) {
+        steps.push({ ok: false, carolMay: toyMaySignIn(d, "carol") });
       } else {
-        if (!d.rules.has(key)) steps.push({ ok: false, carolAccess: toyAccessOf(d, "carol") });
-        else {
-          toySetRule(d, op.kind, val, null);
-          steps.push({ ok: true, carolAccess: toyAccessOf(d, "carol") });
-        }
+        toySetRule(d, op.kind, val, false);
+        steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
       }
     } else if (op.t === "share") {
       const ok = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role);
@@ -145,7 +124,7 @@ function modelDirectory(plan: DirHistory): { steps: unknown[] } {
       const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
       steps.push({
         role: toyDirRole(d, who, op.id),
-        carolAccess: toyAccessOf(d, "carol"),
+        carolMay: toyMaySignIn(d, "carol"),
       });
     }
   }
@@ -155,10 +134,10 @@ function modelDirectory(plan: DirHistory): { steps: unknown[] } {
 function dirReaches(plan: DirHistory): Set<string> {
   const r = new Set<string>();
   const d = makeToyDir();
-  d.users.set("admin", { admin: true, access: "write", groups: [] });
-  d.users.set("alice", { admin: false, access: "write", groups: [] });
-  d.users.set("bob", { admin: false, access: "read", groups: [] });
-  d.users.set("carol", { admin: false, access: null, groups: ["workspace:example.com", "github_org:acme"] });
+  d.users.set("admin", { admin: true, access: true, groups: [] });
+  d.users.set("alice", { admin: false, access: true, groups: [] });
+  d.users.set("bob", { admin: false, access: true, groups: [] });
+  d.users.set("carol", { admin: false, access: false, groups: ["workspace:example.com", "github_org:acme"] });
 
   for (const op of plan.ops) {
     if (op.t === "add") {
@@ -173,28 +152,26 @@ function dirReaches(plan: DirHistory): Set<string> {
     } else if (op.t === "locate") {
       const found = toyDirLocate(d, op.owner, op.seg);
       if (found?.via === "history") r.add("slug-history-redirect");
-    } else if (op.t === "setAnyone") {
-      const wasSharing = toySharing(d);
-      d.anyone = op.level;
-      if (op.level === "none") d.publicSharing = false;
-      if (wasSharing && !toySharing(d)) r.add("public-link-gated");
+    } else if (op.t === "setAnyoneSignIn") {
+      d.anyoneSignIn = op.on;
     } else if (op.t === "setPublicSharing") {
-      if (!(op.on && d.anyone === "none")) d.publicSharing = op.on;
+      const wasSharing = toySharing(d);
+      d.publicSharing = op.on;
+      if (wasSharing && !toySharing(d)) r.add("public-link-gated");
     } else if (op.t === "rule") {
       const val = normalizeRuleVal(op.kind, op.value);
       const key = `${op.kind}:${val}`;
-      const before = toyAccessOf(d, "carol");
-      if (op.op === "add") toySetRule(d, op.kind, val, op.access);
-      else if (op.op === "change" && d.rules.has(key)) toySetRule(d, op.kind, val, op.access);
-      else if (op.op === "remove" && d.rules.has(key)) toySetRule(d, op.kind, val, null);
-      if (before === "none" && toyAccessOf(d, "carol") === "write") r.add("group-rule-escalation");
+      const before = toyMaySignIn(d, "carol");
+      if (op.op === "add") toySetRule(d, op.kind, val, true);
+      else if (op.op === "remove" && d.rules.has(key)) toySetRule(d, op.kind, val, false);
+      if (!before && toyMaySignIn(d, "carol")) r.add("group-rule-admission");
       if (op.op === "remove") r.add("rule-crud-validation");
     } else if (op.t === "share") {
       toyDirShare(d, { login: op.caller }, op.id, op.target, op.role);
     } else if (op.t === "check") {
       const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
       const role = toyDirRole(d, who, op.id);
-      if (op.who === "bob" && role === "viewer" && d.perms.get(op.id)?.get("bob") === "owner") r.add("write-cap-downgrade");
+      if (op.who === "bob" && role === "owner" && d.perms.get(op.id)?.get("bob") === "owner") r.add("user-keeps-doc-role");
       if (op.who && op.onlyDoc && op.onlyDoc !== op.id && role === null && d.docs.has(op.id)) r.add("only-doc-isolated");
     }
   }
@@ -207,7 +184,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
   law: {
     id: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
     statement:
-      "Directory slug allocation/history, sharing permissions, AccessRules group evaluation, Anyone/public-sharing gating, write-access downgrading, and onlyDoc isolation match the persistence specification.",
+      "Directory slug allocation/history, sharing permissions, AccessRules group admission, independent open sign-in and public-sharing gating, uncapped user document roles, and onlyDoc isolation match the persistence specification.",
     authority: "server/directory/access.ts & server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(DirHistorySchema),
@@ -235,8 +212,8 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         }),
       },
       {
-        name: "public-sharing-group-rules-and-downgrade",
-        enters: ["public-link-gated", "group-rule-escalation", "write-cap-downgrade", "only-doc-isolated", "rule-crud-validation"],
+        name: "public-sharing-group-rules-and-uncapped-roles",
+        enters: ["public-link-gated", "group-rule-admission", "user-keeps-doc-role", "only-doc-isolated", "rule-crud-validation"],
         build: () => ({
           ops: [
             { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
@@ -244,18 +221,15 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             { t: "check", who: "bob", onlyDoc: null, id: "doc00002" },
             { t: "check", who: "alice", onlyDoc: "doc00002", id: "doc00001" },
             { t: "setPublicSharing", on: true },
-            { t: "setAnyone", level: "public" },
-            { t: "setPublicSharing", on: true },
             { t: "share", caller: "alice", id: "doc00001", target: "*", role: "viewer" },
             { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
-            { t: "setAnyone", level: "none" },
+            { t: "setPublicSharing", on: false },
             { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
-            { t: "rule", op: "add", kind: "workspace", value: "example.com", access: "write" },
+            { t: "rule", op: "add", kind: "workspace", value: "example.com" },
             { t: "share", caller: "alice", id: "doc00001", target: "carol", role: "editor" },
             { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
-            { t: "rule", op: "change", kind: "workspace", value: "example.com", access: "read" },
-            { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
-            { t: "rule", op: "remove", kind: "workspace", value: "example.com", access: "read" },
+            { t: "setAnyoneSignIn", on: true },
+            { t: "rule", op: "remove", kind: "workspace", value: "example.com" },
           ],
         }),
       },
@@ -266,8 +240,8 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "slug-history-redirect",
     "reserved-rejected",
     "public-link-gated",
-    "group-rule-escalation",
-    "write-cap-downgrade",
+    "group-rule-admission",
+    "user-keeps-doc-role",
     "only-doc-isolated",
     "rule-crud-validation",
   ],
@@ -281,8 +255,8 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         const sql = memory();
         const dir = new Directory(sql, { admins: ["admin"] });
         const admin = { login: "admin", admin: true };
-        await dir.users.add(admin, "alice", { role: "user", access: "write" });
-        await dir.users.add(admin, "bob", { role: "user", access: "read" });
+        await dir.users.add(admin, "alice", { role: "user", access: true });
+        await dir.users.add(admin, "bob", { role: "user", access: true });
         await dir.identities.createAccount("carol", {
           provider: "google",
           subject: "sub-carol",
@@ -315,16 +289,13 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           } else if (op.t === "locate") {
             const found = await dir.locate(op.owner, op.seg);
             observe(`step:${i}`, { found: found ? { id: found.doc.id, via: found.via } : null });
-          } else if (op.t === "setAnyone") {
-            const level = await dir.setAnyone(admin, op.level);
-            observe(`step:${i}`, { anyone: level, sharing: await dir.sharing() });
+          } else if (op.t === "setAnyoneSignIn") {
+            const on = await dir.setAnyoneSignIn(admin, op.on);
+            const carol = (await dir.users.get("carol"))!;
+            observe(`step:${i}`, { anyoneSignIn: on, sharing: await dir.sharing(), carolMay: await dir.maySignIn(carol) });
           } else if (op.t === "setPublicSharing") {
-            try {
-              await dir.setPublicSharing(admin, op.on);
-              observe(`step:${i}`, { ok: true, sharing: await dir.sharing() });
-            } catch {
-              observe(`step:${i}`, { ok: false, sharing: await dir.sharing() });
-            }
+            await dir.setPublicSharing(admin, op.on);
+            observe(`step:${i}`, { ok: true, sharing: await dir.sharing() });
           } else if (op.t === "rule") {
             const val = normalizeRuleVal(op.kind, op.value);
             const carol = (await dir.users.get("carol"))!;
@@ -332,35 +303,26 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
               const added = await dir.rules.add(admin, {
                 kind: op.kind,
                 value: op.kind === "workspace" ? `@${val.toUpperCase()}` : val,
-                access: op.access,
               });
-              if (!added || added.kind !== op.kind || added.value !== val || added.access !== op.access) {
+              if (!added || added.kind !== op.kind || added.value !== val) {
                 throw new Error("rules.add returned wrong rule");
               }
-              observe(`step:${i}`, { ok: true, carolAccess: await dir.accessOf(carol) });
+              observe(`step:${i}`, { ok: true, carolMay: await dir.maySignIn(carol) });
             } else {
               const list = await dir.rules.list(admin);
               const hit = list.find((r) => r.kind === op.kind && r.value === val);
               if (!hit) {
-                // Verify invalid id throws NotAllowed with explicit message (not TypeError)
                 let msg = "";
                 try {
-                  if (op.op === "change") await dir.rules.change(admin, 99999, op.access);
-                  else await dir.rules.remove(admin, 99999);
+                  await dir.rules.remove(admin, 99999);
                 } catch (e) {
                   msg = e instanceof Error ? e.message : String(e);
                 }
                 if (!msg.includes("There's no rule")) throw new Error(`expected NotAllowed for missing rule, got: ${msg}`);
-                observe(`step:${i}`, { ok: false, carolAccess: await dir.accessOf(carol) });
-              } else if (op.op === "change") {
-                const updated = await dir.rules.change(admin, hit.id, op.access);
-                if (!updated || updated.id !== hit.id || updated.access !== op.access) {
-                  throw new Error("rules.change returned wrong rule");
-                }
-                observe(`step:${i}`, { ok: true, carolAccess: await dir.accessOf(carol) });
+                observe(`step:${i}`, { ok: false, carolMay: await dir.maySignIn(carol) });
               } else {
                 await dir.rules.remove(admin, hit.id);
-                observe(`step:${i}`, { ok: true, carolAccess: await dir.accessOf(carol) });
+                observe(`step:${i}`, { ok: true, carolMay: await dir.maySignIn(carol) });
               }
             }
           } else if (op.t === "share") {
@@ -376,30 +338,13 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
             const role = doc ? await dir.access(who, doc) : null;
             const carol = (await dir.users.get("carol"))!;
-            observe(`step:${i}`, { role, carolAccess: await dir.accessOf(carol) });
+            observe(`step:${i}`, { role, carolMay: await dir.maySignIn(carol) });
           }
         }
 
-        // Exercise pure access.ts validation helpers + suggestions so every boundary rule is verified.
-        if (higher("read", "write") !== "write" || higher("write", "read") !== "write" || higher("none", "none") !== "none") {
-          throw new Error("higher() violated total order");
-        }
-        if (
-          anyoneAccess("none") !== "none" ||
-          anyoneAccess("public") !== "none" ||
-          anyoneAccess("read") !== "read" ||
-          anyoneAccess("write") !== "write"
-        ) {
-          throw new Error("anyoneAccess() violated mapping");
-        }
-        if (sharingOn("none", true) || !sharingOn("public", true) || sharingOn("public", false)) {
-          throw new Error("sharingOn() violated gate");
-        }
+        // Exercise pure access.ts validation helpers + suggestions + SSO guard so every boundary rule is verified.
         if (ruleKey("workspace", "example.com") !== "rule:workspace:example.com") {
           throw new Error("ruleKey() mismatch");
-        }
-        if (anyoneValue(" PUBLIC ") !== "public" || accessValue(" WRITE ") !== "write") {
-          throw new Error("value parsers failed");
         }
         if (ruleValue("workspace", " @Example.COM ") !== "example.com" || ruleValue("github_org", " Acme ") !== "acme") {
           throw new Error("ruleValue normalization failed");
@@ -413,15 +358,13 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           }
           if (!msg.includes(match)) throw new Error(`expected error matching ${JSON.stringify(match)}, got ${JSON.stringify(msg)}`);
         };
-        assertThrows(() => anyoneValue("bogus"), "Anyone's level");
-        assertThrows(() => accessValue("none"), "group's access");
         assertThrows(() => ruleValue("workspace", ""), "Google Workspace organization's domain");
         assertThrows(() => ruleValue("github_org", ""), "GitHub organization's login");
         assertThrows(() => ruleValue("workspace", "notadomain"), "isn't a domain");
         assertThrows(() => ruleValue("github_org", "-bad"), "isn't a GitHub");
         let badKindMsg = "";
         try {
-          await dir.rules.add(admin, { kind: "bad", value: "example.com", access: "read" });
+          await dir.rules.add(admin, { kind: "bad", value: "example.com" });
         } catch (e) {
           badKindMsg = e instanceof Error ? e.message : String(e);
         }
@@ -431,8 +374,18 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           throw new Error("suggestions() mismatch");
         }
 
-        // Verify rule ordering, non-matching isolation, upsert changelog, and cache hit on a fresh isolated SQLite
+        // Verify rule ordering, non-matching isolation, idempotent add, cache hit, SSO guard, and Directory helpers
         if (plan.ops.length >= 14) {
+          const ssoDir = new Directory(memory(), { admins: ["admin"], providers: ["sso"] });
+          if (!(await ssoDir.anyoneSignIn())) throw new Error("SSO anyoneSignIn must be true");
+          let ssoRefused = "";
+          try {
+            await ssoDir.setAnyoneSignIn(admin, false);
+          } catch (e) {
+            ssoRefused = e instanceof Error ? e.message : String(e);
+          }
+          if (!ssoRefused.includes("single sign-on")) throw new Error(`expected SSO refusal, got: ${ssoRefused}`);
+
           const isoSql = memory();
           let selectRulesCount = 0;
           const trackedSql = {
@@ -443,36 +396,49 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             },
           };
           const isoDir = new Directory(trackedSql, { admins: ["admin"] });
-          const r1 = await isoDir.rules.add(admin, { kind: "github_org", value: "zeta", access: "write" });
-          const r2 = await isoDir.rules.add(admin, { kind: "github_org", value: "acme", access: "read" });
-          const r3 = await isoDir.rules.add(admin, { kind: "workspace", value: "z.com", access: "write" });
-          const r4 = await isoDir.rules.add(admin, { kind: "workspace", value: "a.com", access: "read" });
-          const r5 = await isoDir.rules.add(admin, { kind: "workspace", value: "m.com", access: "read" });
-          if (r5.value !== "m.com") throw new Error("rules.add returned wrong rule among same-kind siblings");
+          const r1 = await isoDir.rules.add(admin, { kind: "github_org", value: "zeta" });
+          const r2 = await isoDir.rules.add(admin, { kind: "github_org", value: "acme" });
+          const r3 = await isoDir.rules.add(admin, { kind: "workspace", value: "z.com" });
+          const r4 = await isoDir.rules.add(admin, { kind: "workspace", value: "a.com" });
+          const r5 = await isoDir.rules.add(admin, { kind: "workspace", value: "m.com" });
+          if (r5.value !== "m.com" || r1.value !== "zeta" || r3.value !== "z.com" || r4.value !== "a.com") {
+            throw new Error("rules.add returned wrong rule among same-kind siblings");
+          }
           const sorted = (await isoDir.rules.list(admin)).map((r) => `${r.kind}:${r.value}`);
           if (sorted.join(",") !== "workspace:a.com,workspace:m.com,workspace:z.com,github_org:acme,github_org:zeta") {
             throw new Error(`rules sort order wrong: ${sorted.join(",")}`);
           }
-          // Non-matching facts must stay "none" even when write rules exist
-          if ((await isoDir.rules.accessFor({ groups: ["workspace:other.com"] })) !== "none") {
+          // Non-matching facts must stay false
+          if (await isoDir.rules.matches({ groups: ["workspace:other.com"] })) {
             throw new Error("non-matching group rule granted access");
           }
           // Verify cache avoids duplicate SELECT until forget()
           const before = selectRulesCount;
           await isoDir.rules.all();
           if (selectRulesCount !== before) throw new Error("AccessRules.all() failed to use cache");
-          // Verify add() upsert records "changed" while new add records "added"
-          const changed = await isoDir.rules.add(admin, { kind: "github_org", value: "acme", access: "write" });
-          if (changed.id !== r2.id || changed.access !== "write") throw new Error("rules.add upsert failed");
+          // Verify duplicate add() is idempotent and writes no extra changelog entry
+          const dup = await isoDir.rules.add(admin, { kind: "github_org", value: "acme" });
+          if (dup.id !== r2.id) throw new Error("rules.add duplicate failed");
           const logs = await isoSql.all<{ changes: string }>("SELECT changes FROM server_config_versions ORDER BY n");
           const events = logs.map((l) => (JSON.parse(l.changes) as [{ access?: { event: string } }])[0]?.access?.event);
-          if (events.join(",") !== "added,added,added,added,added,changed") {
+          if (events.join(",") !== "added,added,added,added,added") {
             throw new Error(`unexpected access changelog events: ${events.join(",")}`);
           }
-          // Verify change() returns the exact updated rule among multiple rules
-          const c3 = await isoDir.rules.change(admin, r3.id, "read");
-          if (c3.id !== r3.id || c3.value !== "z.com" || c3.access !== "read" || r1.value !== "zeta" || r4.value !== "a.com") {
-            throw new Error("rules.change returned wrong rule");
+          // Multi-isolate freshness: add() and remove() read fresh rules even when local cache is warm
+          const isoDir2 = new Directory(isoSql, { admins: ["admin"] });
+          await isoDir.rules.all(); // warm isoDir's cache
+          const peerRule = await isoDir2.rules.add(admin, { kind: "github_org", value: "peerorg" });
+          const dupPeer = await isoDir.rules.add(admin, { kind: "github_org", value: "peerorg" });
+          if (dupPeer.id !== peerRule.id) throw new Error("rules.add missed peer isolate's rule due to stale cache");
+          const logsAfterPeerDup = await isoSql.all<{ changes: string }>("SELECT changes FROM server_config_versions ORDER BY n");
+          if (logsAfterPeerDup.length !== logs.length + 1) {
+            throw new Error("rules.add wrote duplicate changelog entry when peer isolate already added rule");
+          }
+          await isoDir.rules.all(); // warm isoDir's cache again
+          const peerRule2 = await isoDir2.rules.add(admin, { kind: "github_org", value: "peerorg2" });
+          await isoDir.rules.remove(admin, peerRule2.id);
+          if ((await isoDir2.rules.all({ fresh: true })).some((r) => r.id === peerRule2.id)) {
+            throw new Error("rules.remove failed against peer isolate's rule");
           }
 
           // Verify Directory.add prevents id/slug collision, openAs is case-insensitive, and takeHome guards invalid/non-HOME_OWNER ids
@@ -486,18 +452,15 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if (!d1.added || d2.added || d2.doc.id !== "doc11111") {
             throw new Error("Directory.add allowed id/slug collision for same owner");
           }
-          // Case-insensitive openAs on both 'D' and uppercase id
           const oa1 = await colDir.openAs({ login: "ADA" }, "D", "doc11111");
           const oa2 = await colDir.openAs({ login: "ada" }, "d", "DOC11111");
           if (oa1?.doc.id !== "doc11111" || oa1.role !== "owner" || oa2?.doc.id !== "doc11111" || oa2.role !== "owner") {
             throw new Error("Directory.openAs case-insensitive /d/<id> lookup failed");
           }
-          // Directory.find across id, /d/<id>, URL, /<owner>/<slug>, /_home, invalid URL
           if ((await colDir.find("doc11111"))?.id !== "doc11111") throw new Error("find(id) failed");
           if ((await colDir.find("https://erga.example/d/doc11111"))?.id !== "doc11111") throw new Error("find(url) failed");
           if ((await colDir.find("/ada/doc22222"))?.id !== "doc11111") throw new Error("find(slug) failed");
           if ((await colDir.find("http://[bad")) !== null) throw new Error("find(bad url) must return null");
-          // takeHome must return false and preserve slug_history for missing or non-HOME_OWNER ids
           await colDir.add({
             id: "home1111",
             owner: HOME_OWNER,
@@ -528,19 +491,16 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             HOME_SLUG
           );
           if (hHist[0]!.n !== 1) throw new Error("takeHome corrupted slug_history on invalid id");
-          // Valid HOME_OWNER takeHome succeeds for first doc and refuses second
           if (!(await colDir.takeHome("home1111")) || (await colDir.takeHome("home2222"))) {
             throw new Error("takeHome race invariant failed");
           }
           if ((await colDir.find("/_home"))?.id !== "home1111") throw new Error("find(/_home) failed after takeHome");
-          // homeRole: admin with admin power gets editor, without admin power or non-admin gets viewer
           if ((await colDir.homeRole({ login: "admin", admin: true }, { owner: HOME_OWNER }, null)) !== "editor") {
             throw new Error("homeRole for admin session must be editor");
           }
           if ((await colDir.homeRole({ login: "admin" }, { owner: HOME_OWNER }, null)) !== "viewer") {
             throw new Error("homeRole without admin power must be viewer");
           }
-          // edited, keep, setPages, setExpires, route, keepHealth, removedDomains, roleMay
           const ed = await colDir.edited("doc11111", { modified: 10, pageTitle: "Updated Heading" });
           if (!ed || ed.doc.title !== "Updated Heading" || ed.doc.modified !== 10) throw new Error("edited() failed");
           await colDir.setPages("doc11111", 3);
@@ -553,10 +513,41 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if (!roleMay("editor", "edit") || roleMay("viewer", "comment") || !roleMay("commenter", "comment")) {
             throw new Error("roleMay matrix failed");
           }
-          // addUser (bootstrap admin, github lookup waiting person, google email waiting person) + joining/mayJoin
           const bootAdd = await colDir.addUser(admin, { provider: "github", handle: "admin" }, "admin");
           if (!bootAdd.note?.includes("already an admin")) throw new Error("addUser bootstrap note missing");
-          const waitGh = await colDir.addUser(admin, { provider: "github", handle: "newdev" }, "write");
+          // Existing linked user promoted via addUser -> roleOfUser -> users.setRole
+          await colDir.identities.createAccount("existinguser", {
+            provider: "github",
+            subject: "gh-existinguser",
+            handle: "existinguser",
+            name: "Existing",
+            emails: [],
+          });
+          const promotedUser = await colDir.addUser(admin, { provider: "github", handle: "existinguser" }, "admin");
+          if (promotedUser.user?.role !== "admin") throw new Error("addUser did not promote existing linked user");
+          // whyNoShare: closed by default, allows users who maySignIn, refuses implicit user with no rule, open when anyone_sign_in is on
+          await colDir.identities.createAccount("implicituser", {
+            provider: "google",
+            subject: "g-implicituser",
+            handle: "imp@example.com",
+            name: "Implicit",
+            emails: [],
+          });
+          if ((await colDir.whyNoShare("nobody")) === null) throw new Error("whyNoShare must refuse stranger when closed");
+          if ((await colDir.whyNoShare("implicituser")) === null) throw new Error("whyNoShare must refuse implicit user with no rule");
+          if ((await colDir.whyNoShare("existinguser")) !== null) throw new Error("whyNoShare must allow admin/allowed user");
+          await colDir.setAnyoneSignIn(admin, true);
+          if ((await colDir.whyNoShare("nobody")) !== null) throw new Error("whyNoShare must allow anyone when anyone_sign_in is on");
+          await colDir.setAnyoneSignIn(admin, false);
+          // defaultRules: true iff no group rules and open sign-in is off
+          const defDir = new Directory(memory(), { admins: ["admin"] });
+          if ((await defDir.defaultRules()) !== true) throw new Error("defaultRules must be true on fresh dir");
+          await defDir.setAnyoneSignIn(admin, true);
+          if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when anyone_sign_in is on");
+          await defDir.setAnyoneSignIn(admin, false);
+          await defDir.rules.add(admin, { kind: "github_org", value: "acme" });
+          if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when a group rule exists");
+          const waitGh = await colDir.addUser(admin, { provider: "github", handle: "newdev" }, "user");
           if (!waitGh.person || waitGh.person.subject !== "gh-newdev") throw new Error("addUser github waiting person failed");
           const joined = await colDir.joining({ provider: "github", subject: "gh-newdev", handle: "newdev", name: "New", emails: [] });
           if (!joined.may || joined.person?.id !== waitGh.person.id) throw new Error("joining() did not match waiting person");
@@ -591,11 +582,11 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       },
     },
     {
-      name: "rejects-corrupted-write-cap-downgrade",
+      name: "rejects-corrupted-user-doc-role",
       law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
-      history: "public-sharing-group-rules-and-downgrade",
+      history: "public-sharing-group-rules-and-uncapped-roles",
       corrupt(trace) {
-        return trace.map((o) => (o.checkpoint === "step:2" ? { ...o, value: { role: "owner", carolAccess: "none" } } : o));
+        return trace.map((o) => (o.checkpoint === "step:2" ? { ...o, value: { role: "viewer", carolMay: false } } : o));
       },
     },
   ],

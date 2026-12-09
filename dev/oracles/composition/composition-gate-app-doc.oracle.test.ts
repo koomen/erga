@@ -72,7 +72,7 @@ const realTarget: OracleTarget<History> = {
   async drive(plan, observe) {
     const stack = buildFullStack();
     try {
-      // Seed real SSO accounts in Directory (ada = bootstrap admin, bob = write member).
+      // Seed real SSO accounts in Directory (ada = bootstrap admin, bob = user).
       await stack.dir.users.signedIn("ada", "Ada Lovelace", { create: true });
       await stack.dir.identities.link("ada", {
         provider: SSO,
@@ -92,7 +92,7 @@ const realTarget: OracleTarget<History> = {
           emails: [{ email: "bob@example.com", verified: true }],
           groups: [],
         },
-        { role: "write" }
+        { role: "user" }
       );
 
       const jars = { ada: new CookieJar(), bob: new CookieJar() };
