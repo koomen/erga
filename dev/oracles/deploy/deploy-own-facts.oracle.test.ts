@@ -30,6 +30,7 @@ import {
 } from "../../../deploy/own/plan.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import "./own-store-root.ts";
+import "./own-browser-remove-first.ts";
 
 // ================================================================ 1. Plan Parsers & Pure Plan Helpers
 
