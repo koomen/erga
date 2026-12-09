@@ -93,10 +93,16 @@ export function mountTree(script: string, id: string, base: string, query: strin
         card!.replaceChildren(Object.assign(document.createElement("p"), { className: "erga-tree-wait", textContent: e.message }))
     );
   }
-  (window.requestIdleCallback ?? setTimeout)(() => {
+  // Preload after the document finishes loading (never competing with initial frame load, matching edit-boot.ts),
+  // and skip while in ?edit mode where the viewer crumb is hidden and the editor's own tree populates the same cache key.
+  const warm = () => {
+    if (document.body.classList.contains("erga-editing")) return;
     load().catch(() => {});
     read();
-  });
+  };
+  const idle = () => (window.requestIdleCallback ?? setTimeout)(warm);
+  if (document.readyState == "complete") idle();
+  else addEventListener("load", idle, { once: true });
   for (const type of ["pointerenter", "focus"])
     button.addEventListener(type, () => {
       load().catch(() => {});
