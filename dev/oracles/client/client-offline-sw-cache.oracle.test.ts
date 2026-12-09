@@ -9,6 +9,8 @@ import offlineWorker from "../../../client/inline/offline-sw.ts";
 import { serveLibrary } from "../../../server/pages/assets.ts";
 import { keptAddress, OFFLINE_CACHE, PAGE_HEADER, PF_HEADER, SIGNED_OUT } from "../../../shared/offline.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
+import "./offline-sw-protocol.ts";
+import "./pages-assets-oracle.ts";
 
 const APP = "https://erga.example";
 

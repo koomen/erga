@@ -23,6 +23,7 @@ type ProtoScenario =
   | "statusGoneReloadAndSignedOut"
   | "pingTimeoutAndTitleProblem"
   | "relayDetachReattachAndLastStored"
+  | "staleLastStoredNotReplayedAfterClose"
   | "portSocketWireContract"
   | "commentBridgeSecurityBoundary";
 type ProtoPlan = { scenario: ProtoScenario };
@@ -141,6 +142,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
       { name: "status-gone-reload-and-signed-out", history: { scenario: "statusGoneReloadAndSignedOut" } },
       { name: "ping-timeout-and-title-problem", history: { scenario: "pingTimeoutAndTitleProblem" } },
       { name: "relay-detach-reattach-and-last-stored", history: { scenario: "relayDetachReattachAndLastStored" } },
+      { name: "stale-last-stored-not-replayed-after-close", history: { scenario: "staleLastStoredNotReplayedAfterClose" } },
       { name: "port-socket-wire-contract", history: { scenario: "portSocketWireContract" } },
       { name: "comment-bridge-security-boundary", history: { scenario: "commentBridgeSecurityBoundary" } },
     ],
@@ -213,114 +215,69 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
           const b = encodeStart(h, new Uint8Array([1, 2]));
           return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
         };
+        const makeRoom = (
+          extra: Partial<{
+            url: string;
+            early: EarlySocket;
+            start: Promise<ArrayBuffer | null>;
+            keep: string;
+            relay: boolean;
+            onPresence: () => void;
+          }> = {}
+        ) => {
+          const socks: RawSocket[] = [];
+          const events: unknown[] = [];
+          const statuses: string[] = [];
+          const room = new ShellRoom({
+            url: () => extra.url ?? "ws://erga.test/d/1/api/room",
+            ...(extra.early ? { early: extra.early } : {}),
+            ...(extra.start ? { start: extra.start } : {}),
+            ...(extra.keep ? { keep: extra.keep } : {}),
+            ...(extra.relay !== undefined ? { relay: extra.relay } : {}),
+            onEvent: (e) => events.push(e),
+            onPresence: extra.onPresence ?? (() => {}),
+            onStatus: (s) => statuses.push(s),
+            createSocket: (u) => {
+              const s = new RawSocket(u);
+              socks.push(s);
+              return s as unknown as WebSocket;
+            },
+          });
+          return { room, socks, events, statuses };
+        };
 
         try {
           if (plan.scenario == "startValidationAndPersist") {
             const noEpochHello: Hello = { ...SAMPLE_HELLO, epoch: "" };
-            const socks1: RawSocket[] = [];
-            const r1 = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              start: Promise.resolve(startBuf(noEpochHello)),
-              relay: true,
-              keep: "k1",
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                socks1.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: r1, socks: socks1 } = makeRoom({ start: Promise.resolve(startBuf(noEpochHello)), relay: true, keep: "k1" });
             let g1 = false;
             void r1.hello.then(() => (g1 = true));
             const p1 = new SyncPort();
             r1.attachRoomPort(p1 as unknown as MessagePort);
             await settle();
             const g1BeforeSock = g1;
-            const rBad = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              start: Promise.resolve(new Uint8Array([9, 9, 9]).buffer),
-              relay: true,
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => new RawSocket(u) as unknown as WebSocket,
-            });
+            const { room: rBad } = makeRoom({ start: Promise.resolve(new Uint8Array([9, 9, 9]).buffer), relay: true });
             let gBad = false;
             void rBad.hello.then(() => (gBad = true));
             await settle();
-            const r2 = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              start: Promise.resolve(startBuf(SAMPLE_HELLO)),
-              relay: true,
-              keep: "k2",
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => new RawSocket(u) as unknown as WebSocket,
-            });
+            const { room: r2 } = makeRoom({ start: Promise.resolve(startBuf(SAMPLE_HELLO)), relay: true, keep: "k2" });
             r2.persist();
             await settle();
             const persistedFromStart = store.has("erga:hello:k2");
             store.set("erga:hello:bad", "{not-json");
             store.set("erga:hello:shape", JSON.stringify({ type: "hello", info: SAMPLE_HELLO.info }));
             store.set("erga:hello:type", JSON.stringify({ type: "other", info: SAMPLE_HELLO.info, tree: SAMPLE_HELLO.tree }));
-            const rBadCache = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              keep: "bad",
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => new RawSocket(u) as unknown as WebSocket,
-            });
-            const sShape: RawSocket[] = [];
-            const rShapeCache = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              keep: "shape",
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                sShape.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: rBadCache } = makeRoom({ keep: "bad" });
+            const { room: rShapeCache, socks: sShape } = makeRoom({ keep: "shape" });
             let shapeGreeted = false;
             void rShapeCache.hello.then(() => (shapeGreeted = true));
             sShape[0]!.close(1006);
-            const sType: RawSocket[] = [];
-            const rTypeCache = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              keep: "type",
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                sType.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: rTypeCache, socks: sType } = makeRoom({ keep: "type" });
             let typeGreeted = false;
             void rTypeCache.hello.then(() => (typeGreeted = true));
             sType[0]!.close(1006);
             // Room with keep but persist() NEVER called must not write localStorage on start or socket hello.
-            const sNoP: RawSocket[] = [];
-            const rNoPersist = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              start: Promise.resolve(startBuf(SAMPLE_HELLO)),
-              keep: "no-persist",
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                sNoP.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: rNoPersist, socks: sNoP } = makeRoom({ start: Promise.resolve(startBuf(SAMPLE_HELLO)), keep: "no-persist" });
             // Offline event while connecting (not connected) must NOT close the pending socket.
             fireOffline();
             const offlineIgnoredWhileConnecting = sNoP[0]!.closed == 0;
@@ -335,20 +292,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             // Offline event while connected DOES drop the socket.
             fireOffline();
             const offlineDroppedWhenOpen = sNoP[0]!.readyState == 3;
-            const socks3: RawSocket[] = [];
-            const r3 = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              keep: "k2",
-              relay: true,
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                socks3.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: r3, socks: socks3 } = makeRoom({ keep: "k2", relay: true });
             const cachedHello = track(r3.hello);
             socks3[0]!.close(1006);
             await settle();
@@ -510,19 +454,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
               `early/presence failed: imm=${earlyUpImmediate} ev=${events.length} shown=${JSON.stringify(shown)} url=${nonRelayUrlOk} nop=${noSpuriousPresOrDown} bo=${backoffCancelled} ns=${nonStrAndPongIgnored}`
             );
           } else if (plan.scenario == "statusGoneReloadAndSignedOut") {
-            const sGone: RawSocket[] = [];
-            const stGone: string[] = [];
-            const rGone = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              onEvent() {},
-              onPresence() {},
-              onStatus: (s) => stGone.push(s),
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                sGone.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: rGone, socks: sGone, statuses: stGone } = makeRoom();
             let goneErr = "";
             void rGone.hello.catch((e: Error) => (goneErr = e.message));
             const initialStatus: string = rGone.status;
@@ -537,19 +469,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
               goneErr.includes("deleted") &&
               docCacheClears == 1;
             holdClear = true;
-            const s403: RawSocket[] = [];
-            const st403: string[] = [];
-            const r403 = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              onEvent() {},
-              onPresence() {},
-              onStatus: (s) => st403.push(s),
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                s403.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: r403, socks: s403, statuses: st403 } = makeRoom();
             s403[0]!.open();
             s403[0]!.close(4403);
             await settle();
@@ -559,35 +479,11 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             const reloadedAfterClear = locReloads == 1;
             holdClear = false;
             // 4403 before socket ever opened must NOT emit spurious onStatus("down").
-            const s403Closed: RawSocket[] = [];
-            const st403Closed: string[] = [];
-            const r403Closed = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              onEvent() {},
-              onPresence() {},
-              onStatus: (s) => st403Closed.push(s),
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                s403Closed.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: r403Closed, socks: s403Closed, statuses: st403Closed } = makeRoom();
             s403Closed[0]!.close(4403);
             await settle();
             const closed403NoDown = st403Closed.length == 0 && locReloads == 2;
-            const sOut: RawSocket[] = [];
-            const stOut: string[] = [];
-            const rOut = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              onEvent() {},
-              onPresence() {},
-              onStatus: (s) => stOut.push(s),
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                sOut.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: rOut, socks: sOut, statuses: stOut } = makeRoom();
             sOut[0]!.open();
             sOut[0]!.recv(JSON.stringify(SAMPLE_HELLO));
             rOut.signedOut();
@@ -603,18 +499,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
               docCacheClears == 4 &&
               stOut.join(",") == "up,down";
             // Refused after repeated never-opened closes rejects hello and stops retrying.
-            const sRef: RawSocket[] = [];
-            const rRef = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                sRef.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: rRef, socks: sRef } = makeRoom();
             let refErr = "";
             void rRef.hello.catch((e: Error) => (refErr = e.message));
             for (let i = 0; i < 3; i++) {
@@ -623,18 +508,7 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
             }
             const refOk = refErr.includes("refused") && sRef.length == 3 && rRef.status == "down";
             // Once greeted (even without keep cache), 3 never-opened closes MUST keep retrying (known = greeted || cached).
-            const sKnown: RawSocket[] = [];
-            const rKnown = new ShellRoom({
-              url: () => "ws://erga.test/d/1/api/room",
-              onEvent() {},
-              onPresence() {},
-              onStatus() {},
-              createSocket: (u) => {
-                const s = new RawSocket(u);
-                sKnown.push(s);
-                return s as unknown as WebSocket;
-              },
-            });
+            const { room: rKnown, socks: sKnown } = makeRoom();
             sKnown[0]!.open();
             sKnown[0]!.recv(JSON.stringify(SAMPLE_HELLO));
             for (let i = 0; i < 4; i++) {
@@ -843,6 +717,43 @@ defineOracle<ProtoPlan, ProtoPlan, null>({
                 ampSepOk &&
                 p2ClosedOnRoomClose,
               `relay failed: p1=${p1Closed} nev=${neverOpenCloseOnly} pre=${preJoinBlocked} unh=${unheardOpenClose} cap=${cappedEarlyBin} noStale=${noStaleStored} dup=${noDupOpen} stale=${stalePortIgnored} cmt=${commentRelayed} pause=${pausedWhileDetached} reat=${reattachedOk} send=${postReattachSend} amp=${ampSepOk} p2c=${p2ClosedOnRoomClose}`
+            );
+          } else if (plan.scenario == "staleLastStoredNotReplayedAfterClose") {
+            // 1. Joined socket receives MSG_STORED, then closes; next socket says hello with empty earlyBinary and a port attaches:
+            //    it must NOT receive the closed socket's stale MSG_STORED (directly kills deleting `this.lastStored = null` in closed()).
+            const { room: rA, socks: socksA } = makeRoom({ relay: true });
+            socksA[0]!.open();
+            socksA[0]!.recv(JSON.stringify(SAMPLE_HELLO));
+            socksA[0]!.recv(new Uint8Array([4, 9, 9]).buffer);
+            socksA[0]!.close(1006);
+            await time.pass(1000);
+            socksA[1]!.open();
+            socksA[1]!.recv(JSON.stringify(SAMPLE_HELLO));
+            const pNext = new SyncPort();
+            rA.attachRoomPort(pNext as unknown as MessagePort);
+            const nextBins = pNext.heard.filter((m) => m instanceof ArrayBuffer);
+            const attachedNoStale = nextBins.length == 0 && pNext.heard.some((m) => (m as { type?: string })?.type == "open");
+            rA.close();
+
+            // 2. Pre-hello socket receives MSG_STORED and closes; next socket opens + says hello with empty earlyBinary
+            //    while a port is already attached: must NOT replay the old MSG_STORED either.
+            const { room: rB, socks: socksB } = makeRoom({ relay: true });
+            const pPre = new SyncPort();
+            rB.attachRoomPort(pPre as unknown as MessagePort);
+            socksB[0]!.open();
+            socksB[0]!.recv(new Uint8Array([4, 7, 7]).buffer);
+            socksB[0]!.close(1006);
+            await time.pass(1000);
+            pPre.heard.length = 0;
+            socksB[1]!.open();
+            socksB[1]!.recv(JSON.stringify(SAMPLE_HELLO));
+            const preBins = pPre.heard.filter((m) => m instanceof ArrayBuffer);
+            const preAttachedNoStale = preBins.length == 0 && pPre.heard.some((m) => (m as { type?: string })?.type == "open");
+            rB.close();
+
+            ok(
+              attachedNoStale && preAttachedNoStale,
+              `stale lastStored leaked across socket close: nextBins=${nextBins.length} preBins=${preBins.length}`
             );
           } else if (plan.scenario == "portSocketWireContract") {
             const p = new SyncPort();
