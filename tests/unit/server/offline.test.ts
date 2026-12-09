@@ -217,6 +217,9 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
       w.dispatchFetch({ url: "https://erga.example/_home?edit", mode: "navigate", destination: "document", cache: "only-if-cached" })
         .responded
     ).toBeNull();
+    // A document's own API (the editor's start: the room's state) is never answered from a copy.
+    expect(w.dispatchFetch({ url: "https://erga.example/d/abcd1234/api/start" }).responded).toBeNull();
+    expect(w.dispatchFetch({ url: "https://erga.example/d/abcd1234/api/undo" }).responded).toBeNull();
     // Cross-origin frame URLs passed in erga-keep are never fetched from the app origin (no CORS error).
     await w.dispatchMessage({
       type: "erga-keep",

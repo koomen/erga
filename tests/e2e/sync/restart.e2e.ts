@@ -7,6 +7,10 @@
 // server was down and what was not yet stored, and every page, folder and answered edit is still there. After the
 // lost history, the rooms start again from the files, and refuse a replica of the old history.
 //
+// A fourth person's page has its room socket held before it connects (a slow network): the editor opens from the
+// room's state, which the tab asked for by a plain request, and what the person types before the socket joins arrives
+// one time: with a server that stays up, and with one that stops and starts before the socket joins.
+//
 // Until its second stop, the server writes nothing by itself (NEVER), so "not yet stored" holds for sure when it
 // stops; each check reads the file on disk first. Trap: a room writes all that it holds a write delay after its
 // first change since its last write, not after its last one. With a delay of 1.5 s, a step's edit was stored
@@ -15,6 +19,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, journey, servers, test, until, withoutOutage, type Tab } from "../helpers/fixtures";
 import { F, openEditor, type Editor } from "../helpers/editor";
+import { holdRoomSockets } from "../helpers/hold";
 import { runTool, textOf, treeOp } from "../helpers/tools";
 import { converged, crowd, roomOf, secondPage, type Person, type Room } from "./room";
 
@@ -73,7 +78,10 @@ async function pagesOf(id: string): Promise<string[]> {
 const START_MS = 30_000;
 
 journey("a restart, a kill, and a kill that loses the history", () => {
-  let a: Editor, b: Editor, pages: string, room: Room, file: string, cy: Person, epoch: string | undefined;
+  let a: Editor, b: Editor, fay: Editor, pages: string, room: Room, file: string, cy: Person, epoch: string | undefined;
+  /** The fourth person's room sockets, held before they connect. */
+  let held: { open: () => Promise<void> };
+  const subheads = async () => [await a.textOf("h2"), await b.textOf("h2"), await fay.textOf("h2")];
   /** What the second person's page said on its console. */
   const said: string[] = [];
   const people = crowd();
@@ -108,6 +116,23 @@ journey("a restart, a kill, and a kill that loses the history", () => {
     expect(await pagesOf(pages)).toEqual(expect.arrayContaining(["empty/", "blog/post.html", "about.html"]));
   });
 
+  // Fails if the editor waits for the socket again: the page's socket does not connect before `held.open()`.
+  test("a person whose socket is slow has the editor before the socket joins, and what is typed meanwhile arrives one time", async ({
+    tab,
+  }) => {
+    fay = await secondPage(tab, a, "Fay", "editor", async (page) => (held = await holdRoomSockets(page)));
+    expect(await fay.eval<boolean>("ergaPage.room.connected"), "the socket has not joined").toBe(false);
+    await fay.clickEnd("h2");
+    await fay.type(" EARLY");
+    expect(await fay.textOf("h2")).toBe("What changed EARLY");
+    expect(await a.textOf("h2"), "the room does not have it yet").toBe("What changed");
+    await held.open();
+    await until(async () => (await subheads()).every((t) => t == "What changed EARLY"), 5000, "the others have it", subheads);
+    // The tab loads again, and its socket is held again, until the server has stopped and started.
+    await fay.page.reload();
+    await fay.loaded();
+  });
+
   test("the server stops as for a deploy: an edit made just before, which nobody else holds, is written on the way out", async () => {
     cy.insertAfter("<h1>", "JUST-IN-TIME ");
     await until(async () => (await room.served())?.includes("<h1>JUST-IN-TIME "), 3000, "the room has the edit");
@@ -140,6 +165,11 @@ journey("a restart, a kill, and a kill that loses the history", () => {
       "Bo's editor on the page, from the browser's copy"
     );
     expect(new URL(b.page.url()).search).toBe("?user=Bo&edit");
+    // The person whose socket never joined types too. (After Bo's tab loaded: it opened from the browser's copy, which
+    // the tabs of one browser share, and would have this text from there.)
+    await fay.clickEnd("h2");
+    await fay.type(" INSIDE");
+    expect(await fay.textOf("h2")).toBe("What changed EARLY INSIDE");
   });
 
   test("the server starts again: the other person gets what was typed meanwhile, nothing is doubled, and the pages and the empty folder are there", {
@@ -147,6 +177,13 @@ journey("a restart, a kill, and a kill that loses the history", () => {
   }, async ({ tab }) => {
     await s.start();
     await pagesAgree("Launch notes offline");
+    // The fourth person's socket joins only now, a server later: the same history, so its typing arrives, one time.
+    expect(await a.textOf("h2"), "the room does not have it yet").toBe("What changed EARLY");
+    await held.open();
+    await until(async () => (await subheads()).every((t) => t == "What changed EARLY INSIDE"), 10_000, "all have it", subheads);
+    expect(await fay.textOf("h1")).toBe("Launch notes offline");
+    expect(await fay.source()).toBe(await a.source());
+    await fay.page.close();
     expect(ownErrors(tab)).toEqual([]);
     // The edit made just before the stop: a newcomer gets it, and storage has it.
     cy = await people.join(room, "Cy");

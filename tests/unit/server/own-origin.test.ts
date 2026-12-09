@@ -2,7 +2,9 @@
 // zero edit keys, zero document bytes, zero cookies). All document APIs and editor runtime assets live on the app origin.
 
 import { expect, test } from "bun:test";
-import { person, ROOT, server } from "../../helpers/app.ts";
+import { decodeStart } from "../../../contracts/room/socket.ts";
+import type { Hello } from "../../../contracts/http/document.ts";
+import { person, ROOT, server, signedOut } from "../../helpers/app.ts";
 
 test("edit-key routes are removed and the pages origin serves zero APIs", async () => {
   const s = server();
@@ -42,4 +44,25 @@ test("edit-key routes are removed and the pages origin serves zero APIs", async 
   expect(build.startsWith("/_erga/")).toBe(true);
   const [ownAsset, rootAsset] = [await s.fetch(`${own}${build}`), await s.fetch(`${ROOT}${build}`)];
   expect([ownAsset.status, ownAsset.headers.getSetCookie()]).toEqual([rootAsset.status, []]);
+});
+
+// The tab asks for the editor's start by a plain request as the page starts, and opens the editor from it before its
+// socket is up (client/shell/shell-room.ts): only from a hello that says the person may edit.
+test("the editor's start: an editor's hello may edit, a viewer's may not, and nobody else gets one", async () => {
+  const s = server();
+  const owner = await person(s);
+  const id = await owner.make();
+  const other = await person(s);
+  const start = async () => {
+    const r = await other.get(`/d/${id}/api/start`);
+    return r.ok ? decodeStart<Hello>(new Uint8Array(await r.arrayBuffer())).hello.tree?.canEdit : r.status;
+  };
+  expect(await start(), "not shared with").toBe(403);
+  await owner.share(id, other.login, "editor");
+  expect(await start()).toBe(true);
+  await owner.share(id, other.login, "viewer");
+  expect(await start()).toBe(false);
+  await owner.share(id, other.login, "none");
+  expect(await start(), "the share was taken back").toBe(403);
+  expect((await s.fetch(`/d/${id}/api/start`, { headers: signedOut() })).ok, "signed out").toBe(false);
 });

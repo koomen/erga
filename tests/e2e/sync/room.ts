@@ -9,6 +9,7 @@
 // Trap: a Person's edit is on its own replica at once, and in the room a moment later. A check of the room, of a tab
 // or of another Person waits for it (until, converged).
 
+import type { Page } from "playwright-core";
 import type { Author } from "../../../shared/author";
 import { editor, TIMESCALE, type Editor } from "../helpers/editor";
 import { agentClosed, until, type Tab } from "../helpers/fixtures";
@@ -143,10 +144,18 @@ export const SEED = Number(process.env.ERGA_SEED) || Date.now() % 1_000_000;
 
 /**
  * The document of `first` in another page of the same browser, in the editor, as `user` (none: the same person in a
- * second tab). Its errors count as the test's. The page closes with the test's browser.
+ * second tab). Its errors count as the test's. The page closes with the test's browser. `before` gets the page before
+ * it loads anything.
  */
-export async function secondPage(tab: Tab, first: Editor, user?: string, how: "editor" | "pencil" = "editor"): Promise<Editor> {
+export async function secondPage(
+  tab: Tab,
+  first: Editor,
+  user?: string,
+  how: "editor" | "pencil" = "editor",
+  before?: (page: Page) => Promise<unknown>
+): Promise<Editor> {
   const page = await tab.page.context().newPage();
+  await before?.(page);
   page.on("pageerror", (e) => tab.errors.push(e.stack ?? e.message));
   page.on("console", (m) => {
     if (m.type() == "error") tab.errors.push(`console.error: ${m.text()}`);

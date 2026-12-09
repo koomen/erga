@@ -221,3 +221,70 @@ export async function holdLoads(page: Page, url: RegExp) {
     release,
   };
 }
+
+/**
+ * Holds the tab's room sockets (/api/room) before they connect, in each document that the tab loads from now on: each
+ * stays "connecting", as on a slow network, until `open` (in the document that the tab shows then). So a journey has
+ * the moment between a page's start and its socket for as long as it needs.
+ */
+export async function holdRoomSockets(page: Page): Promise<{ open: () => Promise<void> }> {
+  await page.addInitScript(() => {
+    if (window.top != window) return;
+    const Real = window.WebSocket;
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    (window as unknown as { __openRoomSockets: () => void }).__openRoomSockets = go;
+    type On = ((e: never) => void) | null;
+    class Held {
+      readyState = 0;
+      onopen: On = null;
+      onmessage: On = null;
+      onclose: On = null;
+      onerror: On = null;
+      private ws: WebSocket | null = null;
+      private type: BinaryType = "blob";
+      constructor(readonly url: string) {
+        void gate.then(() => {
+          if (this.readyState == 3) return;
+          const ws = (this.ws = new Real(url));
+          ws.binaryType = this.type;
+          ws.onopen = (e) => {
+            this.readyState = 1;
+            this.onopen?.(e as never);
+          };
+          ws.onmessage = (e) => this.onmessage?.(e as never);
+          ws.onerror = (e) => this.onerror?.(e as never);
+          ws.onclose = (e) => {
+            this.readyState = 3;
+            this.onclose?.(e as never);
+          };
+        });
+      }
+      get binaryType() {
+        return this.type;
+      }
+      set binaryType(t: BinaryType) {
+        this.type = t;
+        if (this.ws) this.ws.binaryType = t;
+      }
+      send(data: string | ArrayBuffer) {
+        this.ws?.send(data);
+      }
+      close(code?: number, reason?: string) {
+        if (this.ws) this.ws.close(code, reason);
+        else this.readyState = 3;
+      }
+    }
+    const held = function (url: string | URL, protocols?: string | string[]) {
+      return String(url).includes("/api/room") ? new Held(String(url)) : new Real(url, protocols);
+    };
+    window.WebSocket = Object.assign(held, {
+      CONNECTING: 0,
+      OPEN: 1,
+      CLOSING: 2,
+      CLOSED: 3,
+      prototype: Real.prototype,
+    }) as unknown as typeof WebSocket;
+  });
+  return { open: () => page.evaluate(() => (window as unknown as { __openRoomSockets: () => void }).__openRoomSockets()) };
+}

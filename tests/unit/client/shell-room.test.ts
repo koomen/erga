@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 import type { Hello } from "../../../contracts/http/document";
-import { PING, PONG } from "../../../contracts/room/socket";
+import { encodeStart, PING, PONG } from "../../../contracts/room/socket";
 import { ShellRoom, type EarlySocket, type RoomStatus, type ShellPresence, type SocketEvent } from "../../../client/shell/shell-room";
 import { until } from "../../helpers/until";
 
@@ -62,7 +62,9 @@ afterEach(() => {
   (globalThis as unknown as { localStorage: Storage }).localStorage = origStorage;
 });
 
-function makeRoom(opts: { early?: FakeSocket; keep?: string; onReload?: () => void; relay?: boolean } = {}) {
+function makeRoom(
+  opts: { early?: FakeSocket; keep?: string; onReload?: () => void; relay?: boolean; start?: Promise<ArrayBuffer | null> } = {}
+) {
   const sockets: FakeSocket[] = [];
   const events: SocketEvent[] = [];
   const statuses: RoomStatus[] = [];
@@ -71,7 +73,8 @@ function makeRoom(opts: { early?: FakeSocket; keep?: string; onReload?: () => vo
     url: () => "ws://erga.test/d/doc1/api/room?events=1&shell=1",
     early: opts.early as unknown as EarlySocket | undefined,
     keep: opts.keep,
-    relay: opts.relay,
+    start: opts.start,
+    relay: opts.relay ?? !!opts.start,
     onEvent: (m) => events.push(m),
     onPresence: () => presenceChanges++,
     onStatus: (s) => statuses.push(s),
@@ -219,6 +222,9 @@ test("sendTitle sends JSON title frame, resolves on title-ack, and rejects pendi
 
 // ------------------------------------------------------------------ the frame's editor, on the room's port (relay)
 
+/** What a port hears first when the shell asked for no start, or its answer cannot be used. */
+const START_NONE = { type: "start", bytes: null };
+
 /** The frame's end of the room's port, with no wait in it: what the shell says to the frame, and the frame's bytes to the shell. */
 function framePortNow(room: ShellRoom) {
   const heard: unknown[] = [];
@@ -236,10 +242,10 @@ test("a socket is the frame's only from its hello: the room's messages wait for 
   // The room's first messages come before its hello (document/room/participants.ts), and the frame has edits of its own.
   sockets[0].receive(new Uint8Array([0, 0, 7]).buffer);
   frame.send([0, 2, 1]);
-  expect([frame.heard, sent()]).toEqual([[], []]);
+  expect([frame.heard, sent()]).toEqual([[START_NONE], []]);
   // The hello says which history the socket is on: the frame hears that it is open, and then what had come.
   sockets[0].receive(JSON.stringify(HELLO));
-  expect(frame.heard.map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 7]]);
+  expect(frame.heard.map(bytesOf)).toEqual([START_NONE, { type: "open" }, [0, 0, 7]]);
   // (What the frame sent before never goes: it sends its state again when its socket opens.)
   frame.send([0, 2, 2]);
   expect(sent()).toEqual([[0, 2, 2]]);
@@ -262,20 +268,20 @@ test("a socket that closed before its hello was open, to the frame too; what it 
     sockets[0].open();
     sockets[0].receive(new Uint8Array([0, 0, 7]).buffer);
     sockets[0].close(1006);
-    expect(frame.heard).toEqual([{ type: "open" }, { type: "close", code: 1006 }]);
+    expect(frame.heard).toEqual([START_NONE, { type: "open" }, { type: "close", code: 1006 }]);
     // A socket that never opens is a failure, to the frame too: only its close.
     jest.advanceTimersByTime(3000);
     sockets[1].close(1006);
-    expect(frame.heard.slice(2)).toEqual([{ type: "close", code: 1006 }]);
+    expect(frame.heard.slice(3)).toEqual([{ type: "close", code: 1006 }]);
     // The next one says hello: the frame hears what came on it, and nothing of the first socket's.
     jest.advanceTimersByTime(3000);
     sockets[2].open();
     sockets[2].receive(new Uint8Array([0, 0, 8]).buffer);
     sockets[2].receive(JSON.stringify(HELLO));
-    expect(frame.heard.slice(3).map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 8]]);
+    expect(frame.heard.slice(4).map(bytesOf)).toEqual([{ type: "open" }, [0, 0, 8]]);
     // One that said hello closes: the frame hears the close alone.
     sockets[2].close(1006);
-    expect(frame.heard.slice(5)).toEqual([{ type: "close", code: 1006 }]);
+    expect(frame.heard.slice(6)).toEqual([{ type: "close", code: 1006 }]);
     room.close();
   } finally {
     jest.useRealTimers();
@@ -296,4 +302,89 @@ test("a socket that never says hello is given up at its first ping, and tried ag
   } finally {
     jest.useRealTimers();
   }
+});
+
+// ------------------------------------------------------------ the start (GET /api/start), beside the socket
+
+const STATE = new Uint8Array([1, 2, 3, 4, 5]);
+const startOf = (hello: Hello) => {
+  const b = encodeStart(hello, STATE);
+  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
+};
+/** A port as the frame's editor holds it: what the shell said on it, in order. */
+function framePort(room: ShellRoom) {
+  const ch = new MessageChannel();
+  const heard: unknown[] = [];
+  ch.port2.onmessage = (e) => heard.push(e.data);
+  room.attachRoomPort(ch.port1);
+  return { heard, close: () => (ch.port1.close(), ch.port2.close()) };
+}
+
+test("the start's hello opens the shell while the socket has not opened, and the frame's editor gets the room's state", async () => {
+  const { room, sockets, events, statuses } = makeRoom({ start: Promise.resolve(startOf(HELLO)) });
+  // The socket is asked for, and never opens in this test until told to: a shell that waits for it would wait here for ever.
+  expect(sockets[0].readyState).toBe(0);
+  expect(await room.hello).toEqual(HELLO);
+  expect([room.connected, statuses, events]).toEqual([false, [], []]);
+  // The frame's editor hears the start first, whole.
+  const frame = framePort(room);
+  await until(() => frame.heard.length == 1, 2000);
+  const said = frame.heard[0] as { type: string; bytes: ArrayBuffer };
+  expect([said.type, [...new Uint8Array(said.bytes)]]).toEqual(["start", [...new Uint8Array(startOf(HELLO))]]);
+
+  // The socket joins, as after a reconnect: its hello is the first event, and the port opens.
+  sockets[0].open();
+  sockets[0].receive(JSON.stringify(HELLO));
+  expect([room.connected, statuses, events]).toEqual([true, ["up"], [HELLO]]);
+  await until(() => frame.heard.some((m) => (m as { type?: string }).type == "open"), 2000);
+  // A frame that comes now needs no start: the socket brings the room's state.
+  const later = framePort(room);
+  await until(() => later.heard.length >= 1, 2000);
+  expect(later.heard[0]).toEqual({ type: "start", bytes: null });
+  frame.close();
+  later.close();
+  room.close();
+});
+
+test("a start that is refused, or for one who may only view, is not used: the hello is the socket's", async () => {
+  const viewer: Hello = { ...HELLO, tree: { ...HELLO.tree, canEdit: false } };
+  const starts = [() => Promise.resolve(null), () => Promise.resolve(startOf(viewer)), () => Promise.reject(new Error("no network"))];
+  for (const start of starts) {
+    const { room, sockets, events } = makeRoom({ start: start() });
+    const frame = framePort(room);
+    await until(() => frame.heard.length == 1, 2000);
+    expect(frame.heard[0]).toEqual({ type: "start", bytes: null });
+    let greeted = false;
+    void room.hello.then(() => (greeted = true));
+    await Promise.resolve();
+    expect(greeted).toBe(false);
+    sockets[0].open();
+    sockets[0].receive(JSON.stringify(viewer));
+    expect(await room.hello).toEqual(viewer);
+    expect(events).toEqual([viewer]);
+    frame.close();
+    room.close();
+  }
+});
+
+test("a first socket on another history than the start's is refused as 4409: the frame hears it, and the page loads again", async () => {
+  let reloaded = 0;
+  const { room, sockets, events } = makeRoom({ start: Promise.resolve(startOf(HELLO)), onReload: () => reloaded++ });
+  await room.hello;
+  const frame = framePort(room);
+  sockets[0].open();
+  sockets[0].receive(JSON.stringify({ ...HELLO, epoch: "ep2" }));
+  expect([reloaded, events, sockets.length]).toEqual([1, [], 1]);
+  await until(() => frame.heard.some((m) => (m as { type?: string; code?: number }).code == 4409), 2000);
+  frame.close();
+  room.close();
+});
+
+test("a socket that fails before its hello is opened again with the start's history named", async () => {
+  const { room, sockets } = makeRoom({ start: Promise.resolve(startOf(HELLO)) });
+  await room.hello;
+  sockets[0].close(1006);
+  await until(() => sockets.length == 2, 2000);
+  expect(sockets[1].url).toContain("epoch=ep1");
+  room.close();
 });

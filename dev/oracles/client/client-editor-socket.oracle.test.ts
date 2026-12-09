@@ -1,12 +1,15 @@
-// Oracle for the editor's socket, as the app tab relays it to the document's frame (client/shell/shell-room.ts,
-// page-runtime/room/port-socket.ts).
+// Oracle for the editor's start and its socket, as the app tab relays them to the document's frame
+// (client/shell/shell-room.ts, page-runtime/room/port-socket.ts).
 //
 // The frame holds no socket: the tab's shell has one, and the room's messages go between it and the frame's editor
-// over a port. The law, for any order of the frame, the socket and its hello (or a hello that the server cannot
-// make), typing, a socket that drops, a server that restarts (with its history or without), a demotion and a removal:
+// over a port. The shell also asks for the start (GET /api/start: the hello and the room's whole state) beside its
+// socket; the frame's editor opens from that answer, and the socket joins when it is up. The law, for any order of the
+// start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a socket that
+// drops, a server that restarts (with its history or without), a demotion and a removal:
 //
-//   1. nothing typed is lost or doubled: what an editor typed is in the room one time, once their socket has joined;
-//   2. a socket of another history than the one the tab holds is refused, and nothing of the tab's merges into the room.
+//   1. the editor never starts from an answer that was refused or says "may not edit";
+//   2. nothing typed is lost or doubled: what an editor typed is in the room one time, once their socket has joined;
+//   3. a socket of another history than the one the tab holds is refused, and nothing of the tab's merges into the room.
 //
 // The real target is the real code on both sides, in one process: ShellRoom, the port's socket and Collab for the tab;
 // Participants and Room on storage in memory for the server. Only the wires are this file's: the socket (the network
@@ -14,15 +17,19 @@
 // clock that a step moves). The toy is the law as a small machine. Both run each history; they must agree.
 //
 // Limits: one person, one tab, one page. A page that loads again after a refusal (the browser's kept replica, adopt)
-// is not here: tests/unit/document/stored.test.ts and tests/e2e/sync/restart.e2e.ts hold that.
+// is not here: tests/unit/document/stored.test.ts and tests/e2e/sync/restart.e2e.ts hold that. The start's answer is
+// made as document/api/http.ts makes it (the hello for the person's role, the room's state); the route's own check of
+// who asks is held by tests/unit/server/own-origin.test.ts.
 
 import { ChangeSet } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
+import * as Y from "yjs";
 import { ShellRoom } from "../../../client/shell/shell-room.ts";
 import type { Hello } from "../../../contracts/http/document.ts";
+import { encodeStart } from "../../../contracts/room/socket.ts";
 import { files } from "../../../document/model/content.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import { Room } from "../../../document/room/room.ts";
@@ -32,11 +39,15 @@ import { makePortSocket } from "../../../page-runtime/room/port-socket.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, type Observation, type OracleTarget, pass, violation } from "../index.ts";
 
-const LAW = "editor-socket-one-history";
+const LAW = "editor-start-and-socket";
 const PAGE = "index.html";
 const ADA = { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" as const };
 
 const StepSchema = Schema.Union([
+  /** The server answers the start's request, as the person's role is now. */
+  Schema.Struct({ op: Schema.Literal("serve") }),
+  /** That answer reaches the tab. */
+  Schema.Struct({ op: Schema.Literal("deliver") }),
   /** The document's frame starts: the port, and the editor's replica on it. */
   Schema.Struct({ op: Schema.Literal("attach") }),
   /** The network lets the tab's socket through to the server (its first, or the next one that it tries): it joins the room. */
@@ -63,8 +74,10 @@ const HistorySchema = Schema.Struct({ steps: Schema.Array(Schema.Union([StepSche
 type History = typeof HistorySchema.Type;
 type Plan = { steps: readonly Step[] };
 
-/** Each history ends the same way: the frame starts, and the socket gets its tries. */
+/** Each history ends the same way: the answer comes, the frame starts, and the socket gets its tries. */
 const CLOSING: readonly Step[] = [
+  { op: "serve" },
+  { op: "deliver" },
   { op: "attach" },
   { op: "socket" },
   { op: "hello" },
@@ -87,6 +100,12 @@ const resolve = (h: History): Plan => ({
 type Role = "editor" | "viewer" | "none";
 /** What both targets say at the end of a history. */
 interface Final {
+  /** What the start's answer was when the server made it. */
+  served: "editor" | "viewer" | "refused";
+  /** The tab's shell took its first hello from the start's answer. */
+  shellFromStart: boolean;
+  /** The frame's editor was given the room's state from the start's answer. */
+  frameFromStart: boolean;
   /** The frame's editor has a state (it shows, and takes keys). */
   editor: boolean;
   /** How the tab's socket ended, if it did: the page loads again, or it gave up. */
@@ -110,14 +129,22 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
   /** The typed numbers in the room, and in its files (what a room that lost its history starts from). */
   let room = new Set<number>(),
     stored = new Set<number>();
-  let attached = false;
-  /** The tab: the history its shell holds (the last hello's), and that it heard a hello. */
+  let served: { kind: Final["served"]; epoch: number } | null = null;
+  let delivered = false,
+    attached = false;
+  /**
+   * The tab: the history its shell holds; its shell's first hello; `unchecked`, the start's history not yet checked
+   * against a socket's hello; `startBytes`, the start's state for the frame, until a socket's hello.
+   */
   let held: number | null = null,
-    greeted = false;
+    greeted = false,
+    unchecked = false,
+    startBytes = false;
   /** The socket; `joined`: it said its hello, and only from then on is it the frame's. */
   let conn: "editor" | "viewer" | null = null,
     helloDue = false,
     joined = false,
+    firstSocket = true,
     fails = 0;
   /** The socket closed under the tab: one more failure, counted from its last hello (shared/socket-phase.ts). */
   const cut = () => {
@@ -129,31 +156,61 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
   };
   /** The frame's editor is on the socket: it has the room's state, and what an editor typed goes to the room. */
   const onSocket = () => {
-    editor = true;
+    frameKnows = editor = true;
     if (conn != "editor") return;
     if (mine.some((k) => !room.has(k))) reach.add("typed-before-socket-arrives");
     for (const k of mine) room.add(k);
   };
   let end: Final["end"] = null;
-  let editor = false,
+  let shellFromStart = false,
+    frameFromStart = false,
+    frameKnows = false,
+    editor = false,
     unheard = 0;
   const mine: number[] = [],
     asEditor: number[] = [];
   let next = 0;
+  /** The frame hears of the start one time: its state, while the shell has it and no socket said hello. */
+  const tellFrame = () => {
+    if (frameKnows) return;
+    frameKnows = true;
+    if (startBytes) {
+      frameFromStart = editor = true;
+      reach.add("editor-from-start");
+    }
+  };
   for (const s of plan.steps) {
-    if (s.op == "attach") {
+    if (s.op == "serve") {
+      if (!served) served = { kind: role == "none" ? "refused" : role, epoch };
+      if (served.kind != "editor") reach.add(`start-${served.kind}`);
+    } else if (s.op == "deliver") {
+      if (!served || delivered) continue;
+      delivered = true;
+      // An editor's answer that comes too late is not used: a socket said hello already, or the tab's socket ended.
+      if (served.kind == "editor" && (greeted || end)) reach.add(end ? "start-after-the-socket-ended" : "start-after-a-hello");
+      if (served.kind == "editor" && !greeted && !end) {
+        greeted = shellFromStart = unchecked = true;
+        held = served.epoch;
+        startBytes = true;
+      }
+      if (attached) tellFrame();
+    } else if (s.op == "attach") {
       if (attached) continue;
       attached = true;
-      // A socket that said hello is the frame's: the editor takes the room's state from it.
+      if (delivered) tellFrame();
+      // A socket that said hello is the frame's: it waits no more for the start, and takes the room's state.
       if (conn && joined) onSocket();
     } else if (s.op == "socket") {
       if (end || conn) continue;
+      // (The first socket names no history: it opens before anything is known.)
+      const names: number | null = firstSocket ? null : held;
+      firstSocket = false;
       if (role == "none") {
         if (!greeted && ++fails >= 3) end = "refused";
         continue;
       }
       // Another history than the one the tab holds, which the socket names: the server refuses it.
-      if (held != null && held != epoch) {
+      if (names != null && names != epoch) {
         end = "reload";
         reach.add("other-history-refused");
         continue;
@@ -163,9 +220,16 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
     } else if (s.op == "hello") {
       if (!conn || !helloDue || end) continue;
       helloDue = false;
-      // A socket names no history until the tab heard a hello: this one says which it is on.
+      // The first socket names no history: its hello says which one it is on.
+      if (unchecked && held != epoch) {
+        conn = null;
+        end = "reload";
+        reach.add("other-history-refused");
+        continue;
+      }
       held = epoch;
       greeted = joined = true;
+      unchecked = startBytes = false;
       fails = 0;
       if (attached) onSocket();
     } else if (s.op == "nohello") {
@@ -184,6 +248,7 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
       cut();
     } else if (s.op == "restart") {
       if (conn && !joined && s.lose) reach.add("history-lost-before-the-hello");
+      if (!conn && frameFromStart && !end) reach.add("restart-before-socket-joins");
       cut();
       if (s.lose) {
         room = new Set(stored);
@@ -207,6 +272,9 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
   }
   return {
     final: {
+      served: served!.kind,
+      shellFromStart,
+      frameFromStart,
       editor,
       end,
       typed: mine,
@@ -434,24 +502,39 @@ const realTarget: OracleTarget<Plan> = {
     await open();
     const roomText = () => files(room.doc).get(PAGE)?.toString() ?? "";
 
-    // The tab: its shell, with the socket it opens as the page parses.
+    // The tab: its shell, with the socket it opens as the page parses and the start it asks for beside it.
     let pending = null as TabWire | null,
       up = null as TabWire | null;
-    let reloads = 0;
+    let answer: ArrayBuffer | null | undefined;
+    let served: Final["served"] | null = null;
+    let delivered = false;
+    let gotStart!: (bytes: ArrayBuffer | null) => void;
+    let reloads = 0,
+      socketHellos = 0,
+      shellGreeted = false,
+      shellFromStart = false;
     const shell = new ShellRoom({
       url: () => "ws://erga.test/d/doc1/api/room?events=1&shell=1&relay=1",
+      start: new Promise<ArrayBuffer | null>((r) => (gotStart = r)),
       relay: true,
-      onEvent() {},
+      onEvent: (m) => void (m.type == "hello" && socketHellos++),
       onPresence() {},
       onStatus() {},
       onReload: () => void reloads++,
       createSocket: (url) => (pending = new TabWire(url, wires)) as unknown as WebSocket,
     });
     let refused = false;
-    shell.hello.catch(() => void (refused = true));
+    shell.hello.then(
+      () => {
+        shellGreeted = true;
+        shellFromStart = socketHellos == 0;
+      },
+      () => void (refused = true)
+    );
 
     // The frame: the other end of the room's port, and the editor's replica on it.
     let collab: Collab | null = null;
+    let frameStart: ArrayBuffer | null | undefined;
     let editor = false,
       stale = false;
     const typed: number[] = [],
@@ -460,13 +543,25 @@ const realTarget: OracleTarget<Plan> = {
 
     try {
       for (const s of plan.steps) {
-        if (s.op == "attach") {
+        if (s.op == "serve") {
+          if (served == null) {
+            served = role == "none" ? "refused" : role;
+            answer = role == "none" ? null : encodeStart(helloOf(role == "editor"), Y.encodeStateAsUpdate(room.doc)).slice().buffer;
+          }
+        } else if (s.op == "deliver") {
+          if (served != null && !delivered) {
+            delivered = true;
+            gotStart(answer ?? null);
+          }
+        } else if (s.op == "attach") {
           if (!collab) {
             const a = new Port(wires),
               b = new Port(wires);
             a.other = b;
             b.other = a;
             shell.attachRoomPort(a as unknown as MessagePort);
+            const relay = makePortSocket(b as unknown as MessagePort);
+            void relay.start.then((bytes) => void (frameStart = bytes));
             collab = new Collab({
               onEvent() {},
               onRemote() {},
@@ -475,7 +570,8 @@ const realTarget: OracleTarget<Plan> = {
               onStatus() {},
               onStale: () => void (stale = true),
               url: () => "ws://erga-relay.invalid/room",
-              createSocket: makePortSocket(b as unknown as MessagePort),
+              createSocket: relay.create,
+              start: relay.start,
             });
             collab.join(ADA, PAGE, null);
             collab.ready(3_600_000).then(
@@ -548,6 +644,9 @@ const realTarget: OracleTarget<Plan> = {
       }
       const text = roomText();
       const final: Final = {
+        served: served!,
+        shellFromStart: shellGreeted && shellFromStart,
+        frameFromStart: frameStart != null,
         editor,
         end: reloads ? "reload" : refused ? "refused" : null,
         typed,
@@ -587,21 +686,28 @@ const steps = (...ops: (Step["op"] | Step)[]): History => ({
 });
 
 defineOracle<History, Plan, { final: Final; reach: string[] }>({
-  id: "client.editor-socket",
+  id: "client.editor-start-and-socket",
   owns: ["client/shell/shell-room.ts", "page-runtime/room/port-socket.ts"],
   law: {
     id: LAW,
     statement:
-      "For any order of the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a server restart (with or without its history), a demotion and a removal: what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
+      "For any order of the start's answer, the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a server restart (with or without its history), a demotion and a removal: the editor starts from the start's answer only if that answer was an editor's; what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
     authority: "client/shell/shell-room.ts, page-runtime/room/port-socket.ts, page-runtime/room/collab.ts, document/room/participants.ts",
     limits: [
       "One person, one tab, one page.",
       "The page that loads again after a refusal (the kept replica, adopt) is outside: stored.test.ts and the restart journey hold it.",
+      "The route's check of who asks for the start is outside: own-origin.test.ts holds it.",
     ],
   },
   arbitrary: Arbitrary.schema(HistorySchema),
   resolve,
   states: [
+    "editor-from-start",
+    "start-viewer",
+    "start-refused",
+    "restart-before-socket-joins",
+    "start-after-a-hello",
+    "start-after-the-socket-ended",
     "typed-with-no-socket",
     "typed-before-socket-arrives",
     "history-lost-before-the-hello",
@@ -615,6 +721,66 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
     fixedSeeds: [11, 12, 13],
     runs: 60,
     fixed: [
+      {
+        name: "start-then-typing-then-socket",
+        enters: ["editor-from-start", "typed-with-no-socket", "typed-before-socket-arrives"],
+        history: steps("serve", "deliver", "attach", "type", "type", "socket", "hello", "type"),
+      },
+      {
+        name: "restart-with-history-before-the-socket-joins",
+        enters: ["editor-from-start", "restart-before-socket-joins", "typed-before-socket-arrives"],
+        history: steps("serve", "deliver", "attach", "type", { op: "restart", lose: false }, "type", "socket", "hello"),
+      },
+      {
+        name: "history-lost-before-the-first-socket",
+        enters: ["editor-from-start", "other-history-refused"],
+        history: steps("serve", "deliver", "attach", "type", { op: "restart", lose: true }, "socket", "type", "hello"),
+      },
+      {
+        name: "a-viewer's-start",
+        enters: ["start-viewer", "demoted"],
+        history: steps("demote", "serve", "deliver", "attach", "socket", "hello", "type"),
+      },
+      { name: "a-removed-person's-start", enters: ["start-refused", "removed"], history: steps("remove", "serve", "deliver", "attach") },
+      {
+        name: "removed-after-the-start",
+        enters: ["editor-from-start", "removed"],
+        history: steps("serve", "deliver", "attach", "type", "remove", "type", "socket", "hello"),
+      },
+      {
+        name: "demoted-with-text-typed-from-the-start",
+        enters: ["editor-from-start", "demoted", "typed-with-no-socket"],
+        history: steps("serve", "deliver", "attach", "type", "demote", "socket", "hello", "type"),
+      },
+      {
+        name: "a-start-that-comes-after-the-socket's-hello",
+        enters: ["start-after-a-hello"],
+        history: steps("socket", "hello", "serve", "deliver", "attach", "type"),
+      },
+      {
+        name: "a-start-that-comes-after-the-socket-gave-up",
+        enters: ["removed", "start-after-the-socket-ended"],
+        history: steps("serve", "remove", "socket", "socket", "socket", "deliver", "attach", "type"),
+      },
+      {
+        name: "socket-first-then-a-late-start",
+        history: steps("socket", "serve", "attach", "type", "deliver", "hello", "drop", "type", "socket", "hello"),
+      },
+      {
+        name: "the-start-comes-after-sockets-that-closed-before-a-hello",
+        enters: ["editor-from-start"],
+        history: {
+          steps: [
+            { op: "serve" },
+            { op: "attach" },
+            { op: "flap", times: 3 },
+            { op: "deliver" },
+            { op: "type" },
+            { op: "socket" },
+            { op: "hello" },
+          ],
+        },
+      },
       {
         name: "typing-while-the-socket-is-down",
         enters: ["typed-with-no-socket", "typed-before-socket-arrives"],
@@ -685,22 +851,40 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
   check: (_plan, trace, expected) => {
     const f = finalOf(trace);
     if (!f) return violation(LAW, "final", "the history gave no final state");
-    // Nothing is doubled, whatever happened: one heading, and each typed number at most one time.
+    // 1. Only an editor's answer starts the editor.
+    if ((f.shellFromStart || f.frameFromStart) && f.served != "editor")
+      return violation(LAW, "final.served", "the editor started from an answer that was refused or says 'may not edit'", {
+        actual: { shellFromStart: f.shellFromStart, frameFromStart: f.frameFromStart },
+        expected: f.served,
+      });
+    // 2 and 3. Nothing is doubled, whatever happened: one heading, and each typed number at most one time.
     const doubled = f.room.tokens.filter(([, n]) => n > 1);
     if (f.room.h1 != 1 || doubled.length)
       return violation(LAW, "final.room", "the room's page is doubled", {
         actual: f.room,
         expected: "one heading, each typed number once",
       });
-    // Nothing is lost: what an editor typed is in the room, unless the tab was refused (it loads again) or its
+    // 2. Nothing is lost: what an editor typed is in the room, unless the tab was refused (it loads again) or its
     // person's rights changed.
     const e = expected.final;
-    const whole = e.end == null && e.typed.length == e.asEditor.length && expected.reach.every((r) => r != "demoted" && r != "removed");
+    const whole =
+      e.end == null &&
+      e.served == "editor" &&
+      e.typed.length == e.asEditor.length &&
+      expected.reach.every((r) => r != "demoted" && r != "removed");
     const lost = whole ? f.typed.filter((k) => !f.room.tokens.some(([t]) => t == k)) : [];
     if (lost.length) return violation(LAW, "final.room", "typed text is not in the room", { actual: f.room.tokens, expected: f.typed });
     return differs(LAW, "final", f, e, "the real code and the law's machine disagree") ?? pass;
   },
   calibrations: [
+    {
+      name: "a-viewer's-answer-that-starts-the-editor-is-caught",
+      law: LAW,
+      difference: "refused or says 'may not edit'",
+      history: "a-viewer's-start",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "final" ? { ...o, value: { ...(o.value as Final), frameFromStart: true } } : o)),
+    },
     {
       name: "a-doubled-page-is-caught",
       law: LAW,

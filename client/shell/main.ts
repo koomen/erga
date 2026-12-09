@@ -47,6 +47,8 @@ declare global {
     ergaShell?: { ready(): void };
     /** The shell's socket, opened as the page parsed (client/inline/viewer-editing-head.ts, ergaConnect). */
     ergaSocket?: EarlySocket;
+    /** The editor's start, asked for as the page parsed (the same script): the hello and the room's whole state. */
+    ergaStart?: Promise<ArrayBuffer | null>;
   }
 }
 /** What the editor keeps of itself across a reload for a new release. */
@@ -119,6 +121,8 @@ const TITLE_NOT_SAVED = {
   const pending: SocketEvent[] = [];
   const early = window.ergaSocket;
   window.ergaSocket = undefined;
+  const start = window.ergaStart;
+  window.ergaStart = undefined;
   // Checked only if the socket is refused: whether the host says there's no such document (404).
   const checkMissing = () =>
     fetch(`${BASE}/api/doc${as}`).then(
@@ -129,6 +133,7 @@ const TITLE_NOT_SAVED = {
     url: () =>
       `${location.protocol == "https:" ? "wss:" : "ws:"}//${location.host}${asUser(`${BASE}/api/room?events=1&shell=1&relay=1&comments=1`)}`,
     early,
+    start,
     relay: true,
     // (Kept in this browser, as this person: the shell opens from its cached hello with no connection.)
     keep: `${BASE}${as}`,

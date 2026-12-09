@@ -3,11 +3,18 @@
 // no CodeMirror state, and writes nothing to IndexedDB. For offline reloads, it caches the small JSON hello in
 // localStorage (cleared on sign-out in shared/browser/offline.ts).
 //
+// It does not wait for its socket to say hello. A new socket costs a connection of its own (and, on Cloudflare, a new
+// copy of the Worker), so the page asks for the start as it parses, on the connection it came on (GET /api/start: the
+// hello and the room's whole state, client/inline/viewer-editing-head.ts). The hello of that answer is the document's
+// first, and its state goes to the frame's editor over the room's port (`start`): the editor opens from it, and the
+// socket joins when it is up, as after a reconnect. Only for one who may edit, and only the room's own state.
+//
 // Trap: the room's messages come on a socket before its hello, and only the hello says which history the socket is
-// on (a socket names the history of the last hello, and the first one names none). So a socket is the frame's only
-// from its hello on: until then nothing of the room goes to the frame, and nothing of the frame to the room. Else the
-// frame could hold a history that this never heard the name of, and a room that lost its history in between would
-// take the frame's old one in (dev/oracles/client/client-editor-socket.oracle.test.ts).
+// on (a socket names the history of the last hello, and the first one names none: it opens before anything is known).
+// So a socket is the frame's only from its hello on: until then nothing of the room goes to the frame, and nothing of
+// the frame to the room. Else the frame could hold a history that this never heard the name of, or the start's, and a
+// room that lost its history in between would take the frame's old one in
+// (dev/oracles/client/client-editor-socket.oracle.test.ts).
 //
 // Trap: the frame's editor judges its socket as this judges its own (shared/socket-phase.ts: three that never opened
 // refuse one who was never in). So the frame's socket goes through the same opens and closes as this one; only the
@@ -21,7 +28,7 @@
 
 import type { Hello } from "../../contracts/http/document";
 import type { Author } from "../../shared/author";
-import { PING, PONG } from "../../contracts/room/socket";
+import { decodeStart, PING, PONG } from "../../contracts/room/socket";
 import { SIGNED_OUT, socketStep, type PhaseEffect, type PhaseEvent, type SocketPhase } from "../../shared/socket-phase";
 import { keepWrite } from "../../shared/browser/offline";
 
@@ -50,6 +57,8 @@ export interface ShellRoomOptions {
   url: () => string;
   /** The socket the page opened as it parsed, if any. */
   early?: EarlySocket;
+  /** The start's answer, asked for as the page parsed (GET /api/start), if it was: null, refused or not reached. */
+  start?: Promise<ArrayBuffer | null>;
   /** Cache key for offline hello persistence in localStorage (`erga:hello:${keep}`). */
   keep?: string;
   /** A text event from the host (hello, tree, name, uploads, live, open, undoable, access, versions, publishing). */
@@ -95,6 +104,12 @@ export class ShellRoom {
   private roomPort: MessagePort | null = null;
   private earlyBinary: ArrayBuffer[] = [];
   private lastStored: ArrayBuffer | null = null;
+  /** The start's answer is in (or there is none to wait for): each port hears of it one time. */
+  private startKnown: boolean;
+  /** The start's answer, for the frame's editor, from when this opened from its hello until a socket's hello names the same history. */
+  private startBytes: ArrayBuffer | null = null;
+  /** The history of the start this opened from: the first socket's hello must be of the same one. */
+  private startEpoch: string | null = null;
   private readonly listening = new AbortController();
   private gotHello!: (h: Hello) => void;
   private noHello!: (e: Error) => void;
@@ -127,7 +142,40 @@ export class ShellRoom {
         { signal: this.listening.signal }
       );
     }
+    this.startKnown = !opts.start;
     this.connect(opts.early);
+    void opts.start?.then(
+      (bytes) => this.started(bytes),
+      () => this.started(null)
+    );
+  }
+
+  /**
+   * The start's answer. If no socket said hello before it (and none ended for good), and it is for one who may edit,
+   * its hello is the document's first; and the frame's editor is given the answer, on the port it has now or the next one.
+   */
+  private started(bytes: ArrayBuffer | null): void {
+    this.startKnown = true;
+    let hello: Hello | null = null;
+    try {
+      if (bytes && !this.greeted && this.phase.at != "ended") hello = decodeStart<Hello>(new Uint8Array(bytes)).hello;
+    } catch {
+      /* not a start: the socket's hello is waited for */
+    }
+    if (hello?.type == "hello" && hello.tree?.canEdit && hello.epoch) {
+      this.startBytes = bytes;
+      this.startEpoch = hello.epoch;
+      this.lastHello = hello;
+      this.greet(hello);
+      if (this.canPersist) this.persist();
+    }
+    if (this.roomPort) this.sendStart(this.roomPort);
+  }
+
+  /** Tells a port of the start, one time: its bytes while they are the newest this has of the room, else that there is none. */
+  private sendStart(port: MessagePort): void {
+    const bytes = this.startBytes?.slice(0) ?? null;
+    port.postMessage({ type: "start", bytes }, bytes ? [bytes] : []);
   }
 
   /** The socket is open and said its hello: it is the frame's (the trap above). */
@@ -211,6 +259,7 @@ export class ShellRoom {
       this.roomPort.close();
     }
     this.roomPort = port;
+    if (this.startKnown) this.sendStart(port);
     port.onmessage = (e) => {
       if (this.roomPort != port) return;
       const d = e.data;
@@ -428,7 +477,8 @@ export class ShellRoom {
     }, PONG_WITHIN);
   }
 
-  private drop(): void {
+  /** Gives the socket up, as if it had closed with `code` (1006: it died without a word). */
+  private drop(code = 1006): void {
     const ws = this.ws;
     if (!ws) return;
     ws.onclose = ws.onmessage = ws.onopen = null;
@@ -437,7 +487,7 @@ export class ShellRoom {
     } catch {
       /* gone */
     }
-    this.closed(1006);
+    this.closed(code);
   }
 
   private receive(data: unknown): void {
@@ -477,6 +527,9 @@ export class ShellRoom {
     }
     if (msg?.type == "hello") {
       const h = msg as Hello;
+      // The room lost its history between the start's answer and this socket: as a socket on another history (4409).
+      if (this.startEpoch && h.epoch != this.startEpoch) return this.drop(4409);
+      this.startEpoch = this.startBytes = null;
       this.lastHello = h;
       this.greet(h);
       if (this.canPersist) this.persist();

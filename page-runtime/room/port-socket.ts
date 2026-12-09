@@ -67,9 +67,16 @@ export function makeCommentBridge(shell: string) {
   return { call, receive, stop };
 }
 
-export function makePortSocket(port: MessagePort): () => WebSocket {
+/**
+ * The room's socket for the frame's editor, as the shell relays it over `port` (client/shell/shell-room.ts): `create`
+ * makes it (and again after it closed). `start`: the start's answer that the shell asked for (the hello and the room's
+ * whole state), which the port says first; null if it has none, which the room's own messages say too.
+ */
+export function makePortSocket(port: MessagePort): { create: () => WebSocket; start: Promise<ArrayBuffer | null> } {
   let connects = 0;
-  return () => {
+  let gotStart!: (bytes: ArrayBuffer | null) => void;
+  const start = new Promise<ArrayBuffer | null>((r) => (gotStart = r));
+  const create = () => {
     const reattach = connects++ > 0;
     let readyState: number = WebSocket.CONNECTING;
     const sock = {
@@ -109,6 +116,10 @@ export function makePortSocket(port: MessagePort): () => WebSocket {
     };
     port.onmessage = (e: MessageEvent) => {
       const d = e.data;
+      if (d?.type == "start") return gotStart(d.bytes instanceof ArrayBuffer ? d.bytes : null);
+      // (The room's messages are its state: the start is not waited for. "open" alone says nothing: the socket may
+      // have closed before its hello, with nothing on it.)
+      if (d instanceof ArrayBuffer) gotStart(null);
       if (d instanceof ArrayBuffer) {
         if (readyState == WebSocket.CONNECTING) {
           readyState = WebSocket.OPEN;
@@ -134,4 +145,5 @@ export function makePortSocket(port: MessagePort): () => WebSocket {
     if (reattach) port.postMessage({ type: "attach" });
     return sock as unknown as WebSocket;
   };
+  return { create, start };
 }

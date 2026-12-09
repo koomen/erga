@@ -651,7 +651,8 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
 
   const ch1 = new MessageChannel();
   const got1: unknown[] = [];
-  ch1.port2.onmessage = (e) => got1.push(e.data);
+  // (Each port hears of the start first, none here: tests/unit/client/shell-room.test.ts.)
+  ch1.port2.onmessage = (e) => e.data?.type != "start" && got1.push(e.data);
   room.attachRoomPort(ch1.port1);
   await waitFor(() => got1.length >= 3);
   expect(got1.length).toBe(3);
@@ -673,7 +674,7 @@ test("ShellRoom relay mode bridges binary Yjs frames over MessagePort and querie
   // Second port (after frame reload) gets open + cached MSG_STORED + triggers MSG_QUERY_AWARENESS (tag 3).
   const ch2 = new MessageChannel();
   const got2: unknown[] = [];
-  ch2.port2.onmessage = (e) => got2.push(e.data);
+  ch2.port2.onmessage = (e) => e.data?.type != "start" && got2.push(e.data);
   room.attachRoomPort(ch2.port1);
   await waitFor(() => got2.length >= 2 && sent.some((m) => m instanceof Uint8Array && m.length == 1 && m[0] == 3));
   expect(got2[0]).toEqual({ type: "open" });

@@ -2,7 +2,8 @@
 // editor's shell already, inert (its styles and its controls, client/editor.html), so going into the editor fetches no
 // page and waits for no stylesheet. Opened with ?edit, it starts at once, as the page parses: the shell's styles go on,
 // the document's socket opens (ergaConnect: the room and the person's events on one WebSocket, whose first messages are
-// the document's details and its whole text), and the editor's script (`scripts`: it and its first chunks) is fetched.
+// the document's details and its whole text; and beside it a plain request for the same, which answers sooner), and
+// the editor's script (`scripts`: it and its first chunks) is fetched.
 //
 // Reloaded in the editor (by hand, or for a new release), the page opens as the editor was, from its first frame: its
 // layout and its controls, as the editor kept them (client/shell/main.ts, "shell"; client/live/restore.ts, under `restoreKey`).
@@ -34,6 +35,12 @@ export default function viewerEditingHead(scripts: string[], restoreKey: string)
     ws.binaryType = "arraybuffer";
     const early: (string | ArrayBuffer)[] = (ws.early = []);
     ws.onmessage = (e) => early.push(e.data);
+    // And the editor's start, on the connection the page came on (GET /api/start: the hello and the room's whole
+    // state): the shell opens from it without waiting for the new socket. Null: refused, or not reached.
+    window.ergaStart = fetch(asUser(base + "/api/start")).then(
+      (r) => (r.ok ? r.arrayBuffer() : null),
+      () => null
+    );
     return (window.ergaSocket = ws);
   };
   window.ergaShellStyle = () => {

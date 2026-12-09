@@ -348,8 +348,10 @@ function join(run: number) {
   const m = editing()!;
   if (own) pageCopy ??= keepPageViaShell(SHELL, m.path, () => collab?.current() ?? "");
   const relayPort = window.__ergaReader?.roomPort ?? null;
+  // (With the start's answer, if the shell has it: the editor opens from the room's state before the socket is up.)
+  const relay = relayPort ? makePortSocket(relayPort) : null;
   const c = (collab = new Collab({
-    ...(relayPort ? { createSocket: makePortSocket(relayPort) } : {}),
+    ...(relay ? { createSocket: relay.create, start: relay.start } : {}),
     url: () => "ws://erga-relay.invalid/room",
     onEvent: (msg) => {
       if (msg.type == "comments") void comments?.refresh();
