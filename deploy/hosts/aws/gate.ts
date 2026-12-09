@@ -73,7 +73,7 @@ export const gateSettings = (
 
 function inlineLambda(built: string, name: string): string {
   // The build is a module; CloudFormation's inline code is a script (index.js).
-  const code = built.replace(/export\s*\{\s*([\w$]+) as handler\s*\};?\s*$/, "exports.handler=$1;");
+  const code = built.replace(/export\s*\{\s*([\w$]+)(?:\s+as\s+handler)?\s*\};?\s*$/, "exports.handler = $1;\n");
   if (code == built) throw new Error(`The gate's ${name} Lambda build has no handler.`);
   if (code.length > INLINE_MAX)
     throw new Error(`The gate's ${name} Lambda function is ${code.length} characters: CloudFormation takes ${INLINE_MAX} inline at most.`);

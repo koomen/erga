@@ -34,6 +34,7 @@ import { type Aws, awsCli, awsNow, whoAmI, type Where } from "./cli";
 import { factsOnAws, healthOnAws, liveOnAws } from "./deploy";
 import { hasDeployer } from "./deployer";
 import { buildPagesFunction } from "../../../gate/build.ts";
+import { auditDir, readAuditManifest, writeAuditBundle } from "./audit";
 import { gateCode, putEdgeKey, putGateHash } from "./gate";
 import { provisionScript, putPrograms, onMachine, sqlScript, untilReachable } from "./machine";
 import {
@@ -345,8 +346,14 @@ export async function putOidcSecret(a: Answers, value: string, dir = DIR) {
 
 // ------------------------------------------------------------------ the stacks
 
-/** The plan: the templates of the answers, written into .erga/aws/ (again when an answer changed). The result: their paths. */
-export const writePlan = async (dir: string, a: Answers) => writeTemplates(dir, await shapeOf(a));
+/** The plan: the templates of the answers into .erga/aws/ and the verbatim edge audit bundle into .erga/aws/<stack>-audit/. */
+export const writePlan = async (dir: string, a: Answers, log?: (l: string) => void) => {
+  const shape = await shapeOf(a);
+  const paths = writeTemplates(dir, shape);
+  const manifest = writeAuditBundle(dir, shape, whereOf(a).region);
+  log?.(`Audit bundle: ${auditDir(dir, shape.stack)} (sha256:${manifest.bundleHash})`);
+  return paths;
+};
 
 /**
  * The stacks, after the user's yes: each change set, shown in the log and applied. On create or additive updates the
@@ -462,6 +469,8 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
     await verifyPrivateDns(mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log);
   // Which gate the stacks have now: the deployer in the cloud deploys only a release with this gate (deploy/hosts/aws/gate.ts).
   if (cfGate) await putGateHash(mainAws, stack);
+  const manifest = readAuditManifest(dir, stack);
+  if (manifest) log(`Audit bundle: ${auditDir(dir, stack)} (sha256:${manifest.bundleHash})`);
   return outputs;
 }
 

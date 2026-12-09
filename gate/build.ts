@@ -102,6 +102,80 @@ export function refused(code: string): string[] {
   return [...found];
 }
 
+/**
+ * Removes dead `if (false)` / `if (true)` shells and bundler file-banner comments left by `minify: false` so deployed
+ * unminified edge functions read cleanly and fit comfortably under AWS's 10 KB / 4 KB limits. Uses exact ESTree spans.
+ */
+export function cleanUnminified(code: string): string {
+  type SpanNode = AstNode & { start: number; end: number };
+  const boolOf = (n: unknown): boolean | null => {
+    const x = n as AstNode | null | undefined;
+    return x && x.type == "Literal" && typeof x.value == "boolean" ? x.value : null;
+  };
+  const unwrap = (src: string, n: SpanNode, inBlock: boolean): string => {
+    if (n.type == "EmptyStatement") return "";
+    if (inBlock && n.type == "BlockStatement") return src.slice(n.start + 1, n.end - 1);
+    return src.slice(n.start, n.end);
+  };
+  let out = code.replace(/^\/\/ [^\n]*\n/gm, "");
+  for (let pass = 0; pass < 6; pass++) {
+    const edits: { start: number; end: number; text: string }[] = [];
+    const visit = (v: unknown, parentType: string) => {
+      if (!v || typeof v != "object") return;
+      if (Array.isArray(v)) {
+        for (const item of v) visit(item, parentType);
+        return;
+      }
+      const n = v as SpanNode;
+      if (n.type == "IfStatement") {
+        const inBlock = parentType == "BlockStatement" || parentType == "Program";
+        const test = boolOf(n.test);
+        const cons = n.consequent as SpanNode;
+        const alt = (n.alternate as SpanNode | null) ?? null;
+        if (test === false) {
+          if (!alt) {
+            edits.push({ start: n.start, end: n.end, text: inBlock ? "" : ";" });
+            return;
+          }
+          edits.push({ start: n.start, end: n.end, text: unwrap(out, alt, inBlock) });
+          return;
+        }
+        if (test === true) {
+          edits.push({ start: n.start, end: n.end, text: unwrap(out, cons, inBlock) });
+          return;
+        }
+        if (alt && alt.type == "IfStatement" && boolOf(alt.test) === false) {
+          const nextAlt = (alt.alternate as SpanNode | null) ?? null;
+          if (!nextAlt) edits.push({ start: cons.end, end: n.end, text: "" });
+          else edits.push({ start: alt.start, end: alt.end, text: out.slice(nextAlt.start, nextAlt.end) });
+          return;
+        }
+        if (alt && alt.type == "BlockStatement" && Array.isArray(alt.body) && alt.body.length == 0) {
+          edits.push({ start: cons.end, end: n.end, text: "" });
+          return;
+        }
+      }
+      for (const key of Object.keys(n)) {
+        if (key == "type" || key == "start" || key == "end") continue;
+        visit(n[key], n.type);
+      }
+    };
+    visit(parseAst(out), "Program");
+    if (!edits.length) break;
+    edits.sort((a, b) => b.start - a.start);
+    for (const e of edits) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  }
+  return `${out
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()}\n`;
+}
+
+/** Whether a built edge function was minified (single/few lines) rather than shipped verbatim unminified. */
+export const isMinified = (code: string) => code.trim().split("\n").length <= 10;
+
 const build = async (
   entry: string,
   define: Record<string, string>,
@@ -207,44 +281,51 @@ export async function buildFunction(
   const hasTrusted = !!settings.trustedRedirects?.length;
   const idps = typeof config.idp == "object" ? Object.values(config.idp) : [];
   const logoutParam = idps.length == 1 && idps[0].logoutParam ? idps[0].logoutParam : "post_logout_redirect_uri";
-  const built = await build(
-    `mounts/aws/cloudfront-${part}.ts`,
-    {
-      GATE_CONFIG: JSON.stringify(settings),
-      GATE_ACCESS: JSON.stringify(config.idp == "access"),
-      GATE_HTTPS: JSON.stringify(!!config.https),
-      GATE_OPEN: JSON.stringify(!!config.open),
-      GATE_NO_TAG: JSON.stringify(!config.tag),
-      GATE_AGENTS_OFF: JSON.stringify(config.agents == "off"),
-      GATE_OAUTH_AS: JSON.stringify(config.agents == "oauth"),
-      GATE_OAUTH_UI: JSON.stringify(oauthUi),
-      GATE_TRUSTED: JSON.stringify(hasTrusted),
-      // `response` pre-filters trustedRedirects through allowedRedirect and drops duplicates from redirects.
-      GATE_TRUSTED_ALLOWED: JSON.stringify(part == "response" && hasTrusted),
-      GATE_PRIVATE: JSON.stringify(!!config.privateHost),
-      // CloudFront fronts shell/content only; privateHost traffic runs on the EC2 private listener (mounts/web.ts).
-      GATE_PRIVATE_LOCAL: "false",
-      GATE_LOGOUT_PARAM: JSON.stringify(logoutParam),
-      // CloudFront has no edge deny list: a removed person's cookie is refused at Erga's server (server/identity/admit.ts).
-      GATE_NO_DENY: "true",
-      GATE_NO_SITES: JSON.stringify(!settings.sites?.length),
-      GATE_NO_HEALTH: JSON.stringify(!settings.health),
-      GATE_NO_CHOOSER: JSON.stringify(settings.chooser == null),
-      GATE_NO_END: JSON.stringify(!(typeof settings.idp == "object" && Object.values(settings.idp).some((i) => !!i.end))),
-      GATE_NO_MORE: JSON.stringify(!(typeof config.idp == "object" && Object.values(config.idp).some((i) => !!i.more))),
-      GATE_NO_REDIRECTS: JSON.stringify(!settings.redirects?.length),
-    },
-    ["crypto", "cloudfront"],
-    "node",
-    {
+  const define: Record<string, string> = {
+    GATE_CONFIG: JSON.stringify(settings),
+    GATE_ACCESS: JSON.stringify(config.idp == "access"),
+    GATE_HTTPS: JSON.stringify(!!config.https),
+    GATE_OPEN: JSON.stringify(!!config.open),
+    GATE_NO_TAG: JSON.stringify(!config.tag),
+    GATE_AGENTS_OFF: JSON.stringify(config.agents == "off"),
+    GATE_OAUTH_AS: JSON.stringify(config.agents == "oauth"),
+    GATE_OAUTH_UI: JSON.stringify(oauthUi),
+    GATE_TRUSTED: JSON.stringify(hasTrusted),
+    // `response` pre-filters trustedRedirects through allowedRedirect and drops duplicates from redirects.
+    GATE_TRUSTED_ALLOWED: JSON.stringify(part == "response" && hasTrusted),
+    GATE_PRIVATE: JSON.stringify(!!config.privateHost),
+    // CloudFront fronts shell/content only; privateHost traffic runs on the EC2 private listener (mounts/web.ts).
+    GATE_PRIVATE_LOCAL: "false",
+    GATE_LOGOUT_PARAM: JSON.stringify(logoutParam),
+    // CloudFront has no edge deny list: a removed person's cookie is refused at Erga's server (server/identity/admit.ts).
+    GATE_NO_DENY: "true",
+    GATE_NO_SITES: JSON.stringify(!settings.sites?.length),
+    GATE_NO_HEALTH: JSON.stringify(!settings.health),
+    GATE_NO_CHOOSER: JSON.stringify(settings.chooser == null),
+    GATE_NO_END: JSON.stringify(!(typeof settings.idp == "object" && Object.values(settings.idp).some((i) => !!i.end))),
+    GATE_NO_MORE: JSON.stringify(!(typeof config.idp == "object" && Object.values(config.idp).some((i) => !!i.more))),
+    GATE_NO_REDIRECTS: JSON.stringify(!settings.redirects?.length),
+  };
+  const wrap = (built: string) => {
+    const m = /export\s*\{\s*([\w$]+)(?:\s+as\s+handler)?\s*\};?\s*$/.exec(built);
+    if (!m) throw new Error("The build has no handler.");
+    if (module) return built;
+    const name = m[1];
+    const tail = name == "handler" ? "" : `function handler(e) { return ${name}(e); }\n`;
+    return `${built.slice(0, m.index).trimEnd()}\n${tail}`;
+  };
+  // Ship unminified by default so reviewers can audit verbatim deployed JS with zero minifier trust; fall back to
+  // whitespace+identifier minification only if a large config (e.g. public OAuth or many redirects) exceeds 10 KB.
+  const readable = wrap(cleanUnminified(await build(`mounts/aws/cloudfront-${part}.ts`, define, ["crypto", "cloudfront"], "node", false)));
+  let code = readable;
+  if (new TextEncoder().encode(code).length > FUNCTION_MAX) {
+    const minified = await build(`mounts/aws/cloudfront-${part}.ts`, define, ["crypto", "cloudfront"], "node", {
       whitespace: true,
       identifiers: true,
       syntax: false,
-    }
-  );
-  const name = /export\s*\{[^}]*?([\w$]+) as handler[^}]*\};?\s*$/.exec(built)?.[1];
-  if (!name) throw new Error("The build has no handler.");
-  const code = module ? built : built.replace(/export\s*\{[^}]*\};?\s*$/, `function handler(e){return ${name}(e)}`);
+    });
+    code = wrap(minified);
+  }
   const size = new TextEncoder().encode(code).length;
   if (size > FUNCTION_MAX)
     throw new Error(`The gate's CloudFront Function "${part}" is ${size} bytes: CloudFront takes ${FUNCTION_MAX} at most.`);
@@ -255,23 +336,27 @@ export async function buildFunction(
   return code;
 }
 
+/** CloudFormation's inline Lambda ZipFile limit (bytes/characters). */
+export const LAMBDA_INLINE_MAX = 4096;
+
 /** The regional Lambda Function URL handler's code: the issuers, where each client secret is in SSM, and whether OAuth is on. */
-export const buildLambda = (settings: {
+export async function buildLambda(settings: {
   shell: string;
   region: string;
   idp: Record<string, Omit<Oidc, "secret"> & { secret: string }>;
   oauth?: boolean;
-}) =>
-  build(
-    "mounts/aws/lambda.ts",
-    {
-      GATE_LAMBDA: JSON.stringify(settings),
-      GATE_LAMBDA_OAUTH: JSON.stringify(settings.oauth !== false),
-      GATE_LAMBDA_OIDC: JSON.stringify(Object.keys(settings.idp).length > 0),
-    },
-    ["@aws-sdk/client-ssm", "@aws-sdk/client-secrets-manager"],
-    "node"
-  );
+}): Promise<string> {
+  const define = {
+    GATE_LAMBDA: JSON.stringify(settings),
+    GATE_LAMBDA_OAUTH: JSON.stringify(settings.oauth !== false),
+    GATE_LAMBDA_OIDC: JSON.stringify(Object.keys(settings.idp).length > 0),
+  };
+  const external = ["@aws-sdk/client-ssm", "@aws-sdk/client-secrets-manager"];
+  const readable = cleanUnminified(await build("mounts/aws/lambda.ts", define, external, "node", false));
+  // Keep margin for `exports.handler = ...` swap performed when inlining into CloudFormation ZipFile.
+  if (readable.length <= LAMBDA_INLINE_MAX - 16) return readable;
+  return build("mounts/aws/lambda.ts", define, external, "node", true);
+}
 
 /** Encodes a string as a single-quoted JS literal (saves ~220 B over JSON.stringify on HTML/JS with many double quotes). */
 const jsSingleQuote = (s: string) =>
@@ -349,16 +434,18 @@ export async function buildPagesFunction(
   const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker,c=caches;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await c.keys())await c.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},${jsonInScript(appOrigin)})})()</script>`;
   // Written directly in cloudfront-js-2.0-safe ES5 so no origin is ever contacted and size stays under 10,240 B.
   const body =
-    `var H=${jsSingleQuote(html)},S=${jsSingleQuote(swScript)};` +
-    `function f(c,t,k,b,x){var h={'content-type':{value:'text/'+t+';charset=utf-8'},'cache-control':{value:k},'x-content-type-options':{value:'nosniff'},vary:{value:${jsSingleQuote(PAGES_VARY)}}},o={statusCode:c,headers:h};if(x)for(var i in x)h[i]={value:x[i]};if(b)o.body={encoding:'text',data:b};return o}` +
-    `var F=f(403,'plain','no-store','Forbidden');` +
-    `function handler(e){var r=e.request,u=r.uri,m=r.method,h=r.headers,w=h['service-worker'],n=h['sec-fetch-mode'],d=h['sec-fetch-dest'];` +
-    `if(u=='/erga-sw.js'&&(m=='GET'||m=='HEAD'))return f(200,'javascript','no-cache',m=='HEAD'?'':S,{'service-worker-allowed':'/'});` +
-    `if(w&&/^script$/i.test(w.value.trim()))return F;` +
-    `if(u=='/erga-clear'&&m=='GET')return f(200,'html','no-store',${jsSingleQuote(clear)},{'content-security-policy':${JSON.stringify(`frame-ancestors ${appOrigin}`)},'referrer-policy':'no-referrer'});` +
-    `if(m=='GET'&&(u=='/erga-loader'||(n&&n.value=='navigate')||(d&&/^(iframe|frame|document)$/.test(d.value))))return f(200,'html','public,no-cache',H,{'content-security-policy':${JSON.stringify(csp)},'referrer-policy':'no-referrer'});` +
-    `return F}` +
-    (module ? "\nexport{handler};" : "");
+    `var H=${jsSingleQuote(html)},S=${jsSingleQuote(swScript)};\n` +
+    `function f(c,t,k,b,x){var h={'content-type':{value:'text/'+t+';charset=utf-8'},'cache-control':{value:k},'x-content-type-options':{value:'nosniff'},vary:{value:${jsSingleQuote(PAGES_VARY)}}},o={statusCode:c,headers:h};if(x)for(var i in x)h[i]={value:x[i]};if(b)o.body={encoding:'text',data:b};return o}\n` +
+    `var F=f(403,'plain','no-store','Forbidden');\n` +
+    `function handler(e){\n` +
+    `  var r=e.request,u=r.uri,m=r.method,h=r.headers,w=h['service-worker'],n=h['sec-fetch-mode'],d=h['sec-fetch-dest'];\n` +
+    `  if(u=='/erga-sw.js'&&(m=='GET'||m=='HEAD'))return f(200,'javascript','no-cache',m=='HEAD'?'':S,{'service-worker-allowed':'/'});\n` +
+    `  if(w&&/^script$/i.test(w.value.trim()))return F;\n` +
+    `  if(u=='/erga-clear'&&m=='GET')return f(200,'html','no-store',${jsSingleQuote(clear)},{'content-security-policy':${JSON.stringify(`frame-ancestors ${appOrigin}`)},'referrer-policy':'no-referrer'});\n` +
+    `  if(m=='GET'&&(u=='/erga-loader'||(n&&n.value=='navigate')||(d&&/^(iframe|frame|document)$/.test(d.value))))return f(200,'html','public,no-cache',H,{'content-security-policy':${JSON.stringify(csp)},'referrer-policy':'no-referrer'});\n` +
+    `  return F;\n` +
+    `}\n` +
+    (module ? "export{handler};\n" : "");
   const size = new TextEncoder().encode(body).length;
   if (size > FUNCTION_MAX)
     throw new Error(`The gate's CloudFront Function "pages" is ${size} bytes: CloudFront takes ${FUNCTION_MAX} at most.`);

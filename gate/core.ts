@@ -375,8 +375,10 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   const who = await callerOf(q, c, p, now);
   if (who == "gone") {
     if (typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY) return unauthorized(c);
-    const clear = (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) ? [] : [cookie(c, SHELL(c), "", 0)];
-    return respond(401, GONE, {}, clear);
+    else {
+      const clear = (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) ? [] : [cookie(c, SHELL(c), "", 0)];
+      return respond(401, GONE, {}, clear);
+    }
   }
   if (who == "bad") return unauthorized(c, BEARER.test(q.headers.authorization || ""));
   if (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" && c.idp != "access" : GATE_OAUTH_AS && !GATE_ACCESS) {

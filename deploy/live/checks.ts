@@ -38,6 +38,7 @@ import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
 import {
   checkAwsAlbCrossSiteBrowser,
   checkAwsAlbDirectRefusal,
+  checkAwsAuditBundle,
   checkAwsEdgeRefusal,
   checkAwsPrivateAgent,
   checkAwsSsmHealth,
@@ -661,8 +662,9 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
         const edge = await checkAwsEdgeRefusal(run.origin, fetch, { alb });
         const ssm = await checkAwsSsmHealth(run.aws);
         const direct = alb ? await checkAwsAlbDirectRefusal(run.aws) : null;
-        problems.push(...edge.problems, ...ssm.problems, ...(direct?.problems ?? []));
-        detail = `${edge.summary}; ${ssm.summary}${direct ? `; ${direct.summary}` : ""}`;
+        const audit = await checkAwsAuditBundle(run.aws);
+        problems.push(...edge.problems, ...ssm.problems, ...(direct?.problems ?? []), ...audit.problems);
+        detail = `${edge.summary}; ${ssm.summary}${direct ? `; ${direct.summary}` : ""}; ${audit.summary}`;
       } else {
         const head = await fetch(`${run.origin}/api/health`, { method: "HEAD" });
         const get = await fetch(`${run.origin}/api/health`);

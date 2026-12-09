@@ -85,7 +85,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
       expect(warned.some((w) => w.includes(`"${part}"`))).toBe(FUNCTION_MAX - size < FUNCTION_WARN_HEADROOM);
       // (tests/unit/gate/gate-lower.test.ts: what the runtime refuses, and that the lowering keeps what the code does.)
       expect(refused(code)).toEqual([]);
-      expect(code).toMatch(/function handler\(e\)\{return [\w$]+\(e\)\}$/);
+      expect(code).toMatch(/\b(?:async )?function handler\(/);
       expect(code).not.toMatch(/\bexport\b/);
     }
   });

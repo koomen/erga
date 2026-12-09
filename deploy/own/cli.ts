@@ -453,7 +453,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
     if (o.dryRun && (state.at == "app" || state.at == "build" || state.at == "page" || state.at == "terminal")) {
       let resources: string[] = [];
       if (a.where == "aws") {
-        await (await import("../hosts/aws/setup")).writePlan(DIR, a);
+        await (await import("../hosts/aws/setup")).writePlan(DIR, a, (l) => say(`PLAN  ${l}`));
         resources = (await look(a)).seen.stack?.resources ?? [];
       }
       printPlan(a, seen, resources);
@@ -597,16 +597,17 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
         if (a.where == "aws") {
           // Its stacks, to this code's template: a new rule of the proxy reaches AWS only this way (a deploy doesn't).
           const aws = await import("../hosts/aws/setup");
-          await aws.writePlan(DIR, a);
           const cur = entryOf(readConfig(DIR), a.host);
           if (o.dryRun) {
             say("PLAN  Its stacks change to this code's template, if it differs (each change shows as it's made).");
+            await aws.writePlan(DIR, a, (l) => say(`PLAN  ${l}`));
             if (cur && isAws(cur)) {
               const { changed } = aws.syncAwsEntry(cur, a);
               if (changed.length)
                 say(`PLAN  Its entry in .erga/config.json updates (${changed.join(", ")}) and deploys ${cur.branch} with --write-spec.`);
             }
           } else {
+            await aws.writePlan(DIR, a);
             const outputs = await aws.applyStacks(DIR, a, (line) => say(`  ${line.slice(0, 200)}`));
             if (cur && isAws(cur)) {
               const { entry: updated, changed } = await aws.updateAwsEntry(DIR, cur, a, outputs, {

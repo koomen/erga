@@ -43,6 +43,7 @@ export const TAKES: Record<string, { flags?: string[]; options?: string[]; many?
     words: 2,
   },
   feedback: { flags: ["--no-open"], words: 1 },
+  audit: { words: 1 },
   help: {},
 };
 

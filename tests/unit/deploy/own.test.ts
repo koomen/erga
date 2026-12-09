@@ -721,13 +721,15 @@ test("AWS: setup on an instance that is done updates its stacks to the code's te
     `PASS  ${HOST} runs already, with an admin.`,
     "PLAN  Its stacks change to this code's template, if it differs (each change shows as it's made).",
   ]);
+  expect(dry.out.some((l) => /^PLAN  Audit bundle: .*erga-example-com-audit \(sha256:[0-9a-f]{64}\)$/.test(l))).toBe(true);
   expect(dry.out.at(-1)).toStartWith("DRY RUN  Nothing is made.");
-  expect(dry.files).toEqual(["erga-example-com-certs.json", "erga-example-com.json"]);
+  expect(dry.files).toEqual(["erga-example-com-audit", "erga-example-com-certs.json", "erga-example-com.json"]);
   expect(changeSets(dry.calls)).toEqual([]);
 
   // The run: a change set for each stack, shown; AWS applies the one that has a change.
   expect(real.out).toContain("    no change");
   expect(real.out).toContain("    Modify  Nat (AWS::EC2::Instance)");
+  expect(real.out.some((l) => /Audit bundle: .*erga-example-com-audit \(sha256:[0-9a-f]{64}\)/.test(l))).toBe(true);
   expect(real.out.at(-1)).toStartWith(`DONE  Tell the user: Erga is live at https://${HOST}`);
   expect(changeSets(real.calls)).toEqual([
     "create-change-set erga-example-com-certs UPDATE",
@@ -791,7 +793,9 @@ test("AWS: --deploys cloud installs the deployer's stack and code and turns auto
   expect(cloud.out.at(-1)).toContain("A fork that copies its upstream's tags deploys the upstream's release.");
   // (Then the instance is done: its own stacks follow the code, as in each run. The deployer is not installed twice.)
   expect(cloud.calls).toEqual(["auto-deploy releases", ...install, ...stacks]);
-  expect(cloud.files).toEqual(["erga-example-com-certs.json", `${DEPLOYER}.json`, "erga-example-com.json"].sort());
+  expect(cloud.files).toEqual(
+    ["erga-example-com-audit", "erga-example-com-certs.json", `${DEPLOYER}.json`, "erga-example-com.json"].sort()
+  );
 
   // A run again with the same answer: the deployer's stack and code follow this code. The switch is not touched:
   // an admin may have turned auto-deploy off.

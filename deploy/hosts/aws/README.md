@@ -65,6 +65,12 @@ yes. Then the build writes the templates again, makes AWS's change sets, shows t
   - Four CloudFront Functions, on both distributions: the gate's own paths (`/_edge/*`), the agents' open addresses
     (`/.well-known/oauth-*`, `/oauth/token`), every other request, and every response. Their settings (the hosts, the
     issuer) are in their code. No cache keeps one of the gate's own answers.
+  - The edge functions (`GateEdge`, `GateRequest`, `GateResponse`, `GateLambda`) ship unminified whenever they fit
+    under AWS's 10 KB / 4 KB inline limits (falling back to minification only for large configs such as public OAuth).
+    `bun erga setup` writes a per-deployment audit bundle to `.erga/aws/<stack>-audit/` containing every verbatim
+    deployed edge file, `SHA256SUMS`, and `manifest.json`, and prints its path and SHA-256 `bundleHash`. Run
+    `bun erga audit <host>` (also checked by `bun erga live <host>`) to fetch every live CloudFront Function and Lambda
+    from AWS and fail if deployed code differs from the bundle.
   - One KeyValueStore holds the edge key, which signs each cookie and token of the gate. The deploy writes it one
     time, before a distribution exists. It is in no file, and Erga never holds it (the optional EC2 private agent
     listener signs its own OAuth codes and agent tokens with a separate key derived from `SESSION_SECRET`). CloudFront

@@ -66,6 +66,8 @@
 //                                       a new instance, on Cloudflare or AWS, from the user's answers: the checks and
 //                                       the plan (--dry-run), then the build; the user finishes on the new server's
 //                                       setup page, which the command opens (bun erga setup --help)
+//   bun erga audit <host>               verifies deployed AWS CloudFront Functions and Lambdas match the instance's
+//                                       per-deployment audit bundle (.erga/aws/<stack>-audit/) byte-for-byte
 //   bun erga verify [<setting>...|all] [--keep] [--browsers a,b] [--yes]
 //                                       the verify suite, which is no part of bun run test: with no setting, it checks
 //                                       the suite's prerequisites and each setting's state, and deploys nothing; with
@@ -585,6 +587,38 @@ export async function main(argv: string[]) {
     case "setup": {
       const { setupMain } = await import("../own/cli");
       return setupMain(rest);
+    }
+    case "audit": {
+      if (!plain[0]) return fail("Name the AWS instance: bun erga audit <host>.");
+      const { entryOf, ergaDir, readConfig } = await import("./config");
+      const entry = entryOf(readConfig(ergaDir()), plain[0]);
+      if (!entry || !("aws" in entry)) return fail(`${plain[0]} is not a registered AWS instance in .erga/config.json.`);
+      const { awsCli } = await import("../hosts/aws/cli");
+      const { CERT_REGION } = await import("../hosts/aws/stack");
+      const { auditProblems, readAuditManifest, verifyDeployedAuditBundle } = await import("../hosts/aws/audit");
+      const dir = ergaDir();
+      const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
+      const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
+      const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws).catch((e: Error) => fail(e.message));
+      let manifest = null;
+      try {
+        manifest = readAuditManifest(dir, entry.aws.stack);
+      } catch {
+        // Malformed manifest is already reported in `res.localErrors`.
+      }
+      say(`      Audit bundle: ${res.bundleDir}${res.bundleHash ? ` (sha256:${res.bundleHash})` : ""}`);
+      if (manifest) {
+        for (const u of manifest.units)
+          say(
+            `      ${u.logicalId.padEnd(16)} ${String(u.bytes).padStart(6)} B  ${u.minified ? "min  " : "unmin"}  sha256:${u.sha256.slice(0, 12)}  ${u.file}`
+          );
+      }
+      if (!res.ok) {
+        for (const p of auditProblems(res)) say(`      DIFF  ${p}`);
+        return fail("Deployed AWS edge code differs from the audit bundle.");
+      }
+      say(`PASS  Deployed AWS edge code matches the audit bundle (${res.checked} units, sha256:${res.bundleHash.slice(0, 12)}).`);
+      return;
     }
     case "feedback": {
       if (!plain[0]) return fail("Name the instance: bun erga feedback <host>.");

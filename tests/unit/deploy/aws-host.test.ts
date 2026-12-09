@@ -378,8 +378,8 @@ test("the gate's code is built for the instance: functions under 10 KB, regional
     // Each one under CloudFront's 10 KB (gate/build.ts refuses a larger one), and a script: CloudFront calls `handler`.
     expect(new TextEncoder().encode(built.functions[part]!).length).toBeLessThanOrEqual(10 * 1024);
     expect(built.functions[part]).toContain("function handler(");
-    expect(built.functions[part]).toContain('shell:"erga.example.com"');
-    if (part == "request") expect(built.functions[part]).toContain('content:"example-pages.com"');
+    expect(built.functions[part]).toMatch(/shell:\s*"erga\.example\.com"/);
+    if (part == "request") expect(built.functions[part]).toMatch(/content:\s*"example-pages\.com"/);
   }
   // Only people with a proof come in, and the organization's issuer signs them in, with this server's client there.
   expect(gateSettings(domains, oidc)).toEqual({
@@ -425,19 +425,19 @@ test("the gate's code is built for the instance: functions under 10 KB, regional
   expect(customLogout.functions.request).toContain("logout_uri");
   expect(customLogout.functions.request).not.toContain("post_logout_redirect_uri");
   expect(customLogout.functions.response).not.toContain("logout_uri");
-  expect((await gateCode("erga-example-com", domains, oidc, "us-west-2", 7)).functions.response).toContain("hours:168");
+  expect((await gateCode("erga-example-com", domains, oidc, "us-west-2", 7)).functions.response).toMatch(/hours:\s*168/);
   expect(new TextEncoder().encode(built.pages).length).toBeLessThanOrEqual(10 * 1024);
   expect(built.pages).toContain("function handler(");
   expect(built.pages).toContain("/erga-sw.js");
   // Regional Lambdas: each fits inline in CloudFormation, carries the instance's region (not us-east-1), and splits callback vs OAuth.
   expect(built.lambda.length).toBeLessThanOrEqual(INLINE_MAX);
-  expect(built.lambda).toMatch(/exports\.handler=[\w$]+;$/);
+  expect(built.lambda).toMatch(/exports\.handler\s*=\s*[\w$]+;\s*$/);
   expect(built.lambda).toContain("/erga-gate/erga-example-com/idp-secret");
   expect(built.lambda).toContain("us-west-2");
   expect(built.lambda).toContain(oidc.token);
   expect(built.lambda).not.toContain("/oauth/register");
   expect(built.oauthLambda!.length).toBeLessThanOrEqual(INLINE_MAX);
-  expect(built.oauthLambda).toMatch(/exports\.handler=[\w$]+;$/);
+  expect(built.oauthLambda).toMatch(/exports\.handler\s*=\s*[\w$]+;\s*$/);
   expect(built.oauthLambda).toContain("/oauth/register");
   expect(built.oauthLambda).not.toContain("idp-secret");
   // Both templates written to disk fit well under CloudFormation's 51,200-byte limit.

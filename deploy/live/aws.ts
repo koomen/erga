@@ -5,14 +5,17 @@
 //     configured with AcceptanceRequired + PrivateDnsName, and the EC2 private listener (PRIVATE_AGENT_PORT) refusing
 //     every non-agent path with 404, stripping forged headers, and serving agent OAuth/MCP paths only.
 
+import { existsSync } from "node:fs";
 import type { BrowserContext } from "playwright-core";
 import { ALB_HEADER } from "../../gate/alb.ts";
 import { SIGNED_OUT_AT } from "../../gate/core.ts";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
-import type { AwsEntry } from "../cli/config.ts";
+import { type AwsEntry, ergaDir } from "../cli/config.ts";
+import { auditProblems, manifestPath, verifyDeployedAuditBundle } from "../hosts/aws/audit.ts";
 import { awsCli } from "../hosts/aws/cli.ts";
 import { healthOnAws, liveOnAws } from "../hosts/aws/deploy.ts";
 import { onMachine } from "../hosts/aws/machine.ts";
+import { CERT_REGION } from "../hosts/aws/stack.ts";
 import { CELLD_PORT, PRIVATE_AGENT_PORT } from "../hosts/aws/template.ts";
 import { ssoAnswers } from "../own/plan.ts";
 
@@ -498,4 +501,25 @@ export async function checkAwsPrivateAgent(entry: AwsEntry, net: typeof fetch = 
   return problems.length
     ? { ok: false, note: problems.join("; ") }
     : { ok: true, note: `public unreachable; PrivateLink DNS ${dnsState}; ${probeNote}` };
+}
+
+/**
+ * Verifies deployed AWS CloudFront Functions and Lambdas match the local per-deployment audit bundle
+ * (`.erga/aws/<stack>-audit/`) when present. Fails on any deployed drift or local bundle tampering.
+ */
+export async function checkAwsAuditBundle(
+  entry: AwsEntry,
+  dir: string = ergaDir(),
+  net: typeof fetch = fetch
+): Promise<{ problems: string[]; summary: string }> {
+  if (!existsSync(manifestPath(dir, entry.aws.stack))) return { problems: [], summary: "audit bundle absent locally" };
+  const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
+  const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
+  const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, net);
+  if (!res.ok)
+    return {
+      problems: auditProblems(res),
+      summary: `audit bundle DRIFT (${res.bundleHash ? `sha256:${res.bundleHash.slice(0, 12)}` : "invalid"})`,
+    };
+  return { problems: [], summary: `audit bundle ok (${res.checked} units, sha256:${res.bundleHash.slice(0, 12)})` };
 }
