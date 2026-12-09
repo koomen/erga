@@ -29,6 +29,7 @@ import {
   zoneOf,
 } from "../../../deploy/own/plan.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import "./own-store-root.ts";
 
 // ================================================================ 1. Plan Parsers & Pure Plan Helpers
 

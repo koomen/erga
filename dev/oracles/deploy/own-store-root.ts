@@ -1,0 +1,447 @@
+// Oracles for deploy/own/store.ts (local secrets store & namesAt) and deploy/root.ts
+// (repo root, Spotlight no-index markers, scratchRoot, sh/git helpers, CLI output/fail).
+// Imported by dev/oracles/deploy/deploy-own-facts.oracle.test.ts.
+
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { Arbitrary, Schema } from "effect";
+import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from "../../../deploy/own/store.ts";
+import {
+  fail,
+  fastGitEnv,
+  GIT_BIN,
+  git,
+  markErgaNoIndex,
+  markNoIndex,
+  pass as passMsg,
+  ROOT,
+  say,
+  scratchRoot,
+  sh,
+} from "../../../deploy/root.ts";
+import { defineOracle, differs, pass } from "../index.ts";
+
+// ================================================================ 1. deploy/own/store.ts
+
+const StoreHistorySchema = Schema.Struct({
+  configKind: Schema.Literals(["none", "cf-custom", "cf-other-host", "aws-entry"]),
+  initialFile: Schema.Literals(["missing", "corrupt", "loose-mode-existing"]),
+  host: Schema.Literals(["erga.example.com", "docs.example.org"]),
+  secretValue: Schema.Literals(["sec-1", "sec-2"]),
+});
+type StoreHistory = typeof StoreHistorySchema.Type;
+
+defineOracle({
+  id: "deploy.own.store",
+  owns: ["deploy/own/store.ts"],
+  law: {
+    id: "own-store-secrets-and-names",
+    statement:
+      "loadSecrets returns {} on missing or corrupt secrets.json; saveSecrets/putSecret create dirs 0o700, tighten secrets.json to 0o600, preserve sibling secrets/hosts; namesAt uses custom Cloudflare config entries and ignores AWS or other-host entries.",
+    authority: "deploy/own/store.ts",
+  },
+  arbitrary: Arbitrary.schema(StoreHistorySchema),
+  histories: {
+    fixedSeeds: [3207, 3208],
+    runs: 20,
+    fixed: [
+      {
+        name: "store-missing-cf-custom",
+        enters: ["store:missing", "names:custom"],
+        history: { configKind: "cf-custom", initialFile: "missing", host: "erga.example.com", secretValue: "sec-1" },
+      },
+      {
+        name: "store-corrupt-aws-entry",
+        enters: ["store:corrupt", "names:default"],
+        history: { configKind: "aws-entry", initialFile: "corrupt", host: "erga.example.com", secretValue: "sec-2" },
+      },
+      {
+        name: "store-loose-mode-tightened-other-host",
+        enters: ["store:existing", "names:default"],
+        history: { configKind: "cf-other-host", initialFile: "loose-mode-existing", host: "docs.example.org", secretValue: "sec-1" },
+      },
+      {
+        name: "store-no-config",
+        enters: ["store:missing", "names:default"],
+        history: { configKind: "none", initialFile: "missing", host: "docs.example.org", secretValue: "sec-2" },
+      },
+    ],
+  },
+  states: ["store:missing", "store:corrupt", "store:existing", "names:custom", "names:default"],
+  model: (h: StoreHistory) => {
+    const slug = h.host.replace(/[^a-z0-9]+/g, "-");
+    const names =
+      h.configKind == "cf-custom"
+        ? { worker: "custom-w", database: "custom-db", bucket: "custom-w-files" }
+        : { worker: slug, database: slug, bucket: `${slug}-files` };
+    const initial =
+      h.initialFile == "loose-mode-existing" ? { [h.host]: { KEEP: "yes", [SSO_SECRET]: "old" }, "other.example.com": { A: "1" } } : {};
+    const afterPut =
+      h.initialFile == "loose-mode-existing"
+        ? { [h.host]: { KEEP: "yes", [SSO_SECRET]: h.secretValue }, "other.example.com": { A: "1" } }
+        : { [h.host]: { [SSO_SECRET]: h.secretValue } };
+    return {
+      ssoSecretName: "SSO_CLIENT_SECRET",
+      dirEndsWithErga: true,
+      names,
+      initial,
+      afterPut,
+      dirMode: 0o700,
+      fileMode: 0o600,
+      trailingNewline: true,
+    };
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: (h, observe) => {
+        const base = mkdtempSync(join(tmpdir(), "erga-store-oracle-"));
+        const dir = join(base, "nested", ".erga");
+        try {
+          if (h.configKind != "none") {
+            mkdirSync(dir, { recursive: true, mode: 0o700 });
+            const entry =
+              h.configKind == "cf-custom"
+                ? {
+                    host: h.host,
+                    repo: "github.com/example/erga",
+                    branch: "main",
+                    account: "a".repeat(32),
+                    worker: "custom-w",
+                    database: "custom-db",
+                    app: { kind: "domain", zoneName: "example.com", hostname: h.host },
+                    pages: { kind: "zone", zoneName: "pages.example.com" },
+                    vars: {},
+                  }
+                : h.configKind == "cf-other-host"
+                  ? {
+                      host: "unrelated.example.net",
+                      repo: "github.com/example/erga",
+                      branch: "main",
+                      account: "a".repeat(32),
+                      worker: "other-w",
+                      database: "other-db",
+                      app: { kind: "domain", zoneName: "example.net", hostname: "unrelated.example.net" },
+                      pages: { kind: "zone", zoneName: "pages.example.net" },
+                      vars: {},
+                    }
+                  : {
+                      host: h.host,
+                      repo: "github.com/example/erga",
+                      branch: "main",
+                      worker: "evil-aws-worker",
+                      database: "evil-aws-db",
+                      aws: {
+                        account: "123456789012",
+                        region: "us-east-1",
+                        stack: "erga-aws",
+                        bucket: "erga-aws-b",
+                        machine: "i-0123456789abcdef0",
+                        app: h.host,
+                        pages: { kind: "domain", domain: "pages.example.com" },
+                      },
+                      vars: {},
+                    };
+            writeFileSync(join(dir, "config.json"), JSON.stringify({ instances: [entry] }));
+          }
+
+          if (h.initialFile == "corrupt") {
+            mkdirSync(dir, { recursive: true, mode: 0o700 });
+            writeFileSync(join(dir, "secrets.json"), "{not json");
+            observe("reach", "store:corrupt");
+          } else if (h.initialFile == "loose-mode-existing") {
+            mkdirSync(dir, { recursive: true, mode: 0o700 });
+            const p = join(dir, "secrets.json");
+            writeFileSync(p, JSON.stringify({ [h.host]: { KEEP: "yes", [SSO_SECRET]: "old" }, "other.example.com": { A: "1" } }), {
+              mode: 0o644,
+            });
+            chmodSync(p, 0o644);
+            observe("reach", "store:existing");
+          } else {
+            observe("reach", "store:missing");
+          }
+
+          const names = namesAt(h.host, dir);
+          observe("reach", names.worker == "custom-w" ? "names:custom" : "names:default");
+
+          const initial = loadSecrets(dir);
+          putSecret(h.host, SSO_SECRET, h.secretValue, dir);
+          const afterPut = loadSecrets(dir);
+          // Also exercise saveSecrets directly with same value to verify deterministic formatting + chmod
+          saveSecrets(afterPut, dir);
+          const raw = readFileSync(join(dir, "secrets.json"), "utf8");
+          const dirMode = statSync(dir).mode & 0o777;
+          const fileMode = statSync(join(dir, "secrets.json")).mode & 0o777;
+
+          observe("store", {
+            ssoSecretName: SSO_SECRET,
+            dirEndsWithErga: DIR.endsWith("/.erga"),
+            names,
+            initial,
+            afterPut,
+            dirMode,
+            fileMode,
+            trailingNewline: raw == `${JSON.stringify(afterPut, null, 2)}\n`,
+          });
+        } finally {
+          rmSync(base, { recursive: true, force: true });
+        }
+      },
+    },
+  ],
+  check: (_h, trace, expected) => {
+    const actual = trace.find((o) => o.checkpoint == "store")?.value;
+    return differs("own-store-secrets-and-names", "store", actual, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "loose-secrets-permissions-caught",
+      law: "own-store-secrets-and-names",
+      history: "store-loose-mode-tightened-other-host",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint == "store" ? { ...o, value: { ...(o.value as Record<string, unknown>), fileMode: 0o644 } } : o)),
+    },
+  ],
+});
+
+// ================================================================ 2. deploy/root.ts
+
+const RootHistorySchema = Schema.Struct({
+  ergaMode: Schema.Literals(["none", "same-repo", "separate-main"]),
+  failWithNext: Schema.Boolean,
+  shExitCode: Schema.Literals([0, 7]),
+});
+type RootHistory = typeof RootHistorySchema.Type;
+
+defineOracle({
+  id: "deploy.root",
+  owns: ["deploy/root.ts"],
+  law: {
+    id: "deploy-root-helpers",
+    statement:
+      "ROOT points to the repo, markNoIndex/markErgaNoIndex stamp only existing known folders without throwing on read-only paths, scratchRoot provides an indexed-excluded temp folder, sh/git capture trimmed stdio/exit codes, and say/pass/fail format output and exit 1.",
+    authority: "deploy/root.ts",
+  },
+  arbitrary: Arbitrary.schema(RootHistorySchema),
+  histories: {
+    fixedSeeds: [3209, 3210],
+    runs: 15,
+    fixed: [
+      {
+        name: "root-separate-main-ok",
+        enters: ["root:separate-main", "sh:ok", "fail:with-next"],
+        history: { ergaMode: "separate-main", failWithNext: true, shExitCode: 0 },
+      },
+      {
+        name: "root-same-repo-fail",
+        enters: ["root:same-repo", "sh:fail", "fail:no-next"],
+        history: { ergaMode: "same-repo", failWithNext: false, shExitCode: 7 },
+      },
+      {
+        name: "root-no-erga-arg",
+        enters: ["root:no-erga", "sh:ok", "fail:no-next"],
+        history: { ergaMode: "none", failWithNext: false, shExitCode: 0 },
+      },
+    ],
+  },
+  states: ["root:separate-main", "root:same-repo", "root:no-erga", "sh:ok", "sh:fail", "fail:with-next", "fail:no-next"],
+  model: (h: RootHistory) => ({
+    rootValid: true,
+    noIndexMissingUntouched: true,
+    noIndexExistingMarked: process.platform == "darwin",
+    noIndexReadOnlySafe: true,
+    ergaMarkedExpected: true,
+    scratchValid: true,
+    shResult:
+      h.shExitCode == 0
+        ? { ok: true, code: 0, out: "in-data|env-ok", err: "warn-err" }
+        : { ok: false, code: 7, out: "out-line", err: "err-line" },
+    shDefaultCwdIsRoot: true,
+    gitInsideRepo: true,
+    fastGitOk: true,
+    sayLogs: ["", "hello", "PASS  done"],
+    failLogs: h.failWithNext ? ["FAIL  bad thing", "NEXT  try again"] : ["FAIL  bad thing"],
+    failExitCode: 1,
+  }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: (h, observe) => {
+        const base = mkdtempSync(join(tmpdir(), "erga-root-oracle-"));
+        const roDir = join(base, "readonly");
+        try {
+          const rootValid = existsSync(join(ROOT, "deploy/root.ts")) && existsSync(join(ROOT, "package.json"));
+
+          // markNoIndex: missing, existing (idempotent), read-only
+          const missing = join(base, "does-not-exist");
+          markNoIndex(missing);
+          const noIndexMissingUntouched = !existsSync(missing);
+
+          const existing = join(base, "existing");
+          mkdirSync(existing);
+          markNoIndex(existing);
+          const markerPath = join(existing, ".metadata_never_index");
+          if (existsSync(markerPath)) writeFileSync(markerPath, "keep");
+          markNoIndex(existing); // idempotent second call must not overwrite existing marker
+          const noIndexExistingMarked = existsSync(markerPath) && readFileSync(markerPath, "utf8") == "keep";
+
+          mkdirSync(roDir);
+          chmodSync(roDir, 0o500);
+          let noIndexReadOnlySafe = true;
+          try {
+            markNoIndex(roDir);
+          } catch {
+            noIndexReadOnlySafe = false;
+          } finally {
+            chmodSync(roDir, 0o700);
+          }
+
+          // markErgaNoIndex
+          const wtRepo = join(base, "wt");
+          const mainRepo = join(base, "main");
+          const allKnown = [".build", ".cloudflare", ".e2e", ".e2e-alone", "node_modules", "worktrees", ".erga"];
+          for (const d of allKnown) mkdirSync(join(wtRepo, d), { recursive: true });
+          mkdirSync(join(wtRepo, "other"), { recursive: true });
+          mkdirSync(join(mainRepo, ".cloudflare"), { recursive: true });
+          mkdirSync(join(mainRepo, ".erga"), { recursive: true });
+
+          const ergaArg = h.ergaMode == "none" ? undefined : h.ergaMode == "same-repo" ? join(wtRepo, ".erga") : join(mainRepo, ".erga");
+          markErgaNoIndex(wtRepo, ergaArg);
+          observe("reach", h.ergaMode == "none" ? "root:no-erga" : h.ergaMode == "same-repo" ? "root:same-repo" : "root:separate-main");
+
+          const isMac = process.platform == "darwin";
+          const ergaMarkedExpected =
+            allKnown.every((d) => existsSync(join(wtRepo, d, ".metadata_never_index")) == isMac) &&
+            !existsSync(join(wtRepo, "other", ".metadata_never_index")) &&
+            existsSync(join(mainRepo, ".erga", ".metadata_never_index")) == (isMac && h.ergaMode == "separate-main") &&
+            existsSync(join(mainRepo, ".cloudflare", ".metadata_never_index")) == (isMac && h.ergaMode == "separate-main");
+
+          // scratchRoot
+          const sr = scratchRoot();
+          const scratchValid = isMac
+            ? sr == "/private/tmp/erga.noindex" && existsSync(sr) && existsSync(join(sr, ".metadata_never_index"))
+            : sr == tmpdir();
+
+          // sh & git
+          const shResult =
+            h.shExitCode == 0
+              ? sh(["/bin/sh", "-c", 'read v; printf " %s|%s \n" "$v" "$R_ENV"; printf " warn-err \n" >&2'], {
+                  cwd: base,
+                  input: "in-data\n",
+                  env: { ...process.env, R_ENV: "env-ok" },
+                })
+              : sh(["/bin/sh", "-c", 'printf " out-line \n"; printf " err-line \n" >&2; exit 7'], { cwd: base });
+          observe("reach", shResult.ok ? "sh:ok" : "sh:fail");
+          const shCustomCwd = sh(["/bin/sh", "-c", "pwd -P"], { cwd: base });
+          const prevCwd = process.cwd();
+          let cwdRes: ReturnType<typeof sh>;
+          try {
+            process.chdir(base);
+            cwdRes = sh(["/bin/sh", "-c", "pwd -P"]);
+          } finally {
+            process.chdir(prevCwd);
+          }
+          const shDefaultCwdIsRoot =
+            cwdRes.ok &&
+            resolve(cwdRes.out) == resolve(ROOT) &&
+            shCustomCwd.ok &&
+            resolve(shCustomCwd.out) != resolve(ROOT) &&
+            shCustomCwd.out.includes("erga-root-oracle-");
+          const gitRes = git("rev-parse", "--is-inside-work-tree");
+          const gitInsideRepo = gitRes.ok && gitRes.out == "true";
+          const cltDir = "/Library/Developer/CommandLineTools/usr/bin";
+          const cltActive = GIT_BIN == join(cltDir, "git");
+          const fastGitOk = (() => {
+            if (!cltActive) return GIT_BIN == "git" && fastGitEnv({ PATH: "/usr/bin" }).PATH == "/usr/bin";
+            const alreadyExact = { PATH: cltDir, KEEP: "1" };
+            const alreadyPrefixed = { PATH: `${cltDir}:/usr/bin`, KEEP: "2" };
+            const prepended = fastGitEnv({ PATH: "/usr/bin:/bin", KEEP: "3" });
+            const fromEmpty = fastGitEnv({ KEEP: "4" });
+            const fromDefault = fastGitEnv();
+            return (
+              fastGitEnv(alreadyExact) === alreadyExact &&
+              fastGitEnv(alreadyPrefixed) === alreadyPrefixed &&
+              prepended.PATH == `${cltDir}:/usr/bin:/bin` &&
+              prepended.KEEP == "3" &&
+              fromEmpty.PATH == cltDir &&
+              fromEmpty.KEEP == "4" &&
+              (fromDefault.PATH == cltDir || (fromDefault.PATH ?? "").startsWith(`${cltDir}:`))
+            );
+          })();
+
+          // say, pass, fail
+          const sayLogs: string[] = [];
+          const failLogs: string[] = [];
+          let failExitCode = -1;
+          const origLog = console.log;
+          const origExit = process.exit;
+          try {
+            console.log = (...args: unknown[]) => {
+              sayLogs.push(args.map(String).join(" "));
+            };
+            say();
+            say("hello");
+            passMsg("done");
+
+            console.log = (...args: unknown[]) => {
+              failLogs.push(args.map(String).join(" "));
+            };
+            process.exit = ((code?: number) => {
+              failExitCode = code ?? 0;
+              throw new Error("EXIT_SENTINEL");
+            }) as never;
+            try {
+              if (h.failWithNext) {
+                observe("reach", "fail:with-next");
+                fail("bad thing", "try again");
+              } else {
+                observe("reach", "fail:no-next");
+                fail("bad thing");
+              }
+            } catch (e) {
+              if (!(e instanceof Error) || e.message != "EXIT_SENTINEL") throw e;
+            }
+          } finally {
+            console.log = origLog;
+            process.exit = origExit;
+          }
+
+          observe("root", {
+            rootValid,
+            noIndexMissingUntouched,
+            noIndexExistingMarked,
+            noIndexReadOnlySafe,
+            ergaMarkedExpected,
+            scratchValid,
+            shResult,
+            shDefaultCwdIsRoot,
+            gitInsideRepo,
+            fastGitOk,
+            sayLogs,
+            failLogs,
+            failExitCode,
+          });
+        } finally {
+          chmodSync(roDir, 0o700);
+          rmSync(base, { recursive: true, force: true });
+        }
+      },
+    },
+  ],
+  check: (_h, trace, expected) => {
+    const actual = trace.find((o) => o.checkpoint == "root")?.value;
+    return differs("deploy-root-helpers", "root", actual, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "fail-wrong-exit-code-caught",
+      law: "deploy-root-helpers",
+      history: "root-separate-main-ok",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint == "root" ? { ...o, value: { ...(o.value as Record<string, unknown>), failExitCode: 0 } } : o)),
+    },
+  ],
+});

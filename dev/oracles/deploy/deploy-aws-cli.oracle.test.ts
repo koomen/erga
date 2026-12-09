@@ -35,6 +35,7 @@ import {
 } from "../../../deploy/hosts/aws/machine.ts";
 import { keepLast, releasesDir, withKept } from "../../../deploy/pipeline/keep-last.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import "./aws-cli-protocol.ts";
 import { toyOnMachine, type ToyPollReply, toyUntilReachable } from "./toy.ts";
 
 // ================================================================ 1. AWS Machine SSM Polling & Scripts (real <-> toy)
