@@ -1,18 +1,14 @@
-// Runs unit test files (bun test), each in a process of its own, many at once. `bun test` runs its files one after
-// another in one process: 160 files took 14 s on a quiet machine, and 34 s on a busy one. One process for each file
-// uses the cores: about 4 s. The quick check (dev/check.ts) and `bun run test` (tests/e2e/run.ts) both run them this way.
+// Runs unit test files (bun test), many at once. Pure fast files are grouped by folder into small batches so one Bun
+// process loads shared modules once; files that mutate process state (`ISOLATE`) or spawn subprocesses/servers/browsers
+// (`HEAVY`) run solo and start first (LPT-first) so there is no straggler tail. `model.test.ts` and `bugs.test.ts` share
+// one process so the gate model's 138,000-situation `suite()` runs once instead of twice.
 //
-// One process at once for every 2 cores: with one for each core, the tests that wait a fixed time for a write (their
-// number is in tests/rules/test-habits.test.ts) failed on a busy machine.
-//
-// The files that read the one release in .build/release (tests/helpers/deploys.ts) run at once too: the release is
-// built here, one time (tests/helpers/release.ts), and ERGA_RELEASE_READY tells each file to build none. Before,
-// they were one process (30 s on a quiet machine, 47 s beside the browser tests: the longest step of the suite).
+// The files that read the one release in .build/release (tests/helpers/deploys.ts) wait for a single background build
+// (tests/helpers/release.ts) without blocking workers on ready jobs; ERGA_RELEASE_READY tells each file to build none.
 //
 // A file's output shows only when it fails. `limitMs` stops the run: the files that did not end are `unfinished`.
 //
-// The gate model's check (dev/machines/gate/model/) is three files more, in the suite only (`MODEL`): about 8 s each.
-// One of them, the inputs' agreement, uses a thread for each of the model's 8 deployments.
+// The gate model's check (dev/machines/gate/model/) is three files more, in the suite only (`MODEL`).
 
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
@@ -44,26 +40,101 @@ export const oracles = (root = ROOT) => [...new Glob("dev/oracles/**/*.oracle.te
 const SHARED = /\.build\/release|helpers\/(deploys|release)/;
 /** Files that load Vite's build config (`resolveConfig(..., "build")` wipes .cloudflare/output mid-`cf build`). */
 const WIPES_BUILD = /resolveConfig\([^)]*["']build["']/;
+/** Files that mutate module cache, env, cwd, or globals: always solo so nothing can bleed across files. */
+const ISOLATE =
+  /mock\.module|process\.chdir|process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])\s*=|delete\s+process\.env|(?:globalThis|global)\.[A-Za-z0-9_$]+\s*=|Object\.defineProperty\(\s*(?:globalThis|global)|setSystemTime|Date\.now\s*=|spyOn\(\s*(?:Date|console|process|globalThis|fetch)/;
+/** Files that start subprocesses, servers, browsers, Miniflare, or git repos: run solo and early (LPT-first). */
+const HEAVY =
+  /Bun\.spawn|spawnSync|\bspawn\(|\bexecFile|\bexecSync|\bserve\(|createServer|miniflare|helpers\/(?:erga-doc|git-world|browser|aws-machine|cloudflare-setup|cloudflare-move|join-local|page-keys)/;
 
-/** Groups `dev/oracles/<sys>/*.oracle.test.ts` by system folder so one Bun process loads Effect once per system. */
-function batchJobs(files: string[]): string[][] {
-  const jobs: string[][] = [];
-  const groups = new Map<string, string[]>();
+const MODEL_MAIN = "dev/machines/gate/model/model.test.ts";
+const MODEL_BUGS = "dev/machines/gate/model/bugs.test.ts";
+const BATCH_SIZE = 8;
+
+function chunk(xs: string[], size: number): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
+  return out;
+}
+
+/** Plans ready and release-waiting batches: heavy/model first, isolated solo, clean fast files chunked by folder. */
+export function planUnitJobs(
+  files: string[],
+  textOf: (file: string) => string = (f) => readFileSync(join(ROOT, f), "utf8")
+): { ready: string[][]; waiting: string[][]; shared: Set<string>; waits: Set<string> } {
+  const contents = new Map(files.map((f) => [f, textOf(f)]));
+  const shared = new Set(files.filter((f) => SHARED.test(contents.get(f)!)));
+  const waits = new Set(files.filter((f) => shared.has(f) || WIPES_BUILD.test(contents.get(f)!)));
+  const fileSet = new Set(files);
+  const combineModel = fileSet.has(MODEL_MAIN) && fileSet.has(MODEL_BUGS);
+  let emittedModel = false;
+
+  const modelJobs: string[][] = [];
+  const oracleGroups = new Map<string, string[]>();
+  const heavyReady: string[][] = [];
+  const isolateReady: string[][] = [];
+  const fastReadyByDir = new Map<string, string[]>();
+  const heavyWait: string[][] = [];
+  const isolateWait: string[][] = [];
+  const fastWait: string[] = [];
+
   for (const f of files) {
-    const m = /^(dev\/oracles\/[^/]+)\/.+\.oracle\.test\.ts$/.exec(f);
-    if (!m) {
-      jobs.push([f]);
+    if (combineModel && (f == MODEL_MAIN || f == MODEL_BUGS)) {
+      if (!emittedModel) {
+        modelJobs.push([MODEL_MAIN, MODEL_BUGS]);
+        emittedModel = true;
+      }
       continue;
     }
-    let group = groups.get(m[1]!);
-    if (!group) {
-      group = [];
-      groups.set(m[1]!, group);
-      jobs.push(group);
+    if (f.startsWith("dev/machines/gate/model/")) {
+      modelJobs.push([f]);
+      continue;
     }
-    group.push(f);
+    const om = /^(dev\/oracles\/[^/]+)\/.+\.oracle\.test\.ts$/.exec(f);
+    if (om) {
+      let group = oracleGroups.get(om[1]!);
+      if (!group) {
+        group = [];
+        oracleGroups.set(om[1]!, group);
+      }
+      group.push(f);
+      continue;
+    }
+    const text = contents.get(f)!;
+    const isWait = waits.has(f);
+    const isRule = f.startsWith("tests/rules/");
+    const isIsolate = ISOLATE.test(text);
+    const isHeavy = !isRule && HEAVY.test(text);
+    if (isWait) {
+      if (isHeavy || WIPES_BUILD.test(text)) heavyWait.push([f]);
+      else if (isIsolate) isolateWait.push([f]);
+      else fastWait.push(f);
+    } else if (isHeavy) {
+      heavyReady.push([f]);
+    } else if (isIsolate) {
+      isolateReady.push([f]);
+    } else {
+      const dir = f.slice(0, f.lastIndexOf("/"));
+      let group = fastReadyByDir.get(dir);
+      if (!group) {
+        group = [];
+        fastReadyByDir.set(dir, group);
+      }
+      group.push(f);
+    }
   }
-  return jobs;
+
+  // Largest oracle folders first so big folders (security, deploy) start early.
+  const oracleJobs = [...oracleGroups.values()].sort((a, b) => b.length - a.length);
+  const fastReadyJobs = [...fastReadyByDir.values()].flatMap((g) => chunk(g, BATCH_SIZE));
+  const fastWaitJobs = chunk(fastWait, BATCH_SIZE);
+
+  return {
+    ready: [...modelJobs, ...heavyReady, ...oracleJobs, ...isolateReady, ...fastReadyJobs],
+    waiting: [...heavyWait, ...isolateWait, ...fastWaitJobs],
+    shared,
+    waits,
+  };
 }
 
 export async function runUnit(
@@ -71,7 +142,8 @@ export async function runUnit(
   o: { jobs?: number; limitMs?: number; env?: Record<string, string | undefined> } = {}
 ): Promise<UnitRun> {
   const out: UnitRun = { failed: [], unfinished: [], passed: 0, ms: {} };
-  const queue = batchJobs(files);
+  const { ready, waiting, shared, waits } = planUnitJobs(files);
+  const totalBatches = ready.length + waiting.length;
   const running = new Set<ReturnType<typeof Bun.spawn>>();
   let stopped = false;
   const timer = o.limitMs
@@ -88,18 +160,29 @@ export async function runUnit(
     running.delete(p);
     return { a, b, code };
   };
-  // The release, built one time while the other files run. A file that reads it (or wipes .cloudflare/output) waits for it.
-  const contents = new Map(files.map((f) => [f, readFileSync(join(ROOT, f), "utf8")]));
-  const shared = new Set(files.filter((f) => SHARED.test(contents.get(f)!)));
-  const waits = new Set(files.filter((f) => shared.has(f) || WIPES_BUILD.test(contents.get(f)!)));
-  const release = shared.size ? run(["bun", "tests/helpers/release.ts"]) : null;
+  // The release, built one time while non-waiting jobs run. Workers pull waiting jobs first once it finishes.
+  let releaseDone = !shared.size;
+  const release = shared.size
+    ? run(["bun", "tests/helpers/release.ts"]).then((r) => {
+        releaseDone = true;
+        return r;
+      })
+    : null;
   let noRelease = false;
   const factor = Math.max(1, Number(o.env?.ERGA_TIME_FACTOR ?? process.env.ERGA_TIME_FACTOR) || 1);
   // In the full suite (no quick-check limitMs), raise bun:test's 5 s per-test timeout so subprocess-heavy tests
   // don't get killed while unit, browser, typecheck, and release build all compete for the machine's CPUs.
   const timeoutArgs = o.limitMs ? [] : ["--timeout", String(Math.min(30_000, Math.round(15_000 * factor)))];
+  const nextBatch = async (): Promise<string[] | undefined> => {
+    if (stopped) return undefined;
+    if (releaseDone && waiting.length) return waiting.shift();
+    if (ready.length) return ready.shift();
+    if (!waiting.length) return undefined;
+    await release;
+    return stopped ? undefined : waiting.shift();
+  };
   const worker = async () => {
-    for (let batch = queue.shift(); batch && !stopped; batch = queue.shift()) {
+    for (let batch = await nextBatch(); batch && !stopped; batch = await nextBatch()) {
       const needsWait = batch.some((f) => waits.has(f));
       const needsRelease = batch.some((f) => shared.has(f));
       const built = release && needsWait ? await release : null;
@@ -123,8 +206,8 @@ export async function runUnit(
       if (code != 0) out.failed.push({ file: batch.join(", "), out: (a + b).trim() });
     }
   };
-  await Promise.all(Array.from({ length: Math.min(o.jobs ?? Math.ceil(availableParallelism() / 2), queue.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(o.jobs ?? Math.ceil(availableParallelism() / 2), totalBatches) }, worker));
   if (timer) clearTimeout(timer);
-  for (const batch of queue) out.unfinished.push(...batch);
+  for (const batch of [...ready, ...waiting]) out.unfinished.push(...batch);
   return out;
 }

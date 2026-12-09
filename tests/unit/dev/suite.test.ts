@@ -6,7 +6,7 @@ import { expect, test } from "bun:test";
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { MODEL, oracles } from "../../../dev/unit";
+import { MODEL, oracles, planUnitJobs } from "../../../dev/unit";
 import { budgets, overBudget, TOTAL_S } from "../../e2e/budget";
 
 const ROOT = resolve(import.meta.dir, "../../..");
@@ -53,5 +53,46 @@ test("the map's rows are read, and a file over its budget is named, the worst fi
   expect(overBudget(report, rows)).toEqual([
     { file: "tests/e2e/viewer/open.e2e.ts", seconds: 6, budget: 2.5 },
     { file: "tests/e2e/editor/typing.e2e.ts", seconds: 13.5, budget: 12 },
+  ]);
+});
+
+test("unit runner batches clean files by folder, combines model+bugs, keeps isolated/heavy solo, and separates release waiters", () => {
+  const texts: Record<string, string> = {
+    "dev/machines/gate/model/agreement.test.ts": "test('a', () => {})",
+    "dev/machines/gate/model/model.test.ts": "suite()",
+    "dev/machines/gate/model/bugs.test.ts": "suite()",
+    "dev/oracles/alpha/a.oracle.test.ts": "defineOracle()",
+    "dev/oracles/alpha/b.oracle.test.ts": "defineOracle()",
+    "dev/oracles/beta/c.oracle.test.ts": "defineOracle()",
+    "tests/rules/agent-actions.test.ts": "mock.module('x', () => ({}))",
+    "tests/rules/imports.test.ts": "spawnSync('git', ['ls-files'])",
+    "tests/rules/paths.test.ts": "spawnSync('git', ['ls-files'])",
+    "tests/rules/worker-start.test.ts": "resolveConfig({}, 'build')",
+    "tests/unit/bridge/slow.test.ts": "import { ergaWith } from '../../helpers/erga-doc.ts'",
+    "tests/unit/server/env.test.ts": "process.env.FOO = '1'",
+    "tests/unit/server/a.test.ts": "expect(1).toBe(1)",
+    "tests/unit/server/b.test.ts": "expect(2).toBe(2)",
+    "tests/unit/deploy/worker.test.ts": "import { Miniflare } from 'miniflare'; import '../../helpers/deploys.ts'",
+    "tests/unit/deploy/fast1.test.ts": "import '../../helpers/deploys.ts'",
+    "tests/unit/deploy/fast2.test.ts": "import '../../helpers/deploys.ts'",
+  };
+  const p = planUnitJobs(Object.keys(texts), (f) => texts[f]!);
+  // Model+bugs share one process; agreement stays solo; heavy comes before oracles/isolated/clean batches.
+  expect(p.ready).toEqual([
+    ["dev/machines/gate/model/agreement.test.ts"],
+    ["dev/machines/gate/model/model.test.ts", "dev/machines/gate/model/bugs.test.ts"],
+    ["tests/unit/bridge/slow.test.ts"],
+    ["dev/oracles/alpha/a.oracle.test.ts", "dev/oracles/alpha/b.oracle.test.ts"],
+    ["dev/oracles/beta/c.oracle.test.ts"],
+    ["tests/rules/agent-actions.test.ts"],
+    ["tests/unit/server/env.test.ts"],
+    ["tests/rules/imports.test.ts", "tests/rules/paths.test.ts"],
+    ["tests/unit/server/a.test.ts", "tests/unit/server/b.test.ts"],
+  ]);
+  // Release-waiting heavy/wipes files stay solo first, clean release readers batch together.
+  expect(p.waiting).toEqual([
+    ["tests/rules/worker-start.test.ts"],
+    ["tests/unit/deploy/worker.test.ts"],
+    ["tests/unit/deploy/fast1.test.ts", "tests/unit/deploy/fast2.test.ts"],
   ]);
 });

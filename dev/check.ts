@@ -89,6 +89,14 @@ const config = reached(["vite.config.ts", "cloudflare.config.ts"], changed).size
 const notRun: string[] = [];
 let viteLoaded = false;
 
+// Build inline code once before unit tests so bunfig.toml's preload doesn't rebuild it per process (0.17 s each).
+const inlineReady = process.env.ERGA_BUILT == "1" ? { ok: true, out: "" } : await run(["bun", "client/build.ts", "--inline"]);
+if (!inlineReady.ok) {
+  console.log(`FAIL  build inline (${since()} ms)\n${inlineReady.out}`);
+  rmSync(tmp, { recursive: true, force: true });
+  process.exit(1);
+}
+
 await Promise.all([
   step("format", () => run(["node_modules/.bin/biome", "format", "--colors=off", "."])),
   step("lint", async () =>
@@ -100,8 +108,6 @@ await Promise.all([
       : { ok: true, out: "", note: "no file to lint" }
   ),
   step("typecheck", async () => {
-    const inline = await run(["bun", "client/build.ts", "--inline"]);
-    if (!inline.ok) return inline;
     // The load of Vite's configuration writes the Worker's types (.cloudflare/types): first in a new folder.
     viteLoaded = config || !existsSync(join(ROOT, ".cloudflare/types"));
     const loaded = viteLoaded ? await run(VITE_CONFIG) : { ok: true, out: "" };
@@ -118,7 +124,10 @@ await Promise.all([
     };
   }),
   step("unit tests", async () => {
-    const r = await runUnit([...hit.keys()], noLimit ? {} : { limitMs: LIMIT_MS - since() });
+    const r = await runUnit([...hit.keys()], {
+      ...(noLimit ? {} : { limitMs: LIMIT_MS - since() }),
+      env: { ERGA_BUILT: "1" },
+    });
     if (r.unfinished.length)
       notRun.push(`${r.unfinished.length} unit test files that the time limit stopped (bun test ${r.unfinished.join(" ")})`);
     const done = hit.size - r.unfinished.length;

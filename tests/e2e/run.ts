@@ -194,7 +194,9 @@ const unit = async (): Promise<Step> => {
   const t = Date.now();
   // The gate model's check, first: its files are the longest. Green oracles run beside unit tests.
   const files = [...MODEL, ...oracles(ROOT), ...[...new Glob("tests/**/*.test.ts").scanSync(ROOT)].sort()];
-  const r = await runUnit(files, { env });
+  // Beside 8 browser workers, cap unit workers to 3/8 of cores (6 on 16 cores) so browser startup isn't starved.
+  const jobs = Math.max(1, Math.ceil((availableParallelism() * 3) / 8));
+  const r = await runUnit(files, { env, jobs });
   const said = `the gate model's check among them (${MODEL.map((f) => `${f.split("/").pop()?.split(".")[0]} ${Math.round((r.ms[f] ?? 0) / 1000)} s`).join(", ")})`;
   const out = r.failed.length ? r.failed.map((f) => f.out).join("\n\n") : `${r.passed} pass in ${files.length} files, ${said}`;
   return { name: "unit tests", ok: !r.failed.length, seconds: seconds(t), out };

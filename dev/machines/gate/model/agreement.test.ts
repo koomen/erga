@@ -9,7 +9,7 @@ import { NAMES } from "./compare.ts";
 import { SETTLED } from "./settled.ts";
 
 test("a settlement's first side is the inputs that agree with its first row", async () => {
-  const a = await agreement();
+  const a = await agreement({ main: false });
   expect(a.situations).toBe(138_000);
   // Three settlements are about a part of their rows (the cookie's holder, Access's agents, an open deployment behind
   // Access), where the row's count says nothing.

@@ -102,19 +102,19 @@ const sideOf = (t: Tally): Side =>
   !t.answered ? "silent" : t.agree >= 0.9 * t.answered ? "agrees" : t.agree < 0.1 * t.answered ? "differs" : "partly";
 const blank = () => Object.fromEntries(NAMES.map((n) => [n, { answered: 0, agree: 0 }])) as Record<string, Tally>;
 
-/** One deployment's part: its counts, with no side yet. */
-export async function part(m: Setup): Promise<Agreement> {
+/** One deployment's part: its counts, with no side yet. With `withMain = false`, skips calling the real gate (conformance checks it). */
+export async function part(m: Setup, withMain = true): Promise<Agreement> {
   const out: Agreement = { situations: 0, rows: {}, themes: {} };
   {
     let n = 0;
     for (const s of situations(m)) {
-      const real = await ask(s, n++);
+      const real = withMain ? await ask(s, n++) : null;
       out.situations++;
       const mine = answer(s);
       const d = decision(mine.gives);
       const row = (out.rows[mine.row] ??= { count: 0, main: 0, inputs: blank(), sides: {}, agree: 0 });
       row.count++;
-      if (decision(real) == d) row.main++;
+      if (real && decision(real) == d) row.main++;
       const said: [string, string][] = [];
       for (const name of NAMES) {
         const a = INPUTS[name](s);
@@ -124,12 +124,12 @@ export async function part(m: Setup): Promise<Agreement> {
         row.inputs[name].answered++;
         if (theirs == d) row.inputs[name].agree++;
       }
-      if (new Set(said.map(([, x]) => x)).size < 2) continue;
+      if (!withMain || new Set(said.map(([, x]) => x)).size < 2) continue;
       const theme = THEMES.find((t) => t.fits(s, mine.row));
       if (!theme) continue;
       const t = (out.themes[theme.id] ??= { title: theme.title, count: 0, main: 0, inputs: blank(), rows: {}, instead: {} });
       t.count++;
-      if (decision(real) == d) t.main++;
+      if (real && decision(real) == d) t.main++;
       t.rows[mine.row] = (t.rows[mine.row] ?? 0) + 1;
       for (const [name, theirs] of said) {
         t.inputs[name].answered++;
@@ -154,20 +154,28 @@ function add(a: Record<string, unknown>, b: Record<string, unknown>) {
 }
 
 /**
- * Every deployment, each in a thread of its own (agreement-part.ts): one after another they take 30 s of one core, and
- * the suite runs this for every change (dev/unit.ts, MODEL). The parts add up in the deployments' order.
+ * Every deployment's agreement. With `main: true` (default, for page.ts and CLI), each deployment runs in a worker
+ * thread and also measures `main` against the table. With `main: false` (for agreement.test.ts), skips the redundant
+ * gate calls (model.test.ts's conformance checks them) and runs in-process without spawning 8 threads beside the suite.
  */
-export async function agreement(): Promise<Agreement> {
-  const parts = await Promise.all(
-    MODES.map(
-      (_, i) =>
-        new Promise<Agreement>((done, fail) => {
-          const w = new Worker(new URL("./agreement-part.ts", import.meta.url), { workerData: i });
-          w.once("message", done);
-          w.once("error", fail);
-        })
-    )
-  );
+export async function agreement(o: { main?: boolean } = {}): Promise<Agreement> {
+  const parts: Agreement[] =
+    o.main === false
+      ? await (async () => {
+          const res: Agreement[] = [];
+          for (const m of MODES) res.push(await part(m, false));
+          return res;
+        })()
+      : await Promise.all(
+          MODES.map(
+            (_, i) =>
+              new Promise<Agreement>((done, fail) => {
+                const w = new Worker(new URL("./agreement-part.ts", import.meta.url), { workerData: i });
+                w.once("message", done);
+                w.once("error", fail);
+              })
+          )
+        );
   const out: Agreement = { situations: 0, rows: {}, themes: {} };
   for (const p of parts) add(out as unknown as Record<string, unknown>, p as unknown as Record<string, unknown>);
   for (const r of Object.values(out.rows)) {
