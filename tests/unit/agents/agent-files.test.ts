@@ -159,3 +159,39 @@ test("versions lists them, and read with version reads an old file; there's no p
   expect(ops).toContain("restore_version");
   expect(ops).not.toContain("publish_version");
 });
+
+test("agent write tells the model when rebase drops a hunk inside a concurrently changed HTML tag", async () => {
+  const { tool, get, put } = await withTools();
+  const initial = '<main>\n<p class="alpha">Hello</p>\n</main>\n';
+  await put("index.html", initial);
+  // Agent reads the file (establishing ws.seen for write's 3-way rebase).
+  expect((await tool("read", { path: "index.html" })).ok).toBe(true);
+  // Concurrently, the room changes <p class="alpha"> to <p class="live">.
+  await put("index.html", initial.replace('class="alpha"', 'class="live"'));
+
+  // 1) Token placed inside the tag alone: nothing changed, must report "not applied" (never "Wrote" or "No change").
+  const onlyTag = await tool("write", { path: "index.html", content: initial.replace('class="alpha"', 'class="al⟦pub.123⟧pha"') });
+  expect(onlyTag.ok).toBe(true);
+  expect(onlyTag.text).toContain("not applied");
+  expect(onlyTag.text).toContain('index.html line 2 (<p class="alpha">)');
+  expect(onlyTag.text).toContain("read index.html again and retry.");
+  expect(onlyTag.text).not.toMatch(/^(Wrote|No change)/);
+  expect(await (await get("/doc/index.html")).text()).toBe('<main>\n<p class="live">Hello</p>\n</main>\n');
+
+  // 2) Re-read and conflict again with an outside edit too: partial write applies outside edit and names the dropped tag.
+  expect((await tool("read", { path: "index.html" })).ok).toBe(true);
+  const base2 = await (await get("/doc/index.html")).text();
+  await put("index.html", base2.replace('class="live"', 'class="v2"'));
+  const mixed = await tool("write", {
+    path: "index.html",
+    content: base2.replace('class="live"', 'class="li⟦pub.456⟧ve"').replace("Hello", "Hello world"),
+  });
+  expect(mixed.ok).toBe(true);
+  expect(mixed.text).toStartWith("Partially wrote index.html.");
+  expect(mixed.text).toContain('index.html line 2 (<p class="live">)');
+  expect(mixed.text).toContain("read index.html again and retry.");
+  const after = await (await get("/doc/index.html")).text();
+  expect(after).toContain("Hello world");
+  expect(after).toContain('class="v2"');
+  expect(after).not.toContain("⟦pub.456⟧");
+});

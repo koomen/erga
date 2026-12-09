@@ -86,7 +86,7 @@ import {
   encodeAwarenessUpdate,
   mapAwarenessUpdate,
 } from "../../contracts/room/yjs.ts";
-import { rebase } from "../model/merge";
+import { rebaseWithDrops, type DroppedChange } from "../model/merge";
 import { applyChanges, assets, authors, files, folders, isTextPath, roomInfo } from "../model/content";
 import { sameAuthor, type Author } from "../../shared/author.ts";
 import { TEXT_MAX, type BlobRef } from "../store/blobs";
@@ -119,8 +119,10 @@ export interface Participant {
 /** Why a participant can't change the document now: they may only view it. */
 export type Refusal = { why: "view"; message: string };
 
-/** Why a file pushed to the room wasn't taken. */
-export type PushResult = { ok: true; etag: string } | { ok: false; etag: string | null; reason: "stale" | "binary" };
+/** Why a file pushed to the room wasn't taken, or the parts left unapplied on a partial merge. */
+export type PushResult =
+  | { ok: true; etag: string; partial?: true; unapplied?: DroppedChange[] }
+  | { ok: false; etag: string | null; reason: "stale" | "binary" };
 
 export class Room {
   readonly awareness: Awareness;
@@ -698,22 +700,30 @@ export class Room {
     );
   }
 
-  /** Applies storage's change (from `base` to `incoming`) on top of the room's text. */
-  private mergeText(t: Y.Text, base: string, incoming: string): void {
-    const changes = rebase(base, t.toString(), incoming);
-    if (changes.empty) return;
-    this.act(() => void applyChanges(t, changes));
+  /** Applies storage's change (from `base` to `incoming`) on top of the room's text; returns hunks dropped to keep HTML tags intact. */
+  private mergeText(t: Y.Text, base: string, incoming: string): DroppedChange[] {
+    const { changes, dropped } = rebaseWithDrops(base, t.toString(), incoming);
+    if (!changes.empty) this.act(() => void applyChanges(t, changes));
+    return dropped;
   }
 
   /**
    * A file changed in storage (the watcher says so). If it's not a write of
    * ours, merge it in: the change from the last version both sides agreed on
-   * is rebased over the room's edits since, so nobody's work is lost.
+   * is rebased over the room's edits since. Conflicting edits inside an HTML
+   * tag (or unbalanced tag edits whose enclosing tag changed) are left
+   * unapplied so the room's tags stay intact, and logged.
    */
   fileChanged(path: string, by: Participant | null = null): Effect.Effect<void, StoreError> {
     return this.inTurn(
       by,
-      Effect.map(this.store.read(path), (bytes) => this.take(path, bytes))
+      Effect.map(this.store.read(path), (bytes) => {
+        const dropped = this.take(path, bytes);
+        if (dropped.length)
+          this.log(
+            `  partial merge on ${path}: ${dropped.length} change(s) not applied (${dropped.map((d) => `line ${d.line}${d.tag ? ` ${d.tag}` : ""}`).join(", ")})`
+          );
+      })
     );
   }
 
@@ -739,10 +749,14 @@ export class Room {
         // The file was made from what storage holds: the room's edits since (not written yet) stay, merged with it.
         const base = before && self.asText(path, before);
         if (base != null) self.stored.set(path, base);
-        self.takeText(path, text);
+        const dropped = self.takeText(path, text);
         yield* self.write(true);
         const written = self.text(path);
-        return { ok: true, etag: digest(written != null ? new TextEncoder().encode(written) : bytes) } as const;
+        return {
+          ok: true,
+          etag: digest(written != null ? new TextEncoder().encode(written) : bytes),
+          ...(dropped.length ? { partial: true as const, unapplied: dropped } : {}),
+        } as const;
       })
     );
   }
@@ -752,29 +766,30 @@ export class Room {
    * page, a moved file): merged in as storage's would be, and written with
    * the next write, in the same commit as the change to the history.
    */
-  private takeText(path: string, text: string): void {
+  private takeText(path: string, text: string): DroppedChange[] {
     // Text in place of a file kept whole (a blob): the file is text from now on.
     if (assets(this.doc).has(path)) this.act(() => assets(this.doc).delete(path));
-    this.take(path, new TextEncoder().encode(text));
+    const dropped = this.take(path, new TextEncoder().encode(text));
     this.stored.delete(path);
     this.step({ on: "edited", paths: [path] });
+    return dropped;
   }
 
   /** Takes storage's version of a file into the room (inside the queue). */
-  private take(path: string, bytes: Uint8Array | null): void {
+  private take(path: string, bytes: Uint8Array | null): DroppedChange[] {
     const t = files(this.doc).get(path);
     if (!bytes) {
       // Deleted (or renamed away). Text the room has unsaved edits to stays.
       if (t && t.toString() == this.stored.get(path)) this.act(() => files(this.doc).delete(path));
       if (assets(this.doc).has(path)) this.act(() => assets(this.doc).delete(path));
       this.stored.delete(path);
-      return;
+      return [];
     }
     const text = this.asText(path, bytes);
     if (text == null) {
       const h = digest(bytes);
       if (assets(this.doc).get(path) != h) this.act(() => assets(this.doc).set(path, h));
-      return;
+      return [];
     }
     if (!t) {
       this.stored.set(path, text);
@@ -784,15 +799,16 @@ export class Room {
         files(this.doc).set(path, nt);
       });
       this.log(`  new file: ${path}`);
-      return;
+      return [];
     }
     const base = this.stored.get(path) ?? "";
-    if (text == base) return;
+    if (text == base) return [];
     this.stored.set(path, text);
-    this.mergeText(t, base, text);
+    const dropped = this.mergeText(t, base, text);
     this.log(`  changed on disk: ${path}`);
     // The room had edits storage didn't: write the merge back.
     if (t.toString() != text) this.markDirty(path);
+    return dropped;
   }
 
   // ------------------------------------------------------------ the tree

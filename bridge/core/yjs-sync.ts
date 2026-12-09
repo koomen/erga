@@ -22,7 +22,7 @@ import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "n
 import { dirname, join, sep } from "node:path";
 import * as Y from "yjs";
 import { applyChanges, assets, files, folders, isTextPath, roomInfo } from "../../document/model/content.ts";
-import { rebase, rebaseOnce } from "../../document/model/merge.ts";
+import { rebaseOnce, rebaseWithDrops } from "../../document/model/merge.ts";
 import { cleanPath, ignored } from "../../document/model/pages.ts";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
@@ -737,8 +737,12 @@ export class YjsDiskSync {
             files(this.doc).set(rel, nt);
           } else {
             const base = prev ?? existing.toString();
-            const changes = rebase(base, existing.toString(), text);
+            const { changes, dropped } = rebaseWithDrops(base, existing.toString(), text);
             if (!changes.empty) applyChanges(existing, changes);
+            if (dropped.length)
+              this.log(
+                `partial merge on ${rel}: ${dropped.length} change(s) not applied (${dropped.map((d) => `line ${d.line}${d.tag ? ` ${d.tag}` : ""}`).join(", ")})`
+              );
             merged = existing.toString();
           }
         }, this.LOCAL);
@@ -892,7 +896,12 @@ export class YjsDiskSync {
         const base = this.diskBase.get(rel);
         if (text === base || text === theirs?.toString()) continue;
         if (theirs && base != null) {
-          this.doc.transact(() => applyChanges(theirs, rebase(base, theirs.toString(), text)), this.LOCAL);
+          const { changes, dropped } = rebaseWithDrops(base, theirs.toString(), text);
+          if (!changes.empty) this.doc.transact(() => applyChanges(theirs, changes), this.LOCAL);
+          if (dropped.length)
+            this.log(
+              `partial merge on mount ${rel}: ${dropped.length} change(s) not applied (${dropped.map((d) => `line ${d.line}${d.tag ? ` ${d.tag}` : ""}`).join(", ")})`
+            );
           await writeAtomic(abs, theirs.toString());
         } else if (!theirs && base == null && known && !assets(this.doc).has(rel)) {
           const made = new Y.Text();

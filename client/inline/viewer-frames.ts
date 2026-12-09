@@ -452,12 +452,19 @@ export default function viewerFrames(pages: string): void {
       if (!spoke.has(el) && !pfBooted.has(el)) act({ type: "silent", n: swap.n });
     });
   };
+  // Trap: never insert a cloned iframe with `src` still set, or set `src` before the parent has laid it out. Inside DOM
+  // insertion (`replaceWith`/`before`), Blink starts navigating a cross-origin OOPIF while it still has no LayoutObject
+  // (`is_display_none = true`), which can race with the parent's `is_display_none = false` IPC and leave the committed
+  // page permanently blank (`body.offsetHeight == 0`, zero FCP, unclickable). Strip `src`, insert, flush parent layout
+  // (`void to.offsetWidth`), attach `watchLoad`, then set `src`.
   /** Replaces `f` with a fresh clone pointing at `url` (clears any dead chrome-error:// state and spoke membership). */
   const cloneTo = (f: HTMLIFrameElement, url: string, hide: boolean) => {
     const to = f.cloneNode(false) as HTMLIFrameElement;
+    to.removeAttribute("src");
     if (hide) to.style.cssText = "opacity: 0";
-    watchLoad(to);
     f.replaceWith(to);
+    void to.offsetWidth;
+    watchLoad(to);
     to.src = url;
     return to;
   };
@@ -604,10 +611,12 @@ export default function viewerFrames(pages: string): void {
         oldCss = f.style.cssText;
         Object.assign(f.style, fixed);
         f.removeAttribute("id");
+        to.removeAttribute("src");
         to.style.cssText = "opacity: 0";
+        f.before(to);
+        void to.offsetWidth;
         watchLoad(to);
         to.src = url;
-        f.before(to);
         old = f;
       } else if (effect == "show") {
         clearFailed();

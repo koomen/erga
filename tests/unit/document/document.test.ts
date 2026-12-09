@@ -839,3 +839,68 @@ test("a stylesheet is edited like the page", async () => {
   await until(async () => (await stored(doc, "style.css")).text == edited);
   ada.leave();
 });
+
+test("push reports partial: true and unapplied when rebase drops a hunk inside a concurrently changed HTML tag", async () => {
+  const world = setup();
+  const logs: string[] = [];
+  world.deps.log = (line) => logs.push(line);
+  world.deps.timing = { idleMs: 60_000, maxMs: 60_000, writeDelay: 60_000 };
+  const initial = '<main>\n<p class="alpha">Hello</p>\n<figure><p>Pic</p></figure>\n</main>\n';
+  const { doc } = await madeOf("drop1234", { "index.html": initial }, world);
+  const ada = await tab(doc, "ada");
+  const base = await stored(doc);
+
+  // Room edits </figure> (deleting the wrapper tags) without saving to storage yet.
+  ada.ydoc.transact(() => {
+    const t = ada.text();
+    const s = t.toString();
+    t.delete(s.indexOf("</figure>"), "</figure>".length);
+    t.delete(t.toString().indexOf("<figure>"), "<figure>".length);
+  });
+  await until(async () => !(await (await get(doc, "/doc/index.html")).text()).includes("<figure>"));
+
+  // Writer pushes from the prior stored base with a token inside </figure> AND a normal edit outside tags.
+  const incoming = base.text.replace("Hello", "Hello world").replace("</figure>", "</fig⟦pub.123⟧ure>");
+  const res = await push(doc, incoming, base.etag);
+  expect(res.status).toBe(200);
+  const body = (await res.json()) as {
+    ok: boolean;
+    etag: string;
+    partial?: boolean;
+    unapplied?: { line: number; from: number; to: number; tag?: string }[];
+  };
+  expect(body.ok).toBe(true);
+  expect(body.partial).toBe(true);
+  expect(body.unapplied).toHaveLength(1);
+  expect(body.unapplied![0]).toMatchObject({ line: 3, tag: "</figure>" });
+  expect(incoming.slice(body.unapplied![0].from, body.unapplied![0].to)).toContain("⟦pub.123⟧");
+
+  // Merge rule unchanged: outside edit applied, room's intact tags kept, dropped token never taken.
+  const now = await (await get(doc, "/doc/index.html")).text();
+  expect(now).toContain("Hello world");
+  expect(now).not.toContain("⟦pub.123⟧");
+
+  // Clean push with no tag conflict omits partial/unapplied.
+  const cleanBase = await stored(doc);
+  const cleanRes = await push(doc, cleanBase.text.replace("Pic", "Photo"), cleanBase.etag);
+  expect(cleanRes.status).toBe(200);
+  const cleanBody = (await cleanRes.json()) as { ok: boolean; partial?: boolean; unapplied?: unknown };
+  expect(cleanBody.ok).toBe(true);
+  expect(cleanBody.partial).toBeUndefined();
+  expect(cleanBody.unapplied).toBeUndefined();
+
+  // Disk watcher (fileChanged) logs when a hunk is dropped.
+  const diskBase = await stored(doc);
+  ada.ydoc.transact(() => {
+    const t = ada.text();
+    const at = t.toString().indexOf('class="alpha"');
+    t.delete(at, 'class="alpha"'.length);
+    t.insert(at, 'class="live"');
+  });
+  await until(async () => (await (await get(doc, "/doc/index.html")).text()).includes('class="live"'));
+  await world.storage().put("files/index.html", new TextEncoder().encode(diskBase.text.replace('class="alpha"', 'class="al⟦disk.1⟧pha"')));
+  await doc.diskChanged("index.html");
+  expect(logs.some((l) => l.includes("partial merge on index.html") && l.includes("line 2") && l.includes('<p class="alpha">'))).toBe(true);
+  expect(await (await get(doc, "/doc/index.html")).text()).not.toContain("⟦disk.1⟧");
+  ada.leave();
+});

@@ -383,18 +383,45 @@ function enclosingTagTouched(
   return enclosing.some((t) => ourRanges.some(([cf, ct]) => cf < t.to && ct > t.from));
 }
 
-export function rebase(base: string, current: string, incoming: string): ChangeSet {
+/** A change from `incoming` that `rebase` did not apply so concurrent edits never break HTML tags. */
+export interface DroppedChange {
+  /** Character range in `incoming` that was not applied. */
+  from: number;
+  to: number;
+  /** 1-based line number in `incoming` where `from` lies. */
+  line: number;
+  /** The HTML tag in `base` that conflicted, when the change lay inside a tag (clipped if long). */
+  tag?: string;
+}
+
+/** 1-based line number of character offset `pos` in `text`. */
+function lineAt(text: string, pos: number): number {
+  let line = 1;
+  for (let i = 0; i < pos && i < text.length; i++) if (text.charCodeAt(i) == 10) line++;
+  return line;
+}
+
+/** One plain sentence naming the file, line and tag that were not applied so a writer/agent can read again and retry. */
+export function describeUnapplied(items: readonly { path: string; line: number; tag?: string }[]): string {
+  const parts = items.slice(0, 5).map((u) => `${u.path} line ${u.line}${u.tag ? ` (${u.tag})` : ""}`);
+  const more = items.length > 5 ? ` and ${items.length - 5} more` : "";
+  const paths = [...new Set(items.map((u) => u.path))];
+  const again = paths.length == 1 ? `read ${paths[0]} again and retry` : "read the affected files again and retry";
+  return `Part of your change to ${parts.join(", ")}${more} was not applied because the room changed the same HTML tag concurrently; ${again}.`;
+}
+
+export function rebaseWithDrops(base: string, current: string, incoming: string): { changes: ChangeSet; dropped: DroppedChange[] } {
   const theirs = changesBetween(base, incoming);
-  if (current == base) return theirs;
+  if (current == base) return { changes: theirs, dropped: [] };
   const ours = changesBetween(base, current);
   const tags: { from: number; to: number }[] = [];
   for (const m of base.matchAll(/<\/?[a-z][^<>]*>/gi)) tags.push({ from: m.index, to: m.index + m[0].length });
-  if (!tags.length) return theirs.map(ours);
+  if (!tags.length) return { changes: theirs.map(ours), dropped: [] };
   const ourRanges: [number, number][] = [];
   ours.iterChangedRanges((from, to) => ourRanges.push([from, to]));
   const kept: Hunk[] = [];
-  let dropped = false;
-  theirs.iterChanges((from, to, _fb, _tb, text) => {
+  const dropped: DroppedChange[] = [];
+  theirs.iterChanges((from, to, fromB, toB, text) => {
     const insert = text.toString();
     const tag = tags.find((t) => from > t.from && to < t.to);
     if (tag) {
@@ -407,7 +434,8 @@ export function rebase(base: string, current: string, incoming: string): ChangeS
           (from < to ? cf < to && ct > from && !(cf == ct && (cf == from || cf == to)) : cf < from && from < ct)
       );
       if (broken) {
-        dropped = true;
+        const raw = base.slice(tag.from, tag.to);
+        dropped.push({ from: fromB, to: toB, line: lineAt(incoming, fromB), tag: raw.length > 80 ? `${raw.slice(0, 79)}…` : raw });
         return;
       }
     } else if (!sound(insert) || !sound(base.slice(from, to))) {
@@ -416,14 +444,18 @@ export function rebase(base: string, current: string, incoming: string): ChangeS
         ourRanges.some(([cf, ct]) => (from < to ? cf < to && ct > from : cf < from && from < ct)) ||
         enclosingTagTouched(base, tags, from, to, ourRanges);
       if (broken) {
-        dropped = true;
+        dropped.push({ from: fromB, to: toB, line: lineAt(incoming, fromB) });
         return;
       }
     }
     kept.push({ from, to, insert });
   });
-  const safe = dropped ? ChangeSet.of(kept, base.length) : theirs;
-  return safe.map(ours);
+  const safe = dropped.length ? ChangeSet.of(kept, base.length) : theirs;
+  return { changes: safe.map(ours), dropped };
+}
+
+export function rebase(base: string, current: string, incoming: string): ChangeSet {
+  return rebaseWithDrops(base, current, incoming).changes;
 }
 
 /** Whether `hay` still holds `needle` split around at most one stretch of extra text. */

@@ -20,7 +20,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Y from "yjs";
-import { changesBetween, rebase } from "../model/merge";
+import { changesBetween, describeUnapplied, rebaseWithDrops, type DroppedChange } from "../model/merge";
 import { applyChanges, assets, files, folders } from "../model/content";
 import { cleanPath } from "../model/pages";
 import { aligned, type Change } from "./minimal";
@@ -37,6 +37,7 @@ export interface EditResult {
   path: string;
   at: number;
   summary: string;
+  unapplied?: DroppedChange[];
 }
 
 /** Puts the participant's caret (head null) or selection in a file, as positions that move with others' typing. */
@@ -275,7 +276,10 @@ export class Workspace {
       // same merge the room uses for edits on disk), so their edits survive.
       const base = self.seen.get(path);
       const current = t.toString();
-      const changes = base != null ? rebase(base, current, content) : changesBetween(current, content);
+      const { changes, dropped } =
+        base != null
+          ? rebaseWithDrops(base, current, content)
+          : { changes: changesBetween(current, content), dropped: [] as DroppedChange[] };
       let at = 0;
       changes.iterChanges((_fa, _ta, _fb, toB) => {
         at = toB;
@@ -285,7 +289,15 @@ export class Workspace {
         self.cursor(path, Y.createRelativePositionFromTypeIndex(t, at, -1), null);
       }
       self.see(path, t.toString());
-      return { path, at, summary: changes.empty ? `No change to ${path}.` : withFaults(`Wrote ${path}.`, path, current, t) };
+      const note = dropped.length ? describeUnapplied(dropped.map((d) => ({ path, ...d }))) : "";
+      const summary = dropped.length
+        ? changes.empty
+          ? note
+          : withFaults(`Partially wrote ${path}. ${note}`, path, current, t)
+        : changes.empty
+          ? `No change to ${path}.`
+          : withFaults(`Wrote ${path}.`, path, current, t);
+      return { path, at, summary, ...(dropped.length ? { unapplied: dropped } : {}) };
     });
   }
 

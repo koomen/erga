@@ -3,7 +3,7 @@
 //   - document/model/merge.ts
 
 import { Arbitrary, Schema } from "effect";
-import { changesBetween, rebase, rebaseOnce } from "../../../document/model/merge.ts";
+import { changesBetween, describeUnapplied, rebase, rebaseOnce, rebaseWithDrops } from "../../../document/model/merge.ts";
 import {
   checkNewName,
   cleanPath,
@@ -1042,4 +1042,219 @@ defineOracle({
       };
     },
   },
+});
+
+// ORACLE 3: Rebase dropped-hunk reporting (`document/model/merge.ts`)
+
+const RebaseDropSchema = Schema.Struct({
+  kind: Schema.Literals(["clean", "same-base", "plain-text", "tag-token", "long-tag", "unbalanced"]),
+  prefixLines: Schema.Literals([0, 1, 2, 3]),
+  tag: Schema.Literals(["p", "div", "figure"]),
+  withBodyEdit: Schema.Boolean,
+});
+type RebaseDrop = typeof RebaseDropSchema.Type;
+
+interface DropSummary {
+  readonly wrappersMatch: boolean;
+  readonly balanced: boolean;
+  readonly droppedCount: number;
+  readonly firstLine: number | null;
+  readonly firstTag: string | null;
+  readonly rangeHasToken: boolean;
+  readonly tokenAbsent: boolean;
+  readonly bodyKept: boolean;
+  readonly longClipped: boolean;
+  readonly describeOk: boolean;
+}
+
+function buildDropCase(s: RebaseDrop) {
+  const pre = Array.from({ length: s.prefixLines }, (_, i) => `<p>L${i + 1}</p>\n`).join("");
+  const line = s.prefixLines + 1;
+  if (s.kind === "plain-text")
+    return {
+      base: `${pre}alpha beta`,
+      current: `${pre}alpha gamma`,
+      incoming: `${pre}alpha beta delta`,
+      line,
+      expectedTag: null,
+      token: "",
+      body: "delta",
+    };
+  if (s.kind === "same-base") {
+    const base = `${pre}<${s.tag} class="alpha">Hello</${s.tag}>`;
+    return {
+      base,
+      current: base,
+      incoming: `${pre}<${s.tag} class="al⟦pub.123⟧pha">Hello</${s.tag}>`,
+      line,
+      expectedTag: null,
+      token: "",
+      body: "⟦pub.123⟧",
+    };
+  }
+  if (s.kind === "clean")
+    return {
+      base: `${pre}<${s.tag} class="alpha">Hello</${s.tag}>\n<p>Tail</p>`,
+      current: `${pre}<${s.tag} class="live">Hello</${s.tag}>\n<p>Tail</p>`,
+      incoming: `${pre}<${s.tag} class="alpha">Hello</${s.tag}>\n<p>Tail!</p>`,
+      line,
+      expectedTag: null,
+      token: "",
+      body: "Tail!",
+    };
+  if (s.kind === "tag-token") {
+    const open = `<${s.tag} class="alpha">`;
+    return {
+      base: `${pre}${open}Hello</${s.tag}>\n<p>Tail</p>`,
+      current: `${pre}<${s.tag} class="live">Hello</${s.tag}>\n<p>Tail</p>`,
+      incoming: `${pre}<${s.tag} class="al⟦pub.123⟧pha">Hello</${s.tag}>\n<p>${s.withBodyEdit ? "Tail edited" : "Tail"}</p>`,
+      line,
+      expectedTag: open,
+      token: "⟦pub.123⟧",
+      body: s.withBodyEdit ? "Tail edited" : "Tail",
+    };
+  }
+  if (s.kind === "long-tag") {
+    const open = `<${s.tag} data-pad="${"x".repeat(82)}">`;
+    return {
+      base: `${pre}${open}Hello</${s.tag}>`,
+      current: `${pre}<${s.tag} data-pad="short">Hello</${s.tag}>`,
+      incoming: `${pre}<${s.tag} data-pad="x⟦pub.123⟧${"x".repeat(81)}">Hello</${s.tag}>`,
+      line,
+      expectedTag: `${open.slice(0, 79)}…`,
+      token: "⟦pub.123⟧",
+      body: "Hello",
+    };
+  }
+  return {
+    base: `${pre}<${s.tag}>Alpha beta gamma delta epsilon zeta eta theta.</${s.tag}>`,
+    current: pre,
+    incoming: `${pre}<${s.tag}>Alpha beta gamma delta</${s.tag}>\n<${s.tag}>epsilon zeta eta theta.</${s.tag}>`,
+    line,
+    expectedTag: null,
+    token: "",
+    body: "",
+  };
+}
+
+function driveRebaseDrops(plan: RebaseDrop, observe: (checkpoint: string, value: unknown) => void): void {
+  const c = buildDropCase(plan);
+  const { changes, dropped } = rebaseWithDrops(c.base, c.current, c.incoming);
+  const merged = applyCm(c.current, changes);
+  const viaWrapper = applyCm(c.current, rebase(c.base, c.current, c.incoming));
+  observe(
+    "reach",
+    plan.kind === "tag-token"
+      ? "tag-drop-token"
+      : plan.kind === "long-tag"
+        ? "long-tag-clipped"
+        : plan.kind === "unbalanced"
+          ? "unbalanced-drop"
+          : "clean-no-drop"
+  );
+  const one = describeUnapplied([{ path: "index.html", line: 3, tag: "</figure>" }]);
+  const multi = describeUnapplied([
+    { path: "a.html", line: 1, tag: "<p>" },
+    { path: "b.html", line: 2 },
+  ]);
+  const many = describeUnapplied(Array.from({ length: 6 }, (_, i) => ({ path: "a.html", line: i + 1, tag: "<p>" })));
+  const describeOk =
+    one ===
+      "Part of your change to index.html line 3 (</figure>) was not applied because the room changed the same HTML tag concurrently; read index.html again and retry." &&
+    multi.includes("a.html line 1 (<p>), b.html line 2") &&
+    multi.endsWith("read the affected files again and retry.") &&
+    many.includes(" and 1 more") &&
+    many.endsWith("read a.html again and retry.");
+  const first = dropped[0];
+  observe("out", {
+    wrappersMatch: merged === viaWrapper,
+    balanced: isBalancedHtml(merged),
+    droppedCount: dropped.length,
+    firstLine: first?.line ?? null,
+    firstTag: first?.tag ?? null,
+    rangeHasToken: c.token ? !!first && c.incoming.slice(first.from, first.to).includes(c.token) : true,
+    tokenAbsent: c.token ? !merged.includes(c.token) : true,
+    bodyKept: c.body ? merged.includes(c.body) : true,
+    longClipped: plan.kind === "long-tag" ? !!first?.tag && first.tag.length === 80 && first.tag.endsWith("…") : true,
+    describeOk,
+  } satisfies DropSummary);
+}
+
+defineOracle<RebaseDrop, RebaseDrop, DropSummary>({
+  id: "page.rebase-drops",
+  owns: ["document/model/merge.ts"],
+  law: {
+    id: "rebase-reports-dropped-hunks",
+    statement:
+      "rebaseWithDrops matches rebase, returns dropped: [] when clean, and reports every hunk dropped inside a concurrently changed HTML tag or enclosing tag with 1-based line, range, clipped tag, and plain retry text.",
+    authority: "document/model/merge.ts",
+  },
+  arbitrary: Arbitrary.schema(RebaseDropSchema),
+  states: ["clean-no-drop", "tag-drop-token", "long-tag-clipped", "unbalanced-drop"],
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 36,
+    constructed: [
+      {
+        name: "clean-merge-drops-none",
+        enters: ["clean-no-drop"],
+        build: () => ({ kind: "clean", prefixLines: 1, tag: "p", withBodyEdit: true }),
+      },
+      {
+        name: "token-inside-changed-tag-reported",
+        enters: ["tag-drop-token"],
+        build: () => ({ kind: "tag-token", prefixLines: 2, tag: "figure", withBodyEdit: true }),
+      },
+      {
+        name: "long-tag-snippet-clipped",
+        enters: ["long-tag-clipped"],
+        build: () => ({ kind: "long-tag", prefixLines: 1, tag: "div", withBodyEdit: false }),
+      },
+      {
+        name: "unbalanced-enclosing-drop",
+        enters: ["unbalanced-drop"],
+        build: () => ({ kind: "unbalanced", prefixLines: 2, tag: "p", withBodyEdit: false }),
+      },
+    ],
+  },
+  targets: [{ name: "real", kind: "real", drive: driveRebaseDrops }],
+  model: (plan): DropSummary => {
+    const c = buildDropCase(plan);
+    const drop = plan.kind === "tag-token" || plan.kind === "long-tag" || plan.kind === "unbalanced";
+    return {
+      wrappersMatch: true,
+      balanced: true,
+      droppedCount: drop ? 1 : 0,
+      firstLine: drop ? c.line : null,
+      firstTag: drop ? c.expectedTag : null,
+      rangeHasToken: true,
+      tokenAbsent: true,
+      bodyKept: true,
+      longClipped: true,
+      describeOk: true,
+    };
+  },
+  check: (_plan, trace, expected) =>
+    differs("rebase-reports-dropped-hunks", "out", obsOf(trace, "out"), expected, "rebaseWithDrops drop report diverged") ?? pass,
+  calibrations: [
+    {
+      name: "catches-silent-drop",
+      law: "rebase-reports-dropped-hunks",
+      history: "token-inside-changed-tag-reported",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "out"
+            ? { ...o, value: { ...(o.value as Record<string, unknown>), droppedCount: 0, firstLine: null, firstTag: null } }
+            : o
+        ),
+    },
+    {
+      name: "catches-wrong-line",
+      law: "rebase-reports-dropped-hunks",
+      history: "token-inside-changed-tag-reported",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "out" ? { ...o, value: { ...(o.value as Record<string, unknown>), firstLine: 1 } } : o)),
+    },
+  ],
+  determinism: true,
 });

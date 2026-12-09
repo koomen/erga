@@ -105,6 +105,7 @@ interface FakeFrame {
   removed: boolean;
   focused: boolean;
   loadHandlers: (() => void)[];
+  ops: string[];
   contentWindow: {
     readonly location: { readonly href: string; replace(url: string): void };
     postMessage(msg: unknown, origin: string): void;
@@ -147,20 +148,32 @@ async function withViewerFrames(
 ) {
   const frames: FakeFrame[] = [];
   const alerts: FakeEl[] = [];
-  const makeFrame = (id: string): FakeFrame => {
+  const makeFrame = (id: string, initialSrc = ""): FakeFrame => {
+    let _src = initialSrc;
+    const ops: string[] = [];
     const f: FakeFrame = {
       id,
-      src: "",
+      get src() {
+        return _src;
+      },
+      set src(v: string) {
+        _src = v;
+        ops.push("set-src");
+      },
       style: { cssText: "", opacity: "" },
       offsetLeft: 0,
       offsetTop: 0,
-      offsetWidth: 800,
+      get offsetWidth() {
+        ops.push("layout");
+        return 800;
+      },
       offsetHeight: 600,
       sameOrigin: false,
       posted: [],
       removed: false,
       focused: false,
       loadHandlers: [],
+      ops,
       contentWindow: {
         get location() {
           return {
@@ -179,19 +192,28 @@ async function withViewerFrames(
       },
       removeAttribute(name: string) {
         if (name == "id") f.id = "";
+        if (name == "src") {
+          _src = "";
+          ops.push("strip-src");
+        }
       },
       addEventListener(type: string, fn: () => void) {
-        if (type == "load") f.loadHandlers.push(fn);
+        if (type == "load") {
+          f.loadHandlers.push(fn);
+          ops.push("watch-load");
+        }
       },
       before(next: FakeFrame) {
         const i = frames.indexOf(f);
         frames.splice(i >= 0 ? i : 0, 0, next);
+        next.ops.push(next.src ? "insert-with-src" : "insert");
       },
       replaceWith(next: FakeFrame) {
         f.removed = true;
         const i = frames.indexOf(f);
         if (i >= 0) frames.splice(i, 1, next);
         else frames.unshift(next);
+        next.ops.push(next.src ? "insert-with-src" : "insert");
       },
       remove() {
         f.removed = true;
@@ -203,7 +225,7 @@ async function withViewerFrames(
       },
       blur() {},
       cloneNode() {
-        return makeFrame(f.id);
+        return makeFrame(f.id, _src);
       },
       fireLoad() {
         for (const fn of [...f.loadHandlers]) fn();
@@ -430,5 +452,26 @@ test("viewerFrames settles Erga's own missing/unavailable pages cleanly without 
     frames[0].fireLoad();
     expect(alerts).toHaveLength(0);
     expect(frames[0].style.opacity).toBe("");
+  });
+});
+
+test("viewerFrames strips src, inserts, flushes parent layout, and attaches watchLoad before setting src on mount and cloneTo", async () => {
+  const PAGES = "https://doc1-ada.pages.example.net";
+  await withViewerFrames(PAGES, ({ frames, runTimers, emit }) => {
+    const bootUrl = `${PAGES}/t/tok/index.html?erga-edit`;
+    window.ergaFrames.boot(bootUrl);
+    emit(frames[0], { type: "erga-hello", deep: false });
+
+    // Live reload (`mount`): must strip cloned src, insert, flush layout (`offsetWidth`), attach watchLoad, then navigate.
+    window.ergaFrames.reload("?erga-edit");
+    const mounted = frames[0];
+    expect(mounted.ops).toEqual(["strip-src", "insert", "layout", "watch-load", "set-src"]);
+
+    // Retry (`cloneTo`): replacing the hidden frame must also strip src, insert, flush layout, attach watchLoad, then navigate.
+    mounted.fireLoad();
+    runTimers();
+    const retried = frames[0];
+    expect(retried).not.toBe(mounted);
+    expect(retried.ops).toEqual(["strip-src", "insert", "layout", "watch-load", "set-src"]);
   });
 });

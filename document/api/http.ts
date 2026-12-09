@@ -96,7 +96,7 @@ export interface HostOptions {
   /** A new page's text; a plain one if not given. */
   readonly newPage?: string;
   /** Adds or replaces a file from its bytes, as `by`, within the limits an upload has (uploads.ts); throws why not. */
-  readonly putFile: (path: string, bytes: Uint8Array, by: Participant) => Promise<{ kind: "text" | "file"; replaced: boolean }>;
+  readonly putFile: (path: string, bytes: Uint8Array, by: Participant) => ReturnType<FilesAccess["writeBytes"]>;
   /** Ages (ms) of files recently saved by an external writer within the flicker-hold window, for shell `hello`. */
   readonly recentExternalSaves?: () => Record<string, number>;
 }

@@ -13,6 +13,7 @@ import {
   ToolContentList,
   TreeEntry,
   type ToolSpec,
+  UnappliedChangeSchema,
   VersionSchema,
 } from "./types.ts";
 
@@ -32,6 +33,8 @@ export const CopyResult = Schema.Struct({
   written: Schema.Array(Schema.String),
   replaced: Schema.Array(Schema.String),
   refused: Schema.optionalKey(Schema.Array(RefusedFileSchema)),
+  partial: Schema.optionalKey(Schema.Literal(true)),
+  unapplied: Schema.optionalKey(Schema.Array(UnappliedChangeSchema)),
   removed: Schema.optionalKey(Schema.Array(Schema.String)),
   note: Schema.optionalKey(Schema.String),
 });
@@ -155,6 +158,8 @@ export const EDITOR_TOOL_SPECS = {
       document: DescribedDoc,
       path: Schema.String,
       head: PageHeadSchema,
+      partial: Schema.optionalKey(Schema.Literal(true)),
+      unapplied: Schema.optionalKey(Schema.Array(UnappliedChangeSchema)),
     }),
   },
   versions: {

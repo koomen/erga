@@ -179,6 +179,7 @@ export async function copyShared(args: Record<string, unknown>, caller: Caller) 
     written: r.written,
     replaced: r.written.filter((p) => there.includes(p)),
     ...(r.refused.length ? { refused: r.refused } : {}),
+    ...(r.unapplied?.length ? { partial: true as const, unapplied: r.unapplied } : {}),
     note: "The copies are the document's own files now: link each by its relative path. They no longer follow Erga's fixes.",
   };
 }

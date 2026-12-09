@@ -837,3 +837,189 @@ defineOracle<RoomTreePlan, RoomTreePlan, Record<string, unknown>>({
   ],
   determinism: true,
 });
+
+// ============================================================================
+// 5. Room.push partial/unapplied reporting & Room.fileChanged partial logging
+// ============================================================================
+
+const PushPartialSchema = Schema.Struct({
+  mode: Schema.Literals(["clean", "partial-tag", "disk-partial"]),
+  prefixLines: Schema.Literals([0, 1, 2]),
+  withBodyEdit: Schema.Boolean,
+});
+type PushPartial = typeof PushPartialSchema.Type;
+
+interface PushPartialOut {
+  readonly ok: boolean;
+  readonly partial: boolean | null;
+  readonly unappliedCount: number;
+  readonly firstLine: number | null;
+  readonly firstTag: string | null;
+  readonly tokenAbsent: boolean;
+  readonly bodyKept: boolean;
+  readonly etagMatchesStorage: boolean;
+  readonly loggedPartial: boolean;
+}
+
+const realPushPartialTarget: OracleTarget<PushPartial> = {
+  name: "real",
+  kind: "real",
+  async drive(plan, observe) {
+    const prefix = Array.from({ length: plan.prefixLines }, (_, i) => `<p>L${i + 1}</p>\n`).join("");
+    const initial = `${prefix}<p class="alpha">Hello</p>\n<p>Tail</p>\n`;
+    const storeData = new Map<string, Uint8Array>([["index.html", new TextEncoder().encode(initial)]]);
+    const fileLayer = Layer.succeed(FileStore, {
+      list: Effect.sync(() => [...storeData.keys()]),
+      read: (p) => Effect.sync(() => storeData.get(p) ?? null),
+      write: (p, text) => Effect.sync(() => void storeData.set(p, new TextEncoder().encode(text))),
+      remove: (p) => Effect.sync(() => void storeData.delete(p)),
+    });
+    const logs: string[] = [];
+    const scope = Effect.runSync(Scope.make());
+    try {
+      const room = await Effect.runPromise(
+        Room.make({ writeDelay: 60_000, fileDelay: 60_000, log: (l) => logs.push(l) }).pipe(
+          Effect.provide(StateStore.none.pipe(Layer.provideMerge(fileLayer))),
+          Scope.provide(scope)
+        )
+      );
+      const author: Author = { user: "ada", name: "Ada", color: "#2f6fec", kind: "person" };
+      const ada: Participant = { act: { login: "ada" }, author, canEdit: () => true };
+      const baseEtag = digest(storeData.get("index.html")!);
+      // Room edits <p class="alpha"> -> <p class="live"> in unsaved Yjs state.
+      room.as(ada, () => {
+        const t = files(room.doc).get("index.html")!;
+        const at = t.toString().indexOf('class="alpha"');
+        t.delete(at, 'class="alpha"'.length);
+        t.insert(at, 'class="live"');
+      });
+
+      if (plan.mode === "clean") {
+        observe("reach", "clean-push");
+        const incoming = initial.replace("Tail", "Tail!");
+        const r = await Effect.runPromise(room.push("index.html", incoming, baseEtag, ada));
+        const storedEtag = digest(storeData.get("index.html")!);
+        const now = room.text("index.html") ?? "";
+        observe("out", {
+          ok: r.ok,
+          partial: r.ok && r.partial !== undefined ? r.partial : null,
+          unappliedCount: r.ok && r.unapplied ? r.unapplied.length : 0,
+          firstLine: r.ok && r.unapplied?.[0] ? r.unapplied[0].line : null,
+          firstTag: r.ok && r.unapplied?.[0]?.tag ? r.unapplied[0].tag : null,
+          tokenAbsent: true,
+          bodyKept: now.includes("Tail!") && now.includes('class="live"'),
+          etagMatchesStorage: r.ok && r.etag === storedEtag,
+          loggedPartial: false,
+        } satisfies PushPartialOut);
+      } else if (plan.mode === "partial-tag") {
+        observe("reach", "partial-tag-push");
+        const incoming = initial
+          .replace('class="alpha"', 'class="al⟦pub.123⟧pha"')
+          .replace("Tail", plan.withBodyEdit ? "Tail edited" : "Tail");
+        const r = await Effect.runPromise(room.push("index.html", incoming, baseEtag, ada));
+        const storedEtag = digest(storeData.get("index.html")!);
+        const now = room.text("index.html") ?? "";
+        observe("out", {
+          ok: r.ok,
+          partial: r.ok && r.partial !== undefined ? r.partial : null,
+          unappliedCount: r.ok && r.unapplied ? r.unapplied.length : 0,
+          firstLine: r.ok && r.unapplied?.[0] ? r.unapplied[0].line : null,
+          firstTag: r.ok && r.unapplied?.[0]?.tag ? r.unapplied[0].tag : null,
+          tokenAbsent: !now.includes("⟦pub.123⟧") && now.includes('class="live"'),
+          bodyKept: plan.withBodyEdit ? now.includes("Tail edited") : now.includes("Tail"),
+          etagMatchesStorage: r.ok && r.etag === storedEtag,
+          loggedPartial: false,
+        } satisfies PushPartialOut);
+      } else {
+        observe("reach", "disk-partial-log");
+        const onDisk = initial.replace('class="alpha"', 'class="al⟦disk.1⟧pha"');
+        storeData.set("index.html", new TextEncoder().encode(onDisk));
+        await Effect.runPromise(room.fileChanged("index.html", ada));
+        const now = room.text("index.html") ?? "";
+        const line = plan.prefixLines + 1;
+        observe("out", {
+          ok: true,
+          partial: null,
+          unappliedCount: 0,
+          firstLine: null,
+          firstTag: null,
+          tokenAbsent: !now.includes("⟦disk.1⟧") && now.includes('class="live"'),
+          bodyKept: true,
+          etagMatchesStorage: true,
+          loggedPartial: logs.some(
+            (l) => l.includes("partial merge on index.html") && l.includes(`line ${line}`) && l.includes('<p class="alpha">')
+          ),
+        } satisfies PushPartialOut);
+      }
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  },
+};
+
+defineOracle<PushPartial, PushPartial, PushPartialOut>({
+  id: "room.push-partial-unapplied",
+  owns: ["document/room/room.ts"],
+  law: {
+    id: "room.push-partial-unapplied",
+    statement:
+      "Room.push reports partial: true and unapplied with line/tag whenever rebase drops a conflicting tag hunk (never taking a token inside a tag the room changed), omits both on clean pushes, keeps storage etag accurate, and Room.fileChanged logs dropped hunks.",
+    authority: "document/room/room.ts",
+  },
+  arbitrary: Arbitrary.schema(PushPartialSchema),
+  states: ["clean-push", "partial-tag-push", "disk-partial-log"],
+  histories: {
+    fixedSeeds: [0],
+    runs: 18,
+    constructed: [
+      {
+        name: "clean-push-omits-partial",
+        enters: ["clean-push"],
+        build: () => ({ mode: "clean", prefixLines: 1, withBodyEdit: true }),
+      },
+      {
+        name: "conflicting-tag-push-reports-partial",
+        enters: ["partial-tag-push"],
+        build: () => ({ mode: "partial-tag", prefixLines: 2, withBodyEdit: true }),
+      },
+      {
+        name: "disk-file-changed-logs-partial",
+        enters: ["disk-partial-log"],
+        build: () => ({ mode: "disk-partial", prefixLines: 1, withBodyEdit: false }),
+      },
+    ],
+  },
+  targets: [realPushPartialTarget],
+  model: (plan): PushPartialOut => ({
+    ok: true,
+    partial: plan.mode === "partial-tag" ? true : null,
+    unappliedCount: plan.mode === "partial-tag" ? 1 : 0,
+    firstLine: plan.mode === "partial-tag" ? plan.prefixLines + 1 : null,
+    firstTag: plan.mode === "partial-tag" ? '<p class="alpha">' : null,
+    tokenAbsent: true,
+    bodyKept: true,
+    etagMatchesStorage: true,
+    loggedPartial: plan.mode === "disk-partial",
+  }),
+  check: (_p, trace, expected) =>
+    differs("room.push-partial-unapplied", "out", trace.find((o) => o.checkpoint === "out")?.value, expected) ?? pass,
+  calibrations: [
+    {
+      name: "catches-silent-partial-push",
+      law: "room.push-partial-unapplied",
+      history: "conflicting-tag-push-reports-partial",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "out" ? { ...o, value: { ...(o.value as Record<string, unknown>), partial: null, unappliedCount: 0 } } : o
+        ),
+    },
+    {
+      name: "catches-spurious-partial-on-clean",
+      law: "room.push-partial-unapplied",
+      history: "clean-push-omits-partial",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "out" ? { ...o, value: { ...(o.value as Record<string, unknown>), partial: true } } : o)),
+    },
+  ],
+  determinism: true,
+});

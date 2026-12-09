@@ -253,3 +253,11 @@ export const RefusedFileSchema = Schema.Struct({
     })
   ),
 });
+
+export const UnappliedChangeSchema = Schema.Struct({
+  path: Schema.String,
+  from: Schema.Number,
+  to: Schema.Number,
+  line: Schema.Number,
+  tag: Schema.optionalKey(Schema.String),
+});

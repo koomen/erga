@@ -22,6 +22,7 @@ import { IMAGE_TYPES } from "../../shared/attach";
 import { pictureSize, tooLarge } from "../../shared/picture";
 import { unifiedDiff, type Version, type VersionsState } from "../history/versions";
 import { EDITORS_READ_VERSIONS } from "../model/content";
+import { describeUnapplied, type DroppedChange } from "../model/merge";
 import { WorkspaceError, modelPath, type Workspace } from "../room/workspace";
 import { PAGE_OPERATIONS } from "./page-operations";
 import { readLines, type TextEdit } from "../../shared/text-edits";
@@ -48,7 +49,10 @@ export interface FilesAccess {
   /** Each file's size (bytes), time (ms, when known) and kind: text, or a file kept whole (a blob), with its type. */
   stats(): Promise<Map<string, { size: number | null; at: number | null; kind: "text" | "file"; type: string }>>;
   /** Writes a file's bytes as the participant: text if it is text, else a file kept whole. Refused past the limits. */
-  writeBytes(path: string, bytes: Uint8Array): Promise<{ kind: "text" | "file"; replaced: boolean }>;
+  writeBytes(
+    path: string,
+    bytes: Uint8Array
+  ): Promise<{ kind: "text" | "file"; replaced: boolean; unapplied?: (DroppedChange & { path: string })[] }>;
 }
 
 /** The document's versions, as the operations reach them. */
@@ -178,6 +182,7 @@ async function writeBytes(c: Reach, raw: string, b64: string): Promise<string> {
   if (Result.isFailure(decoded)) throw new Error("content_base64 isn't base64.");
   const bytes = decoded.success;
   const r = await c.files.writeBytes(path, bytes);
+  if (r.unapplied?.length) return `Partially wrote ${path} (${readableSize(bytes.length)}, as text). ${describeUnapplied(r.unapplied)}`;
   return `${r.replaced ? "Replaced" : "Wrote"} ${path} (${readableSize(bytes.length)}, ${r.kind == "text" ? "as text" : "a file kept whole"}).`;
 }
 /** read with a glob: each text file it matches, whole, after a line with its path, as far as MAX_BYTES goes. */

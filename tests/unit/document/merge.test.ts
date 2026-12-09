@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { changesBetween, rebase, rebaseOnce } from "../../../document/model/merge";
+import { changesBetween, describeUnapplied, rebase, rebaseWithDrops, rebaseOnce } from "../../../document/model/merge";
 import { cpuRatio } from "../../helpers/cpu";
 
 const apply = (doc: string, cs: ReturnType<typeof changesBetween>) => cs.apply(Text.of(doc.split("\n"))).toString();
@@ -412,4 +412,34 @@ test("blocks put in, taken out and typed in by two at the same time leave each t
     if (!sound(apply(mine, rebase(base, mine, theirs))))
       throw new Error(`${base}\n+ ${mine}\n+ ${theirs}\n= ${apply(mine, rebase(base, mine, theirs))}`);
   }
+});
+
+test("rebaseWithDrops reports hunks dropped inside a concurrently changed tag or enclosing tag, and none on clean merges", () => {
+  // Exact two-people case: incoming places a token inside a tag the room also changed.
+  const base = '<main>\n<p class="a">Hello</p>\n<figure><p>Pic</p></figure>\n</main>\n';
+  const current = '<main>\n<p class="b">Hello</p>\n<p>Pic</p>\n</main>\n';
+  const incoming = '<main>\n<p class="a">Hello world</p>\n<figure><p>Pic</p></fig⟦pub.123⟧ure>\n</main>\n';
+  const { changes, dropped } = rebaseWithDrops(base, current, incoming);
+  const merged = apply(current, changes);
+  expect(merged).toBe('<main>\n<p class="b">Hello world</p>\n<p>Pic</p>\n</main>\n');
+  expect(merged).not.toContain("⟦pub.123⟧");
+  expect(dropped).toHaveLength(1);
+  expect(dropped[0]).toMatchObject({ line: 3, tag: "</figure>" });
+  expect(incoming.slice(dropped[0].from, dropped[0].to)).toContain("⟦pub.123⟧");
+  expect(describeUnapplied([{ path: "index.html", ...dropped[0] }])).toBe(
+    "Part of your change to index.html line 3 (</figure>) was not applied because the room changed the same HTML tag concurrently; read index.html again and retry."
+  );
+
+  // Unsound hunk (splitting a paragraph) over an enclosing tag deleted by current.
+  const splitBase = "<p>One two three four.</p>";
+  const splitRes = rebaseWithDrops(splitBase, "", "<p>One two</p>\n<p>three four.</p>");
+  expect(apply("", splitRes.changes)).toBe("");
+  expect(splitRes.dropped).toHaveLength(1);
+  expect(splitRes.dropped[0].line).toBe(1);
+  expect(splitRes.dropped[0].tag).toBeUndefined();
+
+  // Clean disjoint merge drops nothing.
+  const clean = rebaseWithDrops("<p>One</p>\n<p>Two</p>", "<p>One!</p>\n<p>Two</p>", "<p>One</p>\n<p>Two!</p>");
+  expect(clean.dropped).toEqual([]);
+  expect(apply("<p>One!</p>\n<p>Two</p>", clean.changes)).toBe("<p>One!</p>\n<p>Two!</p>");
 });

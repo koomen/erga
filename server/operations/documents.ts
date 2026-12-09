@@ -12,6 +12,7 @@ import { forgetAddress, forgetDecisions, makeDoc, startingFiles } from "../docum
 import { TEMPLATES, templateById } from "../pages/index.ts";
 import type { FileData } from "../../document/life/document.ts";
 import { cleanRel } from "../../document/model/pages.ts";
+import { describeUnapplied } from "../../document/model/merge.ts";
 import { DOCUMENT_TOOL_SPECS } from "../../contracts/tools/index.ts";
 import {
   type Caller,
@@ -376,6 +377,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       return {
         ...described((await platform.directory.get(doc.id)) ?? doc, caller),
         ...r,
+        ...(r.unapplied?.length ? { note: describeUnapplied(r.unapplied) } : {}),
         ...(r.waiting
           ? {
               upload: `Erga doesn't have the bytes of the files that wait. Send each one in the next ${WAIT_MINUTES} minutes, from your shell, never through your conversation: curl -T <file> ${caller.origin}/d/${doc.id}/api/blobs/<its sha-256>. It goes into the document as its bytes arrive.`,

@@ -14,6 +14,7 @@ import {
   str,
   ToolContentList,
   type ToolSpec,
+  UnappliedChangeSchema,
   WRITE_FILES,
 } from "./types.ts";
 
@@ -245,6 +246,9 @@ export const DOCUMENT_TOOL_SPECS = {
         refused: Schema.Array(RefusedFileSchema),
         waiting: Schema.optionalKey(Schema.Array(Schema.String)),
         upload: Schema.optionalKey(Schema.String),
+        partial: Schema.optionalKey(Schema.Literal(true)),
+        unapplied: Schema.optionalKey(Schema.Array(UnappliedChangeSchema)),
+        note: Schema.optionalKey(Schema.String),
       }),
     ]),
   },

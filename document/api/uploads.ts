@@ -17,6 +17,7 @@ import type { Act } from "../../shared/attribution.ts";
 import { sha256Hex } from "../../shared/bytes.ts";
 import { isBlobRef, storeBlob, TEXT_MAX, type BlobRef } from "../store/blobs.ts";
 import { files as texts, isTextPath } from "../model/content.ts";
+import type { DroppedChange } from "../model/merge.ts";
 import type { DocumentDeps, DocumentInfo, FileData } from "../life/document.ts";
 import type { Opened } from "../room/open.ts";
 import { cleanRel, parentsOf } from "../model/pages.ts";
@@ -34,6 +35,11 @@ export interface FileSyntaxProblem extends Omit<SyntaxProblem, "key"> {
   path: string;
 }
 
+/** One change from an uploaded/pushed text file that rebase() left unapplied so HTML tags stay intact. */
+export interface FileUnappliedChange extends DroppedChange {
+  path: string;
+}
+
 /** What an upload did with each file. */
 export interface Written {
   written: string[];
@@ -44,6 +50,10 @@ export interface Written {
   waiting?: string[];
   /** Syntax problems found in saved .js/.mjs/.html/.css files (non-blocking). */
   problems?: FileSyntaxProblem[];
+  /** True when at least one file had hunks left unapplied by rebase(). */
+  partial?: true;
+  /** Hunks not applied because the room concurrently changed the same HTML tag(s). */
+  unapplied?: FileUnappliedChange[];
 }
 
 /** A limit an admin sets, which a file passed: the setting and its value. */
@@ -200,6 +210,7 @@ export class Uploads {
     const info = (await this.host.info())!;
     const out: Written = { written: [], removed: [], refused: [] };
     const problems: FileSyntaxProblem[] = [];
+    const unapplied: FileUnappliedChange[] = [];
     const waiting: Record<string, { hash: string; size: number }> = {};
     // Edits not yet written land first, so an uploaded file replaces what's there now rather than merging with it.
     await Effect.runPromise(opened.room.flush);
@@ -258,6 +269,7 @@ export class Uploads {
         const r = await Effect.runPromise(opened.room.push(path, text, null, by));
         if (r.ok) {
           out.written.push(path);
+          if (r.unapplied?.length) for (const u of r.unapplied) unapplied.push({ path, ...u });
           if (isCheckablePath(path)) {
             for (const p of checkFile(path, text).slice(0, 5)) {
               problems.push({ path, line: p.line, ...(p.column != null ? { column: p.column } : {}), message: p.message, kind: p.kind });
@@ -311,6 +323,10 @@ export class Uploads {
       await this.tell();
     }
     if (problems.length) out.problems = problems;
+    if (unapplied.length) {
+      out.partial = true;
+      out.unapplied = unapplied;
+    }
     return out;
   }
 
@@ -411,6 +427,7 @@ export class Uploads {
       }
       const written: string[] = [];
       const refused: { path: string; why: string }[] = [];
+      const unapplied: FileUnappliedChange[] = [];
       let failStatus = 409;
       const put = await stepWaits(self.host.deps.storage, { on: "bytes", hash, origin: url.origin, now: Date.now() });
       got.delete(hash);
@@ -425,7 +442,10 @@ export class Uploads {
         if (bytes) {
           const r = await self.addBytes(opened, path, bytes, by);
           if (!r.ok) refused.push({ path, why: r.error });
-          else written.push(path);
+          else {
+            written.push(path);
+            if (r.unapplied?.length) unapplied.push(...r.unapplied);
+          }
         } else if (path == info.index) refused.push({ path, why: `${path} is the document's page, which is text` });
         else {
           await Effect.runPromise(opened.room.putBlob(path, { hash, size, at: Date.now() }, by));
@@ -435,7 +455,13 @@ export class Uploads {
       // (The files are there: now the tabs hear that they wait no more.)
       await self.tell();
       if (!written.length) return fail(refused.length ? failStatus : 409, refused[0]?.why ?? "The write waits no more.");
-      return Effect.succeed({ ok: true, written, size, ...(refused.length ? { refused } : {}) });
+      return Effect.succeed({
+        ok: true,
+        written,
+        size,
+        ...(refused.length ? { refused } : {}),
+        ...(unapplied.length ? { partial: true, unapplied } : {}),
+      });
     }).pipe(Effect.flatten);
   }
 
@@ -507,6 +533,7 @@ export class Uploads {
           ...(r.hash ? { hash: r.hash } : {}),
           replaced: check.replaced,
           ...(r.problems?.length ? { problems: r.problems } : {}),
+          ...(r.unapplied?.length ? { partial: true, unapplied: r.unapplied } : {}),
         };
       }
       if (path == info.index)
@@ -581,7 +608,8 @@ export class Uploads {
     bytes: Uint8Array,
     by: Participant
   ): Promise<
-    { ok: true; kind: "text" | "file"; hash?: string; problems?: FileSyntaxProblem[] } | { ok: false; status: number; error: string }
+    | { ok: true; kind: "text" | "file"; hash?: string; problems?: FileSyntaxProblem[]; unapplied?: FileUnappliedChange[] }
+    | { ok: false; status: number; error: string }
   > {
     const info = (await this.host.info())!;
     const blobs = info.disk ? null : (this.host.deps.blobs ?? null);
@@ -596,7 +624,12 @@ export class Uploads {
     if (text != null || !blobs) {
       const r = await Effect.runPromise(this.write({ [path]: text ?? bytes }, [], by));
       if (r.refused.length) return { ok: false, status: 409, error: `Couldn't add ${path}: ${r.refused[0].why}.` };
-      return { ok: true, kind: text != null ? "text" : "file", ...(r.problems?.length ? { problems: r.problems } : {}) };
+      return {
+        ok: true,
+        kind: text != null ? "text" : "file",
+        ...(r.problems?.length ? { problems: r.problems } : {}),
+        ...(r.unapplied?.length ? { unapplied: r.unapplied } : {}),
+      };
     }
     if (path == info.index)
       return { ok: false, status: 409, error: `${path} is the document's page, which is text: it can't be replaced by a file that isn't.` };
@@ -606,7 +639,11 @@ export class Uploads {
   }
 
   /** An operation's write of bytes (host.ts, putFile): as an upload, within its limits; throws why not. */
-  putFile(path: string, bytes: Uint8Array, by: Participant): Promise<{ kind: "text" | "file"; replaced: boolean }> {
+  putFile(
+    path: string,
+    bytes: Uint8Array,
+    by: Participant
+  ): Promise<{ kind: "text" | "file"; replaced: boolean; unapplied?: FileUnappliedChange[] }> {
     return Effect.runPromise(
       this.host.hold(
         io(async () => {
@@ -618,7 +655,7 @@ export class Uploads {
           if (!check.ok) throw new Error(check.error);
           const r = await this.addBytes(opened, clean, bytes, by);
           if (!r.ok) throw new Error(r.error);
-          return { kind: r.kind, replaced: check.replaced };
+          return { kind: r.kind, replaced: check.replaced, ...(r.unapplied?.length ? { unapplied: r.unapplied } : {}) };
         })
       )
     );

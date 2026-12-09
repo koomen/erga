@@ -11,6 +11,7 @@
 import { roleMay } from "../directory/index.ts";
 import type { DocName } from "../../contracts/http/document.ts";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content.ts";
+import { describeUnapplied } from "../../document/model/merge.ts";
 import { addressOf, nameOf } from "../../document/model/names.ts";
 import { forgetAddress, forgetDecisions } from "../documents/index.ts";
 import { pageAddress, type TreeOp } from "../../document/model/pages.ts";
@@ -102,7 +103,7 @@ async function copyFiles(caller: Caller, args: Record<string, unknown>, move: bo
   );
   const by = actOf(caller);
   const r = await platform.docs.write(dst, files, [], by);
-  const removed = move && !r.refused.length ? (await platform.docs.write(src, {}, under, by)).removed : [];
+  const removed = move && !r.refused.length && !r.unapplied?.length ? (await platform.docs.write(src, {}, under, by)).removed : [];
   // A folder that moved goes whole, empty folders in it too.
   if (move && removed.length && !Object.hasOwn(snap.files, from)) await platform.docs.treeOp(src, { op: "delete", path: from }, by);
   return {
@@ -111,6 +112,7 @@ async function copyFiles(caller: Caller, args: Record<string, unknown>, move: bo
     written: r.written,
     replaced: r.written.filter((p) => there.includes(p)),
     ...(r.refused.length ? { refused: r.refused } : {}),
+    ...(r.unapplied?.length ? { partial: true as const, unapplied: r.unapplied, note: describeUnapplied(r.unapplied) } : {}),
     ...(move ? { removed } : {}),
   };
 }
@@ -233,6 +235,8 @@ export const EDITOR_OPERATIONS: Operation[] = [
       if (now != text) {
         const r = await platform.docs.write(doc, { [path]: now }, [], actOf(caller));
         if (r.refused.length) throw new OperationError({ message: r.refused[0].why, status: 409 });
+        if (r.unapplied?.length)
+          return { document: described(doc, caller), path, head: headOf(now), partial: true as const, unapplied: r.unapplied };
       }
       return { document: described(doc, caller), path, head: headOf(now) };
     },
