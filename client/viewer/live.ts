@@ -25,6 +25,7 @@ export function viewerLive(base: string): void {
   const currentPage = () => normalizePagePath(document.querySelector<HTMLMetaElement>('meta[name="erga-page"]')?.content);
   let shown = ver,
     wanted = ver,
+    navGen = 0,
     // The files that changed since the version shown; null: not known (a greet without digests, or >100 files).
     changed: Set<string> | null = new Set(),
     // Content digests of the document's files at `wanted` (for exact diffing across reconnects / exiting Edit mode).
@@ -85,10 +86,12 @@ export function viewerLive(base: string): void {
     }
     const targetVer = wanted;
     const by = pendingBy;
+    const gen = navGen;
     pendingBy = "";
     changed = new Set();
     const pages = advanceVersion(targetVer);
     const reload = () => {
+      if (editing() || navGen != gen) return;
       last = Date.now();
       noteWriter(by);
       ergaFrames.reload("?erga-v=" + targetVer);
@@ -123,6 +126,7 @@ export function viewerLive(base: string): void {
     const m = decodeFromPage(e.data);
     if (!m) return;
     if (m.type == "erga-nav") {
+      navGen++;
       changed = new Set();
       pendingBy = "";
       shown = wanted;

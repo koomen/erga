@@ -129,7 +129,7 @@ export function mountEditBoot(scripts: string[], built: Record<string, string>):
     const on = looks(state.state).editing && !looks(state.state).closing;
     document.querySelector<HTMLElement>(on ? "#btn-edit" : ".erga-edit-button")?.click();
   };
-  addEventListener("keydown", (e) => {
+  window.addEventListener("keydown", (e) => {
     if (!(isMac ? e.metaKey : e.ctrlKey) || !e.shiftKey || e.altKey || e.key.toLowerCase() != "e" || e.isComposing) return;
     e.preventDefault();
     pencil();

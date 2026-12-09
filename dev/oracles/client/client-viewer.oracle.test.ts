@@ -8,6 +8,7 @@ import { mountNav } from "../../../client/viewer/nav.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { createViewerEnv, makeEvent } from "./viewer-dom-harness.ts";
 import "./viewer-full-find.ts";
+import "./viewer-live-edit.ts";
 
 // ================================================================ 1. client/viewer/nav.ts
 
@@ -246,7 +247,7 @@ defineOracle({
             pageAddressAfterNav,
             navReplacedHistory,
             navHistoryPageState,
-            pencilHrefUpdated: pencil.href,
+            pencilHrefUpdated: pencil.getAttribute("href") ?? "",
             docTitle: env.doc.title,
             pageTitleData: env.doc.documentElement.dataset.pageTitle ?? "",
             iconHref: curLink?.href ?? "",

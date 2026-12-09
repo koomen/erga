@@ -141,9 +141,22 @@ function matchesSelector(el: MockEl, selector: string): boolean {
     if (!matchesSimple(el, tokens[tokens.length - 1]!)) continue;
     let cur: MockEl | null = el.parentElement;
     let idx = tokens.length - 2;
+    let directChild = false;
     while (idx >= 0 && cur) {
-      if (matchesSimple(cur, tokens[idx]!)) idx--;
-      cur = cur.parentElement;
+      if (tokens[idx] == ">") {
+        directChild = true;
+        idx--;
+        continue;
+      }
+      if (matchesSimple(cur, tokens[idx]!)) {
+        idx--;
+        directChild = false;
+        cur = cur.parentElement;
+      } else if (directChild) {
+        break;
+      } else {
+        cur = cur.parentElement;
+      }
     }
     if (idx < 0) return true;
   }
@@ -154,6 +167,9 @@ export class MockEl {
   tagName: string;
   id = "";
   hidden = false;
+  inert = false;
+  src = "";
+  onerror: (() => void) | null = null;
   isContentEditable = false;
   offsetHeight = 56;
   offsetWidth = 800;
@@ -165,6 +181,7 @@ export class MockEl {
   textContent = "";
   focused = 0;
   selected = 0;
+  clicks = 0;
   focusOpts: unknown = undefined;
   requestFullscreen?: () => Promise<void>;
   webkitRequestFullscreen?: () => void;
@@ -216,7 +233,12 @@ export class MockEl {
     this.attrs.set("rel", v);
   }
   get href() {
-    return this.attrs.get("href") ?? "";
+    const raw = this.attrs.get("href") ?? "";
+    if (this.tagName == "A" && raw && !/^https?:\/\//i.test(raw)) {
+      const origin = (globalThis as { location?: { origin?: string } }).location?.origin;
+      if (origin) return new URL(raw, origin).href;
+    }
+    return raw;
   }
   set href(v: string) {
     this.attrs.set("href", v);
@@ -234,20 +256,34 @@ export class MockEl {
   set innerHTML(html: string) {
     this._html = html;
     this.children = [];
-    const tagRe = /<(input|span|button|div|p|a|i|b)\b([^>]*)>/gi;
-    for (const m of html.matchAll(tagRe)) {
-      const tag = m[1]!.toLowerCase();
+    const stack: MockEl[] = [this];
+    const tokenRe = /<\/(div|span|button|textarea|p|a)>|<(input|textarea|span|button|div|p|a|i|b)\b([^>]*)>/gi;
+    for (const m of html.matchAll(tokenRe)) {
+      if (m[1]) {
+        if (stack.length > 1) stack.pop();
+        continue;
+      }
+      const tag = m[2]!.toLowerCase();
       const child = this._doc ? this._doc.createElement(tag) : new MockEl(tag);
-      const attrStr = m[2] ?? "";
+      const attrStr = m[3] ?? "";
       for (const am of attrStr.matchAll(/([\w-]+)(?:="([^"]*)")?/g)) {
         const k = am[1]!;
         const v = am[2] ?? "";
         if (k == "id") child.id = v;
         else if (k == "class") child.className = v;
+        else if (k == "hidden") child.hidden = true;
         else child.setAttribute(k, v);
       }
-      this.appendChild(child);
+      stack[stack.length - 1]!.appendChild(child);
+      if (tag != "input") stack.push(child);
     }
+  }
+  attachShadow() {
+    return new MockEl("shadow-root", this._doc);
+  }
+  getElementById(id: string): MockEl | null {
+    for (const d of this.descendants()) if (d.id == id) return d;
+    return null;
   }
 
   getAttribute(k: string): string | null {
@@ -301,6 +337,15 @@ export class MockEl {
     if (idx >= 0) this.parentElement.children.splice(idx, 1);
     this.parentElement = null;
   }
+  after(...nodes: MockEl[]) {
+    if (!this.parentElement) return;
+    const p = this.parentElement;
+    let idx = p.children.indexOf(this);
+    for (const n of nodes) {
+      n.parentElement = p;
+      p.children.splice(++idx, 0, n);
+    }
+  }
   cloneNode(): MockEl {
     const copy = this._doc ? this._doc.createElement(this.tagName.toLowerCase()) : new MockEl(this.tagName.toLowerCase());
     copy.id = this.id;
@@ -344,6 +389,12 @@ export class MockEl {
     this.focused++;
     this.focusOpts = opts;
     if (this._doc) this._doc.activeElement = this;
+  }
+  click() {
+    this.clicks++;
+    const ev = makeEvent("click", { target: this, button: 0 });
+    this.dispatchEvent(ev);
+    if (!ev.stopped && this._doc) this._doc.dispatchEvent(ev);
   }
   addEventListener(type: string, fn: Listener, opts?: boolean | { capture?: boolean }) {
     const capture = typeof opts == "boolean" ? opts : !!opts?.capture;
@@ -445,11 +496,58 @@ export class MockDocument {
   }
 }
 
+export class MockWebSocket {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  readonly CONNECTING = 0;
+  readonly OPEN = 1;
+  readonly CLOSING = 2;
+  readonly CLOSED = 3;
+  readyState = 0;
+  sent: Array<string | Uint8Array> = [];
+  closedCount = 0;
+  binaryType = "blob";
+  onopen: (() => void) | null = null;
+  onmessage: ((e: { data: unknown }) => void) | null = null;
+  onclose: ((e: { code: number }) => void) | null = null;
+  onerror: ((e: unknown) => void) | null = null;
+  constructor(public url: string) {}
+  send(data: string | Uint8Array) {
+    if (this.readyState != 1) throw new Error("socket not open");
+    this.sent.push(data);
+  }
+  close(code = 1000) {
+    if (this.readyState == 3) return;
+    this.readyState = 3;
+    this.closedCount++;
+    this.onclose?.({ code });
+  }
+  emitOpen() {
+    if (this.readyState == 3) return;
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  emitMessage(data: unknown) {
+    this.onmessage?.({ data });
+  }
+  emitClose(code: number) {
+    if (this.readyState == 3) return;
+    this.readyState = 3;
+    this.onclose?.({ code });
+  }
+}
+
 export interface ViewerEnv {
   doc: MockDocument;
   frameEl: MockEl;
   sent: Array<{ msg: unknown; transfer?: unknown[] }>;
   reloads: string[];
+  locationReloads: number;
+  clearedDocCache: number;
+  invalidatedVer: number;
+  sendReturns: boolean;
   opened: Array<{ url: string; target?: string; features?: string }>;
   assigned: string[];
   historyOps: Array<{ op: "push" | "replace"; state: unknown; url: string }>;
@@ -457,7 +555,9 @@ export interface ViewerEnv {
   createdUrls: string[];
   revokedUrls: string[];
   rafQueue: Array<() => void>;
+  idleQueue: Array<() => void>;
   storage: Map<string, string>;
+  sessionStorage: Map<string, string>;
   storageThrows: boolean;
   selection: { isCollapsed: boolean; text: string };
   userActive: boolean | undefined;
@@ -465,7 +565,25 @@ export interface ViewerEnv {
   computedPadding: { left: string; right: string };
   cssRejects: Set<string>;
   customEvents: Array<{ type: string; detail: unknown }>;
-  locationObj: { origin: string; pathname: string; search: string; hash: string; href: string; assign(u: string): void };
+  sockets: MockWebSocket[];
+  liveConnections: Array<{ name: string; state: string | null; note?: string | null }>;
+  bootCalls: { connect: number; style: number; controls: number };
+  reducedMotion: boolean;
+  now: number;
+  locationObj: {
+    origin: string;
+    protocol: string;
+    host: string;
+    pathname: string;
+    search: string;
+    hash: string;
+    href: string;
+    assign(u: string): void;
+    reload(): void;
+  };
+  advanceTimers(ms: number): void;
+  flushIdle(): void;
+  triggerSignedOut(): void;
   triggerMutation(): void;
   flushRaf(): void;
   dispatchWindow(ev: MockEvent): boolean;
@@ -484,10 +602,19 @@ export function createViewerEnv(
     page?: string;
     title?: string;
     pagesOrigin?: string;
+    ver?: string;
+    base?: string;
+    readyState?: string;
     initialStorage?: Record<string, string>;
+    initialSessionStorage?: Record<string, string>;
     storageThrows?: boolean;
     userActive?: boolean;
     frameScale?: number;
+    fakeTimers?: boolean;
+    mockWs?: boolean;
+    ergaRestored?: boolean;
+    reducedMotion?: boolean;
+    fetchHandler?: (url: string, init?: RequestInit) => Promise<Response>;
   } = {}
 ): ViewerEnv {
   const g = globalThis as Record<string, unknown>;
@@ -504,9 +631,12 @@ export function createViewerEnv(
     "CustomEvent",
     "MutationObserver",
     "localStorage",
+    "sessionStorage",
     "CSS",
     "getComputedStyle",
     "requestAnimationFrame",
+    "requestIdleCallback",
+    "matchMedia",
     "addEventListener",
     "removeEventListener",
     "dispatchEvent",
@@ -514,16 +644,32 @@ export function createViewerEnv(
     "getSelection",
     "ergaFrames",
     "ergaWithEdit",
+    "ergaEditAddress",
     "ergaBand",
     "ergaPageAddress",
     "ergaShowPage",
+    "ergaLive",
+    "ergaLiveQueue",
+    "ergaConnect",
+    "ergaShellStyle",
+    "ergaControls",
+    "ergaRestored",
+    "ergaPage",
+    "ergaBuilt",
+    "ergaShell",
+    "ergaTree",
+    ...(opts.mockWs ? ["WebSocket"] : []),
+    ...(opts.fetchHandler ? ["fetch"] : []),
+    ...(opts.fakeTimers ? ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] : []),
   ];
   const saved = new Map<string, PropertyDescriptor | undefined>();
   for (const k of savedKeys) saved.set(k, Object.getOwnPropertyDescriptor(g, k));
   const origCreateUrl = URL.createObjectURL;
   const origRevokeUrl = URL.revokeObjectURL;
+  const origDateNow = Date.now;
 
   const doc = new MockDocument();
+  if (opts.readyState) doc.readyState = opts.readyState;
   const frameEl = doc.createElement("iframe");
   frameEl.id = "frame";
   doc.body.appendChild(frameEl);
@@ -540,10 +686,15 @@ export function createViewerEnv(
   if (opts.page !== undefined) addMeta("erga-page", opts.page);
   if (opts.title !== undefined) addMeta("erga-title", opts.title);
   if (opts.pagesOrigin !== undefined) addMeta("erga-pages", opts.pagesOrigin);
+  if (opts.ver !== undefined) addMeta("erga-ver", opts.ver);
+  if (opts.base !== undefined) addMeta("erga-base", opts.base);
 
   const origin = opts.origin ?? "https://erga.example.com";
+  const parsedOrigin = new URL(origin);
   const locationObj = {
     origin,
+    protocol: parsedOrigin.protocol,
+    host: parsedOrigin.host,
     pathname: opts.pathname ?? "/ada/doc",
     search: opts.search ?? "",
     hash: opts.hash ?? "",
@@ -552,6 +703,9 @@ export function createViewerEnv(
     },
     assign(url: string) {
       env.assigned.push(url);
+    },
+    reload() {
+      env.locationReloads++;
     },
   };
 
@@ -575,8 +729,11 @@ export function createViewerEnv(
     },
   };
 
-  const winListeners = new Map<string, Array<{ fn: Listener; capture: boolean }>>();
+  const winListeners = new Map<string, Array<{ fn: Listener; capture: boolean; once: boolean }>>();
   const mutObservers: Array<() => void> = [];
+  const signedOutCbs: Array<() => void> = [];
+  let timerSeq = 0;
+  const timers = new Map<number, { at: number; fn: () => void; interval?: number }>();
   let blobSeq = 0;
 
   const env: ViewerEnv = {
@@ -584,6 +741,10 @@ export function createViewerEnv(
     frameEl,
     sent: [],
     reloads: [],
+    locationReloads: 0,
+    clearedDocCache: 0,
+    invalidatedVer: 0,
+    sendReturns: true,
     opened: [],
     assigned: [],
     historyOps: [],
@@ -591,7 +752,9 @@ export function createViewerEnv(
     createdUrls: [],
     revokedUrls: [],
     rafQueue: [],
+    idleQueue: [],
     storage: new Map(Object.entries(opts.initialStorage ?? {})),
+    sessionStorage: new Map(Object.entries(opts.initialSessionStorage ?? {})),
     storageThrows: opts.storageThrows ?? false,
     selection: { isCollapsed: true, text: "" },
     userActive: opts.userActive,
@@ -599,7 +762,38 @@ export function createViewerEnv(
     computedPadding: { left: "0px", right: "0px" },
     cssRejects: new Set<string>(),
     customEvents: [],
+    sockets: [],
+    liveConnections: [],
+    bootCalls: { connect: 0, style: 0, controls: 0 },
+    reducedMotion: opts.reducedMotion ?? false,
+    now: 10_000,
     locationObj,
+    advanceTimers(ms: number) {
+      env.now += ms;
+      let steps = 0;
+      for (; steps < 200; steps++) {
+        let nextId: number | null = null;
+        let nextAt = Infinity;
+        for (const [id, t] of timers) {
+          if (t.at <= env.now && t.at < nextAt) {
+            nextAt = t.at;
+            nextId = id;
+          }
+        }
+        if (nextId == null) break;
+        const entry = timers.get(nextId)!;
+        if (entry.interval) entry.at = env.now + entry.interval;
+        else timers.delete(nextId);
+        entry.fn();
+      }
+    },
+    flushIdle() {
+      const q = env.idleQueue.splice(0);
+      for (const fn of q) fn();
+    },
+    triggerSignedOut() {
+      for (const cb of [...signedOutCbs]) cb();
+    },
     triggerMutation() {
       for (const cb of [...mutObservers]) cb();
     },
@@ -609,8 +803,14 @@ export function createViewerEnv(
     },
     dispatchWindow(ev: MockEvent) {
       const arr = [...(winListeners.get(ev.type) ?? [])];
-      for (const { fn } of arr.filter((l) => l.capture)) fn(ev);
-      for (const { fn } of arr.filter((l) => !l.capture)) fn(ev);
+      for (const item of arr.filter((l) => l.capture)) {
+        if (item.once) remWin(ev.type, item.fn);
+        item.fn(ev);
+      }
+      for (const item of arr.filter((l) => !l.capture)) {
+        if (item.once) remWin(ev.type, item.fn);
+        item.fn(ev);
+      }
       return !ev.defaultPrevented;
     },
     dispatchPageMessage(data: unknown, trusted = true) {
@@ -619,6 +819,7 @@ export function createViewerEnv(
     teardown() {
       URL.createObjectURL = origCreateUrl;
       URL.revokeObjectURL = origRevokeUrl;
+      Date.now = origDateNow;
       for (const k of savedKeys) {
         const desc = saved.get(k);
         if (desc) Object.defineProperty(g, k, desc);
@@ -655,25 +856,26 @@ export function createViewerEnv(
     disconnect() {}
   }
 
-  const storageObj = {
+  const makeStorage = (map: Map<string, string>) => ({
     getItem(k: string) {
       if (env.storageThrows) throw new Error("storage blocked");
-      return env.storage.has(k) ? env.storage.get(k)! : null;
+      return map.has(k) ? map.get(k)! : null;
     },
     setItem(k: string, v: string) {
       if (env.storageThrows) throw new Error("storage blocked");
-      env.storage.set(k, v);
+      map.set(k, v);
     },
     removeItem(k: string) {
       if (env.storageThrows) throw new Error("storage blocked");
-      env.storage.delete(k);
+      map.delete(k);
     },
-  };
+  });
 
-  const addWin = (type: string, fn: Listener, opts?: boolean | { capture?: boolean }) => {
+  const addWin = (type: string, fn: Listener, opts?: boolean | { capture?: boolean; once?: boolean }) => {
     const capture = typeof opts == "boolean" ? opts : !!opts?.capture;
+    const once = typeof opts == "object" && opts != null ? !!opts.once : false;
     const arr = winListeners.get(type) ?? [];
-    arr.push({ fn, capture });
+    arr.push({ fn, capture, once });
     winListeners.set(type, arr);
   };
   const remWin = (type: string, fn: Listener) => {
@@ -692,6 +894,7 @@ export function createViewerEnv(
   const navObj = {
     platform: navigator?.platform ?? "MacIntel",
     userAgent: navigator?.userAgent ?? "",
+    onLine: true,
     get userActivation() {
       return env.userActive === undefined ? undefined : { isActive: env.userActive };
     },
@@ -709,7 +912,8 @@ export function createViewerEnv(
   define("HTMLTextAreaElement", MockTextareaEl);
   define("CustomEvent", MockCustomEvent);
   define("MutationObserver", MockMutationObserver);
-  define("localStorage", storageObj);
+  define("localStorage", makeStorage(env.storage));
+  define("sessionStorage", makeStorage(env.sessionStorage));
   const cssProps = new Set(["color", "background-image", "background-size", "background-position", "background-repeat"]);
   define("CSS", {
     supports(prop: string, val: string) {
@@ -724,6 +928,11 @@ export function createViewerEnv(
     env.rafQueue.push(fn);
     return env.rafQueue.length;
   });
+  define("requestIdleCallback", (fn: () => void) => {
+    env.idleQueue.push(fn);
+    return env.idleQueue.length;
+  });
+  define("matchMedia", () => ({ matches: env.reducedMotion, addEventListener() {} }));
   define("addEventListener", addWin);
   define("removeEventListener", remWin);
   define("dispatchEvent", dispWin);
@@ -741,17 +950,80 @@ export function createViewerEnv(
     from: (e: MockEvent) => e.source == "trusted-frame",
     send: (msg: unknown, transfer?: unknown[]) => {
       env.sent.push(transfer ? { msg, transfer } : { msg });
-      return true;
+      return env.sendReturns;
     },
     reload: (q: string) => {
       env.reloads.push(q);
     },
+    clearDocCache: () => {
+      env.clearedDocCache++;
+      return Promise.resolve();
+    },
+    invalidateVer: () => {
+      env.invalidatedVer++;
+    },
     scale: () => env.frameScale,
   });
   define("ergaWithEdit", (path: string, on: boolean) => (on ? `${path}?edit` : path));
+  define("ergaEditAddress", () => locationObj.search.includes("edit"));
   define("ergaBand", (id: string, color: string) => {
     env.bandCalls.push({ id, color });
   });
+  define("ergaPageAddress", () => opts.address ?? "/ada/doc");
+  define("ergaConnect", () => {
+    env.bootCalls.connect++;
+  });
+  define("ergaShellStyle", () => {
+    env.bootCalls.style++;
+  });
+  define("ergaControls", () => {
+    env.bootCalls.controls++;
+  });
+  define("ergaRestored", Boolean(opts.ergaRestored));
+  define("ergaLive", {
+    keep() {},
+    hold() {},
+    flush() {},
+    activity() {},
+    check() {},
+    connection(name: string, state: string | null, note?: string | null) {
+      env.liveConnections.push({ name, state, note });
+    },
+    signedOut(fn: () => void) {
+      signedOutCbs.push(fn);
+    },
+  });
+  if (opts.mockWs) {
+    class TrackedWS extends MockWebSocket {
+      constructor(url: string) {
+        super(url);
+        env.sockets.push(this);
+      }
+    }
+    define("WebSocket", TrackedWS);
+  }
+  if (opts.fetchHandler) {
+    define("fetch", (input: string | URL | Request, init?: RequestInit) => opts.fetchHandler!(String(input), init));
+  }
+  if (opts.fakeTimers) {
+    Date.now = () => env.now;
+    define("setTimeout", (fn: () => void, ms = 0) => {
+      const id = ++timerSeq;
+      timers.set(id, { at: env.now + Math.max(0, ms), fn });
+      return id;
+    });
+    define("clearTimeout", (id?: number) => {
+      if (id != null) timers.delete(id);
+    });
+    define("setInterval", (fn: () => void, ms = 0) => {
+      const id = ++timerSeq;
+      timers.set(id, { at: env.now + Math.max(1, ms), fn, interval: Math.max(1, ms) });
+      return id;
+    });
+    define("clearInterval", (id?: number) => {
+      if (id != null) timers.delete(id);
+    });
+  }
 
   URL.createObjectURL = () => {
     const u = `blob:https://erga.example.com/${++blobSeq}`;

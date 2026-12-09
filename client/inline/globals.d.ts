@@ -52,3 +52,9 @@ declare var ergaControls: () => HTMLElement;
 declare var ergaRestored: ErgaRestored | undefined;
 /** Puts the bars' parts kept across a reload in the editor back (client/inline/viewer-editing-body.ts). */
 declare var ergaRestoreParts: (() => void) | undefined;
+
+interface Window {
+  ergaPage?: unknown;
+  ergaBuilt?: Record<string, string>;
+  ergaShell?: { ready(): void };
+}
