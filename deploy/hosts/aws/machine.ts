@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ALB_HEADERS } from "../../../gate/alb.ts";
-import { FRONT, GATE_HEADERS, PATTERNS, PRIVATE, REFRESH } from "../../../gate/core.ts";
+import { FRONT, GATE_HEADERS, PATTERNS, PRIVATE } from "../../../gate/core.ts";
 import { CHROME_DEVTOOLS } from "./deployer/aws";
 import { DEPLOYER } from "./deployer/aws-cloud";
 import { type Aws, pause } from "./cli";
@@ -135,7 +135,7 @@ export async function untilReachable(aws: Aws, machine: string, log: (l: string)
 const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const patternRe = (p: string) => (p.endsWith("*") ? escRe(p.slice(0, -1)) : `${escRe(p)}$`);
 /** Nginx location regex allowing only the gate's agent paths plus /mcp on the private listener. */
-export const PRIVATE_AGENT_LOCATIONS = `^(${[...PATTERNS.fixed, ...PATTERNS.forms, REFRESH].map(patternRe).join("|")}|/mcp($|/))`;
+export const PRIVATE_AGENT_LOCATIONS = `^(${[...PATTERNS.fixed, ...PATTERNS.forms].map(patternRe).join("|")}|/mcp($|/))`;
 
 /**
  * Nginx config for the optional EC2 private agent listener (PRIVATE_AGENT_PORT -> 127.0.0.1:CELLD_PORT):

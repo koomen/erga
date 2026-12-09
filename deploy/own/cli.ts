@@ -731,17 +731,13 @@ async function remove(host: string, yes: boolean) {
     if (await (await import("../hosts/aws/deployer")).removeDeployer(aws, name, (line) => say(`  ${line}`)))
       pass(`stack ${name}-deployer deleted`);
     const edgeWhere = { ...where, region: CERT_REGION };
-    const edgeAws = awsCli(edgeWhere);
-    // Only legacy Lambda@Edge stacks (which export EdgeVersion) need replica-drain retries on us-east-1 stack deletion.
-    const legacyEdge = !!(await stackState(edgeAws, `${name}-certs`)).outputs.EdgeVersion;
     let left = "";
-    for (const [w, s, tries] of [
-      [where, name, 1],
-      [edgeWhere, `${name}-certs`, legacyEdge ? 15 : 1],
+    for (const [w, s] of [
+      [where, name],
+      [edgeWhere, `${name}-certs`],
     ] as const) {
       const cli = awsCli(w);
-      for (let i = 0; i < tries && (await stackState(cli, s)).status; i++) {
-        if (i) await Bun.sleep(120_000);
+      if ((await stackState(cli, s)).status) {
         await cli("cloudformation", "delete-stack", "--stack-name", s);
         say(`  ${s}: AWS deletes it (it takes minutes)...`);
         await cli("cloudformation", "wait", "stack-delete-complete", "--stack-name", s).catch(() => {});
@@ -760,7 +756,6 @@ async function remove(host: string, yes: boolean) {
         () => pass("the sign-in's client secret deleted from Parameter Store"),
         () => {}
       );
-      if (where.region != CERT_REGION) await edgeAws("ssm", "delete-parameter", "--name", idpSecretParam(name)).catch(() => {});
     } else if (ssoAnswers(entry.vars.SSO).front == "alb") {
       await aws("secretsmanager", "delete-secret", "--secret-id", albIdpSecretName(name), "--force-delete-without-recovery").then(
         () => pass("the sign-in's client secret deleted from Secrets Manager"),

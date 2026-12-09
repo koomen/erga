@@ -20,6 +20,8 @@ import {
   factsScript,
   healthScript,
   onMachine,
+  PRIVATE_AGENT_LOCATIONS,
+  privateAgentNginxConf,
   provisionScript,
   putObject,
   putPrograms,
@@ -192,8 +194,24 @@ async function driveRealMachine(h: MachineHistory, observe: (cp: string, v: unkn
   const sqlSafe = checkCmdEscaping(sql);
   observe("reach", depSafe && sqlSafe ? "scripts:escaped" : "scripts:injection-risk");
 
+  const privRe = new RegExp(PRIVATE_AGENT_LOCATIONS);
+  const privConf = privateAgentNginxConf("mcp.erga.example.com");
+  const privLocationsOk =
+    [
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-authorization-server",
+      "/oauth/register",
+      "/oauth/token",
+      "/mcp",
+      "/mcp/x",
+    ].every((p) => privRe.test(p)) &&
+    ["/", "/oauth/authorize", "/oauth/refresh", "/api/health", "/admin"].every((p) => !privRe.test(p)) &&
+    privConf.includes(PRIVATE_AGENT_LOCATIONS) &&
+    !privConf.includes("/oauth/refresh");
+
   observe("scripts", {
     cliArgsOk: sendArgsOk && getArgsOk && pingArgsOk && putObjArgsOk,
+    privLocationsOk,
     waitLogCountOk: h.pingOnlineAt === 0 ? waitLogs.length === 0 : waitLogs.length === 1,
     progCheckedBoth:
       progLogs.length === 0 &&

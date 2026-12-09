@@ -554,7 +554,7 @@ defineOracle<
         let sawUpstream: { caller: { kind: string; p?: string; sub?: string; email?: string }; headers: Headers } | null = null;
         const trusted = "https://agent.example.org/cb";
         const challenge = "a".repeat(43);
-        const cookieHeader = `${ALB_COOKIE_PREFIX}-0=abc; ${ALB_COOKIE_PREFIX}-1=def; ${ALB_NONCE_COOKIE}=xyz; __Host-erga=forged; theme=dark`;
+        const cookieHeader = `${ALB_COOKIE_PREFIX}-0=abc; ${ALB_COOKIE_PREFIX}-1=def; ${ALB_NONCE_COOKIE}=xyz; __Host-erga=forged; __Host-out=1; theme=dark`;
         let req: Request;
         switch (plan.scenario) {
           case "authedGet":
@@ -752,12 +752,16 @@ defineOracle<
             )
           );
         const u = sawUpstream as { caller: { kind: string; p?: string; sub?: string; email?: string }; headers: Headers } | null;
+        const issOk =
+          plan.scenario != "privateAuthSilentCode" ||
+          new URL(res.headers.get("location") ?? "http://invalid").searchParams.get("iss") === "https://mcp.erga.example.com";
         const strippedOk =
-          !u ||
-          (ALB_HEADERS.every((h) => !u.headers.has(h)) &&
-            !u.headers.has("authorization") &&
-            !res.headers.has(ASK) &&
-            (plan.scenario != "authedGet" || u.headers.get("cookie") === "theme=dark"));
+          issOk &&
+          (!u ||
+            (ALB_HEADERS.every((h) => !u.headers.has(h)) &&
+              !u.headers.has("authorization") &&
+              !res.headers.has(ASK) &&
+              (plan.scenario != "authedGet" || u.headers.get("cookie") === "theme=dark")));
         observe("reach", u ? "forwarded" : "refused");
         observe("boundary", {
           status: res.status,

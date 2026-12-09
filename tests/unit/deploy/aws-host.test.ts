@@ -27,11 +27,12 @@ import { liveParam } from "../../../deploy/hosts/aws/deployer/aws";
 import { signInOf } from "../../../deploy/own/facts";
 import { noAnswers, pagesProblem, varsOf } from "../../../deploy/own/plan";
 
+const openDomains = { app: "erga.example.com", appZone: "Z1", pages: "pages.example", pagesZone: "Z2" };
 const shape: AwsShape = {
   stack: "erga",
   egress: { kind: "nat-instance" },
-  domains: null,
-  edge: { kind: "cloudfront", prefixList: "pl-82a045eb" },
+  domains: openDomains,
+  edge: { kind: "cloudfront", prefixList: "pl-82a045eb", pagesFunction: "P()" },
 };
 const resources = (s: AwsShape) => stackTemplate(s).Resources as Record<string, { Type: string; Properties: Record<string, any> }>;
 
@@ -43,16 +44,15 @@ test("the machine is private: CloudFront's prefix list is its only way in, and i
   expect(r.Machine.Properties.SubnetId).toEqual({ Ref: "PrivateSubnet" });
   expect(r.Machine.Properties.NetworkInterfaces).toBeUndefined();
   expect(r.Machine.Properties.MetadataOptions.HttpTokens).toBe("required");
-  // Each distribution reaches it as a VPC origin, and sets the forwarded headers celld trusts.
-  for (const d of [r.AppDistribution, r.PagesDistribution]) {
-    const c = d.Properties.DistributionConfig;
-    expect(c.Origins[0].VpcOriginConfig).toMatchObject({ VpcOriginId: { "Fn::GetAtt": ["Origin", "Id"] } });
-    expect(c.DefaultCacheBehavior.FunctionAssociations[0].EventType).toBe("viewer-request");
-    expect(c.ViewerCertificate).toEqual({ CloudFrontDefaultCertificate: true });
-  }
+  // AppDistribution reaches the machine as a VPC origin and sets X-Forwarded-Host; PagesDistribution is origin-less via GatePages.
+  const appCfg = r.AppDistribution.Properties.DistributionConfig;
+  expect(appCfg.Origins[0].VpcOriginConfig).toMatchObject({ VpcOriginId: { "Fn::GetAtt": ["Origin", "Id"] } });
+  expect(appCfg.DefaultCacheBehavior.FunctionAssociations[0].EventType).toBe("viewer-request");
   expect(r.Forwarded.Properties.FunctionCode).toContain('r.headers["x-forwarded-host"] = { value: r.headers.host.value }');
   // (CloudFront refuses a function that writes the scheme, with a 502 for each request: the server needs no header for it.)
   expect(r.Forwarded.Properties.FunctionCode).not.toContain("x-forwarded-proto");
+  expect(r.PagesDistribution.Properties.DistributionConfig.Origins[0].DomainName).toBe(NO_ORIGIN);
+  expect(r.GatePages.Properties.FunctionCode).toBe("P()");
   // The cache key has the host: each document's pages origin has its own files at the same paths.
   expect(r.CachePolicy.Properties.CachePolicyConfig.ParametersInCacheKeyAndForwardedToOrigin.HeadersConfig.Headers).toEqual(["Host"]);
   // The bucket outlives the stack: the documents are in it.
@@ -289,7 +289,7 @@ test("the gate in front: separate CloudFront Functions, regional Lambda Function
   const role = r.Role.Properties.Policies[0].PolicyDocument.Statement;
   expect(role).toContainEqual({ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: { Ref: "GateKey" } });
   // Without the gate: no such header, no such permission, no secret, no gate Lambdas.
-  const plain = resources({ ...gated, edge: { kind: "cloudfront", prefixList: "pl-82a045eb" } });
+  const plain = resources({ ...gated, edge: { kind: "cloudfront", prefixList: "pl-82a045eb", pagesFunction: "P()" } });
   expect(plain.AppDistribution.Properties.DistributionConfig.Origins[0].OriginCustomHeaders).toBeUndefined();
   expect(JSON.stringify(plain)).not.toContain("secretsmanager");
   expect(plain.GateKey).toBeUndefined();
@@ -302,8 +302,6 @@ test("the gate in front: separate CloudFront Functions, regional Lambda Function
   expect(t.Parameters.EdgeVersion).toBeUndefined();
   expect(t.Outputs).toMatchObject({ GateKey: { Value: { Ref: "GateKey" } } });
   expect(t.Outputs.Store).toBeUndefined();
-  // The gate's functions hold the app's host: no gate on CloudFront's own names.
-  expect(() => stackTemplate({ ...gated, domains: null })).toThrow("needs domains");
 });
 
 test("with OAuth off: no GateAgents function, no GateOauthLambda, and no /oauth/* or /.well-known/oauth-* behaviors", () => {

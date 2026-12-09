@@ -46,7 +46,7 @@ export interface GateAgentOptions {
  * `days`: how long a sign-in lasts (--sign-in-days). `agents`: external agents mode (default "bridge": zero public OAuth).
  */
 export const gateSettings = (
-  d: NonNullable<AwsShape["domains"]>,
+  d: AwsShape["domains"],
   oidc: Oidc,
   days = SIGN_IN_DAYS,
   agents: AgentMode = "bridge",
@@ -86,7 +86,7 @@ function inlineLambda(built: string, name: string): string {
  */
 export async function gateCode(
   stack: string,
-  d: NonNullable<AwsShape["domains"]>,
+  d: AwsShape["domains"],
   oidc: Oidc,
   region: string,
   days?: number,

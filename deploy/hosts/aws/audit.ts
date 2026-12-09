@@ -179,7 +179,7 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
         region,
       });
     }
-  } else if ((shape.edge.kind == "alb" || shape.edge.kind == "cloudfront") && shape.edge.pagesFunction) {
+  } else {
     addUnit("GatePages.js", shape.edge.pagesFunction, {
       kind: "cloudfront-function",
       logicalId: "GatePages",
@@ -201,7 +201,7 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
   const manifest: AuditManifest = {
     version: 1,
     stack: shape.stack,
-    host: shape.domains?.app ?? shape.stack,
+    host: shape.domains.app,
     region,
     front: shape.edge.kind == "alb" ? "alb" : "cloudfront",
     bundleHash,

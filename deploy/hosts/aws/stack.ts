@@ -30,9 +30,10 @@ export function writeTemplates(dir: string, shape: AwsShape): string[] {
     const pretty = gate ? null : `${JSON.stringify(doc, null, 2)}\n`;
     return pretty && Buffer.byteLength(pretty) <= TEMPLATE_MAX ? pretty : `${JSON.stringify(doc)}\n`;
   };
-  const out: [string, string][] = [[templatePath(dir, shape.stack), format(stackTemplate(shape))]];
-  if (shape.domains)
-    out.unshift([templatePath(dir, shape.stack, true), format(certificatesTemplate(shape.stack, shape.domains, gate, { appCert: !alb }))]);
+  const out: [string, string][] = [
+    [templatePath(dir, shape.stack, true), format(certificatesTemplate(shape.stack, shape.domains, gate, { appCert: !alb }))],
+    [templatePath(dir, shape.stack), format(stackTemplate(shape))],
+  ];
   for (const [path, text] of out) {
     const size = Buffer.byteLength(text);
     if (size > TEMPLATE_MAX) throw new Error(`The template ${path} is ${size} bytes: CloudFormation takes ${TEMPLATE_MAX} at most.`);
@@ -104,22 +105,21 @@ export interface Planned {
 export interface StackMigration {
   /** Which stack updates first: "certs-first" for creates/additive updates; "main-first" when retiring certs outputs still referenced by main. */
   order: "certs-first" | "main-first";
-  /** Outputs currently on <stack>-certs that the new <stack>-certs template removes (e.g. EdgeVersion, GateAgents). */
+  /** Outputs currently on <stack>-certs that the new <stack>-certs template removes (e.g. GateAgents). */
   retired: string[];
   /** Outputs the new main stack needs that <stack>-certs does not yet export. */
   added: string[];
 }
 
 /** Outputs of <stack>-certs that the main stack's CloudFront distributions may reference (and must detach before deletion). */
-const CERT_REF_OUTPUTS = new Set<string>(["AppCertificate", "PagesCertificate", "Store", "EdgeVersion", ...Object.values(GATE_FUNCTIONS)]);
+const CERT_REF_OUTPUTS = new Set<string>(["AppCertificate", "PagesCertificate", "Store", ...Object.values(GATE_FUNCTIONS)]);
 
 /**
  * Decides the safe CloudFormation update order between <stack>-certs (us-east-1) and <stack> (instance region).
  *
  * When <stack> already exists and <stack>-certs retires an output that <stack> may still reference (such as
- * EdgeVersion when migrating from Lambda@Edge to a regional Lambda Function URL, or GateAgents when turning OAuth
- * off), updating <stack> first detaches CloudFront's reference before <stack>-certs deletes the resource. If <stack>
- * fails and rolls back, <stack>-certs is untouched so rollback leaves the instance working.
+ * GateAgents when turning OAuth off), updating <stack> first detaches CloudFront's reference before <stack>-certs
+ * deletes the resource. If <stack> fails and rolls back, <stack>-certs is untouched so rollback leaves the instance working.
  */
 export function stackMigrationOrder(o: {
   mainExists: boolean;

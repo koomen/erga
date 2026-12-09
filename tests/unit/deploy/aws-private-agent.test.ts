@@ -56,8 +56,8 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
     stackTemplate({
       stack: "erga",
       egress: { kind: "nat-instance" },
-      domains: null,
-      edge: { kind: "cloudfront", prefixList: "pl-1" },
+      domains,
+      edge: { kind: "cloudfront", prefixList: "pl-1", pagesFunction: "P()" },
       privateAgent: { host: "mcp.erga.example.com", zone: "Z1", principals: [] },
     })
   ).toThrow("requires the gate in front");
@@ -170,12 +170,21 @@ test("private agent EC2 listener config allows only agent paths, strips gate hea
     "/.well-known/oauth-authorization-server",
     "/oauth/register",
     "/oauth/token",
-    "/oauth/refresh",
     "/mcp",
     "/mcp/stream",
   ])
     expect(re.test(allowed)).toBe(true);
-  for (const refused of ["/", "/documents", "/_edge/sign-in", "/oauth/authorize", "/tokens/new", "/api/health", "/admin", "/oauth/token/x"])
+  for (const refused of [
+    "/",
+    "/documents",
+    "/_edge/sign-in",
+    "/oauth/authorize",
+    "/oauth/refresh",
+    "/tokens/new",
+    "/api/health",
+    "/admin",
+    "/oauth/token/x",
+  ])
     expect(re.test(refused)).toBe(false);
 
   const conf = privateAgentNginxConf("mcp.erga.example.com");
@@ -329,14 +338,6 @@ test("stack migration update order detaches retired us-east-1 outputs from the m
       neededParams: [...baseParams, "GateAgents"],
     })
   ).toEqual({ order: "certs-first", retired: [], added: [...baseParams, "GateAgents"] });
-  expect(
-    stackMigrationOrder({
-      mainExists: true,
-      existingCertOutputs: { ...baseOutputs, GateAgents: "arn:fn:agents", EdgeVersion: "arn:lambda:v1" },
-      wantedCertOutputs: [...baseWanted, "GateAgents"],
-      neededParams: [...baseParams, "GateAgents"],
-    })
-  ).toEqual({ order: "main-first", retired: ["EdgeVersion"], added: [] });
   expect(
     stackMigrationOrder({
       mainExists: true,

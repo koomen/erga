@@ -16,7 +16,7 @@
 //   update   on a deploy that a run kept (`--keep`): the same steps, each only when what it deploys changed
 //            (update.ts: the hash of its build's output). The release goes onto the kept machine as `bun erga deploy`
 //            puts one there (deployToAws). The gate's code goes as setup puts it there: the templates carry it, so
-//            its change is a change of the us-east-1 stack, and for a new Lambda@Edge version of the main one. An
+//            its change is a change of the us-east-1 stack and the main stack's regional Lambda. An
 //            update changes resources in place only (update.ts, remakes): it never makes the network, the machine,
 //            a distribution or a certificate again. The people and the documents stay
 //   remove   the stacks, the bucket that the stack keeps, the parameters, the test issuer; then it lists what still
@@ -39,8 +39,6 @@
 // suite's own AWS account. One unit at a time uses them (the suite's lock).
 // The run's values (the stack's outputs, the server's secrets) are in .erga/verify/verify-aws-<unit>.json of the main
 // clone (run.ts, suiteDir), written as soon as each exists: `check` and `remove` work after a `deploy` that failed.
-// Trap: CloudFront keeps copies of a Lambda@Edge function for a time after its distribution is gone, and refuses to
-// delete the function until then. `remove` tries the us-east-1 stack again for half an hour; after that it says so.
 
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -311,18 +309,12 @@ export function runtimeRuns(run: Run): { part: string; ok: boolean; said: string
   });
 }
 
-/** Deletes a stack and waits; with `tries`, again each two minutes (the top's trap). Whether it is gone. */
-async function deleteStack(aws: Aws, name: string, tries = 1): Promise<boolean> {
-  for (let i = 0; i < tries; i++) {
-    if (!(await stackState(aws, name)).status) return true;
-    if (i) {
-      log(`${name}: not gone yet (CloudFront still has the Lambda@Edge function's copies). Again in 2 minutes...`);
-      await Bun.sleep(120_000);
-    }
-    await aws("cloudformation", "delete-stack", "--stack-name", mine(name));
-    if (!i) log(`${name}: AWS deletes it (CloudFront and the VPC origin take 10 to 20 minutes)...`);
-    await aws("cloudformation", "wait", "stack-delete-complete", "--stack-name", name).catch(() => {});
-  }
+/** Deletes a stack and waits. Whether it is gone. */
+async function deleteStack(aws: Aws, name: string): Promise<boolean> {
+  if (!(await stackState(aws, name)).status) return true;
+  await aws("cloudformation", "delete-stack", "--stack-name", mine(name));
+  log(`${name}: AWS deletes it (CloudFront and the VPC origin take 10 to 20 minutes)...`);
+  await aws("cloudformation", "wait", "stack-delete-complete", "--stack-name", name).catch(() => {});
   const status = (await stackState(aws, name)).status;
   if (!status) return true;
   const events = await aws<{ StackEvents: { ResourceStatus: string; LogicalResourceId: string; ResourceStatusReason?: string }[] }>(
@@ -368,11 +360,8 @@ export async function removeOnAws(unit: AwsUnit): Promise<void> {
   if (await removeDeployer(aws, stack, log)) log(`the deployer's stack ${stack}-deployer is gone`);
   rmSync(join(suiteDir(), "deploys-aws"), { recursive: true, force: true });
   // (The web ACL goes after the distributions that name it.)
-  const legacyEdge = !!(await stackState(edge, `${stack}-certs`)).outputs.EdgeVersion;
   const gone =
-    (await deleteStack(aws, stack)) &&
-    (await deleteStack(edge, `${stack}-certs`, legacyEdge ? 15 : 1)) &&
-    (await deleteStack(edge, onlyHereStack(stack)));
+    (await deleteStack(aws, stack)) && (await deleteStack(edge, `${stack}-certs`)) && (await deleteStack(edge, onlyHereStack(stack)));
   if (gone) log(`the stacks ${stack}, ${stack}-certs and ${onlyHereStack(stack)} are gone`);
   // The run's file stays while the bucket does: it alone names the bucket when the stack is gone.
   const kept =
@@ -385,9 +374,7 @@ export async function removeOnAws(unit: AwsUnit): Promise<void> {
   for (const [cli, name] of [
     ...params.map((p) => [aws, p.Name] as const),
     [aws, liveParam(stack)] as const,
-    ...(unit == "5"
-      ? [[aws, idpSecretParam(stack)] as const, ...(REGION != CERT_REGION ? [[edge, idpSecretParam(stack)] as const] : [])]
-      : []),
+    ...(unit == "5" ? [[aws, idpSecretParam(stack)] as const] : []),
   ])
     await cli("ssm", "delete-parameter", "--name", name).then(
       () => log(`the parameter ${name} is gone`),

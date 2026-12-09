@@ -115,6 +115,18 @@ function getShape(front: AuditPlan["front"]): Promise<AwsShape> {
         front == "gate-off-priv" || front == "alb-priv"
           ? { host: "mcp.erga.example.com", zone: "Z1", principals: ["111122223333"] }
           : undefined;
+      if (front == "cloudfront") {
+        return {
+          stack,
+          egress: { kind: "nat-instance" },
+          domains: DOMAINS,
+          edge: {
+            kind: "cloudfront",
+            prefixList: "pl-1234",
+            pagesFunction: await buildPagesFunction({ shell: DOMAINS.app, https: true }),
+          },
+        };
+      }
       if (front == "alb" || front == "alb-priv") {
         return {
           stack,
@@ -151,7 +163,7 @@ function getShape(front: AuditPlan["front"]): Promise<AwsShape> {
 }
 
 const AuditPlan = Schema.Struct({
-  front: Schema.Literals(["gate-off", "gate-off-priv", "gate-bridge", "gate-oauth", "alb", "alb-priv"]),
+  front: Schema.Literals(["cloudfront", "gate-off", "gate-off-priv", "gate-bridge", "gate-oauth", "alb", "alb-priv"]),
   tamper: Schema.Literals([
     "none",
     "live-cf-1byte",
@@ -188,8 +200,9 @@ interface AuditOutcome {
 function toyAudit(p: AuditPlan): AuditOutcome {
   const hasLambda = p.front.startsWith("gate-");
   const isAlb = p.front == "alb" || p.front == "alb-priv";
+  const isPagesOnly = isAlb || p.front == "cloudfront";
   const hasPrivateConf = p.front == "gate-off-priv" || p.front == "alb-priv";
-  const unitIds = isAlb
+  const unitIds = isPagesOnly
     ? ["GatePages"]
     : p.front == "gate-oauth"
       ? ["GateAgents", "GateEdge", "GateLambda", "GateOauthLambda", "GatePages", "GateRequest", "GateResponse"]
@@ -235,6 +248,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
     constructed: [
       con("clean-gate-off-priv-deflated", ["clean"], () => ({ front: "gate-off-priv", tamper: "none", zipMethod: "deflated" })),
       con("clean-gate-oauth-stored", ["clean"], () => ({ front: "gate-oauth", tamper: "none", zipMethod: "stored" })),
+      con("clean-open-cloudfront", ["clean"], () => ({ front: "cloudfront", tamper: "none", zipMethod: "deflated" })),
       con("clean-alb-priv", ["clean"], () => ({ front: "alb-priv", tamper: "none", zipMethod: "deflated" })),
       con("drift-live-cf", ["drift"], () => ({ front: "gate-off-priv", tamper: "live-cf-1byte", zipMethod: "deflated" })),
       con("drift-live-lambda", ["drift"], () => ({ front: "gate-off-priv", tamper: "live-lambda-1byte", zipMethod: "deflated" })),

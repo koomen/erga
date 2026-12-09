@@ -33,15 +33,14 @@ export interface AwsShape {
   stack: string;
   /** How the machine reaches the internet (the model APIs, sign-in): a NAT machine, a NAT gateway, or the user's VPC. */
   egress: { kind: "nat-instance" } | { kind: "nat-gateway" } | { kind: "vpc"; vpcId: string; subnetId: string };
-  /** The domains, each with its Route 53 hosted zone; none: CloudFront's own names (the pages on one shared name). */
-  domains: { app: string; appZone: string; pages: string; pagesZone: string } | null;
+  /** The app and documents' pages domains, each with its Route 53 hosted zone. */
+  domains: { app: string; appZone: string; pages: string; pagesZone: string };
   /**
    * What answers the internet: CloudFront, with the region's origin-facing prefix list
-   * (com.amazonaws.global.cloudfront.origin-facing). `gate`: the gate in front, built for this instance; it needs
-   * domains.
+   * (com.amazonaws.global.cloudfront.origin-facing), or an AWS Application Load Balancer (`alb`).
    */
   edge:
-    | { kind: "cloudfront"; prefixList: string; pagesFunction?: string }
+    | { kind: "cloudfront"; prefixList: string; pagesFunction: string }
     | { kind: "gate"; prefixList: string; code: GateCode }
     | { kind: "alb"; oidc: AlbOidc; signInDays: number; pagesFunction: string };
   /**
@@ -309,37 +308,30 @@ const gated = (part: "edge" | "agents" | "request", o: { own?: boolean; target?:
 const urlDomain = (urlResource: string) => ({ "Fn::Select": [2, { "Fn::Split": ["/", att(urlResource, "FunctionUrl")] }] });
 
 /**
- * A distribution for the machine: the app's (its name, or CloudFront's own), or the pages' (a wildcard, or one shared
- * name). `gate`: with the gate in front. Each of its parts has its own paths (gate/mounts/aws/cloudfront.ts); the
- * callback and (when OAuth is enabled) the OAuth endpoints are the app's only, routed to regional Lambda Function URLs.
- * Each request that goes on to the machine carries the key that only the distributions and the machine know (the
- * origin's header, which replaces any header of that name from a viewer): CloudFormation reads it from the stack's
- * secret, and it is in no file.
+ * The app's CloudFront distribution with the machine as its VPC origin. `gate`: with the gate in front. Each of its
+ * parts has its own paths (gate/mounts/aws/cloudfront.ts); the callback and (when OAuth is enabled) the OAuth endpoints
+ * route to regional Lambda Function URLs. Each request that goes on to the machine carries the key that only the
+ * distribution and the machine know (the origin's header, which replaces any header of that name from a viewer):
+ * CloudFormation reads it from the stack's secret, and it is in no file.
  */
-function distribution(s: AwsShape, which: "App" | "Pages", gate: boolean): Json {
-  const alias = s.domains ? (which == "App" ? s.domains.app : `*.${s.domains.pages}`) : null;
-  const app = which == "App";
+function appDistribution(s: AwsShape, gate: boolean): Json {
   const hasOauth = s.edge.kind == "gate" && !!s.edge.code.functions.agents && !!s.edge.code.oauthLambda;
   const frontHeader = [{ HeaderName: FRONT, HeaderValue: sub("{{resolve:secretsmanager:${GateKey}:SecretString}}") }];
   return {
     Type: "AWS::CloudFront::Distribution",
     Properties: {
       DistributionConfig: {
-        Comment: `${s.stack} ${which.toLowerCase()}`,
+        Comment: `${s.stack} app`,
         Enabled: true,
         PriceClass: "PriceClass_100",
         HttpVersion: "http2and3",
         IPV6Enabled: true,
-        ...(alias
-          ? {
-              Aliases: [alias],
-              ViewerCertificate: {
-                AcmCertificateArn: ref(`${which}Certificate`),
-                SslSupportMethod: "sni-only",
-                MinimumProtocolVersion: "TLSv1.2_2021",
-              },
-            }
-          : { ViewerCertificate: { CloudFrontDefaultCertificate: true } }),
+        Aliases: [s.domains.app],
+        ViewerCertificate: {
+          AcmCertificateArn: ref("AppCertificate"),
+          SslSupportMethod: "sni-only",
+          MinimumProtocolVersion: "TLSv1.2_2021",
+        },
         Origins: [
           {
             Id: "machine",
@@ -347,7 +339,7 @@ function distribution(s: AwsShape, which: "App" | "Pages", gate: boolean): Json 
             VpcOriginConfig: { VpcOriginId: att("Origin", "Id"), OriginReadTimeout: 60, OriginKeepaliveTimeout: 5 },
             ...(gate ? { OriginCustomHeaders: frontHeader } : {}),
           },
-          ...(gate && app
+          ...(gate
             ? [
                 {
                   Id: "gate",
@@ -373,8 +365,8 @@ function distribution(s: AwsShape, which: "App" | "Pages", gate: boolean): Json 
               DefaultCacheBehavior: gated("request"),
               // Each part's paths are the gate's own to say (gate/core.ts, PATTERNS): no path is named here.
               CacheBehaviors: [
-                ...PATTERNS.edge.map((PathPattern) => ({ PathPattern, ...gated("edge", { own: true, target: app ? "gate" : "machine" }) })),
-                ...(app && hasOauth
+                ...PATTERNS.edge.map((PathPattern) => ({ PathPattern, ...gated("edge", { own: true, target: "gate" }) })),
+                ...(hasOauth
                   ? [
                       ...PATTERNS.forms.map((PathPattern) => ({
                         PathPattern,
@@ -410,7 +402,6 @@ function distribution(s: AwsShape, which: "App" | "Pages", gate: boolean): Json 
  * contacted because `GatePages` returns a generated response for every viewer request.
  */
 function pagesDistribution(s: AwsShape): Json {
-  const alias = s.domains ? `*.${s.domains.pages}` : null;
   return {
     Type: "AWS::CloudFront::Distribution",
     Properties: {
@@ -420,16 +411,12 @@ function pagesDistribution(s: AwsShape): Json {
         PriceClass: "PriceClass_100",
         HttpVersion: "http2and3",
         IPV6Enabled: true,
-        ...(alias
-          ? {
-              Aliases: [alias],
-              ViewerCertificate: {
-                AcmCertificateArn: ref("PagesCertificate"),
-                SslSupportMethod: "sni-only",
-                MinimumProtocolVersion: "TLSv1.2_2021",
-              },
-            }
-          : { ViewerCertificate: { CloudFrontDefaultCertificate: true } }),
+        Aliases: [`*.${s.domains.pages}`],
+        ViewerCertificate: {
+          AcmCertificateArn: ref("PagesCertificate"),
+          SslSupportMethod: "sni-only",
+          MinimumProtocolVersion: "TLSv1.2_2021",
+        },
         Origins: [
           {
             Id: "none",
@@ -459,22 +446,19 @@ export function stackTemplate(s: AwsShape): Json {
   const net = network(s);
   const edge =
     s.edge.kind == "alb"
-      ? (() => {
-          if (!s.domains) throw new Error("The ALB front door needs domains for the app and documents' pages.");
-          return albEdge(
-            {
-              stack: s.stack,
-              app: s.domains.app,
-              appZone: s.domains.appZone,
-              celldPort: CELLD_PORT,
-              oidc: s.edge.oidc,
-              signInDays: s.edge.signInDays,
-            },
-            s.domains.pages,
-            net,
-            pagesEdgeResources(s, s.edge.pagesFunction)
-          );
-        })()
+      ? albEdge(
+          {
+            stack: s.stack,
+            app: s.domains.app,
+            appZone: s.domains.appZone,
+            celldPort: CELLD_PORT,
+            oidc: s.edge.oidc,
+            signInDays: s.edge.signInDays,
+          },
+          s.domains.pages,
+          net,
+          pagesEdgeResources(s, s.edge.pagesFunction)
+        )
       : cloudFront(s, s.edge.prefixList, s.edge.kind == "gate");
   const priv = s.privateAgent ? privateAgentResources(s.stack, s.privateAgent, net) : null;
   const role = att("Role", "Arn");
@@ -723,30 +707,27 @@ function pagesEdgeResources(s: AwsShape, pagesCode: string): Json {
     },
     PagesDistribution: pagesDistribution(s),
   };
-  if (s.domains) {
-    for (const type of ["A", "AAAA"])
-      r[`PagesRecord${type}`] = {
-        Type: "AWS::Route53::RecordSet",
-        Properties: {
-          HostedZoneId: s.domains.pagesZone,
-          Name: `*.${s.domains.pages}`,
-          Type: type,
-          AliasTarget: { DNSName: att("PagesDistribution", "DomainName"), HostedZoneId: CLOUDFRONT_ZONE },
-        },
-      };
-  }
+  for (const type of ["A", "AAAA"])
+    r[`PagesRecord${type}`] = {
+      Type: "AWS::Route53::RecordSet",
+      Properties: {
+        HostedZoneId: s.domains.pagesZone,
+        Name: `*.${s.domains.pages}`,
+        Type: type,
+        AliasTarget: { DNSName: att("PagesDistribution", "DomainName"), HostedZoneId: CLOUDFRONT_ZONE },
+      },
+    };
   return r;
 }
 
 /**
- * CloudFront in front: two distributions with the machine as their VPC origin, and with domains their names in
- * Route 53. `gate`: with the gate in front (its functions are the us-east-1 stack's, and their ARNs this stack's
- * parameters), else with the function that says the viewer's host.
+ * CloudFront in front: the app distribution with the machine as its VPC origin, the shared origin-less pages
+ * distribution, and their Route 53 alias records. `gate`: with the gate in front (its functions are the us-east-1
+ * stack's, and their ARNs this stack's parameters), else with the function that says the viewer's host.
  */
 function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
-  if (gate && !s.domains) throw new Error("The gate in front needs domains: its functions hold the app's host.");
   const machineArn = sub("arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Machine}");
-  const pagesCode = s.edge.kind == "gate" ? s.edge.code.pages : s.edge.kind == "cloudfront" ? s.edge.pagesFunction : undefined;
+  const pagesCode = s.edge.kind == "gate" ? s.edge.code.pages : (s.edge as Extract<AwsShape["edge"], { kind: "cloudfront" }>).pagesFunction;
   const resources: Json = {
     Origin: {
       Type: "AWS::CloudFront::VpcOrigin",
@@ -803,25 +784,19 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
             },
           },
         }),
-    AppDistribution: distribution(s, "App", gate),
-    ...(pagesCode ? pagesEdgeResources(s, pagesCode) : { PagesDistribution: distribution(s, "Pages", gate) }),
+    AppDistribution: appDistribution(s, gate),
+    ...pagesEdgeResources(s, pagesCode),
   };
-  if (s.domains) {
-    for (const [name, zone, distro, record] of [
-      ["App", s.domains.appZone, "AppDistribution", s.domains.app],
-      ...(pagesCode ? [] : ([["Pages", s.domains.pagesZone, "PagesDistribution", `*.${s.domains.pages}`]] as const)),
-    ] as const)
-      for (const type of ["A", "AAAA"])
-        resources[`${name}Record${type}`] = {
-          Type: "AWS::Route53::RecordSet",
-          Properties: {
-            HostedZoneId: zone,
-            Name: record,
-            Type: type,
-            AliasTarget: { DNSName: att(distro, "DomainName"), HostedZoneId: CLOUDFRONT_ZONE },
-          },
-        };
-  }
+  for (const type of ["A", "AAAA"])
+    resources[`AppRecord${type}`] = {
+      Type: "AWS::Route53::RecordSet",
+      Properties: {
+        HostedZoneId: s.domains.appZone,
+        Name: s.domains.app,
+        Type: type,
+        AliasTarget: { DNSName: att("AppDistribution", "DomainName"), HostedZoneId: CLOUDFRONT_ZONE },
+      },
+    };
   const parts = s.edge.kind == "gate" ? gatePartsOf(s.edge.code) : [];
   return {
     ingress: { SourcePrefixListId: prefixList, Description: "CloudFront" },
@@ -829,12 +804,8 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
     role: gate ? [{ Effect: "Allow", Action: "secretsmanager:GetSecretValue", Resource: ref("GateKey") }] : [],
     resources,
     parameters: {
-      ...(s.domains
-        ? {
-            AppCertificate: { Type: "String", Description: `The ACM certificate of ${s.domains.app}, in us-east-1` },
-            PagesCertificate: { Type: "String", Description: `The ACM certificate of *.${s.domains.pages}, in us-east-1` },
-          }
-        : {}),
+      AppCertificate: { Type: "String", Description: `The ACM certificate of ${s.domains.app}, in us-east-1` },
+      PagesCertificate: { Type: "String", Description: `The ACM certificate of *.${s.domains.pages}, in us-east-1` },
       ...Object.fromEntries(
         parts.map((part) => [
           GATE_FUNCTIONS[part],
@@ -843,8 +814,8 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
       ),
     },
     outputs: {
-      AppHost: { Value: s.domains ? s.domains.app : att("AppDistribution", "DomainName") },
-      PagesHost: { Value: s.domains ? s.domains.pages : att("PagesDistribution", "DomainName") },
+      AppHost: { Value: s.domains.app },
+      PagesHost: { Value: s.domains.pages },
       // The secret of the gate's key: the machine reads it at each deploy.
       ...(gate ? { GateKey: { Value: ref("GateKey") } } : {}),
     },
@@ -1053,12 +1024,7 @@ function gateCodeResources(stack: string, code: GateCode): { resources: Json; pa
  * Route 53; and, with the gate in front, its CloudFront Functions and KeyValueStore (`gate`). The main stack takes
  * its outputs as parameters; `Store` is where the deploy writes the edge key.
  */
-export function certificatesTemplate(
-  stack: string,
-  d: NonNullable<AwsShape["domains"]>,
-  gate?: GateCode,
-  opts?: { appCert?: boolean }
-): Json {
+export function certificatesTemplate(stack: string, d: AwsShape["domains"], gate?: GateCode, opts?: { appCert?: boolean }): Json {
   const edge = gate ? gateCodeResources(stack, gate) : null;
   const appCert = opts?.appCert !== false;
   const cert = (name: string, zone: string) => ({

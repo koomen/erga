@@ -84,8 +84,6 @@ export interface AlbMount {
   alb: Alb;
   /** App host (e.g. `erga.example.com`). Any other Host gets 404 except VPC/loopback `/api/health`. */
   shell: string;
-  /** Whether the external front door is HTTPS (defaults to true for AWS ALB). */
-  https?: boolean;
   /** Optional PrivateLink agent host (`--private-mcp`): enables `/oauth/authorize` strictly for configured redirects. */
   privateHost?: string;
   redirects?: readonly string[];
@@ -115,7 +113,7 @@ const ALB_ARN = /^arn:aws(?:-[a-z0-9]+)*:elasticloadbalancing:([a-z0-9-]+):\d{12
 const KID = /^[A-Za-z0-9-]{1,128}$/;
 const B64 = /^[A-Za-z0-9_-]+$/;
 const LOGOUT_PARAM = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
-const GATE_COOKIE = /^(?:__Host-)?(?:erga|signin|erga_out)(?:_\d+)?$/;
+const GATE_COOKIE = /^(?:__Host-)?(?:erga|signin|out)(?:_\d+)?$/;
 /** Valid signed JWT claim name for `--email-claim` (e.g. `username`, `preferred_username`). */
 export const ALB_EMAIL_CLAIM = /^[A-Za-z_][\w.-]{0,63}$/;
 /** Valid required prefix for `--email-claim` (1-64 chars, no whitespace, `@`, or `:`). */
@@ -207,8 +205,8 @@ export function isAlbCookie(name: string): boolean {
 }
 
 /** Set-Cookie headers expiring all four AWS ALB OIDC session shards (`-0` through `-3`) with `SameSite=None`. */
-export function albClearCookies(https: boolean): string[] {
-  const tail = `Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly${https ? "; Secure" : ""}; SameSite=None`;
+export function albClearCookies(): string[] {
+  const tail = "Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure; SameSite=None";
   return [0, 1, 2, 3].map((i) => `${ALB_COOKIE_PREFIX}-${i}=; ${tail}`);
 }
 
@@ -392,7 +390,6 @@ function scrubRequest(request: Request, caller: Record<string, unknown>): Reques
 export async function fromAlb(request: Request, opts: AlbMount, upstream: (request: Request) => Promise<Response>): Promise<Response> {
   const now = opts.now ?? Date.now();
   const nowSec = Math.floor(now / 1000);
-  const https = opts.https ?? true;
   const url = new URL(request.url);
   const host = url.host.toLowerCase();
   const path = url.pathname;
@@ -422,7 +419,7 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
   //    - Any cross-site or same-site request (Sec-Fetch-Site other than same-origin/none) is refused
   //      unless it is a top-level GET/HEAD document navigation (Sec-Fetch-Mode: navigate and
   //      Sec-Fetch-Dest: document), closing SameSite=None subresource XS-Leaks and hidden non-nav GETs.
-  const appOrigin = `${https ? "https://" : "http://"}${host}`;
+  const appOrigin = `https://${host}`;
   const origin = request.headers.get("origin");
   const site = request.headers.get("sec-fetch-site");
   const topLevelNav =
@@ -460,7 +457,7 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
   const out = new Headers(answer.headers);
   out.delete(ASK);
   if (ask == "out") {
-    for (const c of albClearCookies(https)) out.append("set-cookie", c);
+    for (const c of albClearCookies()) out.append("set-cookie", c);
     return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: out });
   }
   if (authReq && opts.privateHost) {
@@ -470,7 +467,7 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
     const framed = /^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "");
     const silent = method == "GET" && verb == "code" && !framed && !!opts.trustedRedirects?.includes(authReq.redirect);
     if (method == "POST" || silent) {
-      const iss = `${https ? "https://" : "http://"}${opts.privateHost}`;
+      const iss = `https://${opts.privateHost}`;
       const back = (extra: Record<string, string>) => {
         const params: Record<string, string> = { ...extra, ...(authReq.state ? { state: authReq.state } : {}), iss };
         return plain(302, "", { location: withQuery(authReq.redirect, params) });

@@ -270,9 +270,6 @@ function resourcesOf(file: string): string[] {
   }
 }
 
-/** The AWS CLI for us-east-1 (ACM certificates, CloudFront Functions and KeyValueStore). */
-const edgeCli = (a: Answers) => awsCli({ ...whereOf(a), region: CERT_REGION });
-
 /** Whether Parameter Store in `cli`'s region has the sign-in's client secret (its description only: never its value). */
 const hasIdpSecretIn = (cli: Aws, stack: string) =>
   cli<{ Parameters: unknown[] }>("ssm", "describe-parameters", "--parameter-filters", `Key=Name,Values=${idpSecretParam(stack)}`).then(
@@ -288,11 +285,10 @@ const hasAlbIdpSecret = (cli: Aws, stack: string) =>
   );
 
 /** Whether the sign-in's client secret is present (Secrets Manager for ALB; Parameter Store for CloudFront gate). */
-const idpSecretThere = async (a: Answers) => {
+const idpSecretThere = (a: Answers) => {
+  const cli = awsCli(whereOf(a));
   const stack = stackOf(a);
-  if (isAlb(a)) return hasAlbIdpSecret(awsCli(whereOf(a)), stack);
-  if (await hasIdpSecretIn(awsCli(whereOf(a)), stack)) return true;
-  return whereOf(a).region != CERT_REGION && hasIdpSecretIn(edgeCli(a), stack);
+  return isAlb(a) ? hasAlbIdpSecret(cli, stack) : hasIdpSecretIn(cli, stack);
 };
 
 /**
@@ -359,7 +355,7 @@ export const writePlan = async (dir: string, a: Answers, log?: (l: string) => vo
 /**
  * The stacks, after the user's yes: each change set, shown in the log and applied. On create or additive updates the
  * us-east-1 stack comes first (the main one takes its certificates' ARNs, and with the gate in front its functions'
- * ARNs). When migrating an existing stack and retiring us-east-1 outputs (such as EdgeVersion or GateAgents), the main
+ * ARNs). When migrating an existing stack and retiring us-east-1 outputs (such as GateAgents), the main
  * stack updates first so CloudFront releases those references before us-east-1 deletes them, and rollback of the main
  * stack leaves us-east-1 untouched. With the gate, its edge key goes into its store before the main stack runs. The
  * result: the main stack's outputs. `vet` sees each change set before AWS applies it, and throws to stop there.
@@ -377,27 +373,10 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
       throw new Error(
         `The sign-in's client secret isn't in AWS Secrets Manager (${where.region}) as ${albIdpSecretName(stack)}: setup's page puts it there.`
       );
-  } else if (cfGate) {
-    const inRegion = await hasIdpSecretIn(mainAws, stack);
-    if (!inRegion) {
-      // Migrating an existing stack from Lambda@Edge (us-east-1 secret) to regional Lambda: copy the secret into the
-      // instance's region first and keep the us-east-1 copy until the old Lambda@Edge is gone, so rollback stays live.
-      if (where.region != CERT_REGION && (await hasIdpSecretIn(edgeAws, stack))) {
-        const got = await edgeAws<{ Parameter: { Value: string } }>(
-          "ssm",
-          "get-parameter",
-          "--name",
-          idpSecretParam(stack),
-          "--with-decryption"
-        );
-        await putOidcSecret(a, got.Parameter.Value, dir);
-        log(`Copied the sign-in's client secret from ${CERT_REGION} to ${where.region}.`);
-      } else {
-        throw new Error(
-          `The sign-in's client secret isn't in Parameter Store (${where.region}) as ${idpSecretParam(stack)}: setup's page puts it there.`
-        );
-      }
-    }
+  } else if (cfGate && !(await hasIdpSecretIn(mainAws, stack))) {
+    throw new Error(
+      `The sign-in's client secret isn't in Parameter Store (${where.region}) as ${idpSecretParam(stack)}: setup's page puts it there.`
+    );
   }
   const certsFile = templatePath(dir, stack, true);
   const mainFile = templatePath(dir, stack);
@@ -450,17 +429,7 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
     log(`Migrating ${stack}: updating the main stack before ${stack}-certs so CloudFront detaches ${migration.retired.join(", ")} first.`);
     await ensureEdgeKey(existingCerts.outputs.Store);
     outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(existingCerts.outputs))).outputs;
-    try {
-      await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
-    } catch (e) {
-      if (migration.retired.includes("EdgeVersion") && /replicated function/i.test((e as Error).message))
-        throw new Error(
-          `${stack} is now on the regional Lambda, but CloudFront is still draining old Lambda@Edge replicas in ${CERT_REGION}. Wait ~20 minutes and run setup again to finish cleaning up ${stack}-certs. (${(e as Error).message})`
-        );
-      throw e;
-    }
-    if (cfGate && migration.retired.includes("EdgeVersion") && where.region != CERT_REGION)
-      await edgeAws("ssm", "delete-parameter", "--name", idpSecretParam(stack)).catch(() => {});
+    await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
   } else {
     const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
     await ensureEdgeKey(edge.outputs.Store);
