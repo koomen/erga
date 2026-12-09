@@ -268,12 +268,13 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
           }
           case "afterEndNoStore": {
             const cfgEnd = buildConfig({ https: plan.https, open: false, topology: plan.topology, idpMode: "singleWithEnd" });
-            const res = await engine.after(makeReq({ host: cfgEnd.shell, path: "/auth/signed-out" }), cfgEnd, new Set(), "end", {
-              kind: "none",
-            });
+            const res = await engine.gate(makeReq({ host: cfgEnd.shell, path: "/auth/signed-out", query: { end: "" } }), cfgEnd, new Set());
             observe(
               "ok",
-              res?.status === 302 && res.headers["cache-control"] === "no-store" && res.headers["referrer-policy"] === "no-referrer"
+              res.do === "respond" &&
+                res.status === 302 &&
+                res.headers["cache-control"] === "no-store" &&
+                res.headers["referrer-policy"] === "no-referrer"
             );
             break;
           }

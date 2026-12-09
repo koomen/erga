@@ -327,8 +327,8 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
       ...mount,
       upstream: async (r) => (asked.push(r.url), upstream.fetch(r)),
     });
-    // The gate knows the issuer's address; Erga, which asked, hears none of it.
-    expect([answer.status, answer.headers.get(ASK), asked]).toEqual([302, null, [`https://${SHELL}/auth/signed-out?end`]]);
+    // The gate answers /auth/signed-out?end directly without calling Erga.
+    expect([answer.status, answer.headers.get(ASK), asked]).toEqual([302, null, []]);
     const to = new URL(answer.headers.get("location")!);
     expect(`${to.origin}${to.pathname}`).toBe(END);
     expect(Object.fromEntries(to.searchParams)).toEqual({
@@ -338,11 +338,14 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
     // The tab: /auth/signed-out?end goes straight to the issuer (not the gate's to answer: 404 here).
     await b.go(`https://${SHELL}/auth/signed-out?end`);
     expect(b.trail).toEqual([`${SHELL}/auth/signed-out`, "idp.example.com/logout"]);
-    // The issuer sends the tab back: Erga's page, with nobody, and no sign-in starts.
+    // The issuer sends the tab back: the gate answers directly with the signed-out HTML, never reaching Erga.
     b.trail.length = 0;
     const last = await b.go(`https://${SHELL}/auth/signed-out`);
-    const said = await whoOf(last);
-    expect([last.status, said.who, said.cookie, b.trail]).toEqual([200, { kind: "none" }, null, [`${SHELL}/auth/signed-out`]]);
+    expect([last.status, (await last.text()).includes("<h1>You signed out</h1>"), b.trail]).toEqual([
+      200,
+      true,
+      [`${SHELL}/auth/signed-out`],
+    ]);
     // The next sign-in asks the issuer which account, and ends the sign-out mark.
     const start = await handle(
       new Request(`https://${SHELL}/_edge/sign-in`, { headers: { "sec-fetch-dest": "document", cookie: "__Host-out=1" } }),
@@ -351,7 +354,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
     expect(new URL(start.headers.get("location")!).searchParams.get("prompt")).toBe("select_account");
     await signIn(b);
     expect(b.cookie("__Host-out", SHELL)).toBeUndefined();
-    // An issuer with no sign-out of its own: the page is the end.
+    // An issuer with no sign-out of its own: the gate returns the signed-out HTML directly.
     const plain = setUp();
     const page = await plain.b.go(`https://${SHELL}/auth/signed-out?end`);
     expect([page.status, page.headers.get(ASK), plain.b.trail]).toEqual([200, null, [`${SHELL}/auth/signed-out`]]);

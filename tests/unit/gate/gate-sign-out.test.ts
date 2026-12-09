@@ -62,9 +62,24 @@ test("a sign-out marks the browser, the next sign-in asks the provider which acc
   expect(set(signed.cookies)["__Host-out"]).toEqual({ value: "", attrs: ENDED });
 });
 
-test("where a sign-out ends: Erga's page goes on with no sign-in, and nothing else of the app does", async () => {
+test("where a sign-out ends: the gate answers directly with no sign-in, and nothing else of the app does", async () => {
   const at = `${SHELL}/auth/signed-out`;
-  for (const url of [at, `${at}?end`]) expect(forwarded(await gate(req(url, { dest: "document" }), sso, port))).toEqual({ kind: "none" });
+  for (const url of [at, `${at}?end`]) {
+    const page = responded(await gate(req(url, { dest: "document" }), sso, port));
+    expect([
+      page.status,
+      page.headers["content-type"],
+      page.headers["cache-control"],
+      page.headers["content-security-policy"],
+      page.body.includes("<h1>You signed out</h1>"),
+    ]).toEqual([
+      200,
+      "text/html; charset=utf-8",
+      "no-store",
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      true,
+    ]);
+  }
   // A person's request goes on as theirs: Erga sends them on to the app.
   const signed = forwarded(await gate(req(at, { dest: "document", cookie: { "__Host-erga": await shellCookie(sso) } }), sso, port));
   expect(signed).toMatchObject({ kind: "person", sub: ADA.sub });
@@ -87,37 +102,32 @@ test("where a sign-out ends: Erga's page goes on with no sign-in, and nothing el
   expect([behind.status, behind.headers.location]).toEqual([302, "/cdn-cgi/access/logout"]);
 });
 
-test("the provider's own sign-out: Erga's answer asks for it at the sign-out's end, and the gate knows the address", async () => {
+test("the provider's own sign-out: the gate redirects directly on /auth/signed-out?end without forwarding to Erga", async () => {
   const at = req(`${SHELL}/auth/signed-out?end`, { dest: "document" });
-  const a = await after(at, withEnd, port, "end");
-  expect(a).toEqual({
-    status: 302,
-    headers: {
-      "cache-control": "no-store",
-      location: `${END}?client_id=client-1&post_logout_redirect_uri=${encodeURIComponent(`${SHELL}/auth/signed-out`)}`,
-      "referrer-policy": "no-referrer",
-    },
-    cookies: [],
-  });
+  const a = responded(await gate(at, withEnd, port));
+  expect([a.status, a.headers.location, a.headers["cache-control"], a.headers["referrer-policy"], a.cookies]).toEqual([
+    302,
+    `${END}?client_id=client-1&post_logout_redirect_uri=${encodeURIComponent(`${SHELL}/auth/signed-out`)}`,
+    "no-store",
+    "no-referrer",
+    [],
+  ]);
   // Custom sign-out return parameter (e.g. logout_uri): replaces post_logout_redirect_uri.
   const withLogoutUri = { ...withEnd, idp: { sso: { ...IDP, end: END, logoutParam: "logout_uri" } } };
-  expect(await after(at, withLogoutUri, port, "end")).toEqual({
-    status: 302,
-    headers: {
-      "cache-control": "no-store",
-      location: `${END}?client_id=client-1&logout_uri=${encodeURIComponent(`${SHELL}/auth/signed-out`)}`,
-      "referrer-policy": "no-referrer",
-    },
-    cookies: [],
-  });
-  // No provider's sign-out: the page is the answer. So too with several providers (which one signed them in is not
-  // the gate's to know there), behind Access, at another address, and for another method.
-  expect(await after(at, sso, port, "end")).toBeNull();
-  expect(await after(at, { ...oauth, idp: { github: { ...IDP, end: END }, google: IDP } }, port, "end")).toBeNull();
-  expect(await after(at, access, port, "end")).toBeNull();
-  expect(await after(req(`${SHELL}/auth/logout`, { dest: "document" }), withEnd, port, "end")).toBeNull();
-  expect(await after({ ...at, method: "POST" }, withEnd, port, "end")).toBeNull();
-  expect(await after(req("https://abc12345-ada.pages.example.net/auth/signed-out?end"), withEnd, port, "end")).toBeNull();
+  const custom = responded(await gate(at, withLogoutUri, port));
+  expect([custom.status, custom.headers.location]).toEqual([
+    302,
+    `${END}?client_id=client-1&logout_uri=${encodeURIComponent(`${SHELL}/auth/signed-out`)}`,
+  ]);
+  // Without ?end: returns the signed-out HTML page directly (never loops back to the provider).
+  const landed = responded(await gate(req(`${SHELL}/auth/signed-out`, { dest: "document" }), withEnd, port));
+  expect([landed.status, landed.body.includes("<h1>You signed out</h1>")]).toEqual([200, true]);
+  // No provider's sign-out: the page is the answer. Open (multi-provider) forwards as nobody; behind Access redirects to Access logout.
+  expect(responded(await gate(at, sso, port)).status).toBe(200);
+  expect(forwarded(await gate(at, { ...oauth, idp: { github: { ...IDP, end: END }, google: IDP } }, port))).toEqual({ kind: "none" });
+  expect(responded(await gate(at, access, port)).headers.location).toBe("/cdn-cgi/access/logout");
+  // after("end") is gone (returns null).
+  expect(await after(at, withEnd, port, "end")).toBeNull();
 });
 
 test("legacy accept host sign-out endpoint is deleted (404 everywhere)", async () => {

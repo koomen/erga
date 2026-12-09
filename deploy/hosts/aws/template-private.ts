@@ -49,11 +49,9 @@ export function privateAgentResources(
       Properties: {
         GroupDescription: `Erga ${stack}: internal NLB for private agent listener`,
         VpcId: net.vpc,
-        SecurityGroupIngress: [
-          { IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "10.0.0.0/8", Description: "VPC private RFC1918" },
-          { IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "172.16.0.0/12", Description: "VPC private RFC1918" },
-          { IpProtocol: "tcp", FromPort: 443, ToPort: 443, CidrIp: "192.168.0.0/16", Description: "VPC private RFC1918" },
-        ],
+        // No in-VPC ingress rules: PrivateLink bypasses SG ingress (EnforceSecurityGroupInboundRulesOnPrivateLinkTraffic: "off")
+        // and is gated by PrivateEndpointService + AllowedPrincipals. Empty ingress avoids exposing :443 in a shared --egress VPC.
+        SecurityGroupIngress: [],
         Tags: tags(stack, "private-nlb"),
       },
     },

@@ -18,8 +18,7 @@ export type Asked = Omit<Now.Asked, "host" | "route" | "query"> & {
   query: Now.Asked["query"] | "other";
 };
 export type Request = Now.Setup & Carry & Asked & { phase: "request" };
-export type After = Omit<Now.After, "ask" | "ended" | "who"> & {
-  ask: Exclude<Now.After["ask"], "end">;
+export type After = Omit<Now.After, "who"> & {
   who: Now.After["who"] | "member";
 };
 export type Gives = Omit<Now.Gives, "forward" | "goes" | "sets" | "ends" | "sends"> & {
@@ -36,10 +35,16 @@ export type Situation = Request | Now.Signed | After;
  * Today's gate carries no member or nonce cookies. A person on another host than the shell is their "member".
  */
 export function older(s: Now.Situation): Situation {
-  if (s.phase == "request") return { ...s, route: s.route == "signed-out" ? "app" : s.route, member: false, nonce: "none" };
+  if (s.phase == "request")
+    return {
+      ...s,
+      route: s.route == "signed-out" ? "app" : s.route,
+      query: s.route == "signed-out" ? "none" : s.query,
+      member: false,
+      nonce: "none",
+    };
   if (s.phase == "signed") return s;
-  const { ended: _, ...rest } = s;
-  return { ...rest, ask: s.ask == "end" ? "bad" : s.ask, who: s.who == "person" && s.host == "other" ? "member" : s.who };
+  return { ...s, who: s.who == "person" && s.host == "other" ? "member" : s.who };
 }
 
 /** An input's answer in today's words: its "member" is a person. */

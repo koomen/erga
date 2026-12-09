@@ -116,7 +116,9 @@ const signOutStays: Journey = async (w) => {
   const at = new URL(end.url).pathname;
   // Behind Access the last page is Access's own sign-out.
   if (w.m.idp == "access") return !end.looped && end.status == 200 && at == "/cdn-cgi/access/logout" ? "" : short(end);
-  if (ends(end, "none") || at != "/auth/signed-out") return short(end);
+  if (end.looped || end.status != 200 || end.who != null || at != "/auth/signed-out" || !end.body.includes("You signed out"))
+    return short(end);
+  if (w.reached.some((r) => r.path == "/auth/signed-out")) return `${short(end)}: unauthenticated /auth/signed-out reached Erga`;
   if (!end.steps.some((s) => s.url.startsWith(`${ISSUER_END}?`))) return `${short(end)}: not by the provider's own sign-out`;
   const start = await b.go(`${w.origin()}/_edge/sign-in?next=/documents`, { follow: false });
   const prompt = new URL(start.next ?? w.origin()).searchParams.get("prompt");

@@ -259,11 +259,10 @@ test("the server asks the gate: sign-out, a token to paste, and MCP's code, each
   expect([out.status, out.headers.get(ASK), kept(out)]).toEqual([200, "out", "no-store"]);
   // Sign-out goes straight to /auth/signed-out?end (no cross-site pages hand-off cookies to clear).
   expect(/"to":"([^"]+)"/.exec(await out.text())![1]).toBe("/auth/signed-out?end");
-  // They end at the page that says so, which the gate lets through for nobody. On the way there (?end) the answer
-  // asks the gate to go by the provider's own sign-out first; the page has the way back in.
+  // In open/dev mode Erga's /auth/signed-out serves the page directly (behind a gate, the gate handles /auth/signed-out?end itself).
   const NOBODY: Caller = { kind: "none" };
   const onTheWay = await ask("/auth/signed-out?end", NOBODY);
-  expect([onTheWay.status, onTheWay.headers.get(ASK), kept(onTheWay)]).toEqual([200, "end", "no-store"]);
+  expect([onTheWay.status, onTheWay.headers.get(ASK), kept(onTheWay)]).toEqual([200, null, "no-store"]);
   const ended = await ask("/auth/signed-out", NOBODY);
   expect([ended.status, ended.headers.get(ASK), kept(ended)]).toEqual([200, null, "no-store"]);
   const said = await ended.text();

@@ -158,6 +158,7 @@ const FROMS = ["none", "self", "site", "cross"] as const;
 const QUERIES: Partial<Record<Route, readonly Asked["query"][]>> = {
   "sign-in": ["good", "bad"],
   authorize: ["good", "bad"],
+  "signed-out": ["none", "good"],
 };
 
 /** Every request of a deployment. What can't be there is left out: see each line. */
@@ -223,18 +224,16 @@ export function* signedSituations(m: Setup): Generator<Signed> {
 }
 
 export function* afterSituations(m: Setup): Generator<After> {
-  // (Only that page's answer asks "end"; the request is one address, so never /oauth/authorize too.)
   for (const host of ["shell", "other"] as const)
-    for (const ask of ["none", "out", "end", "code", "deny", "token", "bad"] as const)
+    for (const ask of ["none", "out", "code", "deny", "token", "bad"] as const)
       for (const who of ["none", "person", "agent"] as const)
         for (const method of ["GET", "POST"] as const)
           for (const authorize of [false, true])
-            for (const ended of ask == "end" && !authorize ? [false, true] : [false])
-              for (const grant of [false, true])
-                for (const end of [false, true])
-                  for (const from of FROMS)
-                    for (const denied of who == "person" || who == "agent" ? [false, true] : [false])
-                      yield { ...m, phase: "after", host, ask, who, method, authorize, ended, grant, end, from, denied };
+            for (const grant of [false, true])
+              for (const end of [false, true])
+                for (const from of FROMS)
+                  for (const denied of who == "person" || who == "agent" ? [false, true] : [false])
+                    yield { ...m, phase: "after", host, ask, who, method, authorize, grant, end, from, denied };
 }
 
 export function* situations(m: Setup): Generator<Situation> {
@@ -370,6 +369,7 @@ export function concrete(s: Request, nth = 0): { q: Req; c: Config; p: Port } {
     if (s.query == "good" || s.query == "mismatch" || s.query == "none") query.code = "good";
     if (s.query == "error") Object.assign(query, pick([{ error: "access_denied" }, {}, { error: "x", code: "good" }], turn));
   }
+  if (s.route == "signed-out" && s.query == "good") query.end = "";
   if (s.route == "authorize")
     Object.assign(
       query,
@@ -497,19 +497,18 @@ export function concreteAfter(s: After, nth = 0): { q: Req; c: Config; p: Port; 
   const until = s.end ? String(now + 3600) : [String(now - 1), "soon", ""][nth % 3];
   const ask = {
     out: "out",
-    end: "end",
     code: `code ${g}`,
     deny: nth % 2 ? "deny" : `deny ${g}`,
     token: `token ${g} ${until}`,
     none: [null, "", undefined][nth % 3],
-    bad: ["mint g7", "OUT", "codex g7"][nth % 3],
+    bad: ["mint g7", "OUT", "end", "codex g7"][nth % 4],
   }[s.ask];
   const host = s.host == "shell" ? c.shell : DOC(c);
   const q: Req = {
     method: s.method,
     host,
-    path: s.ended ? SIGNED_OUT_AT : s.authorize || nth % 2 ? "/oauth/authorize" : "/settings/tokens",
-    query: s.ended ? { end: "" } : s.authorize ? WHOLE : nth % 2 ? { ...WHOLE, redirect_uri: "https://evil.example.org/" } : {},
+    path: s.authorize || nth % 2 ? "/oauth/authorize" : "/settings/tokens",
+    query: s.authorize ? WHOLE : nth % 2 ? { ...WHOLE, redirect_uri: "https://evil.example.org/" } : {},
     headers: fromHeaders(s.from, host, c, nth),
     cookies: {},
     id: "req-1",
@@ -545,6 +544,7 @@ export function readBack(q: Req, c: Config, was: Request): Request {
   }
   if (route == "callback")
     query = !q.query.state ? "none" : st && st.claims.s !== q.query.state ? "mismatch" : q.query.code && !q.query.error ? "good" : "error";
+  if (route == "signed-out") query = "end" in q.query ? "good" : "none";
   if (route == "authorize") {
     const a = q.query;
     const allowed =

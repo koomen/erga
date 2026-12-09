@@ -1,12 +1,13 @@
 // The gate's CloudFront Function on the viewer request of /.well-known/oauth-*, /oauth/token and /oauth/register
 // (cloudfront.ts).
 
-import { agents, EXCHANGE, FORM, open, seal, typed } from "../../core.ts";
+import { agents, EXCHANGE, FORM, open, respond, seal, typed } from "../../core.ts";
 import { type CfEvent, type CfRequest, type CfResponse, config, port, reqOf, responseOf, scrub } from "./cloudfront.ts";
 
 export async function handler(event: CfEvent): Promise<CfRequest | CfResponse> {
   const c = await config();
   const q = reqOf(event);
+  if (q.dupQuery) return responseOf(respond(400, "Bad request"));
   const now = Math.floor(q.now / 1000);
   const h = event.request.headers;
   // A POST's body comes here only from the Lambda (lambda.ts), with the pass that this function gave it (below). A

@@ -112,14 +112,21 @@ export async function serveParentFetchLoader(appOrigin: string | null, localPort
 }
 
 /** The page that deletes a pages origin's offline copies and loader cache, for sign-out (client/inline/offline-clear.ts). */
-export const serveClear = () =>
-  fromWeb(
-    new Response(`<!doctype html><meta charset="utf-8"><title>Erga</title><script>${inlineCall("offline-clear")}</script>`, {
+export const serveClear = (appOrigin: string | null = null, localPort: string | null = null) => {
+  const app = appOrigin ?? "";
+  const port = localPort ?? "";
+  const ancestors = app || `http://localhost${port} http://127.0.0.1${port}`;
+  return fromWeb(
+    new Response(`<!doctype html><meta charset="utf-8"><title>Erga</title><script>${inlineCall("offline-clear", app, port)}</script>`, {
       status: 200,
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "private, no-store",
+        "Content-Security-Policy": `frame-ancestors ${ancestors}`,
+        "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
+        Vary: PAGES_VARY,
       },
     })
   );
+};

@@ -82,6 +82,7 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
     ValidationMethod: "DNS",
     DomainValidationOptions: [{ DomainName: "mcp.erga.example.com", HostedZoneId: "Z1" }],
   });
+  expect(r.PrivateNlbFirewall.Properties.SecurityGroupIngress).toEqual([]);
   expect(r.PrivateNlb.Properties).toMatchObject({
     Type: "network",
     Scheme: "internal",

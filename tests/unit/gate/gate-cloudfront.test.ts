@@ -18,6 +18,7 @@ import {
 } from "../../../gate/build.ts";
 import { ASK, CALLER, type Caller, type Config, FRONT, open, PATTERNS, seal, TOKEN } from "../../../gate/core.ts";
 import type { UrlEvent, UrlResponse } from "../../../gate/mounts/aws/lambda.ts";
+import { handle as webHandle } from "../../../gate/mounts/web.ts";
 import { webPort as port } from "../../../gate/port.ts";
 import { CONTENT, IDP, issuer, KEY, PAGE, SHELL } from "../../helpers/gate-mounts.ts";
 
@@ -580,7 +581,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     expect(res.cookies).toEqual({});
   });
 
-  test("sign-out: the mark and the next sign-in's question, and the issuer's own sign-out from the response function alone", async () => {
+  test("sign-out: the mark and the next sign-in's question, and /auth/signed-out answered directly at CloudFront", async () => {
     const { done } = await signIn();
     const shell = { "__Host-erga": done.cookies["__Host-erga"].value };
     const answered = (e: ReturnType<typeof event>, ask: string, f = fn.response) =>
@@ -592,42 +593,59 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     expect(out.cookies["__Host-vouch"]).toBeUndefined();
     // Legacy accept sign-out is gone (404).
     expect((await viewer(event(`https://accept.${CONTENT}/_edge/sign-out`))).statusCode).toBe(404);
-    // The sign-out's end goes on to Erga with nobody; any other page of the app starts a sign-in.
-    const at = event(`https://${SHELL}/auth/signed-out?end`);
-    const onward = await viewer(at);
-    expect([onward.statusCode, callerIn(onward)]).toEqual([undefined, { kind: "none" }]);
+    // Unauthenticated /auth/signed-out (with or without ?end) is answered directly by CloudFront, never forwarded to EC2.
+    const page = await viewer(event(`https://${SHELL}/auth/signed-out`));
+    expect([
+      page.statusCode,
+      page.headers["content-type"].value,
+      page.headers["cache-control"].value,
+      page.headers["content-security-policy"].value,
+      page.body.data.includes("<h1>You signed out</h1>"),
+    ]).toEqual([
+      200,
+      "text/html; charset=utf-8",
+      "no-store",
+      "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      true,
+    ]);
+    // An issuer with no sign-out of its own: /auth/signed-out?end also returns the signed-out HTML directly at CloudFront.
+    const plainEnd = await viewer(event(`https://${SHELL}/auth/signed-out?end`));
+    expect([plainEnd.statusCode, plainEnd.headers.location, plainEnd.body.data.includes("<h1>You signed out</h1>")]).toEqual([
+      200,
+      undefined,
+      true,
+    ]);
+    // Signed-in person on /auth/signed-out still forwards as person; unauthenticated /auth/logout starts a sign-in.
+    const signedAt = await viewer(event(`https://${SHELL}/auth/signed-out`, { cookies: shell }));
+    expect([signedAt.statusCode, callerIn(signedAt).kind]).toEqual([undefined, "person"]);
     expect((await viewer(event(`https://${SHELL}/auth/logout`))).statusCode).toBe(302);
-    // An issuer with no sign-out of its own: Erga's page is the answer.
-    const page = await answered(event(`https://${SHELL}/auth/signed-out?end`), "end");
-    expect([page.statusCode, page.headers.location, page.headers[ASK]]).toEqual([200, undefined, undefined]);
-    // One that publishes it: the response function sends the tab there, and back to the page.
+    // One that publishes end_session_endpoint: the request function sends the tab there directly, never touching EC2.
     const END = "https://idp.example.com/logout";
     const withEnd = {
       ...settings,
       idp: { sso: { authorize: IDP.authorize, client: IDP.client, scope: "openid email profile", end: END } },
     };
-    const ended = await answered(event(`https://${SHELL}/auth/signed-out?end`), "end", await load("response", withEnd, "response-end"));
+    const reqEnd = await load("request", withEnd, "request-end");
+    const ended = await reqEnd(event(`https://${SHELL}/auth/signed-out?end`));
     expect([ended.statusCode, ended.headers.location.value]).toEqual([
       302,
       `${END}?client_id=${IDP.client}&post_logout_redirect_uri=${encodeURIComponent(`https://${SHELL}/auth/signed-out`)}`,
     ]);
-    // Custom logoutParam (e.g. logout_uri) folds into response and does not leak into other parts.
+    const landed = await reqEnd(event(`https://${SHELL}/auth/signed-out`));
+    expect([landed.statusCode, landed.body.data.includes("<h1>You signed out</h1>")]).toEqual([200, true]);
+    // Custom logoutParam (e.g. logout_uri) folds into request and does not leak into other parts.
     const withLogoutUri = {
       ...settings,
       idp: { sso: { authorize: IDP.authorize, client: IDP.client, scope: "openid email profile", end: END, logoutParam: "logout_uri" } },
     };
-    const endedCustom = await answered(
-      event(`https://${SHELL}/auth/signed-out?end`),
-      "end",
-      await load("response", withLogoutUri, "response-end-custom")
-    );
+    const endedCustom = await (await load("request", withLogoutUri, "request-end-custom"))(event(`https://${SHELL}/auth/signed-out?end`));
     expect([endedCustom.statusCode, endedCustom.headers.location.value]).toEqual([
       302,
       `${END}?client_id=${IDP.client}&logout_uri=${encodeURIComponent(`https://${SHELL}/auth/signed-out`)}`,
     ]);
-    // (Only that function's code carries the address: the others have no room for it.)
-    for (const part of PARTS) expect((await buildFunction(part, withEnd)).includes(END)).toBe(part == "response");
-    for (const part of PARTS) expect((await buildFunction(part, withLogoutUri)).includes("logout_uri")).toBe(part == "response");
+    // Only the request function carries the logout URL and parameter.
+    for (const part of PARTS) expect((await buildFunction(part, withEnd)).includes(END)).toBe(part == "request");
+    for (const part of PARTS) expect((await buildFunction(part, withLogoutUri)).includes("logout_uri")).toBe(part == "request");
     // The next sign-in asks the issuer which account, and a sign-in ends the mark.
     const prompt = async (cookies: Record<string, string>) =>
       new URL((await viewer(event(`https://${SHELL}/_edge/sign-in`, { cookies }))).headers.location.value).searchParams.get("prompt");
@@ -723,5 +741,74 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
       response: { statusCode: 200, headers: { [ASK]: { value: `token g1 ${Math.floor(Date.now() / 1000) + 3600}` } }, cookies: {} },
     });
     expect(bridgeMint.headers[TOKEN]?.value).toStartWith("a.");
+  });
+
+  test("query-string parity: duplicate encoded keys are refused (400) regardless of order, while same raw key uses first value", async () => {
+    const { done } = await signIn();
+    const shell = { "__Host-erga": done.cookies["__Host-erga"].value };
+    const challenge = await port.sha256("v".repeat(43));
+    const base = `response_type=code&redirect_uri=${encodeURIComponent("http://localhost:7777/cb")}&code_challenge=${challenge}&code_challenge_method=S256&state=s1`;
+    const rawEvent = (url: string, cookies: Record<string, string> = {}) => {
+      const u = new URL(url);
+      const querystring: Record<string, { value: string; multiValue?: { value: string }[] }> = Object.create(null);
+      for (const part of u.search.slice(1).split("&").filter(Boolean)) {
+        const at = part.indexOf("=");
+        const k = at < 0 ? part : part.slice(0, at);
+        const value = at < 0 ? "" : part.slice(at + 1);
+        if (!(k in querystring)) querystring[k] = { value };
+        else (querystring[k].multiValue ??= [{ value: querystring[k].value }]).push({ value });
+      }
+      return {
+        context: { requestId: `cf-q-${n++}` },
+        request: {
+          method: "GET",
+          uri: u.pathname,
+          querystring,
+          headers: { host: { value: u.host }, "sec-fetch-dest": { value: "document" } },
+          cookies: Object.fromEntries(Object.entries(cookies).map(([k, v]) => [k, { value: v }])),
+        },
+      };
+    };
+    const webStatus = async (url: string, cookies: Record<string, string> = {}) => {
+      const cookie = Object.entries(cookies)
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; ");
+      const res = await webHandle(new Request(url, { headers: { "sec-fetch-dest": "document", ...(cookie ? { cookie } : {}) } }), {
+        config: () => ({ ...settings, key: KEY }),
+        port,
+        exchange: async () => new Response("no", { status: 400 }),
+        upstream: async () => new Response("ok", { status: 200 }),
+      });
+      return res.status;
+    };
+
+    // Two raw encodings of the same parameter name: refused 400 on both CloudFront and Worker (both orders).
+    for (const url of [
+      `https://${SHELL}/oauth/authorize?${base}&client_id=Good.123456&client%5Fid=Evil.654321`,
+      `https://${SHELL}/oauth/authorize?${base}&client%5Fid=Evil.654321&client_id=Good.123456`,
+      `https://${SHELL}/oauth/authorize?${base}&client_id=Good.123456&redirect%5Furi=https://evil.example.org/cb`,
+      `https://${SHELL}/_edge/sign-in?next=/documents&nex%74=//evil.example.org/`,
+      `https://${SHELL}/_edge/callback?code=c&state=s1&stat%65=s2`,
+      `https://${SHELL}/.well-known/oauth-authorization-server?a=1&%61=2`,
+      `https://${SHELL}/documents?a+b=1&a%20b=2`,
+    ]) {
+      const cf = await viewer(rawEvent(url, shell));
+      expect([cf.statusCode, await webStatus(url, shell)], url).toEqual([400, 400]);
+    }
+
+    // Same raw key repeated: first value wins on CloudFront, Worker, and URLSearchParams alike.
+    const dupSame = `https://${SHELL}/oauth/authorize?${base}&client_id=Good.123456&client_id=Other.999999`;
+    const cfSame = await viewer(rawEvent(dupSame, shell));
+    expect([cfSame.statusCode, await webStatus(dupSame, shell)]).toEqual([undefined, 200]);
+
+    // Malformed percent-encoding in the first value of a repeated key must not let the second valid value win.
+    const badFirst = `https://${SHELL}/oauth/authorize?${base}&client_id=%ZZ&client_id=Good.123456`;
+    const cfBad = await viewer(rawEvent(badFirst, shell));
+    expect([cfBad.statusCode, await webStatus(badFirst, shell)]).toEqual([400, 400]);
+
+    // Prototype property names in query string do not collide or false-positive as duplicates.
+    const protoUrl = `https://${SHELL}/documents?toString=1&constructor=2&__proto__=3`;
+    const cfProto = await viewer(rawEvent(protoUrl, shell));
+    expect([cfProto.statusCode, await webStatus(protoUrl, shell)]).toEqual([undefined, 200]);
   });
 });

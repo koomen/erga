@@ -94,8 +94,14 @@ const plain = (s: string) => {
 /** The event's request as the core reads it. */
 export const reqOf = (event: CfEvent): Req => {
   const r = event.request;
-  const query: Record<string, string> = {};
-  for (const k in r.querystring) query[plain(k)] = plain(r.querystring[k].value);
+  const query: Record<string, string> = Object.create(null);
+  let dupQuery = false;
+  for (const k in r.querystring) {
+    const dk = plain(k);
+    if (!dk) continue;
+    if (dk in query) dupQuery = true;
+    else query[dk] = plain(r.querystring[k].value);
+  }
   const cookies: Record<string, string[]> = {};
   for (const k in r.cookies) cookies[k] = r.cookies[k].multiValue ? r.cookies[k].multiValue!.map((v) => v.value) : [r.cookies[k].value];
   const headers: Record<string, string | undefined> = {};
@@ -105,6 +111,7 @@ export const reqOf = (event: CfEvent): Req => {
     host: ((r.headers.host && r.headers.host.value) || "").toLowerCase(),
     path: r.uri,
     query,
+    dupQuery,
     headers,
     cookies,
     id: event.context.requestId,

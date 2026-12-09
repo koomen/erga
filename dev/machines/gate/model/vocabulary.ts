@@ -113,6 +113,7 @@ export interface Asked {
    *   callback   good: a `state` (the state cookie's, where there is one) and a `code`. error: such a `state`, and the
    *              provider's `error` or no `code`. mismatch: a `state` that is not the cookie's. none: no `state`.
    *   authorize  good: response_type=code, a client, a redirect it may use, an S256 challenge. bad: any other.
+   *   signed-out good: `?end` (go by the provider's own sign-out first). none: no `?end` (show the signed-out page).
    */
   query: "none" | "good" | "bad" | "error" | "mismatch";
   /**
@@ -150,13 +151,11 @@ export type After = Setup & {
    */
   who: "none" | "person" | "agent";
   host: "shell" | "other";
-  /** What the answer asks. "bad": anything that is none of the five. */
-  ask: "none" | "out" | "end" | "code" | "deny" | "token" | "bad";
+  /** What the answer asks. "bad": anything that is none of the four. */
+  ask: "none" | "out" | "code" | "deny" | "token" | "bad";
   method: "GET" | "POST";
   /** The request is /oauth/authorize with an authorization request that holds (`query` good). */
   authorize: boolean;
-  /** The request is for the page where a sign-out ends (the route "signed-out"). */
-  ended: boolean;
   /** The grant's ID is well formed (code, token), and the token's end is after now. */
   grant: boolean;
   end: boolean;

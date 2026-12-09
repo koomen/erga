@@ -91,7 +91,15 @@ test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, pass-
   });
   expect([loader.status, loader.headers.getSetCookie()]).toEqual([200, []]);
   const clear = await s.fetch(`${pagesOrigin}/erga-clear`);
-  expect([clear.status, clear.headers.get("cache-control"), clear.headers.getSetCookie()]).toEqual([200, "private, no-store", []]);
+  expect([clear.status, clear.headers.get("cache-control"), clear.headers.get("referrer-policy"), clear.headers.getSetCookie()]).toEqual([
+    200,
+    "private, no-store",
+    "no-referrer",
+    [],
+  ]);
+  expect(clear.headers.get("content-security-policy")).toMatch(/^frame-ancestors /);
+  const clearHtml = await clear.text();
+  expect(clearHtml).not.toContain(',"*"');
 });
 
 test("Worker and CloudFront gates have identical parity: both forward pages-origin requests unauthenticated with Sec-Fetch-* while stripping gate cookies", async () => {

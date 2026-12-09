@@ -167,7 +167,7 @@ function settingsFor(part: Part, config: Omit<Config, "key">) {
   if (part == "request") {
     return {
       ...base,
-      idp: typeof base.idp == "object" ? undefined : base.idp,
+      idp: typeof base.idp == "object" ? endOnly(base.idp) : base.idp,
       agents: undefined,
       hours: undefined,
       grantDays: undefined,
@@ -179,7 +179,7 @@ function settingsFor(part: Part, config: Omit<Config, "key">) {
   const extraRedirects = rawRedirects.filter((u) => !trusted.includes(u));
   return {
     ...base,
-    idp: typeof base.idp == "object" ? endOnly(base.idp) : base.idp,
+    idp: typeof base.idp == "object" ? undefined : base.idp,
     agents: undefined,
     redirects: extraRedirects.length ? extraRedirects : undefined,
     sites: undefined,
@@ -336,7 +336,7 @@ export async function buildPagesFunction(
   const hash = createHash("sha256").update(script).digest("base64");
   const csp = parentFetchLoaderCsp(hash, appOrigin);
   const html = parentFetchLoaderHtml(script);
-  const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker,c=caches;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await c.keys())await c.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},"*")})()</script>`;
+  const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker,c=caches;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await c.keys())await c.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},${jsonInScript(appOrigin)})})()</script>`;
   // Written directly in cloudfront-js-2.0-safe ES5 so no origin is ever contacted and size stays under 10,240 B.
   const body =
     `var H=${jsSingleQuote(html)},S=${jsSingleQuote(swScript)};` +
@@ -345,7 +345,7 @@ export async function buildPagesFunction(
     `function handler(e){var r=e.request,u=r.uri,m=r.method,h=r.headers,w=h['service-worker'],n=h['sec-fetch-mode'],d=h['sec-fetch-dest'];` +
     `if(u=='/erga-sw.js'&&(m=='GET'||m=='HEAD'))return f(200,'javascript','no-cache',m=='HEAD'?'':S,{'service-worker-allowed':'/'});` +
     `if(w&&/^script$/i.test(w.value.trim()))return F;` +
-    `if(u=='/erga-clear'&&m=='GET')return f(200,'html','no-store',${jsSingleQuote(clear)});` +
+    `if(u=='/erga-clear'&&m=='GET')return f(200,'html','no-store',${jsSingleQuote(clear)},{'content-security-policy':${JSON.stringify(`frame-ancestors ${appOrigin}`)},'referrer-policy':'no-referrer'});` +
     `if(m=='GET'&&(u=='/erga-loader'||(n&&n.value=='navigate')||(d&&/^(iframe|frame|document)$/.test(d.value))))return f(200,'html','public,no-cache',H,{'content-security-policy':${JSON.stringify(csp)},'referrer-policy':'no-referrer'});` +
     `return F}` +
     (module ? "\nexport{handler};" : "");

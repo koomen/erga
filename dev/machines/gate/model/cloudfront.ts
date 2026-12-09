@@ -58,11 +58,13 @@ function eventOf(request: Request, id: string) {
   const headers: Record<string, Value> = {};
   for (const [k, v] of request.headers) if (k != "cookie") headers[k] = { value: v };
   headers.host = { value: url.host };
-  const querystring: Record<string, Value> = {};
+  const querystring: Record<string, Value> = Object.create(null);
   for (const part of url.search.slice(1).split("&").filter(Boolean)) {
     const at = part.indexOf("=");
     const k = at < 0 ? part : part.slice(0, at);
-    if (!(k in querystring)) querystring[k] = { value: at < 0 ? "" : part.slice(at + 1) };
+    const value = at < 0 ? "" : part.slice(at + 1);
+    if (!(k in querystring)) querystring[k] = { value };
+    else (querystring[k].multiValue ??= [{ value: querystring[k].value }]).push({ value });
   }
   const cookies: Record<string, Value> = {};
   for (const part of (request.headers.get("cookie") ?? "").split(";")) {

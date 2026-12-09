@@ -7,11 +7,19 @@
 //
 // An answer is compared by its status, who Erga heard, the cookies it sets and ends, and where it sends the client.
 
+import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../../gate/build.ts";
 import { type AgentMode, type Config, seal } from "../../../../gate/core.ts";
 import { webPort } from "../../../../gate/port.ts";
-import { agentTokens, appPage, type Check, frameDoc, type Outcome, signedIn, type Tokens, worldOf } from "./checks.ts";
+import { toWeb } from "../../../../server/http.ts";
+import { serveClear, serveParentFetchLoader, serveParentFetchWorker } from "../../../../server/pages/index.ts";
+import { PAGES_VARY } from "../../../../shared/offline.ts";
+import { agentTokens, appPage, type Check, codeForm, frameDoc, type Outcome, outcomeOf, signedIn, type Tokens, worldOf } from "./checks.ts";
 import { JOURNEYS } from "./journeys.ts";
-import { APP, CUSTOM, hopOf, MODES, routeOf } from "./situations.ts";
+import { APP, CHALLENGE, CUSTOM, hopOf, MODES, routeOf, WHOLE } from "./situations.ts";
 import { ROUTES, type Setup } from "./vocabulary.ts";
 import { Browser, trailOf, type World } from "./world.ts";
 
@@ -279,9 +287,308 @@ async function signIns(): Promise<Outcome> {
   };
 }
 
+const TRUSTED_CB = "https://agent.example.com/v1/connectors/oauth/erga/callback";
+const PRIV_HOST = "mcp.erga.example.com";
+
+/** F3: query-string parity between Worker, CloudFront, and URLSearchParams (duplicate encoded keys refused, same raw key first-value-wins). */
+async function queryParity(): Promise<Outcome> {
+  const m: Setup = { open: false, idp: "oidc", site: "cross" };
+  const [a, c] = [await side(m, "worker", "oauth"), await side(m, "cloudfront", "oauth")];
+  const cookie = a.b.cookies(new URL(a.w.origin()), a.w.c.shell, true);
+  const cCookie = c.b.cookies(new URL(c.w.origin()), c.w.c.shell, true);
+  const base = `response_type=code&redirect_uri=${encodeURIComponent(APP)}&code_challenge=${CHALLENGE}&code_challenge_method=S256&state=s1`;
+  const cases: [string, string][] = [];
+  const check = async (name: string, pathWithQuery: string, wantStatus: number | null, o: { method?: string; auth?: boolean } = {}) => {
+    const method = o.method ?? "GET";
+    const mk = (ck: string) =>
+      new Request(`${a.w.origin()}${pathWithQuery}`, {
+        method,
+        headers: {
+          ...PAGE,
+          ...(o.auth !== false ? { cookie: ck } : {}),
+          ...(method == "POST"
+            ? { "content-type": "application/x-www-form-urlencoded", origin: a.w.origin(), "sec-fetch-site": "same-origin" }
+            : {}),
+        },
+        ...(method == "POST" ? { body: "approve=1" } : {}),
+      });
+    const [wa, cf] = [await said(a, mk(cookie)), await said(c, mk(cCookie))];
+    const wrong =
+      wa != cf
+        ? `Worker ${wa}, CloudFront ${cf}`
+        : wantStatus != null && !wa.startsWith(`${wantStatus}`)
+          ? `expected ${wantStatus}, got ${wa}`
+          : "";
+    cases.push([name, wrong]);
+  };
+
+  // Duplicate keys under two raw encodings: refused 400 regardless of key order on both mounts.
+  await check("authorize client_id + client%5Fid", `/oauth/authorize?${base}&client_id=Good.123456&client%5Fid=Evil.654321`, 400);
+  await check("authorize client%5Fid + client_id", `/oauth/authorize?${base}&client%5Fid=Evil.654321&client_id=Good.123456`, 400);
+  await check(
+    "authorize POST redirect_uri + redirect%5Furi",
+    `/oauth/authorize?${base}&client_id=Good.123456&redirect%5Furi=https://evil.example.org/cb`,
+    400,
+    { method: "POST" }
+  );
+  await check(
+    "authorize code_challenge + code%5Fchallenge",
+    `/oauth/authorize?${base}&client_id=Good.123456&code%5Fchallenge=${CHALLENGE}`,
+    400
+  );
+  await check("sign-in next + nex%74", `/_edge/sign-in?next=/documents&nex%74=//evil.example.org/`, 400, { auth: false });
+  await check("callback state + stat%65", `/_edge/callback?code=good&state=s1&stat%65=s2`, 400, { auth: false });
+  await check("signed-out end + en%64", `/auth/signed-out?end=1&en%64=2`, 400, { auth: false });
+  await check("agents metadata dup query", `/.well-known/oauth-authorization-server?a=1&%61=2`, 400, { auth: false });
+  await check("documents plus vs %20 key", `/documents?a+b=1&a%20b=2`, 400);
+  await check("documents hex case %5fid vs %5Fid", `/documents?client%5fid=1&client%5Fid=2`, 400);
+
+  // Repeated identical raw key: first value wins identically on Worker, CloudFront, and URLSearchParams.
+  await check("authorize repeated same raw client_id", `/oauth/authorize?${base}&client_id=Good.123456&client_id=Other.999999`, 200);
+  await check(
+    "authorize repeated same raw redirect_uri (good first)",
+    `/oauth/authorize?${base}&client_id=Good.123456&redirect_uri=https://evil.example.org/cb`,
+    200
+  );
+  await check(
+    "authorize malformed first client_id=%ZZ + valid second",
+    `/oauth/authorize?${base}&client_id=%ZZ&client_id=Good.123456`,
+    400
+  );
+  await check("prototype property keys", `/documents?toString=1&constructor=2&__proto__=3`, 200);
+
+  return outcomeOf(cases, "query-string rules matched across Worker and CloudFront");
+}
+
+/** F8(d): Worker and CloudFront parity for privateHost + trustedRedirects, plus end-to-end PrivateLink code exchange. */
+async function privateTrustedParity(): Promise<Outcome> {
+  const m: Setup = { open: false, idp: "oidc", site: "cross" };
+  const cases: [string, string][] = [];
+  const privCfg = { health: undefined, privateHost: PRIV_HOST, redirects: [TRUSTED_CB], trustedRedirects: [TRUSTED_CB] };
+
+  for (const agents of ["off", "bridge", "oauth"] as const) {
+    const [wWork, wCf] = [
+      await worldOf(m, { mount: "worker", agents, config: privCfg }),
+      await worldOf(m, { mount: "cloudfront", agents, config: privCfg }),
+    ];
+    const [bWork, bCf] = [await signedIn(wWork), await signedIn(wCf)];
+    const [sWork, sCf]: [Side, Side] = [
+      { w: wWork, b: bWork, tokens: null },
+      { w: wCf, b: bCf, tokens: null },
+    ];
+    const [ckWork, ckCf] = [
+      bWork.cookies(new URL(wWork.origin()), wWork.c.shell, true),
+      bCf.cookies(new URL(wCf.origin()), wCf.c.shell, true),
+    ];
+    const trustedQ = new URLSearchParams({ ...WHOLE, redirect_uri: TRUSTED_CB }).toString();
+    const evilQ = new URLSearchParams({ ...WHOLE, redirect_uri: "https://evil.example.org/cb" }).toString();
+
+    const compare = async (
+      name: string,
+      path: string,
+      o: { method?: string; headers?: Record<string, string>; body?: string; auth?: boolean } = {}
+    ) => {
+      const mk = (ck: string) =>
+        new Request(`${wWork.origin()}${path}`, {
+          method: o.method ?? "GET",
+          headers: { ...(o.headers ?? {}), ...(o.auth !== false ? { cookie: ck } : {}) },
+          ...(o.body != null ? { body: o.body } : {}),
+        });
+      const [rw, rc] = [await said(sWork, mk(ckWork)), await said(sCf, mk(ckCf))];
+      cases.push([`${agents}: ${name}`, rw == rc ? "" : `Worker ${rw}, CloudFront ${rc}`]);
+    };
+
+    // Silent top-level GET /oauth/authorize to deploy-trusted redirect -> 302 with code + iss=privateHost.
+    await compare("silent trusted GET /oauth/authorize", `/oauth/authorize?${trustedQ}`, { headers: PAGE });
+    // Framed GET /oauth/authorize to deploy-trusted redirect -> 200 (never silent-redirects inside a frame).
+    await compare("framed trusted GET /oauth/authorize", `/oauth/authorize?${trustedQ}`, {
+      headers: { ...PAGE, "sec-fetch-dest": "iframe" },
+    });
+    // POST approve & deny on /oauth/authorize -> 302 with iss=privateHost.
+    const postHdr = { "content-type": "application/x-www-form-urlencoded", origin: wWork.origin(), "sec-fetch-site": "same-origin" };
+    await compare("POST /oauth/authorize approve", `/oauth/authorize?${trustedQ}`, { method: "POST", headers: postHdr, body: "approve=1" });
+    await compare("POST /oauth/authorize deny", `/oauth/authorize?${trustedQ}`, { method: "POST", headers: postHdr, body: "deny=1" });
+    await compare("disallowed redirect on /oauth/authorize", `/oauth/authorize?${evilQ}`, { headers: PAGE });
+    await compare("unauth tab /oauth/authorize", `/oauth/authorize?${trustedQ}`, { headers: PAGE, auth: false });
+    await compare("unauth frame /oauth/authorize", `/oauth/authorize?${trustedQ}`, {
+      headers: { ...PAGE, "sec-fetch-dest": "iframe" },
+      auth: false,
+    });
+    // Shell OAuth endpoints match (404 in bridge, served in oauth).
+    await compare("shell metadata", "/.well-known/oauth-authorization-server", { auth: false });
+    await compare("shell register", "/oauth/register", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: [TRUSTED_CB], client_name: "PrivateAgent" }),
+      auth: false,
+    });
+
+    // End-to-end: CloudFront-minted silent code has iss=https://mcp... and exchanges on the Worker privateHost mount.
+    const cfSilent = await wCf.fetch(new Request(`${wCf.origin()}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, cookie: ckCf } }));
+    const loc = cfSilent.headers.get("location");
+    const locUrl = loc ? new URL(loc) : null;
+    const code = locUrl?.searchParams.get("code") ?? "";
+    const iss = locUrl?.searchParams.get("iss") ?? "";
+    cases.push([
+      `${agents}: CloudFront silent redirect carries code & privateHost iss`,
+      cfSilent.status == 302 && code.startsWith("c.") && iss == `https://${PRIV_HOST}`
+        ? ""
+        : `status=${cfSilent.status} iss=${iss} code=${code.slice(0, 8)}`,
+    ]);
+
+    const tokRes = await wWork.fetch(
+      new Request(`https://${PRIV_HOST}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: codeForm(WHOLE.client_id, code, { redirect_uri: TRUSTED_CB }),
+      })
+    );
+    const tokJson = tokRes.status == 200 ? ((await tokRes.json()) as { access_token?: string; refresh_token?: string }) : null;
+    const mcpRes = tokJson?.access_token
+      ? await wWork.fetch(
+          new Request(`https://${PRIV_HOST}/mcp`, {
+            method: "POST",
+            headers: { authorization: `Bearer ${tokJson.access_token}` },
+            body: "{}",
+          })
+        )
+      : null;
+    cases.push([
+      `${agents}: CloudFront code exchanges on privateHost and opens /mcp`,
+      tokRes.status == 200 && mcpRes?.status == 200 && mcpRes.headers.get("x-erga-stub") == "agent"
+        ? ""
+        : `token=${tokRes.status} mcp=${mcpRes?.status} stub=${mcpRes?.headers.get("x-erga-stub")}`,
+    ]);
+
+    for (const blocked of ["/", "/documents", "/oauth/authorize", "/_edge/sign-in", "/auth/signed-out"]) {
+      const r = await wWork.fetch(new Request(`https://${PRIV_HOST}${blocked}`, { headers: PAGE }));
+      cases.push([`${agents}: privateHost blocks ${blocked}`, r.status == 404 ? "" : `got ${r.status}`]);
+    }
+  }
+  return outcomeOf(cases, "privateHost & trustedRedirects matched across Worker and CloudFront");
+}
+
+/** F8(d): Parity between Worker pages-origin handlers and the built AWS GatePages CloudFront Function. */
+async function pagesParity(): Promise<Outcome> {
+  const shell = "erga.example.com";
+  const appOrigin = `https://${shell}`;
+  const deployed = await buildPagesFunction({ shell, https: true }, false, () => {});
+  const cases: [string, string][] = [];
+  const bytes = new TextEncoder().encode(deployed).length;
+  cases.push([
+    "GatePages fits 10 KB and passes cloudfront-js-2.0 check",
+    bytes <= FUNCTION_MAX && !refused(deployed).length ? "" : `${bytes} B, refused=${refused(deployed).join(",")}`,
+  ]);
+
+  const dir = mkdtempSync(join(realpathSync(tmpdir()), "pages-parity-"));
+  try {
+    const file = join(dir, "pages.mjs");
+    writeFileSync(file, await buildPagesFunction({ shell, https: true }, true));
+    const cfHandler = (await import(file)).handler as (e: {
+      request: { method: string; uri: string; headers: Record<string, { value: string }> };
+    }) => { statusCode: number; headers: Record<string, { value: string }>; cookies?: unknown; body?: { data: string } };
+
+    // Worker equivalent of server/app.ts's pages-origin routing (zero cookies, strict SW & nav checks).
+    const workerPages = async (uri: string, method: string, headers: Record<string, string>): Promise<Response> => {
+      if (uri == "/erga-sw.js" && (method == "GET" || method == "HEAD")) {
+        const res = toWeb(await serveParentFetchWorker());
+        return method == "HEAD" ? new Response(null, { status: res.status, headers: res.headers }) : res;
+      }
+      if (headers["service-worker"]?.trim().toLowerCase() == "script")
+        return new Response("Forbidden", { status: 403, headers: { "cache-control": "no-store", vary: "Service-Worker" } });
+      if (uri == "/erga-clear" && method == "GET") return toWeb(serveClear(appOrigin, null));
+      const dest = headers["sec-fetch-dest"] ?? "";
+      if (method == "GET" && (uri == "/erga-loader" || headers["sec-fetch-mode"] == "navigate" || /^(iframe|frame|document)$/.test(dest)))
+        return toWeb(await serveParentFetchLoader(appOrigin, null));
+      return new Response("Forbidden", { status: 403, headers: { "cache-control": "no-store", vary: PAGES_VARY } });
+    };
+
+    const probes: [string, string, string, Record<string, string>][] = [
+      ["GET /erga-sw.js", "/erga-sw.js", "GET", { "service-worker": "script" }],
+      ["HEAD /erga-sw.js", "/erga-sw.js", "HEAD", {}],
+      ["rogue SW on doc path", "/ada/notes/sw.js", "GET", { "service-worker": "script", "sec-fetch-mode": "navigate" }],
+      ["rogue SW on /erga-clear", "/erga-clear", "GET", { "service-worker": " Script " }],
+      ["GET /erga-clear in iframe", "/erga-clear", "GET", { "sec-fetch-dest": "iframe" }],
+      ["GET /erga-loader", "/erga-loader", "GET", {}],
+      ["GET doc iframe nav", "/ada/notes/index.html", "GET", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" }],
+      ["GET doc document nav", "/ada/notes/index.html", "GET", { "sec-fetch-dest": "document" }],
+      ["GET direct subresource style", "/ada/notes/style.css", "GET", { "sec-fetch-dest": "style", "sec-fetch-mode": "no-cors" }],
+      ["GET direct subresource fetch", "/ada/notes/secret.json", "GET", { "sec-fetch-dest": "empty" }],
+      ["POST doc path", "/ada/notes/index.html", "POST", { "sec-fetch-mode": "navigate" }],
+    ];
+
+    for (const [name, uri, method, hdrs] of probes) {
+      const cf = cfHandler({
+        request: {
+          method,
+          uri,
+          headers: Object.fromEntries(Object.entries(hdrs).map(([k, v]) => [k, { value: v }])),
+        },
+      });
+      const wk = await workerPages(uri, method, hdrs);
+      const wkBody = method == "HEAD" ? "" : await wk.text();
+      const cfBody = cf.body?.data ?? "";
+      const errs: string[] = [];
+      if (wk.status != cf.statusCode) errs.push(`status worker=${wk.status} cf=${cf.statusCode}`);
+      if (wk.headers.getSetCookie().length || cf.cookies) errs.push("unexpected cookie");
+      if (wk.status == 200 && uri == "/erga-sw.js") {
+        if (wk.headers.get("service-worker-allowed") != "/" || cf.headers["service-worker-allowed"]?.value != "/")
+          errs.push("missing Service-Worker-Allowed: /");
+        if (method == "HEAD" && (wkBody || cfBody)) errs.push("HEAD returned body");
+      }
+      if (wk.status == 200 && uri == "/erga-clear") {
+        const wCsp = wk.headers.get("content-security-policy") ?? "";
+        const cCsp = cf.headers["content-security-policy"]?.value ?? "";
+        if (!wCsp.includes(`frame-ancestors ${appOrigin}`) || !cCsp.includes(`frame-ancestors ${appOrigin}`))
+          errs.push(`CSP frame-ancestors mismatch worker="${wCsp}" cf="${cCsp}"`);
+        if (wk.headers.get("referrer-policy") != "no-referrer" || cf.headers["referrer-policy"]?.value != "no-referrer")
+          errs.push("missing referrer-policy: no-referrer");
+        if (wkBody.includes(',"*"') || cfBody.includes(',"*"') || !wkBody.includes(appOrigin) || !cfBody.includes(appOrigin))
+          errs.push("clear postMessage origin must name appOrigin, never *");
+      }
+      if (wk.status == 200 && uri != "/erga-sw.js" && uri != "/erga-clear") {
+        for (const [label, body, csp] of [
+          ["worker", wkBody, wk.headers.get("content-security-policy") ?? ""],
+          ["cf", cfBody, cf.headers["content-security-policy"]?.value ?? ""],
+        ] as const) {
+          const script = /<script>([\s\S]+)<\/script>$/.exec(body)?.[1] ?? "";
+          const hash = createHash("sha256").update(script).digest("base64");
+          if (!csp.includes(`script-src 'sha256-${hash}'`) || !csp.includes(`frame-ancestors ${appOrigin}`))
+            errs.push(`${label} loader CSP invalid`);
+        }
+      }
+      cases.push([name, errs.join("; ")]);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return outcomeOf(cases, "GatePages matched Worker pages-origin rules");
+}
+
 export const PARITY: Check[] = [
   { id: "mounts", kind: "parity", title: "The Worker and CloudFront answer every request alike", why: "R16", run: mountsCheck },
   { id: "sign-ins", kind: "parity", title: "The gate's own sign-in and Access end the same journeys alike", why: "R16, R12", run: signIns },
+  {
+    id: "query",
+    kind: "parity",
+    title: "The Worker and CloudFront parse query strings alike and refuse duplicate encoded keys",
+    why: "R16, R11",
+    run: queryParity,
+  },
+  {
+    id: "private-trusted",
+    kind: "parity",
+    title: "The Worker and CloudFront match on privateHost and deploy-trusted redirects",
+    why: "R16, R11",
+    run: privateTrustedParity,
+  },
+  {
+    id: "pages",
+    kind: "parity",
+    title: "GatePages on CloudFront matches the Worker's cookie-free pages-origin rules",
+    why: "R16, R9, R10",
+    run: pagesParity,
+  },
 ];
 
 if (import.meta.main) {

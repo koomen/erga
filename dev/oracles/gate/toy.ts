@@ -171,21 +171,6 @@ export function toyAfter(q: Req, c: Config, env: ToyEnv, ask: string | null | un
       cookies:
         c.idp === "access" ? [] : [ck(c, cn(c, "erga"), "", 0), ck(c, cn(c, "signin"), "", 0), ck(c, cn(c, "out"), "1", 30 * 24 * HOUR)],
     };
-  if (verb === "end") {
-    const idps = c.idp === "access" ? {} : c.idp;
-    const keys = Object.keys(idps);
-    const idp = keys.length === 1 ? idps[keys[0]!] : undefined;
-    if (!idp?.end || q.method !== "GET" || q.path !== "/auth/signed-out") return null;
-    const param = idp.logoutParam || "post_logout_redirect_uri";
-    return {
-      status: 302,
-      headers: {
-        location: wq(idp.end, { client_id: idp.client, [param]: `${sch(c)}${c.shell}/auth/signed-out` }),
-        ...NO_STORE,
-      },
-      cookies: [] as string[],
-    };
-  }
   if (
     verb === "refresh" &&
     c.agents === "oauth" &&
@@ -373,7 +358,21 @@ export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
   }
   if (q.method === "GET" && q.path === "/auth/signed-out") {
     if (c.idp === "access") return to("/cdn-cgi/access/logout");
-    if (who.kind === "none") return fwd(who);
+    if (who.kind === "none" && !c.open) {
+      if ("end" in q.query) {
+        const idps = c.idp;
+        const keys = Object.keys(idps);
+        const idp = keys.length === 1 ? idps[keys[0]!] : undefined;
+        if (idp?.end) {
+          const param = idp.logoutParam || "post_logout_redirect_uri";
+          return to(wq(idp.end, { client_id: idp.client, [param]: `${sch(c)}${c.shell}/auth/signed-out` }));
+        }
+      }
+      return res(200, "<h1>You signed out</h1>", {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      });
+    }
   }
   if (who.kind === "none" && !c.open) return isPage(q) ? toIn(q, c) : unauth(c);
   if (

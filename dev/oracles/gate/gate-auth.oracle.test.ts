@@ -121,9 +121,7 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
           ],
         })
       ),
-      con("signed-out-nobody-closed", ["signed-out-nobody-forward"], () =>
-        mkAuth({ steps: [{ ...BASE_AUTH_STEP, pathKind: "signedOut" }] })
-      ),
+      con("signed-out-nobody-closed", ["signed-out-edge-200"], () => mkAuth({ steps: [{ ...BASE_AUTH_STEP, pathKind: "signedOut" }] })),
       con(
         "access-person-agent-logout-and-denied",
         ["access-person-forward", "access-agent-forward", "access-signed-out-redirect", "shell-401-gone"],
@@ -156,7 +154,7 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
     "access-person-forward",
     "access-agent-forward",
     "access-signed-out-redirect",
-    "signed-out-nobody-forward",
+    "signed-out-edge-200",
     "content-forward-nobody",
   ],
   targets: ENGINES.map(driveAuthRouting),
@@ -338,10 +336,10 @@ defineOracle<SignInHistory, SignInHistory, { expectedNext: string; expectedX: st
         return violation("gate.signin-lifecycle", "afterOut.cookies", "after('out') must clear shell cookie");
       }
       const end = byName("afterEnd");
-      if (plan.idpMode === "singleWithEnd" && (!end?.triggered || end.status !== 302))
+      const wantsEnd = !plan.open && plan.idpMode === "singleWithEnd";
+      if (wantsEnd && (!end?.triggered || end.status !== 302))
         return violation("gate.signin-lifecycle", "afterEnd", "expected 302 to IdP end");
-      if (plan.idpMode !== "singleWithEnd" && end?.triggered)
-        return violation("gate.signin-lifecycle", "afterEnd", "unexpected end redirect");
+      if (!wantsEnd && end?.triggered) return violation("gate.signin-lifecycle", "afterEnd", "unexpected end redirect");
       return pass;
     }
     if (plan.idpMode === "access") return differs("gate.signin-lifecycle", "accessEdge", byName("accessEdge")?.status, 404) ?? pass;

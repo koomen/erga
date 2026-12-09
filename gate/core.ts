@@ -96,7 +96,6 @@ import {
   isContent,
   isPage,
   local,
-  NO_STORE,
   NOBODY,
   OUT,
   open,
@@ -115,7 +114,7 @@ import {
   withQuery,
 } from "./http.ts";
 
-export { EXCHANGE, formOf, front, GATE_COOKIES, isPage, open, parseForm, seal, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX, TOKEN, typed };
+export { EXCHANGE, formOf, front, GATE_COOKIES, isPage, open, parseForm, respond, seal, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX, TOKEN, typed };
 export { agents, allowedRedirect, clientLabel, type AgentMode } from "./agents.ts";
 export { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, FORM, REFRESH, RESOURCE, SERVER };
 
@@ -227,6 +226,8 @@ export interface Req {
   path: string;
   /** The query, decoded (the first value of each name). */
   query: Record<string, string>;
+  /** True when two different raw query parameter names decode to the same key. */
+  dupQuery?: boolean;
   /** The headers the gate reads, lowercase (READ), and x-erga-form. */
   headers: Record<string, string | undefined>;
   /** Every value of each cookie. */
@@ -269,8 +270,9 @@ export const CALLBACK = "/_edge/callback";
 /** The server's health report (Config.health). */
 export const HEALTH = "/api/health";
 /**
- * Where a sign-out ends: Erga's page that says so, which goes on with no proof (`pass`). With `?end` Erga's answer
- * asks "end" (`after`): the provider's own sign-out first, where there is one, and back to this address.
+ * Where a sign-out ends: answered directly by the gate where only members come in (`pass`), so no unauthenticated
+ * request reaches Erga. With `?end` and a single OIDC provider that publishes `Idp.end`, redirects straight to the
+ * provider's own sign-out and back here.
  */
 export const SIGNED_OUT_AT = "/auth/signed-out";
 
@@ -328,6 +330,7 @@ export const GATE_HEADERS = [
 
 /** The gate's answer to a request: its three parts in turn (see the top). */
 export async function gate(q: Req, c: Config, p: Port): Promise<Answer> {
+  if (q.dupQuery) return respond(400, "Bad request");
   if (c.privateHost && q.host == c.privateHost) return await privateGate(q, c, p, callerOf, unauthorized);
   const ag = await agents(q, c, p);
   if (ag) return ag;
@@ -346,6 +349,7 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   const now = Math.floor(q.now / 1000);
   // (On CloudFront `edge` is another function's. An address of the gate's own never goes on, whatever sent it here.)
   if (own(q)) return notFound();
+  if (q.dupQuery) return respond(400, "Bad request");
   // Document pages hosts serve only the public parent-fetch loader and /erga-sw.js (zero credentials, zero document content).
   if (isContent(q.host, c)) return forward(NOBODY);
   // Custom domain's published site goes on as nobody; any other unknown host is 404.
@@ -379,7 +383,30 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   }
   if (q.method == "GET" && q.path == SIGNED_OUT_AT) {
     if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) return to("/cdn-cgi/access/logout");
-    if (who.kind == "none") return forward(who);
+    if (who.kind == "none" && !(typeof GATE_OPEN == "undefined" ? c.open : GATE_OPEN)) {
+      if ("end" in q.query) {
+        const idps = c.idp as Record<string, Idp>;
+        const names = Object.keys(idps);
+        const idp = names.length == 1 ? idps[names[0]] : undefined;
+        if (idp && idp.end) {
+          const param = typeof GATE_LOGOUT_PARAM == "undefined" ? idp.logoutParam || "post_logout_redirect_uri" : GATE_LOGOUT_PARAM;
+          const query: Record<string, string> = { client_id: idp.client };
+          query[param] = `${scheme(c)}${c.shell}${SIGNED_OUT_AT}`;
+          return to(withQuery(idp.end, query));
+        }
+      }
+      // Trap: keep the HTML inline here (not a module-level const) so bundles that omit `pass` (edge, agents, lambda) don't retain it.
+      return respond(
+        200,
+        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed out · Erga</title>' +
+          "<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34em;margin:12vh auto;padding:0 1em}h1{font-size:1.5em}</style>" +
+          '<h1>You signed out</h1><p><a href="/">Sign in again</a></p></html>',
+        {
+          "content-type": "text/html; charset=utf-8",
+          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        }
+      );
+    }
   }
   if (who.kind == "none" && !(typeof GATE_OPEN == "undefined" ? c.open : GATE_OPEN)) return isPage(q) ? toSignIn(q, c) : unauthorized(c);
   if (agentBlocked(q, c)) return notFound();
@@ -456,6 +483,7 @@ const GONE = "Your access to this server was removed. Ask one of its admins.";
 /** The gate's own addresses (`own`): an answer, each time. Null: another address. */
 export async function edge(q: Req, c: Config, p: Port): Promise<Answer | null> {
   if (!own(q)) return null;
+  if (q.dupQuery) return respond(400, "Bad request");
   const now = Math.floor(q.now / 1000);
   const shell = !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) && q.host == c.shell;
   if (q.method != "GET") return notFound();
@@ -604,11 +632,11 @@ export async function signInCookies(nowMs: number, c: Config, p: Port, id: Ident
 //
 //   1. the page's answer asks "out": the gate's cookies on the shell end, and the mark that this browser signed out
 //      is set (`OUT`: the next sign-in asks the provider which account)
-//   2. the tab comes to SIGNED_OUT_AT with `?end`, where Erga's answer asks "end": on to the provider's own sign-out,
-//      where it has one (Idp.end), which comes back to SIGNED_OUT_AT. Behind Access `pass` sends the tab to Access's
-//      own sign-out there instead, on the shell's host (Cloudflare answers it, before the gate).
-//   3. SIGNED_OUT_AT: Erga's page that says so, which goes on with no proof. A page of the app would sign the person
-//      in again at once.
+//   2. the tab comes to SIGNED_OUT_AT with `?end`, which `pass` answers directly: on to the provider's own sign-out
+//      where it has one (`Idp.end`), which comes back to SIGNED_OUT_AT. Behind Access `pass` sends the tab to Access's
+//      own sign-out instead, on the shell's host (Cloudflare answers it, before the gate).
+//   3. SIGNED_OUT_AT: answered directly by `pass` with the signed-out page, never forwarding an unauthenticated request
+//      to Erga. A page of the app would sign the person in again at once.
 
 /**
  * What Erga's answer asks of the gate (the header x-erga-gate), on the shell: Erga authorizes, and only the gate signs.
@@ -621,8 +649,6 @@ export async function signInCookies(nowMs: number, c: Config, p: Port, id: Ident
  *                          request whose sign-in is from before its person's last sign-out: the gate keeps no state,
  *                          and takes that cookie for good until its end, so Erga refuses it (the cookie's `i`) and
  *                          has the browser's cookies end
- *   end                    the tab of a sign-out, at SIGNED_OUT_AT: 302 to the provider's own sign-out, where the one
- *                          provider has one (Idp.end), which sends the tab back to SIGNED_OUT_AT. Else nothing
  *
  * The first three need a person here in a browser (never an agent: an agent makes no token), on the shell. `who`: the
  * caller the gate found for this request.
@@ -638,25 +664,12 @@ export async function after(
   const now = Math.floor(q.now / 1000);
   const parts = ask.split(" ");
   const verb = parts[0];
-  if (q.host == c.shell) {
-    if (verb == "out")
-      return {
-        headers: {},
-        cookies: (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS)
-          ? []
-          : [cookie(c, SHELL(c), "", 0), endState(c), cookie(c, OUT(c), "1", 30 * 24 * HOUR)],
-      };
-    if (verb == "end") {
-      if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) return null;
-      const idps = c.idp as Record<string, Idp>;
-      const names = Object.keys(idps);
-      const idp = names.length == 1 ? idps[names[0]] : undefined;
-      if (!idp || !idp.end || q.method != "GET" || q.path != SIGNED_OUT_AT) return null;
-      const param = typeof GATE_LOGOUT_PARAM == "undefined" ? idp.logoutParam || "post_logout_redirect_uri" : GATE_LOGOUT_PARAM;
-      const query: Record<string, string> = { client_id: idp.client };
-      query[param] = `${scheme(c)}${c.shell}${SIGNED_OUT_AT}`;
-      return { status: 302, headers: Object.assign({ location: withQuery(idp.end, query) }, NO_STORE), cookies: [] };
-    }
-  }
+  if (q.host == c.shell && verb == "out")
+    return {
+      headers: {},
+      cookies: (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS)
+        ? []
+        : [cookie(c, SHELL(c), "", 0), endState(c), cookie(c, OUT(c), "1", 30 * 24 * HOUR)],
+    };
   return await agentAfter(q, c, p, parts, who, now);
 }

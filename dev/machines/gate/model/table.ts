@@ -224,13 +224,23 @@ const APP = share({ for: { idp: "oidc" }, on: { host: "shell", route: GUARDED } 
     sure: "sure",
   },
   {
+    id: "shell.signed-out.end",
+    for: { open: false },
+    on: { route: "signed-out", method: "GET", query: "good" },
+    do: { status: 302, goes: "out" },
+    intent:
+      "Members only, no proof, the sign-out tab with ?end: redirect directly to the provider's own sign-out (where the one provider publishes Idp.end), never forwarding an unauthenticated request to Erga.",
+    req: ["R1", "R13"],
+    sure: "likely",
+  },
+  {
     id: "shell.signed-out",
     for: { open: false },
     on: { route: "signed-out", method: "GET" },
-    do: { forward: "none" },
+    do: { status: 200 },
     intent:
-      "Members only, no proof, the page where a sign-out ends: on as nobody. Erga's page there says that the person signed out; any other page would start a sign-in at once, and the provider would sign the same person in again.",
-    req: ["R13"],
+      "Members only, no proof, the page where a sign-out ends: answered directly by the gate with the signed-out HTML page, never forwarding an unauthenticated request to Erga.",
+    req: ["R1", "R13"],
     sure: "likely",
   },
   {
@@ -650,7 +660,7 @@ export const SIGNED: readonly Rule<SignedState, SignedEvent>[] = [
 // ---------------------------------------------------------------- after(): what Erga's answer asks
 
 type AfterState = Pick<After, "who" | "denied">;
-type AfterEvent = Pick<After, "host" | "ask" | "method" | "authorize" | "ended" | "grant" | "end" | "from">;
+type AfterEvent = Pick<After, "host" | "ask" | "method" | "authorize" | "grant" | "end" | "from">;
 
 export const AFTER: readonly Rule<AfterState, AfterEvent>[] = [
   {
@@ -683,24 +693,6 @@ export const AFTER: readonly Rule<AfterState, AfterEvent>[] = [
       "Sign-out: the shell cookie ends, a sign-in that was under way too, and the browser keeps a mark that it signed out (it names nobody): the next sign-in asks the provider which account. Anyone may ask: it only takes access away.",
     req: ["R13"],
     sure: "likely",
-  },
-  {
-    id: "after.end",
-    for: { open: false, idp: "oidc" },
-    on: { ask: "end", method: "GET", ended: true },
-    do: { status: 302, goes: "out" },
-    intent:
-      "The sign-out's tab comes to the page where a sign-out ends, and Erga's answer asks for the provider's own sign-out: on to it (the one provider publishes one), which sends the tab back to the page. Erga knows when; only the gate knows the address.",
-    req: ["R13"],
-    sure: "likely",
-  },
-  {
-    id: "after.end.none",
-    on: { ask: "end" },
-    intent:
-      "No provider's sign-out to go to (several providers, or Access, whose own sign-out the gate sends the tab to), or not that page: Erga's answer passes as it is.",
-    req: ["R13"],
-    sure: "sure",
   },
   {
     id: "after.not-a-person",

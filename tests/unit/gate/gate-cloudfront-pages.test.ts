@@ -51,13 +51,19 @@ test("inline GatePages CloudFront Function serves loader and /erga-sw.js with ze
     expect(rogue.headers.vary.value).toBe("Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker");
     expect(handler(req("/erga-clear", "GET", { "service-worker": " Script " })).statusCode).toBe(403);
 
-    // /erga-clear (GET): 200 HTML with no-store, clears SW/caches and posts erga-cleared to parent; zero cookies.
+    // /erga-clear (GET): 200 HTML with no-store, frame-ancestors CSP, named postMessage origin; zero cookies.
     const clear = handler(req("/erga-clear", "GET", { "sec-fetch-dest": "iframe" }));
     expect(clear.statusCode).toBe(200);
     expect(clear.headers["cache-control"].value).toBe("no-store");
+    expect(clear.headers["content-security-policy"].value).toBe(`frame-ancestors https://${SHELL}`);
+    expect(clear.headers["referrer-policy"].value).toBe("no-referrer");
     expect(clear.cookies).toBeUndefined();
     expect(clear.body.data).toContain("erga-pf-clear");
     expect(clear.body.data).toContain("erga-cleared");
+    expect(clear.body.data).toContain(`"https://${SHELL}"`);
+    expect(clear.body.data).not.toContain(',"*"');
+    expect(clear.headers["x-content-type-options"].value).toBe("nosniff");
+    expect(handler(req("/erga-clear", "POST")).statusCode).toBe(403);
 
     // Document navigation (iframe / navigate) and /erga-loader: identical public loader HTML, matching SHA-256 CSP, zero cookies.
     const nav = handler(req("/ada/notes/index.html", "GET", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" }));

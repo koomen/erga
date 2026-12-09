@@ -657,7 +657,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
     if (plan.signInCase === "signOutSameSiteEndsSessions" && (obs.signInAsk !== "out" || !obs.sessionsEnded)) {
       return violation("signout-ok", "signOut", "same-site signOut must ask out and end sessions");
     }
-    if (plan.signInCase === "signedOutPageEnd") return differs("signedout-end", "signInAsk", obs.signInAsk, "end") ?? pass;
+    if (plan.signInCase === "signedOutPageEnd") return differs("signedout-end", "signInAsk", obs.signInAsk, null) ?? pass;
     if (plan.signInCase === "signedOutPagePersonRedirects") {
       return differs("signedout-person", "status-loc", [obs.signInStatus, obs.signInLocation], [302, "/"]) ?? pass;
     }

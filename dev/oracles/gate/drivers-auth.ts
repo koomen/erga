@@ -244,11 +244,11 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
           else if (ans.caller.kind === "agent" && ans.caller.p === "access") observe("reach", "access-agent-forward");
           else if (ans.caller.kind === "person") observe("reach", "shell-person-forward");
           else if (ans.caller.kind === "agent") observe("reach", "shell-agent-forward");
-          else if (s.pathKind === "signedOut") observe("reach", "signed-out-nobody-forward");
           else if (cfg.open) observe("reach", "shell-nobody-open");
         }
         if (s.hostKind === "shell" && ans.do === "respond") {
           if (ans.status === 302 && ans.headers.location === "/cdn-cgi/access/logout") observe("reach", "access-signed-out-redirect");
+          else if (ans.status === 200 && s.pathKind === "signedOut") observe("reach", "signed-out-edge-200");
           else if (ans.status === 302) observe("reach", "shell-redirect-signin");
           else if (ans.status === 403) observe("reach", "shell-403-csrf");
           else if (
@@ -340,15 +340,19 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
         observe("afterOut", { ok: outRes !== null, cookies: outRes ? cookieMetaList(outRes.cookies) : [] });
         if (outRes) observe("reach", "signout-after-out");
 
-        const endRes = await engine.after(makeReq({ host: cfg.shell, path: "/auth/signed-out", method: "GET" }), cfg, denied, "end", {
-          kind: "none",
-        });
+        const endRes = await engine.gate(
+          makeReq({ host: cfg.shell, path: "/auth/signed-out", query: { end: "" }, method: "GET" }),
+          cfg,
+          denied
+        );
+        const endLoc = endRes.do === "respond" ? endRes.headers.location : undefined;
+        const triggered = endRes.do === "respond" && endRes.status === 302 && !!endLoc?.startsWith("https://idp.example.com/logout");
         observe("afterEnd", {
-          triggered: endRes !== null,
-          status: endRes?.status ?? null,
-          locationHost: endRes?.headers.location ? new URL(endRes.headers.location).host : null,
+          triggered,
+          status: endRes.do === "respond" ? endRes.status : null,
+          locationHost: endLoc?.startsWith("http") ? new URL(endLoc).host : null,
         });
-        if (endRes) observe("reach", "signout-after-end");
+        if (triggered) observe("reach", "signout-after-end");
         return;
       }
 
@@ -578,7 +582,7 @@ export function expectedAuthStep(plan: AuthHistory, i: number) {
   if (caller === "person" && csrf) return { do: "respond", status: 403 };
   if (s.method === "GET" && s.pathKind === "signedOut") {
     if (plan.idpMode === "access") return { do: "respond", status: 302, locationPath: "/cdn-cgi/access/logout" };
-    if (caller === "none") return { do: "forward", callerKind: "none" };
+    if (caller === "none" && !cfg.open) return { do: "respond", status: 200 };
   }
   const page = s.method === "GET" && s.navKind !== "fetch";
   const framed = s.navKind === "iframe" || s.navKind === "frame";

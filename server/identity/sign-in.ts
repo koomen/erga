@@ -238,20 +238,17 @@ export const signOut: Route = Effect.gen(function* () {
 });
 
 /**
- * /auth/signed-out: where a sign-out ends, where the gate signs people in (it lets this address through with no
- * sign-in: gate/core.ts, SIGNED_OUT_AT). With ?end (the sign-out's tab on its way here) the answer asks the gate to
- * go by the provider's own sign-out first, where it has one. The page loads nothing: the gate gives nobody the app's
- * stylesheet there.
+ * /auth/signed-out: redirects a signed-in person back to the app, and serves the signed-out page in open/local modes.
+ * Behind a members-only gate, the gate answers unauthenticated GET /auth/signed-out (and ?end) directly at the edge.
  */
 export const signedOutPage: Route = Effect.gen(function* () {
-  const { request, url } = yield* ctx;
+  const { request } = yield* ctx;
   if (callerOf(request).kind == "person") return redirect("/", 302, NO_STORE);
-  const out = html(
+  return html(
     `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Signed out · Erga</title>` +
       `<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34em;margin:12vh auto;padding:0 1em}h1{font-size:1.5em}</style>` +
       `<h1>You signed out</h1><p><a href="/">Sign in again</a></p></html>`,
     200,
     NO_STORE
   );
-  return url.searchParams.has("end") ? asking(out, "end") : out;
 });

@@ -4,9 +4,12 @@
 
 import { clearOffline } from "../../shared/browser/offline";
 
-export default function offlineClear(): void {
+export default function offlineClear(appOrigin = "", localPort = ""): void {
   try {
     navigator.serviceWorker?.controller?.postMessage({ type: "erga-pf-clear" });
   } catch {}
-  void clearOffline().then(() => parent.postMessage({ type: "erga-cleared" }, "*"));
+  const anc = !appOrigin && location.ancestorOrigins?.[0];
+  const ref = !appOrigin && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.exec(anc || document.referrer);
+  const target = appOrigin || (ref ? `http://${ref[1]}${ref[2] ?? ""}` : `http://localhost${localPort}`);
+  void clearOffline().then(() => parent.postMessage({ type: "erga-cleared" }, target));
 }

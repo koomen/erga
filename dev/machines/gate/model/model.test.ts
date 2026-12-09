@@ -18,8 +18,8 @@ const ROWS = [...GATE, ...SIGNED, ...AFTER];
 
 test("the table answers every situation of every deployment, and every row answers some", async () => {
   const { conform } = await suite();
-  expect(conform.situations).toBe(237_408);
-  expect([conform.taken, conform.rows]).toEqual([72, 72]);
+  expect(conform.situations).toBe(238_464);
+  expect([conform.taken, conform.rows]).toEqual([71, 71]);
   expect(conform.same + conform.offWhole + conform.offDecision).toBe(conform.situations);
 }, 120_000);
 
@@ -58,6 +58,9 @@ test("the checks that hold, hold", async () => {
     "attacker:client.bearer",
     "attacker:client.grants",
     "parity:sign-ins",
+    "parity:query",
+    "parity:private-trusted",
+    "parity:pages",
     "journey:cold-app",
     "journey:doc-in-app",
     "journey:doc-link",

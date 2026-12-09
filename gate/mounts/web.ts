@@ -31,7 +31,6 @@ import {
   GATE_COOKIES,
   GATE_HEADERS,
   type Identity,
-  parseForm,
   PRIVATE,
   type Port,
   READ,
@@ -92,14 +91,48 @@ export function parseCookies(header: string | null): Record<string, string[]> {
   return out;
 }
 
+/** Decodes a URL query string with first-value-wins for identical raw keys, flagging keys repeated under two raw encodings. */
+function parseQuery(search: string): { query: Record<string, string>; dupQuery: boolean } {
+  const query: Record<string, string> = Object.create(null);
+  const rawKey: Record<string, string> = Object.create(null);
+  let dupQuery = false;
+  for (const part of search.split("&")) {
+    if (!part) continue;
+    const at = part.indexOf("=");
+    const rk = at < 0 ? part : part.slice(0, at);
+    let dk = "";
+    try {
+      dk = decodeURIComponent(rk.replace(/\+/g, " "));
+    } catch {
+      continue;
+    }
+    if (!dk) continue;
+    if (dk in query) {
+      if (rawKey[dk] != rk) dupQuery = true;
+    } else {
+      rawKey[dk] = rk;
+      let v = "";
+      if (at >= 0) {
+        try {
+          v = decodeURIComponent(part.slice(at + 1).replace(/\+/g, " "));
+        } catch {}
+      }
+      query[dk] = v;
+    }
+  }
+  return { query, dupQuery };
+}
+
 /** A request as the core reads it. */
 export async function reqOf(request: Request, m: Pick<Mount, "access">): Promise<Req> {
   const url = new URL(request.url);
+  const { query, dupQuery } = parseQuery(url.search.slice(1));
   return {
     method: request.method,
     host: url.host.toLowerCase(),
     path: url.pathname,
-    query: parseForm(url.search.slice(1)),
+    query,
+    dupQuery,
     headers: Object.fromEntries(READ.map((name) => [name, request.headers.get(name) ?? undefined])),
     cookies: parseCookies(request.headers.get("cookie")),
     id: `${request.headers.get("cf-ray") ?? ""}.${crypto.randomUUID()}`,

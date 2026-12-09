@@ -173,8 +173,6 @@ export class World {
       return answer(200, "refresh");
     }
     if (url.pathname == "/auth/sign-out") return answer(200, "out");
-    // The page where a sign-out ends: on the tab's way there (?end), by the provider's own sign-out first.
-    if (url.pathname == "/auth/signed-out" && request.method == "GET") return answer(200, url.searchParams.has("end") ? "end" : undefined);
     // Deploy-trusted redirect on top-level GET /oauth/authorize silently asks the gate for a code.
     if (
       url.pathname == "/oauth/authorize" &&

@@ -387,7 +387,11 @@ const route = (url: URL, outside: Outside): Route =>
       return yield* call(() => (pagesSite ? serveParentFetchWorker(request) : serveWorker(request)));
     }
     // A pages origin's page that deletes its offline copies: sign-out frames it (client/inline/sign-out.ts).
-    if (path == CLEAR_PATH && request.method == "GET" && pagesSite) return serveClear();
+    if (path == CLEAR_PATH && request.method == "GET" && pagesSite) {
+      const app = p.deploy.app ? `https://${p.deploy.app}` : null;
+      const localPort = !app && isLocal(url) && url.port ? `:${url.port}` : null;
+      return serveClear(app, localPort);
+    }
     // A document's pages origin holds no credentials and serves no document content. Navigations get one public
     // loader page (identical bytes for every document); direct file requests without the SW get 403.
     if (pagesSite) {
