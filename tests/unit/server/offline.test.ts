@@ -126,11 +126,22 @@ function runWorker(
   Object.defineProperty(globalThis, "self", { value: swSelf, configurable: true });
   Object.defineProperty(globalThis, "location", { value: new URL(origin), configurable: true });
   Object.defineProperty(globalThis, "fetch", { value: fetcher, configurable: true });
+  const stored = new Map<string, Response>(Object.entries(opts.cached ?? {}));
   Object.defineProperty(globalThis, "caches", {
     value: {
-      match: async (k: string) => opts.cached?.[k]?.clone(),
-      open: async () => ({ match: async () => undefined, put: async () => {}, keys: async () => [], delete: async () => false }),
-      delete: async () => false,
+      match: async (k: string) => stored.get(k)?.clone(),
+      open: async () => ({
+        match: async (k: string | Request) => stored.get(typeof k == "string" ? k : k.url)?.clone(),
+        put: async (k: string | Request, res: Response) => {
+          stored.set(typeof k == "string" ? k : k.url, res);
+        },
+        keys: async () => [],
+        delete: async (k: string | Request) => stored.delete(typeof k == "string" ? k : k.url),
+      }),
+      delete: async () => {
+        stored.clear();
+        return true;
+      },
     },
     configurable: true,
   });
@@ -183,6 +194,7 @@ function runWorker(
   return {
     dispatchFetch,
     dispatchMessage,
+    stored,
     setOnline: (v: boolean) => {
       online = v;
     },
@@ -223,6 +235,66 @@ test("app-origin service worker skips gate paths, app iframes, only-if-cached, a
     // A failed fetch on a subresource with no cached copy resolves to a network error Response instead of rejecting.
     const sub = w.dispatchFetch({ url: "https://erga.example/style.css", mode: "same-origin", destination: "style" });
     expect((await sub.responded!).type).toBe("error");
+    // /new, /scratch, and per-document /d/<id>/api/* endpoints bypass the offline worker completely.
+    expect(
+      w.dispatchFetch({ url: "https://erga.example/new?template=page", mode: "navigate", destination: "document" }).responded
+    ).toBeNull();
+    expect(w.dispatchFetch({ url: "https://erga.example/scratch", mode: "navigate", destination: "document" }).responded).toBeNull();
+    expect(w.dispatchFetch({ url: "https://erga.example/d/abc12345/api/undo", mode: "same-origin" }).responded).toBeNull();
+  } finally {
+    w.restore();
+  }
+});
+
+test("app-origin service worker serves static /erga/* stale-while-revalidate while keeping room.js and steps.js network-first", async () => {
+  const pending = new Map<string, { resolve: (r: Response) => void }>();
+  const fetched: string[] = [];
+  const w = runWorker(
+    "https://erga.example",
+    (r) => {
+      fetched.push(r.url);
+      return new Promise<Response>((resolve) => {
+        pending.set(r.url, { resolve });
+      });
+    },
+    {
+      cached: {
+        "https://erga.example/erga/erga.css": new Response("/* old css */", { status: 200 }),
+        "https://erga.example/erga/fonts/literata.woff2": new Response("old-font", { status: 200 }),
+        "https://erga.example/erga/room.js": new Response('import "/_erga/frame-old.js";\n', { status: 200 }),
+      },
+    }
+  );
+  try {
+    // Cached static /erga/* answers immediately before the network fetch resolves, then updates cache in waitUntil.
+    const css = w.dispatchFetch({ url: "https://erga.example/erga/erga.css" });
+    const cssRes = await css.responded!;
+    expect(await cssRes.text()).toBe("/* old css */");
+    expect(fetched).toContain("https://erga.example/erga/erga.css");
+    pending.get("https://erga.example/erga/erga.css")!.resolve(new Response("/* new css */", { status: 200 }));
+    await Promise.all(css.waited);
+    expect(await w.stored.get("https://erga.example/erga/erga.css")!.clone().text()).toBe("/* new css */");
+
+    // Fonts follow the same stale-while-revalidate path without blocking on the 302 redirect round trip.
+    const font = w.dispatchFetch({ url: "https://erga.example/erga/fonts/literata.woff2" });
+    expect(await (await font.responded!).text()).toBe("old-font");
+    pending.get("https://erga.example/erga/fonts/literata.woff2")!.resolve(new Response("new-font", { status: 200 }));
+    await Promise.all(font.waited);
+    expect(await w.stored.get("https://erga.example/erga/fonts/literata.woff2")!.clone().text()).toBe("new-font");
+
+    // Dynamic libraries (/erga/room.js) stay network-first so a deploy never boots a stale frame chunk.
+    const room = w.dispatchFetch({ url: "https://erga.example/erga/room.js" });
+    let roomSettled = false;
+    const roomDone = room.responded!.then((r) => {
+      roomSettled = true;
+      return r;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(roomSettled).toBe(false);
+    pending.get("https://erga.example/erga/room.js")!.resolve(new Response('import "/_erga/frame-new.js";\n', { status: 200 }));
+    expect(await (await roomDone).text()).toBe('import "/_erga/frame-new.js";\n');
+    await Promise.all(room.waited);
   } finally {
     w.restore();
   }

@@ -118,9 +118,15 @@ test("/erga/<path>: text as written and checked on each visit; any other file se
   const exact = await get(sent.headers.get("location")!);
   expect(new Uint8Array(await exact.arrayBuffer())).toEqual(FONT);
   expect(exact.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-  // A library keeps its address and its one line; a person who opens the agents' address gets the list.
-  expect(await (await get("/erga/room.js")).text()).toBe('import "/_erga/frame-bbbb2222.js";\n');
-  expect(await (await get("/erga/text.js")).text()).toBe("window.ergaEditor?.register({ text: true });\n");
+  // A library keeps its address and its one line (and returns 304 on matching ETag); a person who opens the agents' address gets the list.
+  const room = await get("/erga/room.js");
+  expect(await room.text()).toBe('import "/_erga/frame-bbbb2222.js";\n');
+  const room304 = await get("/erga/room.js", { "If-None-Match": room.headers.get("etag")! });
+  expect([room304.status, await room304.text()]).toEqual([304, ""]);
+  const textLib = await get("/erga/text.js");
+  expect(await textLib.text()).toBe("window.ergaEditor?.register({ text: true });\n");
+  const text304 = await get("/erga/text.js", { "If-None-Match": textLib.headers.get("etag")! });
+  expect([text304.status, await text304.text()]).toEqual([304, ""]);
   expect((await get("/erga/text/editor.js")).status).toBe(404);
   expect((await get("/erga/shared")).headers.get("location")).toBe("/erga/index.json");
   const none = await get("/erga/nothing.css");

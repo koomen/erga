@@ -87,18 +87,23 @@ const ASKS_FOR_TEXT = "window.ergaEditor?.register({ text: true });\n";
  * The text editor's is one line that asks for it (ergaEditor.register: page-runtime/inline/page-editing-api.ts): a reader's
  * page that names it loads no editor.
  */
-export const serveLibrary = (name: string) => {
+export const serveLibrary = (name: string, request?: Request) => {
   const file = manifest?.files[LIBRARIES[name]] ?? `${ASSET_PREFIX}${LIBRARIES[name]}`;
   const body = name == "text.js" ? ASKS_FOR_TEXT : `import ${JSON.stringify(file)};\n`;
+  const etag = `"${file.replace(/[^\w.-]/g, "")}"`;
+  const headers = {
+    "Cache-Control": "no-cache",
+    ETag: etag,
+    "Access-Control-Allow-Origin": "*",
+    "Cross-Origin-Resource-Policy": "cross-origin",
+    "X-Content-Type-Options": "nosniff",
+  };
+  const has = request?.headers.get("if-none-match");
+  if (has && has.split(",").some((t) => t.trim().replace(/^W\//, "") == etag))
+    return HttpServerResponse.empty({ status: 304, headers: { ...headers, "Content-Type": "text/javascript; charset=utf-8" } });
   return HttpServerResponse.text(body, {
     contentType: "text/javascript; charset=utf-8",
-    headers: {
-      "Cache-Control": "no-cache",
-      ETag: `"${file.replace(/[^\w.-]/g, "")}"`,
-      "Access-Control-Allow-Origin": "*",
-      "Cross-Origin-Resource-Policy": "cross-origin",
-      "X-Content-Type-Options": "nosniff",
-    },
+    headers,
   });
 };
 

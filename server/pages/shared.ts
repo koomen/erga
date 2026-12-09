@@ -62,7 +62,7 @@ export const serveShared = (path: string): Route =>
   Effect.gen(function* () {
     const { request, url, platform } = yield* ctx;
     const library = libraryOf(url.pathname);
-    if (library) return serveLibrary(library);
+    if (library) return serveLibrary(library, request);
     if (SHARED_PREFIX + path == SHARED_DOCUMENT)
       return HttpServerResponse.empty({
         status: 302,

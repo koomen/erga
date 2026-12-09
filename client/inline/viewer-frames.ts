@@ -153,6 +153,7 @@ export default function viewerFrames(pages: string): void {
     } else if (msg.path.startsWith("/erga/")) {
       if (badRel(msg.path.slice(6))) return fail(403, "Forbidden");
       targetUrl = `${location.origin}${msg.path}`;
+      fetchCache = "default";
     } else {
       const prefix = pagesPrefix();
       if (msg.path == prefix.slice(0, -1)) {

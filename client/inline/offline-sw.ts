@@ -1,7 +1,8 @@
 // Erga's app-origin offline service worker at /erga-sw.js (server/pages/worker.ts): keeps the viewer shell, its built
 // assets (/_erga/*), shared libraries (/erga/*), and parent-fetch document files (/d/<id>/files/* with
 // X-Erga-Parent-Fetch: 1) in Cache Storage so open documents reload with no connection. Network-first for pages and
-// files so online visits never see stale content; cache-first for content-hashed /_erga/* builds.
+// document files so online visits never see stale content; cache-first for content-hashed /_erga/* builds;
+// stale-while-revalidate for static /erga/* assets (erga.css, fonts, text.js).
 //
 // After sign-out it keeps nothing and answers from the network alone: it reads the "signed out" mark before each write,
 // so a restart of the worker doesn't forget it (shared/browser/offline.ts, keepWrite).
@@ -32,14 +33,15 @@ export default function offlineWorker(): void {
   let pruned = 0;
 
   /** How a request is answered: null, by the network alone. */
-  function kind(r: Request): "page" | "pf-page" | "built" | "file" | null {
+  function kind(r: Request): "page" | "pf-page" | "built" | "shared" | "file" | null {
     if (r.method != "GET" || r.headers.has("range") || r.headers.has("x-erga-check")) return null;
     if (r.cache == "only-if-cached" && r.mode != "same-origin") return null;
     const u = new URL(r.url);
     if (u.origin != location.origin) return null;
-    if (/^\/(api|auth|mcp|oauth|tokens|__erga|_edge)(\/|$)|^\/erga-(sw\.js|clear)$/.test(u.pathname)) return null;
+    if (/^\/(api|auth|mcp|oauth|tokens|__erga|_edge|new|scratch)(\/|$)|^\/d\/[^/]+\/api(\/|$)|^\/erga-(sw\.js|clear)$/.test(u.pathname))
+      return null;
     if (u.pathname.startsWith("/_erga/")) return "built";
-    if (u.pathname.startsWith("/erga/")) return "file";
+    if (u.pathname.startsWith("/erga/")) return u.pathname == "/erga/room.js" || u.pathname == "/erga/steps.js" ? "file" : "shared";
     // Parent-fetch document files fetched by the viewer shell (/d/<id>/files/*): cache on the app origin, separating
     // wrapped HTML pages (X-Erga-Page: 1 -> keptAddress) from raw file reads. Direct requests without
     // X-Erga-Parent-Fetch: 1 never read or write this cache.
@@ -83,11 +85,37 @@ export default function offlineWorker(): void {
     );
   }
 
-  async function answer(r: Request, how: "page" | "pf-page" | "built" | "file", e: Ev): Promise<Response> {
+  async function answer(r: Request, how: "page" | "pf-page" | "built" | "shared" | "file", e: Ev): Promise<Response> {
     const key = how == "page" || how == "pf-page" ? keptAddress(r.url) : r.url;
     // (A read never makes the copy again: caches.open would, after sign-out.)
     const kept = (at = key) => caches.match(at, { cacheName: OFFLINE_CACHE }).catch(() => undefined);
-    if (how == "built" || !navigator.onLine) {
+    if (how == "shared") {
+      const fetchShared = async (waitKeep: boolean) => {
+        const res = await fetch(r);
+        const out =
+          res.redirected && res.body && res.type != "opaque"
+            ? new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers })
+            : res;
+        if (out.status == 200 && out.type != "opaque") {
+          const saving = keep(key, out.clone()).catch(() => {});
+          if (waitKeep) await saving;
+          else e.waitUntil(saving);
+        }
+        return out;
+      };
+      const hit = await kept();
+      if (hit) {
+        if (navigator.onLine) e.waitUntil(fetchShared(true).catch(() => {}));
+        return hit;
+      }
+      try {
+        return await fetchShared(false);
+      } catch {
+        return Response.error();
+      }
+    }
+    const isLiveReload = how == "pf-page" && r.headers.get("x-erga-reload") == "1";
+    if (how == "built" || (!navigator.onLine && !isLiveReload)) {
       const hit = await kept();
       if (hit) return hit;
     }
@@ -106,7 +134,7 @@ export default function offlineWorker(): void {
     } catch {
       // A live reload (x-erga-reload: 1) must not silently substitute stale cached HTML when the network drops:
       // let viewer-frames.ts retry or abort the swap keeping the working frame intact.
-      if (how == "pf-page" && r.headers.get("x-erga-reload") == "1") return Response.error();
+      if (isLiveReload) return Response.error();
       // A tab's page with no copy at its address: the copy from before the pencil, or after it, is the same page.
       const hit = (await kept()) ?? (how == "page" && r.destination == "document" ? await kept(pencilAddress(key)) : undefined);
       if (hit) return hit;
