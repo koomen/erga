@@ -321,7 +321,7 @@ export class Participants<S extends TabSocket = TabSocket> {
     if (tab.shell && !tab.relay) {
       this.of(tab.person, null, this.mine(tab.person.id).length ? undefined : !tab.readOnly);
       if (tab.events) {
-        void this.host.hello(tab.person, !tab.readOnly).then(json, () => {});
+        this.sayHello(socket, tab, json);
         this.host.joined(json);
       }
       json({ type: "presence", list: presenceOf(room.awareness) });
@@ -333,7 +333,7 @@ export class Participants<S extends TabSocket = TabSocket> {
     // A tab that hears events (an editor's) first hears what it needs to start: the document's details as its user
     // sees them, and its tree (document/api/http.ts, hello). Its user's events come over the same socket, as text.
     if (tab.events) {
-      void this.host.hello(tab.person, !tab.readOnly).then(json, () => {});
+      this.sayHello(socket, tab, json);
       this.host.joined(json);
     }
     if (tab.shell) json({ type: "presence", list: presenceOf(room.awareness) });
@@ -343,6 +343,14 @@ export class Participants<S extends TabSocket = TabSocket> {
     if (tab.epoch != room.epoch) this.sockets.keep(socket, { ...tab, epoch: room.epoch });
     e.tabs.set(tab.id, conn);
     return true;
+  }
+
+  /**
+   * A tab's hello. Its page does nothing before it (client/shell/shell-room.ts), so a tab that cannot have one is
+   * closed: it tries again, after a longer wait each time (shared/socket-phase.ts).
+   */
+  private sayHello(socket: S, tab: Tab, json: (msg: unknown) => void): void {
+    void this.host.hello(tab.person, !tab.readOnly).then(json, () => quietly(() => socket.close(4500, "no hello")));
   }
 
   /** The connection of a tab that is joined to the room. */

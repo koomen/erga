@@ -2,8 +2,8 @@
 // page-runtime/room/port-socket.ts).
 //
 // The frame holds no socket: the tab's shell has one, and the room's messages go between it and the frame's editor
-// over a port. The law, for any order of the frame, the socket and its hello, typing, a socket that drops, a server
-// that restarts (with its history or without), a demotion and a removal:
+// over a port. The law, for any order of the frame, the socket and its hello (or a hello that the server cannot
+// make), typing, a socket that drops, a server that restarts (with its history or without), a demotion and a removal:
 //
 //   1. nothing typed is lost or doubled: what an editor typed is in the room one time, once their socket has joined;
 //   2. a socket of another history than the one the tab holds is refused, and nothing of the tab's merges into the room.
@@ -43,6 +43,8 @@ const StepSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("socket") }),
   /** The server's hello on that socket arrives (it comes after the room's first messages: the server looks the person up for it). */
   Schema.Struct({ op: Schema.Literal("hello") }),
+  /** The server cannot make that hello (its lookup of the person fails): it closes the socket. */
+  Schema.Struct({ op: Schema.Literal("nohello") }),
   /** The person types (if they have an editor). */
   Schema.Struct({ op: Schema.Literal("type") }),
   /** The socket drops. */
@@ -117,11 +119,11 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
     helloDue = false,
     joined = false,
     fails = 0;
-  /** The socket closed under the tab: one that was open and never said hello counts as a first failure. */
+  /** The socket closed under the tab: one more failure, counted from its last hello (shared/socket-phase.ts). */
   const cut = () => {
     // (To a frame that was never in, three sockets that never opened are a refusal. These opened.)
     if (conn && !joined && attached && !editor && ++unheard == 3) reach.add("three-sockets-closed-before-a-hello");
-    if (conn && !greeted) fails = 1;
+    if (conn) fails++;
     conn = null;
     helloDue = joined = false;
   };
@@ -164,7 +166,13 @@ function toy(plan: Plan): { final: Final; reach: string[] } {
       // A socket names no history until the tab heard a hello: this one says which it is on.
       held = epoch;
       greeted = joined = true;
+      fails = 0;
       if (attached) onSocket();
+    } else if (s.op == "nohello") {
+      if (!conn || !helloDue || end) continue;
+      // No hello will come on this socket: the server closes it, and the tab tries again.
+      reach.add("hello-failed");
+      cut();
     } else if (s.op == "type") {
       if (!editor || end) continue;
       const k = next++;
@@ -387,7 +395,7 @@ const realTarget: OracleTarget<Plan> = {
     let role: Role = "editor";
     let room!: Room, scope!: Scope.Closeable;
     const socks = new Set<ServerWire>();
-    const hellos: (() => void)[] = [];
+    const hellos: ((fails: boolean) => void)[] = [];
     const helloOf = (canEdit: boolean): Hello => ({
       type: "hello",
       info: { name: PAGE, path: PAGE, dir: "ada", user: "Ada", userId: "ada", writeDelay: 400, canEdit } as Hello["info"],
@@ -404,7 +412,8 @@ const realTarget: OracleTarget<Plan> = {
         greet() {},
         avatarOf: () => undefined,
         // (The hello waits for its step: on a real server it comes after the room's first messages.)
-        hello: (_person, canEdit) => new Promise((done) => hellos.push(() => done(helloOf(canEdit)))),
+        hello: (_person, canEdit) =>
+          new Promise((done, fail) => hellos.push((fails) => (fails ? fail(new Error("no database")) : done(helloOf(canEdit))))),
         joined() {},
         left() {},
         cutVersion: async () => null,
@@ -503,8 +512,8 @@ const realTarget: OracleTarget<Plan> = {
               if (!joined) sock.close(4409);
             }
           }
-        } else if (s.op == "hello") {
-          for (const say of hellos.splice(0)) say();
+        } else if (s.op == "hello" || s.op == "nohello") {
+          for (const say of hellos.splice(0)) say(s.op == "nohello");
         } else if (s.op == "type") {
           if (collab && editor && !ended() && !stale && !frameReloads) {
             const k = typed.length;
@@ -583,7 +592,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
   law: {
     id: LAW,
     statement:
-      "For any order of the frame, the socket and its hello, typing, a dropped socket, a server restart (with or without its history), a demotion and a removal: what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
+      "For any order of the frame, the socket and its hello (or a hello that the server cannot make), typing, a dropped socket, a server restart (with or without its history), a demotion and a removal: what an editor typed is in the room exactly one time once their socket has joined; a socket of another history than the tab's is refused and nothing of the tab's merges into the room.",
     authority: "client/shell/shell-room.ts, page-runtime/room/port-socket.ts, page-runtime/room/collab.ts, document/room/participants.ts",
     limits: [
       "One person, one tab, one page.",
@@ -597,6 +606,7 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
     "typed-before-socket-arrives",
     "history-lost-before-the-hello",
     "three-sockets-closed-before-a-hello",
+    "hello-failed",
     "other-history-refused",
     "demoted",
     "removed",
@@ -644,6 +654,16 @@ defineOracle<History, Plan, { final: Final; reach: string[] }>({
             ...steps("type", "socket", "hello").steps,
           ],
         },
+      },
+      {
+        name: "a-hello-that-fails-then-one-that-comes",
+        enters: ["hello-failed", "typed-with-no-socket", "typed-before-socket-arrives"],
+        history: steps("attach", "socket", "nohello", "type", "socket", "hello", "type", "drop", "type", "socket", "nohello", "type"),
+      },
+      {
+        name: "three-hellos-that-fail-then-one-that-comes",
+        enters: ["hello-failed", "three-sockets-closed-before-a-hello"],
+        history: steps("attach", "socket", "nohello", "socket", "nohello", "socket", "nohello", "socket", "hello", "type"),
       },
       { name: "a-viewer", enters: ["demoted"], history: steps("demote", "attach", "socket", "hello", "type") },
       { name: "a-removed-person", enters: ["removed"], history: steps("remove", "attach") },

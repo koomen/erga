@@ -16,10 +16,10 @@ export function toySocketStep(rules: PhaseRules, phase: SocketPhase, event: Phas
       return { phase: { at: "connecting", tries: 0 }, effects: [{ do: "connect" }] };
     case "opened":
       if (phase.at !== "connecting") return stay;
-      return { phase: { at: "open", ready: false }, effects: [{ do: "up" }] };
+      return { phase: { at: "open", ready: false, tries: phase.tries }, effects: [{ do: "up" }] };
     case "ready":
       if (phase.at !== "open") return stay;
-      return { phase: { at: "open", ready: true }, effects: [] };
+      return { phase: { at: "open", ready: true, tries: 0 }, effects: [] };
     case "timer":
       if (phase.at !== "backoff") return stay;
       return { phase: { at: "connecting", tries: phase.tries }, effects: [{ do: "connect" }] };
@@ -35,7 +35,8 @@ export function toySocketStep(rules: PhaseRules, phase: SocketPhase, event: Phas
       const finalWhy = event.code !== undefined ? rules.final?.[event.code] : undefined;
       if (finalWhy) return { phase: { at: "ended", why: finalWhy }, effects: [{ do: "end", why: finalWhy, open: wasOpen }] };
       if (event.out) return { phase: { at: "ended", why: "signed-out" }, effects: [{ do: "end", why: "signed-out", open: wasOpen }] };
-      const tries = phase.at === "connecting" ? phase.tries : 0;
+      // A socket that had its first exchange starts the count again; one that closed before it is one more failure.
+      const tries = phase.at === "open" && phase.ready ? 0 : phase.tries;
       if (rules.refuseAfter !== undefined && !wasOpen && !event.known && tries >= rules.refuseAfter) {
         return { phase: { at: "ended", why: "refused" }, effects: [{ do: "end", why: "refused", open: false }] };
       }

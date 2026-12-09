@@ -8,6 +8,8 @@
 //
 //   stopped --start--> connecting --opened--> open --ready--> open, ready
 //   connecting | open --closed--> backoff --timer--> connecting
+//   open, not ready --closed--> backoff, as one more failed try: a server that lets a socket in and closes it at
+//                               once is asked again after a longer wait each time, not ten times a second
 //                     --closed, a final code--> ended (it never comes back by itself)
 //   connecting --closed, never in, after `refuseAfter` failures--> ended, "refused"
 //   backoff --out--> ended, "signed-out";  connecting | open --closed, out--> ended, "signed-out"
@@ -19,8 +21,11 @@
 export type SocketPhase =
   | { at: "stopped" }
   | { at: "connecting"; tries: number }
-  /** `ready`: the owner's first exchange on this socket is done (the room: its first sync). */
-  | { at: "open"; ready: boolean }
+  /**
+   * `ready`: the owner's first exchange on this socket is done (the room: its hello, or its first sync; a socket
+   * with none is ready as it opens). `tries`: the failures before this socket, until then.
+   */
+  | { at: "open"; ready: boolean; tries: number }
   | { at: "backoff"; tries: number }
   | { at: "ended"; why: string };
 
@@ -63,15 +68,14 @@ export const socketStep =
   (rules: PhaseRules = {}): SocketStep =>
   (p, e) => {
     const same = { phase: p, effects: [] };
-    const live = p.at == "connecting" || p.at == "open";
     const open = p.at == "open";
     switch (e.type) {
       case "start":
         return p.at == "stopped" ? { phase: { at: "connecting", tries: 0 }, effects: [{ do: "connect" }] } : same;
       case "opened":
-        return p.at == "connecting" ? { phase: { at: "open", ready: false }, effects: [{ do: "up" }] } : same;
+        return p.at == "connecting" ? { phase: { at: "open", ready: false, tries: p.tries }, effects: [{ do: "up" }] } : same;
       case "ready":
-        return open ? { phase: { at: "open", ready: true }, effects: [] } : same;
+        return open ? { phase: { at: "open", ready: true, tries: 0 }, effects: [] } : same;
       case "timer":
         return p.at == "backoff" ? { phase: { at: "connecting", tries: p.tries }, effects: [{ do: "connect" }] } : same;
       case "stop":
@@ -81,11 +85,11 @@ export const socketStep =
           ? { phase: { at: "ended", why: SIGNED_OUT }, effects: [{ do: "end", why: SIGNED_OUT, open: false }] }
           : same;
       case "closed": {
-        if (!live) return same;
+        if (p.at != "connecting" && p.at != "open") return same;
         const why = e.code == null ? undefined : rules.final?.[e.code];
         if (why) return { phase: { at: "ended", why }, effects: [{ do: "end", why, open }] };
         if (e.out) return { phase: { at: "ended", why: SIGNED_OUT }, effects: [{ do: "end", why: SIGNED_OUT, open }] };
-        const tries = p.at == "connecting" ? p.tries : 0;
+        const tries = p.tries;
         if (rules.refuseAfter != null && !open && !e.known && tries >= rules.refuseAfter)
           return { phase: { at: "ended", why: "refused" }, effects: [{ do: "end", why: "refused", open }] };
         return {

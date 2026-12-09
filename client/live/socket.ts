@@ -75,7 +75,11 @@ export function liveSocket(o: LiveSocket): { start(): void; stop(): void; send(d
       opened = true;
       // Prime workerd hibernatable WebSockets with a client frame so server-initiated close codes (4403/4404) flush.
       if (o.ping && ws.readyState == WebSocket.OPEN) ws.send(PING);
-      if (socket == ws) go({ type: "opened" });
+      // (It has no first exchange to wait for: ready as it opens, shared/socket-phase.ts.)
+      if (socket == ws) {
+        go({ type: "opened" });
+        go({ type: "ready" });
+      }
     };
     ws.onmessage = (e) => {
       heard = Date.now();

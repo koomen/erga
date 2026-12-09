@@ -66,7 +66,7 @@ export interface ShellRoomOptions {
   relay?: boolean;
 }
 
-/** 4404: deleted. 4403: unshared (reload). 4409: stale epoch in relay mode (reload). 4408: role changed (reconnects). */
+/** 4404: deleted. 4403: unshared (reload). 4409: stale epoch in relay mode (reload). 4408: role changed, 4500: no hello (reconnects). */
 const roomStep = socketStep({ final: { 4404: "gone", 4403: "reload", 4409: "reload" }, refuseAfter: 2 });
 /** Wire tags (contracts/room/yjs.ts) kept as plain constants so the shell bundle stays free of yjs. */
 const MSG_QUERY_AWARENESS = 3;

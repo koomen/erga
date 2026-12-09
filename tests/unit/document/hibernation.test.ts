@@ -625,6 +625,32 @@ test("a shell tab (?shell=1) gets zero binary Yjs frames, receives hello, JSON p
   boAw.destroy();
 });
 
+// Before, the failure was dropped: the socket stayed open with no hello, and the tab's page waited for nothing.
+test("a tab whose hello cannot be made is closed with 4500, to try again; one that gets its hello stays", async () => {
+  const dir = new Directory(memory(), { admins: ["ada"] });
+  await dir.add({ id: "greet123", owner: "ada", title: "Greeting", created: Date.now(), expires: null });
+  const w = new World(dir);
+  await Effect.runPromise(w.document.create("ada", "greet123", { "index.html": "<p>Hi</p>" }, "index.html", { expires: null }));
+  const greeted = (tab: FakeTab) => tab.events.some((e) => (e as { type?: string }).type == "hello");
+  // The hello reads a setting of the server: its database fails for now.
+  const get = dir.config.get;
+  dir.config.get = async () => {
+    throw new Error("no database");
+  };
+  // A shell's tab, and an editor's that joins the room.
+  for (const connect of [() => w.connectShell(), () => w.connect(true)]) {
+    const tab = await connect();
+    await until(() => tab.closed != null);
+    expect([tab.closed, greeted(tab)]).toEqual([4500, false]);
+  }
+  dir.config.get = get;
+  for (const connect of [() => w.connectShell(), () => w.connect(true)]) {
+    const tab = await connect();
+    await until(() => greeted(tab));
+    expect(tab.closed).toBeNull();
+  }
+});
+
 test("a closed document redirects clean subpage links without waking its room, preserves query strings, and wakes for unwritten pages", async () => {
   const dir = new Directory(memory(), { admins: ["ada"] });
   await dir.add({ id: "sub123", owner: "ada", title: "Subpages", created: Date.now(), expires: null });

@@ -22,7 +22,7 @@ const drop: PhaseEvent = { type: "closed", code: 1006, known: true };
 
 test("room: opens, syncs, drops, and comes back, each try counted from 0", () => {
   const up = room(start, { type: "opened" }, { type: "ready" });
-  expect(up.phase).toEqual({ at: "open", ready: true });
+  expect(up.phase).toEqual({ at: "open", ready: true, tries: 0 });
   expect(up.effects).toEqual([{ do: "up" }]);
   expect(room(up.phase, drop).effects).toEqual([
     { do: "down", open: true },
@@ -38,7 +38,37 @@ test("room: opens, syncs, drops, and comes back, each try counted from 0", () =>
     tries.push((r.effects.find((f) => f.do == "retry") as { tries: number }).tries);
   }
   expect(tries).toEqual([1, 2, 3]);
-  expect(room(p, { type: "timer" }, { type: "opened" }).phase).toEqual({ at: "open", ready: false });
+  expect(room(p, { type: "timer" }, { type: "opened" }).phase).toEqual({ at: "open", ready: false, tries: 4 });
+});
+
+// Before, the count started again at each open: a server that let a socket in and closed it at once was asked again
+// every 100 ms, for as long as the tab was open.
+test("room: a socket that closes before it is ready is one more failed try; one that was ready starts the count again", () => {
+  const tries = [];
+  let p: SocketPhase = start;
+  for (let i = 0; i < 4; i++) {
+    const r = room(p, { type: "opened" }, drop, { type: "timer" });
+    p = r.phase;
+    expect(r.effects).toContainEqual({ do: "down", open: true });
+    tries.push((r.effects.find((f) => f.do == "retry") as { tries: number }).tries);
+  }
+  expect(tries).toEqual([0, 1, 2, 3]);
+  // It opens and has its first exchange: the next loss is tried again at once, as the first.
+  const back = room(p, { type: "opened" }, { type: "ready" }, drop);
+  expect(back.effects.at(-1)).toEqual({ do: "retry", tries: 0 });
+  expect(back.phase).toEqual({ at: "backoff", tries: 1 });
+  // One who was never in is still refused only by a socket that did not open.
+  const never: PhaseEvent = { type: "closed", code: 1006, known: false };
+  expect(
+    room(start, { type: "opened" }, never, { type: "timer" }, { type: "opened" }, never, { type: "timer" }, { type: "opened" }, never).phase
+  ).toEqual({
+    at: "backoff",
+    tries: 3,
+  });
+  expect(room(start, { type: "opened" }, never, { type: "timer" }, { type: "opened" }, never, { type: "timer" }, never).phase).toEqual({
+    at: "ended",
+    why: "refused",
+  });
 });
 
 test("room: a stop in the backoff stops it for good; its timer, and a late open, do nothing", () => {
@@ -113,12 +143,12 @@ test("news: the socket fails to come back three times, then a link to another ad
   expect(waiting.effects.at(-1)).toEqual({ do: "retry", tries: 3 });
   // The link: the page's lists stop, the new page's start, and its socket opens. Then the old wait's time is up.
   const linked = news(waiting.phase, { type: "stop" }, { type: "start" }, { type: "opened" }, timer);
-  expect(linked.phase).toEqual({ at: "open", ready: false });
+  expect(linked.phase).toEqual({ at: "open", ready: false, tries: 0 });
   expect(linked.effects).toEqual([{ do: "shut" }, { do: "connect" }, { do: "up" }]);
 });
 
 test("with no final codes, any close code is retried", () => {
-  expect(news({ at: "open", ready: false }, { type: "closed", code: 4404 }).phase).toEqual({ at: "backoff", tries: 1 });
+  expect(news({ at: "open", ready: false, tries: 0 }, { type: "closed", code: 4404 }).phase).toEqual({ at: "backoff", tries: 1 });
 });
 
 // Before, a tab that was signed out tried its sockets again every few seconds, for as long as it was open.

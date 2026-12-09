@@ -87,7 +87,10 @@ function socketReaches(plan: SocketHistory): Set<string> {
   const r = new Set<string>();
   const rules = rulesFor(plan);
   const trace = runSocket((p, e) => toySocketStep(rules, p, e), plan.events);
+  let before: SocketPhase = { at: "stopped" };
   for (const t of trace) {
+    if (before.at === "open" && !before.ready && before.tries > 0 && t.phase.at === "backoff") r.add("closed-before-ready-after-failures");
+    before = t.phase;
     if (t.phase.at === "open" && t.phase.ready) r.add("open-ready");
     if (t.phase.at === "backoff") r.add("backoff");
     if (t.phase.at === "ended" && t.phase.why === "refused") r.add("ended-refused");
@@ -133,6 +136,29 @@ defineOracle<SocketHistory, SocketHistory, ReturnType<typeof runSocket>>({
         }),
       },
       {
+        name: "let-in-and-closed-at-once-each-time",
+        enters: ["closed-before-ready-after-failures", "backoff", "open-ready"],
+        build: () => ({
+          hasFinal: true,
+          refuseAfter: 2,
+          events: [
+            { type: "start" },
+            { type: "opened" },
+            { type: "closed", code: 1006, known: true, out: false },
+            { type: "timer" },
+            { type: "opened" },
+            { type: "closed", code: 1006, known: true, out: false },
+            { type: "timer" },
+            { type: "opened" },
+            { type: "closed", code: 1006, known: false, out: false },
+            { type: "timer" },
+            { type: "opened" },
+            { type: "ready" },
+            { type: "closed", code: 1006, known: true, out: false },
+          ],
+        }),
+      },
+      {
         name: "refused-and-signed-out",
         enters: ["backoff", "ended-refused"],
         build: () => ({
@@ -158,7 +184,7 @@ defineOracle<SocketHistory, SocketHistory, ReturnType<typeof runSocket>>({
       },
     ],
   },
-  states: ["open-ready", "backoff", "ended-refused", "ended-signed-out", "ended-final"],
+  states: ["open-ready", "backoff", "closed-before-ready-after-failures", "ended-refused", "ended-signed-out", "ended-final"],
   reached: socketReaches,
   model: (plan) => runSocket((p, e) => toySocketStep(rulesFor(plan), p, e), plan.events),
   targets: [
@@ -169,7 +195,7 @@ defineOracle<SocketHistory, SocketHistory, ReturnType<typeof runSocket>>({
         const step = socketStep(rulesFor(plan));
         observe("trace", runSocket(step, plan.events));
         // Edge checks: open close with refuseAfter=0 & known=false must backoff (not refuse), no-code close with final rules
-        const openDrop = socketStep({ refuseAfter: 0 })({ at: "open", ready: false }, { type: "closed", known: false });
+        const openDrop = socketStep({ refuseAfter: 0 })({ at: "open", ready: false, tries: 0 }, { type: "closed", known: false });
         const noRefuse = socketStep()({ at: "connecting", tries: 0 }, { type: "closed", known: false });
         const noCode = socketStep({ final: { 4404: "gone" } })({ at: "connecting", tries: 0 }, { type: "closed" });
         observe("edges", { openDrop: openDrop.phase, noRefuse: noRefuse.phase, noCode: noCode.phase });
@@ -185,7 +211,7 @@ defineOracle<SocketHistory, SocketHistory, ReturnType<typeof runSocket>>({
           runSocket((p, e) => toySocketStep(rules, p, e), plan.events)
         );
         observe("edges", {
-          openDrop: toySocketStep({ refuseAfter: 0 }, { at: "open", ready: false }, { type: "closed", known: false }).phase,
+          openDrop: toySocketStep({ refuseAfter: 0 }, { at: "open", ready: false, tries: 0 }, { type: "closed", known: false }).phase,
           noRefuse: toySocketStep({}, { at: "connecting", tries: 0 }, { type: "closed", known: false }).phase,
           noCode: toySocketStep({ final: { 4404: "gone" } }, { at: "connecting", tries: 0 }, { type: "closed" }).phase,
         });
