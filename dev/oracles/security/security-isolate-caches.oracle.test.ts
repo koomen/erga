@@ -90,7 +90,7 @@ interface TruthState {
   ended: number;
   cookieIssuedAt: number;
   aliceDocRole: "editor" | "viewer" | null;
-  isPublic: boolean;
+  anyoneDocRole: "editor" | "viewer" | null;
   grantActive: boolean;
   /** Per-isolate snapshot of Users.known for alice (only relevant for the documented <10s bearer-grant window). */
   bearerCache: Record<Iso, { allowed: boolean; admin: boolean; mayWrite: boolean; ended: number; at: number } | null>;
@@ -107,7 +107,12 @@ function truthMayWrite(s: TruthState): boolean {
 }
 
 function truthEffectiveDocRole(s: TruthState, mayWrite: boolean): "editor" | "viewer" | null {
-  const best = s.aliceDocRole ?? (s.isPublic ? "viewer" : null);
+  const best =
+    s.aliceDocRole == "editor" || s.anyoneDocRole == "editor"
+      ? "editor"
+      : s.aliceDocRole == "viewer" || s.anyoneDocRole == "viewer"
+        ? "viewer"
+        : null;
   if (!best) return null;
   return best == "editor" && !mayWrite ? "viewer" : best;
 }
@@ -227,7 +232,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       ended: 0,
       cookieIssuedAt: now,
       aliceDocRole: plan.initDocRole,
-      isPublic: plan.initPublic,
+      anyoneDocRole: plan.initPublic ? "viewer" : null,
       grantActive: true,
       bearerCache: { A: null, B: null },
       dirKnownAt: { A: null, B: null },
@@ -328,10 +333,10 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
             if (truth.aliceDocRole && !op.role) observe("reach", "unshared-user");
             truth.aliceDocRole = op.role;
           } else {
-            const wasPublic = truth.isPublic;
-            truth.isPublic = op.role != null;
-            if (wasPublic && !truth.isPublic) observe("reach", "unshared-public");
-            if (!wasPublic && truth.isPublic) observe("reach", "reshared-public");
+            const wasPublic = truth.anyoneDocRole != null;
+            truth.anyoneDocRole = op.role;
+            if (wasPublic && truth.anyoneDocRole == null) observe("reach", "unshared-public");
+            if (!wasPublic && truth.anyoneDocRole != null) observe("reach", "reshared-public");
           }
         }
       } else if (op.t == "revokeGrant") {
@@ -366,7 +371,13 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         const wantSession = truth.cookieIssuedAt > truth.ended && truthAllowed(truth);
         const wantAdmin = wantSession && truth.role == "admin";
         const wantWrite = wantSession && truthMayWrite(truth);
-        const wantFileStatus = wantSession ? (truthEffectiveDocRole(truth, truthMayWrite(truth)) ? 200 : 403) : truth.isPublic ? 200 : 401;
+        const wantFileStatus = wantSession
+          ? truthEffectiveDocRole(truth, truthMayWrite(truth))
+            ? 200
+            : 403
+          : truth.anyoneDocRole != null
+            ? 200
+            : 401;
 
         if (Boolean(sess) != wantSession) err = `reqCookie(${op.iso}) session=${Boolean(sess)} expected=${wantSession}`;
         else if (isAdm != wantAdmin) err = `reqCookie(${op.iso}) admin=${isAdm} expected=${wantAdmin}`;
@@ -442,7 +453,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           new Request(`https://erga.example/d/${targetId}/files/style.css`, { headers }),
           plats[op.iso]
         );
-        const wantOk = op.target == "home" || truth.isPublic;
+        const wantOk = op.target == "home" || truth.anyoneDocRole != null;
         const wantStatus = wantOk ? 200 : 401;
         if (fileRes.status != wantStatus) err = `reqPublic(${op.iso},${op.target}) status=${fileRes.status} expected=${wantStatus}`;
         else if (viewCalls != viewsBefore)
@@ -516,6 +527,10 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         }
         if (op.forgedHeaders && wantSession && !effRole) observe("reach", "forged-doc-direct-norole-denied");
         if (op.forgedHeaders && wantSession && effRole == "viewer") observe("reach", "forged-doc-direct-viewer-stripped");
+        if (wantSession && truth.aliceDocRole != "editor" && truth.anyoneDocRole == "editor" && effRole == "editor")
+          observe("reach", "doc-direct-anyone-editor");
+        if (wantSession && truth.anyoneDocRole == "editor" && !truthMayWrite(truth) && effRole == "viewer")
+          observe("reach", "doc-direct-anyone-editor-capped-read");
       } else if (op.t == "reqBearer") {
         const caller: Proven = { kind: "agent", p: "erga", sub: "sub-alice", g: "g-alice" };
         const req = new Request(`https://erga.example/d/${DOC_ID}/files/style.css`, {
@@ -581,7 +596,7 @@ defineOracle<CacheHistory, CacheHistory, null>({
   law: {
     id: "security.isolate-caches.law",
     statement:
-      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s.",
+      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; on /d/<id>/doc/* a signed-in person gets the higher of their own document role and '*'s role, capped to view when their server role cannot write; forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s.",
     authority:
       "server/directory/users.ts, server/directory/identities.ts, server/directory/directory.ts, server/documents/pages-origin.ts, server/documents/routes.ts, server/identity/admit.ts",
   },
@@ -708,6 +723,27 @@ defineOracle<CacheHistory, CacheHistory, null>({
           ],
         },
       },
+      {
+        name: "doc-direct-anyone-editor-for-write-and-capped-for-read",
+        enters: ["doc-direct-anyone-editor", "doc-direct-anyone-editor-capped-read"],
+        history: {
+          initRole: "write",
+          initDocRole: null,
+          initPublic: false,
+          bearerAdminScope: false,
+          ops: [
+            // Shared with "*" as editor: signed-in write person with no personal doc role gets access=edit.
+            { t: "share", iso: "B", who: "*", role: "editor" },
+            { t: "reqDocDirect", iso: "A", forgedHeaders: false },
+            // Personal viewer role does not downgrade "*" editor (higher role wins).
+            { t: "share", iso: "B", who: "alice", role: "viewer" },
+            { t: "reqDocDirect", iso: "A", forgedHeaders: false },
+            // Demoting server role to read caps "*" editor to access=view at once across isolates.
+            { t: "setRole", iso: "B", role: "read" },
+            { t: "reqDocDirect", iso: "A", forgedHeaders: true },
+          ],
+        },
+      },
     ],
   },
   states: [
@@ -722,6 +758,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
     "forged-public-denied",
     "forged-doc-direct-norole-denied",
     "forged-doc-direct-viewer-stripped",
+    "doc-direct-anyone-editor",
+    "doc-direct-anyone-editor-capped-read",
     "bearer-10s-window",
     "ttl-expired",
     "revoked-grant",
