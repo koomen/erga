@@ -96,6 +96,17 @@ const get = (doc: Doc, path: string, headers: Record<string, string> = {}) =>
     })
   );
 
+test("a new document's first version and its permissions are asked for at the same time", async () => {
+  const { dir, make, deps } = setup();
+  await dir.add({ id: "made1234", owner: "ada", title: "Notes", created: Date.now(), expires: null });
+  const asked = Promise.withResolvers<void>();
+  const permissions = dir.permissions.bind(dir);
+  dir.permissions = (id) => (asked.resolve(), permissions(id));
+  // The blob store answers only when the permissions were asked for: after the version, they never would be.
+  deps.blobs = { head: () => asked.promise.then(() => null), put: async () => {} } as unknown as DocumentDeps["blobs"];
+  expect(await make().create("ada", "made1234", { "index.html": "<h1>One</h1>" }, "index.html", { expires: null })).toBe(true);
+});
+
 test("a document is made from files, read from storage while closed, edited by a publish, versioned and restored", async () => {
   const { dir, make, storage } = setup();
   await dir.add({ id: "doc12345", owner: "ada", title: "Notes", created: Date.now(), expires: Date.now() + 60_000 });

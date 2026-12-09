@@ -70,6 +70,20 @@ describe("deploying", () => {
     expect(Object.keys(release.worker).filter((k) => /route|domain|account|zone/i.test(k))).toEqual([]);
   });
 
+  test("the Worker's JavaScript, every module counted, stays under 5.6 MB", () => {
+    // On Cloudflare a new copy of the Worker reads every module of the upload before it answers, also one behind an
+    // import() that never runs: about 50 ms for each MB (measured 2026-12-08 with Workers of 0 to 5.3 MB; this one is
+    // 5.41 MB). A socket almost always gets a new copy. So more JavaScript is a slower start, wherever it is put:
+    // take some out before adding to it. (tests/rules/worker-start.test.ts holds what a start runs.)
+    const js = Object.entries(release.modules).filter(([name]) => name.endsWith(".js"));
+    const bytes = js.reduce((sum, [, code]) => sum + code.length, 0);
+    const largest = js
+      .sort(([, a], [, b]) => b.length - a.length)
+      .slice(0, 5)
+      .map(([name, code]) => `${name} ${(code.length / 1e6).toFixed(2)} MB`);
+    expect(bytes, `the largest modules: ${largest.join(", ")}`).toBeLessThan(5_600_000);
+  });
+
   test("to workers.dev, with a separate pages zone: every step, and what Cloudflare was asked for", async () => {
     const { result, steps, state } = await run("mock-token", plan());
     expect(steps.filter((s) => s.endsWith(":running")).map((s) => s.split(":")[0])).toEqual(STEPS.map((s) => s.id));

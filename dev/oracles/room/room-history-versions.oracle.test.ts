@@ -301,6 +301,300 @@ defineOracle<VersionsPlan, VersionsPlan, Record<string, boolean>>({
 });
 
 // ============================================================================
+// 1b. A version's files, stored together (`Versions.cut` with a blob store)
+// ============================================================================
+//
+// A cut asks the blob store for all of a version's new files at the same time. The law: for any sets of files, each
+// version reads back byte for byte what was cut, only files the store lacks are written (each one time), and the store
+// holds what storing them one after another leaves; a write that fails midway leaves no version and harms no earlier
+// one, and the same cut made again is as if nothing had failed.
+
+/** Content `c`: nothing, some bytes that are no text, or text. */
+const contentOf = (c: number) => (c == 0 ? new Uint8Array() : c % 5 == 1 ? new Uint8Array([0xff, c, 0x00, 0xfe]) : enc(`content ${c}\n`));
+const STORED_PATHS = ["index.html", "__proto__", "dir/a.txt", "toString"];
+const pathOf = (p: number) => STORED_PATHS[p] ?? `file-${p}.txt`;
+const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+const StoredPlanSchema = Schema.Struct({
+  useBlobs: Schema.Boolean,
+  cuts: Schema.Array(
+    Schema.Struct({
+      files: Schema.Array(
+        Schema.Struct({
+          path: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 23 })),
+          content: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 39 })),
+        })
+      ).check(Schema.isMaxLength(40)),
+      // With a blob store: its call of this number in the cut fails, one time (if the cut makes that many).
+      failAt: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 30 }))),
+    })
+  ).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
+});
+type StoredPlan = typeof StoredPlanSchema.Type;
+
+/** A cut, as seen: `failed` is what was there right after a write failed (the cut is then made again). */
+interface StoredCut {
+  failed: { head: number; total: number; latestReads: boolean } | null;
+  /** The version's number and its files as read back (path -> content), or null: nothing had changed. */
+  cut: { n: number; files: Record<string, number> } | null;
+  /** How many files the cut wrote (with no failure). */
+  puts: number | null;
+}
+interface StoredSeen {
+  cuts: StoredCut[];
+  /** Read cold at the end: each version's files, and the contents the store holds. */
+  versions: Record<string, number>[];
+  stored: number[];
+  /** The store holds, byte for byte, what writing each new file one after another leaves. */
+  asOneByOne: boolean;
+}
+
+function modelStored(plan: StoredPlan): StoredSeen {
+  const versions: Record<string, number>[] = [];
+  const stored = new Set<number>();
+  const cuts = plan.cuts.map((c): StoredCut => {
+    const files = Object.fromEntries(
+      [...new Map(c.files.map((f) => [pathOf(f.path), f.content])).entries()].sort(([a], [b]) => a.localeCompare(b))
+    );
+    const previous = versions.at(-1);
+    if (previous && JSON.stringify(previous) == JSON.stringify(files)) return { failed: null, cut: null, puts: null };
+    const fresh = [...new Set(Object.values(files))].filter((x) => !previous || !Object.values(previous).includes(x));
+    const lacking = fresh.filter((x) => !stored.has(x));
+    // One call to ask for each new file, and one more to write each that the store lacks.
+    const fails = plan.useBlobs && c.failAt != null && c.failAt < fresh.length + lacking.length;
+    for (const x of fresh) stored.add(x);
+    const n = versions.push(files);
+    return {
+      failed: fails ? { head: n - 1, total: n - 1, latestReads: true } : null,
+      cut: { n, files },
+      puts: fails ? null : lacking.length,
+    };
+  });
+  return { cuts, versions, stored: [...stored].sort((a, b) => a - b), asOneByOne: true };
+}
+
+/** A blob store whose call of a given number fails, one time. */
+class FlakyBlobs extends MemoryBlobs {
+  calls = 0;
+  puts = 0;
+  failAt: number | null = null;
+  private call() {
+    if (this.calls++ == this.failAt) {
+      this.failAt = null;
+      throw new Error("the blob store is away");
+    }
+  }
+  override async head(hash: string) {
+    this.call();
+    return super.head(hash);
+  }
+  override async put(hash: string, data: Uint8Array | ReadableStream<Uint8Array>, size: number) {
+    this.call();
+    this.puts++;
+    return super.put(hash, data, size);
+  }
+}
+
+/** The document's own storage, which counts the files written to it. */
+class CountingStorage extends MemoryStorage {
+  filePuts = 0;
+  override put(key: string | Record<string, unknown>, value?: unknown): Promise<void> {
+    this.filePuts += (typeof key == "string" ? [key] : Object.keys(key)).filter((k) => k.startsWith("blobs/")).length;
+    return (super.put as (k: unknown, v?: unknown) => Promise<void>)(key, value);
+  }
+}
+
+const realStoredTarget: OracleTarget<StoredPlan> = {
+  name: "real",
+  kind: "real",
+  async drive(plan, observe) {
+    const st = new CountingStorage();
+    const blobs = plan.useBlobs ? new FlakyBlobs() : undefined;
+    let clock = 1_700_000_000_000;
+    const vs = new Versions(kvOf(st), () => (clock += 1000), blobs);
+    // The contents by their bytes, to name what is read back; and a store that is written one file after another.
+    const named = new Map<string, number>();
+    for (let c = 0; c < 40; c++) named.set(hex(contentOf(c)), c);
+    const oneByOne = new MemoryBlobs();
+    const digestOf = async (b: Uint8Array) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", b as BufferSource)));
+    const read = async (from: Versions, n: number) => {
+      const v = await Effect.runPromise(from.get(n));
+      const files = v ? await Effect.runPromise(from.files(v)) : new Map<string, Uint8Array>();
+      return Object.fromEntries([...files].sort(([a], [b]) => a.localeCompare(b)).map(([p, b]) => [p, named.get(hex(b)) ?? -1]));
+    };
+    const cuts: StoredCut[] = [];
+    for (const c of plan.cuts) {
+      const files = new Map(c.files.map((f) => [pathOf(f.path), contentOf(f.content)] as const));
+      for (const b of files.values()) {
+        const d = await digestOf(b);
+        if (!(await oneByOne.head(d))) await oneByOne.put(d, b, b.length);
+      }
+      const before = { head: await Effect.runPromise(vs.head), latest: JSON.stringify(await read(vs, await Effect.runPromise(vs.head))) };
+      if (blobs) Object.assign(blobs, { calls: 0, puts: 0, failAt: c.failAt });
+      st.filePuts = 0;
+      const once = () => Effect.runPromise(Effect.result(vs.cut(files, "index.html", ["ada"])));
+      let made = await once();
+      let failed: StoredCut["failed"] = null;
+      if (made._tag == "Failure") {
+        const head = await Effect.runPromise(vs.head);
+        failed = {
+          head,
+          total: (await Effect.runPromise(vs.list())).total,
+          latestReads: JSON.stringify(await read(new Versions(kvOf(st), () => clock, blobs), head)) == before.latest,
+        };
+        made = await once();
+      }
+      if (made._tag == "Failure") throw new Error(`the cut failed a second time: ${made.failure.message}`);
+      const n = made.success?.version.n;
+      cuts.push({ failed, cut: n ? { n, files: await read(vs, n) } : null, puts: n && !failed ? (blobs?.puts ?? st.filePuts) : null });
+    }
+    const cold = new Versions(kvOf(st), () => clock, blobs);
+    const total = (await Effect.runPromise(cold.list())).total;
+    const versions: Record<string, number>[] = [];
+    for (let n = 1; n <= total; n++) versions.push(await read(cold, n));
+    const held = blobs
+      ? [...blobs.data]
+      : [...st.data].filter(([k]) => k.startsWith("blobs/")).map(([k, v]) => [k.slice(6), v as Uint8Array] as const);
+    observe("stored", {
+      cuts,
+      versions,
+      stored: held.map(([, b]) => named.get(hex(b)) ?? -1).sort((a, b) => a - b),
+      asOneByOne: held.length == oneByOne.data.size && held.every(([d, b]) => hex(oneByOne.data.get(d) ?? new Uint8Array([1])) == hex(b)),
+    } satisfies StoredSeen);
+  },
+};
+
+const STORED_LAW = "room.history-versions-stored-together";
+const STORED_STATES = ["more-files-than-go-at-once", "a-write-fails-midway", "a-file-the-store-has", "nothing-changed", "no-blob-store"];
+
+defineOracle<StoredPlan, StoredPlan, StoredSeen>({
+  id: "room.history-versions-stored-together",
+  owns: ["document/history/versions.ts"],
+  law: {
+    id: STORED_LAW,
+    statement:
+      "For any sets of files, a version reads back byte for byte what was cut; only files the store lacks are written, each one time; the store holds what writing them one after another leaves. A write that fails midway leaves no version, the head as it was and the earlier versions readable; the same cut made again is as if nothing had failed.",
+    authority: "document/history/versions.ts (cut, files)",
+  },
+  arbitrary: Arbitrary.schema(StoredPlanSchema),
+  histories: {
+    fixedSeeds: [5, 6],
+    runs: 25,
+    fixed: [
+      {
+        name: "forty-files-then-a-failure-among-twenty-new",
+        enters: ["more-files-than-go-at-once", "a-write-fails-midway", "a-file-the-store-has", "nothing-changed"],
+        history: {
+          useBlobs: true,
+          cuts: [
+            { files: Array.from({ length: 24 }, (_, i) => ({ path: i, content: i })), failAt: null },
+            { files: Array.from({ length: 24 }, (_, i) => ({ path: i, content: i })), failAt: 0 },
+            { files: Array.from({ length: 24 }, (_, i) => ({ path: i, content: i < 4 ? i : i + 16 })), failAt: 25 },
+            // (Files of the first version, which the second one's cut does not know: asked for, and not written again.)
+            { files: Array.from({ length: 24 }, (_, i) => ({ path: 23 - i, content: i })), failAt: null },
+          ],
+        },
+      },
+      {
+        name: "a-failure-at-the-first-file",
+        enters: ["a-write-fails-midway"],
+        history: {
+          useBlobs: true,
+          cuts: [
+            { files: [{ path: 0, content: 7 }], failAt: 0 },
+            { files: [], failAt: 0 },
+          ],
+        },
+      },
+      {
+        // (The latest version's files are stored: the cut asks for the one new file only, so its fourth call never comes.)
+        name: "files-of-the-latest-version-are-not-asked-for",
+        enters: ["a-file-the-store-has"],
+        history: {
+          useBlobs: true,
+          cuts: [
+            { files: Array.from({ length: 5 }, (_, i) => ({ path: i, content: i + 1 })), failAt: null },
+            { files: Array.from({ length: 6 }, (_, i) => ({ path: i, content: i + 1 })), failAt: 3 },
+          ],
+        },
+      },
+      {
+        name: "the-document's-own-storage",
+        enters: ["no-blob-store", "nothing-changed"],
+        history: {
+          useBlobs: false,
+          cuts: [
+            {
+              files: [
+                { path: 0, content: 0 },
+                { path: 1, content: 6 },
+                { path: 2, content: 6 },
+                { path: 3, content: 9 },
+              ],
+              failAt: 1,
+            },
+            {
+              files: [
+                { path: 0, content: 0 },
+                { path: 1, content: 6 },
+                { path: 2, content: 6 },
+                { path: 3, content: 9 },
+              ],
+              failAt: null,
+            },
+            { files: [{ path: 0, content: 9 }], failAt: null },
+          ],
+        },
+      },
+    ],
+  },
+  states: STORED_STATES,
+  model: modelStored,
+  reached: (plan, _trace, expected) => {
+    const seen = new Set<string>(plan.useBlobs ? [] : ["no-blob-store"]);
+    for (const c of expected.cuts) {
+      if (!c.cut) seen.add("nothing-changed");
+      if (c.failed) seen.add("a-write-fails-midway");
+      if (c.puts != null && c.puts > 16) seen.add("more-files-than-go-at-once");
+      if (c.puts != null && c.puts < new Set(Object.values(c.cut?.files ?? {})).size) seen.add("a-file-the-store-has");
+    }
+    return seen;
+  },
+  targets: [realStoredTarget],
+  check: (_plan, trace, expected) => {
+    const got = trace.find((o) => o.checkpoint === "stored")?.value;
+    if (!got) return violation(STORED_LAW, "stored", "missing observation");
+    return differs(STORED_LAW, "stored", got, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "catches-a-version-left-by-a-failed-write",
+      law: STORED_LAW,
+      history: "a-failure-at-the-first-file",
+      corrupt: (trace) =>
+        trace.map((o) => {
+          const seen = o.value as StoredSeen;
+          return {
+            ...o,
+            value: { ...seen, cuts: seen.cuts.map((c) => (c.failed ? { ...c, failed: { ...c.failed, head: c.failed.head + 1 } } : c)) },
+          };
+        }),
+    },
+    {
+      name: "catches-a-file-read-back-with-other-bytes",
+      law: STORED_LAW,
+      history: "the-document's-own-storage",
+      corrupt: (trace) =>
+        trace.map((o) => {
+          const seen = o.value as StoredSeen;
+          return { ...o, value: { ...seen, versions: seen.versions.map((v) => ({ ...v, "index.html": 5 })) } };
+        }),
+    },
+  ],
+  determinism: true,
+});
+
+// ============================================================================
 // 2. History orchestration, cuts, timers, descriptions & restore (`document/history/history.ts`)
 // ============================================================================
 

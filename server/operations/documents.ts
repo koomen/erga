@@ -433,9 +433,9 @@ const unavailable = (model: ModelChoice, keyed: readonly string[]) =>
  * the link may open it. `note`: why it doesn't work now, or not for everyone it is on for (the admin's switch, the
  * chosen model, viewers who aren't signed in).
  */
-export async function viewersOf(caller: Caller, doc: DocRow) {
+export async function viewersOf(caller: Caller, doc: DocRow, reading = caller.dir.permissions(doc.id)) {
   const { dir } = caller;
-  const [permissions, llm, server] = await Promise.all([dir.permissions(doc.id), dir.pageLlm.setting(doc.id), llmApiNow(caller)]);
+  const [permissions, llm, server] = await Promise.all([reading, dir.pageLlm.setting(doc.id), llmApiNow(caller)]);
   const model = llm.model && isModelChoice(llm.model) ? llm.model : DEFAULT_PAGE_LLM_MODEL;
   const note = !server.enabled
     ? ADMIN_OFF
@@ -464,10 +464,18 @@ export async function viewersOf(caller: Caller, doc: DocRow) {
 /** Who a document is shared with, as the Share dialogs show it (its owner only), and its Document LLM API: ls's `access`. */
 export async function accessOf(caller: Caller, doc: DocRow) {
   const { dir } = caller;
-  const [permissions, viewers] = await Promise.all([dir.permissions(doc.id), viewersOf(caller, doc)]);
-  const notUsers = (
-    await Promise.all(permissions.map(async (p) => (p.login == ANYONE || (await dir.users.allowed(p.login)) ? null : p.login)))
-  ).filter((l) => l != null);
+  // All of it is asked at the same time; only who of them is no user, and their pictures, wait for the permissions.
+  const reading = dir.permissions(doc.id);
+  const [permissions, viewers, publicSharing, requests] = await Promise.all([
+    reading,
+    viewersOf(caller, doc, reading),
+    dir.sharing(),
+    dir.requests.waiting(doc.owner, doc.id),
+  ]);
+  const [allowed, avatars] = await Promise.all([
+    Promise.all(permissions.map((p) => p.login == ANYONE || dir.users.allowed(p.login))),
+    dir.users.avatars(permissions.map((p) => p.login)),
+  ]);
   return {
     permissions: permissions.map((p) => ({
       login: p.login,
@@ -476,12 +484,12 @@ export async function accessOf(caller: Caller, doc: DocRow) {
       ...(p.grantedBy ? { grantedBy: p.grantedBy } : {}),
       ...(p.grantedVia ? { grantedVia: p.grantedVia } : {}),
     })),
-    notUsers,
-    avatars: await dir.users.avatars(permissions.map((p) => p.login)),
+    notUsers: permissions.filter((_, i) => !allowed[i]).map((p) => p.login),
+    avatars,
     // Whether users may share with anyone with the link: off, the Share dialogs don't offer it, and "*" is refused.
-    publicSharing: await dir.sharing(),
+    publicSharing,
     // Who asked for access and waits for the owner's answer (request_access): share_document answers, "none" declines.
-    requests: (await dir.requests.waiting(doc.owner, doc.id)).map((r) => ({ login: r.login, asked: iso(r.asked) })),
+    requests: requests.map((r) => ({ login: r.login, asked: iso(r.asked) })),
     ...viewers,
   };
 }

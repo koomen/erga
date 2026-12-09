@@ -341,13 +341,16 @@ export class Directory {
     const owner = doc.owner.toLowerCase();
     const title = clip(doc.title) || UNTITLED;
     const once = async (): Promise<{ doc: DocRow; added: boolean }> => {
-      const existing = await this.get(doc.id);
-      if (existing) return { doc: existing, added: false };
-      const [takenBySlug] = await this.sql.all<Row>("SELECT * FROM documents WHERE owner = ?1 AND slug = ?2", owner, doc.id.toLowerCase());
-      if (takenBySlug) return { doc: fromRow(takenBySlug), added: false };
       const base = slugify(doc.slug ?? title) || slugify(title) || "untitled";
-      // Taken, it gets -2, -3..., even when it's fixed (slugSet: a folder's name, a test document's id).
-      const slug = await this.free(owner, doc.id, base, false);
+      // Asked at the same time (each is a trip to the database): the id as an id, the id as a slug of the owner's, and
+      // a free slug. Taken, the slug gets -2, -3..., even when it's fixed (slugSet: a folder's name, a test document's id).
+      const [existing, [takenBySlug], slug] = await Promise.all([
+        this.get(doc.id),
+        this.sql.all<Row>("SELECT * FROM documents WHERE owner = ?1 AND slug = ?2", owner, doc.id.toLowerCase()),
+        this.free(owner, doc.id, base, false),
+      ]);
+      if (existing) return { doc: existing, added: false };
+      if (takenBySlug) return { doc: fromRow(takenBySlug), added: false };
       await this.sql.batch([
         ["DELETE FROM slug_history WHERE owner = ?1 AND slug = ?2", owner, slug],
         [
@@ -384,12 +387,12 @@ export class Directory {
             ]
           : []),
       ]);
-      return { doc: (await this.get(doc.id))!, added: true };
+      // The row as stored, while the lists that show it hear of it.
+      const [row] = await Promise.all([this.get(doc.id), this.docChanged(doc.id)]);
+      return { doc: row!, added: true };
     };
     // Someone took the slug (or the id) at the same moment: look again, four times at most.
-    const r = await Effect.runPromise(Effect.tryPromise({ try: once, catch: (e) => e }).pipe(Effect.retry({ times: 4, while: unique })));
-    if (r.added) await this.docChanged(doc.id);
-    return r;
+    return Effect.runPromise(Effect.tryPromise({ try: once, catch: (e) => e }).pipe(Effect.retry({ times: 4, while: unique })));
   }
 
   /**

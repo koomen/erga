@@ -216,7 +216,11 @@ async function named(caller: Caller, ref: unknown): Promise<{ doc: DocRow; role:
 export const namedDocument = async (caller: Caller, ref: unknown): Promise<DocRow> => (await named(caller, ref)).doc;
 
 /** The document a caller names, if they may do `action` with it. */
-export async function findDocument(caller: Caller, ref: unknown, action: Action): Promise<DocRow> {
+export const findDocument = async (caller: Caller, ref: unknown, action: Action): Promise<DocRow> =>
+  (await findWithRole(caller, ref, action)).doc;
+
+/** findDocument, with the caller's role on it: for an answer that says what else they may do, without asking again. */
+export async function findWithRole(caller: Caller, ref: unknown, action: Action): Promise<{ doc: DocRow; role: Role | null }> {
   const { doc, role } = await named(caller, ref);
   if (!roleMay(role, action)) {
     throw new OperationError({
@@ -231,7 +235,7 @@ export async function findDocument(caller: Caller, ref: unknown, action: Action)
       status: 403,
     });
   }
-  return doc;
+  return { doc, role };
 }
 
 /** A document as answers name it: its id, title, address, and URL where the origin is known. */

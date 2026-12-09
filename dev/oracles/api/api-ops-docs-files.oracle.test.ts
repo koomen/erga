@@ -721,3 +721,310 @@ defineOracle({
   ],
   determinism: false,
 });
+
+// ============================================================================
+// Oracle 3: What ls and versions say a person may do, against the directory's own answer
+// ============================================================================
+//
+// ls and versions take the caller's role from the document's lookup (findWithRole), and ask the directory nothing more.
+// The law: after any shares, changes of role, removals, turns of the public-link switch and changes of an account, they
+// say what `Directory.may` says when it is asked for each action on its own (the old way), and one with no share gets
+// nothing.
+
+const FLAG_PEOPLE = ["ada", "bob", "cy", "bob-token-here", "bob-token-elsewhere"] as const;
+type FlagPerson = (typeof FLAG_PEOPLE)[number];
+const GRANT = Schema.Literals(["editor", "commenter", "viewer"]);
+const SHARED_WITH = Schema.Literals(["bob", "cy", "*"]);
+const FlagStepSchema = Schema.Union([
+  Schema.Struct({ op: Schema.Literal("share"), to: SHARED_WITH, role: GRANT }),
+  Schema.Struct({ op: Schema.Literal("unshare"), to: SHARED_WITH }),
+  // The switch that lets a share with anyone with the link count.
+  Schema.Struct({ op: Schema.Literal("link"), on: Schema.Boolean }),
+  // The account's own role (read: views only), or its removal from the users.
+  Schema.Struct({ op: Schema.Literal("account"), who: Schema.Literals(["bob", "cy"]), to: Schema.Literals(["write", "read", "removed"]) }),
+]);
+// `single`: the document is one file from disk, which nobody edits here.
+const FlagsPlanSchema = Schema.Struct({ single: Schema.Boolean, steps: Schema.Array(FlagStepSchema).check(Schema.isMaxLength(6)) });
+type FlagsPlan = typeof FlagsPlanSchema.Type;
+type Grant = typeof GRANT.Type;
+
+/** What one person is told. `old`: the directory's answer to see, edit and share, each asked on its own. */
+interface Flags {
+  old: [boolean, boolean, boolean];
+  ls: number | { canEdit: boolean; publishing: boolean; access: "all" | "viewers" | "none" };
+  versions: number;
+}
+/** What ls says to one who may do that much, by the old answers. */
+const lsFor = ([open, edit, share]: Flags["old"], single: boolean): Flags["ls"] =>
+  open ? { canEdit: edit && !single, publishing: edit && !single, access: share ? "all" : edit && !single ? "viewers" : "none" } : 403;
+type FlagsNow = Record<FlagPerson, Flags>;
+
+const RANKS = { viewer: 1, commenter: 2, editor: 3, owner: 4 } as const;
+
+/** The toy: the shares, the switch and the accounts, and from them each person's flags after each step. */
+function modelFlags(plan: FlagsPlan): FlagsNow[] {
+  const shares = new Map<string, Grant>();
+  const writes = new Map<string, boolean>([
+    ["bob", true],
+    ["cy", true],
+  ]);
+  let link = true;
+  const flagsOf = (person: FlagPerson): Flags => {
+    const login = person == "ada" ? "ada" : person == "cy" ? "cy" : "bob";
+    const own = shares.get(login);
+    const anyone = link ? shares.get("*") : undefined;
+    let role: keyof typeof RANKS | null =
+      login == "ada" ? "owner" : own && anyone ? (RANKS[own] >= RANKS[anyone] ? own : anyone) : (own ?? anyone ?? null);
+    // An account that may not write views what it is given, and no more.
+    if (role && role != "owner" && RANKS[role] >= RANKS.commenter && !writes.get(login)) role = "viewer";
+    if (person == "bob-token-elsewhere") role = null;
+    const old: Flags["old"] = [role != null, role != null && RANKS[role] >= RANKS.editor, role == "owner"];
+    return { old, ls: lsFor(old, plan.single), versions: old[1] ? 200 : 403 };
+  };
+  const now = () => Object.fromEntries(FLAG_PEOPLE.map((p) => [p, flagsOf(p)])) as FlagsNow;
+  const out = [now()];
+  for (const s of plan.steps) {
+    if (s.op == "share" && (s.to != "*" || link)) shares.set(s.to, s.role);
+    else if (s.op == "unshare") shares.delete(s.to);
+    else if (s.op == "link") link = s.on;
+    else if (s.op == "account") writes.set(s.who, s.to == "write");
+    out.push(now());
+  }
+  return out;
+}
+
+const realFlagsTarget: OracleTarget<FlagsPlan> = {
+  name: "real",
+  kind: "real",
+  async drive(plan, observe) {
+    const s = makeServer();
+    try {
+      const admin = { login: "tester", admin: true };
+      for (const login of ["ada", "bob", "cy"]) await s.dir.users.signedIn(login, login, { create: true });
+      for (const login of ["bob", "cy"]) await s.dir.users.setUserRole(admin, login, "write");
+      const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "One", slug: "one", created: 1000 })).doc;
+      const other = (await s.dir.add({ id: "doc22222", owner: "ada", title: "Two", slug: "two", created: 2000 })).doc;
+      await s.platform.docs.create(doc, { "index.html": "<h1>One</h1>" }, "index.html", { expires: null });
+      const docs = s.platform.docs;
+      const platform = plan.single
+        ? {
+            ...s.platform,
+            docs: { ...docs, tree: async (d: Parameters<typeof docs.tree>[0]) => ({ ...(await docs.tree(d))!, single: true }) },
+          }
+        : s.platform;
+      const as = (login: string, onlyDoc?: string) =>
+        callerFor(s, login, false, { platform, who: { login, ...(onlyDoc ? { onlyDoc } : {}) } });
+      const callers: Record<FlagPerson, Caller> = {
+        ada: as("ada"),
+        bob: as("bob"),
+        cy: as("cy"),
+        "bob-token-here": as("bob", doc.id),
+        "bob-token-elsewhere": as("bob", other.id),
+      };
+      const flagsOf = async (c: Caller): Promise<Flags> => {
+        const [open, edit, share] = await Promise.all((["open", "edit", "share"] as const).map((a) => s.dir.may(c.who, a, doc)));
+        const ls = await safe(() => runOperation(op("ls"), { document: doc.id }, c));
+        const versions = await safe(() => runOperation(op("versions"), { document: doc.id }, c));
+        const got = ls.ok ? (ls.value as { canEdit: boolean; access?: { permissions?: unknown } }) : null;
+        return {
+          old: [open!, edit!, share!],
+          // (A key that is there with nothing in it counts as there: the answer names only what the person may see.)
+          ls: got
+            ? {
+                canEdit: got.canEdit,
+                publishing: "publishing" in got,
+                access: got.access?.permissions ? "all" : "access" in got ? "viewers" : "none",
+              }
+            : (ls as { status: number }).status,
+          versions: versions.ok ? 200 : (versions.status ?? 0),
+        };
+      };
+      const look = async () => {
+        const now = {} as FlagsNow;
+        for (const p of FLAG_PEOPLE) now[p] = await flagsOf(callers[p]);
+        observe("flags", now);
+      };
+      await look();
+      for (const step of plan.steps) {
+        if (step.op == "share") await s.dir.share({ login: "ada" }, doc.id, step.to, step.role).catch(() => {});
+        else if (step.op == "unshare") await s.dir.share({ login: "ada" }, doc.id, step.to, null);
+        else if (step.op == "link") await s.dir.setPublicSharing(admin, step.on);
+        else if (step.to == "removed") await s.dir.users.remove(admin, step.who);
+        else await s.dir.users.setUserRole(admin, step.who, step.to);
+        await look();
+      }
+    } finally {
+      await disposeServer(s);
+    }
+  },
+};
+
+const FLAG_LAW = "ops-flags-from-the-lookup";
+const FLAG_STATES = [
+  "owner",
+  "editor",
+  "commenter",
+  "viewer",
+  "by-the-link-only",
+  "unshared-gets-nothing",
+  "link-off-gets-nothing",
+  "token-of-another-document-gets-nothing",
+  "account-that-may-not-write-only-views",
+  "single-file-nobody-edits",
+];
+
+defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
+  id: "api.ops-flags-from-the-lookup",
+  owns: ["server/operations/editor.ts", "server/operations/operation.ts"],
+  law: {
+    id: FLAG_LAW,
+    statement:
+      "After any shares, changes of role, removals of a share, turns of the public-link switch and changes of an account, ls and versions tell each person what Directory.may answers for each action asked on its own: ls opens for one who may see; canEdit and publishing are for one who may edit (nobody, in a document that is one file from disk); the full access list is for one who may share, the viewers' part for another who may edit; versions are for one who may edit. One with no share, with a share taken away, with only a link that is switched off, or with a token of another document, gets nothing.",
+    authority:
+      "server/directory/directory.ts (may, access, decide); server/operations/operation.ts (findWithRole); server/operations/editor.ts (ls, versions)",
+  },
+  arbitrary: Arbitrary.schema(FlagsPlanSchema),
+  histories: {
+    fixedSeeds: [3],
+    runs: 12,
+    fixed: [
+      {
+        name: "each-role-then-unshared",
+        enters: ["owner", "editor", "commenter", "viewer", "unshared-gets-nothing", "token-of-another-document-gets-nothing"],
+        history: {
+          single: false,
+          steps: [
+            { op: "share", to: "bob", role: "viewer" },
+            { op: "share", to: "bob", role: "commenter" },
+            { op: "share", to: "bob", role: "editor" },
+            { op: "unshare", to: "bob" },
+          ],
+        },
+      },
+      {
+        name: "the-link-then-its-switch-off",
+        enters: ["by-the-link-only", "link-off-gets-nothing"],
+        history: {
+          single: false,
+          steps: [
+            { op: "share", to: "*", role: "editor" },
+            { op: "share", to: "bob", role: "viewer" },
+            { op: "link", on: false },
+            { op: "share", to: "*", role: "viewer" },
+            { op: "link", on: true },
+            { op: "unshare", to: "*" },
+          ],
+        },
+      },
+      {
+        name: "an-editor-whose-account-may-not-write",
+        enters: ["account-that-may-not-write-only-views"],
+        history: {
+          single: false,
+          steps: [
+            { op: "share", to: "bob", role: "editor" },
+            { op: "account", who: "bob", to: "read" },
+            { op: "account", who: "bob", to: "write" },
+            { op: "account", who: "bob", to: "removed" },
+            { op: "unshare", to: "bob" },
+          ],
+        },
+      },
+      {
+        name: "one-file-from-disk",
+        enters: ["single-file-nobody-edits"],
+        history: {
+          single: true,
+          steps: [
+            { op: "share", to: "bob", role: "editor" },
+            { op: "share", to: "cy", role: "viewer" },
+          ],
+        },
+      },
+    ],
+  },
+  states: FLAG_STATES,
+  model: modelFlags,
+  reached: (plan, _trace, expected) => {
+    const seen = new Set<string>(plan.single ? ["single-file-nobody-edits"] : []);
+    expected.forEach((now, i) => {
+      const step = plan.steps[i - 1];
+      for (const p of FLAG_PEOPLE) {
+        const f = now[p];
+        const had = i > 0 && expected[i - 1]![p].old[0];
+        if (p == "ada") seen.add("owner");
+        else if (p == "bob-token-elsewhere") seen.add("token-of-another-document-gets-nothing");
+        else if (typeof f.ls == "number") {
+          if (had && step?.op == "unshare") seen.add("unshared-gets-nothing");
+          if (had && step?.op == "link") seen.add("link-off-gets-nothing");
+        } else if (f.old[1]) seen.add("editor");
+        else seen.add("viewer");
+      }
+    });
+    const shares = new Map<string, string>();
+    const writes = new Map<string, boolean>();
+    let link = true;
+    for (const s of plan.steps) {
+      if (s.op == "share" && (s.to != "*" || link)) shares.set(s.to, s.role);
+      else if (s.op == "unshare") shares.delete(s.to);
+      else if (s.op == "link") link = s.on;
+      else if (s.op == "account") writes.set(s.who, s.to == "write");
+      if ([...shares.values()].includes("commenter")) seen.add("commenter");
+      if (link && shares.has("*") && !(shares.has("bob") && shares.has("cy"))) seen.add("by-the-link-only");
+      for (const who of ["bob", "cy"])
+        if (writes.get(who) === false && shares.get(who) == "editor") seen.add("account-that-may-not-write-only-views");
+    }
+    return seen;
+  },
+  targets: [realFlagsTarget],
+  check: (plan, trace, expected) => {
+    const got = trace.filter((o) => o.checkpoint == "flags").map((o) => o.value as FlagsNow);
+    // The law itself, on what the server said: the lookup's flags are the directory's own answers.
+    for (const [i, now] of got.entries())
+      for (const p of FLAG_PEOPLE) {
+        const { old, ls, versions } = now[p];
+        const bad = differs(FLAG_LAW, `flags[${i}].${p}`, { ls, versions }, { ls: lsFor(old, plan.single), versions: old[1] ? 200 : 403 });
+        if (bad) return bad;
+      }
+    return differs(FLAG_LAW, "flags", got, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "catches-a-viewer-told-it-may-edit",
+      law: FLAG_LAW,
+      history: "each-role-then-unshared",
+      corrupt: (t) => {
+        const at = t.findIndex((o, i) => i > 0 && o.checkpoint == "flags");
+        return t.map((o, i) =>
+          i == at
+            ? {
+                ...o,
+                value: {
+                  ...(o.value as FlagsNow),
+                  bob: { ...(o.value as FlagsNow).bob, ls: { canEdit: true, publishing: true, access: "viewers" } },
+                },
+              }
+            : o
+        );
+      },
+    },
+    {
+      name: "catches-an-unshared-person-who-still-opens",
+      law: FLAG_LAW,
+      history: "each-role-then-unshared",
+      corrupt: (t) =>
+        t.map((o, i) =>
+          i == t.length - 1
+            ? {
+                ...o,
+                value: {
+                  ...(o.value as FlagsNow),
+                  bob: { ...(o.value as FlagsNow).bob, ls: { canEdit: false, publishing: false, access: "none" } },
+                },
+              }
+            : o
+        ),
+    },
+  ],
+  determinism: false,
+});

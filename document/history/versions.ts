@@ -68,8 +68,8 @@ const HEAD = "versions/head",
   BLOB = "blobs/";
 /** Durable Object storage takes at most 128 keys in one get or put. */
 const BATCH = 128;
-/** How many blobs a version's read asks the blob store for at once. */
-const READS = 16;
+/** How many blobs a version asks the blob store for at once: a read's, and a cut's checks and writes. */
+const AT_ONCE = 16;
 const key = (n: number) => VERSION + String(n).padStart(8, "0");
 export const versionId = (n: number) => `v${n}`;
 /** A version's number from its id ("v3"), its number ("3", 3), or null. */
@@ -157,16 +157,23 @@ export class Versions {
       const unknown = [...bytesOf.keys()].filter((d) => !known.has(d));
       const missing: Record<string, Uint8Array> = {};
       const blobs = self.blobs;
-      for (let i = 0; i < unknown.length; i += BATCH) {
-        const chunk = unknown.slice(i, i + BATCH);
-        if (blobs) {
-          for (const d of chunk)
-            if (!(yield* io(() => blobs.head(d)))) yield* io(() => blobs.put(d, bytesOf.get(d)!, bytesOf.get(d)!.length));
-          continue;
+      // The blob store is a trip away for each blob: they go at the same time, never one after another.
+      if (blobs)
+        yield* Effect.forEach(
+          unknown,
+          (d) =>
+            Effect.flatMap(
+              io(() => blobs.head(d)),
+              (had) => (had ? Effect.void : io(() => blobs.put(d, bytesOf.get(d)!, bytesOf.get(d)!.length)))
+            ),
+          { concurrency: AT_ONCE, discard: true }
+        );
+      else
+        for (let i = 0; i < unknown.length; i += BATCH) {
+          const chunk = unknown.slice(i, i + BATCH);
+          const have = yield* io(() => self.kv.get<Uint8Array>(chunk.map((d) => BLOB + d)));
+          for (const d of chunk) if (!have.has(BLOB + d)) missing[BLOB + d] = bytesOf.get(d)!;
         }
-        const have = yield* io(() => self.kv.get<Uint8Array>(chunk.map((d) => BLOB + d)));
-        for (const d of chunk) if (!have.has(BLOB + d)) missing[BLOB + d] = bytesOf.get(d)!;
-      }
       const entries = Object.entries(missing);
       for (let i = 0; i < entries.length; i += BATCH) yield* io(() => self.kv.put(Object.fromEntries(entries.slice(i, i + BATCH))));
       const n = (previous?.n ?? 0) + 1;
@@ -239,7 +246,7 @@ export class Versions {
   files(v: StoredVersion): Effect.Effect<Map<string, Uint8Array>, StoreError> {
     return Effect.map(
       Effect.forEach(Object.entries(v.files), ([p, digest]) => io(async () => [p, await this.blob(digest)] as const), {
-        concurrency: READS,
+        concurrency: AT_ONCE,
       }),
       (got) => new Map(got.filter((e): e is [string, Uint8Array] => !!e[1]))
     );
@@ -261,7 +268,7 @@ export class Versions {
       return bytes ?? { hash, size: there.size, at: this.now() };
     };
     return Effect.map(
-      Effect.forEach(Object.entries(v.files), ([p, hash]) => io(async () => [p, await one(p, hash)] as const), { concurrency: READS }),
+      Effect.forEach(Object.entries(v.files), ([p, hash]) => io(async () => [p, await one(p, hash)] as const), { concurrency: AT_ONCE }),
       (got) => new Map(got.filter((e): e is [string, Uint8Array | BlobRef] => !!e[1]))
     );
   }
@@ -423,7 +430,7 @@ export function describeChange(
   ]
     .filter(Boolean)
     .join("\n");
-  // The provider's code is large, and only a description needs it: it loads here, so the Worker starts without it.
+  // The provider's code is large, and only a description needs it: it loads here, so the Worker's start does not run it.
   const model = Layer.unwrap(
     Effect.promise(() => import("@effect/ai-anthropic")).pipe(
       Effect.map(({ AnthropicClient, AnthropicLanguageModel }) =>

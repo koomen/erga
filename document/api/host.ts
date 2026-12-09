@@ -322,15 +322,18 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
   }
 
   protected made(info: DocumentInfo, files: Map<string, Uint8Array | BlobRef>): Effect.Effect<void, StoreError> {
-    const self = this;
-    return Effect.gen(function* () {
-      // Its first version: the files it starts from.
-      yield* self.history.versions.cut(files, info.index, [info.owner], "First version");
-      // Who may open it, from the start: its first viewer needn't wait for the directory.
-      yield* Effect.promise(() =>
-        self.access.readPermissions(info.id).catch((e) => self.deps.log(`couldn't read ${info.id}'s permissions: ${e}`))
-      );
-    });
+    return Effect.all(
+      [
+        // Its first version: the files it starts from.
+        this.history.versions.cut(files, info.index, [info.owner], "First version"),
+        // Who may open it, from the start: its first viewer needn't wait for the directory. (At the same time: neither
+        // needs the other, and each is a trip away.)
+        Effect.promise(() =>
+          this.access.readPermissions(info.id).catch((e) => this.deps.log(`couldn't read ${info.id}'s permissions: ${e}`))
+        ),
+      ],
+      { concurrency: 2, discard: true }
+    );
   }
 
   protected forget(): void {

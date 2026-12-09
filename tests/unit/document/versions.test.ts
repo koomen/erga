@@ -12,6 +12,7 @@ import {
   versionNumber,
   Versions,
 } from "../../../document/history/versions";
+import type { BlobStore } from "../../../document/store/blobs";
 import type { KV } from "../../../document/store/storage";
 
 /** Versions on `kv`, each call run to its answer. */
@@ -89,6 +90,24 @@ test("unchanged files are stored once, shared by every version", async () => {
   expect(new TextDecoder().decode((await v.files(v2)).get("index.html"))).toBe("two");
   expect((await v.file(v2, "logo.png"))?.length).toBe(5000);
   expect(await v.file(v2, "nope.css")).toBeNull();
+});
+
+test("a version's new blobs are checked and written at the same time, not one after another", async () => {
+  const asked = new Set<string>();
+  const written: string[] = [];
+  const all = Promise.withResolvers<void>();
+  // A check answers only when all three were asked: one after another, the first would wait for ever.
+  const blobs = {
+    head: async (hash: string) => {
+      if (asked.add(hash).size == 3) all.resolve();
+      await all.promise;
+      return null;
+    },
+    put: async (hash: string) => void written.push(hash),
+  } as unknown as BlobStore;
+  const v = new Versions(memory().kv, Date.now, blobs);
+  const cut = await Effect.runPromise(v.cut(files({ "index.html": "<h1>Hi</h1>", "style.css": "h1{}", "app.js": "1" }), "index.html", []));
+  expect([cut?.version.n, written.length]).toEqual([1, 3]);
 });
 
 test("versions list newest first, in pages", async () => {

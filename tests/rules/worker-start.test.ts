@@ -2,6 +2,9 @@
 // copy of the Worker reads them all first, so the large parts that few requests need stay out of them, behind an
 // import() at their first use: the model providers' code (agents/models.ts, document/history/versions.ts) and the landing
 // project's files (worker/platform.ts). The deploy's build minifies the rest (vite.config.ts).
+//
+// Trap: an import() keeps code from running at the start, not from being read. On Cloudflare a new copy reads every
+// module of the upload first, about 50 ms for each MB: tests/unit/deploy/deploy.test.ts holds the size of the whole.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";

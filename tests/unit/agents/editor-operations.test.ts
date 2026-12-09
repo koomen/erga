@@ -1,6 +1,7 @@
 // The operations inside a document (server/operations/editor.ts), on a real document and directory: the editor's
 // agent calls them from its tool list, defaulting to its own document, as its person may; someone who may only view
 // reads, and is refused a change. (read with version runs in the document's host: tests/e2e/agent/tools.e2e.ts.)
+// And how many trips to the database ls takes: a page asks it as it opens.
 
 import * as Effect from "effect/Effect";
 import { expect, test } from "bun:test";
@@ -8,10 +9,12 @@ import { agentTools, allTools, runTool, toolsFor } from "../../../agents/tools";
 import { toolOf } from "../../../contracts/tools/index";
 import { roomInfo } from "../../../document/model/content";
 import type { Room } from "../../../document/room/room";
-import type { Caller } from "../../../server/operations/index.ts";
+import { Directory, type Sql } from "../../../server/directory/index.ts";
+import { OPERATIONS, runOperation, type Caller } from "../../../server/operations/index.ts";
 import type { Platform } from "../../../server/platform";
 import { VIA, type Act } from "../../../shared/attribution";
 import { setup } from "../../helpers/files-fixture";
+import { memory } from "../../helpers/memory-sql";
 import { until } from "../../helpers/until";
 
 /** The files fixture's document, as the platform reaches it (the Durable Object's calls). */
@@ -52,6 +55,66 @@ const ask = async (tools: ReturnType<typeof agentTools>, name: string, args: Rec
   const out = await tool.execute("call", { op: name, ...args });
   return (out.content[0] as { text: string }).text;
 };
+
+test("ls asks the database in three trips for the owner and two for an editor: what is asked together counts as one", async () => {
+  const sql = memory();
+  // A trip: database calls that start while none is under way. Calls made at the same time share one.
+  let under = 0,
+    trips = 0;
+  const trip = async <T>(call: () => Promise<T>): Promise<T> => {
+    if (!under++) trips++;
+    try {
+      // (The in-memory database answers in the same tick: a real one is a round trip away.)
+      await Promise.resolve();
+      return await call();
+    } finally {
+      under--;
+    }
+  };
+  const counted: Sql = {
+    ...sql,
+    all: (q, ...p) => trip(() => sql.all(q, ...p)),
+    run: (q, ...p) => trip(() => sql.run(q, ...p)),
+    batch: (b) => trip(() => sql.batch(b)),
+  };
+  const dir = new Directory(counted, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } });
+  for (const login of ["ada", "bo", "cy"]) await dir.users.add({ login: "root", admin: true }, login);
+  const { doc } = await dir.add({ id: "lsdoc123", owner: "ada", title: "Plan", created: 1, expires: null });
+  await dir.share({ login: "ada" }, doc.id, "bo", "editor");
+  await dir.share({ login: "ada" }, doc.id, "cy", "viewer");
+  const platform = {
+    agentSettings: async () => ({ missing: "no API key" }),
+    directory: dir,
+    deploy: { domains: [], app: null },
+    site: () => ({ status: async () => ({ state: "free", doc: null, bars: false, live: null, error: null, by: null, linked: null }) }),
+    docs: {
+      tree: async () => ({ entries: [{ path: "index.html", type: "page" }], moved: [], single: false }),
+      files: async () => ({ files: [], index: "index.html" }),
+    },
+  } as unknown as Platform;
+  const ls = async (login: string) => {
+    trips = 0;
+    const caller: Caller = { dir, who: { login }, name: login, origin: "https://erga.test", platform };
+    const answer = (await runOperation(OPERATIONS.find((o) => o.name == "ls")!, { document: doc.id }, caller)) as {
+      canEdit: boolean;
+      publishing?: unknown;
+      access?: { permissions?: { login: string }[]; llmApi?: unknown };
+    };
+    return { trips, canEdit: answer.canEdit, publishing: !!answer.publishing, access: answer.access };
+  };
+  // The owner: the row with their role; then who it is shared with, its settings and who asked for access, together;
+  // then those people's pictures.
+  const owner = await ls("ada");
+  expect([owner.trips, owner.canEdit, owner.publishing]).toEqual([3, true, true]);
+  expect(owner.access?.permissions?.map((p) => p.login)).toEqual(["ada", "bo", "cy"]);
+  // An editor: the row with their role; then the settings. They see no list of people.
+  const editor = await ls("bo");
+  expect([editor.trips, editor.canEdit, editor.publishing]).toEqual([2, true, true]);
+  expect([editor.access?.permissions, !!editor.access?.llmApi]).toEqual([undefined, true]);
+  // A viewer: the row says all they may know.
+  const viewer = await ls("cy");
+  expect([viewer.trips, viewer.canEdit, viewer.publishing, viewer.access]).toEqual([1, false, false, undefined]);
+});
 
 test("a person's agent renames the document open on their page, lists, makes, moves and deletes pages, and restores a version, from its tool list", async () => {
   const { platform, dir, doc } = await world();

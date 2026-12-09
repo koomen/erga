@@ -8,7 +8,7 @@
 // document/api/operations.ts), not here. Two calls run there, as the person's agent, since only the host knows what
 // they need: write's one file (its differences, one undo step: documents.ts) and versions' diff (from "last_turn").
 
-import type { DocRow } from "../directory/index.ts";
+import { roleMay } from "../directory/index.ts";
 import type { DocName } from "../../contracts/http/document.ts";
 import { EDITORS_READ_VERSIONS } from "../../document/model/content.ts";
 import { addressOf, nameOf } from "../../document/model/names.ts";
@@ -24,6 +24,7 @@ import {
   type Caller,
   described,
   findDocument,
+  findWithRole,
   iso,
   type Operation,
   OperationError,
@@ -50,9 +51,6 @@ function named(n: DocName, caller: Caller) {
     always: `/d/${n.id}`,
   };
 }
-
-/** Whether the caller may change the document's files (and the document can change at all: not a single file from disk). */
-const mayEdit = (caller: Caller, doc: DocRow) => caller.dir.may(caller.who, "edit", doc);
 
 /** A tree operation, as an editor: the tree after it, or what's wrong. */
 async function treeOp(caller: Caller, ref: unknown, op: TreeOp) {
@@ -122,10 +120,19 @@ export const EDITOR_OPERATIONS: Operation[] = [
     ...EDITOR_TOOL_SPECS.ls,
     run: async (args, caller) => {
       if (isSharedDocument(args.document)) return lsShared(args, caller);
-      const doc = await findDocument(caller, args.document, "open");
+      // What the caller may do comes with the document's row. The rest is asked at the same time, never one after another:
+      // a page asks this as it opens (tests/unit/agents/editor-operations.test.ts counts the trips to the database).
+      const { doc, role } = await findWithRole(caller, args.document, "open");
       const docs = platformOf(caller).docs;
-      const [tree, list, owner] = await Promise.all([docs.tree(doc), docs.files(doc), caller.dir.may(caller.who, "share", doc)]);
-      const canEdit = !tree?.single && (await mayEdit(caller, doc));
+      const owner = roleMay(role, "share");
+      const edits = roleMay(role, "edit");
+      const [tree, list, publishing, access] = await Promise.all([
+        docs.tree(doc),
+        docs.files(doc),
+        edits ? publishingOf(caller, doc) : null,
+        owner ? accessOf(caller, doc) : edits ? viewersOf(caller, doc) : null,
+      ]);
+      const canEdit = !tree?.single && edits;
       if (!tree || !list) throw new OperationError({ message: "There's no such document.", status: 404 });
       const trimmed = typeof args.path == "string" ? args.path.trim() : "";
       const raw = !trimmed || trimmed == "." || trimmed == "./" || /^\/+$/.test(trimmed) ? "" : trimmed.replace(/^\.\/+|^\/+|\/+$/g, "");
@@ -150,8 +157,8 @@ export const EDITOR_OPERATIONS: Operation[] = [
         ...named(nameOf(doc), caller),
         index: list.index,
         canEdit,
-        ...(canEdit ? { publishing: await publishingOf(caller, doc) } : {}),
-        ...(owner ? { access: await accessOf(caller, doc) } : canEdit ? { access: await viewersOf(caller, doc) } : {}),
+        ...(canEdit && publishing ? { publishing } : {}),
+        ...(access && (owner || canEdit) ? { access } : {}),
         entries,
         moved: tree.moved,
       };
@@ -233,9 +240,9 @@ export const EDITOR_OPERATIONS: Operation[] = [
   {
     ...EDITOR_TOOL_SPECS.versions,
     run: async (args, caller) => {
-      const doc = await findDocument(caller, args.document, "open");
+      const { doc, role } = await findWithRole(caller, args.document, "open");
       // A version may hold text that its authors removed before they shared the document: for those who may edit only.
-      if (!(await mayEdit(caller, doc))) throw new OperationError({ message: EDITORS_READ_VERSIONS, status: 403 });
+      if (!roleMay(role, "edit")) throw new OperationError({ message: EDITORS_READ_VERSIONS, status: 403 });
       // A diff in the document's host: only it knows where this agent's last turn ended.
       if (args.from != null || args.to != null) {
         const { from, to, path, context } = args;

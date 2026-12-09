@@ -230,7 +230,8 @@ const fetchLayer = FetchHttpClient.layer.pipe(
 );
 
 // The providers' code is large (the APIs' generated schemas), and only a turn needs it: each loads at its first use,
-// in a module of its own, so the Worker starts without it (tests/rules/worker-start.test.ts).
+// in a module of its own, so the Worker's start does not run it (tests/rules/worker-start.test.ts). On Cloudflare a
+// new copy still reads it: the size of the whole upload has its own limit (tests/unit/deploy/deploy.test.ts).
 
 /** Claude on Effect AI's Anthropic provider; `beta`: one more value of each request's anthropic-beta header. */
 const anthropic = (

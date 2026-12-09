@@ -58,6 +58,35 @@ test("slugs are unique per owner, follow the title, and leave history behind", a
   expect((await dir.add(doc("dddddddd", "aaaaaaaa"))).doc.slug).toBe("aaaaaaaa-2");
 });
 
+test("a new document's row takes three trips to the database: what is asked together counts as one", async () => {
+  const sql = memory();
+  // A trip: database calls that start while none is under way. Calls made at the same time share one.
+  let under = 0,
+    trips = 0;
+  const trip = async <T>(call: () => Promise<T>): Promise<T> => {
+    if (!under++) trips++;
+    try {
+      // (The in-memory database answers in the same tick: a real one is a round trip away.)
+      await Promise.resolve();
+      return await call();
+    } finally {
+      under--;
+    }
+  };
+  const dir = fresh(
+    {},
+    {
+      ...sql,
+      all: (q, ...p) => trip(() => sql.all(q, ...p)),
+      run: (q, ...p) => trip(() => sql.run(q, ...p)),
+      batch: (b) => trip(() => sql.batch(b)),
+    }
+  );
+  expect((await dir.add(doc("aaaaaaaa", "Plan"))).doc.slug).toBe("plan");
+  // Its checks (the id, the id as a slug, a free slug) together; the write; the row as stored.
+  expect(trips).toBe(3);
+});
+
 test("the list, removal and who may", async () => {
   const dir = fresh();
   await dir.add(doc("aaaaaaaa", "One"));
