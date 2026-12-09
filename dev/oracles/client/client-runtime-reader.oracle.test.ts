@@ -5,6 +5,7 @@ import { Arbitrary, Schema } from "effect";
 import { patchDocumentHtml } from "../../../page-runtime/reader/viewer-patch.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
 import { makeMiniDoc, MiniEl, MiniText } from "./mini-dom.ts";
+import { checkViewerPatchBoundaries } from "./runtime-reader-checks.ts";
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint === cp)?.value;
 
@@ -127,8 +128,10 @@ defineOracle<PatchScenario, PatchScenario, null>({
           };
           const ok = patchDocumentHtml(liveDoc as unknown as Document, "<html></html>", (href) => href);
           obs("reach", ok ? "patched" : "reloaded");
+          const boundaryErr = plan.kind === "style-meta-svg-reorder" ? checkViewerPatchBoundaries() : null;
           obs("out", {
             ok,
+            boundaryErr,
             title: liveDoc.title,
             bodyHtml: liveDoc.body.innerHTML,
             headHtml: liveDoc.head.innerHTML,
@@ -144,12 +147,19 @@ defineOracle<PatchScenario, PatchScenario, null>({
   check: (plan, trace) => {
     const out = obsOf(trace, "out") as {
       ok: boolean;
+      boundaryErr: string | null;
       title: string;
       bodyHtml: string;
       headHtml: string;
       linkMedia: string | null;
       linkTitle: string | null;
     };
+    if (out.boundaryErr) {
+      return violation("page-runtime.reader.viewer-patch.law", "boundaries", out.boundaryErr, {
+        actual: out.boundaryErr,
+        expected: null,
+      });
+    }
     const mustReload =
       plan.kind === "script-nomodule-diff" ||
       plan.kind === "script-content-diff" ||
@@ -206,5 +216,14 @@ defineOracle<PatchScenario, PatchScenario, null>({
     }
     return pass;
   },
+  calibrations: [
+    {
+      name: "catches-script-nomodule-false-patch",
+      law: "page-runtime.reader.viewer-patch.law",
+      difference: /patchDocumentHtml returned true/,
+      history: "script-nomodule-must-reload",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "out" ? { ...o, value: { ...(o.value as object), ok: true } } : o)),
+    },
+  ],
   determinism: true,
 });
