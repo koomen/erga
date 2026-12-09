@@ -13,6 +13,8 @@ import viewerFrames from "../../../client/inline/viewer-frames.ts";
 import { keepOffline } from "../../../shared/browser/offline.ts";
 import { keptAddress, OFFLINE_CACHE, PAGE_HEADER, PF_HEADER } from "../../../shared/offline.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
+import "./offline-browser-protocol.ts";
+import "./viewer-frames-protocol.ts";
 
 const APP = "https://erga.example";
 const PAGES = "https://abcd1234-ada.pages.example";

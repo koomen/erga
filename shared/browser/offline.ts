@@ -196,7 +196,10 @@ export async function keepWrite(write: () => Promise<unknown>, undo: () => Promi
   const step = async (event: OfflineEvent) => offlineStep(await offlineState(), event).effects;
   if (!(await step("write")).includes("write")) return false;
   await write();
-  if ((await step("wrote")).includes("undo")) await undo();
+  if ((await step("wrote")).includes("undo")) {
+    await undo();
+    return false;
+  }
   return true;
 }
 
