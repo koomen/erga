@@ -19,6 +19,7 @@ import "./parent-fetch-loader-protocol.ts";
 import "./parent-fetch-sw-protocol.ts";
 import "./parent-fetch-sw-relay.ts";
 import "./viewer-frames-protocol.ts";
+import "./viewer-inline-boot.ts";
 
 const APP = "https://erga.example";
 const PAGES = "https://abcd1234-ada.pages.example";
