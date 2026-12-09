@@ -246,7 +246,7 @@ export async function handlePrivateAuthorize(
 ): Promise<Response> {
   const q = await reqOf(request, {});
   if (q.dupQuery) return new Response("Bad request", { status: 400, headers: NO_STORE });
-  if (q.host != config.shell) return new Response("Not found", { status: 404, headers: NO_STORE });
+  if (!config.shell || q.host != config.shell) return new Response("Not found", { status: 404, headers: NO_STORE });
   const who = readCaller(request, port);
   if (who.kind == "agent") return new Response("Not for an agent.", { status: 403, headers: NO_STORE });
   if (!/^(GET|HEAD|POST)$/.test(q.method)) return new Response("GET or POST only", { status: 405, headers: NO_STORE });

@@ -157,7 +157,7 @@ export interface Platform {
     trustedRedirects: string[];
     privateHost: string | null;
   };
-  /** AWS PrivateLink agent listener config (only when PRIVATE_AGENT_HOST, PRIVATE_AGENT_KEY, and SESSION_SECRET are configured). */
+  /** AWS PrivateLink agent listener config (only behind an AWS `front` or `alb` gate when PRIVATE_AGENT_HOST, PRIVATE_AGENT_KEY, and SESSION_SECRET are configured). */
   privateAgent?: {
     host: string;
     key: string;

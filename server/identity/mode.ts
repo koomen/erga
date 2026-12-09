@@ -101,6 +101,18 @@ export const isAccessMode = (signIn: SignIn | null | undefined): boolean =>
 /** Whether an AWS Application Load Balancer (`--front alb`) is in front of this server. */
 export const isAlbMode = (signIn: SignIn | null | undefined): boolean => signIn?.mode == "gate" && signIn.at == "alb";
 
+/** Whether a sign-in mode allows the AWS PrivateLink agent listener (only AWS `front` or `alb` gates). */
+export const allowsPrivateAgent = (signIn: SignIn | null | undefined): boolean =>
+  signIn?.mode == "gate" && (signIn.at == "front" || signIn.at == "alb");
+
+/** Resolves the AWS PrivateLink agent listener config strictly behind an AWS `front` or `alb` gate. */
+export const privateAgentOf = (
+  signIn: SignIn,
+  host: string | null,
+  key: string,
+  secret: string | undefined
+): { host: string; key: string } | null => (allowsPrivateAgent(signIn) && host && key && secret ? { host, key } : null);
+
 /** Parses EXTERNAL_AGENTS ("off" | "bridge" | "oauth"; unset defaults to "oauth"). Throws on invalid values. */
 export function parseAgentMode(raw: string | undefined): AgentMode {
   const v = (raw ?? "").trim().toLowerCase();

@@ -17,7 +17,7 @@ import {
   signInCookies,
   TOKEN,
 } from "../../../gate/core.ts";
-import { fromFront, handle, parseCookies, readCaller, writeCaller } from "../../../gate/mounts/web.ts";
+import { fromFront, handle, parseCookies, readCaller, reqOf, writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { ALICE, buildConfig } from "./drivers-auth.ts";
@@ -47,6 +47,7 @@ const MountScenarioSchema = Schema.Struct({
     "lambdaTokenAndRegister",
     "lambdaCallbackOkAndFail",
     "cloudfrontAdapter",
+    "cloudfrontQueryDup",
   ]),
   variant: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
 });
@@ -75,6 +76,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
       con("lambda-forms", ["lambdaTokenAndRegister"], () => ({ scenario: "lambdaTokenAndRegister", variant: 0 })),
       con("lambda-callback", ["lambdaCallbackOkAndFail"], () => ({ scenario: "lambdaCallbackOkAndFail", variant: 0 })),
       con("cf-adapter", ["cloudfrontAdapter"], () => ({ scenario: "cloudfrontAdapter", variant: 0 })),
+      con("cf-query-dup", ["cloudfrontQueryDup"], () => ({ scenario: "cloudfrontQueryDup", variant: 0 })),
     ],
   },
   states: [
@@ -87,6 +89,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
     "lambdaTokenAndRegister",
     "lambdaCallbackOkAndFail",
     "cloudfrontAdapter",
+    "cloudfrontQueryDup",
   ],
   targets: [
     {
@@ -495,6 +498,60 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             );
             break;
           }
+          case "cloudfrontQueryDup": {
+            // 1. Clean + malformed/empty decoded keys: empty/undecodable keys are skipped (never stored as "" or counted as dupQuery).
+            const qEmpty = cfMod.reqOf({
+              context: { requestId: "cf-q-empty" },
+              request: {
+                method: "GET",
+                uri: "/oauth/authorize",
+                querystring: {
+                  "": { value: "drop0" },
+                  "%ZZ": { value: "drop1" },
+                  "%YY": { value: "drop2" },
+                  constructor: { value: "proto-safe" },
+                  client_id: { value: "first" },
+                },
+                headers: { host: { value: "erga.example.com" } },
+                cookies: {},
+              },
+            });
+            // 2. Same decoded key given twice under two raw encodings: flags dupQuery and keeps first decoded value.
+            const qDup = cfMod.reqOf({
+              context: { requestId: "cf-q-dup" },
+              request: {
+                method: "GET",
+                uri: "/oauth/authorize",
+                querystring: {
+                  client_id: { value: "first" },
+                  "client%5Fid": { value: "second" },
+                },
+                headers: { host: { value: "erga.example.com" } },
+                cookies: {},
+              },
+            });
+            // 3. Web mount parity (`web.ts` reqOf): skips empty/bad decoded keys, accepts same raw key twice (first wins), refuses two encodings.
+            const wEmpty = await reqOf(
+              new Request("https://erga.example.com/oauth/authorize?=drop0&%ZZ=drop1&%YY=drop2&client_id=first&client_id=second"),
+              {}
+            );
+            const wDup = await reqOf(new Request("https://erga.example.com/oauth/authorize?client_id=first&client%5Fid=second"), {});
+            observe(
+              "ok",
+              qEmpty.dupQuery === false &&
+                !("" in qEmpty.query) &&
+                Object.getOwnPropertyDescriptor(qEmpty.query, "constructor")?.value === "proto-safe" &&
+                qEmpty.query.client_id === "first" &&
+                qDup.dupQuery === true &&
+                qDup.query.client_id === "first" &&
+                wEmpty.dupQuery === false &&
+                !("" in wEmpty.query) &&
+                wEmpty.query.client_id === "first" &&
+                wDup.dupQuery === true &&
+                wDup.query.client_id === "first"
+            );
+            break;
+          }
         }
       },
     },
@@ -513,6 +570,12 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
       name: "catches Lambda 400 failing to clear __Host-signin",
       law: "gate.mounts-isolation",
       history: "lambda-callback",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
+    },
+    {
+      name: "catches CloudFront duplicate encoded query key bypass",
+      law: "gate.mounts-isolation",
+      history: "cf-query-dup",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
     },
   ],

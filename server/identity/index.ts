@@ -9,12 +9,14 @@ export { devSignIn, usernameStep } from "./accounts.ts";
 export { setupRoute, TOKEN_FIELD, tokenSteps } from "./setup.ts";
 export {
   agentModeOf,
+  allowsPrivateAgent,
   isAccessMode,
   isAlbMode,
   parseAgentMode,
   parsePrivateHost,
   parseRedirectList,
   pastedTokensOn,
+  privateAgentOf,
   providersOf,
   type SignIn,
   signInOf,

@@ -12,7 +12,16 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { type Route } from "../server/directory/index.ts";
 import { appOf, type DeployerSays, type Platform } from "../server/platform";
-import { parseAgentMode, parsePrivateHost, parseRedirectList, sessionOf, type SignIn, signInOf } from "../server/identity/index.ts";
+import {
+  allowsPrivateAgent,
+  parseAgentMode,
+  parsePrivateHost,
+  parseRedirectList,
+  privateAgentOf,
+  sessionOf,
+  type SignIn,
+  signInOf,
+} from "../server/identity/index.ts";
 import { directoryOf, secretsKey, grantsOf } from "./d1";
 import type { Env } from "./env";
 import { counted } from "./timing";
@@ -162,12 +171,11 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
   const directory = directoryOf(env);
   const host = (doc: Route) => documentOf(env, doc.id);
   const settings = settingsOf(env);
-  const privateHost = parsePrivateHost(settings.privateAgentHost);
+  const signIn = signInOfEnv(env);
+  const privateHost = allowsPrivateAgent(signIn) ? parsePrivateHost(settings.privateAgentHost) : null;
   const redirects = parseRedirectList(settings.oauthRedirects, "OAUTH_REDIRECTS");
   const trustedRedirects = parseRedirectList(settings.oauthTrustedRedirects, "OAUTH_TRUSTED_REDIRECTS");
-  const signIn = signInOfEnv(env);
-  const privateAgent =
-    privateHost && settings.privateAgentKey && env.SESSION_SECRET ? { host: privateHost, key: settings.privateAgentKey } : null;
+  const privateAgent = privateAgentOf(signIn, privateHost, settings.privateAgentKey, env.SESSION_SECRET);
   // The server's own storage: its object.
   const own = () => env.OWN.getByName("own");
   const p: Platform = {

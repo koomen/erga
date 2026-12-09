@@ -12,14 +12,20 @@ import {
   CALLER,
   type Caller,
   type Config,
+  FRONT,
   open,
+  PRIVATE,
   SIGN_IN_DAYS,
   SIGN_IN_DAYS_MAX,
   seal,
+  SERVER,
   WIRE,
 } from "../../../gate/core.ts";
 import { handle, handlePrivateAuthorize, writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
+import { allowsPrivateAgent, privateAgentOf, type SignIn } from "../../../server/identity/mode.ts";
+import { gated } from "../../../server/identity/mount.ts";
+import type { Platform } from "../../../server/platform.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
 const SHELL = "erga.example.com";
@@ -42,7 +48,7 @@ const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ n
 
 const PrivateAuthPlan = Schema.Struct({
   agents: Schema.Literals(["off", "bridge", "oauth"]),
-  hostKind: Schema.Literals(["shell", "other"]),
+  hostKind: Schema.Literals(["shell", "other", "empty-shell"]),
   method: Schema.Literals(["GET", "HEAD", "POST", "PUT", "OPTIONS"]),
   callerKind: Schema.Literals(["none", "person", "person-short", "person-long", "person-no-exp", "person-no-iat", "agent"]),
   site: Schema.Literals(["same-origin", "cross-site", "none"]),
@@ -258,6 +264,19 @@ defineOracle<PrivateAuthPlan, PrivateAuthPlan, PrivateAuthOutcome>({
         upstreamAsk: "code",
         explicitHours: false,
       })),
+      con("empty-shell-fails-closed", ["refused"], () => ({
+        agents: "off",
+        hostKind: "empty-shell",
+        method: "GET",
+        callerKind: "person",
+        site: "same-origin",
+        framed: false,
+        dupQuery: false,
+        redirectKind: "trusted",
+        pkceValid: true,
+        upstreamAsk: "code",
+        explicitHours: false,
+      })),
       con("person-no-iat-uses-default-hours", ["code-minted"], () => ({
         agents: "off",
         hostKind: "shell",
@@ -307,7 +326,7 @@ defineOracle<PrivateAuthPlan, PrivateAuthPlan, PrivateAuthOutcome>({
       drive: async (p, observe) => {
         const nowMs = Date.now();
         const nowS = Math.floor(nowMs / 1000);
-        const host = p.hostKind == "shell" ? SHELL : "other.example.com";
+        const host = p.hostKind == "other" ? "other.example.com" : SHELL;
         const redirectUri = redirectUrlOf(p.redirectKind);
         const params = new URLSearchParams({
           response_type: "code",
@@ -350,7 +369,7 @@ defineOracle<PrivateAuthPlan, PrivateAuthPlan, PrivateAuthOutcome>({
         const req = new Request(`https://${host}/oauth/authorize?${rawSearch}`, { method: p.method, headers });
         const config: Config = {
           key: EC2_KEY,
-          shell: SHELL,
+          shell: p.hostKind == "empty-shell" ? "" : SHELL,
           privateHost: PRIV,
           content: CONTENT,
           https: true,
@@ -699,6 +718,291 @@ defineOracle<CfSplitPlan, CfSplitPlan, { ok: true }>({
       law: "gate.cloudfront-private-split",
       history: "off-with-private",
       corrupt: (trace) => trace.map((o) => (o.checkpoint == "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
+    },
+  ],
+  determinism: true,
+});
+
+// ============================================================================
+// Law 3: privateAgentOf & mount.ts fail-closed scope (front/alb only, no Host fallback)
+// ============================================================================
+
+const FRONT_KEY = "front-gate-secret-key-at-least-32-chars-0123456789";
+const PRIV_KEY = "private-agent-listener-secret-key-32-chars-abcdef";
+
+const ScopePlan = Schema.Struct({
+  signInKind: Schema.Literals(["front", "alb", "inside-access", "inside-oidc", "oauth"]),
+  hasHost: Schema.Boolean,
+  hasKey: Schema.Boolean,
+  hasSecret: Schema.Boolean,
+  deployAppSet: Schema.Boolean,
+  reqHost: Schema.Literals(["shell", "other", "private"]),
+  reqKind: Schema.Literals(["private-meta", "front-authorize", "front-other"]),
+});
+type ScopePlan = typeof ScopePlan.Type;
+
+interface ScopeOutcome {
+  allowsPrivate: boolean;
+  privateAgentResolved: boolean;
+  status: number;
+  reachedUpstream: boolean;
+}
+
+function makeSignIn(kind: ScopePlan["signInKind"]): SignIn {
+  switch (kind) {
+    case "front":
+      return { mode: "gate", at: "front", key: FRONT_KEY };
+    case "alb":
+      return {
+        mode: "gate",
+        at: "alb",
+        alb: {
+          signer: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
+          issuer: "https://idp.example.com",
+          client: "cid-1",
+        },
+      };
+    case "inside-access":
+      return { mode: "gate", at: "inside", sso: { idp: "access", exchange: async () => null, access: async () => null } };
+    case "inside-oidc":
+      return {
+        mode: "gate",
+        at: "inside",
+        sso: {
+          idp: { sso: { authorize: "https://idp.example.com/auth", client: "cid-1", scope: "openid" } },
+          exchange: async () => null,
+        },
+      };
+    case "oauth":
+      return {
+        mode: "oauth",
+        apps: { github: { clientId: "", secret: "" }, google: { clientId: "", secret: "" } },
+        origins: { github: null, google: null },
+        issuer: null,
+      };
+  }
+}
+
+function toyScope(p: ScopePlan): ScopeOutcome {
+  const allowsPrivate = p.signInKind == "front" || p.signInKind == "alb";
+  const privateAgentResolved = allowsPrivate && p.hasHost && p.hasKey && p.hasSecret;
+  if (p.reqKind == "private-meta") {
+    if (allowsPrivate) {
+      if (p.reqHost == "private" && p.deployAppSet) return { allowsPrivate, privateAgentResolved, status: 200, reachedUpstream: false };
+      return { allowsPrivate, privateAgentResolved, status: 404, reachedUpstream: false };
+    }
+    // With agents="off" and private listener disabled in oauth/inside modes, metadata never answers 200:
+    // oauth returns 404; inside-access/inside-oidc return 404 for unknown hosts (when deploy.app is set) or 401 on shell.
+    if (p.signInKind == "oauth") return { allowsPrivate, privateAgentResolved, status: 404, reachedUpstream: false };
+    const onShell = !p.deployAppSet || p.reqHost == "shell";
+    return { allowsPrivate, privateAgentResolved, status: onShell ? 401 : 404, reachedUpstream: false };
+  }
+  if (p.signInKind != "front") {
+    // Only test front-authorize / front-other directly on front mode; other modes return deterministic status.
+    return { allowsPrivate, privateAgentResolved, status: -1, reachedUpstream: false };
+  }
+  if (p.reqKind == "front-other") return { allowsPrivate, privateAgentResolved, status: 200, reachedUpstream: true };
+  // front-authorize with priv set:
+  if (!p.deployAppSet) return { allowsPrivate, privateAgentResolved, status: 404, reachedUpstream: false };
+  if (p.reqHost == "shell") return { allowsPrivate, privateAgentResolved, status: 302, reachedUpstream: true };
+  return { allowsPrivate, privateAgentResolved, status: 200, reachedUpstream: true };
+}
+
+defineOracle<ScopePlan, ScopePlan, ScopeOutcome>({
+  id: "gate.private-listener-scope",
+  owns: ["server/identity/mode.ts", "server/identity/mount.ts"],
+  law: {
+    id: "gate.private-listener-scope",
+    statement:
+      "The private agent listener activates strictly behind AWS front/alb gates with host, key, and secret, and both :8082 and front /oauth/authorize fail closed (404, never reaching upstream) when deploy.app is unset.",
+    authority: "server/identity/mode.ts, server/identity/mount.ts, worker/platform.ts",
+  },
+  arbitrary: Arbitrary.schema(ScopePlan),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 60,
+    constructed: [
+      con("front-authorize-fails-closed-no-app", ["fail-closed"], () => ({
+        signInKind: "front",
+        hasHost: true,
+        hasKey: true,
+        hasSecret: true,
+        deployAppSet: false,
+        reqHost: "shell",
+        reqKind: "front-authorize",
+      })),
+      con("front-authorize-shell-with-app", ["active"], () => ({
+        signInKind: "front",
+        hasHost: true,
+        hasKey: true,
+        hasSecret: true,
+        deployAppSet: true,
+        reqHost: "shell",
+        reqKind: "front-authorize",
+      })),
+      con("front-authorize-other-host-passes-through", ["active"], () => ({
+        signInKind: "front",
+        hasHost: true,
+        hasKey: true,
+        hasSecret: true,
+        deployAppSet: true,
+        reqHost: "other",
+        reqKind: "front-authorize",
+      })),
+      con("private-meta-fails-closed-no-app", ["fail-closed"], () => ({
+        signInKind: "front",
+        hasHost: true,
+        hasKey: true,
+        hasSecret: true,
+        deployAppSet: false,
+        reqHost: "private",
+        reqKind: "private-meta",
+      })),
+      con("private-meta-alb-active", ["active"], () => ({
+        signInKind: "alb",
+        hasHost: true,
+        hasKey: true,
+        hasSecret: true,
+        deployAppSet: true,
+        reqHost: "private",
+        reqKind: "private-meta",
+      })),
+      con("private-disabled-in-oauth", ["disabled"], () => ({
+        signInKind: "oauth",
+        hasHost: true,
+        hasKey: true,
+        hasSecret: true,
+        deployAppSet: true,
+        reqHost: "private",
+        reqKind: "private-meta",
+      })),
+      con("private-disabled-in-inside-access", ["disabled"], () => ({
+        signInKind: "inside-access",
+        hasHost: true,
+        hasKey: true,
+        hasSecret: true,
+        deployAppSet: true,
+        reqHost: "private",
+        reqKind: "private-meta",
+      })),
+      con("private-disabled-in-inside-oidc", ["disabled"], () => ({
+        signInKind: "inside-oidc",
+        hasHost: true,
+        hasKey: true,
+        hasSecret: true,
+        deployAppSet: true,
+        reqHost: "private",
+        reqKind: "private-meta",
+      })),
+    ],
+  },
+  states: ["active", "fail-closed", "disabled"],
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (p, observe) => {
+        const signIn = makeSignIn(p.signInKind);
+        const allowsPrivate = allowsPrivateAgent(signIn);
+        const resolved = privateAgentOf(signIn, p.hasHost ? PRIV : null, p.hasKey ? PRIV_KEY : "", p.hasSecret ? EC2_KEY : undefined);
+        const privateAgentResolved = resolved != null && resolved.host == PRIV && resolved.key == PRIV_KEY;
+
+        const state = !allowsPrivate ? "disabled" : !p.deployAppSet ? "fail-closed" : "active";
+        observe("reach", state);
+
+        if (p.reqKind != "private-meta" && p.signInKind != "front") {
+          observe("outcome", { allowsPrivate, privateAgentResolved, status: -1, reachedUpstream: false } satisfies ScopeOutcome);
+          return;
+        }
+
+        const host = p.reqHost == "private" ? PRIV : p.reqHost == "shell" ? SHELL : "other.example.com";
+        const platform = {
+          secret: EC2_KEY,
+          dev: () => false,
+          pagesDomain: () => CONTENT,
+          deploy: { version: "v1", domains: [], app: p.deployAppSet ? SHELL : null, deployer: null },
+          signIn: { ...signIn, devLogin: null, encryptionKey: null },
+          agents: "off" as const,
+          oauth: { redirects: [TRUSTED], trustedRedirects: [TRUSTED], privateHost: allowsPrivate ? PRIV : null },
+          // Deliberately attach privateAgent even in non-front/alb modes to prove gated() also rejects it.
+          privateAgent: { host: PRIV, key: PRIV_KEY },
+          directory: {
+            users: { byIdentity: async () => null, removed: async () => false },
+            config: { get: async () => 14 },
+          },
+        } as unknown as Platform;
+
+        let reachedUpstream = false;
+        const erga = async () => {
+          reachedUpstream = true;
+          return new Response("ok", { status: 200, headers: p.reqKind == "front-authorize" ? { [ASK]: "code g1" } : {} });
+        };
+
+        let req: Request;
+        if (p.reqKind == "private-meta") {
+          req = new Request(`https://${host}${SERVER}`, { headers: { [PRIVATE]: PRIV_KEY } });
+        } else {
+          const nowMs = Date.now();
+          const nowS = Math.floor(nowMs / 1000);
+          const caller: Caller = {
+            kind: "person",
+            p: "sso",
+            sub: "sub-ada",
+            email: "ada@example.com",
+            name: "Ada",
+            i: nowMs,
+            e: nowS + 14 * 86400,
+          };
+          const url =
+            p.reqKind == "front-authorize"
+              ? `https://${host}/oauth/authorize?response_type=code&client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(TRUSTED)}&code_challenge=${CHALLENGE}&code_challenge_method=S256&state=s1`
+              : `https://${host}/documents`;
+          req = new Request(url, {
+            method: "GET",
+            headers: { [FRONT]: FRONT_KEY, [CALLER]: writeCaller(caller, webPort), "sec-fetch-site": "same-origin" },
+          });
+        }
+
+        const res = await gated(platform, req, erga);
+        observe("outcome", {
+          allowsPrivate,
+          privateAgentResolved,
+          status: res.status,
+          reachedUpstream,
+        } satisfies ScopeOutcome);
+      },
+    },
+  ],
+  model: toyScope,
+  check: (plan, trace, expected) =>
+    differs(
+      "gate.private-listener-scope",
+      `${plan.signInKind}:${plan.reqKind}:${plan.reqHost}:app=${plan.deployAppSet}`,
+      trace.find((o) => o.checkpoint == "outcome")?.value,
+      expected
+    ) ?? pass,
+  calibrations: [
+    {
+      name: "catches /oauth/authorize falling back to request Host when deploy.app is unset",
+      law: "gate.private-listener-scope",
+      history: "front-authorize-fails-closed-no-app",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "outcome"
+            ? { checkpoint: o.checkpoint, value: { ...(o.value as ScopeOutcome), status: 302, reachedUpstream: true } }
+            : o
+        ),
+    },
+    {
+      name: "catches private listener enabling in oauth mode",
+      law: "gate.private-listener-scope",
+      history: "private-disabled-in-oauth",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "outcome"
+            ? { checkpoint: o.checkpoint, value: { ...(o.value as ScopeOutcome), allowsPrivate: true, privateAgentResolved: true } }
+            : o
+        ),
     },
   ],
   determinism: true,

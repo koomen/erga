@@ -36,7 +36,7 @@ import { type ResolvedAccount, removed, shareAccount } from "./admit.ts";
 import { contentDomain, DEV, edgeKey, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
 import { cookieName } from "./cookies.ts";
 import { GRANT_DAYS } from "./grants.ts";
-import { agentModeOf } from "./mode.ts";
+import { agentModeOf, allowsPrivateAgent } from "./mode.ts";
 import { exchange, signInFailed } from "./sign-in.ts";
 
 /** A name as a login: letters and digits, the rest as dashes ("Ada Lovelace" → "ada-lovelace"). */
@@ -68,11 +68,12 @@ async function devRequest(platform: Platform, request: Request): Promise<Request
 /** The app's answer to a request, behind the gate: `erga` is the app. */
 export async function gated(platform: Platform, request: Request, erga: (request: Request) => Promise<Response>): Promise<Response> {
   const signIn = platform.signIn;
-  const priv = platform.privateAgent;
+  const priv = allowsPrivateAgent(signIn) ? platform.privateAgent : null;
   const viaPrivate = priv ? fromPrivate(request, priv.key) : null;
   if (viaPrivate && priv) {
     const url = new URL(viaPrivate.url);
-    if (url.host.toLowerCase() != priv.host) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
+    if (url.host.toLowerCase() != priv.host || !platform.deploy.app)
+      return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } });
     const cleanPrivate = stripAlbHeaders(viaPrivate);
     // EC2 nginx proxies http://127.0.0.1:CELLD_PORT with Host: privateHost; normalize scheme to https for the gate.
     const normalized =
@@ -88,7 +89,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
         const u = new URL(r.url);
         return {
           key: await edgeKey(platform.secret),
-          shell: platform.deploy.app || priv.host,
+          shell: platform.deploy.app!,
           privateHost: priv.host,
           content: contentDomain(platform, u),
           https: true,
@@ -109,9 +110,10 @@ export async function gated(platform: Platform, request: Request, erga: (request
     const through = fromFront(request, signIn.key);
     if (through) {
       const url = new URL(through.url);
-      const shell = platform.deploy.app || url.host.toLowerCase();
-      if (priv && url.host.toLowerCase() == shell && url.pathname == "/oauth/authorize") {
+      const shell = platform.deploy.app ?? "";
+      if (priv && url.pathname == "/oauth/authorize" && (!shell || url.host.toLowerCase() == shell)) {
         // Private agent OAuth codes are signed on EC2 with the server's own key (`edgeKey`), separate from CloudFront's KVS cookie key.
+        // Fail closed (`shell == ""` -> 404 inside handlePrivateAuthorize) if deploy.app is unset.
         return handlePrivateAuthorize(
           through,
           {
