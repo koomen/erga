@@ -1,10 +1,8 @@
-// Unified Auth Plan Oracles (Planned — Phase 4):
+// Three-way external-agent switch, grant lifetime cap, and trusted-client silent authorize oracles,
+// imported by dev/oracles/gate/gate-agent-auth.oracle.test.ts.
 //   1. Three-way external-agent switch (`off | bridge | oauth`) with Worker <-> CloudFront parity.
 //   2. Grant lifetime strictly capped at the server's sign-in length (`signInDays`).
 //   3. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
-//
-// All three oracles are active on real Erga today and calibrated against the independent spec model (`toy`).
-// (That no admin removes a user, and the fresh sign-in race, live in `plan-sign-in-decides-target.oracle.test.ts`.)
 
 import { Arbitrary, Schema } from "effect";
 import { after, gate, open, seal, SERVER, TOKEN } from "../../../gate/core.ts";
@@ -20,13 +18,12 @@ import {
   PLAN_KEY,
   PLAN_NOW_MS,
   PLAN_NOW_S,
-  PLAN_PHASE_LABEL,
   type PlannedGateConfig,
   planGateConfig,
   planPort,
   planReq,
-} from "./phases.ts";
-import { type SpecAgentSurface, specAgentsSwitch, specCappedGrantEnd, specTrustedAuthorize } from "./spec-model.ts";
+} from "../plan/phases.ts";
+import { type SpecAgentSurface, specAgentsSwitch, specCappedGrantEnd, specTrustedAuthorize } from "../plan/spec-model.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: Three-Way Agents Switch (off | bridge | oauth) & Mount Parity
@@ -242,7 +239,7 @@ const pickHostedSplit = ({
 }): HostedSplitResults => rest;
 
 defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
-  id: "plan.phase4.agents.three-way-switch-and-parity",
+  id: "gate.agents.three-way-switch-and-parity",
   owns: [
     "gate/core.ts",
     "gate/agents.ts",
@@ -251,10 +248,11 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
     "gate/mounts/aws/cloudfront-request.ts",
   ],
   law: {
-    id: "PLAN.PHASE4.AGENTS_THREE_WAY_SWITCH_PARITY",
+    id: "GATE.AGENTS.THREE_WAY_SWITCH_PARITY",
     statement:
-      "[Phase 4] Agents switch `off` rejects Bearer, /oauth/*, /.well-known/oauth-*, /mcp, and /tokens/new at the public edge (with a configured privateHost, browser /oauth/authorize still works behind sign-in strictly for configured redirects, never loopback or built-in hosted redirects); `bridge` enables the OAuth server for local agents (loopback callbacks) and /tokens/new + Bearer while refusing hosted connectors' callbacks (400); `oauth` enables local + hosted connectors — identically on Worker and CloudFront mounts.",
-    authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Agents switch); gate/core.ts; gate/agents.ts`,
+      "Agents switch `off` rejects Bearer, /oauth/*, /.well-known/oauth-*, /mcp, and /tokens/new at the public edge (with a configured privateHost, browser /oauth/authorize still works behind sign-in strictly for configured redirects, never loopback or built-in hosted redirects); `bridge` enables the OAuth server for local agents (loopback callbacks) and /tokens/new + Bearer while refusing hosted connectors' callbacks (400); `oauth` enables local + hosted connectors — identically on Worker and CloudFront mounts.",
+    authority:
+      "gate/core.ts; gate/agents.ts; gate/mounts/web.ts; gate/mounts/aws/cloudfront-agents.ts; gate/mounts/aws/cloudfront-request.ts",
   },
   arbitrary: Arbitrary.schema(SwitchScenarioSchema),
   histories: {
@@ -376,11 +374,11 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE4.AGENTS_THREE_WAY_SWITCH_PARITY", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("GATE.AGENTS.THREE_WAY_SWITCH_PARITY", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-off-accepting-bearer",
-      law: "PLAN.PHASE4.AGENTS_THREE_WAY_SWITCH_PARITY",
+      law: "GATE.AGENTS.THREE_WAY_SWITCH_PARITY",
       history: "all-three-modes-worker-vs-cf",
       target: "toy",
       corrupt: (trace) =>
@@ -392,7 +390,7 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
     },
     {
       name: "catches-bridge-accepting-hosted-connector",
-      law: "PLAN.PHASE4.AGENTS_THREE_WAY_SWITCH_PARITY",
+      law: "GATE.AGENTS.THREE_WAY_SWITCH_PARITY",
       history: "all-three-modes-worker-vs-cf",
       target: "toy",
       corrupt: (trace) =>
@@ -425,13 +423,13 @@ interface GrantCapObs {
 }
 
 defineOracle<GrantCap, GrantCap, GrantCapObs>({
-  id: "plan.phase4.grants.capped-at-sign-in-length",
+  id: "gate.grants.capped-at-sign-in-length",
   owns: ["gate/core.ts", "server/identity/grants.ts", "server/identity/caller.ts"],
   law: {
-    id: "PLAN.PHASE4.GRANTS_CAPPED_AT_SIGNIN_LENGTH",
+    id: "GATE.GRANTS.CAPPED_AT_SIGNIN_LENGTH",
     statement:
-      "[Phase 4] Every agent grant (OAuth authorization code, refresh grant, pasted token, and agent_grants DB row) is capped at the server's sign-in length (`signInDays`), while shorter requested lifetimes are preserved.",
-    authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Grants); gate/core.ts; server/identity/grants.ts`,
+      "Every agent grant (OAuth authorization code, refresh grant, pasted token, and agent_grants DB row) is capped at the server's sign-in length (`signInDays`), while shorter requested lifetimes are preserved.",
+    authority: "gate/core.ts; server/identity/grants.ts; server/identity/caller.ts",
   },
   arbitrary: Arbitrary.schema(GrantCapSchema),
   histories: {
@@ -584,11 +582,11 @@ defineOracle<GrantCap, GrantCap, GrantCapObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE4.GRANTS_CAPPED_AT_SIGNIN_LENGTH", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("GATE.GRANTS.CAPPED_AT_SIGNIN_LENGTH", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-uncapped-30d-code-on-7d-signin",
-      law: "PLAN.PHASE4.GRANTS_CAPPED_AT_SIGNIN_LENGTH",
+      law: "GATE.GRANTS.CAPPED_AT_SIGNIN_LENGTH",
       history: "sign-in-7-days",
       target: "toy",
       corrupt: (trace) =>
@@ -627,13 +625,13 @@ const LOOPBACK_URI = "http://127.0.0.1:5353/callback";
 const HOSTED_URI = "https://claude.ai/api/mcp/auth_callback";
 
 defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
-  id: "plan.phase4.trusted-client.silent-authorize",
+  id: "gate.trusted-client.silent-authorize",
   owns: ["gate/core.ts", "gate/agents.ts", "server/identity/authorize.ts"],
   law: {
-    id: "PLAN.PHASE4.TRUSTED_CLIENT_SILENT_AUTHORIZE",
+    id: "GATE.TRUSTED_CLIENT.SILENT_AUTHORIZE",
     statement:
-      "[Phase 4] A silent authorize on GET /oauth/authorize happens only for a configured trusted redirect URI (creating strictly a documents-scoped grant, never admin), across oauth, bridge, and off+privateHost modes; an untrusted allowed redirect still shows the consent page without creating a grant; disallowed redirects (including loopback/hosted when agents=off and hosted when agents=bridge) are refused (400); no agent can call /oauth/authorize or mint a token (Rule 1).",
-    authority: `${PLAN_PHASE_LABEL["Phase 4"]}; AGENTS.md Rule 1; unified auth plan (Trusted client); server/identity/authorize.ts; gate/agents.ts`,
+      "A silent authorize on GET /oauth/authorize happens only for a configured trusted redirect URI (creating strictly a documents-scoped grant, never admin), across oauth, bridge, and off+privateHost modes; an untrusted allowed redirect still shows the consent page without creating a grant; disallowed redirects (including loopback/hosted when agents=off and hosted when agents=bridge) are refused (400); no agent can call /oauth/authorize or mint a token (Rule 1).",
+    authority: "AGENTS.md Rule 1; gate/core.ts; gate/agents.ts; server/identity/authorize.ts",
   },
   arbitrary: Arbitrary.schema(SilentAuthSchema),
   histories: {
@@ -987,11 +985,11 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE4.TRUSTED_CLIENT_SILENT_AUTHORIZE", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("GATE.TRUSTED_CLIENT.SILENT_AUTHORIZE", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-silent-authorize-granting-admin",
-      law: "PLAN.PHASE4.TRUSTED_CLIENT_SILENT_AUTHORIZE",
+      law: "GATE.TRUSTED_CLIENT.SILENT_AUTHORIZE",
       history: "trusted-requests-admin-clamped-to-documents",
       target: "toy",
       corrupt: (trace) =>
@@ -1001,7 +999,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
     },
     {
       name: "catches-untrusted-redirect-silently-approving",
-      law: "PLAN.PHASE4.TRUSTED_CLIENT_SILENT_AUTHORIZE",
+      law: "GATE.TRUSTED_CLIENT.SILENT_AUTHORIZE",
       history: "trusted-requests-documents",
       target: "toy",
       corrupt: (trace) =>

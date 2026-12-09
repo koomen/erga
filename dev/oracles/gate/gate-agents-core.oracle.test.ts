@@ -20,6 +20,7 @@ import {
 import { HOUR, seal, SHELL } from "../../../gate/http.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import "./agents-oauth-parity.ts";
 import { BASE_NOW_MS, makeReq as mkBaseReq, parseSetCookie } from "./harness.ts";
 
 const BASE_NOW_S = Math.floor(BASE_NOW_MS / 1000);

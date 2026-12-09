@@ -1,4 +1,5 @@
-// Unified Auth Plan Oracle (Active — Phase 0):
+// OAuth mode Worker/CloudFront parity, redirect allowlist + Rule 1, and private-listener token parity oracles,
+// imported by dev/oracles/gate/gate-agents-core.oracle.test.ts.
 //   1. OAuth mode end-to-end parity across Worker (`gate/mounts/web.ts`) and CloudFront (`cloudfront.ts`).
 //   2. Allowed/disallowed redirects, consent page on untrusted redirects, and AGENTS.md Rule 1 (no agent authorizes or mints tokens).
 //   3. Token decision parity between the in-process listener mount (`gate/mounts/web.ts`) and CloudFront sharing GATE_KEY,
@@ -18,12 +19,11 @@ import {
   PLAN_KEY,
   PLAN_NOW_MS,
   PLAN_NOW_S,
-  PLAN_PHASE_LABEL,
   planGateConfig,
   planPort,
   planReq,
-} from "./phases.ts";
-import { specIsAllowedRedirect, specTrustedAuthorize } from "./spec-model.ts";
+} from "../plan/phases.ts";
+import { specIsAllowedRedirect, specTrustedAuthorize } from "../plan/spec-model.ts";
 
 // Cached CloudFront & Worker worlds so CloudFront Functions compile once per process.
 let cachedOauthWorker: World | null = null;
@@ -198,13 +198,13 @@ async function driveOauthMount(world: World, plan: OauthFlow): Promise<OauthPari
 }
 
 defineOracle<OauthFlow, OauthFlow, OauthParityObs>({
-  id: "plan.agents.oauth-mode-worker-cloudfront-parity",
+  id: "gate.agents.oauth-mode-worker-cloudfront-parity",
   owns: ["gate/core.ts", "gate/agents.ts", "gate/mounts/web.ts"],
   law: {
-    id: "PLAN.PHASE0.AGENTS_OAUTH_MOUNT_PARITY",
+    id: "GATE.AGENTS.OAUTH_MOUNT_PARITY",
     statement:
-      "[Phase 0] In oauth mode, discovery, DCR, PKCE authorize/token exchange, Bearer /mcp calls, pasted tokens, and live grant refresh produce identical outcomes on Worker and CloudFront mounts.",
-    authority: `${PLAN_PHASE_LABEL["Phase 0"]}; unified auth plan (Agents switch parity); gate/core.ts; gate/agents.ts; gate/mounts/web.ts`,
+      "In oauth mode, discovery, DCR, PKCE authorize/token exchange, Bearer /mcp calls, pasted tokens, and live grant refresh produce identical outcomes on Worker and CloudFront mounts.",
+    authority: "gate/core.ts; gate/agents.ts; gate/mounts/web.ts",
   },
   arbitrary: Arbitrary.schema(OauthFlowSchema),
   histories: {
@@ -260,11 +260,11 @@ defineOracle<OauthFlow, OauthFlow, OauthParityObs>({
     project: (trace) => trace.find((o) => o.checkpoint === "flow")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE0.AGENTS_OAUTH_MOUNT_PARITY", "flow", trace.find((o) => o.checkpoint === "flow")?.value, expected) ?? pass,
+    differs("GATE.AGENTS.OAUTH_MOUNT_PARITY", "flow", trace.find((o) => o.checkpoint === "flow")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-refresh-allowed-after-revoke",
-      law: "PLAN.PHASE0.AGENTS_OAUTH_MOUNT_PARITY",
+      law: "GATE.AGENTS.OAUTH_MOUNT_PARITY",
       history: "revoked-refresh-parity",
       target: "worker",
       corrupt: (trace) =>
@@ -272,7 +272,7 @@ defineOracle<OauthFlow, OauthFlow, OauthParityObs>({
     },
     {
       name: "catches-missing-iss-parameter",
-      law: "PLAN.PHASE0.AGENTS_OAUTH_MOUNT_PARITY",
+      law: "GATE.AGENTS.OAUTH_MOUNT_PARITY",
       history: "live-refresh-parity",
       target: "worker",
       corrupt: (trace) =>
@@ -324,13 +324,14 @@ function redirectUriOf(plan: RedirectRule1): string {
 }
 
 defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
-  id: "plan.trusted-client.allowed-redirects-and-rule1",
+  id: "gate.trusted-client.allowed-redirects-and-rule1",
   owns: ["gate/core.ts", "gate/agents.ts", "server/identity/authorize.ts", "server/identity/tokens-page.ts", "server/identity/grants.ts"],
   law: {
-    id: "PLAN.PHASE0.TRUSTED_CLIENT_REDIRECTS_AND_RULE1",
+    id: "GATE.TRUSTED_CLIENT.REDIRECTS_AND_RULE1",
     statement:
-      "[Phase 0] Disallowed redirect URIs are refused (400) on /oauth/register and /oauth/authorize; allowed untrusted redirects (including Config.redirects) render the consent page (200) without creating a grant; agents of any scope are always refused on /oauth/authorize, /tokens/new, Grants.make, and after() (Rule 1).",
-    authority: `${PLAN_PHASE_LABEL["Phase 0"]}; AGENTS.md Rule 1; unified auth plan (Trusted client); gate/agents.ts; server/identity/authorize.ts`,
+      "Disallowed redirect URIs are refused (400) on /oauth/register and /oauth/authorize; allowed untrusted redirects (including Config.redirects) render the consent page (200) without creating a grant; agents of any scope are always refused on /oauth/authorize, /tokens/new, Grants.make, and after() (Rule 1).",
+    authority:
+      "AGENTS.md Rule 1; gate/core.ts; gate/agents.ts; server/identity/authorize.ts; server/identity/tokens-page.ts; server/identity/grants.ts",
   },
   arbitrary: Arbitrary.schema(RedirectRule1Schema),
   histories: {
@@ -584,18 +585,18 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
     project: (trace) => trace.find((o) => o.checkpoint === "obs")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE0.TRUSTED_CLIENT_REDIRECTS_AND_RULE1", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("GATE.TRUSTED_CLIENT.REDIRECTS_AND_RULE1", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-unlisted-redirect-accepted",
-      law: "PLAN.PHASE0.TRUSTED_CLIENT_REDIRECTS_AND_RULE1",
+      law: "GATE.TRUSTED_CLIENT.REDIRECTS_AND_RULE1",
       history: "unlisted-https-refused",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as RedirectRule1Obs), authorizeStatus: 200 } } : o)),
     },
     {
       name: "catches-agent-minting-token-rule1",
-      law: "PLAN.PHASE0.TRUSTED_CLIENT_REDIRECTS_AND_RULE1",
+      law: "GATE.TRUSTED_CLIENT.REDIRECTS_AND_RULE1",
       history: "configured-extra-redirect-shows-consent",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -630,13 +631,13 @@ interface TokenParityObs {
 }
 
 defineOracle<TokenParity, TokenParity, TokenParityObs>({
-  id: "plan.private-listener.token-decision-parity",
+  id: "gate.private-listener.token-decision-parity",
   owns: ["gate/core.ts", "gate/agents.ts", "gate/mounts/web.ts"],
   law: {
-    id: "PLAN.PHASE0.PRIVATE_LISTENER_TOKEN_PARITY",
+    id: "GATE.PRIVATE_LISTENER.TOKEN_PARITY",
     statement:
-      "[Phase 0] The in-process gate mount (`gate/mounts/web.ts`) and the CloudFront mount sharing GATE_KEY make identical allow/deny decisions for every token kind and verify each other's sealed PKCE authorization codes.",
-    authority: `${PLAN_PHASE_LABEL["Phase 0"]}; unified auth plan (Private listener parity); gate/mounts/web.ts; dev/machines/gate/model/cloudfront.ts`,
+      "The in-process gate mount (`gate/mounts/web.ts`) and the CloudFront mount sharing GATE_KEY make identical allow/deny decisions for every token kind and verify each other's sealed PKCE authorization codes.",
+    authority: "gate/core.ts; gate/agents.ts; gate/mounts/web.ts; dev/machines/gate/model/cloudfront.ts",
   },
   arbitrary: Arbitrary.schema(TokenParitySchema),
   histories: {
@@ -691,11 +692,11 @@ defineOracle<TokenParity, TokenParity, TokenParityObs>({
     project: (trace) => trace.find((o) => o.checkpoint === "obs")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE0.PRIVATE_LISTENER_TOKEN_PARITY", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("GATE.PRIVATE_LISTENER.TOKEN_PARITY", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-expired-token-accepted",
-      law: "PLAN.PHASE0.PRIVATE_LISTENER_TOKEN_PARITY",
+      law: "GATE.PRIVATE_LISTENER.TOKEN_PARITY",
       history: "expired-access",
       target: "worker",
       corrupt: (trace) =>
@@ -703,7 +704,7 @@ defineOracle<TokenParity, TokenParity, TokenParityObs>({
     },
     {
       name: "catches-wrong-kind-token-accepted",
-      law: "PLAN.PHASE0.PRIVATE_LISTENER_TOKEN_PARITY",
+      law: "GATE.PRIVATE_LISTENER.TOKEN_PARITY",
       history: "wrong-kind-shell",
       target: "worker",
       corrupt: (trace) =>

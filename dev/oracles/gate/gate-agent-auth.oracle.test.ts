@@ -11,6 +11,7 @@ import { gateSettings, INLINE_MAX } from "../../../deploy/hosts/aws/gate.ts";
 import { distribution } from "../../machines/gate/model/cloudfront.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import "./agents-switch-and-grants.ts";
 import { BASE_NOW_MS, makeReq, TEST_KEY } from "./harness.ts";
 
 const BASE_NOW_S = Math.floor(BASE_NOW_MS / 1000);
