@@ -33,6 +33,8 @@ import { defineOracle, differs, type Observation, pass, violation } from "../ind
 import "./agent-panel-and-hold.ts";
 import "./connect-dialog-bars-protocol.ts";
 import "./inline-site-account-agent.ts";
+import "./inline-common-helpers.ts";
+import "./inline-documents.ts";
 import "./quick-search-protocol.ts";
 import {
   TOY_CHECK_START,

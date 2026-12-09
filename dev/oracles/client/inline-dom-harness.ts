@@ -95,6 +95,12 @@ export class DomEl {
   hidden = false;
   inert = false;
   open = false;
+  disabled = false;
+  type = "";
+  rel = "";
+  nonce = "";
+  complete = false;
+  naturalWidth = 0;
   value = "";
   textContent = "";
   innerHTMLStr = "";
@@ -123,6 +129,14 @@ export class DomEl {
     this.docRef = docRef;
     if (this.tagName == "TEMPLATE") this.tplContent = new DomEl("fragment", docRef);
   }
+  get elements() {
+    const self = this;
+    return {
+      namedItem(name: string) {
+        return self.querySelectorAll("input,select,textarea,button").find((el) => el.name == name || el.id == name) ?? null;
+      },
+    };
+  }
   get innerHTML() {
     return this.innerHTMLStr;
   }
@@ -137,6 +151,24 @@ export class DomEl {
       providers.className = "providers";
       dlg.append(close, providers);
       this.append(dlg);
+    } else if (v.includes("erga-shortcuts-title")) {
+      this.children = [];
+      const close = new DomEl("button", this.docRef);
+      close.className = "close";
+      this.append(close);
+      for (const m of v.matchAll(/<kbd>([^<]*)<\/kbd>/g)) {
+        const k = new DomEl("kbd", this.docRef);
+        k.textContent = m[1] ?? "";
+        this.append(k);
+      }
+    }
+  }
+  insertAdjacentHTML(_pos: string, html: string) {
+    const m = /<style>([\s\S]*?)<\/style>/.exec(html);
+    if (m) {
+      const st = new DomEl("style", this.docRef);
+      st.textContent = m[1] ?? "";
+      this.append(st);
     }
   }
   get content(): unknown {
@@ -184,6 +216,25 @@ export class DomEl {
     n.parentElement = this;
     this.children.unshift(n);
   }
+  after(...nodes: (DomEl | string)[]) {
+    const p = this.parentElement;
+    if (!p) return;
+    let idx = p.children.indexOf(this);
+    if (idx < 0) return;
+    for (const n of nodes) {
+      if (typeof n == "string") continue;
+      if (n.parentElement) n.parentElement.children = n.parentElement.children.filter((c) => c != n);
+      n.parentElement = p;
+      idx = p.children.indexOf(this);
+      p.children.splice(idx + 1, 0, n);
+    }
+  }
+  replaceChildren(...nodes: (DomEl | string)[]) {
+    for (const c of this.children) c.parentElement = null;
+    this.children = [];
+    this.textContent = "";
+    this.append(...nodes);
+  }
   remove() {
     if (!this.parentElement) return;
     this.parentElement.children = this.parentElement.children.filter((c) => c != this);
@@ -214,6 +265,7 @@ export class DomEl {
     return null;
   }
   hasAttribute(k: string) {
+    if (k == "hidden") return this.hidden || "hidden" in this.attrs;
     return this.getAttribute(k) !== null;
   }
   removeAttribute(k: string) {
@@ -240,6 +292,7 @@ export class DomEl {
   close() {
     this.open = false;
   }
+  reset() {}
   contains(n: DomEl | null): boolean {
     let cur: DomEl | null = n;
     while (cur) {
@@ -247,6 +300,9 @@ export class DomEl {
       cur = cur.parentElement;
     }
     return false;
+  }
+  matches(sel: string): boolean {
+    return matchSel(this, sel);
   }
   closest(sel: string): DomEl | null {
     let cur: DomEl | null = this;
@@ -263,7 +319,7 @@ export class DomEl {
     const out: DomEl[] = [];
     const walk = (n: DomEl) => {
       for (const c of n.children) {
-        if (matchSel(c, sel)) out.push(c);
+        if (matchSel(c, sel, this)) out.push(c);
         walk(c);
       }
     };
@@ -293,38 +349,103 @@ export class DomEl {
   }
 }
 
+function splitTopLevel(s: string, sep: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let quote = "";
+  let cur = "";
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (quote) {
+      cur += ch;
+      if (ch == quote) quote = "";
+      continue;
+    }
+    if (ch == '"' || ch == "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch == "(" || ch == "[") depth++;
+    else if (ch == ")" || ch == "]") depth--;
+    if (depth == 0 && ch == sep) {
+      out.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 function matchSingle(el: DomEl, s: string): boolean {
-  const t = s.trim();
+  let t = s.trim();
   if (!t) return false;
+  // Extract :not(...) clauses
+  while (t.includes(":not(")) {
+    const idx = t.indexOf(":not(");
+    let depth = 0;
+    let end = idx + 5;
+    for (; end < t.length; end++) {
+      if (t[end] == "(") depth++;
+      else if (t[end] == ")") {
+        if (depth == 0) break;
+        depth--;
+      }
+    }
+    const inner = t.slice(idx + 5, end);
+    if (splitTopLevel(inner, ",").some((p) => matchSingle(el, p))) return false;
+    t = `${t.slice(0, idx)}${t.slice(end + 1)}`.trim();
+    if (!t) return true;
+  }
+  // Extract attribute selectors [...]
+  while (t.includes("[")) {
+    const idx = t.indexOf("[");
+    const end = t.indexOf("]", idx);
+    if (end < 0) break;
+    const inner = t.slice(idx + 1, end);
+    const eq = inner.indexOf("=");
+    if (eq < 0) {
+      if (!el.hasAttribute(inner)) return false;
+    } else {
+      const k = inner.slice(0, eq).trim();
+      const v = inner
+        .slice(eq + 1)
+        .trim()
+        .replace(/^["']|["']$/g, "");
+      if (el.getAttribute(k) != v) return false;
+    }
+    t = `${t.slice(0, idx)}${t.slice(end + 1)}`.trim();
+    if (!t) return true;
+  }
   if (t.startsWith("#")) return el.id == t.slice(1);
   if (t.startsWith(".")) return el.classList.contains(t.slice(1));
-  if (t.startsWith("[") && t.endsWith("]")) {
-    const inner = t.slice(1, -1);
-    const eq = inner.indexOf("=");
-    if (eq < 0) return el.hasAttribute(inner);
-    const k = inner.slice(0, eq).trim();
-    const v = inner
-      .slice(eq + 1)
-      .trim()
-      .replace(/^["']|["']$/g, "");
-    return el.getAttribute(k) == v;
-  }
   const dot = t.indexOf(".");
   if (dot > 0) return el.tagName == t.slice(0, dot).toUpperCase() && el.classList.contains(t.slice(dot + 1));
-  const br = t.indexOf("[");
-  if (br > 0) return el.tagName == t.slice(0, br).toUpperCase() && matchSingle(el, t.slice(br));
   return el.tagName == t.toUpperCase();
 }
 
-function matchSel(el: DomEl, sel: string): boolean {
-  for (const part of sel.split(",")) {
-    const tokens = part.trim().split(/\s+/);
+function matchSel(el: DomEl, sel: string, scope?: DomEl): boolean {
+  for (const part of splitTopLevel(sel, ",")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(":scope >")) {
+      if (!scope || el.parentElement != scope) continue;
+      if (matchSingle(el, trimmed.slice(":scope >".length).trim())) return true;
+      continue;
+    }
+    const tokens = trimmed.split(/\s+/);
     const last = tokens[tokens.length - 1]!;
     if (!matchSingle(el, last)) continue;
     if (tokens.length == 1) return true;
     let cur = el.parentElement;
     let i = tokens.length - 2;
     while (cur && i >= 0) {
+      if (tokens[i] == ">") {
+        i--;
+        if (i < 0 || !matchSingle(cur, tokens[i]!)) break;
+        i--;
+        cur = cur.parentElement;
+        continue;
+      }
       if (matchSingle(cur, tokens[i]!)) i--;
       cur = cur.parentElement;
     }
@@ -339,7 +460,11 @@ export class DomDoc {
   body: DomEl;
   currentScript: DomEl | null = null;
   activeElement: DomEl | null = null;
+  visibilityState: "visible" | "hidden" = "visible";
   listeners = new Map<string, EvFn[]>();
+  get hidden() {
+    return this.visibilityState == "hidden";
+  }
   constructor() {
     this.documentElement = new DomEl("html", this);
     this.head = new DomEl("head", this);
@@ -384,15 +509,24 @@ export interface Env {
   winListeners: Map<string, EvFn[]>;
   customEvents: Array<{ type: string; detail: unknown }>;
   timers: Map<number, { fn: () => void; ms: number }>;
+  intervals: Map<number, { fn: () => void; ms: number }>;
+  idleQueue: Array<() => void>;
   rafQueue: Array<() => void>;
+  historyCalls: string[];
+  alerts: string[];
+  confirms: string[];
+  clipboardWrites: string[];
   resizeObservers: Array<{ cb: (entries: unknown[], obs: { disconnect(): void }) => void; disconnected: boolean }>;
   mutObservers: Array<() => void>;
   darkChangeListeners: Array<() => void>;
   darkMode: boolean;
   narrow: boolean;
   coarse: boolean;
+  confirmResult: boolean;
+  clipboardThrows: boolean;
   dispatchWindow(ev: DomEv): void;
   flushRaf(): void;
+  flushIdle(): void;
   triggerResize(): void;
   triggerMutation(): void;
   teardown(): void;
@@ -409,6 +543,10 @@ export function makeEnv(opts: {
   narrow?: boolean;
   coarse?: boolean;
   storageThrows?: boolean;
+  confirmResult?: boolean;
+  clipboardThrows?: boolean;
+  speculationSupported?: boolean;
+  pageAddress?: () => string;
   initialStorage?: Record<string, string>;
   initialSession?: Record<string, string>;
   fetchHandler?: (url: string, init?: RequestInit) => Promise<Response>;
@@ -429,18 +567,31 @@ export function makeEnv(opts: {
     "MutationObserver",
     "CustomEvent",
     "requestAnimationFrame",
+    "requestIdleCallback",
     "setTimeout",
     "clearTimeout",
+    "setInterval",
+    "clearInterval",
     "addEventListener",
     "removeEventListener",
     "dispatchEvent",
     "fetch",
+    "CSS",
+    "history",
+    "confirm",
+    "alert",
+    "navigator",
+    "HTMLScriptElement",
+    "WebSocket",
     "ergaLLM",
     "erga",
     "ergaAgent",
     "ergaLayoutEarly",
     "ergaFrames",
     "ergaQuickSearch",
+    "ergaPageAddress",
+    "ergaTree",
+    "ergaLiveQueue",
   ];
   const saved = new Map<string, PropertyDescriptor | undefined>();
   for (const k of keys) saved.set(k, Object.getOwnPropertyDescriptor(g, k));
@@ -456,26 +607,43 @@ export function makeEnv(opts: {
 
   const storage = new Map<string, string>(Object.entries(opts.initialStorage ?? {}));
   const session = new Map<string, string>(Object.entries(opts.initialSession ?? {}));
-  const mkStore = (m: Map<string, string>) => ({
-    getItem(k: string) {
-      if (opts.storageThrows) throw new Error("blocked");
-      return m.has(k) ? m.get(k)! : null;
-    },
-    setItem(k: string, v: string) {
-      if (opts.storageThrows) throw new Error("blocked");
-      m.set(k, v);
-    },
-    removeItem(k: string) {
-      if (opts.storageThrows) throw new Error("blocked");
-      m.delete(k);
-    },
-  });
+  const mkStore = (m: Map<string, string>) => {
+    const base = {
+      getItem(k: string) {
+        if (opts.storageThrows) throw new Error("blocked");
+        return m.has(k) ? m.get(k)! : null;
+      },
+      setItem(k: string, v: string) {
+        if (opts.storageThrows) throw new Error("blocked");
+        m.set(k, v);
+      },
+      removeItem(k: string) {
+        if (opts.storageThrows) throw new Error("blocked");
+        m.delete(k);
+      },
+    };
+    return new Proxy(base, {
+      ownKeys() {
+        return [...m.keys()];
+      },
+      getOwnPropertyDescriptor(_t, p) {
+        if (typeof p == "string" && m.has(p)) return { enumerable: true, configurable: true, value: m.get(p) };
+        return undefined;
+      },
+    });
+  };
 
   const winListeners = new Map<string, EvFn[]>();
   const customEvents: Array<{ type: string; detail: unknown }> = [];
   const timers = new Map<number, { fn: () => void; ms: number }>();
+  const intervals = new Map<number, { fn: () => void; ms: number }>();
   let timerSeq = 0;
+  const idleQueue: Array<() => void> = [];
   const rafQueue: Array<() => void> = [];
+  const historyCalls: string[] = [];
+  const alerts: string[] = [];
+  const confirms: string[] = [];
+  const clipboardWrites: string[] = [];
   const resizeObservers: Array<{ cb: (entries: unknown[], obs: { disconnect(): void }) => void; disconnected: boolean }> = [];
   const mutObservers: Array<() => void> = [];
   const darkChangeListeners: Array<() => void> = [];
@@ -487,18 +655,30 @@ export function makeEnv(opts: {
     winListeners,
     customEvents,
     timers,
+    intervals,
+    idleQueue,
     rafQueue,
+    historyCalls,
+    alerts,
+    confirms,
+    clipboardWrites,
     resizeObservers,
     mutObservers,
     darkChangeListeners,
     darkMode: opts.darkMode ?? false,
     narrow: opts.narrow ?? false,
     coarse: opts.coarse ?? false,
+    confirmResult: opts.confirmResult ?? true,
+    clipboardThrows: opts.clipboardThrows ?? false,
     dispatchWindow(ev: DomEv) {
       for (const fn of [...(winListeners.get(ev.type) ?? [])]) fn(ev);
     },
     flushRaf() {
       const batch = rafQueue.splice(0);
+      for (const fn of batch) fn();
+    },
+    flushIdle() {
+      const batch = idleQueue.splice(0);
       for (const fn of batch) fn();
     },
     triggerResize() {
@@ -606,6 +786,10 @@ export function makeEnv(opts: {
     rafQueue.push(fn);
     return rafQueue.length;
   });
+  define("requestIdleCallback", (fn: () => void) => {
+    idleQueue.push(fn);
+    return idleQueue.length;
+  });
   define("setTimeout", (fn: () => void, ms = 0) => {
     const id = ++timerSeq;
     timers.set(id, { fn, ms });
@@ -614,6 +798,56 @@ export function makeEnv(opts: {
   define("clearTimeout", (id?: number) => {
     if (id != null) timers.delete(id);
   });
+  define("setInterval", (fn: () => void, ms = 0) => {
+    const id = ++timerSeq;
+    intervals.set(id, { fn, ms });
+    return id;
+  });
+  define("clearInterval", (id?: number) => {
+    if (id != null) intervals.delete(id);
+  });
+  define("CSS", { escape: (s: string) => s });
+  define("history", {
+    state: null,
+    replaceState(_st: unknown, _t: string, url: string) {
+      historyCalls.push(url);
+    },
+  });
+  define("confirm", (q: string) => {
+    confirms.push(q);
+    return env.confirmResult;
+  });
+  define("alert", (msg: string) => {
+    alerts.push(msg);
+  });
+  define("navigator", {
+    platform: "Linux",
+    userAgent: "Linux",
+    clipboard: {
+      async writeText(txt: string) {
+        if (env.clipboardThrows) throw new Error("denied");
+        clipboardWrites.push(txt);
+      },
+    },
+  });
+  define("HTMLScriptElement", {
+    supports: (t: string) => t == "speculationrules" && (opts.speculationSupported ?? true),
+  });
+  define(
+    "WebSocket",
+    class {
+      readyState = 0;
+      addEventListener() {}
+      send() {}
+      close() {
+        this.readyState = 3;
+      }
+    }
+  );
+  if (opts.pageAddress) define("ergaPageAddress", opts.pageAddress);
+  else delete g.ergaPageAddress;
+  delete g.ergaTree;
+  delete g.ergaLiveQueue;
   const addWin = (type: string, fn: EvFn) => {
     const arr = winListeners.get(type) ?? [];
     arr.push(fn);
