@@ -24,10 +24,10 @@ import { attachments } from "./attach-ui";
 import { canSend, type SendPath } from "./send-gate";
 import { turnEnded, type Log, type LogEvent } from "../../contracts/http/agent-log";
 import type { AgentState } from "../../contracts/http/agent";
-import { backoff, live, transient } from "../live/client";
+import { live } from "../live/client";
 import { liveSocket } from "../live/socket";
 import { restoredFor } from "../live/restore";
-import { sleep } from "../../shared/time";
+import { createAgentLoader, retryPost } from "./agent-sync";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer } from "../../shared/coalesce";
 import { AGENT_CONNECTED, CONNECT_AGENT } from "../common/agent-prompt";
 import { asUser } from "../common/tools";
@@ -467,18 +467,14 @@ function ask(text: string, ctx: string | null, files: Attachment[] = []) {
 }
 async function postMessage(id: string, body: object, withFiles: boolean) {
   // While the server restarts (a redeploy) it doesn't answer, or its gateway says so: the message waits and goes once it's back.
-  let res: Response | Error = new Error("not sent");
-  for (let i = 0, until = Date.now() + 45_000; ; i++) {
-    res = await call("/api/agent", {
+  const res = await retryPost(() =>
+    call("/api/agent", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(withFiles ? 60_000 : 15_000),
-    }).catch((e: Error) => e);
-    if (res instanceof Response ? res.ok || !transient(res) : res.name == "TimeoutError" || !transient(res)) break;
-    if (Date.now() + backoff(i) > until) break;
-    await sleep(backoff(i));
-  }
+    })
+  );
   if (!(res instanceof Response) || !res.ok) {
     const reason =
       res instanceof Response
@@ -764,6 +760,8 @@ function renderModel(m: AgentState | null) {
 /** The panel as the server's state `m` has it: the menu, the notice of a dropped agent, the thread and its conversation. */
 function applyState(m: Partial<AgentState>) {
   const on = m.enabled !== false;
+  if (m.log) phase = panelStep(phase, { t: "loaded" }).state;
+  loader.supersede(phase == "as-left" && !m.log);
   off = on ? null : `The agent is off: ${m.reason ?? "the server did not start it"}.`;
   renderModel(on ? { ...m, enabled: true } : null);
   syncConnection({
@@ -795,54 +793,18 @@ async function change(what: "model" | "disconnect", o: PickerOption, failed: str
 /** The conversation in the panel: as the tab's last page left it, until load() reads it. */
 let phase: PanelPhase = "as-left";
 // Events heard: one that comes while load() asks for the conversation may be newer than its answer, so load() asks again (up to 5 times).
-let heard = 0,
-  down = 0,
-  downTimer = 0;
-let loadSeq = 0;
-async function load(tries = 0, fresh = false): Promise<void> {
-  const seq = ++loadSeq;
-  const was = heard;
-  clearTimeout(downTimer);
-  // The conversation from where the server keeps it, whether the agent is on or not.
-  const kept = service
-    ? Promise.resolve(null)
-    : (call("/api/agent/conversation")
-        .then((r) => (r.ok ? r.json() : null))
-        .catch(() => null) as Promise<{ log?: Log } | null>);
-  let again = false;
-  const a = (await call(fresh ? "/api/agent?fresh" : "/api/agent")
-    .then(
-      async (r) => {
-        again = transient(r);
-        return r.ok
-          ? r.json()
-          : Promise.reject(
-              new Error(
-                ((await r.json().catch(() => null)) as { error?: string } | null)?.error?.replace(/\.$/, "") ??
-                  `the server answered ${r.status}`
-              )
-            );
-      },
-      (e: Error) => {
-        again = transient(e);
-        throw e;
-      }
-    )
-    .catch((e: Error) => ({ enabled: false, reason: e.message }))) as AgentState;
-  if (seq != loadSeq) return;
-  // The server restarting (a redeploy): ask again shortly, as the panel was, rather than call the agent off.
-  if (!a.enabled && again && down < 8) {
-    downTimer = window.setTimeout(() => load(), backoff(down++));
-    return;
-  }
-  down = 0;
-  if (a.service) {
+let heard = 0;
+const loader = createAgentLoader({
+  call,
+  isService: () => !!service,
+  heard: () => heard,
+  async onService(a, signal) {
     events.stop();
     syncConnection({ t: "sync", choice: null, label: null, disconnected: false });
     updateThreadChrome(null, null, false);
     showLogo(a.logo ?? null);
-    showName(a.service.name);
-    const nextKey = `${a.service.kind}\n${a.service.url}\n${a.service.name}`;
+    showName(a.service!.name);
+    const nextKey = `${a.service!.kind}\n${a.service!.url}\n${a.service!.name}`;
     if (!service || serviceKey != nextKey) {
       service?.destroy();
       serviceKey = nextKey;
@@ -850,7 +812,7 @@ async function load(tries = 0, fresh = false): Promise<void> {
       serviceRuns = [];
       serviceThread = null;
       stopBtn.hidden = true;
-      service = servicePanel(createServiceAdapter(a.service.kind, a.service.url, a.service.name), DOC, {
+      service = servicePanel(createServiceAdapter(a.service!.kind, a.service!.url, a.service!.name), DOC, {
         items(items, busy) {
           wasBusy = busy;
           swapLog({ items, busy, undoable: 0 });
@@ -893,42 +855,41 @@ async function load(tries = 0, fresh = false): Promise<void> {
     }
     renderServicePicker();
     await service.load();
-    if (seq != loadSeq) return;
+    if (signal.aborted) return;
     phase = panelStep(phase, { t: "loaded" }).state;
     window.dispatchEvent(new Event("erga:agent-state"));
     renderBusy();
-    return;
-  }
-  if (service) {
-    service.destroy();
-    service = null;
-    serviceKey = "";
-    serviceSignIn = null;
-    serviceRuns = [];
-    serviceThread = null;
-    stopBtn.hidden = true;
-  }
-  const l = a.log ?? (await kept)?.log;
-  if (seq != loadSeq) return;
-  if (heard != was && tries < 5) return load(tries + 1, fresh);
-  showLogo(a.logo ?? null);
-  showName(null);
-  off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
-  // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.
-  window.dispatchEvent(new Event("erga:agent-state"));
-  renderModel(a);
-  syncConnection({
-    t: "sync",
-    choice: a.enabled ? (a.choice ?? null) : null,
-    label: a.enabled ? (a.model ?? null) : null,
-    disconnected: !!a.disconnected,
-  });
-  applyThreadState(a.thread, l, a.enabled ? a.choice : null, a.enabled ? a.model : null, !!a.disconnected);
-  // (Off may be the server out of reach: only its own menu says that an agent left.)
-  if (a.enabled && a.models) sweepDrafts(a.models);
-  phase = panelStep(phase, { t: "loaded" }).state;
-  renderBusy();
-}
+  },
+  onState(a, l) {
+    if (service) {
+      service.destroy();
+      service = null;
+      serviceKey = "";
+      serviceSignIn = null;
+      serviceRuns = [];
+      serviceThread = null;
+      stopBtn.hidden = true;
+    }
+    showLogo(a.logo ?? null);
+    showName(null);
+    off = a.enabled ? null : `The agent is off: ${a.reason ?? "the server did not start it"}.`;
+    // The editor's buttons that ask the agent (an alert's fix: client/shell/alerts.ts) follow its state.
+    window.dispatchEvent(new Event("erga:agent-state"));
+    renderModel(a);
+    syncConnection({
+      t: "sync",
+      choice: a.enabled ? (a.choice ?? null) : null,
+      label: a.enabled ? (a.model ?? null) : null,
+      disconnected: !!a.disconnected,
+    });
+    applyThreadState(a.thread, l, a.enabled ? a.choice : null, a.enabled ? a.model : null, !!a.disconnected);
+    // (Off may be the server out of reach: only its own menu says that an agent left.)
+    if (a.enabled && a.models) sweepDrafts(a.models);
+    phase = panelStep(phase, { t: "loaded" }).state;
+    renderBusy();
+  },
+});
+const load = (tries = 0, fresh = false) => loader.load(tries, fresh);
 
 // The agent's events, to this person only; a reconnect reads the whole conversation again. They come over a
 // WebSocket, not an EventSource: over HTTP/1.1 an EventSource holds one of the browser's six connections to the host
@@ -1027,6 +988,7 @@ else
 // page paints, so the conversation doesn't empty and come back from page to page. Until this page has loaded the
 // conversation, its panel shows the tab's copy, which stays as it is (client/common/agent-panel.ts).
 window.addEventListener("pagehide", () => {
+  loader.dispose();
   service?.destroy();
   const l = $("agent-log"),
     model = $("agent-model");

@@ -7,22 +7,35 @@ import type { LiveRequest, LiveResult } from "../../shared/live-page";
 export class PageTools {
   private nextId = 1;
   private waiting = new Map<number, (result: unknown) => void>();
+  private ac = new AbortController();
 
   /** `origin`: the frame's (the document's pages origin); a message from anywhere else is not the page's. */
   constructor(
     private readonly frame: () => HTMLIFrameElement,
     private readonly origin: string
   ) {
-    window.addEventListener("message", (e) => {
-      if (e.source != frame().contentWindow || e.origin != origin) return;
-      const m = decodeFromPage(e.data);
-      if (m?.type != "erga-lived") return;
-      this.waiting.get(m.id)?.(m.result);
-      this.waiting.delete(m.id);
-    });
+    window.addEventListener(
+      "message",
+      (e) => {
+        if (e.source != frame().contentWindow || e.origin != origin) return;
+        const m = decodeFromPage(e.data);
+        if (m?.type != "erga-lived") return;
+        this.waiting.get(m.id)?.(m.result);
+        this.waiting.delete(m.id);
+      },
+      { signal: this.ac.signal }
+    );
+  }
+
+  /** Removes the window message listener and settles any pending page requests. */
+  dispose(): void {
+    this.ac.abort();
+    for (const done of [...this.waiting.values()]) done(null);
+    this.waiting.clear();
   }
 
   private ask(m: Record<string, unknown>, wait: number): Promise<unknown> {
+    if (this.ac.signal.aborted) return Promise.resolve(null);
     const id = this.nextId++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {

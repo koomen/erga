@@ -13,7 +13,7 @@
 // mismatch against `meta[name="erga-page"]`.
 
 import type { EditMode } from "../../contracts/page/mode";
-import { decodeFromPage, type PageContext, type ToPage } from "../../contracts/page/messages";
+import { decodeFromPage, type PageContext, type PageUploadFile, type ToPage } from "../../contracts/page/messages";
 import type { Word } from "./editor-state";
 import { initial as initialReload, step as stepReload } from "./reload-state";
 import { followMod, type Keys } from "../../shared/browser/app-keys";
@@ -23,7 +23,6 @@ import { readMessage, type AlertAct, type Event as AlertEvent } from "../../shar
 import type { At } from "../../shared/browser/save-mark";
 import type { PageFile } from "../../shared/browser/uploads";
 import type { Pending } from "../../contracts/room/socket";
-import type { NewFile } from "./uploads";
 
 /** What the keys of the page's alerts start with here: the page can't name one of the viewer's own. */
 const PAGE_KEY = "page/";
@@ -67,7 +66,7 @@ export interface PageFrameConfig {
   /** The editor in the page raised an alert, changed it or ended it. */
   onAlert: (event: Extract<AlertEvent, { t: "raise" | "row" | "end" }>) => void;
   /** The editor in the page has files for the document, each at a path it chose; `point`: where in the page's window they were dropped. */
-  onUpload: (files: NewFile[], point?: { x: number; y: number }) => void;
+  onUpload: (files: PageUploadFile[], point?: { x: number; y: number }) => void;
   /** A button on a file in the page (cancel, remove, retry, raise). */
   onUploadAct: (path: string, action: string) => void;
   /** The editor in the page needs to know which files are on their way: it is new there and asks, or it was told to edit. */
@@ -154,17 +153,19 @@ export function mountPageFrame(c: PageFrameConfig) {
   // The key that follows a link (⌘, or Ctrl), held or let go with the focus out of the page: the page's editor hears
   // only its own keys, so the viewer tells it (templates/shared/text/ui/input.ts shows the links as ones to click). A window that
   // loses the focus, or a hidden tab, never hears the key go up: let go, then.
+  const ac = new AbortController();
+  const { signal } = ac;
   let mod = false;
   const setMod = (on: boolean) => {
     if (on != mod && (active() || !on)) post({ type: "erga-mod", on: (mod = on) });
   };
   const modKey = (e: KeyboardEvent) => setMod(followMod(e));
-  window.addEventListener("keydown", modKey, true);
-  window.addEventListener("keyup", modKey, true);
-  window.addEventListener("blur", () => setMod(false));
-  document.addEventListener("visibilitychange", () => setMod(false));
+  window.addEventListener("keydown", modKey, { capture: true, signal });
+  window.addEventListener("keyup", modKey, { capture: true, signal });
+  window.addEventListener("blur", () => setMod(false), { signal });
+  document.addEventListener("visibilitychange", () => setMod(false), { signal });
 
-  window.addEventListener("message", (e) => {
+  const onMessage = (e: MessageEvent) => {
     const frame = c.frame();
     if (e.source != frame.contentWindow || e.origin != c.origin) return;
     const m = decodeFromPage(e.data);
@@ -266,7 +267,8 @@ export function mountPageFrame(c: PageFrameConfig) {
         c.onOpen(m.path);
         return;
     }
-  });
+  };
+  window.addEventListener("message", onMessage, { signal });
 
   return {
     /**
@@ -324,6 +326,10 @@ export function mountPageFrame(c: PageFrameConfig) {
     /** Asks the page editor to remove a cancelled upload's element from the document's HTML files. */
     removeUpload(path: string) {
       post({ type: "erga-upload-remove", path });
+    },
+    /** Removes the frame's global window and document listeners. */
+    dispose() {
+      ac.abort();
     },
   };
 }
