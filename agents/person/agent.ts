@@ -60,7 +60,7 @@ function about(name: string, args: unknown): string | null {
   if (name == "set_user") {
     const whom = a.handle ?? a.login ?? `person ${a.person}`,
       role = typeof a.role == "string" ? ` (${ROLE_LABEL[a.role as UserRole] ?? a.role})` : "";
-    return `${a.action} ${whom}${a.action == "remove" ? "" : role}`;
+    return `${a.action} ${whom}${role}`;
   }
   if (name == "set_access") {
     const access = typeof a.access == "string" ? ` (${ACCESS_LABEL[a.access as Access] ?? a.access})` : "";

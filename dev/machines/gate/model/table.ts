@@ -23,7 +23,10 @@ export const REQUIREMENTS = {
   R1: ["Members only: nothing of Erga's reaches a client with no proof.", "product need"],
   R2: ["Open: anyone may come in, as nobody.", "product need"],
   R3: ["A proof counts only if the gate (or Access) signed it, for that use, and it has not ended.", "security: integrity"],
-  R4: ["When an admin removes a person, everything they hold stops opening anything, at once.", "product need; security: revocation"],
+  R4: [
+    "When a person signs out, what their other browsers hold stops opening anything at the next request, and so does an agent's grant when it is revoked. The gate keeps no list of people: Erga's server refuses a sign-in from before the sign-out, and a new sign-in opens the app again.",
+    "product need; security: revocation",
+  ],
   R5: ["Erga never sees a proof. It hears only the caller that the gate found.", "security: one place decides"],
   R6: ["A page with no proof goes to where it can get one, and back. Anything else gets a 401.", "RFC 9110 15.5.2; AGENTS.md rule 4"],
   R7: ["Sign-in is the code flow with PKCE, and a state that only the browser that started it holds.", "RFC 6749, RFC 7636, RFC 9700 2.1"],
@@ -120,28 +123,11 @@ const APP = share({ for: { idp: "oidc" }, on: { host: "shell", route: GUARDED } 
     sure: "sure",
   },
   {
-    id: "agent.removed",
-    at: { bearer: "good", denied: true },
-    do: { status: 401, says: "invalid_token" },
-    intent: "A real token whose person an admin removed: refuse, as a token that ended.",
-    req: ["R4"],
-    sure: "sure",
-  },
-  {
-    id: "person.removed",
-    at: { bearer: "none", person: true, denied: true },
-    to: { ends: ["shell"] },
-    do: { status: 401 },
-    intent: "A signed-in person whom an admin removed: refuse, and end the shell cookie, so that nothing of the sign-in is left.",
-    req: ["R4"],
-    sure: "sure",
-  },
-  {
     id: "device.start",
     on: { route: "device", method: "POST" },
     do: { forward: "none" },
     intent:
-      "An agent on a machine with no browser starts or polls a device sign-in. The address names nobody: it goes on as nobody, whatever the request carries that opens. A person approves in a browser. (A token that does not open, and a removed person, are refused here as everywhere.)",
+      "An agent on a machine with no browser starts or polls a device sign-in. The address names nobody: it goes on as nobody, whatever the request carries that opens. A person approves in a browser. (A token that does not open is refused here as everywhere.)",
     req: ["R11"],
     sure: "sure",
   },
@@ -272,22 +258,6 @@ const APP = share({ for: { idp: "oidc" }, on: { host: "shell", route: GUARDED } 
 // OAuth token: only its proof counts. The gate's own tokens and its OAuth server are off.
 const ACCESS = share({ for: { idp: "access" }, on: { host: "shell", route: REST } }, [
   {
-    id: "access.removed",
-    at: { access: "good", denied: true },
-    do: { status: 401 },
-    intent: "Access's proof for a person whom an admin removed from Erga: refuse.",
-    req: ["R4", "R12"],
-    sure: "sure",
-  },
-  {
-    id: "access.agent.removed",
-    at: { access: "agent", denied: true },
-    do: { status: 401 },
-    intent: "Access's proof for an app of a person whom an admin removed: refuse.",
-    req: ["R4", "R12"],
-    sure: "sure",
-  },
-  {
     id: "access.signed-out",
     on: { route: "signed-out", method: "GET" },
     do: { status: 302, goes: "out" },
@@ -401,16 +371,6 @@ const SIGN_IN = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
     sure: "sure",
   },
   {
-    id: "callback.late.removed",
-    at: { person: true, denied: true },
-    on: { route: "callback" },
-    to: { ends: ["shell"] },
-    do: { status: 401 },
-    intent: "A callback that proves no sign-in, in a removed person's browser: refuse and end its shell cookie.",
-    req: ["R4"],
-    sure: "sure",
-  },
-  {
     id: "callback.late",
     at: { person: true },
     on: { route: "callback" },
@@ -507,15 +467,6 @@ const AGENT = share({ for: { idp: "oidc" }, on: { host: "shell" } }, [
     sure: "sure",
   },
   {
-    id: "token.removed",
-    at: { denied: true },
-    on: { route: "token", form: ["code", "refresh"] },
-    do: { status: 400, says: "invalid_grant" },
-    intent: "The grant's person was removed by an admin: their agents get no new tokens.",
-    req: ["R4"],
-    sure: "sure",
-  },
-  {
     id: "token.code",
     on: { route: "token", form: "code" },
     to: { sends: ["token", "refresh"] },
@@ -601,22 +552,10 @@ export const GATE: readonly Rule[] = [...FIRST, ...APP, ...ACCESS, ...SIGN_IN, .
 
 // ---------------------------------------------------------------- signedIn(): the sign-in's end
 
-type SignedState = Pick<Signed, "signing" | "denied">;
+type SignedState = Pick<Signed, "signing">;
 type SignedEvent = Pick<Signed, "identity">;
 
 export const SIGNED: readonly Rule<SignedState, SignedEvent>[] = [
-  {
-    id: "signed.removed",
-    for: { idp: "oidc" },
-    at: { signing: true, denied: true },
-    on: { identity: "good" },
-    to: { ends: ["sign-in"] },
-    do: { status: 403 },
-    intent:
-      "The provider knows the person, and an admin removed them from Erga: no cookie, and a page that says so. Sending them on would start the sign-in again.",
-    req: ["R4", "R8"],
-    sure: "sure",
-  },
   {
     id: "signed.in",
     for: { idp: "oidc" },
@@ -659,7 +598,7 @@ export const SIGNED: readonly Rule<SignedState, SignedEvent>[] = [
 
 // ---------------------------------------------------------------- after(): what Erga's answer asks
 
-type AfterState = Pick<After, "who" | "denied">;
+type AfterState = Pick<After, "who">;
 type AfterEvent = Pick<After, "host" | "ask" | "method" | "authorize" | "grant" | "end" | "from">;
 
 export const AFTER: readonly Rule<AfterState, AfterEvent>[] = [
@@ -700,13 +639,6 @@ export const AFTER: readonly Rule<AfterState, AfterEvent>[] = [
     intent: "Every row below makes a credential, so it needs a signed-in person in a browser. An agent never makes a token.",
     req: ["R11"],
     sure: "sure",
-  },
-  {
-    id: "after.removed",
-    at: { denied: true },
-    intent: "A person whom an admin removed makes no credential.",
-    req: ["R4"],
-    sure: "likely",
   },
   {
     id: "after.access",

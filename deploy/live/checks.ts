@@ -1,7 +1,7 @@
 // The live checks of a test instance (`bun erga live <host>`): what Pete checked by hand after each deploy, done by its
 // test people (setup.ts: ada its admin, bob and cy), in real browsers, headless, each person in a new profile.
 // Playwright's Chromium, Firefox and WebKit run side by side (at most 4 at once); the checks that change what the
-// instance holds (a person removed, a token) run once, in Chromium, after them. Each check prints one line: PASS,
+// instance holds (a token) run once, in Chromium, after them. Each check prints one line: PASS,
 // FAIL (with what it saw) or SKIP (why it can't run here), and the run ends with exit code 1 on a FAIL.
 //
 // What it makes it deletes at its end: its documents (named "Live check ..."), and the tokens it approved (an app's,
@@ -10,11 +10,9 @@
 // made in a headless browser by that person's approval, and revoked in the same run. Never for a real person.
 //
 // Where anyone may come in (open): the sign-in at the issuer beside the instance's own, sign-out and the issuer's
-// account chooser after it, a cold link, two tabs, a removed person losing an open document, Settings (a token's scope
-// and revoke), the approval pages' words, the documents' frames (a link's address, that address in a new profile,
+// account chooser after it, a cold link, two tabs, Settings (a token's scope and revoke), the approval pages' words, the documents' frames (a link's address, that address in a new profile,
 // a PDF), and the gate's own answers. Members only: the gate's sign-in and sign-out, a cold link through it, two tabs,
-// a cancel at the issuer, a removed member, and the hand-off of a document's frame (verify's journeys say how each
-// browser passes it).
+// a cancel at the issuer, and the hand-off of a document's frame (verify's journeys say how each browser passes it).
 //
 // Trap: Playwright's WebKit keeps no cookie that a frame on another site sets (deploy/verify/journeys.ts): where the
 // documents are on another site, it gets the gate's page for an unsupported browser, and that is its pass; and a
@@ -25,14 +23,7 @@ import type { AddressInfo } from "node:net";
 import { type Browser, type BrowserContext, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
 import { type AwsEntry, type Entry, entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
 import { ROOT } from "../root.ts";
-import {
-  checkBridgeRevokeFallback,
-  checkGrantCap,
-  checkRemoveLive,
-  checkTrustedSilentConnect,
-  type LiveBridgeSocket,
-  openBridgeSocket,
-} from "./agents.ts";
+import { checkBridgeRevokeFallback, checkGrantCap, checkTrustedSilentConnect, type LiveBridgeSocket, openBridgeSocket } from "./agents.ts";
 import { attachSelf } from "./attach.ts";
 import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
 import {
@@ -56,7 +47,6 @@ const BROWSER_CHECKS = ["sign-in", "cold-link", "frames", "two-tabs"] as const;
 const ONCE_CHECKS = [
   "edit-comments",
   "offline",
-  "removal",
   "settings",
   "grant-cap",
   "trusted-connect",
@@ -256,20 +246,6 @@ const docFrame = (page: Page, text: string, ms = WAIT) =>
     }
     return null;
   }, ms);
-
-/**
- * Loads `page` at `address` again and again, until `done` says so: the seconds that took, or null after `ms`.
- * (A change of who may come in reaches each of the server's isolates within 10 s: server/directory/users.ts,
- * REMEMBER_MS. So the first load after it may still see the person as before.)
- */
-async function loadsUntil(page: Page, address: string, done: () => Promise<boolean>, ms = 20_000): Promise<number | null> {
-  const t0 = Date.now();
-  const ok = await until(async () => {
-    await page.goto(address).catch(() => null);
-    return (await done()) || null;
-  }, ms);
-  return ok ? Math.round((Date.now() - t0) / 100) / 10 : null;
-}
 
 /** Whether `page` shows a way to sign in (the instance's page, or the issuer's form). */
 const asksSignIn = async (run: Run, page: Page) =>
@@ -504,10 +480,12 @@ async function frameOpens(page: Page, marker: string): Promise<Ok> {
 
 // ------------------------------------------------------------------ once, in Chromium
 
-/** Members only: ensures Anyone is none and bob/cy exist as write members before browsers sign them in. */
+/**
+ * Members only: bob and cy have a role of their own (write), so each has a row on the Access page, before browsers
+ * sign them in. Who comes in is the test issuer's to say: with single sign-on no level of Anyone's refuses a person.
+ */
 async function ensureMembers(run: Run, adaPage: Page): Promise<void> {
   if (run.l.mode != "members") return;
-  await tool(run, adaPage, "set_access", { action: "anyone", level: "none", proceed: true });
   for (const p of ["bob", "cy"] as const)
     await tool(run, adaPage, "set_user", { action: "add", provider: "sso", handle: PEOPLE[p].email, role: "write" }).catch(() => null);
 }
@@ -527,8 +505,7 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
   };
   const ada = await fresh();
   const adaPage = (await signIn(run, ada, "ada")).page;
-  // Members only: only the people an admin added come in (Anyone: none; setup's own level lets the whole organization
-  // in, and then a removed person comes back as anyone). Then the people's rows, by their addresses at the issuer.
+  // Members only: the people's rows, by their addresses at the issuer.
   if (!membersEnsured) await ensureMembers(run, adaPage);
 
   const frameDeps: FrameCheckDeps = {
@@ -555,52 +532,6 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
   );
 
   await check("offline", "Offline reload: a document's frame shows its last copy with no network", () => checkOffline(frameDeps));
-
-  await check(
-    "removal",
-    "Removing a person ends their session, open document, agent grant, refresh token and live bridge socket; added back, it opens again",
-    async () => {
-      const d = await newDoc(run, adaPage, "removal");
-      const bob = await fresh();
-      try {
-        // bob signs in first: a new member has an account (a login to share with) from their first sign-in.
-        const page = (await signIn(run, bob, "bob")).page;
-        await tool(run, adaPage, "share_document", { document: d.id, login: "bob", role: "editor" });
-        const at = run.origin + d.address;
-        const opens = async () => !!(await docFrame(page, d.marker, 5000));
-        if ((await loadsUntil(page, at, opens)) == null) return fail("bob's document did not open before the removal");
-        const removed = await checkRemoveLive({
-          origin: run.origin,
-          stamp: run.stamp,
-          adaPage,
-          bobContext: bob,
-          bobDocPage: page,
-          docUrl: at,
-          docMarker: d.marker,
-          bobEmail: PEOPLE.bob.email,
-          tokens: run.tokens,
-          tool: (name, args) => tool(run, adaPage, name, args ?? {}),
-          until,
-          loadsUntil,
-          docFrame,
-          asksSignIn: (p) => asksSignIn(run, p),
-        });
-        if (!removed.ok) return fail(removed.note);
-        // checkRemoveLive restored bob's write role in finally; verify fresh sign-in opens the document again at once.
-        const back = await fresh();
-        try {
-          const again = (await signIn(run, back, "bob", d.address)).page;
-          const reopened = await loadsUntil(again, at, async () => !!(await docFrame(again, d.marker, 5000)));
-          if (reopened == null) return fail("added back, the document did not open");
-          return pass(`${removed.note}; added back, it opens`);
-        } finally {
-          await back.close();
-        }
-      } finally {
-        await bob.close();
-      }
-    }
-  );
 
   await check(
     "settings",

@@ -102,9 +102,8 @@ describe("gate model: AWS ALB front door", () => {
     expect(isAlbMode(parsedSignIn)).toBe(true);
 
     const reached: string[] = [];
-    const removed = new Set<string>();
     const ec2 = (r: Request) =>
-      fromAlb(r, { alb: albCfg, shell: APP_HOST, ask, denied: (sub) => removed.has(sub) }, async (req) => {
+      fromAlb(r, { alb: albCfg, shell: APP_HOST, ask }, async (req) => {
         reached.push(`${req.method} ${new URL(req.url).pathname}`);
         if (new URL(req.url).pathname == "/auth/logout") return new Response("bye", { status: 200, headers: { [ASK]: "out" } });
         return new Response("ok", { status: 200 });
@@ -153,14 +152,6 @@ describe("gate model: AWS ALB front door", () => {
     );
     expect(out.status).toBe(200);
     expect(out.headers.getSetCookie().filter((c) => c.startsWith(`${ALB_COOKIE_PREFIX}-`) && c.includes("Max-Age=0"))).toHaveLength(4);
-
-    // 4. Removed user is stopped 401 with ALB cookies cleared and never reaches EC2
-    removed.add("sub-ada");
-    const countBefore = reached.length;
-    const kicked = await internet(new Request(`https://${APP_HOST}/documents`, { headers: { cookie } }));
-    expect(kicked.status).toBe(401);
-    expect(kicked.headers.getSetCookie().filter((c) => c.startsWith(`${ALB_COOKIE_PREFIX}-`) && c.includes("Max-Age=0"))).toHaveLength(4);
-    expect(reached.length).toBe(countBefore);
   });
 
   test("ALB mode with PrivateLink (:8082) shares EC2 edgeKey with zero GATE_EDGE_KEY and strips ALB headers on :8082", async () => {

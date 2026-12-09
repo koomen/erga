@@ -303,7 +303,7 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     expect(Object.keys(onward.cookies)).toEqual(["theme"]);
     const none = await viewer(event(`https://${SHELL}/api/tools/x`, { method: "POST", dest: "empty", headers: { [CALLER]: forged } }));
     expect(none.statusCode).toBe(401);
-    // CloudFront has no edge deny list: built functions never call kvs.exists or look up deny: keys.
+    // The gate keeps no list of people, in any mount: built functions never call kvs.exists or look up deny: keys.
     for (const part of PARTS) {
       const built = await buildFunction(part, settings);
       expect(built).not.toContain("deny:");

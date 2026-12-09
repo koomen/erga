@@ -82,13 +82,12 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
       "Document viewing enforces owner/share/public-sharing/Anyone/domain/removal rules identically to the independent access model.",
   },
   {
-    id: "plan.grants.revocation-and-removal",
+    id: "plan.grants.revocation",
     area: "grants",
     phase: "Phase 0",
     activeToday: true,
     file: "plan-grants-active.oracle.test.ts",
-    summary:
-      "Grant revocation and user removal (without domain/Anyone override) immediately stop HTTP/MCP, refresh (Worker + CloudFront), and live bridge/room sockets.",
+    summary: "Grant revocation immediately stops HTTP/MCP, refresh (Worker + CloudFront), and that grant's live bridge/room sockets.",
   },
   {
     id: "plan.grants.sign-out-and-history",
@@ -186,22 +185,22 @@ export const PLAN_LAWS: readonly PlanLawMeta[] = [
     summary: "Agent grants, OAuth codes, refresh tokens, and pasted tokens are strictly capped at the server's sign-in length.",
   },
   {
-    id: "plan.phase4.grants.remove-ends-sessions-and-grants",
+    id: "plan.phase4.access.no-admin-remove",
     area: "grants",
     phase: "Phase 4",
     activeToday: true,
-    file: "plan-remove-readd-target.oracle.test.ts",
+    file: "plan-sign-in-decides-target.oracle.test.ts",
     summary:
-      "Unified Remove (POST /api/admin/remove and set_user remove) clears the person's own role, ends browser sessions, revokes all agent grants and refresh tokens, clears waiting invites, and closes live bridge/room sockets at once; if a domain or Anyone rule still admits them, they may sign in again fresh with no agents connected.",
+      "No admin removes a user or ends their sessions (no endpoint, no set_user action): their role, session, grants and sockets stay. Their own sign-out ends their browser sessions and bans nobody; only the access rules refuse a sign-in.",
   },
   {
     id: "plan.phase4.grants.readd-callback-succeeds-at-once",
     area: "grants",
     phase: "Phase 4",
     activeToday: true,
-    file: "plan-remove-readd-target.oracle.test.ts",
+    file: "plan-sign-in-decides-target.oracle.test.ts",
     summary:
-      "After an admin re-adds a removed person, their fresh sign-in succeeds at once on Worker and CloudFront mounts with no cached 'removed' refusal at /_edge/callback.",
+      "After a person's sign-out a fresh sign-in succeeds at once on Worker and CloudFront mounts while the old cookie stays refused; behind single sign-on a person with no role and no rule still comes in, with read only, and has the access an admin gives at once, with no cached refusal at /_edge/callback.",
   },
   {
     id: "plan.phase4.trusted-client.silent-authorize",
@@ -314,7 +313,6 @@ export function makeHttpsApp(
     gateKey?: string;
     ssoExchange?: Sso["exchange"];
     onRevoked?: (login: string, id: string) => Promise<void>;
-    onUserRemoved?: (login: string) => Promise<void>;
     appHost?: string;
     pagesDomain?: string;
     agents?: AgentsMode;
@@ -338,7 +336,6 @@ export function makeHttpsApp(
       forgetDecisions(id);
       if (permissions.length) await hosts.get(id)?.setPermissions(permissions.map((p) => ({ login: p.login, role: p.role })));
     },
-    ...(opts.onUserRemoved ? { userRemoved: opts.onUserRemoved } : {}),
   });
   const grants = new Grants(sql, dir, opts.onRevoked ? { revoked: opts.onRevoked } : {});
 

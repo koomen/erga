@@ -46,13 +46,10 @@
 //   a custom domain (Config.sites)        its published site, as nobody: an admin published it there, for everyone.
 //                                         Erga answers nothing else at that host (server/app.ts).
 //
-// Removal (an admin took a person's access away before their proofs end): every value that lets a person through
-// names them (the shell cookie, a token, a code, a grant). Inside Erga's Worker (Cloudflare SSO and the EC2 private
-// listener), Erga's directory feeds `Port.denied` (server/identity/mount.ts), so the gate refuses a removed person at
-// once and ends their shell cookie. On AWS CloudFront there is no edge deny list (the KeyValueStore holds only the edge
-// signing key): a removed person's existing cookie is refused at Erga's server on the next request
-// (server/identity/admit.ts -> 401 on APIs, live WebSockets closed, and 302 with x-erga-gate: out to clear the cookie on
-// pages).
+// The gate keeps no list of people: the issuer's sign-in decides who comes in. A person's sign-out ends their other
+// browsers' sign-ins too: the shell cookie names its sign-in's time (`i`), and Erga's server refuses a sign-in older
+// than the person's last sign-out on the next request (server/identity/admit.ts: 401 on APIs, and 302 with
+// x-erga-gate: out to clear the cookie on pages).
 //
 // Behind Cloudflare Access, Access must let the paths through that carry no proof of its own (`ACCESS_OPEN`): `/api/health`.
 // Every other path of the shell comes with Access's proof, or goes nowhere.
@@ -94,7 +91,6 @@ import {
   framed,
   front,
   GATE_COOKIES,
-  gone,
   HOUR,
   isContent,
   isPage,
@@ -130,7 +126,6 @@ declare const GATE_OAUTH_UI: boolean | undefined;
 declare const GATE_PRIVATE: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
 declare const GATE_LOGOUT_PARAM: string | undefined;
-declare const GATE_NO_DENY: boolean | undefined;
 declare const GATE_NO_SITES: boolean | undefined;
 declare const GATE_NO_HEALTH: boolean | undefined;
 declare const GATE_NO_CHOOSER: boolean | undefined;
@@ -144,8 +139,6 @@ export interface Port {
   /** UTF-8 text as base64url, and back (null: not base64url). */
   enc(text: string): string;
   dec(text: string): string | null;
-  /** The optional deny list: a person (their subject at the issuer `p`) removed before their proofs end. */
-  denied?(sub: string, p: string): boolean | Promise<boolean>;
   /**
    * Behind Cloudflare Access (idp "access"): who the request's proof names (access.ts, `accessCaller`). A Worker's
    * port has it. CloudFront's has none: Access is never in front of it, and its functions have no room for the code.
@@ -307,6 +300,11 @@ export const PATTERNS = { edge: ["/_edge/*"], forms: ["/oauth/token", "/oauth/re
  * WebSockets, and OAuth metadata stay behind Access.
  */
 export const ACCESS_OPEN = [HEALTH];
+/**
+ * Behind Cloudflare Access: Access's own sign-out, on the shell's host (Cloudflare answers it, before the gate). It
+ * ends Access's session for the person, and with `?returnTo=` (an address of this application) comes back after.
+ */
+export const ACCESS_SIGN_OUT = "/cdn-cgi/access/logout";
 
 /** The header a gate in front proves itself to Erga with: the key that the deploy gave both. Never from outside. */
 export const FRONT = "x-erga-front";
@@ -373,13 +371,6 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   )
     return forward(NOBODY);
   const who = await callerOf(q, c, p, now);
-  if (who == "gone") {
-    if (typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY) return unauthorized(c);
-    else {
-      const clear = (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) ? [] : [cookie(c, SHELL(c), "", 0)];
-      return respond(401, GONE, {}, clear);
-    }
-  }
   if (who == "bad") return unauthorized(c, BEARER.test(q.headers.authorization || ""));
   if (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" && c.idp != "access" : GATE_OAUTH_AS && !GATE_ACCESS) {
     if (q.method == "POST" && q.path == REFRESH) return who.kind == "agent" ? forward(who) : unauthorized(c);
@@ -408,7 +399,7 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
     }
   }
   if (q.method == "GET" && q.path == SIGNED_OUT_AT) {
-    if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) return to("/cdn-cgi/access/logout");
+    if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) return to(ACCESS_SIGN_OUT);
     if (who.kind == "none" && !(typeof GATE_OPEN == "undefined" ? c.open : GATE_OPEN)) {
       if (!(typeof GATE_NO_END != "undefined" && GATE_NO_END) && "end" in q.query) {
         const idps = c.idp as Record<string, Idp>;
@@ -464,7 +455,7 @@ const toSignIn = (q: Req, c: Config) =>
 
 const BEARER = /^Bearer(?:\s|$)/i;
 
-export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promise<Proven | "bad" | "gone"> {
+export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promise<Proven | "bad"> {
   const t = now != null ? now : Math.floor(q.now / 1000);
   const auth = q.headers.authorization || "";
   let who: Proven = NOBODY;
@@ -495,21 +486,8 @@ export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promis
     const s = await each<Identity & { i: number }>(p, c.key, "s", q.cookies[SHELL(c)], t);
     if (s) who = { kind: "person", p: s.p, sub: s.sub, email: s.email, name: s.name, i: s.i, e: s.e };
   }
-  if (
-    !(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY) &&
-    (who.kind == "person" ||
-      (((typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
-        (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
-        who.kind == "agent"))
-  ) {
-    const isGone = await gone(p, who);
-    if (isGone) return who.kind == "person" ? "gone" : "bad";
-  }
   return who;
 }
-
-/** What a removed person reads. */
-const GONE = "Your access to this server was removed. Ask one of its admins.";
 
 /** The gate's own addresses (`own`): an answer, each time. Null: another address. */
 export async function edge(q: Req, c: Config, p: Port): Promise<Answer | null> {
@@ -590,10 +568,6 @@ async function callback(q: Req, c: Config, p: Port, now: number): Promise<Answer
     // on, a browser that keeps no cookie would start the sign-in again, and again.
     const s = await each<Identity>(p, c.key, "s", q.cookies[SHELL(c)], now);
     if (!s) return respond(400, "This sign-in expired. Start again.");
-    if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
-      const isGone = await gone(p, s);
-      if (isGone) return respond(401, GONE, {}, [cookie(c, SHELL(c), "", 0)]);
-    }
     return to("/");
   }
   const clear = [endState(c)];
@@ -617,7 +591,7 @@ async function callback(q: Req, c: Config, p: Port, now: number): Promise<Answer
 /**
  * The callback's end, after the mount traded the code: the shell cookie, and on to where the sign-in started (`next`:
  * another path of this site instead). It checks the callback's state again itself: an identity counts only on the
- * request that proved its sign-in. A person on the deny list gets a page that says so.
+ * request that proved its sign-in.
  */
 export async function signedIn(q: Req, c: Config, p: Port, id: Identity, next?: string): Promise<Answer> {
   const now = Math.floor(q.now / 1000);
@@ -633,12 +607,6 @@ export async function signedIn(q: Req, c: Config, p: Port, id: Identity, next?: 
   if (!st) return respond(400, expired);
   // Another issuer's identity than the sign-in's, or nobody's: the sign-in is over, and its state with it.
   if (st.p != id.p || !id.sub || typeof id.sub != "string") return respond(400, expired, {}, [endState(c)]);
-  // The issuer knows them, and an admin removed them: no cookie, and a page that says so (sent on, they would start
-  // the sign-in again).
-  if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
-    const isGone = await gone(p, { p: id.p, sub: id.sub.slice(0, 200) });
-    if (isGone) return respond(403, GONE, {}, [endState(c)]);
-  }
   const cookies = await signInCookies(q.now, c, p, id);
   return to(local(next != null ? next : st.x), cookies.concat([endState(c), cookie(c, OUT(c), "", 0)]));
 }

@@ -603,3 +603,28 @@ test("EXTERNAL_AGENTS switch (off | bridge | oauth) is enforced across Worker ga
   const me = await b.go(`${ORIGIN}/api/tools/whoami`, { method: "POST", dest: "empty", headers: JSON_POST, body: "{}" });
   expect(((await me.json()) as { result: { pastedTokens: boolean } }).result.pastedTokens).toBe(false);
 });
+
+test("behind Cloudflare Access, another browser of a person who signed out goes by Access's own sign-out and back, and Access's new proof opens the app", async () => {
+  const { s, behind, proof } = await behindAccess();
+  const claims = { sub: "sub-ada", email: "ada@example.com", name: "Ada Lovelace" };
+  const old = await proof({ ...claims, iat: Math.floor(Date.now() / 1000) - 5 });
+  const b = browser(behind(old));
+  expect((await b.go(`${ORIGIN}/documents`)).status).toBe(200);
+  await s.dir.users.endSessions("ada", Date.now());
+  // The proof that Access gave before: its request is refused, and its page goes to Access's sign-out, which comes
+  // back to the same address. No loop: Erga sends it nowhere that the same proof would open.
+  const whoami = (jwt: string) =>
+    behind(jwt)(new Request(`${ORIGIN}/api/tools/whoami`, { method: "POST", headers: JSON_POST, body: "{}" }));
+  expect((await whoami(old)).status).toBe(401);
+  const page = await behind(old)(new Request(`${ORIGIN}/documents?tab=mine`, { headers: { "sec-fetch-dest": "document" } }));
+  expect([page.status, page.headers.get("location"), page.headers.get("cache-control")]).toEqual([
+    302,
+    `/cdn-cgi/access/logout?returnTo=${encodeURIComponent(`${ORIGIN}/documents?tab=mine`)}`,
+    "no-store",
+  ]);
+  // Access signs her in again (she still may): its new proof opens the app, with no admin's step.
+  const fresh = await proof({ ...claims, iat: Math.floor(Date.now() / 1000) + 1 });
+  expect((await whoami(fresh)).status).toBe(200);
+  const b2 = browser(behind(fresh));
+  expect([(await b2.go(`${ORIGIN}/documents`)).status, b2.trail]).toEqual([200, [`${SHELL}/documents`]]);
+});

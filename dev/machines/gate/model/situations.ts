@@ -58,8 +58,8 @@ export const CLIENT = "Claude-Code.x1y2z3";
 export const VERIFIER = "v".repeat(43);
 
 const b64u = (b: Buffer) => b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-/** The gate's tools, without a wait: Node's crypto. `denied`: the subjects on the deny list (true: everyone). */
-export const portOf = (denied: boolean | readonly string[] = false): Port => ({
+/** The gate's tools, without a wait: Node's crypto. */
+export const port: Port = {
   hmac: (key, text) => b64u(createHmac("sha256", key).update(text).digest()),
   sha256: (text) => b64u(createHash("sha256").update(text).digest()),
   enc: (text) => b64u(Buffer.from(text, "utf8")),
@@ -71,9 +71,7 @@ export const portOf = (denied: boolean | readonly string[] = false): Port => ({
     }
   },
   access: accessCaller,
-  denied: (sub) => (typeof denied == "boolean" ? denied : denied.includes(sub)),
-});
-const port = portOf();
+};
 export const sha = (text: string) => port.sha256(text) as string;
 export const CHALLENGE = sha(VERIFIER);
 
@@ -167,7 +165,6 @@ export function* requests(m: Setup): Generator<Request> {
   // The shell cookie and Access's proof are the shell's host's: no other host gets them.
   // The state cookie is read with the callback only.
   // A body comes with a POST to the two routes that read one.
-  // The deny list has a person only where the request carries something of a person's.
   for (const host of HOSTS)
     for (const route of ROUTE_NAMES)
       for (const method of METHODS)
@@ -190,37 +187,27 @@ export function* requests(m: Setup): Generator<Request> {
                           : method == "POST" && route == "register"
                             ? (["none", "client", "client?"] as const)
                             : (["none"] as const))
-                          for (const denied of bearer == "good" ||
-                          person ||
-                          access == "good" ||
-                          access == "agent" ||
-                          form == "code" ||
-                          form == "refresh"
-                            ? [false, true]
-                            : [false])
-                            yield {
-                              ...m,
-                              phase: "request",
-                              host,
-                              route,
-                              method,
-                              page,
-                              framed,
-                              from,
-                              bearer,
-                              person,
-                              access,
-                              denied,
-                              signin,
-                              query,
-                              form,
-                            };
+                          yield {
+                            ...m,
+                            phase: "request",
+                            host,
+                            route,
+                            method,
+                            page,
+                            framed,
+                            from,
+                            bearer,
+                            person,
+                            access,
+                            signin,
+                            query,
+                            form,
+                          };
 }
 
 export function* signedSituations(m: Setup): Generator<Signed> {
   for (const signing of [false, true])
-    for (const identity of ["good", "other", "bad"] as const)
-      for (const denied of [false, true]) yield { ...m, phase: "signed", signing, identity, denied };
+    for (const identity of ["good", "other", "bad"] as const) yield { ...m, phase: "signed", signing, identity };
 }
 
 export function* afterSituations(m: Setup): Generator<After> {
@@ -231,9 +218,7 @@ export function* afterSituations(m: Setup): Generator<After> {
           for (const authorize of [false, true])
             for (const grant of [false, true])
               for (const end of [false, true])
-                for (const from of FROMS)
-                  for (const denied of who == "person" || who == "agent" ? [false, true] : [false])
-                    yield { ...m, phase: "after", host, ask, who, method, authorize, grant, end, from, denied };
+                for (const from of FROMS) yield { ...m, phase: "after", host, ask, who, method, authorize, grant, end, from };
 }
 
 export function* situations(m: Setup): Generator<Situation> {
@@ -449,7 +434,7 @@ export function concrete(s: Request, nth = 0): { q: Req; c: Config; p: Port } {
     now: NOW,
     ...(access !== undefined ? { access } : {}),
   };
-  return { q, c, p: portOf(s.denied) };
+  return { q, c, p: port };
 }
 
 /** The callback's request again, for `signedIn`, and the identity that the platform's exchange gave. */
@@ -477,7 +462,7 @@ export function concreteSigned(s: Signed, nth = 0): { q: Req; c: Config; p: Port
   ];
   const id = s.identity == "good" ? who : s.identity == "other" ? { ...who, p: "another" } : { ...who, sub: "" };
   // (Behind Access the gate has no sign-in: no request there is one that proved a sign-in.)
-  return { q: s.signing && s.idp == "oidc" ? good : pick(s.idp == "oidc" ? not : [good, ...not], nth), c, p: portOf(s.denied), id };
+  return { q: s.signing && s.idp == "oidc" ? good : pick(s.idp == "oidc" ? not : [good, ...not], nth), c, p: port, id };
 }
 
 /** The caller of an answer. */
@@ -514,7 +499,7 @@ export function concreteAfter(s: After, nth = 0): { q: Req; c: Config; p: Port; 
     id: "req-1",
     now: NOW,
   };
-  return { q, c, p: portOf(s.denied), ask, who: callerOf(s.who, s, s.host) };
+  return { q, c, p: port, ask, who: callerOf(s.who, s, s.host) };
 }
 
 // ---------------------------------------------------------------- a real request, read again
@@ -528,7 +513,7 @@ const holds = (kind: Name, values: string[] | undefined, at: number) => (values 
 export const routeOf = (path: string): Route =>
   ROUTE_NAMES.find((r) => ROUTES[r].includes(path)) ?? (path.startsWith("/_edge/") ? "edge" : "app");
 
-/** A real request as a situation, by this file's own reading. `was`: what the request can't show (the deny list, the turn's noise). */
+/** A real request as a situation, by this file's own reading. `was`: what the request can't show (the turn's noise). */
 export function readBack(q: Req, c: Config, was: Request): Request {
   const at = Math.floor(q.now / 1000);
   const host: Asked["host"] =
@@ -584,7 +569,6 @@ export function readBack(q: Req, c: Config, was: Request): Request {
           : was.access == "bad"
             ? "bad"
             : "none",
-    denied: was.denied,
     signin: route != "callback" || host != "shell" ? "none" : st ? "good" : stCookies.length ? "bad" : "none",
     query,
     form: formOf(q, at, route),

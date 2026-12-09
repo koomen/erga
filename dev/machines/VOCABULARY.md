@@ -10,7 +10,7 @@ The shared words for the gate's rows (the `Row` shape in shared/machine.ts). Eve
 | at | person | The request has a valid shell cookie: a signed-in person. |
 | at | member | The request has a valid member cookie. It says "a member is here", and whose it is (their issuer and subject). |
 | at | bearer | The agent token in the request's header: "none", "good" or "bad". |
-| at | denied | The person was removed from Erga and is on the deny list. |
+| at | denied | A word of the first tables only (`dev/machines/gate/model/inputs/`): the person is on the gate's deny list. The gate keeps no such list now, so it is always false. |
 | at | nonce | A short-lived cookie of the hand-off: "none", a "nonce", or the "mark" that the hand-off just finished. |
 | on | host | "shell": Erga's app. "content": a document. "accept": the hand-off's own host. "custom": a published custom domain. "other": any other host name. |
 | on | route, method | The path, by kind (for example token, register, metadata, authorize, device, health, public, sign-in, callback, vouch, accept, sign-out; declare the kinds you use and the paths in each), and the HTTP method. |

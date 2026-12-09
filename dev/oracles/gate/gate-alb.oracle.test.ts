@@ -421,7 +421,7 @@ const BoundarySchema = Schema.Struct({
     "sameSiteTopNav",
     "emptyShell",
     "sameOriginPostOut",
-    "removedPerson",
+    "endedSessionPage",
     "vpcHealthGet",
     "vpcNonHealthGet",
     "edgeSignIn",
@@ -451,7 +451,7 @@ defineOracle<
   law: {
     id: "gate.alb.boundary",
     statement:
-      "fromAlb() fails closed on empty/wrong Host, strips all gate/ALB headers & cookies before upstream, blocks cross-site Origins on every method, requires same-origin Origin on WebSocket upgrades, blocks cross-site/same-site non-navigation requests (closing SameSite=None XS-Leaks and hidden GETs) while admitting top-level GET/HEAD navigations, expires all 4 ALB cookie shards on sign-out and removal, admits VPC-IP health probes only on /api/health, refuses /_edge/* and public agent/OAuth paths, and enforces strict PrivateLink /oauth/authorize rules.",
+      "fromAlb() fails closed on empty/wrong Host, strips all gate/ALB headers & cookies before upstream, blocks cross-site Origins on every method, requires same-origin Origin on WebSocket upgrades, blocks cross-site/same-site non-navigation requests (closing SameSite=None XS-Leaks and hidden GETs) while admitting top-level GET/HEAD navigations, expires all 4 ALB cookie shards on sign-out and when Erga's answer to an ended session's page asks it, admits VPC-IP health probes only on /api/health, refuses /_edge/* and public agent/OAuth paths, and enforces strict PrivateLink /oauth/authorize rules.",
     authority: "gate/alb.ts",
   },
   arbitrary: Arbitrary.schema(BoundarySchema),
@@ -468,7 +468,7 @@ defineOracle<
       con("cross-site-top-nav-allowed", ["forwarded"], () => ({ scenario: "crossSiteTopNav" })),
       con("empty-shell-fail-closed", ["refused"], () => ({ scenario: "emptyShell" })),
       con("same-origin-logout-clears-4", ["forwarded"], () => ({ scenario: "sameOriginPostOut" })),
-      con("removed-person-clears-4", ["refused"], () => ({ scenario: "removedPerson" })),
+      con("ended-session-page-clears-4", ["forwarded"], () => ({ scenario: "endedSessionPage" })),
       con("vpc-health-allowed", ["forwarded"], () => ({ scenario: "vpcHealthGet" })),
       con("public-health-refused", ["refused"], () => ({ scenario: "publicHealthUnauth" })),
       con("private-auth-silent-code", ["forwarded"], () => ({ scenario: "privateAuthSilentCode" })),
@@ -587,7 +587,7 @@ defineOracle<
               headers: { [ALB_HEADER]: validJwt, "sec-fetch-site": "same-origin", origin: "https://erga.example.com" },
             });
             break;
-          case "removedPerson":
+          case "endedSessionPage":
             req = new Request("https://erga.example.com/documents", { headers: { [ALB_HEADER]: validJwt } });
             break;
           case "vpcHealthGet":
@@ -652,7 +652,6 @@ defineOracle<
             alb,
             shell: plan.scenario == "emptyShell" ? "" : "erga.example.com",
             ask,
-            denied: (sub) => plan.scenario == "removedPerson" && sub == "sub-ada",
             ...(withPrivate
               ? {
                   privateHost: "mcp.erga.example.com",
@@ -667,6 +666,9 @@ defineOracle<
               caller: readCaller(upstreamReq, webPort) as { kind: string; p?: string; sub?: string; email?: string },
               headers: new Headers(upstreamReq.headers),
             };
+            // An ended session's page (server/identity/admit.ts, `signedOut`): the same address again, asking "out".
+            if (plan.scenario == "endedSessionPage")
+              return new Response(null, { status: 302, headers: { location: "/documents", [ASK]: "out" } });
             const askHeader: Record<string, string> =
               plan.scenario == "sameOriginPostOut"
                 ? { [ASK]: "out" }
@@ -727,8 +729,8 @@ defineOracle<
         return { status: 403, reachedUpstream: false, clearsAll4: false, callerKind: null, strippedOk: true };
       case "sameOriginPostOut":
         return { status: 200, reachedUpstream: true, clearsAll4: true, callerKind: "person", strippedOk: true };
-      case "removedPerson":
-        return { status: 401, reachedUpstream: false, clearsAll4: true, callerKind: null, strippedOk: true };
+      case "endedSessionPage":
+        return { status: 302, reachedUpstream: true, clearsAll4: true, callerKind: "person", strippedOk: true };
       case "vpcHealthGet":
         return { status: 200, reachedUpstream: true, clearsAll4: false, callerKind: "none", strippedOk: true };
       case "vpcNonHealthGet":

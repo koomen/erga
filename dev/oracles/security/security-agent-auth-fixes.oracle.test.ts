@@ -27,7 +27,7 @@ const CHALLENGE = "A".repeat(43);
 const SecurityFixSchema = Schema.Literals([
   "stateless-device-flow-no-unauth-db-writes",
   "grant-revoke-evicts-live-bridge-and-room-sockets",
-  "user-remove-evicts-all-bridge-and-room-sockets",
+  "no-access-closes-bridge-and-person-eviction-closes-rooms",
   "browser-sign-out-leaves-agent-grants-and-sockets-alive",
 ]);
 type SecurityFix = typeof SecurityFixSchema.Type;
@@ -141,7 +141,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
   law: {
     id: "security.agent-auth-fixes",
     statement:
-      "Unauthenticated device flow start and poll write zero rows to device_codes (rows are written only when a signed-in person approves or denies); revoking a grant closes that grant's live bridge and document room sockets while leaving other grants and human tabs open; removing a user closes all of their live bridge and room sockets; browser sign-out still leaves agent grants and live sockets alive.",
+      "Unauthenticated device flow start and poll write zero rows to device_codes (rows are written only when a signed-in person approves or denies); revoking a grant closes that grant's live bridge and document room sockets while leaving other grants and human tabs open; a person whose access was taken away loses their live bridge socket at its next frame, and evicting a person closes all of their room sockets; browser sign-out still leaves agent grants and live sockets alive.",
     authority:
       "server/identity/device.ts; server/identity/grants.ts; server/directory/users.ts; agents/person/sessions.ts; document/room/participants.ts",
   },
@@ -149,7 +149,10 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
     enumerated: [
       { name: "stateless-device-flow-no-unauth-db-writes", history: "stateless-device-flow-no-unauth-db-writes" },
       { name: "grant-revoke-evicts-live-bridge-and-room-sockets", history: "grant-revoke-evicts-live-bridge-and-room-sockets" },
-      { name: "user-remove-evicts-all-bridge-and-room-sockets", history: "user-remove-evicts-all-bridge-and-room-sockets" },
+      {
+        name: "no-access-closes-bridge-and-person-eviction-closes-rooms",
+        history: "no-access-closes-bridge-and-person-eviction-closes-rooms",
+      },
       {
         name: "browser-sign-out-leaves-agent-grants-and-sockets-alive",
         history: "browser-sign-out-leaves-agent-grants-and-sockets-alive",
@@ -159,7 +162,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
   states: [
     "stateless-device-flow-no-unauth-db-writes",
     "grant-revoke-evicts-live-bridge-and-room-sockets",
-    "user-remove-evicts-all-bridge-and-room-sockets",
+    "no-access-closes-bridge-and-person-eviction-closes-rooms",
     "browser-sign-out-leaves-agent-grants-and-sockets-alive",
   ],
   determinism: true,
@@ -415,7 +418,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
             observe("ok", ok);
             break;
           }
-          case "user-remove-evicts-all-bridge-and-room-sockets": {
+          case "no-access-closes-bridge-and-person-eviction-closes-rooms": {
             const { dir, grants, platform, ada, root } = await makeHarness();
             const g1 = await grants.make(ada, "Erga Bridge", { scope: "documents" });
 
@@ -454,22 +457,15 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
               events: true,
             });
 
-            // Wire userRemoved hook (as worker/d1.ts does) to verify automatic idle eviction on dir.users.remove().
-            let hookCalledFor: string | null = null;
-            dir.users.userRemoved = async (login) => {
-              hookCalledFor = login;
-            };
-
-            // Remove ada.
-            await dir.users.remove(root, "ada");
-
-            // Frame sent on ada's bridge socket after removal must close it (4401) and refuse.
+            // Ada's access is taken away (her role, and no rule nor Anyone's level lets her in): the next frame sent on her
+            // bridge socket must close it (4401) and refuse.
+            await dir.users.setRole(root, "ada", "user");
+            await dir.users.add(root, "ada", { access: null });
             await cAda.message(JSON.stringify({ type: "bind", doc: "doc11111" }));
             // Room eviction for whole person "ada" closes both agent & human tabs of ada, leaving bob open.
             const evictedRoomCount = room.participants.evict("ada");
 
             const ok =
-              hookCalledFor === "ada" &&
               adaBridgeCloseCode === 4401 &&
               evictedRoomCount === 2 &&
               wsAdaAgent.closedCode === 4403 &&
@@ -539,9 +535,9 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
     },
     {
-      name: "catches-user-remove-ws-eviction-regression",
+      name: "catches-no-access-ws-eviction-regression",
       law: "security.agent-auth-fixes",
-      history: "user-remove-evicts-all-bridge-and-room-sockets",
+      history: "no-access-closes-bridge-and-person-eviction-closes-rooms",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
     },
   ],

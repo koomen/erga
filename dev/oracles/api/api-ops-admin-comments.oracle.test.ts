@@ -68,7 +68,7 @@ function modelAdmin(c: AdminCase) {
     case "analytics_read_and_limit_zero":
       return { hasDays: true, monotonic: true, len0: 1, len1: 1 };
     case "set_user_lifecycle_and_validation":
-      return { badAction: 400, missingLogin: 400, roleChanged: "read", removedLogin: "bob" };
+      return { badAction: 400, missingLogin: 400, roleChanged: "read", removeLogin: 400 };
     case "set_access_lifecycle_and_validation":
       return { badAction: 400, badPublic: 400, ruleAdded: true, ruleChanged: "write", ruleRemoved: true, publicOff: false };
     case "people_read_and_non_admin_403":
@@ -173,12 +173,13 @@ const realAdminTarget: OracleTarget<AdminCase> = {
           const bad = await safe(() => runOperation(op("set_user"), { action: "bogus", login: "bob" }, ada));
           const miss = await safe(() => runOperation(op("set_user"), { action: "role", role: "read" }, ada));
           const ch = (await runOperation(op("set_user"), { action: "role", login: "bob", role: "read" }, ada)) as { role: string };
-          const rm = (await runOperation(op("set_user"), { action: "remove", login: "bob" }, ada)) as { removed: string };
+          // Remove deletes a waiting invite only: no operation removes a user.
+          const rm = await safe(() => runOperation(op("set_user"), { action: "remove", login: "bob" }, ada));
           observe("res", {
             badAction: bad.ok ? 200 : bad.status,
             missingLogin: miss.ok ? 200 : miss.status,
             roleChanged: ch.role,
-            removedLogin: rm.removed,
+            removeLogin: rm.ok ? 200 : rm.status,
           });
           return;
         }

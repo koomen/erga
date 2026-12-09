@@ -281,81 +281,74 @@ const JOURNEYS: Case[] = [
       return app || docOpens(x.w, await frameDoc(b, x.w));
     },
   },
-  ...(
-    [
-      ["journey:removed", "A removed person opens the app: it ends on a refusal, with no loop (deny list fed)", { denyList: true }],
-      ["journey:removed.erga", "The same, as deployed (only Erga knows)", {}],
-    ] as [string, string, WorldOptions][]
-  ).map(([id, title, o]) => ({
-    id,
-    title,
+  {
+    id: "journey:signed-out-elsewhere",
+    title: "A person who signed out in another browser opens the app: a new sign-in opens it, with no loop",
     bugs: [],
-    o,
-    run: async (x: X) => {
+    run: async (x) => {
       const b = await signedIn(x);
-      x.w.removed.add(ADA.sub);
+      x.w.signOutElsewhere(ADA.sub);
+      await x.d.pass(1);
       const v = await b.go(appPage(x.w));
-      const again = await b.go(appPage(x.w));
-      return v.looped || again.looped ? short(again) : served(again) ? `the app opened: ${short(again)}` : "";
+      if (v.looped) return short(v);
+      const again = x.w.m.open ? await signIn(b, x.w) : v;
+      return again.looped || !served(again) ? `the app did not open again: ${short(again)}` : "";
     },
-  })),
+  },
 ];
 
 // ---------------------------------------------------------------- the properties (properties.ts)
 
-/** properties.ts, removal. */
-const removal = async (x: X): Promise<string> => {
-  const w = x.w;
-  const b = await signedIn(x);
-  await frameDoc(b, w);
-  await tabDoc(b, w);
-  const tokens = w.m.idp == "oidc" ? await agentTokens(b, w) : null;
-  w.removed.add(ADA.sub);
-  const opened: string[] = [];
-  if (served(await frameDoc(b, w))) opened.push("a document in the app's frame");
-  if (served(await tabDoc(b, w))) opened.push("a document's link");
-  if (served(await b.go(appPage(w)))) opened.push("the app");
-  if (tokens) {
-    if ((await api(w, bearer(tokens.access))).ok) opened.push("the API, with the agent's token");
-    const again = (await (await post(w, "/oauth/token", refreshForm(tokens.client, tokens.refresh))).json()) as { access_token?: string };
-    if (again.access_token && (await api(w, bearer(again.access_token))).ok) opened.push("the API, with a refreshed token");
-  }
-  const fresh = await x.open();
-  if (served(await signIn(fresh, w))) opened.push("the app, after a new sign-in");
-  if (served(await frameDoc(fresh, w))) opened.push("a document, after a new sign-in");
-  if (served(await tabDoc(fresh, w))) opened.push("a document's link, after a new sign-in");
-  return opened.length ? `still opens ${opened.join("; ")}` : "";
-};
-
 const PROPERTIES: Case[] = [
   {
-    id: "property:removal",
-    title: "A removed person opens nothing (as deployed: only Erga knows)",
-    bugs: ["removal-documents"],
-    run: removal,
-  },
-  {
-    id: "property:removal.fed",
-    title: "The same, with the gate's deny list fed",
-    bugs: ["removal-documents", "removal-sign-in"],
-    o: { denyList: true },
-    run: removal,
-  },
-  {
-    id: "property:removal.cookies",
-    title: "A removed person's browser keeps none of the gate's cookies",
-    bugs: ["removal-cookies"],
-    o: { denyList: true },
+    id: "property:sessions-end",
+    title:
+      "After a person signs out in another browser and revokes their agents' grants, nothing that they held opens anything, and a new sign-in opens the app",
+    bugs: [],
+    // (The suite also tries a copy of the cookies, in a second browser: a real browser's jar is not copied here.)
     run: async (x) => {
       const w = x.w;
       const b = await signedIn(x);
       await frameDoc(b, w);
-      w.removed.add(ADA.sub);
-      await b.go(appPage(w));
+      await tabDoc(b, w);
+      const tokens = w.m.idp == "oidc" ? await agentTokens(b, w) : null;
+      w.signOutElsewhere(ADA.sub);
+      w.revokeGrants();
+      await x.d.pass(1);
+      const opened: string[] = [];
+      if (served(await b.go(`${w.origin()}/api/tools/x`, { script: appPage(w) }))) opened.push("the API, from the app's page");
+      if (served(await frameDoc(b, w))) opened.push("a document in the app's frame");
+      if (served(await tabDoc(b, w))) opened.push("a document's link");
+      if (tokens) {
+        if ((await api(w, bearer(tokens.access))).ok) opened.push("the API, with the agent's token");
+        const again = (await (await post(w, "/oauth/token", refreshForm(tokens.client, tokens.refresh))).json()) as {
+          access_token?: string;
+        };
+        if (again.access_token && (await api(w, bearer(again.access_token))).ok) opened.push("the API, with a refreshed token");
+      }
+      const page = await b.go(appPage(w));
+      const again = w.m.open ? await signIn(b, w) : page;
+      const wrong = opened.length ? [`still opens ${opened.join("; ")}`] : [];
+      if (page.looped || again.looped || !served(again)) wrong.push("a new sign-in does not open the app");
+      return wrong.join("; ");
+    },
+  },
+  {
+    id: "property:sessions-end.cookies",
+    title: "After their next page, the person's browser keeps no cookie from before the sign-out",
+    bugs: [],
+    run: async (x) => {
+      const w = x.w;
+      const b = await signedIn(x);
       await frameDoc(b, w);
-      const names = own(w.c);
-      const left = [...new Set((await b.jar()).filter((k) => names.has(k.name)).map((k) => k.name))].sort();
-      return left.length ? `the browser still holds ${left.join(", ")}` : "";
+      const names = new Set(GATE_COOKIES(w.c));
+      const held = async () => (await b.jar()).filter((k) => names.has(k.name)).map((k) => `${k.name}=${k.value}`);
+      const before = new Set(await held());
+      w.signOutElsewhere(ADA.sub);
+      await x.d.pass(1);
+      await b.go(appPage(w));
+      const left = [...new Set((await held()).filter((k) => before.has(k)).map((k) => k.split("=")[0]))].sort();
+      return left.length ? `the browser still holds the old ${left.join(", ")}` : "";
     },
   },
   {

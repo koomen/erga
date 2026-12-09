@@ -128,19 +128,18 @@ test("users: add by provider account with a role, make admin, demote, remove; bo
   ).toEqual(["bo", "root*"]);
   let e = await failure(run(root, "set_user", { action: "role", login: "root", role: "write" }));
   expect([e.status, /DEV_LOGIN/.test(e.message)]).toEqual([403, true]);
-  // Yourself, as on the Access page: the directory decides (a bootstrap admin stays).
-  e = await failure(run(root, "set_user", { action: "remove", login: "root" }));
-  expect([e.status, /DEV_LOGIN/.test(e.message)]).toEqual([403, true]);
-  e = await failure(run({ dir, who: { login: "bo", admin: true } }, "set_user", { action: "remove", login: "root" }));
-  expect([e.status, /DEV_LOGIN/.test(e.message)]).toEqual([403, true]);
-  e = await failure(run(root, "set_user", { action: "remove", login: "nobody" }));
+  e = await failure(run(root, "set_user", { action: "role", login: "nobody", role: "read" }));
   expect(e.status).toBe(404);
+  // Remove is for a waiting invite: it takes no login, and no tool removes a user.
+  e = await failure(run(root, "set_user", { action: "remove", login: "bo" }));
+  expect(e.status).toBe(400);
   e = await failure(run(root, "set_user", { action: "add", provider: "github", handle: "not a login", role: "read" }));
   expect(e.status).toBe(403);
-  // "No role" is no role to set: Remove takes a user's own role away, and their account stays, off the list.
+  // "No role" is no role to set.
   e = await failure(run(root, "set_user", { action: "role", login: "bo", role: "none" }));
-  expect(e.message).toMatch(/remove them/);
-  expect((await run(root, "set_user", { action: "remove", login: "bo" })).removed).toBe("bo");
+  expect([e.status, /A user's role is admin/.test(e.message)]).toEqual([403, true]);
+  // With his own role cleared (no tool does it), Bo's account stays, off the list, and nothing lets him in.
+  await dir.users.add(root.who, "bo", { access: null });
   expect(await dir.users.allowed("bo")).toBe(false);
   expect((await dir.users.get("bo"))?.name).toBe("Bo B");
   expect((await run(root, "people")).users.map((u: { login: string }) => u.login)).toEqual(["root"]);

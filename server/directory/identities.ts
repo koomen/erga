@@ -148,7 +148,7 @@ export class Identities {
   /**
    * The identity a provider's subject id is, if any account has it, together with the account's live `users` row read
    * in the same query. Hydrates `Users`'s cache with the live row (evicting stale access when `sessions`, `role` or
-   * `access` moved) so sign-out and admin removal take effect at once everywhere with no extra query.
+   * `access` moved) so a sign-out and a role's change take effect at once everywhere with no extra query.
    */
   async find(provider: SignInProvider, subject: string): Promise<(Identity & { sessionsEnded: number }) | null> {
     const [row] = await this.sql.all<

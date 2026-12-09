@@ -201,7 +201,7 @@ journey("who may sign in, on a server of its own", () => {
     expect(await page.innerText("main")).not.toMatch(/acme|example\.org|organization|Workspace/);
   });
 
-  test("Anyone's menu lets a refused person in; a rule removed lets nobody in any more; Users lists only the accounts with a role of their own, and Remove takes it away", async () => {
+  test("Anyone's menu lets a refused person in; a rule removed lets nobody in any more; Users lists only the accounts with a role of their own, each with its role and no Remove", async () => {
     // Anyone: Can view documents shared with them, with its menu. Bob (a personal account) may come in now.
     await page.goto(`${root}/admin/access?user=tester`);
     // Amy and Dee came in through their groups: no row. Ann has the role an admin gave her.
@@ -220,9 +220,9 @@ journey("who may sign in, on a server of its own", () => {
     await page.evaluate(() => {
       window.confirm = () => true;
     });
-    // Ann removed: her own role goes, and her row with it; Anyone decides her access (read: no new document).
-    await page.click(`ol.users > li[data-login="ann${id}"] .remove`);
-    await page.locator(`ol.users > li[data-login="ann${id}"]`).waitFor({ state: "detached" });
+    // Ann's row has her role, and no button: no admin removes a user who signed in.
+    expect(await page.inputValue(`ol.users > li[data-login="ann${id}"] select.role`)).toBe("write");
+    expect(await page.locator("ol.users > li[data-login] button").count()).toBe(0);
     // The Workspace rule removed: Amy keeps only Anyone's read.
     await page.click(`${rule("workspace", "example.org")} .remove-rule`);
     await page.locator(rule("workspace", "example.org")).waitFor({ state: "detached" });

@@ -4,7 +4,7 @@
 // tests/unit/gate/gate-cloudfront.test.ts.)
 
 import { expect, test } from "bun:test";
-import { after as afterAs, type Caller, type Port, seal } from "../../../gate/core.ts";
+import { after as afterAs, type Caller, seal } from "../../../gate/core.ts";
 import {
   access,
   ADA,
@@ -104,9 +104,6 @@ test("a person's request that changes something counts only from the shell's own
   expect(forwarded(await gate(req(at, { method: "POST", bearer: token, site: "cross-site", origin: DOC }), near, port)).kind).toBe("agent");
   expect(responded(await gate(req(at, { method: "POST", site: "cross-site" }), near, port)).status).toBe(401);
   expect(forwarded(await gate(req(at, { method: "POST", site: "cross-site" }), oauth, port)).kind).toBe("none");
-  // A removed person reads that first.
-  const denying: Port = { ...port, denied: () => true };
-  expect(responded(await gate(req(at, { method: "POST", cookie, site: "cross-site" }), near, denying)).status).toBe(401);
 });
 
 test("the gate signs nothing that Erga's answer asks for another origin's request", async () => {

@@ -80,11 +80,6 @@ export interface Carry {
    * client's, for a person (Access Managed OAuth). "bad": one that is there and does not verify, or has ended.
    */
   access: "none" | "good" | "agent" | "bad";
-  /**
-   * An admin removed the person: the deny list has them. The person is the one that the request's proof names, or
-   * whose grant the request carries.
-   */
-  denied: boolean;
   /** The sign-in's state cookie: none, one that opens, or one that does not (ended, forged). */
   signin: "none" | "good" | "bad";
 }
@@ -139,7 +134,6 @@ export type Signed = Setup & {
   signing: boolean;
   /** "good": the provider that the sign-in started with, and a subject. "other": another provider's. "bad": no subject. */
   identity: "good" | "other" | "bad";
-  denied: boolean;
 };
 
 /** Erga answered, and its answer asks the gate for something. */
@@ -160,8 +154,6 @@ export type After = Setup & {
   grant: boolean;
   end: boolean;
   from: Asked["from"];
-  /** An admin removed the caller's person (`who` person or agent). */
-  denied: boolean;
 };
 
 export type Situation = Request | Signed | After;

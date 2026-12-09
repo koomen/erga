@@ -1,4 +1,4 @@
-// The script of the Access page's users (/admin/access, server/admin/users.ts): add a user, change a role, remove one.
+// The script of the Access page's users (/admin/access, server/admin/users.ts): add a user, change a role, remove an invite.
 // Each change goes to the server, which checks it (admins only, and never the last admin), and the row shows it as it
 // is now. A role saves as it changes, with no Save button (client/common/autosave.ts): the save mark left of the
 // buttons' bar says how far it is; refused, the role stays as chosen, with the server's reason over the list.
@@ -27,7 +27,7 @@ export default function adminUsers(c: UsersConfig): void {
     try {
       const answer = await runTool("set_user", args);
       const note = "note" in answer ? answer.note : undefined;
-      if (note && args.action != "remove") {
+      if (note) {
         say(hint, note);
         undo?.();
       } else {
@@ -58,12 +58,11 @@ export default function adminUsers(c: UsersConfig): void {
       "Adding…"
     );
   });
-  /** A user's or a waiting person's row: the role, Remove. */
+  /** A user's row: the role. A waiting person's: the role, Remove (the invite). */
   function wire(li: HTMLElement) {
     const login = li.dataset.login,
       person = li.dataset.person,
-      role = li.querySelector<HTMLSelectElement>("select.role")!,
-      remove = li.querySelector(".remove")!;
+      role = li.querySelector<HTMLSelectElement>("select.role")!;
     const whom: Pick<ToolArgs<"set_user">, "login" | "person"> = login ? { login } : { person: Number(person) };
     const live = li.dataset.live!;
     mark.set(live, "saved");
@@ -90,18 +89,10 @@ export default function adminUsers(c: UsersConfig): void {
         role.value = auto.saved;
       auto.changed(true);
     });
-    remove.addEventListener("click", () => {
-      if (
-        !confirm(
-          login == me
-            ? "Remove yourself? This takes away your own role, ends your sessions, revokes your agent grants and closes live connections (you won't see the admin pages any more)."
-            : "Remove " +
-                (login || li.querySelector(".title")?.textContent || "this user") +
-                "? This takes away their own role, ends their sessions, revokes their agent grants and closes live connections. If a group rule or Anyone still admits them, they can sign in again fresh. Their documents stay."
-        )
-      )
+    li.querySelector(".remove")?.addEventListener("click", () => {
+      if (!confirm(`Remove the invite of ${li.querySelector(".title")?.textContent ?? "this person"}? They have not signed in yet.`))
         return;
-      change({ action: "remove", ...whom }, "Removing…");
+      change({ action: "remove", person: Number(person) }, "Removing…");
     });
   }
   const list = document.querySelector<HTMLElement>("ol.users")!;

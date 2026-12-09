@@ -115,7 +115,7 @@ export const SETTINGS = {
   anyone_access: setting<Anyone>({
     label: "Anyone",
     description: "Anyone not covered by the group and user rules above",
-    values: `${ANYONE_LEVELS.map((l) => `${l}: ${ANYONE_LABEL[l]}`).join(". ")}. Each level has all of the one before it; read and write let every account sign in. Set it with set_access (anyone): none turns public sharing off too.`,
+    values: `${ANYONE_LEVELS.map((l) => `${l}: ${ANYONE_LABEL[l]}`).join(". ")}. Each level has all of the one before it; read and write let every account sign in. Set it with set_access (anyone): none turns public sharing off too. With single sign-on the sign-in decides who is in: only read and write, and a level below reads as read.`,
     default: "none",
     parse: (v) => {
       if (typeof v == "string" && (ANYONE_LEVELS as readonly string[]).includes(v.trim().toLowerCase()))
@@ -404,7 +404,7 @@ export interface SettingChange {
   reset?: boolean;
   /** An API key admins enter, by its Worker secret's name: what happened to it. `from` and `to` are null, never the key. */
   credential?: "set" | "replaced" | "cleared";
-  /** A user (key "user"): added, their role changed, or removed. `from` and `to` are null. */
+  /** A user (key "user"): added, their role changed, or removed (a waiting person; in older rows, a user too). `from` and `to` are null. */
   user?: { login: string; event: "added" | "role" | "removed"; role?: string };
   /** An access rule (key "access"; server/directory/access.ts): added, its access changed, or removed. `from` and `to` are null. */
   access?: { event: "added" | "changed" | "removed"; kind: string; value: string; access: string; from?: string };

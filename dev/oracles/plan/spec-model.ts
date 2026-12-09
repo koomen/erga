@@ -310,10 +310,10 @@ export interface SpecGrantActorOutcome {
   readonly humanTabOpen: boolean;
 }
 
-export type SpecLifecycleAction = "active" | "revoke-grant" | "remove-user" | "browser-sign-out";
+export type SpecLifecycleAction = "active" | "revoke-grant" | "browser-sign-out";
 
-/** Independent lifecycle model for revocation, removal, and browser sign-out. */
-export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecGrantActorOutcome {
+/** Independent lifecycle model for revocation and browser sign-out. */
+export function specGrantLifecycle(action: SpecLifecycleAction): SpecGrantActorOutcome {
   switch (action) {
     case "active":
       return {
@@ -335,28 +335,6 @@ export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly
         otherGrantSocketsOpen: true,
         humanTabOpen: true,
       };
-    case "remove-user":
-      if (opts.hasDomainOrAnyoneRule) {
-        // Removal takes only the user's individual role away; domain or Anyone rules still admit them.
-        return {
-          browserSessionWorks: true,
-          grantHttpWorks: true,
-          grantRefreshWorks: true,
-          grantSocketsOpen: true,
-          otherGrantHttpWorks: true,
-          otherGrantSocketsOpen: true,
-          humanTabOpen: true,
-        };
-      }
-      return {
-        browserSessionWorks: false,
-        grantHttpWorks: false,
-        grantRefreshWorks: false,
-        grantSocketsOpen: false,
-        otherGrantHttpWorks: false,
-        otherGrantSocketsOpen: false,
-        humanTabOpen: false,
-      };
     case "browser-sign-out":
       return {
         browserSessionWorks: false,
@@ -370,31 +348,33 @@ export function specGrantLifecycle(action: SpecLifecycleAction, opts: { readonly
   }
 }
 
-export interface SpecRemoveOutcome {
-  readonly oldBrowserSessionEnded: boolean;
-  readonly oldAgentGrantsHttpStopped: boolean;
-  readonly oldRefreshTokenStopped: boolean;
-  readonly liveBridgeSocketClosed: boolean;
-  readonly liveRoomSocketClosed: boolean;
+export interface SpecNoRemoveOutcome {
+  readonly ownRoleKept: boolean;
+  readonly browserSessionKept: boolean;
+  readonly agentGrantsKept: boolean;
+  readonly liveSocketsKept: boolean;
+  readonly ownSignOutEndsOldSession: boolean;
   readonly freshSignInAdmitted: boolean;
+  readonly freshSignInAfterRoleCleared: boolean;
 }
 
 /**
- * Independent unified admin Remove model (Phase 4):
- * - Removing a user (via POST /api/admin/remove or set_user action "remove") clears their own role,
- *   immediately ends existing browser sessions, revokes all agent grants & refresh tokens, clears waiting
- *   invites, and closes live bridge and room sockets — regardless of domain or Anyone rules.
- * - With no overriding disabled flag, a domain or Anyone rule may admit them again on a fresh sign-in
- *   (with no agents connected), while without such a rule fresh sign-in stays refused.
+ * Independent model of who comes in (Phase 4): the sign-in is the only gate.
+ * - No admin removes a user or ends their sessions: what the person holds stays (their role, their browser session,
+ *   their agents' grants, their live sockets).
+ * - Their own sign-out ends their browser sessions and bans nobody: a fresh sign-in is admitted as before.
+ * - Only the access rules refuse a sign-in: with the person's own role cleared, a fresh sign-in is admitted exactly
+ *   when a domain or Anyone rule admits them.
  */
-export function specRemoveOutcome(opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecRemoveOutcome {
+export function specNoRemoveOutcome(opts: { readonly hasDomainOrAnyoneRule: boolean }): SpecNoRemoveOutcome {
   return {
-    oldBrowserSessionEnded: true,
-    oldAgentGrantsHttpStopped: true,
-    oldRefreshTokenStopped: true,
-    liveBridgeSocketClosed: true,
-    liveRoomSocketClosed: true,
-    freshSignInAdmitted: opts.hasDomainOrAnyoneRule,
+    ownRoleKept: true,
+    browserSessionKept: true,
+    agentGrantsKept: true,
+    liveSocketsKept: true,
+    ownSignOutEndsOldSession: true,
+    freshSignInAdmitted: true,
+    freshSignInAfterRoleCleared: opts.hasDomainOrAnyoneRule,
   };
 }
 
@@ -404,16 +384,29 @@ export interface SpecReAddOutcome {
 }
 
 /**
- * Independent re-add fresh sign-in model (Phase 4):
- * After an admin re-adds a removed person (via role, Add user, domain rule, or Anyone), a fresh sign-in
- * succeeds at once on every mount with no cached 'removed' refusal at /_edge/callback; without re-add,
- * they remain refused.
+ * Independent fresh sign-in model after a sign-out (Phase 4):
+ * A fresh sign-in succeeds at once on every mount exactly when the access rules admit the person. Behind single
+ * sign-on they always do (specSsoAccess): at once after their sign-out (their role stays), at once with no role
+ * and no rule, and at once when an admin gives access. No isolate holds a refusal on.
  */
-export function specReAddSignInOutcome(opts: { readonly reAdded: boolean }): SpecReAddOutcome {
+export function specFreshSignInOutcome(opts: { readonly allowed: boolean }): SpecReAddOutcome {
   return {
-    callbackSucceedsAtOnce: opts.reAdded,
-    followUpAdmitted: opts.reAdded,
+    callbackSucceedsAtOnce: opts.allowed,
+    followUpAdmitted: opts.allowed,
   };
+}
+
+/**
+ * Independent access model behind single sign-on: the organization's sign-in decides who is in, so nobody it lets
+ * through has no access. A person has the highest of their own role, a group rule that matches them and what
+ * everyone who signs in has: write only when Anyone's level is write, else read.
+ */
+export function specSsoAccess(o: {
+  readonly own: "read" | "write" | null;
+  readonly rule: "read" | "write" | null;
+  readonly anyone: string;
+}): "read" | "write" {
+  return o.own == "write" || o.rule == "write" || o.anyone == "write" ? "write" : "read";
 }
 
 /** Independent attribution formatting law: every grant has a trimmed non-empty name recorded in history. */

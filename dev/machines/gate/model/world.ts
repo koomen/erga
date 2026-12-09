@@ -5,28 +5,28 @@
 // and the Lambda as gate/build.ts builds them (cloudfront.ts). What is pretend is what the gate does not own:
 //
 //   Erga       answers every request with who the gate said calls. It keeps Erga's own rules that matter here: a
-//              person's POST counts only from the shell's own pages (the Origin checks in server/); a person or an
-//              agent whom an admin removed gets nothing, and their browser is told to sign out (server/identity/
-//              admit.ts). Document hosts hold zero credentials and forward as nobody.
-//   the list   the gate's deny list is Erga's directory where the gate is inside Erga and only members come in
-//              (server/identity/mount.ts). Nothing writes CloudFront's store, and an open deployment has no list.
+//              person's POST counts only from the shell's own pages (the Origin checks in server/); a sign-in from
+//              before its person signed out (in another browser) gets nothing, and its page is sent to end the
+//              browser's cookies and sign in again; an agent whose grant is revoked gets nothing (server/identity/
+//              admit.ts). The gate keeps no list of people. Document hosts hold zero credentials and forward as nobody.
 //   provider   sends the browser back to the callback with a code, or with an error. Its own sign-out (/logout) sends
 //              the browser back where the request says.
 //   Access     in front of the shell's host: lets through only a request with its own sign-in, except the paths that
-//              the deploy opens (core.ts, ACCESS_OPEN). (A model of a service that is not ours.)
+//              the deploy opens (core.ts, ACCESS_OPEN). Its proof says when it was issued, and its own sign-out comes
+//              back to the address that the request names (`returnTo`). (A model of a service that is not ours.)
 //
 // The browser's cookie rules are RFC 6265bis and CHIPS: host-only and Domain cookies, Path, the __Host- prefix,
 // SameSite, Partitioned (kept by the top-level site), and a script's document.cookie (never HttpOnly).
 
 import {
   ACCESS_OPEN,
+  ACCESS_SIGN_OUT,
   type AgentMode,
   ASK,
   CALLER,
   type Caller,
   type Config,
   type Identity,
-  type Port,
   REFRESH,
 } from "../../../../gate/core.ts";
 import { handle, type Mount } from "../../../../gate/mounts/web.ts";
@@ -67,11 +67,6 @@ export interface WorldOptions {
   /** Which mount runs the gate. "cloudfront": members only, OIDC (the only deployment that has it). */
   mount?: "worker" | "cloudfront";
   agents?: AgentMode;
-  /**
-   * The gate's deny list is fed (Port.denied). Not said: as deployed (the Worker's port asks Erga's directory where
-   * only members come in; CloudFront has no edge deny list and Erga refuses removed users on the server).
-   */
-  denyList?: boolean;
   /** Erga checks a person's POST's Origin itself (it does). Off: what the gate alone lets through. */
   ergaChecksOrigin?: boolean;
   config?: Partial<Config>;
@@ -81,10 +76,12 @@ export class World {
   readonly c: Config;
   readonly name: string;
   readonly mount: "worker" | "cloudfront";
-  /** The people an admin removed from Erga. */
-  readonly removed = new Set<string>();
-  /** The agent grants revoked in Erga. */
+  /** When each person last signed out (ms): Erga refuses a sign-in made until then. */
+  readonly sessionsEnded = new Map<string, number>();
+  /** The agent grants revoked in Erga (behind Access: the OAuth clients whose grant is). */
   readonly revokedGrants = new Set<string>();
+  /** The number of the grant that Erga gives an approval now: a revoked grant's ID is never given again. */
+  private grants = 7;
   /** What the provider answers a sign-in with. */
   idp: "code" | "error" | "badcode" = "code";
   /** The seconds that a person takes at the provider's page. */
@@ -107,9 +104,27 @@ export class World {
     this.name = `${modeKey(m)}${this.mount == "cloudfront" ? " on CloudFront" : ""}${o.agents && o.agents != "oauth" ? `, agents=${o.agents}` : ""}`;
   }
 
-  get port(): Port {
-    const fed = this.o.denyList ?? (this.mount == "worker" && !this.m.open);
-    return fed ? { ...webPort, denied: (sub) => this.removed.has(sub) } : webPort;
+  /** As new, for a test that uses a world again: nobody signed out, and no grant is revoked. */
+  forget() {
+    this.sessionsEnded.clear();
+    this.revokedGrants.clear();
+    this.grants = 7;
+  }
+  /** The grant of a person's approval now. */
+  get grant() {
+    return `g${this.grants}`;
+  }
+  /**
+   * A person signs out, in another browser (server/identity/sign-in.ts, `signOut`): every sign-in of theirs made until
+   * now is ended. Nobody is banned: a sign-in made after it counts. Their agents' grants stay.
+   */
+  signOutElsewhere(sub: string) {
+    this.sessionsEnded.set(sub, Date.now());
+  }
+  /** The person revokes their agents' grants (Settings): the grant of their approval until now, and their Access client's. */
+  revokeGrants() {
+    this.revokedGrants.add(this.grant).add(ACCESS_CLIENT);
+    this.grants++;
   }
   origin(host = this.c.shell) {
     return `https://${host}`;
@@ -166,12 +181,18 @@ export class World {
           headers: { "content-type": "application/json", "x-erga-stub": caller.kind, ...(ask ? { [ASK]: ask } : {}) },
         }
       );
-    const sub = caller.kind == "person" || caller.kind == "agent" ? caller.sub : undefined;
-    if (sub != null && this.removed.has(sub)) return answer(401, caller.kind == "person" ? "out" : undefined);
-    if (url.pathname == REFRESH && request.method == "POST") {
-      if (caller.kind != "agent" || this.revokedGrants.has(caller.g)) return answer(401);
-      return answer(200, "refresh");
+    // A sign-in from before its person's sign-out (server/identity/admit.ts, `signedOut`): a page goes to end the
+    // browser's cookies (behind Access: by Access's own sign-out, and back) and comes again; anything else is refused.
+    if (caller.kind == "person" && caller.i <= (this.sessionsEnded.get(caller.sub) ?? -1)) {
+      const page = request.method == "GET" && /^(document|iframe|frame)$/.test(request.headers.get("sec-fetch-dest") ?? "");
+      if (!page) return answer(401);
+      const here = url.pathname + url.search;
+      const location = this.c.idp == "access" ? `${ACCESS_SIGN_OUT}?returnTo=${encodeURIComponent(url.origin + here)}` : here;
+      return new Response(null, { status: 302, headers: { location, ...(this.c.idp == "access" ? {} : { [ASK]: "out" }) } });
     }
+    // An agent whose grant is revoked is nobody, whatever it asks.
+    if (caller.kind == "agent" && this.revokedGrants.has(caller.c ?? caller.g)) return answer(401);
+    if (url.pathname == REFRESH && request.method == "POST") return caller.kind == "agent" ? answer(200, "refresh") : answer(401);
     if (url.pathname == "/auth/sign-out") return answer(200, "out");
     // Deploy-trusted redirect on top-level GET /oauth/authorize silently asks the gate for a code.
     if (
@@ -181,12 +202,12 @@ export class World {
       !/^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "") &&
       this.c.trustedRedirects?.includes(url.searchParams.get("redirect_uri") ?? "")
     )
-      return answer(200, "code g7");
+      return answer(200, `code ${this.grant}`);
     if (request.method != "POST" || caller.kind != "person") return answer(200);
     if (this.o.ergaChecksOrigin !== false && request.headers.get("origin") != url.origin) return answer(403);
     const body = await request.text();
-    if (url.pathname == "/oauth/authorize") return answer(200, body.includes("deny") ? "deny" : "code g7");
-    if (url.pathname == "/settings/tokens") return answer(200, `token g7 ${Math.floor(Date.now() / 1000) + 3600}`);
+    if (url.pathname == "/oauth/authorize") return answer(200, body.includes("deny") ? "deny" : `code ${this.grant}`);
+    if (url.pathname == "/settings/tokens") return answer(200, `token ${this.grant} ${Math.floor(Date.now() / 1000) + 3600}`);
     return answer(200);
   };
 
@@ -195,7 +216,7 @@ export class World {
     const access = this.c.idp == "access";
     return {
       config: () => this.c,
-      port: this.port,
+      port: webPort,
       exchange: async (x) => {
         // Members only: the gate's own exchange (gate/sso.ts). Open: Erga's own entry for the provider, which trades
         // nothing for a callback that names another issuer than Google's, and does not read the name in GitHub's
@@ -243,11 +264,18 @@ export class World {
 // ---------------------------------------------------------------- Cloudflare Access, in front (a model)
 
 const ACCESS_COOKIE = "CF_Authorization";
-/** Access's proof, as the mount's check gives it: a person's, or an OAuth client's for the person. */
-const accessProof = (value: string | null) =>
-  value == "ada" || value == "ada-agent"
-    ? { ...ADA, p: "access", e: Math.floor(Date.now() / 1000) + 3600, ...(value == "ada-agent" ? { oauthClient: "client-app" } : {}) }
-    : null;
+/** The OAuth client of the person's app, behind Access (Access Managed OAuth). */
+const ACCESS_CLIENT = "client-app";
+/**
+ * Access's proof, as the mount's check gives it: a person's ("ada.<when Access issued it, ms>"), or an OAuth client's
+ * for the person.
+ */
+const accessProof = (value: string | null) => {
+  const issued = /^ada\.(\d+)$/.exec(value ?? "")?.[1];
+  const e = Math.floor(Date.now() / 1000) + 3600;
+  if (issued) return { ...ADA, p: "access", e, i: Number(issued) };
+  return value == "ada-agent" ? { ...ADA, p: "access", e, oauthClient: ACCESS_CLIENT } : null;
+};
 
 /** Access's answer itself, or the request on to the gate with Access's proof in its header. */
 function accessFront(request: Request, url: URL): Request | Response {
@@ -255,12 +283,16 @@ function accessFront(request: Request, url: URL): Request | Response {
   headers.delete("cf-access-jwt-assertion");
   const cookie = /(?:^|;\s*)CF_Authorization=([^;]*)/.exec(headers.get("cookie") ?? "")?.[1];
   const bearer = /^Bearer\s+(access-\S+)$/.exec(headers.get("authorization") ?? "")?.[1];
-  const proof = cookie == "ada" ? "ada" : bearer == "access-agent-token" ? "ada-agent" : null;
-  // Access's own sign-out, which Cloudflare answers before the gate: its sign-in in this browser ends.
-  if (url.pathname == "/cdn-cgi/access/logout")
-    return new Response("Access: signed out.", {
-      headers: { "set-cookie": `${ACCESS_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax` },
-    });
+  const proof = /^ada\.\d+$/.test(cookie ?? "") ? cookie! : bearer == "access-agent-token" ? "ada-agent" : null;
+  // Access's own sign-out, which Cloudflare answers before the gate: its sign-in in this browser ends. With
+  // `returnTo` (an address of this application: Cloudflare's session management docs) the browser comes back after.
+  if (url.pathname == ACCESS_SIGN_OUT) {
+    const end = `${ACCESS_COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`;
+    const back = url.searchParams.get("returnTo");
+    return back && new URL(back, url).host == url.host
+      ? new Response(null, { status: 302, headers: { location: back, "set-cookie": end } })
+      : new Response("Access: signed out.", { headers: { "set-cookie": end } });
+  }
   if (proof) headers.set("cf-access-jwt-assertion", proof);
   else if (!ACCESS_OPEN.includes(url.pathname)) {
     // No sign-in at Access: a page signs in there and comes back; anything else is refused before the gate.
@@ -269,7 +301,7 @@ function accessFront(request: Request, url: URL): Request | Response {
     if (headers.get("sec-fetch-dest") == "iframe") return new Response("Access: sign in first.", { status: 401 });
     return new Response(null, {
       status: 302,
-      headers: { location: url.href, "set-cookie": `${ACCESS_COOKIE}=ada; Path=/; HttpOnly; Secure; SameSite=Lax` },
+      headers: { location: url.href, "set-cookie": `${ACCESS_COOKIE}=ada.${Date.now()}; Path=/; HttpOnly; Secure; SameSite=Lax` },
     });
   }
   return new Request(request, { headers });

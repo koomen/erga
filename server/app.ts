@@ -180,7 +180,7 @@ export const app = (outside: Outside): Route =>
     if (!isAsset(url.pathname) && url.pathname != WORKER_PATH && !(pagesSite && !sharedPathOf(url.pathname)))
       yield* call(() => loadAssets(p, url));
     // (A sign-in that its person's sign-out ended: the answer has the gate end that browser's cookies.)
-    const answer = signedOut(request, yield* route(url, outside));
+    const answer = signedOut(p, request, yield* route(url, outside));
     // Every page of the site's own has who you are in its upper right; a document's pages origin, and its files, never do.
     if (answer.status == 101) return answer;
     // The corner, live.js and the security headers rewrite the page: they take it as a web Response.

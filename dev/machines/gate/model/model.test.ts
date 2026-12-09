@@ -18,8 +18,8 @@ const ROWS = [...GATE, ...SIGNED, ...AFTER];
 
 test("the table answers every situation of every deployment, and every row answers some", async () => {
   const { conform } = await suite();
-  expect(conform.situations).toBe(238_464);
-  expect([conform.taken, conform.rows]).toEqual([71, 71]);
+  expect(conform.situations).toBe(143_376);
+  expect([conform.taken, conform.rows]).toEqual([63, 63]);
   expect(conform.same + conform.offWhole + conform.offDecision).toBe(conform.situations);
 }, 120_000);
 
@@ -35,10 +35,8 @@ test("the checks that hold, hold", async () => {
   const s = await suite();
   const held = CHECKS.filter((c) => s.checks[`${c.kind}:${c.id}`].ok).map((c) => `${c.kind}:${c.id}`);
   expect(held).toEqual([
-    "property:removal.list",
-    "property:removal",
-    "property:removal.fed",
-    "property:removal.cookies",
+    "property:sessions-end",
+    "property:sessions-end.cookies",
     "property:framed.elsewhere",
     "property:cookies",
     "property:erga-hears",
@@ -76,8 +74,7 @@ test("the checks that hold, hold", async () => {
     "journey:sign-out",
     "journey:sign-out-stays",
     "journey:after-a-month",
-    "journey:removed",
-    "journey:removed.erga",
+    "journey:signed-out-elsewhere",
   ]);
 }, 120_000);
 

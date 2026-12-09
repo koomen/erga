@@ -50,10 +50,10 @@ test("an account made with Google is never claimed by a GitHub login of the same
   expect((await resolve(dir, github(30, "carol"), { join: true })).kind).toBe("new");
 });
 
-test("a removed account's identity signs in to nothing, until an admin adds it back", async () => {
+test("an account with its role taken away signs in to nothing, until an admin adds it back", async () => {
   const dir = new Directory(memory(), { admins: ["koomen"] });
   await dir.identities.createAccount("dee", github(40, "dee"), writes("dee"));
-  await dir.users.remove(ADMIN, "dee");
+  await dir.users.add(ADMIN, "dee", { access: null });
   expect(await resolve(dir, github(40, "dee"), { join: true })).toEqual({ kind: "refused", login: "dee" });
   await dir.users.add(ADMIN, "dee");
   expect(await resolve(dir, github(40, "dee"), { join: false })).toEqual({ kind: "in", login: "dee" });
@@ -203,10 +203,12 @@ test("a server that moves to single sign-on: each account keeps its person by th
     ["bo", null],
     ["koomen", "pete@example.com"],
   ]);
-  // The rows are no people who wait: the Users page lists none, and they let nobody join.
+  // The rows are no people who wait: the Users page lists none. (Who may join is not theirs to say: with single
+  // sign-on, whoever the sign-in lets through may, and an address with no row makes a new account, not one of these.)
   expect(await dir.people.list({ login: "koomen", admin: true })).toEqual([]);
   expect(await dir.people.any()).toBe(false);
-  expect(await dir.mayJoin(sso("s-x", "pete@example.com"))).toBe(false);
+  expect(await dir.mayJoin(sso("s-x", "nobody@example.com"))).toBe(true);
+  expect(await resolve(dir, sso("s-x", "nobody@example.com"), { join: true })).toMatchObject({ kind: "new" });
 
   // The admin's first sign-in at the organization's sign-in: their account, still the admin, with its documents' owner name.
   expect(await resolve(dir, sso("s-pete", "pete@example.com"), { join: false })).toEqual({ kind: "in", login: "koomen", claimed: true });

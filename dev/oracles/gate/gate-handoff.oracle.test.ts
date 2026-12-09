@@ -13,7 +13,7 @@ import {
   HandoffHistorySchema,
   schemeOf,
 } from "./drivers-auth.ts";
-import { BASE_NOW_MS, canonicalCaller, denyKeyOf, makeReq, parseSetCookie, parseUrlParts } from "./harness.ts";
+import { BASE_NOW_MS, canonicalCaller, makeReq, parseSetCookie, parseUrlParts } from "./harness.ts";
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
 
@@ -115,7 +115,7 @@ const CoreRegressionSchema = Schema.Struct({
     "malformedDns",
     "afterEndNoStore",
     "fractionalMaxAge",
-    "deniedCallback",
+    "lateCallback",
     "longNextRoundtrip",
     "twoTabXMix",
     "emptyOutArray",
@@ -136,7 +136,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
   law: {
     id: "gate.core-regressions",
     statement:
-      "Gate core & HTTP enforce malformed Bearer rejection, embedded framing guards, consistent sub truncation, RFC 1123 DNS labels, NO_STORE on after('end'), integer Max-Age, denied callback refusal, bounded next state round-trips, two-tab x-mode isolation, empty OUT array handling, and prototype-safe form parsing.",
+      "Gate core & HTTP enforce malformed Bearer rejection, embedded framing guards, consistent sub truncation, RFC 1123 DNS labels, NO_STORE on after('end'), integer Max-Age, a late callback in a signed-in browser going on to the site with its cookie, bounded next state round-trips, two-tab x-mode isolation, empty OUT array handling, and prototype-safe form parsing.",
     authority: "gate/core.ts & gate/http.ts (folded security & protocol regressions)",
   },
   arbitrary: Arbitrary.schema(CoreRegressionSchema),
@@ -155,7 +155,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
         scenario: "fractionalMaxAge",
         variant: 0,
       })),
-      con("denied-callback-401", ["deniedCallback"], () => ({ https: true, topology: "cross", scenario: "deniedCallback", variant: 0 })),
+      con("late-callback-signed-in", ["lateCallback"], () => ({ https: true, topology: "cross", scenario: "lateCallback", variant: 0 })),
       con("long-next-roundtrips", ["longNextRoundtrip"], () => ({
         https: true,
         topology: "cross",
@@ -174,7 +174,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
     "malformedDns",
     "afterEndNoStore",
     "fractionalMaxAge",
-    "deniedCallback",
+    "lateCallback",
     "longNextRoundtrip",
     "twoTabXMix",
     "emptyOutArray",
@@ -204,8 +204,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
                 cookies: { [cookieNameOf(cfgOpen, "erga")]: [parseSetCookie(sc[0]!).value] },
                 id: "mb-1",
               }),
-              cfgOpen,
-              new Set()
+              cfgOpen
             );
             observe(
               "ok",
@@ -220,7 +219,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
               makeReq({ host: cfg.shell, path: "/app", headers, id: "e1" }),
               makeReq({ host: cfg.shell, path: "/_edge/sign-in", headers, id: "e2" }),
             ];
-            const answers = await Promise.all(reqs.map((r) => engine.gate(r, cfg, new Set())));
+            const answers = await Promise.all(reqs.map((r) => engine.gate(r, cfg)));
             observe(
               "ok",
               answers.every((a) => a.do === "respond" && a.status === 401 && !a.headers.location)
@@ -232,7 +231,6 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
             const id: Identity = { p: "sso", sub: longSub, email: "u@example.com", name: "User" };
             const [sRaw] = await engine.signInCookies(BASE_NOW_MS, cfg, id);
             const sClaims = await engine.open<{ p: string; sub: string }>(cfg.key, "s", parseSetCookie(sRaw!).value, BASE_NOW_S);
-            const denied = new Set<string>(sClaims ? [denyKeyOf(sClaims.p, sClaims.sub)] : []);
             const shellAns = await engine.gate(
               makeReq({
                 host: cfg.shell,
@@ -241,23 +239,26 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
                 cookies: { [shellCk]: [parseSetCookie(sRaw!).value] },
                 id: "lsub-1",
               }),
-              cfg,
-              denied
+              cfg
             );
-            observe("ok", sClaims?.sub.length === 200 && shellAns.do === "respond" && shellAns.status === 401);
+            observe(
+              "ok",
+              sClaims?.sub.length === 200 &&
+                shellAns.do === "forward" &&
+                shellAns.caller.kind === "person" &&
+                shellAns.caller.sub === sClaims.sub
+            );
             break;
           }
           case "malformedDns": {
             const badHost = `${BAD_DNS[plan.variant % BAD_DNS.length]!}.${cfg.content}`;
             const rHost = await engine.gate(
               makeReq({ host: badHost, path: "/doc", headers: { "sec-fetch-dest": "document" }, id: "dns-1" }),
-              cfg,
-              new Set()
+              cfg
             );
             const rNext = await engine.gate(
               makeReq({ host: cfg.shell, path: "/_edge/sign-in", query: { next: `${sch}${badHost}/doc` }, id: "dns-2" }),
-              cfg,
-              new Set()
+              cfg
             );
             const st =
               rNext.do === "respond" && rNext.cookies[0]
@@ -268,7 +269,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
           }
           case "afterEndNoStore": {
             const cfgEnd = buildConfig({ https: plan.https, open: false, topology: plan.topology, idpMode: "singleWithEnd" });
-            const res = await engine.gate(makeReq({ host: cfgEnd.shell, path: "/auth/signed-out", query: { end: "" } }), cfgEnd, new Set());
+            const res = await engine.gate(makeReq({ host: cfgEnd.shell, path: "/auth/signed-out", query: { end: "" } }), cfgEnd);
             observe(
               "ok",
               res.do === "respond" &&
@@ -285,8 +286,8 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
             observe("ok", allRaw.length === 1 && allRaw.every((v) => v !== null && /^\d+$/.test(v)));
             break;
           }
-          case "deniedCallback": {
-            const id: Identity = { p: "sso", sub: "removed", email: "r@example.com", name: "Removed" };
+          case "lateCallback": {
+            const id: Identity = { p: "sso", sub: "late", email: "l@example.com", name: "Late" };
             const [sRaw] = await engine.signInCookies(BASE_NOW_MS, cfg, id);
             const ans = await engine.gate(
               makeReq({
@@ -296,21 +297,17 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
                 cookies: { [shellCk]: [parseSetCookie(sRaw!).value] },
                 id: "dcb-1",
               }),
-              cfg,
-              new Set([denyKeyOf(id.p, id.sub)])
+              cfg
             );
-            const clearsShell =
-              ans.do === "respond" && ans.cookies.some((c) => parseSetCookie(c).name === shellCk && parseSetCookie(c).maxAge === 0);
-            observe("ok", ans.do === "respond" && ans.status === 401 && clearsShell);
+            // A callback that proves no sign-in, in a signed-in browser: on to the site, and the shell cookie stays
+            // (the gate keeps no list of people: Erga's server says whether the sign-in still counts).
+            const endsShell = ans.do === "respond" && ans.cookies.some((c) => parseSetCookie(c).name === shellCk);
+            observe("ok", ans.do === "respond" && ans.status === 302 && ans.headers.location === "/" && !endsShell);
             break;
           }
           case "longNextRoundtrip": {
             const longNext = `/${"a".repeat(2950 + plan.variant * 100)}`;
-            const r1 = await engine.gate(
-              makeReq({ host: cfg.shell, path: "/_edge/sign-in", query: { next: longNext }, id: "ln-1" }),
-              cfg,
-              new Set()
-            );
+            const r1 = await engine.gate(makeReq({ host: cfg.shell, path: "/_edge/sign-in", query: { next: longNext }, id: "ln-1" }), cfg);
             const stVal = r1.do === "respond" && r1.cookies[0] ? parseSetCookie(r1.cookies[0]).value : "";
             const stParam =
               r1.do === "respond" && r1.headers.location
@@ -324,18 +321,13 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
                 cookies: stVal ? { [stateCk]: [stVal] } : {},
                 id: "ln-2",
               }),
-              cfg,
-              new Set()
+              cfg
             );
             observe("ok", stVal.length <= 4096 && r2.do === "exchange" && r2.next === "/");
             break;
           }
           case "twoTabXMix": {
-            const r1 = await engine.gate(
-              makeReq({ host: cfg.shell, path: "/_edge/sign-in", query: { next: "/docs" }, id: "tt-1" }),
-              cfg,
-              new Set()
-            );
+            const r1 = await engine.gate(makeReq({ host: cfg.shell, path: "/_edge/sign-in", query: { next: "/docs" }, id: "tt-1" }), cfg);
             const st1Val = r1.do === "respond" && r1.cookies[0] ? parseSetCookie(r1.cookies[0]).value : "";
             const st1Param =
               r1.do === "respond" && r1.headers.location
@@ -349,8 +341,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
                 cookies: { [stateCk]: [st1Val] },
                 id: "tt-2",
               }),
-              cfg,
-              new Set()
+              cfg
             );
             const st2Val = r2.do === "respond" && r2.cookies[0] ? parseSetCookie(r2.cookies[0]).value : "";
             const st2Param =
@@ -365,8 +356,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
                 cookies: { [stateCk]: [st2Val] },
                 id: "tt-3",
               }),
-              cfg,
-              new Set()
+              cfg
             );
             observe("ok", st1Param !== st2Param && cb1.do === "respond" && cb1.status === 400);
             break;
@@ -374,8 +364,7 @@ defineOracle<CoreRegressionPlan, CoreRegressionPlan, { ok: true }>({
           case "emptyOutArray": {
             const r1 = await engine.gate(
               makeReq({ host: cfg.shell, path: "/_edge/sign-in", query: { next: "/docs" }, cookies: { [outCk]: [] }, id: "eo-1" }),
-              cfg,
-              new Set()
+              cfg
             );
             const prompt =
               r1.do === "respond" && r1.headers.location ? parseUrlParts(r1.headers.location, `${sch}${cfg.shell}`).query.prompt : null;

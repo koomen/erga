@@ -26,63 +26,78 @@ import { ADA, APP, WHOLE } from "./situations.ts";
 import { Browser, IDP, wait } from "./world.ts";
 
 const EVIL = "https://evil.example.org/";
-const ROOT = new URL("../../../../", import.meta.url).pathname;
 /** The gate's own cookies. (Access's cookie is Access's: its sign-out ends it, at /cdn-cgi/access/logout.) */
 const own = (c: Config) => new Set(GATE_COOKIES(c).filter((n) => n != "CF_Authorization"));
 const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 const api = (w: Awaited<ReturnType<typeof worldOf>>, headers: Record<string, string>, path = "/api/tools/x") =>
   w.fetch(new Request(`${w.origin()}${path}`, { headers }));
 
-// ---------------------------------------------------------------- R4: removal
+// ---------------------------------------------------------------- R4: a sign-out, a revoked grant
 
 /**
- * A person signs in and gets everything the gate hands out; an admin removes them; then each thing they hold, and a
- * new sign-in, is tried. `fed`: the gate's deny list has the person in every mount (else as deployed: world.ts).
+ * A person signs in and gets everything the gate hands out; they sign out in another browser and revoke their agents'
+ * grants; then each thing they hold is tried, and a copy of their cookies, as someone who took them holds it. The gate
+ * keeps no list of people: Erga refuses a sign-in from before the sign-out, and a revoked grant (world.ts). Then the
+ * person's own page: it signs in again (nobody is banned), and the copy still opens nothing.
  */
-async function removal(fed: boolean) {
+async function sessionsEnd() {
   const cases: [string, string][] = [];
   for (const [m, o] of DEPLOYED) {
-    const w = await worldOf(m, fed ? { ...o, denyList: true } : o);
+    const w = await worldOf(m, o);
     const b = await signedIn(w);
     await frameDoc(b);
     await tabDoc(b);
     const tokens = m.idp == "oidc" ? await agentTokens(b) : null;
-    w.removed.add(ADA.sub);
+    const copy = new Browser(w);
+    copy.jar = b.jar.map((k) => ({ ...k }));
+    w.signOutElsewhere(ADA.sub);
+    w.revokeGrants();
+    wait(1);
     const opened: string[] = [];
-    // The documents first: a person who never opens the app again still holds these cookies.
+    // A script's request first: a page's answer ends the cookies.
+    if (served(await b.go(`${w.origin()}/api/tools/x`, { script: appPage(w) }))) opened.push("the API, from the app's page");
     if (served(await frameDoc(b))) opened.push("a document in the app's frame");
     if (served(await tabDoc(b))) opened.push("a document's link");
-    if (served(await b.go(appPage(w)))) opened.push("the app");
     if (tokens) {
       if ((await api(w, bearer(tokens.access))).ok) opened.push("the API, with the agent's token");
       const again = (await (await post(w, "/oauth/token", refreshForm(tokens.client, tokens.refresh))).json()) as { access_token?: string };
       if (again.access_token && (await api(w, bearer(again.access_token))).ok) opened.push("the API, with a refreshed token");
     }
-    // A browser with nothing, where the provider still knows the person: a new sign-in, then a document.
-    const fresh = new Browser(w);
-    if (served(await signIn(fresh))) opened.push("the app, after a new sign-in");
-    if (served(await frameDoc(fresh))) opened.push("a document, after a new sign-in");
-    if (served(await tabDoc(fresh))) opened.push("a document's link, after a new sign-in");
-    cases.push([w.name, opened.length ? `still opens ${opened.join("; ")}` : ""]);
+    if (served(await copy.go(appPage(w), { follow: false }))) opened.push("the app, with a copy of the cookies");
+    // The person's own page: the cookies end, and where only members come in the provider signs them in again.
+    const page = await b.go(appPage(w));
+    const again = m.open ? await signIn(b) : page;
+    const wrong = opened.length ? [`still opens ${opened.join("; ")}`] : [];
+    if (page.looped || again.looped || !served(again)) wrong.push("a new sign-in does not open the app");
+    if (served(await copy.go(appPage(w), { follow: false }))) wrong.push("the copy opens the app after the new sign-in");
+    cases.push([w.name, wrong.join("; ")]);
   }
-  return outcomeOf(cases, "a removed person opens nothing");
+  return outcomeOf(cases, "what the person held opens nothing, and a new sign-in opens the app");
 }
 
-/** After the gate refuses a removed person (mounts with an edge deny list; CloudFront refuses at Erga), their browser holds none of the gate's cookies. */
-async function removalEndsCookies() {
+/** After the person's next page, their browser holds no cookie of the gate's, or of Access's, from before the sign-out. */
+async function sessionsEndCookies() {
   const cases: [string, string][] = [];
-  for (const [m, o] of DEPLOYED.filter(([, x]) => x.mount != "cloudfront")) {
-    const w = await worldOf(m, { ...o, denyList: true });
+  for (const [m, o] of DEPLOYED) {
+    const w = await worldOf(m, o);
     const b = await signedIn(w);
     await frameDoc(b);
-    w.removed.add(ADA.sub);
+    const names = new Set(GATE_COOKIES(w.c));
+    const held = () => b.jar.filter((k) => names.has(k.name) && k.ends > Date.now()).map((k) => `${k.name}=${k.value}`);
+    const before = new Set(held());
+    w.signOutElsewhere(ADA.sub);
+    wait(1);
     await b.go(appPage(w));
-    await frameDoc(b);
-    const names = own(w.c);
-    const left = [...new Set(b.jar.filter((k) => names.has(k.name) && k.ends > Date.now()).map((k) => k.name))];
-    cases.push([w.name, left.length ? `the browser still holds ${left.join(", ")}` : ""]);
+    const left = [
+      ...new Set(
+        held()
+          .filter((k) => before.has(k))
+          .map((k) => k.split("=")[0])
+      ),
+    ];
+    cases.push([w.name, left.length ? `the browser still holds the old ${left.join(", ")}` : ""]);
   }
-  return outcomeOf(cases, "no cookie is left");
+  return outcomeOf(cases, "no cookie from before is left");
 }
 
 // ---------------------------------------------------------------- R9: framing, and the cookies' attributes
@@ -364,55 +379,21 @@ async function redirects() {
   return outcomeOf(cases, "no redirect left the deployment");
 }
 
-/**
- * R4 needs the gate to know the removed people. Erga's directory is the list. The gate inside Erga asks it through its
- * port, where only members come in (server/identity/mount.ts); document hosts hold zero credentials and fetch content
- * over the shell, so shell admission covers every document request. (tests/unit/gate/gate-removal.test.ts runs it.)
- */
-async function denyListFed() {
-  const mount = await Bun.file(`${ROOT}/server/identity/mount.ts`).text();
-  return outcomeOf(
-    [
-      [
-        "the gate inside Erga, members only (the port that server/identity/mount.ts gives it)",
-        /port: sso \? \{ \.\.\.webPort, denied: \(sub, p\) => removed\(platform, /.test(mount)
-          ? ""
-          : "has no deny list: the gate there never refuses a removed person",
-      ],
-    ],
-    "the list is asked"
-  );
-}
-
 export const PROPERTIES: Check[] = [
   {
-    id: "removal.list",
-    kind: "property",
-    title: "The gate asks Erga's directory for the removed people where it can",
-    why: "R4",
-    run: denyListFed,
-  },
-  {
-    id: "removal",
+    id: "sessions-end",
     kind: "property",
     title:
-      "A removed person opens nothing: not with what they hold, not with a new sign-in (as deployed: the gate inside Erga asks the directory; behind CloudFront only Erga knows)",
+      "After a person signs out in another browser and revokes their agents' grants, nothing that they held opens anything (nor a copy of their cookies), and a new sign-in opens the app",
     why: "R4",
-    run: () => removal(false),
+    run: sessionsEnd,
   },
   {
-    id: "removal.fed",
+    id: "sessions-end.cookies",
     kind: "property",
-    title: "The same, with the gate's deny list fed in every mount",
+    title: "After their next page, the person's browser keeps no cookie from before the sign-out",
     why: "R4",
-    run: () => removal(true),
-  },
-  {
-    id: "removal.cookies",
-    kind: "property",
-    title: "A removed person's browser keeps none of the gate's cookies",
-    why: "R4",
-    run: removalEndsCookies,
+    run: sessionsEndCookies,
   },
   {
     id: "framed.elsewhere",

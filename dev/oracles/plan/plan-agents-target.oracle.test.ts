@@ -4,7 +4,7 @@
 //   3. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
 //
 // All three oracles are active on real Erga today and calibrated against the independent spec model (`toy`).
-// (Unified user removal and the re-add callback race live in `plan-remove-readd-target.oracle.test.ts`.)
+// (That no admin removes a user, and the fresh sign-in race, live in `plan-sign-in-decides-target.oracle.test.ts`.)
 
 import { Arbitrary, Schema } from "effect";
 import { after, gate, open, seal, SERVER, TOKEN } from "../../../gate/core.ts";
@@ -87,12 +87,11 @@ async function getSwitchWorld(mode: AgentsMode, mount: "worker" | "cloudfront", 
   let w = SWITCH_WORLDS.get(key);
   if (!w) {
     const plannedCfg = { health: undefined, agents: mode, ...extra } as Partial<PlannedGateConfig>;
-    w = new World({ open: false, idp: "oidc", site: "cross" }, { mount, agents: mode, denyList: false, config: plannedCfg });
+    w = new World({ open: false, idp: "oidc", site: "cross" }, { mount, agents: mode, config: plannedCfg });
     if (mount === "cloudfront") w.front = await distribution(w);
     SWITCH_WORLDS.set(key, w);
   }
-  w.removed.clear();
-  w.revokedGrants.clear();
+  w.forget();
   return w;
 }
 

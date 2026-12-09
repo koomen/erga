@@ -9,7 +9,6 @@ import {
   gate,
   type Identity,
   open,
-  type Port,
   type Req,
   seal,
   signedIn,
@@ -21,13 +20,12 @@ import { toyAfter, toyGate, toyHash, toyOpen, toySeal, toySignedIn, toySignInCoo
 export interface GateEngine {
   readonly name: "real" | "toy";
   readonly kind: "real" | "toy";
-  gate(q: Req, c: Config, denied: ReadonlySet<string>): Promise<Answer>;
-  signedIn(q: Req, c: Config, denied: ReadonlySet<string>, id: Identity, next?: string): Promise<Answer>;
+  gate(q: Req, c: Config): Promise<Answer>;
+  signedIn(q: Req, c: Config, id: Identity, next?: string): Promise<Answer>;
   signInCookies(nowMs: number, c: Config, id: Identity): Promise<string[]>;
   after(
     q: Req,
     c: Config,
-    denied: ReadonlySet<string>,
     ask: string | null | undefined,
     who: Caller
   ): Promise<{ status?: number; headers: Record<string, string>; cookies: string[] } | null>;
@@ -36,23 +34,13 @@ export interface GateEngine {
   open<T = Record<string, unknown>>(key: string, kind: string, text: string | undefined, now: number): Promise<(T & { e: number }) | null>;
 }
 
-const denyKey = (p: string, sub: string) => `${p}:${sub}`;
-export const denyKeyOf = denyKey;
-
-function realPort(denied: ReadonlySet<string>): Port {
-  return {
-    ...webPort,
-    denied: (sub, p) => denied.has(denyKey(p, sub)),
-  };
-}
-
 export const realEngine: GateEngine = {
   name: "real",
   kind: "real",
-  gate: (q, c, denied) => gate(q, c, realPort(denied)),
-  signedIn: (q, c, denied, id, next) => signedIn(q, c, realPort(denied), id, next),
+  gate: (q, c) => gate(q, c, webPort),
+  signedIn: (q, c, id, next) => signedIn(q, c, webPort, id, next),
   signInCookies: (nowMs, c, id) => signInCookies(nowMs, c, webPort, id),
-  after: (q, c, denied, ask, who) => after(q, c, realPort(denied), ask, who),
+  after: (q, c, ask, who) => after(q, c, webPort, ask, who),
   sha256: (text) => Promise.resolve(webPort.sha256(text)),
   seal: (key, kind, claims, e) => seal(webPort, key, kind, claims, e),
   open: (key, kind, text, now) => open(webPort, key, kind, text, now),
@@ -61,10 +49,10 @@ export const realEngine: GateEngine = {
 export const toyEngine: GateEngine = {
   name: "toy",
   kind: "toy",
-  gate: async (q, c, denied) => toyGate(q, c, { denied: (sub, p) => denied.has(denyKey(p, sub)) }),
-  signedIn: async (q, c, denied, id, next) => toySignedIn(q, c, { denied: (sub, p) => denied.has(denyKey(p, sub)) }, id, next),
+  gate: async (q, c) => toyGate(q, c),
+  signedIn: async (q, c, id, next) => toySignedIn(q, c, id, next),
   signInCookies: async (nowMs, c, id) => toySignInCookies(nowMs, c, id),
-  after: async (q, c, denied, ask, who) => toyAfter(q, c, { denied: (sub, p) => denied.has(denyKey(p, sub)) }, ask, who),
+  after: async (q, c, ask, who) => toyAfter(q, c, ask, who),
   sha256: async (text) => toyHash(text),
   seal: async (key, kind, claims, e) => toySeal(key, kind, claims, e),
   open: async <T = Record<string, unknown>>(key: string, kind: string, text: string | undefined, now: number) =>

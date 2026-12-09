@@ -52,7 +52,7 @@ import { Activity } from "./activity.ts";
 import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
 import { Identities, type SignInProvider, type Vouched } from "./identities.ts";
-import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
+import { providerName, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
 import { SLUG_MAX, slugify } from "../../document/model/pages.ts";
 import { HOME_OWNER, HOME_SLUG, NameError, UNTITLED } from "../../document/model/names.ts";
@@ -139,11 +139,11 @@ export class Directory {
   private readonly permissionsChanged: (id: string, permissions: Permission[]) => Promise<void>;
   /** Tells the open pages that show these rows (the platform's news hub: server/news/); none: nobody listens. */
   private readonly news: ((news: News[]) => Promise<void>) | null;
-  /** Evicts a removed person's live sockets (bridge, panel, document rooms). */
-  private readonly onUserRemoved: ((login: string) => Promise<void>) | null;
 
   /** Local development, where everyone may sign in while the access rules let in accounts one by one (accounts.ts, mayJoin). */
   private readonly local: boolean;
+  /** Single sign-on: the organization's sign-in decides who is in, so Anyone's level is read or write (anyone). */
+  private readonly sso: boolean;
 
   constructor(
     private sql: Sql,
@@ -160,12 +160,10 @@ export class Directory {
       keyCheck?: KeyCheck;
       permissionsChanged?: (id: string, permissions: Permission[]) => Promise<void>;
       news?: (news: News[]) => Promise<void>;
-      userRemoved?: (login: string) => Promise<void>;
     } = {}
   ) {
     this.permissionsChanged = opts.permissionsChanged ?? (async () => {});
     this.news = opts.news ?? null;
-    this.onUserRemoved = opts.userRemoved ?? null;
     this.local = !!opts.local;
     this.users = new Users(sql, opts.admins);
     this.identities = new Identities(sql, this.users);
@@ -174,6 +172,7 @@ export class Directory {
     this.lists = new Lists(sql, this.users, (news) => this.publish(news));
     this.requests = new Requests(sql);
     this.providers = opts.providers ?? [];
+    this.sso = this.providers.includes(SSO);
     this.lookup = opts.lookup ?? null;
     // A user's role, the group rules and Anyone's level decide who may sign in (Users.allowed, Users.signedIn): read or write.
     this.users.gate = async (user, opts) => (await this.accessOf(user, opts)) != "none";
@@ -182,7 +181,6 @@ export class Directory {
       else this.rules.forget();
     };
     this.users.pagesChanged = (keys) => this.adminChanged(keys);
-    this.users.userRemoved = (login) => this.evictRemovedUser(login);
     this.credentials = new Credentials(sql, this.users, opts.credentialSecret ?? null, opts.fallback, opts.keyCheck);
     this.personKeys = new PersonKeys(sql, opts.credentialSecret ?? null, opts.keyCheck);
     this.pageLlm = new PageLlm(sql);
@@ -656,7 +654,9 @@ export class Directory {
 
   /** Anyone's level now: what everyone may do whom no group rule and no role of their own covers (the setting anyone_access). */
   async anyone(opts?: { fresh?: boolean }): Promise<Anyone> {
-    return this.config.get("anyone_access", opts);
+    const level = await this.config.get("anyone_access", opts);
+    // With single sign-on the provider decides who is in: the level says only what they may do, read at least.
+    return this.sso && level != "write" ? "read" : level;
   }
 
   /** Whether users may share a document with anyone with the link now (sharingOn): else no such share is made, and none made before counts. */
@@ -673,6 +673,10 @@ export class Directory {
   async setAnyone(by: Actor, level: unknown): Promise<Anyone> {
     await this.users.mustAdmin(by);
     const to = anyoneValue(level);
+    if (this.sso && to != "read" && to != "write")
+      throw new NotAllowed({
+        message: `With single sign-on, the sign-in decides who is in. The level of everyone who signs in is read (${ANYONE_LABEL.read}) or write (${ANYONE_LABEL.write}).`,
+      });
     await this.config.set(by, "anyone_access", to);
     return to;
   }
@@ -702,49 +706,6 @@ export class Directory {
     if (this.known.size > 10_000) this.known.clear();
     this.known.set(user.login, { access, at: Date.now(), version });
     return access;
-  }
-
-  /**
-   * Resolves a user's login and any waiting `people` invite IDs by `login` or `email` (case-insensitive), for
-   * admin user removal and SCIM deprovisioning.
-   */
-  async resolveTarget(target: { login?: string; email?: string }): Promise<{ login: string | null; waitingIds: number[] }> {
-    const rawLogin = target.login?.trim().toLowerCase();
-    const rawEmail = target.email?.trim().toLowerCase();
-    let login: string | null = null;
-    if (rawLogin) {
-      const user = await this.users.get(rawLogin, { fresh: true });
-      if (user) login = user.login;
-    }
-    if (!login && rawEmail) {
-      const [byEmail] = await this.sql.all<{ login: string }>("SELECT login FROM emails WHERE LOWER(email) = ?1 LIMIT 1", rawEmail);
-      if (byEmail) login = byEmail.login;
-      if (!login) {
-        const [byId] = await this.sql.all<{ login: string }>("SELECT login FROM identities WHERE LOWER(handle) = ?1 LIMIT 1", rawEmail);
-        if (byId) login = byId.login;
-      }
-      if (!login) {
-        const [byPerson] = await this.sql.all<{ login: string }>(
-          "SELECT login FROM people WHERE LOWER(handle) = ?1 AND login IS NOT NULL LIMIT 1",
-          rawEmail
-        );
-        if (byPerson) login = byPerson.login;
-      }
-    }
-    const handles = new Set<string>();
-    if (rawEmail) handles.add(rawEmail);
-    if (rawLogin) handles.add(rawLogin);
-    if (login) {
-      handles.add(login);
-      const emailRows = await this.sql.all<{ email: string }>("SELECT email FROM emails WHERE login = ?1", login);
-      for (const r of emailRows) handles.add(r.email.toLowerCase());
-    }
-    const waitingIds: number[] = [];
-    for (const h of handles) {
-      const rows = await this.sql.all<{ id: number }>("SELECT id FROM people WHERE LOWER(handle) = ?1 AND login IS NULL", h);
-      for (const r of rows) if (!waitingIds.includes(Number(r.id))) waitingIds.push(Number(r.id));
-    }
-    return { login, waitingIds };
   }
 
   /** Forgets what was remembered of an account's access: a sign-in just recorded what its provider vouches for now. */
@@ -971,17 +932,6 @@ export class Directory {
             `couldn't tell the open pages of ${news.map((n) => n.key).join(", ")}: ${e.cause instanceof Error ? e.cause.message : e.cause}`
           )
         )
-      )
-    );
-  }
-
-  /** Evicts a removed user's live sockets; a failure is logged so removal still succeeds. */
-  private async evictRemovedUser(login: string): Promise<void> {
-    if (!this.onUserRemoved) return;
-    await Effect.runPromise(
-      Effect.tryPromise(() => this.onUserRemoved!(login)).pipe(
-        Effect.retry({ times: 1 }),
-        Effect.catch((e) => Effect.log(`couldn't evict live sockets for ${login}: ${e.cause instanceof Error ? e.cause.message : e.cause}`))
       )
     );
   }

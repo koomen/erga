@@ -34,10 +34,10 @@ export async function handler(event: CfEvent): Promise<CfResponse> {
     const sealed = event.request.headers[WIRE] && event.request.headers[WIRE].value;
     let wire: { c: Caller; e: number } | null = null;
     if (sealed) wire = await open<{ c: Caller }>(port, c.key, "w", sealed, Math.floor(q.now / 1000));
-    let who: Caller | "bad" | "gone";
+    let who: Caller | "bad";
     if (wire) who = wire.c;
     else who = await callerOf(q, c, port);
-    if (who != "bad" && who != "gone") change = await after(q, c, port, ask, who);
+    if (who != "bad") change = await after(q, c, port, ask, who);
   }
   if (change) {
     if (change.status) {

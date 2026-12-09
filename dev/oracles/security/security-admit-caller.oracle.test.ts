@@ -7,7 +7,7 @@ import { ASK, CALLBACK, CALLER, HEALTH, type Identity, type Proven, SIGN_IN, SIG
 import { writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { toWeb } from "../../../server/http.ts";
-import { accessAgentLabel, actingAdmin, refusedAgent, removed, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
+import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
 import { AuthApps } from "../../../server/identity/apps.ts";
 import {
   asking,
@@ -85,8 +85,9 @@ interface AdmitObs {
   } | null;
   readonly refusedAgent: boolean;
   readonly actingAdmin: boolean;
-  readonly removedAda: boolean;
-  readonly removedBo: boolean;
+  /** Whether the account of Ada's, and of Bo's, sign-in may sign in now (the access rules: Bo's lets him in nowhere). */
+  readonly mayAda: boolean;
+  readonly mayBo: boolean;
   readonly signedOutStatus: number;
   readonly signedOutAsk: string | null;
   readonly signedOutLocation: string | null;
@@ -256,8 +257,8 @@ function evalToyAdmit(plan: AdmitPlan): AdmitObs {
     session: res.session,
     refusedAgent: res.refusedAgent,
     actingAdmin: actAdmin,
-    removedAda: false,
-    removedBo: true,
+    mayAda: true,
+    mayBo: false,
     signedOutStatus: so.status,
     signedOutAsk: so.ask,
     signedOutLocation: so.location,
@@ -514,11 +515,15 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
 
         const refAgent = await refusedAgent(platform, req);
         const isActAdmin = await actingAdmin(users as never, s1);
-        const remAda = await removed(platform, { p: "github", sub: "sub-ada" }, new URL(f.url));
-        const remBo = await removed(platform, { p: "github", sub: "sub-bo" }, new URL(f.url));
+        const may = async (sub: string) => {
+          const account = await platform.directory.identities.find(providerFor(platform, { p: "github" }), sub);
+          return account != null && (await platform.directory.users.allowed(account.login));
+        };
+        const mayAda = await may("sub-ada");
+        const mayBo = await may("sub-bo");
 
         const baseAns = HttpServerResponse.empty({ status: plan.answerStatus });
-        const afterOut = toWeb(signedOut(req, baseAns));
+        const afterOut = toWeb(signedOut(platform, req, baseAns));
         const label = accessAgentLabel(new Request(f.url, { headers: plan.ua ? { "user-agent": plan.ua } : {} }), plan.clientId);
 
         // Extra targeted edge assertions to eliminate mutation gaps in admit.ts
@@ -588,8 +593,8 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
             : null,
           refusedAgent: refAgent,
           actingAdmin: isActAdmin,
-          removedAda: remAda,
-          removedBo: remBo,
+          mayAda,
+          mayBo,
           signedOutStatus: afterOut.status,
           signedOutAsk: afterOut.headers.get(ASK),
           signedOutLocation: afterOut.headers.get("location"),

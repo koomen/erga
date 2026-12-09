@@ -10,7 +10,6 @@
 export const IN_CHROMIUM: Record<string, string> = {
   "removal-documents":
     "Reproduced, third-party cookies allowed and blocked: after the removal a document in the app's frame and a document's link still open. One item of the model's evidence did not show in sso-oidc-cross: a document in a frame after a new sign-in.",
-  "removal-sign-in": "Reproduced, allowed and blocked, in the deployments with the gate's own sign-in and a fed deny list.",
   "removal-cookies": "Reproduced, allowed and blocked, in all ten deployments: the browser still holds the cookies.",
   "provider-no-loop":
     "Reproduced, with an end: Chromium went round 5 times (20 requests) and then showed its own error page (ERR_TOO_MANY_REDIRECTS). The person still has no way on.",

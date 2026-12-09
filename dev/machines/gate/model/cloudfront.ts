@@ -12,8 +12,8 @@
 //   - the Lambda gets one header of the request, x-erga-exchange, and no cookie or query (deploy/hosts/aws/template.ts,
 //     GateOriginPolicy);
 //   - the Lambda's call back to the shell is a new viewer request.
-// The edge signing key is in the functions' KeyValueStore. CloudFront has no edge deny list: Erga refuses a removed
-// person's cookie on the server.
+// The edge signing key is in the functions' KeyValueStore. No mount has a list of people: Erga's server refuses a
+// sign-in from before its person's sessions' end.
 
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,6 +22,7 @@ import { buildFunction, buildLambda, type Part, partsFor } from "../../../../gat
 import { type Config, EXCHANGE, FRONT, PATTERNS } from "../../../../gate/core.ts";
 import type { UrlEvent, UrlResponse } from "../../../../gate/mounts/aws/lambda.ts";
 import { handlePrivateAuthorize } from "../../../../gate/mounts/web.ts";
+import { webPort } from "../../../../gate/port.ts";
 import { KEY } from "./situations.ts";
 import { IDP, type World } from "./world.ts";
 
@@ -180,7 +181,7 @@ export async function distribution(world: World): Promise<(request: Request) => 
       toErga.headers.set(FRONT, KEY);
       const answer =
         world.c.privateHost && new URL(toErga.url).host.toLowerCase() == world.c.shell && path == "/oauth/authorize"
-          ? await handlePrivateAuthorize(toErga, { ...world.c, key: PRIVATE_EDGE_KEY }, world.port, world.erga)
+          ? await handlePrivateAuthorize(toErga, { ...world.c, key: PRIVATE_EDGE_KEY }, webPort, world.erga)
           : await world.erga(toErga);
       const headers: Record<string, Value> = {};
       for (const [k, v] of answer.headers) if (k != "set-cookie") headers[k] = { value: v };

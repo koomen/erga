@@ -1,10 +1,9 @@
-// Unified Auth Plan Oracle (Active — Phase 0): Grant revocation, removal, sign-out & history attribution.
+// Unified Auth Plan Oracle (Active — Phase 0): Grant revocation, sign-out & history attribution.
 // Covers the grant laws that already hold on `main` (and must stay true across all phases):
 //   1. Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh (Worker & CloudFront), and that grant's
 //      live bridge & document room WebSockets while leaving other grants and human tabs open.
-//   2. Removing a user (with no overriding domain/Anyone rule) stops browser sessions, HTTP/MCP, refresh, and all sockets.
-//   3. Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive.
-//   4. Every grant is named (clean non-empty label) and recorded in history (`whoOf`, `byLine`, `server_config_versions`).
+//   2. Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive.
+//   3. Every grant is named (clean non-empty label) and recorded in history (`whoOf`, `byLine`, `server_config_versions`).
 
 import { Arbitrary, Schema } from "effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
@@ -79,7 +78,7 @@ function makeRoomPool() {
 // ============================================================================
 
 const RevokeScenarioSchema = Schema.Struct({
-  action: Schema.Literals(["active", "revoke-grant", "remove-user"]),
+  action: Schema.Literals(["active", "revoke-grant"]),
   scope: Schema.Literals(["document", "documents", "admin"]),
 });
 type RevokeScenario = typeof RevokeScenarioSchema.Type;
@@ -87,17 +86,16 @@ type RevokeScenario = typeof RevokeScenarioSchema.Type;
 let cachedCfWorld: World | null = null;
 async function getCfRefreshWorld(): Promise<World> {
   if (!cachedCfWorld) {
-    const w = new World({ open: false, idp: "oidc", site: "cross" }, { mount: "cloudfront", denyList: false });
+    const w = new World({ open: false, idp: "oidc", site: "cross" }, { mount: "cloudfront" });
     w.front = await distribution(w);
     cachedCfWorld = w;
   }
-  cachedCfWorld.removed.clear();
-  cachedCfWorld.revokedGrants.clear();
+  cachedCfWorld.forget();
   return cachedCfWorld;
 }
 
 defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
-  id: "plan.grants.revocation-and-removal",
+  id: "plan.grants.revocation",
   owns: [
     "server/identity/grants.ts",
     "server/identity/admit.ts",
@@ -106,9 +104,9 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
     "document/room/participants.ts",
   ],
   law: {
-    id: "PLAN.PHASE0.GRANTS_REVOKE_AND_REMOVE",
+    id: "PLAN.PHASE0.GRANTS_REVOKE",
     statement:
-      "[Phase 0] Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh on Worker and CloudFront, and that grant's live bridge and document room sockets while keeping other grants and human tabs open; removing a user (with no domain/Anyone rule) stops all of their sessions, grants, refresh, and sockets.",
+      "[Phase 0] Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh on Worker and CloudFront, and that grant's live bridge and document room sockets while keeping other grants and human tabs open.",
     authority: `${PLAN_PHASE_LABEL["Phase 0"]}; unified auth plan (Grants); server/identity/grants.ts; server/identity/admit.ts`,
   },
   arbitrary: Arbitrary.schema(RevokeScenarioSchema),
@@ -126,18 +124,13 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         enters: ["revoke-grant"],
         build: () => ({ action: "revoke-grant", scope: "documents" }),
       },
-      {
-        name: "remove-user-total-cutoff",
-        enters: ["remove-user"],
-        build: () => ({ action: "remove-user", scope: "admin" }),
-      },
     ],
   },
-  states: ["active", "revoke-grant", "remove-user"],
+  states: ["active", "revoke-grant"],
   measured: ["document", "documents", "admin"],
   reached: (plan) => [plan.action, plan.scope],
   determinism: true,
-  model: (plan) => specGrantLifecycle(plan.action, { hasDomainOrAnyoneRule: false }),
+  model: (plan) => specGrantLifecycle(plan.action),
   targets: [
     {
       name: "real",
@@ -151,13 +144,8 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
             await personAgents.evict(login, id);
             room.participants.evict(login, id);
           },
-          onUserRemoved: async (login) => {
-            await personAgents.evict(login);
-            room.participants.evict(login);
-          },
         });
         personAgents = new PersonAgents({ sql: objectSql(), platform: h.platform });
-        const root = { login: "root", admin: true };
         const bob = await h.seedUser("bob", { role: plan.scope === "admin" ? "admin" : "user", access: "write" });
         await h.seedDoc("bob", "docgr001", "notes");
         const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
@@ -223,9 +211,6 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         if (plan.action === "revoke-grant") {
           await h.grants.revoke("bob", g1.id);
           cfWorld.revokedGrants.add(g1.id);
-        } else if (plan.action === "remove-user") {
-          await h.dir.users.remove(root, "bob");
-          cfWorld.removed.add(bob.sub);
         }
 
         // 1. Browser session check
@@ -324,7 +309,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
       kind: "toy",
       drive(plan, observe) {
         observe("refreshParity", true);
-        observe("outcome", specGrantLifecycle(plan.action, { hasDomainOrAnyoneRule: false }));
+        observe("outcome", specGrantLifecycle(plan.action));
       },
     },
   ],
@@ -333,13 +318,13 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
     project: (trace) => trace.find((o) => o.checkpoint === "outcome")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE0.GRANTS_REVOKE_AND_REMOVE", "refreshParity", trace.find((o) => o.checkpoint === "refreshParity")?.value, true) ??
-    differs("PLAN.PHASE0.GRANTS_REVOKE_AND_REMOVE", "outcome", trace.find((o) => o.checkpoint === "outcome")?.value, expected) ??
+    differs("PLAN.PHASE0.GRANTS_REVOKE", "refreshParity", trace.find((o) => o.checkpoint === "refreshParity")?.value, true) ??
+    differs("PLAN.PHASE0.GRANTS_REVOKE", "outcome", trace.find((o) => o.checkpoint === "outcome")?.value, expected) ??
     pass,
   calibrations: [
     {
       name: "catches-revoked-grant-still-refreshing",
-      law: "PLAN.PHASE0.GRANTS_REVOKE_AND_REMOVE",
+      law: "PLAN.PHASE0.GRANTS_REVOKE",
       history: "revoke-grant-targeted-cutoff",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -348,7 +333,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
     },
     {
       name: "catches-revoked-grant-socket-surviving",
-      law: "PLAN.PHASE0.GRANTS_REVOKE_AND_REMOVE",
+      law: "PLAN.PHASE0.GRANTS_REVOKE",
       history: "revoke-grant-targeted-cutoff",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -356,12 +341,12 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         ),
     },
     {
-      name: "catches-removed-user-other-grant-surviving",
-      law: "PLAN.PHASE0.GRANTS_REVOKE_AND_REMOVE",
-      history: "remove-user-total-cutoff",
+      name: "catches-revoke-ending-the-other-grant",
+      law: "PLAN.PHASE0.GRANTS_REVOKE",
+      history: "revoke-grant-targeted-cutoff",
       corrupt: (trace) =>
         trace.map((o) =>
-          o.checkpoint === "outcome" ? { ...o, value: { ...(o.value as SpecGrantActorOutcome), otherGrantHttpWorks: true } } : o
+          o.checkpoint === "outcome" ? { ...o, value: { ...(o.value as SpecGrantActorOutcome), otherGrantHttpWorks: false } } : o
         ),
     },
   ],
@@ -427,7 +412,7 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
   determinism: true,
   model: (plan) => {
     const label = specGrantLabel(plan.rawLabel);
-    const lc = specGrantLifecycle("browser-sign-out", { hasDomainOrAnyoneRule: false });
+    const lc = specGrantLifecycle("browser-sign-out");
     return {
       browserEndedAfterSignOut: !lc.browserSessionWorks,
       signedOutHeaderSet: true,
@@ -481,7 +466,7 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
           }),
         });
         const browserEndedAfterSignOut = (await h.platform.sessionOf(browserReq)) === null;
-        const outResp = signedOut(browserReq, text("ok", 200));
+        const outResp = signedOut(h.platform, browserReq, text("ok", 200));
         const signedOutHeaderSet = outResp.headers[ASK] === "out";
 
         const agentReq = new Request(`https://${APP_HOST}/mcp`, {
@@ -540,7 +525,7 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
       kind: "toy",
       drive(plan, observe) {
         const label = specGrantLabel(plan.rawLabel);
-        const lc = specGrantLifecycle("browser-sign-out", { hasDomainOrAnyoneRule: false });
+        const lc = specGrantLifecycle("browser-sign-out");
         observe("obs", {
           browserEndedAfterSignOut: !lc.browserSessionWorks,
           signedOutHeaderSet: true,

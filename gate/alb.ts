@@ -9,12 +9,11 @@
 //   3. `albOf()` verifies `x-amzn-oidc-data` (`alg == "ES256"`, valid `kid`, exact `signer == ALB ARN`, exact `iss` and
 //      `client`, unexpired header & payload `exp`, valid `nbf`, ES256 signature against AWS's regional key derived
 //      strictly from the configured `signer` ARN, non-empty `sub`, verified email only when `email_verified` is true/"true");
-//   4. Live directory removal (`denied`) returns `401` and expires all 4 `AWSELBAuthSessionCookie-0..3` shards;
-//   5. Because AWS hardcodes `AWSELBAuthSessionCookie` to `SameSite=None`, cross-origin mutations fail closed with `403`;
-//   6. External-agent internet paths (`/mcp`, `/tokens/*`, `/api/agent/bridge`, `/.well-known/oauth-*`, `/oauth/*`) return
+//   4. Because AWS hardcodes `AWSELBAuthSessionCookie` to `SameSite=None`, cross-origin mutations fail closed with `403`;
+//   5. External-agent internet paths (`/mcp`, `/tokens/*`, `/api/agent/bridge`, `/.well-known/oauth-*`, `/oauth/*`) return
 //      `404`, except `/oauth/authorize` when `privateHost` is configured (strictly for configured `redirects`/`trustedRedirects`,
 //      refusing duplicate query keys with `400` and sealing `c.*` codes for PrivateLink `:8082`);
-//   7. Strips every gate header, ALB OIDC header, Bearer token, and gate/ALB cookie before forwarding with `x-erga-caller`,
+//   6. Strips every gate header, ALB OIDC header, Bearer token, and gate/ALB cookie before forwarding with `x-erga-caller`,
 //      strips `x-erga-gate` on every response, and clears all 4 ALB cookie shards on `x-erga-gate: out`.
 
 /** ALB's signed identity JWT header. */
@@ -77,8 +76,6 @@ export interface AlbMount {
   shell: string;
   /** Whether the external front door is HTTPS (defaults to true for AWS ALB). */
   https?: boolean;
-  /** Live directory check: true if the person has been removed from this server. */
-  denied?: (sub: string, p: string) => boolean | Promise<boolean>;
   /** Optional PrivateLink agent host (`--private-mcp`): enables `/oauth/authorize` strictly for configured redirects. */
   privateHost?: string;
   redirects?: readonly string[];
@@ -98,7 +95,6 @@ const HEALTH = "/api/health";
 const CALLER = "x-erga-caller";
 const ASK = "x-erga-gate";
 const CLOCK_SKEW_MS = 60_000;
-const GONE = "Your access to this server was removed. Ask one of its admins.";
 const NO_STORE: Record<string, string> = {
   "cache-control": "no-store",
   "referrer-policy": "no-referrer",
@@ -376,10 +372,7 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
   if (!proof) return plain(401, "Sign in first.", { "www-authenticate": 'Bearer realm="erga"' });
   const caller = { kind: "person", p: proof.p, sub: proof.sub, email: proof.email, name: proof.name, i: proof.i ?? now, e: proof.e };
 
-  // 4. Live directory removal check: stop removed people immediately and expire all 4 ALB cookie shards.
-  if (opts.denied && (await opts.denied(proof.sub, proof.p))) return plain(401, GONE, {}, albClearCookies(https));
-
-  // 5. Cross-site & SameSite=None guard (AWS hardcodes AWSELBAuthSessionCookie to SameSite=None):
+  // 4. Cross-site & SameSite=None guard (AWS hardcodes AWSELBAuthSessionCookie to SameSite=None):
   //    - Any request with an Origin header other than this app's own is refused for every method
   //      (blocks cross-site WebSockets, CORS fetches, and cross-site mutations).
   //    - Any WebSocket upgrade requires Origin == this app's origin (refuses missing or mismatched Origin).
@@ -401,7 +394,7 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
   )
     return plain(403, "Only this site's own pages may do this.");
 
-  // 6. Block external-agent internet paths (`agents: "off"`), permitting `/oauth/authorize` only for PrivateLink.
+  // 5. Block external-agent internet paths (`agents: "off"`), permitting `/oauth/authorize` only for PrivateLink.
   if (/^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(path) || /^\/\.well-known\/oauth-/.test(path))
     return plain(404, "Not found");
   let authReq: AuthRequest | null = null;
@@ -414,13 +407,13 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
     authReq = parsed;
   }
 
-  // 7. Scrub incoming headers/cookies, write verified `x-erga-caller`, and forward to Erga.
+  // 6. Scrub incoming headers/cookies, write verified `x-erga-caller`, and forward to Erga.
   const answer = await upstream(scrubRequest(request, caller));
   const ask = answer.headers.get(ASK)?.trim() ?? "";
   // Preserve WebSocket `101` upgrades and ordinary responses without cloning.
   if (answer.status == 101 || !ask) return answer;
 
-  // 8. Strip `x-erga-gate` on every response and execute allowed directives (`out`, PrivateLink `code`/`deny`).
+  // 7. Strip `x-erga-gate` on every response and execute allowed directives (`out`, PrivateLink `code`/`deny`).
   const out = new Headers(answer.headers);
   out.delete(ASK);
   if (ask == "out") {
@@ -433,7 +426,7 @@ export async function fromAlb(request: Request, opts: AlbMount, upstream: (reque
     const grant = parts[1];
     const framed = /^(i?frame|object|embed|fencedframe)$/.test(request.headers.get("sec-fetch-dest") ?? "");
     const silent = method == "GET" && verb == "code" && !framed && !!opts.trustedRedirects?.includes(authReq.redirect);
-    if ((method == "POST" || silent) && (!opts.denied || !(await opts.denied(proof.sub, proof.p)))) {
+    if (method == "POST" || silent) {
       const iss = `${https ? "https://" : "http://"}${opts.privateHost}`;
       const back = (extra: Record<string, string>) => {
         const params: Record<string, string> = { ...extra, ...(authReq.state ? { state: authReq.state } : {}), iss };

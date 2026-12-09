@@ -31,6 +31,5 @@ export { tokensRoutes } from "./tokens-page.ts";
 export { cookieName, cookies, setCookie } from "./cookies.ts";
 
 export { type Grant, Grants, ScopeError } from "./grants.ts";
-export { type RemoveResult, type RemoveTarget, removeUser } from "./remove.ts";
 export { AuthError, type AuthOps, type AuthStatus, type AuthStorage, type ProvidersOn, type SignInStatus } from "./apps.ts";
 export { type AppValues, type CheckState, type Provider, providerOf, PROVIDERS } from "./providers.ts";

@@ -4,10 +4,6 @@
 
 import type { Answer, Caller, Config, Identity, Proven, Req } from "../../../gate/core.ts";
 
-export interface ToyEnv {
-  readonly denied?: (sub: string, p: string) => boolean;
-}
-
 const HOUR = 3600;
 const B64 = /^[A-Za-z0-9_-]+$/;
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -84,7 +80,6 @@ const toIn = (q: Req, c: Config, next?: string) =>
   (c.idp === "access" && next == null) || framed(q)
     ? unauth(c)
     : to(wq(c.chooser ?? "/_edge/sign-in", { next: next ?? wq(q.path, q.query) }));
-const gone = (env: ToyEnv, w: { p: string; sub: string }) => !!env.denied?.(w.sub, w.p);
 const okUri = (u: string, c: Config) => REDIR.test(u) || u === `${sch(c)}${c.shell}/oauth/device/done` || !!c.redirects?.includes(u);
 const asked = (q: Req, c: Config) => {
   const { client_id: k, redirect_uri: r, code_challenge: ch, code_challenge_method: m, response_type: rt, state } = q.query;
@@ -102,7 +97,7 @@ const asked = (q: Req, c: Config) => {
     : null;
 };
 
-function callerOf(q: Req, c: Config, env: ToyEnv, now: number): Proven | "bad" | "gone" {
+function callerOf(q: Req, c: Config, now: number): Proven | "bad" {
   let who: Proven = NONE;
   const auth = q.headers.authorization ?? "";
   if (c.idp === "access") {
@@ -131,7 +126,7 @@ function callerOf(q: Req, c: Config, env: ToyEnv, now: number): Proven | "bad" |
     const s = any<Identity & { i: number }>(c.key, "s", q.cookies[cn(c, "erga")], now);
     if (s) who = { kind: "person", p: s.p, sub: s.sub, email: s.email, name: s.name, i: s.i, e: s.e };
   }
-  return who.kind !== "none" && gone(env, who) ? (who.kind === "person" ? "gone" : "bad") : who;
+  return who;
 }
 
 export function toySignInCookies(nowMs: number, c: Config, id: Identity): string[] {
@@ -147,7 +142,7 @@ export function toySignInCookies(nowMs: number, c: Config, id: Identity): string
   return [ck(c, cn(c, "erga"), toySeal(c.key, "s", p, e), e - now)];
 }
 
-export function toySignedIn(q: Req, c: Config, env: ToyEnv, id: Identity, next?: string): Answer {
+export function toySignedIn(q: Req, c: Config, id: Identity, next?: string): Answer {
   const now = Math.floor(q.now / 1000);
   const st =
     q.method === "GET" && q.host === c.shell && q.path === "/_edge/callback" && c.idp !== "access"
@@ -157,11 +152,10 @@ export function toySignedIn(q: Req, c: Config, env: ToyEnv, id: Identity, next?:
   const clr = ck(c, cn(c, "signin"), "", 0);
   if (st.p !== id.p || !id.sub || typeof id.sub !== "string") return res(400, "expired", {}, [clr]);
   const canon = { ...id, sub: id.sub.slice(0, 200) };
-  if (gone(env, canon)) return res(403, "gone", {}, [clr]);
   return to(local(next ?? st.x), [...toySignInCookies(q.now, c, canon), clr, ck(c, cn(c, "out"), "", 0)]);
 }
 
-export function toyAfter(q: Req, c: Config, env: ToyEnv, ask: string | null | undefined, who: Caller) {
+export function toyAfter(q: Req, c: Config, ask: string | null | undefined, who: Caller) {
   if (!ask || q.host !== c.shell) return null;
   const now = Math.floor(q.now / 1000);
   const [verb, g, end] = ask.split(" ");
@@ -179,21 +173,12 @@ export function toyAfter(q: Req, c: Config, env: ToyEnv, ask: string | null | un
     q.method === "POST" &&
     q.path === "/oauth/refresh"
   ) {
-    if (gone(env, who)) return null;
     return {
       headers: { "x-erga-token": toySeal(c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60), ...NO_STORE },
       cookies: [] as string[],
     };
   }
-  if (
-    c.agents === "off" ||
-    who.kind !== "person" ||
-    who.i == null ||
-    q.method !== "POST" ||
-    c.idp === "access" ||
-    elsewhere(q, c) ||
-    gone(env, who)
-  )
+  if (c.agents === "off" || who.kind !== "person" || who.i == null || q.method !== "POST" || c.idp === "access" || elsewhere(q, c))
     return null;
   const days = now + (c.grantDays ?? 30) * 24 * HOUR;
   const a = c.agents === "oauth" && q.path === "/oauth/authorize" ? asked(q, c) : null;
@@ -216,7 +201,7 @@ export function toyAfter(q: Req, c: Config, env: ToyEnv, ask: string | null | un
   return null;
 }
 
-function toyAgents(q: Req, c: Config, env: ToyEnv, now: number, o: string): Answer | null {
+function toyAgents(q: Req, c: Config, now: number, o: string): Answer | null {
   const isRes = q.path === "/.well-known/oauth-protected-resource" || q.path === "/.well-known/oauth-protected-resource/mcp";
   if (isRes || q.path === "/.well-known/oauth-authorization-server") {
     if (!/^(GET|HEAD|OPTIONS)$/.test(q.method)) return res(405, "GET only");
@@ -265,7 +250,7 @@ function toyAgents(q: Req, c: Config, env: ToyEnv, now: number, o: string): Answ
       g = { ...code, x: toyHash(`${c.key}:exchange.${q.id}`).slice(0, 16) };
   } else if (f.grant_type === "refresh_token") g = toyOpen(c.key, "r", f.refresh_token, now);
   else return json(400, { error: "unsupported_grant_type" });
-  if (!g || g.k !== f.client_id || !(g.u > now) || gone(env, g)) return json(400, { error: "invalid_grant" });
+  if (!g || g.k !== f.client_id || !(g.u > now)) return json(400, { error: "invalid_grant" });
   const who = { p: g.p, sub: g.sub, g: g.g, x: g.x };
   if (f.grant_type === "refresh_token") {
     const v = toyOpen<{ p: string; sub: string; g: string; x?: string }>(c.key, "v", q.headers["x-erga-exchange"], now);
@@ -280,13 +265,13 @@ function toyAgents(q: Req, c: Config, env: ToyEnv, now: number, o: string): Answ
   });
 }
 
-export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
+export function toyGate(q: Req, c: Config): Answer {
   const now = Math.floor(q.now / 1000);
   const o = `${sch(c)}${c.shell}`;
   const [S, I, O] = [cn(c, "erga"), cn(c, "signin"), cn(c, "out")];
   const oauth = c.agents === "oauth" && c.idp !== "access";
   if (oauth && q.host === c.shell) {
-    const ag = toyAgents(q, c, env, now, o);
+    const ag = toyAgents(q, c, now, o);
     if (ag) return ag;
   }
   if (q.path.startsWith("/_edge/")) {
@@ -321,7 +306,6 @@ export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
       const st = any<{ s: string; v: string; x: string; p: string; t: string }>(c.key, "i", q.cookies[I], now);
       if (!st || !q.query.state || st.s !== q.query.state) {
         const s = any<Identity>(c.key, "s", q.cookies[S], now);
-        if (s && gone(env, s)) return res(401, "gone", {}, [ck(c, S, "", 0)]);
         return s ? to("/") : res(400, "expired");
       }
       const clr = [ck(c, I, "", 0)];
@@ -343,8 +327,7 @@ export function toyGate(q: Req, c: Config, env: ToyEnv = {}): Answer {
   if (isDoc(q.host, c)) return fwd(NONE);
   if (q.host !== c.shell) return c.sites?.includes(q.host) ? fwd(NONE) : res(404, "Not found");
   if (c.health && (q.method === "GET" || q.method === "HEAD") && q.path === c.health) return fwd(NONE);
-  const who = callerOf(q, c, env, now);
-  if (who === "gone") return res(401, "gone", {}, c.idp === "access" ? [] : [ck(c, S, "", 0)]);
+  const who = callerOf(q, c, now);
   if (who === "bad") return unauth(c, /^Bearer(?:\s|$)/i.test(q.headers.authorization ?? ""));
   if (oauth && q.method === "POST" && q.path === "/oauth/refresh") return who.kind === "agent" ? fwd(who) : unauth(c);
   if (oauth && q.method === "POST" && (q.path === "/oauth/device_authorization" || q.path === "/oauth/device_authorization/poll"))

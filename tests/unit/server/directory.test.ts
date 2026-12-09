@@ -201,11 +201,10 @@ test("users: who may sign in, bootstrap admins and server roles", async () => {
   expect((await users.signedIn("ada"))?.name).toBe("Ada Lovelace");
   expect(await users.get("nobody")).toBeNull();
   expect(await users.isAdmin("ada")).toBe(false);
-  // Admins make admins; bootstrap admins can't be demoted or removed here.
+  // Admins make admins; bootstrap admins can't be demoted here.
   await users.setRole({ login: "root", admin: true }, "ada", "admin");
   expect(await users.isAdmin("ada")).toBe(true);
   await expect(users.setRole({ login: "ada" }, "root", "user")).rejects.toBeInstanceOf(NotAllowed);
-  await expect(users.remove({ login: "ada" }, "root")).rejects.toBeInstanceOf(NotAllowed);
   await expect(users.add({ login: "ada" }, "not a login!")).rejects.toBeInstanceOf(NotAllowed);
   // An admin acts only with admin power (a browser session, or an admin-scope token).
   await expect(users.list({ login: "ada" })).rejects.toThrow(/no admin power/);
@@ -216,9 +215,13 @@ test("users: who may sign in, bootstrap admins and server roles", async () => {
     ["root", "admin"],
   ]);
   await expect(users.list({ login: "bo" })).rejects.toBeInstanceOf(NotAllowed);
-  // Removed, they may no longer sign in (at once here; within seconds on other isolates).
+  // Their own sign-out ends their sessions, and they may sign in as before. Their role taken away, they may no longer
+  // sign in (at once here; within seconds on other isolates).
   await users.setRole({ login: "root", admin: true }, "ada", "user");
-  await users.remove({ login: "root", admin: true }, "ada");
+  await users.endSessions("ada", 7);
+  expect(await users.allowed("ada")).toBe(true);
+  expect((await users.get("ada"))?.ended).toBe(7);
+  await users.add({ login: "root", admin: true }, "ada", { access: null });
   expect(await users.allowed("ada")).toBe(false);
   // Local development makes anyone's row as they come.
   expect(await users.signedIn("bo", "Bo", { create: true })).toMatchObject({ login: "bo", role: "user", addedBy: null });
@@ -235,15 +238,14 @@ test("users: the server always keeps an admin", async () => {
     ["ada", "admin"],
     ["bo", "user"],
   ]);
-  // The last admin can't demote nor remove themselves.
+  // The last admin can't demote themselves.
   await expect(users.setRole(ada, "ada", "user")).rejects.toThrow(/You're the last admin/);
-  await expect(users.remove(ada, "ada")).rejects.toThrow(/You're the last admin/);
   expect(await users.isAdmin("ada")).toBe(true);
   // With a second admin, they may; then that one is the last.
   await users.setRole(ada, "bo", "admin");
   const bo = { login: "bo", admin: true };
   expect((await users.setRole(ada, "ada", "user")).role).toBe("user");
-  await expect(users.remove(bo, "bo")).rejects.toThrow(/You're the last admin/);
+  await expect(users.setRole(bo, "bo", "user")).rejects.toThrow(/You're the last admin/);
   // Bootstrap admins count, signed in or not.
   const boot = fresh({ admins: ["root"] });
   const root = { login: "root", admin: true };

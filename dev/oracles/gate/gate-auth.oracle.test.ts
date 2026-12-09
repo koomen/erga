@@ -2,6 +2,7 @@
 
 import { Arbitrary } from "effect";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import { BASE_NOW_MS } from "./harness.ts";
 import {
   type AuthHistory,
   AuthHistorySchema,
@@ -29,7 +30,7 @@ const BASE_AUTH_STEP = {
   navKind: "document" as const,
   originKind: "sameOrigin" as const,
   credKind: "none" as const,
-  denied: false,
+  olderSignIn: false,
   dropMember: false,
 };
 
@@ -50,7 +51,7 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
   law: {
     id: "gate.auth-routing",
     statement:
-      "Every request is routed and authenticated strictly by host class, mode, IdP, Bearer-over-cookie precedence, deny-list revocation, CSRF origin check, and framing rules.",
+      "Every request is routed and authenticated strictly by host class, mode, IdP, Bearer-over-cookie precedence, CSRF origin check, and framing rules; the gate keeps no list of people, and hands a person's sign-in time on to Erga, however old.",
     authority: "gate/core.ts (gate, pass, callerOf, lacksMember, memberFor) + gate/http.ts (elsewhere, framed, isPage)",
   },
   arbitrary: Arbitrary.schema(AuthHistorySchema),
@@ -87,13 +88,13 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
           ],
         })
       ),
-      con("csrf-and-denied-removal", ["shell-403-csrf", "shell-401-gone"], () =>
+      con("csrf-and-older-sign-in", ["shell-403-csrf", "person-older-sign-in"], () =>
         mkAuth({
           topology: "same",
           withTag: true,
           steps: [
             { ...BASE_AUTH_STEP, method: "POST", credKind: "person", originKind: "crossSite" },
-            { ...BASE_AUTH_STEP, credKind: "person", denied: true },
+            { ...BASE_AUTH_STEP, credKind: "person", olderSignIn: true },
           ],
         })
       ),
@@ -123,8 +124,8 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
       ),
       con("signed-out-nobody-closed", ["signed-out-edge-200"], () => mkAuth({ steps: [{ ...BASE_AUTH_STEP, pathKind: "signedOut" }] })),
       con(
-        "access-person-agent-logout-and-denied",
-        ["access-person-forward", "access-agent-forward", "access-signed-out-redirect", "shell-401-gone"],
+        "access-person-agent-logout-and-older-sign-in",
+        ["access-person-forward", "access-agent-forward", "access-signed-out-redirect", "person-older-sign-in"],
         () =>
           mkAuth({
             idpMode: "access",
@@ -132,7 +133,7 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
               { ...BASE_AUTH_STEP, credKind: "accessPerson" },
               { ...BASE_AUTH_STEP, credKind: "accessAgent" },
               { ...BASE_AUTH_STEP, pathKind: "signedOut", credKind: "accessPerson" },
-              { ...BASE_AUTH_STEP, credKind: "accessPerson", denied: true },
+              { ...BASE_AUTH_STEP, credKind: "accessPerson", olderSignIn: true },
             ],
           })
       ),
@@ -145,7 +146,7 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
     "shell-redirect-signin",
     "shell-401-unauthorized",
     "shell-401-invalid-token",
-    "shell-401-gone",
+    "person-older-sign-in",
     "shell-403-csrf",
     "shell-framed-401",
     "site-forward-nobody",
@@ -166,12 +167,15 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
     for (let i = 0; i < expected.length; i++) {
       const act = steps[i]!;
       const exp = expected[i]!;
-      const s = plan.steps[i]!;
       const d = differs("gate.auth-routing", `step[${i}].do`, act.do, exp.do, `wrong action at step ${i}`);
       if (d) return d;
       if (exp.do === "forward") {
         const dc = differs("gate.auth-routing", `step[${i}].caller`, act.caller?.kind, exp.callerKind, `wrong caller kind at step ${i}`);
         if (dc) return dc;
+        if (exp.signInAt !== undefined) {
+          const dt = differs("gate.auth-routing", `step[${i}].signInAt`, act.signInAt, exp.signInAt, "wrong sign-in time handed on");
+          if (dt) return dt;
+        }
         if ((act.setCookies?.length ?? 0) > 0) {
           return violation("gate.auth-routing", `step[${i}].unexpectedCookie`, "unexpected cookie set on forward", {
             actual: act,
@@ -185,20 +189,6 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
         if (exp.invalidToken !== undefined) {
           const di = differs("gate.auth-routing", `step[${i}].invalidToken`, act.invalidToken, exp.invalidToken, "wrong invalid_token");
           if (di) return di;
-        }
-        if (exp.clearsCookies) {
-          if (!(act.setCookies?.length > 0 && act.setCookies.every((c: any) => c.cleared)))
-            return violation("gate.auth-routing", `step[${i}].clear`, "expected cleared cookies on denied user");
-          if (s.hostKind === "shell") {
-            const dcnt = differs(
-              "gate.auth-routing",
-              `step[${i}].clearCount`,
-              act.setCookies.length,
-              1,
-              "wrong cleared cookie count on shell denial"
-            );
-            if (dcnt) return dcnt;
-          }
         }
         if (exp.locationPath) {
           const dl = differs("gate.auth-routing", `step[${i}].location`, act.locationPath, exp.locationPath, "wrong redirect path");
@@ -223,7 +213,7 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
     {
       name: "catches CSRF bypass on POST",
       law: "gate.auth-routing",
-      history: "csrf-and-denied-removal",
+      history: "csrf-and-older-sign-in",
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "step" && (o.value as any).step === 0
@@ -232,12 +222,12 @@ defineOracle<AuthHistory, AuthHistory, ReturnType<typeof expectedAuthStep>[]>({
         ),
     },
     {
-      name: "catches denied user not clearing cookies",
+      name: "catches an older sign-in handed on as a new one",
       law: "gate.auth-routing",
-      history: "csrf-and-denied-removal",
+      history: "csrf-and-older-sign-in",
       corrupt: (trace) => {
         const s = trace.find((o) => o.checkpoint === "step" && (o.value as any).step === 1);
-        if (s) (s.value as any).setCookies = [];
+        if (s) (s.value as any).signInAt = BASE_NOW_MS;
         return trace;
       },
     },
@@ -268,7 +258,7 @@ defineOracle<SignInHistory, SignInHistory, { expectedNext: string; expectedX: st
   law: {
     id: "gate.signin-lifecycle",
     statement:
-      "Sign-in binds PKCE/state to the browser, sanitizes next redirects, rejects mismatched/denied identities in signedIn, and sign-out clears all gate cookies across shell and accept hosts.",
+      "Sign-in binds PKCE/state to the browser, sanitizes next redirects, rejects mismatched identities in signedIn, and sign-out clears all gate cookies across shell and accept hosts.",
     authority: "gate/core.ts (signIn, callback, signedIn, signInCookies, accessIn, after, edge SIGN_OUT) + gate/http.ts (local, nextOf)",
   },
   arbitrary: Arbitrary.schema(SignInHistorySchema),
@@ -297,7 +287,6 @@ defineOracle<SignInHistory, SignInHistory, { expectedNext: string; expectedX: st
       con("callback-expired-signedin", ["callback-expired-signedin-home"], () => mkSignIn({ scenario: "badStateSignedIn" })),
       con("callback-expired-400", ["callback-expired-400"], () => mkSignIn({ scenario: "badState" })),
       con("signedin-wrong-idp", ["signedin-wrong-idp-400"], () => mkSignIn({ scenario: "wrongIdp", nextKind: "evilOrigin" })),
-      con("signedin-denied", ["signedin-denied-403"], () => mkSignIn({ scenario: "deniedUser" })),
       con("signout-tab-and-end", ["signout-after-out", "signout-after-end"], () =>
         mkSignIn({ idpMode: "singleWithEnd", scenario: "signOutFull" })
       ),
@@ -316,7 +305,6 @@ defineOracle<SignInHistory, SignInHistory, { expectedNext: string; expectedX: st
     "callback-expired-400",
     "signedin-success",
     "signedin-wrong-idp-400",
-    "signedin-denied-403",
     "signout-after-out",
     "signout-after-end",
   ],
@@ -385,7 +373,6 @@ defineOracle<SignInHistory, SignInHistory, { expectedNext: string; expectedX: st
     if (!done) return violation("gate.signin-lifecycle", "signedIn", "missing signedIn observation");
     if (plan.scenario === "wrongIdp" || plan.scenario === "emptySub")
       return differs("gate.signin-lifecycle", "signedIn.badId", done.status, 400) ?? pass;
-    if (plan.scenario === "deniedUser") return differs("gate.signin-lifecycle", "signedIn.denied", done.status, 403) ?? pass;
     return (
       differs("gate.signin-lifecycle", "signedIn.guards", done.signedInGuardsOk, true, "signedIn failed method/host/path/access guard") ??
       differs("gate.signin-lifecycle", "signedIn.location", done.location, expected.expectedNext, "signedIn redirected to wrong next") ??

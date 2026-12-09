@@ -42,7 +42,7 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
   law: {
     id: "gate.oauth-grants",
     statement:
-      "The MCP OAuth server exposes metadata/DCR/token endpoints only when enabled outside Access, binds authorization codes to PKCE S256 + client_id + redirect_uri, refuses agents on approval endpoints, and revokes denied grants immediately.",
+      "The MCP OAuth server exposes metadata/DCR/token endpoints only when enabled outside Access, binds authorization codes to PKCE S256 + client_id + redirect_uri, refuses agents on approval endpoints, and mints a token from a refresh grant only with Erga's pass for that same grant (the gate keeps no list of people or grants).",
     authority: "gate/agents.ts (agents, asked, register, token, metadata) + gate/core.ts (pass, after)",
   },
   arbitrary: Arbitrary.schema(OAuthHistorySchema),
@@ -78,8 +78,8 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
       con("authz-unauth-page-and-api", [], () => mkOAuth({ scenario: "authzUnauthPage" })),
       con("token-bad-pkce", ["token-code-bad-pkce"], () => mkOAuth({ scenario: "tokenWrongVerifier", redirectKind: "ipv4" })),
       con("token-unsupported-grant", ["token-unsupported-grant"], () => mkOAuth({ scenario: "tokenUnsupportedGrant" })),
-      con("token-refresh-denied-and-bearer-revoked", ["token-denied-400", "agent-bearer-denied"], () =>
-        mkOAuth({ scenario: "tokenRefreshDenied", redirectKind: "ipv6" })
+      con("token-refresh-revoked-needs-origin", ["token-refresh-needs-origin"], () =>
+        mkOAuth({ scenario: "tokenRefreshRevoked", redirectKind: "ipv6" })
       ),
       con("pasted-token-ok", ["after-token-ok"], () => mkOAuth({ scenario: "pastedTokenOk" })),
       con("pasted-token-bridge-ok", ["after-token-ok"], () => mkOAuth({ agents: "bridge", scenario: "pastedTokenOk" })),
@@ -115,9 +115,8 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     "token-code-bad-pkce",
     "token-refresh-ok",
     "token-unsupported-grant",
-    "token-denied-400",
+    "token-refresh-needs-origin",
     "agent-bearer-ok",
-    "agent-bearer-denied",
     "device-post-nobody",
     "bridge-sso-blocked",
   ],
@@ -224,12 +223,12 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
       expected.redirAllowed
     )
       return differs("gate.oauth-grants", "token.reject", byName("token")?.status, 400, "invalid code exchange must fail with 400") ?? pass;
-    if (plan.scenario === "tokenRefreshDenied" && expected.ergaOauth && expected.redirAllowed) {
-      const rev = byName("revokedBearer");
+    if (plan.scenario === "tokenRefreshRevoked" && expected.ergaOauth && expected.redirAllowed) {
+      const ref = byName("refresh");
       return (
-        differs("gate.oauth-grants", "refresh.denied", byName("refresh")?.status, 400) ??
-        differs("gate.oauth-grants", "bearer.denied", rev?.status, 401) ??
-        differs("gate.oauth-grants", "bearer.invalid", rev?.invalidToken, true) ??
+        differs("gate.oauth-grants", "refresh.asked", ref?.askedRefresh, true) ??
+        differs("gate.oauth-grants", "refresh.stillAsks", ref?.stillAsks, true, "a pass for another grant must mint nothing") ??
+        differs("gate.oauth-grants", "refresh.minted", ref?.hasAccess, false) ??
         pass
       );
     }

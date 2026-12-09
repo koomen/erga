@@ -10,7 +10,6 @@ import {
   EXCHANGE,
   forward,
   framed,
-  gone,
   HOUR,
   json,
   NO_STORE,
@@ -33,7 +32,6 @@ declare const GATE_TRUSTED: boolean | undefined;
 declare const GATE_TRUSTED_ALLOWED: boolean | undefined;
 declare const GATE_PRIVATE: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
-declare const GATE_NO_DENY: boolean | undefined;
 declare const GATE_NO_REDIRECTS: boolean | undefined;
 
 /** External agents mode: off (blocked at public edge; privateHost still serves configured redirects), bridge, or oauth. */
@@ -107,7 +105,7 @@ export async function privateGate(
   q: Req,
   c: Config,
   p: Port,
-  whoOf: (q: Req, c: Config, p: Port, now: number) => Promise<Proven | "bad" | "gone">,
+  whoOf: (q: Req, c: Config, p: Port, now: number) => Promise<Proven | "bad">,
   unauth: (c: Config, invalid?: boolean, host?: string) => Answer
 ): Promise<Answer> {
   if (c.idp == "access") return respond(404, "Not found");
@@ -115,7 +113,7 @@ export async function privateGate(
   if (ag) return ag;
   if (q.path != "/mcp" && (q.method != "POST" || q.path != REFRESH)) return respond(404, "Not found");
   const who = await whoOf(q, c, p, Math.floor(q.now / 1000));
-  if (who == "bad" || who == "gone" || who.kind != "agent") return unauth(c, who == "bad", c.privateHost);
+  if (who == "bad" || who.kind != "agent") return unauth(c, who == "bad", c.privateHost);
   return forward(who);
 }
 
@@ -304,10 +302,6 @@ async function token(q: Req, c: Config, p: Port, now: number): Promise<Answer> {
     g = await open<Grant>(p, c.key, "r", f.refresh_token, now);
   } else return bad("unsupported_grant_type");
   if (!g || g.k != f.client_id || !(g.u > now)) return bad();
-  if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
-    const isGone = await gone(p, g);
-    if (isGone) return bad();
-  }
   const who = { p: g.p, sub: g.sub, g: g.g, x: g.x };
   if (f.grant_type == "refresh_token") {
     const v = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, "v", q.headers[EXCHANGE], now);
@@ -356,10 +350,6 @@ export async function agentAfter(
       q.method == "POST" &&
       q.path == REFRESH
     ) {
-      if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
-        const rGone = await gone(p, who);
-        if (rGone) return null;
-      }
       const v = await seal(p, c.key, "v", { p: who.p, sub: who.sub, g: who.g, x: who.x }, now + 60);
       return { headers: Object.assign({ [TOKEN]: v }, NO_STORE), cookies: [] };
     }
@@ -380,10 +370,6 @@ export async function agentAfter(
       elsewhere(q, c)
     )
       return null;
-    if (!(typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY)) {
-      const isGone = await gone(p, who);
-      if (isGone) return null;
-    }
     const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
     const days = now + maxH * HOUR;
     if ((typeof GATE_OAUTH_UI == "undefined" ? c.agents == "oauth" || !!c.privateHost : GATE_OAUTH_UI) && q.path == "/oauth/authorize") {

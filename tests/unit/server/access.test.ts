@@ -61,8 +61,8 @@ test("the highest access of the role, the rules that match and Anyone's level; n
   await dir.users.setUserRole(ADMIN, "dee", "read");
   await dir.rules.add(ADMIN, { kind: "github_org", value: "acme", access: "write" });
   expect(await accessOf(dir, "dee")).toBe("write");
-  // Removed: their own role goes, their account stays, and their groups decide.
-  await dir.users.remove(ADMIN, "dee");
+  // Their own role taken away: their account stays, and their groups decide.
+  await dir.users.add(ADMIN, "dee", { access: null });
   expect((await dir.users.get("dee"))?.access).toBe(null);
   expect(await accessOf(dir, "dee")).toBe("write");
   // A group can't deny: its rule is removed.
@@ -221,11 +221,11 @@ test("the rules' own rules: admins only; groups only, with read or write; values
   expect((await dir.rules.list(ADMIN)).some((r) => r.kind == "github_org")).toBe(false);
   await dir.users.add(ADMIN, "lu");
   expect(await accessOf(dir, "lu")).toBe("write");
-  await dir.users.remove(ADMIN, "lu");
+  // Their role taken away, with no rule for them: they may not sign in.
+  await dir.users.add(ADMIN, "lu", { access: null });
   expect(await dir.users.allowed("lu")).toBe(false);
   expect((await dir.users.get("lu"))?.access).toBe(null);
-  await expect(dir.users.remove(ADMIN, "nobody")).rejects.toThrow("isn't a user");
-  await expect(dir.users.remove(ADMIN, "koomen")).rejects.toThrow("DEV_LOGIN");
+  await expect(dir.users.setUserRole(ADMIN, "nobody", "read")).rejects.toThrow("isn't a user");
   await expect(dir.users.setUserRole(ADMIN, "koomen", "read")).rejects.toThrow("DEV_LOGIN");
 });
 

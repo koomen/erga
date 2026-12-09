@@ -111,7 +111,7 @@ export function req(
 /** What Erga's answer asks, for the caller the gate finds on the request (as a mount calls it). */
 export const after = async (q: Req, c: Config, p: typeof port, ask: string | null) => {
   const who = await callerOf(q, c, p);
-  return afterAs(q, c, p, ask, who == "bad" || who == "gone" ? { kind: "none" } : who);
+  return afterAs(q, c, p, ask, who == "bad" ? { kind: "none" } : who);
 };
 
 export type Respond = Extract<Answer, { do: "respond" }>;

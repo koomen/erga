@@ -25,7 +25,6 @@ export const THEMES: readonly { id: string; title: string; fits: (s: Situation, 
       (NAMED.OWN as readonly string[]).includes(s.route) &&
       (s.route == "edge" || s.method != "GET" || s.host != "shell"),
   },
-  { id: "removed", title: "A removed person's cookies and grants", fits: (_s, row) => /\.removed$/.test(row) },
   {
     id: "callback-error",
     title: "The provider says no",

@@ -106,11 +106,6 @@ export function directoryOf(env: Env): Directory {
       news: async (news) => {
         await env.NEWS?.getByName("news").publish(news);
       },
-      // A removed user loses live bridge, panel, and document room sockets right away.
-      userRemoved: async (login) => {
-        const who = login.toLowerCase();
-        await env.AGENTS?.getByName(who).evict(who);
-      },
       credentialSecret: secretsKey(env),
       fallback: (name) => !!String((env as unknown as Record<string, unknown>)[name] ?? "").trim(),
       // A new API key is checked with its provider; locally (the tests), with the dev server's stand-in for the four.

@@ -3,32 +3,14 @@
 
 import { Arbitrary, Schema } from "effect";
 import { accessCaller, accessOf } from "../../../gate/access.ts";
-import { type Config, open, type Port, type Req, SIGN_IN_DAYS } from "../../../gate/core.ts";
-import {
-  cookie,
-  each,
-  elsewhere,
-  gone,
-  HOUR,
-  isContent,
-  isPage,
-  local,
-  parseForm,
-  respond,
-  seal,
-  STATE,
-  withQuery,
-} from "../../../gate/http.ts";
+import { type Config, open, type Req, SIGN_IN_DAYS } from "../../../gate/core.ts";
+import { cookie, each, elsewhere, HOUR, isContent, isPage, local, parseForm, respond, seal, STATE, withQuery } from "../../../gate/http.ts";
 import { CLOCK_SKEW_MS } from "../../../gate/oidc.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS, makeReq as mkBaseReq } from "./harness.ts";
 
 const BASE_NOW_S = Math.floor(BASE_NOW_MS / 1000);
-const makePort = (denied?: ReadonlySet<string>): Port => ({
-  ...webPort,
-  denied: denied ? (sub, p) => denied.has(`${p}:${sub}`) : undefined,
-});
 const makeReq = (overrides: Partial<Req> = {}): Req => mkBaseReq({ host: "erga.example.com", path: "/", ...overrides });
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
@@ -69,7 +51,7 @@ defineOracle<HttpCase>({
   law: {
     id: "gate.http-wire",
     statement:
-      "open/each/gone enforce exact 4096-byte length, 3-part format, MAC, and strict expiry; cookie sets exact Secure/SameSite/Partitioned/Domain/Max-Age flags; isContent excludes shell; local/onContent enforce 1400-byte limits; respond/hop set exact headers and HTML escaping; elsewhere/isPage enforce exact Fetch Metadata rules.",
+      "open/each enforce exact 4096-byte length, 3-part format, MAC, and strict expiry; cookie sets exact Secure/SameSite/Partitioned/Domain/Max-Age flags; isContent excludes shell; local/onContent enforce 1400-byte limits; respond/hop set exact headers and HTML escaping; elsewhere/isPage enforce exact Fetch Metadata rules.",
     authority: "gate/http.ts",
   },
   arbitrary: Arbitrary.schema(HttpCaseSchema),
@@ -106,7 +88,7 @@ defineOracle<HttpCase>({
       name: "real",
       kind: "real",
       async drive(h, observe) {
-        const port = makePort();
+        const port = webPort;
         const key = "k".repeat(32);
         const now = BASE_NOW_S;
         const cfg = makeCfg({
@@ -120,7 +102,7 @@ defineOracle<HttpCase>({
           `c1=val; Path=/; Max-Age=${Math.max(0, Math.floor(h.age))}; HttpOnly` + (h.https ? "; Secure" : "") + "; SameSite=Lax";
         observe("reach", h.site === "None" && h.https ? "cookie-https-none" : h.https ? "cookie-https-lax" : "cookie-http-lax");
 
-        // 2. open / each / gone exact boundaries
+        // 2. open / each exact boundaries
         const valid = await seal(port, key, "s", { sub: "a" }, now + 1);
         const atNow = await seal(port, key, "s", { sub: "a" }, now);
         const parts = valid.split(".");
@@ -165,9 +147,6 @@ defineOracle<HttpCase>({
         };
         const eachNone = (await each(port, key, "s", ["bad1", "bad2"], now)) === null;
         const eachSecond = (await each(port, key, "s", ["bad1", valid], now)) !== null;
-        const noDenyPort: Port = { hmac: port.hmac, sha256: port.sha256, enc: port.enc, dec: port.dec };
-        const goneWithoutHook = (await gone(noDenyPort, { p: "sso", sub: "u1" })) === false;
-        const goneWithHook = (await gone(makePort(new Set(["sso:u1"])), { p: "sso", sub: "u1" })) === true;
 
         // 3. isContent, cookie names, withQuery, local
         const nestedCfg = makeCfg({ shell: "app.docs.example.org", content: "docs.example.org" });
@@ -229,8 +208,6 @@ defineOracle<HttpCase>({
           openChecks,
           eachNone,
           eachSecond,
-          goneWithoutHook,
-          goneWithHook,
           hostChecks,
           qChecks,
           respChecks,
@@ -259,8 +236,6 @@ defineOracle<HttpCase>({
     },
     eachNone: true,
     eachSecond: true,
-    goneWithoutHook: true,
-    goneWithHook: true,
     hostChecks: {
       shellNotContent: true,
       validContent: true,

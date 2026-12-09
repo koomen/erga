@@ -1,12 +1,11 @@
 // Live checks for agent grant lifecycle and external agent services (checks.ts):
 //   - revoking a grant closes a live bridge WebSocket (/api/agent/bridge);
-//   - removing a user (POST /api/admin/remove) stops browser sessions, agent API, refresh tokens, and live sockets at once;
 //   - a grant (pasted token and OAuth refresh token) cannot outlive the server's sign_in_days setting;
 //   - a deploy-trusted OAuth client (OAUTH_TRUSTED_REDIRECTS) connects silently with strictly documents scope.
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { BrowserContext, Page } from "playwright-core";
+import type { Page } from "playwright-core";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import type { AwsEntry } from "../cli/config.ts";
 import { awsCli } from "../hosts/aws/cli.ts";
@@ -288,140 +287,6 @@ export async function checkBridgeRevokeFallback(o: {
     if (o.tokens.includes(id)) {
       await o.tool("revoke", { token: id }).catch(() => null);
       const idx = o.tokens.indexOf(id);
-      if (idx >= 0) o.tokens.splice(idx, 1);
-    }
-  }
-}
-
-/**
- * Unified Remove step for `bob` inside `removal`: creates a live grant + bridge WebSocket as `bob`,
- * calls `POST /api/admin/remove` by email as `ada`, and verifies session, open document, agent API,
- * refresh token, and live bridge socket all stop at once. Always restores `bob` in `finally`.
- */
-export async function checkRemoveLive(o: {
-  origin: string;
-  stamp: string;
-  adaPage: Page;
-  bobContext: BrowserContext;
-  bobDocPage: Page;
-  docUrl: string;
-  docMarker: string;
-  bobEmail: string;
-  tokens: string[];
-  tool: <T = Record<string, unknown>>(name: string, args: Record<string, unknown>) => Promise<T>;
-  until: <T>(ready: () => T | Promise<T>, ms?: number) => Promise<T | null>;
-  loadsUntil: (page: Page, url: string, done: () => Promise<boolean>, ms?: number) => Promise<number | null>;
-  docFrame: (page: Page, text: string, ms?: number) => Promise<unknown>;
-  asksSignIn: (page: Page) => Promise<boolean>;
-}): Promise<{ ok: boolean; note: string }> {
-  let bobToken: string | null = null;
-  let bobTokenId: string | null = null;
-  let bobRefresh: { refreshToken: string; clientId: string; tokenEndpoint: string } | null = null;
-  let sock: LiveBridgeSocket | null = null;
-  const authPage = await o.bobContext.newPage();
-  try {
-    // Prefer a real OAuth grant so refresh-token invalidation is checked too; fall back to a pasted token in bridge mode.
-    const oauth = await approveLoopbackOAuth({
-      origin: o.origin,
-      page: authPage,
-      clientName: "Erga live remove",
-      until: o.until,
-    }).catch(() => null);
-    if (oauth) {
-      bobToken = oauth.accessToken;
-      bobTokenId = oauth.tokenId;
-      if (oauth.refreshToken)
-        bobRefresh = { refreshToken: oauth.refreshToken, clientId: oauth.clientId, tokenEndpoint: oauth.tokenEndpoint };
-    } else {
-      const minted = await authPage.request.post(`${o.origin}/tokens/new`, {
-        headers: { Origin: o.origin },
-        data: { label: "Erga live remove", scope: "documents" },
-      });
-      if (minted.ok()) {
-        const t = minted.headers()["x-erga-token"] ?? "";
-        const body = (await minted.json().catch(() => ({}))) as { info?: { id?: string } };
-        if (t && body.info?.id) {
-          bobToken = t;
-          bobTokenId = body.info.id;
-        }
-      }
-    }
-    if (bobTokenId) o.tokens.push(bobTokenId);
-    if (bobToken) sock = await openBridgeSocket(o.origin, bobToken, `live-remove-${o.stamp}`);
-
-    const rem = await o.adaPage.request.post(`${o.origin}/api/admin/remove`, {
-      headers: { Origin: o.origin, "Content-Type": "application/json" },
-      data: { email: o.bobEmail },
-    });
-    if (rem.status() != 200) return { ok: false, note: `POST /api/admin/remove answered ${rem.status()}` };
-
-    const problems: string[] = [];
-    const sockClosed = sock ? await sock.waitClosed(10_000) : null;
-    if (sockClosed && !sockClosed.closed) problems.push("live bridge socket stayed open after removal");
-
-    const stopped = await o.loadsUntil(
-      o.bobDocPage,
-      o.docUrl,
-      async () =>
-        !(await o.docFrame(o.bobDocPage, o.docMarker, 2000)) &&
-        ((await o.asksSignIn(o.bobDocPage)) ||
-          /The sign-in was refused|Your access to this server was removed/.test(await o.bobDocPage.innerText("body").catch(() => "")))
-    );
-    const said = (await o.bobDocPage.innerText("body").catch(() => "")).replace(/\s+/g, " ").slice(0, 60);
-    if (stopped == null) problems.push(`20 s after removal, bob still sees the document: ${said}`);
-
-    const browserApi = await o.bobDocPage.request.post(`${o.origin}/api/tools/whoami`, {
-      headers: { Origin: o.origin },
-      data: {},
-    });
-    if (browserApi.ok()) problems.push(`removed bob's browser API answered ${browserApi.status()}`);
-
-    let agentApiStatus: number | null = null;
-    if (bobToken) {
-      const a = await o.until(async () => {
-        const r = await bearerWhoami(o.origin, bobToken!);
-        return r.status == 401 ? r.status : null;
-      }, 10_000);
-      agentApiStatus = a ?? (await bearerWhoami(o.origin, bobToken)).status;
-      if (agentApiStatus != 401) problems.push(`removed bob's agent token answered ${agentApiStatus}`);
-      else if (bobTokenId) {
-        const idx = o.tokens.indexOf(bobTokenId);
-        if (idx >= 0) o.tokens.splice(idx, 1);
-      }
-    }
-
-    let refreshStatus: number | null = null;
-    if (bobRefresh) {
-      const refRes = await fetch(bobRefresh.tokenEndpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "refresh_token",
-          refresh_token: bobRefresh.refreshToken,
-          client_id: bobRefresh.clientId,
-        }),
-      });
-      refreshStatus = refRes.status;
-      if (refreshStatus != 400) problems.push(`removed bob's refresh_token answered ${refreshStatus}, expected 400`);
-    }
-
-    if (problems.length) return { ok: false, note: problems.join("; ") };
-    const bits = [
-      `doc stopped (${stopped} s, "${said}")`,
-      `browser API ${browserApi.status()}`,
-      ...(agentApiStatus != null ? [`agent API ${agentApiStatus}`] : []),
-      ...(refreshStatus != null ? [`refresh ${refreshStatus}`] : []),
-      ...(sockClosed?.closed ? [`bridge socket closed (${sockClosed.code})`] : []),
-    ];
-    return { ok: true, note: `removed by email (${bits.join(", ")})` };
-  } finally {
-    sock?.close();
-    await authPage.close().catch(() => null);
-    // Always restore bob's write role so subsequent live runs find bob clean.
-    await o.tool("set_user", { action: "role", login: "bob", role: "write" }).catch(() => null);
-    if (bobTokenId && o.tokens.includes(bobTokenId)) {
-      await o.tool("revoke", { token: bobTokenId }).catch(() => null);
-      const idx = o.tokens.indexOf(bobTokenId);
       if (idx >= 0) o.tokens.splice(idx, 1);
     }
   }

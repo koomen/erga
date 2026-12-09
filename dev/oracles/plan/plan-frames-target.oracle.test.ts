@@ -365,7 +365,7 @@ defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
 
 const FilesAccessSchema = Schema.Struct({
   bobShared: Schema.Boolean,
-  bobRemoved: Schema.Boolean,
+  bobRoleCleared: Schema.Boolean,
   docPublic: Schema.Boolean,
   publicSharingEnabled: Schema.Boolean,
 });
@@ -382,7 +382,7 @@ interface FilesAccessObs {
 function evalFilesAccessSpec(plan: FilesAccess): { bob: boolean; anon: boolean } {
   const users = new Map<string, SpecUserState>([
     ["ada", { login: "ada", isAdmin: true, ownAccess: "write", groups: [] }],
-    ["bob", { login: "bob", isAdmin: false, ownAccess: plan.bobRemoved ? null : "write", groups: [] }],
+    ["bob", { login: "bob", isAdmin: false, ownAccess: plan.bobRoleCleared ? null : "write", groups: [] }],
   ]);
   const shares = new Map<string, "viewer" | "commenter" | "editor">();
   if (plan.bobShared) shares.set("bob", "viewer");
@@ -416,23 +416,27 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
       {
         name: "private-shared-bob",
         enters: ["shared-active"],
-        build: () => ({ bobShared: true, bobRemoved: false, docPublic: false, publicSharingEnabled: false }),
+        build: () => ({ bobShared: true, bobRoleCleared: false, docPublic: false, publicSharingEnabled: false }),
       },
       {
-        name: "shared-then-removed-bob",
-        enters: ["shared-removed"],
-        build: () => ({ bobShared: true, bobRemoved: true, docPublic: false, publicSharingEnabled: false }),
+        name: "shared-then-role-cleared-bob",
+        enters: ["shared-role-cleared"],
+        build: () => ({ bobShared: true, bobRoleCleared: true, docPublic: false, publicSharingEnabled: false }),
       },
       {
         name: "public-doc-visible-to-anon",
         enters: ["public-on"],
-        build: () => ({ bobShared: false, bobRemoved: false, docPublic: true, publicSharingEnabled: true }),
+        build: () => ({ bobShared: false, bobRoleCleared: false, docPublic: true, publicSharingEnabled: true }),
       },
     ],
   },
-  states: ["shared-active", "shared-removed", "public-on"],
+  states: ["shared-active", "shared-role-cleared", "public-on"],
   reached: (plan) => [
-    plan.docPublic && plan.publicSharingEnabled ? "public-on" : plan.bobShared && plan.bobRemoved ? "shared-removed" : "shared-active",
+    plan.docPublic && plan.publicSharingEnabled
+      ? "public-on"
+      : plan.bobShared && plan.bobRoleCleared
+        ? "shared-role-cleared"
+        : "shared-active",
   ],
   determinism: true,
   model: () => ({
@@ -472,7 +476,7 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
         }
         if (plan.bobShared) await h.dir.share({ login: "ada", admin: true }, "docfa001", "bob", "viewer");
         if (plan.docPublic && plan.publicSharingEnabled) await h.dir.share({ login: "ada", admin: true }, "docfa001", "*", "viewer");
-        if (plan.bobRemoved) await h.dir.users.remove(root, "bob");
+        if (plan.bobRoleCleared) await h.dir.users.add(root, "bob", { access: null });
 
         const probe = async (who: { provider: string; sub: string; login: string } | null) => {
           const auth = who
@@ -523,9 +527,9 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
     differs("PLAN.PHASE2.ACCESS_FILES_MATCHES_VIEW", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
-      name: "catches-files-route-leaking-to-removed-user",
+      name: "catches-files-route-leaking-to-user-with-no-role",
       law: "PLAN.PHASE2.ACCESS_FILES_MATCHES_VIEW",
-      history: "shared-then-removed-bob",
+      history: "shared-then-role-cleared-bob",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as FilesAccessObs), bobViewEqualsFiles: false } } : o)),

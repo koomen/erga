@@ -8,9 +8,9 @@
 //     app refuses its request before any route (`refusedAgent`);
 //   - a person, by their sign-in: their account, found by the issuer and its subject for them (accounts.ts makes the
 //     account at the first sign-in). Only users may sign in (users.ts), and a sign-in lasts only while its person
-//     still is one, and until they sign out (Users.endSessions ends every sign-in made before it, on every device).
-//     The gate keeps no state: it still takes an ended sign-in's cookie for good, so the app's answer asks the gate
-//     to end that browser's cookies (`signedOut`);
+//     still is one, and until they sign out (Users.endSessions ends every sign-in made before it, on every device:
+//     the caller says when its sign-in was made). The gate keeps no state, and no list of people: it still takes an
+//     ended sign-in's cookie for good, so the app's answer asks the gate to end that browser's cookies (`signedOut`);
 //   - nobody the gate knows, in a request of the server's own browser: while it renders a document's page in the viewer
 //     for an agent (view_page), Erga answers its requests for Erga's own addresses in process (worker/render.ts),
 //     and marks each request that the viewer's own page made (`viewRequest`). The mark names the person and one
@@ -25,13 +25,13 @@
 // ?user=Ada, else as the dev login, unless the browser signed in or out itself): its subject is the account's login.
 // It counts on this machine only.
 
-import { CALLER, type Proven } from "../../gate/core.ts";
+import { ACCESS_SIGN_OUT, CALLER, type Proven } from "../../gate/core.ts";
 import type { Users } from "../directory/index.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
 import { redirect } from "../http.ts";
 import { safeNext } from "../pages/index.ts";
 import { asking, callerOf, DEV, providerFor } from "./caller.ts";
-import { agentModeOf } from "./mode.ts";
+import { agentModeOf, isAccessMode } from "./mode.ts";
 
 /** Asked more than once for one request (the route, then the account corner): worked out once. */
 const sessions = new WeakMap<Request, Promise<Session | null>>();
@@ -67,69 +67,45 @@ const ended = new WeakSet<Request>();
  * around in a loop behind a gate in front: the gate lets it in, the server sends it to sign in, and the gate has
  * signed it in already.
  */
-export const signedOut = <A extends Parameters<typeof asking>[0]>(request: Request, answer: A) => {
+export const signedOut = <A extends Parameters<typeof asking>[0]>(platform: Pick<Platform, "signIn">, request: Request, answer: A) => {
   if (!ended.has(request)) return answer;
+  const page = request.method == "GET" && /^(document|iframe|frame)$/.test(request.headers.get("sec-fetch-dest") ?? "");
+  const url = new URL(request.url);
+  const here = safeNext(url.pathname + url.search);
+  // Behind Cloudflare Access the gate has no cookie to end, and Access's token for this browser stays as old as it is.
+  // So a page goes by Access's own sign-out and back to the same address (`returnTo`: an application's own domain,
+  // Cloudflare's session management docs): Access signs the person in again, with a new token, if they still may.
+  if (isAccessMode(platform.signIn))
+    return page
+      ? redirect(`${ACCESS_SIGN_OUT}?returnTo=${encodeURIComponent(url.origin + here)}`, 302, { "Cache-Control": "no-store" })
+      : answer;
   if (answer.status < 400) return asking(answer, "out");
   // Trap: CloudFront runs no viewer-response function on an origin's answer of 400 or more (seen on a real
   // distribution, 2026-11-19): the ask would reach the browser, and the cookies stay. So a page gets the same address
   // again, as a redirect that asks; any other request keeps its refusal, with no ask (its next page ends the cookies).
-  const page = request.method == "GET" && /^(document|iframe|frame)$/.test(request.headers.get("sec-fetch-dest") ?? "");
   if (!page) return answer;
-  const url = new URL(request.url);
-  return asking(redirect(safeNext(url.pathname + url.search), 302, { "Cache-Control": "no-store" }), "out");
+  return asking(redirect(here, 302, { "Cache-Control": "no-store" }), "out");
 };
 
 /** Whether the caller is of local development's issuer (mount.ts), which a gate in front never is: it counts on this machine only. */
 const ofDev = (platform: Platform, who: { p: string }) => platform.signIn.mode == "oauth" && who.p == DEV;
 
-/** Account lookup already resolved by `removed()` for this exact request (mount.ts shares it into `upstream`). */
-export type ResolvedAccount = { login: string; sessionsEnded: number };
-const sharedAccounts = new WeakMap<Request, { p: string; sub: string; account: ResolvedAccount | null }>();
-
-/** Passes a single-request identity lookup from `removed()` to `sessionOf()` on the exact same HTTP request. */
-export function shareAccount(request: Request, who: { p: string; sub: string }, account: ResolvedAccount | null): void {
-  sharedAccounts.set(request, { p: who.p, sub: who.sub, account });
-}
-
 /** The account a person's sign-in is (with live `users.sessions` cutoff): by the issuer's subject; locally, the dev issuer's subject is the login. */
 async function accountOf(
   platform: Platform,
   who: { p: string; sub: string },
-  url: URL,
-  request?: Request
-): Promise<ResolvedAccount | null> {
+  url: URL
+): Promise<{ login: string; sessionsEnded: number } | null> {
   if (ofDev(platform, who)) return platform.dev(url) ? { login: who.sub, sessionsEnded: 0 } : null;
-  const hit = request ? sharedAccounts.get(request) : undefined;
-  if (hit && hit.p == who.p && hit.sub == who.sub) {
-    sharedAccounts.delete(request!);
-    return hit.account;
-  }
   const id = await platform.directory.identities.find(providerFor(platform, who), who.sub);
   return id ? { login: id.login, sessionsEnded: id.sessionsEnded } : null;
 }
 
-/**
- * Whether an admin removed the person of a sign-in: they have an account here, and it may not sign in now (its own
- * role, its groups and Anyone's level give it nothing). Someone with no account yet is not removed: their first
- * sign-in makes one. This is the gate's deny list (gate/core.ts, Removal; mount.ts gives it to the gate).
- * Optional `onAccount` lets `gated()` reuse the same request's live lookup in `sessionOf()`.
- */
-export async function removed(
-  platform: Platform,
-  who: { p: string; sub: string },
-  url: URL,
-  onAccount?: (who: { p: string; sub: string }, account: ResolvedAccount | null) => void
-): Promise<boolean> {
-  const account = await accountOf(platform, who, url);
-  onAccount?.(who, account);
-  return account != null && !(await platform.directory.users.allowed(account.login));
-}
-
 async function person(platform: Platform, request: Request, who: Extract<Proven, { kind: "person" }>, url: URL): Promise<Session | null> {
   const dev = platform.dev(url);
-  const account = await accountOf(platform, who, url, request);
+  const account = await accountOf(platform, who, url);
   if (!account) return null;
-  // Their sign-out or admin removal since ended it, on every device and every isolate at once (`users.sessions`
+  // Their sign-out since ended it, on every device and every isolate at once (`users.sessions`
   // read live with `identities` in the same query). Not local development's issuer: mount.ts makes its sign-in anew
   // for each request.
   if (!ofDev(platform, who) && who.i <= account.sessionsEnded) {
@@ -179,7 +155,7 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
   if (agentModeOf(platform) == "off" && !onPrivate) return null;
   const users = platform.directory.users;
   if (who.p == "access" && who.c) {
-    const login = (await accountOf(platform, who, url, request))?.login ?? null;
+    const login = (await accountOf(platform, who, url))?.login ?? null;
     if (!login || !(await users.allowed(login))) return null;
     const grant = await platform.grants
       .forAccessClient({ p: who.p, sub: who.sub, c: who.c }, login, accessAgentLabel(request, who.c))

@@ -37,18 +37,17 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
 - people (op people) reads /admin/access: the users with a role of their own, the group
   rules, Anyone's level, and whether users can share publicly. op set_user adds a user (a
   GitHub login or a Google email; in the mode gate, provider sso and their email; before
-  their first sign-in too), changes a role, or removes one: remove takes away their own
-  role, ends their browser sessions, revokes all their agent grants and refresh tokens,
-  clears waiting invites, and closes their live sockets (if a group rule or Anyone still
-  admits them, they can sign in again fresh with no agents connected). op set_access adds, changes or
+  their first sign-in too), changes a role, or removes a waiting invite. A user who
+  signed in is never removed: the sign-in decides who comes in. op set_access adds, changes or
   removes a group rule (a Google Workspace organization, a GitHub organization), sets
   Anyone's level, or turns public sharing on or off. The roles are "Admin", "Can create,
   edit and comment" (write) and "Can view documents" (read); a group's access is "Can
   view documents" or "Can create, edit and comment" (no access: remove its rule).
   Anyone's level is for everyone else: "No access", "Can view public documents", "Can
-  view documents shared with them" or "Can create and edit documents". A user gets the
-  highest of their role, the rules that match them and Anyone's level; with none of
-  them, they can't sign in. While public sharing is off, nobody can share a document
+  view documents shared with them" or "Can create and edit documents"; in the mode gate
+  the sign-in decides who is in, so only the last two, for everyone who signs in. A user
+  gets the highest of their role, the rules that match them and Anyone's level; with none
+  of them, they can't sign in. While public sharing is off, nobody can share a document
   with anyone with the link. Use those words with ${owner}.
 - people op analytics reads the Analytics page (/admin): each day's active people,
   document views and edits, and models' tokens (by the server's keys or people's own),

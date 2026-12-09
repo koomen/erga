@@ -7,7 +7,6 @@ import type { Answer, Caller, Config, Port, Req } from "./core.ts";
 // Optional compile-time flags injected only by gate/build.ts for CloudFront Functions (always undefined elsewhere).
 declare const GATE_ACCESS: boolean | undefined;
 declare const GATE_HTTPS: boolean | undefined;
-declare const GATE_NO_DENY: boolean | undefined;
 declare const GATE_NO_TAG: boolean | undefined;
 
 export const same = (a: string, b: string) => {
@@ -70,18 +69,10 @@ export const B64 = /^[A-Za-z0-9_-]+$/;
 /**
  * How many days a sign-in lasts when nobody says (Config.hours), and the most that a deploy or an admin may say (from
  * 1 day). The gate asks the issuer only at a sign-in: a person whom the issuer removed keeps their shell cookie until
- * its end. Only the deny list, or their removal from Erga's users, ends it before.
+ * its end. Only their own sign-out (Erga's server refuses a sign-in older than it) ends it before.
  */
 export const SIGN_IN_DAYS = 30;
 export const SIGN_IN_DAYS_MAX = 90;
-
-/** Whether the deny list has the person (`Port.denied`: a mount without one, such as CloudFront, has no list). */
-export async function gone(p: Port, who: { p: string; sub: string }) {
-  if (typeof GATE_NO_DENY != "undefined" && GATE_NO_DENY) return false;
-  if (!p.denied) return false;
-  const is = await p.denied(who.sub, who.p);
-  return is;
-}
 
 // ---------------------------------------------------------------- names, cookies, addresses
 

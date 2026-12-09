@@ -133,12 +133,16 @@ const afterAMonth: Journey = async (w) => {
   const app = ends(await enter(b), "person");
   return app || docOpens(w, await frameDoc(b));
 };
-const removed: Journey = async (w) => {
+const signedOutElsewhere: Journey = async (w) => {
   const b = await signedIn(w);
-  w.removed.add(ADA.sub);
+  w.signOutElsewhere(ADA.sub);
+  wait(1);
+  // Their next page ends the cookies that they held. Members only, the provider still knows them, so the same page
+  // signs them in again; where anyone may come in, the page is nobody's until they sign in.
   const v = await b.go(appPage(w));
-  const again = await b.go(appPage(w));
-  return v.looped || again.looped ? short(again) : served(again) ? `the app opened: ${short(again)}` : "";
+  if (v.looped) return short(v);
+  const again = w.m.open ? await signIn(b) : v;
+  return again.looped || !served(again) ? `the app did not open again: ${short(again)}` : "";
 };
 
 /** A sign-in that is sent back to one of the gate's own addresses still asks the provider one time. */
@@ -358,11 +362,10 @@ export const JOURNEYS: Check[] = [
     run: () => each(afterAMonth),
   },
   {
-    id: "removed",
+    id: "signed-out-elsewhere",
     kind: "journey",
-    title: "A removed person opens the app: it ends on a refusal, with no loop (deny list fed)",
+    title: "A person who signed out in another browser opens the app: a new sign-in opens it, with no loop",
     why: "R4, R8",
-    run: () => each(removed, () => true, { denyList: true }),
+    run: () => each(signedOutElsewhere),
   },
-  { id: "removed.erga", kind: "journey", title: "The same, as deployed (only Erga knows)", why: "R4, R8", run: () => each(removed) },
 ];

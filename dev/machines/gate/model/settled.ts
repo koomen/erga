@@ -7,6 +7,9 @@
 //
 // The sides were read from agreement.ts's output for the rows named (an input is on the table's side where it gives
 // the row's decision in 90 % of the situations that it answers there). The page shows the counted numbers beside them.
+//
+// (The settlement about a removed person's new sign-in left with its rows on 8 December 2026: Remove became "Sign out
+// everywhere", the gate keeps no deny list, and the inputs' word `denied` is never true: inputs/vocabulary.ts.)
 
 import type { Req } from "./table.ts";
 
@@ -35,20 +38,6 @@ const ALL = [...OPUS, ...NEON, "fable"];
 const but = (...names: string[]) => ALL.filter((n) => !names.includes(n));
 
 export const SETTLED: Settlement[] = [
-  {
-    theme: "removed",
-    title: "A removed person signs in again, or approves an agent",
-    region: "The gate's own sign-in; the sign-in's end, and what Erga's answer asks",
-    rows: ["signed.removed", "after.removed"],
-    sides: [
-      ["no cookie, no code, no token", but("fable")],
-      ["as for anyone", ["fable"]],
-    ],
-    why: "R4. Four tables (the Opus ones) do not model what Erga's answer asks, and are silent on the second row; none says the opposite.",
-    req: ["R4", "R8"],
-    sure: "sure",
-    main: "agrees",
-  },
   {
     theme: "callback-error",
     title: "The provider says no, and there is one provider",
@@ -127,7 +116,7 @@ export const SETTLED: Settlement[] = [
     theme: "access-agents",
     title: "Agents behind Access",
     region: "Behind Access, members only and open; an Erga bearer token, the OAuth server's addresses",
-    rows: ["access.agent", "access.agent.removed", "access.person", "access.none", "access.nobody", "after.access"],
+    rows: ["access.agent", "access.person", "access.none", "access.nobody", "after.access"],
     sides: [
       ["only Access's proof counts; no OAuth server of the gate's", []],
       ["Erga's tokens open, and the gate's OAuth server runs", ALL],
@@ -258,7 +247,7 @@ export const QUESTIONS: Question[] = [
     why: "Members only, every document request passes the gate, so a gate that knows the person refuses the next one. Where anyone may come in, the gate passes the request on as nobody, and Erga's own pass decides (an hour, renewed while in use, tied to the document and not the person): a removed person keeps a document that is not public for as long as they keep it open. That part was read in the code, not run. I could not check it on a live deployment: it needs an admin's sign-in and a person to remove.",
     asked: "all eight, as a finding",
     decided:
-      "Removal closes an open document at its next request. Members only: the member cookie and the ticket name the person, and the deny list is fed. Open deployments: Erga's pass for the document ends too.",
+      "Moot since Pete's decision of 8 December 2026: there is no Remove, and the gate keeps no deny list. The sign-in decides who comes in. What still closes an open document at its next request is the person's own sign-out and a share taken away: every document request goes over the shell, where Erga's server decides, in every deployment.",
   },
   {
     id: "cold-link",

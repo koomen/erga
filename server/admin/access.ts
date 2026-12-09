@@ -45,12 +45,21 @@ function ruleRow(r: AccessRule): string {
 /** What the deploy fixes: its control is off, and says why. */
 const fixed = (e: ConfigEntry) => (e.locked ? ` disabled title="Fixed by the deploy"` : "");
 
-/** Anyone's level: the anyone_access setting, as the Access page shows it. */
-const anyoneRow = (e: ConfigEntry) =>
-  `<li class="setting" data-live="setting:anyone_access" data-sort="0">
-    <div class="about"><label class="key" for="anyone-access" title="anyone_access">${esc(SETTINGS.anyone_access.label!)}</label><p class="desc">${esc(SETTINGS.anyone_access.description!)}</p></div>
-    <div class="value"><select class="access" id="anyone-access" aria-label="Access for anyone"${fixed(e)}>${ANYONE_LEVELS.map((v) => `<option value="${v}"${v == e.value ? " selected" : ""}>${ANYONE_LABEL[v]}</option>`).join("")}</select></div>
+/**
+ * Anyone's level: the anyone_access setting, as the Access page shows it. With single sign-on (`gated`) the sign-in
+ * decides who is in: the row says what everyone who signs in may do, read or write (Directory.anyone).
+ */
+const anyoneRow = (e: ConfigEntry, level: Anyone, gated = false) => {
+  const label = gated ? "Everyone who signs in" : SETTINGS.anyone_access.label!;
+  const desc = gated
+    ? "Your single sign-on decides who signs in. This is what they can do with no group or role of their own"
+    : SETTINGS.anyone_access.description!;
+  const levels = gated ? ANYONE_LEVELS.filter((v) => v == "read" || v == "write") : ANYONE_LEVELS;
+  return `<li class="setting" data-live="setting:anyone_access" data-sort="0">
+    <div class="about"><label class="key" for="anyone-access" title="anyone_access">${esc(label)}</label><p class="desc">${esc(desc)}</p></div>
+    <div class="value"><select class="access" id="anyone-access" aria-label="Access for anyone"${fixed(e)}>${levels.map((v) => `<option value="${v}"${v == level ? " selected" : ""}>${ANYONE_LABEL[v]}</option>`).join("")}</select></div>
   </li>`;
+};
 
 /**
  * The switch for sharing with anyone with the link: the public_sharing setting, as the Access page shows it. With
@@ -123,10 +132,11 @@ ${rules.map(ruleRow).join("\n")}
 export async function accessPage(platform: Platform, session: Session) {
   const who = whoOf(session),
     { rules, config } = platform.directory;
-  const [list, suggestions, anyone, sharing, users] = await Promise.all([
+  const [list, suggestions, anyone, level, sharing, users] = await Promise.all([
     rules.list(who),
     rules.suggestions(who),
     config.entry("anyone_access"),
+    platform.directory.anyone(),
     config.entry("public_sharing"),
     usersSection(platform, session),
   ]);
@@ -142,8 +152,8 @@ export async function accessPage(platform: Platform, session: Session) {
     <h3 class="sub-head" id="public-head">Everyone else</h3>
     <p class="lede">${gated ? "Anyone who can sign in to this server" : "The general public"}</p>
     <ol class="rows settings" data-live-kind="setting" data-live-view="access" data-live-order="asc" data-live-at="${Date.now()}">
-    ${anyoneRow(anyone)}
-    ${publicRow(sharing, anyone.value as Anyone, gated)}
+    ${anyoneRow(anyone, level, gated)}
+    ${publicRow(sharing, level, gated)}
     ${PUBLISHED_ROW}
     </ol>
     <p class="hint" id="public-hint" role="status"></p>
@@ -162,12 +172,11 @@ export const accessRows: LiveRows = async (platform, session, keys) => {
     const key = ruleKey(r.kind, r.value);
     if (key in out) out[key] = { html: ruleRow(r), sort: ruleSort(r) };
   }
-  const anyone = await config.entry("anyone_access");
-  if ("setting:anyone_access" in out) out["setting:anyone_access"] = { html: anyoneRow(anyone), sort: 0 };
+  const gated = platform.signIn.mode == "gate";
+  const level = await platform.directory.anyone({ fresh: true });
+  if ("setting:anyone_access" in out)
+    out["setting:anyone_access"] = { html: anyoneRow(await config.entry("anyone_access"), level, gated), sort: 0 };
   if ("setting:public_sharing" in out)
-    out["setting:public_sharing"] = {
-      html: publicRow(await config.entry("public_sharing"), anyone.value as Anyone, platform.signIn.mode == "gate"),
-      sort: 1,
-    };
+    out["setting:public_sharing"] = { html: publicRow(await config.entry("public_sharing"), level, gated), sort: 1 };
   return out;
 };

@@ -40,7 +40,7 @@ const MIGRATION_SQL = readdirSync(MIGRATIONS_DIR)
 
 const b64u = (buf: Uint8Array | Buffer): string => Buffer.from(buf).toString("base64url");
 
-function makePort(denied?: (sub: string, p: string) => boolean): Port {
+function makePort(): Port {
   return {
     hmac: (key, text) => b64u(createHmac("sha256", key).update(text).digest()),
     sha256: (text) => b64u(createHash("sha256").update(text).digest()),
@@ -49,7 +49,6 @@ function makePort(denied?: (sub: string, p: string) => boolean): Port {
       if (!/^[A-Za-z0-9_-]+$/.test(text)) return null;
       return Buffer.from(text, "base64url").toString("utf8");
     },
-    ...(denied ? { denied } : {}),
   };
 }
 
@@ -130,7 +129,7 @@ const GateScenarioSchema = Schema.Struct({
   portNum: Schema.Int.check(Schema.isBetween({ minimum: 1024, maximum: 65000 })),
   stateLen: Schema.Int.check(Schema.isBetween({ minimum: 4, maximum: 24 })),
   badRedirectKind: Schema.Literals(["external", "fragment", "javascript", "https-loopback", "userinfo"]),
-  badPkceKind: Schema.Literals(["wrong-verifier", "short-verifier", "wrong-client", "wrong-redirect", "expired-code", "denied-user"]),
+  badPkceKind: Schema.Literals(["wrong-verifier", "short-verifier", "wrong-client", "wrong-redirect", "expired-code"]),
   csrfKind: Schema.Literals(["cross-site-fetch", "foreign-origin", "same-site-fetch"]),
   agentPath: Schema.Literals(["/oauth/authorize", "/oauth/device", "/oauth/device/done"]),
   mintVerb: Schema.Literals(["code grant1", "deny", "token grant1 1770003600"]),
@@ -145,7 +144,7 @@ function gateStates(plan: GateScenario): Set<string> {
     "pkce-rejected",
     "agent-mint-refused",
     "csrf-refused",
-    "removed-principal-cleared",
+    "ended-sign-in-cleared",
   ]);
   s.add(`redirect-${plan.badRedirectKind}`);
   s.add(`pkce-${plan.badPkceKind}`);
@@ -159,7 +158,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
   law: {
     id: "SPEC.AUTH.GATE_OAUTH_CSRF_BOUNDARIES",
     statement:
-      "Gate enforces RFC 9728/8414/9207 metadata & iss binding, RFC 6749/7636 S256 PKCE + client/redirect/expiry binding with distinct per-exchange tags, AGENTS.md Rule 1 (no agent approval or token minting), Fetch Metadata/Origin CSRF refusal, and cookie clearing for removed principals.",
+      "Gate enforces RFC 9728/8414/9207 metadata & iss binding, RFC 6749/7636 S256 PKCE + client/redirect/expiry binding with distinct per-exchange tags, AGENTS.md Rule 1 (no agent approval or token minting), Fetch Metadata/Origin CSRF refusal, and, with no list of people at the gate, a sign-in's time handed on to Erga and its cookie ended when Erga asks.",
     authority: "AGENTS.md Rule 1; RFC 6749; RFC 7636; RFC 8414; RFC 9207; RFC 9728; gate/core.ts; gate/agents.ts; gate/http.ts",
   },
   arbitrary: Arbitrary.schema(GateScenarioSchema),
@@ -175,7 +174,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           "pkce-rejected",
           "agent-mint-refused",
           "csrf-refused",
-          "removed-principal-cleared",
+          "ended-sign-in-cleared",
           "redirect-external",
           "pkce-wrong-verifier",
           "csrf-cross-site-fetch",
@@ -194,16 +193,16 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         }),
       },
       {
-        name: "fragment-redirect-denied-user-foreign-origin",
+        name: "fragment-redirect-wrong-redirect-foreign-origin",
         enters: [
           "rfc9728-metadata",
           "pkce-happy-exchange",
           "pkce-rejected",
           "agent-mint-refused",
           "csrf-refused",
-          "removed-principal-cleared",
+          "ended-sign-in-cleared",
           "redirect-fragment",
-          "pkce-denied-user",
+          "pkce-wrong-redirect",
           "csrf-foreign-origin",
         ],
         build: () => ({
@@ -212,7 +211,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           portNum: 8765,
           stateLen: 16,
           badRedirectKind: "fragment",
-          badPkceKind: "denied-user",
+          badPkceKind: "wrong-redirect",
           csrfKind: "foreign-origin",
           agentPath: "/oauth/device",
           mintVerb: "code grant1",
@@ -227,7 +226,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           "pkce-rejected",
           "agent-mint-refused",
           "csrf-refused",
-          "removed-principal-cleared",
+          "ended-sign-in-cleared",
           "redirect-userinfo",
           "pkce-expired-code",
           "csrf-same-site-fetch",
@@ -253,18 +252,18 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
     "pkce-rejected",
     "agent-mint-refused",
     "csrf-refused",
-    "removed-principal-cleared",
+    "ended-sign-in-cleared",
     "redirect-external",
     "redirect-fragment",
     "redirect-userinfo",
     "pkce-wrong-verifier",
-    "pkce-denied-user",
+    "pkce-wrong-redirect",
     "pkce-expired-code",
     "csrf-cross-site-fetch",
     "csrf-foreign-origin",
     "csrf-same-site-fetch",
   ],
-  measured: ["redirect-javascript", "redirect-https-loopback", "pkce-short-verifier", "pkce-wrong-client", "pkce-wrong-redirect"],
+  measured: ["redirect-javascript", "redirect-https-loopback", "pkce-short-verifier", "pkce-wrong-client"],
   reached: gateStates,
   determinism: true,
   model: () => ({
@@ -281,7 +280,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
     agentCannotMintInAfter: true,
     memberOnlyCannotMintInAfter: true,
     csrfBlockedOnPassAndAfter: true,
-    removedPrincipalCleared: true,
+    endedSignInCleared: true,
   }),
   targets: [
     {
@@ -291,8 +290,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         const cfg = makeGateConfig();
         const nowMs = 1_770_000_000_000;
         const nowSec = Math.floor(nowMs / 1000);
-        let deniedSub: string | null = null;
-        const port = makePort((sub) => sub === deniedSub);
+        const port = makePort();
 
         // 1. RFC 9728 & RFC 8414 metadata + 401 www-authenticate
         const resMeta = await gate(makeReq({ path: RESOURCE, now: nowMs }), cfg, port);
@@ -474,7 +472,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           refClaims.x === claims1.x;
         const distinctExchangeTags = claims1?.x != null && claims2?.x != null && claims1.x !== claims2.x;
 
-        // 6. Adversarial PKCE / client / redirect / expiry / denied rejections
+        // 6. Adversarial PKCE / client / redirect / expiry rejections
         let badExForm: Record<string, string> = {
           grant_type: "authorization_code",
           code: authCode,
@@ -488,9 +486,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         else if (plan.badPkceKind === "wrong-client") badExForm.client_id = "OtherClient.zzz999";
         else if (plan.badPkceKind === "wrong-redirect") badExForm.redirect_uri = "http://127.0.0.1:1/other";
         else if (plan.badPkceKind === "expired-code") badExTime = nowMs + 61_000;
-        else if (plan.badPkceKind === "denied-user") deniedSub = "sub-alice";
         const badEx = await exchange("ex-bad", badExForm, badExTime);
-        deniedSub = null;
         const badPkceRejected = badEx.do === "respond" && badEx.status === 400;
 
         // 7. AGENTS.md Rule 1: an agent NEVER accesses approval endpoints and NEVER mints tokens/codes in after()
@@ -545,27 +541,16 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
         );
         const csrfBlockedOnPassAndAfter = csrfPass.do === "respond" && csrfPass.status === 403 && csrfAfter === null;
 
-        // 9. Removed principal refused + cookies cleared with Max-Age=0
-        deniedSub = "sub-alice";
-        const gonePass = await gate(
-          makeReq({
-            method: "GET",
-            path: "/documents",
-            cookies: { "__Host-erga": [shellCookie] },
-            now: nowMs,
-          }),
-          cfg,
-          port
-        );
-        const goneAfter = await after(authReq, cfg, port, `token grantA123 ${nowSec + 3600}`, personCaller);
-        deniedSub = null;
-        const removedPrincipalCleared =
-          gonePass.do === "respond" &&
-          gonePass.status === 401 &&
-          gonePass.cookies.length === 1 &&
-          gonePass.cookies[0]!.startsWith("__Host-erga=;") &&
-          gonePass.cookies[0]!.includes("Max-Age=0") &&
-          goneAfter === null;
+        // 9. The gate keeps no list of people: a sign-in goes on with its time, however old, and when Erga's answer
+        //    asks "out" (a sign-in from before its person's sessions' end) the shell cookie ends with Max-Age=0.
+        const pageReq = makeReq({ method: "GET", path: "/documents", cookies: { "__Host-erga": [shellCookie] }, now: nowMs });
+        const oldPass = await gate(pageReq, cfg, port);
+        const outAfter = await after(pageReq, cfg, port, "out", personCaller);
+        const endedSignInCleared =
+          oldPass.do === "forward" &&
+          oldPass.caller.kind === "person" &&
+          oldPass.caller.i === nowMs &&
+          !!outAfter?.cookies.some((c) => c.startsWith("__Host-erga=;") && c.includes("Max-Age=0"));
 
         observe("checks", {
           rfc9728Valid,
@@ -581,7 +566,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           agentCannotMintInAfter,
           memberOnlyCannotMintInAfter,
           csrfBlockedOnPassAndAfter,
-          removedPrincipalCleared,
+          endedSignInCleared,
         });
       },
     },
@@ -603,7 +588,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
     {
       name: "catches-pkce-bypass",
       law: "SPEC.AUTH.GATE_OAUTH_CSRF_BOUNDARIES",
-      history: "fragment-redirect-denied-user-foreign-origin",
+      history: "fragment-redirect-wrong-redirect-foreign-origin",
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), badPkceRejected: false } } : o
@@ -631,7 +616,7 @@ function grantStates(plan: GrantScenario): Set<string> {
     "agent-make-refused",
     "doc-token-isolated",
     "double-exchange-revoked",
-    "removed-principal-refused",
+    "no-access-principal-refused",
     "handoff-single-use",
     "ended-session-signed-out",
   ]);
@@ -645,7 +630,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
   law: {
     id: "SPEC.AUTH.RULE1_GRANTS_AND_ISOLATION",
     statement:
-      "Per AGENTS.md Rule 1: agents never create or widen grants and never receive token-minting tools; document-scoped tokens and server-browser views never gain admin power or access other documents; double-exchange revokes grants immediately; removed/ended principals are refused with CloudFront-safe signedOut handling; OAuth handoffs and device codes are strictly single-use.",
+      "Per AGENTS.md Rule 1: agents never create or widen grants and never receive token-minting tools; document-scoped tokens and server-browser views never gain admin power or access other documents; double-exchange revokes grants immediately; principals with no access, and ended sign-ins, are refused with CloudFront-safe signedOut handling; OAuth handoffs and device codes are strictly single-use.",
     authority: "AGENTS.md Rule 1; server/identity/grants.ts; server/identity/admit.ts; server/operations/operation.ts; agents/tools.ts",
   },
   arbitrary: Arbitrary.schema(GrantScenarioSchema),
@@ -659,7 +644,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           "agent-make-refused",
           "doc-token-isolated",
           "double-exchange-revoked",
-          "removed-principal-refused",
+          "no-access-principal-refused",
           "handoff-single-use",
           "ended-session-signed-out",
           "dest-document-401",
@@ -679,7 +664,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           "agent-make-refused",
           "doc-token-isolated",
           "double-exchange-revoked",
-          "removed-principal-refused",
+          "no-access-principal-refused",
           "handoff-single-use",
           "ended-session-signed-out",
           "dest-empty-403",
@@ -699,7 +684,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
     "agent-make-refused",
     "doc-token-isolated",
     "double-exchange-revoked",
-    "removed-principal-refused",
+    "no-access-principal-refused",
     "handoff-single-use",
     "ended-session-signed-out",
     "dest-document-401",
@@ -725,7 +710,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
     docTokenBlockedOnOtherDoc: true,
     viewRequestStripsSpoofAndIsolates: true,
     doubleExchangeRevokesGrant: true,
-    removedUserRefused: true,
+    noAccessUserRefused: true,
     endedSessionHandledSafely: true,
     handoffSingleUse: true,
     devicePollSingleUseAndClientBound: true,
@@ -891,11 +876,11 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const doubleExchangeRevokesGrant =
           x1Ok != null && x2Bad === null && x1AfterRevoke === null && (await refusedAgent(platform, revokedReq));
 
-        // 6. Removed user refused on both person & agent requests
+        // 6. A user whose access was taken away (their own role, with no rule for them) is refused on both person & agent requests
         const aliceGrant = await grants.make({ login: "alice", provider: "google", subject: "sub-alice" }, "AliceBot", {
           scope: "documents",
         });
-        await dir.users.remove({ login: "ada", admin: true }, "alice");
+        await dir.users.add({ login: "ada", admin: true }, "alice", { access: null });
         const alicePersonReq = new Request("https://app.example.com/documents", {
           headers: {
             [CALLER]: encodeCaller({
@@ -912,7 +897,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const aliceAgentReq = new Request("https://app.example.com/api/tools/list_documents", {
           headers: { [CALLER]: encodeCaller({ kind: "agent", p: "google", sub: "sub-alice", g: aliceGrant.id }) },
         });
-        const removedUserRefused =
+        const noAccessUserRefused =
           (await sessionOf(platform, alicePersonReq)) === null &&
           (await sessionOf(platform, aliceAgentReq)) === null &&
           (await refusedAgent(platform, aliceAgentReq));
@@ -934,7 +919,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           },
         });
         const staleSess = await sessionOf(platform, stalePersonReq);
-        const outResp = signedOut(stalePersonReq, HttpServerResponse.text("x", { status: plan.signedOutStatus }));
+        const outResp = signedOut(platform, stalePersonReq, HttpServerResponse.text("x", { status: plan.signedOutStatus }));
         const hdr = (name: string): string | null => {
           const h = outResp.headers as unknown as Record<string, string>;
           return h[name] ?? h[name.toLowerCase()] ?? null;
@@ -979,7 +964,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           docTokenBlockedOnOtherDoc,
           viewRequestStripsSpoofAndIsolates,
           doubleExchangeRevokesGrant,
-          removedUserRefused,
+          noAccessUserRefused,
           endedSessionHandledSafely,
           handoffSingleUse,
           devicePollSingleUseAndClientBound,

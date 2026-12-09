@@ -130,7 +130,6 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   ).toBe(
     `bun erga setup staging-aws.example.com --host aws --profile erga --deploys cloud --auto-deploy commits --sign-in sso --issuer ${issuer.url} --client erga-live --pages aws.pages.example.net --private-mcp mcp.staging-aws.example.com --private-principal 111122223333`
   );
-  expect(CHECKS).toContain("removal");
   expect(CHECKS).toContain("private-agent");
   expect(CHECKS).toContain("cross-site");
   expect(CHECKS).toContain("service-agent");

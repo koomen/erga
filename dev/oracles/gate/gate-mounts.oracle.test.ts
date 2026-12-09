@@ -493,8 +493,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
                 cfRes.statusCode === 302 &&
                 cfRes.cookies.a?.value === "1" &&
                 cfRes.cookies.a?.attributes === "Path=/; HttpOnly" &&
-                cf404.statusCode === 404 &&
-                cfMod.port.denied === undefined
+                cf404.statusCode === 404
             );
             break;
           }

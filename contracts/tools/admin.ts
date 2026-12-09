@@ -353,26 +353,22 @@ export const ADMIN_TOOL_SPECS = {
   },
   set_user: {
     name: "set_user",
-    ui: "Access (/admin/access), Users: Add user, a user's role, Remove (also POST /api/admin/remove)",
+    ui: "Access (/admin/access), Users: Add user, a user's role, a waiting person's Remove",
     label: "Change a user",
     activity: "changing a user",
     admin: true,
-    description: "Adds a user, changes a user's role, or removes a user.",
+    description: "Adds a user, changes a user's role, or removes a waiting invite.",
     parameters: Schema.Struct({
       action: Schema.Literals(["add", "role", "remove"]).annotate({
-        description:
-          "add (provider, handle, role; before they ever signed in too), role (role), remove (login, email or person: takes away their own role, ends all browser sessions, revokes all agent grants and refresh tokens, clears waiting invites and closes live sockets; if a group rule or Anyone still admits them they can sign in again fresh with no agents connected; their documents stay)",
+        description: "add (provider, handle, role; before they ever signed in too), role (role), remove (person: deletes a waiting invite)",
       }),
       provider: Schema.optionalKey(ACCOUNT_PROVIDER),
       handle: Schema.optionalKey(Schema.String.annotate({ description: "add: the account's login (github), or its email (google, sso)" })),
       login: Schema.optionalKey(LOGIN),
-      email: Schema.optionalKey(
-        Schema.String.annotate({ description: "remove: the account's email address (alternative to login or person)" })
-      ),
       person: Schema.optionalKey(PERSON),
       role: Schema.optionalKey(
         Schema.Literals(["admin", "write", "read"]).annotate({
-          description: `admin ('${ROLE_LABEL.admin}'), write ('${ROLE_LABEL.write}') or read ('${ROLE_LABEL.read}'). No role: remove`,
+          description: `admin ('${ROLE_LABEL.admin}'), write ('${ROLE_LABEL.write}') or read ('${ROLE_LABEL.read}')`,
         })
       ),
     }),
@@ -385,13 +381,6 @@ export const ADMIN_TOOL_SPECS = {
       UserEntrySchema,
       PersonEntrySchema,
       Schema.Struct({ removed: Schema.Struct({ person: Schema.Number }) }),
-      Schema.Struct({
-        removed: Schema.NullOr(Schema.String),
-        sessionsEnded: Schema.Boolean,
-        grantsRevoked: Schema.Number,
-        waitingRemoved: Schema.Number,
-        note: Schema.String,
-      }),
     ]),
   },
   set_access: {
@@ -416,7 +405,7 @@ export const ADMIN_TOOL_SPECS = {
       id: Schema.optionalKey(Schema.Int.annotate({ description: "change, remove: the rule's id (people)" })),
       level: Schema.optionalKey(
         Schema.Literals(ANYONE_LEVELS).annotate({
-          description: `anyone: what everyone may do whom no group rule and no user's role covers; each level has all of the one before it. ${ANYONE_LEVELS.map((l) => `${l} ('${ANYONE_LABEL[l]}')`).join(", ")}. public: signed out, they view documents shared with anyone with the link. read, write: every account signs in. none turns public sharing off too`,
+          description: `anyone: what everyone may do whom no group rule and no user's role covers; each level has all of the one before it. ${ANYONE_LEVELS.map((l) => `${l} ('${ANYONE_LABEL[l]}')`).join(", ")}. public: signed out, they view documents shared with anyone with the link. read, write: every account signs in. none turns public sharing off too. With single sign-on (the mode gate) the sign-in decides who is in: only read and write`,
         })
       ),
       on: Schema.optionalKey(

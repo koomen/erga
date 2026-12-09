@@ -23,10 +23,6 @@ import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS, makeReq as mkBaseReq, parseSetCookie } from "./harness.ts";
 
 const BASE_NOW_S = Math.floor(BASE_NOW_MS / 1000);
-const makePort = (denied?: ReadonlySet<string>): Port => ({
-  ...webPort,
-  denied: denied ? (sub, p) => denied.has(`${p}:${sub}`) : undefined,
-});
 const makeReq = (overrides: Partial<Req> = {}): Req => mkBaseReq({ host: "erga.example.com", path: "/", ...overrides });
 
 const _con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
@@ -70,7 +66,7 @@ defineOracle<string>({
       name: "real",
       kind: "real",
       async drive(_h, observe) {
-        const port = makePort();
+        const port = webPort;
         const cfg = makeCfg();
         const origin = `https://${cfg.shell}`;
         const now = BASE_NOW_S;
@@ -290,18 +286,6 @@ defineOracle<string>({
           cfg,
           port
         );
-        const tokDenied = await agents(
-          makeReq({
-            method: "POST",
-            host: cfg.shell,
-            path: TOKEN_PATH,
-            headers: {
-              [FORM]: `grant_type=authorization_code&code=${encodeURIComponent(goodCode)}&redirect_uri=${encodeURIComponent("http://localhost:8080/cb")}&client_id=cid&code_verifier=${verifier}`,
-            },
-          }),
-          cfg,
-          makePort(new Set(["sso:u1"]))
-        );
         const tokGoodBodyParsed = tokGood?.do === "respond" ? JSON.parse(tokGood.body) : null;
         const tokRefreshAsk = await agents(
           makeReq({
@@ -431,9 +415,7 @@ defineOracle<string>({
             tokRefresh?.do === "respond" &&
             tokRefresh.status === 200 &&
             tokUnsupported?.do === "respond" &&
-            JSON.parse(tokUnsupported.body).error === "unsupported_grant_type" &&
-            tokDenied?.do === "respond" &&
-            JSON.parse(tokDenied.body).error === "invalid_grant",
+            JSON.parse(tokUnsupported.body).error === "unsupported_grant_type",
         };
 
         // 2. gate/core.ts exact checks (prototype IdP, cookie Max-Age/SameSite, chooser, default hours, after host, port without access)
@@ -513,7 +495,7 @@ defineOracle<string>({
             sameShellClaims?.email === "" &&
             sameShellClaims?.name === "" &&
             sameShellParsed.maxAge === SIGN_IN_DAYS * 24 * HOUR,
-          accessNoHookNobody: accessNoHook !== "bad" && accessNoHook !== "gone" && accessNoHook.kind === "none",
+          accessNoHookNobody: accessNoHook !== "bad" && accessNoHook.kind === "none",
           afterEmptyNull: afterEmpty === null,
           afterWrongHostNull: afterWrongHost === null,
           badSignedIn400: badSignedIn.do === "respond" && badSignedIn.status === 400,

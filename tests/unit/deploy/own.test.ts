@@ -354,7 +354,7 @@ test("a new server's settings and first rows: invited users only; single sign-on
   ]);
   const sso = options(...access, "--pages", "example-pages.com").answers;
   expect(run(sso, CF2, CF2).state).toEqual({ at: "build" });
-  expect(JSON.parse(varsOf(sso, undefined).SERVER_DEFAULTS)).toMatchObject({ anyone_access: "none", public_sharing: false });
+  expect(JSON.parse(varsOf(sso, undefined).SERVER_DEFAULTS)).toMatchObject({ anyone_access: "write", public_sharing: false });
   expect(run({ ...sso, pages: "example.com" }, CF2, CF2).state).toMatchObject({
     at: "stop",
     why: expect.stringContaining("separate registrable domain"),

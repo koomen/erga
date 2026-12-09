@@ -1,10 +1,9 @@
 // Erga Oracle for Fix #2 Cross-Isolate Caches & Single-DO Public/_home File Reads:
-//   - Users.known (hydrated by Identities.find -> Users.rememberRow, evicted on endSessions/remove/role changes)
+//   - Users.known (hydrated by Identities.find -> Users.rememberRow, evicted on endSessions/role changes)
 //   - Directory.known (accessOf verdicts evicted on cross-isolate role/access/sessions changes and sign-out)
 //   - Public & /_home parent-fetch file reads (live SQL isPublic check, 0 docs.view calls, 1 docs.fetch call, forged-header stripping)
-//   - sharedAccounts (single-Request SSO lookup reuse, never crossing requests)
 //
-// Law: for any interleaving of requests across two independent isolates (A, B) with removal, role demotion,
+// Law: for any interleaving of requests across two independent isolates (A, B) with a role taken away, role demotion,
 // document unsharing/re-sharing, grant revocation, and sign-out, NO request after a change is admitted with the
 // old verdict — except a bearer-grant request inside the documented <10 s Users.known window on an isolate that
 // cached the user before the change and has not since refreshed via Identities.find or local mutation. Every
@@ -20,7 +19,9 @@ import { CALLER, type Proven } from "../../../gate/core.ts";
 import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
 import { documentRoutes, forgetDecisions } from "../../../server/documents/index.ts";
 import { respond } from "../../../server/http.ts";
-import { actingAdmin, removed, sessionOf, shareAccount } from "../../../server/identity/admit.ts";
+import { ASK } from "../../../gate/core.ts";
+import { text } from "../../../server/http.ts";
+import { actingAdmin, sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
@@ -37,7 +38,7 @@ type Iso = "A" | "B";
 
 const OpSchema = Schema.Union([
   Schema.Struct({ t: Schema.Literal("tick"), ms: Schema.Literals([1, 500, 5_000, 10_500]) }),
-  Schema.Struct({ t: Schema.Literal("remove"), iso: Schema.Literals(["A", "B"]) }),
+  Schema.Struct({ t: Schema.Literal("clearRole"), iso: Schema.Literals(["A", "B"]) }),
   Schema.Struct({ t: Schema.Literal("setRole"), iso: Schema.Literals(["A", "B"]), role: Schema.Literals(["admin", "write", "read"]) }),
   Schema.Struct({ t: Schema.Literal("signOut"), iso: Schema.Literals(["A", "B"]), reissue: Schema.Boolean }),
   Schema.Struct({
@@ -252,17 +253,17 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         now += op.ms;
         truth.now = now;
         if (op.ms >= REMEMBER_MS) observe("reach", "ttl-expired");
-      } else if (op.t == "remove") {
+      } else if (op.t == "clearRole") {
         if (!truth.exists) continue;
         now += 1;
         truth.now = now;
-        await dirs[op.iso].users.remove(ROOT, "alice");
+        // Her own role taken away: Anyone's level ("public") lets her in nowhere.
+        await dirs[op.iso].users.add(ROOT, "alice", { access: null });
         truth.role = "user";
         truth.access = null;
-        truth.ended = now;
         truth.bearerCache[op.iso] = null;
         truth.dirKnownAt[op.iso] = null;
-        observe("reach", "removed");
+        observe("reach", "role-cleared");
       } else if (op.t == "setRole") {
         if (!truth.exists) continue;
         now += 1;
@@ -284,10 +285,20 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           observe("reach", "deleted-user-row");
         }
       } else if (op.t == "reqUnknownSso") {
-        const reqUrl = new URL("https://erga.example/documents");
-        const req = new Request(reqUrl);
-        const isRem = await removed(plats[op.iso], { p: "sso", sub: "sub-nobody" }, reqUrl, (w, acc) => shareAccount(req, w, acc));
-        if (isRem) err = `reqUnknownSso(${op.iso}) returned removed=true for unknown subject`;
+        // Someone with no account yet is nobody here, and theirs is no ended sign-in: nothing asks the gate to end it.
+        const caller: Proven = {
+          kind: "person",
+          p: "sso",
+          sub: "sub-nobody",
+          email: "",
+          name: "",
+          i: now,
+          e: Math.floor(now / 1000) + 3600,
+        };
+        const req = new Request("https://erga.example/documents", { headers: { [CALLER]: makeCallerHeader(caller) } });
+        if (await sessionOf(plats[op.iso], req)) err = `reqUnknownSso(${op.iso}) admitted an unknown subject`;
+        else if (signedOut(plats[op.iso], req, text("ok", 200)).headers[ASK] != null)
+          err = `reqUnknownSso(${op.iso}) ended=true for unknown subject`;
         observe("reach", "unknown-sso");
       } else if (op.t == "signOut") {
         now += 1;
@@ -309,7 +320,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           await dirs[op.iso].share(ADA, doc.id, op.who, op.role);
           shared = true;
         } catch {
-          // Sharing with a removed user is refused by whyNoShare; leave truth unchanged.
+          // Sharing with a user who may not sign in is refused by whyNoShare; leave truth unchanged.
         }
         if (shared) {
           await docPerms.setPermissions(await dirs[op.iso].permissions(DOC_ID), now);
@@ -371,16 +382,16 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           i: truth.cookieIssuedAt,
           e: Math.floor(now / 1000) + 3600,
         };
-        const reqUrl = new URL("https://erga.example/documents");
-        const req = new Request(reqUrl, {
+        const req = new Request("https://erga.example/documents", {
           headers: { [CALLER]: makeCallerHeader(caller) },
         });
         const readsBefore = sqlReads;
         const prevCache = truth.bearerCache[op.iso];
         const prevDirAt = truth.dirKnownAt[op.iso];
-        const isRem = await removed(plats[op.iso], { p: "sso", sub: "sub-alice" }, reqUrl, (w, acc) => shareAccount(req, w, acc));
         const sess = await sessionOf(plats[op.iso], req);
         const readsUsed = sqlReads - readsBefore;
+        // Whether she may sign in, as this isolate says now (after the request's own read, outside its budget).
+        const may = await dirs[op.iso].users.allowed("alice");
         refreshIsoBearerCache(op.iso);
         if (truthAllowed(truth) && !truthMayWrite(truth)) {
           if (prevDirAt == null || now - prevDirAt >= REMEMBER_MS || !prevCache || prevCache.mayWrite || !prevCache.allowed) {
@@ -390,12 +401,11 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           truth.dirKnownAt[op.iso] = null;
         }
 
-        const wantRemoved = !truthAllowed(truth);
         const wantSession = truth.cookieIssuedAt > truth.ended && truthAllowed(truth);
-        if (isRem != wantRemoved) err = `reqSso(${op.iso}) removed=${isRem} expected=${wantRemoved}`;
+        if (may != truthAllowed(truth)) err = `reqSso(${op.iso}) allowed=${may} expected=${truthAllowed(truth)}`;
         else if (Boolean(sess) != wantSession) err = `reqSso(${op.iso}) session=${Boolean(sess)} expected=${wantSession}`;
         else if (truthMayWrite(truth) && readsUsed > 1)
-          err = `reqSso(${op.iso}) executed ${readsUsed} SQL reads for write/admin user (expected <=1 via hydrated Users.known + sharedAccounts)`;
+          err = `reqSso(${op.iso}) executed ${readsUsed} SQL reads for write/admin user (expected <=1 via hydrated Users.known)`;
         else if (
           truthAllowed(truth) &&
           !truthMayWrite(truth) &&
@@ -571,7 +581,7 @@ defineOracle<CacheHistory, CacheHistory, null>({
   law: {
     id: "security.isolate-caches.law",
     statement:
-      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after removal, role demotion, unsharing, or sign-out is admitted with the old verdict; forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s.",
+      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after a role taken away, role demotion, unsharing, or sign-out is admitted with the old verdict; forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s.",
     authority:
       "server/directory/users.ts, server/directory/identities.ts, server/directory/directory.ts, server/documents/pages-origin.ts, server/documents/routes.ts, server/identity/admit.ts",
   },
@@ -582,8 +592,8 @@ defineOracle<CacheHistory, CacheHistory, null>({
     random: true,
     fixed: [
       {
-        name: "signout-on-A-remove-on-B-recheck-on-A-zero-stale-verdict",
-        enters: ["signed-out", "removed", "signout-reissue"],
+        name: "signout-on-A-role-cleared-on-B-recheck-on-A-zero-stale-verdict",
+        enters: ["signed-out", "role-cleared", "signout-reissue"],
         history: {
           initRole: "read",
           initDocRole: "viewer",
@@ -594,17 +604,18 @@ defineOracle<CacheHistory, CacheHistory, null>({
             { t: "reqSso", iso: "A" },
             // Sign out on Isolate A (deletes Users.known; MUST also evict Directory.known!).
             { t: "signOut", iso: "A", reissue: true },
-            // Remove alice on Isolate B.
-            { t: "remove", iso: "B" },
-            // Immediately check SSO removed() + cookie on Isolate A -> MUST see removed at 0 ms!
+            // Take alice's role away, and end her sessions (her sign-out), on Isolate B.
+            { t: "clearRole", iso: "B" },
+            { t: "signOut", iso: "B", reissue: false },
+            // Immediately check SSO + cookie on Isolate A -> MUST see both at 0 ms!
             { t: "reqSso", iso: "A" },
             { t: "reqCookie", iso: "A" },
           ],
         },
       },
       {
-        name: "warm-read-dir-cache-hit-then-cross-isolate-remove-evicts-via-rememberRow",
-        enters: ["removed", "deleted-user-row", "unknown-sso"],
+        name: "warm-read-dir-cache-hit-then-cross-isolate-change-evicts-via-rememberRow",
+        enters: ["signed-out", "role-cleared", "deleted-user-row", "unknown-sso"],
         history: {
           initRole: "read",
           initDocRole: "viewer",
@@ -615,10 +626,13 @@ defineOracle<CacheHistory, CacheHistory, null>({
             { t: "reqSso", iso: "A" },
             // Second read on A (unchanged read user) must hit Directory.known in <=1 SQL read (kills rememberRow always-evict).
             { t: "reqSso", iso: "A" },
-            // Unknown SSO subject is never reported as removed (covers !row in Identities.find).
+            // Unknown SSO subject is nobody, and never an ended sign-in (covers !row in Identities.find).
             { t: "reqUnknownSso", iso: "A" },
-            // Remove on B (without signOut on A!) -> rememberRow on A sees access/ended changed and evicts Directory.known.
-            { t: "remove", iso: "B" },
+            // Her role taken away on B (without signOut on A!) -> rememberRow on A sees access changed and evicts Directory.known.
+            { t: "clearRole", iso: "B" },
+            { t: "reqSso", iso: "A" },
+            // Her sign-out on B -> rememberRow on A sees ended changed.
+            { t: "signOut", iso: "B", reissue: false },
             { t: "reqSso", iso: "A" },
             // Re-add on B, warm A, then delete users row directly -> orphaned identity evicts Users.known & Directory.known.
             { t: "setRole", iso: "B", role: "read" },
@@ -660,9 +674,9 @@ defineOracle<CacheHistory, CacheHistory, null>({
             { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true },
             { t: "share", iso: "B", who: "*", role: "viewer" },
             { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true },
-            // Bearer grant within 10s window on A after removal on B, then past 10s TTL -> denied; revokeGrant -> 0 ms denied.
+            // Bearer grant within 10s window on A after her role is taken away on B, then past 10s TTL -> denied; revokeGrant -> 0 ms denied.
             { t: "reqBearer", iso: "A" },
-            { t: "remove", iso: "B" },
+            { t: "clearRole", iso: "B" },
             { t: "reqBearer", iso: "A" },
             { t: "tick", ms: 10_500 },
             { t: "reqBearer", iso: "A" },
@@ -699,7 +713,7 @@ defineOracle<CacheHistory, CacheHistory, null>({
   states: [
     "signed-out",
     "signout-reissue",
-    "removed",
+    "role-cleared",
     "demoted",
     "unshared-user",
     "unshared-public",
@@ -725,16 +739,16 @@ defineOracle<CacheHistory, CacheHistory, null>({
   },
   calibrations: [
     {
-      name: "stale-verdict-after-signout-and-removal",
+      name: "stale-verdict-after-signout-and-role-cleared",
       law: "security.isolate-caches.law",
-      difference: /reqSso\(A\) removed=false expected=true/,
-      history: "signout-on-A-remove-on-B-recheck-on-A-zero-stale-verdict",
+      difference: /reqSso\(A\) allowed=true expected=false/,
+      history: "signout-on-A-role-cleared-on-B-recheck-on-A-zero-stale-verdict",
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint == "steps"
             ? {
                 ...o,
-                value: [{ idx: 3, op: "reqSso", violation: "reqSso(A) removed=false expected=true" }],
+                value: [{ idx: 4, op: "reqSso", violation: "reqSso(A) allowed=true expected=false" }],
               }
             : o
         ),

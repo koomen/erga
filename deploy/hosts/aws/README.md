@@ -74,9 +74,9 @@ yes. Then the build writes the templates again, makes AWS's change sets, shows t
   - One KeyValueStore holds the edge key, which signs each cookie and token of the gate. The deploy writes it one
     time, before a distribution exists. It is in no file, and Erga never holds it (the optional EC2 private agent
     listener signs its own OAuth codes and agent tokens with a separate key derived from `SESSION_SECRET`). CloudFront
-    has no edge deny list: a removed person's cookie is still passed to Erga, which refuses it immediately on the server
-    (401 on APIs, closed WebSockets, and a redirect with `x-erga-gate: out` on page loads so CloudFront clears the
-    browser's cookie).
+    keeps no list of people: the provider's sign-in decides who comes in. After a person's sign-out, the cookie of
+    their other browsers is still passed to Erga, which refuses it at once on the server (401 on APIs, and a redirect
+    with `x-erga-gate: out` on page loads so CloudFront clears the browser's cookie).
   - One Lambda@Edge function: the sign-in's code exchange, and the token endpoint's form. It holds no edge key and
     signs nothing.
   - The functions, the store and the Lambda are in the us-east-1 stack, with the certificates (CloudFront takes a

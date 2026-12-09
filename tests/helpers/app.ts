@@ -102,6 +102,8 @@ export interface ServerOptions {
   render?: (server: { platform: Platform; erga: (request: Request) => Promise<Response> }) => NonNullable<DocumentDeps["render"]>;
   /** Settings locked by SERVER_CONFIG. */
   locked?: Record<string, unknown>;
+  /** The sign-in's providers, when not GitHub and Google: ["sso"] behind a gate (server/identity/mode.ts, providersOf). */
+  providers?: string[];
 }
 
 /** A server in memory: `fetch` is its answer to a request (redirects not followed, as the old tests' `getter`). */
@@ -116,7 +118,7 @@ export function server(o: ServerOptions = {}) {
     defaults: LOCAL_DEFAULTS,
     ...(o.locked ? { locked: o.locked } : {}),
     credentialSecret: "local:secret",
-    providers: ["github", "google"],
+    providers: o.providers ?? ["github", "google"],
     // GitHub's public users API, as the pretend GitHub answers it (tests/mocks/github-mock.ts): every login is an account.
     lookup: async (_provider, login) => ({ subject: String(mockGithubId(login)), handle: login }),
     changed: async (key) => {

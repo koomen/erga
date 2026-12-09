@@ -19,7 +19,7 @@ const ORIGIN = "https://erga.example.com";
 const GateFixSchema = Schema.Literals([
   "sso-blocks-unauth-llms-and-bridge-routes",
   "revoked-grant-cannot-refresh-at-gate-or-mounts",
-  "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
+  "revoked-grant-cannot-refresh-on-cloudfront",
   "aws-edge-function-and-lambda-budgets",
   "external-agents-switch-enforced-on-every-mount",
 ]);
@@ -54,7 +54,7 @@ defineOracle<GateFix, GateFix, { ok: true }>({
   law: {
     id: "gate.agent-auth-fixes",
     statement:
-      "Behind SSO (open:false), unauthenticated GET /llms.txt and /bridge/{install.sh,latest.json,bridge.js} never reach origin (401 for non-page, 302 to sign-in for browser page), while signed-in users/agents and open deployments still reach them; /oauth/token refresh verifies the grant at origin so revoked grants and removed users cannot mint new tokens on Worker or CloudFront; all AWS edge bundles stay within CloudFront's 10,240 B / 4,096 B limits.",
+      "Behind SSO (open:false), unauthenticated GET /llms.txt and /bridge/{install.sh,latest.json,bridge.js} never reach origin (401 for non-page, 302 to sign-in for browser page), while signed-in users/agents and open deployments still reach them; /oauth/token refresh verifies the grant at origin so revoked grants cannot mint new tokens on Worker or CloudFront; all AWS edge bundles stay within CloudFront's 10,240 B / 4,096 B limits.",
     authority: "gate/core.ts; gate/agents.ts; gate/mounts/web.ts; gate/mounts/aws/; deploy/hosts/aws/gate.ts",
   },
   histories: {
@@ -62,8 +62,8 @@ defineOracle<GateFix, GateFix, { ok: true }>({
       { name: "sso-blocks-unauth-llms-and-bridge-routes", history: "sso-blocks-unauth-llms-and-bridge-routes" },
       { name: "revoked-grant-cannot-refresh-at-gate-or-mounts", history: "revoked-grant-cannot-refresh-at-gate-or-mounts" },
       {
-        name: "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
-        history: "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
+        name: "revoked-grant-cannot-refresh-on-cloudfront",
+        history: "revoked-grant-cannot-refresh-on-cloudfront",
       },
       { name: "aws-edge-function-and-lambda-budgets", history: "aws-edge-function-and-lambda-budgets" },
       { name: "external-agents-switch-enforced-on-every-mount", history: "external-agents-switch-enforced-on-every-mount" },
@@ -72,7 +72,7 @@ defineOracle<GateFix, GateFix, { ok: true }>({
   states: [
     "sso-blocks-unauth-llms-and-bridge-routes",
     "revoked-grant-cannot-refresh-at-gate-or-mounts",
-    "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
+    "revoked-grant-cannot-refresh-on-cloudfront",
     "aws-edge-function-and-lambda-budgets",
     "external-agents-switch-enforced-on-every-mount",
   ],
@@ -193,10 +193,10 @@ defineOracle<GateFix, GateFix, { ok: true }>({
             observe("ok", ok);
             break;
           }
-          case "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny": {
-            // Even on CloudFront with empty KVS deny list (denyList: false), refreshing a removed user's grant
-            // must be refused (400 invalid_grant) because origin checks the grant and user.
-            const w = new World({ open: false, idp: "oidc", site: "cross" }, { mount: "cloudfront", denyList: false });
+          case "revoked-grant-cannot-refresh-on-cloudfront": {
+            // No mount keeps a list of people or of grants: refreshing a revoked grant must be refused (400
+            // invalid_grant) because the origin checks the grant.
+            const w = new World({ open: false, idp: "oidc", site: "cross" }, { mount: "cloudfront" });
             w.front = await distribution(w);
             const nowS = Math.floor(Date.now() / 1000);
             const rTok = await seal(
@@ -222,8 +222,8 @@ defineOracle<GateFix, GateFix, { ok: true }>({
             const before = await doRefresh();
             const beforeBody = before.status === 200 ? ((await before.json()) as { access_token?: string }) : null;
 
-            // Remove user at origin (KVS deny list stays empty).
-            w.removed.add("sub-ada");
+            // The grant is revoked at the origin.
+            w.revokeGrants();
             const afterRemove = await doRefresh();
             const afterBody = (await afterRemove.json().catch(() => null)) as { error?: string } | null;
 
@@ -370,9 +370,9 @@ defineOracle<GateFix, GateFix, { ok: true }>({
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
     },
     {
-      name: "catches-cloudfront-removed-user-refresh-regression",
+      name: "catches-cloudfront-revoked-grant-refresh-regression",
       law: "gate.agent-auth-fixes",
-      history: "removed-user-cannot-refresh-on-cloudfront-without-kvs-deny",
+      history: "revoked-grant-cannot-refresh-on-cloudfront",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
     },
     {

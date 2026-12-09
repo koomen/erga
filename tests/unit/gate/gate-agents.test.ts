@@ -398,13 +398,6 @@ describe("MCP's authorization server", () => {
       expect(responded(await trade(o, sso, at)).status).toBe(400);
   });
 
-  test("someone on the deny list gets no token from a code or a refresh grant", async () => {
-    const { code } = await approved();
-    const denied = { ...port, denied: () => true };
-    const a = await gate(req("https://erga.example.com/oauth/token", { method: "POST", form: form({ ...CODE, code }) }), sso, denied);
-    expect(responded(a).status).toBe(400);
-  });
-
   test("an agent's token on the pages where a person approves an agent is refused: an agent never approves an agent", async () => {
     const bearer = await seal(port, KEY, "a", { p: "sso", sub: "sub-ada", g: "g1" }, now + 60);
     const whole = await authorize(sso);

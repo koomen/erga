@@ -10,7 +10,7 @@ import { SETTLED } from "./settled.ts";
 
 test("a settlement's first side is the inputs that agree with its first row", async () => {
   const a = await agreement();
-  expect(a.situations).toBe(238_464);
+  expect(a.situations).toBe(143_376);
   // Four settlements are about a part of their rows (a token at the device addresses, the cookie's holder, Access's
   // agents, an open deployment behind Access), where the row's count says nothing.
   for (const s of SETTLED.filter((x) => !["device", "sign-out", "access-agents", "open-access"].includes(x.theme))) {

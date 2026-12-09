@@ -12,11 +12,10 @@
 //                     any other request gets nothing, so the caller's header can't come from anyone else. The key
 //                     goes no further than this check: the app hears the request without it.
 //
-// Removal (gate/core.ts): the gate asks a deny list for each person that a cookie or a token names. Erga's directory
-// is that list (admit.ts, `removed`). Where only members come in and the gate is inside, the gate's port asks it here.
-// Where anyone may come in, the gate has no list: a removed person is anyone there, and Erga refuses them as a person
-// itself (admit.ts). A document's pages origin serves only the public loader and /erga-sw.js (zero cookies, zero
-// document bytes); all document file fetches go through the app origin, so removal takes effect there immediately.
+// The gate keeps no list of people, in any mode: the sign-in decides who comes in. The gate says who calls and when
+// their sign-in was made, and Erga refuses a sign-in from before its person signed out (admit.ts), and has the gate
+// end that browser's cookies. A document's pages origin serves only the public loader and /erga-sw.js (zero cookies,
+// zero document bytes); all document file fetches go through the app origin, so a sign-out takes effect there at once.
 //
 // Local development has no issuer, so this file is one (`dev`): each request with no sign-in of its own comes in as
 // the person a tab names (?user=Ada, carried along in its links), else as the dev login, unless the browser signed
@@ -32,7 +31,6 @@ import { webPort } from "../../gate/port.ts";
 import { overHttps } from "../../shared/http.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
-import { type ResolvedAccount, removed, shareAccount } from "./admit.ts";
 import { contentDomain, DEV, edgeKey, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
 import { cookieName } from "./cookies.ts";
 import { GRANT_DAYS } from "./grants.ts";
@@ -100,7 +98,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
           grantDays: GRANT_DAYS,
         };
       },
-      port: { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(normalized.url)) },
+      port: webPort,
       exchange: async () => new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } }),
       upstream: erga,
     };
@@ -137,22 +135,12 @@ export async function gated(platform: Platform, request: Request, erga: (request
     }
     return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
   }
-  let checked: { p: string; sub: string; account: ResolvedAccount | null } | null = null;
-  const keep = (who: { p: string; sub: string }, account: ResolvedAccount | null) => {
-    checked = { ...who, account };
-  };
-  const pass = (r: Request) => {
-    if (checked) shareAccount(r, checked, checked.account);
-    return erga(r);
-  };
   if (signIn.mode == "gate" && signIn.at == "alb") {
-    const url = new URL(request.url);
     return fromAlb(
       request,
       {
         alb: signIn.alb,
         shell: platform.deploy.app ?? "",
-        denied: (sub, p) => removed(platform, { p, sub }, url, keep),
         ...(signIn.ask ? { ask: signIn.ask } : {}),
         ...(platform.oauth?.privateHost
           ? {
@@ -165,14 +153,13 @@ export async function gated(platform: Platform, request: Request, erga: (request
             }
           : {}),
       },
-      pass
+      erga
     );
   }
   const sso = signIn.mode == "gate" ? signIn.sso : null;
   const mount: Mount = {
     config: (r) => gateConfig(platform, new URL(r.url)),
-    // The deny list, where only members come in: Erga's directory.
-    port: sso ? { ...webPort, denied: (sub, p) => removed(platform, { p, sub }, new URL(request.url), keep) } : webPort,
+    port: webPort,
     exchange: sso
       ? // The organization's issuer: the gate's own exchange. Who signed in, or the page that says it didn't work.
         async (x): Promise<Exchanged> => {
@@ -185,7 +172,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
           return HttpServerResponse.isHttpServerResponse(ended) ? toWeb(ended) : ended;
         },
     ...(sso?.access ? { access: sso.access } : {}),
-    upstream: pass,
+    upstream: erga,
   };
   // (Local development's own sign-in is only where anyone may come in.)
   return handle(sso ? request : await devRequest(platform, request), mount);

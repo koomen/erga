@@ -209,7 +209,7 @@ test("an instance with an admin: a left-out option changes nothing, a given one 
     `${HOST} runs, with an admin. I will change it as you chose. Its accounts and its documents stay:`,
     `• sign-in: from GitHub or Google sign-in to your organization's sign-in, with Cloudflare Access in front of ${HOST} (the team acme). After the deploy, Erga takes only a request with Access's proof for the application with your Audience tag. GitHub and Google sign-in stop`,
     `• Cloudflare Access: I will enable Managed OAuth on the ${HOST} Access application and configure the Bypass application for /api/health (preserving your identity providers and allow policies)`,
-    `• the settings' defaults: Anyone's level becomes "none", and sharing with anyone with the link is off. A setting that an admin set on the server stays as it is`,
+    `• the settings' defaults: Anyone's level becomes "write", and sharing with anyone with the link is off. A setting that an admin set on the server stays as it is`,
     "• its 3 accounts: with single sign-on a person is known by their email address there. Each person takes their account at their first sign-in:",
     "  - by the address that you gave (--keep): koomen (an admin)",
     "  - by the address that Google verified at their sign-in before: ada",
@@ -293,7 +293,7 @@ test("the entry of an instance that moves keeps all that the answers do not chan
       GITHUB_CLIENT_ID: "",
       OTHER: "x",
       SSO: `{"access":{"team":"acme","aud":"${"f".repeat(64)}"}}`,
-      SERVER_DEFAULTS: '{"anyone_access":"none","public_sharing":false,"delete_docs_after_hours":null}',
+      SERVER_DEFAULTS: '{"anyone_access":"write","public_sharing":false,"delete_docs_after_hours":null}',
     },
   });
   // Only the sign-in changes: the pages stay.
@@ -305,7 +305,7 @@ test("the entry of an instance that moves keeps all that the answers do not chan
   expect(movedEntry(own, a, { vars: ["SSO"], pages: null }).pages).toEqual(own.pages);
   // The sign-in decides two of the defaults: a default that a person put in the entry stays.
   expect(JSON.parse(movedEntry(closed, a, { ...ALL, pages: null }).vars.SERVER_DEFAULTS)).toEqual({
-    anyone_access: "none",
+    anyone_access: "write",
     public_sharing: false,
     delete_docs_after_hours: null,
     max_project_gb: 9,

@@ -25,7 +25,6 @@ const AccountOpSchema = Schema.Union([
     login: Schema.Literals(["ada", "bob", "cy"]),
     role: Schema.Literals(["admin", "write", "read"]),
   }),
-  Schema.Struct({ t: Schema.Literal("removeUser"), login: Schema.Literals(["ada", "bob", "cy"]) }),
   Schema.Struct({
     t: Schema.Literal("addPerson"),
     email: Schema.Literals(["p1@example.com", "p2@example.com"]),
@@ -78,14 +77,6 @@ function modelAccounts(plan: AccountHistory): { steps: unknown[]; probeInUse: bo
         }
         steps.push({ ok: true, role: u.role, access: u.access });
       }
-    } else if (op.t === "removeUser") {
-      const u = s.users.get(op.login);
-      if (!u) steps.push({ ok: false, code: 404 });
-      else {
-        u.role = "user";
-        u.access = null;
-        steps.push({ ok: true, role: "user", access: null });
-      }
     } else if (op.t === "addPerson") {
       s.people.set(op.email, op.role);
       steps.push({ waitingCount: s.people.size, role: op.role });
@@ -114,7 +105,7 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
   law: {
     id: "DATA.USERS_PEOPLE_IDENTITIES",
     statement:
-      "Users keeps at least one admin and logs claim() iff promoted; People isolates keeps rows (login IS NOT NULL) from get/setRole/remove/list/hasAdmin; Identities.inUse is case-insensitive and link/used invalidate Users.known avatar cache.",
+      "Users keeps at least one admin (setUserRole refuses the last one, and nothing removes a user) and logs claim() iff promoted; People isolates keeps rows (login IS NOT NULL) from get/setRole/remove/list/hasAdmin; Identities.inUse is case-insensitive and link/used invalidate Users.known avatar cache.",
     authority: "server/directory/users.ts, people.ts & identities.ts",
   },
   arbitrary: Arbitrary.schema(AccountHistorySchema),
@@ -132,7 +123,6 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
             { t: "used", login: "ada", pic: "https://avatars.githubusercontent.com/u/3" },
             { t: "addPerson", email: "p1@example.com", role: "read" },
             { t: "setUserRole", login: "ada", role: "admin" },
-            { t: "removeUser", login: "ada" },
           ],
         },
       },
@@ -166,14 +156,6 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
             try {
               const u = await dir.users.setUserRole(root, op.login, op.role);
               observe(`step:${i}`, { ok: true, role: u.role, access: u.access });
-            } catch (e) {
-              observe(`step:${i}`, { ok: false, code: e instanceof NotFound ? 404 : 403 });
-            }
-          } else if (op.t === "removeUser") {
-            try {
-              await dir.users.remove(root, op.login);
-              const after = (await dir.users.get(op.login))!;
-              observe(`step:${i}`, { ok: true, role: after.role, access: after.access });
             } catch (e) {
               observe(`step:${i}`, { ok: false, code: e instanceof NotFound ? 404 : 403 });
             }
@@ -282,12 +264,6 @@ defineOracle<AccountHistory, AccountHistory, { steps: unknown[]; probeInUse: boo
           lastAdminProtected = false;
         } catch (e) {
           lastAdminProtected = e instanceof NotAllowed;
-        }
-        try {
-          await dKeeps.users.remove(boss, "boss");
-          lastAdminProtected = false;
-        } catch (e) {
-          lastAdminProtected = lastAdminProtected && e instanceof NotAllowed;
         }
         try {
           await dKeeps.users.list({ login: "boss" }); // missing admin: true

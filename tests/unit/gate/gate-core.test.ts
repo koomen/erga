@@ -155,23 +155,6 @@ describe("the shell, SSO", () => {
     // And where anyone may come in: a host that the deployment does not know is nothing (tests/unit/gate/gate-hosts.test.ts).
     expect(responded(await gate(req("https://www.example.org/"), oauth, port)).status).toBe(404);
   });
-
-  test("the deny list refuses a person and their agent", async () => {
-    const denied = { ...port, denied: (sub: string) => sub == "sub-ada" };
-    const s = await shellCookie(sso);
-    expect(responded(await gate(req("https://erga.example.com/", { cookie: { "__Host-erga": s } }), sso, denied)).status).toBe(401);
-    const t = await seal(port, KEY, "a", { p: "sso", sub: "sub-ada", g: "g1" }, now + 60);
-    expect(responded(await gate(req("https://erga.example.com/mcp", { bearer: t }), sso, denied)).status).toBe(401);
-    expect(
-      forwarded(
-        await gate(
-          req("https://erga.example.com/", { cookie: { "__Host-erga": await shellCookie(sso, { ...ADA, sub: "sub-bob" }) } }),
-          sso,
-          denied
-        )
-      ).kind
-    ).toBe("person");
-  });
 });
 
 describe("the shell, OAuth (anyone may come in)", () => {

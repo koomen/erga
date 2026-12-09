@@ -7,14 +7,14 @@
 // and its users, and may write; "Can create, edit and comment" (write); or
 // "Can view documents" (read). An account with no role of its own came in
 // through a group rule or Anyone's level (server/directory/access.ts), which
-// decide its access: the Access page lists no such account, and Remove
-// takes a role away. A person an admin added before
-// their first sign-in waits in people.ts. The server always keeps an
-// admin: nobody may demote or remove the last one. Every admin is a row: a new
+// decide its access: the Access page lists no such account. An admin changes
+// a role and takes none away: the sign-in decides who comes in. A person an
+// admin added before their first sign-in waits in people.ts. The server always keeps an
+// admin: nobody may demote the last one. Every admin is a row: a new
 // server's first one is written into its database when it is set up, and an admin
 // makes the others. No deploy names an admin. Only locally, DEV_LOGIN is always
 // an admin and may always sign in (a bootstrap admin), and gets their row the first
-// time they do; they can't be demoted or removed here.
+// time they do; they can't be demoted here.
 //
 // Reads that every request makes (whether someone may still sign in, whether
 // they're an admin) are remembered for a few seconds, so a document's many
@@ -36,7 +36,7 @@ export function roleValue(raw: unknown): UserRole {
     .toLowerCase();
   if ((USER_ROLES as readonly string[]).includes(r)) return r as UserRole;
   throw new NotAllowed({
-    message: `A user's role is admin (${ROLE_LABEL.admin}), write (${ROLE_LABEL.write}) or read (${ROLE_LABEL.read}). To take a user's role away, remove them.`,
+    message: `A user's role is admin (${ROLE_LABEL.admin}), write (${ROLE_LABEL.write}) or read (${ROLE_LABEL.read}).`,
   });
 }
 
@@ -129,8 +129,6 @@ export class Users {
    * of their rows ("user:<login>"): the directory tells the open pages (server/news/). The other parts call it too.
    */
   pagesChanged: (keys: string[]) => Promise<void> = async () => {};
-  /** Called after `remove()` when the user no longer has server access: closes their live sockets. */
-  userRemoved: (login: string) => Promise<void> = async () => {};
   private seenAt = new Map<string, number>();
 
   /** `admins`: the bootstrap admins (locally, DEV_LOGIN), always admins and always allowed in. */
@@ -160,7 +158,7 @@ export class Users {
 
   /**
    * Whether `login` may sign in: an account, and the access rules give it read or write (admins always).
-   * A negative verdict from cached state always re-reads live state so re-adding a removed person takes effect at once
+   * A negative verdict from cached state always re-reads live state so giving a person a role again takes effect at once
    * on every isolate (never rejecting fresh sign-ins at /_edge/callback with a stale removed cache).
    */
   async allowed(login: string): Promise<boolean> {
@@ -432,29 +430,6 @@ export class Users {
     return (await this.get(login))!;
   }
 
-  /**
-   * Removes a user at once: clears their own role/access (no overriding disabled flag), ends all existing browser
-   * sessions (`sessions = now`), logs a `removed` changelog entry, and closes all live sockets (even when a domain or
-   * Anyone rule still admits them on a fresh sign-in). Their account and documents stay. Admins only; bootstrap and
-   * last admin stay.
-   */
-  async remove(by: Actor, login: string, now = Date.now()): Promise<void> {
-    await this.mustAdmin(by);
-    login = login.trim().toLowerCase();
-    if (this.isBootstrapAdmin(login)) throw new NotAllowed({ message: `${login} is the dev server's own admin (DEV_LOGIN): they stay.` });
-    const user = await this.get(login, { fresh: true });
-    if (!user) throw new NotFound({ message: `${login} isn't a user.` });
-    if (user.role == "admin") await this.mustKeepAnAdmin(by, login);
-    await this.sql.batch([
-      ["UPDATE users SET role = 'user', access = NULL, sessions = ?2 WHERE login = ?1", login, now],
-      this.logged(by, now, { login, event: "removed" }),
-    ]);
-    this.known.delete(login);
-    this.accessChanged();
-    await this.pagesChanged([`user:${login}`]);
-    await this.userRemoved(login);
-  }
-
   /** Throws NotAllowed if `login` is the server's last admin (bootstrap admins count, signed in or not). */
   private async mustKeepAnAdmin(by: Actor, login: string): Promise<void> {
     const rows = await this.sql.all<{ login: string }>("SELECT login FROM users WHERE role = 'admin'");
@@ -467,7 +442,7 @@ export class Users {
   }
 
   /** The changelog's entry for a change to a user, under the admin who made it and how. */
-  private logged(by: Actor, at: number, user: { login: string; event: "added" | "role" | "removed"; role?: string }): Statement {
+  private logged(by: Actor, at: number, user: { login: string; event: "added" | "role"; role?: string }): Statement {
     return changeLogEntry(at, by.login, by.via, [{ key: "user", from: null, to: null, user }], by.grant);
   }
 

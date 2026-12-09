@@ -47,7 +47,8 @@ const StepSchema = Schema.Union([
     body: Schema.Literals(["<p>v1</p>", "<p>v2</p>", "<p>v3</p>"]),
   }),
   Schema.Struct({ op: Schema.Literal("revoke_token"), user: Schema.Literals(["ada", "bob"]) }),
-  Schema.Struct({ op: Schema.Literal("remove_bob") }),
+  Schema.Struct({ op: Schema.Literal("bob_signs_out_elsewhere") }),
+  Schema.Struct({ op: Schema.Literal("bob_sign_in") }),
   Schema.Struct({ op: Schema.Literal("flush_restart") }),
 ]);
 
@@ -56,7 +57,7 @@ type History = typeof HistorySchema.Type;
 
 interface ModelState {
   bobRole: "none" | "viewer" | "editor";
-  bobRemoved: boolean;
+  bobSignedOut: boolean;
   tokens: {
     ada: { active: boolean; scope: "documents" | "document" | "admin" } | null;
     bob: { active: boolean; scope: "documents" | "document" | "admin" } | null;
@@ -119,6 +120,7 @@ const realTarget: OracleTarget<History> = {
         bob: { token: string; id: string; scope: "documents" | "document" | "admin" } | null;
       } = { ada: null, bob: null };
 
+      let bobOut = false;
       for (let i = 0; i < plan.length; i++) {
         const s = plan[i]!;
         if (s.op == "open_pages") {
@@ -251,7 +253,7 @@ const realTarget: OracleTarget<History> = {
             observe("reach", "editor-can-edit-and-upload");
           }
           if (pfRes.status == 403) observe("reach", "revoked-parent-fetch-403");
-          if (pfRes.status == 401) observe("reach", "removed-user-parent-fetch-401");
+          if (pfRes.status == 401) observe("reach", "signed-out-user-parent-fetch-401");
           observe(`step:${i}`, {
             op: s.op,
             readStatus: readRes.status,
@@ -349,24 +351,31 @@ const realTarget: OracleTarget<History> = {
           await stack.p.grants.revoke(s.user, tok.id);
           observe("reach", "grant-revoked");
           observe(`step:${i}`, { op: s.op, user: s.user, hadToken: true });
-        } else if (s.op == "remove_bob") {
-          const res = await sendWithJar(stack.fetchThroughGate, jars.ada, "/api/tools/set_user", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Origin: SHELL_ORIGIN },
-            body: JSON.stringify({ action: "remove", login: "bob" }),
-          });
+        } else if (s.op == "bob_signs_out_elsewhere") {
+          // Another browser of Bob's signs out: every sign-in of his made until now ends (server/identity/sign-in.ts).
+          await stack.dir.users.endSessions("bob", Date.now());
           const probe = await stack.fetchThroughGate(`${SHELL_ORIGIN}/documents`, {
             headers: { Cookie: cookieHeader(jars.bob, `${SHELL_ORIGIN}/documents`) },
           });
           const cleared = probe.headers.getSetCookie().filter((c) => /Max-Age=0/i.test(c));
           jars.bob.apply(SHELL_HOST, probe.headers.getSetCookie());
-          if (probe.status == 401 && cleared.length > 0) observe("reach", "removed-user-401-cleared-cookies");
+          // Erga refuses this browser's session, made before the sign-out: the page goes to the sign-in, and the gate ends the cookie.
+          if (probe.status == 302 && probe.headers.get("location")?.startsWith("/auth/sign-in") && cleared.length > 0)
+            observe("reach", "signed-out-user-sent-to-sign-in-cleared-cookies");
           observe(`step:${i}`, {
             op: s.op,
-            removeStatus: res.status,
             bobShellStatus: probe.status,
             clearedCount: cleared.length,
           });
+          bobOut = true;
+        } else if (s.op == "bob_sign_in") {
+          // A sign-in made after the sessions' end is a new one: on the next millisecond.
+          const ended = (await stack.dir.users.get("bob", { fresh: true }))?.ended ?? 0;
+          while (Date.now() <= ended);
+          const again = await realGateSignIn(stack.fetchThroughGate, jars.bob, "code-bob");
+          if (bobOut && again.status == 302 && again.hasShellCookie) observe("reach", "signed-out-user-signs-in-again");
+          bobOut = false;
+          observe(`step:${i}`, { op: s.op, ...again });
         } else if (s.op == "flush_restart") {
           const beforeVersions = await stack.p.docs.versions({ id: docA.id, owner: "ada" }, {});
           const beforeSnap = await stack.p.docs.snapshot({ id: docA.id, owner: "ada" });
@@ -408,7 +417,7 @@ const realTarget: OracleTarget<History> = {
 function runModel(plan: History): Record<string, unknown> {
   const m: ModelState = {
     bobRole: "none",
-    bobRemoved: false,
+    bobSignedOut: false,
     tokens: { ada: null, bob: null },
     docAContent: DOC_HTML_INIT,
     commentCount: 0,
@@ -432,7 +441,7 @@ function runModel(plan: History): Record<string, unknown> {
           zeroCookies: true,
           hasLegacyPass: false,
         };
-      } else if (m.bobRemoved) {
+      } else if (m.bobSignedOut) {
         expected[`step:${i}`] = { op: s.op, user: "bob", denied: true };
       } else if (m.bobRole == "none") {
         expected[`step:${i}`] = {
@@ -463,7 +472,7 @@ function runModel(plan: History): Record<string, unknown> {
         zeroCookies: true,
       };
     } else if (s.op == "shell_comment") {
-      if (s.user == "bob" && m.bobRemoved) {
+      if (s.user == "bob" && m.bobSignedOut) {
         expected[`step:${i}`] = { op: s.op, user: "bob", action: s.action, status: 401, ok: false };
       } else if (s.user == "ada" || m.bobRole == "editor") {
         if (s.action == "add") m.commentCount++;
@@ -475,14 +484,12 @@ function runModel(plan: History): Record<string, unknown> {
       if (s.role == "none") {
         m.bobRole = "none";
         expected[`step:${i}`] = { op: s.op, role: s.role, status: 200 };
-      } else if (m.bobRemoved) {
-        expected[`step:${i}`] = { op: s.op, role: s.role, refused: true };
       } else {
         m.bobRole = s.role;
         expected[`step:${i}`] = { op: s.op, role: s.role, status: 200 };
       }
     } else if (s.op == "bob_probe") {
-      if (m.bobRemoved) {
+      if (m.bobSignedOut) {
         expected[`step:${i}`] = { op: s.op, readStatus: 401, pfStatus: 401, writeStatus: 401, uploadStatus: 401 };
       } else if (m.bobRole == "none") {
         expected[`step:${i}`] = { op: s.op, readStatus: 403, pfStatus: 403, writeStatus: 403, uploadStatus: 403 };
@@ -493,7 +500,7 @@ function runModel(plan: History): Record<string, unknown> {
         expected[`step:${i}`] = { op: s.op, readStatus: 200, pfStatus: 200, writeStatus: 200, uploadStatus: 200 };
       }
     } else if (s.op == "mint_token") {
-      if (s.user == "bob" && m.bobRemoved) {
+      if (s.user == "bob" && m.bobSignedOut) {
         expected[`step:${i}`] = { op: s.op, user: "bob", scope: s.scope, status: 401, hasToken: false };
       } else if (s.user == "bob" && s.scope == "admin") {
         expected[`step:${i}`] = { op: s.op, user: "bob", scope: "admin", status: 400, hasToken: false };
@@ -507,7 +514,7 @@ function runModel(plan: History): Record<string, unknown> {
       const tok = m.tokens[s.user];
       if (!tok) {
         expected[`step:${i}`] = { op: s.op, hasToken: false, status: 0, ok: false };
-      } else if (!tok.active || (s.user == "bob" && m.bobRemoved)) {
+      } else if (!tok.active) {
         expected[`step:${i}`] = {
           op: s.op,
           user: s.user,
@@ -544,15 +551,20 @@ function runModel(plan: History): Record<string, unknown> {
         tok.active = false;
         expected[`step:${i}`] = { op: s.op, user: s.user, hadToken: true };
       }
-    } else if (s.op == "remove_bob") {
-      const already = m.bobRemoved;
-      m.bobRemoved = true;
+    } else if (s.op == "bob_signs_out_elsewhere") {
+      // Bob's browser sessions end. His role, his shares and his agent's grant stay.
+      const already = m.bobSignedOut;
+      m.bobSignedOut = true;
       expected[`step:${i}`] = {
         op: s.op,
-        removeStatus: 200,
-        bobShellStatus: 401,
+        // The first request with the cookie from before: to the sign-in, the cookie ended. With no cookie: 401.
+        bobShellStatus: already ? 401 : 302,
         clearedAny: !already,
       };
+    } else if (s.op == "bob_sign_in") {
+      // Nobody is banned: Bob signs in again, with the role he had.
+      m.bobSignedOut = false;
+      expected[`step:${i}`] = { op: s.op, status: 302, hasShellCookie: true, hasMemberCookie: false };
     } else if (s.op == "flush_restart") {
       expected[`step:${i}`] = {
         op: s.op,
@@ -582,18 +594,12 @@ const checkTrace = (plan: History, trace: readonly Observation[], expected: Reco
     if (!actual || !exp) return differs("composition.gate-app-doc", key, actual, exp, "missing step observation")!;
     if (exp.denied) {
       const ok = actual.viewStatus == 302 || actual.viewStatus == 401;
-      if (!ok) return differs("composition.gate-app-doc", key, actual.viewStatus, "302 or 401", "removed user must not open viewer")!;
+      if (!ok) return differs("composition.gate-app-doc", key, actual.viewStatus, "302 or 401", "signed-out user must not open viewer")!;
       continue;
     }
-    if (exp.refused) {
-      const ok = actual.status != 200;
-      if (!ok) return differs("composition.gate-app-doc", key, actual, exp, "sharing with removed user must be refused")!;
-      continue;
-    }
-    if (plan[i]!.op == "remove_bob") {
+    if (plan[i]!.op == "bob_signs_out_elsewhere") {
       const v =
-        differs("composition.gate-app-doc", key, actual.removeStatus, exp.removeStatus, "remove_user status mismatch") ??
-        differs("composition.gate-app-doc", key, actual.bobShellStatus, exp.bobShellStatus, "removed bob shell status mismatch") ??
+        differs("composition.gate-app-doc", key, actual.bobShellStatus, exp.bobShellStatus, "signed-out bob shell status mismatch") ??
         differs("composition.gate-app-doc", key, (actual.clearedCount as number) > 0, exp.clearedAny, "cookie clearing mismatch");
       if (v) return v;
       continue;
@@ -602,9 +608,7 @@ const checkTrace = (plan: History, trace: readonly Observation[], expected: Reco
       const v =
         differs("composition.gate-app-doc", key, actual.ok, exp.ok, "agent call ok mismatch") ??
         differs("composition.gate-app-doc", key, actual.hostStatus, exp.hostStatus, "agent host probe status mismatch") ??
-        (exp.status === 401
-          ? differs("composition.gate-app-doc", key, actual.status, 401, "revoked/removed agent must get 401")
-          : undefined);
+        (exp.status === 401 ? differs("composition.gate-app-doc", key, actual.status, 401, "revoked agent must get 401") : undefined);
       if (v) return v;
       continue;
     }
@@ -635,7 +639,7 @@ const FULL_LIFECYCLE_HISTORY: History = [
   { op: "flush_restart" },
 ];
 
-const AGENT_AND_REMOVAL_HISTORY: History = [
+const AGENT_AND_SIGN_OUT_HISTORY: History = [
   { op: "mint_token", user: "ada", scope: "document" },
   { op: "agent_call", user: "ada", via: "rest", action: "read_a", body: "<p>v1</p>" },
   { op: "agent_call", user: "ada", via: "rest", action: "read_b", body: "<p>v1</p>" },
@@ -646,8 +650,14 @@ const AGENT_AND_REMOVAL_HISTORY: History = [
   { op: "share_bob", role: "viewer" },
   { op: "open_pages", user: "bob" },
   { op: "mint_token", user: "bob", scope: "documents" },
-  { op: "remove_bob" },
+  { op: "bob_signs_out_elsewhere" },
   { op: "bob_probe" },
+  // His agent's grant is not his browser's session: it works on.
+  { op: "agent_call", user: "bob", via: "rest", action: "read_a", body: "<p>v1</p>" },
+  // Nobody is banned: Bob signs in again and has what his role and his share give.
+  { op: "bob_sign_in" },
+  { op: "bob_probe" },
+  { op: "open_pages", user: "bob" },
   { op: "agent_call", user: "bob", via: "rest", action: "read_a", body: "<p>v1</p>" },
 ];
 
@@ -656,7 +666,7 @@ defineOracle<History, History, Record<string, unknown>>({
   law: {
     id: "composition.gate-app-doc",
     statement:
-      "Gate, App, API/Documents, Directory, and DocumentHost agree on shell-only sign-in cookies (zero frame cookies), public parent-fetch loader + app-origin file enforcement, blocking direct pages-origin files/APIs, immediate share revocation on parent-fetch files, OAuth Bearer scopes/revocation, user removal deny-list cookie clearing, and DO restart durability.",
+      "Gate, App, API/Documents, Directory, and DocumentHost agree on shell-only sign-in cookies (zero frame cookies), public parent-fetch loader + app-origin file enforcement, blocking direct pages-origin files/APIs, immediate share revocation on parent-fetch files, OAuth Bearer scopes/revocation, a person's sign-out reaching their other browsers (the session ends at once with the cookies cleared, the role, the shares and the agent's grant stay, and a new sign-in comes back in), and DO restart durability.",
     authority:
       "gate/core.ts + gate/mounts/web.ts + server/identity/mount.ts + server/app.ts + server/api.ts + server/documents/routes.ts + server/documents/pages-origin.ts + document/api/host.ts",
   },
@@ -700,16 +710,17 @@ defineOracle<History, History, Record<string, unknown>>({
         ],
       },
       {
-        name: "agent-scopes-revoke-and-remove-user",
-        history: AGENT_AND_REMOVAL_HISTORY,
+        name: "agent-scopes-revoke-and-sign-out",
+        history: AGENT_AND_SIGN_OUT_HISTORY,
         enters: [
           "token-minted-document",
           "rest-agent-call-ok",
           "token-minted-admin",
           "grant-revoked",
           "revoked-grant-401-both",
-          "removed-user-401-cleared-cookies",
-          "removed-user-parent-fetch-401",
+          "signed-out-user-sent-to-sign-in-cleared-cookies",
+          "signed-out-user-parent-fetch-401",
+          "signed-out-user-signs-in-again",
         ],
       },
     ],
@@ -735,8 +746,9 @@ defineOracle<History, History, Record<string, unknown>>({
     "rest-agent-call-ok",
     "grant-revoked",
     "revoked-grant-401-both",
-    "removed-user-401-cleared-cookies",
-    "removed-user-parent-fetch-401",
+    "signed-out-user-sent-to-sign-in-cleared-cookies",
+    "signed-out-user-parent-fetch-401",
+    "signed-out-user-signs-in-again",
     "restarted-doc-intact",
   ],
   model: (plan) => runModel(plan),
@@ -753,12 +765,35 @@ defineOracle<History, History, Record<string, unknown>>({
     {
       name: "catches-revoked-grant-still-accepted",
       law: "composition.gate-app-doc",
-      history: "agent-scopes-revoke-and-remove-user",
+      history: "agent-scopes-revoke-and-sign-out",
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint == "step:6"
             ? { ...o, value: { ...(o.value as Record<string, unknown>), status: 200, ok: true, hostStatus: 200 } }
             : o
+        ),
+    },
+    {
+      name: "catches-signed-out-session-still-accepted",
+      law: "composition.gate-app-doc",
+      history: "agent-scopes-revoke-and-sign-out",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint == "step:11" ? { ...o, value: { ...(o.value as Record<string, unknown>), readStatus: 200 } } : o)),
+    },
+    {
+      name: "catches-a-sign-out-banning-the-next-sign-in",
+      law: "composition.gate-app-doc",
+      history: "agent-scopes-revoke-and-sign-out",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint == "step:14" ? { ...o, value: { ...(o.value as Record<string, unknown>), readStatus: 401 } } : o)),
+    },
+    {
+      name: "catches-a-sign-out-ending-the-agent-grant",
+      law: "composition.gate-app-doc",
+      history: "agent-scopes-revoke-and-sign-out",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "step:12" ? { ...o, value: { ...(o.value as Record<string, unknown>), status: 401, ok: false } } : o
         ),
     },
     {

@@ -302,7 +302,7 @@ test("cold isolate Identities.find hydrates Users, accessOf short-circuits write
   expect(row.last_seen).toBeGreaterThan(oldSeen);
 });
 
-test("SSO gated() shares removed() identity lookup with sessionOf() (1 identities.find per request) and still blocks removed users", async () => {
+test("SSO gated() asks the database once for a request (1 identities.find, in sessionOf()); a sign-out ends that sign-in at once, and a new one is in", async () => {
   const sql = memory();
   const seen = { reads: 0, identityReads: 0 };
   const counted: Sql = {
@@ -349,22 +349,33 @@ test("SSO gated() shares removed() identity lookup with sessionOf() (1 identitie
   seen.reads = 0;
   seen.identityReads = 0;
   const req = new Request(url, { headers: { Cookie: cookieHeader } });
-  const res = await gated(platform, req, async (upstreamReq) => {
+  const app = async (upstreamReq: Request) => {
     const sess = await platform.sessionOf(upstreamReq);
     return new Response(sess ? sess.login : "anon", { status: sess ? 200 : 401 });
-  });
+  };
+  const res = await gated(platform, req, app);
   expect(res.status).toBe(200);
   expect(await res.text()).toBe("bob");
-  // Budget: removed() + sessionOf() together execute identities.find once (and hydrate Users + short-circuit write access).
+  // Budget: the gate asks the database nothing, and sessionOf() executes identities.find once (it hydrates Users and
+  // short-circuits write access).
   expect([seen.identityReads, seen.reads]).toEqual([1, 1]);
 
-  // Removing bob immediately blocks the very next request through gated().
-  await dir.users.remove(root, "bob");
-  const blocked = await gated(platform, req, async () => new Response("should-not-reach", { status: 200 }));
-  expect(blocked.status).not.toBe(200);
+  // Bob's sign-out (in another browser) ends this sign-in at the very next request through gated(): the app hears him
+  // as nobody.
+  const removedAt = Date.now();
+  await dir.users.endSessions("bob", removedAt);
+  const blocked = await gated(platform, req, app);
+  expect([blocked.status, await blocked.text()]).toEqual([401, "anon"]);
+  // It bans nobody: a sign-in made after it is in, at once.
+  while (Date.now() <= removedAt);
+  const again = (await signInCookiesFor(platform, url, { p: "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob" }))
+    .map((c) => c.split(";")[0])
+    .join("; ");
+  const back = await gated(platform, new Request(url, { headers: { Cookie: again } }), app);
+  expect([back.status, await back.text()]).toEqual([200, "bob"]);
 });
 
-test("cross-isolate removal, role demotion, and public unsharing take effect immediately on another isolate with warm caches", async () => {
+test("cross-isolate sign-out, role demotion, a role taken away, and public unsharing take effect immediately on another isolate with warm caches", async () => {
   const sql = memory();
   const root = { login: "root", admin: true };
   // Separate Directory instances simulate two independent Worker isolates sharing one D1 database.
@@ -427,10 +438,14 @@ test("cross-isolate removal, role demotion, and public unsharing take effect imm
   expect(await isoB.users.isAdmin("bob")).toBe(false);
   expect(await isoB.mayWrite("bob")).toBe(false);
 
-  // 2. Removal on Isolate A is seen immediately on Isolate B's next Identities.find (0 ms, no 10s stale cache).
-  await isoA.users.remove(root, "bob");
+  // 2. A sign-out on Isolate A is seen immediately on Isolate B's next Identities.find (0 ms, no 10s stale cache): bob's
+  //    sessions ended, and he may sign in as before. His role taken away on Isolate A: Isolate B lets him in no more.
+  await isoA.users.endSessions("bob");
   const found = await isoB.identities.find("sso", "sub-bob");
   expect(found!.sessionsEnded).toBeGreaterThan(0);
+  expect(await isoB.users.allowed("bob")).toBe(true);
+  await isoA.users.add(root, "bob", { access: null });
+  await isoB.identities.find("sso", "sub-bob");
   expect(await isoB.users.allowed("bob")).toBe(false);
   expect(await isoB.users.signedIn("bob")).toBeNull();
 

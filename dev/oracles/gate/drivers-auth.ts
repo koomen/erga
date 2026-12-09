@@ -8,7 +8,6 @@ import {
   CookieJar,
   canonicalCaller,
   cookieMetaList,
-  denyKeyOf,
   type GateEngine,
   makeReq,
   parseSetCookie,
@@ -20,6 +19,8 @@ import {
 
 export const ENGINES: readonly GateEngine[] = [realEngine, toyEngine];
 export const BASE_NOW_S = Math.floor(BASE_NOW_MS / 1000);
+/** A sign-in made a minute before the requests. */
+export const OLDER_SIGN_IN_MS = BASE_NOW_MS - 60_000;
 const SHELL_HOST = "erga.example.com";
 const SAME_CONTENT = "pages.erga.example.com";
 const CROSS_CONTENT = "erga-docs.example.net";
@@ -138,7 +139,8 @@ export const AuthStepSchema = Schema.Struct({
     "accessAgent",
     "accessExpired",
   ]),
-  denied: Schema.Boolean,
+  /** The person's sign-in is a minute old: the gate keeps no list of people, and hands its time on to Erga. */
+  olderSignIn: Schema.Boolean,
   dropMember: Schema.Boolean,
 });
 
@@ -165,6 +167,7 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
       const validCookies = await engine.signInCookies(BASE_NOW_MS, cfg, id);
       const expiredCookies = await engine.signInCookies(BASE_NOW_MS - 40 * 24 * 3600 * 1000, cfg, id);
       const validShellVal = parseSetCookie(validCookies[0]!).value;
+      const olderShellVal = parseSetCookie((await engine.signInCookies(OLDER_SIGN_IN_MS, cfg, id))[0]!).value;
       const expiredShellVal = parseSetCookie(expiredCookies[0]!).value;
       const agentTok = await engine.seal(cfg.key, "a", { p: id.p, sub: id.sub, g: "grant1" }, BASE_NOW_S + 3600);
       const expiredTok = await engine.seal(cfg.key, "a", { p: id.p, sub: id.sub, g: "grant1" }, BASE_NOW_S - 10);
@@ -192,33 +195,33 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
         const headers = navHeaders(s.navKind, s.originKind, cfg, reqHost);
         const cookies: Record<string, string[]> = {};
         let access: Req["access"] = null;
-        const denied = new Set<string>();
-        const activeId =
-          s.credKind === "accessPerson" || s.credKind === "accessAgent" || s.credKind === "accessExpired" ? ALICE_ACCESS : id;
-        if (s.denied) denied.add(denyKeyOf(activeId.p, activeId.sub));
+        const shellVal = s.olderSignIn ? olderShellVal : validShellVal;
         const shellCookieName = cookieNameOf(cfg, "erga");
 
         if (s.credKind === "person" || s.credKind === "personDupCookie") {
-          cookies[shellCookieName] = s.credKind === "personDupCookie" ? ["s.bogus.sig", validShellVal] : [validShellVal];
+          cookies[shellCookieName] = s.credKind === "personDupCookie" ? ["s.bogus.sig", shellVal] : [shellVal];
         } else if (s.credKind === "personExpired") cookies[shellCookieName] = [expiredShellVal];
         else if (s.credKind === "agent") headers.authorization = `Bearer ${agentTok}`;
         else if (s.credKind === "agentBad") headers.authorization = `Bearer ${expiredTok}`;
         else if (s.credKind === "agentAndPerson") {
           headers.authorization = `Bearer ${agentTok}`;
-          cookies[shellCookieName] = [validShellVal];
-        } else if (s.credKind === "accessPerson") access = { ...ALICE_ACCESS, e: BASE_NOW_S + 3600 };
+          cookies[shellCookieName] = [shellVal];
+        } else if (s.credKind === "accessPerson")
+          access = { ...ALICE_ACCESS, e: BASE_NOW_S + 3600, ...(s.olderSignIn ? { i: OLDER_SIGN_IN_MS } : {}) };
         else if (s.credKind === "accessAgent") access = { ...ALICE_ACCESS, e: BASE_NOW_S + 3600, oauthClient: "mcp-cli" };
         else if (s.credKind === "accessExpired") access = { ...ALICE_ACCESS, e: BASE_NOW_S - 5 };
 
-        const ans = await engine.gate(
-          makeReq({ method: s.method, host: reqHost, path, headers, cookies, access, id: `auth-${i}` }),
-          cfg,
-          denied
-        );
+        const ans = await engine.gate(makeReq({ method: s.method, host: reqHost, path, headers, cookies, access, id: `auth-${i}` }), cfg);
         observe(
           "step",
           ans.do === "forward"
-            ? { step: i, do: "forward", caller: canonicalCaller(ans.caller), setCookies: cookieMetaList(ans.cookies) }
+            ? {
+                step: i,
+                do: "forward",
+                caller: canonicalCaller(ans.caller),
+                signInAt: ans.caller.kind === "person" ? ans.caller.i : null,
+                setCookies: cookieMetaList(ans.cookies),
+              }
             : ans.do === "respond"
               ? {
                   step: i,
@@ -240,6 +243,7 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
         if (s.hostKind === "shell" && s.pathKind === "health" && cfg.health && ans.do === "forward" && ans.caller.kind === "none")
           observe("reach", "health-forward-nobody");
         if (s.hostKind === "shell" && ans.do === "forward") {
+          if (ans.caller.kind === "person" && s.olderSignIn) observe("reach", "person-older-sign-in");
           if (ans.caller.kind === "person" && ans.caller.p === "access") observe("reach", "access-person-forward");
           else if (ans.caller.kind === "agent" && ans.caller.p === "access") observe("reach", "access-agent-forward");
           else if (ans.caller.kind === "person") observe("reach", "shell-person-forward");
@@ -251,12 +255,6 @@ export function driveAuthRouting(engine: GateEngine): OracleTarget<AuthHistory> 
           else if (ans.status === 200 && s.pathKind === "signedOut") observe("reach", "signed-out-edge-200");
           else if (ans.status === 302) observe("reach", "shell-redirect-signin");
           else if (ans.status === 403) observe("reach", "shell-403-csrf");
-          else if (
-            ans.status === 401 &&
-            s.denied &&
-            (s.credKind === "person" || s.credKind === "personDupCookie" || s.credKind === "accessPerson")
-          )
-            observe("reach", "shell-401-gone");
           else if (ans.status === 401 && (ans.headers["www-authenticate"] ?? "").includes('error="invalid_token"'))
             observe("reach", "shell-401-invalid-token");
           else if (ans.status === 401 && (s.navKind === "iframe" || s.navKind === "frame")) observe("reach", "shell-framed-401");
@@ -288,7 +286,6 @@ export const SignInHistorySchema = Schema.Struct({
     "badStateSignedIn",
     "wrongIdp",
     "emptySub",
-    "deniedUser",
     "signOutFull",
   ]),
   nextKind: Schema.Literals(["local", "localQuery", "contentUrl", "evilProtoRel", "evilBackslash", "evilEdge", "evilOrigin", "acceptHost"]),
@@ -325,7 +322,6 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
     async drive(plan, observe) {
       const cfg = buildConfig(plan);
       const jar = new CookieJar();
-      const denied = new Set<string>();
       const idpName = plan.idpMode === "multi" ? (plan.scenario === "happy" ? "github" : "google") : "sso";
       const id: Identity = { p: idpName, sub: "bob-1", email: "bob@example.com", name: "Bob" };
       const nextRaw = nextRawFor(plan.nextKind, cfg);
@@ -336,15 +332,11 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
           plan.idpMode === "access"
             ? ({ kind: "person", ...ALICE_ACCESS, i: BASE_NOW_MS, e: BASE_NOW_S + 3600 } as const)
             : ({ kind: "person", ...id, i: BASE_NOW_MS, e: BASE_NOW_S + 3600 } as const);
-        const outRes = await engine.after(makeReq({ host: cfg.shell, path: "/api/sign-out", method: "POST" }), cfg, denied, "out", caller);
+        const outRes = await engine.after(makeReq({ host: cfg.shell, path: "/api/sign-out", method: "POST" }), cfg, "out", caller);
         observe("afterOut", { ok: outRes !== null, cookies: outRes ? cookieMetaList(outRes.cookies) : [] });
         if (outRes) observe("reach", "signout-after-out");
 
-        const endRes = await engine.gate(
-          makeReq({ host: cfg.shell, path: "/auth/signed-out", query: { end: "" }, method: "GET" }),
-          cfg,
-          denied
-        );
+        const endRes = await engine.gate(makeReq({ host: cfg.shell, path: "/auth/signed-out", query: { end: "" }, method: "GET" }), cfg);
         const endLoc = endRes.do === "respond" ? endRes.headers.location : undefined;
         const triggered = endRes.do === "respond" && endRes.status === 302 && !!endLoc?.startsWith("https://idp.example.com/logout");
         observe("afterEnd", {
@@ -357,7 +349,7 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
       }
 
       if (plan.idpMode === "access") {
-        const ans = await engine.gate(makeReq({ host: cfg.shell, path: "/_edge/callback", id: "acc-cb" }), cfg, denied);
+        const ans = await engine.gate(makeReq({ host: cfg.shell, path: "/_edge/callback", id: "acc-cb" }), cfg);
         observe("accessEdge", { do: ans.do, status: ans.do === "respond" ? ans.status : null });
         return;
       }
@@ -378,8 +370,7 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
           cookies: jar.forHost(cfg.shell),
           id: "si-1",
         }),
-        cfg,
-        denied
+        cfg
       );
       if (r1.do !== "respond") return;
       jar.apply(cfg.shell, r1.cookies);
@@ -408,8 +399,7 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
       if (plan.scenario === "joinInflight") {
         const rJoin = await engine.gate(
           makeReq({ host: cfg.shell, path: "/_edge/sign-in", query: signInQuery, cookies: jar.forHost(cfg.shell), id: "si-2" }),
-          cfg,
-          denied
+          cfg
         );
         if (rJoin.do === "respond" && rJoin.headers.location) {
           jar.apply(cfg.shell, rJoin.cookies);
@@ -434,7 +424,7 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
                 ? { state: activeState }
                 : { code: "auth-code-1", state: activeState, iss: "https://idp.example.com" };
       const cbReq = makeReq({ host: cfg.shell, path: "/_edge/callback", query: cbQuery, cookies: jar.forHost(cfg.shell), id: "cb-1" });
-      const r2 = await engine.gate(cbReq, cfg, denied);
+      const r2 = await engine.gate(cbReq, cfg);
       if (r2.do === "respond") {
         observe("callback", {
           do: "respond",
@@ -462,14 +452,13 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
         observe("reach", "callback-exchange");
         const finalId: Identity =
           plan.scenario === "wrongIdp" ? { ...id, p: "other-idp" } : plan.scenario === "emptySub" ? { ...id, sub: "" } : id;
-        if (plan.scenario === "deniedUser") denied.add(denyKeyOf(finalId.p, finalId.sub));
-        const r3 = await engine.signedIn(cbReq, cfg, denied, finalId);
+        const r3 = await engine.signedIn(cbReq, cfg, finalId);
         let signedInGuardsOk = true;
         if (plan.scenario === "happy") {
-          const b1 = await engine.signedIn({ ...cbReq, method: "POST" }, cfg, denied, finalId);
-          const b2 = await engine.signedIn({ ...cbReq, host: "other.example.net" }, cfg, denied, finalId);
-          const b3 = await engine.signedIn({ ...cbReq, path: "/other" }, cfg, denied, finalId);
-          const b4 = await engine.signedIn(cbReq, { ...cfg, idp: "access" }, denied, finalId);
+          const b1 = await engine.signedIn({ ...cbReq, method: "POST" }, cfg, finalId);
+          const b2 = await engine.signedIn({ ...cbReq, host: "other.example.net" }, cfg, finalId);
+          const b3 = await engine.signedIn({ ...cbReq, path: "/other" }, cfg, finalId);
+          const b4 = await engine.signedIn(cbReq, { ...cfg, idp: "access" }, finalId);
           signedInGuardsOk =
             b1.do === "respond" &&
             b1.status === 400 &&
@@ -493,12 +482,10 @@ export function driveSignIn(engine: GateEngine): OracleTarget<SignInHistory> {
             jar.apply(cfg.shell, r3.cookies);
             const afterReq = await engine.gate(
               makeReq({ host: cfg.shell, path: "/app", cookies: jar.forHost(cfg.shell), id: "after-si" }),
-              cfg,
-              denied
+              cfg
             );
             observe("postSignIn", { do: afterReq.do, caller: afterReq.do === "forward" ? canonicalCaller(afterReq.caller) : null });
           } else if (r3.status === 400) observe("reach", "signedin-wrong-idp-400");
-          else if (r3.status === 403) observe("reach", "signedin-denied-403");
         }
       }
     },
@@ -525,19 +512,18 @@ export function driveHandoff(engine: GateEngine): OracleTarget<HandoffHistory> {
     kind: engine.kind,
     async drive(plan, observe) {
       const cfg = buildConfig(plan);
-      const denied = new Set<string>();
       const docHost = `${plan.docLabel}.${cfg.content}`;
       const acceptHost = `accept.${cfg.content}`;
 
       if (plan.scenario === "removedVouch404") {
-        const r = await engine.gate(makeReq({ host: cfg.shell, path: "/_edge/vouch", id: "rem-v" }), cfg, denied);
+        const r = await engine.gate(makeReq({ host: cfg.shell, path: "/_edge/vouch", id: "rem-v" }), cfg);
         observe("content", { do: r.do, status: r.do === "respond" ? r.status : null, cookies: r.do === "respond" ? r.cookies : [] });
         if (r.do === "respond" && r.status === 404) observe("reach", "removed-edge-404");
         return;
       }
       if (plan.scenario === "removedAccept404" || plan.scenario === "removedSignOut404") {
         const path = plan.scenario === "removedAccept404" ? "/_edge/accept" : "/_edge/sign-out";
-        const r = await engine.gate(makeReq({ host: acceptHost, path, id: "rem-a" }), cfg, denied);
+        const r = await engine.gate(makeReq({ host: acceptHost, path, id: "rem-a" }), cfg);
         observe("content", { do: r.do, status: r.do === "respond" ? r.status : null, cookies: r.do === "respond" ? r.cookies : [] });
         if (r.do === "respond" && r.status === 404) observe("reach", "removed-edge-404");
         return;
@@ -546,7 +532,7 @@ export function driveHandoff(engine: GateEngine): OracleTarget<HandoffHistory> {
         plan.scenario === "contentApi"
           ? { "sec-fetch-dest": "empty", accept: "application/json" }
           : { "sec-fetch-dest": plan.scenario === "contentIframe" ? "iframe" : "document" };
-      const r = await engine.gate(makeReq({ host: docHost, path: "/doc", headers, id: "doc-nf" }), cfg, denied);
+      const r = await engine.gate(makeReq({ host: docHost, path: "/doc", headers, id: "doc-nf" }), cfg);
       observe("content", {
         do: r.do,
         caller: r.do === "forward" ? canonicalCaller(r.caller) : null,
@@ -565,14 +551,13 @@ export function expectedAuthStep(plan: AuthHistory, i: number) {
   if (s.hostKind === "site") return { do: "forward", callerKind: "none" };
   if (s.hostKind === "unknown" || s.hostKind === "accept") return { do: "respond", status: 404 };
   if (cfg.health && (s.method === "GET" || s.method === "HEAD") && s.pathKind === "health") return { do: "forward", callerKind: "none" };
-  let caller: "none" | "person" | "agent" | "bad" | "gone" = "none";
+  let caller: "none" | "person" | "agent" | "bad" = "none";
   if (plan.idpMode === "access") {
-    if (s.credKind === "accessPerson") caller = s.denied ? "gone" : "person";
-    else if (s.credKind === "accessAgent") caller = s.denied ? "bad" : "agent";
-  } else if (s.credKind === "agent" || s.credKind === "agentAndPerson") caller = s.denied ? "bad" : "agent";
+    if (s.credKind === "accessPerson") caller = "person";
+    else if (s.credKind === "accessAgent") caller = "agent";
+  } else if (s.credKind === "agent" || s.credKind === "agentAndPerson") caller = "agent";
   else if (s.credKind === "agentBad") caller = "bad";
-  else if (s.credKind === "person" || s.credKind === "personDupCookie") caller = s.denied ? "gone" : "person";
-  if (caller === "gone") return { do: "respond", status: 401, clearsCookies: plan.idpMode !== "access" };
+  else if (s.credKind === "person" || s.credKind === "personDupCookie") caller = "person";
   if (caller === "bad") {
     const bearer = plan.idpMode !== "access" && (s.credKind === "agent" || s.credKind === "agentBad" || s.credKind === "agentAndPerson");
     return { do: "respond", status: 401, invalidToken: bearer };
@@ -588,5 +573,8 @@ export function expectedAuthStep(plan: AuthHistory, i: number) {
   const framed = s.navKind === "iframe" || s.navKind === "frame";
   if (caller === "none" && !cfg.open)
     return page && !framed && plan.idpMode !== "access" ? { do: "respond", status: 302 } : { do: "respond", status: 401 };
-  return { do: "forward", callerKind: caller };
+  // A person goes on with their sign-in's time, however old: the gate keeps no list of people, and Erga's server
+  // refuses a sign-in from before the person's sessions' end (server/identity/admit.ts).
+  const signInAt = caller === "person" ? (s.olderSignIn ? OLDER_SIGN_IN_MS : BASE_NOW_MS) : undefined;
+  return { do: "forward", callerKind: caller, signInAt };
 }

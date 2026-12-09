@@ -740,8 +740,8 @@ const FlagStepSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literal("unshare"), to: SHARED_WITH }),
   // The switch that lets a share with anyone with the link count.
   Schema.Struct({ op: Schema.Literal("link"), on: Schema.Boolean }),
-  // The account's own role (read: views only), or its removal from the users.
-  Schema.Struct({ op: Schema.Literal("account"), who: Schema.Literals(["bob", "cy"]), to: Schema.Literals(["write", "read", "removed"]) }),
+  // The account's own role (read: views only), or no role of its own.
+  Schema.Struct({ op: Schema.Literal("account"), who: Schema.Literals(["bob", "cy"]), to: Schema.Literals(["write", "read", "none"]) }),
 ]);
 // `single`: the document is one file from disk, which nobody edits here.
 const FlagsPlanSchema = Schema.Struct({ single: Schema.Boolean, steps: Schema.Array(FlagStepSchema).check(Schema.isMaxLength(6)) });
@@ -849,7 +849,7 @@ const realFlagsTarget: OracleTarget<FlagsPlan> = {
         if (step.op == "share") await s.dir.share({ login: "ada" }, doc.id, step.to, step.role).catch(() => {});
         else if (step.op == "unshare") await s.dir.share({ login: "ada" }, doc.id, step.to, null);
         else if (step.op == "link") await s.dir.setPublicSharing(admin, step.on);
-        else if (step.to == "removed") await s.dir.users.remove(admin, step.who);
+        else if (step.to == "none") await s.dir.users.add(admin, step.who, { access: null });
         else await s.dir.users.setUserRole(admin, step.who, step.to);
         await look();
       }
@@ -925,7 +925,7 @@ defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
             { op: "share", to: "bob", role: "editor" },
             { op: "account", who: "bob", to: "read" },
             { op: "account", who: "bob", to: "write" },
-            { op: "account", who: "bob", to: "removed" },
+            { op: "account", who: "bob", to: "none" },
             { op: "unshare", to: "bob" },
           ],
         },

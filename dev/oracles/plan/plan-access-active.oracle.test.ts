@@ -1,6 +1,6 @@
 // Unified Auth Plan Oracle (Active — Phase 0): Document viewing access rules.
 // Encodes the exact document access law over generated multi-step histories of shares, share revocations,
-// public-link sharing, Anyone levels, domain/group rules, and user removal. Phase 2's `/d/<id>/files/*`
+// public-link sharing, Anyone levels, domain/group rules, and a user's own role cleared. Phase 2's `/d/<id>/files/*`
 // oracle builds directly on this same independent access model (`specCanViewDocument`).
 
 import { Arbitrary, Schema } from "effect";
@@ -21,7 +21,7 @@ const AccessStepSchema = Schema.Literals([
   "anyone-read",
   "add-domain-rule",
   "remove-domain-rule",
-  "remove-bob",
+  "clear-bob-role",
   "restore-bob",
 ]);
 
@@ -133,7 +133,7 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
       case "remove-domain-rule":
         s.rules = s.rules.filter((r) => r.group !== "workspace:example.com");
         break;
-      case "remove-bob":
+      case "clear-bob-role":
         s.users.set("bob", { ...s.users.get("bob")!, ownAccess: null });
         break;
       case "restore-bob":
@@ -147,7 +147,7 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
       users: s.users,
       doc: { id: "docacc01", owner: "ada", shares: s.shares },
     };
-    // On an open-sign-in app, a removed user whose session becomes null falls back to unauthenticated view
+    // On an open-sign-in app, a user with no role and no rule, whose session is null, falls back to unauthenticated view
     // if and only if the document is public; Directory.access / signed-in viewing itself rejects them.
     const anonCan = specCanViewDocument(world, null);
     out.push({
@@ -167,7 +167,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
   law: {
     id: "PLAN.PHASE0.ACCESS_DOCUMENT_VIEW",
     statement:
-      "[Phase 0] Document viewing enforces ownership, explicit shares and unshares, public-link sharing + Anyone levels, Workspace domain rules, and user removal identically to the independent access model.",
+      "[Phase 0] Document viewing enforces ownership, explicit shares and unshares, public-link sharing + Anyone levels, Workspace domain rules, and a user's own role cleared identically to the independent access model.",
     authority: `${PLAN_PHASE_LABEL["Phase 0"]}; unified auth plan (Access); server/directory/; server/documents/view.ts`,
   },
   arbitrary: Arbitrary.schema(AccessHistorySchema),
@@ -176,9 +176,9 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     runs: 20,
     constructed: [
       {
-        name: "share-unshare-and-remove-bob",
-        enters: ["share-bob-viewer", "unshare-bob", "remove-bob"],
-        build: () => ({ steps: ["share-bob-viewer", "share-bob-editor", "unshare-bob", "share-bob-viewer", "remove-bob"] }),
+        name: "share-unshare-and-clear-bob-role",
+        enters: ["share-bob-viewer", "unshare-bob", "clear-bob-role"],
+        build: () => ({ steps: ["share-bob-viewer", "share-bob-editor", "unshare-bob", "share-bob-viewer", "clear-bob-role"] }),
       },
       {
         name: "public-doc-toggle-and-anyone-none",
@@ -202,7 +202,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
   states: [
     "share-bob-viewer",
     "unshare-bob",
-    "remove-bob",
+    "clear-bob-role",
     "anyone-public",
     "public-sharing-on",
     "share-public",
@@ -234,8 +234,8 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         let clockMs = PLAN_NOW_MS;
         await h.dir.share(whoAda, "docacc01", "cy", "viewer");
         await h.dir.share(whoAda, "docacc01", "dan", "viewer");
-        await h.dir.users.remove(root, "cy", clockMs - 1_000);
-        await h.dir.users.remove(root, "dan", clockMs - 1_000);
+        await h.dir.users.add(root, "cy", { access: null });
+        await h.dir.users.add(root, "dan", { access: null });
         let ruleId: number | null = null;
         const viewAs = async (who: { provider: string; sub: string; login: string } | null): Promise<boolean> => {
           const headers: Record<string, string> = {
@@ -307,8 +307,8 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
                 ruleId = null;
               }
               break;
-            case "remove-bob":
-              await h.dir.users.remove(root, "bob", ++clockMs);
+            case "clear-bob-role":
+              await h.dir.users.add(root, "bob", { access: null });
               break;
             case "restore-bob":
               await h.dir.users.add(root, "bob", { role: "user", access: "write" });
@@ -343,7 +343,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     {
       name: "catches-unshared-bob-still-viewing",
       law: "PLAN.PHASE0.ACCESS_DOCUMENT_VIEW",
-      history: "share-unshare-and-remove-bob",
+      history: "share-unshare-and-clear-bob-role",
       corrupt: (trace) =>
         trace.map((o) => {
           if (o.checkpoint !== "matrices") return o;

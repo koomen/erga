@@ -20,7 +20,7 @@ import { oidcExchange } from "../../../gate/oidc.ts";
 import { webPort } from "../../../gate/port.ts";
 import type { OracleTarget } from "../index.ts";
 import { ALICE, ALICE_ACCESS, BASE_NOW_S, buildConfig, cookieNameOf, schemeOf } from "./drivers-auth.ts";
-import { BASE_NOW_MS, canonicalCaller, denyKeyOf, type GateEngine, makeReq, parseSetCookie, parseUrlParts, TEST_KEY } from "./harness.ts";
+import { BASE_NOW_MS, canonicalCaller, type GateEngine, makeReq, parseSetCookie, parseUrlParts, TEST_KEY } from "./harness.ts";
 import { toyOpen, toySeal } from "./toy.ts";
 
 const VERIFIER = "a".repeat(50);
@@ -57,7 +57,7 @@ export const OAuthHistorySchema = Schema.Struct({
     "tokenWrongRedirect",
     "tokenExpiredCode",
     "tokenRefreshOk",
-    "tokenRefreshDenied",
+    "tokenRefreshRevoked",
     "tokenUnsupportedGrant",
     "tokenOptions",
     "tokenNoBody",
@@ -92,7 +92,6 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
     kind: engine.kind,
     async drive(plan, observe) {
       const cfg = buildConfig({ ...plan, open: false, topology: "cross" });
-      const denied = new Set<string>();
       const ergaOauth = cfg.agents === "oauth" && cfg.idp !== "access";
       const shellC = await engine.signInCookies(BASE_NOW_MS, cfg, ALICE);
       const shellCookies = { [cookieNameOf(cfg, "erga")]: [parseSetCookie(shellC[0]!).value] };
@@ -115,8 +114,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
               : "/.well-known/oauth-authorization-server";
         const r = await engine.gate(
           makeReq({ host: cfg.shell, path, method: plan.scenario === "metaBadMethod" ? "POST" : "GET", id: "meta-1" }),
-          cfg,
-          denied
+          cfg
         );
         observe("meta", {
           do: r.do,
@@ -154,7 +152,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           plan.scenario === "registerNoBody"
             ? {}
             : { "x-erga-form": plan.scenario === "registerBadJson" ? "{not-json" : JSON.stringify(bodyObj) };
-        const r = await engine.gate(makeReq({ host: cfg.shell, path: "/oauth/register", method, headers, id: "reg-1" }), cfg, denied);
+        const r = await engine.gate(makeReq({ host: cfg.shell, path: "/oauth/register", method, headers, id: "reg-1" }), cfg);
         const parsed = r.do === "respond" && r.body.startsWith("{") ? JSON.parse(r.body) : null;
         observe("register", {
           do: r.do,
@@ -175,28 +173,18 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
       if (plan.scenario === "deviceAndBridge") {
         const tagOf = (r: Awaited<ReturnType<GateEngine["gate"]>>) =>
           r.do === "forward" ? r.caller.kind : r.do === "respond" ? r.status : r.do;
-        const rDev = await engine.gate(
-          makeReq({ host: cfg.shell, path: "/oauth/device_authorization", method: "POST", id: "dev-1" }),
-          cfg,
-          denied
-        );
+        const rDev = await engine.gate(makeReq({ host: cfg.shell, path: "/oauth/device_authorization", method: "POST", id: "dev-1" }), cfg);
         const rDevGet = await engine.gate(
           makeReq({ host: cfg.shell, path: "/oauth/device_authorization", method: "GET", id: "dev-g" }),
-          cfg,
-          denied
+          cfg
         );
         const rPoll = await engine.gate(
           makeReq({ host: cfg.shell, path: "/oauth/device_authorization/poll", method: "POST", id: "dev-2" }),
-          cfg,
-          denied
+          cfg
         );
-        const rBridge = await engine.gate(
-          makeReq({ host: cfg.shell, path: "/bridge/latest.json", method: "GET", id: "br-1" }),
-          cfg,
-          denied
-        );
-        const rLlms = await engine.gate(makeReq({ host: cfg.shell, path: "/llms.txt", method: "GET", id: "br-2" }), cfg, denied);
-        const rLlmsPost = await engine.gate(makeReq({ host: cfg.shell, path: "/llms.txt", method: "POST", id: "br-3" }), cfg, denied);
+        const rBridge = await engine.gate(makeReq({ host: cfg.shell, path: "/bridge/latest.json", method: "GET", id: "br-1" }), cfg);
+        const rLlms = await engine.gate(makeReq({ host: cfg.shell, path: "/llms.txt", method: "GET", id: "br-2" }), cfg);
+        const rLlmsPost = await engine.gate(makeReq({ host: cfg.shell, path: "/llms.txt", method: "POST", id: "br-3" }), cfg);
         observe("publicOauth", {
           dev: tagOf(rDev),
           devGet: tagOf(rDevGet),
@@ -222,7 +210,6 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
         const resAfter = await engine.after(
           makeReq({ host: cfg.shell, path: "/api/tokens", method: "POST", headers, id: "pt-1" }),
           cfg,
-          denied,
           ask,
           who
         );
@@ -231,8 +218,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
         if (tok) {
           const rUse = await engine.gate(
             makeReq({ host: cfg.shell, path: "/api/docs", headers: { authorization: `Bearer ${tok}` }, id: "pt-use" }),
-            cfg,
-            denied
+            cfg
           );
           bearerCaller = rUse.do === "forward" ? canonicalCaller(rUse.caller) : { status: rUse.do === "respond" ? rUse.status : rUse.do };
         }
@@ -281,8 +267,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
             cookies,
             id: "az-edge",
           }),
-          cfg,
-          denied
+          cfg
         );
         observe("authzEdge", { do: r.do, status: r.do === "respond" ? r.status : null });
         if (ergaOauth && r.do === "respond") {
@@ -304,8 +289,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
             headers,
             id: "tk-edge",
           }),
-          cfg,
-          denied
+          cfg
         );
         const body = r.do === "respond" && r.body.startsWith("{") ? JSON.parse(r.body) : null;
         observe("tokenEdge", { do: r.do, status: r.do === "respond" ? r.status : null, error: body?.error ?? null });
@@ -322,7 +306,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
         cookies: shellCookies,
         id: "az-1",
       });
-      const rAz = await engine.gate(authzReq, cfg, denied);
+      const rAz = await engine.gate(authzReq, cfg);
       observe("authz", { do: rAz.do, status: rAz.do === "respond" ? rAz.status : null });
       if (rAz.do !== "forward") {
         if (ergaOauth && !redirAllowed && rAz.do === "respond" && rAz.status === 400) observe("reach", "authorize-invalid-400");
@@ -331,7 +315,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
       if (ergaOauth) observe("reach", "authorize-forward");
 
       if (plan.scenario === "authzDeny") {
-        const dRes = await engine.after(authzReq, cfg, denied, "deny", rAz.caller);
+        const dRes = await engine.after(authzReq, cfg, "deny", rAz.caller);
         const loc = dRes?.headers.location ? parseUrlParts(dRes.headers.location, `${schemeOf(cfg)}${cfg.shell}`) : null;
         observe("afterDeny", {
           status: dRes?.status ?? null,
@@ -343,7 +327,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
         return;
       }
 
-      const cRes = await engine.after(authzReq, cfg, denied, "code g42", rAz.caller);
+      const cRes = await engine.after(authzReq, cfg, "code g42", rAz.caller);
       const loc = cRes?.headers.location ? parseUrlParts(cRes.headers.location, `${schemeOf(cfg)}${cfg.shell}`) : null;
       const code = loc?.query.code ?? null;
       observe("afterCode", {
@@ -371,8 +355,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           now: plan.scenario === "tokenExpiredCode" ? BASE_NOW_MS + 90_000 : BASE_NOW_MS,
           id: "tk-1",
         }),
-        cfg,
-        denied
+        cfg
       );
       const tkJson = rTok.do === "respond" && rTok.body.startsWith("{") ? JSON.parse(rTok.body) : null;
       observe("token", {
@@ -389,14 +372,12 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
 
       const rApi = await engine.gate(
         makeReq({ host: cfg.shell, path: "/api/docs", headers: { authorization: `Bearer ${tkJson.access_token}` }, id: "use-1" }),
-        cfg,
-        denied
+        cfg
       );
       observe("useBearer", { do: rApi.do, caller: rApi.do === "forward" ? canonicalCaller(rApi.caller) : null });
       if (rApi.do === "forward" && rApi.caller.kind === "agent") observe("reach", "agent-bearer-ok");
 
-      if (plan.scenario === "tokenRefreshOk" || plan.scenario === "tokenRefreshDenied") {
-        if (plan.scenario === "tokenRefreshDenied") denied.add(denyKeyOf(ALICE.p, ALICE.sub));
+      if (plan.scenario === "tokenRefreshOk" || plan.scenario === "tokenRefreshRevoked") {
         const rForm = new URLSearchParams({
           grant_type: "refresh_token",
           refresh_token: tkJson.refresh_token,
@@ -411,12 +392,14 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
             now: BASE_NOW_MS + 60_000,
             id: "ref-1",
           }),
-          cfg,
-          denied
+          cfg
         );
         const askedRefresh = rRef.do === "refresh";
         if (rRef.do === "refresh") {
-          const vPass = await engine.seal(cfg.key, "v", rRef.agent, Math.floor((BASE_NOW_MS + 60_000) / 1000) + 60);
+          // Revoked: Erga refused the grant, so no pass for it
+          // exists. A pass for another grant is not one: the gate keeps no list, and mints nothing without Erga's word.
+          const passFor = plan.scenario === "tokenRefreshRevoked" ? { ...rRef.agent, g: "another-grant" } : rRef.agent;
+          const vPass = await engine.seal(cfg.key, "v", passFor, Math.floor((BASE_NOW_MS + 60_000) / 1000) + 60);
           rRef = await engine.gate(
             makeReq({
               host: cfg.shell,
@@ -426,8 +409,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
               now: BASE_NOW_MS + 60_000,
               id: "ref-1",
             }),
-            cfg,
-            denied
+            cfg
           );
         }
         const refJson = rRef.do === "respond" && rRef.body.startsWith("{") ? JSON.parse(rRef.body) : null;
@@ -435,21 +417,10 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           askedRefresh,
           status: rRef.do === "respond" ? rRef.status : null,
           hasAccess: typeof refJson?.access_token === "string",
+          stillAsks: rRef.do === "refresh",
         });
         if (rRef.do === "respond" && rRef.status === 200) observe("reach", "token-refresh-ok");
-        if (rRef.do === "respond" && rRef.status === 400 && plan.scenario === "tokenRefreshDenied") observe("reach", "token-denied-400");
-        if (plan.scenario === "tokenRefreshDenied") {
-          const rRev = await engine.gate(
-            makeReq({ host: cfg.shell, path: "/api/docs", headers: { authorization: `Bearer ${tkJson.access_token}` }, id: "use-den" }),
-            cfg,
-            denied
-          );
-          observe("revokedBearer", {
-            status: rRev.do === "respond" ? rRev.status : null,
-            invalidToken: rRev.do === "respond" ? (rRev.headers["www-authenticate"] ?? "").includes('error="invalid_token"') : false,
-          });
-          if (rRev.do === "respond" && rRev.status === 401) observe("reach", "agent-bearer-denied");
-        }
+        if (rRef.do === "refresh" && plan.scenario === "tokenRefreshRevoked") observe("reach", "token-refresh-needs-origin");
       }
     },
   };

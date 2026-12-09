@@ -297,8 +297,6 @@ export async function buildFunction(
     // CloudFront fronts shell/content only; privateHost traffic runs on the EC2 private listener (mounts/web.ts).
     GATE_PRIVATE_LOCAL: "false",
     GATE_LOGOUT_PARAM: JSON.stringify(logoutParam),
-    // CloudFront has no edge deny list: a removed person's cookie is refused at Erga's server (server/identity/admit.ts).
-    GATE_NO_DENY: "true",
     GATE_NO_SITES: JSON.stringify(!settings.sites?.length),
     GATE_NO_HEALTH: JSON.stringify(!settings.health),
     GATE_NO_CHOOSER: JSON.stringify(settings.chooser == null),

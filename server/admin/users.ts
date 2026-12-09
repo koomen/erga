@@ -15,8 +15,6 @@ function roleSelect(now: UserRole, label: string, fixed = ""): string {
 
 /** A user's own role: admin, or their own access. None: an account that came in through a group or Anyone, which has no row here. */
 const ownRole = (u: User): UserRole | null => (u.role == "admin" ? "admin" : u.access);
-/** What Remove does, on its button. */
-const REMOVE_TIP = "Remove: clears their role, ends sessions, revokes agent grants and closes live sockets";
 
 /**
  * What a user signs in with: their provider's account, the handle only where it isn't the login. One with no identity
@@ -45,7 +43,6 @@ function userRow(u: User, role: UserRole, ids: Identity[], session: Session, las
   const joined = u.created ? ` · Joined ${dateTag(u.created, "joined")}` : "";
   const seen = u.lastSeen != null ? dateTag(u.lastSeen, "seen") : NEVER;
   const added = u.bootstrap ? "Admin by the dev server" : u.addedBy ? `Added by ${byLine(u.addedBy, u.addedVia)}` : "";
-  // The same reason keeps them from being removed.
   const fixed = u.bootstrap
     ? "The dev server's own admin (DEV_LOGIN)"
     : lastAdmin
@@ -55,7 +52,6 @@ function userRow(u: User, role: UserRole, ids: Identity[], session: Session, las
     <div class="who">${avatarHtml(u.login, u.avatar)}<span class="name"><span class="title">${esc(u.login)}</span>${u.name && u.name.toLowerCase() != u.login ? `<span class="note">${esc(u.name)}</span>` : ""}${me ? `<span class="badge">you</span>` : ""}</span><span class="added"${u.bootstrap ? ` title="DEV_LOGIN"` : ""}>${esc([accountOf(u, ids, providers), added].filter(Boolean).join(" · "))}${joined}</span></div>
     ${seen}
     ${roleSelect(role, u.login, fixed)}
-    <button type="button" class="act remove" aria-label="Remove ${esc(u.login)}" title="${esc(fixed || REMOVE_TIP)}"${fixed ? " disabled" : ""}>${ICON.delete}</button>
   </li>`;
 }
 
@@ -69,13 +65,13 @@ function personRow(p: Person): string {
     <div class="who"><span class="avatar waiting" aria-hidden="true"></span><span class="name"><span class="title handle">${esc(p.handle)}</span><span class="badge">invited</span></span><span class="added">${providerName(p.provider)} · Added by ${esc(byLine(p.addedBy ?? "an admin", p.addedVia))}</span></div>
     ${NEVER}
     ${roleSelect(p.role, label)}
-    <button type="button" class="act remove" aria-label="Remove ${esc(label)}" title="${REMOVE_TIP}">${ICON.delete}</button>
+    <button type="button" class="act remove" aria-label="Remove ${esc(label)}" title="Remove the invite">${ICON.delete}</button>
   </li>`;
 }
 
 /**
  * The users, on the Access page (/admin/access): every account with a role of its own and everyone waiting for their
- * first sign-in, each with one role; add one, remove one (client/admin/users.ts). An account that came in
+ * first sign-in, each with one role; add one, remove an invite (client/admin/users.ts). An account that came in
  * through a group or through Anyone has no row.
  */
 export async function usersSection(platform: Platform, session: Session): Promise<string> {

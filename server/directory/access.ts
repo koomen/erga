@@ -13,7 +13,9 @@
 //   Anyone  everyone the groups and the users leave out: one level (the setting anyone_access), each with all of the
 //           one before it. none: "No access"; public: "Can view public documents" (signed out, they view the documents
 //           shared with anyone with the link); read: "Can view documents shared with them" (any account signs in, with
-//           read); write: "Can create and edit documents" (any account, with write).
+//           read); write: "Can create and edit documents" (any account, with write). With single sign-on the
+//           organization's sign-in decides who is in, so the level is read or write: a level below reads as read, and
+//           none is set (Directory.anyone, setAnyone).
 //
 // A person gets the highest of their own role, the rules that match them and Anyone's level; none: they can't sign in.
 // Admins always have write. The directory applies it (Directory.accessOf): read to every session and token

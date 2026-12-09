@@ -80,7 +80,7 @@
 //   bun erga live <host> [--browsers a,b] [--only a,b]
 //                                       the live checks of a test instance (its entry in .erga/config.json has the mark), as its
 //                                       test people, in real browsers, headless: sign-in and sign-out, a cold link,
-//                                       two tabs, a removed person, Settings, the approval pages, the documents' frames,
+//                                       two tabs, Settings, the approval pages, the documents' frames,
 //                                       the gate's answers; one PASS, FAIL or SKIP line each (deploy/live/checks.ts);
 //                                       bun erga live setup <host> [--test-instance] [--members --pages <domain>]
 //                                       gives it its test issuer, and with --test-instance the mark: without it,

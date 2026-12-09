@@ -216,7 +216,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
       kind: "real",
       drive: async (plan, observe) => {
         const sql = memory();
-        const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "google", "sso"] });
+        const dir = new Directory(sql, { admins: ["koomen"], providers: ["github", "google"] });
         const ADMIN = { login: "koomen", admin: true };
         await dir.identities.createAccount(
           "ada",
@@ -228,7 +228,8 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
           { role: "write" }
         );
-        await dir.users.remove(ADMIN, "bo");
+        // Bo's role taken away, with no rule that lets him in: his linked identity signs in to nothing.
+        await dir.users.add(ADMIN, "bo", { access: null });
         sql.db.exec(
           "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via, login) VALUES ('sso', 'ada@example.com', NULL, 'write', 1, 'koomen', NULL, 'ada')"
         );

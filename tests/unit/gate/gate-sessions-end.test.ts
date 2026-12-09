@@ -1,10 +1,11 @@
-// Removal: an admin takes a person's access away before their cookies and tokens end (gate/core.ts, Removal). Every
-// value of the gate's that lets a person through names them, and the gate asks the deny list each time it reads one.
-// Because every document file request goes over app-origin parent-fetch (`/d/<id>/files/<rel>`), removal takes effect
-// immediately on open documents too, with zero frame cookies to chase down.
+// A person's sign-out ends their sessions before their other browsers' cookies end (gate/core.ts). The gate keeps no
+// list of people: it passes a sign-in with its time, Erga's server refuses one older than the sign-out
+// (server/identity/admit.ts) and asks the gate to end the cookie, and the next sign-in, which the issuer gives, opens
+// the app again. Every document file request goes over app-origin parent-fetch (`/d/<id>/files/<rel>`), so an open
+// document's next request is refused too, with zero frame cookies to chase down.
 
 import { expect, test } from "bun:test";
-import { after, type Caller, FRONT, gate, type Port, seal, signedIn } from "../../../gate/core.ts";
+import { after, type Caller, FRONT, gate, seal, signedIn } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
 import { calling, server as app } from "../../helpers/app";
 import {
@@ -13,7 +14,6 @@ import {
   browser,
   forwarded,
   memberCookie,
-  near,
   NOW,
   now,
   oauth,
@@ -25,9 +25,6 @@ import {
   sso,
 } from "../../helpers/gate.ts";
 
-const GONE = "Your access to this server was removed. Ask one of its admins.";
-const BEA = { p: "sso", sub: "sub-bea", email: "bea@example.com", name: "Bea" };
-const denying: Port = { ...port, denied: (sub, p) => sub == ADA.sub && p == ADA.p };
 const NEAR_PAGE = "https://ab12cd34-ada.pages.erga.example.com/ada/notes/";
 const ended = (cookies: string[]) =>
   Object.entries(set(cookies))
@@ -36,47 +33,28 @@ const ended = (cookies: string[]) =>
     .sort();
 const PF_HEADERS = { "x-erga-parent-fetch": "1", "x-erga-page": "1", "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty" };
 
-test("a removed person signs in to nothing: the callback's end says so and sets no cookie, and the gate signs no code or token for them", async () => {
+test("the gate keeps no list of people: it passes each sign-in with its time, ends the shell cookie when Erga asks, and signs the same person in again", async () => {
+  // An old sign-in and a new one both pass the gate, each with its own time: Erga's server compares it with the
+  // person's sessions' end.
+  const old = { "__Host-erga": await shellCookie(sso, ADA, now + 3600, NOW - 60_000) };
+  const page = req("https://erga.example.com/documents", { dest: "document", cookie: old });
+  const first = forwarded(await gate(page, sso, port));
+  expect([first.kind, first.kind == "person" && first.sub, first.kind == "person" && first.i]).toEqual(["person", ADA.sub, NOW - 60_000]);
+  const fresh = forwarded(
+    await gate(req("https://erga.example.com/documents", { cookie: { "__Host-erga": await shellCookie(sso) } }), sso, port)
+  );
+  expect(fresh.kind == "person" && fresh.i).toBe(NOW);
+  // Erga refuses the old one and asks "out": the shell cookie ends.
+  expect(ended((await after(page, sso, port, "out", first))!.cookies)).toContain("__Host-erga");
+  // The issuer gives them a sign-in again: the callback's end sets a shell cookie, whoever ended their sessions.
   const state = await seal(port, sso.key, "i", { s: "state-1", v: "v".repeat(43), x: "/documents", p: "sso", t: "" }, now + 600);
   const q = req("https://erga.example.com/_edge/callback?code=c&state=state-1", { cookie: { "__Host-signin": state } });
-  const no = responded(await signedIn(q, sso, denying, ADA));
-  expect([no.status, no.body, ended(no.cookies), Object.keys(set(no.cookies))]).toEqual([403, GONE, ["__Host-signin"], ["__Host-signin"]]);
-  // Bea, at the same list, signs in (shell cookie only — zero frame/member cookies).
-  expect(Object.keys(set(responded(await signedIn(q, sso, denying, BEA)).cookies)).sort()).toEqual([
-    "__Host-erga",
-    "__Host-out",
-    "__Host-signin",
-  ]);
-
-  // What Erga's answer asks: nothing for a removed person, whatever Erga said.
-  const ada: Caller = { kind: "person", ...ADA, i: NOW, e: now + 3600 };
-  const authorize = req(
-    `https://erga.example.com/oauth/authorize?response_type=code&client_id=app.abc123&redirect_uri=${encodeURIComponent("http://localhost:1/cb")}&code_challenge=${"c".repeat(43)}&code_challenge_method=S256`,
-    { method: "POST" }
-  );
-  expect(await after(authorize, sso, denying, "code grant1", ada)).toBeNull();
-  expect(
-    await after(req("https://erga.example.com/settings", { method: "POST" }), sso, denying, `token grant1 ${now + 600}`, ada)
-  ).toBeNull();
-  expect((await after(authorize, sso, port, "code grant1", ada))?.status).toBe(302);
-});
-
-test("a removed person's refusal on the shell ends their shell cookie; their agent's token is as one that ended", async () => {
-  const cookies = { "__Host-erga": await shellCookie(sso) };
-  const a = responded(await gate(req("https://erga.example.com/documents", { dest: "document", cookie: cookies }), sso, denying));
-  expect([a.status, a.body, ended(a.cookies)]).toEqual([401, GONE, ["__Host-erga"]]);
-  const nearCookies = { "__Host-erga": await shellCookie(near) };
-  const b = responded(await gate(req("https://erga.example.com/api/tools/whoami", { method: "POST", cookie: nearCookies }), near, denying));
-  expect([b.status, ended(b.cookies)]).toEqual([401, ["__Host-erga"]]);
-  // Behind Cloudflare Access there is no shell cookie of the gate's: zero cookies ended.
-  const proof = { p: "access", sub: "sub-ada", email: "ada@example.com", name: "Ada", e: now + 600 };
-  const everyone: Port = { ...port, denied: () => true };
-  const c = responded(await gate({ ...req("https://erga.example.com/documents", { dest: "document" }), access: proof }, access, everyone));
-  expect([c.status, ended(c.cookies)]).toEqual([401, []]);
-  // An agent's token: a 401 that says the token is not good, and no cookie.
-  const token = await seal(port, sso.key, "a", { p: ADA.p, sub: ADA.sub, g: "g1" }, now + 600);
-  const d = responded(await gate(req("https://erga.example.com/mcp", { method: "POST", bearer: token }), sso, denying));
-  expect([d.status, d.headers["www-authenticate"]?.includes('error="invalid_token"'), d.cookies]).toEqual([401, true, []]);
+  const again = responded(await signedIn(q, sso, port, ADA));
+  expect([again.status, Object.keys(set(again.cookies)).sort()]).toEqual([302, ["__Host-erga", "__Host-out", "__Host-signin"]]);
+  // Behind Cloudflare Access the proof's own time passes the same way.
+  const proof = { p: "access", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: NOW - 60_000, e: now + 600 };
+  const behind = forwarded(await gate({ ...req("https://erga.example.com/documents", { dest: "document" }), access: proof }, access, port));
+  expect(behind.kind == "person" && behind.i).toBe(NOW - 60_000);
 });
 
 test("where anyone may come in, a document's request is nobody's, with a cookie or without", async () => {
@@ -94,7 +72,7 @@ const IDP = { issuer: ISSUER, authorize: `${ISSUER}/authorize`, token: `${ISSUER
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const ADMIN = { login: "tester", admin: true };
 
-test("the gate inside Erga, members only: an admin removes Ada, and her open document parent-fetch, the app and a new sign-in all refuse her at the next request; added back, she signs in", async () => {
+test("the gate inside Erga, members only: Ada signs out in another browser, and her open document's parent-fetch and the app refuse this sign-in at the next request; a new sign-in, which the issuer gives her, opens them again", async () => {
   const issuer = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input) != IDP.token || new URLSearchParams(String(init?.body)).get("code") != "ada")
       return new Response("{}", { status: 400 });
@@ -131,23 +109,32 @@ test("the gate inside Erga, members only: an admin removes Ada, and her open doc
   const fileUrl = `${ORIGIN}/d/${id}/files/index.html`;
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(200);
 
-  // Removed: nobody but the admin has access now, and her account has no role of its own.
-  await s.dir.setAnyone(ADMIN, "none");
-  // The open document's next parent-fetch request is refused immediately and clears her shell cookie.
-  const page = await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS });
-  expect([page.status, await page.text()]).toEqual([401, GONE]);
-  expect(b.cookie("__Host-erga", SHELL)).toBeUndefined();
-  // A new sign-in, which the issuer still gives her: a page that says so, and no cookie.
-  const refused = await signIn();
-  expect([refused.status, await refused.text()]).toEqual([403, GONE]);
-  expect(b.cookie("__Host-erga", SHELL)).toBeUndefined();
-  // Added back: she signs in, and the document's parent-fetch opens again.
-  await s.dir.setAnyone(ADMIN, "write");
+  // She signs out in another browser: her sessions end. The open document's next parent-fetch request is refused at once.
+  const removedAt = Date.now();
+  await s.dir.users.endSessions("ada", removedAt);
+  expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(401);
+  // Her next page ends her shell cookie and goes to the issuer, which still gives her a sign-in: she is in again, with
+  // no admin's step, and the document opens.
+  while (Date.now() <= removedAt);
+  const before = outside.length;
   expect((await signIn()).status).toBe(200);
+  expect(outside.length).toBe(before + 1);
+  expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(200);
+
+  // Her access taken away (nobody but the admin has any now, and her account has no role of its own): Erga refuses
+  // the document's next request, and her next page is Erga's own, which says so: no trip to the issuer, and no loop.
+  await s.dir.setAnyone(ADMIN, "none");
+  expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(401);
+  const trips = outside.length;
+  const refused = await b.go(`${ORIGIN}/documents`);
+  expect([refused.status, /You need permission to join/.test(await refused.text()), outside.length - trips]).toEqual([403, true, 0]);
+  // Added back: her sign-in opens the app, and the document's parent-fetch, again.
+  await s.dir.setAnyone(ADMIN, "write");
+  expect((await b.go(`${ORIGIN}/documents`)).status).toBe(200);
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(200);
 });
 
-test("a gate in front has no deny list: Erga refuses a removed person on app-origin parent-fetch immediately", async () => {
+test("a gate in front: Erga refuses a person whose access ended on app-origin parent-fetch at the next request", async () => {
   const KEY = "front-gate-key-".repeat(3);
   const s = app();
   await s.dir.setAnyone(ADMIN, "write");
@@ -177,7 +164,7 @@ test("a gate in front has no deny list: Erga refuses a removed person on app-ori
   expect((await file()).status).toBe(200);
 });
 
-test("where anyone may come in, removing Ada refuses her app-origin parent-fetch at the next request; added back, it opens", async () => {
+test("where anyone may come in, taking Ada's role away refuses her app-origin parent-fetch at the next request; added back, it opens", async () => {
   const s = app();
   const b = browser((request) => s.fetch(request.url, request));
   expect((await b.go("http://localhost/auth/github?as=ada&next=/documents")).status).toBe(200);
@@ -187,7 +174,7 @@ test("where anyone may come in, removing Ada refuses her app-origin parent-fetch
   expect((await file()).status).toBe(200);
 
   await s.dir.setAnyone(ADMIN, "none");
-  await s.dir.users.remove(ADMIN, "ada");
+  await s.dir.users.add(ADMIN, "ada", { access: null });
   expect((await file()).status).toBe(401);
   await s.dir.users.add(ADMIN, "ada");
   expect((await file()).status).toBe(200);

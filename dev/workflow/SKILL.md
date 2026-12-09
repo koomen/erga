@@ -183,7 +183,7 @@ branch, and auto-deploy mode configured via `bun erga track`.
 - `bun erga live <host> [--browsers a,b] [--only a,b]`: the live checks of a test instance (a registered host whose
   entry in `.erga/config.json` has the mark `live`, by no name), after its deploy: its test people (ada its admin, bob
   and cy) sign in at its test issuer, in Chromium, WebKit and Firefox, headless, and check what Pete checked by hand:
-  sign-in, sign-out and the issuer's account chooser, a cold link, two tabs, a removed person losing an open document,
+  sign-in, sign-out and the issuer's account chooser, a cold link, two tabs,
   Settings (a token's scope and revoke), the approval pages' words, the documents' frames (a link's address, that
   address in a new profile, a PDF) and the gate's answers; and, where hc is, a real Claude Code session (haiku) in an
   hc terminal that attaches itself to a document's pane with this checkout's bridge (`deploy/live/attach.ts`). One

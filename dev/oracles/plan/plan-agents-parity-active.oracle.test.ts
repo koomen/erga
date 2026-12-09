@@ -33,20 +33,19 @@ async function getOauthPair(): Promise<{ worker: World; cf: World }> {
   if (!cachedOauthWorker) {
     cachedOauthWorker = new World(
       { open: false, idp: "oidc", site: "cross" },
-      { mount: "worker", agents: "oauth", denyList: false, config: { health: undefined } }
+      { mount: "worker", agents: "oauth", config: { health: undefined } }
     );
   }
   if (!cachedOauthCf) {
     const cf = new World(
       { open: false, idp: "oidc", site: "cross" },
-      { mount: "cloudfront", agents: "oauth", denyList: false, config: { health: undefined } }
+      { mount: "cloudfront", agents: "oauth", config: { health: undefined } }
     );
     cf.front = await distribution(cf);
     cachedOauthCf = cf;
   }
   for (const w of [cachedOauthWorker, cachedOauthCf]) {
-    w.removed.clear();
-    w.revokedGrants.clear();
+    w.forget();
     w.reached.length = 0;
   }
   return { worker: cachedOauthWorker, cf: cachedOauthCf };
@@ -617,7 +616,7 @@ const TokenParitySchema = Schema.Struct({
     "tampered-access",
     "wrong-kind-shell",
     "wrong-kind-refresh",
-    "removed-user-access",
+    "revoked-grant-access",
     "missing-bearer",
     "cf-code-to-worker-exchange",
   ]),
@@ -648,7 +647,11 @@ defineOracle<TokenParity, TokenParity, TokenParityObs>({
       { name: "expired-access", enters: ["expired-access"], build: () => ({ tokenKind: "expired-access" }) },
       { name: "tampered-access", enters: ["tampered-access"], build: () => ({ tokenKind: "tampered-access" }) },
       { name: "wrong-kind-shell", enters: ["wrong-kind-shell"], build: () => ({ tokenKind: "wrong-kind-shell" }) },
-      { name: "removed-user-access", enters: ["removed-user-access"], build: () => ({ tokenKind: "removed-user-access" }) },
+      {
+        name: "revoked-grant-access",
+        enters: ["revoked-grant-access"],
+        build: () => ({ tokenKind: "revoked-grant-access" }),
+      },
       {
         name: "cf-code-to-worker-exchange",
         enters: ["cf-code-to-worker-exchange"],
@@ -656,7 +659,7 @@ defineOracle<TokenParity, TokenParity, TokenParityObs>({
       },
     ],
   },
-  states: ["valid-access", "expired-access", "tampered-access", "wrong-kind-shell", "removed-user-access", "cf-code-to-worker-exchange"],
+  states: ["valid-access", "expired-access", "tampered-access", "wrong-kind-shell", "revoked-grant-access", "cf-code-to-worker-exchange"],
   measured: ["wrong-kind-refresh", "missing-bearer"],
   reached: (plan) => [plan.tokenKind],
   determinism: true,
@@ -748,8 +751,8 @@ async function evalTokenOnMount(target: World, peer: World, plan: TokenParity): 
       authHeader = `Bearer ${tok}`;
       break;
     }
-    case "removed-user-access": {
-      target.removed.add("sub-ada");
+    case "revoked-grant-access": {
+      target.revokeGrants();
       const tok = await seal(webPort, key, "a", { p: "sso", sub: "sub-ada", g: "g7" }, nowS + 3600);
       authHeader = `Bearer ${tok}`;
       break;

@@ -147,10 +147,6 @@ function makeAdminCaller(
       }),
     },
     get: async (id: string) => ({ id, owner: "ada", slug: "a", title: "A" }),
-    resolveTarget: async ({ login, email }: { login?: string; email?: string }) => ({
-      login: login?.trim().toLowerCase() ?? email?.trim().toLowerCase() ?? null,
-      waitingIds: [],
-    }),
     users: {
       isAdmin: async () => true,
       actsAsAdmin: async () => true,
@@ -180,7 +176,6 @@ function makeAdminCaller(
         addedBy: "ada",
         lastSeen: 2000,
       }),
-      remove: async () => {},
       count: async () => 2,
       newest: async () => [{ login: "bob", name: "Bob", created: 2000, lastSeen: 2000 }],
     },
@@ -509,7 +504,7 @@ defineOracle<AdminDeepCase>({
         )) as Record<string, unknown>;
         const userOp = findOp(ADMIN_OPERATIONS, "set_user");
         const uAskAdd = userOp.asks?.({ action: "add", handle: "x@example.com", role: "edit" }) ?? "";
-        const uAskRem = userOp.asks?.({ action: "remove", login: "bob" }) ?? "";
+        const uAskRem = userOp.asks?.({ action: "remove", person: 1 }) ?? "";
         const uAskRole = userOp.asks?.({ action: "role", person: 1, role: "admin" }) ?? "";
         const uAdd = (await userOp.run(
           { action: "add", provider: "google", handle: "x@example.com", role: "write" },
@@ -520,7 +515,8 @@ defineOracle<AdminDeepCase>({
         const uRolePerson = (await userOp.run({ action: "role", person: 1, role: "read" }, makeAdminCaller())) as { person: number };
         const uRoleLogin = (await userOp.run({ action: "role", login: "bob", role: "admin" }, makeAdminCaller())) as { role?: string };
         const uRemPerson = (await userOp.run({ action: "remove", person: 1 }, makeAdminCaller())) as { removed: { person: number } };
-        const uRemLogin = (await userOp.run({ action: "remove", login: "  Bob  " }, makeAdminCaller())) as { removed: string };
+        // Remove is for a waiting invite only: a login is refused, in place.
+        const uRemLogin = await expectErr(() => userOp.run({ action: "remove", login: "bob" }, makeAdminCaller()), 400);
         const uMissingArg = await expectErr(() => userOp.run({ action: "add", provider: "google" }, makeAdminCaller()), 400);
         const uBadAct = await expectErr(() => userOp.run({ action: "nope" }, makeAdminCaller()), 400);
 
@@ -547,13 +543,13 @@ defineOracle<AdminDeepCase>({
           anSummary.note.includes("UTC") &&
           anActive != null &&
           uAskAdd.includes("Add the user") &&
-          uAskRem.includes("Remove the user") &&
+          uAskRem.includes("Remove the waiting invite") &&
           uAskRole.includes("Change the role") &&
           uAdd.person?.waiting === true &&
           uRolePerson.person === 1 &&
           uRoleLogin.role === "admin" &&
           uRemPerson.removed.person === 1 &&
-          uRemLogin.removed === "bob" &&
+          uRemLogin &&
           uMissingArg &&
           uBadAct &&
           aAskPub.includes("on") &&

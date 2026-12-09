@@ -34,7 +34,7 @@ const ADA = person("sub-ada", "ada@example.com", "Ada Lovelace");
  * the caller.
  */
 async function front() {
-  const s = app();
+  const s = app({ providers: ["sso"] });
   const admin = { login: "tester", admin: true };
   await s.dir.setAnyone(admin, "write");
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
@@ -312,16 +312,60 @@ test("with a custom domain, the sign-out's tab goes by the domain's sign-out, an
   expect([hop.status, hop.headers.get("location")]).toEqual([302, "https://erga.example/auth/signed-out?end"]);
 });
 
-test("someone the gate lets through who may not join here: one page, which names how they signed in and no other way", async () => {
+test("behind single sign-on the sign-in decides who is in: whoever it lets through joins, with view or edit as the admin chose, and no level refuses them", async () => {
   const { s, ask } = await front();
   const admin = { login: "tester", admin: true };
-  await s.dir.setAnyone(admin, "none");
-  const refused = await ask("/auth/sso?next=%2Fdocuments", ADA);
+  await s.dir.config.set(admin, "usernames", "email");
+  // A level from before the server had single sign-on, which let nobody in: it reads as view only.
+  await s.dir.config.set(admin, "anyone_access", "none");
+  const BOB = person("sub-bob", "bob@example.com", "Bob");
+  expect((await ask("/auth/sso?next=%2Fdocuments", ADA)).headers.get("location")).toBe("/documents");
+  await s.dir.users.setRole(admin, "ada", "admin");
+  // Bob, whom nobody added: no "Ask an admin to add you" page. He is in, and views.
+  const joined = await ask("/auth/sso?next=%2Fdocuments", BOB);
+  expect([joined.status, joined.headers.get("location")]).toEqual([302, "/documents"]);
+  expect((await ask("/documents", BOB)).status).toBe(200);
+  const refused = await ask("/new", BOB);
   expect(refused.status).toBe(403);
-  const said = await refused.text();
-  expect(said).toContain("You signed in with <b>ada@example.com</b>. Ask an admin of this Erga server to add you, then sign in again.");
-  expect(said).not.toContain("sign in with another account");
-  expect(await s.dir.identities.find("sso", "sub-ada")).toBeNull();
+  expect(await refused.text()).toContain("<title>You can&#39;t make documents here · Erga</title>");
+  // The Access page: what everyone who signs in may do, view or edit. No "No access", no "Can view public documents".
+  const row = (html: string) => /<li class="setting" data-live="setting:anyone_access"[\s\S]*?<\/li>/.exec(html)![0];
+  const options = (html: string) => [...row(html).matchAll(/<option value="(\w+)"( selected)?>([^<]+)</g)].map((m) => [m[1], !!m[2], m[3]]);
+  const page = await (await ask("/admin/access", ADA)).text();
+  expect(row(page)).toContain('for="anyone-access" title="anyone_access">Everyone who signs in</label>');
+  expect(options(page)).toEqual([
+    ["read", true, "Can view documents shared with them"],
+    ["write", false, "Can create and edit documents"],
+  ]);
+  // The levels that let nobody in are refused, with the reason, on the page's own call; write saves.
+  const set = async (level: string) => {
+    const r = await ask("/api/tools/set_access", ADA, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({ action: "anyone", level }),
+    });
+    return [r.status, (await r.json()) as { error?: string; result?: { anyone: string; before: string } }] as const;
+  };
+  for (const level of ["none", "public"]) {
+    const [status, said] = await set(level);
+    expect(status).toBe(403);
+    expect(said.error).toBe(
+      "With single sign-on, the sign-in decides who is in. The level of everyone who signs in is read (Can view documents shared with them) or write (Can create and edit documents)."
+    );
+  }
+  expect(await set("write")).toEqual([
+    200,
+    expect.objectContaining({ result: expect.objectContaining({ anyone: "write", before: "read" }) }),
+  ]);
+  // Bob edits now; the row that an open page gets again says the same.
+  expect((await ask("/new", BOB)).headers.get("location")).toBe("/bob/untitled?edit");
+  const live = (await (await ask("/api/news/rows?view=access&keys=setting:anyone_access", ADA)).json()) as {
+    rows: Record<string, { html: string } | null>;
+  };
+  expect(options(live.rows["setting:anyone_access"]!.html)).toEqual([
+    ["read", false, "Can view documents shared with them"],
+    ["write", true, "Can create and edit documents"],
+  ]);
 });
 
 test("documents on another site: no warm hand-off frame, no accept preconnect, and parent-fetch serves reader HTML with worker enabled", async () => {
