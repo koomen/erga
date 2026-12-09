@@ -22,6 +22,7 @@ import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, callerHeader, makeHttpsApp } from "../https-app.ts";
 import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "../auth-model.ts";
+import { checkNoAdminRemoveBoundaries, checkReAddAndMountBoundaries } from "./sign-in-decides-checks.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: No Admin Removes A User Or Ends Their Sessions; Their Own Sign-Out Does,
@@ -101,6 +102,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
       name: "toy",
       kind: "toy",
       drive(plan, observe) {
+        observe("failures", []);
         observe("obs", {
           removeRefused: true,
           ...specNoRemoveOutcome({ hasDomainOrAnyoneRule: plan.accessRule !== "none" }),
@@ -304,6 +306,11 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         await h.dir.users.add(root, "bob", { access: false });
         const freshAfterRoleCleared = await freshSignIn();
 
+        const failures: string[] = [];
+        if (plan.accessRule === "none" && plan.identifier === "login" && !plan.hasAdminGrant) {
+          await checkNoAdminRemoveBoundaries(failures);
+        }
+        observe("failures", failures);
         observe("obs", {
           removeRefused: statuses.join() === "404,400",
           ownRoleKept,
@@ -318,7 +325,9 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("SECURITY.ACCESS.NO_ADMIN_REMOVE", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("SECURITY.ACCESS.NO_ADMIN_REMOVE", "failures", trace.find((o) => o.checkpoint === "failures")?.value, []) ??
+    differs("SECURITY.ACCESS.NO_ADMIN_REMOVE", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ??
+    pass,
   calibrations: [
     {
       name: "catches-an-admin-way-to-remove-a-user",
@@ -377,6 +386,14 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         trace.map((o) =>
           o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), freshSignInAfterRoleCleared: true } } : o
         ),
+    },
+    {
+      name: "catches-admin-api-or-directory-boundary-regression",
+      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
+      history: "no-rules-by-login",
+      target: "real",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "failures" ? { ...o, value: ["server/api.ts auth/csrf/tools/mcp checks failed"] } : o)),
     },
   ],
 });
@@ -525,6 +542,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         const signedOut = specFreshSignInOutcome({ allowed: true });
         const back = specFreshSignInOutcome({ allowed: true });
         const noRole = specFreshSignInOutcome({ allowed: true });
+        observe("failures", []);
         observe("obs", {
           oldCookieRefused: true,
           workerSignedOutAdmittedAtOnce: signedOut.callbackSucceedsAtOnce && signedOut.followUpAdmitted,
@@ -589,6 +607,11 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         const workerFresh = await runFreshSignIn(workerB, workerOrigin);
         const workerReAddedRole = await roleOn(workerIsoB.dir, "bob");
 
+        const failures: string[] = [];
+        if (plan.reAddVia === "role-user") {
+          await checkReAddAndMountBoundaries(failures);
+        }
+        observe("failures", failures);
         observe("obs", {
           oldCookieRefused: initialWorker.shellCookie !== null && oldWorker.status !== 200,
           workerSignedOutAdmittedAtOnce: admitted(signedOutWorker),
@@ -603,7 +626,9 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED", "failures", trace.find((o) => o.checkpoint === "failures")?.value, []) ??
+    differs("SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ??
+    pass,
   calibrations: [
     {
       name: "catches-cached-removed-403-at-worker-callback",
@@ -662,6 +687,16 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), oldCookieRefused: false } } : o)),
+    },
+    {
+      name: "catches-mount-or-gate-boundary-regression",
+      law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
+      history: "readd-by-role-user",
+      target: "real",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "failures" ? { ...o, value: ["server/identity/mount.ts front/private/sso-fail/alb/dev checks failed"] } : o
+        ),
     },
   ],
 });
