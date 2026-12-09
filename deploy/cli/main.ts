@@ -178,7 +178,9 @@ async function merge(args: string[]) {
   const { ASKED, commitsOf, ghRun, releasedAt, unreleasedOf } = await import("./observe");
   const { instanceReader, recordReader } = await import("./running");
   const { awsCli } = await import("../hosts/aws/cli");
+  const { deployerName } = await import("../hosts/aws/deployer");
   const { gateParam } = await import("../hosts/aws/deployer/aws");
+  const { devNull } = await import("node:os");
   const repo = `github.com/${needRepo()}`;
   const sha = r.merged.at(-1)!.sha;
   const entries = readConfig(dir).instances.filter((e) => e.branch == "main" && repoName(e.repo) == repo);
@@ -192,28 +194,48 @@ async function merge(args: string[]) {
       () => null
     );
   };
+  // Overlap reading instance deploy modes / AWS gate hashes with GitHub's release build.
+  const instances = Promise.all(
+    entries.map(async (e) => {
+      const [mode, installedGate] = await Promise.all([
+        record(e).then(
+          (d) => d.mode,
+          () => null
+        ),
+        installedGateOf(e),
+      ]);
+      const needsSetup =
+        mode == "commits" && r.gateHash && installedGate && installedGate != r.gateHash
+          ? `installed gate ${installedGate.slice(0, 8)} != ${r.gateHash.slice(0, 8)}; run bun erga setup ${e.host}`
+          : undefined;
+      return { host: e.host, mode, ...(needsSetup ? { needsSetup } : {}) };
+    })
+  );
   const ok = await watchRelease({
     dir,
     sha,
     branch: "main",
-    instances: await Promise.all(
-      entries.map(async (e) => {
-        const [mode, installedGate] = await Promise.all([
-          record(e).then(
-            (d) => d.mode,
-            () => null
-          ),
-          installedGateOf(e),
-        ]);
-        const needsSetup =
-          mode == "commits" && r.gateHash && installedGate && installedGate != r.gateHash
-            ? `installed gate ${installedGate.slice(0, 8)} != ${r.gateHash.slice(0, 8)}; run bun erga setup ${e.host}`
-            : undefined;
-        return { host: e.host, mode, ...(needsSetup ? { needsSetup } : {}) };
-      })
-    ),
+    instances,
     runOf: ghRun(repo),
     ask: (host) => ask(entries.find((e) => e.host == host)!),
+    onReleased: async (hosts) => {
+      // Kick AWS deployer Lambdas asynchronously right on release instead of waiting up to 60 s for EventBridge cron.
+      await Promise.allSettled(
+        hosts.map(async (host) => {
+          const e = entries.find((x) => x.host == host);
+          if (!e || !isAws(e)) return;
+          await awsCli({ profile: e.profile, region: e.aws.region })(
+            "lambda",
+            "invoke",
+            "--function-name",
+            deployerName(e.aws.stack),
+            "--invocation-type",
+            "Event",
+            devNull
+          );
+        })
+      );
+    },
     waiting: async () =>
       (
         await unreleasedOf({

@@ -71,6 +71,27 @@ test("status asks the instance's address: healthy only when it answers, as the u
   answer = () => new Response("Forbidden", { status: 403 });
   expect(await ask(next)).toEqual({ version: v, healthy: true });
   expect(mock.state.calls.at(-1)).toMatch(/\/d1\/database\/[^/]+\/query$/);
+
+  // With expectVersion (watchRelease polling), Cloudflare skips publicHealth and D1 healthRow until deployment matches.
+  const askedOther: string[] = [];
+  const d1Before = mock.state.calls.filter((c) => c.includes("/d1/")).length;
+  const pollingOld = instanceReader({
+    net: mock.fetch,
+    host: async (input) => (askedOther.push(String(input)), report({ version: v, upload })),
+    expectVersion: "deadbeef00001111222233334444555566667777",
+  });
+  expect(await pollingOld(next)).toEqual({ version: v, healthy: null });
+  expect(askedOther).toEqual([]);
+  expect(mock.state.calls.filter((c) => c.includes("/d1/")).length).toBe(d1Before);
+
+  // Once expectVersion matches the deployed version, publicHealth runs normally.
+  const pollingMatch = instanceReader({
+    net: mock.fetch,
+    host: async (input) => (askedOther.push(String(input)), report({ version: v, upload })),
+    expectVersion: SHA1,
+  });
+  expect(await pollingMatch(next)).toEqual({ version: v, healthy: true });
+  expect(askedOther).toEqual(["https://next.example.com/api/health"]);
 });
 
 test("a read of the address: the report, a sign-in in front, or why there is none", async () => {

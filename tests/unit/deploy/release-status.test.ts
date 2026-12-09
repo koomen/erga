@@ -366,3 +366,51 @@ test("the watch fails when an instance does not run the commit 5 minutes after i
     "FAIL  aws.example.com did not auto-deploy b18e82a54a3e: installed gate 11111111 != 22222222; run bun erga setup aws.example.com.",
   ]);
 });
+
+test("watchRelease overlaps async instances lookup with GitHub polling, triggers onReleased once, and stops polling healthy hosts", async () => {
+  const order: string[] = [];
+  let resolveInstances!: (xs: { host: string; mode: "commits" | "off"; needsSetup?: string }[]) => void;
+  const instancesP = new Promise<{ host: string; mode: "commits" | "off"; needsSetup?: string }[]>((r) => {
+    resolveInstances = r;
+  });
+  let ghCalls = 0;
+  const kicked: string[][] = [];
+  const pollCount: Record<string, number> = { "fast.example.com": 0, "slow.example.com": 0 };
+  const r = await watch({
+    sha: GOOD,
+    instances: instancesP,
+    runOf: async () => {
+      ghCalls++;
+      order.push(`gh:${ghCalls}`);
+      if (ghCalls == 1) {
+        // Instances resolve only after GitHub polling has already started.
+        resolveInstances([
+          { host: "fast.example.com", mode: "commits" },
+          { host: "slow.example.com", mode: "commits" },
+          { host: "blocked.example.com", mode: "commits", needsSetup: "needs setup" },
+          { host: "hand.example.com", mode: "off" },
+        ]);
+        return { at: "running", url: GOOD_RUN.url, started: NOW };
+      }
+      return GOOD_RUN;
+    },
+    onReleased: async (hosts) => {
+      order.push(`kick:${hosts.join(",")}`);
+      kicked.push(hosts);
+      // A kick error never fails watchRelease (falls back to scheduled deploy).
+      throw new Error("simulated lambda kick refusal");
+    },
+    ask: async (host) => {
+      pollCount[host] = (pollCount[host] ?? 0) + 1;
+      order.push(`ask:${host}:${pollCount[host]}`);
+      if (host == "fast.example.com") return { version: GOOD.slice(0, 12), healthy: true };
+      return pollCount[host] >= 3 ? { version: GOOD.slice(0, 12), healthy: true } : { version: "c2ff9ec440f2", healthy: true };
+    },
+  });
+  // Blocked host makes ok=false, while fast & slow still deployed cleanly.
+  expect(r.ok).toBe(false);
+  expect(kicked).toEqual([["fast.example.com", "slow.example.com"]]);
+  // Fast host verified on poll 1 and was never polled again during slow host's polls 2 and 3.
+  expect(pollCount).toEqual({ "fast.example.com": 1, "slow.example.com": 3 });
+  expect(order.slice(0, 3)).toEqual(["gh:1", "gh:2", "kick:fast.example.com,slow.example.com"]);
+});

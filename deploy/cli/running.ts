@@ -128,6 +128,9 @@ export function instanceReader(o: ReaderOptions = {}): Ask {
       release = { deployment: live.id, version, database, upload: vars.ERGA_UPLOAD ?? null };
       seen.set(e.host, release);
     }
+    if (o.expectVersion && (!release.version || !o.expectVersion.startsWith(release.version))) {
+      return { version: release.version, healthy: null };
+    }
     const at = host ? await publicHealth(e.host, host) : ({ at: "gate" } as const);
     if (at.at == "down") return { version: release.version, healthy: false, health: at.why };
     if (at.at == "report") {

@@ -224,6 +224,12 @@ const DEPLOY_MS = 5 * 60_000;
 /** How many looks in a row may give no answer about the run (~48 s at 4 s/look). */
 const SILENT = 12;
 
+export interface WatchInstance {
+  host: string;
+  mode: DeployRecord["mode"] | null;
+  needsSetup?: string;
+}
+
 /**
  * What comes of a commit that a merge pushed: GitHub's run of it, to its end, and then each instance that deploys
  * every commit, until it runs the commit, healthy. Each step ends with a PASS or a FAIL line. false: the commit has no
@@ -234,13 +240,15 @@ export async function watchRelease(o: {
   dir?: string;
   sha: string;
   branch: string;
-  /** The instances that track the branch, each with its auto-deploy mode (null: its record gave none) and optional setup blocker. */
-  instances: { host: string; mode: DeployRecord["mode"] | null; needsSetup?: string }[];
+  /** The instances that track the branch (or a Promise resolving while GitHub builds), each with its auto-deploy mode and optional setup blocker. */
+  instances: WatchInstance[] | Promise<WatchInstance[]>;
   runOf: (sha: string) => Promise<ReleaseRun>;
   /** What an instance runs now, and its health. */
   ask: (host: string) => Promise<Answer>;
   /** How many of the branch's last commits have no release. */
   waiting: () => Promise<number>;
+  /** Optional best-effort hook called once GitHub finishes publishing the release (e.g. kick AWS deployer Lambda). */
+  onReleased?: (hosts: string[]) => Promise<void> | void;
   log: (line: string) => void;
   now?: () => number;
   pause?: (ms: number) => Promise<void>;
@@ -248,6 +256,9 @@ export async function watchRelease(o: {
   const { log } = o;
   const now = o.now ?? Date.now;
   const pause = o.pause ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  const instancesP = Promise.resolve(o.instances);
+  // Avoid unhandled rejections if GitHub polling exits early.
+  instancesP.catch(() => {});
   const t0 = now();
   const started = new Date(t0).toISOString();
   const record = (fields: Record<string, unknown>) => {
@@ -267,11 +278,8 @@ export async function watchRelease(o: {
   const unknown = (why: string) => (
     record({ ok: false, stage: "release", error: why }), log(`FAIL  ${why}: its release is not known.`), false
   );
-  const blocked = o.instances.filter((i) => i.mode == "commits" && i.needsSetup);
-  const auto = o.instances.filter((i) => i.mode == "commits" && !i.needsSetup);
-  const answers = () => Promise.all(auto.map(async ({ host }) => ({ host, ...(await o.ask(host)) })));
 
-  // GitHub's run, until its end.
+  // GitHub's run, until its end (overlapped with reading instance deploy records / gate hashes).
   let run: ReleaseRun = { at: "none" };
   for (let since = now(), said = false, silent = 0; ; await pause(LOOK_MS)) {
     run = await o.runOf(o.sha);
@@ -284,6 +292,11 @@ export async function watchRelease(o: {
     if (run.at == "running" && now() - run.started >= RUN_MS)
       return unknown(`GitHub's run of ${short} did not end in an hour (${run.url})`);
   }
+
+  const instances = await instancesP;
+  const blocked = instances.filter((i) => i.mode == "commits" && i.needsSetup);
+  const auto = instances.filter((i) => i.mode == "commits" && !i.needsSetup);
+  const answers = () => Promise.all(auto.map(async ({ host }) => ({ host, ...(await o.ask(host)) })));
 
   const releaseDurationSec = Math.max(0, Math.round((run.ended - run.started) / 1000));
   if (run.at == "failed") {
@@ -302,7 +315,7 @@ export async function watchRelease(o: {
   }
 
   log(`PASS  GitHub released ${short} in ${tookOf(run)}.`);
-  for (const { host, mode } of o.instances) {
+  for (const { host, mode } of instances) {
     if (mode == "releases") log(`NOTE  ${host} deploys tagged releases only: it gets the commit with the next release (bun erga release).`);
     else if (mode == "off") log(`NOTE  ${host} has auto-deploy off: bun erga deploy ${host}`);
     else if (!mode) log(`NOTE  ${host} gave no record of its deploys: bun erga status says what it runs.`);
@@ -322,18 +335,30 @@ export async function watchRelease(o: {
   }
   for (const b of blocked)
     log(`NOTE  ${b.host} cannot auto-deploy ${short}: ${b.needsSetup} (skipping ${DEPLOY_MS / 60_000}-minute wait).`);
-  // Each instance that deploys every commit, until it runs this one.
+  if (o.onReleased) {
+    await Promise.resolve(o.onReleased(auto.map((i) => i.host))).catch(() => {});
+  }
+  // Each instance that deploys every commit, until it runs this one (skipping hosts that already verified healthy).
   const deployStart = now();
   const hostDeploySec: Record<string, number> = {};
+  const done = new Map<string, { host: string } & Answer>();
   for (let since = deployStart; ; await pause(LOOK_MS)) {
-    const all = await answers();
-    const on = all.filter((a) => a.version && o.sha.startsWith(a.version) && a.healthy);
+    const pending = auto.filter((i) => !done.has(i.host));
+    const polled = await Promise.all(pending.map(async ({ host }) => ({ host, ...(await o.ask(host)) })));
     const elapsed = Math.max(0, Math.round((now() - deployStart) / 1000));
-    for (const a of on) hostDeploySec[a.host] ??= elapsed;
+    const latest = new Map(polled.map((a) => [a.host, a]));
+    for (const a of polled) {
+      if (a.version && o.sha.startsWith(a.version) && a.healthy) {
+        done.set(a.host, a);
+        hostDeploySec[a.host] ??= elapsed;
+      }
+    }
     const late = now() - since >= DEPLOY_MS;
-    if (on.length < all.length && !late) continue;
+    if (done.size < auto.length && !late) continue;
+    const all = auto.map(({ host }) => done.get(host) ?? latest.get(host)!);
+    const on = all.filter((a) => done.has(a.host));
     if (on.length) log(`PASS  ${listOf(on.map((a) => a.host))} ${on.length == 1 ? "runs" : "run"} ${short}, healthy.`);
-    const missed = all.filter((x) => !on.includes(x));
+    const missed = all.filter((x) => !done.has(x.host));
     for (const a of missed) {
       const said = !a.version
         ? (a.error ?? "it gave no answer")

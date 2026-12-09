@@ -261,7 +261,7 @@ defineOracle({
   law: {
     id: "deploy-cli-running-health-records-and-discovery",
     statement:
-      "publicHealth classifies healthy/unhealthy JSON reports, 3xx/401/403 gate responses, and non-report/timeout/network failures with redirect:manual; instanceReader caches Cloudflare releases by deployment ID, rejects version/upload mismatches, falls back to D1 health behind gates, skips AWS SSM health checks until expectVersion matches, and drops cached credentials on error; recordReader detects expired running jobs and missing tables; findInstance/entryAt discover Cloudflare custom/workers.dev and AWS instances and overlay deploy_spec repo/branch.",
+      "publicHealth classifies healthy/unhealthy JSON reports, 3xx/401/403 gate responses, and non-report/timeout/network failures with redirect:manual; instanceReader caches Cloudflare releases by deployment ID, rejects version/upload mismatches, falls back to D1 health behind gates, skips Cloudflare publicHealth/D1 and AWS SSM health checks until expectVersion matches, and drops cached credentials on error; recordReader detects expired running jobs and missing tables; findInstance/entryAt discover Cloudflare custom/workers.dev and AWS instances and overlay deploy_spec repo/branch.",
     authority: "deploy/cli/running.ts",
   },
   arbitrary: Arbitrary.schema(RunningHistorySchema),
@@ -360,8 +360,10 @@ defineOracle({
           let depId = "dep-1";
           let hasDep = true;
           let hasDb = true;
+          let hasVer = true;
           let cfFail = false;
           let versionCalls = 0;
+          let d1Calls = 0;
           const cfNet: Fetch = (async (input) => {
             if (cfFail) return cfErr(500, "CF down");
             const u = new URL(String(input));
@@ -376,20 +378,22 @@ defineOracle({
               return cfOk({
                 resources: {
                   bindings: [
-                    { type: "plain_text", name: "ERGA_VERSION", text: "abc123456789" },
+                    ...(hasVer ? [{ type: "plain_text", name: "ERGA_VERSION", text: "abc123456789" }] : []),
                     { type: "plain_text", name: "ERGA_UPLOAD", text: "up-1" },
                     ...(hasDb ? [{ type: "d1", name: "DB", id: "db-1" }] : []),
                   ],
                 },
               });
             }
-            if (u.pathname.endsWith("/d1/database/db-1/query"))
+            if (u.pathname.endsWith("/d1/database/db-1/query")) {
+              d1Calls++;
               return cfOk([
                 {
                   success: true,
                   results: [{ version: "abc123456789", ok: 1, at: Date.now(), detail: "{}" }],
                 },
               ]);
+            }
             return cfOk({});
           }) as Fetch;
 
@@ -426,6 +430,32 @@ defineOracle({
           const gateOk =
             rGate.healthy === true && versionCalls == 2 && rNoDb.healthy === null && rNoDb.health == "the Worker binds no database";
 
+          // Cloudflare expectVersion fast-path: skips publicHealth & D1 while on old or missing version, runs full check on match
+          let expHostCalls = 0;
+          const d1BeforeExp = d1Calls;
+          const expHost: Fetch = (async () => {
+            expHostCalls++;
+            return new Response(JSON.stringify({ ok: true, version: "abc123456789", upload: "up-1" }), { status: 200 });
+          }) as Fetch;
+          const cfExpMiss = instanceReader({ net: cfNet, token: "t", host: expHost, expectVersion: "deadbeef00001111" });
+          const rExpOld = await cfExpMiss(e);
+          depId = "dep-3";
+          hasVer = false;
+          const rExpNull = await cfExpMiss(e);
+          depId = "dep-4";
+          hasVer = true;
+          const cfExpHit = instanceReader({ net: cfNet, token: "t", host: expHost, expectVersion: "abc123456789deadbeef" });
+          const rExpMatch = await cfExpHit(e);
+          const cfExpOk =
+            rExpOld.version == "abc123456789" &&
+            rExpOld.healthy === null &&
+            rExpNull.version === null &&
+            rExpNull.healthy === null &&
+            rExpMatch.version == "abc123456789" &&
+            rExpMatch.healthy === true &&
+            expHostCalls == 1 &&
+            d1Calls == d1BeforeExp;
+
           // No deployment + CF API failure catch
           hasDep = false;
           const rNoDep = await reader(e);
@@ -436,6 +466,7 @@ defineOracle({
             mismatchOk &&
             downOk &&
             gateOk &&
+            cfExpOk &&
             Boolean(rNoDep.error?.includes("Cloudflare has no deployment")) &&
             Boolean(rCfErr.error?.includes("CF down"));
           if (cfReaderOk) observe("reach", "run:cf-reader");
