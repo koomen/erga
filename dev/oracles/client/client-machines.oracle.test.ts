@@ -35,6 +35,7 @@ import "./connect-dialog-bars-protocol.ts";
 import "./inline-site-account-agent.ts";
 import "./inline-common-helpers.ts";
 import "./inline-documents.ts";
+import "./live-runtime.ts";
 import "./quick-search-protocol.ts";
 import {
   TOY_CHECK_START,

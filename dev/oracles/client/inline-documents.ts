@@ -312,7 +312,7 @@ defineOracle({
             if (cancelOk && opOk) observe("reach", "docs:delete-move");
             if (noMatchOk && oneMatchOk && cancelOk && opOk) outcome = h.kind;
           } else if (h.kind == "share-asks-and-clipboard") {
-            const shareDocId = h.speculate ? "d1-pub" : "d1-priv";
+            const shareDocId = `d1-${h.speculate ? "pub" : "priv"}-${h.failOp ? "err" : "ok"}`;
             const ui = buildDocsPage(env.doc, [{ id: shareDocId, title: "Spec Doc" }]);
             docs({ close: "x", tree: okTreePath, query: "", editor: ["/ed.js"] });
 
