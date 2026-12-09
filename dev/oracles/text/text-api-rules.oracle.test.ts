@@ -164,6 +164,18 @@ defineOracle<RulesHistory, RulesHistory, { ok: true }>({
           ],
         }),
       },
+      {
+        name: "paste-inline-over-nested-list-head",
+        enters: ["table-and-hr", "paste-list"],
+        build: () => ({
+          docKind: "table-and-hr",
+          actions: [
+            { kind: "paste-list", unitPick: 0, posKind: "mid", text: "" },
+            { kind: "tab", unitPick: 2, posKind: "end", text: "a & b <c>" },
+            { kind: "paste-inline", unitPick: 1, posKind: "span-one", text: " hi " },
+          ],
+        }),
+      },
     ],
   },
   states: ["rich-article", "table-and-hr", "cross-block-delete", "paste-list", "delete-forward"],
@@ -425,6 +437,49 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           kind: "enter",
           shift: true,
         });
+        const headSrc = "<ul><li>ab\n  <ul><li>c</li></ul></li></ul>";
+        const headDelAll = runRule(headSrc, headSrc.indexOf("ab"), headSrc.indexOf("ab") + 2, {
+          kind: "type",
+          from: headSrc.indexOf("ab"),
+          to: headSrc.indexOf("ab") + 2,
+          text: "",
+          userEvent: "delete",
+        });
+        const headDelFirst = runRule(headSrc, headSrc.indexOf("a"), headSrc.indexOf("b"), {
+          kind: "type",
+          from: headSrc.indexOf("a"),
+          to: headSrc.indexOf("b"),
+          text: "",
+          userEvent: "delete",
+        });
+        const headDelLast = runRule(headSrc, headSrc.indexOf("b"), headSrc.indexOf("b") + 1, {
+          kind: "type",
+          from: headSrc.indexOf("b"),
+          to: headSrc.indexOf("b") + 1,
+          text: "",
+          userEvent: "delete",
+        });
+        const headPaste = runRule(headSrc, headSrc.indexOf("ab"), headSrc.indexOf("ab") + 2, {
+          kind: "paste",
+          blocks: [{ tag: "p", html: "<em>pasted</em>", text: "pasted", md: "*pasted*" }],
+        });
+        const plainDelAll = runRule("<p>ab</p>", 3, 5, { kind: "type", from: 3, to: 5, text: "", userEvent: "delete" });
+        const headTableSrc = "<ul><li>L1\n  <ul><li>L2</li></ul></li></ul><table><tr><td>Cell</td></tr></table>";
+        const headTableDel = runRule(headTableSrc, headTableSrc.indexOf("L1"), headTableSrc.indexOf("ell"), {
+          kind: "type",
+          from: headTableSrc.indexOf("L1"),
+          to: headTableSrc.indexOf("ell"),
+          text: "",
+          userEvent: "delete",
+        });
+        const plainTableSrc = "<p>A</p><table><tr><td>Cell</td></tr></table>";
+        const plainTableDel = runRule(plainTableSrc, 3, plainTableSrc.indexOf("ell"), {
+          kind: "type",
+          from: 3,
+          to: plainTableSrc.indexOf("ell"),
+          text: "",
+          userEvent: "delete",
+        });
         const lockedNull = replace(makePage("<h2>A</h2>", { lockedTag: "h2" }), 4, 5, "x", "input.type");
         const replaceOk =
           !!cutRes &&
@@ -452,6 +507,27 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           !!trailingIndentShiftEnter &&
           trailingIndentShiftEnter !== "stay" &&
           trailingIndentShiftEnter.html === "<ul><li>One<br><br>\n  <ul><li></li></ul></li></ul>" &&
+          !!headDelAll &&
+          headDelAll !== "stay" &&
+          headDelAll.html === "<ul><li><br>\n  <ul><li>c</li></ul></li></ul>" &&
+          !!headDelFirst &&
+          headDelFirst !== "stay" &&
+          headDelFirst.html === "<ul><li>b\n  <ul><li>c</li></ul></li></ul>" &&
+          !!headDelLast &&
+          headDelLast !== "stay" &&
+          headDelLast.html === "<ul><li>a\n  <ul><li>c</li></ul></li></ul>" &&
+          !!headPaste &&
+          headPaste !== "stay" &&
+          headPaste.html === "<ul><li><em>pasted</em>\n  <ul><li>c</li></ul></li></ul>" &&
+          !!plainDelAll &&
+          plainDelAll !== "stay" &&
+          plainDelAll.html === "<p></p>" &&
+          !!headTableDel &&
+          headTableDel !== "stay" &&
+          headTableDel.html === "<ul><li><br></li></ul><table><tr><td>ell</td></tr></table>" &&
+          !!plainTableDel &&
+          plainTableDel !== "stay" &&
+          plainTableDel.html === "<p></p><table><tr><td>ell</td></tr></table>" &&
           lockedNull === null;
 
         // 2. delete: backward/forward grapheme, <br> + lineHolder double-br, empty h1 at top, untodo, emptyInlineAt, pre holder
@@ -467,6 +543,13 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
         const preHoldBack = runRule(preHold, 7, 7, { kind: "delete", forward: false });
         const emptyInline = "<p>a<em></em>b</p>";
         const emptyInlineFwd = runRule(emptyInline, 13, 13, { kind: "delete", forward: true });
+        const headOneSrc = "<ul><li>a\n  <ul><li>b</li></ul></li></ul>";
+        const headOneBack = runRule(headOneSrc, headOneSrc.indexOf("a") + 1, headOneSrc.indexOf("a") + 1, {
+          kind: "delete",
+          forward: false,
+        });
+        const plainOneBack = runRule("<p>a</p>", 4, 4, { kind: "delete", forward: false });
+        const brLineBack = runRule("<p>a<br>b</p>", 9, 9, { kind: "delete", forward: false });
         const deleteOk =
           !!brHoldBack &&
           brHoldBack !== "stay" &&
@@ -483,7 +566,16 @@ defineOracle<ContractCase, ContractCase, { ok: true }>({
           preHoldBack.html === "<pre>a</pre>" &&
           !!emptyInlineFwd &&
           emptyInlineFwd !== "stay" &&
-          emptyInlineFwd.html === "<p>a</p>";
+          emptyInlineFwd.html === "<p>a</p>" &&
+          !!headOneBack &&
+          headOneBack !== "stay" &&
+          headOneBack.html === "<ul><li><br>\n  <ul><li>b</li></ul></li></ul>" &&
+          !!plainOneBack &&
+          plainOneBack !== "stay" &&
+          plainOneBack.html === "<p></p>" &&
+          !!brLineBack &&
+          brLineBack !== "stay" &&
+          brLineBack.html === "<p>a<br><br></p>";
 
         // 3. joinBlocks: hr between compatible lists merges lists, hr between paragraphs drops hr, table blocks stay apart (caret moves), carryLists + unwrapItemP
         const hrLists = "<ul>\n  <li>A</li>\n</ul>\n<hr>\n<ul>\n  <li>B</li>\n</ul>";

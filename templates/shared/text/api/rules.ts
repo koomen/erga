@@ -336,8 +336,9 @@ export function replace(page: Page, from: number, to: number, text: string, user
       (a.tag == "pre" ? /\n$/ : /<br\s*\/?>\s*$/i).test(src.slice(a.contentFrom, from))
     )
       drops.push(holder);
-    // Deleting all of a last line's text after a line break: a <br> holds the line open, with the caret on it.
-    const brHold = !insert && holdsLine(src, a, from, to);
+    // Deleting all of a last line's text after a line break (or all of a list item's text before its nested list):
+    // a <br> holds the line / head unit open, with the caret on it.
+    const brHold = !insert && (holdsLine(src, a, from, to) || holdsHead(src, a, from, to));
     const main = cut(src, a, from, to, insert || (brHold ? "<br>" : ""));
     const exposed = !insert && !brHold && from < to ? preserveExposedSpace(src, a, from, to) : null;
     const { changes, leftShift } = mergeSpaceChanges(
@@ -386,7 +387,7 @@ export function replace(page: Page, from: number, to: number, text: string, user
     const changes: Change[] = [];
     if (unwrap) changes.push(unwrap.open);
     const aFrom = Math.min(from, M.textEnd(a));
-    const aCut = cut(src, a, aFrom, M.textEnd(a), insert);
+    const aCut = cut(src, a, aFrom, M.textEnd(a), insert || (holdsHead(src, a, aFrom, M.textEnd(a)) ? "<br>" : ""));
     if (unwrap && aCut.to == unwrap.closeFrom) changes.push({ from: aCut.from, to: unwrap.closeTo, insert: aCut.insert });
     else {
       changes.push(aCut);
@@ -528,7 +529,7 @@ function deleteKey(page: Page, sel: Sel, forward: boolean): Step | null {
     extra = null;
     Object.assign(del, pruneEmptyInline(src, u, del.from, del.to));
   }
-  const brHold = holdsLine(src, u, del.from, del.to);
+  const brHold = holdsLine(src, u, del.from, del.to) || holdsHead(src, u, del.from, del.to);
   const exposed = !brHold ? preserveExposedSpace(src, u, del.from, del.to) : null;
   const disjoint = (c: { from: number; to: number } | null) => (c && (!extra || c.to <= extra.from || c.from >= extra.to) ? c : null);
   const { changes: mainChanges, leftShift } = mergeSpaceChanges(
@@ -884,6 +885,14 @@ function holdsLine(src: string, u: M.Unit, from: number, to: number): boolean {
     (pre ? /\n$/ : /<br\s*\/?>\s*$/i).test(src.slice(u.contentFrom, from)) &&
     (pre ? /^(?:<\/[a-z][^>]*>)*$/i : /^(?:\s|<\/[a-z][^>]*>)*$/i).test(src.slice(to, u.contentTo))
   );
+}
+
+/**
+ * Whether deleting [from, to) of a list item's head (before its nested list: `u.to < u.node.to`) leaves it with no
+ * visible content: without a placeholder `<br>`, `headOf` drops the unit and the caret lands outside any unit.
+ */
+function holdsHead(src: string, u: M.Unit, from: number, to: number): boolean {
+  return u.to < u.node.to && emptyIn(src, u, u.contentFrom, from) && emptyIn(src, u, to, u.contentTo);
 }
 
 /** `src` after `changes`. */
