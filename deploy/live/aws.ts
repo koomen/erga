@@ -5,13 +5,12 @@
 //     configured with AcceptanceRequired + PrivateDnsName, and the EC2 private listener (PRIVATE_AGENT_PORT) refusing
 //     every non-agent path with 404, stripping forged headers, and serving agent OAuth/MCP paths only.
 
-import { existsSync } from "node:fs";
 import type { BrowserContext } from "playwright-core";
 import { ALB_HEADER } from "../../gate/alb.ts";
 import { SIGNED_OUT_AT } from "../../gate/core.ts";
 import { parseRedirectList } from "../../shared/oauth-redirects.ts";
 import { type AwsEntry, ergaDir } from "../cli/config.ts";
-import { auditProblems, manifestPath, verifyDeployedAuditBundle } from "../hosts/aws/audit.ts";
+import { auditInstance } from "../hosts/aws/audit.ts";
 import { awsCli } from "../hosts/aws/cli.ts";
 import { healthOnAws, liveOnAws } from "../hosts/aws/deploy.ts";
 import { onMachine } from "../hosts/aws/machine.ts";
@@ -497,31 +496,28 @@ export async function checkAwsPrivateAgent(entry: AwsEntry, net: typeof fetch = 
     : { ok: true, note: `public unreachable; PrivateLink DNS ${dnsState}; ${probeNote}` };
 }
 
-/**
- * Verifies deployed AWS CloudFront Functions match the local per-deployment audit bundle
- * (`.erga/aws/<stack>-audit/`) when present. Fails on any deployed drift or local bundle tampering.
- */
-export async function checkAwsAuditBundle(entry: AwsEntry, dir: string = ergaDir()): Promise<{ problems: string[]; summary: string }> {
-  if (!existsSync(manifestPath(dir, entry.aws.stack))) return { problems: [], summary: "audit bundle absent locally" };
+/** The whole audit (`bun erga audit`, deploy/hosts/aws/audit.ts): each fact that differs is a problem. */
+export async function checkAwsAudit(entry: AwsEntry, dir: string = ergaDir()): Promise<{ problems: string[]; summary: string }> {
   const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
   const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
-  const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, entry.aws.machine);
-  if (!res.ok)
-    return {
-      problems: auditProblems(res),
-      summary: `audit bundle DRIFT (${res.bundleHash ? `sha256:${res.bundleHash.slice(0, 12)}` : "invalid"})`,
-    };
-  return { problems: [], summary: `audit bundle ok (${res.checked} units, sha256:${res.bundleHash.slice(0, 12)})` };
+  const run = await auditInstance(entry, dir, mainAws, edgeAws);
+  const failed = run.facts.filter((f) => !f.ok);
+  return {
+    problems: failed.map((f) => `audit ${f.id}: expected ${f.expected}, observed ${f.observed}`),
+    summary: failed.length
+      ? `audit FAILED (${failed.length} of ${run.facts.length} facts)`
+      : `audit ok (${run.facts.length} facts, ${run.observed.live})`,
+  };
 }
 
-/** Runs the read-only AWS edge, SSM health, direct-EC2, and audit-bundle probes concurrently (zero browser load). */
+/** Runs the read-only AWS edge, SSM health, direct-EC2 probes and the whole audit concurrently (zero browser load). */
 export async function runAwsGateProbes(origin: string, aws: AwsEntry): Promise<{ problems: string[]; summary: string }> {
   const alb = isAlbAwsEntry(aws);
   const [edge, ssm, direct, audit] = await Promise.all([
     checkAwsEdgeRefusal(origin, fetch, { alb }),
     checkAwsSsmHealth(aws),
     alb ? checkAwsAlbDirectRefusal(aws) : Promise.resolve(null),
-    checkAwsAuditBundle(aws),
+    checkAwsAudit(aws),
   ]);
   return {
     problems: [...edge.problems, ...ssm.problems, ...(direct?.problems ?? []), ...audit.problems],

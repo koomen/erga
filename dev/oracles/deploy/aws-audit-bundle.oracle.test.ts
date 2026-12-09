@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import {
   auditDir,
-  auditProblems,
   canonicalAlbFromAws,
   canonicalAlbFromTemplate,
   canonicalFirewallFromAws,
@@ -16,10 +15,12 @@ import {
   readAuditManifest,
   readDeployedEdgeCode,
   sha256Hex,
-  verifyDeployedAuditBundle,
+  bundleFacts,
+  type AuditCheckResult,
   writeAuditBundle,
 } from "../../../deploy/hosts/aws/audit.ts";
 import type { Aws } from "../../../deploy/hosts/aws/cli.ts";
+import type { Fact } from "../../../deploy/hosts/aws/posture.ts";
 import { PRIVATE_AGENT_CONF } from "../../../deploy/hosts/aws/machine.ts";
 import { FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -124,7 +125,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
   law: {
     id: "deploy.aws-audit-bundle-integrity",
     statement:
-      "writeAuditBundle produces deterministic SHA-256 bundles covering GatePages, GatePagesSw, private nginx, EC2 Firewall ingress, and ALB listener rules, and verifyDeployedAuditBundle/compareAuditBundle passes iff local files and live AWS state match byte-for-byte.",
+      "writeAuditBundle produces deterministic SHA-256 bundles covering GatePages, GatePagesSw, private nginx, EC2 Firewall ingress, and ALB listener rules, and readDeployedEdgeCode + compareAuditBundle pass (and bundleFacts fail) iff local files and live AWS state match byte-for-byte.",
     authority: "deploy/hosts/aws/audit.ts, gate/build.ts",
   },
   arbitrary: Arbitrary.schema(AuditPlan),
@@ -610,9 +611,11 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
             writeFileSync(join(bDir, "manifest.json"), JSON.stringify(edited));
           }
 
-          let result;
+          let result: AuditCheckResult;
+          let facts: Fact[];
           if (p.tamper == "local-bad-json" || p.tamper == "local-missing-manifest") {
-            result = await verifyDeployedAuditBundle(dir, shape.stack, (async () => ({})) as Aws, (async () => ({})) as Aws);
+            result = compareAuditBundle(bDir, {});
+            facts = bundleFacts(result, null, {});
             const direct = compareAuditBundle(bDir, liveByLogical);
             if (direct.ok || direct.localErrors.length == 0 || direct.checked != 0) edgeValid = false;
           } else {
@@ -687,14 +690,17 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
             }) as Aws;
 
             const machine = p.tamper == "live-ec2-no-machine" ? undefined : "i-0123456789abcdef0";
-            result = await verifyDeployedAuditBundle(dir, shape.stack, mainAws, edgeAws, machine);
+            const manifest = readAuditManifest(dir, shape.stack)!;
+            const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, machine);
+            result = compareAuditBundle(bDir, live);
+            facts = bundleFacts(result, manifest, live);
             if (p.tamper == "none") {
               const reread = readAuditManifest(dir, shape.stack);
               if (!reread || reread.bundleHash != sha256Hex(readFileSync(join(bDir, "SHA256SUMS"), "utf8"))) edgeValid = false;
             }
           }
 
-          const probs = auditProblems(result);
+          const failing = facts.filter((f) => !f.ok);
           const diffKind: AuditOutcome["diffKind"] =
             result.diffs.length == 0 ? "none" : result.diffs.some((d) => d.kind == "drift") ? "drift" : "missing";
           const state = result.ok ? "clean" : result.localErrors.length > 0 ? "local-error" : diffKind;
@@ -709,7 +715,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
             ok: result.ok,
             hasLocalError: result.localErrors.length > 0,
             diffKind,
-            problemsNonEmptyMatchesFail: result.ok ? probs.length == 0 : probs.length > 0,
+            problemsNonEmptyMatchesFail: result.ok ? failing.length == 0 : failing.length > 0,
             checked: result.checked,
           } satisfies AuditOutcome);
         } finally {

@@ -8,7 +8,6 @@ import { gzipSync } from "node:zlib";
 import { expect, test } from "bun:test";
 import {
   auditDir,
-  auditProblems,
   compareAuditBundle,
   parseMachineRelease,
   readAuditManifest,
@@ -17,7 +16,6 @@ import {
 } from "../../../deploy/hosts/aws/audit.ts";
 import { judge, type Observed, UNREAD } from "../../../deploy/hosts/aws/posture.ts";
 import { albIdpSecretName, type AwsShape } from "../../../deploy/hosts/aws/template.ts";
-import { checkAwsAuditBundle } from "../../../deploy/live/aws.ts";
 import { buildPagesFunctions } from "../../../gate/build.ts";
 
 const domains = { app: "erga.example.com", appZone: "Z1", pages: "pages.example.net", pagesZone: "Z2" };
@@ -31,7 +29,7 @@ const oidc = {
   end: "https://idp.example.com/logout",
 };
 
-test("writeAuditBundle writes verbatim GatePages.js, GatePagesSw.js and private nginx conf, removes stale files on change, and formats drift problems", async () => {
+test("writeAuditBundle writes verbatim GatePages.js, GatePagesSw.js and private nginx conf, removes stale files on change, and names each drifted or missing unit", async () => {
   const dir = mkdtempSync(join(tmpdir(), "erga-audit-unit-"));
   try {
     const { pages: pagesFunction, sw: pagesSwFunction } = await buildPagesFunctions({ shell: domains.app, https: true }, false, () => {});
@@ -70,15 +68,11 @@ test("writeAuditBundle writes verbatim GatePages.js, GatePagesSw.js and private 
       PrivateAgentNginx: `${livePriv.PrivateAgentNginx}# stale /oauth/refresh\n`,
     });
     expect(driftedPriv.ok).toBe(false);
-    const privLines = auditProblems(driftedPriv);
-    expect(privLines.some((l) => l.includes("GatePages") && l.includes("deployed code differs from bundle"))).toBe(true);
-    expect(privLines.some((l) => l.includes("GatePagesSw") && l.includes("deployed code differs from bundle"))).toBe(true);
-    expect(privLines.some((l) => l.includes("PrivateAgentNginx") && l.includes("deployed code differs from bundle"))).toBe(true);
+    const kinds = (r: typeof driftedPriv) => Object.fromEntries(r.diffs.map((d) => [d.logicalId, d.kind]));
+    expect(kinds(driftedPriv)).toEqual({ GatePages: "drift", GatePagesSw: "drift", PrivateAgentNginx: "drift" });
     const missingPriv = compareAuditBundle(bDir, { GatePages: null, GatePagesSw: null, PrivateAgentNginx: null });
     expect(missingPriv.ok).toBe(false);
-    expect(auditProblems(missingPriv).some((l) => l.includes("GatePages") && l.includes("missing on AWS"))).toBe(true);
-    expect(auditProblems(missingPriv).some((l) => l.includes("GatePagesSw") && l.includes("missing on AWS"))).toBe(true);
-    expect(auditProblems(missingPriv).some((l) => l.includes("PrivateAgentNginx") && l.includes("missing on AWS"))).toBe(true);
+    expect(kinds(missingPriv)).toMatchObject({ GatePages: "missing", GatePagesSw: "missing", PrivateAgentNginx: "missing" });
 
     // Rewriting without privateAgent removes stale erga-private-agent.conf and updates bundleHash.
     const plainShape: AwsShape = {
@@ -97,33 +91,6 @@ test("writeAuditBundle writes verbatim GatePages.js, GatePagesSw.js and private 
     expect(mPlain.units.map((u) => u.logicalId)).toEqual(["GatePages", "GatePagesSw", "Firewall"]);
     expect(mPlain.bundleHash).not.toBe(mPriv.bundleHash);
     expect(readAuditManifest(dir, "erga-test")).toEqual(mPlain);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("checkAwsAuditBundle skips when absent locally", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "erga-audit-absent-"));
-  try {
-    const res = await checkAwsAuditBundle(
-      {
-        host: "erga.example.com",
-        repo: "github.com/koomen/erga",
-        branch: "main",
-        aws: {
-          account: "111122223333",
-          region: "us-west-2",
-          stack: "erga-absent",
-          bucket: "b",
-          machine: "i-1",
-          app: "erga.example.com",
-          pages: { kind: "domain", domain: "pages.example.net" },
-        },
-        vars: {},
-      },
-      dir
-    );
-    expect(res).toEqual({ problems: [], summary: "audit bundle absent locally" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

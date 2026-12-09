@@ -611,48 +611,6 @@ export async function readDeployedEdgeCode(
   return live;
 }
 
-/** Formats an AuditCheckResult into concise human-readable problem lines (empty when `ok`). */
-export function auditProblems(result: AuditCheckResult): string[] {
-  const out = [...result.localErrors];
-  for (const d of result.diffs) {
-    if (d.kind == "missing") out.push(`${d.logicalId} (${d.file}): missing on AWS (expected sha256:${d.expected.slice(0, 12)})`);
-    else
-      out.push(
-        `${d.logicalId} (${d.file}): deployed code differs from bundle (live sha256:${d.actual!.slice(0, 12)} ${d.actualBytes} B != bundle sha256:${d.expected.slice(0, 12)} ${d.expectedBytes} B)`
-      );
-  }
-  return out;
-}
-
-/** End-to-end drift check against live AWS for an instance whose audit bundle lives under `dir`. */
-export async function verifyDeployedAuditBundle(
-  dir: string,
-  stack: string,
-  mainAws: Aws,
-  edgeAws: Aws,
-  machine?: string
-): Promise<AuditCheckResult> {
-  const bDir = auditDir(dir, stack);
-  let manifest: AuditManifest | null;
-  try {
-    manifest = readAuditManifest(dir, stack);
-  } catch {
-    return compareAuditBundle(bDir, {});
-  }
-  if (!manifest) {
-    return {
-      ok: false,
-      bundleDir: bDir,
-      bundleHash: "",
-      checked: 0,
-      localErrors: [`no audit bundle at ${bDir} — run bun erga setup first`],
-      diffs: [],
-    };
-  }
-  const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, machine);
-  return compareAuditBundle(bDir, live);
-}
-
 // ------------------------------------------------------------------ the whole audit: code, settings, network, front door
 
 /**

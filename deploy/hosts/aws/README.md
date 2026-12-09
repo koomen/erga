@@ -132,7 +132,7 @@ without `--dry-run`, setup creates and executes CloudFormation change sets and p
 - **Per-deployment audit bundle & live drift check (part of `bun erga audit <host>`).** `bun erga setup` writes verbatim
   `GatePages.js`, `GatePagesSw.js`, optional `erga-private-agent.conf`, canonical `Firewall.json`, canonical
   `AlbListeners.json` (on ALB), `SHA256SUMS`, and `manifest.json` into `.erga/aws/<stack>-audit/`. `bun erga audit
-  <host>` (also run inside `bun erga live <host>`) reads live CloudFront `LIVE` functions, EC2 nginx config (via SSM),
+  <host>` (the live round, `bun erga live <host>`, runs the whole audit) reads live CloudFront `LIVE` functions, EC2 nginx config (via SSM),
   EC2 `Firewall` ingress (`ec2 describe-security-groups`), and every ALB listener and rule (`elbv2 describe-listeners`
   and `describe-rules`) and fails on any missing resource, local tamper, or 1-byte drift.
 - **The bucket.** Holds celld's state, releases, and programs. Encrypted with the stack's KMS key; its bucket policy
