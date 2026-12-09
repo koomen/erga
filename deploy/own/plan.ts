@@ -21,8 +21,6 @@ import {
 import { validRedirectUri } from "../../shared/oauth-redirects.ts";
 
 export type Where = "cloudflare" | "aws";
-/** What stands in front of AWS SSO: Erga's CloudFront gate (default) or an AWS Application Load Balancer. */
-export type Front = "cloudfront" | "alb";
 /** Who deploys each new release: a deployer in the user's own account, or the user from a machine. */
 export type Deploys = "cloud" | "local";
 
@@ -36,11 +34,10 @@ export interface Answers {
   where: Where | "";
   /** Cloudflare: the account that holds the host's domain: its id, or its name (found; asked only when two accounts hold it). */
   account: string;
-  /** AWS: the AWS CLI's profile (asked only with more than one), its region, custom stack name, front door, and egress. */
+  /** AWS: the AWS CLI's profile (asked only with more than one), its region, custom stack name, and egress. */
   profile: string;
   region: string;
   stack: string;
-  front: Front | "";
   egress: string;
   /** AWS SSO: optional private AWS PrivateLink agent listener host (--private-mcp) and allowed consumer AWS account IDs (--private-principal). */
   privateMcp: string;
@@ -55,14 +52,14 @@ export interface Answers {
   client: string;
   /** --logout-param <name>: query parameter for the return address on the issuer's end_session_endpoint ("": post_logout_redirect_uri). */
   logoutParam: string;
-  /** --email-claim <claim>:<prefix> (with --front alb): signed claim and required prefix holding the email address. */
+  /** --email-claim <claim>:<prefix> (AWS SSO): signed claim and required prefix holding the email address. */
   emailClaim: string;
   /**
    * --recheck-hours <hours> (with Cloudflare Access): how long Access's session for the application lasts, which is
    * the re-check of a sign-in there ("": the application's own, a day for a new one). The server shows it, locked.
    */
   recheckHours: string;
-  /** sso on AWS: how many days a sign-in at the gate lasts ("": the gate's 30). Elsewhere, an admin sets it on /admin/settings. */
+  /** sso on AWS: how many days a sign-in at ALB lasts (1..7; "": 7). Elsewhere, an admin sets it on /admin/settings. */
   signInDays: string;
   /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default for the cloud/sign-in). */
   agents: AgentMode | "";
@@ -124,7 +121,6 @@ export const noAnswers = (host: string): Answers => ({
   profile: "",
   region: "",
   stack: "",
-  front: "",
   egress: "nat-instance",
   privateMcp: "",
   privatePrincipals: [],
@@ -155,12 +151,11 @@ export const noAnswers = (host: string): Answers => ({
 
 export const sso = (a: Pick<Answers, "signIn">) => a.signIn == "sso";
 
-/** AWS SSO behind an Application Load Balancer (`--front alb`). */
-export const isAlb = (a: Pick<Answers, "where" | "signIn" | "front">) => a.where == "aws" && sso(a) && a.front == "alb";
+/** AWS SSO runs behind an Application Load Balancer. */
+export const isAlb = (a: Pick<Answers, "where" | "signIn">) => a.where == "aws" && sso(a);
 
-/** Effective external-agents mode for these answers: explicit --agents, else "off" on AWS ALB, "bridge" on AWS CloudFront SSO, and "oauth" elsewhere. */
-export const agentsOf = (a: Pick<Answers, "where" | "signIn" | "front" | "agents">): AgentMode =>
-  a.agents || (isAlb(a) ? "off" : a.where == "aws" && sso(a) ? "bridge" : "oauth");
+/** Effective external-agents mode for these answers: explicit --agents, else "off" on AWS SSO and "oauth" elsewhere. */
+export const agentsOf = (a: Pick<Answers, "where" | "signIn" | "agents">): AgentMode => a.agents || (isAlb(a) ? "off" : "oauth");
 
 /** Single sign-on on Cloudflare with Cloudflare Access in front (--team, --aud); else an OIDC issuer signs people in (--issuer, --client). */
 export const viaAccess = (a: Pick<Answers, "signIn" | "where" | "team" | "aud">) => sso(a) && a.where != "aws" && !!(a.team || a.aud);
@@ -199,8 +194,6 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
         v,
         `"${v}" isn't a CloudFormation stack name (letters, digits, dashes, up to 54 chars).`
       );
-    case "front":
-      return is(low == "cloudfront" || low == "alb", low, "front is cloudfront or alb.");
     case "privateMcp":
       return is(HOST.test(low), low, `"${v}" isn't a hostname like mcp.erga.example.com.`);
     case "egress":
@@ -306,7 +299,7 @@ export function parseKeep(raw: string): { value: Keep } | { problem: string } {
  */
 export function ssoAnswers(
   setting: string | undefined
-): Partial<Pick<Answers, "signIn" | "front" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "emailClaim" | "recheckHours">> {
+): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "emailClaim" | "recheckHours">> {
   try {
     const o = JSON.parse(setting || "null") as {
       access?: { team?: string; aud?: string; hours?: number };
@@ -331,7 +324,6 @@ export function ssoAnswers(
       const emailClaim = o.alb.email?.claim && o.alb.email?.prefix ? `${o.alb.email.claim}:${o.alb.email.prefix}` : "";
       return {
         signIn: "sso",
-        front: "alb",
         issuer: o.alb.issuer ?? "",
         client: o.alb.client ?? "",
         ...(o.alb.logoutParam ? { logoutParam: o.alb.logoutParam } : {}),
@@ -441,13 +433,13 @@ export function emailClaimOf(a: Pick<Answers, "emailClaim">): AlbEmailClaim | nu
 export const albHours = (a: Pick<Answers, "signInDays">): number => (Number(a.signInDays) || ALB_SIGN_IN_DAYS_MAX) * 24;
 
 /**
- * Single sign-on setting for the gate inside Erga (`SSO`, gate/sso.ts): used on Cloudflare and on AWS ALB (`--front alb`,
- * once the stack provides `albSigner`). Null on AWS CloudFront (there the gate runs in front in its own code).
+ * Single sign-on setting for Erga (`SSO`, gate/sso.ts): used on Cloudflare and on AWS SSO (ALB, once the stack
+ * provides `albSigner`).
  */
 export function ssoSetting(a: Answers, oidc?: Endpoints | null, albSigner?: string): string | null {
   if (!sso(a)) return null;
   if (a.where == "aws") {
-    if (!isAlb(a) || !albSigner) return null;
+    if (!albSigner) return null;
     const email = emailClaimOf(a);
     return JSON.stringify({
       alb: {
@@ -566,7 +558,7 @@ export function namesOf(
 /** The stack's name of the instance on AWS (custom --stack if given, else derived from host). */
 export const stackOf = (a: Answers) => a.stack || namesOf(a.host).worker;
 
-export const callbackOf = (host: string, front?: Front | "") => `https://${host}${front == "alb" ? "/oauth2/idpresponse" : CALLBACK}`;
+export const callbackOf = (host: string, alb = false) => `https://${host}${alb ? "/oauth2/idpresponse" : CALLBACK}`;
 
 export { ALB_SIGN_IN_DAYS_MAX };
 

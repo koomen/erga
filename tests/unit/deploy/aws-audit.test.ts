@@ -1,118 +1,89 @@
-// Unit tests for unminified AWS edge builds (`cleanUnminified`), per-deployment SHA-256 audit bundles,
-// ZIP extraction edge cases, and deployed-drift checks (`deploy/hosts/aws/audit.ts`, `deploy/live/aws.ts`).
+// Unit tests for per-deployment SHA-256 audit bundles and deployed-drift checks
+// (`deploy/hosts/aws/audit.ts`, `deploy/live/aws.ts`).
 
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import {
-  auditDir,
-  auditProblems,
-  compareAuditBundle,
-  extractZipFile,
-  readAuditManifest,
-  writeAuditBundle,
-} from "../../../deploy/hosts/aws/audit.ts";
-import { gateCode } from "../../../deploy/hosts/aws/gate.ts";
-import type { AwsShape } from "../../../deploy/hosts/aws/template.ts";
+import { auditDir, auditProblems, compareAuditBundle, readAuditManifest, writeAuditBundle } from "../../../deploy/hosts/aws/audit.ts";
+import { albIdpSecretName, type AwsShape } from "../../../deploy/hosts/aws/template.ts";
 import { checkAwsAuditBundle } from "../../../deploy/live/aws.ts";
-import { cleanUnminified, isMinified } from "../../../gate/build.ts";
+import { buildPagesFunction } from "../../../gate/build.ts";
 
 const domains = { app: "erga.example.com", appZone: "Z1", pages: "pages.example.net", pagesZone: "Z2" };
 const oidc = {
   issuer: "https://idp.example.com",
   authorize: "https://idp.example.com/auth",
   token: "https://idp.example.com/token",
+  userinfo: "https://idp.example.com/userinfo",
   clientId: "cid",
+  secretId: albIdpSecretName("erga-test"),
   end: "https://idp.example.com/logout",
 };
 
-test("cleanUnminified strips dead boolean branches and bundler comments while keeping valid JS", () => {
-  const src = `// gate/foo.ts\nfunction f(x) {\n  if (false) { dead(); }\n  if (false) { a(); } else { b(); }\n  if (true) { c(); } else { d(); }\n  if (x) { ok(); } else if (false) { no(); }\n  if (x) { ok2(); } else {}\n}\n`;
-  const out = cleanUnminified(src);
-  expect(out).not.toContain("// gate/foo.ts");
-  expect(out).not.toContain("dead()");
-  expect(out).not.toContain("a()");
-  expect(out).not.toContain("d()");
-  expect(out).not.toContain("no()");
-  expect(out).toContain("b()");
-  expect(out).toContain("c()");
-  expect(out).toContain("ok()");
-  expect(out).toContain("ok2()");
-});
-
-test("writeAuditBundle writes verbatim unminified off+privateHost edge files, removes stale files on mode change, and formats drift problems", async () => {
+test("writeAuditBundle writes verbatim GatePages.js and private nginx conf, removes stale files on change, and formats drift problems", async () => {
   const dir = mkdtempSync(join(tmpdir(), "erga-audit-unit-"));
   try {
-    const oauthShape: AwsShape = {
+    const pagesFunction = await buildPagesFunction({ shell: domains.app, https: true }, false, () => {});
+    const albPrivShape: AwsShape = {
       stack: "erga-test",
       egress: { kind: "nat-instance" },
       domains,
-      edge: { kind: "gate", prefixList: "pl-1", code: await gateCode("erga-test", domains, oidc, "us-west-2", 14, "oauth") },
-    };
-    const mOauth = writeAuditBundle(dir, oauthShape, "us-west-2");
-    const bDir = auditDir(dir, "erga-test");
-    expect(existsSync(join(bDir, "GateAgents.js"))).toBe(true);
-    expect(existsSync(join(bDir, "GateOauthLambda.js"))).toBe(true);
-    expect(mOauth.units.map((u) => u.logicalId)).toContain("GateAgents");
-
-    // Rewriting for agents=off + privateHost removes stale GateAgents.js / GateOauthLambda.js and adds nginx conf.
-    const offShape: AwsShape = {
-      stack: "erga-test",
-      egress: { kind: "nat-instance" },
-      domains,
-      edge: {
-        kind: "gate",
-        prefixList: "pl-1",
-        code: await gateCode("erga-test", domains, oidc, "us-west-2", 14, "off", {
-          privateHost: "mcp.erga.example.com",
-          redirects: ["https://service.example.org/cb"],
-          trustedRedirects: ["https://service.example.org/cb"],
-        }),
-      },
+      edge: { kind: "alb", oidc, signInDays: 7, pagesFunction },
       privateAgent: { host: "mcp.erga.example.com", zone: "Z1", principals: ["111122223333"] },
     };
-    const mOff = writeAuditBundle(dir, offShape, "us-west-2");
-    expect(existsSync(join(bDir, "GateAgents.js"))).toBe(false);
-    expect(existsSync(join(bDir, "GateOauthLambda.js"))).toBe(false);
+    const mPriv = writeAuditBundle(dir, albPrivShape, "us-west-2");
+    const bDir = auditDir(dir, "erga-test");
+    expect(existsSync(join(bDir, "GatePages.js"))).toBe(true);
     expect(existsSync(join(bDir, "erga-private-agent.conf"))).toBe(true);
-    expect(mOff.units.find((u) => u.logicalId == "PrivateAgentNginx")).toMatchObject({
+    expect(mPriv.front).toBe("alb");
+    expect(mPriv.units.map((u) => u.logicalId)).toEqual(["GatePages", "PrivateAgentNginx"]);
+    expect(mPriv.units.find((u) => u.logicalId == "PrivateAgentNginx")).toMatchObject({
       file: "erga-private-agent.conf",
       kind: "ec2-file",
       name: "/etc/nginx/erga-private-agent.conf",
       minified: false,
     });
-    expect(mOff.bundleHash).not.toBe(mOauth.bundleHash);
-    expect(mOff.bundleHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(readAuditManifest(dir, "erga-test")).toEqual(mOff);
-    for (const id of ["GateEdge", "GateRequest", "GateResponse", "GateLambda"]) {
-      const u = mOff.units.find((x) => x.logicalId == id)!;
-      expect(u.minified).toBe(false);
-      expect(isMinified(readFileSync(join(bDir, u.file), "utf8"))).toBe(false);
-    }
+    expect(mPriv.bundleHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(readAuditManifest(dir, "erga-test")).toEqual(mPriv);
 
     // Compare live match vs drift vs missing (including EC2 private-agent nginx config).
-    const live = Object.fromEntries(mOff.units.map((u) => [u.logicalId, readFileSync(join(bDir, u.file), "utf8")]));
-    expect(compareAuditBundle(bDir, live).ok).toBe(true);
-    const drifted = compareAuditBundle(bDir, {
-      ...live,
-      GateRequest: `${live.GateRequest}\n// extra`,
-      GateLambda: null,
-      PrivateAgentNginx: `${live.PrivateAgentNginx}# stale /oauth/refresh\n`,
+    const livePriv = Object.fromEntries(mPriv.units.map((u) => [u.logicalId, readFileSync(join(bDir, u.file), "utf8")]));
+    expect(compareAuditBundle(bDir, livePriv).ok).toBe(true);
+    const driftedPriv = compareAuditBundle(bDir, {
+      ...livePriv,
+      GatePages: `${livePriv.GatePages}\n// extra`,
+      PrivateAgentNginx: `${livePriv.PrivateAgentNginx}# stale /oauth/refresh\n`,
     });
-    expect(drifted.ok).toBe(false);
-    const lines = auditProblems(drifted);
-    expect(lines.some((l) => l.includes("GateRequest") && l.includes("deployed code differs from bundle"))).toBe(true);
-    expect(lines.some((l) => l.includes("GateLambda") && l.includes("missing on AWS"))).toBe(true);
-    expect(lines.some((l) => l.includes("PrivateAgentNginx") && l.includes("deployed code differs from bundle"))).toBe(true);
+    expect(driftedPriv.ok).toBe(false);
+    const privLines = auditProblems(driftedPriv);
+    expect(privLines.some((l) => l.includes("GatePages") && l.includes("deployed code differs from bundle"))).toBe(true);
+    expect(privLines.some((l) => l.includes("PrivateAgentNginx") && l.includes("deployed code differs from bundle"))).toBe(true);
+    const missingPriv = compareAuditBundle(bDir, { GatePages: null, PrivateAgentNginx: null });
+    expect(missingPriv.ok).toBe(false);
+    expect(auditProblems(missingPriv).some((l) => l.includes("GatePages") && l.includes("missing on AWS"))).toBe(true);
+    expect(auditProblems(missingPriv).some((l) => l.includes("PrivateAgentNginx") && l.includes("missing on AWS"))).toBe(true);
+
+    // Rewriting without privateAgent removes stale erga-private-agent.conf and updates bundleHash.
+    const plainShape: AwsShape = {
+      stack: "erga-test",
+      egress: { kind: "nat-instance" },
+      domains,
+      edge: { kind: "cloudfront", prefixList: "pl-1", pagesFunction },
+    };
+    const mPlain = writeAuditBundle(dir, plainShape, "us-west-2");
+    expect(existsSync(join(bDir, "GatePages.js"))).toBe(true);
+    expect(existsSync(join(bDir, "erga-private-agent.conf"))).toBe(false);
+    expect(mPlain.front).toBe("cloudfront");
+    expect(mPlain.units.map((u) => u.logicalId)).toEqual(["GatePages"]);
+    expect(mPlain.bundleHash).not.toBe(mPriv.bundleHash);
+    expect(readAuditManifest(dir, "erga-test")).toEqual(mPlain);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("extractZipFile returns null on malformed or missing entries and checkAwsAuditBundle skips when absent locally", async () => {
-  expect(extractZipFile(new Uint8Array([1, 2, 3]), "index.js")).toBeNull();
-  expect(extractZipFile(new Uint8Array(64), "index.js")).toBeNull();
+test("checkAwsAuditBundle skips when absent locally", async () => {
   const dir = mkdtempSync(join(tmpdir(), "erga-audit-absent-"));
   try {
     const res = await checkAwsAuditBundle(

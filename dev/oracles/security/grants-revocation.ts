@@ -1,5 +1,5 @@
 // Grant revocation, sign-out & history attribution oracles, imported by dev/oracles/security/security-agent-auth-fixes.oracle.test.ts.
-//   1. Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh (Worker & CloudFront), and that grant's
+//   1. Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh, and that grant's
 //      live bridge & document room WebSockets while leaving other grants and human tabs open.
 //   2. Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive.
 //   3. Every grant is named (clean non-empty label) and recorded in history (`whoOf`, `byLine`, `server_config_versions`).
@@ -15,8 +15,6 @@ import { type Maker } from "../../../server/identity/grants.ts";
 import { text } from "../../../server/http.ts";
 import { whoOf } from "../../../server/platform.ts";
 import { byLine, VIA } from "../../../shared/attribution.ts";
-import { distribution } from "../../machines/gate/model/cloudfront.ts";
-import { World } from "../../machines/gate/model/world.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, callerHeader, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../https-app.ts";
@@ -83,17 +81,6 @@ const RevokeScenarioSchema = Schema.Struct({
 });
 type RevokeScenario = typeof RevokeScenarioSchema.Type;
 
-let cachedCfWorld: World | null = null;
-async function getCfRefreshWorld(): Promise<World> {
-  if (!cachedCfWorld) {
-    const w = new World({ open: false, idp: "oidc", site: "cross" }, { mount: "cloudfront" });
-    w.front = await distribution(w);
-    cachedCfWorld = w;
-  }
-  cachedCfWorld.forget();
-  return cachedCfWorld;
-}
-
 defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
   id: "security.grants.revocation",
   owns: [
@@ -106,7 +93,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
   law: {
     id: "SECURITY.GRANTS.REVOKE",
     statement:
-      "Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh on Worker and CloudFront, and that grant's live bridge and document room sockets while keeping other grants and human tabs open.",
+      "Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh, and that grant's live bridge and document room sockets while keeping other grants and human tabs open.",
     authority:
       "server/identity/grants.ts; server/identity/admit.ts; server/directory/users.ts; agents/person/sessions.ts; document/room/participants.ts",
   },
@@ -208,10 +195,8 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         });
 
         // Apply lifecycle action.
-        const cfWorld = await getCfRefreshWorld();
         if (plan.action === "revoke-grant") {
           await h.grants.revoke("bob", g1.id);
-          cfWorld.revokedGrants.add(g1.id);
         }
 
         // 1. Browser session check
@@ -239,7 +224,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         const grantHttpWorks = await httpFor(g1.id);
         const otherGrantHttpWorks = await httpFor(g2.id);
 
-        // 3. Refresh check on BOTH Worker mount (`gate/mounts/web.ts`) AND CloudFront mount (`cloudfront.ts`)
+        // 3. Refresh check on Worker mount (`gate/mounts/web.ts`) plus scope/admit/users/socket eviction invariants
         const nowS = Math.floor(Date.now() / 1000);
         const workerCfg = planGateConfig({ key: PLAN_KEY, agents: "oauth" });
         const workerRTok = await seal(
@@ -270,28 +255,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
           }
         );
 
-        const cfRTok = await seal(
-          webPort,
-          cfWorld.c.key,
-          "r",
-          { p: "sso", sub: bob.sub, g: g1.id, k: "Laptop-A.abc123", u: nowS + 86400 },
-          nowS + 86400
-        );
-        const cfRefreshRes = await cfWorld.fetch(
-          new Request(`${cfWorld.origin()}/oauth/token`, {
-            method: "POST",
-            headers: { "content-type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({
-              grant_type: "refresh_token",
-              refresh_token: cfRTok,
-              client_id: "Laptop-A.abc123",
-            }).toString(),
-          })
-        );
-        const workerOk = workerRefreshRes.status === 200;
-        const cfOk = cfRefreshRes.status === 200;
-        const grantRefreshWorks = workerOk && cfOk;
-        // Also verify Worker and CloudFront agreed, plus scope/admit/users/socket eviction invariants!
+        const grantRefreshWorks = workerRefreshRes.status === 200;
         const failures: string[] = [];
         if (plan.action === "active") {
           const g1Sess = await h.platform.sessionOf(
@@ -309,7 +273,6 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         }
         await checkGrantsAdmitAndUsers(plan.scope, failures);
         await checkSocketEvictionBoundaries(failures);
-        observe("refreshParity", workerOk === cfOk);
         observe("failures", failures);
 
         observe("outcome", {
@@ -327,7 +290,6 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
       name: "toy",
       kind: "toy",
       drive(plan, observe) {
-        observe("refreshParity", true);
         observe("failures", []);
         observe("outcome", specGrantLifecycle(plan.action));
       },
@@ -338,7 +300,6 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
     project: (trace) => trace.find((o) => o.checkpoint === "outcome")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("SECURITY.GRANTS.REVOKE", "refreshParity", trace.find((o) => o.checkpoint === "refreshParity")?.value, true) ??
     differs("SECURITY.GRANTS.REVOKE", "failures", trace.find((o) => o.checkpoint === "failures")?.value, []) ??
     differs("SECURITY.GRANTS.REVOKE", "outcome", trace.find((o) => o.checkpoint === "outcome")?.value, expected) ??
     pass,

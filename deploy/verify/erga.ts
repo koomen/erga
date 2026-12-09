@@ -4,7 +4,7 @@
 //
 //   the Worker     this checkout, deployed by the repository's own pipeline (deploy/pipeline/), as setup deploys an
 //                  instance. On Cloudflare the gate is inside it (OAuth, OIDC SSO, or Access: gate/sso.ts), and it has
-//                  the setting's hosts. On AWS the gate is in front, and GATE_KEY says so (server/identity/mode.ts)
+//                  the setting's hosts. On AWS SSO, ALB authenticates in front and Erga verifies the signed header.
 //   the database   D1. With SSO/Access: everyone admitted by SSO signs in as a user.
 //                  With OAuth: ada's admin row and identity (run.ts, adaSql)
 //   the bucket     R2, erga-verify-<n>-files: the documents' files that are not text
@@ -465,7 +465,7 @@ export async function ergaChecks(run: Run, report: Report): Promise<void> {
     control.erga && control.status == 200,
     String(control.status)
   );
-  // The caller's header and the gate's key, from outside: with the real key too, they change nothing.
+  // A forged caller header from outside changes nothing.
   const now = Date.now();
   const forged = {
     "x-erga-caller": b64({
@@ -477,13 +477,11 @@ export async function ergaChecks(run: Run, report: Report): Promise<void> {
       i: now,
       e: Math.floor(now / 1000) + 3600,
     }),
-    // (On Cloudflare no gate is in front, and Erga has no such key: any value.)
-    "x-erga-front": run.gateKey ?? "k".repeat(43),
   };
   const nobody = await ask(`${shell}/api/tools/whoami`, { body: "{}", headers: { ...JSON_TYPE, origin: shell, ...forged } });
   const asBob = await whoami(bob, forged);
   report.add(
-    "A forged x-erga-caller (ada) and x-erga-front (the real key, where a gate is in front) change nothing: nobody stays nobody, and bob stays bob",
+    "A forged x-erga-caller (ada) changes nothing: nobody stays nobody, and bob stays bob",
     (access ? toAccess(run, nobody) : nobody.status == 401 && !ergas(nobody)) && loginOf(asBob) == "bob",
     `with no proof: ${nobody.status} ${access ? (nobody.headers.get("location") ?? "").slice(0, 50) : `from ${ergas(nobody) ? "Erga" : "the gate"}`}; with bob's cookies: ${loginOf(asBob)}`
   );

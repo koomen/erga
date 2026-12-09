@@ -29,11 +29,11 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from "node:path";
 import { type AwsEntry, type CloudflareEntry, ergaDir, entryOf, isAws, readConfig, writeConfig } from "../cli/config.ts";
 import { putOidcSecret } from "../hosts/aws/setup.ts";
-import { albIdpSecretName, idpSecretParam } from "../hosts/aws/template.ts";
+import { albIdpSecretName } from "../hosts/aws/template.ts";
 import { Cloudflare } from "../hosts/cloudflare/deployer/cloudflare-api.ts";
 import { machineCredential } from "../local-credential.ts";
 import { queryOf } from "../own/first.ts";
-import { callbackOf, type Front, noAnswers, ssoAnswers, stackOf } from "../own/plan.ts";
+import { callbackOf, noAnswers, stackOf } from "../own/plan.ts";
 import { putSecret, SSO_SECRET } from "../own/store.ts";
 import { ROOT } from "../root.ts";
 import { OIDC } from "../../shared/sign-in.ts";
@@ -53,8 +53,8 @@ export interface Live {
   mode: "open" | "members";
   /** Where the instance runs (omitted in older files: cloudflare). */
   where?: "cloudflare" | "aws";
-  /** AWS test instances: profile, region, stack, front door, and optional private MCP host. */
-  aws?: { profile?: string; region: string; stack: string; front?: Front; privateMcp?: string };
+  /** AWS test instances: profile, region, stack, and optional private MCP host. */
+  aws?: { profile?: string; region: string; stack: string; privateMcp?: string };
   account: string;
   issuer: { worker: string; url: string };
   client: string;
@@ -105,10 +105,9 @@ export const setupLine = (
 ) => {
   if (l.where == "aws") {
     const profile = l.aws?.profile ? ` --profile ${l.aws.profile}` : "";
-    const front = l.aws?.front == "alb" ? " --front alb --agents off" : "";
     const priv = l.aws?.privateMcp ? ` --private-mcp ${l.aws.privateMcp}` : "";
     const principals = (o.principals ?? []).map((p) => ` --private-principal ${p}`).join("");
-    return `bun erga setup ${l.host} --host aws${profile} --deploys cloud --auto-deploy commits --sign-in sso${front} --issuer ${l.issuer.url} --client ${l.client} --pages ${pages}${priv}${principals}`;
+    return `bun erga setup ${l.host} --host aws${profile} --deploys cloud --auto-deploy commits --sign-in sso --issuer ${l.issuer.url} --client ${l.client} --pages ${pages}${priv}${principals}`;
   }
   return `bun erga setup ${l.host} --host cloudflare --deploys cloud --auto-deploy commits --sign-in sso --issuer ${l.issuer.url} --client ${l.client} --pages ${pages}`;
 };
@@ -182,7 +181,6 @@ export interface SetupOptions {
   pages?: string;
   mark: boolean;
   where?: "cloudflare" | "aws";
-  front?: Front;
   profile?: string;
   region?: string;
   privateMcp?: string;
@@ -217,14 +215,12 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
     true,
     ["sign", "verify"]
   );
-  const front = o.front ?? (existingAws ? ssoAnswers(existingAws.vars.SSO).front : undefined) ?? had?.aws?.front;
   const awsMeta =
     where == "aws"
       ? {
           profile: o.profile ?? existingAws?.profile ?? had?.aws?.profile,
           region: o.region ?? existingAws?.aws.region ?? had?.aws?.region ?? "us-west-2",
           stack: existingAws?.aws.stack ?? had?.aws?.stack ?? stackOf(noAnswers(host)),
-          ...(front ? { front } : {}),
           ...((o.privateMcp ?? existingAws?.aws.privateAgent?.host ?? had?.aws?.privateMcp)
             ? { privateMcp: o.privateMcp ?? existingAws?.aws.privateAgent?.host ?? had?.aws?.privateMcp }
             : {}),
@@ -245,8 +241,8 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
         signingKey: { ...(await crypto.subtle.exportKey("jwk", pair.privateKey)), kid: "live" },
       };
   const name = `erga-live-${worker}`;
-  const alb = where == "aws" && awsMeta?.front == "alb";
-  const url = await deployIssuer(cf, base, name, callbackOf(host, alb ? "alb" : ""), alb ? { ALLOW_NO_PKCE: "1" } : {});
+  const alb = where == "aws";
+  const url = await deployIssuer(cf, base, name, callbackOf(host, alb), alb ? { ALLOW_NO_PKCE: "1" } : {});
   const l: Live = { ...base, issuer: { worker: name, url } };
   saveLive(l, dir);
   const lines = [`PASS  The test issuer runs at ${url}, for ${host}: its people sign in there as ada, bob and cy.`];
@@ -255,17 +251,12 @@ export async function setup(host: string, o: SetupOptions, dir = ergaDir(ROOT)):
       ...noAnswers(host),
       where: "aws" as const,
       signIn: "sso" as const,
-      front: alb ? ("alb" as const) : ("" as const),
       profile: awsMeta!.profile ?? "default",
       region: awsMeta!.region,
       stack: awsMeta!.stack,
     };
     await putOidcSecret(ans, l.secret, dir);
-    lines.push(
-      alb
-        ? `PASS  The client's secret is in AWS Secrets Manager (${awsMeta!.region}) as ${albIdpSecretName(awsMeta!.stack)}.`
-        : `PASS  The client's secret is in AWS Parameter Store (${awsMeta!.region}) as ${idpSecretParam(awsMeta!.stack)}.`
-    );
+    lines.push(`PASS  The client's secret is in AWS Secrets Manager (${awsMeta!.region}) as ${albIdpSecretName(awsMeta!.stack)}.`);
     if (existing) {
       mark(host, true, dir);
       return [...lines, `PASS  ${host}'s entry has the mark of a test instance: bun erga live ${host}`];

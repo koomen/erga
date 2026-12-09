@@ -60,7 +60,6 @@ const MachineHistorySchema = Schema.Struct({
     err: Schema.Literals(["", "fail-err"]),
   }),
   pingOnlineAt: Schema.Literals([0, 2, 95]),
-  withGate: Schema.Boolean,
   sqlPayload: Schema.Literals(["SELECT 1;", 'INSERT INTO x VALUES ("a", "$HOME", `id`, \\z);', "SELECT $(whoami);"]),
   putReleaseFails: Schema.Boolean,
 });
@@ -165,21 +164,19 @@ async function driveRealMachine(h: MachineHistory, observe: (cp: string, v: unkn
   );
 
   // 4. Script generation & bash double-quote escaping safety
-  const gateKey = h.withGate ? "arn:aws:secretsmanager:us-east-1:123456789012:secret:gate-1" : undefined;
   const dep = deployScript({
     bucket: "erga-bucket",
     region: "us-east-1",
     stack: "erga-example",
     version: "aaaaaaaaaaaa",
     first: h.sqlPayload,
-    gateKey,
   });
-  const back = backScript({ bucket: "erga-bucket", region: "us-east-1", stack: "erga-example", gateKey });
-  const doc = documentScript({ bucket: "erga-bucket", region: "us-east-1", stack: "erga-example", gateKey });
+  const back = backScript({ bucket: "erga-bucket", region: "us-east-1", stack: "erga-example" });
+  const doc = documentScript({ bucket: "erga-bucket", region: "us-east-1", stack: "erga-example" });
   const prov = provisionScript({ bucket: "erga-bucket", region: "us-east-1" });
   const sql = sqlScript({ bucket: "erga-bucket", region: "us-east-1", sql: h.sqlPayload });
   const rec = recordScript({ bucket: "erga-bucket", region: "us-east-1", sql: "SELECT 1" });
-  const hlth = healthScript(gateKey ? { key: gateKey, region: "us-east-1" } : undefined);
+  const hlth = healthScript();
   const facts = factsScript({ bucket: "erga-bucket", region: "us-east-1", version: "aaaaaaaaaaaa" });
   const dpl = deployedScript();
 
@@ -248,13 +245,7 @@ async function driveRealMachine(h: MachineHistory, observe: (cp: string, v: unkn
       prov.includes(CHROME.sha256) &&
       prov.includes("--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222"),
     backHasKept: back.includes("/var/lib/erga/healthy.tgz"),
-    gateWired: h.withGate
-      ? dep.includes("GATE_KEY=") &&
-        dep.includes("-H @- ") &&
-        dep.includes("printf '") &&
-        hlth.includes("GATE_KEY=") &&
-        hlth.includes("-H @- ")
-      : dep.includes("unset GATE_KEY") && !dep.includes("-H @- ") && !hlth.includes("GATE_KEY="),
+    noGateKey: !dep.includes("GATE_KEY") && !dep.includes("-H @- ") && !hlth.includes("GATE_KEY"),
     recHasGuard: rec.includes("no such table"),
     factsHasDeploy: facts.includes("ERGA_DEPLOY"),
     dplHasFile: dpl.includes("/var/lib/erga/deployed"),
@@ -294,7 +285,6 @@ defineOracle({
           polls: [{ kind: "not-yet" }, { kind: "status", status: "InProgress", out: "", err: "" }],
           terminalPoll: { kind: "status", status: "Success", out: "ok-out", err: "" },
           pingOnlineAt: 2,
-          withGate: true,
           sqlPayload: "SELECT $(whoami);",
           putReleaseFails: false,
         },
@@ -307,7 +297,6 @@ defineOracle({
           polls: [{ kind: "status", status: "Pending", out: "", err: "" }],
           terminalPoll: { kind: "status", status: "Failed", out: "fail-out", err: "fail-err" },
           pingOnlineAt: 95,
-          withGate: false,
           sqlPayload: 'INSERT INTO x VALUES ("a", "$HOME", `id`, \\z);',
           putReleaseFails: true,
         },
@@ -320,7 +309,6 @@ defineOracle({
           polls: [{ kind: "api-err", msg: "AccessDenied" }],
           terminalPoll: { kind: "status", status: "Success", out: "ok-out", err: "" },
           pingOnlineAt: 0,
-          withGate: false,
           sqlPayload: "SELECT 1;",
           putReleaseFails: false,
         },

@@ -12,8 +12,11 @@ name or domain: each instance takes its names from its name in setup, and the AW
 
 | File | What it does |
 | --- | --- |
-| `template.ts` | The CloudFormation templates, from the answers (pure) |
-| `gate.ts` | The gate in front (SSO): its code for the instance, and its edge key |
+| `template.ts` | Shared AWS VPC, EC2, S3/KMS, and open-sign-in CloudFront templates (pure) |
+| `template-alb.ts` | AWS Application Load Balancer OIDC front door for company SSO (pure) |
+| `template-pages.ts` | Isolated documents pages CloudFront distribution (`GatePages`, pure) |
+| `template-private.ts` | Optional AWS PrivateLink agent listener template (pure) |
+| `audit.ts` | Per-deployment audit bundle writer and live AWS verifier (`bun erga audit`) |
 | `stack.ts` | The templates in `.erga/aws/`, AWS's change sets, the stacks |
 | `machine.ts` | celld and Chrome in the bucket and on the machine; the commands the CLI runs there (Systems Manager) |
 | `deploy.ts` | `bun erga deploy` and `rollback` of an instance on AWS |
@@ -32,7 +35,7 @@ name or domain: each instance takes its names from its name in setup, and the AW
 | The editor's files (ASSETS) | Static assets | celld's static assets: the bucket, cached on the disk |
 | A page's own API (LOADER) | Worker Loader | celld's Dynamic Workers |
 | HTTPS | Cloudflare's edge | CloudFront: an ACM certificate for a domain, or CloudFront's own name |
-| The gate, with the organization's sign-in | Inside the Worker, as its first call (`gate/sso.ts`): behind Cloudflare Access, or with an OIDC issuer | In front: CloudFront Functions and Lambda@Edge on the same distributions (below) |
+| The gate, with the organization's sign-in | Inside the Worker, as its first call (`gate/sso.ts`): behind Cloudflare Access, or with an OIDC issuer | In front: AWS Application Load Balancer OIDC (`template-alb.ts`, `gate/alb.ts`) |
 | Each document's pages origin | A Worker route and a wildcard DNS record | With domains: a second CloudFront with a wildcard certificate, `*.<pages domain>`. Without: one shared CloudFront name |
 | view_page's browser (BROWSER) | Browser Rendering | headless Chrome on the same machine (`ERGA_CHROME`), on the loopback only |
 | The Cache API | Cloudflare's cache | celld's KV, namespace EDGE_CACHE (`worker/kv-cache.ts`): celld's own Cache API always misses |
@@ -58,45 +61,26 @@ yes. Then the build writes the templates again, makes AWS's change sets, shows t
   path and the query.
 - **Domains.** Each must have a Route 53 hosted zone in the account, and the pages' domain must not be under the
   app's. The certificates are in a second stack in us-east-1, where CloudFront needs them; DNS validates them.
-- **Or the gate in front, with the organization's sign-in** (`--sign-in sso --issuer <issuer's URL> --client <client
-  ID>`). The gate (`gate/core.ts`) runs on CloudFront, in front of the same private machine
-  (`gate/mounts/aws/cloudfront.ts`; `gate.ts` builds it for the instance). Only a request with a proof goes on to Erga.
-  `bun erga setup --where aws --sign-in sso` builds and deploys this stack; the verify suite tests it (`bun erga verify 5`).
-  - Four CloudFront Functions, on both distributions: the gate's own paths (`/_edge/*`), the agents' open addresses
-    (`/.well-known/oauth-*`, `/oauth/register`, `/oauth/token`), every other request, and every response. Their settings (the hosts, the
-    issuer) are in their code. No cache keeps one of the gate's own answers.
-  - The edge functions (`GateEdge`, `GateRequest`, `GateResponse`, `GateLambda`) ship unminified whenever they fit
-    under AWS's 10 KB / 4 KB inline limits (always unminified with `--agents off`; falling back to minification only
-    when external-agent OAuth or large redirect configs exceed 10 KB).
-    `bun erga setup` writes a per-deployment audit bundle to `.erga/aws/<stack>-audit/` containing every verbatim
-    deployed edge file, `SHA256SUMS`, and `manifest.json`, and prints its path and SHA-256 `bundleHash`. Run
-    `bun erga audit <host>` (also checked by `bun erga live <host>`) to fetch every live CloudFront Function and Lambda
-    from AWS and fail if deployed code differs from the bundle.
-  - One KeyValueStore holds the edge key, which signs each cookie and token of the gate. The deploy writes it one
-    time, before a distribution exists. It is in no file, and Erga never holds it (the optional EC2 private agent
-    listener signs its own OAuth codes and agent tokens with a separate key derived from `SESSION_SECRET`). CloudFront
-    keeps no list of people: the provider's sign-in decides who comes in. After a person's sign-out, the cookie of
-    their other browsers is still passed to Erga, which refuses it at once on the server (401 on APIs, and a redirect
-    with `x-erga-gate: out` on page loads so CloudFront clears the browser's cookie).
-  - One Lambda@Edge function: the sign-in's code exchange, and the token endpoint's form. It holds no edge key and
-    signs nothing.
-  - The functions, the store and the Lambda are in the us-east-1 stack, with the certificates (CloudFront takes a
-    Lambda only from there). The main stack takes their ARNs. That keeps each template under the 51,200 bytes that
-    CloudFormation takes from a command.
-  - The client's secret is never in a file: the user types it on a page that setup opens on this machine, which
-    stores it in Parameter Store in us-east-1 as `/erga-gate/<stack>/idp-secret` (a SecureString). Only the Lambda
-    reads it. It is not in the machine's folder: Erga never holds it.
-  - `GATE_KEY`: AWS makes it (a Secrets Manager secret of the stack). Both distributions send it to the machine with
-    each request (`x-erga-front`), and the machine reads it at each deploy for Erga. Erga answers no request without
-    it. It is in no file and no command.
-  - A sign-in lasts 30 days, or `--sign-in-days <1 to 90>`: it is in the functions' code, and a change applies to new
-    sign-ins. Erga's own setting (`sign_in_days`, on the Settings page) does not reach the gate.
+- **Or ALB native OIDC, with the organization's sign-in** (`--sign-in sso --issuer <issuer's URL> --client <client
+  ID>`). The Application Load Balancer terminates OIDC in front of the same private machine (`template-alb.ts`,
+  `gate/alb.ts`). Only a request with a verified ALB ES256 JWT (`x-amzn-oidc-data`) goes on to Erga.
+  `bun erga setup --host aws --sign-in sso` builds and deploys this stack; the verify suite tests it (`bun erga verify 5`).
+  - Zero custom sign-in code runs at the edge. The documents host uses one origin-less CloudFront Function (`GatePages`,
+    `template-pages.ts`) serving only the public parent-fetch loader and `/erga-sw.js` with zero credentials and zero
+    document bytes.
+  - `bun erga setup` writes a per-deployment audit bundle to `.erga/aws/<stack>-audit/` containing `GatePages`, the
+    optional private-agent nginx config, `SHA256SUMS`, and `manifest.json`, and prints its path and SHA-256 `bundleHash`.
+    Run `bun erga audit <host>` (also checked by `bun erga live <host>`) to verify the live CloudFront Function and EC2
+    private-agent nginx config against the bundle.
+  - The OIDC client secret is never in a file: the user enters it in setup, which stores it in AWS Secrets Manager in
+    the stack's region (`erga/<stack>/oidc-client-secret`) for ALB's `authenticate-oidc` listener rules. Erga never holds it.
+  - A sign-in lasts up to 7 days (`--sign-in-days <1 to 7>`, AWS ALB's `SessionTimeout` limit), and `SSO` records those
+    hours so Erga locks `sign_in_recheck_hours` to the load balancer's session.
   - The setup reads the sign-in's endpoints from its issuer. The first admin is the user who finishes the server's
     setup page, which setup opens with a one-time link (`server/identity/setup.ts`). Everybody who passes the sign-in
     may make an account.
-  - It needs domains: the functions hold the app's host. The pages' name may be under the app's
-    (`pages.erga.example.com`): the gate then needs no hand-off, and a page's script can set a cookie for the app's
-    domain, so the user decides.
+  - Domains are required, and the documents pages domain must be a separate registrable domain (not a subdomain of the
+    app's host).
 - **The bucket** holds celld's state, the releases and the programs. Its key (KMS) lets only the machine's role read;
   the account's admins use it only to write, through Parameter Store and S3. Its policy denies a read to anyone but
   the machine's role. The stack keeps the bucket when it is deleted: the documents are in it.
@@ -168,8 +152,8 @@ deletes it too.
 | KV writes of the edge cache (S3 requests) | under $3 |
 | Route 53 hosted zones, with domains | $0.50 each |
 
-Total: about $26 each month. With the gate in front: its secret ($0.40), and the functions' and the Lambda's use
-(CloudFront Functions: $0.10 for each million requests after the free 2 million) more.
+Total: about $26 each month for open sign-in. With ALB SSO: the Application Load Balancer (~$16–20/month) and its
+Secrets Manager client secret ($0.40/month) replace the app CloudFront distribution.
 
 ## What the first run showed (EC2, 2026-11-06)
 
@@ -198,12 +182,8 @@ That run used an earlier deploy script, Caddy and temporary names, with the same
 - A deploy reaches the machine about 10 s after `celld deploy`. An editor that opens in those seconds can fail to
   load; a reload fixes it.
 - An admin of the account can still change the key's policy or the bucket's.
-- With the gate in front: not deployed to a real account from this code yet. The four functions and the Lambda ran
-  on a real distribution (2026-11-18, the verify suite's own stack then), with a Worker as the origin.
 - Erga's sign-out ends the organization's sign-in at its issuer only where the issuer's discovery document names an
-  `end_session_endpoint` (setup reads it, and the response function carries it). An admin allows
-  `https://<address>/auth/signed-out` for Erga's client at the issuer, as its post-logout redirect URI (pass
-  `--logout-param <name>` if the issuer expects another query parameter such as `logout_uri` instead of
-  `post_logout_redirect_uri`): without it,
-  a sign-out ends on the issuer's own page. With no such endpoint the issuer's own session stays. Either way, the
-  next sign-in in that browser asks the issuer which account (`prompt=select_account`).
+  `end_session_endpoint` (stored in `SSO`). An admin allows `https://<address>/auth/signed-out` for Erga's client at
+  the issuer, as its post-logout redirect URI (pass `--logout-param <name>` if the issuer expects another query
+  parameter such as `logout_uri` instead of `post_logout_redirect_uri`): without it, a sign-out ends on the issuer's
+  own page. With no such endpoint the issuer's own session stays.

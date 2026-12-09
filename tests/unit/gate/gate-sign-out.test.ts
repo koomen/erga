@@ -1,8 +1,7 @@
 // Sign-out, where only members come in (gate/core.ts, "Sign-out's order"): it ends on a page that the gate lets
 // through with no sign-in, the cookies that a document's own tab keeps end too, the provider's own sign-out follows
-// where it has one, and the next sign-in asks the provider which account. (The whole journeys, through the mounts
-// and Erga's server: tests/unit/gate/gate-erga.test.ts, tests/unit/gate/gate-mounts.test.ts,
-// tests/unit/gate/gate-cloudfront.test.ts.)
+// where it has one, and the next sign-in asks the provider which account. (The whole journeys, through the mount
+// and Erga's server: tests/unit/gate/gate-erga.test.ts, tests/unit/gate/gate-mounts.test.ts.)
 
 import { expect, test } from "bun:test";
 import { after as afterAs, type Caller, type Config, signedIn } from "../../../gate/core.ts";

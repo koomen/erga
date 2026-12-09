@@ -61,8 +61,6 @@ export const settings = (): Setting[] => settingsOf(local().cloudflare, local().
 export interface Run extends Setting {
   /** The edge key. */
   key: string;
-  /** AWS, SSO: the key that the gate in front proves itself to Erga with (GATE_KEY): never the edge key. */
-  gateKey?: string;
   /** Each part of the deploy, with the hash of what its last deploy deployed (update.ts). On AWS: in the unit's own file (aws.ts). */
   parts: Record<string, string>;
   /** The test issuer: its address, its client's secret, and the run's password. */

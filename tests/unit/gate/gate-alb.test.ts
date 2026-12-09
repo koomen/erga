@@ -1,4 +1,4 @@
-// Gate model journeys, attacker checks, and PrivateLink integration for AWS ALB (`--front alb`).
+// Gate model journeys, attacker checks, and PrivateLink integration for AWS ALB SSO.
 // Models AWS ALB's exact 6 listener rules + default 404 in front of Erga's direct `fromAlb()` boundary (`gate/alb.ts`),
 // verifying zero unauthenticated internet hits to EC2, sign-out without re-login loop, CSRF defense under ALB's
 // hardcoded `SameSite=None`, direct-to-EC2 forged-JWT rejection, and PrivateLink `:8082` key unification (no GATE_EDGE_KEY).
@@ -92,7 +92,6 @@ describe("gate model: AWS ALB front door", () => {
     )!;
     expect(albCfg).not.toBeNull();
     const parsedSignIn = signInOf({
-      gate: "",
       sso: JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT } }),
       ssoSecret: "",
       oidc: "",
@@ -166,7 +165,6 @@ describe("gate model: AWS ALB front door", () => {
     const privKey = "private-agent-listener-secret-key-at-least-32-chars";
     const h = makeHttpsApp({
       signInMode: "gate",
-      signInAt: "inside",
       agents: "off",
       oauth: { redirects: [trusted], trustedRedirects: [trusted], privateHost: PRIVATE_HOST },
     });
@@ -413,8 +411,8 @@ describe("gate model: AWS ALB front door", () => {
       expect(nav.status).toBe(200);
     }
 
-    // 4. Fail closed when deploy.app is unset under --front alb (never falls back to url.host).
-    const h = makeHttpsApp({ signInMode: "gate", signInAt: "inside", agents: "off" });
+    // 4. Fail closed when deploy.app is unset under ALB SSO (never falls back to url.host).
+    const h = makeHttpsApp({ signInMode: "gate", agents: "off" });
     h.platform.signIn = { mode: "gate", at: "alb", alb: albCfg, ask, devLogin: null, encryptionKey: null };
     h.platform.deploy.app = null;
     await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
@@ -436,8 +434,8 @@ describe("gate model: AWS ALB front door", () => {
       h.callApp
     );
     expect(nonWs.status).toBe(426);
-    // Non-ALB front (CloudFront `at: "front"`): cross-origin WebSocket to /api/agent/events is refused 403 by the route itself.
-    const cf = makeHttpsApp({ signInMode: "gate", signInAt: "front", agents: "off" });
+    // Non-ALB gate (`at: "inside"`): cross-origin WebSocket to /api/agent/events is refused 403 by the route itself.
+    const cf = makeHttpsApp({ signInMode: "gate", agents: "off" });
     await cf.seedUser("ada", { role: "admin", sub: "sub-ada" });
     const cfCaller = Buffer.from(
       JSON.stringify({ kind: "person", p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: Date.now() })
@@ -476,7 +474,6 @@ describe("gate model: AWS ALB front door", () => {
     )!;
     expect(withClaim.email).toEqual({ claim: "username", prefix: "idp_" });
     const parsedSignIn = signInOf({
-      gate: "",
       sso: JSON.stringify({ alb: { signer: SIGNER, issuer: ISSUER, client: CLIENT, email: { claim: "username", prefix: "idp_" } } }),
       ssoSecret: "",
       oidc: "",

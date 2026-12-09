@@ -1,26 +1,25 @@
 // Per-deployment AWS edge audit bundle (.erga/aws/<stack>-audit/) and live deployed-code drift check:
-//   - writes verbatim deployed edge JS files (CloudFront Functions + inline Lambdas + optional private nginx conf),
+//   - writes verbatim deployed edge JS (`GatePages` + optional private nginx conf),
 //     a `sha256sum -c`-compatible SHA256SUMS, and a deterministic manifest.json with one top-level `bundleHash`;
 //   - `compareAuditBundle` checks both local bundle integrity and live AWS code byte-for-byte (failing on any drift);
-//   - `readDeployedEdgeCode` fetches CloudFront LIVE functions (`cloudfront get-function`) and Lambda `index.js`
-//     (from `lambda get-function`'s deployment ZIP) with zero external zip binaries.
+//   - `readDeployedEdgeCode` fetches CloudFront LIVE functions (`cloudfront get-function`) and live EC2 private-agent
+//     nginx config via SSM (`readPrivateAgentNginxScript`).
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inflateRawSync } from "node:zlib";
 import * as Schema from "effect/Schema";
-import { isMinified } from "../../../gate/build.ts";
-import type { Fetch } from "../../deployer/http";
 import type { Aws } from "./cli";
 import { onMachine, PRIVATE_AGENT_CONF, privateAgentNginxConf, readPrivateAgentNginxScript } from "./machine";
-import { CERT_REGION, templatesDir } from "./stack";
-import { type AwsShape, GATE_FUNCTIONS, gatePartsOf } from "./template";
+import { templatesDir } from "./stack";
+import type { AwsShape } from "./template";
+
+const isMinified = (code: string) => code.trim().split("\n").length <= 10;
 
 const AuditUnitSchema = Schema.Struct({
   file: Schema.String,
-  kind: Schema.Literals(["cloudfront-function", "lambda", "ec2-file"]),
+  kind: Schema.Literals(["cloudfront-function", "ec2-file"]),
   logicalId: Schema.String,
   name: Schema.optionalKey(Schema.String),
   stack: Schema.String,
@@ -74,53 +73,8 @@ export const formatChecksums = (files: Record<string, string>) =>
     .join("\n")}\n`;
 
 /**
- * Extracts a single UTF-8 file from a PKZIP buffer (reading Central Directory headers so streaming data-descriptor
- * ZIPs produced by AWS Lambda always resolve exact compressed sizes). Supports stored (0) and deflated (8) entries.
- */
-export function extractZipFile(zip: Uint8Array, filename: string): string | null {
-  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
-  // Locate End of Central Directory (signature 0x06054b50) scanning backwards from the tail.
-  let eocd = -1;
-  const minPos = Math.max(0, zip.byteLength - 65557);
-  for (let i = zip.byteLength - 22; i >= minPos; i--) {
-    if (view.getUint32(i, true) == 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) return null;
-  const totalEntries = view.getUint16(eocd + 10, true);
-  const cdOffset = view.getUint32(eocd + 16, true);
-  let pos = cdOffset;
-  const decoder = new TextDecoder();
-  for (let n = 0; n < totalEntries; n++) {
-    if (pos + 46 > zip.byteLength || view.getUint32(pos, true) != 0x02014b50) return null;
-    const method = view.getUint16(pos + 10, true);
-    const compressedSize = view.getUint32(pos + 20, true);
-    const nameLen = view.getUint16(pos + 28, true);
-    const extraLen = view.getUint16(pos + 30, true);
-    const commentLen = view.getUint16(pos + 32, true);
-    const localOffset = view.getUint32(pos + 42, true);
-    const name = decoder.decode(zip.subarray(pos + 46, pos + 46 + nameLen));
-    pos += 46 + nameLen + extraLen + commentLen;
-    if (name != filename) continue;
-    if (localOffset + 30 > zip.byteLength || view.getUint32(localOffset, true) != 0x04034b50) return null;
-    const localNameLen = view.getUint16(localOffset + 26, true);
-    const localExtraLen = view.getUint16(localOffset + 28, true);
-    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-    const dataEnd = dataStart + compressedSize;
-    if (dataEnd > zip.byteLength) return null;
-    const payload = zip.subarray(dataStart, dataEnd);
-    if (method == 0) return decoder.decode(payload);
-    if (method == 8) return decoder.decode(inflateRawSync(payload));
-    return null;
-  }
-  return null;
-}
-
-/**
  * Writes the per-deployment audit bundle for `shape` into `.erga/aws/<stack>-audit/`.
- * Every deployed CloudFront Function and inline Lambda is written verbatim alongside `SHA256SUMS` and `manifest.json`.
+ * Every deployed CloudFront Function is written verbatim alongside `SHA256SUMS` and `manifest.json`.
  */
 export function writeAuditBundle(dir: string, shape: AwsShape, region: string): AuditManifest {
   const outDir = auditDir(dir, shape.stack);
@@ -130,14 +84,14 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
   const addUnit = (
     file: string,
     code: string,
-    meta: { kind: "cloudfront-function" | "lambda" | "ec2-file"; logicalId: string; name?: string; stack: string; region: string }
+    meta: { kind: "cloudfront-function" | "ec2-file"; logicalId: string; name: string; stack: string; region: string }
   ) => {
     contents[file] = code;
     units.push({
       file,
       kind: meta.kind,
       logicalId: meta.logicalId,
-      ...(meta.name ? { name: meta.name } : {}),
+      name: meta.name,
       stack: meta.stack,
       region: meta.region,
       sha256: sha256Hex(code),
@@ -146,48 +100,13 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
     });
   };
 
-  if (shape.edge.kind == "gate") {
-    const code = shape.edge.code;
-    for (const part of gatePartsOf(code)) {
-      const logicalId = GATE_FUNCTIONS[part];
-      addUnit(`${logicalId}.js`, code.functions[part]!, {
-        kind: "cloudfront-function",
-        logicalId,
-        name: `${shape.stack}-${part}`,
-        stack: `${shape.stack}-certs`,
-        region: CERT_REGION,
-      });
-    }
-    addUnit("GatePages.js", code.pages, {
-      kind: "cloudfront-function",
-      logicalId: "GatePages",
-      name: `${shape.stack}-pages`,
-      stack: shape.stack,
-      region,
-    });
-    addUnit("GateLambda.js", code.lambda, {
-      kind: "lambda",
-      logicalId: "GateLambda",
-      stack: shape.stack,
-      region,
-    });
-    if (code.oauthLambda) {
-      addUnit("GateOauthLambda.js", code.oauthLambda, {
-        kind: "lambda",
-        logicalId: "GateOauthLambda",
-        stack: shape.stack,
-        region,
-      });
-    }
-  } else {
-    addUnit("GatePages.js", shape.edge.pagesFunction, {
-      kind: "cloudfront-function",
-      logicalId: "GatePages",
-      name: `${shape.stack}-pages`,
-      stack: shape.stack,
-      region,
-    });
-  }
+  addUnit("GatePages.js", shape.edge.pagesFunction, {
+    kind: "cloudfront-function",
+    logicalId: "GatePages",
+    name: `${shape.stack}-pages`,
+    stack: shape.stack,
+    region,
+  });
 
   if (shape.privateAgent) {
     addUnit("erga-private-agent.conf", privateAgentNginxConf(shape.privateAgent.host), {
@@ -318,12 +237,11 @@ export function compareAuditBundle(bundleDir: string, liveCode: Record<string, s
   };
 }
 
-/** Fetches live deployed code for every unit in `manifest` (CloudFront LIVE, Lambda ZIP `index.js`, and EC2 nginx config via SSM). */
+/** Fetches live deployed code for every unit in `manifest` (CloudFront LIVE functions and EC2 nginx config via SSM). */
 export async function readDeployedEdgeCode(
   mainAws: Aws,
   edgeAws: Aws,
   manifest: AuditManifest,
-  net: Fetch = fetch,
   machine?: string
 ): Promise<Record<string, string | null>> {
   const live: Record<string, string | null> = {};
@@ -340,45 +258,13 @@ export async function readDeployedEdgeCode(
           }
         );
         live[unit.logicalId] = got;
-      } else if (unit.kind == "ec2-file") {
+      } else {
         if (!machine || unit.name != PRIVATE_AGENT_CONF) {
           live[unit.logicalId] = null;
           continue;
         }
         const out = (await onMachine(mainAws, machine, readPrivateAgentNginxScript())).trim();
         live[unit.logicalId] = out == "MISSING" ? null : Buffer.from(out, "base64").toString("utf8");
-      } else {
-        const res = await mainAws<{ StackResourceDetail?: { PhysicalResourceId?: string } }>(
-          "cloudformation",
-          "describe-stack-resource",
-          "--stack-name",
-          unit.stack,
-          "--logical-resource-id",
-          unit.logicalId
-        ).catch((e: Error) => {
-          if (/does not exist|NotFound/i.test(e.message)) return null;
-          throw e;
-        });
-        const fnName = res?.StackResourceDetail?.PhysicalResourceId;
-        if (!fnName) {
-          live[unit.logicalId] = null;
-          continue;
-        }
-        const fn = await mainAws<{ Code?: { Location?: string } }>("lambda", "get-function", "--function-name", fnName).catch(
-          (e: Error) => {
-            if (/ResourceNotFoundException|Function not found/i.test(e.message)) return null;
-            throw e;
-          }
-        );
-        const url = fn?.Code?.Location;
-        if (!url) {
-          live[unit.logicalId] = null;
-          continue;
-        }
-        const fetched = await net(url, { signal: AbortSignal.timeout(15_000) });
-        if (!fetched.ok) throw new Error(`Failed to download ${unit.logicalId} code (${fetched.status}).`);
-        const zipBytes = new Uint8Array(await fetched.arrayBuffer());
-        live[unit.logicalId] = extractZipFile(zipBytes, "index.js");
       }
     }
   } finally {
@@ -406,7 +292,6 @@ export async function verifyDeployedAuditBundle(
   stack: string,
   mainAws: Aws,
   edgeAws: Aws,
-  net: Fetch = fetch,
   machine?: string
 ): Promise<AuditCheckResult> {
   const bDir = auditDir(dir, stack);
@@ -426,6 +311,6 @@ export async function verifyDeployedAuditBundle(
       diffs: [],
     };
   }
-  const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, net, machine);
+  const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, machine);
   return compareAuditBundle(bDir, live);
 }

@@ -1,21 +1,18 @@
-// A gate in front of the server (server/identity/mode.ts, the mode "gate", at the front; on AWS: gate/mounts/
-// cloudfront.ts): the whole app in memory, as its Worker runs with GATE_KEY set. The server runs no gate of its own: a request counts only with the key that the
-// gate sends, the caller is who the gate names, and the server's answers ask the gate for what only the gate does
-// (a code, a token, sign-out). The gate itself is tested in tests/gate-*.test.ts.
+// A server behind the gate (server/identity/mode.ts, mode "gate"): the whole app in memory, testing how the
+// server responds when the gate has already verified the caller (x-erga-caller) and how the server's answers ask
+// the gate for what only the gate does (a code, a token, sign-out). The gate itself is tested in tests/unit/gate/gate-*.test.ts.
 
 import { expect, test } from "bun:test";
-import { ASK, type Caller, FRONT } from "../../../gate/core.ts";
+import { ASK, type Caller } from "../../../gate/core.ts";
 import { HttpServerResponse } from "effect/http";
 import { toWeb } from "../../../server/http.ts";
-import { forwarded } from "../../../server/documents/index.ts";
-import { asking, callerOf } from "../../../server/identity/caller";
-import { authOps, gated, signInChoices, signInOf } from "../../../server/identity/index.ts";
+import { asking } from "../../../server/identity/caller";
+import { authOps, signInChoices, signInOf } from "../../../server/identity/index.ts";
 import { setupUrl } from "../../../server/identity/setup-link.ts";
 import { calling, server as app } from "../../helpers/app";
 import { browser } from "../../helpers/gate.ts";
 import { asNewServer, rowsOf, TOKEN } from "../../helpers/new-server.ts";
 
-const KEY = "front-gate-key-".repeat(3);
 const ORIGIN = "https://erga.example";
 const person = (sub: string, email: string, name = "", i = Date.now()): Caller => ({
   kind: "person",
@@ -27,21 +24,32 @@ const person = (sub: string, email: string, name = "", i = Date.now()): Caller =
   e: Math.floor(i / 1000) + 3600,
 });
 const ADA = person("sub-ada", "ada@example.com", "Ada Lovelace");
+const TEST_SSO = {
+  idp: { sso: { authorize: "https://idp.example.com/a", client: "c", scope: "openid email profile" } },
+  exchange: async () => null,
+};
 
 /**
- * A server whose deploy says a gate is in front, where anyone the gate lets through may make an account (Anyone's
- * level: the organization's sign-in is the wall); `ask` is a request as the gate sends it on: with the key and
- * the caller.
+ * A server whose deploy runs behind a gate, where anyone the gate lets through may make an account (the
+ * organization's sign-in is the wall); `ask` sends a request straight to the app (`s.erga`) with the caller header.
  */
-async function front() {
+async function behindGate() {
   const s = app({ providers: ["sso"] });
-  (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
+  (s.platform as { signIn: unknown }).signIn = {
+    mode: "gate",
+    at: "inside",
+    sso: TEST_SSO,
+    devLogin: null,
+    encryptionKey: "local:secret",
+  };
   const ask = (path: string, caller: Caller, init: RequestInit = {}) =>
-    s.fetch(ORIGIN + path, {
-      redirect: "manual",
-      ...init,
-      headers: { [FRONT]: KEY, ...calling(caller), ...(init.headers as Record<string, string>) },
-    });
+    s.erga(
+      new Request(ORIGIN + path, {
+        redirect: "manual",
+        ...init,
+        headers: { ...calling(caller), ...(init.headers as Record<string, string>) },
+      })
+    );
   /** The cookies an answer set, as a browser sends them back. */
   const cookiesOf = (r: Response) =>
     r.headers
@@ -51,34 +59,16 @@ async function front() {
   return { s, ask, cookiesOf };
 }
 
-test("a request counts only with the gate's key: without it, nothing, whoever its header names", async () => {
-  const { s, ask } = await front();
-  const admin: Caller = { kind: "person", p: "dev", sub: "tester", email: "", name: "tester", i: Date.now(), e: Date.now() / 1000 + 3600 };
-  for (const headers of [{}, { [FRONT]: "" }, { [FRONT]: KEY.slice(0, -1) }, { [FRONT]: `${KEY}x` }, { [FRONT]: KEY.toUpperCase() }]) {
-    const r = await s.fetch(`${ORIGIN}/documents`, { headers: { ...calling(admin), ...headers } as Record<string, string> });
-    expect([r.status, await r.text()]).toEqual([403, ""]);
-  }
-  // A key that is too short to be a secret is no key: the server answers nobody.
-  (s.platform.signIn as { key: string }).key = "short";
-  expect((await s.fetch(`${ORIGIN}/documents`, { headers: { [FRONT]: "short", ...calling(ADA) } })).status).toBe(403);
-  (s.platform.signIn as { key: string }).key = KEY;
-  // With the key, the caller is who the gate names: nobody is nobody (no dev login here), and local development's
-  // issuer names nobody on a server behind a gate.
-  expect((await ask("/documents", { kind: "none" })).headers.get("location")).toBe("/auth/sign-in?next=%2Fdocuments");
-  expect((await ask("/documents", admin)).headers.get("location")).toBe("/auth/sign-in?next=%2Fdocuments");
-});
-
-test("a gate in front, on a new server (AWS): the setup page names the person as the gate did, has no step for a deployer's token, and one button makes them the admin", async () => {
-  const { s } = await front();
+test("behind a gate, on a new server (AWS): the setup page names the person as the gate did, has no step for a deployer's token, and one button makes them the admin", async () => {
+  const { s } = await behindGate();
   const { directory } = await asNewServer(s, "erga.example");
   // On AWS the deployer is a Lambda function with a role of its own: the server binds none, and takes no token.
   s.platform.deploy.deployer = null;
-  // Ada's browser, behind the gate: each request comes on with the gate's key, and with her as the caller.
+  // Ada's browser, behind the gate: each request reaches the app with her as the verified caller.
   const b = browser((request) => {
     const headers = new Headers(request.headers);
-    headers.set(FRONT, KEY);
     for (const [name, value] of Object.entries(calling(ADA))) headers.set(name, value);
-    return s.fetch(request.url, new Request(request, { headers }));
+    return s.erga(new Request(request, { headers }));
   });
   const form = { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" };
   const page = await b.go(await setupUrl("erga.example", s.platform.secret));
@@ -101,35 +91,30 @@ test("a gate in front, on a new server (AWS): the setup page names the person as
   expect((await b.go(`${ORIGIN}/setup`)).status).toBe(410);
 });
 
-test("the gate's key ends at the check: the app never hears it, nor does a document's host after the app", async () => {
-  const { s } = await front();
-  const heard: Request[] = [];
-  const asked = new Request(`${ORIGIN}/ada/notes/api/room`, { headers: { [FRONT]: KEY, ...calling(ADA), "x-other": "kept" } });
-  const answer = await gated(s.platform, asked, async (request) => {
-    heard.push(request);
-    return new Response("the app's");
-  });
-  expect([await answer.text(), heard.length]).toEqual(["the app's", 1]);
-  expect([heard[0].headers.get(FRONT), heard[0].headers.get("x-other"), heard[0].url]).toEqual([null, "kept", asked.url]);
-  expect(callerOf(heard[0])).toMatchObject({ kind: "person", sub: "sub-ada" });
-  // The app copies a request's headers on to a document's host: the key is not among them.
-  expect(forwarded(heard[0], new URL(asked.url), "/api/room", null).headers.get(FRONT)).toBeNull();
-});
-
-test("the mode is the deploy's: a gate in front (GATE_KEY), the gate inside (SSO), or anyone; values that name no sign-in do not come up", () => {
+test("the mode is the deploy's: the gate inside (SSO), ALB (SSO.alb), or anyone; values that name no sign-in do not come up", () => {
   const none = { clientId: "", secret: "" };
   const values = {
-    gate: "",
     sso: "",
     ssoSecret: "",
     oidc: "",
     oidcSecret: "",
-    proxy: "",
     apps: { github: none, google: none },
     origins: { github: null, google: null },
   };
   expect(signInOf(values).mode).toBe("oauth");
-  expect(signInOf({ ...values, gate: KEY })).toEqual({ mode: "gate", at: "front", key: KEY });
+  // Retired CloudFront GATE_KEY without SSO: fails closed instead of coming up open.
+  expect(() => signInOf({ ...values, gateKey: "retired-cloudfront-key" })).toThrow(/GATE_KEY.*bun erga setup/);
+  expect(signInOf({ ...values, gateKey: "   " }).mode).toBe("oauth");
+  // AWS ALB SSO: SSO with { alb }.
+  const alb = JSON.stringify({
+    alb: {
+      signer: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
+      issuer: "https://idp.example.com",
+      client: "c",
+    },
+  });
+  expect(signInOf({ ...values, sso: alb })).toMatchObject({ mode: "gate", at: "alb", alb: { client: "c" } });
+  expect(signInOf({ ...values, sso: alb, gateKey: "stray-retired-key" })).toMatchObject({ mode: "gate", at: "alb", alb: { client: "c" } });
   // The gate inside the Worker: Cloudflare Access in front, or an issuer with its client's secret.
   const access = JSON.stringify({ access: { team: "acme", aud: "f".repeat(64) } });
   expect(signInOf({ ...values, sso: access })).toMatchObject({ mode: "gate", at: "inside", sso: { idp: "access" } });
@@ -153,11 +138,10 @@ test("the mode is the deploy's: a gate in front (GATE_KEY), the gate inside (SSO
     const ssoBad = JSON.stringify({ oidc: { ...JSON.parse(oidc).oidc, logoutParam: bad } });
     expect(() => signInOf({ ...values, sso: ssoBad, ssoSecret: "s" })).toThrow("logoutParam");
   }
-  // A setting that names no sign-in, an issuer with no secret, or both places at once: the server does not come up.
+  // A setting that names no sign-in or an issuer with no secret: the server does not come up.
   // It never comes up as one where anyone may come in.
   expect(() => signInOf({ ...values, sso: oidc })).toThrow("SSO_CLIENT_SECRET");
   expect(() => signInOf({ ...values, sso: "{}" })).toThrow("SSO must be");
-  expect(() => signInOf({ ...values, sso: access, gate: KEY })).toThrow("one of them");
   // An issuer beside GitHub and Google (OIDC_PROVIDER): only where anyone may come in, with its secret and a label.
   const beside = JSON.stringify({ label: "Test issuer", oidc: JSON.parse(oidc).oidc });
   expect(signInOf(values)).toMatchObject({ mode: "oauth", issuer: null });
@@ -171,7 +155,7 @@ test("the mode is the deploy's: a gate in front (GATE_KEY), the gate inside (SSO
 });
 
 test("a first sign-in: the gate signed them in, and the account comes with a username; then every request is theirs", async () => {
-  const { s, ask, cookiesOf } = await front();
+  const { s, ask, cookiesOf } = await behindGate();
   // One way to sign in here, the organization's: the server shows no providers and keeps no OAuth app.
   expect(await signInChoices(s.platform)).toEqual([{ id: "sso", label: "your organization's sign-in" }]);
   expect(await authOps(s.platform, ORIGIN).status({ login: "tester", admin: true })).toEqual({ mode: "gate" });
@@ -199,7 +183,7 @@ test("a first sign-in: the gate signed them in, and the account comes with a use
 });
 
 test("with usernames from email addresses, the first sign-in makes the account at once", async () => {
-  const { s, ask, cookiesOf } = await front();
+  const { s, ask, cookiesOf } = await behindGate();
   await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
   expect((await ask("/auth/sso?next=%2Fnew", ADA)).headers.get("location")).toBe("/new");
   expect((await s.dir.identities.find("sso", "sub-ada"))?.login).toBe("ada");
@@ -215,7 +199,7 @@ test("with usernames from email addresses, the first sign-in makes the account a
 });
 
 test("the server asks the gate: sign-out, a token to paste, and MCP's code, each in the answer's header", async () => {
-  const { s, ask } = await front();
+  const { s, ask } = await behindGate();
   await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
   await ask("/auth/sso", ADA);
   // A token to paste: the grant is the server's, the token is the gate's to sign, for the person it named.
@@ -283,7 +267,7 @@ test("the server asks the gate: sign-out, a token to paste, and MCP's code, each
 });
 
 test("sign-out behind Cloudflare Access: goes straight to signed-out?end where the gate sends to Access sign-out", async () => {
-  const { s, ask } = await front();
+  const { s, ask } = await behindGate();
   await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
   // Access's proof names her on each request: the gate says so in the caller (gate/core.ts: the issuer "access").
   const ada = { ...person("sub-ada", "ada@example.com", "Ada Lovelace"), p: "access" } as Caller;
@@ -297,21 +281,23 @@ test("sign-out behind Cloudflare Access: goes straight to signed-out?end where t
 });
 
 test("with a custom domain, the sign-out's tab goes by the domain's sign-out, and from the last one to signed-out?end", async () => {
-  const { s, ask } = await front();
+  const { s, ask } = await behindGate();
   Object.assign(s.platform.deploy, { domains: ["site.test"], app: "erga.example" });
   await ask("/auth/sso", ADA);
   const out = await ask("/auth/logout", ADA, { method: "POST", headers: { Origin: ORIGIN } });
   expect(/"to":"([^"]+)"/.exec(await out.text())![1]).toBe("https://site.test/_erga/sign-out");
   // The domain's own cookie ends, and the tab goes on to /auth/signed-out?end (not to an app page that re-authenticates).
-  const hop = await s.fetch("https://site.test/_erga/sign-out", {
-    redirect: "manual",
-    headers: { [FRONT]: KEY, ...calling({ kind: "none" }) },
-  });
+  const hop = await s.erga(
+    new Request("https://site.test/_erga/sign-out", {
+      redirect: "manual",
+      headers: calling({ kind: "none" }),
+    })
+  );
   expect([hop.status, hop.headers.get("location")]).toEqual([302, "https://erga.example/auth/signed-out?end"]);
 });
 
 test("behind single sign-on the sign-in decides who is in: whoever it lets through joins as a user and creates documents; Access page has no open-sign-in toggle", async () => {
-  const { s, ask } = await front();
+  const { s, ask } = await behindGate();
   const admin = { login: "tester", admin: true };
   await s.dir.config.set(admin, "usernames", "email");
   const BOB = person("sub-bob", "bob@example.com", "Bob");
@@ -344,13 +330,15 @@ test("behind single sign-on the sign-in decides who is in: whoever it lets throu
 });
 
 test("documents on another site: no warm hand-off frame, no accept preconnect, and parent-fetch serves reader HTML with worker enabled", async () => {
-  const { s, ask } = await front();
+  const { s, ask } = await behindGate();
   await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
   await ask("/auth/sso", ADA);
   expect(await (await ask("/documents", ADA)).text()).not.toContain("erga-warm");
-  const warm = await s.fetch("https://warm.localhost/erga-warm", {
-    headers: { [FRONT]: KEY, ...calling({ kind: "none" }) },
-  });
+  const warm = await s.erga(
+    new Request("https://warm.localhost/erga-warm", {
+      headers: calling({ kind: "none" }),
+    })
+  );
   expect(warm.status).toBe(403);
   const at = (await ask("/new", ADA)).headers.get("location")!;
   const editor = await ask(at, ADA);
@@ -368,7 +356,7 @@ test("documents on another site: no warm hand-off frame, no accept preconnect, a
 });
 
 test("behind a gate, /admin/access and share dialogs say anyone who can sign in to this server instead of publicly", async () => {
-  const { s, ask } = await front();
+  const { s, ask } = await behindGate();
   const admin = { login: "tester", admin: true };
   await s.dir.config.set(admin, "usernames", "email");
   await ask("/auth/sso", ADA);

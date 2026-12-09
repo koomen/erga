@@ -1,13 +1,6 @@
 // Internal value, cookie, query and response helpers for gate/core.ts.
-// Written in CloudFront-JS-2.0-compatible syntax (no spread, destructuring, default params, ?., ??, for...of,
-// bare catch {}, or unsettled await) so gate/build.ts bundles the gate directly with no Babel lowering.
 
 import type { Answer, Caller, Config, Port, Req } from "./core.ts";
-
-// Optional compile-time flags injected only by gate/build.ts for CloudFront Functions (always undefined elsewhere).
-declare const GATE_ACCESS: boolean | undefined;
-declare const GATE_HTTPS: boolean | undefined;
-declare const GATE_NO_TAG: boolean | undefined;
 
 export const same = (a: string, b: string) => {
   let d = a.length ^ b.length;
@@ -16,8 +9,8 @@ export const same = (a: string, b: string) => {
 };
 
 /**
- * Whether a request came through the gate in front: it carries the key that only that gate and Erga hold (`sent`: the
- * header FRONT). A key too short to be a secret is no key: then nothing passes.
+ * Whether a request came through a trusted proxy in front (the EC2 PrivateLink listener, `PRIVATE`): it carries the
+ * key that only that proxy and Erga hold. A key too short to be a secret is no key: then nothing passes.
  */
 export const front = (sent: string | null | undefined, key: string) => key.length >= 32 && same(sent || "", key);
 
@@ -76,16 +69,13 @@ export const SIGN_IN_DAYS_MAX = 90;
 
 // ---------------------------------------------------------------- names, cookies, addresses
 
-export const scheme = (c: Pick<Config, "https">) => ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "https://" : "http://");
+export const scheme = (c: Pick<Config, "https">) => (c.https ? "https://" : "http://");
 export const isContent = (host: string, c: Config) =>
   host != c.shell &&
   host.endsWith(`.${c.content}`) &&
   /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(host.slice(0, -(c.content.length + 1)));
 
-const host = (c: Config, n: string) =>
-  ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "__Host-" : "") +
-  n +
-  ((typeof GATE_NO_TAG == "undefined" ? false : GATE_NO_TAG) ? "" : c.tag || "");
+const host = (c: Config, n: string) => (c.https ? "__Host-" : "") + n + (c.tag || "");
 export const SHELL = (c: Config) => host(c, "erga");
 export const STATE = (c: Config) => host(c, "signin");
 /** This browser signed out: the next sign-in asks the provider which account (`signIn`). It names nobody. */
@@ -93,18 +83,13 @@ export const OUT = (c: Config) => host(c, "out");
 /** Every cookie of the gate's, and behind Access, Access's: a mount drops them from what goes on to Erga. */
 export const GATE_COOKIES = (c: Config) => {
   const out = [SHELL(c), STATE(c), OUT(c)];
-  if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS)
-    return out.concat(["CF_Authorization", "CF_AppSession", "CF_Binding"]);
+  if (c.idp == "access") return out.concat(["CF_Authorization", "CF_AppSession", "CF_Binding"]);
   return out;
 };
 
 /** A host-locked HttpOnly SameSite=Lax Set-Cookie. Max-Age 0 clears it. */
 export function cookie(c: Config, name: string, value: string, age: number): string {
-  return (
-    `${name}=${value}; Path=/; Max-Age=${Math.max(0, Math.floor(age))}; HttpOnly` +
-    ((typeof GATE_HTTPS == "undefined" ? c.https : GATE_HTTPS) ? "; Secure" : "") +
-    "; SameSite=Lax"
-  );
+  return `${name}=${value}; Path=/; Max-Age=${Math.max(0, Math.floor(age))}; HttpOnly${c.https ? "; Secure" : ""}; SameSite=Lax`;
 }
 
 export const withQuery = (path: string, o: Record<string, string>) => {

@@ -7,8 +7,8 @@
 //                             changes them, and no person ever holds them
 //   AWS_REGION                the instance's region
 //   ERGA_STACK, ERGA_BUCKET,  the one instance that it deploys to: its stack, its bucket, its machine and its
-//   ERGA_MACHINE,             document, and whether the gate is in front ("1")
-//   ERGA_DOCUMENT, ERGA_GATE
+//   ERGA_MACHINE,             document
+//   ERGA_DOCUMENT
 //
 // It reads the spec on the instance, through the machine. A spec that names another stack, bucket or machine is
 // refused: the person who installed this deployer said which instance it is for, and its role reaches no other.
@@ -36,7 +36,6 @@ export const lambda = (fetch: Fetch, env: Record<string, string | undefined>) =>
     bucket: need("ERGA_BUCKET"),
     machine: need("ERGA_MACHINE"),
     document: need("ERGA_DOCUMENT"),
-    gate: env.ERGA_GATE == "1",
   });
   const line = await Effect.runPromise(look({ sql: cloud.sql, fetch, cloud: { aws: cloud.api }, mine: cloud.mine }));
   console.log(line);

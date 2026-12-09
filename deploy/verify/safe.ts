@@ -386,12 +386,18 @@ const parameter = (name: string) => {
   return !!m && ours(m[1]);
 };
 
+/** A Secrets Manager secret for a stack's OIDC client secret: erga-gate/<stack>/idp-secret. */
+const idpSecret = (name: string | null) => {
+  const m = /^erga-gate\/([^/]+)\/idp-secret$/.exec(name ?? "");
+  return !!m && ours(m[1]);
+};
+
 /**
  * Why the suite does not run a command of the AWS CLI, or null: it names only the suite's own. `args`: the command's
- * words after `aws`. A stack, a bucket, a function and a parameter count by the suite's name; a machine, a key, a
- * secret and a store by an ID that a stack of the suite's has. The account's names are listed (its stacks, its
- * zones); nothing else of a thing that is not the suite's is read, changed or deleted. What the rule does not know,
- * it refuses.
+ * words after `aws`. A stack, a bucket, a function and a parameter count by the suite's name; a machine, a key and a
+ * secret by an ID that a stack of the suite's has (or the suite's OIDC client secret name). The account's names are
+ * listed (its stacks, its zones); nothing else of a thing that is not the suite's is read, changed or deleted. What
+ * the rule does not know, it refuses.
  */
 export function awsProblem(args: string[], s: AwsScope): string | null {
   const words = [...args];
@@ -455,7 +461,6 @@ export function awsProblem(args: string[], s: AwsScope): string | null {
     case "s3 rb":
       return rest[0]?.startsWith("s3://") ? named(rest[0].slice(5)) : no("it names no bucket");
     case "cloudfront describe-function":
-    case "cloudfront test-function":
       return named(opt("--name"));
     // An instance's deployer, a Lambda function with its stack's name (deploy/hosts/aws/deployer.ts): whether it is there,
     // the wait for it, its code, and one run of it. No other command of Lambda.
@@ -467,10 +472,13 @@ export function awsProblem(args: string[], s: AwsScope): string | null {
       return ["function-active-v2", "function-updated-v2"].includes(rest[0] ?? "")
         ? named(opt("--function-name"))
         : no("it is not the wait for a function of the suite's");
-    case "cloudfront-keyvaluestore get-key":
-    case "cloudfront-keyvaluestore put-key":
-    case "cloudfront-keyvaluestore describe-key-value-store":
-      return own(opt("--kvs-arn"));
+    case "secretsmanager create-secret":
+      return idpSecret(opt("--name")) ? null : no(`${opt("--name") ?? "no name"} is not a secret of a stack of the suite's`);
+    case "secretsmanager describe-secret":
+    case "secretsmanager put-secret-value":
+    case "secretsmanager restore-secret":
+    case "secretsmanager delete-secret":
+      return idpSecret(opt("--secret-id")) ? null : no(`${opt("--secret-id") ?? "no secret"} is not a secret of a stack of the suite's`);
     case "secretsmanager get-secret-value":
       return own(opt("--secret-id"));
     case "kms describe-key":

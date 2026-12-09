@@ -6,7 +6,7 @@
 // in the model to the suite's own verdict for the same deployment, so a slip in the copy shows. What is added here is
 // marked "(added)": a case that the suite does not have.
 
-import { ASK, CALLER, type Config, FORM as FORM_HEADER, FRONT, GATE_COOKIES, TOKEN } from "../../../../../gate/core.ts";
+import { ASK, CALLER, type Config, FORM as FORM_HEADER, GATE_COOKIES, PRIVATE, TOKEN } from "../../../../../gate/core.ts";
 import { OUT } from "../../../../../gate/http.ts";
 import { codeForm, post, refreshForm, type Tokens } from "../checks.ts";
 import { ADA, APP, configOf, ISSUER_END, WHOLE } from "../situations.ts";
@@ -392,7 +392,7 @@ const PROPERTIES: Case[] = [
     bugs: ["header-hygiene"],
     run: async (x) => {
       const w = x.w;
-      const names = [CALLER, ASK, FORM_HEADER, TOKEN, FRONT, "x-erga-wire", "x-erga-exchange", "x-erga-identity"];
+      const names = [CALLER, ASK, FORM_HEADER, TOKEN, PRIVATE, "x-erga-exchange"];
       const forged = Object.fromEntries(names.map((n) => [n, "written-by-the-client"]));
       const b = await signedIn(x);
       const tokens = w.m.idp == "oidc" ? await agentTokens(b, w) : null;
@@ -418,7 +418,7 @@ const PROPERTIES: Case[] = [
     bugs: ["header-hygiene"],
     run: async (x) => {
       const w = x.w;
-      const names = [CALLER, ASK, FORM_HEADER, TOKEN, FRONT, "x-erga-wire", "x-erga-exchange", "x-erga-identity"];
+      const names = [CALLER, ASK, FORM_HEADER, TOKEN, PRIVATE, "x-erga-exchange"];
       const b = await signedIn(x);
       const from = w.reached.length;
       await b.go(`${w.origin()}/api/tools/x`, {

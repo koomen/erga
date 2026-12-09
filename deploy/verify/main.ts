@@ -12,8 +12,7 @@
 //   --browsers  chromium,firefox,webkit (the default: all three)
 //
 // The settings on AWS are a complete Erga on celld, as `bun erga setup` deploys an instance (deploy/verify/aws.ts):
-// setting 5 with the gate in front on CloudFront (the checks and the journeys of the real Erga behind a gate), and
-// setting 6 with the gate inside celld (celld.ts's checks).
+// setting 5 with ALB SSO in front, and setting 6 with the gate inside celld (celld.ts's checks).
 //
 // `bun erga verify <setting>` runs the three steps as one run of the verify suite, with its prerequisites checked
 // first and its result recorded (deploy/verify/cli.ts); the ops page shows it. With --keep it runs no remove, and
@@ -35,13 +34,13 @@
 // It is not a part of the suite (`bun run test`): it needs the accounts, and takes minutes (certificates, CloudFront).
 
 import { writeFileSync } from "node:fs";
-import { allowHere, deployOnAws, loadAws, removeOnAws, runtimeRuns } from "./aws.ts";
+import { allowHere, deployOnAws, loadAws, removeOnAws } from "./aws.ts";
 import { celld, gateInsideChecks, machineChecks, oauthJourney, oauthSignOutChecks } from "./celld.ts";
 import { answers, deployCloudflare, removeCloudflare, updateCloudflare } from "./cloudflare.ts";
 import { useDedicated } from "./dedicated.ts";
 import { ergaChecks, GITHUB_CLIENT_CF, healthy, seed } from "./erga.ts";
 import { journeys } from "./journeys.ts";
-import { dropRun, loadRun, local, Report, resultsFile, type Run, type Setting, saveRun, settings, signIn } from "./run.ts";
+import { dropRun, loadRun, local, Report, resultsFile, type Run, type Setting, saveRun, settings } from "./run.ts";
 
 const args = process.argv.slice(2);
 const flag = (name: string) => {
@@ -61,7 +60,7 @@ const steps = args.length > 1 ? args.slice(1) : ["deploy", "check", "remove"];
 const results = (rows: Report["rows"]) => writeFileSync(resultsFile(String(setting.n)), JSON.stringify(rows, null, 2));
 
 /**
- * Setting 5: Erga on AWS behind the gate on CloudFront (aws.ts), then the people and the documents, as behind the
+ * Setting 5: Erga on AWS behind ALB SSO (aws.ts), then the people and the documents, as behind the
  * gate inside Erga's Worker on Cloudflare (erga.ts, seed). The run's values for the checks. `update`: on the deploy that a run
  * kept, only what changed; its people and its documents stay.
  */
@@ -71,9 +70,7 @@ async function deployGated(s: Setting, update = false): Promise<Run> {
   const made = await deployOnAws("5", update);
   const run: Run = {
     ...s,
-    // (The edge key is in the gate's store only: no check here signs with it.)
     key: "",
-    gateKey: made.gateKey,
     // (The parts of a deploy on AWS are in the unit's own file: aws.ts.)
     parts: {},
     idp: made.idp!,
@@ -82,39 +79,17 @@ async function deployGated(s: Setting, update = false): Promise<Run> {
   };
   saveRun(run);
   const zone = local().aws;
-  await answers(s.shell, "/_edge/ready", 404, "Not found", zone.shell);
+  await answers(s.shell, "/_edge/signed-out", 200, null, zone.shell);
   if (!update) await seed(run);
   await healthy(run);
   return run;
 }
 
-/** Setting 5's own rows: CloudFront's runtime, the machine, and what of the gate's parts must not reach a browser. */
+/** Setting 5's own rows: the machine and HTTPS edge answers. */
 async function gatedChecks(run: Run, report: Report): Promise<boolean> {
-  const runs = runtimeRuns(run);
-  report.add(
-    `CloudFront: the runtime runs the gate's ${runs.length} functions, as built`,
-    runs.every((r) => r.ok),
-    runs.map((r) => `${r.part}: ${r.said}`).join("; ")
-  );
   const made = loadAws("5");
   if (made?.outputs?.Machine) await machineChecks(report, made);
-  const self = await (await fetch(`https://${run.shell}/.well-known/oauth-protected-resource`)).text();
-  report.add(
-    "The gate and Erga take the address for https://, with no header for the scheme",
-    self.includes(`"https://${run.shell}/mcp"`),
-    self.slice(0, 120)
-  );
-  // A sign-in, with requests: the Lambda trades the code, and the response function signs.
-  const trail = await signIn(run, "ada", new Map());
-  const leaked = trail.flatMap((a) =>
-    ["x-erga-identity", "x-erga-exchange", "x-erga-gate", "x-erga-front"].filter((h) => a.headers.has(h))
-  );
-  report.add(
-    "CloudFront: the Lambda's and the gate's own headers do not reach the browser",
-    trail.at(-1)?.status == 302 && !leaked.length,
-    `the sign-in's last answer: ${trail.at(-1)?.status}; headers seen: ${leaked.join(", ") || "none"}`
-  );
-  return runs.every((r) => r.ok);
+  return true;
 }
 
 let failed = 0;

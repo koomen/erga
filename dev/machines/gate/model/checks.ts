@@ -4,7 +4,6 @@
 // A check is general: it says what must hold (a requirement, an RFC's rule), then tries every deployment and every
 // variant that it can make. It names no bug. What it finds is in `saw`; bugs.ts says which bug each failure is.
 
-import { distribution } from "./cloudfront.ts";
 import { APP, MODES, modeKey, VERIFIER, WHOLE } from "./situations.ts";
 import type { Setup } from "./vocabulary.ts";
 import { Browser, clockBack, type Visit, World, type WorldOptions } from "./world.ts";
@@ -29,18 +28,13 @@ export interface Check {
   run: () => Promise<Outcome>;
 }
 
-/** Every deployment in the Worker, and the two that the CloudFront mount has (members only, OIDC). */
-export const DEPLOYED: readonly [Setup, WorldOptions][] = [
-  ...MODES.map((m) => [m, {}] as [Setup, WorldOptions]),
-  ...MODES.filter((m) => !m.open && m.idp == "oidc").map((m) => [m, { mount: "cloudfront" }] as [Setup, WorldOptions]),
-];
+/** Every deployment in the Worker. */
+export const DEPLOYED: readonly [Setup, WorldOptions][] = MODES.map((m) => [m, {}] as [Setup, WorldOptions]);
 export const MEMBERS_ONLY = DEPLOYED.filter(([m]) => !m.open);
 
 export async function worldOf(m: Setup, o: WorldOptions = {}): Promise<World> {
   clockBack();
-  const w = new World(m, o);
-  if (w.mount == "cloudfront") w.front = await distribution(w);
-  return w;
+  return new World(m, o);
 }
 
 /** The outcome of cases: each a name and what went wrong ("" for none). */

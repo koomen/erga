@@ -49,7 +49,6 @@ const shape: DeployerShape = {
   bucket: "erga-example-bucket-1abc",
   machine: "i-0123456789abcdef0",
   key: `arn:aws:kms:${REGION}:${ACCOUNT}:key/1111-2222`,
-  gateKey: `arn:aws:secretsmanager:${REGION}:${ACCOUNT}:secret:GateKey-AbCdEf`,
 };
 const MIGRATION = readFileSync(join(ROOT, "server/migrations/0001_erga.sql"), "utf8");
 
@@ -80,11 +79,11 @@ const failure = <A, E>(effect: Effect.Effect<A, E>) => run(Effect.flip(effect));
 
 /**
  * AWS, for the deployer of one instance: S3 and Systems Manager as HTTP, behind the role and the document of the
- * instance's own template. `gate: false`: an instance with no gate in front. `installed`: the gate's hash that setup
- * recorded. `ran`: the releases that the machine ran. `sick`: the releases that do not get healthy.
+ * instance's own template. `installed`: the edge-function hash that setup recorded. `ran`: the releases that the
+ * machine ran. `sick`: the releases that do not get healthy.
  */
-function fakeAws(o: { gate?: boolean; installed?: string; ran?: string[]; sick?: string[] } = {}) {
-  const own: DeployerShape = { ...shape, gateKey: o.gate === false ? undefined : shape.gateKey };
+function fakeAws(o: { installed?: string; ran?: string[]; sick?: string[] } = {}) {
+  const own: DeployerShape = { ...shape };
   const resources = deployerTemplate(own).Resources as Record<string, { Properties: any }>;
   const statements: { Action: string | string[]; Resource: string | string[]; Condition?: any }[] = made(
     resources.Role.Properties.Policies[0].PolicyDocument.Statement
@@ -232,7 +231,6 @@ function fakeAws(o: { gate?: boolean; installed?: string; ran?: string[]; sick?:
     bucket: own.bucket,
     machine: own.machine,
     document: DOCUMENT,
-    gate: !!own.gateKey,
   });
   /** The instance's database with a person's own login (a machine's `bun erga`): it may write the spec. */
   const person = machineSql((statement) =>
@@ -247,21 +245,20 @@ function fakeAws(o: { gate?: boolean; installed?: string; ran?: string[]; sick?:
   return { aws, cloud: { ...ports, fetch }, person, state, db, statements };
 }
 
-const target = (gate = true): Extract<Spec["target"], { kind: "aws" }> => ({
+const target = (): Extract<Spec["target"], { kind: "aws" }> => ({
   kind: "aws",
   account: ACCOUNT,
   region: REGION,
   stack: shape.stack,
   bucket: shape.bucket,
   machine: shape.machine,
-  ...(gate ? { gate: shape.gateKey } : {}),
   app: "erga.example.com",
   pages: { kind: "domain", domain: "pages.example.com" },
 });
-const specOf = (gate = true): Spec => ({
+const specOf = (): Spec => ({
   repo: "github.com/example/erga",
   branch: "main",
-  target: target(gate),
+  target: target(),
   settings: { GITHUB_CLIENT_ID: "Ov23aws" },
   secrets: [],
 });
@@ -356,10 +353,6 @@ describe("the role", () => {
         Resource: `arn:aws:logs:${REGION}:${ACCOUNT}:log-group:/aws/lambda/erga-example-deployer:*`,
       },
     ]);
-    // With no gate in front, it reads no parameter at all.
-    const plain = made(roleStatements({ ...shape, gateKey: undefined })) as { Action: string }[];
-    expect(plain.map((s) => s.Action)).not.toContain("ssm:GetParameter");
-    expect(plain.length).toBe(6);
     // The two parameters are not in the folder whose every parameter the machine loads into the Worker's settings.
     for (const name of [liveParam("erga"), gateParam("erga")]) expect(name.startsWith("/erga/")).toBe(false);
   });
@@ -656,7 +649,7 @@ describe("a deploy from the cloud", () => {
     expect(state.denied).toEqual([]);
   });
 
-  test("with the gate in front, a release with another gate stops before any change, and names setup (D7)", async () => {
+  test("a release with another edge function stops before any change, and names setup (D7)", async () => {
     const stopped = async (o: Parameters<typeof fakeAws>[0], r: Release) => {
       const { cloud, state } = fakeAws(o);
       const { failed, log } = await deployed(cloud, specOf(), r);
@@ -666,22 +659,17 @@ describe("a deploy from the cloud", () => {
       return failed?.message;
     };
     const end =
-      "Only setup installs the gate's code (its sign-in function at CloudFront, and its four functions), with a person's own login. Nothing changed. Run bun erga setup for the instance on a machine, at the release's commit; then deploy again.";
+      "Only setup installs the CloudFront Function for documents' pages, with a person's own login. Nothing changed. Run bun erga setup for the instance on a machine, at the release's commit; then deploy again.";
     expect(await stopped({ installed: "c".repeat(64) }, rel())).toBe(
-      `Release bbbbbbbbbbbb is not deployed: the release has another gate than the one in front of the instance. ${end}`
+      `Release bbbbbbbbbbbb is not deployed: the release has another edge function than the one installed. ${end}`
     );
     expect(await stopped({}, rel())).toBe(
-      `Release bbbbbbbbbbbb is not deployed: setup has not recorded which gate is in front of the instance. ${end}`
+      `Release bbbbbbbbbbbb is not deployed: setup has not recorded which edge function is installed. ${end}`
     );
     expect(await stopped({ installed: GATE }, rel({ gate: undefined }))).toBe(
-      `Release bbbbbbbbbbbb is not deployed: the release does not say which gate it has. ${end}`
+      `Release bbbbbbbbbbbb is not deployed: the release does not say which edge function it has. ${end}`
     );
     expect(gateProblem({ version: "bbbbbbbbbbbb", gate: GATE }, GATE)).toBeNull();
-    // With no gate in front, a release with any gate deploys, and no parameter is read.
-    const { cloud, state } = fakeAws({ gate: false });
-    expect((await deployed(cloud, specOf(false), rel({ gate: "c".repeat(64) }))).failed).toBeNull();
-    expect(state.calls.filter((c) => c.startsWith("GetParameter"))).toEqual([]);
-    expect(state.denied).toEqual([]);
   });
 
   test("a release whose name is not 12 hex characters is refused, and the deployer's instance is the one of its own names", async () => {
@@ -697,7 +685,6 @@ describe("a deploy from the cloud", () => {
       { bucket: "erga-other-bucket" },
       { machine: "i-0fedcba9876543210" },
       { region: "eu-west-1" },
-      { gate: undefined },
     ])
       expect(cloud.mine({ ...target(), ...other })).toBe(false);
     expect(cloud.mine({ kind: "cloudflare" } as Spec["target"])).toBe(false);
@@ -764,11 +751,11 @@ describe("a look from the cloud", () => {
     SLOW
   );
 
-  test("a release with another gate than the installed one: the job fails with what to do, and the machine keeps its release", async () => {
+  test("a release with another edge function than the installed one: the job fails with what to do, and the machine keeps its release", async () => {
     const { aws, look } = await world({ auto: true, gate: "c".repeat(64) });
     const line = await look();
     expect(line).toContain(
-      "Its deploy failed: Release 222222222222 is not deployed: the release has another gate than the one in front of the instance."
+      "Its deploy failed: Release 222222222222 is not deployed: the release has another edge function than the one installed."
     );
     expect(line).toContain("Run bun erga setup for the instance on a machine");
     expect([aws.state.deployed, aws.state.objects.size]).toEqual([["aaaaaaaaaaaa"], 0]);

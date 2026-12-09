@@ -1,8 +1,8 @@
 // A whole deployment to drive as a client does: the gate in its real mount, a pretend Erga behind it, a pretend
 // identity provider (and Cloudflare Access) in front, and a browser that keeps cookies as a browser does.
 //
-// The gate's side is the real code: the Worker's mount (gate/mounts/web.ts, `handle`), or the four CloudFront functions
-// and the Lambda as gate/build.ts builds them (cloudfront.ts). What is pretend is what the gate does not own:
+// The gate's side is the real code: the Worker's mount (gate/mounts/web.ts, `handle`). What is pretend is what the gate
+// does not own:
 //
 //   Erga       answers every request with who the gate said calls. It keeps Erga's own rules that matter here: a
 //              person's POST counts only from the shell's own pages (the Origin checks in server/); a sign-in from
@@ -64,8 +64,6 @@ export interface Reached {
 }
 
 export interface WorldOptions {
-  /** Which mount runs the gate. "cloudfront": members only, OIDC (the only deployment that has it). */
-  mount?: "worker" | "cloudfront";
   agents?: AgentMode;
   /** Erga checks a person's POST's Origin itself (it does). Off: what the gate alone lets through. */
   ergaChecksOrigin?: boolean;
@@ -75,7 +73,6 @@ export interface WorldOptions {
 export class World {
   readonly c: Config;
   readonly name: string;
-  readonly mount: "worker" | "cloudfront";
   /** When each person last signed out (ms): Erga refuses a sign-in made until then. */
   readonly sessionsEnded = new Map<string, number>();
   /** The agent grants revoked in Erga (behind Access: the OAuth clients whose grant is). */
@@ -90,18 +87,13 @@ export class World {
   readonly cookiesSet: { host: string; line: string }[] = [];
   /** Every request that reached Erga. */
   readonly reached: Reached[] = [];
-  /** The CloudFront functions' answer to a request (cloudfront.ts sets it). */
-  front?: (request: Request) => Promise<Response>;
 
   constructor(
     readonly m: Setup,
     readonly o: WorldOptions = {}
   ) {
-    this.mount = o.mount ?? "worker";
     this.c = { ...configOf(m), agents: o.agents ?? "oauth", ...o.config };
-    // The CloudFront gate names no health path: there the machine asks itself (core.ts, Config.health).
-    if (this.mount == "cloudfront") delete this.c.health;
-    this.name = `${modeKey(m)}${this.mount == "cloudfront" ? " on CloudFront" : ""}${o.agents && o.agents != "oauth" ? `, agents=${o.agents}` : ""}`;
+    this.name = `${modeKey(m)}${o.agents && o.agents != "oauth" ? `, agents=${o.agents}` : ""}`;
   }
 
   /** As new, for a test that uses a world again: nobody signed out, and no grant is revoked. */
@@ -242,7 +234,7 @@ export class World {
       if (through instanceof Response) return through;
       request = through;
     }
-    const answer = await (this.mount == "cloudfront" ? this.front!(request) : handle(request, this.mounted));
+    const answer = await handle(request, this.mounted);
     for (const line of answer.headers.getSetCookie()) this.cookiesSet.push({ host: url.host, line });
     return answer;
   }

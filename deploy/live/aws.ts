@@ -21,18 +21,16 @@ import { ssoAnswers } from "../own/plan.ts";
 
 export type LiveResult = { ok: boolean | null; note: string };
 
-/** Whether an AWS instance uses `--front alb` (AWS ALB native OIDC front door). */
-export const isAlbAwsEntry = (entry: AwsEntry | null | undefined): boolean => !!entry && ssoAnswers(entry.vars.SSO).front == "alb";
+/** Whether an AWS instance uses ALB SSO (`SSO` var set). */
+export const isAlbAwsEntry = (entry: AwsEntry | null | undefined): boolean => !!entry && ssoAnswers(entry.vars.SSO).signIn == "sso";
 
 const FORGED_HEADERS = {
   "x-erga-caller": Buffer.from(JSON.stringify({ kind: "person", p: "sso", sub: "forged" })).toString("base64url"),
-  "x-erga-front": "forged-front-key",
   "x-erga-private": "forged-private-key",
-  "x-erga-identity": Buffer.from(JSON.stringify({ p: "sso", sub: "forged" })).toString("base64url"),
 };
 
 /**
- * Verifies CloudFront edge refusal of unauthenticated requests on an AWS SSO instance:
+ * Verifies edge refusal of unauthenticated requests on an AWS SSO instance:
  *   - document navigation redirects (302) to sign-in;
  *   - GET and HEAD /api/health are refused outside (401/403, never 200);
  *   - API, /mcp, /llms.txt, and forged gate headers are refused (401/403).
@@ -106,7 +104,7 @@ export async function checkAwsEdgeRefusal(
 }
 
 /**
- * Shell probe run on EC2 via SSM for `--front alb` instances: hits `127.0.0.1:CELLD_PORT` directly (bypassing ALB)
+ * Shell probe run on EC2 via SSM for AWS ALB SSO instances: hits `127.0.0.1:CELLD_PORT` directly (bypassing ALB)
  * to prove Erga's in-process gate rejects unauthenticated requests, forged `x-amzn-oidc-data`, forged `x-erga-caller`,
  * and public-Host `/api/health`, while allowing loopback `/api/health`.
  */
@@ -194,7 +192,7 @@ export function evaluateAlbCrossSiteProbe(probe: AlbCrossSiteProbeResult): { pro
 }
 
 /**
- * Real-browser cross-origin check for `--front alb` (AWS ALB omits `SameSite` on `AWSELBAuthSessionCookie-*`, which
+ * Real-browser cross-origin check for AWS ALB SSO (AWS ALB omits `SameSite` on `AWSELBAuthSessionCookie-*`, which
  * Firefox treats as `SameSite=None` and Chromium defaults to `Lax`—still sending the cookie from any sibling subdomain):
  * opens a different origin (`https://cross-origin-probe.<parent>/`) in the signed-in person's Chromium context so
  * Chromium genuinely sends the ALB session cookie through ALB Rules 20/21, attempts real WebSockets to every browser
@@ -284,10 +282,7 @@ export async function checkAwsAlbCrossSiteBrowser(context: BrowserContext, origi
 /** Checks /api/health internally via AWS Systems Manager and compares its version against the recorded live release. */
 export async function checkAwsSsmHealth(entry: AwsEntry): Promise<{ problems: string[]; summary: string }> {
   const aws = awsCli({ profile: entry.profile, region: entry.aws.region });
-  const [health, live] = await Promise.all([
-    healthOnAws(aws, entry.aws.machine, entry.aws.gate ? { key: entry.aws.gate, region: entry.aws.region } : undefined),
-    liveOnAws(aws, entry.aws.stack).catch(() => null),
-  ]);
+  const [health, live] = await Promise.all([healthOnAws(aws, entry.aws.machine), liveOnAws(aws, entry.aws.stack).catch(() => null)]);
   const problems: string[] = [];
   if (!health) problems.push("SSM /api/health gave no JSON report");
   else {
@@ -345,7 +340,6 @@ for p in ["/", "/documents", "/admin", "/api/health", "/_edge/sign-in", "/oauth/
 mcp_unauth, _ = req("/mcp", method="POST", headers={"Content-Type": "application/json"}, body=b"{}")
 mcp_forged, _ = req("/mcp", method="POST", headers={
     "Content-Type": "application/json",
-    "x-erga-front": "forged",
     "x-erga-private": "forged",
     "x-erga-caller": "eyJraW5kIjoicGVyc29uIiwic3ViIjoiZm9yZ2VkIn0",
 }, body=b"{}")
@@ -504,18 +498,14 @@ export async function checkAwsPrivateAgent(entry: AwsEntry, net: typeof fetch = 
 }
 
 /**
- * Verifies deployed AWS CloudFront Functions and Lambdas match the local per-deployment audit bundle
+ * Verifies deployed AWS CloudFront Functions match the local per-deployment audit bundle
  * (`.erga/aws/<stack>-audit/`) when present. Fails on any deployed drift or local bundle tampering.
  */
-export async function checkAwsAuditBundle(
-  entry: AwsEntry,
-  dir: string = ergaDir(),
-  net: typeof fetch = fetch
-): Promise<{ problems: string[]; summary: string }> {
+export async function checkAwsAuditBundle(entry: AwsEntry, dir: string = ergaDir()): Promise<{ problems: string[]; summary: string }> {
   if (!existsSync(manifestPath(dir, entry.aws.stack))) return { problems: [], summary: "audit bundle absent locally" };
   const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
   const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
-  const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, net, entry.aws.machine);
+  const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, entry.aws.machine);
   if (!res.ok)
     return {
       problems: auditProblems(res),

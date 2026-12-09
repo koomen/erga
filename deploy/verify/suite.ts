@@ -38,14 +38,14 @@ const CLOUDFLARE: Id[] = ["config", "token", "wrangler", "cloudflare", "zones", 
 const CLOUDFLARE_OAUTH: Id[] = ["config", "token", "cloudflare", "zones", "browsers"];
 /** Erga's own deploy on AWS. */
 const CELLD: Id[] = ["config", "aws", "aws-own", "aws-zones", "browsers"];
-/** The gate on CloudFront, in front of Erga on AWS: its test issuer is a Worker. */
+/** ALB SSO in front of Erga on AWS: its test issuer is a Worker. */
 const AWS: Id[] = [...CELLD, "token", "wrangler", "cloudflare", "workers-dev"];
 const TITLES: Record<string, string> = {
   "cf-oauth": "Cloudflare, OAuth, content on another site",
   "cf-sso": "Cloudflare, SSO, content on another site",
   "cf-sso-same": "Cloudflare, SSO, content on the same site",
   "cf-access": "Cloudflare, Access, content on another site",
-  "aws-sso": "AWS, SSO: the gate on CloudFront, content on another site",
+  "aws-sso": "AWS, SSO: ALB native OIDC, content on another site",
   "aws-oauth": "AWS, OAuth: the gate inside celld",
 };
 const COST = {
@@ -53,7 +53,7 @@ const COST = {
     "Cloudflare: some Workers, one D1 database and one R2 bucket, for about 15 minutes. Expected cost: $0 (the plan's included use).",
   access:
     "Cloudflare: two Workers, one D1 database, one R2 bucket, and in the Zero Trust team two Access applications and one identity provider, for about 15 minutes. Expected cost: $0 (the plan's included use).",
-  aws: "AWS: two EC2 machines, two CloudFront distributions with a VPC origin, four Functions, one Lambda@Edge function, two certificates, a bucket, a secret and a KMS key, for about 60 minutes. Cloudflare: one Worker (the test issuer). Expected cost: under $0.50.",
+  aws: "AWS: two EC2 machines, an Application Load Balancer, one origin-less CloudFront distribution for documents' pages, two certificates, a bucket, a secret and a KMS key, for about 60 minutes. Cloudflare: one Worker (the test issuer). Expected cost: under $0.50.",
   celld:
     "AWS: two EC2 machines, two CloudFront distributions with a VPC origin, two certificates, a bucket and a KMS key, for about 45 minutes. Expected cost: under $0.50.",
 };

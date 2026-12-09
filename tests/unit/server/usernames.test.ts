@@ -185,11 +185,9 @@ test("usernames: email. The server refuses the rule until one Google Workspace i
 });
 
 test("usernames: email under SSO (/auth/sso). A verified email creates the account with no username step; a taken name asks to choose", async () => {
-  const { FRONT } = await import("../../../gate/core.ts");
   const { calling } = await import("../../helpers/app.ts");
   const s = server();
   const dir = s.platform.directory;
-  const key = "sso-usernames-front-gate-key-".repeat(2);
   await dir.setAnyoneSignIn(ADMIN, true);
   await dir.identities.link("tester", {
     provider: "sso",
@@ -198,34 +196,51 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
     name: "Tester",
     emails: [{ email: "tester@example.com", verified: true }],
   });
-  (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key, devLogin: null, encryptionKey: "local:secret" };
-  const setEmail = await s.fetch("https://erga.example/api/tools/set_setting", {
-    method: "POST",
-    headers: {
-      origin: "https://erga.example",
-      "content-type": "application/json",
-      [FRONT]: key,
-      ...calling({
-        kind: "person",
-        p: "sso",
-        sub: "sub-tester",
-        email: "tester@example.com",
-        name: "Tester",
-        i: Date.now(),
-        e: Math.floor(Date.now() / 1000) + 3600,
-      }),
+  (s.platform as { signIn: unknown }).signIn = {
+    mode: "gate",
+    at: "inside",
+    sso: {
+      idp: { sso: { authorize: "https://idp.example.com/a", client: "c", scope: "openid" } },
+      exchange: async () => null,
     },
-    body: JSON.stringify({ key: "usernames", value: "email" }),
-  });
+    devLogin: null,
+    encryptionKey: "local:secret",
+  };
+  const setEmail = await s.erga(
+    new Request("https://erga.example/api/tools/set_setting", {
+      method: "POST",
+      headers: {
+        origin: "https://erga.example",
+        "content-type": "application/json",
+        ...calling({
+          kind: "person",
+          p: "sso",
+          sub: "sub-tester",
+          email: "tester@example.com",
+          name: "Tester",
+          i: Date.now(),
+          e: Math.floor(Date.now() / 1000) + 3600,
+        }),
+      },
+      body: JSON.stringify({ key: "usernames", value: "email" }),
+    })
+  );
   expect(setEmail.status).toBe(200);
   const join = (sub: string, email: string) =>
-    s.fetch("https://erga.example/auth/sso?next=/documents", {
-      redirect: "manual",
-      headers: {
-        [FRONT]: key,
-        ...calling({ kind: "person", p: "sso", sub, email, name: "New Person", i: Date.now(), e: Math.floor(Date.now() / 1000) + 3600 }),
-      },
-    });
+    s.erga(
+      new Request("https://erga.example/auth/sso?next=/documents", {
+        redirect: "manual",
+        headers: calling({
+          kind: "person",
+          p: "sso",
+          sub,
+          email,
+          name: "New Person",
+          i: Date.now(),
+          e: Math.floor(Date.now() / 1000) + 3600,
+        }),
+      })
+    );
   // First sign-in with free email prefix: skips /auth/username and creates the account immediately.
   const first = await join("sub-pete", "Pete@Example.com");
   expect([first.status, first.headers.get("location")]).toEqual([302, "/documents"]);
@@ -239,21 +254,22 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
     .map((c) => c.split(";")[0])
     .join("; ");
   const page = await (
-    await s.fetch("https://erga.example/auth/username", {
-      headers: {
-        Cookie: cookie,
-        [FRONT]: key,
-        ...calling({
-          kind: "person",
-          p: "sso",
-          sub: "sub-pete-2",
-          email: "pete@other.example",
-          name: "Other Pete",
-          i: Date.now(),
-          e: Math.floor(Date.now() / 1000) + 3600,
-        }),
-      },
-    })
+    await s.erga(
+      new Request("https://erga.example/auth/username", {
+        headers: {
+          Cookie: cookie,
+          ...calling({
+            kind: "person",
+            p: "sso",
+            sub: "sub-pete-2",
+            email: "pete@other.example",
+            name: "Other Pete",
+            i: Date.now(),
+            e: Math.floor(Date.now() / 1000) + 3600,
+          }),
+        },
+      })
+    )
   ).text();
   expect(page).toContain("The Erga account <b>pete</b> is already taken.");
   expect(page).toContain('name="username" value="pete2"');

@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { Arbitrary, Schema } from "effect";
 import type { Directory, Sql } from "../../../server/directory/index.ts";
 import { CODE_USED_TWICE, GRANT_DAYS, Grants, HANDOFF_TTL_MS, NOT_FOR_AGENTS, ScopeError } from "../../../server/identity/grants.ts";
-import { isAccessMode, providersOf, signInOf } from "../../../server/identity/mode.ts";
+import { allowsPrivateAgent, isAccessMode, isAlbMode, providersOf, signInOf } from "../../../server/identity/mode.ts";
 import { assigned, RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, whyNot } from "../../../server/identity/usernames.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS } from "./harness.ts";
@@ -20,10 +20,12 @@ const ModeAndUsernamesSchema = Schema.Struct({
     "oauthPlain",
     "oauthWithOidc",
     "oauthWithOidcMax40",
-    "gateFront",
+    "gateSsoAlb",
     "gateSsoAccess",
     "gateSsoOidc",
-    "conflictGateSso",
+    "retiredGateKeyNoSso",
+    "retiredGateKeyWhitespace",
+    "retiredGateKeyWithAlbSso",
     "conflictOidc",
     "badOidcJson",
     "badOidcLabel41",
@@ -53,7 +55,7 @@ defineOracle<
   ModeAndUsernamesPlan,
   {
     modeThrows: boolean;
-    expectedMode: { mode: string; at: string | null; access: boolean; providers: string[] } | null;
+    expectedMode: { mode: string; at: string | null; access: boolean; alb: boolean; priv: boolean; providers: string[] } | null;
     expectedReasonNull: boolean;
     expectedAssigned: string | null;
   }
@@ -63,7 +65,7 @@ defineOracle<
   law: {
     id: "identity.mode-usernames",
     statement:
-      "signInOf fails closed on conflicting or malformed deploy settings and accurately classifies providersOf/isAccessMode; whyNot/ruleNow/assigned enforce sole-provider/SSO/Workspace preconditions without ever crashing on mixed ways.",
+      "signInOf fails closed on conflicting, malformed, or retired-GATE_KEY-without-SSO deploy settings (never coming up open) and accurately classifies providersOf/isAccessMode; whyNot/ruleNow/assigned enforce sole-provider/SSO/Workspace preconditions without ever crashing on mixed ways.",
     authority: "server/identity/mode.ts & server/identity/usernames.ts",
   },
   arbitrary: Arbitrary.schema(ModeAndUsernamesSchema),
@@ -81,8 +83,8 @@ defineOracle<
         inGroup: false,
         domainMatch: false,
       })),
-      con("front-gate-and-sso-github-blocked", ["mode-ok", "username-null"], () => ({
-        modeKind: "gateFront",
+      con("alb-gate-and-sso-github-blocked", ["mode-ok", "username-null"], () => ({
+        modeKind: "gateSsoAlb",
         usernameRule: "github",
         waysKind: "ssoOnly",
         rulesKind: "none",
@@ -132,7 +134,7 @@ defineOracle<
         domainMatch: true,
       })),
       con("mixed-google-sso-no-crash", ["mode-throws", "username-null"], () => ({
-        modeKind: "conflictGateSso",
+        modeKind: "conflictOidc",
         usernameRule: "email",
         waysKind: "mixedGoogleSso",
         rulesKind: "none",
@@ -171,6 +173,36 @@ defineOracle<
         inGroup: true,
         domainMatch: true,
       })),
+      con("retired-gate-key-fails-closed", ["mode-throws", "username-null"], () => ({
+        modeKind: "retiredGateKeyNoSso",
+        usernameRule: "email",
+        waysKind: "ssoOnly",
+        rulesKind: "none",
+        anyoneSignIn: false,
+        verified: false,
+        inGroup: false,
+        domainMatch: false,
+      })),
+      con("retired-gate-key-whitespace-open", ["mode-ok", "username-assigned"], () => ({
+        modeKind: "retiredGateKeyWhitespace",
+        usernameRule: "github",
+        waysKind: "githubOnly",
+        rulesKind: "none",
+        anyoneSignIn: true,
+        verified: true,
+        inGroup: false,
+        domainMatch: false,
+      })),
+      con("retired-gate-key-with-alb-sso", ["mode-ok", "username-null"], () => ({
+        modeKind: "retiredGateKeyWithAlbSso",
+        usernameRule: "github",
+        waysKind: "ssoOnly",
+        rulesKind: "none",
+        anyoneSignIn: false,
+        verified: true,
+        inGroup: false,
+        domainMatch: false,
+      })),
     ],
   },
   states: ["mode-ok", "mode-access", "mode-oidc", "mode-throws", "username-assigned", "username-null"],
@@ -180,12 +212,12 @@ defineOracle<
       kind: "real",
       drive(plan, observe) {
         const aud = "a".repeat(64);
+        const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
         const modeInput =
           plan.modeKind === "oauthPlain"
-            ? { gate: "", sso: "", ssoSecret: "", oidc: "", oidcSecret: "", apps: EMPTY_APPS, origins: EMPTY_ORIGINS }
+            ? { sso: "", ssoSecret: "", oidc: "", oidcSecret: "", apps: EMPTY_APPS, origins: EMPTY_ORIGINS }
             : plan.modeKind === "oauthWithOidc"
               ? {
-                  gate: "",
                   sso: "",
                   ssoSecret: "",
                   oidc: JSON.stringify({ label: "Corp SSO", oidc: VALID_OIDC }),
@@ -195,7 +227,6 @@ defineOracle<
                 }
               : plan.modeKind === "oauthWithOidcMax40"
                 ? {
-                    gate: "",
                     sso: "",
                     ssoSecret: "",
                     oidc: JSON.stringify({ label: "L".repeat(40), oidc: VALID_OIDC }),
@@ -203,11 +234,17 @@ defineOracle<
                     apps: EMPTY_APPS,
                     origins: EMPTY_ORIGINS,
                   }
-                : plan.modeKind === "gateFront"
-                  ? { gate: "  key-front  ", sso: "", ssoSecret: "", oidc: "", oidcSecret: "", apps: EMPTY_APPS, origins: EMPTY_ORIGINS }
+                : plan.modeKind === "gateSsoAlb"
+                  ? {
+                      sso: JSON.stringify({ alb: { signer: albArn, issuer: VALID_OIDC.issuer, client: VALID_OIDC.client, hours: 168 } }),
+                      ssoSecret: "",
+                      oidc: "",
+                      oidcSecret: "",
+                      apps: EMPTY_APPS,
+                      origins: EMPTY_ORIGINS,
+                    }
                   : plan.modeKind === "gateSsoAccess"
                     ? {
-                        gate: "",
                         sso: JSON.stringify({ access: { team: "acme", aud } }),
                         ssoSecret: "",
                         oidc: "",
@@ -217,7 +254,6 @@ defineOracle<
                       }
                     : plan.modeKind === "gateSsoOidc"
                       ? {
-                          gate: "",
                           sso: JSON.stringify({ oidc: VALID_OIDC }),
                           ssoSecret: "sec",
                           oidc: "",
@@ -225,63 +261,89 @@ defineOracle<
                           apps: EMPTY_APPS,
                           origins: EMPTY_ORIGINS,
                         }
-                      : plan.modeKind === "conflictGateSso"
+                      : plan.modeKind === "retiredGateKeyNoSso"
                         ? {
-                            gate: "k",
-                            sso: JSON.stringify({ access: { team: "acme", aud } }),
+                            sso: "",
                             ssoSecret: "",
+                            gateKey: "retired-cloudfront-gate-key-32-chars",
                             oidc: "",
                             oidcSecret: "",
                             apps: EMPTY_APPS,
                             origins: EMPTY_ORIGINS,
                           }
-                        : plan.modeKind === "conflictOidc"
+                        : plan.modeKind === "retiredGateKeyWhitespace"
                           ? {
-                              gate: "k",
                               sso: "",
                               ssoSecret: "",
-                              oidc: JSON.stringify({ label: "X", oidc: VALID_OIDC }),
-                              oidcSecret: "s",
+                              gateKey: "   ",
+                              oidc: "",
+                              oidcSecret: "",
                               apps: EMPTY_APPS,
                               origins: EMPTY_ORIGINS,
                             }
-                          : plan.modeKind === "badOidcLabel41"
+                          : plan.modeKind === "retiredGateKeyWithAlbSso"
                             ? {
-                                gate: "",
-                                sso: "",
+                                sso: JSON.stringify({
+                                  alb: { signer: albArn, issuer: VALID_OIDC.issuer, client: VALID_OIDC.client, hours: 168 },
+                                }),
                                 ssoSecret: "",
-                                oidc: JSON.stringify({ label: "L".repeat(41), oidc: VALID_OIDC }),
-                                oidcSecret: "s",
+                                gateKey: "stray-retired-gate-key-32-chars-000",
+                                oidc: "",
+                                oidcSecret: "",
                                 apps: EMPTY_APPS,
                                 origins: EMPTY_ORIGINS,
                               }
-                            : plan.modeKind === "badOidcEmptyLabel"
+                            : plan.modeKind === "conflictOidc"
                               ? {
-                                  gate: "",
-                                  sso: "",
+                                  sso: JSON.stringify({ access: { team: "acme", aud } }),
                                   ssoSecret: "",
-                                  oidc: JSON.stringify({ label: "   ", oidc: VALID_OIDC }),
+                                  oidc: JSON.stringify({ label: "X", oidc: VALID_OIDC }),
                                   oidcSecret: "s",
                                   apps: EMPTY_APPS,
                                   origins: EMPTY_ORIGINS,
                                 }
-                              : {
-                                  gate: "",
-                                  sso: "",
-                                  ssoSecret: "",
-                                  oidc: JSON.stringify({ label: "X", oidc: [] }),
-                                  oidcSecret: "s",
-                                  apps: EMPTY_APPS,
-                                  origins: EMPTY_ORIGINS,
-                                };
+                              : plan.modeKind === "badOidcLabel41"
+                                ? {
+                                    sso: "",
+                                    ssoSecret: "",
+                                    oidc: JSON.stringify({ label: "L".repeat(41), oidc: VALID_OIDC }),
+                                    oidcSecret: "s",
+                                    apps: EMPTY_APPS,
+                                    origins: EMPTY_ORIGINS,
+                                  }
+                                : plan.modeKind === "badOidcEmptyLabel"
+                                  ? {
+                                      sso: "",
+                                      ssoSecret: "",
+                                      oidc: JSON.stringify({ label: "   ", oidc: VALID_OIDC }),
+                                      oidcSecret: "s",
+                                      apps: EMPTY_APPS,
+                                      origins: EMPTY_ORIGINS,
+                                    }
+                                  : {
+                                      sso: "",
+                                      ssoSecret: "",
+                                      oidc: JSON.stringify({ label: "X", oidc: [] }),
+                                      oidcSecret: "s",
+                                      apps: EMPTY_APPS,
+                                      origins: EMPTY_ORIGINS,
+                                    };
 
         let modeThrew = false;
-        let modeSummary: { mode: string; at: string | null; access: boolean; providers: string[] } | null = null;
+        let modeSummary: { mode: string; at: string | null; access: boolean; alb: boolean; priv: boolean; providers: string[] } | null =
+          null;
         let errText = "";
         try {
           const s = signInOf(modeInput);
           const acc = isAccessMode(s);
-          modeSummary = { mode: s.mode, at: s.mode === "gate" ? s.at : null, access: acc, providers: providersOf(s) };
+          modeSummary = {
+            mode: s.mode,
+            at: s.mode === "gate" ? s.at : null,
+            access: acc,
+            alb: isAlbMode(s),
+            priv: allowsPrivateAgent(s),
+            providers: providersOf(s),
+          };
           if (acc) observe("reach", "mode-access");
           else if (s.mode === "oauth" && s.issuer) observe("reach", "mode-oidc");
           else observe("reach", "mode-ok");
@@ -292,7 +354,10 @@ defineOracle<
         }
         observe("mode", {
           threw: modeThrew,
-          errNonEmpty: !modeThrew || errText.length > 0,
+          errNonEmpty:
+            !modeThrew ||
+            (errText.length > 0 &&
+              (plan.modeKind !== "retiredGateKeyNoSso" || (errText.includes("GATE_KEY") && errText.includes("bun erga setup")))),
           summary: modeSummary,
           nullAccess: isAccessMode(null),
         });
@@ -360,22 +425,22 @@ defineOracle<
   ],
   model: (plan) => {
     const modeThrows =
-      plan.modeKind === "conflictGateSso" ||
+      plan.modeKind === "retiredGateKeyNoSso" ||
       plan.modeKind === "conflictOidc" ||
       plan.modeKind === "badOidcJson" ||
       plan.modeKind === "badOidcLabel41" ||
       plan.modeKind === "badOidcEmptyLabel";
     const expectedMode = modeThrows
       ? null
-      : plan.modeKind === "oauthPlain"
-        ? { mode: "oauth", at: null, access: false, providers: ["github", "google"] }
+      : plan.modeKind === "oauthPlain" || plan.modeKind === "retiredGateKeyWhitespace"
+        ? { mode: "oauth", at: null, access: false, alb: false, priv: false, providers: ["github", "google"] }
         : plan.modeKind === "oauthWithOidc" || plan.modeKind === "oauthWithOidcMax40"
-          ? { mode: "oauth", at: null, access: false, providers: ["github", "google", "oidc"] }
-          : plan.modeKind === "gateFront"
-            ? { mode: "gate", at: "front", access: false, providers: ["sso"] }
+          ? { mode: "oauth", at: null, access: false, alb: false, priv: false, providers: ["github", "google", "oidc"] }
+          : plan.modeKind === "gateSsoAlb" || plan.modeKind === "retiredGateKeyWithAlbSso"
+            ? { mode: "gate", at: "alb", access: false, alb: true, priv: true, providers: ["sso"] }
             : plan.modeKind === "gateSsoAccess"
-              ? { mode: "gate", at: "inside", access: true, providers: ["sso"] }
-              : { mode: "gate", at: "inside", access: false, providers: ["sso"] };
+              ? { mode: "gate", at: "inside", access: true, alb: false, priv: false, providers: ["sso"] }
+              : { mode: "gate", at: "inside", access: false, alb: false, priv: false, providers: ["sso"] };
     const reasonNull =
       plan.usernameRule === "choose" ||
       (plan.usernameRule === "github" && plan.waysKind === "githubOnly") ||
@@ -413,6 +478,19 @@ defineOracle<
       corrupt: (trace) => {
         const u = trace.find((o) => o.checkpoint === "usernames");
         if (u) (u.value as any).reasonNull = true;
+        return trace;
+      },
+    },
+    {
+      name: "catches retired GATE_KEY without SSO failing open as oauth",
+      law: "identity.mode-usernames",
+      history: "retired-gate-key-fails-closed",
+      corrupt: (trace) => {
+        const m = trace.find((o) => o.checkpoint === "mode");
+        if (m) {
+          (m.value as any).threw = false;
+          (m.value as any).summary = { mode: "oauth", at: null, access: false, alb: false, priv: false, providers: ["github", "google"] };
+        }
         return trace;
       },
     },

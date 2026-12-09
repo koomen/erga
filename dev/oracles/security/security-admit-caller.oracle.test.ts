@@ -452,7 +452,18 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
         const platform = {
           secret: "test-secret",
           dev: () => plan.devHost,
-          signIn: plan.mode === "oauth" ? { mode: "oauth", devLogin: "devuser" } : { mode: "gate", at: "front" },
+          signIn:
+            plan.mode === "oauth"
+              ? { mode: "oauth", devLogin: "devuser" }
+              : {
+                  mode: "gate",
+                  at: "alb",
+                  alb: {
+                    signer: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
+                    issuer: "https://idp.example.com",
+                    client: "sso-c",
+                  },
+                },
           directory: {
             users,
             identities: {
@@ -635,7 +646,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
 // ============================================================================
 
 const CallerPlanSchema = Schema.Struct({
-  mode: Schema.Literals(["oauth", "oauthWithOidc", "gateInsideSso", "gateFront"]),
+  mode: Schema.Literals(["oauth", "oauthWithOidc", "gateInsideSso", "gateAlb"]),
   hostKind: Schema.Literals(["appProd", "appLocalPort", "docSubdomain", "customDomain"]),
   path: Schema.Literals(["/documents", CALLBACK, `${SIGN_IN}?idp=github`, `${SIGN_IN}?idp=github&x=pending`, `${SIGN_IN}?idp=oidc`]),
   hasDeployApp: Schema.Boolean,
@@ -686,7 +697,7 @@ function evalToyCaller(plan: CallerPlan): CallerObs {
   const url = new URL(urlStr);
   const localPort = toyIsLocal(url) && url.port ? `:${url.port}` : "";
   const content = `${toyIsLocal(url) ? "localhost" : "pages.example.com"}${localPort}`;
-  const isGate = plan.mode === "gateInsideSso" || plan.mode === "gateFront";
+  const isGate = plan.mode === "gateInsideSso" || plan.mode === "gateAlb";
   const sso = plan.mode === "gateInsideSso";
   const host = url.host.toLowerCase();
   const apart = host.endsWith(`.${content}`) || url.hostname === "custom.example.org";
@@ -709,7 +720,7 @@ function evalToyCaller(plan: CallerPlan): CallerObs {
     askHeader: "out",
     askNoStore: true,
     content,
-    signedOutUrl: isGate ? `${SIGNED_OUT_AT}?end` : "/",
+    signedOutUrl: plan.mode === "gateAlb" ? SIGNED_OUT_AT : isGate ? `${SIGNED_OUT_AT}?end` : "/",
     wantsGithubGroups: plan.hasGroupsRule && !plan.rulesThrow,
     wantsGoogleGroups: false,
     dbReadOnNonCallback: false,
@@ -784,8 +795,8 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         memberOnlyCaller: false,
         signInDays: 30,
       })),
-      con("gate-front-custom-domain", ["gate-front"], () => ({
-        mode: "gateFront",
+      con("gate-alb-custom-domain", ["gate-alb"], () => ({
+        mode: "gateAlb",
         hostKind: "customDomain",
         path: "/documents",
         hasDeployApp: true,
@@ -836,7 +847,15 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
                 }
               : plan.mode === "gateInsideSso"
                 ? { mode: "gate" as const, at: "inside" as const, sso: { idp: ssoIdp } }
-                : { mode: "gate" as const, at: "front" as const };
+                : {
+                    mode: "gate" as const,
+                    at: "alb" as const,
+                    alb: {
+                      signer: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
+                      issuer: "https://idp.example.com",
+                      client: "sso-c",
+                    },
+                  };
 
         const ownMap = new Map<string, unknown>();
         const own = {

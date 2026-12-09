@@ -1,13 +1,12 @@
 // Three-way external-agent switch, grant lifetime cap, and trusted-client silent authorize oracles,
 // imported by dev/oracles/gate/gate-agent-auth.oracle.test.ts.
-//   1. Three-way external-agent switch (`off | bridge | oauth`) with Worker <-> CloudFront parity.
+//   1. Three-way external-agent switch (`off | bridge | oauth`) against the independent spec model.
 //   2. Grant lifetime strictly capped at the server's sign-in length (`signInDays`).
 //   3. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.
 
 import { Arbitrary, Schema } from "effect";
 import { after, gate, open, seal, SERVER, TOKEN } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
-import { distribution } from "../../machines/gate/model/cloudfront.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
@@ -49,7 +48,6 @@ interface ThreeWaySwitchObs {
   readonly offPrivate: OffPrivateResults;
   readonly bridge: HostedSplitResults;
   readonly oauth: HostedSplitResults;
-  readonly workerEqualsCloudFront: boolean;
 }
 
 const SURFACES: readonly SpecAgentSurface[] = [
@@ -91,26 +89,24 @@ function specOffPrivateResults(): OffPrivateResults {
 }
 
 const SWITCH_WORLDS = new Map<string, World>();
-async function getSwitchWorld(mode: AgentsMode, mount: "worker" | "cloudfront", extra: Partial<PlannedGateConfig> = {}): Promise<World> {
-  const key = `${mode}:${mount}:${extra.privateHost ?? ""}`;
+async function getSwitchWorld(mode: AgentsMode, extra: Partial<PlannedGateConfig> = {}): Promise<World> {
+  const key = `${mode}:${extra.privateHost ?? ""}`;
   let w = SWITCH_WORLDS.get(key);
   if (!w) {
     const plannedCfg = { health: undefined, agents: mode, ...extra } as Partial<PlannedGateConfig>;
-    w = new World({ open: false, idp: "oidc", site: "cross" }, { mount, agents: mode, config: plannedCfg });
-    if (mount === "cloudfront") w.front = await distribution(w);
+    w = new World({ open: false, idp: "oidc", site: "cross" }, { agents: mode, config: plannedCfg });
     SWITCH_WORLDS.set(key, w);
   }
   w.forget();
   return w;
 }
 
-async function probeModeOnMount(
+async function probeMode(
   mode: AgentsMode,
-  mount: "worker" | "cloudfront",
   plan: SwitchScenario,
   extra: Partial<PlannedGateConfig> = {}
 ): Promise<ModeResults & { "oauth-authorize-configured": boolean; "oauth-register-hosted": boolean; "oauth-authorize-hosted": boolean }> {
-  const w = await getSwitchWorld(mode, mount, extra);
+  const w = await getSwitchWorld(mode, extra);
   const origin = w.origin();
   const nowS = Math.floor(Date.now() / 1000);
   const shellCookie = await seal(
@@ -240,19 +236,12 @@ const pickHostedSplit = ({
 
 defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
   id: "gate.agents.three-way-switch-and-parity",
-  owns: [
-    "gate/core.ts",
-    "gate/agents.ts",
-    "gate/mounts/web.ts",
-    "gate/mounts/aws/cloudfront-agents.ts",
-    "gate/mounts/aws/cloudfront-request.ts",
-  ],
+  owns: ["gate/core.ts", "gate/agents.ts", "gate/mounts/web.ts"],
   law: {
     id: "GATE.AGENTS.THREE_WAY_SWITCH_PARITY",
     statement:
-      "Agents switch `off` rejects Bearer, /oauth/*, /.well-known/oauth-*, /mcp, and /tokens/new at the public edge (with a configured privateHost, browser /oauth/authorize still works behind sign-in strictly for configured redirects, never loopback or built-in hosted redirects); `bridge` enables the OAuth server for local agents (loopback callbacks) and /tokens/new + Bearer while refusing hosted connectors' callbacks (400); `oauth` enables local + hosted connectors — identically on Worker and CloudFront mounts.",
-    authority:
-      "gate/core.ts; gate/agents.ts; gate/mounts/web.ts; gate/mounts/aws/cloudfront-agents.ts; gate/mounts/aws/cloudfront-request.ts",
+      "Agents switch `off` rejects Bearer, /oauth/*, /.well-known/oauth-*, /mcp, and /tokens/new at the public edge (with a configured privateHost, browser /oauth/authorize still works behind sign-in strictly for configured redirects, never loopback or built-in hosted redirects); `bridge` enables the OAuth server for local agents (loopback callbacks) and /tokens/new + Bearer while refusing hosted connectors' callbacks (400); `oauth` enables local + hosted connectors.",
+    authority: "gate/core.ts; gate/agents.ts; gate/mounts/web.ts",
   },
   arbitrary: Arbitrary.schema(SwitchScenarioSchema),
   histories: {
@@ -320,7 +309,6 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
       "oauth-register-hosted": true,
       "oauth-authorize-hosted": true,
     },
-    workerEqualsCloudFront: true,
   }),
   targets: [
     {
@@ -332,7 +320,6 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
           offPrivate: specOffPrivateResults(),
           bridge: specHostedSplitResults("bridge"),
           oauth: specHostedSplitResults("oauth"),
-          workerEqualsCloudFront: true,
         } satisfies ThreeWaySwitchObs);
       },
     },
@@ -345,30 +332,17 @@ defineOracle<SwitchScenario, SwitchScenario, ThreeWaySwitchObs>({
           redirects: [SWITCH_CONFIGURED_URI],
           trustedRedirects: [SWITCH_CONFIGURED_URI],
         };
-        const [wOff, cOff] = await Promise.all([probeModeOnMount("off", "worker", plan), probeModeOnMount("off", "cloudfront", plan)]);
-        const [wOffPriv, cOffPriv] = await Promise.all([
-          probeModeOnMount("off", "worker", plan, privCfg),
-          probeModeOnMount("off", "cloudfront", plan, privCfg),
+        const [wOff, wOffPriv, wBridge, wOauth] = await Promise.all([
+          probeMode("off", plan),
+          probeMode("off", plan, privCfg),
+          probeMode("bridge", plan),
+          probeMode("oauth", plan),
         ]);
-        const [wBridge, cBridge] = await Promise.all([
-          probeModeOnMount("bridge", "worker", plan),
-          probeModeOnMount("bridge", "cloudfront", plan),
-        ]);
-        const [wOauth, cOauth] = await Promise.all([
-          probeModeOnMount("oauth", "worker", plan),
-          probeModeOnMount("oauth", "cloudfront", plan),
-        ]);
-        const workerEqualsCloudFront =
-          JSON.stringify(stripExtra(wOff)) === JSON.stringify(stripExtra(cOff)) &&
-          JSON.stringify(pickOffPrivate(wOffPriv)) === JSON.stringify(pickOffPrivate(cOffPriv)) &&
-          JSON.stringify(pickHostedSplit(wBridge)) === JSON.stringify(pickHostedSplit(cBridge)) &&
-          JSON.stringify(pickHostedSplit(wOauth)) === JSON.stringify(pickHostedSplit(cOauth));
         observe("obs", {
           off: stripExtra(wOff),
           offPrivate: pickOffPrivate(wOffPriv),
           bridge: pickHostedSplit(wBridge),
           oauth: pickHostedSplit(wOauth),
-          workerEqualsCloudFront,
         } satisfies ThreeWaySwitchObs);
       },
     },

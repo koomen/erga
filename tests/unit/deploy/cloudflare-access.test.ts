@@ -230,7 +230,7 @@ test("--recheck-hours is an answer of the sign-in with Cloudflare Access: the se
   );
   // Only Cloudflare Access has it: an issuer's sign-in, and no single sign-on, say why.
   const only =
-    "--recheck-hours is only for Cloudflare Access (--sign-in sso --team): leave it out. With --front alb, --sign-in-days sets the session; elsewhere an admin sets the re-check on the server's Sign-in page.";
+    "--recheck-hours is only for Cloudflare Access (--sign-in sso --team): leave it out. On AWS SSO, --sign-in-days sets the session; elsewhere an admin sets the re-check on the server's Sign-in page.";
   expect(missing({ ...eight, team: "", aud: "", issuer: "https://idp.example.com", client: "c" })).toEqual([only]);
   expect(missing({ ...eight, signIn: "", team: "", aud: "", given: ["recheckHours"] })).toEqual([only]);
 });

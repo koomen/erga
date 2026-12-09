@@ -1,7 +1,6 @@
 // The gate and other sites' pages (gate/core.ts, Framing): a nonce that a document's script chose, the cookies that a
 // frame in another site's tab sends, who may hold the gate's own pages in a frame, what a frame with no proof gets,
-// and a person's request that a page of another origin sent. (The same at the mounts: tests/unit/gate/gate-mounts.test.ts,
-// tests/unit/gate/gate-cloudfront.test.ts.)
+// and a person's request that a page of another origin sent. (The same at the mount: tests/unit/gate/gate-mounts.test.ts.)
 
 import { expect, test } from "bun:test";
 import { after as afterAs, type Caller, seal } from "../../../gate/core.ts";

@@ -21,16 +21,19 @@ import { DIR } from "../../deploy/own/store";
 export const MARK = "AWS-SETUP-RAN ";
 
 const DEPLOYER = "erga-example-com-deployer";
-const stack = {
+const stackOutputs = (o: Record<string, string>) => ({
   StackStatus: "UPDATE_COMPLETE",
-  Outputs: Object.entries({
-    Machine: "i-0abc",
-    Bucket: "erga-bucket",
-    Key: "arn:aws:kms:us-west-2:444455556666:key/1",
-    AppCertificate: "arn:app",
-    PagesCertificate: "arn:pages",
-  }).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })),
-};
+  Outputs: Object.entries(o).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })),
+});
+const certsStack = stackOutputs({
+  AppCertificate: "arn:app",
+  PagesCertificate: "arn:pages",
+});
+const mainStack = stackOutputs({
+  Machine: "i-0abc",
+  Bucket: "erga-bucket",
+  Key: "arn:aws:kms:us-west-2:444455556666:key/1",
+});
 const zone = (Id: string, Name: string) => ({ Id: `/hostedzone/${Id}`, Name, Config: { PrivateZone: false } });
 const ran = (out: string) => ({ Status: "Success", StandardOutputContent: out, StandardErrorContent: "" });
 const change = (Action: string, LogicalResourceId: string, ResourceType: string) => ({
@@ -116,9 +119,11 @@ const answers: [string, unknown | ((call: string) => unknown)][] = [
   ["sts get-caller-identity*", { Account: "444455556666", Arn: "arn:aws:iam::444455556666:user/ada" }],
   ["route53 list-hosted-zones*", { HostedZones: [zone("Z1", "example.com."), zone("Z2", "example-pages.com.")] }],
   ["ec2 describe-managed-prefix-lists*", { PrefixLists: [{ PrefixListId: "pl-1" }] }],
-  ["cloudformation describe-stacks*", { Stacks: [stack] }],
+  ["cloudformation describe-stacks --stack-name erga-example-com-certs *", { Stacks: [certsStack] }],
+  ["cloudformation describe-stacks*", { Stacks: [mainStack] }],
   ["ssm get-parameters-by-path*", { Parameters: [] }],
   ["ssm get-parameter *", { Parameter: { Value: "abc123" } }],
+  ["ssm put-parameter*", {}],
   // What the machine runs: the admin's row, the server's health, the release's settings.
   ["ssm send-command*'admin:'*", { Command: { CommandId: "admin" } }],
   ["ssm send-command*/api/health*", { Command: { CommandId: "health" } }],

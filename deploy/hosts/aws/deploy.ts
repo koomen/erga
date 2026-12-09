@@ -35,14 +35,9 @@ export async function liveOnAws(aws: Aws, stack: string): Promise<string | null>
 /**
  * The health of the instance's server now, as the machine itself sees it: the server's own report on the loopback, read
  * through Systems Manager (no request from outside). `why`: the checks that failed. Null: the server gave no report.
- * `gate`: with the gate in front, the stack's secret that holds its key (the entry's `aws.gate`), and the region.
  */
-export async function healthOnAws(
-  aws: Aws,
-  machine: string,
-  gate?: { key: string; region: string }
-): Promise<{ ok: boolean; version: string | null; why: string } | null> {
-  const out = (await onMachine(aws, machine, healthScript(gate), 60)).trim();
+export async function healthOnAws(aws: Aws, machine: string): Promise<{ ok: boolean; version: string | null; why: string } | null> {
+  const out = (await onMachine(aws, machine, healthScript(), 60)).trim();
   let h: { ok?: unknown; version?: unknown; checks?: Record<string, { ok?: boolean; error?: string }> } | null = null;
   try {
     h = JSON.parse(out);
@@ -82,7 +77,6 @@ export function awsApi(e: AwsEntry, first?: { version: string; sql: string }): A
     bucket: e.aws.bucket,
     region: e.aws.region,
     stack: e.aws.stack,
-    gateKey: e.aws.gate,
     privateAgentKey: e.aws.privateAgent?.key,
   };
   return {

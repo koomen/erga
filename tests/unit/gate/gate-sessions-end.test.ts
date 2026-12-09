@@ -5,7 +5,7 @@
 // document's next request is refused too, with zero frame cookies to chase down.
 
 import { expect, test } from "bun:test";
-import { after, type Caller, FRONT, gate, seal, signedIn } from "../../../gate/core.ts";
+import { after, type Caller, gate, seal, signedIn } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
 import { calling, server as app } from "../../helpers/app";
 import {
@@ -134,15 +134,24 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(200);
 });
 
-test("a gate in front: Erga refuses a person whose access ended on app-origin parent-fetch at the next request", async () => {
-  const KEY = "front-gate-key-".repeat(3);
+test("behind ALB SSO: Erga refuses a person whose access ended on app-origin parent-fetch at the next request", async () => {
   const s = app();
   await s.dir.setAnyoneSignIn(ADMIN, true);
   await s.dir.config.set(ADMIN, "usernames", "email");
-  (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
+  (s.platform as { signIn: unknown }).signIn = {
+    mode: "gate",
+    at: "alb",
+    alb: {
+      signer: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
+      issuer: "https://idp.example.com",
+      client: "client-1",
+    },
+    devLogin: null,
+    encryptionKey: "local:secret",
+  };
   const ada: Caller = {
     kind: "person",
-    p: "corp-oidc",
+    p: "sso",
     sub: "sub-ada",
     email: "ada@example.com",
     name: "Ada",
@@ -150,7 +159,7 @@ test("a gate in front: Erga refuses a person whose access ended on app-origin pa
     e: Date.now() / 1000 + 3600,
   };
   const ask = (url: string, caller: Caller, headers: Record<string, string> = {}) =>
-    s.fetch(url, { redirect: "manual", headers: { [FRONT]: KEY, ...calling(caller), ...headers } });
+    s.erga(new Request(url, { redirect: "manual", headers: { ...calling(caller), ...headers } }));
   await ask(`${ORIGIN}/auth/sso`, ada);
   expect((await s.dir.identities.find("sso", "sub-ada"))?.login).toBe("ada");
   const at = (await ask(`${ORIGIN}/new`, ada)).headers.get("location")!;

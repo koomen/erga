@@ -42,10 +42,10 @@ export async function cloudflare(): Promise<Connection | { why: string }> {
 type SignIn = NonNullable<Seen["live"]>["signIn"];
 
 /**
- * Whether the settings that a release runs with are the sign-in that the answers name: with single sign-on on
- * Cloudflare the gate's setting (`oidc`: the issuer's endpoints), and the GitHub app that the instance's entry names,
- * if it names one (`githubId`). On AWS the gate's values are in its own code, in the stacks: a run of setup brings
- * them to the answers. A person's own sign-in, on the setup page, proves the rest: setup asks the server nothing.
+ * Whether the settings that a release runs with are the sign-in that the answers name: with single sign-on
+ * the gate's setting (`oidc`: the issuer's endpoints; `albSigner`: ALB ARN on AWS SSO), and the GitHub app that the
+ * instance's entry names, if it names one (`githubId`). A person's own sign-in, on the setup page, proves the rest:
+ * setup asks the server nothing.
  */
 export function signInOf(
   a: Answers,

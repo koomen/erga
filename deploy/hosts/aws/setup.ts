@@ -2,23 +2,21 @@
 //
 //   1. What setup observes: the AWS CLI's profiles and login, the account's Route 53 zones, the stack, and the server.
 //   2. The plan: the templates into .erga/aws/, from the answers (the review shows their resources).
-//   3. The build: AWS's change sets, applied (us-east-1 certificates/functions first on create, or main first when
+//   3. The build: AWS's change sets, applied (us-east-1 certificates first on create, or main first when
 //      retiring outputs from us-east-1); the entry from the stack's outputs; the secrets into Parameter Store
 //      (encrypted with the stack's key); the programs into the bucket and onto the machine (`prepareMachine`); then
-//      `bun erga deploy`'s code, with the first rows. With the organization's sign-in, the sign-in's endpoints come
-//      from its issuer: on `--front alb` its client secret goes into AWS Secrets Manager in the instance's region; on
-//      the CloudFront gate (`deploy/hosts/aws/gate.ts`) its client secret goes into Parameter Store and its edge key
-//      goes into its KeyValueStore after the us-east-1 stack.
+//      `bun erga deploy`'s code, with the first rows. With the organization's sign-in (AWS ALB SSO), the sign-in's
+//      endpoints come from its issuer and its client secret goes into AWS Secrets Manager in the instance's region.
 
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { buildPagesFunction } from "../../../gate/build.ts";
 import { type AwsEntry, type Config, entryOf, readConfig, withEntry, writeConfig } from "../../cli/config";
 import { type DeployOptions, deployInstance } from "../../cli/deploy";
 import type { Fetch } from "../../deployer/http";
 import type { Seen } from "../../own/flow";
 import {
   ALB_SIGN_IN_DAYS_MAX,
-  agentsOf,
   albHours,
   type Answers,
   emailClaimOf,
@@ -27,16 +25,17 @@ import {
   isAlb,
   pagesOf,
   sso,
+  ssoSetting,
   stackOf,
   varsOf,
 } from "../../own/plan";
 import { DIR } from "../../own/store";
+import { gateHash } from "../../release";
+import { auditDir, readAuditManifest, writeAuditBundle } from "./audit";
 import { type Aws, awsCli, awsNow, whoAmI, type Where } from "./cli";
 import { factsOnAws, healthOnAws, liveOnAws } from "./deploy";
 import { hasDeployer } from "./deployer";
-import { buildPagesFunction } from "../../../gate/build.ts";
-import { auditDir, readAuditManifest, writeAuditBundle } from "./audit";
-import { gateCode, putEdgeKey, putGateHash } from "./gate";
+import { gateParam } from "./deployer/aws";
 import { onMachine, provisionScript, putPrograms, sqlScript, syncPrivateAgentNginxScript, untilReachable } from "./machine";
 import {
   applyStack,
@@ -51,7 +50,7 @@ import {
   writeTemplates,
   zoneOf,
 } from "./stack";
-import { albIdpSecretName, type AwsShape, GATE_FUNCTIONS, idpSecretParam, type Oidc, paramPath } from "./template";
+import { albIdpSecretName, type AwsShape, type Oidc, paramPath } from "./template";
 
 /** The AWS CLI's place for the answers: the profile (default: the CLI's own) and the region. */
 export const whereOf = (a: Answers): Where => ({
@@ -145,31 +144,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
     stack,
     egress,
     domains,
-    // With the organization's sign-in: the gate in front, built for this instance's hosts and its issuer.
-    edge: sso(a)
-      ? {
-          kind: "gate",
-          prefixList,
-          code: await gateCode(
-            stack,
-            domains,
-            {
-              ...(await discoverOidc(a.issuer, net)),
-              clientId: a.client,
-              ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
-            },
-            whereOf(a).region,
-            Number(a.signInDays) || undefined,
-            agentsOf(a),
-            {
-              redirects: a.oauthRedirects,
-              trustedRedirects: a.trustedRedirects,
-              privateHost: a.privateMcp || undefined,
-            }
-          ),
-        }
-      : { kind: "cloudfront", prefixList, pagesFunction: await buildPagesFunction({ shell: domains.app, https: true }) },
-    ...(privateAgent ? { privateAgent } : {}),
+    edge: { kind: "cloudfront", prefixList, pagesFunction: await buildPagesFunction({ shell: domains.app, https: true }) },
   };
 }
 
@@ -236,7 +211,7 @@ export async function observeAws(dir: string, a: Answers, seen: Seen): Promise<S
   const version = await liveOnAws(aws, name).catch(() => null);
   if (!version) return { ...seen, live: { version: null, healthy: false, signIn: null } };
   const [h, facts] = await Promise.all([
-    healthOnAws(aws, machine.machine, st.outputs.GateKey ? { key: st.outputs.GateKey, region: where.region } : undefined).catch(() => null),
+    healthOnAws(aws, machine.machine).catch(() => null),
     factsOnAws(aws, name, machine).catch(() => null),
   ]);
   const vars = (facts?.facts as { vars?: Record<string, string> } | null)?.vars;
@@ -272,31 +247,25 @@ function resourcesOf(file: string): string[] {
   }
 }
 
-/** Whether Parameter Store in `cli`'s region has the sign-in's client secret (its description only: never its value). */
-const hasIdpSecretIn = (cli: Aws, stack: string) =>
-  cli<{ Parameters: unknown[] }>("ssm", "describe-parameters", "--parameter-filters", `Key=Name,Values=${idpSecretParam(stack)}`).then(
-    (r) => r.Parameters.length > 0,
-    () => false
-  );
-
-/** Whether AWS Secrets Manager in `cli`'s region has an active (non-deleted) OIDC client secret for an ALB front door. */
+/** Whether AWS Secrets Manager in `cli`'s region has an active (non-deleted) OIDC client secret for AWS ALB SSO. */
 const hasAlbIdpSecret = (cli: Aws, stack: string) =>
   cli<{ DeletedDate?: unknown }>("secretsmanager", "describe-secret", "--secret-id", albIdpSecretName(stack)).then(
     (r) => !r.DeletedDate,
     () => false
   );
 
-/** Whether the sign-in's client secret is present (Secrets Manager for ALB; Parameter Store for CloudFront gate). */
-const idpSecretThere = (a: Answers) => {
-  const cli = awsCli(whereOf(a));
-  const stack = stackOf(a);
-  return isAlb(a) ? hasAlbIdpSecret(cli, stack) : hasIdpSecretIn(cli, stack);
-};
+/** Whether the sign-in's client secret is present in AWS Secrets Manager. */
+const idpSecretThere = (a: Answers) => hasAlbIdpSecret(awsCli(whereOf(a)), stackOf(a));
+
+/** Records which `GatePages` edge build setup installed: the cloud deployer checks it before putting a release (D7). */
+export async function putGateHash(aws: Aws, stack: string, hash = gateHash()): Promise<void> {
+  await aws("ssm", "put-parameter", "--name", gateParam(stack), "--value", hash, "--type", "String", "--overwrite");
+}
 
 /**
- * The client secret of the organization's sign-in: into AWS Secrets Manager (for `--front alb`, where CloudFormation
- * resolves `{{resolve:secretsmanager:...}}` into ALB listener rules) or Parameter Store (for CloudFront's regional
- * callback Lambda). Goes through a mode-0600 file only, never a command line, and the file is removed immediately.
+ * The client secret of the organization's sign-in: into AWS Secrets Manager (where CloudFormation resolves
+ * `{{resolve:secretsmanager:...}}` into ALB listener rules). Goes through a mode-0600 file only, never a command line,
+ * and the file is removed immediately.
  */
 export async function putOidcSecret(a: Answers, value: string, dir = DIR) {
   const file = join(dir, `oidc-${process.pid}.tmp`);
@@ -304,40 +273,26 @@ export async function putOidcSecret(a: Answers, value: string, dir = DIR) {
   try {
     const cli = awsCli(whereOf(a));
     const stack = stackOf(a);
-    if (isAlb(a)) {
-      const name = albIdpSecretName(stack);
-      try {
-        await cli(
-          "secretsmanager",
-          "create-secret",
-          "--name",
-          name,
-          "--description",
-          `Erga ${stack}: OIDC client secret for AWS ALB`,
-          "--secret-string",
-          `file://${file}`,
-          "--tags",
-          `Key=erga,Value=${stack}`
-        );
-      } catch (e) {
-        if (!/ResourceExistsException|already exists|scheduled for deletion/i.test((e as Error).message)) throw e;
-        const desc = await cli<{ DeletedDate?: unknown }>("secretsmanager", "describe-secret", "--secret-id", name).catch(() => null);
-        if (desc?.DeletedDate) await cli("secretsmanager", "restore-secret", "--secret-id", name);
-        await cli("secretsmanager", "put-secret-value", "--secret-id", name, "--secret-string", `file://${file}`);
-      }
-      return;
+    const name = albIdpSecretName(stack);
+    try {
+      await cli(
+        "secretsmanager",
+        "create-secret",
+        "--name",
+        name,
+        "--description",
+        `Erga ${stack}: OIDC client secret for AWS ALB`,
+        "--secret-string",
+        `file://${file}`,
+        "--tags",
+        `Key=erga,Value=${stack}`
+      );
+    } catch (e) {
+      if (!/ResourceExistsException|already exists|scheduled for deletion/i.test((e as Error).message)) throw e;
+      const desc = await cli<{ DeletedDate?: unknown }>("secretsmanager", "describe-secret", "--secret-id", name).catch(() => null);
+      if (desc?.DeletedDate) await cli("secretsmanager", "restore-secret", "--secret-id", name);
+      await cli("secretsmanager", "put-secret-value", "--secret-id", name, "--secret-string", `file://${file}`);
     }
-    await cli(
-      "ssm",
-      "put-parameter",
-      "--name",
-      idpSecretParam(stack),
-      "--type",
-      "SecureString",
-      "--overwrite",
-      "--value",
-      `file://${file}`
-    );
   } finally {
     rmSync(file, { force: true });
   }
@@ -356,11 +311,11 @@ export const writePlan = async (dir: string, a: Answers, log?: (l: string) => vo
 
 /**
  * The stacks, after the user's yes: each change set, shown in the log and applied. On create or additive updates the
- * us-east-1 stack comes first (the main one takes its certificates' ARNs, and with the gate in front its functions'
- * ARNs). When migrating an existing stack and retiring us-east-1 outputs (such as GateAgents), the main
- * stack updates first so CloudFront releases those references before us-east-1 deletes them, and rollback of the main
- * stack leaves us-east-1 untouched. With the gate, its edge key goes into its store before the main stack runs. The
- * result: the main stack's outputs. `vet` sees each change set before AWS applies it, and throws to stop there.
+ * us-east-1 stack comes first (the main one takes its certificates' ARNs). When migrating an existing stack and
+ * retiring us-east-1 outputs (such as AppCertificate or legacy CloudFront SSO outputs), the main stack updates first
+ * so CloudFront releases those references before us-east-1 deletes them, and rollback of the main stack leaves
+ * us-east-1 untouched. The result: the main stack's outputs. `vet` sees each change set before AWS applies it, and
+ * throws to stop there.
  */
 export async function applyStacks(dir: string, a: Answers, log: (l: string) => void, vet: (plan: Planned) => void = () => {}) {
   const stack = stackOf(a);
@@ -369,22 +324,15 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
   const mainAws = awsCli(where);
   const edgeAws = awsCli(edgeWhere);
   const alb = isAlb(a);
-  const cfGate = sso(a) && !alb;
-  if (alb) {
-    if (!(await hasAlbIdpSecret(mainAws, stack)))
-      throw new Error(
-        `The sign-in's client secret isn't in AWS Secrets Manager (${where.region}) as ${albIdpSecretName(stack)}: setup's page puts it there.`
-      );
-  } else if (cfGate && !(await hasIdpSecretIn(mainAws, stack))) {
+  if (alb && !(await hasAlbIdpSecret(mainAws, stack)))
     throw new Error(
-      `The sign-in's client secret isn't in Parameter Store (${where.region}) as ${idpSecretParam(stack)}: setup's page puts it there.`
+      `The sign-in's client secret isn't in AWS Secrets Manager (${where.region}) as ${albIdpSecretName(stack)}: setup's page puts it there.`
     );
-  }
   const certsFile = templatePath(dir, stack, true);
   const mainFile = templatePath(dir, stack);
   const certsDoc = JSON.parse(readFileSync(certsFile, "utf8")) as { Outputs?: Record<string, unknown> };
   const mainDoc = JSON.parse(readFileSync(mainFile, "utf8")) as { Parameters?: Record<string, unknown> };
-  const certParamKeys = new Set<string>(["AppCertificate", "PagesCertificate", ...Object.values(GATE_FUNCTIONS)]);
+  const certParamKeys = new Set<string>(["AppCertificate", "PagesCertificate"]);
   const wantedCertOutputs = Object.keys(certsDoc.Outputs ?? {});
   const neededParams = Object.keys(mainDoc.Parameters ?? {}).filter((k) => certParamKeys.has(k));
 
@@ -413,34 +361,22 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
     }
     return p;
   };
-  const certsTitle = alb
-    ? "The pages certificate, validated by DNS"
-    : cfGate
-      ? "The certificates, validated by DNS, and the gate's code"
-      : "The certificates, validated by DNS";
+  const certsTitle = alb ? "The pages certificate, validated by DNS" : "The certificates, validated by DNS";
   const mainTitle = "The stack: network, machine, bucket and addresses";
-  const ensureEdgeKey = async (store: string | undefined) => {
-    if (!cfGate) return;
-    if (!store) throw new Error(`The stack ${stack}-certs has no output Store.`);
-    const created = await putEdgeKey(edgeAws, store);
-    log(created ? "The gate's edge key is in its store: a new one." : "The gate's edge key is in its store already.");
-  };
 
   let outputs: Record<string, string>;
   if (migration.order == "main-first") {
     log(`Migrating ${stack}: updating the main stack before ${stack}-certs so CloudFront detaches ${migration.retired.join(", ")} first.`);
-    await ensureEdgeKey(existingCerts.outputs.Store);
     outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(existingCerts.outputs))).outputs;
     await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
   } else {
     const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
-    await ensureEdgeKey(edge.outputs.Store);
     outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(edge.outputs))).outputs;
   }
   if (a.privateMcp && outputs.PrivateEndpointServiceId)
     await verifyPrivateDns(mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log);
-  // Which gate the stacks have now: the deployer in the cloud deploys only a release with this gate (deploy/hosts/aws/gate.ts).
-  if (cfGate) await putGateHash(mainAws, stack);
+  // Record which GatePages edge build is installed so the cloud deployer refuses out-of-sync releases (D7).
+  await putGateHash(mainAws, stack);
   const manifest = readAuditManifest(dir, stack);
   if (manifest) log(`Audit bundle: ${auditDir(dir, stack)} (sha256:${manifest.bundleHash})`);
   return outputs;
@@ -480,7 +416,12 @@ export async function verifyPrivateDns(aws: Aws, host: string, serviceId: string
  * and refreshed `privateAgent` stack outputs) and, behind the load balancer, its session's hours into an existing AWS
  * entry without touching `repo`, `branch`, `live`, or unrelated vars. Reports which fields changed so setup updates `.erga/config.json` and redeploys only when needed.
  */
-export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<string, string>): { entry: AwsEntry; changed: string[] } {
+export function syncAwsEntry(
+  existing: AwsEntry,
+  a: Answers,
+  outputs?: Record<string, string>,
+  oidc?: Endpoints | null
+): { entry: AwsEntry; changed: string[] } {
   const vars: Record<string, string> = { ...existing.vars };
   const changed: string[] = [];
   const setVar = (key: string, value: string) => {
@@ -498,7 +439,12 @@ export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<st
         return null;
       }
     })();
-    if (prev?.alb) {
+    if (!prev?.alb) {
+      const next = ssoSetting(a, oidc, outputs?.AlbArn);
+      if (next) setVar("SSO", next);
+      else if (!vars.SSO) changed.push("SSO");
+      if (!a.given.includes("agents") && !vars.EXTERNAL_AGENTS) setVar("EXTERNAL_AGENTS", "off");
+    } else {
       // The session's hours on every run: this run gave the stack the same days (plan.ts, albHours). Keys as ssoSetting orders them.
       const { email: had, hours: _, ...rest } = prev.alb;
       const email = (a.given.includes("emailClaim") && emailClaimOf(a)) || had;
@@ -540,6 +486,7 @@ export async function updateAwsEntry(
   a: Answers,
   outputs: Record<string, string>,
   o: {
+    oidc?: Endpoints | null;
     noTests?: boolean;
     print: (line: string) => void;
     syncNginx?: (entry: AwsEntry, print: (line: string) => void) => Promise<"updated" | "unchanged">;
@@ -547,7 +494,7 @@ export async function updateAwsEntry(
     deploy?: (o: DeployOptions) => Promise<string>;
   }
 ): Promise<{ entry: AwsEntry; changed: string[] }> {
-  const res = syncAwsEntry(cur, a, outputs);
+  const res = syncAwsEntry(cur, a, outputs, o.oidc);
   const syncNginx = o.syncNginx ?? syncPrivateAgentNginx;
   if (!res.changed.length) {
     if (res.entry.aws.privateAgent) await syncNginx(res.entry, o.print);
@@ -587,8 +534,6 @@ export function awsEntry(
       bucket: outputs.Bucket,
       machine: outputs.Machine,
       app: outputs.AppHost,
-      // With the gate in front: where the machine reads the key that the gate sends it (the stack's secret).
-      ...(outputs.GateKey ? { gate: outputs.GateKey } : {}),
       // Optional PrivateLink agent listener: its host, secret ARN (PRIVATE_AGENT_KEY), and endpoint service name.
       ...(outputs.PrivateHost && outputs.PrivateAgentKey
         ? {

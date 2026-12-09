@@ -80,7 +80,12 @@ export function deployWorker(config: Record<string, unknown> & { name: string; m
  * Deploys the test issuer (idp.ts) on workers.dev, with a new key for its ID tokens: its address. `redirect`: the one
  * address it sends a person back to.
  */
-export async function deployIssuer(s: Setting, run: Pick<Run, "idp">, redirect: string): Promise<string> {
+export async function deployIssuer(
+  s: Setting,
+  run: Pick<Run, "idp">,
+  redirect: string,
+  extraVars: Record<string, string> = {}
+): Promise<string> {
   const pair = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
     true,
@@ -88,7 +93,7 @@ export async function deployIssuer(s: Setting, run: Pick<Run, "idp">, redirect: 
   );
   const key = { ...(await crypto.subtle.exportKey("jwk", pair.privateKey)), kid: "verify" };
   const out = deployWorker(
-    { name: worker("idp", s), main: "deploy/verify/idp.ts", workers_dev: true, vars: { CLIENT, REDIRECT: redirect } },
+    { name: worker("idp", s), main: "deploy/verify/idp.ts", workers_dev: true, vars: { CLIENT, REDIRECT: redirect, ...extraVars } },
     { CLIENT_SECRET: run.idp.secret, PASSWORD: run.idp.password, KEY: secret(), SIGNING_KEY: JSON.stringify(key) }
   );
   const url = /https:\/\/[\w.-]+\.workers\.dev/.exec(out)?.[0];
@@ -160,11 +165,11 @@ async function steady(url: string, status: number, text: string | null): Promise
  * The test issuer as a part of a deploy (update.ts): its code, the address it sends a person back to, and the run's
  * client secret and password. Each deploy of it makes a new key for its ID tokens. `run.idp.url` gets its address.
  */
-export const issuerPart = (s: Setting, run: Pick<Run, "idp">, redirect: string): Part => ({
+export const issuerPart = (s: Setting, run: Pick<Run, "idp">, redirect: string, extraVars: Record<string, string> = {}): Part => ({
   name: "idp",
-  hash: async () => hashOf(await bundleHash("deploy/verify/idp.ts"), redirect, run.idp.secret, run.idp.password),
+  hash: async () => hashOf(await bundleHash("deploy/verify/idp.ts"), redirect, extraVars, run.idp.secret, run.idp.password),
   deploy: async () => {
-    const url = await deployIssuer(s, run, redirect);
+    const url = await deployIssuer(s, run, redirect, extraVars);
     // (The gate's settings, and Access's, name the address.)
     if (run.idp.url && run.idp.url != url) throw new Error(`The test issuer's address was ${run.idp.url}, and is ${url} now.`);
     run.idp.url = url;

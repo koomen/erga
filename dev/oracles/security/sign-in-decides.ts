@@ -19,9 +19,6 @@ import { type Maker } from "../../../server/identity/grants.ts";
 import { gated } from "../../../server/identity/mount.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
-import { distribution } from "../../machines/gate/model/cloudfront.ts";
-import { KEY } from "../../machines/gate/model/situations.ts";
-import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, callerHeader, makeHttpsApp } from "../https-app.ts";
 import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "../auth-model.ts";
@@ -398,19 +395,14 @@ type ReAddScenario = typeof ReAddScenarioSchema.Type;
 interface ReAddObs {
   readonly oldCookieRefused: boolean;
   readonly workerSignedOutAdmittedAtOnce: boolean;
-  readonly cfSignedOutAdmittedAtOnce: boolean;
   readonly workerCallbackSucceedsAtOnce: boolean;
   readonly workerFollowUpAdmitted: boolean;
-  readonly cfCallbackSucceedsAtOnce: boolean;
-  readonly cfFollowUpAdmitted: boolean;
-  /** With no explicit access of their own and no rule, behind single sign-on: the fresh sign-in still comes in, on both mounts. */
+  /** With no explicit access of their own and no rule, behind single sign-on: the fresh sign-in still comes in. */
   readonly noRoleComesIn: boolean;
-  /** Their role on the other isolate of each mount with no explicit access: user. */
+  /** Their role on the other isolate with no explicit access: user. */
   readonly workerNoRole: string;
-  readonly cfNoRole: string;
-  /** Their role after the admin updates access/role, read on the other isolate of each mount. */
+  /** Their role after the admin updates access/role, read on the other isolate. */
   readonly workerReAddedRole: string;
-  readonly cfReAddedRole: string;
 }
 
 const expectedRole = (via: ReAddScenario["reAddVia"]) => (via == "role-admin" ? "admin" : "user");
@@ -487,27 +479,6 @@ async function applyReAdd(
   }
 }
 
-let cachedCfWorld: { world: World; setErga: (fn: (req: Request) => Promise<Response>) => void } | null = null;
-async function getCfReAddWorld() {
-  if (!cachedCfWorld) {
-    let activeErga: (req: Request) => Promise<Response> = async () => new Response("unset", { status: 500 });
-    const w = new World(
-      { open: false, idp: "oidc", site: "cross" },
-      { mount: "cloudfront", agents: "oauth", config: { health: undefined } }
-    );
-    (w as unknown as { erga: (req: Request) => Promise<Response> }).erga = (req) => activeErga(req);
-    w.front = await distribution(w);
-    cachedCfWorld = {
-      world: w,
-      setErga: (fn) => {
-        activeErga = fn;
-      },
-    };
-  }
-  cachedCfWorld.world.forget();
-  return cachedCfWorld;
-}
-
 defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
   id: "security.grants.readd-callback-succeeds-at-once",
   owns: [
@@ -520,7 +491,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
   law: {
     id: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
     statement:
-      "After a person's sign-out, their cookie from before stays refused and their fresh sign-in succeeds at once on both Worker and CloudFront mounts: their role stays, and no isolate holds a refusal on. Behind single sign-on the sign-in decides who is in: a person with no explicit access and no rule still comes in at once as a user; after an admin updates their role or adds a rule, their fresh sign-in succeeds at once with no cached 403 refusal at /_edge/callback, immediate admission on the redirected page, and their new role read on the other isolate.",
+      "After a person's sign-out, their cookie from before stays refused and their fresh sign-in succeeds at once across isolates: their role stays, and no isolate holds a refusal on. Behind single sign-on the sign-in decides who is in: a person with no explicit access and no rule still comes in at once as a user; after an admin updates their role or adds a rule, their fresh sign-in succeeds at once with no cached 403 refusal at /_edge/callback, immediate admission on the redirected page, and their new role read on the other isolate.",
     authority: "gate/core.ts; server/identity/mount.ts; server/identity/admit.ts; server/directory/users.ts; server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(ReAddScenarioSchema),
@@ -540,16 +511,11 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
   model: (plan) => ({
     oldCookieRefused: true,
     workerSignedOutAdmittedAtOnce: true,
-    cfSignedOutAdmittedAtOnce: true,
     workerCallbackSucceedsAtOnce: true,
     workerFollowUpAdmitted: true,
-    cfCallbackSucceedsAtOnce: true,
-    cfFollowUpAdmitted: true,
     noRoleComesIn: true,
     workerNoRole: "user",
-    cfNoRole: "user",
     workerReAddedRole: expectedRole(plan.reAddVia),
-    cfReAddedRole: expectedRole(plan.reAddVia),
   }),
   targets: [
     {
@@ -562,16 +528,11 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         observe("obs", {
           oldCookieRefused: true,
           workerSignedOutAdmittedAtOnce: signedOut.callbackSucceedsAtOnce && signedOut.followUpAdmitted,
-          cfSignedOutAdmittedAtOnce: signedOut.callbackSucceedsAtOnce && signedOut.followUpAdmitted,
           workerCallbackSucceedsAtOnce: back.callbackSucceedsAtOnce,
           workerFollowUpAdmitted: back.followUpAdmitted,
-          cfCallbackSucceedsAtOnce: back.callbackSucceedsAtOnce,
-          cfFollowUpAdmitted: back.followUpAdmitted,
           noRoleComesIn: noRole.callbackSucceedsAtOnce && noRole.followUpAdmitted,
           workerNoRole: "user",
-          cfNoRole: "user",
           workerReAddedRole: expectedRole(plan.reAddVia),
-          cfReAddedRole: expectedRole(plan.reAddVia),
         } satisfies ReAddObs);
       },
     },
@@ -594,11 +555,11 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
           return user && (await dir.maySignIn(user, { fresh: true })) ? user.role : "refused";
         };
 
-        // ---- 1. Worker mount (two isolates sharing one SQL DB: Isolate A = admin, Isolate B = primed cache + callback) ----
+        // Worker mount (two isolates sharing one SQL DB: Isolate A = admin, Isolate B = primed cache + callback)
         const workerSql = memory();
         const bobIdentity = { p: "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob" };
         const ssoExchange = async () => bobIdentity;
-        const workerIsoA = makeHttpsApp({ sql: workerSql, signInMode: "gate", signInAt: "inside", ssoExchange });
+        const workerIsoA = makeHttpsApp({ sql: workerSql, signInMode: "gate", ssoExchange });
         await workerIsoA.seedUser("bob", {
           role: "user",
           sub: "sub-bob",
@@ -610,7 +571,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         // Bob signs out on Isolate A (another browser of his), then Isolate B's 10s cache is primed with this cookie
         // from before: refused.
         await workerIsoA.dir.users.endSessions("bob");
-        const workerIsoB = makeHttpsApp({ sql: workerSql, signInMode: "gate", signInAt: "inside", ssoExchange });
+        const workerIsoB = makeHttpsApp({ sql: workerSql, signInMode: "gate", ssoExchange });
         const workerB = (req: Request) => gated(workerIsoB.platform, req, workerIsoB.callApp);
         const oldWorker = await workerB(
           new Request(`${workerOrigin}/documents`, { headers: { cookie: initialWorker.shellCookie ?? "", "sec-fetch-dest": "document" } })
@@ -628,69 +589,15 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         const workerFresh = await runFreshSignIn(workerB, workerOrigin);
         const workerReAddedRole = await roleOn(workerIsoB.dir, "bob");
 
-        // ---- 2. CloudFront mount (real distribution(world) + two isolates behind `at: "front"`) ----
-        const cf = await getCfReAddWorld();
-        const cfHost = cf.world.c.shell;
-        const cfOrigin = cf.world.origin();
-        const cfSql = memory();
-        const cfIsoA = makeHttpsApp({
-          sql: cfSql,
-          signInMode: "gate",
-          signInAt: "front",
-          gateKey: KEY,
-          appHost: cfHost,
-        });
-        // Seed `ada` matching World.issuer's `ADA` (`sub: "sub-ada"`, `email: "ada@example.com"`).
-        await cfIsoA.seedUser("ada", {
-          role: "user",
-          sub: "sub-ada",
-          email: "ada@example.com",
-          groups: ["workspace:example.com"],
-        });
-        cf.setErga((req) => gated(cfIsoA.platform, req, cfIsoA.callApp));
-        const initialCf = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
-
-        // Ada signs out on Isolate A, then Isolate B's 10s cache is primed via CloudFront with her cookie from before.
-        await cfIsoA.dir.users.endSessions("ada");
-        const cfIsoB = makeHttpsApp({
-          sql: cfSql,
-          signInMode: "gate",
-          signInAt: "front",
-          gateKey: KEY,
-          appHost: cfHost,
-        });
-        cf.setErga((req) => gated(cfIsoB.platform, req, cfIsoB.callApp));
-        const oldCf = await cf.world.fetch(
-          new Request(`${cfOrigin}/documents`, { headers: { cookie: initialCf.shellCookie ?? "", "sec-fetch-dest": "document" } })
-        );
-        // Her role stays: a fresh sign-in through CloudFront, on the next ms, is admitted at once.
-        await pastTheEnd(cfIsoA.dir, "ada");
-        const signedOutCf = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
-        // Her explicit access cleared on Isolate A, with no rule: the sign-in still decides. Ada comes in as user.
-        await cfIsoA.dir.users.add(root, "ada", { access: false });
-        const noRoleCf = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
-        const cfNoRole = await roleOn(cfIsoB.dir, "ada");
-
-        // Role/rule updated on Isolate A: a fresh sign-in through CloudFront is admitted at once with the updated role.
-        await applyReAdd(cfIsoA.dir, plan.reAddVia, "ada", "ada@example.com");
-        const cfFresh = await runFreshSignIn((req) => cf.world.fetch(req), cfOrigin);
-        const cfReAddedRole = await roleOn(cfIsoB.dir, "ada");
-
         observe("obs", {
-          oldCookieRefused:
-            initialWorker.shellCookie !== null && initialCf.shellCookie !== null && oldWorker.status !== 200 && oldCf.status !== 200,
+          oldCookieRefused: initialWorker.shellCookie !== null && oldWorker.status !== 200,
           workerSignedOutAdmittedAtOnce: admitted(signedOutWorker),
-          cfSignedOutAdmittedAtOnce: admitted(signedOutCf),
           workerCallbackSucceedsAtOnce:
             workerFresh.callbackStatus === 302 && !workerFresh.callbackRefusedAsRemoved && workerFresh.shellCookie !== null,
           workerFollowUpAdmitted: workerFresh.followUpStatus === 200,
-          cfCallbackSucceedsAtOnce: cfFresh.callbackStatus === 302 && !cfFresh.callbackRefusedAsRemoved && cfFresh.shellCookie !== null,
-          cfFollowUpAdmitted: cfFresh.followUpStatus === 200,
-          noRoleComesIn: admitted(noRoleWorker) && admitted(noRoleCf),
+          noRoleComesIn: admitted(noRoleWorker),
           workerNoRole,
-          cfNoRole,
           workerReAddedRole,
-          cfReAddedRole,
         } satisfies ReAddObs);
       },
     },
@@ -707,12 +614,12 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerCallbackSucceedsAtOnce: false } } : o)),
     },
     {
-      name: "catches-stale-cache-refusing-cf-followup",
+      name: "catches-stale-cache-refusing-followup",
       law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-domain-rule",
       target: "toy",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), cfFollowUpAdmitted: false } } : o)),
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerFollowUpAdmitted: false } } : o)),
     },
     {
       name: "catches-a-person-with-no-role-refused-behind-single-sign-on",
@@ -727,7 +634,8 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
       law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-domain-rule",
       target: "toy",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), cfNoRole: "admin" } } : o)),
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerNoRole: "admin" } } : o)),
     },
     {
       name: "catches-the-role-given-not-read-on-the-other-isolate",
@@ -743,7 +651,9 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
       history: "readd-by-role-user",
       target: "toy",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), cfSignedOutAdmittedAtOnce: false } } : o)),
+        trace.map((o) =>
+          o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerSignedOutAdmittedAtOnce: false } } : o
+        ),
     },
     {
       name: "catches-old-cookie-surviving-a-sign-out",

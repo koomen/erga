@@ -1,15 +1,13 @@
-// OAuth mode Worker/CloudFront parity, redirect allowlist + Rule 1, and private-listener token parity oracles,
+// OAuth mode end-to-end flow, redirect allowlist + Rule 1, and token decision parity oracles,
 // imported by dev/oracles/gate/gate-agents-core.oracle.test.ts.
-//   1. OAuth mode end-to-end parity across Worker (`gate/mounts/web.ts`) and CloudFront (`cloudfront.ts`).
+//   1. OAuth mode end-to-end flow on `gate/mounts/web.ts`.
 //   2. Allowed/disallowed redirects, consent page on untrusted redirects, and AGENTS.md Rule 1 (no agent authorizes or mints tokens).
-//   3. Token decision parity between the in-process listener mount (`gate/mounts/web.ts`) and CloudFront sharing GATE_KEY,
-//      including cross-mount PKCE code exchange.
+//   3. Token decisions and cross-instance PKCE code exchange on `gate/mounts/web.ts`.
 
 import { Arbitrary, Schema } from "effect";
 import { after, gate, open, RESOURCE, seal, SERVER, TOKEN } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import { ScopeError } from "../../../server/identity/grants.ts";
-import { distribution } from "../../machines/gate/model/cloudfront.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
@@ -25,30 +23,21 @@ import {
 } from "../https-app.ts";
 import { specIsAllowedRedirect, specTrustedAuthorize } from "../auth-model.ts";
 
-// Cached CloudFront & Worker worlds so CloudFront Functions compile once per process.
 let cachedOauthWorker: World | null = null;
-let cachedOauthCf: World | null = null;
+let cachedOauthPeer: World | null = null;
 
-async function getOauthPair(): Promise<{ worker: World; cf: World }> {
+function getOauthPair(): { worker: World; peer: World } {
   if (!cachedOauthWorker) {
-    cachedOauthWorker = new World(
-      { open: false, idp: "oidc", site: "cross" },
-      { mount: "worker", agents: "oauth", config: { health: undefined } }
-    );
+    cachedOauthWorker = new World({ open: false, idp: "oidc", site: "cross" }, { agents: "oauth", config: { health: undefined } });
   }
-  if (!cachedOauthCf) {
-    const cf = new World(
-      { open: false, idp: "oidc", site: "cross" },
-      { mount: "cloudfront", agents: "oauth", config: { health: undefined } }
-    );
-    cf.front = await distribution(cf);
-    cachedOauthCf = cf;
+  if (!cachedOauthPeer) {
+    cachedOauthPeer = new World({ open: false, idp: "oidc", site: "cross" }, { agents: "oauth", config: { health: undefined } });
   }
-  for (const w of [cachedOauthWorker, cachedOauthCf]) {
+  for (const w of [cachedOauthWorker, cachedOauthPeer]) {
     w.forget();
     w.reached.length = 0;
   }
-  return { worker: cachedOauthWorker, cf: cachedOauthCf };
+  return { worker: cachedOauthWorker, peer: cachedOauthPeer };
 }
 
 // ============================================================================
@@ -203,7 +192,7 @@ defineOracle<OauthFlow, OauthFlow, OauthParityObs>({
   law: {
     id: "GATE.AGENTS.OAUTH_MOUNT_PARITY",
     statement:
-      "In oauth mode, discovery, DCR, PKCE authorize/token exchange, Bearer /mcp calls, pasted tokens, and live grant refresh produce identical outcomes on Worker and CloudFront mounts.",
+      "In oauth mode, discovery, DCR, PKCE authorize/token exchange, Bearer /mcp calls, pasted tokens, and live grant refresh hold on `gate/mounts/web.ts`.",
     authority: "gate/core.ts; gate/agents.ts; gate/mounts/web.ts",
   },
   arbitrary: Arbitrary.schema(OauthFlowSchema),
@@ -242,23 +231,11 @@ defineOracle<OauthFlow, OauthFlow, OauthParityObs>({
       name: "worker",
       kind: "real",
       async drive(plan, observe) {
-        const { worker } = await getOauthPair();
+        const { worker } = getOauthPair();
         observe("flow", await driveOauthMount(worker, plan));
       },
     },
-    {
-      name: "cloudfront",
-      kind: "real",
-      async drive(plan, observe) {
-        const { cf } = await getOauthPair();
-        observe("flow", await driveOauthMount(cf, plan));
-      },
-    },
   ],
-  differential: {
-    against: ["worker", "cloudfront"],
-    project: (trace) => trace.find((o) => o.checkpoint === "flow")?.value,
-  },
   check: (_plan, trace, expected) =>
     differs("GATE.AGENTS.OAUTH_MOUNT_PARITY", "flow", trace.find((o) => o.checkpoint === "flow")?.value, expected) ?? pass,
   calibrations: [
@@ -636,8 +613,8 @@ defineOracle<TokenParity, TokenParity, TokenParityObs>({
   law: {
     id: "GATE.PRIVATE_LISTENER.TOKEN_PARITY",
     statement:
-      "The in-process gate mount (`gate/mounts/web.ts`) and the CloudFront mount sharing GATE_KEY make identical allow/deny decisions for every token kind and verify each other's sealed PKCE authorization codes.",
-    authority: "gate/core.ts; gate/agents.ts; gate/mounts/web.ts; dev/machines/gate/model/cloudfront.ts",
+      "Two in-process gate mounts (`gate/mounts/web.ts`) sharing an edge key make identical allow/deny decisions for every token kind and verify each other's sealed PKCE authorization codes.",
+    authority: "gate/core.ts; gate/agents.ts; gate/mounts/web.ts",
   },
   arbitrary: Arbitrary.schema(TokenParitySchema),
   histories: {
@@ -674,23 +651,11 @@ defineOracle<TokenParity, TokenParity, TokenParityObs>({
       name: "worker",
       kind: "real",
       async drive(plan, observe) {
-        const { worker, cf } = await getOauthPair();
-        observe("obs", await evalTokenOnMount(worker, cf, plan));
-      },
-    },
-    {
-      name: "cloudfront",
-      kind: "real",
-      async drive(plan, observe) {
-        const { worker, cf } = await getOauthPair();
-        observe("obs", await evalTokenOnMount(cf, worker, plan));
+        const { worker, peer } = getOauthPair();
+        observe("obs", await evalTokenOnMount(worker, peer, plan));
       },
     },
   ],
-  differential: {
-    against: ["worker", "cloudfront"],
-    project: (trace) => trace.find((o) => o.checkpoint === "obs")?.value,
-  },
   check: (_plan, trace, expected) =>
     differs("GATE.PRIVATE_LISTENER.TOKEN_PARITY", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [

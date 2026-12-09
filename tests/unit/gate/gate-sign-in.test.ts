@@ -1,7 +1,7 @@
 // The gate's sign-in where it used to end badly (gate/core.ts): an issuer that says no, two tabs at once, a return
 // address of the gate's own, a document's link in a browser that is not signed in (on another site, on the shell's
 // site, behind Cloudflare Access), and the state cookie that each end of a sign-in ends. (The whole journeys, through
-// the mounts: tests/unit/gate/gate-mounts.test.ts, tests/unit/gate/gate-cloudfront.test.ts.)
+// the mount: tests/unit/gate/gate-mounts.test.ts.)
 
 import { expect, test } from "bun:test";
 import { after as afterAs, type Caller, type Config, open, type Req, signedIn } from "../../../gate/core.ts";

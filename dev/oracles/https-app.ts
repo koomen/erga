@@ -99,8 +99,6 @@ export function makeHttpsApp(
   opts: {
     sql?: Sql;
     signInMode?: "oauth" | "gate";
-    signInAt?: "front" | "inside";
-    gateKey?: string;
     ssoExchange?: Sso["exchange"];
     onRevoked?: (login: string, id: string) => Promise<void>;
     appHost?: string;
@@ -192,30 +190,22 @@ export function makeHttpsApp(
     deploy: { version: null, domains: [], app: appHost, deployer: null },
     signIn:
       opts.signInMode == "gate"
-        ? opts.signInAt == "inside"
-          ? {
-              mode: "gate",
-              at: "inside",
-              sso: {
-                idp: {
-                  sso: {
-                    authorize: "https://idp.example.com/authorize",
-                    client: "erga-client",
-                    scope: "openid email profile",
-                  },
+        ? {
+            mode: "gate",
+            at: "inside",
+            sso: {
+              idp: {
+                sso: {
+                  authorize: "https://idp.example.com/authorize",
+                  client: "erga-client",
+                  scope: "openid email profile",
                 },
-                exchange: opts.ssoExchange ?? (async () => null),
               },
-              devLogin: null,
-              encryptionKey: "test-key",
-            }
-          : {
-              mode: "gate",
-              at: "front",
-              key: opts.gateKey ?? PLAN_KEY,
-              devLogin: null,
-              encryptionKey: "test-key",
-            }
+              exchange: opts.ssoExchange ?? (async () => null),
+            },
+            devLogin: null,
+            encryptionKey: "test-key",
+          }
         : {
             mode: "oauth",
             apps: { github: { clientId: "", secret: "" }, google: { clientId: "", secret: "" } },

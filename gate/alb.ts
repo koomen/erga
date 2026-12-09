@@ -1,6 +1,6 @@
-// AWS Application Load Balancer OIDC authentication in front of the app host (AWS `--front alb`):
-// Self-contained EC2 `:8080` admission boundary (zero runtime imports from `gate/core.ts` or CloudFront code, so
-// reviewers auditing `--front alb` read only this file plus `server/identity/{mount,mode}.ts`).
+// AWS Application Load Balancer OIDC authentication in front of the app host (AWS SSO):
+// Self-contained EC2 `:8080` admission boundary (zero runtime imports from `gate/core.ts`, so
+// reviewers auditing AWS ALB SSO read only this file plus `server/identity/{mount,mode}.ts`).
 //
 // ALB signs each person in with the organization's OIDC provider (`authenticate-oidc`) and injects `x-amzn-oidc-data`,
 // an ES256 JWT signed by AWS's regional load balancer key. On every request, `fromAlb()` enforces:
@@ -34,11 +34,8 @@ export const ALB_STRIP_HEADERS = [
   "x-erga-gate",
   "x-erga-form",
   "x-erga-token",
-  "x-erga-front",
   "x-erga-private",
-  "x-erga-wire",
   "x-erga-exchange",
-  "x-erga-identity",
   "cf-access-jwt-assertion",
   ...ALB_HEADERS,
 ] as const;
@@ -386,7 +383,7 @@ function scrubRequest(request: Request, caller: Record<string, unknown>): Reques
   return new Request(request, { headers });
 }
 
-/** Direct EC2 `:8080` admission boundary behind AWS ALB (`--front alb`), replacing the shared multi-mode `handle()` path. */
+/** Direct EC2 `:8080` admission boundary behind AWS ALB SSO, replacing the shared multi-mode `handle()` path. */
 export async function fromAlb(request: Request, opts: AlbMount, upstream: (request: Request) => Promise<Response>): Promise<Response> {
   const now = opts.now ?? Date.now();
   const nowSec = Math.floor(now / 1000);

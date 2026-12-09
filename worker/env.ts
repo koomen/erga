@@ -96,19 +96,15 @@ export interface Env {
   /** Local development only: a stand-in for Google's sign-in endpoints. */
   ERGA_GOOGLE_ORIGIN?: string;
   /**
-   * A gate in front of the server (server/identity/mode.ts; on AWS: gate/mounts/aws/cloudfront.ts): the key that it sends
-   * with each request, a secret of 32 characters or more that the deploy gives both. Any value: this Worker runs no
-   * gate of its own, trusts the caller that the gate names, and refuses every request without the key.
-   */
-  GATE_KEY?: string;
-  /**
-   * Single sign-on with the gate inside this Worker (on Cloudflare: gate/sso.ts), as JSON: Cloudflare Access in front
-   * of the app's host ({"access": {"team", "aud"}}), or an OIDC issuer ({"oidc": {"issuer", "authorize", "token",
+   * Single sign-on setting as JSON: AWS ALB OIDC ({"alb": {"signer", "issuer", "client", ...}}), Cloudflare Access
+   * ({"access": {"team", "aud"}}), or an OIDC issuer inside this Worker ({"oidc": {"issuer", "authorize", "token",
    * "client"}}). Any value: only the organization's people come in.
    */
   SSO?: string;
   /** With an OIDC issuer in SSO: the client's secret there (a secret). */
   SSO_CLIENT_SECRET?: string;
+  /** Retired CloudFront SSO front-door key: if still present without SSO, the server refuses to start instead of failing open. */
+  GATE_KEY?: string;
   /**
    * External agents switch: "off" (blocked), "bridge" (pasted/Access grants, no OAuth AS), or "oauth" (full MCP OAuth 2.1 AS).
    * Unset defaults to "oauth"; any other value prevents the server from starting.

@@ -1,11 +1,7 @@
 // Raw file & PDF serving on the app host (server/documents/view.ts), viewer favicons & og:image (server/pages/viewer.ts),
-// zero frame cookies/passes on pages origins, and Worker vs CloudFront gate parity for pages-origin loader forwarding.
+// zero frame cookies/passes on pages origins, and gate pages-origin loader forwarding.
 
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, expect, mock, test } from "bun:test";
-import { buildFunction } from "../../../gate/build.ts";
+import { afterAll, expect, test } from "bun:test";
 import { GATE_COOKIES, type Config } from "../../../gate/core.ts";
 import { handle as webGate } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
@@ -102,7 +98,7 @@ test("raw files, inline PDFs (without sandbox), favicons via /d/<id>/doc/, pass-
   expect(clearHtml).not.toContain(',"*"');
 });
 
-test("Worker and CloudFront gates have identical parity: both forward pages-origin requests unauthenticated with Sec-Fetch-* while stripping gate cookies", async () => {
+test("Worker gate forwards pages-origin requests unauthenticated with Sec-Fetch-* while stripping gate cookies", async () => {
   const KEY = "parity-gate-key-1234567890";
   const cfg: Config = {
     key: KEY,
@@ -116,7 +112,6 @@ test("Worker and CloudFront gates have identical parity: both forward pages-orig
   };
   expect(GATE_COOKIES(cfg)).toEqual(["__Host-erga", "__Host-signin", "__Host-out"]);
 
-  // 1. Worker mount (gate/mounts/web.ts)
   let webGot: Request | null = null;
   const targetUrl = "https://abcd1234-ada.pages.example.net/ada/notes/index.html";
   const webRes = await webGate(
@@ -146,37 +141,4 @@ test("Worker and CloudFront gates have identical parity: both forward pages-orig
   expect(webGot!.headers.get("sec-fetch-mode")).toBe("navigate");
   expect(webGot!.headers.get("sec-fetch-dest")).toBe("iframe");
   expect(webGot!.headers.get("sec-fetch-site")).toBe("cross-site");
-
-  // 2. CloudFront request function (gate/mounts/aws/cloudfront-request.ts built via buildFunction)
-  mock.module("cloudfront", () => ({
-    default: { kvs: () => ({ get: async (k: string) => (k == "key" ? KEY : null), exists: async () => false }) },
-  }));
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), "erga-cf-parity-"));
-  const file = join(dir, "request.mjs");
-  const { key: _k, ...settings } = cfg;
-  writeFileSync(file, await buildFunction("request", settings, true));
-  const cfHandler = (await import(file)).handler as (e: unknown) => Promise<Record<string, any>>;
-  const cfOut = await cfHandler({
-    context: { requestId: "r1" },
-    request: {
-      method: "GET",
-      uri: "/ada/notes/index.html",
-      querystring: {},
-      headers: {
-        host: { value: "abcd1234-ada.pages.example.net" },
-        "sec-fetch-mode": { value: "navigate" },
-        "sec-fetch-dest": { value: "iframe" },
-        "sec-fetch-site": { value: "cross-site" },
-      },
-      cookies: {
-        "__Host-erga": { value: "stale" },
-        other: { value: "keep" },
-      },
-    },
-  });
-  expect(cfOut.statusCode).toBeUndefined();
-  expect(cfOut.cookies["__Host-erga"]).toBeUndefined();
-  expect(cfOut.headers["sec-fetch-mode"]?.value).toBe("navigate");
-  expect(cfOut.headers["sec-fetch-dest"]?.value).toBe("iframe");
-  expect(cfOut.headers["sec-fetch-site"]?.value).toBe("cross-site");
 });

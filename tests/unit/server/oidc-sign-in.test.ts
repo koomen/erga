@@ -65,7 +65,6 @@ async function server(oidc = SETTING) {
     { role: "user" }
   );
   const signIn = signInOf({
-    gate: "",
     sso: "",
     ssoSecret: "",
     oidc,

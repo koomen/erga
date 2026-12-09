@@ -4,13 +4,13 @@
 // check of a proof, has one place to be.
 //
 // When this fails: move the check into gate/, or import the gate's constant (SIGN_IN, CALLBACK, RESOURCE, PATTERNS,
-// ACCESS_OPEN, FRONT, CALLER) in place of the text.
+// ACCESS_OPEN, PRIVATE, CALLER) in place of the text.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { ALB_COOKIE_PREFIX, ALB_HEADERS, ALB_NONCE_COOKIE } from "../../gate/alb.ts";
-import { ACCESS_OPEN, CALLER, FRONT, PATTERNS, PRIVATE } from "../../gate/core.ts";
+import { ACCESS_OPEN, CALLER, PATTERNS, PRIVATE } from "../../gate/core.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
 /** The app and its deploy. (dev/, deploy/verify/, deploy/live/ and tests/ check the gate from outside, by its addresses.) */
@@ -37,7 +37,6 @@ const OWN = [
   ...ALB_HEADERS,
   ALB_COOKIE_PREFIX,
   ALB_NONCE_COOKIE,
-  FRONT,
   PRIVATE,
   CALLER,
 ];

@@ -47,7 +47,7 @@ const DomainPassPlanSchema = Schema.Struct({
     "unrelatedPathReturnsNull",
   ]),
   nextUrl: Schema.Literals(["/page", "//evil.example/phish", "/\\evil", "/a/b?q=1"]),
-  mode: Schema.Literals(["oauth", "gate"]),
+  mode: Schema.Literals(["oauth", "gateInside", "gateAlb"]),
 });
 type DomainPassPlan = Schema.Schema.Type<typeof DomainPassPlanSchema>;
 
@@ -105,7 +105,12 @@ function evalToyDomainPass(plan: DomainPassPlan): DomainPassObs {
     noStore = true;
   } else if (plan.scenario === "signOutChainLastToApp") {
     status = 302;
-    location = plan.mode === "gate" ? "https://app.example.com/auth/signed-out?end" : "https://app.example.com/";
+    location =
+      plan.mode === "gateInside"
+        ? "https://app.example.com/auth/signed-out?end"
+        : plan.mode === "gateAlb"
+          ? "https://app.example.com/auth/signed-out"
+          : "https://app.example.com/";
     noStore = true;
   } else if (plan.scenario === "signOutChainNoAppToRoot") {
     status = 302;
@@ -162,12 +167,17 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
       con("sign-out-chain-across-custom-domains", ["sign-out-chain"], () => ({
         scenario: "signOutChainFirstToSecond",
         nextUrl: "/page",
-        mode: "gate",
+        mode: "gateAlb",
       })),
-      con("sign-out-chain-last-to-app-gate", ["sign-out-last"], () => ({
+      con("sign-out-chain-last-to-app-gate-inside", ["sign-out-last"], () => ({
         scenario: "signOutChainLastToApp",
         nextUrl: "/page",
-        mode: "gate",
+        mode: "gateInside",
+      })),
+      con("sign-out-chain-last-to-app-gate-alb", ["sign-out-last-alb"], () => ({
+        scenario: "signOutChainLastToApp",
+        nextUrl: "/page",
+        mode: "gateAlb",
       })),
       con("unknown-domain-404", ["unknown-domain"], () => ({
         scenario: "unknownDomain404",
@@ -196,7 +206,21 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
           signIn:
             plan.mode === "oauth"
               ? { mode: "oauth", apps: { github: { clientId: "c", secret: "s" }, google: { clientId: "", secret: "" } }, origins: {} }
-              : { mode: "gate", at: "front" },
+              : plan.mode === "gateInside"
+                ? {
+                    mode: "gate",
+                    at: "inside",
+                    sso: { idp: { sso: { authorize: "https://idp.example.com/auth", client: "sso-c", scope: "openid" } } },
+                  }
+                : {
+                    mode: "gate",
+                    at: "alb",
+                    alb: {
+                      signer: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
+                      issuer: "https://idp.example.com",
+                      client: "sso-c",
+                    },
+                  },
           deploy: { app: hasApp ? "app.example.com" : null, domains, version: null },
           pagesDomain: () => "pages.example.com",
           directory: {

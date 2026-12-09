@@ -442,18 +442,21 @@ test("AWS: the profile, the region from it, the stack as the plan, and the organ
     why: "Several AWS profiles: default, work. Add --profile with one of them.",
   });
   expect(planText(r.answers, seen(AWS2))).toContain(
-    "• your organization's sign-in, at the gate in front of Erga (you type its client secret on a page that opens). When the server runs, its setup page opens in your browser: you sign in with your organization's sign-in, and you become the admin"
+    "• your organization's sign-in, at AWS ALB in front of Erga (you type its client secret on a page that opens; a sign-in lasts 7 days). When the server runs, its setup page opens in your browser: you sign in with your organization's sign-in, and you become the admin"
   );
-  // --email-claim is for --front alb only: the CloudFront gate takes email + email_verified only.
+  // --email-claim is for AWS SSO (--host aws --sign-in sso) only.
   expect(options("--email-claim", "preferred_username:corp|").answers.emailClaim).toBe("preferred_username:corp|");
-  expect(missing({ ...sso, emailClaim: "preferred_username:corp|", pages: "example-pages.com", deploys: "local" })).toEqual([
-    "--email-claim is only for --front alb (--host aws --sign-in sso --front alb): leave it out.",
-  ]);
-  // How long a sign-in at the gate lasts: the deploy's to say, from 1 to 90 days.
-  expect(options("--sign-in-days", "7").answers.signInDays).toBe("7");
+  expect(missing({ ...sso, emailClaim: "preferred_username:corp|", pages: "example-pages.com", deploys: "local" })).toEqual([]);
+  expect(
+    missing(
+      options("--host", "aws", "--email-claim", "preferred_username:corp|", "--pages", "example-pages.com", "--deploys", "local").answers
+    )
+  ).toEqual(["--email-claim is only for --sign-in sso on AWS (--host aws --sign-in sso): leave it out."]);
+  // How long a sign-in lasts: 1 to 7 days on AWS SSO (ALB limit); parseAnswer checks 1 to 90.
+  expect(options("--sign-in-days", "5").answers.signInDays).toBe("5");
   for (const bad of ["0", "91", "1.5", "week"])
     expect(options("--sign-in-days", bad).problems).toEqual([`--sign-in-days: "${bad}" isn't a whole number of days from 1 to 90.`]);
-  expect(planText({ ...r.answers, signInDays: "7" }, seen(AWS2)).join("\n")).toContain("; a sign-in lasts 7 days");
+  expect(planText({ ...r.answers, signInDays: "5" }, seen(AWS2)).join("\n")).toContain("; a sign-in lasts 5 days");
   expect(
     missing({
       ...sso,
@@ -563,7 +566,7 @@ test("--remote: the user's steps need their terminal; an agent's shell, with non
   expect(run(a, { ...AWS, ...LIVE, app: true, terminal: true }).state).toEqual({ at: "page" });
   expect(run({ ...a, remote: false }, AWS).state).toEqual({ at: "app", kind: "oidc" });
   expect(planText(a, seen(AWS))).toContain(
-    "• your organization's sign-in, at the gate in front of Erga (you type its client secret in your terminal). When the server runs, its setup page opens from a link on your terminal: you sign in with your organization's sign-in, and you become the admin"
+    "• your organization's sign-in, at AWS ALB in front of Erga (you type its client secret in your terminal; a sign-in lasts 7 days). When the server runs, its setup page opens from a link on your terminal: you sign in with your organization's sign-in, and you become the admin"
   );
   // The terminal is /dev/tty, the user's own: never stdin, stdout or stderr. None (an agent's shell): null.
   const asked: string[] = [];
@@ -639,14 +642,18 @@ test("a run again with other sign-in answers writes the entry again and deploys,
   expect(run(a, CF2, { ...built, vars: { ...vars, OTHER: "x" } }).state).toEqual({ at: "page" });
   // With an admin too: no answer is ignored. The setting changes, and the accounts and the documents stay.
   expect(run(other, CF2, { ...built, vars, admin: true }).state).toEqual({ at: "move", vars: ["SSO"], pages: null });
-  // On AWS the gate's values are in the stacks, which each run of setup brings to the answers: no setting changes.
+  // On AWS SSO (ALB): once AlbArn is known, changing client updates SSO; before AlbArn exists, no SSO var diff.
   const aws = {
     ...options("--host", "aws", "--sign-in", "sso", "--issuer", "https://idp.example.com/pool", "--client", "c", "--profile", "work")
       .answers,
     region: "us-west-2",
   };
-  const stack = { ...AWS, ...LIVE, app: true, stack: { status: "CREATE_COMPLETE", outputs: {}, resources: [] } };
-  expect(run({ ...aws, client: "c2" }, { ...stack, vars: varsOf(aws, undefined) }).state).toEqual({ at: "page" });
+  const albArn = "arn:aws:elasticloadbalancing:us-west-2:444455556666:loadbalancer/app/erga/0123456789abcdef";
+  const stack = { ...AWS, ...LIVE, app: true, stack: { status: "CREATE_COMPLETE", outputs: { AlbArn: albArn }, resources: [] } };
+  expect(run({ ...aws, client: "c2" }, { ...stack, vars: varsOf(aws, undefined, null, albArn) }).state).toEqual({
+    at: "update",
+    vars: ["SSO"],
+  });
 });
 
 /**
@@ -701,7 +708,7 @@ test("AWS: setup on an instance that is done updates its stacks to the code's te
     `PASS  ${HOST} runs already, with an admin.`,
     "PLAN  Its stacks change to this code's template, if it differs (each change shows as it's made).",
   ]);
-  expect(dry.out.some((l) => /^PLAN  Audit bundle: .*erga-example-com-audit \(sha256:[0-9a-f]{64}\)$/.test(l))).toBe(true);
+  expect(dry.out.some((l) => /^PLAN {2}Audit bundle: .*erga-example-com-audit \(sha256:[0-9a-f]{64}\)$/.test(l))).toBe(true);
   expect(dry.out.at(-1)).toStartWith("DRY RUN  Nothing is made.");
   expect(dry.files).toEqual(["erga-example-com-audit", "erga-example-com-certs.json", "erga-example-com.json"]);
   expect(changeSets(dry.calls)).toEqual([]);
@@ -807,16 +814,15 @@ test("AWS: --deploys cloud installs the deployer's stack and code and turns auto
   expect(chosen.calls).toEqual([...stacks, ...install, "auto-deploy off"]);
 });
 
-test("setup --agents off|bridge|oauth validates values, defaults bridge on AWS SSO, writes EXTERNAL_AGENTS when given, and preserves it on re-runs", () => {
+test("setup --agents off|bridge|oauth validates values, defaults off on AWS SSO, writes EXTERNAL_AGENTS when given, and preserves it on re-runs", () => {
   expect(parseAnswer("agents", "off")).toEqual({ value: "off" });
   expect(parseAnswer("agents", "BRIDGE")).toEqual({ value: "bridge" });
   expect(parseAnswer("agents", "oauth")).toEqual({ value: "oauth" });
   expect(parseAnswer("agents", "other")).toEqual({ problem: "agents is off, bridge, or oauth." });
 
   const awsSso = options("--host", "aws", "--sign-in", "sso", "--issuer", "https://idp.example.com", "--client", "c1").answers;
-  expect(agentsOf(awsSso)).toBe("bridge");
+  expect(agentsOf(awsSso)).toBe("off");
   expect(agentsOf({ ...awsSso, agents: "off" })).toBe("off");
-  expect(agentsOf({ ...awsSso, agents: "oauth" })).toBe("oauth");
   expect(agentsOf(options("--host", "cloudflare").answers)).toBe("oauth");
 
   const withOff = options("--host", "cloudflare", "--deploys", "local", "--agents", "off").answers;

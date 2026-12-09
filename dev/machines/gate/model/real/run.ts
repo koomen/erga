@@ -34,7 +34,7 @@ const flag = (name: string) => args.includes(`--${name}`);
 const value = (name: string) => (args.includes(`--${name}`) ? args[args.indexOf(`--${name}`) + 1] : undefined);
 const only = value("only");
 const modes = value("mode") ? [value("mode") == "blocked"] : [false, true];
-const deployed = DEPLOYED.filter(([m, o]) => !flag("oidc") || (m.idp == "oidc" && !o.mount));
+const deployed = DEPLOYED.filter(([m]) => !flag("oidc") || m.idp == "oidc");
 
 interface Ran {
   name: string;
@@ -115,12 +115,12 @@ try {
         if (only && !c.id.includes(only)) continue;
         if (c.blockedOnly && !blocked) continue;
         for (const [m, mount] of deployed) {
-          if ((c.on && !c.on(m)) || (c.far && mount.mount)) continue;
+          if (c.on && !c.on(m)) continue;
           const o = { ...mount, ...c.o };
           const mod = await runCase(front, c, m, o, model);
           const skipped =
             c.modelOnly ??
-            (mod.slowed && (blocked || mount.mount == "cloudfront") && !flag("all-slow")
+            (mod.slowed && blocked && !flag("all-slow")
               ? `it waits ${mod.slowed} seconds for real: run one time, in the Worker, with third-party cookies allowed (--all-slow runs it here)`
               : undefined);
           const rl = skipped ? undefined : await runCase(front, c, m, o, real);

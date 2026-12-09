@@ -1,4 +1,4 @@
-// AWS Application Load Balancer front door (`--front alb`, deploy/hosts/aws/template.ts):
+// AWS Application Load Balancer front door (AWS SSO, deploy/hosts/aws/template.ts):
 //   - regional ACM certificate for the app host (DNS-validated in Route 53);
 //   - AlbFirewall (TCP 80/443 from the internet) and internet-facing ALB across `net.publicSubnets` (2 AZs);
 //   - TargetGroup forwarding HTTP to EC2 CELLD_PORT with /api/health checks (only AlbFirewall may reach CELLD_PORT);

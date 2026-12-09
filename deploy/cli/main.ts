@@ -66,7 +66,7 @@
 //                                       a new instance, on Cloudflare or AWS, from the user's answers: the checks and
 //                                       the plan (--dry-run), then the build; the user finishes on the new server's
 //                                       setup page, which the command opens (bun erga setup --help)
-//   bun erga audit <host>               verifies deployed AWS CloudFront Functions and Lambdas match the instance's
+//   bun erga audit <host>               verifies deployed AWS CloudFront Functions match the instance's
 //                                       per-deployment audit bundle (.erga/aws/<stack>-audit/) byte-for-byte
 //   bun erga verify [<setting>...|all] [--keep] [--browsers a,b] [--yes]
 //                                       the verify suite, which is no part of bun run test: with no setting, it checks
@@ -537,16 +537,14 @@ export async function main(argv: string[]) {
       const live = await import("../live/setup");
       const setupOnly = [
         ...["--members", "--test-instance"].filter((f) => flag(f)),
-        ...["--pages", "--host", "--front", "--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o)),
+        ...["--pages", "--host", "--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o)),
       ];
       if (plain[0] == "setup" || plain[0] == "remove") {
         if (!plain[1]) return fail(`Name the test instance: bun erga live ${plain[0]} <host>.`);
         if (plain[0] == "remove" && setupOnly.length) return fail(`remove takes no ${setupOnly.join(", ")}.`);
         const where = opt("--host");
         if (where && where != "cloudflare" && where != "aws") return fail(`--host is cloudflare or aws, not ${where}.`);
-        const front = opt("--front");
-        if (front && front != "cloudfront" && front != "alb") return fail(`--front is cloudfront or alb, not ${front}.`);
-        const awsOpts = ["--front", "--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o));
+        const awsOpts = ["--profile", "--region", "--private-mcp", "--private-principal"].filter((o) => !!opt(o));
         if (where == "cloudflare" && awsOpts.length) return fail(`${awsOpts.join(", ")} go with --host aws only.`);
         if (where == "aws" && !flag("--members")) return fail("--host aws live test instances use --members --pages <domain>.");
         if (!!opt("--pages") != flag("--members"))
@@ -558,7 +556,6 @@ export async function main(argv: string[]) {
               pages: opt("--pages"),
               mark: flag("--test-instance"),
               where: where as "cloudflare" | "aws" | undefined,
-              front: front as "cloudfront" | "alb" | undefined,
               profile: opt("--profile"),
               region: opt("--region"),
               privateMcp: opt("--private-mcp"),
@@ -599,7 +596,7 @@ export async function main(argv: string[]) {
       const dir = ergaDir();
       const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
       const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
-      const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, fetch, entry.aws.machine).catch((e: Error) =>
+      const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, entry.aws.machine).catch((e: Error) =>
         fail(e.message)
       );
       let manifest = null;

@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ALB_HEADERS } from "../../../gate/alb.ts";
-import { FRONT, GATE_HEADERS, PATTERNS, PRIVATE } from "../../../gate/core.ts";
+import { GATE_HEADERS, PATTERNS, PRIVATE } from "../../../gate/core.ts";
 import { CHROME_DEVTOOLS } from "./deployer/aws";
 import { DEPLOYER } from "./deployer/aws-cloud";
 import { type Aws, pause } from "./cli";
@@ -323,20 +323,12 @@ echo "celld $(/usr/local/bin/celld --version | head -1); $(curl -fsS http://${CH
 `;
 }
 
-/** The stack's secret that holds the gate's key (GATE_KEY), into the shell's GATE_KEY: the machine's role may read it. */
-const gateKeyOf = (secret: string) =>
-  `GATE_KEY=$(aws secretsmanager get-secret-value --secret-id '${secret}' --query SecretString --output text)`;
 /** The stack's secret that holds the private agent listener's key (PRIVATE_AGENT_KEY). */
 const privateKeyOf = (secret: string) =>
   `PRIVATE_AGENT_KEY=$(aws secretsmanager get-secret-value --secret-id '${secret}' --query SecretString --output text)`;
 
-/**
- * The machine's own request to its server's health check, on the loopback. With the gate in front (`gate`), Erga
- * answers only a request with the gate's key (server/identity/mount.ts): the shell's GATE_KEY. curl reads that header
- * from its input (printf is the shell's own): the key is in no command's words, which the machine's other users see.
- */
-const healthCurl = (gate: boolean) =>
-  `${gate ? `printf '${FRONT}: %s\\n' "$GATE_KEY" | ` : ""}curl -sS -m 10 ${gate ? "-H @- " : ""}localhost:${CELLD_PORT}/api/health 2>/dev/null`;
+/** The machine's own request to its server's health check, on the loopback. */
+const healthCurl = () => `curl -sS -m 10 localhost:${CELLD_PORT}/api/health 2>/dev/null`;
 
 /**
  * Loads a release that is in the bucket: the database's migrations first (they only add: the release that runs now
@@ -354,10 +346,7 @@ const healthCurl = (gate: boolean) =>
  * name of its own (ERGA_UPLOAD, in the settings on the machine: the server says it in its health report, as
  * `upload`), and takes only a healthy answer that has it.
  * The release makes the default homepage itself, in its scheduled run (its Cron Trigger, in the project's
- * wrangler.json: server/health.ts). `first`: SQL to run after it answers (setup's first admin). `gateKey`: with the
- * gate in front (deploy/hosts/aws/template.ts), the stack's secret that holds the key the distributions send with each
- * request: the machine reads it, and it is Erga's GATE_KEY (server/identity/mode.ts). A deploy whose machine can't
- * read it stops here: without the key Erga would take itself for a server with no gate in front. `version`: the
+ * wrangler.json: server/health.ts). `first`: SQL to run after it answers (setup's first admin). `version`: the
  * release's name, or the shell's own word for it ("$SSM_version", in the deployer's document): the script reads it
  * only as its variable `version`.
  */
@@ -367,7 +356,6 @@ export function deployScript(o: {
   stack: string;
   version: string;
   first?: string;
-  gateKey?: string;
   privateAgentKey?: string;
 }): string {
   return loadScript(
@@ -388,7 +376,7 @@ const KEPT = "/var/lib/erga/healthy.tgz";
  * last of the machine's own list, never a caller's word. A machine whose last healthy load was before it kept one
  * takes the bucket's object of that name.
  */
-export function backScript(o: { bucket: string; region: string; stack: string; gateKey?: string; privateAgentKey?: string }): string {
+export function backScript(o: { bucket: string; region: string; stack: string; privateAgentKey?: string }): string {
   return loadScript(
     o,
     `version=$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)
@@ -405,10 +393,7 @@ const bashDoubleQuote = (s: string) => s.replace(/[\\"$`]/g, "\\$&");
  * One load on the machine. `from`: shell lines that export the release's name as `version` and put its packed
  * project at "$packed".
  */
-function loadScript(
-  o: { bucket: string; region: string; stack: string; first?: string; gateKey?: string; privateAgentKey?: string },
-  from: string
-): string {
+function loadScript(o: { bucket: string; region: string; stack: string; first?: string; privateAgentKey?: string }, from: string): string {
   return `set -euo pipefail
 export AWS_REGION=${o.region}
 upload=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
@@ -422,13 +407,6 @@ ${from}
 tar -xzf "$packed"
 ${
   // (Each on a line of its own: `set -e` does not stop at a command that fails before an `&&`.)
-  o.gateKey
-    ? `${gateKeyOf(o.gateKey)}
-test -n "$GATE_KEY"
-export GATE_KEY`
-    : "unset GATE_KEY"
-}
-${
   o.privateAgentKey
     ? `${privateKeyOf(o.privateAgentKey)}
 test -n "$PRIVATE_AGENT_KEY"
@@ -438,7 +416,6 @@ export PRIVATE_AGENT_KEY`
 aws ssm get-parameters-by-path --path ${paramFolder(o.stack)} --with-decryption --output json | python3 -c 'import json, os, sys
 c = json.load(open("wrangler.json"))
 c["vars"].update({p["Name"].rsplit("/", 1)[1]: p["Value"] for p in json.load(sys.stdin)["Parameters"]})
-if "GATE_KEY" in os.environ: c["vars"]["GATE_KEY"] = os.environ["GATE_KEY"]
 if "PRIVATE_AGENT_KEY" in os.environ: c["vars"]["PRIVATE_AGENT_KEY"] = os.environ["PRIVATE_AGENT_KEY"]
 c["vars"]["ERGA_UPLOAD"] = os.environ["upload"]
 json.dump(c, open("wrangler.json", "w"))'
@@ -453,7 +430,7 @@ else
   for i in $(seq 1 60); do aws s3 ls ${fleet(o.bucket)}/nodes/ 2>/dev/null | grep -q . && break; sleep 2; done
   migrate
 fi
-health() { ${healthCurl(!!o.gateKey)}; }
+health() { ${healthCurl()}; }
 healthy() { health | python3 -c 'import json, os, sys
 h = json.load(sys.stdin)
 sys.exit(0 if h.get("ok") is True and h.get("version") == os.environ["version"] and h.get("upload") == os.environ["upload"] else 1)' 2>/dev/null; }
@@ -471,10 +448,9 @@ echo "runs $version"
 
 /**
  * The server's own health report, as it answers the machine on the loopback (GET /api/health), in 10 seconds: one line
- * of JSON, or nothing. `gate`: with the gate in front, the stack's secret that holds the gate's key, and its region.
+ * of JSON, or nothing.
  */
-export const healthScript = (gate?: { key: string; region: string }) =>
-  `${gate ? `export AWS_REGION=${gate.region}\n${gateKeyOf(gate.key)} || true\n` : ""}${healthCurl(!!gate)} || true`;
+export const healthScript = () => `${healthCurl()} || true`;
 
 /** One release's deploy facts (ERGA_DEPLOY in its settings, as the bucket has them), as one line of JSON. */
 export const factsScript = (o: { bucket: string; region: string; version: string }) =>
@@ -534,7 +510,7 @@ export const deployedScript = () => "cat /var/lib/erga/deployed 2>/dev/null || t
  *
  * Trap: an agent older than 3.3.2746.0 gives no such variable: the script stops at its second line, and runs nothing.
  */
-export function documentScript(o: { bucket: string; region: string; stack: string; gateKey?: string; privateAgentKey?: string }): string {
+export function documentScript(o: { bucket: string; region: string; stack: string; privateAgentKey?: string }): string {
   const body = (script: string) => script.trim().replace(/^set -euo pipefail\n/, "");
   return `set -euo pipefail
 : "\${SSM_action:?The Systems Manager agent of the machine gave the script no parameter. It must be 3.3.2746.0 or newer.}"

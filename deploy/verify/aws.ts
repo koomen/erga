@@ -3,22 +3,20 @@
 // the machine. Nothing is changed at run time: no template is edited, and the machine gets no program but setup's.
 // Three units:
 //
-//   5       SSO: the gate in front, on CloudFront (CloudFront Functions, their KeyValueStore, regional Lambda Function
-//           URLs), with celld in a private subnet behind a VPC origin. The organization's sign-in is the suite's test
-//           issuer (idp.ts, a Worker on workers.dev), found by its discovery document as setup finds a real one
-//   6       OAuth: no gate in front; the gate runs inside Erga, on celld
+//   5       SSO: an AWS Application Load Balancer with native OIDC in front of celld, and an origin-less CloudFront
+//           distribution for documents' pages. The organization's sign-in is the suite's test issuer (idp.ts, a Worker
+//           on workers.dev), found by its discovery document as setup finds a real one
+//   6       OAuth: plain CloudFront in front; the gate runs inside Erga, on celld
 //   celld   the same deploy as 6, with one journey
 //
-//   deploy   setup's steps, in setup's order: the answers; with SSO the client's secret into Parameter Store
+//   deploy   setup's steps, in setup's order: the answers; with SSO the client's secret into Secrets Manager
 //            (putOidcSecret); the templates (writePlan) and the stacks (applyStacks: the us-east-1 stack, the main
-//            one, the gate's edge key); the entry (awsEntry); the secrets, the programs and the machine
+//            one); the entry (awsEntry); the secrets, the programs and the machine
 //            (prepareMachine); then the release onto the machine (deployToAws), with ada's seed row on unit 6
 //   update   on a deploy that a run kept (`--keep`): the same steps, each only when what it deploys changed
 //            (update.ts: the hash of its build's output). The release goes onto the kept machine as `bun erga deploy`
-//            puts one there (deployToAws). The gate's code goes as setup puts it there: the templates carry it, so
-//            its change is a change of the us-east-1 stack and the main stack's regional Lambda. An
-//            update changes resources in place only (update.ts, remakes): it never makes the network, the machine,
-//            a distribution or a certificate again. The people and the documents stay
+//            puts one there (deployToAws). The stacks change in place only (update.ts, remakes): they never make the
+//            network, the machine, a distribution or a certificate again. The people and the documents stay
 //   remove   the stacks, the bucket that the stack keeps, the parameters, the test issuer; then it lists what still
 //            has the stack's tag
 //
@@ -51,13 +49,13 @@ import { liveParam } from "../hosts/aws/deployer/aws.ts";
 import { CELLD, CHROME, provisionScript } from "../hosts/aws/machine.ts";
 import { applyStacks, awsEntry, prepareMachine, putOidcSecret, whereOf, writePlan } from "../hosts/aws/setup.ts";
 import { CERT_REGION, changeLines, type Planned, stackState, templatePath } from "../hosts/aws/stack.ts";
-import { GATE_PARTS, idpSecretParam, paramPath } from "../hosts/aws/template.ts";
+import { albIdpSecretName, paramPath } from "../hosts/aws/template.ts";
 import { type Answers, callbackOf, defaultsOf, noAnswers, stackOf } from "../own/plan.ts";
 import type { Release } from "../deployer/release-format.ts";
 import { issuerPart, removeWorker, worker } from "./cloudflare.ts";
 import { assertDedicated, REGION } from "./dedicated.ts";
 import { onlyHere, onlyHereStack, restrict } from "./only-here.ts";
-import { adaSql, awsHost, CLIENT, local, type Run, secret, type Setting, sh, suiteDir } from "./run.ts";
+import { adaSql, awsHost, CLIENT, local, type Run, secret, type Setting, suiteDir } from "./run.ts";
 import { mine } from "./safe.ts";
 import { buildRelease, hashOf, redeploy, remakes } from "./update.ts";
 
@@ -81,8 +79,6 @@ export interface AwsRun {
   idp?: Run["idp"];
   /** The main stack's outputs. */
   outputs?: Record<string, string>;
-  /** Unit 5: the key that the gate sends the machine, as the account's admin reads it from the stack's secret. */
-  gateKey?: string;
   /** The release that runs (its name: update.ts, buildRelease), and how long its deploy took. */
   deployed?: { version: string; seconds: number };
 }
@@ -187,9 +183,9 @@ export async function deployOnAws(unit: AwsUnit, update = false): Promise<AwsRun
   const dir = suiteDir();
 
   if (unit == "5") {
-    // The organization's sign-in: the test issuer, and its client's secret where the gate's Lambda reads it.
+    // The organization's sign-in: the test issuer, and its client's secret in Secrets Manager for ALB.
     run.idp ??= { url: "", secret: secret(), password: secret(12) };
-    const issuer = issuerPart(ISSUER, { idp: run.idp }, callbackOf(first.host));
+    const issuer = issuerPart(ISSUER, { idp: run.idp }, callbackOf(first.host, true), { ALLOW_NO_PKCE: "1" });
     const deploy = async () => {
       await issuer.deploy();
       save(run);
@@ -243,10 +239,6 @@ export async function deployOnAws(unit: AwsUnit, update = false): Promise<AwsRun
           const r = await release();
           // (The suite deploys this checkout's build, whatever its branch.)
           await deployToAws(entry(), r, log, () => true, rows());
-          if (run.outputs!.GateKey)
-            run.gateKey = (
-              await awsCli(whereOf(a))<{ SecretString: string }>("secretsmanager", "get-secret-value", "--secret-id", run.outputs!.GateKey)
-            ).SecretString;
           run.deployed = { version: r.version, seconds: Math.round((Date.now() - started) / 1000) };
         },
       },
@@ -265,48 +257,6 @@ export async function deployOnAws(unit: AwsUnit, update = false): Promise<AwsRun
 export async function allowHere(unit: AwsUnit): Promise<void> {
   const a = answersOf(unit);
   await onlyHere(whereOf(a), mine(stackOf(a)), suiteDir(), log);
-}
-
-/** An event for CloudFront's test runtime: a request (and, for the response function, the origin's answer). */
-const testEvent = (shell: string, part: (typeof GATE_PARTS)[number]) => {
-  const uri = { edge: "/_edge/vouch", agents: "/.well-known/oauth-authorization-server", request: "/", response: "/" }[part];
-  const request = { method: "GET", uri, querystring: {}, headers: { host: { value: shell } }, cookies: {} };
-  return {
-    version: "1.0",
-    context: { eventType: part == "response" ? "viewer-response" : "viewer-request", requestId: "verify" },
-    viewer: { ip: "192.0.2.1" },
-    request,
-    // (An answer that asks the gate to sign out: the function reads its settings and the key, and signs.)
-    ...(part == "response" ? { response: { statusCode: 200, headers: { "x-erga-gate": { value: "out" } }, cookies: {} } } : {}),
-  };
-};
-
-/**
- * Runs each of the gate's four functions in CloudFront's own test runtime, on the code that is live: for each, the
- * status it answered ("on": the request goes on), or the runtime's words. (A function that the runtime refuses answers
- * every request with a 503.)
- */
-export function runtimeRuns(run: Run): { part: string; ok: boolean; said: string }[] {
-  const aws = (args: string[]) => sh(["aws", "--profile", local().aws.profile, "--region", REGION, "--output", "json", ...args]);
-  return GATE_PARTS.map((part) => {
-    const name = `${run.stack}-${part}`;
-    const at = join(suiteDir(), `${run.stack}-event.json`);
-    writeFileSync(at, JSON.stringify(testEvent(run.shell, part)));
-    const etag = JSON.parse(aws(["cloudfront", "describe-function", "--name", name, "--stage", "LIVE"])).ETag;
-    const out = JSON.parse(
-      aws(["cloudfront", "test-function", "--name", name, "--stage", "LIVE", "--if-match", etag, "--event-object", `fileb://${at}`])
-    ).TestResult as { FunctionErrorMessage?: string; FunctionOutput?: string; ComputeUtilization?: string };
-    const error = (out.FunctionErrorMessage ?? "").replace(
-      "The CloudFront function associated with the CloudFront distribution is invalid or could not run. ",
-      ""
-    );
-    let answered = "";
-    try {
-      const o = JSON.parse(out.FunctionOutput ?? "{}") as { response?: { statusCode?: number }; request?: unknown };
-      answered = o.response ? String(o.response.statusCode) : o.request ? "on" : "";
-    } catch {}
-    return { part, ok: !error && !!answered, said: error || `${answered}, ${out.ComputeUtilization ?? "?"}% of its time` };
-  });
 }
 
 /** Deletes a stack and waits. Whether it is gone. */
@@ -371,16 +321,19 @@ export async function removeOnAws(unit: AwsUnit): Promise<void> {
       (e: Error) => !/NoSuchBucket/.test(e.message) && (log(`the bucket ${bucket} is still there: ${e.message}`), true)
     ));
   const params = (await aws<{ Parameters: { Name: string }[] }>("ssm", "get-parameters-by-path", "--path", paramPath(stack))).Parameters;
-  for (const [cli, name] of [
-    ...params.map((p) => [aws, p.Name] as const),
-    [aws, liveParam(stack)] as const,
-    ...(unit == "5" ? [[aws, idpSecretParam(stack)] as const] : []),
-  ])
+  for (const [cli, name] of [...params.map((p) => [aws, p.Name] as const), [aws, liveParam(stack)] as const])
     await cli("ssm", "delete-parameter", "--name", name).then(
       () => log(`the parameter ${name} is gone`),
       (e: Error) => log(`the parameter ${name}: ${/ParameterNotFound/.test(e.message) ? "none" : e.message}`)
     );
-  if (unit == "5") await removeWorker(worker("idp", ISSUER));
+  if (unit == "5") {
+    const secretId = albIdpSecretName(stack);
+    await aws("secretsmanager", "delete-secret", "--secret-id", secretId, "--force-delete-without-recovery").then(
+      () => log(`the secret ${secretId} is gone`),
+      (e: Error) => log(`the secret ${secretId}: ${/ResourceNotFoundException/.test(e.message) ? "none" : e.message}`)
+    );
+    await removeWorker(worker("idp", ISSUER));
+  }
 
   // What still has the stack's tag (deploy/hosts/aws/stack.ts, planStack). Trap: this API lists a deleted resource for a time.
   const left = (

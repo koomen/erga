@@ -48,9 +48,8 @@ export interface Release {
   /** The deployer on Cloudflare as one module (deployer/worker.js: deploy/hosts/cloudflare/deployer/worker.ts). */
   deployer?: Uint8Array;
   /**
-   * The SHA-256 of the gate's source in this commit (gate/): the code of the gate in front of an instance on AWS, its
-   * four CloudFront Functions and its sign-in function (Lambda@Edge). Only setup installs that code, so the deployer
-   * in the cloud deploys no release whose gate is not the installed one.
+   * The SHA-256 of the AWS `GatePages` edge build inputs (deploy/release.ts, gateInputPaths): only setup installs
+   * CloudFront Functions, so the cloud deployer deploys no release whose edge build differs from what setup installed.
    */
   gate?: string;
   /** The shared parts that are too large for the static files (large.ts): not among `assets`. */

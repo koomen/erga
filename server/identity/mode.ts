@@ -8,12 +8,9 @@
 //           OIDC_PROVIDER, with the secret OIDC_CLIENT_SECRET): one more button, always on, at /auth/oidc. A test
 //           instance's test issuer is one (deploy/live/).
 //   gate    Only the organization's people come in: the gate signs them in at the organization's own sign-in, and
-//           lets nobody else through. It runs in one of three places:
+//           lets nobody else through. It runs in one of two places:
 //             alb      behind an AWS Application Load Balancer (`gate/alb.ts`), which runs `authenticate-oidc` and
-//                      signs `x-amzn-oidc-data` (verified directly on EC2 with zero CloudFront sign-in code).
-//             front    in front of the server (AWS: CloudFront, gate/mounts/aws/cloudfront.ts), and nothing else reaches
-//                      this Worker. The deploy gives both the same key (GATE_KEY), which the gate sends with each
-//                      request: a request without it is refused.
+//                      signs `x-amzn-oidc-data` (verified directly on EC2).
 //             inside   inside this Worker, as its first call (Cloudflare: gate/sso.ts). Cloudflare Access is in
 //                      front of the app's host and the gate reads its proof; or the gate runs the sign-in with an
 //                      OIDC issuer itself (the setting SSO, and with an issuer the secret SSO_CLIENT_SECRET).
@@ -41,37 +38,36 @@ export interface OAuthSignIn {
 /** An OIDC issuer beside the OAuth providers: its button's label, and the gate's sign-in with it (under the name OIDC). */
 export type Issuer = { label: string } & Pick<Sso, "idp" | "exchange">;
 
-/** Only the organization's people: the gate in front (CloudFront key or AWS ALB OIDC), or inside this Worker. */
-export type GateSignIn =
-  | { mode: "gate"; at: "front"; key: string }
-  | { mode: "gate"; at: "alb"; alb: Alb; ask?: typeof fetch }
-  | { mode: "gate"; at: "inside"; sso: Sso };
+/** Only the organization's people: behind AWS ALB OIDC, or inside this Worker. */
+export type GateSignIn = { mode: "gate"; at: "alb"; alb: Alb; ask?: typeof fetch } | { mode: "gate"; at: "inside"; sso: Sso };
 
 export type SignIn = OAuthSignIn | GateSignIn;
 
 /**
- * The mode, from the deploy's values. `gate`: GATE_KEY; any value there says a gate is in front. `sso`: SSO, the
- * organization's sign-in of a gate inside this Worker, with `ssoSecret` (SSO_CLIENT_SECRET); values that name no
- * sign-in throw (gate/sso.ts). `oidc`: OIDC_PROVIDER, an issuer beside the OAuth providers (JSON: {"label",
- * "oidc": {as SSO's}}), with `oidcSecret` (OIDC_CLIENT_SECRET); only where anyone may come in. A server whose values throw here does not come up (every request fails, the
- * health check's too), and its error says what to do: it never comes up as one where anyone may come in.
+ * The mode, from the deploy's values. `sso`: SSO, the organization's sign-in (AWS ALB OIDC, Cloudflare Access, or an
+ * OIDC issuer with `ssoSecret` / SSO_CLIENT_SECRET); values that name no sign-in throw (gate/sso.ts). `oidc`:
+ * OIDC_PROVIDER, an issuer beside the OAuth providers (JSON: {"label", "oidc": {as SSO's}}), with `oidcSecret`
+ * (OIDC_CLIENT_SECRET); only where anyone may come in. A server whose values throw here does not come up (every
+ * request fails, the health check's too), and its error says what to do: it never comes up as one where anyone may
+ * come in.
  */
 export const signInOf = (o: {
-  gate: string;
   sso: string;
   ssoSecret: string;
+  gateKey?: string;
   oidc: string;
   oidcSecret: string;
   apps: Record<Provider, AppValues>;
   origins: Record<Provider, string | null>;
 }): SignIn => {
-  const gate = o.gate.trim(),
-    sso = o.sso.trim(),
+  const sso = o.sso.trim(),
+    gateKey = (o.gateKey ?? "").trim(),
     oidc = o.oidc.trim();
-  if (gate && sso) throw new Error("This server has GATE_KEY (a gate in front) and SSO (the gate inside): it takes one of them.");
-  if ((gate || sso) && oidc)
-    throw new Error("OIDC_PROVIDER adds a sign-in where anyone may come in: a server with GATE_KEY or SSO takes none.");
-  if (gate) return { mode: "gate", at: "front", key: gate };
+  if (gateKey && !sso)
+    throw new Error(
+      "GATE_KEY is retired (CloudFront SSO gate was removed) and SSO is not set. Run `bun erga setup` to migrate this instance before deploying."
+    );
+  if (sso && oidc) throw new Error("OIDC_PROVIDER adds a sign-in where anyone may come in: a server with SSO takes none.");
   if (sso) {
     const alb = parseAlbSetting(sso);
     if (alb) return { mode: "gate", at: "alb", alb };
@@ -100,7 +96,7 @@ export const providersOf = (signIn: SignIn): string[] =>
 export const isAccessMode = (signIn: SignIn | null | undefined): boolean =>
   signIn?.mode == "gate" && signIn.at == "inside" && signIn.sso.idp == "access";
 
-/** Whether an AWS Application Load Balancer (`--front alb`) is in front of this server. */
+/** Whether an AWS Application Load Balancer is in front of this server. */
 export const isAlbMode = (signIn: SignIn | null | undefined): boolean => signIn?.mode == "gate" && signIn.at == "alb";
 
 /** A new Cloudflare Access application's session, in hours (deploy/hosts/cloudflare/access.ts makes it so). */
@@ -124,11 +120,10 @@ export function frontSessionHours(sso: string): number | null {
   return o?.access ? ACCESS_SESSION_HOURS : ALB_SIGN_IN_DAYS_MAX * 24;
 }
 
-/** Whether a sign-in mode allows the AWS PrivateLink agent listener (only AWS `front` or `alb` gates). */
-export const allowsPrivateAgent = (signIn: SignIn | null | undefined): boolean =>
-  signIn?.mode == "gate" && (signIn.at == "front" || signIn.at == "alb");
+/** Whether a sign-in mode allows the AWS PrivateLink agent listener (only AWS ALB SSO). */
+export const allowsPrivateAgent = (signIn: SignIn | null | undefined): boolean => isAlbMode(signIn);
 
-/** Resolves the AWS PrivateLink agent listener config strictly behind an AWS `front` or `alb` gate. */
+/** Resolves the AWS PrivateLink agent listener config strictly behind an AWS ALB gate. */
 export const privateAgentOf = (
   signIn: SignIn,
   host: string | null,

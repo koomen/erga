@@ -5,12 +5,10 @@
 //      serves only public loader & /erga-sw.js, returns 403 on direct files and rogue SW with zero origin hits.
 
 import { Arbitrary, Schema } from "effect";
-import { gateSettings } from "../../../deploy/hosts/aws/gate.ts";
 import { CLOUDFRONT_ZONE, NO_CACHE, NO_ORIGIN, pagesEdgeResources } from "../../../deploy/hosts/aws/template-pages.ts";
-import * as gateBuild from "../../../gate/build.ts";
-import { buildFunction, buildLambda, FUNCTION_MAX, PARTS, partsFor, refused } from "../../../gate/build.ts";
+import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, planGateConfig } from "../https-app.ts";
+import { APP_HOST } from "../https-app.ts";
 import { specPagesOrigin } from "../auth-model.ts";
 
 // ============================================================================
@@ -19,9 +17,7 @@ import { specPagesOrigin } from "../auth-model.ts";
 
 const AwsFnConfigSchema = Schema.Struct({
   appSub: Schema.Literals(["app", "erga", "docs-portal"]),
-  pagesDom: Schema.Literals(["pages-net.example.org", "content.example.net"]),
-  signInDays: Schema.Literals([1, 7, 14, 30, 90]),
-  hasEndUrl: Schema.Boolean,
+  https: Schema.Boolean,
   forbiddenProbe: Schema.Literals([
     "spread",
     "destructuring",
@@ -38,10 +34,6 @@ type AwsFnConfig = typeof AwsFnConfigSchema.Type;
 interface AwsFnObs {
   readonly allUnderLimit: boolean;
   readonly allRefusedZero: boolean;
-  readonly offPrivateFoldedClean: boolean;
-  readonly builtCount: number;
-  readonly oauthPartsExact: boolean;
-  readonly regionalLambdaBuilds: boolean;
   readonly refusedLabelMatches: boolean;
   readonly validSettledAwaitClean: boolean;
 }
@@ -60,19 +52,16 @@ const FORBIDDEN_SNIPPETS: Record<AwsFnConfig["forbiddenProbe"], { code: string; 
 const VALID_CF_JS =
   "async function ok(f){ const a = await f(); let b; b = await f(); await f(); for (let i = 0; i < 1; i++) { const c = await f(); } return await f(); }";
 
-const BUILT_CACHE = new Map<
-  string,
-  { allUnderLimit: boolean; allRefusedZero: boolean; offPrivateFoldedClean: boolean; builtCount: number; regionalLambdaBuilds: boolean }
->();
+const BUILT_CACHE = new Map<string, { allUnderLimit: boolean; allRefusedZero: boolean }>();
 
 defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
   id: "deploy.aws.cloudfront-function-budgets",
-  owns: ["gate/build.ts", "deploy/hosts/aws/gate.ts"],
+  owns: ["gate/build.ts"],
   law: {
     id: "DEPLOY.AWS.FUNCTIONS_SIZE_AND_SYNTAX",
     statement:
-      "Every built AWS CloudFront Function fits strictly under 10,240 bytes with refused(code).length === 0 across generated deployment settings, and refused() detects every forbidden cloudfront-js-2.0 construct.",
-    authority: "gate/build.ts; deploy/hosts/aws/gate.ts",
+      "Every built AWS pages CloudFront Function fits strictly under 10,240 bytes with refused(code).length === 0 across generated deployment settings, and refused() detects every forbidden cloudfront-js-2.0 construct.",
+    authority: "gate/build.ts",
   },
   arbitrary: Arbitrary.schema(AwsFnConfigSchema),
   histories: {
@@ -80,45 +69,29 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
     runs: 8,
     constructed: [
       {
-        name: "with-end-url-7d-spread",
-        enters: ["with-end", "spread"],
-        build: () => ({ appSub: "app", pagesDom: "pages-net.example.org", signInDays: 7, hasEndUrl: true, forbiddenProbe: "spread" }),
+        name: "https-spread",
+        enters: ["https", "spread"],
+        build: () => ({ appSub: "app", https: true, forbiddenProbe: "spread" }),
       },
       {
-        name: "no-end-url-30d-unsettled-await",
-        enters: ["no-end", "unsettled-await"],
-        build: () => ({
-          appSub: "erga",
-          pagesDom: "content.example.net",
-          signInDays: 30,
-          hasEndUrl: false,
-          forbiddenProbe: "unsettled-await",
-        }),
+        name: "http-unsettled-await",
+        enters: ["http", "unsettled-await"],
+        build: () => ({ appSub: "erga", https: false, forbiddenProbe: "unsettled-await" }),
       },
       {
-        name: "with-end-url-90d-normalize",
-        enters: ["with-end", "normalize"],
-        build: () => ({
-          appSub: "docs-portal",
-          pagesDom: "pages-net.example.org",
-          signInDays: 90,
-          hasEndUrl: true,
-          forbiddenProbe: "normalize",
-        }),
+        name: "https-normalize",
+        enters: ["https", "normalize"],
+        build: () => ({ appSub: "docs-portal", https: true, forbiddenProbe: "normalize" }),
       },
     ],
   },
-  states: ["with-end", "no-end", "spread", "unsettled-await", "normalize"],
+  states: ["https", "http", "spread", "unsettled-await", "normalize"],
   measured: ["destructuring", "optional-chaining", "nullish", "for-of", "bare-catch"],
-  reached: (plan) => [plan.hasEndUrl ? "with-end" : "no-end", plan.forbiddenProbe],
+  reached: (plan) => [plan.https ? "https" : "http", plan.forbiddenProbe],
   determinism: true,
   model: () => ({
     allUnderLimit: true,
     allRefusedZero: true,
-    offPrivateFoldedClean: true,
-    builtCount: PARTS.length,
-    oauthPartsExact: true,
-    regionalLambdaBuilds: true,
     refusedLabelMatches: true,
     validSettledAwaitClean: true,
   }),
@@ -128,85 +101,18 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
       kind: "real",
       async drive(plan, observe) {
         const mutant = (globalThis as { __ergaMutantId?: number }).__ergaMutantId ?? -1;
-        const key = `${mutant}|${plan.appSub}|${plan.pagesDom}|${plan.signInDays}|${plan.hasEndUrl}`;
+        const key = `${mutant}|${plan.appSub}|${plan.https}`;
         let built = BUILT_CACHE.get(key);
         if (!built) {
-          const cfg = gateSettings(
-            { app: `${plan.appSub}.example.com`, appZone: "Z1", pages: plan.pagesDom, pagesZone: "Z2" },
-            {
-              issuer: "https://idp.example.com",
-              authorize: "https://idp.example.com/authorize",
-              token: "https://idp.example.com/token",
-              ...(plan.hasEndUrl ? { end: "https://idp.example.com/logout" } : {}),
-              clientId: "erga-oidc-client",
-            },
-            plan.signInDays
-          );
-          let allUnderLimit = true;
-          let allRefusedZero = true;
-          let offPrivateFoldedClean = true;
-          for (const part of PARTS) {
-            const code = await buildFunction(part, cfg);
-            const bytes = new TextEncoder().encode(code).length;
-            if (bytes > FUNCTION_MAX) allUnderLimit = false;
-            if (refused(code).length !== 0) allRefusedZero = false;
-          }
-          const offPrivCfg = gateSettings(
-            { app: `${plan.appSub}.example.com`, appZone: "Z1", pages: plan.pagesDom, pagesZone: "Z2" },
-            {
-              issuer: "https://idp.example.com",
-              authorize: "https://idp.example.com/authorize",
-              token: "https://idp.example.com/token",
-              ...(plan.hasEndUrl ? { end: "https://idp.example.com/logout" } : {}),
-              clientId: "erga-oidc-client",
-            },
-            plan.signInDays,
-            "off",
-            {
-              privateHost: `mcp.${plan.appSub}.example.com`,
-              redirects: ["https://service.example.org/callback"],
-              trustedRedirects: ["https://service.example.org/callback"],
-            }
-          );
-          const deadAgentRe = /localhost|claude\.|chatgpt\.|antigravity\.|oauth\/device|Not for an agent|resource_metadata|Bearer\\s\+/i;
-          for (const part of partsFor("off")) {
-            const code = await buildFunction(part, offPrivCfg);
-            const bytes = new TextEncoder().encode(code).length;
-            if (bytes > FUNCTION_MAX) allUnderLimit = false;
-            if (refused(code).length !== 0) allRefusedZero = false;
-            if (deadAgentRe.test(code)) offPrivateFoldedClean = false;
-          }
-          const lambdaCode = await buildLambda({
-            shell: `${plan.appSub}.example.com`,
-            region: "us-east-1",
-            idp: {
-              sso: {
-                issuer: "https://idp.example.com",
-                token: "https://idp.example.com/token",
-                client: "erga-oidc-client",
-                secret: "/erga/oidc/secret",
-              },
-            },
-            oauth: plan.hasEndUrl,
-          });
-          const regionalLambdaBuilds = lambdaCode.length > 0 && lambdaCode.includes("handler");
-          built = { allUnderLimit, allRefusedZero, offPrivateFoldedClean, builtCount: PARTS.length, regionalLambdaBuilds };
+          const code = await buildPagesFunction({ shell: `${plan.appSub}.example.com`, https: plan.https });
+          const bytes = new TextEncoder().encode(code).length;
+          built = { allUnderLimit: bytes <= FUNCTION_MAX, allRefusedZero: refused(code).length === 0 };
           if (mutant === -1) BUILT_CACHE.set(key, built);
         }
         const probe = FORBIDDEN_SNIPPETS[plan.forbiddenProbe];
         const refusedLabelMatches = refused(probe.code).includes(probe.expected);
         const validSettledAwaitClean = refused(VALID_CF_JS).length === 0;
-        const oauthOn = partsFor("oauth");
-        const bridgeOnly = partsFor("bridge");
-        const agentsOff = partsFor("off");
-        const oauthPartsExact =
-          oauthOn.includes("agents") &&
-          oauthOn.length === PARTS.length &&
-          bridgeOnly.includes("agents") &&
-          bridgeOnly.length === PARTS.length &&
-          !agentsOff.includes("agents") &&
-          agentsOff.length === PARTS.length - 1;
-        observe("obs", { ...built, oauthPartsExact, refusedLabelMatches, validSettledAwaitClean } satisfies AwsFnObs);
+        observe("obs", { ...built, refusedLabelMatches, validSettledAwaitClean } satisfies AwsFnObs);
       },
     },
   ],
@@ -216,14 +122,14 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
     {
       name: "catches-over-10kb-function",
       law: "DEPLOY.AWS.FUNCTIONS_SIZE_AND_SYNTAX",
-      history: "with-end-url-7d-spread",
+      history: "https-spread",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as AwsFnObs), allUnderLimit: false } } : o)),
     },
     {
       name: "catches-nonzero-refused",
       law: "DEPLOY.AWS.FUNCTIONS_SIZE_AND_SYNTAX",
-      history: "no-end-url-30d-unsettled-await",
+      history: "http-unsettled-await",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as AwsFnObs), allRefusedZero: false } } : o)),
     },
@@ -251,12 +157,12 @@ interface InlinePagesFnObs {
 
 defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
   id: "deploy.aws.inline-pages-loader-function",
-  owns: ["gate/build.ts", "deploy/hosts/aws/gate.ts", "deploy/hosts/aws/template.ts", "deploy/hosts/aws/template-pages.ts"],
+  owns: ["gate/build.ts", "deploy/hosts/aws/template.ts", "deploy/hosts/aws/template-pages.ts"],
   law: {
     id: "DEPLOY.AWS.INLINE_PAGES_LOADER_FN",
     statement:
       "AWS documents' pages compile into one inline CloudFront Function under 10,240 B with refused()==0 that serves only the public loader and /erga-sw.js (zero cookies, zero origin hits) and returns 403 on direct files and rogue service-worker scripts.",
-    authority: "gate/build.ts; deploy/hosts/aws/gate.ts; deploy/hosts/aws/template.ts; deploy/hosts/aws/template-pages.ts",
+    authority: "gate/build.ts; deploy/hosts/aws/template.ts; deploy/hosts/aws/template-pages.ts",
   },
   arbitrary: Arbitrary.schema(InlinePagesFnSchema),
   histories: {
@@ -336,23 +242,7 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
       name: "real",
       kind: "real",
       async drive(plan, observe) {
-        const parts = gateBuild.PARTS as readonly string[];
-        const pagesPart = parts.find((p) => p === "pages" || p === "pages-loader");
-        const mod = gateBuild as Record<string, unknown>;
-        const builder = typeof mod.buildPagesFunction === "function" ? (mod.buildPagesFunction as (cfg: unknown) => Promise<string>) : null;
-        if (!pagesPart && !builder) {
-          observe("obs", {
-            functionExists: false,
-            under10Kb: false,
-            refusedZero: false,
-            loaderAndSw200NoCookie: false,
-            directFileAndRogueSw403: false,
-          } satisfies InlinePagesFnObs);
-          return;
-        }
-        const cfg = planGateConfig({ shell: plan.appHost, content: plan.pagesDomain });
-        const { key: _k, ...settings } = cfg;
-        const code = builder ? await builder(settings) : await gateBuild.buildFunction(pagesPart as gateBuild.Part, settings);
+        const code = await buildPagesFunction({ shell: plan.appHost, https: true });
         const bytes = new TextEncoder().encode(code).length;
         const stackName = `erga-${plan.appHost.replace(/\./g, "-")}`;
         const res = pagesEdgeResources({ stack: stackName, pages: plan.pagesDomain, pagesZone: "Z2PAGES", pagesCode: code }) as Record<
@@ -402,8 +292,8 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
           );
         observe("obs", {
           functionExists: templateOk,
-          under10Kb: bytes <= gateBuild.FUNCTION_MAX,
-          refusedZero: gateBuild.refused(code).length === 0,
+          under10Kb: bytes <= FUNCTION_MAX,
+          refusedZero: refused(code).length === 0,
           loaderAndSw200NoCookie: code.includes("/erga-sw.js"),
           directFileAndRogueSw403: code.includes("403"),
         } satisfies InlinePagesFnObs);

@@ -31,8 +31,6 @@ export interface Own {
   machine: string;
   /** The name of the instance's document. */
   document: string;
-  /** Whether the gate is in front of the instance (the organization's sign-in). */
-  gate: boolean;
 }
 
 /** The actions of the instance's document, and each one's parameters (deploy/hosts/aws/machine.ts has the script). */
@@ -116,17 +114,17 @@ export const machineSql =
   };
 
 /**
- * Why the deployer in the cloud does not deploy `release` to an instance with the gate in front, or null. `installed`:
- * the hash that setup recorded (null: none).
+ * Why the deployer in the cloud does not deploy `release` to an AWS instance, or null. `installed`:
+ * the edge-build hash that setup recorded (null: none).
  */
 export function gateProblem(release: Pick<Release, "version" | "gate">, installed: string | null): string | null {
   if (installed && release.gate == installed) return null;
   const why = !installed
-    ? "setup has not recorded which gate is in front of the instance"
+    ? "setup has not recorded which edge function is installed"
     : !release.gate
-      ? "the release does not say which gate it has"
-      : "the release has another gate than the one in front of the instance";
-  return `Release ${release.version} is not deployed: ${why}. Only setup installs the gate's code (its sign-in function at CloudFront, and its four functions), with a person's own login. Nothing changed. Run bun erga setup for the instance on a machine, at the release's commit; then deploy again.`;
+      ? "the release does not say which edge function it has"
+      : "the release has another edge function than the one installed";
+  return `Release ${release.version} is not deployed: ${why}. Only setup installs the CloudFront Function for documents' pages, with a person's own login. Nothing changed. Run bun erga setup for the instance on a machine, at the release's commit; then deploy again.`;
 }
 
 const Sent = Schema.Struct({ Command: Schema.Struct({ CommandId: Schema.String }) });
@@ -204,7 +202,7 @@ export function cloudAws(aws: Aws, own: Own): CloudAws {
       Effect.gen(function* () {
         if (!VERSION.test(release.version))
           return yield* new DeployError({ message: `"${release.version}" is not a release's name (12 hex characters).` });
-        const problem = own.gate ? gateProblem(release, yield* installed) : null;
+        const problem = gateProblem(release, yield* installed);
         if (problem) return yield* new DeployError({ message: problem });
         const tgz = yield* celldTgz(release, vars);
         yield* aws.putObject(
@@ -234,12 +232,6 @@ export function cloudAws(aws: Aws, own: Own): CloudAws {
   return {
     api,
     sql: machineSql((sql) => run({ action: "sql", sql }), DEPLOYER),
-    mine: (t) =>
-      t.kind == "aws" &&
-      t.region == aws.region &&
-      t.stack == own.stack &&
-      t.bucket == own.bucket &&
-      t.machine == own.machine &&
-      !!t.gate == own.gate,
+    mine: (t) => t.kind == "aws" && t.region == aws.region && t.stack == own.stack && t.bucket == own.bucket && t.machine == own.machine,
   };
 }

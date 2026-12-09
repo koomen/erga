@@ -100,7 +100,7 @@ export interface Seen {
   adopt: string | null;
   /** AWS: the stack's status and outputs, and each resource of the template on disk ("Name (Type)"). */
   stack: { status: string | null; outputs: Record<string, string>; resources: string[] } | null;
-  /** The app step's secret is there: (single sign-on with an issuer) the client's: on AWS in Parameter Store. */
+  /** The app step's secret is there: (single sign-on with an issuer) the client's: on AWS in Secrets Manager. */
   app: boolean;
   /** Single sign-on on Cloudflare with an issuer: its endpoints, as it publishes them; or why they are not known. Null: not asked. */
   oidc: Endpoints | { why: string } | null;
@@ -217,7 +217,6 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   profile: "--profile",
   region: "(the profile's region)",
   stack: "--stack",
-  front: "--front",
   privateMcp: "--private-mcp",
   team: "--team",
   aud: "--aud",
@@ -283,28 +282,28 @@ export function missing(a: Answers): string[] {
     if (names.length)
       need.push(`${names.join(", ")} ${names.length > 1 ? "go" : "goes"} ${why}: leave ${names.length > 1 ? "them" : "it"} out.`);
   };
-  if (!sso(a)) idle(["team", "aud", "issuer", "client", "logoutParam", "front"], "with --sign-in sso only");
+  if (!sso(a)) idle(["team", "aud", "issuer", "client", "logoutParam"], "with --sign-in sso only");
   if (viaAccess(a) && given("logoutParam"))
     need.push("--logout-param goes with an OIDC issuer (--issuer, --client), not Cloudflare Access: leave it out.");
   if ((a.emailClaim || given("emailClaim")) && !isAlb(a))
-    need.push("--email-claim is only for --front alb (--host aws --sign-in sso --front alb): leave it out.");
+    need.push("--email-claim is only for --sign-in sso on AWS (--host aws --sign-in sso): leave it out.");
   if ((a.recheckHours || given("recheckHours")) && !viaAccess(a))
     need.push(
-      "--recheck-hours is only for Cloudflare Access (--sign-in sso --team): leave it out. With --front alb, --sign-in-days sets the session; elsewhere an admin sets the re-check on the server's Sign-in page."
+      "--recheck-hours is only for Cloudflare Access (--sign-in sso --team): leave it out. On AWS SSO, --sign-in-days sets the session; elsewhere an admin sets the re-check on the server's Sign-in page."
     );
   if (isAlb(a)) {
     if (a.agents && a.agents != "off")
-      need.push("--front alb supports --agents off only (private agents via --private-mcp still work with --agents off).");
-    if (a.egress.includes("/")) need.push("--front alb uses Erga's own two-zone network in v1 (--egress nat-instance or nat-gateway).");
+      need.push("AWS SSO supports --agents off only (private agents via --private-mcp still work with --agents off).");
+    if (a.egress.includes("/")) need.push("AWS SSO uses Erga's own two-zone network (--egress nat-instance or nat-gateway).");
     if (a.signInDays && Number(a.signInDays) > ALB_SIGN_IN_DAYS_MAX)
-      need.push(`--sign-in-days with --front alb is 1 to ${ALB_SIGN_IN_DAYS_MAX}.`);
+      need.push(`--sign-in-days on AWS SSO is 1 to ${ALB_SIGN_IN_DAYS_MAX}.`);
   }
   if (a.embeddedAgent == "service" && !a.agentServiceUrl)
     need.push("--agent-service-url <origin>: base address of the external agent service (required with --embedded-agent service).");
   if (a.embeddedAgent != "service")
     idle(["agentServiceKind", "agentServiceUrl", "agentServiceName", "agentServiceLogo"], "with --embedded-agent service only");
   if (aws) idle(["account", "team", "aud"], "with --host cloudflare only");
-  if (a.where == "cloudflare") idle(["profile", "stack", "front", "egress", "privateMcp"], "with --host aws only");
+  if (a.where == "cloudflare") idle(["profile", "stack", "egress", "privateMcp"], "with --host aws only");
   if (a.keep.length && aws) need.push("--keep goes with --host cloudflare only: leave it out.");
   if (a.where && !a.deploys)
     need.push("--deploys cloud or --deploys local: who deploys each new release: a deployer in your account, or you with bun erga deploy.");
@@ -781,11 +780,9 @@ export function planText(a: Answers, s: Seen): string[] {
     : `${
         isAlb(a)
           ? `• your organization's sign-in, at AWS ALB in front of Erga (${secret}; a sign-in lasts ${a.signInDays || ALB_SIGN_IN_DAYS_MAX} days${email ? `; email from ${email.claim} after "${email.prefix}"` : ""})`
-          : a.where == "aws"
-            ? `• your organization's sign-in, at the gate in front of Erga (${secret})${a.signInDays ? `; a sign-in lasts ${a.signInDays} days` : ""}`
-            : viaAccess(a)
-              ? `• your organization's sign-in, with Cloudflare Access in front of ${a.host} (the team ${a.team}${a.recheckHours ? `; Access's session lasts ${a.recheckHours} hours, and a sign-in is checked again then` : ""}): Erga takes only a request with Access's proof for your application. Setup enables Managed OAuth on ${a.host} and configures the Bypass application for ${ACCESS_OPEN.join(", ")} automatically while keeping your identity providers and allow policies`
-              : `• your organization's sign-in, at ${a.issuer} (${secret}): Erga's gate, inside its Worker, lets in only who signs in there. Nothing else is in front of the Worker`
+          : viaAccess(a)
+            ? `• your organization's sign-in, with Cloudflare Access in front of ${a.host} (the team ${a.team}${a.recheckHours ? `; Access's session lasts ${a.recheckHours} hours, and a sign-in is checked again then` : ""}): Erga takes only a request with Access's proof for your application. Setup enables Managed OAuth on ${a.host} and configures the Bypass application for ${ACCESS_OPEN.join(", ")} automatically while keeping your identity providers and allow policies`
+            : `• your organization's sign-in, at ${a.issuer} (${secret}): Erga's gate, inside its Worker, lets in only who signs in there. Nothing else is in front of the Worker`
       }. When the server runs, ${opens}: you sign in with your organization's sign-in, and you become the admin`;
   const tracks = `• it tracks ${a.branch} of ${a.repo}: a deploy gives it that branch's newest commit`;
   const agentsLine = a.agents || isAlb(a) ? [`• external agents: ${agentsOf(a)}`] : [];
@@ -798,9 +795,7 @@ export function planText(a: Answers, s: Seen): string[] {
       "• one machine (t4g.small), with no public address",
       isAlb(a)
         ? "• an S3 bucket, an Application Load Balancer, 1 origin-less CloudFront distribution for documents' pages, and the certificates"
-        : sso(a)
-          ? "• an S3 bucket, 2 CloudFront distributions with the gate's functions, and the certificates"
-          : "• an S3 bucket, 2 CloudFront distributions and the certificates",
+        : "• an S3 bucket, 2 CloudFront distributions and the certificates",
       `• the documents' pages on ${pagesOf(a)}`,
       signIn,
       ...agentsLine,

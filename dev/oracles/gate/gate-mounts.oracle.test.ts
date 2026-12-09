@@ -1,53 +1,28 @@
-// Erga Oracle suite for Gate Mounts (`web.ts`, `aws/lambda.ts`, `aws/cloudfront.ts`).
+// Erga Oracle suite for Gate Web Mount (`gate/mounts/web.ts`).
 
-import { mock } from "bun:test";
 import { Arbitrary, Schema } from "effect";
-import {
-  ASK,
-  CALLER,
-  CALLBACK,
-  type Config,
-  EXCHANGE,
-  FORM,
-  FRONT,
-  GATE_COOKIES,
-  GATE_HEADERS,
-  IDENTITY,
-  seal,
-  signInCookies,
-  TOKEN,
-} from "../../../gate/core.ts";
-import { fromFront, handle, parseCookies, readCaller, reqOf, writeCaller } from "../../../gate/mounts/web.ts";
+import { ASK, CALLER, CALLBACK, type Config, GATE_COOKIES, GATE_HEADERS, PRIVATE, seal, signInCookies, TOKEN } from "../../../gate/core.ts";
+import { fromPrivate, handle, parseCookies, readCaller, reqOf, writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { ALICE, buildConfig } from "./drivers-auth.ts";
 import { parseSetCookie, TEST_KEY } from "./harness.ts";
 
-mock.module("cloudfront", () => ({
-  default: { kvs: () => ({ get: async (k: string) => (k === "key" ? TEST_KEY : null) }) },
-}));
-const cfMod = await import("../../../gate/mounts/aws/cloudfront.ts");
-const lambdaMod = await import("../../../gate/mounts/aws/lambda.ts");
-
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
-const b64u = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 
 // ============================================================================
-// Oracle 8: Web Mount, AWS Lambda@Edge, and CloudFront Adapter Isolation
+// Oracle 8: Web Mount Isolation, Private Key Check, and Query Normalization
 // ============================================================================
 
 const MountScenarioSchema = Schema.Struct({
   scenario: Schema.Literals([
-    "fromFrontValidation",
+    "fromPrivateAndHelpers",
     "webIsolationAndCaller",
     "webAskOutWithArgNoConflict",
     "webAskCodeAndToken",
     "webExchangeOkAndFail",
     "webBodyLimitAndType",
-    "lambdaTokenAndRegister",
-    "lambdaCallbackOkAndFail",
-    "cloudfrontAdapter",
-    "cloudfrontQueryDup",
+    "webQueryDup",
   ]),
   variant: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 3 })),
 });
@@ -55,41 +30,35 @@ type MountScenarioPlan = Schema.Schema.Type<typeof MountScenarioSchema>;
 
 defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
   id: "gate.mounts-web-and-aws",
-  owns: ["gate/mounts/web.ts", "gate/mounts/aws/lambda.ts", "gate/mounts/aws/cloudfront.ts"],
+  owns: ["gate/mounts/web.ts"],
   law: {
     id: "gate.mounts-isolation",
     statement:
-      "Web, Lambda@Edge, and CloudFront mounts strip all gate cookies/headers/Bearer/Access tokens before upstream, never emit live member cookies alongside sign-out ('out' or 'out <arg>'), clear __Host-signin directly on Lambda 400 callback failure, and round-trip CloudFront events/cookies safely.",
-    authority: "gate/mounts/web.ts, gate/mounts/aws/lambda.ts, gate/mounts/aws/cloudfront.ts, server/identity/admit.ts:71",
+      "Web mount validates x-erga-private in constant time, strips all gate cookies/headers/Bearer/Access tokens before upstream, never emits live member cookies alongside sign-out ('out' or 'out <arg>'), clears __Host-signin on callback failure, enforces body size/type limits, and flags duplicate encoded query keys.",
+    authority: "gate/mounts/web.ts, server/identity/admit.ts:71",
   },
   arbitrary: Arbitrary.schema(MountScenarioSchema),
   histories: {
     fixedSeeds: [0, 1],
     runs: 27,
     constructed: [
-      con("from-front", ["fromFrontValidation"], () => ({ scenario: "fromFrontValidation", variant: 0 })),
+      con("from-private", ["fromPrivateAndHelpers"], () => ({ scenario: "fromPrivateAndHelpers", variant: 0 })),
       con("web-isolation", ["webIsolationAndCaller"], () => ({ scenario: "webIsolationAndCaller", variant: 0 })),
       con("web-ask-out-arg", ["webAskOutWithArgNoConflict"], () => ({ scenario: "webAskOutWithArgNoConflict", variant: 1 })),
       con("web-ask-code-token", ["webAskCodeAndToken"], () => ({ scenario: "webAskCodeAndToken", variant: 0 })),
       con("web-exchange", ["webExchangeOkAndFail"], () => ({ scenario: "webExchangeOkAndFail", variant: 0 })),
       con("web-body", ["webBodyLimitAndType"], () => ({ scenario: "webBodyLimitAndType", variant: 0 })),
-      con("lambda-forms", ["lambdaTokenAndRegister"], () => ({ scenario: "lambdaTokenAndRegister", variant: 0 })),
-      con("lambda-callback", ["lambdaCallbackOkAndFail"], () => ({ scenario: "lambdaCallbackOkAndFail", variant: 0 })),
-      con("cf-adapter", ["cloudfrontAdapter"], () => ({ scenario: "cloudfrontAdapter", variant: 0 })),
-      con("cf-query-dup", ["cloudfrontQueryDup"], () => ({ scenario: "cloudfrontQueryDup", variant: 0 })),
+      con("web-query-dup", ["webQueryDup"], () => ({ scenario: "webQueryDup", variant: 0 })),
     ],
   },
   states: [
-    "fromFrontValidation",
+    "fromPrivateAndHelpers",
     "webIsolationAndCaller",
     "webAskOutWithArgNoConflict",
     "webAskCodeAndToken",
     "webExchangeOkAndFail",
     "webBodyLimitAndType",
-    "lambdaTokenAndRegister",
-    "lambdaCallbackOkAndFail",
-    "cloudfrontAdapter",
-    "cloudfrontQueryDup",
+    "webQueryDup",
   ],
   targets: [
     {
@@ -104,12 +73,12 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
         const shellVal = parseSetCookie(shellRaw!).value;
 
         switch (plan.scenario) {
-          case "fromFrontValidation": {
-            const key = "f".repeat(32);
-            const rGood = new Request("https://erga.example.com/app", { headers: { [FRONT]: key, "x-keep": "1" } });
-            const outGood = fromFront(rGood, key);
-            const rBad = new Request("https://erga.example.com/app", { headers: { [FRONT]: "wrong" } });
-            const rShort = new Request("https://erga.example.com/app", { headers: { [FRONT]: "short" } });
+          case "fromPrivateAndHelpers": {
+            const key = "p".repeat(32);
+            const rGood = new Request("https://mcp.erga.example.com/mcp", { headers: { [PRIVATE]: key, "x-keep": "1" } });
+            const outGood = fromPrivate(rGood, key);
+            const rBad = new Request("https://mcp.erga.example.com/mcp", { headers: { [PRIVATE]: "wrong" } });
+            const rShort = new Request("https://mcp.erga.example.com/mcp", { headers: { [PRIVATE]: "short" } });
             const pc = parseCookies("a=1; a=2; badpart; =noname; constructor=ok; __proto__=safe; b = 3 ");
             const wc = writeCaller(
               { kind: "person", p: "sso", sub: "u1", email: "a@example.com", name: "Ada", i: nowMs, e: nowS + 3600 },
@@ -122,10 +91,10 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             observe(
               "ok",
               outGood !== null &&
-                outGood.headers.get(FRONT) === null &&
+                outGood.headers.get(PRIVATE) === null &&
                 outGood.headers.get("x-keep") === "1" &&
-                fromFront(rBad, key) === null &&
-                fromFront(rShort, "short") === null &&
+                fromPrivate(rBad, key) === null &&
+                fromPrivate(rShort, "short") === null &&
                 pc.a?.join(",") === "1,2" &&
                 !("" in pc) &&
                 !("badpart" in pc) &&
@@ -167,7 +136,6 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
               hdrs.get("cf-access-jwt-assertion") === null &&
               hdrs.get("cookie") === "keep=yes; k2=two" &&
               hdrs.get("authorization") === "Basic dXNlcjpwYXNz";
-            // Also check agent Bearer is stripped & cookie header deleted when only gate cookies present
             const tok = await seal(webPort, TEST_KEY, "a", { p: "sso", sub: "u1", g: "g1" }, nowS + 300);
             let seenAuth: string | null = "untouched";
             let seenCookieOnlyGate: string | null = "untouched";
@@ -334,202 +302,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             observe("ok", regOk.status === 201 && regBadType.status === 400);
             break;
           }
-          case "lambdaTokenAndRegister": {
-            (globalThis as Record<string, unknown>).GATE_LAMBDA = {
-              shell: cfg.shell,
-              region: "us-west-2",
-              idp: { sso: { issuer: "https://idp.example.com", token: "https://idp.example.com/token", client: "cid", secret: "/ssm/s" } },
-            };
-            const frontKey = "f".repeat(32);
-            let gotForm = "";
-            let gotEx = "";
-            let gotMethod = "";
-            const fakeFetch = (async (_u: string, init?: RequestInit) => {
-              const h = init?.headers as Record<string, string>;
-              gotMethod = init?.method ?? "";
-              gotForm = h[FORM] ?? "";
-              gotEx = h[EXCHANGE] ?? "";
-              return new Response('{"ok":true}', {
-                status: 201,
-                headers: { "content-type": "application/json", "access-control-allow-origin": "*", "x-cache": "Miss" },
-              });
-            }) as unknown as typeof fetch;
-            const raw = '{"redirect_uris":["http://localhost:8080/cb"]}';
-            const rNoFront = await lambdaMod.handler(
-              {
-                rawPath: "/oauth/register",
-                requestContext: { http: { method: "POST" } },
-                headers: { [EXCHANGE]: "pass-1" },
-                body: raw,
-              },
-              null,
-              { fetch: fakeFetch, frontSecret: async () => frontKey }
-            );
-            const res = await lambdaMod.handler(
-              {
-                rawPath: "/oauth/register",
-                requestContext: { http: { method: "POST" } },
-                headers: { [EXCHANGE]: "pass-1", [FRONT]: frontKey },
-                body: plan.variant % 2 === 0 ? Buffer.from(raw).toString("base64") : raw,
-                isBase64Encoded: plan.variant % 2 === 0,
-              },
-              null,
-              { fetch: fakeFetch, frontSecret: async () => frontKey }
-            );
-            const firstForm = gotForm;
-            const firstEx = gotEx;
-            const rTokEmpty = await lambdaMod.handler(
-              {
-                rawPath: "/oauth/token",
-                requestContext: { http: { method: "POST" } },
-                headers: { [EXCHANGE]: "pass-2", [FRONT]: frontKey },
-              },
-              null,
-              { fetch: fakeFetch, frontSecret: async () => frontKey }
-            );
-            observe(
-              "ok",
-              rNoFront.statusCode === 403 &&
-                res.statusCode === 201 &&
-                Buffer.from(firstForm, "base64url").toString() === raw &&
-                firstEx === "pass-1" &&
-                gotMethod === "POST" &&
-                rTokEmpty.statusCode === 201 &&
-                gotForm === "" &&
-                gotEx === "pass-2" &&
-                res.headers["x-cache"] === undefined &&
-                res.headers["cache-control"] === undefined &&
-                res.headers["content-type"] === "application/json"
-            );
-            break;
-          }
-          case "lambdaCallbackOkAndFail": {
-            (globalThis as Record<string, unknown>).GATE_LAMBDA = {
-              shell: cfg.shell,
-              region: "us-west-2",
-              idp: { sso: { issuer: "https://idp.example.com", token: "https://idp.example.com/token", client: "cid", secret: "/ssm/s" } },
-            };
-            const ex = b64u({
-              do: "exchange",
-              idp: "sso",
-              code: "c1",
-              verifier: "v1",
-              redirect: `https://${cfg.shell}${CALLBACK}`,
-              next: "/",
-              x: "",
-            });
-            const jwt = `${b64u({ alg: "RS256" })}.${b64u({ iss: "https://idp.example.com", aud: "cid", sub: "ada", email: "ada@example.com", email_verified: true, exp: nowS + 600 })}.sig`;
-            const rOk = await lambdaMod.handler(
-              { rawPath: CALLBACK, requestContext: { http: { method: "GET" } }, headers: { [EXCHANGE]: ex } },
-              null,
-              {
-                secret: async () => "sec",
-                fetch: (async () => new Response(JSON.stringify({ id_token: jwt }), { status: 200 })) as unknown as typeof fetch,
-              }
-            );
-            const rFail = await lambdaMod.handler(
-              { rawPath: CALLBACK, requestContext: { http: { method: "GET" } }, headers: { [EXCHANGE]: ex } },
-              null,
-              { secret: async () => "sec", fetch: (async () => new Response("err", { status: 400 })) as unknown as typeof fetch }
-            );
-            const rBadJson = await lambdaMod.handler(
-              { rawPath: CALLBACK, requestContext: { http: { method: "GET" } }, headers: { [EXCHANGE]: b64u("{bad") } },
-              null,
-              { secret: async () => "sec" }
-            );
-            const r404 = await lambdaMod.handler({ rawPath: "/other", requestContext: { http: { method: "GET" } }, headers: {} }, null);
-            const rCbNoEx = await lambdaMod.handler({ rawPath: CALLBACK, requestContext: { http: { method: "GET" } }, headers: {} }, null);
-            const clearsOnFail = (rFail.cookies ?? []).some((c) => c.startsWith("__Host-signin=;") && c.includes("Max-Age=0"));
-            const clearsOnBadJson = (rBadJson.cookies ?? []).some((c) => c.startsWith("__Host-signin=;") && c.includes("Max-Age=0"));
-            observe(
-              "ok",
-              rOk.statusCode === 200 &&
-                !!rOk.headers[IDENTITY] &&
-                rOk.headers["cache-control"] === "no-store" &&
-                rOk.headers["content-type"] === "text/plain; charset=utf-8" &&
-                rFail.statusCode === 400 &&
-                rFail.body === "Sign-in didn't work. Try again." &&
-                clearsOnFail &&
-                rBadJson.statusCode === 400 &&
-                clearsOnBadJson &&
-                r404.statusCode === 404 &&
-                r404.body === "Not found" &&
-                rCbNoEx.statusCode === 404
-            );
-            break;
-          }
-          case "cloudfrontAdapter": {
-            (globalThis as Record<string, unknown>).GATE_CONFIG = { ...cfg, key: undefined };
-            const loaded = await cfMod.config();
-            const ev = {
-              context: { requestId: "cf-req-1" },
-              request: {
-                method: "GET",
-                uri: "/app",
-                querystring: { "a+b": { value: "1%202" }, bad: { value: "%ZZ" } },
-                headers: { host: { value: "ERGA.EXAMPLE.COM" }, "sec-fetch-dest": { value: "document" }, [CALLER]: { value: "spoof" } },
-                cookies: { c1: { value: "v1" }, c2: { value: "x", multiValue: [{ value: "m1" }, { value: "m2" }] } },
-              },
-            };
-            const q = cfMod.reqOf(ev);
-            const scrubbed = cfMod.scrub({ ...ev.request, headers: { ...ev.request.headers } });
-            const cfRes = cfMod.responseOf({
-              do: "respond",
-              status: 302,
-              headers: { location: "/" },
-              cookies: ["a=1; Path=/; HttpOnly"],
-              body: "",
-            });
-            const cf404 = cfMod.responseOf(null);
-            observe(
-              "ok",
-              loaded.key === TEST_KEY &&
-                q.host === "erga.example.com" &&
-                q.query["a b"] === "1 2" &&
-                q.query.bad === "" &&
-                q.cookies.c1?.[0] === "v1" &&
-                q.cookies.c2?.join(",") === "m1,m2" &&
-                scrubbed.headers[CALLER] === undefined &&
-                cfRes.statusCode === 302 &&
-                cfRes.cookies.a?.value === "1" &&
-                cfRes.cookies.a?.attributes === "Path=/; HttpOnly" &&
-                cf404.statusCode === 404
-            );
-            break;
-          }
-          case "cloudfrontQueryDup": {
-            // 1. Clean + malformed/empty decoded keys: empty/undecodable keys are skipped (never stored as "" or counted as dupQuery).
-            const qEmpty = cfMod.reqOf({
-              context: { requestId: "cf-q-empty" },
-              request: {
-                method: "GET",
-                uri: "/oauth/authorize",
-                querystring: {
-                  "": { value: "drop0" },
-                  "%ZZ": { value: "drop1" },
-                  "%YY": { value: "drop2" },
-                  constructor: { value: "proto-safe" },
-                  client_id: { value: "first" },
-                },
-                headers: { host: { value: "erga.example.com" } },
-                cookies: {},
-              },
-            });
-            // 2. Same decoded key given twice under two raw encodings: flags dupQuery and keeps first decoded value.
-            const qDup = cfMod.reqOf({
-              context: { requestId: "cf-q-dup" },
-              request: {
-                method: "GET",
-                uri: "/oauth/authorize",
-                querystring: {
-                  client_id: { value: "first" },
-                  "client%5Fid": { value: "second" },
-                },
-                headers: { host: { value: "erga.example.com" } },
-                cookies: {},
-              },
-            });
-            // 3. Web mount parity (`web.ts` reqOf): skips empty/bad decoded keys, accepts same raw key twice (first wins), refuses two encodings.
+          case "webQueryDup": {
             const wEmpty = await reqOf(
               new Request("https://erga.example.com/oauth/authorize?=drop0&%ZZ=drop1&%YY=drop2&client_id=first&client_id=second"),
               {}
@@ -537,13 +310,7 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
             const wDup = await reqOf(new Request("https://erga.example.com/oauth/authorize?client_id=first&client%5Fid=second"), {});
             observe(
               "ok",
-              qEmpty.dupQuery === false &&
-                !("" in qEmpty.query) &&
-                Object.getOwnPropertyDescriptor(qEmpty.query, "constructor")?.value === "proto-safe" &&
-                qEmpty.query.client_id === "first" &&
-                qDup.dupQuery === true &&
-                qDup.query.client_id === "first" &&
-                wEmpty.dupQuery === false &&
+              wEmpty.dupQuery === false &&
                 !("" in wEmpty.query) &&
                 wEmpty.query.client_id === "first" &&
                 wDup.dupQuery === true &&
@@ -566,15 +333,9 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
     },
     {
-      name: "catches Lambda 400 failing to clear __Host-signin",
+      name: "catches duplicate encoded query key bypass",
       law: "gate.mounts-isolation",
-      history: "lambda-callback",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
-    },
-    {
-      name: "catches CloudFront duplicate encoded query key bypass",
-      law: "gate.mounts-isolation",
-      history: "cf-query-dup",
+      history: "web-query-dup",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
     },
   ],

@@ -59,7 +59,8 @@ const FlowScenarioSchema = Schema.Struct({
   aud: Schema.Literals(["", "a".repeat(64)]),
   issuer: Schema.Literals(["", "https://idp.example.com"]),
   client: Schema.Literals(["", "client-1"]),
-  signInDays: Schema.Literals(["", "14"]),
+  signInDays: Schema.Literals(["", "7", "14"]),
+  agents: Schema.Literals(["", "off", "oauth"]),
   pages: Schema.Literals(["", "shared", "pages.example.com", "example-pages.com", "example.com"]),
   deploys: Schema.Literals(["", "cloud", "local"]),
   auto: Schema.Literals(["", "off", "releases", "commits"]),
@@ -121,6 +122,7 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
     issuer: sc.signIn === "sso" && useOidc ? sc.issuer : "",
     client: sc.signIn === "sso" && useOidc ? sc.client : "",
     signInDays: sc.signInDays,
+    agents: sc.agents,
     pages: sc.pages,
     deploys: sc.deploys,
     auto: sc.auto,
@@ -232,8 +234,11 @@ function classifyMissingLines(lines: readonly string[]): string[] {
     if (l.startsWith("For Cloudflare Access:")) return "access-steps";
     if (l.startsWith("--issuer <URL>:")) return "issuer";
     if (l.startsWith("--client <ID>:")) return "client";
+    if (l.startsWith("--sign-in-days on AWS SSO is 1 to ")) return "alb-sign-in-days";
     if (l.startsWith("--sign-in-days")) return "sign-in-days";
     if (l.startsWith("--logout-param")) return "logout-param-access";
+    if (l.startsWith("AWS SSO supports --agents off only")) return "alb-agents";
+    if (l.startsWith("AWS SSO uses Erga's own two-zone network")) return "alb-egress";
     if (l.startsWith("--agent-service-url <origin>:")) return "agent-service-url";
     if (l.includes("with --embedded-agent service only")) return "idle-agent-service";
     if (l.includes("Route 53 domain")) return "aws-pages";
@@ -376,6 +381,7 @@ const BASE_SC: FlowScenario = {
   issuer: "",
   client: "",
   signInDays: "",
+  agents: "",
   pages: "example-pages.com",
   deploys: "local",
   auto: "",

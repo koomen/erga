@@ -406,7 +406,6 @@ test("a front's own session is the re-check exactly where the sign-in is Cloudfl
   for (const [sso, hours] of cases) {
     expect(frontSessionHours(sso)).toBe(hours);
     const signIn = signInOf({
-      gate: "",
       sso,
       ssoSecret: "secret",
       oidc: "",

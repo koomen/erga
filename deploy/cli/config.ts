@@ -58,8 +58,6 @@ export const AwsFacts = Schema.Struct({
     machine: Schema.String,
     /** The app's host: its domain, or its CloudFront name. */
     app: Schema.String,
-    /** With the gate in front: the stack's secret (its ARN) that holds the key the gate sends the machine (GATE_KEY). */
-    gate: Schema.optionalKey(Schema.String),
     /** Optional PrivateLink agent listener: its hostname, Secrets Manager secret ARN (PRIVATE_AGENT_KEY), and VPC endpoint service name. */
     privateAgent: Schema.optionalKey(
       Schema.Struct({

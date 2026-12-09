@@ -4,8 +4,7 @@
 // CloudFront is its only way in.)
 //
 //   the stack   <the instance's stack>-only-here, in us-east-1 (where CloudFront's web ACLs are): an AWS WAF web ACL
-//               that blocks each request, but for a rule that allows this machine's public address (an IP set), and
-//               one for the gate's Lambda, which asks /oauth/token again from AWS's addresses (x-erga-form)
+//               that blocks each request, but for a rule that allows this machine's public address (an IP set)
 //   restrict    names that web ACL in each CloudFront distribution of the instance's own template, before the stack is
 //               made: a distribution never answers without it. It is the one change that a run makes to a template
 //
@@ -85,36 +84,6 @@ export function onlyHereTemplate(name: string, a: { v4: string | null; v6: strin
               Action: { Allow: {} },
               Statement: from.length == 1 ? from[0] : { OrStatement: { Statements: from } },
               VisibilityConfig: visible("this-machine"),
-            },
-            {
-              // The gate's Lambda asks the distribution again, from AWS's addresses, for /oauth/token with its body
-              // in x-erga-form (gate/mounts/aws/lambda.ts): /oauth/token and /oauth/register, open paths of the gate's in each deploy.
-              Name: "the-gate-lambda",
-              Priority: 1,
-              Action: { Allow: {} },
-              Statement: {
-                AndStatement: {
-                  Statements: [
-                    {
-                      ByteMatchStatement: {
-                        FieldToMatch: { UriPath: {} },
-                        PositionalConstraint: "STARTS_WITH",
-                        SearchString: "/oauth/",
-                        TextTransformations: [{ Priority: 0, Type: "NONE" }],
-                      },
-                    },
-                    {
-                      SizeConstraintStatement: {
-                        FieldToMatch: { SingleHeader: { Name: "x-erga-form" } },
-                        ComparisonOperator: "GT",
-                        Size: 0,
-                        TextTransformations: [{ Priority: 0, Type: "NONE" }],
-                      },
-                    },
-                  ],
-                },
-              },
-              VisibilityConfig: visible("the-gate-lambda"),
             },
           ],
           Tags: tags,

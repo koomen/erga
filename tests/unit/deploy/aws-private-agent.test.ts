@@ -1,5 +1,5 @@
-// Optional AWS PrivateLink agent path (deploy/hosts/aws/template.ts, machine.ts, gate.ts, setup.ts):
-// internal NLB + regional ACM cert + VPC Endpoint Service + EC2 private listener (separate signing key, no KVS sync).
+// Optional AWS PrivateLink agent path (deploy/hosts/aws/template.ts, machine.ts, setup.ts):
+// internal NLB + regional ACM cert + VPC Endpoint Service + EC2 private listener (shares EC2 edgeKey).
 import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { decodeSpec } from "../../../deploy/deployer/spec";
 import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
-import { putEdgeKey } from "../../../deploy/hosts/aws/gate";
 import {
   deployScript,
   PRIVATE_AGENT_CONF,
@@ -20,21 +19,24 @@ import {
 } from "../../../deploy/hosts/aws/machine";
 import { awsEntry, syncAwsEntry, syncPrivateAgentNginx, updateAwsEntry, verifyPrivateDns } from "../../../deploy/hosts/aws/setup";
 import { stackMigrationOrder } from "../../../deploy/hosts/aws/stack";
-import { type AwsShape, type GateCode, PRIVATE_AGENT_PORT, stackTemplate, TEMPLATE_MAX } from "../../../deploy/hosts/aws/template";
+import { albIdpSecretName, type AwsShape, PRIVATE_AGENT_PORT, stackTemplate, TEMPLATE_MAX } from "../../../deploy/hosts/aws/template";
 import { noAnswers } from "../../../deploy/own/plan";
 import { appOf } from "../../../server/platform";
 
 const domains = { app: "erga.example.com", appZone: "Z1", pages: "example-pages.com", pagesZone: "Z2" };
-const code: GateCode = {
-  functions: { edge: "E()", request: "R()", response: "S()" },
-  pages: "P()",
-  lambda: "exports.handler=h;",
+const oidc = {
+  issuer: "https://idp.example.com/pool",
+  authorize: "https://idp.example.com/authorize",
+  token: "https://idp.example.com/token",
+  userinfo: "https://idp.example.com/userinfo",
+  clientId: "client-1",
+  secretId: albIdpSecretName("erga-example-com"),
 };
 const gated: AwsShape = {
   stack: "erga-example-com",
   egress: { kind: "nat-instance" },
   domains,
-  edge: { kind: "gate", prefixList: "pl-82a045eb", code },
+  edge: { kind: "alb", oidc, signInDays: 7, pagesFunction: "P()" },
 };
 const viaGate = {
   ...noAnswers("erga.example.com"),
@@ -68,7 +70,7 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
       edge: { kind: "cloudfront", prefixList: "pl-1", pagesFunction: "P()" },
       privateAgent: { host: "mcp.erga.example.com", zone: "Z1", principals: [] },
     })
-  ).toThrow("requires the gate in front");
+  ).toThrow("requires single sign-on on AWS");
 
   // Enabled: internal NLB + regional ACM cert + VPC Endpoint Service + consumer account allowlist + EC2 SG ingress on PRIVATE_AGENT_PORT.
   const withPriv: AwsShape = {
@@ -138,6 +140,7 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
 
   // Entry + spec + awsVars wiring.
   const secretArn = "arn:aws:secretsmanager:us-west-2:123456789012:secret:PrivateAgentKey-AbCdEf";
+  const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
   const entry = awsEntry(
     { ...viaGate, pages: "example-pages.com", privateMcp: "mcp.erga.example.com" },
     "123456789012",
@@ -145,12 +148,13 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
       AppHost: "erga.example.com",
       Bucket: "erga-bucket",
       Machine: "i-0123456789abcdef0",
-      GateKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:GateKey-AbCdEf",
+      AlbArn: albArn,
       PrivateHost: "mcp.erga.example.com",
       PrivateAgentKey: secretArn,
       PrivateEndpointService: "com.amazonaws.vpce.us-west-2.vpce-svc-0123456789abcdef0",
     },
-    undefined
+    undefined,
+    oidc
   );
   expect(entry.aws.privateAgent).toEqual({
     host: "mcp.erga.example.com",
@@ -171,7 +175,7 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
   expect(JSON.parse(vars.SERVER_CONFIG)).toEqual({ feedback: false });
 });
 
-test("private agent EC2 listener config allows only agent paths, strips gate headers, injects private secret, and keeps CloudFront edge key in KVS", async () => {
+test("private agent EC2 listener config allows only agent paths, strips gate and ALB headers, and injects private secret", async () => {
   const re = new RegExp(PRIVATE_AGENT_LOCATIONS);
   for (const allowed of [
     "/.well-known/oauth-protected-resource",
@@ -200,8 +204,8 @@ test("private agent EC2 listener config allows only agent paths, strips gate hea
   expect(conf).toContain("proxy_pass http://127.0.0.1:8080;");
   expect(conf).toContain("proxy_buffering off;");
   expect(conf).toContain("proxy_set_header X-Forwarded-Host mcp.erga.example.com;");
-  expect(conf).toContain('proxy_set_header x-erga-front "";');
   expect(conf).toContain('proxy_set_header x-erga-caller "";');
+  expect(conf).toContain('proxy_set_header x-amzn-oidc-data "";');
   expect(conf).toContain("include /run/erga-private-agent/secret.conf;");
   expect(conf).toContain('return 404 "Not found";');
 
@@ -213,17 +217,6 @@ test("private agent EC2 listener config allows only agent paths, strips gate hea
   expect(Bun.spawnSync(["bash", "-n"], { stdin: Buffer.from(prov) }).exitCode).toBe(0);
   expect(prov).toContain("erga-private-agent.service");
   expect(prov).toContain("erga-private-agent-secret");
-
-  // putEdgeKey keeps CloudFront's KVS edge key strictly inside KVS (never syncs it to EC2 Parameter Store).
-  const store = "arn:aws:cloudfront::1:key-value-store/abc";
-  const kvsCalls: string[][] = [];
-  const edgeAws = (async (...args: string[]) => {
-    kvsCalls.push(args);
-    return args[1] == "get-key" ? { Key: "key", Value: "e".repeat(64) } : null;
-  }) as Aws;
-  expect(await putEdgeKey(edgeAws, store)).toBe(false);
-  expect(kvsCalls.length).toBe(1);
-  expect(kvsCalls[0][0]).toBe("cloudfront-keyvaluestore");
 
   // verifyPrivateDns upserts the TXT record in Route 53 and starts verification when pendingVerification.
   const dnsCalls: string[][] = [];
@@ -273,7 +266,6 @@ test("deployScript loads PRIVATE_AGENT_KEY when configured and fails closed if u
   "ssm get-parameters-by-path") echo '{"Parameters":[{"Name":"/erga/erga/SESSION_SECRET","Value":"session-secret"}]}' ;;
   "secretsmanager get-secret-value")
     case "$4" in
-      "$FAKE_GATE") echo the-gate-key ;;
       "$FAKE_PRIV") echo the-private-key ;;
       *) echo "AccessDenied" >&2; exit 254 ;;
     esac ;;
@@ -282,7 +274,7 @@ esac`
   tool("celld", `[ "$1" = deploy ] && cp wrangler.json "$FAKE/loaded.json"; true`);
   tool(
     "curl",
-    `case "$*" in *"-H @-"*) cat >/dev/null ;; esac; python3 -c 'import json, os
+    `python3 -c 'import json, os
 upload = json.load(open(os.environ["FAKE"] + "/loaded.json"))["vars"]["ERGA_UPLOAD"]
 print(json.dumps({"ok": True, "version": "v1", "upload": upload, "checks": {}}))'`
   );
@@ -290,7 +282,6 @@ print(json.dumps({"ok": True, "version": "v1", "upload": upload, "checks": {}}))
     "sed",
     `if [ "$1" = -i ] && [ "$(uname)" = Darwin ]; then shift; exec ${Bun.which("sed")} -i '' "$@"; fi; exec ${Bun.which("sed")} "$@"`
   );
-  const GATE = "arn:aws:secretsmanager:us-west-2:1:secret:Gate-1";
   const PRIV = "arn:aws:secretsmanager:us-west-2:1:secret:Priv-1";
   const run = (privateAgentKey: string) => {
     const release = join(dir, "release");
@@ -303,11 +294,10 @@ print(json.dumps({"ok": True, "version": "v1", "upload": upload, "checks": {}}))
       region: "us-west-2",
       stack: "erga",
       version: "v1",
-      gateKey: GATE,
       privateAgentKey,
     }).replaceAll("/var/lib/erga", join(dir, "state"));
     return Bun.spawnSync(["bash", "-c", script], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE: dir, FAKE_GATE: GATE, FAKE_PRIV: PRIV },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE: dir, FAKE_PRIV: PRIV },
     });
   };
   try {
@@ -315,7 +305,6 @@ print(json.dumps({"ok": True, "version": "v1", "upload": upload, "checks": {}}))
     expect([ok.exitCode, ok.stderr.toString()]).toEqual([0, ""]);
     const vars = JSON.parse(readFileSync(join(dir, "loaded.json"), "utf8")).vars;
     expect(vars).toMatchObject({
-      GATE_KEY: "the-gate-key",
       PRIVATE_AGENT_KEY: "the-private-key",
       SESSION_SECRET: "session-secret",
       PRIVATE_AGENT_HOST: "mcp.erga.example.com",
@@ -397,6 +386,7 @@ test("appOf reads AWS deploy.app from awsVars ERGA_DEPLOY so private listener ad
 });
 
 test("syncAwsEntry updates explicitly given deploy vars on an existing AWS entry without touching repo/branch/live", () => {
+  const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
   const existing = {
     ...awsEntry(
       { ...viaGate, pages: "example-pages.com" },
@@ -405,18 +395,19 @@ test("syncAwsEntry updates explicitly given deploy vars on an existing AWS entry
         AppHost: "erga.example.com",
         Bucket: "erga-bucket",
         Machine: "i-0123456789abcdef0",
-        GateKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:GateKey-AbCdEf",
+        AlbArn: albArn,
         PrivateHost: "mcp.erga.example.com",
         PrivateAgentKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:Priv-1",
       },
-      undefined
+      undefined,
+      oidc
     ),
     live: true as const,
   };
-  // Re-running with no agent/redirect changes reports no changes.
+  // Re-running with no redirect changes reports no changes.
   expect(syncAwsEntry(existing, { ...viaGate, pages: "example-pages.com" }).changed).toEqual([]);
 
-  // Switching to --agents off + redirects updates vars while keeping live/repo/branch/existing defaults intact.
+  // Adding redirects updates vars while keeping live/repo/branch/existing defaults intact.
   const synced = syncAwsEntry(existing, {
     ...viaGate,
     pages: "example-pages.com",
@@ -425,7 +416,7 @@ test("syncAwsEntry updates explicitly given deploy vars on an existing AWS entry
     oauthRedirects: ["https://service.example.org/cb"],
     trustedRedirects: ["https://service.example.org/cb"],
   });
-  expect(synced.changed).toEqual(["EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS"]);
+  expect(synced.changed).toEqual(["OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS"]);
   expect(synced.entry.live).toBe(true);
   expect(synced.entry.aws.privateAgent).toEqual(existing.aws.privateAgent);
   expect(synced.entry.vars).toMatchObject({
@@ -536,11 +527,12 @@ exit 0
         AppHost: "erga.example.com",
         Bucket: "erga-bucket",
         Machine: "i-0123456789abcdef0",
-        GateKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:GateKey-AbCdEf",
+        AlbArn: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
         PrivateHost: host,
         PrivateAgentKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:Priv-1",
       },
-      undefined
+      undefined,
+      oidc
     );
     const logs: string[] = [];
     let ssmStatus = "updated\n";

@@ -2,14 +2,13 @@
 // answers, its page shows their resources, and after the person's yes a change set shows what AWS will make or
 // change, and applies it (deploy/hosts/aws/setup.ts).
 //
-//   .erga/aws/<stack>.json          the main stack, in the instance's region (with the gate: its regional Lambda URL(s) too)
-//   .erga/aws/<stack>-certs.json    with domains: the ACM certificates, in us-east-1 (CloudFront's region); with the
-//                                   gate in front, its CloudFront Functions and KeyValueStore too
+//   .erga/aws/<stack>.json          the main stack, in the instance's region
+//   .erga/aws/<stack>-certs.json    CloudFront's ACM certificates, in us-east-1
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Aws, awsCli, pause, type Where } from "./cli";
-import { type AwsShape, certificatesTemplate, GATE_FUNCTIONS, stackTemplate, TEMPLATE_MAX } from "./template";
+import { type AwsShape, certificatesTemplate, stackTemplate, TEMPLATE_MAX } from "./template";
 
 /** CloudFront takes certificates only from this region. */
 export const CERT_REGION = "us-east-1";
@@ -24,14 +23,13 @@ export const templatePath = (dir: string, stack: string, certs = false) => join(
  */
 export function writeTemplates(dir: string, shape: AwsShape): string[] {
   mkdirSync(templatesDir(dir), { recursive: true });
-  const gate = shape.edge.kind == "gate" ? shape.edge.code : undefined;
   const alb = shape.edge.kind == "alb";
   const format = (doc: unknown) => {
-    const pretty = gate ? null : `${JSON.stringify(doc, null, 2)}\n`;
-    return pretty && Buffer.byteLength(pretty) <= TEMPLATE_MAX ? pretty : `${JSON.stringify(doc)}\n`;
+    const pretty = `${JSON.stringify(doc, null, 2)}\n`;
+    return Buffer.byteLength(pretty) <= TEMPLATE_MAX ? pretty : `${JSON.stringify(doc)}\n`;
   };
   const out: [string, string][] = [
-    [templatePath(dir, shape.stack, true), format(certificatesTemplate(shape.stack, shape.domains, gate, { appCert: !alb }))],
+    [templatePath(dir, shape.stack, true), format(certificatesTemplate(shape.stack, shape.domains, { appCert: !alb }))],
     [templatePath(dir, shape.stack), format(stackTemplate(shape))],
   ];
   for (const [path, text] of out) {
@@ -111,15 +109,13 @@ export interface StackMigration {
   added: string[];
 }
 
-/** Outputs of <stack>-certs that the main stack's CloudFront distributions may reference (and must detach before deletion). */
-const CERT_REF_OUTPUTS = new Set<string>(["AppCertificate", "PagesCertificate", "Store", ...Object.values(GATE_FUNCTIONS)]);
-
 /**
  * Decides the safe CloudFormation update order between <stack>-certs (us-east-1) and <stack> (instance region).
  *
  * When <stack> already exists and <stack>-certs retires an output that <stack> may still reference (such as
- * GateAgents when turning OAuth off), updating <stack> first detaches CloudFront's reference before <stack>-certs
- * deletes the resource. If <stack> fails and rolls back, <stack>-certs is untouched so rollback leaves the instance working.
+ * AppCertificate or retired CloudFront SSO outputs), updating <stack> first detaches CloudFront's reference before
+ * <stack>-certs deletes the resource. If <stack> fails and rolls back, <stack>-certs is untouched so rollback leaves
+ * the instance working.
  */
 export function stackMigrationOrder(o: {
   mainExists: boolean;
@@ -129,7 +125,7 @@ export function stackMigrationOrder(o: {
 }): StackMigration {
   const existing = Object.keys(o.existingCertOutputs);
   const wanted = new Set(o.wantedCertOutputs);
-  const retired = existing.filter((k) => CERT_REF_OUTPUTS.has(k) && !wanted.has(k));
+  const retired = existing.filter((k) => !wanted.has(k));
   const added = o.neededParams.filter((k) => !o.existingCertOutputs[k]);
   if (o.mainExists && retired.length > 0 && added.length == 0) return { order: "main-first", retired, added };
   return { order: "certs-first", retired, added };

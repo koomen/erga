@@ -59,7 +59,7 @@ export default defineDemo({
     edge: {
       title: "Auth Gate",
       zone: "edge",
-      bindsTo: { files: ["gate/core.ts", "gate/mounts/web.ts", "gate/mounts/aws/lambda.ts", "gate/mounts/aws/cloudfront.ts"] },
+      bindsTo: { files: ["gate/core.ts", "gate/mounts/web.ts", "gate/alb.ts"] },
       openPaths: { $ref: "gate.openPaths" },
       constants: {
         shellCookieDays: { $ref: "gate.SIGN_IN_DAYS" },

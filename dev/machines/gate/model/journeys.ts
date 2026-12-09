@@ -19,7 +19,6 @@ import {
   tabDoc,
   worldOf,
 } from "./checks.ts";
-import { PRIVATE_EDGE_KEY } from "./cloudfront.ts";
 import { ADA, APP, ISSUER_END, WHOLE } from "./situations.ts";
 import type { Setup } from "./vocabulary.ts";
 import { Browser, trailOf, type Visit, wait, type World, type WorldOptions } from "./world.ts";
@@ -162,8 +161,7 @@ const PRIVATE_TRUSTED = "https://service.example.org/callback";
 /** agents=off with privateHost: public edge blocks external agents & loopback/hosted redirects while privateHost serves configured OAuth + /mcp. */
 const privateOffAgent: Journey = async (w) => {
   const b = await signedIn(w);
-  const privMount = w.mount == "cloudfront" ? { ...w.mounted, config: () => ({ ...w.c, key: PRIVATE_EDGE_KEY }) } : w.mounted;
-  const privFetch = (request: Request) => handle(request, privMount);
+  const privFetch = (request: Request) => handle(request, w.mounted);
   // 1. Public shell refuses /mcp, /tokens/new, /api/agent/bridge, and OAuth AS metadata/register/token.
   for (const path of [
     "/mcp",

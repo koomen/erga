@@ -38,20 +38,6 @@ export interface Bug {
 
 export const BUGS: Bug[] = [
   {
-    id: "aws-agents-404",
-    severity: "low",
-    title:
-      "CloudFront answers 404 where the Worker goes on: the agents' paths on other hosts and unknown /.well-known/oauth- paths (when OAuth is on)",
-    what: "When OAuth is on, CloudFront gives the paths /.well-known/oauth-*, /oauth/token and /oauth/register to the agents' function on every host, and that function answers 404 when agents() has no answer. The Worker goes on to the rest of the gate: a custom domain's site (200 as nobody), a document's host, the sign-in.",
-    repro: "On CloudFront: GET https://<custom domain>/.well-known/oauth-protected-resource: 404; the Worker: 200 as nobody.",
-    where: "gate/mounts/aws/cloudfront.ts:146-148 (the function's own 404, which its comment calls intended); gate/core.ts PATTERNS",
-    fix: "When agents() gives null, let the function fall through to pass() as the Worker's gate() does.",
-    found: { "neon-1": "F5", "neon-2": "CF-8", "neon-3": "CF5", "neon-4": "F8" },
-    by: ["parity:mounts~the agents' addresses on a host that is not the shell", "parity:mounts~an unknown /.well-known/oauth- path"],
-    accepted:
-      "Accepted on 4 December 2026 (AWS only: a published site or a document can serve no file at those three paths). The fix does not fit: with the rest of the gate in it, the agents' function is 14,152 bytes of CloudFront's 10,240. gate/core.ts says so at PATTERNS.",
-  },
-  {
     id: "code-twice",
     severity: "low",
     title: "An approval's code can be traded twice in its 60 seconds",
@@ -405,6 +391,12 @@ export const VERDICTS: Verdict[] = [
     title: "Cross-site hand-off, member cookies, nonces, tickets, and the accept host",
     verdict: "changed by today's merges",
     why: "Removed in Phase 3: parent-fetch frames deleted member cookies, hand-off tickets, nonces, and the accept host entirely; document hosts hold zero credentials.",
+  },
+  {
+    agents: { "neon-1": "F5", "neon-2": "CF-8", "neon-3": "CF5", "neon-4": "F8" },
+    title: "CloudFront SSO gate agents' paths answered 404 on other hosts",
+    verdict: "changed by today's merges",
+    why: "Retired in aws-simplify D1: company SSO on AWS runs exclusively via Application Load Balancer; the custom CloudFront SSO gate and its four functions were deleted.",
   },
 ];
 

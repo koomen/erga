@@ -433,7 +433,16 @@ test("sign-out behind a gate lands directly on /auth/signed-out?end without touc
   const Effect = await import("effect/Effect");
   const gatePlatform = {
     pagesDomain: () => "erga-pages.example",
-    signIn: { mode: "gate" as const, at: "front" as const, key: "k", devLogin: null, encryptionKey: null },
+    signIn: {
+      mode: "gate" as const,
+      at: "inside" as const,
+      sso: {
+        idp: { sso: { authorize: "https://idp.example/auth", client: "c1", scope: "openid" } },
+        exchange: async () => null,
+      },
+      devLogin: null,
+      encryptionKey: null,
+    },
   };
   expect(signedOutAt(gatePlatform)).toBe("/auth/signed-out?end");
   const baseP = {

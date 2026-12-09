@@ -362,7 +362,7 @@ test("each command of bun erga verify, from its words: run, --keep, update, remo
   expect(at("update 5", { keep: true })).toContain("fail: --keep goes with a run");
   // A kept setting takes no new run: update or remove. What it has in the accounts does not count as left.
   expect(at("5", { kept, left: stacks })).toBe(
-    `fail: Setting 5 (AWS, SSO: the gate on CloudFront, content on another site) is kept since ${KEPT.since}: update deploys its code again and checks it, remove ends it. | bun erga verify update 5`
+    `fail: Setting 5 (AWS, SSO: ALB native OIDC, content on another site) is kept since ${KEPT.since}: update deploys its code again and checks it, remove ends it. | bun erga verify update 5`
   );
   expect(at("5", { kept, left: stacks, keep: true })).toContain("is kept since");
   expect(at("2", { kept, left: stacks })).toBe("run 2");

@@ -24,7 +24,6 @@ const target: AwsTarget = {
   stack: "erga-example",
   bucket: "erga-example-bucket",
   machine: "i-0123456789abcdef0",
-  gate: "arn:aws:secretsmanager:us-east-1:123456789012:secret:GateKey-AbCdEf",
   app: "erga.example.com",
   pages: { kind: "domain", domain: "pages.example.com" },
 };
@@ -46,21 +45,24 @@ test("the release carries the Worker as one module, and its gate's hash: the sam
   expect(imports).not.toContain("node:os");
   expect(release.gate).toBe(gateHash());
   expect(release.gate).toMatch(/^[0-9a-f]{64}$/);
-  // The hash is of the AWS edge sources only: changing an edge file or adding an AWS mount moves it; server-only files do not.
+  // The hash is of the AWS pages edge build inputs only (gate/build.ts, gate/inputs.json, and the inline pages scripts); server-only files do not move it.
   const dir = mkdtempSync(join(tmpdir(), "erga-gate-"));
   try {
-    mkdirSync(join(dir, "mounts/aws"), { recursive: true });
-    writeFileSync(join(dir, "build.ts"), "export const b = 1;\n");
-    writeFileSync(join(dir, "core.ts"), "export const a = 1;\n");
-    writeFileSync(join(dir, "mounts/aws/cloudfront.ts"), 'import { a } from "../../core.ts";\nexport const x = a;\n');
-    const one = gateHash(dir);
-    expect(gateHash(dir)).toBe(one);
-    writeFileSync(join(dir, "mounts/web.ts"), "export const serverOnly = 1;\n");
-    expect(gateHash(dir)).toBe(one);
-    writeFileSync(join(dir, "core.ts"), "export const a = 2;\n");
-    const two = gateHash(dir);
-    writeFileSync(join(dir, "mounts/aws/more.ts"), "export const m = 1;\n");
-    expect(new Set([one, two, gateHash(dir)]).size).toBe(3);
+    mkdirSync(join(dir, "gate/mounts"), { recursive: true });
+    mkdirSync(join(dir, "client/inline"), { recursive: true });
+    writeFileSync(join(dir, "gate/inputs.json"), JSON.stringify({ loader: "client/inline/loader.ts", sw: "client/inline/sw.ts" }));
+    writeFileSync(join(dir, "gate/build.ts"), "export const b = 1;\n");
+    writeFileSync(join(dir, "client/inline/loader.ts"), "export const l = 1;\n");
+    writeFileSync(join(dir, "client/inline/sw.ts"), "export const s = 1;\n");
+    const one = gateHash(join(dir, "gate"), dir);
+    expect(gateHash(join(dir, "gate"), dir)).toBe(one);
+    writeFileSync(join(dir, "gate/mounts/web.ts"), "export const serverOnly = 1;\n");
+    writeFileSync(join(dir, "gate/core.ts"), "export const serverOnly2 = 1;\n");
+    expect(gateHash(join(dir, "gate"), dir)).toBe(one);
+    writeFileSync(join(dir, "client/inline/loader.ts"), "export const l = 2;\n");
+    const two = gateHash(join(dir, "gate"), dir);
+    writeFileSync(join(dir, "gate/build.ts"), "export const b = 2;\n");
+    expect(new Set([one, two, gateHash(join(dir, "gate"), dir)]).size).toBe(3);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

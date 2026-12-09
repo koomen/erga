@@ -68,11 +68,11 @@ const SETTINGS = Config.all({
     google: Config.all({ clientId: text("GOOGLE_CLIENT_ID"), secret: text("GOOGLE_CLIENT_SECRET") }),
   }),
   origins: Config.all({ github: origin("ERGA_GITHUB_ORIGIN"), google: origin("ERGA_GOOGLE_ORIGIN") }),
-  /** A gate in front of the server (server/identity/mode.ts): the key it sends with each request; any value: its sign-in is the server's. */
-  gate: text("GATE_KEY"),
-  /** The gate inside this Worker, with the organization's sign-in (gate/sso.ts), and its issuer's client secret. */
+  /** Single sign-on setting (AWS ALB, Cloudflare Access, or OIDC issuer), and its issuer's client secret. */
   sso: text("SSO"),
   ssoSecret: text("SSO_CLIENT_SECRET"),
+  /** Retired CloudFront SSO front-door key (checked only to fail closed if still present without SSO). */
+  gateKey: text("GATE_KEY"),
   /** An OIDC issuer beside the OAuth providers (server/identity/mode.ts), and its client's secret. */
   oidc: text("OIDC_PROVIDER"),
   oidcSecret: text("OIDC_CLIENT_SECRET"),
@@ -96,9 +96,9 @@ export const signInOfEnv = (env: Env): SignIn => {
   const s = settingsOf(env);
   const standIn = (value: string) => (env.DEV_LOGIN && value ? value : null);
   return signInOf({
-    gate: s.gate,
     sso: s.sso,
     ssoSecret: s.ssoSecret,
+    gateKey: s.gateKey,
     oidc: s.oidc,
     oidcSecret: s.oidcSecret,
     apps: s.apps,

@@ -44,8 +44,6 @@ export interface DeployerShape {
   machine: string;
   /** The ARN of the stack's KMS key. */
   key: string;
-  /** With the gate in front: the stack's secret that holds the key the gate sends the machine. */
-  gateKey?: string;
   /** With the optional private agent listener: the stack's secret that proves the local listener to Erga. */
   privateAgentKey?: string;
 }
@@ -76,7 +74,6 @@ export function documentContent(o: DeployerShape): Json {
             bucket: o.bucket,
             region: o.region,
             stack: o.stack,
-            gateKey: o.gateKey,
             privateAgentKey: o.privateAgentKey,
           }).split("\n"),
         },
@@ -113,8 +110,8 @@ export function roleStatements(o: DeployerShape): Json[] {
     { Effect: "Allow", Action: "ssm:GetCommandInvocation", Resource: "*" },
     // Which release runs: written, never read.
     { Effect: "Allow", Action: "ssm:PutParameter", Resource: arn("ssm", `parameter${liveParam(o.stack)}`) },
-    // With the gate in front: which gate setup installed.
-    ...(o.gateKey ? [{ Effect: "Allow", Action: "ssm:GetParameter", Resource: arn("ssm", `parameter${gateParam(o.stack)}`) }] : []),
+    // Which documents' CloudFront Function (`GatePages`) setup installed (D7).
+    { Effect: "Allow", Action: "ssm:GetParameter", Resource: arn("ssm", `parameter${gateParam(o.stack)}`) },
     { Effect: "Allow", Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: att("Log", "Arn") },
   ];
 }
@@ -178,7 +175,6 @@ export function deployerTemplate(o: DeployerShape): Json {
               ERGA_BUCKET: o.bucket,
               ERGA_MACHINE: o.machine,
               ERGA_DOCUMENT: { Ref: "Document" },
-              ERGA_GATE: o.gateKey ? "1" : "0",
             },
           },
           Tags: tags,
@@ -286,7 +282,6 @@ export async function installDeployer(
     bucket: entry.aws.bucket,
     machine: entry.aws.machine,
     key,
-    gateKey: entry.aws.gate,
     privateAgentKey: entry.aws.privateAgent?.key,
   };
   mkdirSync(templatesDir(dir), { recursive: true });

@@ -116,7 +116,6 @@ async function serverOn(front: Front) {
     emails: [{ email: "bob@example.com", verified: true }],
   });
   const signIn = signInOf({
-    gate: "",
     sso: SSO[front],
     ssoSecret: "secret",
     oidc: "",

@@ -287,12 +287,7 @@ const STACK = "erga-verify-5-aws-verify-shell-example";
 const AWS_SCOPE: AwsScope = {
   profile: "verify",
   zones: ["Z1"],
-  ids: [
-    "i-0aaa",
-    "arn:aws:cloudfront::123456789012:key-value-store/kvs-1",
-    "key-1",
-    "arn:aws:secretsmanager:us-east-1:123456789012:secret:gate-1",
-  ],
+  ids: ["i-0aaa", "key-1", "arn:aws:secretsmanager:us-east-1:123456789012:secret:gate-1"],
 };
 
 test("each command of the AWS CLI names only the suite's own, or it does not run", () => {
@@ -341,22 +336,24 @@ test("each command of the AWS CLI names only the suite's own, or it does not run
     "--value",
     "x"
   );
-  ok("ssm", "put-parameter", "--name", `/erga-gate/${STACK}/idp-secret`, "--value", "file:///tmp/x");
+  ok("ssm", "put-parameter", "--name", `/erga-gate/${STACK}/installed`, "--value", "abc");
   ok("ssm", "get-parameter", "--name", `/erga-live/${STACK}`);
   ok("ssm", "get-parameters-by-path", "--path", `/erga/${STACK}/`);
-  ok("ssm", "describe-parameters", "--parameter-filters", `Key=Name,Values=/erga-gate/${STACK}/idp-secret`);
+  ok("secretsmanager", "create-secret", "--name", `erga-gate/${STACK}/idp-secret`, "--secret-string", "file:///tmp/x");
+  ok("secretsmanager", "describe-secret", "--secret-id", `erga-gate/${STACK}/idp-secret`);
+  ok("secretsmanager", "delete-secret", "--secret-id", `erga-gate/${STACK}/idp-secret`, "--force-delete-without-recovery");
+  no("secretsmanager", "delete-secret", "--secret-id", "erga-gate/erga-example-com/idp-secret");
   for (const op of ["get-parameter", "put-parameter", "delete-parameter"]) no("ssm", op, "--name", "/erga/erga-example-com/SESSION_SECRET");
   no("ssm", "get-parameters-by-path", "--path", "/erga/");
   no("ssm", "get-parameters-by-path", "--path", "/");
   no("ssm", "put-parameter", "--name", `/erga/${STACK}/X`, "--key-id", "alias/erga-erga-example-com", "--value", "x");
   no("ssm", "get-parameter", "--name", `/other/${STACK}/X`);
-  // A machine, a key, a secret and a store: by an ID that a stack of the suite's has.
+  // A machine, a key and a secret: by an ID that a stack of the suite's has.
   ok("ssm", "send-command", "--instance-ids", "i-0aaa", "--document-name", "AWS-RunShellScript", "--parameters", "{}");
   ok("ssm", "get-command-invocation", "--command-id", "c-1", "--instance-id", "i-0aaa");
   ok("ssm", "describe-instance-information", "--filters", "Key=InstanceIds,Values=i-0aaa");
   ok("ec2", "describe-instances", "--instance-ids", "i-0aaa");
-  ok("cloudfront-keyvaluestore", "put-key", "--kvs-arn", AWS_SCOPE.ids[1], "--key", "key", "--value", "file:///tmp/x", "--if-match", "E1");
-  ok("secretsmanager", "get-secret-value", "--secret-id", AWS_SCOPE.ids[3]);
+  ok("secretsmanager", "get-secret-value", "--secret-id", AWS_SCOPE.ids[2]);
   ok("kms", "describe-key", "--key-id", "key-1");
   expect(no("ssm", "send-command", "--instance-ids", "i-0bbb", "--document-name", "AWS-RunShellScript")).toContain(
     "i-0bbb is not of a stack of the suite's"
@@ -368,16 +365,15 @@ test("each command of the AWS CLI names only the suite's own, or it does not run
   no("ec2", "terminate-instances", "--instance-ids", "i-0aaa");
   no("secretsmanager", "get-secret-value", "--secret-id", "arn:aws:secretsmanager:us-east-1:123456789012:secret:other");
   no("kms", "schedule-key-deletion", "--key-id", "key-1");
-  no("cloudfront-keyvaluestore", "get-key", "--kvs-arn", "arn:aws:cloudfront::123456789012:key-value-store/other", "--key", "key");
   // A bucket and a function: by the suite's name.
   ok("s3api", "put-object", "--bucket", `${STACK}-bucket-1abc`, "--key", "releases/x", "--body", "/tmp/x");
   ok("s3", "rb", `s3://${STACK}-bucket-1abc`, "--force");
-  ok("cloudfront", "test-function", "--name", `${STACK}-edge`, "--stage", "LIVE", "--if-match", "E1", "--event-object", "fileb:///tmp/e");
+  ok("cloudfront", "describe-function", "--name", `${STACK}-pages`);
   no("s3api", "put-object", "--bucket", "erga-example-com-bucket-1", "--key", "x", "--body", "/tmp/x");
   no("s3", "rb", "s3://erga-example-com-bucket-1", "--force");
   no("s3", "rm", `s3://${STACK}-bucket-1abc`, "--recursive");
   no("s3", "ls");
-  no("cloudfront", "describe-function", "--name", "erga-example-com-edge");
+  no("cloudfront", "describe-function", "--name", "erga-example-com-pages");
   no("cloudfront", "delete-distribution", "--id", "E1");
   // An instance's deployer (a Lambda function): by the suite's name; no other command of Lambda.
   ok("lambda", "get-function-configuration", "--function-name", `${STACK}-deployer`);
@@ -477,12 +473,10 @@ test("only this machine reaches a run's deploy on AWS: a web ACL in front of eac
   const set = (of: typeof t, id: string) =>
     (of.Resources as Record<string, { Properties: object }>)[id].Properties as { Addresses: string[] };
   const acl = t.Resources.Acl.Properties as { DefaultAction: object; Rules: { Action: object; Statement: object }[]; Scope: string };
-  // Each request is blocked, but for this machine's address, and the gate's Lambda at /oauth/token with its form.
+  // Each request is blocked, except from this machine's address.
   expect(acl.DefaultAction).toEqual({ Block: {} });
   expect(acl.Scope).toBe("CLOUDFRONT");
-  expect(acl.Rules).toHaveLength(2);
-  expect(JSON.stringify(acl.Rules[1].Statement)).toContain('"SearchString":"/oauth/"');
-  expect(JSON.stringify(acl.Rules[1].Statement)).toContain('"Name":"x-erga-form"');
+  expect(acl.Rules).toHaveLength(1);
   expect(acl.Rules[0].Action).toEqual({ Allow: {} });
   expect(acl.Rules[0].Statement).toEqual({ IPSetReferenceStatement: { Arn: { "Fn::GetAtt": ["Address4", "Arn"] } } });
   expect(set(t, "Address4").Addresses).toEqual(["192.0.2.7/32"]);

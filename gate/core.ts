@@ -1,15 +1,13 @@
-// The gate: the one check in front of every request, in every configuration. Plain functions that read a request and
-// give an answer (a redirect, a cookie, a token) or who is calling (`Caller`): `gate`, for a request; `signedIn` and
-// `after`, for what follows it. It does no IO: it reads no body, calls no network and keeps no state, and its only
-// tools are HMAC and SHA-256 (`Port`). So it runs as it is in CloudFront Functions (in front of Erga, on AWS) and
-// inside Erga's own Worker (on Cloudflare, and wherever anyone may come in). `gate` is three parts in turn (`agents`,
-// `edge`, `pass`): on CloudFront each part is a function of its own, for its own paths (`PATTERNS`), under
-// CloudFront's 10 KB (tests/unit/gate/gate-mounts.test.ts holds each there).
+// The gate: the one check in front of every request inside Erga's Worker (Cloudflare, local dev, and open AWS). Plain
+// functions that read a request and give an answer (a redirect, a cookie, a token) or who is calling (`Caller`): `gate`,
+// for a request; `signedIn` and `after`, for what follows it. It does no IO: it reads no body, calls no network and
+// keeps no state, and its only tools are HMAC and SHA-256 (`Port`). (AWS company SSO uses the standalone ALB boundary
+// in gate/alb.ts instead.)
 //
 // Every decision about who may pass is in this folder, and most of them in this file. The two that need the network
 // are beside it: the check of Cloudflare Access's proof (access.ts) and the sign-in's code exchange (oidc.ts); and
 // MCP's authorization server, for the agents' apps, is in agents.ts (this file is at the size that one file may be). A mount
-// (gate/mounts/) decides nothing: it turns its platform's request into a `Req`, does what an answer asks, calls those
+// (gate/mounts/web.ts) decides nothing: it turns its platform's request into a `Req`, does what an answer asks, calls those
 // two, and reads /oauth/token's body into a header (`formOf`). No other folder holds a list of open paths or a check of a
 // sign-in (tests/rules/gate-one-place.test.ts).
 //
@@ -30,8 +28,6 @@
 //   a  agent token    the person and a grant's ID, 1 hour (or the time its person chose, on the page). A bearer token.
 //                     From a code: with the mark of the code's exchange that made it (`x`).
 //   c  code           the person and the grant, with the client, its redirect and its PKCE challenge, 60 seconds.
-//   w  wire           the caller, from CloudFront's request function to its response function, 60 seconds
-//                     (gate/mounts/aws/cloudfront.ts, WIRE).
 //   r  refresh grant  the same as the token, with the client, until the grant's end.
 //   q  refresh pass   the gate's short pass to Erga to confirm a refresh grant is still live.
 //
@@ -53,7 +49,6 @@
 //
 // Behind Cloudflare Access, Access must let the paths through that carry no proof of its own (`ACCESS_OPEN`): `/api/health`.
 // Every other path of the shell comes with Access's proof, or goes nowhere.
-// A gate in front proves itself to Erga with a key (`front`): Erga answers no request without it.
 //
 // Framing: a frame is never sent to sign in (a provider refuses to be framed, and a sign-in cookie set in a frame is
 // lost). A person's request that changes something counts only from the shell's own pages (`elsewhere`).
@@ -61,11 +56,8 @@
 // Trap: the gate's cookies and tokens never reach Erga (`GATE_COOKIES`; a mount drops them and Authorization; behind
 // Access, Access's proof too: its header and its cookies). Erga hears only the caller, in a header that the mount
 // always writes itself.
-//
-// Trap: CloudFront Functions (cloudfront-js-2.0) runs this file directly with no Babel lowering (gate/build.ts checks
-// each bundle with Vite's parseAst): no spread, destructuring, default params, ?., ??, for...of, bare catch {}, or
-// unsettled await.
 
+import { SIGNED_OUT_HTML } from "./alb.ts";
 import {
   agentAfter,
   agentBlocked,
@@ -114,20 +106,6 @@ import {
 export { EXCHANGE, formOf, front, GATE_COOKIES, isPage, open, parseForm, respond, seal, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX, TOKEN, typed };
 export { agents, allowedRedirect, clientLabel, type AgentMode } from "./agents.ts";
 export { DEVICE_DONE, FORM, REFRESH, RESOURCE, SERVER };
-
-// Optional compile-time flags injected only by gate/build.ts for CloudFront Functions (always undefined elsewhere).
-declare const GATE_ACCESS: boolean | undefined;
-declare const GATE_AGENTS_OFF: boolean | undefined;
-declare const GATE_OPEN: boolean | undefined;
-declare const GATE_OAUTH_UI: boolean | undefined;
-declare const GATE_PRIVATE: boolean | undefined;
-declare const GATE_PRIVATE_LOCAL: boolean | undefined;
-declare const GATE_LOGOUT_PARAM: string | undefined;
-declare const GATE_NO_SITES: boolean | undefined;
-declare const GATE_NO_HEALTH: boolean | undefined;
-declare const GATE_NO_CHOOSER: boolean | undefined;
-declare const GATE_NO_END: boolean | undefined;
-declare const GATE_NO_MORE: boolean | undefined;
 
 /** The gate's tools, from where it runs. Each text result is base64url. */
 export interface Port {
@@ -276,17 +254,7 @@ export const HEALTH = "/api/health";
  */
 export const SIGNED_OUT_AT = "/auth/signed-out";
 
-/**
- * The paths of each part, as patterns, for a mount that runs the parts apart (CloudFront: a behavior each). `edge`: the
- * gate's own paths. `forms`: the agents' paths whose POST has a body for the gate (agents.ts, TOKEN_PATH and
- * REGISTER). `fixed`: the agents' metadata. Every other path is `pass`'s.
- * On CloudFront the agents' function has these paths on every host, and answers 404 where `agents` has no answer: on
- * a custom domain, on a document's host, and with the OAuth server off. A Worker's gate goes on to `pass` there. So
- * on AWS a published site or a document can serve no file at those paths. Accepted (2026-12-04): the function has no
- * room for `pass` (built so, it is 14,152 bytes of CloudFront's 10,240).
- * Trap: plain text, not the paths' constants. The bundler keeps a list that names another value in every function,
- * also where nothing reads it (116 bytes of a function's 10 KB); tests/unit/gate/gate-agents.test.ts holds the two alike.
- */
+/** The paths of each part of the gate (`edge`, `forms`, `fixed`). */
 export const PATTERNS = { edge: ["/_edge/*"], forms: ["/oauth/token", "/oauth/register"], fixed: ["/.well-known/oauth-*"] };
 
 /**
@@ -303,33 +271,13 @@ export const ACCESS_OPEN = [HEALTH];
  */
 export const ACCESS_SIGN_OUT = "/cdn-cgi/access/logout";
 
-/** The header a gate in front proves itself to Erga with: the key that the deploy gave both. Never from outside. */
-export const FRONT = "x-erga-front";
 /** The header the EC2 private agent listener proves itself to Erga with (AWS PrivateLink). Never from outside. */
 export const PRIVATE = "x-erga-private";
 /**
- * The headers between the parts of a gate in front (gate/mounts/aws): the caller, sealed, for the response function;
- * what a function gives the Lambda (the callback: what to trade; a body's address: a pass, which comes back with the
- * body); and who the Lambda says signed in. The distribution passes the Lambda only EXCHANGE (deploy/hosts/aws).
- */
-export const WIRE = "x-erga-wire";
-export const IDENTITY = "x-erga-identity";
-/**
  * Every header of the gate's own. A mount drops each of them from a request that goes on, whoever wrote it, and
  * then writes its own: no part of the gate, and not Erga, reads one that a client sent.
- * Trap: plain text, as PATTERNS above, so CloudFront functions don't retain unused header constants.
  */
-export const GATE_HEADERS = [
-  "x-erga-caller",
-  "x-erga-gate",
-  "x-erga-form",
-  "x-erga-token",
-  "x-erga-front",
-  "x-erga-private",
-  "x-erga-wire",
-  "x-erga-exchange",
-  "x-erga-identity",
-];
+export const GATE_HEADERS = [CALLER, ASK, FORM, TOKEN, PRIVATE, EXCHANGE];
 
 // ---------------------------------------------------------------- the gate
 
@@ -352,76 +300,53 @@ const notFound = () => respond(404, "Not found");
 /** A request to any address but the gate's own and the agents' open ones: an answer, or on to Erga with the caller. */
 export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
   const now = Math.floor(q.now / 1000);
-  // (On CloudFront `edge` is another function's. An address of the gate's own never goes on, whatever sent it here.)
   if (own(q)) return notFound();
   if (q.dupQuery) return respond(400, "Bad request");
   // Document pages hosts serve only the public parent-fetch loader and /erga-sw.js (zero credentials, zero document content).
   if (isContent(q.host, c)) return forward(NOBODY);
   // Custom domain's published site goes on as nobody; any other unknown host is 404.
-  if (q.host != c.shell)
-    return !(typeof GATE_NO_SITES != "undefined" && GATE_NO_SITES) && c.sites && c.sites.includes(q.host) ? forward(NOBODY) : notFound();
-  if (
-    !(typeof GATE_NO_HEALTH != "undefined" && GATE_NO_HEALTH) &&
-    c.health &&
-    (q.method == "GET" || q.method == "HEAD") &&
-    q.path == c.health
-  )
-    return forward(NOBODY);
+  if (q.host != c.shell) return c.sites && c.sites.includes(q.host) ? forward(NOBODY) : notFound();
+  if (c.health && (q.method == "GET" || q.method == "HEAD") && q.path == c.health) return forward(NOBODY);
   const who = await callerOf(q, c, p, now);
   if (who == "bad") return unauthorized(c, BEARER.test(q.headers.authorization || ""));
-  if (typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" && c.idp != "access" : !GATE_AGENTS_OFF && !GATE_ACCESS) {
+  if (c.agents != "off" && c.idp != "access") {
     if (q.method == "POST" && q.path == REFRESH) return who.kind == "agent" ? forward(who) : unauthorized(c);
   }
   if (who.kind == "person" && elsewhere(q, c)) return respond(403, "Only this site's own pages may do this.");
-  if (
-    typeof GATE_OAUTH_UI == "undefined"
-      ? (c.agents != "off" || !!c.privateHost) && c.idp != "access"
-      : (GATE_OAUTH_UI || GATE_PRIVATE) && !GATE_ACCESS
-  ) {
+  if ((c.agents != "off" || c.privateHost) && c.idp != "access") {
     if (
-      ((typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
-        (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
+      (c.agents != "off" || c.privateHost) &&
       who.kind == "agent" &&
-      (q.path == "/oauth/authorize" ||
-        (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) && q.path == DEVICE_DONE))
+      (q.path == "/oauth/authorize" || (c.agents != "off" && q.path == DEVICE_DONE))
     )
       return respond(403, "Not for an agent.");
     if (q.path == "/oauth/authorize") {
       if (!/^(GET|HEAD|POST)$/.test(q.method)) return respond(405, "GET or POST only");
       if (who.kind != "person") return isPage(q) ? toSignIn(q, c) : unauthorized(c);
-      if (typeof GATE_OAUTH_UI == "undefined" || GATE_OAUTH_UI)
-        return asked(q, c) ? forward(who) : respond(400, "This authorization request isn't valid.");
-      return forward(who);
+      return asked(q, c) ? forward(who) : respond(400, "This authorization request isn't valid.");
     }
   }
   if (q.method == "GET" && q.path == SIGNED_OUT_AT) {
-    if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) return to(ACCESS_SIGN_OUT);
-    if (who.kind == "none" && !(typeof GATE_OPEN == "undefined" ? c.open : GATE_OPEN)) {
-      if (!(typeof GATE_NO_END != "undefined" && GATE_NO_END) && "end" in q.query) {
+    if (c.idp == "access") return to(ACCESS_SIGN_OUT);
+    if (who.kind == "none" && !c.open) {
+      if ("end" in q.query) {
         const idps = c.idp as Record<string, Idp>;
         const names = Object.keys(idps);
         const idp = names.length == 1 ? idps[names[0]] : undefined;
         if (idp && idp.end) {
-          const param = typeof GATE_LOGOUT_PARAM == "undefined" ? idp.logoutParam || "post_logout_redirect_uri" : GATE_LOGOUT_PARAM;
+          const param = idp.logoutParam || "post_logout_redirect_uri";
           const query: Record<string, string> = { client_id: idp.client };
           query[param] = `${scheme(c)}${c.shell}${SIGNED_OUT_AT}`;
           return to(withQuery(idp.end, query));
         }
       }
-      // Trap: keep the HTML inline here (not a module-level const) so bundles that omit `pass` (edge, agents, lambda) don't retain it.
-      return respond(
-        200,
-        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Signed out · Erga</title>' +
-          "<style>:root{color-scheme:light dark}body{font:16px/1.5 system-ui,sans-serif;max-width:34em;margin:12vh auto;padding:0 1em}h1{font-size:1.5em}</style>" +
-          '<h1>You signed out</h1><p><a href="/">Sign in again</a></p></html>',
-        {
-          "content-type": "text/html; charset=utf-8",
-          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
-        }
-      );
+      return respond(200, SIGNED_OUT_HTML, {
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      });
     }
   }
-  if (who.kind == "none" && !(typeof GATE_OPEN == "undefined" ? c.open : GATE_OPEN)) return isPage(q) ? toSignIn(q, c) : unauthorized(c);
+  if (who.kind == "none" && !c.open) return isPage(q) ? toSignIn(q, c) : unauthorized(c);
   if (agentBlocked(q, c)) return notFound();
   return forward(who);
 }
@@ -429,10 +354,7 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
 const unauthorized = (c: Config, invalid?: boolean, host?: string) =>
   respond(401, "Sign in first.", {
     "www-authenticate": `${
-      !(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) ||
-      ((typeof GATE_PRIVATE_LOCAL == "undefined" ? true : GATE_PRIVATE_LOCAL) && host)
-        ? `Bearer resource_metadata="${scheme(c)}${host || c.shell}${RESOURCE}"`
-        : 'Bearer realm="erga"'
+      c.agents != "off" || host ? `Bearer resource_metadata="${scheme(c)}${host || c.shell}${RESOURCE}"` : 'Bearer realm="erga"'
     }${invalid ? ', error="invalid_token"' : ""}`,
   });
 
@@ -441,13 +363,9 @@ const unauthorized = (c: Config, invalid?: boolean, host?: string) =>
  * sign-in cookie set in a frame is lost). Under Access there is no sign-in of the gate's: Access signs in before it.
  */
 const toSignIn = (q: Req, c: Config) =>
-  (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) || framed(q)
+  c.idp == "access" || framed(q)
     ? unauthorized(c)
-    : to(
-        withQuery(!(typeof GATE_NO_CHOOSER != "undefined" && GATE_NO_CHOOSER) && c.chooser != null ? c.chooser : SIGN_IN, {
-          next: withQuery(q.path, q.query),
-        })
-      );
+    : to(withQuery(c.chooser != null ? c.chooser : SIGN_IN, { next: withQuery(q.path, q.query) }));
 
 const BEARER = /^Bearer(?:\s|$)/i;
 
@@ -455,23 +373,15 @@ export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promis
   const t = now != null ? now : Math.floor(q.now / 1000);
   const auth = q.headers.authorization || "";
   let who: Proven = NOBODY;
-  if (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) {
+  if (c.idp == "access") {
     if (p.access) who = p.access(q, c, t);
     if (c.agents == "off" && who.kind == "agent") return "bad";
   } else if (BEARER.test(auth)) {
-    if (
-      (typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
-      (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)
-    ) {
-      if ((typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) && !(c.privateHost && q.host == c.privateHost))
-        return "bad";
+    if (c.agents != "off" || c.privateHost) {
+      if (c.agents == "off" && !(c.privateHost && q.host == c.privateHost)) return "bad";
       const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
       if (!m) return "bad";
-      const isRef =
-        (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) ||
-          ((typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) && q.host == c.privateHost)) &&
-        q.method == "POST" &&
-        q.path == REFRESH;
+      const isRef = (c.agents != "off" || (!!c.privateHost && q.host == c.privateHost)) && q.method == "POST" && q.path == REFRESH;
       const a = await open<{ p: string; sub: string; g: string; x?: string }>(p, c.key, isRef ? "q" : "a", m[1], t);
       if (!a) return "bad";
       who = { kind: "agent", p: a.p, sub: a.sub, g: a.g, x: a.x };
@@ -490,7 +400,7 @@ export async function edge(q: Req, c: Config, p: Port): Promise<Answer | null> {
   if (!own(q)) return null;
   if (q.dupQuery) return respond(400, "Bad request");
   const now = Math.floor(q.now / 1000);
-  const shell = !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) && q.host == c.shell;
+  const shell = c.idp != "access" && q.host == c.shell;
   if (q.method != "GET") return notFound();
   if (shell && q.path == SIGN_IN) return await signIn(q, c, p, now);
   if (shell && q.path == CALLBACK) return await callback(q, c, p, now);
@@ -533,7 +443,7 @@ async function signIn(q: Req, c: Config, p: Port, now: number): Promise<Answer> 
     },
     // After a sign-out the provider asks which account: its own session would sign the same person in at once.
     out && out.length ? { prompt: "select_account" } : {},
-    typeof GATE_NO_MORE != "undefined" && GATE_NO_MORE ? {} : idp.more || {}
+    idp.more || {}
   );
   const at = withQuery(idp.authorize, params);
   return to(at, [cookie(c, STATE(c), state, 600)]);
@@ -569,7 +479,7 @@ async function callback(q: Req, c: Config, p: Port, now: number): Promise<Answer
   const clear = [endState(c)];
   if (q.query.error || !q.query.code)
     // The issuer said no. With one issuer, a page says so: any address of the site would start the same sign-in again.
-    return !(typeof GATE_NO_CHOOSER != "undefined" && GATE_NO_CHOOSER) && c.chooser != null
+    return c.chooser != null
       ? to(withQuery(c.chooser, { next: st.x, canceled: "" }), clear)
       : respond(403, `The sign-in was refused. To try again, open ${scheme(c)}${c.shell}/`, {}, clear);
   return {
@@ -592,13 +502,7 @@ async function callback(q: Req, c: Config, p: Port, now: number): Promise<Answer
 export async function signedIn(q: Req, c: Config, p: Port, id: Identity, next?: string): Promise<Answer> {
   const now = Math.floor(q.now / 1000);
   let st: State | null = null;
-  if (
-    q.method == "GET" &&
-    q.host == c.shell &&
-    q.path == CALLBACK &&
-    !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS)
-  )
-    st = await stateOf(q, c, p, now);
+  if (q.method == "GET" && q.host == c.shell && q.path == CALLBACK && c.idp != "access") st = await stateOf(q, c, p, now);
   const expired = "This sign-in expired. Start again.";
   if (!st) return respond(400, expired);
   // Another issuer's identity than the sign-in's, or nobody's: the sign-in is over, and its state with it.
@@ -666,15 +570,9 @@ export async function after(
   if (q.host == c.shell && verb == "out")
     return {
       headers: {},
-      cookies: (typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS)
-        ? []
-        : [cookie(c, SHELL(c), "", 0), endState(c), cookie(c, OUT(c), "1", 30 * 24 * HOUR)],
+      cookies: c.idp == "access" ? [] : [cookie(c, SHELL(c), "", 0), endState(c), cookie(c, OUT(c), "1", 30 * 24 * HOUR)],
     };
-  if (
-    (typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
-    (typeof GATE_OAUTH_UI == "undefined" ? !!c.privateHost : GATE_OAUTH_UI) ||
-    (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)
-  ) {
+  if (c.agents != "off" || c.privateHost) {
     return await agentAfter(q, c, p, parts, who, Math.floor(q.now / 1000));
   }
   return null;

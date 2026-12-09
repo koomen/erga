@@ -194,7 +194,7 @@ export function toyAwsRollback(s: ToyAwsRollbackScenario): ToyRollbackTrace {
 
 // ================================================================ 3. Setup flow & plan state machine
 
-export const TOY_ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "SERVER_DEFAULTS"] as const;
+export const TOY_ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "SERVER_DEFAULTS"] as const;
 const TOY_SIGN_IN_KEYS: readonly TextAnswer[] = ["signIn", "team", "aud", "issuer", "client"];
 
 export const toySso = (a: Pick<Answers, "signIn">): boolean => a.signIn === "sso";
@@ -287,9 +287,11 @@ export function toySsoSetting(a: Answers, oidc?: Endpoints | null): string | nul
 
 export function toyVarsOf(a: Answers, github: string | undefined, oidc?: Endpoints | null): Record<string, string> {
   const setting = toySsoSetting(a, oidc);
+  const agents = a.agents || (a.where === "aws" && toySso(a) ? "off" : "");
   return {
     GITHUB_CLIENT_ID: toySso(a) ? "" : (github ?? ""),
     ...(setting == null ? {} : { SSO: setting }),
+    ...(agents ? { EXTERNAL_AGENTS: agents } : {}),
     SERVER_DEFAULTS: JSON.stringify({
       public_sharing: !toySso(a),
       delete_docs_after_hours: null,
@@ -551,6 +553,11 @@ export function toyMissingCodes(a: Answers): string[] {
   const given = (k: TextAnswer) => a.given.includes(k);
   if (!toySso(a) && (["team", "aud", "issuer", "client", "logoutParam"] as const).some(given)) codes.push("idle-sso");
   if (toyViaAccess(a) && given("logoutParam")) codes.push("logout-param-access");
+  if (aws && toySso(a)) {
+    if (a.agents && a.agents !== "off") codes.push("alb-agents");
+    if (a.egress.includes("/")) codes.push("alb-egress");
+    if (a.signInDays && Number(a.signInDays) > 7) codes.push("alb-sign-in-days");
+  }
   if (a.embeddedAgent === "service" && !a.agentServiceUrl) codes.push("agent-service-url");
   if (
     a.embeddedAgent !== "service" &&

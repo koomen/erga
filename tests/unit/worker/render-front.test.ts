@@ -1,18 +1,16 @@
-// view_page and eval_in_page with a gate in front of the server (server/identity/mode.ts, the mode "gate"): the whole
-// app in memory, as its Worker runs with GATE_KEY set, and the render (worker/render.ts) in a real browser, the
-// tests' Chromium. The browser has no proof for a gate. Here there is no gate to ask, and no network: nothing listens
-// at the app's address or at the documents', so a request that went out would fail. Erga answers each in process, as
-// the person who called the tool where the viewer's own page asks, and as nobody everywhere else.
+// view_page and eval_in_page behind the gate (server/identity/mode.ts, mode "gate"): the whole app in memory
+// and the render (worker/render.ts) in a real browser, the tests' Chromium. The browser has no proof for a gate.
+// Here there is no network: nothing listens at the app's address or at the documents', so a request that went out
+// would fail. Erga answers each in process, as the person who called the tool where the viewer's own page asks,
+// and as nobody everywhere else.
 import { afterAll, expect, test } from "bun:test";
 import { rendering } from "../../../worker/render";
 import { ASK, type Caller } from "../../../gate/core.ts";
-import { FRONT } from "../../../gate/core.ts";
 import { sessionOf } from "../../../server/identity/index.ts";
 import { calling, MANIFEST, server as app, textOf } from "../../helpers/app";
 import { chromium, stopBrowser } from "../../helpers/browser";
 import { quietConsole } from "../../helpers/quiet";
 
-const KEY = "front-gate-key-".repeat(3);
 const ORIGIN = "https://erga.example";
 const ADA: Caller = {
   kind: "person",
@@ -82,7 +80,16 @@ async function front(allow: string[] | null = [], content = "localhost") {
   const admin = { login: "tester", admin: true };
   await s.dir.setAnyoneSignIn(admin, true);
   await s.dir.config.set(admin, "usernames", "email");
-  (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "front", key: KEY, devLogin: null, encryptionKey: "local:secret" };
+  (s.platform as { signIn: unknown }).signIn = {
+    mode: "gate",
+    at: "inside",
+    sso: {
+      idp: { sso: { authorize: "https://idp.example.com/a", client: "c", scope: "openid" } },
+      exchange: async () => null,
+    },
+    devLogin: null,
+    encryptionKey: "local:secret",
+  };
   s.platform.pagesDomain = () => content;
   // The editor's built files: empty ones (the tests' server has no build), so the viewer's page loads without an error.
   s.platform.assets = async (request) => {
@@ -91,11 +98,13 @@ async function front(allow: string[] | null = [], content = "localhost") {
     return new Response("", { headers: { "Content-Type": path.endsWith(".css") ? "text/css" : "text/javascript" } });
   };
   const ask = (path: string, init: RequestInit = {}) =>
-    s.fetch(ORIGIN + path, {
-      redirect: "manual",
-      ...init,
-      headers: { [FRONT]: KEY, ...calling(ADA), ...(init.headers as Record<string, string>) },
-    });
+    s.erga(
+      new Request(ORIGIN + path, {
+        redirect: "manual",
+        ...init,
+        headers: { ...calling(ADA), ...(init.headers as Record<string, string>) },
+      })
+    );
   const tool = async (name: string, args: object) => {
     const r = await ask(`/api/tools/${name}`, {
       method: "POST",
@@ -215,8 +224,8 @@ for (const content of SITES)
         .map((a) => a.at)
         .sort()
     ).toEqual([`GET erga.example/d/${id}/api/doc`, `GET erga.example/d/${id}/api/doc`, `GET ${pages.slice(8)}/d/${id}/api/doc`].sort());
-    // (The gate's own way in still wants its key.)
-    expect((await s.fetch(`${ORIGIN}/d/${id}/api/doc`)).status).toBe(403);
+    // (The gate's own way in still requires proof.)
+    expect((await s.fetch(`${ORIGIN}/d/${id}/api/doc`)).status).toBe(401);
   }, 30_000);
 
 for (const content of SITES)

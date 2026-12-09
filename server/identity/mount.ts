@@ -8,9 +8,8 @@
 //                     provider's own, GitHub's too), and the settings (caller.ts). With the organization's sign-in
 //                     (gate/sso.ts), only a request with a proof goes on: the exchange and Access's proof are the
 //                     gate's own.
-//   the gate in front A request counts only with the key that the gate and this server share (gate/core.ts, `front`):
-//                     any other request gets nothing, so the caller's header can't come from anyone else. The key
-//                     goes no further than this check: the app hears the request without it.
+//   behind AWS ALB    AWS ALB authenticates each browser request with the organization's OIDC issuer and signs
+//                     `x-amzn-oidc-data`; `gate/alb.ts` verifies it directly on EC2 and forwards the caller.
 //
 // The gate keeps no list of people, in any mode: the sign-in decides who comes in. The gate says who calls and when
 // their sign-in was made, and Erga refuses a sign-in from before its person signed out (admit.ts), and has the gate
@@ -26,9 +25,8 @@
 
 import { HttpServerResponse } from "effect/http";
 import { fromAlb, stripAlbHeaders } from "../../gate/alb.ts";
-import { type Exchanged, fromFront, fromPrivate, handle, handlePrivateAuthorize, type Mount, parseCookies } from "../../gate/mounts/web.ts";
+import { type Exchanged, fromPrivate, handle, type Mount, parseCookies } from "../../gate/mounts/web.ts";
 import { webPort } from "../../gate/port.ts";
-import { overHttps } from "../../shared/http.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
 import { contentDomain, DEV, edgeKey, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
@@ -103,37 +101,6 @@ export async function gated(platform: Platform, request: Request, erga: (request
       upstream: erga,
     };
     return handle(normalized, privateMount);
-  }
-  if (signIn.mode == "gate" && signIn.at == "front") {
-    const through = fromFront(request, signIn.key);
-    if (through) {
-      const url = new URL(through.url);
-      const shell = platform.deploy.app ?? "";
-      if (priv && url.pathname == "/oauth/authorize" && (!shell || url.host.toLowerCase() == shell)) {
-        // Private agent OAuth codes are signed on EC2 with the server's own key (`edgeKey`), separate from CloudFront's KVS cookie key.
-        // Fail closed (`shell == ""` -> 404 inside handlePrivateAuthorize) if deploy.app is unset.
-        return handlePrivateAuthorize(
-          through,
-          {
-            key: await edgeKey(platform.secret),
-            shell,
-            privateHost: priv.host,
-            content: contentDomain(platform, url),
-            https: url.protocol == "https:" || !!overHttps(through.url),
-            open: false,
-            idp: {},
-            agents: agentModeOf(platform),
-            ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
-            ...(platform.oauth?.trustedRedirects.length ? { trustedRedirects: platform.oauth.trustedRedirects } : {}),
-            grantDays: GRANT_DAYS,
-          },
-          webPort,
-          erga
-        );
-      }
-      return erga(through);
-    }
-    return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
   }
   if (signIn.mode == "gate" && signIn.at == "alb") {
     return fromAlb(

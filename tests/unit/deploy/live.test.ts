@@ -100,7 +100,6 @@ test("setup's OIDC_PROVIDER is an issuer beside GitHub and Google, with the labe
   const issuer = { worker: "erga-live-staging", url: "https://erga-live-staging.example.workers.dev" };
   const none = { clientId: "", secret: "" };
   const signIn = signInOf({
-    gate: "",
     sso: "",
     ssoSecret: "",
     oidc: providerSetting({ issuer, client: "erga-live" }),
@@ -529,8 +528,6 @@ test("ALB live setup flags, edge refusal sweep, and direct-to-EC2 anti-spoofing 
         "staging-alb.example.com",
         "--host",
         "aws",
-        "--front",
-        "alb",
         "--profile",
         "erga",
         "--region",
@@ -548,11 +545,11 @@ test("ALB live setup flags, edge refusal sweep, and direct-to-EC2 anti-spoofing 
       issuer: { worker: "erga-live-staging-alb", url: "https://idp.example.workers.dev" },
       client: "erga-live",
       where: "aws",
-      aws: { profile: "erga", region: "us-west-2", stack: "staging-alb-example-com", front: "alb" },
+      aws: { profile: "erga", region: "us-west-2", stack: "staging-alb-example-com" },
     },
     "aws.pages.example.net"
   );
-  expect(cmd).toContain("--front alb --agents off");
+  expect(cmd).toContain("--host aws --profile erga --deploys cloud --auto-deploy commits --sign-in sso");
 
   const okAlbNet = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));

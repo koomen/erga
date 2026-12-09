@@ -131,7 +131,18 @@ defineOracle<ViewPlan, ViewPlan, null>({
           secret: "view-secret-1234",
           pagesDomain: () => "pages.example.com",
           deploy: { app: "app.example.com", domains: [], version: "v" },
-          signIn: p.scenario === "editorAdminFeedbackScratchAndHandOff" ? { mode: "gate", at: "front" } : { mode: "oauth" },
+          signIn:
+            p.scenario === "editorAdminFeedbackScratchAndHandOff"
+              ? {
+                  mode: "gate",
+                  at: "alb",
+                  alb: {
+                    signer: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
+                    issuer: "https://idp.example.com",
+                    client: "sso-c",
+                  },
+                }
+              : { mode: "oauth" },
           directory: dir,
           edge: {
             cache: {

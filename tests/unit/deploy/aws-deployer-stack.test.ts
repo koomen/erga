@@ -26,7 +26,6 @@ const shape: DeployerShape = {
   bucket: "erga-example-bucket-1abc",
   machine: "i-0123456789abcdef0",
   key: `arn:aws:kms:${REGION}:${ACCOUNT}:key/1111-2222`,
-  gateKey: `arn:aws:secretsmanager:${REGION}:${ACCOUNT}:secret:GateKey-AbCdEf`,
 };
 /** The instance's AWS names, as its entry has them. */
 const facts = {
@@ -35,7 +34,6 @@ const facts = {
   stack: shape.stack,
   bucket: shape.bucket,
   machine: shape.machine,
-  gate: shape.gateKey,
   app: "erga.example.com",
   pages: { kind: "domain", domain: "pages.example.com" },
 };
@@ -74,14 +72,10 @@ describe("the deployer's stack", () => {
       ERGA_BUCKET: shape.bucket,
       ERGA_MACHINE: shape.machine,
       ERGA_DOCUMENT: { Ref: "Document" },
-      ERGA_GATE: "1",
     });
     // The stub is the code until setup sends the real one, and CloudFormation takes the template from a command.
     expect(f.Code.ZipFile.length).toBeLessThan(4096);
     expect(JSON.stringify(deployerTemplate(shape), null, 2).length).toBeLessThan(TEMPLATE_MAX);
-    expect((deployerTemplate({ ...shape, gateKey: undefined }).Resources as any).Deployer.Properties.Environment.Variables.ERGA_GATE).toBe(
-      "0"
-    );
   });
 
   test("the function's code is one zip that unzip reads", () => {
@@ -125,7 +119,6 @@ require("./index.js").handler().then((line) => console.log("line: " + line), (e)
           ERGA_BUCKET: shape.bucket,
           ERGA_MACHINE: shape.machine,
           ERGA_DOCUMENT: "erga-example-deployer-Document-1ABCDEFGHIJKL",
-          ERGA_GATE: "1",
         };
         const node = (vars: Record<string, string | undefined>) => {
           const r = Bun.spawnSync(["node", join(dir, "run.js")], { env: vars, cwd: dir });

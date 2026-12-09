@@ -222,7 +222,15 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
           directory: dir,
           own,
           signIn: isGate
-            ? { mode: "gate", at: "front" }
+            ? {
+                mode: "gate",
+                at: "alb",
+                alb: {
+                  signer: "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef",
+                  issuer: "https://idp.example.com",
+                  client: "sso-c",
+                },
+              }
             : {
                 mode: "oauth",
                 apps: {

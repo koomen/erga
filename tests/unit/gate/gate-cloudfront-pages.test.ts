@@ -9,7 +9,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { gateHash, gateInputPaths } from "../../../deploy/release.ts";
 import { ROOT } from "../../../deploy/root.ts";
-import { buildFunction, buildLambda, buildPagesFunction, FUNCTION_MAX, PARTS, refused } from "../../../gate/build.ts";
+import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import PAGES_INLINE from "../../../gate/inputs.json";
 import { SHELL } from "../../helpers/gate-mounts.ts";
 
@@ -86,7 +86,7 @@ test("inline GatePages CloudFront Function serves loader and /erga-sw.js with ze
   }
 });
 
-test("gateHash covers every repo file actually loaded by gate/build.ts (CloudFront Functions, Lambda, and GatePages)", async () => {
+test("gateHash covers every repo file actually loaded by gate/build.ts (GatePages)", async () => {
   const loaded = new Set<string>();
   const origBuild = Bun.build;
   (Bun as unknown as { build: typeof Bun.build }).build = (async (opts: Parameters<typeof Bun.build>[0]) => {
@@ -99,22 +99,7 @@ test("gateHash covers every repo file actually loaded by gate/build.ts (CloudFro
     return res;
   }) as typeof Bun.build;
   try {
-    const cfg = {
-      shell: SHELL,
-      content: "pages.example.net",
-      https: true,
-      open: false,
-      idp: { sso: { authorize: "https://idp.example.com/auth", client: "c", scope: "openid" } },
-      agents: "oauth" as const,
-    };
-    for (const part of PARTS) await buildFunction(part, cfg, false, () => {});
-    await buildLambda({
-      shell: cfg.shell,
-      region: "us-west-2",
-      idp: { sso: { issuer: "https://idp.example.com", token: "https://idp.example.com/token", client: "c", secret: "/p" } },
-      oauth: true,
-    });
-    await buildPagesFunction(cfg, false, () => {});
+    await buildPagesFunction({ shell: SHELL, https: true }, false, () => {});
   } finally {
     (Bun as unknown as { build: typeof Bun.build }).build = origBuild;
   }

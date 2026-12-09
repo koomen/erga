@@ -10,15 +10,12 @@ import {
   type Config,
   EXCHANGE,
   FORM,
-  FRONT,
   GATE_HEADERS,
-  IDENTITY,
   open,
   PATTERNS,
   PRIVATE,
   seal,
   TOKEN,
-  WIRE,
 } from "../../../gate/core.ts";
 import {
   access,
@@ -47,7 +44,7 @@ describe("MCP's authorization server", () => {
 
   test("the paths and headers that are written as plain text are the constants' (a function's bytes: core.ts, PATTERNS, GATE_HEADERS)", () => {
     expect(PATTERNS.forms).toEqual([TOKEN_PATH, REGISTER]);
-    expect(GATE_HEADERS).toEqual([CALLER, ASK, FORM, TOKEN, FRONT, PRIVATE, WIRE, EXCHANGE, IDENTITY]);
+    expect(GATE_HEADERS).toEqual([CALLER, ASK, FORM, TOKEN, PRIVATE, EXCHANGE]);
   });
 
   test("the metadata is fixed JSON, open, and names the registration endpoint", async () => {

@@ -1,4 +1,4 @@
-// What the tests of the gate's mounts share (tests/unit/gate/gate-mounts.test.ts, tests/unit/gate/gate-cloudfront.test.ts): the hosts, and
+// What the tests of the gate's mounts share (tests/unit/gate/gate-mounts.test.ts): the hosts, and
 // a pretend issuer.
 
 export const KEY = "an-edge-key-of-thirty-two-characters!";

@@ -1,12 +1,11 @@
 // The gate inside a Worker (gate/mounts/web.ts): the same core behind a Worker's requests, with the organization's
 // sign-in (gate/sso.ts: an OIDC issuer, or Cloudflare Access in front), and where anyone may come in. Each runs a
-// whole sign-in and hand-off, through a pretend browser that keeps cookies as a browser does. (The gate in front, on
-// CloudFront: tests/unit/gate/gate-cloudfront.test.ts.)
+// whole sign-in and hand-off, through a pretend browser that keeps cookies as a browser does.
 
 import { beforeAll, describe, expect, test } from "bun:test";
 import { accessOf } from "../../../gate/access.ts";
-import { ACCESS_OPEN, ASK, CALLER, type Caller, type Config, FRONT, open, seal, TOKEN } from "../../../gate/core.ts";
-import { fromFront, handle, type Mount, readCaller } from "../../../gate/mounts/web.ts";
+import { ACCESS_OPEN, ASK, CALLER, type Caller, type Config, open, seal, TOKEN } from "../../../gate/core.ts";
+import { handle, type Mount, readCaller } from "../../../gate/mounts/web.ts";
 import { oidcExchange } from "../../../gate/oidc.ts";
 import { webPort as port } from "../../../gate/port.ts";
 import { ssoOf } from "../../../gate/sso.ts";
@@ -127,9 +126,6 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
     expect(said.who).toMatchObject({ sub: "sub-ada" });
     expect(said.cookie).toBe("erga_join=abc; theme=dark");
     expect(upstream.seen.at(-1)!.headers.get(ASK)).toBeNull();
-    // The key of a gate in front is no header of a request from outside: it never goes on.
-    await handle(new Request(`https://${SHELL}/x`, { headers: { cookie: `__Host-erga=${shell}`, [FRONT]: "a guess" } }), mount);
-    expect(upstream.seen.at(-1)!.headers.get(FRONT)).toBeNull();
     // With no proof at all, the forged header gets nowhere.
     expect((await handle(new Request(`https://${SHELL}/x`, { headers: { [CALLER]: forged } }), mount)).status).toBe(401);
   });
@@ -137,7 +133,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
   test("no header of the gate's own goes on to Erga as a client wrote it", async () => {
     const { b, mount, upstream } = setUp();
     await signIn(b);
-    const names = ["caller", "gate", "form", "token", "front", "wire", "exchange", "identity"].map((n) => `x-erga-${n}`);
+    const names = ["caller", "gate", "form", "token", "private", "exchange"].map((n) => `x-erga-${n}`);
     const headers = Object.fromEntries(names.map((n) => [n, "written-by-the-client"]));
     await handle(
       new Request(`https://${SHELL}/x`, { headers: { ...headers, cookie: `__Host-erga=${b.cookie("__Host-erga", SHELL)!.value}` } }),
@@ -381,17 +377,6 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
     for (const bad of [{ team: "team1" }, { aud: access.aud }, { team: "Team 1", aud: access.aud }, { team: "team1", aud: "tag" }])
       expect(() => ssoOf(JSON.stringify({ access: bad }), "")).toThrow('"access"');
     for (const bad of ["", "{}", "null", "junk", JSON.stringify({ access, ...OIDC })]) expect(() => ssoOf(bad, "s")).toThrow("SSO must be");
-  });
-
-  test("a gate in front: only a request with its key passes, and the key ends there", () => {
-    const key = "the-key-that-erga-has-too-".repeat(2);
-    const ask = (sent?: string) =>
-      fromFront(new Request(`https://${SHELL}/x`, { headers: sent == null ? {} : { [FRONT]: sent, other: "kept" } }), key);
-    for (const sent of [undefined, "", key.slice(0, -1), `${key}x`, key.toUpperCase()]) expect(ask(sent)).toBeNull();
-    const through = ask(key)!;
-    expect([through.headers.get(FRONT), through.headers.get("other"), through.url]).toEqual([null, "kept", `https://${SHELL}/x`]);
-    // A key too short to be a secret is no key.
-    expect(fromFront(new Request(`https://${SHELL}/x`, { headers: { [FRONT]: "short" } }), "short")).toBeNull();
   });
 });
 

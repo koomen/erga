@@ -178,7 +178,16 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     });
     const gatePlat = {
       ...h.platform,
-      signIn: { mode: "gate" as const, at: "front" as const, key: "k", devLogin: null, encryptionKey: null },
+      signIn: {
+        mode: "gate" as const,
+        at: "inside" as const,
+        sso: {
+          idp: { sso: { authorize: "https://idp.example.com/auth", client: "c", scope: "openid" } },
+          exchange: async () => null,
+        },
+        devLogin: null,
+        encryptionKey: null,
+      },
     };
     const gateOldReq = makeBobPersonReq(`https://${APP_HOST}/documents`, now - 2 * 3_600_000, "document");
     await sessionOf(gatePlat, gateOldReq);

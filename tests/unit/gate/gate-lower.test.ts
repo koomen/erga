@@ -1,10 +1,10 @@
 // The gate's CloudFront Functions build check (gate/build.ts, `refused`): cloudfront-js-2.0 refuses spread,
 // destructuring, default parameters, `?.`, `??`, `??=`, `for...of`, `catch {}`, unsettled awaits, and `.normalize()`.
-// The gate is written in CloudFront-compatible JS directly; Vite's parseAst checks every built bundle.
-// (tests/unit/gate/gate-mounts.test.ts and tests/unit/gate/gate-cloudfront.test.ts run the gate's own functions as built.)
+// The pages edge function is written in CloudFront-compatible JS directly; Vite's parseAst checks every built bundle.
+// (tests/unit/gate/gate-cloudfront-pages.test.ts runs the pages function as built.)
 
 import { expect, test } from "bun:test";
-import { buildFunction, FUNCTION_MAX, PARTS, refused } from "../../../gate/build.ts";
+import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 
 test("each kind of syntax that CloudFront refuses is named", () => {
   const kinds: [string, string][] = [
@@ -36,18 +36,8 @@ test("each kind of syntax that CloudFront refuses is named", () => {
   );
 });
 
-test("all four built CloudFront Functions have no refused syntax and stay under 10 KB", async () => {
-  const config = {
-    shell: "app.example.com",
-    content: "pages.example.net",
-    https: true,
-    open: false,
-    agents: "oauth" as const,
-    idp: { sso: { authorize: "https://idp.example/authorize", client: "erga", scope: "openid email profile" } },
-  };
-  for (const part of PARTS) {
-    const code = await buildFunction(part, config);
-    expect(refused(code)).toEqual([]);
-    expect(new TextEncoder().encode(code).length).toBeLessThanOrEqual(FUNCTION_MAX);
-  }
+test("the built pages CloudFront Function has no refused syntax and stays under 10 KB", async () => {
+  const code = await buildPagesFunction({ shell: "app.example.com", https: true });
+  expect(refused(code)).toEqual([]);
+  expect(new TextEncoder().encode(code).length).toBeLessThanOrEqual(FUNCTION_MAX);
 });

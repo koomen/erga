@@ -1,4 +1,4 @@
-// AWS Application Load Balancer front door (`--front alb`):
+// AWS Application Load Balancer front door (AWS SSO):
 // CloudFormation template security invariants, AWS quota checks, CLI validation, Secrets Manager secret storage,
 // and PrivateLink + PagesDistribution composition.
 import { expect, test } from "bun:test";
@@ -210,8 +210,8 @@ test("ALB template security invariants: every forward rule authenticates first, 
   });
   expect(tmpl.Outputs.GateKey).toBeUndefined();
 
-  // us-east-1 certs stack with appCert: false holds ONLY PagesCertificate (zero AppCertificate, zero KVS/gate functions).
-  const certs = certificatesTemplate("erga-example-com", DOMAINS, undefined, { appCert: false }) as {
+  // us-east-1 certs stack with appCert: false holds ONLY PagesCertificate (zero AppCertificate).
+  const certs = certificatesTemplate("erga-example-com", DOMAINS, { appCert: false }) as {
     Resources: Record<string, any>;
     Outputs: Record<string, any>;
   };
@@ -253,7 +253,7 @@ test("ALB composes with PrivateLink, writes indented templates under 51.2 KB wit
   ).toThrow("1 to 7");
 });
 
-test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, discovery, and Secrets Manager storage", async () => {
+test("CLI AWS SSO (ALB) validation, defaults, awsEntry/spec/deployer wiring, discovery, and Secrets Manager storage", async () => {
   const ok = readOptions("erga.example.com", [
     "--host",
     "aws",
@@ -263,8 +263,6 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
     "local",
     "--sign-in",
     "sso",
-    "--front",
-    "alb",
     "--issuer",
     "https://idp.example.com",
     "--client",
@@ -275,19 +273,17 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
   expect(ok.problems).toEqual([]);
   expect(missing(ok.answers)).toEqual([]);
   expect(agentsOf(ok.answers)).toBe("off");
-  expect(callbackOf("erga.example.com", "alb")).toBe("https://erga.example.com/oauth2/idpresponse");
+  expect(callbackOf("erga.example.com", true)).toBe("https://erga.example.com/oauth2/idpresponse");
   expect(planText(ok.answers, { ...nothingSeen, account: "123456789012" }).join("\n")).toContain("Application Load Balancer");
 
-  // Rejections: cloudflare, non-sso, non-off agents, BYO-VPC, > 7 sign-in days.
-  expect(missing({ ...ok.answers, where: "cloudflare" }).join(" ")).toContain("--front");
-  expect(missing({ ...ok.answers, signIn: "" }).join(" ")).toContain("--front");
+  // Rejections: non-off agents, BYO-VPC, > 7 sign-in days.
   expect(missing({ ...ok.answers, agents: "bridge" }).join(" ")).toContain("--agents off");
   expect(missing({ ...ok.answers, agents: "oauth" }).join(" ")).toContain("--agents off");
   expect(missing({ ...ok.answers, egress: "vpc-123/subnet-456" }).join(" ")).toContain("two-zone");
   expect(missing({ ...ok.answers, signInDays: "8" }).join(" ")).toContain("1 to 7");
   expect(missing({ ...ok.answers, signInDays: "7" })).toEqual([]);
 
-  // awsEntry + ssoAnswers + signInOf + decodeSpec + deployerTemplate (ERGA_GATE = "0", no GATE_KEY).
+  // awsEntry + ssoAnswers + signInOf + decodeSpec + deployerTemplate (unconditional D7 gateParam).
   const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga-alb/0123456789abcdef";
   const endUrl = "https://idp.example.com/logout";
   const oidc = {
@@ -303,7 +299,6 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
     undefined,
     oidc
   );
-  expect(entry.aws.gate).toBeUndefined();
   expect(entry.vars.EXTERNAL_AGENTS).toBe("off");
   expect(JSON.parse(entry.vars.SSO)).toEqual({
     alb: {
@@ -318,7 +313,6 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
   });
   expect(ssoAnswers(entry.vars.SSO)).toEqual({
     signIn: "sso",
-    front: "alb",
     issuer: "https://idp.example.com",
     client: "alb-client-1",
     logoutParam: "logout_uri",
@@ -326,7 +320,7 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
   expect(signInOf({ ...ok.answers, logoutParam: "logout_uri" }, undefined, entry.vars, oidc, albArn)).toBe("ok");
   expect(signInOf({ ...ok.answers, logoutParam: "logout_uri" }, undefined, entry.vars, oidc, `${albArn}0`)).not.toBe("ok");
 
-  // --email-claim <claim>:<prefix>: ALB-only setup flag, SSO JSON wiring, ssoAnswers round-trip, planText, and syncAwsEntry.
+  // --email-claim <claim>:<prefix>: AWS SSO-only setup flag, SSO JSON wiring, ssoAnswers round-trip, planText, and syncAwsEntry.
   const withEmailClaim = readOptions("erga.example.com", [
     "--host",
     "aws",
@@ -336,8 +330,6 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
     "local",
     "--sign-in",
     "sso",
-    "--front",
-    "alb",
     "--issuer",
     "https://idp.example.com",
     "--client",
@@ -371,7 +363,6 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
   });
   expect(ssoAnswers(entryWithEmail.vars.SSO)).toEqual({
     signIn: "sso",
-    front: "alb",
     issuer: "https://idp.example.com",
     client: "alb-client-1",
     emailClaim: "username:idp_",
@@ -383,14 +374,18 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
   expect(syncedEmail.changed).toEqual(["SSO"]);
   expect(JSON.parse(syncedEmail.entry.vars.SSO).alb.email).toEqual({ claim: "username", prefix: "idp_" });
   expect(syncAwsEntry(syncedEmail.entry, withEmailClaim.answers).changed).toEqual([]);
-  // Invalid --email-claim formats and non-ALB combinations are rejected.
+  // Migrating a legacy CloudFront SSO entry (which had no vars.SSO) populates SSO and EXTERNAL_AGENTS=off from outputs + oidc.
+  const legacyEntry = { ...entry, vars: { GITHUB_CLIENT_ID: "", SERVER_DEFAULTS: entry.vars.SERVER_DEFAULTS } };
+  const migrated = syncAwsEntry(legacyEntry, ok.answers, { AlbArn: albArn }, oidc);
+  expect(migrated.changed).toEqual(["SSO", "EXTERNAL_AGENTS"]);
+  expect(JSON.parse(migrated.entry.vars.SSO).alb.signer).toBe(albArn);
+  expect(migrated.entry.vars.EXTERNAL_AGENTS).toBe("off");
+  // Invalid --email-claim formats and non-AWS-SSO combinations are rejected.
   for (const bad of ["username", "username:", ":idp_", "username idp_", "a:b:c", "username:bad@prefix", "1bad:idp_"]) {
     expect(readOptions("erga.example.com", ["--email-claim", bad]).problems[0]).toContain("<claim>:<prefix>");
   }
-  expect(missing({ ...withEmailClaim.answers, front: "" }).join(" ")).toContain("--email-claim");
-  expect(missing({ ...withEmailClaim.answers, front: "cloudfront" }).join(" ")).toContain("--email-claim");
   expect(missing({ ...withEmailClaim.answers, signIn: "" }).join(" ")).toContain("--email-claim");
-  expect(missing({ ...withEmailClaim.answers, where: "cloudflare", front: "" }).join(" ")).toContain("--email-claim");
+  expect(missing({ ...withEmailClaim.answers, where: "cloudflare" }).join(" ")).toContain("--email-claim");
 
   const spec = Effect.runSync(
     decodeSpec({
@@ -409,9 +404,8 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
     bucket: entry.aws.bucket,
     machine: entry.aws.machine,
     key: "arn:aws:kms:us-west-2:123456789012:key/1234",
-    gateKey: entry.aws.gate,
   }) as { Resources: Record<string, any> };
-  expect(dep.Resources.Deployer.Properties.Environment.Variables.ERGA_GATE).toBe("0");
+  expect(dep.Resources.Deployer.Properties.Environment.Variables.ERGA_GATE).toBeUndefined();
 
   // discoverOidc reads userinfo_endpoint; shapeOf skips cloudFrontPrefixList and refuses missing userinfo_endpoint.
   const disc = await discoverOidc("https://idp.example.com", async () =>
@@ -580,12 +574,13 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
           if (!args[args.indexOf("--stack-name") + 1].endsWith("-certs")) mainApplied = true;
           return { exitCode: 0, stdout: "{}", stderr: "" };
         }
+        if (args[0] == "ssm" && args[1] == "put-parameter") return { exitCode: 0, stdout: "{}", stderr: "" };
         throw new Error(`unexpected aws call: ${args.join(" ")}`);
       });
       const outs = await applyStacks(applyDir, albAnswers, () => {});
       expect(outs.AlbArn).toBe(albArn);
       expect(calls.some((c) => c[0] == "cloudfront-keyvaluestore")).toBe(false);
-      expect(calls.some((c) => c[0] == "ssm" && c[1] == "put-parameter")).toBe(false);
+      expect(calls.some((c) => c[0] == "ssm" && c[1] == "put-parameter")).toBe(true);
       const mainCreate = calls.find((c) => c[1] == "create-change-set" && c[c.indexOf("--stack-name") + 1] == "erga-example-com")!;
       expect(mainCreate).toContain("ParameterKey=PagesCertificate,ParameterValue=arn:cert:pages");
 
@@ -665,7 +660,7 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
 });
 
 test("each run of setup writes the load balancer's session, in hours, into the sign-in setting of an entry that exists", () => {
-  const flags = ["--host", "aws", "--profile", "work", "--deploys", "local", "--sign-in", "sso", "--front", "alb", "--agents", "off"];
+  const flags = ["--host", "aws", "--profile", "work", "--deploys", "local", "--sign-in", "sso", "--agents", "off"];
   const rest = ["--issuer", "https://idp.example.com", "--client", "alb-client-1", "--pages", "example-pages.com"];
   const run = (...more: string[]) => {
     const read = readOptions("erga.example.com", [...flags, ...rest, ...more]);

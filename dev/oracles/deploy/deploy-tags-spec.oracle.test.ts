@@ -33,7 +33,7 @@ const LargeTagsSpecSchema = Schema.Struct({
     "valid-cf-workersdev",
     "bad-cf-shared-pages",
     "valid-aws-domain",
-    "valid-aws-gate",
+    "bad-aws-gate",
     "bad-cf-no-subdomain",
     "bad-overlap-secret",
     "bad-erga-prefix",
@@ -105,7 +105,7 @@ defineOracle({
         },
       },
       {
-        name: "valid-large-and-aws-gate-spec",
+        name: "valid-large-and-aws-domain-spec",
         enters: ["large:matched", "feed:null", "spec:valid"],
         history: {
           shaHex: "0123456789abcdef".repeat(4),
@@ -117,7 +117,7 @@ defineOracle({
           autoFlag: true,
           autoModeCol: "commits",
           feedKind: "bad-date",
-          specCase: "valid-aws-gate",
+          specCase: "valid-aws-domain",
         },
       },
       {
@@ -285,7 +285,7 @@ defineOracle({
             target: { ...validCfDomain.target, subdomain: "acme", pages: { kind: "shared" } },
           },
           "valid-aws-domain": validAws,
-          "valid-aws-gate": {
+          "bad-aws-gate": {
             ...validAws,
             target: {
               ...validAws.target,

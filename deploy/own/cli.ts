@@ -27,24 +27,24 @@
 //                              tagged release) or commits (each commit). Without it, an instance that runs keeps the
 //                              mode that it has, and a new one gets releases. Setup changes no mode by itself.
 //       --sign-in sso          the organization's single sign-on, at Erga's gate (gate/), in the place of GitHub
-//                              and Google sign-in. On AWS the gate is in front of the server; on Cloudflare it is
-//                              the first call of Erga's Worker:
+//                              and Google sign-in. On AWS an Application Load Balancer runs OIDC in front of the
+//                              server; on Cloudflare the gate is the first call of Erga's Worker:
 //         --team <name> --aud <tag>        on Cloudflare: Cloudflare Access is in front of the address, and Erga
 //                                          takes only a request with its proof for that application
 //         --issuer <URL> --client <ID>     on AWS, or on Cloudflare in place of Access: the organization's own
 //                                          sign-in (OpenID Connect). The user types the client's secret
 //         --logout-param <name>            with --issuer: query parameter for the return URL on end_session_endpoint
 //                                          (default: post_logout_redirect_uri; e.g. logout_uri)
-//         --email-claim <claim>:<prefix>   with --front alb: signed claim and required prefix holding the email address
+//         --email-claim <claim>:<prefix>   on AWS SSO: signed claim and required prefix holding the email address
 //                                          when the issuer omits email / email_verified (e.g. preferred_username:corp|)
 //         --recheck-hours <hours>          with --team: how long Cloudflare Access's session lasts, from 1 to 720: the
 //                                          re-check of a sign-in there, which the server shows locked (default: the
-//                                          application's own, 24 for a new one). With --front alb, --sign-in-days
+//                                          application's own, 24 for a new one). On AWS SSO, --sign-in-days
 //                                          is that session's length, from 1 to 7
-//         --sign-in-days <days>            on AWS: how long a sign-in lasts, from 1 to 90 (default: 30)
+//         --sign-in-days <days>            on AWS SSO: how long an ALB sign-in lasts, from 1 to 7 (default: 7)
 //       --agents off|bridge|oauth        external agents: off (blocked publicly; --private-mcp still works),
 //                                        bridge (local OAuth, hosted connectors off), or oauth (full MCP OAuth).
-//                                        Default: bridge on AWS SSO, oauth elsewhere.
+//                                        Default: off on AWS SSO, oauth elsewhere.
 //       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an external agent service (repeatable)
 //       --trusted-redirect <uri>         deploy-trusted OAuth redirect URI for silent documents-only connect (repeatable; must also be allowed)
 //       --embedded-agent builtin|service sidebar pane agent: builtin (default) or an external agent service
@@ -56,7 +56,6 @@
 //                                          already (it can repeat): the person with that address at the
 //                                          organization's sign-in keeps that account, with its documents
 //       --egress <way>         AWS: nat-instance (the default), nat-gateway, or <vpc id>/<private subnet id>
-//       --front cloudfront|alb AWS SSO front door: cloudfront (default) or alb (AWS ALB native OIDC, --agents off)
 //       --stack <name>         AWS: custom CloudFormation stack name (default: derived from host)
 //       --private-mcp <host>   AWS SSO: optional PrivateLink agent host (internal NLB + ACM cert + VPC endpoint service)
 //       --private-principal <id>  AWS SSO with --private-mcp (repeatable): consumer AWS account ID allowed on the endpoint service
@@ -178,7 +177,7 @@ const hasTerminal = () => {
 };
 
 /**
- * Keeps the client secret of the organization's sign-in where the gate reads it: on AWS in Parameter Store; on
+ * Keeps the client secret of the organization's sign-in where the gate reads it: on AWS in Secrets Manager; on
  * Cloudflare in .erga/secrets.json, from where the first deploy gives it to the Worker as a secret.
  */
 const putClientSecret = async (a: Answers, secret: string) =>
@@ -594,7 +593,9 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
             await aws.writePlan(DIR, a);
             const outputs = await aws.applyStacks(DIR, a, (line) => say(`  ${line.slice(0, 200)}`));
             if (cur && isAws(cur)) {
+              const oidc = seen.oidc && "authorize" in seen.oidc ? seen.oidc : null;
               const { entry: updated, changed } = await aws.updateAwsEntry(DIR, cur, a, outputs, {
+                oidc,
                 noTests: o.noTests,
                 print: (line) => say(`  ${line.slice(0, 200)}`),
               });
@@ -698,7 +699,7 @@ async function remove(host: string, yes: boolean) {
   if (entry && isAws(entry)) {
     const { awsCli } = await import("../hosts/aws/cli");
     const { CERT_REGION, stackState } = await import("../hosts/aws/stack");
-    const { albIdpSecretName, idpSecretParam, paramPath } = await import("../hosts/aws/template");
+    const { albIdpSecretName, paramPath } = await import("../hosts/aws/template");
     const name = entry.aws.stack,
       where = { profile: entry.profile, region: entry.aws.region };
     if (!yes)
@@ -732,12 +733,7 @@ async function remove(host: string, yes: boolean) {
         ?.Parameters ?? [];
     for (const p of params) await aws("ssm", "delete-parameter", "--name", p.Name);
     if (params.length) pass(`${params.length} secrets deleted from Parameter Store`);
-    if (entry.aws.gate) {
-      await aws("ssm", "delete-parameter", "--name", idpSecretParam(name)).then(
-        () => pass("the sign-in's client secret deleted from Parameter Store"),
-        () => {}
-      );
-    } else if (ssoAnswers(entry.vars.SSO).front == "alb") {
+    if (ssoAnswers(entry.vars.SSO).signIn == "sso") {
       await aws("secretsmanager", "delete-secret", "--secret-id", albIdpSecretName(name), "--force-delete-without-recovery").then(
         () => pass("the sign-in's client secret deleted from Secrets Manager"),
         () => {}

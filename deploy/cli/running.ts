@@ -92,10 +92,7 @@ export function instanceReader(o: ReaderOptions = {}): Ask {
       const { awsCli } = await import("../hosts/aws/cli");
       const { healthOnAws, liveOnAws } = await import("../hosts/aws/deploy");
       const aws = (o.aws ?? awsCli)({ profile: e.profile, region: e.aws.region });
-      const [version, h] = await Promise.all([
-        liveOnAws(aws, e.aws.stack),
-        healthOnAws(aws, e.aws.machine, e.aws.gate ? { key: e.aws.gate, region: e.aws.region } : undefined),
-      ]);
+      const [version, h] = await Promise.all([liveOnAws(aws, e.aws.stack), healthOnAws(aws, e.aws.machine)]);
       const healthy = h ? h.ok && (!version || h.version == version) : null;
       const health = !h ? "the machine's server gave no health report" : healthy ? undefined : h.why || `it runs ${h.version ?? "?"}`;
       return {
