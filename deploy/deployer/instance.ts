@@ -202,6 +202,20 @@ export const readLookJobs = (sql: Sql, since: number): Effect.Effect<LookJob[], 
     Effect.map((rows) => rows.map((r) => ({ ...r, state: stateOf(r.state) })))
   );
 
+const FailedStateRow = Schema.Struct({ state: Schema.String });
+/**
+ * Failed auto-deploy job states for `sha` (12-char release prefix), newest first, bounded to `limit` rows.
+ * Queried lazily only when the newest job for `head` is a failed auto-deploy timeout, so normal looks add zero SQL calls.
+ */
+export const readFailedAutoDeployStates = (sql: Sql, sha: string, limit = 10): Effect.Effect<JobState[], DeployError | NoTable> =>
+  sql(
+    `SELECT ${row(`json_object('state', substr(state, 1, ${MAX_STATE}))`)} FROM deploy_jobs WHERE source = ? AND substr(sha, 1, 12) = ? AND substr(state, 1, 7) = 'failed:' ORDER BY id DESC LIMIT ?`,
+    ["auto-deploy", sha.slice(0, 12), limit]
+  ).pipe(
+    Effect.flatMap((rows) => rowsAs(FailedStateRow, rows)),
+    Effect.map((rows) => rows.map((r) => stateOf(r.state)))
+  );
+
 /**
  * A part of a job's log: at most CHUNK bytes, after its first `from` bytes. A part can end inside a character: its
  * reader puts the parts together before it reads them as text.

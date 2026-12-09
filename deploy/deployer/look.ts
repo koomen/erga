@@ -41,6 +41,7 @@ import {
   matchesRelease,
   type NoTable,
   openJob,
+  readFailedAutoDeployStates,
   readLookJobs,
   readSpec,
   type Sql,
@@ -76,6 +77,14 @@ export const isGateRefusal = (why: string): boolean =>
     why
   );
 
+/** Maximum auto-deploy attempts for a commit whose prior auto-deploy job failed on a timeout (1 initial + 2 retries). */
+export const TIMEOUT_TRIES = 3;
+
+/** Whether a failed job's reason is a transient transport/SSM timeout (never an unhealthy release or failed rollback). */
+export const isTimeoutFailure = (why: string): boolean =>
+  !/\bnot healthy\b|The rollback to\b/i.test(why) &&
+  /\b(?:timed?\s*out|aborted due to timeout|DeliveryTimedOut|ETIMEDOUT|TimeoutError)\b/i.test(why);
+
 const triedFor = (jobs: readonly Pick<Job, "sha" | "source" | "state" | "alive" | "command">[], head: string) =>
   [jobs.find((j) => j.sha != null), jobs.find((j) => j.source == "auto-deploy")].find(
     (j) => j?.sha != null && j.sha.length >= 12 && head.startsWith(j.sha)
@@ -85,14 +94,17 @@ const triedFor = (jobs: readonly Pick<Job, "sha" | "source" | "state" | "alive" 
  * Why auto-deploy does not deploy `head` (the branch's head, or the newest release tag's commit) now, or null: it is
  * due. A job that holds the lock: wait. The instance's last job with a commit has it, or its last auto-deploy has it,
  * however that ended: a commit is tried one time — except when it failed only because AWS's installed edge hash was
- * stale and `bun erga setup` has since written a newer edge hash (`gateUpdatedAt > tried.alive`). A commit from before
- * those is due again: the release before, when the newest tag went away, or the head of a branch that was written again.
+ * stale and `bun erga setup` has since written a newer edge hash (`gateUpdatedAt > tried.alive`), or when an
+ * auto-deploy failed on a transient timeout and fewer than `TIMEOUT_TRIES` failed auto-deploy timeout jobs exist for
+ * `head`. A commit from before those is due again: the release before, when the newest tag went away, or the head of a
+ * branch that was written again.
  */
 export function due(
   jobs: readonly Pick<Job, "state" | "alive" | "sha" | "command" | "source">[],
   head: string,
   now: number,
-  gateUpdatedAt?: number | null
+  gateUpdatedAt?: number | null,
+  timeoutAttempts?: number
 ): string | null {
   const runs = jobs.find((j) => holds(j, now));
   if (runs) return `A job runs on the instance (${runs.command}): the look waits.`;
@@ -100,6 +112,10 @@ export function due(
   if (!tried) return null;
   if (tried.state.at == "done") return `The instance has ${short(head)}: nothing to deploy.`;
   if (tried.state.at == "failed" && isGateRefusal(tried.state.why) && gateUpdatedAt != null && gateUpdatedAt > tried.alive) return null;
+  if (tried.state.at == "failed" && tried.source == "auto-deploy" && isTimeoutFailure(tried.state.why) && timeoutAttempts != null) {
+    if (timeoutAttempts < TIMEOUT_TRIES) return null;
+    return `A job of the instance has ${short(head)} and timed out ${timeoutAttempts} times: a commit is tried ${TIMEOUT_TRIES} times on timeout.`;
+  }
   return `A job of the instance has ${short(head)} and did not end well: a commit is tried one time.`;
 }
 
@@ -190,9 +206,14 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
         }
       }
 
-      const finishJob = (job: JobLog, what: string, work: (job: JobLog) => Effect.Effect<void, DeployError | NoTable>) =>
+      const finishJob = (
+        job: JobLog,
+        what: string,
+        work: (job: JobLog) => Effect.Effect<void, DeployError | NoTable>,
+        autoPriorTimeouts?: number
+      ) =>
         Effect.gen(function* () {
-          const failed = yield* work(job).pipe(
+          let failed = yield* work(job).pipe(
             Effect.catchCause((cause) => {
               const e = Cause.squash(cause);
               return Effect.fail(
@@ -201,7 +222,11 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
             }),
             Effect.match({ onSuccess: () => null, onFailure: (e) => e.message })
           );
-          if (failed) job.line(failed);
+          if (failed) {
+            if (autoPriorTimeouts != null && isTimeoutFailure(failed) && autoPriorTimeouts + 1 < TIMEOUT_TRIES)
+              failed = `${failed} It will try again on the next run.`;
+            job.line(failed);
+          }
           const gap = yield* Effect.promise(() => job.end(failed ? { at: "failed", why: failed } : { at: "done" }));
           const record = gap ? ` The job's row does not have all of it: ${gap}.` : "";
           return failed ? `${at}. ${what} failed: ${failed}${record}` : `${at}. ${what} is done.${record}`;
@@ -248,11 +273,18 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
       const target = pickAutoTarget(mode, head, release, latestRelease);
       if ("wait" in target) return `${at}. ${target.wait}`;
       let wait = due(jobs, target.sha, now);
-      if (wait && ports.cloud.aws?.gateUpdatedAt && !jobs.some((j) => holds(j, now))) {
+      let priorTimeouts = 0;
+      if (wait && !jobs.some((j) => holds(j, now))) {
         const tried = triedFor(jobs, target.sha);
-        if (tried?.state.at == "failed" && isGateRefusal(tried.state.why)) {
+        if (tried?.state.at == "failed" && isGateRefusal(tried.state.why) && ports.cloud.aws?.gateUpdatedAt) {
           const updatedAt = yield* Effect.catch(ports.cloud.aws.gateUpdatedAt, () => Effect.succeed(null));
           wait = due(jobs, target.sha, now, updatedAt);
+        } else if (tried?.state.at == "failed" && tried.source == "auto-deploy" && isTimeoutFailure(tried.state.why)) {
+          const states = yield* Effect.catch(readFailedAutoDeployStates(sql, target.sha), () => Effect.succeed(null));
+          if (states) {
+            priorTimeouts = states.filter((s) => s.at == "failed" && isTimeoutFailure(s.why)).length;
+            wait = due(jobs, target.sha, now, null, priorTimeouts);
+          }
         }
       }
       if (wait) return `${at}. ${wait}`;
@@ -269,22 +301,27 @@ export const look = (ports: LookPorts): Effect.Effect<string> =>
         { concurrency: "unbounded" }
       );
       if (opened._tag == "Failure") return `${at}. ${opened.failure.message}`;
-      return yield* finishJob(opened.success, "Its deploy", (job) => {
-        job.commit(target.sha);
-        job.line(
-          target.tag
-            ? `${at}: auto-deploy deploys release ${target.tag} (${short(target.sha)}).`
-            : `${at}: auto-deploy deploys its release.`
-        );
-        if (fetched._tag == "Failure") return Effect.fail(fetched.failure);
-        if (!fetched.success) return Effect.fail(wrong(`GitHub's registry has no release of ${short(target.sha)}.`));
-        // The commit is the head or release tag that GitHub gave a moment before: the release must say that it is that commit.
-        return deploy(spec, fetched.success, {
-          ...ports.cloud,
-          onBranch: (version) => Effect.succeed(version.length >= 12 && target.sha.startsWith(version)),
-          log: job.line,
-        });
-      });
+      return yield* finishJob(
+        opened.success,
+        "Its deploy",
+        (job) => {
+          job.commit(target.sha);
+          job.line(
+            target.tag
+              ? `${at}: auto-deploy deploys release ${target.tag} (${short(target.sha)}).`
+              : `${at}: auto-deploy deploys its release.`
+          );
+          if (fetched._tag == "Failure") return Effect.fail(fetched.failure);
+          if (!fetched.success) return Effect.fail(wrong(`GitHub's registry has no release of ${short(target.sha)}.`));
+          // The commit is the head or release tag that GitHub gave a moment before: the release must say that it is that commit.
+          return deploy(spec, fetched.success, {
+            ...ports.cloud,
+            onBranch: (version) => Effect.succeed(version.length >= 12 && target.sha.startsWith(version)),
+            log: job.line,
+          });
+        },
+        priorTimeouts
+      );
     });
     return body.pipe(
       Effect.catchTag("NoTable", () =>

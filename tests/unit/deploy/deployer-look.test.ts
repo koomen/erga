@@ -530,6 +530,21 @@ describe("when a head is due", () => {
     ).toContain("a commit is tried one time");
     // A rollback after the head's deploy: the head is not deployed again.
     expect(due([job({ sha: null, command: "rollback" }), job({ sha: SHA2 })], SHA2, now)).toContain("nothing to deploy");
+    // Auto-deploy timeout retries up to 3 attempts, while manual timeouts and unhealthy failures stop after 1.
+    const timedOut = { ...auto, sha: SHA2, state: { at: "failed" as const, why: "on the machine (TimedOut): " } };
+    expect(due([job(timedOut)], SHA2, now, null, 1)).toBeNull();
+    expect(due([job(timedOut)], SHA2, now, null, 2)).toBeNull();
+    expect(due([job(timedOut)], SHA2, now, null, 3)).toContain("timed out 3 times");
+    expect(due([job({ ...timedOut, source: "app, by ada" })], SHA2, now, null, 1)).toContain("a commit is tried one time");
+    expect(
+      due(
+        [job({ ...auto, sha: SHA2, state: { at: "failed", why: "on the machine (Failed): release is not healthy (timeout)" } })],
+        SHA2,
+        now,
+        null,
+        1
+      )
+    ).toContain("a commit is tried one time");
   });
 });
 
