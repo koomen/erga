@@ -31,6 +31,7 @@ export default function adminDeploy(): void {
   /** The live part's HTML and the token section's words, as the server last gave them. */
   let last: string | null = null;
   let asked = 0;
+  let sending = false;
 
   /** The question for a button (its data: host, sha, ask, note). The view has one. */
   function question(d: DOMStringMap, err = "") {
@@ -41,7 +42,9 @@ export default function adminDeploy(): void {
     Object.assign(ask.dataset, d);
     ask.querySelector('[data-s="ask"]')!.textContent = d.ask ?? "";
     ask.querySelector('[data-s="note"]')!.textContent = d.note ?? "";
-    ask.querySelector("[data-go]")!.textContent = d.sha ? `Deploy to ${d.host}` : `Roll back ${d.host}`;
+    const go = ask.querySelector<HTMLButtonElement>("[data-go]")!;
+    go.textContent = d.sha ? `Deploy to ${d.host}` : `Roll back ${d.host}`;
+    go.disabled = sending;
     ask.querySelector(".err")!.textContent = err;
     ask.showPopover();
   }
@@ -149,20 +152,28 @@ export default function adminDeploy(): void {
       return question({ host, ask, note, ...(sha ? { sha } : {}) });
     }
     const go = at.closest<HTMLButtonElement>("[data-go]");
-    if (!go) return;
+    if (!go || sending) return;
     const ask = go.closest<HTMLElement>(".confirm")!;
-    const err = ask.querySelector(".err")!;
-    err.textContent = "";
+    ask.querySelector(".err")!.textContent = "";
+    sending = true;
     go.disabled = true;
     runTool("deploy", ask.dataset.sha ? { action: "deploy", commit: ask.dataset.sha } : { action: "rollback" })
       .then(
         () => {
-          ask.hidePopover();
+          const cur = live.querySelector<HTMLElement>(".confirm");
+          if (cur?.matches(":popover-open")) cur.hidePopover();
           return draw();
         },
-        (e: Error) => void (err.textContent = e.message)
+        (e: Error) => {
+          const err = live.querySelector<HTMLElement>(".confirm .err");
+          if (err) err.textContent = e.message;
+        }
       )
-      .finally(() => (go.disabled = false));
+      .finally(() => {
+        sending = false;
+        const cur = live.querySelector<HTMLButtonElement>(".confirm [data-go]");
+        if (cur) cur.disabled = false;
+      });
   });
 
   // Draws again, at the pace that the server gave with the live part (each draw sets the next one's time: an ask

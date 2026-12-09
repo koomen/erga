@@ -17,8 +17,10 @@ import { saveMark } from "../../../client/common/admin-save.ts";
 import times from "../../../client/inline/times.ts";
 import { timeAgo } from "../../../shared/time.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
+import "./admin-agents-deploy.ts";
 import "./admin-auth-page.ts";
 import "./admin-settings-feedback.ts";
+import "./admin-shell-page.ts";
 import { BASE_NOW, checkEq, type El, el, flush, makeSaveStateEl, mountEnv, saveCardTitles } from "./admin-dom-harness.ts";
 
 // ============================================================================

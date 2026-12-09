@@ -7,7 +7,6 @@ declare global {
   interface Window {
     ergaSave?: SaveMark;
     ergaAdmin?: { go(url: string, opts?: { replace?: boolean }): Promise<void>; reload(): Promise<void> };
-    ergaView?: { signal: AbortSignal; onLeave(fn: () => void): void };
   }
 }
 
@@ -158,6 +157,9 @@ function matchesSimple(el: El, simple: string): boolean {
     } else if (rest.startsWith(":disabled")) {
       if (!el.disabled) return false;
       rest = rest.slice(":disabled".length);
+    } else if (rest.startsWith(":popover-open")) {
+      if (!el.popoverOpen) return false;
+      rest = rest.slice(":popover-open".length);
     } else if (rest.startsWith("[")) {
       const m = /^\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/.exec(rest)!;
       const attr = m[1];
@@ -176,12 +178,96 @@ function matchesSimple(el: El, simple: string): boolean {
   return true;
 }
 
+function matchesCompound(el: El, branch: string): boolean {
+  const parts = branch.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return false;
+  if (!matchesSimple(el, parts[parts.length - 1]!)) return false;
+  let cur = el.parentElement;
+  for (let i = parts.length - 2; i >= 0; i--) {
+    const tok = parts[i]!;
+    if (tok == ">") {
+      const parentTok = parts[--i]!;
+      if (!cur || !matchesSimple(cur, parentTok)) return false;
+      cur = cur.parentElement;
+      continue;
+    }
+    while (cur && !matchesSimple(cur, tok)) cur = cur.parentElement;
+    if (!cur) return false;
+    cur = cur.parentElement;
+  }
+  return true;
+}
+
+const VOID_TAGS = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
+
+function unescHtml(s: string): string {
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+export function parseHtml(html: string, opts?: { onShowModal?: (d: El) => void; templates?: Map<string, () => El> }): El[] {
+  const root = new El("fragment", opts);
+  const stack: El[] = [root];
+  const re = /<!--[\s\S]*?-->|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)((?:\s+[^<>]*?)?)(\/?)>|([^<]+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) {
+    const top = stack[stack.length - 1]!;
+    if (m[1]) {
+      const closing = m[1].toLowerCase();
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack[i]!.tag == closing) {
+          stack.length = i;
+          break;
+        }
+      }
+    } else if (m[2]) {
+      const tag = m[2].toLowerCase();
+      const node = new El(tag, opts);
+      const attrStr = m[3] ?? "";
+      const attrRe = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g;
+      let a: RegExpExecArray | null;
+      while ((a = attrRe.exec(attrStr))) {
+        const k = a[1]!.toLowerCase();
+        const v = unescHtml(a[2] ?? a[3] ?? a[4] ?? "");
+        if (k == "class") node.className = v;
+        else if (k == "hidden") node.hidden = true;
+        else if (k == "disabled") node.disabled = true;
+        else if (k == "checked") node.checked = true;
+        else if (k == "required") node.required = true;
+        else if (k == "value") node.value = v;
+        else if (k == "title") node.title = v;
+        else if (k == "placeholder") node.placeholder = v;
+        else if (k == "action") node.action = v;
+        else if (k == "href") {
+          node.href = v;
+          node.setAttribute(k, v);
+        } else if (k == "target") {
+          node.target = v;
+          node.setAttribute(k, v);
+        } else node.setAttribute(k, v);
+      }
+      top.append(node);
+      if (!m[4] && !VOID_TAGS.has(tag)) stack.push(node);
+    } else if (m[5]) {
+      const txt = unescHtml(m[5]);
+      top.textContent += txt;
+    }
+  }
+  return root.children;
+}
+
 export class El {
   tag: string;
   id = "";
   type = "";
   name = "";
   value = "";
+  href = "";
+  target = "";
   checked = false;
   disabled = false;
   required = false;
@@ -194,6 +280,12 @@ export class El {
   title = "";
   textContent = "";
   returnValue = "";
+  tabIndex = 0;
+  scrollTop = 0;
+  clientHeight = 100;
+  scrollHeight = 100;
+  scrolledIntoView = 0;
+  popoverOpen = false;
   parentElement: El | null = null;
   children: El[] = [];
   attrs = new Map<string, string>();
@@ -256,9 +348,72 @@ export class El {
   }
   set innerHTML(v: string) {
     this._innerHTML = v;
+    if (this.tag == "template") return;
     if (this.tag == "dialog" && v.includes("<p></p>")) {
       this.replaceChildren(el("h2", { id: "proceed-title", text: "Change how usernames are assigned?" }), el("p"));
+      return;
     }
+    const tmpl = this._templates?.get(v.trim());
+    if (tmpl) {
+      this.replaceChildren(tmpl());
+      return;
+    }
+    if (v.includes("<")) {
+      this.textContent = "";
+      this.replaceChildren(...parseHtml(v, { onShowModal: this._onShowModal, templates: this._templates }));
+    } else {
+      this.replaceChildren();
+      this.textContent = v;
+    }
+  }
+  set outerHTML(v: string) {
+    const parsed = parseHtml(v, { onShowModal: this._onShowModal, templates: this._templates });
+    if (parsed[0]) this.replaceWith(parsed[0]);
+  }
+
+  get childNodes(): El[] {
+    if (this.children.length) return this.children;
+    if (this.textContent) {
+      const t = new El("#text");
+      t.textContent = this.textContent;
+      return [t];
+    }
+    return [];
+  }
+
+  cloneNode(deep = false): El {
+    const copy = new El(this.tag, { onShowModal: this._onShowModal, templates: this._templates });
+    copy.id = this.id;
+    copy.type = this.type;
+    copy.name = this.name;
+    copy.value = this.value;
+    copy.href = this.href;
+    copy.target = this.target;
+    copy.checked = this.checked;
+    copy.disabled = this.disabled;
+    copy.required = this.required;
+    copy.valid = this.valid;
+    copy.hidden = this.hidden;
+    copy.placeholder = this.placeholder;
+    copy.action = this.action;
+    copy.dateTime = this.dateTime;
+    copy.title = this.title;
+    copy.textContent = this.textContent;
+    copy.tabIndex = this.tabIndex;
+    for (const [k, v] of this.attrs) copy.attrs.set(k, v);
+    for (const c of this.classes) copy.classes.add(c);
+    if (deep) copy.append(...this.children.map((c) => c.cloneNode(true)));
+    return copy;
+  }
+
+  showPopover() {
+    this.popoverOpen = true;
+  }
+  hidePopover() {
+    this.popoverOpen = false;
+  }
+  scrollIntoView() {
+    this.scrolledIntoView++;
   }
 
   get content(): { firstElementChild: El | null } {
@@ -299,6 +454,8 @@ export class El {
     if (k == "id") return this.id || null;
     if (k == "name") return this.name || null;
     if (k == "type") return this.type || null;
+    if (k == "href") return this.attrs.get("href") ?? (this.href || null);
+    if (k == "target") return this.attrs.get("target") ?? (this.target || null);
     if (k == "datetime") return this.dateTime || (this.attrs.get(k) ?? null);
     return this.attrs.has(k) ? this.attrs.get(k)! : null;
   }
@@ -306,6 +463,8 @@ export class El {
     if (k == "id") this.id = v;
     else if (k == "name") this.name = v;
     else if (k == "type") this.type = v;
+    else if (k == "href") this.href = v;
+    else if (k == "target") this.target = v;
     else if (k == "datetime") this.dateTime = v;
     this.attrs.set(k, String(v));
   }
@@ -332,7 +491,11 @@ export class El {
   replaceChildren(...nodes: El[]) {
     for (const c of this.children) c.parentElement = null;
     this.children = [];
-    this.append(...nodes);
+    this.textContent = "";
+    for (const n of nodes) {
+      if (n.tag == "#text") this.textContent += n.textContent;
+      else this.append(n);
+    }
   }
   remove() {
     if (!this.parentElement) return;
@@ -379,7 +542,7 @@ export class El {
     return false;
   }
   matches(sel: string): boolean {
-    return sel.split(",").some((s) => matchesSimple(this, s.trim()));
+    return sel.split(",").some((s) => matchesCompound(this, s));
   }
   closest(sel: string): El | null {
     let cur: El | null = this;
@@ -560,8 +723,9 @@ export interface EnvOptions {
 export function mountEnv(opts: EnvOptions = {}) {
   const clock = makeClock();
   const rootEl = new El("html");
+  const head = new El("head");
   const body = new El("body");
-  rootEl.append(body);
+  rootEl.append(head, body);
   const docEl = new El("document");
   docEl.append(rootEl);
   const templates = opts.templates ?? new Map<string, () => El>();
@@ -587,6 +751,8 @@ export function mountEnv(opts: EnvOptions = {}) {
             },
           },
     performance: { now: () => perfNow },
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
     MouseEvent: class FakeMouseEvent {
       type: string;
       defaultPrevented = false;
@@ -610,11 +776,14 @@ export function mountEnv(opts: EnvOptions = {}) {
     addEventListener: (t: string, fn: (e: FakeEvent) => void, o?: boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal }) =>
       winEl.addEventListener(t, fn, o),
     removeEventListener: (t: string, fn: (e: FakeEvent) => void) => winEl.removeEventListener(t, fn),
+    dispatchEvent: (ev: FakeEvent) => winEl.dispatchEvent(ev),
   };
 
   const doc = {
     documentElement: rootEl,
+    head,
     body,
+    title: "",
     defaultView: win,
     hidden: false,
     activeElement: null as El | null,
@@ -624,6 +793,7 @@ export function mountEnv(opts: EnvOptions = {}) {
     querySelector: (sel: string) => docEl.querySelector(sel),
     querySelectorAll: (sel: string) => docEl.querySelectorAll(sel),
     createElement: (tag: string) => new El(tag, { onShowModal: opts.onShowModal, templates }),
+    importNode: (node: El, deep?: boolean) => node.cloneNode(deep),
     addEventListener: (t: string, fn: (e: FakeEvent) => void, o?: boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal }) =>
       docEl.addEventListener(t, fn, o),
     removeEventListener: (t: string, fn: (e: FakeEvent) => void) => docEl.removeEventListener(t, fn),
@@ -700,6 +870,7 @@ export function mountEnv(opts: EnvOptions = {}) {
   return {
     clock,
     rootEl,
+    head,
     body,
     doc,
     docEl,
