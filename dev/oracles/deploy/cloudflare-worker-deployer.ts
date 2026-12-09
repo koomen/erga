@@ -20,6 +20,7 @@ import {
   makeJwt,
   makeRefsBody,
   makeStateDO,
+  runUploadRetryMatrix,
   runWorkerSubCase,
   SHA1,
   SHA2,
@@ -34,6 +35,7 @@ const WorkerScenarioSchema = Schema.Literals([
   "auto-deploy-releases-single-assets-renew-fail",
   "auto-deploy-batch-assets-no-self",
   "auto-deploy-stale-retry-and-no-before",
+  "auto-deploy-upload-timeout-retry",
   "auto-deploy-wait-states-and-limits",
   "auto-deploy-unhealthy-rollback",
   "auto-deploy-no-token",
@@ -100,6 +102,11 @@ defineOracle({
         name: "worker-auto-deploy-no-before",
         enters: ["worker:failed"],
         history: { scenario: "auto-deploy-stale-retry-and-no-before", directFallback: true },
+      },
+      {
+        name: "worker-auto-deploy-upload-timeout-retry",
+        enters: ["worker:deployed", "worker:rolled-back"],
+        history: { scenario: "auto-deploy-upload-timeout-retry", directFallback: false },
       },
       {
         name: "worker-auto-deploy-wait-states-and-limits",
@@ -203,35 +210,37 @@ defineOracle({
               ? h.directFallback
                 ? "failed:no-before"
                 : "rolled-back:stale-retry"
-              : h.scenario == "auto-deploy-wait-states-and-limits"
-                ? "wait-states-ok"
-                : h.scenario == "auto-deploy-unhealthy-rollback"
-                  ? "rolled-back-with-restore"
-                  : h.scenario == "auto-deploy-no-token"
-                    ? "no-token"
-                    : h.scenario == "auto-deploy-already-running"
-                      ? "already-running"
-                      : h.scenario == "admin-deploy-bad-digest"
-                        ? "failed:digest"
-                        : h.scenario == "admin-deploy-unknown-sha"
-                          ? "failed:unknown-sha"
-                          : h.scenario == "admin-deploy-edge-errors"
-                            ? "admin-edges-ok"
-                            : h.scenario == "admin-rollback-happy"
-                              ? "admin-rollback-ok"
-                              : h.scenario == "admin-rollback-no-prev"
-                                ? "failed:no-prev"
-                                : h.scenario == "admin-rollback-and-settle-edges"
-                                  ? "rollback-settle-edges-ok"
-                                  : h.scenario == "settle-crashed-job-rollback"
-                                    ? "settled:rolled-back"
-                                    : h.scenario == "settle-crashed-job-healthy"
-                                      ? "settled:healthy"
-                                      : h.scenario == "lock-held-skips"
-                                        ? "lock-held"
-                                        : h.scenario == "no-spec-and-bad-spec"
-                                          ? "bad-spec"
-                                          : "main-exports-ok",
+              : h.scenario == "auto-deploy-upload-timeout-retry"
+                ? "upload-timeout-retry-ok"
+                : h.scenario == "auto-deploy-wait-states-and-limits"
+                  ? "wait-states-ok"
+                  : h.scenario == "auto-deploy-unhealthy-rollback"
+                    ? "rolled-back-with-restore"
+                    : h.scenario == "auto-deploy-no-token"
+                      ? "no-token"
+                      : h.scenario == "auto-deploy-already-running"
+                        ? "already-running"
+                        : h.scenario == "admin-deploy-bad-digest"
+                          ? "failed:digest"
+                          : h.scenario == "admin-deploy-unknown-sha"
+                            ? "failed:unknown-sha"
+                            : h.scenario == "admin-deploy-edge-errors"
+                              ? "admin-edges-ok"
+                              : h.scenario == "admin-rollback-happy"
+                                ? "admin-rollback-ok"
+                                : h.scenario == "admin-rollback-no-prev"
+                                  ? "failed:no-prev"
+                                  : h.scenario == "admin-rollback-and-settle-edges"
+                                    ? "rollback-settle-edges-ok"
+                                    : h.scenario == "settle-crashed-job-rollback"
+                                      ? "settled:rolled-back"
+                                      : h.scenario == "settle-crashed-job-healthy"
+                                        ? "settled:healthy"
+                                        : h.scenario == "lock-held-skips"
+                                          ? "lock-held"
+                                          : h.scenario == "no-spec-and-bad-spec"
+                                            ? "bad-spec"
+                                            : "main-exports-ok",
   }),
   targets: [
     {
@@ -360,6 +369,12 @@ defineOracle({
             } finally {
               if (prevVer === undefined) delete g.ERGA_DEPLOYER_VERSION;
               else g.ERGA_DEPLOYER_VERSION = prevVer;
+            }
+          } else if (h.scenario == "auto-deploy-upload-timeout-retry") {
+            if (await runUploadRetryMatrix(base, bundle, now)) {
+              outcome = "upload-timeout-retry-ok";
+              observe("reach", "worker:deployed");
+              observe("reach", "worker:rolled-back");
             }
           } else if (
             h.scenario == "auto-deploy-wait-states-and-limits" ||

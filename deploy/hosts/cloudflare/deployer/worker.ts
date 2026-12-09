@@ -64,8 +64,9 @@ export { DeployerState, LOCK_MS } from "./store";
 /** The most calls out of one run, and how many the Worker's upload leaves room for: the upload, the health checks, a rollback, its own code. */
 export const CALLS = 45;
 const RESERVE = 20;
-/** One call's time limit. */
+/** One call's time limit, and the upload's own longer limit. */
 const CALL_MS = 20_000;
+export const UPLOAD_MS = 45_000;
 /** How long a job of the instance holds the instance's lock after its last write (instance.ts, LEASE_MS). */
 const LEASE_MS = 30 * 60_000;
 /** How many commits a look keeps, how many releases it asks the registry for, and how often auto-deploy tries a commit that changed nothing. */
@@ -155,10 +156,12 @@ const rows = async (db: D1, sql: string, ...values: (string | number | null)[]) 
   ).results ?? [];
 
 /** One call out of the run, counted, with a time limit. `via`: the instance's Worker, not the network. */
-function net(c: Run, url: string, init: RequestInit = {}, via: Fetch = c.io.fetch): Promise<Response> {
+function net(c: Run, url: string, init: RequestInit = {}, via: Fetch = c.io.fetch, ms = CALL_MS): Promise<Response> {
   if (++c.calls > CALLS) throw new Error(`The run made ${CALLS} calls: it stops here.`);
-  return via(url, { ...init, signal: AbortSignal.timeout(CALL_MS) });
+  return via(url, { ...init, signal: AbortSignal.timeout(ms) });
 }
+const transient = (m: string) =>
+  !m.startsWith("The run ") && (!m.startsWith("Cloudflare refused ") || /answered (?:408|429|5\d\d)\b/.test(m));
 
 // ------------------------------------------------------------------ the spec
 
@@ -246,14 +249,15 @@ async function releaseOf(c: Run, sha: string): Promise<{ release: Release; files
 // ------------------------------------------------------------------ Cloudflare
 
 /** One call of Cloudflare's API for the instance's Worker: its result. `bearer`: an upload's own token. */
-async function cf<T>(c: Run, method: string, path: string, body?: object | FormData | Blob, bearer = c.bearer): Promise<T> {
+async function cf<T>(c: Run, method: string, path: string, body?: object | FormData | Blob, bearer = c.bearer, ms = CALL_MS): Promise<T> {
   if (!bearer) throw new Error(NO_TOKEN);
   const plain = body && !(body instanceof FormData) && !(body instanceof Blob);
-  const r = await net(c, `https://api.cloudflare.com/client/v4/accounts/${c.env.ACCOUNT}/workers${path}`, {
+  const init: RequestInit = {
     method,
     headers: { Authorization: `Bearer ${bearer}`, ...(plain ? { "Content-Type": "application/json" } : {}) },
     body: plain ? JSON.stringify(body) : (body as FormData | Blob | undefined),
-  });
+  };
+  const r = await net(c, `https://api.cloudflare.com/client/v4/accounts/${c.env.ACCOUNT}/workers${path}`, init, c.io.fetch, ms);
   type Answer = { success?: boolean; result?: T; errors?: { code?: number; message?: string }[] | null } | null;
   const answer = (await r.json().catch(() => null)) as Answer;
   if (r.ok && answer?.success) return answer.result as T;
@@ -422,15 +426,25 @@ async function deploy(c: Run, sha: string, log: (line: string) => void, auto = f
   const job = c.state.job!;
   Object.assign(job, { before, upload });
   const tried = c.state.tried?.sha == sha ? c.state.tried : null;
-  const retryStale = auto && !!tried && tried.n < TRIES;
+  const prev = tried?.n;
+  const retryStale = auto && prev != null && prev < TRIES;
   if (tried) tried.n = TRIES;
   await c.store.put(c.state);
   const form = new FormData();
   form.set("metadata", JSON.stringify(workerMetadata(release, c.spec, { dbId: c.env.DATABASE, assetsJwt, upload, deployer: true })));
   for (const [module, bytes] of Object.entries(release.modules))
     form.append(module, new File([new Uint8Array(bytes)], module, { type: "application/javascript+module" }));
-  await cf(c, "PUT", `/scripts/${W}`, form);
-  log(`Upload the Worker, with its settings: done, ${W}, release ${release.version}`);
+  let upErr: string | null = null;
+  await cf(c, "PUT", `/scripts/${W}`, form, c.bearer, UPLOAD_MS).catch((e) => (upErr = said(e)));
+  if (upErr) {
+    const h = transient(upErr) ? await healthNow(c, release.version, upload) : null;
+    if (h && (h.at == "ok" || (h.at == "bad" && h.version == release.version)))
+      log(`Upload the Worker, with its settings: ${upErr}, but ${release.version} answers`);
+    else {
+      if (h && retryStale) tried!.n = prev!;
+      throw new Error(`Upload the Worker: ${upErr}`);
+    }
+  } else log(`Upload the Worker, with its settings: done, ${W}, release ${release.version}`);
   const { health: h, waited } = await settledHealth(c, release.version, upload);
   if (h.at == "ok") {
     c.renew = { version: release.version, code: self, row: job.row };
@@ -525,8 +539,20 @@ async function job(
   if (!by && sha) c.state.tried = { sha, n: (c.state.tried?.sha == sha ? c.state.tried.n : 0) + 1, ok: false };
   await c.store.put(c.state);
   const lines: string[] = [];
-  const failed = await work((line) => void lines.push(line)).then(() => null, said);
-  if (failed) lines.push(failed);
+  let failed = await work((line) => void lines.push(line)).then(() => null, said);
+  if (failed) {
+    const t = c.state.tried;
+    if (
+      !by &&
+      t &&
+      t.sha == sha &&
+      t.n < TRIES &&
+      !failed.includes("It will try") &&
+      (failed.startsWith("Upload the Worker: ") || /timed? ?out|abort/i.test(failed))
+    )
+      failed += " It will try again on the next run.";
+    lines.push(failed);
+  }
   await end(c, lines, failed);
   return `${c.at}. ${by ? `The ${kind} that ${by} asked for` : "Its deploy"} ${failed ? `failed: ${failed}` : "is done."}`;
 }

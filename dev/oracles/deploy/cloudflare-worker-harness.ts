@@ -10,7 +10,7 @@ import type { CloudflareSpec } from "../../../deploy/hosts/cloudflare/deployer/c
 import { type D1 } from "../../../deploy/hosts/cloudflare/deployer/d1-binding.ts";
 import { DeployerState } from "../../../deploy/hosts/cloudflare/deployer/store.ts";
 import { seal } from "../../../deploy/hosts/cloudflare/deployer/token.ts";
-import { CALLS, deployer, type Env, type IO, type State } from "../../../deploy/hosts/cloudflare/deployer/worker.ts";
+import { CALLS, deployer, type Env, type IO, type State, UPLOAD_MS } from "../../../deploy/hosts/cloudflare/deployer/worker.ts";
 
 export const ACC = "a".repeat(32);
 export const WORKER = "erga-example";
@@ -377,4 +377,202 @@ export async function runWorkerSubCase(
     console.log = prevLog;
     subDb.close();
   }
+}
+
+export async function runUploadRetryMatrix(
+  base: ReturnType<typeof validSpec>,
+  bundle: Awaited<ReturnType<typeof makeBundle>>,
+  now: number
+): Promise<boolean> {
+  const runCase = async (opts: {
+    auto?: boolean;
+    state?: State;
+    putFailures: Array<() => Response | Promise<Response>>;
+    healthAfterPut?: "stale" | "ok" | "bad-new" | "bad-net";
+    alwaysStale?: boolean;
+    blobFailFirst?: "timeout" | "404";
+    ticks: number;
+  }) => {
+    const sealedTok = await seal(KEY, "cf-secret-token");
+    const db = makeDb({
+      spec: base,
+      control: opts.auto === false ? { auto: 0, ask: `deploy ${SHA2}`, ask_by: "ada", ask_at: now } : { auto: 1, auto_mode: "commits" },
+    });
+    const doStore = makeStateDO({ token: sealedTok, ...(opts.state ? { state: opts.state } : {}) });
+    let curNow = now;
+    let putCount = 0;
+    let healthAfterPutCalls = 0;
+    let rolledBackTo = "";
+    let lastUpload = "";
+    let putTimeoutMs = 0;
+    let otherTimeoutMs = 0;
+    let blobCalls = 0;
+    const origTimeout = AbortSignal.timeout;
+    let lastSignalMs = 0;
+    AbortSignal.timeout = ((ms: number) => {
+      lastSignalMs = ms;
+      return origTimeout(ms);
+    }) as typeof AbortSignal.timeout;
+
+    const lines: string[] = [];
+    const prevLog = console.log;
+    console.log = (...a: unknown[]) => lines.push(a.map(String).join(" "));
+    try {
+      const mockFetch: IO["fetch"] = async (url, init) => {
+        if (url.includes("/info/refs")) {
+          otherTimeoutMs = lastSignalMs;
+          return new Response(makeRefsBody(SHA2), { status: 200 });
+        }
+        if (url.includes("/commits/main.atom")) return new Response(makeCommitsAtom([SHA2, SHA1]), { status: 200 });
+        if (url.includes("ghcr.io/token")) return Response.json({ token: "reg-tok" });
+        if (url.includes("/manifests/"))
+          return Response.json({
+            layers: [{ mediaType: "application/vnd.erga.release.v1+json", digest: bundle.digest, size: bundle.size }],
+          });
+        if (url.includes("/blobs/")) {
+          if (opts.blobFailFirst && ++blobCalls == 1) {
+            if (opts.blobFailFirst == "404") return new Response("no", { status: 404 });
+            throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+          }
+          return new Response(bundle.bytes, { status: 200 });
+        }
+        if (url.includes("/deployments") && (init?.method ?? "GET") == "GET")
+          return Response.json({
+            success: true,
+            result: { deployments: [{ created_on: "2026-12-01T00:00:00Z", versions: [{ version_id: "v-cur", percentage: 100 }] }] },
+          });
+        if (url.includes("/deployments?force=true") && init?.method == "POST") {
+          const b = JSON.parse(String(init.body ?? "{}")) as { versions?: Array<{ version_id: string }> };
+          rolledBackTo = b.versions?.[0]?.version_id ?? "";
+          return Response.json({ success: true, result: { id: "d-rb" } });
+        }
+        if (url.includes("/assets-upload-session")) return Response.json({ success: true, result: { jwt: "done-jwt", buckets: [] } });
+        if (url.endsWith(`/scripts/${WORKER}`) && init?.method == "PUT") {
+          putTimeoutMs = lastSignalMs;
+          const fd = init.body as FormData;
+          const meta = JSON.parse(String(fd.get("metadata"))) as { bindings?: Array<{ name: string; text?: string }> };
+          lastUpload = meta.bindings?.find((b) => b.name == "ERGA_UPLOAD")?.text ?? "";
+          const fail = opts.putFailures[putCount++];
+          if (fail) return await fail();
+          return Response.json({ success: true, result: {} });
+        }
+        if (url.endsWith("/api/health")) {
+          if (putCount > 0) healthAfterPutCalls++;
+          if (opts.alwaysStale || putCount == 0)
+            return Response.json({ ok: true, version: VER1, upload: `${VER1}-0`, checks: { db: { ok: true } } });
+          if (putCount <= opts.putFailures.length) {
+            if (opts.healthAfterPut == "ok")
+              return Response.json({ ok: true, version: VER2, upload: lastUpload, checks: { db: { ok: true } } });
+            if (opts.healthAfterPut == "bad-new")
+              return Response.json({ ok: false, version: VER2, upload: lastUpload, checks: { db: { ok: false, error: "bad" } } });
+            if (opts.healthAfterPut == "bad-net") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+            return Response.json({ ok: true, version: VER1, upload: `${VER1}-0`, checks: { db: { ok: true } } });
+          }
+          return Response.json({ ok: true, version: VER2, upload: lastUpload, checks: { db: { ok: true } } });
+        }
+        return new Response("404", { status: 404 });
+      };
+      const env: Env = {
+        KEY,
+        ACCOUNT: ACC,
+        WORKER,
+        DATABASE: DB_ID,
+        DB: makeD1(db),
+        STATE: doStore.binding,
+        INSTANCE: { fetch: async () => new Response("no", { status: 500 }) },
+      };
+      const w = deployer({
+        fetch: mockFetch,
+        now: () => curNow,
+        sleep: async (ms) => {
+          curNow += ms;
+        },
+        version: VER1,
+      });
+      for (let i = 0; i < opts.ticks; i++) {
+        curNow += 60_000;
+        await w.scheduled({}, env);
+      }
+      const jobs = db.query("SELECT state, log FROM deploy_jobs ORDER BY id ASC").all() as Array<{ state: string; log: string }>;
+      return {
+        lines,
+        state: doStore.mem.get("state") as State | undefined,
+        jobs,
+        healthAfterPutCalls,
+        rolledBackTo,
+        putTimeoutMs,
+        otherTimeoutMs,
+      };
+    } finally {
+      AbortSignal.timeout = origTimeout;
+      console.log = prevLog;
+      db.close();
+    }
+  };
+
+  const timeoutErr = () => {
+    throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+  };
+  const cfErr = (status: number) => () =>
+    Response.json({ success: false, errors: [{ code: status, message: `err-${status}` }] }, { status });
+
+  const r1 = await runCase({ putFailures: [timeoutErr], ticks: 2 });
+  const r2 = await runCase({ putFailures: [timeoutErr, timeoutErr, timeoutErr], ticks: 4 });
+  const r3 = await runCase({ putFailures: [cfErr(502), cfErr(429)], ticks: 3 });
+  const r3b = await runCase({ putFailures: [cfErr(408)], ticks: 2 });
+  const r4 = await runCase({ putFailures: [cfErr(400)], ticks: 2 });
+  const r5a = await runCase({ putFailures: [timeoutErr], healthAfterPut: "ok", ticks: 1 });
+  const r5b = await runCase({ putFailures: [timeoutErr], healthAfterPut: "bad-new", ticks: 2 });
+  const r5c = await runCase({ putFailures: [timeoutErr], healthAfterPut: "bad-net", ticks: 2 });
+  const r6 = await runCase({ putFailures: [], blobFailFirst: "timeout", ticks: 2 });
+  const r7 = await runCase({ auto: false, state: { tried: { sha: SHA2, n: 1, ok: false } }, putFailures: [timeoutErr], ticks: 1 });
+  const r7b = await runCase({ auto: false, putFailures: [timeoutErr], ticks: 1 });
+  const r7c = await runCase({
+    auto: false,
+    state: { tried: { sha: SHA2, n: 1, ok: false } },
+    putFailures: [],
+    blobFailFirst: "timeout",
+    ticks: 1,
+  });
+  const r8 = await runCase({ state: { tried: { sha: SHA2, n: 2, ok: false } }, putFailures: [], alwaysStale: true, ticks: 1 });
+  const r9 = await runCase({ putFailures: [], blobFailFirst: "404", ticks: 1 });
+
+  return (
+    r1.putTimeoutMs == UPLOAD_MS &&
+    r1.otherTimeoutMs == 20_000 &&
+    r1.lines[0].includes("Upload the Worker: The operation was aborted due to timeout It will try again on the next run.") &&
+    r1.lines[1].includes("Its deploy is done.") &&
+    r1.jobs.length == 2 &&
+    r2.lines[0].includes("It will try again on the next run.") &&
+    r2.lines[1].includes("It will try again on the next run.") &&
+    !r2.lines[2].includes("It will try again") &&
+    r2.lines[3].includes("waits for a new commit") &&
+    r2.state?.tried?.n == 3 &&
+    r2.jobs.length == 3 &&
+    r3.lines[0].includes("It will try again on the next run.") &&
+    r3.lines[1].includes("It will try again on the next run.") &&
+    r3.lines[2].includes("Its deploy is done.") &&
+    r3b.lines[0].includes("It will try again on the next run.") &&
+    r3b.lines[1].includes("It will try again on the next run.") == false &&
+    r3b.lines[1].includes("Its deploy is done.") &&
+    r4.healthAfterPutCalls == 0 &&
+    !r4.lines[0].includes("It will try again") &&
+    r4.lines[1].includes("waits for a new commit") &&
+    r5a.lines[0].includes("Its deploy is done.") &&
+    r5a.jobs[0].log.includes(`but ${VER2} answers`) &&
+    r5b.rolledBackTo == "v-cur" &&
+    !r5b.lines[0].includes("It will try again") &&
+    r5b.lines[1].includes("waits for a new commit") &&
+    r5c.lines[0].includes("It will try again on the next run.") &&
+    r5c.lines[1].includes("Its deploy is done.") &&
+    r6.lines[0].includes("It will try again on the next run.") &&
+    r6.lines[1].includes("Its deploy is done.") &&
+    !r7.lines[0].includes("It will try again") &&
+    r7.state?.tried?.n == 3 &&
+    !r7b.lines[0].includes("It will try again") &&
+    !r7c.lines[0].includes("It will try again") &&
+    !r8.lines[0].includes("It will try once more.") &&
+    r8.state?.tried?.n == 3 &&
+    !r9.lines[0].includes("It will try again")
+  );
 }

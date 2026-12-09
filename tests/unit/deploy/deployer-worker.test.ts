@@ -15,7 +15,16 @@ import { type D1, statementsOf } from "../../../deploy/hosts/cloudflare/deployer
 import { readJobs, readLog, type Sql, writeSpec } from "../../../deploy/deployer/instance";
 import { decodeSpec, type Spec } from "../../../deploy/deployer/spec";
 import { HEALTH_EACH_MS, startWait, stepWait, type Health } from "../../../deploy/hosts/cloudflare/deployer/health-wait";
-import { CALLS, deployer, HEALTH_MS, LOCK_MS, PROPAGATE_MS, type State, specOf } from "../../../deploy/hosts/cloudflare/deployer/worker";
+import {
+  CALLS,
+  deployer,
+  HEALTH_MS,
+  LOCK_MS,
+  PROPAGATE_MS,
+  type State,
+  specOf,
+  UPLOAD_MS,
+} from "../../../deploy/hosts/cloudflare/deployer/worker";
 import { deployerModule } from "../../../deploy/hosts/cloudflare/deployer";
 import { FLEET_ACCOUNT } from "../../mocks/mock-cloudflare";
 import { seal } from "../../../deploy/hosts/cloudflare/deployer/token";
@@ -32,7 +41,7 @@ const files = readdirSync(MIGRATIONS)
 const AT = `main on github.com/example/erga is at ${short(SHA2)}`;
 
 /** The Workers runtime, with databases that the tests take one by one. */
-const NAMES = Array.from({ length: 32 }, (_, i) => `DB${i}`);
+const NAMES = Array.from({ length: 40 }, (_, i) => `DB${i}`);
 let runtime: Miniflare;
 let next = 0;
 
@@ -267,6 +276,51 @@ describe("a run of the deployer", () => {
     expect(stuck.runs()).toBe(short(SHA1));
     expect(await stuck.once()).toBe(`${AT}. Its deploy failed: the deployer waits for a new commit, or for an admin's ask. (1 calls)`);
     expect(await run(readJobs(stuck.sql))).toHaveLength(2);
+  }, 30_000);
+
+  test("upload timeout or transient 5xx retries on the next tick up to TRIES, while a 400 refusal does not", async () => {
+    const recovers = await instance();
+    let puts = 0;
+    const orig = recovers.io.fetch;
+    recovers.io.fetch = (url, init) => {
+      if (init?.method == "PUT" && url.endsWith("/workers/scripts/erga-next") && ++puts == 1)
+        return Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      return orig(url, init);
+    };
+    const first = await recovers.once();
+    expect(first).toContain("Upload the Worker: The operation was aborted due to timeout It will try again on the next run.");
+    expect(recovers.runs()).toBe(short(SHA1));
+    expect(await recovers.once()).toContain("Its deploy is done.");
+    expect(recovers.runs()).toBe(short(SHA2));
+    expect((await run(readJobs(recovers.sql))).map((j) => j.state.at)).toEqual(["done", "failed"]);
+
+    const stuck = await instance();
+    const origStuck = stuck.io.fetch;
+    stuck.io.fetch = (url, init) => {
+      if (init?.method == "PUT" && url.endsWith("/workers/scripts/erga-next"))
+        return Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+      return origStuck(url, init);
+    };
+    expect(await stuck.once()).toContain("It will try again on the next run.");
+    expect(await stuck.once()).toContain("It will try again on the next run.");
+    const third = await stuck.once();
+    expect(third).toContain("Upload the Worker: The operation was aborted due to timeout");
+    expect(third).not.toContain("It will try again");
+    expect(await stuck.once()).toBe(`${AT}. Its deploy failed: the deployer waits for a new commit, or for an admin's ask. (1 calls)`);
+    expect(await run(readJobs(stuck.sql))).toHaveLength(3);
+
+    const refused = await instance();
+    const origRefused = refused.io.fetch;
+    refused.io.fetch = (url, init) => {
+      if (init?.method == "PUT" && url.endsWith("/workers/scripts/erga-next"))
+        return Promise.resolve(Response.json({ success: false, errors: [{ code: 10021, message: "syntax error" }] }, { status: 400 }));
+      return origRefused(url, init);
+    };
+    const bad = await refused.once();
+    expect(bad).toContain("Upload the Worker: Cloudflare refused PUT /scripts/erga-next (it answered 400");
+    expect(bad).not.toContain("It will try again");
+    expect(await refused.once()).toBe(`${AT}. Its deploy failed: the deployer waits for a new commit, or for an admin's ask. (1 calls)`);
+    expect(await run(readJobs(refused.sql))).toHaveLength(1);
   }, 30_000);
 
   test("a rollback also waits through slow edge propagation before declaring the rollback failed", async () => {
@@ -598,13 +652,13 @@ describe("the deployer's size", () => {
     expect(code).toContain("scheduled");
     expect(code).toContain("DeployerState");
     // The budget: a module that a person can read in one sitting. (With Effect in it, the module had 600,000 characters.)
-    expect(code.length).toBeLessThan(28_500);
+    expect(code.length).toBeLessThan(29_500);
     const source = readFileSync(join(ROOT, "deploy/hosts/cloudflare/deployer/worker.ts"), "utf8").split("\n");
     expect(source.length).toBeLessThan(720);
     // Cloudflare's free plan stops a run at 50 calls.
     expect(CALLS).toBeLessThan(50);
-    // The lock outlives a worst-case wait (propagation + unhealthy) so a second tick never rolls back a running deploy.
-    expect(LOCK_MS).toBeGreaterThan(PROPAGATE_MS + HEALTH_MS);
+    // The lock outlives a worst-case wait (upload + propagation + unhealthy) so a second tick never rolls back a running deploy.
+    expect(LOCK_MS).toBeGreaterThan(UPLOAD_MS + PROPAGATE_MS + HEALTH_MS);
   });
 });
 
