@@ -53,6 +53,8 @@ export interface OpenSessionOptions {
   readonly systemPrompt?: string;
   /** Stdio MCP servers passed to the ACP agent on session/new and session/load. */
   readonly mcpServers?: readonly McpServerSpec[];
+  /** Optional abort signal that cancels startup and kills the child process immediately. */
+  readonly signal?: AbortSignal;
 }
 
 export interface AgentHandle {

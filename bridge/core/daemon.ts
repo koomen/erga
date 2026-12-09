@@ -286,7 +286,9 @@ export class ErgaDaemon {
   private socketIdentity: ({ path: string } & FileIdentity) | null = null;
   private healthyTimer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  private stopExiting = false;
   private stopPromise: Promise<void> | null = null;
+  private stopAbort = new AbortController();
 
   constructor(private readonly opts: DaemonOptions = {}) {
     this.version = opts.version ?? BRIDGE_VERSION;
@@ -330,7 +332,9 @@ export class ErgaDaemon {
   /** Marks startup healthy after 5 s and restores saved mounts & ACP connections; false if another daemon holds the lock. */
   async start(): Promise<boolean> {
     if (!this.acquireLock()) return false;
-    this.healthyTimer = setTimeout(() => markCurrentHealthy(this.home), 5_000);
+    this.healthyTimer = setTimeout(() => {
+      if (this.ownsHome()) markCurrentHealthy(this.home);
+    }, 5_000);
     this.event("start", undefined, { version: this.version, pid: process.pid });
     await this.restoreBindings();
     return true;
@@ -394,7 +398,7 @@ export class ErgaDaemon {
               return Response.json(await this.checkForUpdate(Boolean(body.checkOnly)));
             }
             if (url.pathname == "/stop" && req.method == "POST") {
-              setTimeout(() => void this.stop().then(() => process.exit(0)), 50);
+              setTimeout(() => void this.stop({ exiting: true }).then(() => process.exit(0)), 50);
               return Response.json({ ok: true });
             }
             return Response.json({ ok: false, error: "Not found" }, { status: 404 });
@@ -479,6 +483,10 @@ export class ErgaDaemon {
           onCodeProblem: (notice) => void this.deliverProblemNotice(origin, meta.id, notice),
         });
         await sync.start();
+        if (this.stopped) {
+          await sync.stop({ exiting: this.stopExiting }).catch(() => {});
+          throw new Error("Daemon stopped");
+        }
         if (sync.merged.length || sync.kept.length) {
           this.event("mount_offline", undefined, { doc: meta.id, merged: sync.merged.length, kept: sync.kept.length });
         }
@@ -637,7 +645,12 @@ export class ErgaDaemon {
         autoApprove: req.autoApprove,
         systemPrompt: buildSystemPrompt(origin, mountRef(mount)),
         mcpServers,
+        signal: this.stopAbort.signal,
       });
+      if (this.stopped) {
+        await handle.close().catch(() => {});
+        throw new Error("Daemon stopped");
+      }
       id = req.id || `${driver.id}-${hostSlug()}-${crypto.randomUUID().slice(0, 6)}`;
       agentId = driver.id;
       label = req.label || (mount && req.cwd ? `${driver.label} ("${basename(cwd)}")` : driver.label);
@@ -704,6 +717,7 @@ export class ErgaDaemon {
           { reconnect: req.reconnect }
         );
       }
+      if (this.stopped) throw new Error("Daemon stopped");
     } catch (e) {
       this.connections.delete(id);
       conn.unsubEvent();
@@ -1019,10 +1033,12 @@ export class ErgaDaemon {
     lock?.release();
   }
 
-  async stop(): Promise<void> {
+  async stop(opts: { exiting?: boolean } = {}): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.stopPromise = (async () => {
       this.stopped = true;
+      this.stopExiting = Boolean(opts.exiting);
+      this.stopAbort.abort();
       this.event("stop");
       if (this.healthyTimer) {
         clearTimeout(this.healthyTimer);
@@ -1038,7 +1054,7 @@ export class ErgaDaemon {
       this.connections.clear();
       for (const m of this.mounts.values()) {
         await m.sync.flush().catch(() => {});
-        await m.sync.stop().catch(() => {});
+        await m.sync.stop(opts).catch(() => {});
       }
       this.mounts.clear();
       for (const p of this.pendingAuth.values()) p.close();

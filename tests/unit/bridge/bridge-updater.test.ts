@@ -45,6 +45,54 @@ async function waitDaemonStopped(home: string, prevPid?: number): Promise<void> 
   }, 10_000);
 }
 
+/** Stops any daemon using `home`, kills lingering test subprocesses/PIDs, waits for exit, then removes `home`. */
+async function cleanupTestHome(
+  home: string,
+  trackedPids: Set<number>,
+  launcherPids: Set<number>,
+  activeProcs: Set<ReturnType<typeof Bun.spawn>>,
+  stopFn: () => Promise<unknown>
+): Promise<void> {
+  for (const proc of activeProcs) {
+    try {
+      proc.kill("SIGKILL");
+    } catch {
+      /* exited */
+    }
+  }
+  activeProcs.clear();
+  const lockPid = readDaemonLock(home)?.pid;
+  if (lockPid) trackedPids.add(lockPid);
+  await stopFn().catch(() => {});
+  const afterStopPid = readDaemonLock(home)?.pid;
+  if (afterStopPid) trackedPids.add(afterStopPid);
+  await waitDaemonStopped(home, afterStopPid ?? lockPid).catch(() => {});
+  const allPids = () => [...new Set([...launcherPids, ...trackedPids])];
+  await until(() => allPids().every((pid) => !isPidAlive(pid)), 2_000).catch(() => {});
+  // Escalate: SIGTERM daemons first (exits 0 so launcher does not roll back), then SIGKILL launchers before daemons.
+  for (const pid of trackedPids) {
+    if (isPidAlive(pid)) {
+      try {
+        process.kill(pid, "SIGTERM");
+      } catch {
+        /* exited */
+      }
+    }
+  }
+  await until(() => allPids().every((pid) => !isPidAlive(pid)), 2_000).catch(() => {});
+  for (const pid of [...launcherPids, ...trackedPids]) {
+    if (isPidAlive(pid)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* exited */
+      }
+    }
+  }
+  await until(() => allPids().every((pid) => !isPidAlive(pid)), 2_000).catch(() => {});
+  rmSync(home, { recursive: true, force: true });
+}
+
 /** Writes the launcher where the installer puts it (~/.erga/bridge/erga-bridge). Its path. */
 function writeLauncher(home: string): string {
   const path = join(bridgeDir(home), "erga-bridge");
@@ -78,6 +126,7 @@ rl.on("line", (line) => {
   if (msg.method == "initialize") return out({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
   if (msg.method == "session/new") return out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-connect-1" } });
   if (msg.method == "session/close") { out({ jsonrpc: "2.0", id: msg.id, result: {} }); process.exit(0); }
+  if (msg.id != null) return out({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
 });
 `
   );
@@ -327,18 +376,36 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
   delete process.env.ERGA_TOKEN;
   saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
 
-  const env = { ...process.env, ERGA_HOME: home, ERGA_TOKEN: "", ERGA_BRIDGE_VERSION: "v-new" };
+  const env = {
+    ...process.env,
+    ERGA_HOME: home,
+    ERGA_TOKEN: "",
+    ERGA_BRIDGE_VERSION: "v-new",
+    ERGA_DAEMON_PARENT_PID: String(process.pid),
+  };
+  const trackedPids = new Set<number>();
+  const activeProcs = new Set<ReturnType<typeof Bun.spawn>>();
+  const trackLockPid = () => {
+    const pid = readDaemonLock(home)?.pid;
+    if (pid) trackedPids.add(pid);
+    return pid;
+  };
   const runCli = async (args: string[]) => {
     const proc = Bun.spawn([process.execPath, CLI, ...args], { env, stdout: "pipe", stderr: "pipe" });
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+    activeProcs.add(proc);
+    try {
+      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+    } finally {
+      activeProcs.delete(proc);
+    }
   };
 
   let legacyServer: ReturnType<typeof Bun.serve> | null = null;
+  const sock = daemonSocketPath(home);
   try {
     // 1. When a stale legacy daemon returns `{"ok": true, "origin": ...}` without creating a connection,
     //    `erga-bridge connect` must replace it (when idle) and establish a real connection.
-    const sock = daemonSocketPath(home);
     let legacyStopped = false;
     legacyServer = Bun.serve({
       unix: sock,
@@ -367,9 +434,11 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
     expect(typeof replacedJson.id).toBe("string");
     expect(replacedJson.sessionId).toBe("sess-connect-1");
     expect(replacedJson.docId).toBe("doc1");
+    trackLockPid();
+    expect((await runCli(["disconnect", String(replacedJson.id)])).code).toBe(0);
 
     const stopAndWait = async () => {
-      const pid = readDaemonLock(home)?.pid;
+      const pid = trackLockPid();
       expect((await runCli(["stop"])).code).toBe(0);
       await waitDaemonStopped(home, pid);
       const res = await runCli(["status"]);
@@ -417,16 +486,21 @@ test("erga-bridge connect starts daemon when stopped, replaces stale legacy daem
     expect(silent.code).not.toBe(0);
     expect((JSON.parse(silent.stdout) as Record<string, unknown>).ok).toBe(false);
   } finally {
-    legacyServer?.stop(true);
-    await runCli(["stop"]).catch(() => {});
+    if (legacyServer) {
+      legacyServer.stop(true);
+      legacyServer = null;
+      rmSync(sock, { force: true });
+    }
+    await cleanupTestHome(home, trackedPids, new Set(), activeProcs, () => runCli(["stop"]));
     if (prevHome === undefined) delete process.env.ERGA_HOME;
     else process.env.ERGA_HOME = prevHome;
     if (prevTok === undefined) delete process.env.ERGA_TOKEN;
     else process.env.ERGA_TOKEN = prevTok;
     server.stop(true);
     serverDoc.destroy();
-    rmSync(home, { recursive: true, force: true });
   }
+  expect(existsSync(home)).toBe(false);
+  for (const pid of trackedPids) expect(isPidAlive(pid)).toBe(false);
 }, 20_000);
 
 test("erga-bridge update restarts an idle running older daemon onto the new bundle version", async () => {
@@ -448,12 +522,26 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
 
   const home = mkdtempSync("/tmp/erga-cli-upd-");
   const origin = `http://127.0.0.1:${server.port}`;
-  const env = { ...process.env, ERGA_HOME: home, ERGA_BUN_BIN: process.execPath, ERGA_SERVER: origin };
+  const env = {
+    ...process.env,
+    ERGA_HOME: home,
+    ERGA_BUN_BIN: process.execPath,
+    ERGA_SERVER: origin,
+    ERGA_DAEMON_PARENT_PID: String(process.pid),
+  };
+  const trackedPids = new Set<number>();
+  const launcherPids = new Set<number>();
+  const activeProcs = new Set<ReturnType<typeof Bun.spawn>>();
 
   const runShim = async (shim: string, args: string[]) => {
     const proc = Bun.spawn([shim, ...args], { env, stdout: "pipe", stderr: "pipe" });
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+    activeProcs.add(proc);
+    try {
+      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+    } finally {
+      activeProcs.delete(proc);
+    }
   };
 
   let shim = "";
@@ -465,12 +553,14 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
 
     // Start v1 daemon in background via the real launcher (so process.argv[1] resolves into versions/v1).
     const daemonProc = Bun.spawn([shim, "daemon", "--server", origin], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    launcherPids.add(daemonProc.pid);
     daemonProc.unref();
     await until(async () => {
       const s = await daemonRpc<{ ok?: boolean; version?: string }>("/status", undefined, 500, home);
       return s?.ok === true && s.version == "v1";
     }, 10_000);
     const before = JSON.parse((await runShim(shim, ["status"])).stdout) as { pid: number; version: string };
+    trackedPids.add(before.pid);
     expect(before.version).toBe("v1");
 
     // Publish v2 on the server and run `erga-bridge update`.
@@ -487,10 +577,12 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
     expect(after.ok).toBe(true);
     expect(after.version).toBe("v2");
     expect(after.pid).not.toBe(before.pid);
+    if (after.pid) trackedPids.add(after.pid);
 
     // Stop v2 daemon and verify fallback handoff when an older idle daemon lacks /update (404),
     // and verify a busy daemon (activeTurns > 0) is NOT killed mid-turn.
     const v2Pid = readDaemonLock(home)?.pid;
+    if (v2Pid) trackedPids.add(v2Pid);
     expect((await runShim(shim, ["stop"])).code).toBe(0);
     await waitDaemonStopped(home, v2Pid);
     const stoppedRes = await runShim(shim, ["status"]);
@@ -538,17 +630,23 @@ test("erga-bridge update restarts an idle running older daemon onto the new bund
       const handoff = await runShim(shim, ["update"]);
       expect(handoff.code).toBe(0);
       expect(stoppedStale).toBe(true);
-      const afterHandoff = JSON.parse((await runShim(shim, ["status"])).stdout) as { ok?: boolean; version?: string };
+      const afterHandoff = JSON.parse((await runShim(shim, ["status"])).stdout) as { ok?: boolean; pid?: number; version?: string };
       expect(afterHandoff.ok).toBe(true);
       expect(afterHandoff.version).toBe("v2");
+      if (afterHandoff.pid) trackedPids.add(afterHandoff.pid);
     } finally {
-      mockDaemon?.stop(true);
+      if (mockDaemon) {
+        mockDaemon.stop(true);
+        mockDaemon = null;
+        rmSync(sock, { force: true });
+      }
     }
   } finally {
-    if (shim) await runShim(shim, ["stop"]).catch(() => {});
+    await cleanupTestHome(home, trackedPids, launcherPids, activeProcs, () => (shim ? runShim(shim, ["stop"]) : Promise.resolve()));
     server.stop(true);
-    rmSync(home, { recursive: true, force: true });
   }
+  expect(existsSync(home)).toBe(false);
+  for (const pid of [...launcherPids, ...trackedPids]) expect(isPidAlive(pid)).toBe(false);
 }, 20_000);
 
 test("waitDaemonStopped waits for bridge.sock to be unlinked after /status stops answering", async () => {
@@ -584,3 +682,92 @@ test("waitDaemonStopped waits for bridge.sock to be unlinked after /status stops
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("detached daemon exits cleanly when ERGA_DAEMON_PARENT_PID dies, and stop aborts in-flight ACP startup", async () => {
+  const home = mkdtempSync("/tmp/erga-cli-clean-");
+  const trackedPids = new Set<number>();
+  const dummyParent = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 10_000)"], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  let hangingAcpPid = 0;
+  const acpPidFile = join(home, "acp.pid");
+  const hangingAcp = join(home, "hanging-acp.mjs");
+  writeFileSync(
+    hangingAcp,
+    `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(acpPidFile)}, String(process.pid));
+setInterval(() => {}, 10_000);
+`
+  );
+  try {
+    // 1. Detached daemon with ERGA_DAEMON_PARENT_PID exits and unlinks socket/lock when its parent is hard-killed.
+    const daemonProc = Bun.spawn([process.execPath, CLI, "daemon", "--server", "http://127.0.0.1:1"], {
+      env: { ...process.env, ERGA_HOME: home, ERGA_DAEMON_PARENT_PID: String(dummyParent.pid) },
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      detached: true,
+    });
+    daemonProc.unref();
+    trackedPids.add(daemonProc.pid);
+    await until(async () => (await daemonRpc<{ ok?: boolean }>("/status", undefined, 500, home))?.ok === true, 10_000);
+    const lockPid = readDaemonLock(home)?.pid;
+    expect(lockPid).toBe(daemonProc.pid);
+
+    dummyParent.kill("SIGKILL");
+    await dummyParent.exited;
+    await waitDaemonStopped(home, daemonProc.pid);
+    expect(isPidAlive(daemonProc.pid)).toBe(false);
+    expect(existsSync(daemonSocketPath(home))).toBe(false);
+    expect(readDaemonLock(home)).toBeNull();
+
+    // 2. Stopping a daemon while ACP startup is hung aborts open() immediately and kills the ACP child process.
+    const { ErgaDaemon } = await import("../../../bridge/core/daemon.ts");
+    const prevHome = process.env.ERGA_HOME;
+    const prevTok = process.env.ERGA_TOKEN;
+    process.env.ERGA_HOME = home;
+    delete process.env.ERGA_TOKEN;
+    saveToken({
+      origin: "http://127.0.0.1:1",
+      clientName: "Erga Bridge",
+      clientId: "c1",
+      accessToken: "tok",
+      expiresAt: Date.now() + 60_000,
+    });
+    const daemon = new ErgaDaemon({ home, defaultOrigin: "http://127.0.0.1:1" });
+    try {
+      expect(await daemon.start()).toBe(true);
+      const pendingConnect = daemon.connectAgent({ origin: "http://127.0.0.1:1", acp: `${process.execPath} ${hangingAcp}` }).then(
+        () => "resolved",
+        (e: unknown) => (e instanceof Error ? e.message : String(e))
+      );
+      await until(() => existsSync(acpPidFile) && Number(readFileSync(acpPidFile, "utf8").trim()) > 0, 5_000);
+      hangingAcpPid = Number(readFileSync(acpPidFile, "utf8").trim());
+      trackedPids.add(hangingAcpPid);
+      expect(isPidAlive(hangingAcpPid)).toBe(true);
+
+      await daemon.stop();
+      const outcome = await pendingConnect;
+      expect(outcome).not.toBe("resolved");
+      await until(() => !isPidAlive(hangingAcpPid), 5_000);
+      expect(isPidAlive(hangingAcpPid)).toBe(false);
+    } finally {
+      await daemon.stop().catch(() => {});
+      if (prevHome === undefined) delete process.env.ERGA_HOME;
+      else process.env.ERGA_HOME = prevHome;
+      if (prevTok === undefined) delete process.env.ERGA_TOKEN;
+      else process.env.ERGA_TOKEN = prevTok;
+    }
+  } finally {
+    try {
+      dummyParent.kill("SIGKILL");
+    } catch {
+      /* exited */
+    }
+    await cleanupTestHome(home, trackedPids, new Set(), new Set(), () => Promise.resolve());
+  }
+  expect(existsSync(home)).toBe(false);
+  for (const pid of trackedPids) expect(isPidAlive(pid)).toBe(false);
+}, 20_000);

@@ -265,7 +265,7 @@ A file you delete there is deleted for everyone. What changes while the bridge i
         if (restarting) return;
         restarting = true;
         setTimeout(() => {
-          void daemon.stop().finally(() => {
+          void daemon.stop({ exiting: true }).finally(() => {
             const nextCmd = installedCommand() ?? self;
             const child = Bun.spawn([nextCmd.command, ...nextCmd.prefix, "daemon", "--server", server], {
               cwd: process.cwd(),
@@ -284,9 +284,20 @@ A file you delete there is deleted for everyone. What changes while the bridge i
     if (!(await claimDaemonSlot(daemon))) return;
     process.on("exit", () => daemon.cleanupOwnedFiles());
     void daemon.start().catch((e) => log(`daemon startup error: ${e instanceof Error ? e.message : e}`));
-    const shutdown = () => void daemon.stop().then(() => process.exit(0));
+    const shutdown = () => void daemon.stop({ exiting: true }).then(() => process.exit(0));
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
+    // Optional test-only parent watchdog so detached daemons never survive a hard-killed test runner.
+    const parentPid = Number(process.env.ERGA_DAEMON_PARENT_PID);
+    if (Number.isInteger(parentPid) && parentPid > 1) {
+      const watch = setInterval(() => {
+        if (!isPidAlive(parentPid)) {
+          clearInterval(watch);
+          shutdown();
+        }
+      }, 250);
+      watch.unref();
+    }
     await new Promise(() => {});
   }
 
@@ -320,10 +331,10 @@ A file you delete there is deleted for everyone. What changes while the bridge i
       const res = await daemon.connectAgent(req);
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) {
-        await daemon.stop();
+        await daemon.stop({ exiting: true });
         process.exit(1);
       }
-      const shutdown = () => void daemon.stop().then(() => process.exit(0));
+      const shutdown = () => void daemon.stop({ exiting: true }).then(() => process.exit(0));
       process.on("SIGINT", shutdown);
       process.on("SIGTERM", shutdown);
       await new Promise(() => {});
@@ -385,10 +396,10 @@ A file you delete there is deleted for everyone. What changes while the bridge i
       const res = await daemon.openDocument(req);
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) {
-        await daemon.stop();
+        await daemon.stop({ exiting: true });
         process.exit(1);
       }
-      const shutdown = () => void daemon.stop().then(() => process.exit(0));
+      const shutdown = () => void daemon.stop({ exiting: true }).then(() => process.exit(0));
       process.on("SIGINT", shutdown);
       process.on("SIGTERM", shutdown);
       await new Promise(() => {});

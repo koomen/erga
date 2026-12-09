@@ -250,7 +250,7 @@ export class YjsDiskSync {
     await this.enqueue(() => this.applyDiskChanges());
   }
 
-  async stop(): Promise<void> {
+  async stop(opts: { exiting?: boolean } = {}): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.problems.dispose();
@@ -261,7 +261,9 @@ export class YjsDiskSync {
     if (this.poller) clearInterval(this.poller);
     if (this.pinger) clearInterval(this.pinger);
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-    this.watcher?.close();
+    // Trap: on macOS, recursive fs.watch().close() calls FSEventStreamStop and can synchronously block the event loop
+    // for 5-20+ s when fseventsd is busy. When the daemon process is exiting, the kernel tears down the stream on exit.
+    if (!opts.exiting) this.watcher?.close();
     this.watcher = null;
     removeAwarenessStates(this.awareness, [this.doc.clientID], "local");
     this.awareness.destroy();

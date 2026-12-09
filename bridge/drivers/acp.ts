@@ -217,78 +217,88 @@ class AcpHandle extends DriverEvents implements AgentHandle {
 
   async init(opts: OpenSessionOptions): Promise<void> {
     const initTimeout = this.cfg.initTimeoutMs ?? 30_000;
-    readLines(
-      this.proc,
-      "acp",
-      (msg) => this.handleMessage(msg),
-      () => {
-        if (this._closed) return;
-        for (const [, p] of this.pending) p.reject(new Error("ACP process exited unexpectedly"));
-        this.pending.clear();
-        this.failPermissions("ACP process exited unexpectedly");
-        this.activeTools.clear();
-        this.markClosed();
-      },
-      this.log
-    );
-    await this.request(
-      "initialize",
-      {
-        protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
-        clientInfo: { name: "erga-bridge", version: BRIDGE_VERSION },
-      },
-      initTimeout
-    );
-
-    const mcpServers = (opts.mcpServers ?? []).map((s) => ({
-      name: s.name,
-      command: s.command,
-      args: [...s.args],
-      env: Object.entries(s.env ?? {}).map(([name, value]) => ({ name, value })),
-    }));
-    const meta = this.cfg.sessionMeta?.(opts);
-
-    let res: AcpSessionResult | null = null;
-    if (opts.resumeId) {
-      const resumeParams = {
-        sessionId: opts.resumeId,
-        cwd: opts.cwd,
-        mcpServers,
-        ...(meta ? { _meta: meta } : {}),
-      };
-      // Prefer standard ACP `session/load`, then fall back to `session/resume`, then `session/new`.
-      res = await this.request<AcpSessionResult>("session/load", resumeParams, initTimeout).catch(() =>
-        this.request<AcpSessionResult>("session/resume", resumeParams, initTimeout).catch((e) => {
-          this.log?.(`session resume ${opts.resumeId} failed, starting fresh session: ${e instanceof Error ? e.message : e}`);
-          return null;
-        })
-      );
-      if (res && !res.sessionId) res = { ...res, sessionId: opts.resumeId };
+    const onAbort = () => void this.close();
+    if (opts.signal?.aborted) {
+      await this.close();
+      throw new Error("ACP session closed");
     }
-    if (!res) {
-      res = await this.request<AcpSessionResult>(
-        "session/new",
+    opts.signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      readLines(
+        this.proc,
+        "acp",
+        (msg) => this.handleMessage(msg),
+        () => {
+          if (this._closed) return;
+          for (const [, p] of this.pending) p.reject(new Error("ACP process exited unexpectedly"));
+          this.pending.clear();
+          this.failPermissions("ACP process exited unexpectedly");
+          this.activeTools.clear();
+          this.markClosed();
+        },
+        this.log
+      );
+      await this.request(
+        "initialize",
         {
-          cwd: opts.cwd,
-          mcpServers,
-          ...(meta ? { _meta: meta } : {}),
+          protocolVersion: 1,
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false } },
+          clientInfo: { name: "erga-bridge", version: BRIDGE_VERSION },
         },
         initTimeout
       );
-    }
 
-    this._sessionId = res.sessionId || opts.resumeId || crypto.randomUUID();
-    this._model = res.models?.currentModelId ?? null;
-    this._models = (res.models?.availableModels ?? []).map((m) => ({ id: m.modelId, label: m.name || m.modelId }));
-    this.availableModes = (res.modes?.availableModes ?? []).map((m) => m.id);
-    this.autoApproveSession = Boolean(opts.autoApprove);
+      const mcpServers = (opts.mcpServers ?? []).map((s) => ({
+        name: s.name,
+        command: s.command,
+        args: [...s.args],
+        env: Object.entries(s.env ?? {}).map(([name, value]) => ({ name, value })),
+      }));
+      const meta = this.cfg.sessionMeta?.(opts);
 
-    if (opts.mode && this.availableModes.includes(opts.mode)) {
-      await this.setMode(opts.mode).catch(() => {});
-    }
-    if (opts.model && this._models.some((m) => m.id == opts.model)) {
-      await this.setModel(opts.model).catch(() => {});
+      let res: AcpSessionResult | null = null;
+      if (opts.resumeId) {
+        const resumeParams = {
+          sessionId: opts.resumeId,
+          cwd: opts.cwd,
+          mcpServers,
+          ...(meta ? { _meta: meta } : {}),
+        };
+        // Prefer standard ACP `session/load`, then fall back to `session/resume`, then `session/new`.
+        res = await this.request<AcpSessionResult>("session/load", resumeParams, initTimeout).catch(() =>
+          this.request<AcpSessionResult>("session/resume", resumeParams, initTimeout).catch((e) => {
+            this.log?.(`session resume ${opts.resumeId} failed, starting fresh session: ${e instanceof Error ? e.message : e}`);
+            return null;
+          })
+        );
+        if (res && !res.sessionId) res = { ...res, sessionId: opts.resumeId };
+      }
+      if (!res) {
+        res = await this.request<AcpSessionResult>(
+          "session/new",
+          {
+            cwd: opts.cwd,
+            mcpServers,
+            ...(meta ? { _meta: meta } : {}),
+          },
+          initTimeout
+        );
+      }
+
+      this._sessionId = res.sessionId || opts.resumeId || crypto.randomUUID();
+      this._model = res.models?.currentModelId ?? null;
+      this._models = (res.models?.availableModels ?? []).map((m) => ({ id: m.modelId, label: m.name || m.modelId }));
+      this.availableModes = (res.modes?.availableModes ?? []).map((m) => m.id);
+      this.autoApproveSession = Boolean(opts.autoApprove);
+
+      if (opts.mode && this.availableModes.includes(opts.mode)) {
+        await this.setMode(opts.mode).catch(() => {});
+      }
+      if (opts.model && this._models.some((m) => m.id == opts.model)) {
+        await this.setModel(opts.model).catch(() => {});
+      }
+    } finally {
+      opts.signal?.removeEventListener("abort", onAbort);
     }
   }
 
@@ -540,6 +550,7 @@ export function createAcpDriver(cfg: AcpDriverConfig, log?: (line: string) => vo
     id: cfg.id,
     label: cfg.label,
     async open(opts: OpenSessionOptions): Promise<AgentHandle> {
+      if (opts.signal?.aborted) throw new Error("ACP session closed");
       const args = [...cfg.args, ...(cfg.extraArgs ?? [])];
       if (opts.autoApprove && cfg.autoApproveFlag && !args.includes(cfg.autoApproveFlag)) args.push(cfg.autoApproveFlag);
       if (cfg.addDirFlag) {
