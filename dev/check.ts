@@ -38,6 +38,7 @@ const RULES = [
   "load-events",
   "migrations",
   "no-names",
+  "oracle-authority",
   "paths",
   "password-managers",
   "room-door",

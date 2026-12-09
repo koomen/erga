@@ -28,7 +28,11 @@ with requests.
 5. A passing local test is not proof that a fix works live on `erga.dev`. Run the real flow there, end to end. If you need
    an admin credential you don't have, say so.
 6. Behavioral laws and executable toy models live in `dev/oracles/` (Effect 4 `Arbitrary` + `bun:test`, zero extra deps):
-   every `*.oracle.test.ts` runs in `bun run test` and `bun run check`; run `bun dev/oracles/gaps.ts --oracle <file>` on
+   every `*.oracle.test.ts` runs in `bun run test` and `bun run check`. Keep one oracle per area of the code:
+   `dev/oracles/<area>/` mirrors the source folders. New behaviour in a file that already has an oracle adds a law
+   there; add a new oracle only for a new module, a new boundary, or `dev/oracles/composition/` for laws across
+   modules. `dev/oracles/security/` holds only attacker-view laws across areas. Run `bun dev/oracles/map.ts` to see
+   which oracles own each file (with `--scores` for mutation scores) and `bun dev/oracles/gaps.ts --oracle <file>` on
    demand to check mutation gaps.
 
 Tests run with no model in the loop. A new check replaces a weaker one.
@@ -78,7 +82,8 @@ Tests hold the other rules, and a failed one says what to do: the layers
 (`tests/rules/migrations.test.ts`), a row in its file's list for each new
 route (`contracts/http/routes.ts`, `tests/rules/agent-actions.test.ts`), source files under 48 KB
 (`tests/rules/file-size.test.ts`), no fixed pause in a test
-(`tests/rules/test-habits.test.ts`).
+(`tests/rules/test-habits.test.ts`), every oracle authority is an existing file
+(`tests/rules/oracle-authority.test.ts`).
 
 ## Traps
 

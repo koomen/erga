@@ -361,9 +361,78 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       const report = JSON.parse(out) as { total: number; counts: Record<string, number>; files: { file: string }[] };
       expect(report.files.length).toBe(1);
       expect(report.counts.killed).toBeGreaterThanOrEqual(8);
+
+      // --id selects one law in a multi-law oracle file:
+      const multiFile = join(dir, "multi.oracle.test.ts");
+      writeFileSync(
+        multiFile,
+        [
+          `import { defineOracle, differs, pass } from ${JSON.stringify(indexImport)};`,
+          `import { pickLabel } from ${JSON.stringify(targetFile)};`,
+          "defineOracle({",
+          '  id: "selftest:first",',
+          `  owns: [${JSON.stringify(targetFile)}],`,
+          '  law: { id: "label.first", statement: "returns label:tag", authority: "self-test" },',
+          '  histories: { fixed: [{ name: "with-x", history: { x: "hi", items: ["a"] } }] },',
+          '  model: () => "hi:tag",',
+          '  targets: [{ name: "real", kind: "real", drive(h, observe) { observe("out", pickLabel(h.x, h.items)); } }],',
+          '  check: (_h, t, exp) => differs("label.first", "out", t[0]?.value, exp) ?? pass,',
+          "});",
+          "defineOracle({",
+          '  id: "selftest:second",',
+          `  owns: [${JSON.stringify(targetFile)}],`,
+          '  law: { id: "label.second", statement: "returns empty:tag", authority: "self-test" },',
+          '  histories: { fixed: [{ name: "empty", history: { x: null, items: [] } }] },',
+          '  model: () => "empty:tag",',
+          '  targets: [{ name: "real", kind: "real", drive(h, observe) { observe("out", pickLabel(h.x, h.items)); } }],',
+          '  check: (_h, t, exp) => differs("label.second", "out", t[0]?.value, exp) ?? pass,',
+          "});",
+        ].join("\n"),
+        "utf8"
+      );
+      const idProc = Bun.spawn(["bun", gapsScript, "--oracle", multiFile, "--id", "selftest:first", "--json"], {
+        cwd: resolve(import.meta.dir, "../../.."),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [idOut, idErr, idCode] = await Promise.all([
+        new Response(idProc.stdout).text(),
+        new Response(idProc.stderr).text(),
+        idProc.exited,
+      ]);
+      expect(idCode, `gaps.ts --id stderr: ${idErr}`).toBe(0);
+      const idReport = JSON.parse(idOut) as { covered: number; counts: Record<string, number> };
+      expect(idReport.covered).toBeGreaterThan(0);
+      expect(idReport.counts.killed).toBeGreaterThanOrEqual(2);
+      expect(idReport.counts.killed).toBeLessThan(report.counts.killed);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("dev/oracles/map.ts emits per-area coverage and file -> oracle JSON", async () => {
+    const mapScript = resolve(import.meta.dir, "../../../dev/oracles/map.ts");
+    const root = resolve(import.meta.dir, "../../..");
+    const proc = Bun.spawn(["bun", mapScript, "shared/bytes.ts", "--json"], {
+      cwd: root,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    expect(code, `map.ts stderr: ${err}`).toBe(0);
+    const parsed = JSON.parse(out) as {
+      areas: { area: string; owned: number; total: number }[];
+      totalOracleFiles: number;
+      totalLaws: number;
+      files: { file: string; oracles: { oracleFile: string; ids: string[] }[] }[];
+    };
+    expect(parsed.areas.length).toBeGreaterThan(10);
+    expect(parsed.totalOracleFiles).toBeGreaterThan(50);
+    expect(parsed.totalLaws).toBeGreaterThan(100);
+    expect(parsed.files.length).toBe(1);
+    expect(parsed.files[0]!.file).toBe("shared/bytes.ts");
+    expect(parsed.files[0]!.oracles[0]?.oracleFile).toBe("dev/oracles/text/text-shared-state-format.oracle.test.ts");
+    expect(parsed.files[0]!.oracles[0]?.ids.length).toBeGreaterThan(0);
   });
 });
 

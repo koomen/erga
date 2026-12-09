@@ -2,7 +2,7 @@
 // On-demand Bun-native mutation gap checker for Erga oracles.
 //
 // Usage:
-//   bun dev/oracles/gaps.ts <target1.ts> [target2.ts ...] --oracle <oracle.test.ts> [--target real] [--timeout 15000] [--jobs 8] [--json]
+//   bun dev/oracles/gaps.ts <target1.ts> [target2.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--target real] [--timeout 15000] [--jobs 8] [--json]
 //
 // Strips TS via `Bun.Transpiler`, parses ESTree via `vite`'s `parseAst` (same Rust parser `gate/build.ts` uses),
 // instruments each target file once in memory with mutant switching (zero edits on disk), runs Phase A
@@ -382,9 +382,15 @@ async function runWorker(): Promise<void> {
   const marker = "__ERGA_GAPS_JSON__";
 
   await import(oraclePath);
-  const oracles = getRegisteredOracles();
+  const idFilter = (process.env.ERGA_GAPS_ID ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allOracles = getRegisteredOracles();
+  const oracles = idFilter.length > 0 ? allOracles.filter((o) => idFilter.includes(o.id)) : allOracles;
   if (oracles.length === 0) {
-    console.log(`${marker}${JSON.stringify({ error: `no oracles registered in ${oraclePath}` })}`);
+    const suffix = idFilter.length > 0 ? ` matching --id ${idFilter.join(",")}` : "";
+    console.log(`${marker}${JSON.stringify({ error: `no oracles registered in ${oraclePath}${suffix}` })}`);
     return;
   }
 
@@ -495,6 +501,7 @@ async function runCoordinator(): Promise<void> {
   const args = process.argv.slice(2);
   const targetFiles: string[] = [];
   let oracleArg = "";
+  const oracleIds: string[] = [];
   let targetFilter = "real";
   let timeoutMs = 15_000;
   let batchSize = 15;
@@ -504,7 +511,10 @@ async function runCoordinator(): Promise<void> {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--oracle") oracleArg = args[++i] ?? "";
-    else if (a === "--target") targetFilter = args[++i] ?? "real";
+    else if (a === "--id") {
+      const v = args[++i] ?? "";
+      if (v) oracleIds.push(v);
+    } else if (a === "--target") targetFilter = args[++i] ?? "real";
     else if (a === "--timeout") timeoutMs = Number(args[++i] ?? 15_000);
     else if (a === "--batch-size") batchSize = Math.max(1, Number(args[++i] ?? 15));
     else if (a === "--jobs") jobs = Math.max(1, Number(args[++i] ?? jobs));
@@ -514,20 +524,21 @@ async function runCoordinator(): Promise<void> {
 
   if (!oracleArg) {
     console.error(
-      "Usage: bun dev/oracles/gaps.ts [target.ts ...] --oracle <oracle.test.ts> [--target real] [--batch-size 15] [--timeout 15000] [--jobs N] [--json]"
+      "Usage: bun dev/oracles/gaps.ts [target.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--target real] [--batch-size 15] [--timeout 15000] [--jobs N] [--json]"
     );
     process.exit(2);
   }
 
   const t0 = performance.now();
   const oraclePath = realpathSync(resolve(oracleArg));
+  const idEnv: Record<string, string> = oracleIds.length > 0 ? { ERGA_GAPS_ID: oracleIds.join(",") } : {};
   const tmpDir = mkdtempSync(join(tmpdir(), "erga-gaps-"));
   const planPath = join(tmpDir, "plan.json");
 
   try {
     if (targetFiles.length === 0) {
       writeFileSync(planPath, JSON.stringify({ targets: {} }), "utf8");
-      const disc = await spawnWorker(planPath, oraclePath, targetFilter, { ERGA_GAPS_MODE: "discover" }, 15_000);
+      const disc = await spawnWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_MODE: "discover" }, 15_000);
       const owned = (disc.json?.owns ?? []) as string[];
       if (!disc.json?.ok || owned.length === 0) {
         console.error(`No target files passed and no \`owns\` declared in ${oracleArg}.`);
@@ -552,7 +563,13 @@ async function runCoordinator(): Promise<void> {
 
     writeFileSync(planPath, JSON.stringify({ targets: targetsMap }), "utf8");
     const tBase = performance.now();
-    const baseline = await spawnWorker(planPath, oraclePath, targetFilter, { ERGA_GAPS_MODE: "baseline" }, Math.max(timeoutMs, 30_000));
+    const baseline = await spawnWorker(
+      planPath,
+      oraclePath,
+      targetFilter,
+      { ...idEnv, ERGA_GAPS_MODE: "baseline" },
+      Math.max(timeoutMs, 30_000)
+    );
     const baselineMs = Math.max(500, Math.round((performance.now() - tBase) / 2));
     if (baseline.timedOut || !baseline.json?.ok) {
       console.error(`Baseline failed: ${baseline.json?.error ?? baseline.raw}`);
@@ -571,7 +588,13 @@ async function runCoordinator(): Promise<void> {
     const singleTimeoutMs = Math.max(5_000, Math.min(timeoutMs, baselineMs * 4));
 
     const runOneBatch = async (ids: number[]) => {
-      const r = await spawnWorker(planPath, oraclePath, targetFilter, { ERGA_GAPS_MODE: "batch", ERGA_GAPS_IDS: ids.join(",") }, timeoutMs);
+      const r = await spawnWorker(
+        planPath,
+        oraclePath,
+        targetFilter,
+        { ...idEnv, ERGA_GAPS_MODE: "batch", ERGA_GAPS_IDS: ids.join(",") },
+        timeoutMs
+      );
       if (!r.timedOut && r.json?.ok) {
         for (const item of r.json.results as SiteResult[]) results.set(item.id, item);
         return;
@@ -589,7 +612,7 @@ async function runCoordinator(): Promise<void> {
           planPath,
           oraclePath,
           targetFilter,
-          { ERGA_GAPS_MODE: "batch", ERGA_GAPS_IDS: String(single) },
+          { ...idEnv, ERGA_GAPS_MODE: "batch", ERGA_GAPS_IDS: String(single) },
           singleTimeoutMs
         );
         if (!sr.timedOut && sr.json?.ok && sr.json.results?.[0]) {
