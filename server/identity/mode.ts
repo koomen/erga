@@ -8,7 +8,9 @@
 //           OIDC_PROVIDER, with the secret OIDC_CLIENT_SECRET): one more button, always on, at /auth/oidc. A test
 //           instance's test issuer is one (deploy/live/).
 //   gate    Only the organization's people come in: the gate signs them in at the organization's own sign-in, and
-//           lets nobody else through. It runs in one of two places:
+//           lets nobody else through. It runs in one of three places:
+//             alb      behind an AWS Application Load Balancer (`gate/alb.ts`), which runs `authenticate-oidc` and
+//                      signs `x-amzn-oidc-data` (verified directly on EC2 with zero CloudFront sign-in code).
 //             front    in front of the server (AWS: CloudFront, gate/mounts/aws/cloudfront.ts), and nothing else reaches
 //                      this Worker. The deploy gives both the same key (GATE_KEY), which the gate sends with each
 //                      request: a request without it is refused.

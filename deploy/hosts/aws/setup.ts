@@ -5,10 +5,10 @@
 //   3. The build: AWS's change sets, applied (us-east-1 certificates/functions first on create, or main first when
 //      retiring outputs from us-east-1); the entry from the stack's outputs; the secrets into Parameter Store
 //      (encrypted with the stack's key); the programs into the bucket and onto the machine (`prepareMachine`); then
-//      `bun erga deploy`'s code, with the first rows. With the organization's sign-in, the gate is in front
-//      (deploy/hosts/aws/gate.ts): the sign-in's endpoints come from its issuer, its client's secret is in Parameter
-//      Store in the instance's region (the page that setup opens puts it there: deploy/own/browser.ts), and the gate's
-//      edge key goes into its store after the us-east-1 stack.
+//      `bun erga deploy`'s code, with the first rows. With the organization's sign-in, the sign-in's endpoints come
+//      from its issuer: on `--front alb` its client secret goes into AWS Secrets Manager in the instance's region; on
+//      the CloudFront gate (`deploy/hosts/aws/gate.ts`) its client secret goes into Parameter Store and its edge key
+//      goes into its KeyValueStore after the us-east-1 stack.
 
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -127,9 +127,11 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
       edge: {
         kind: "alb",
         oidc: {
-          ...oidc,
+          issuer: oidc.issuer,
+          authorize: oidc.authorize,
+          token: oidc.token,
+          userinfo: oidc.userinfo,
           clientId: a.client,
-          ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
           secretId: albIdpSecretName(stack),
         },
         signInDays: Number(a.signInDays) || ALB_SIGN_IN_DAYS_MAX,

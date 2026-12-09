@@ -98,8 +98,8 @@ export interface AlbMount {
   now?: number;
 }
 
-const SIGNED_OUT_AT = "/auth/signed-out";
-const HEALTH = "/api/health";
+export const SIGNED_OUT_AT = "/auth/signed-out";
+export const HEALTH = "/api/health";
 const CALLER = "x-erga-caller";
 const ASK = "x-erga-gate";
 const CLOCK_SKEW_MS = 60_000;

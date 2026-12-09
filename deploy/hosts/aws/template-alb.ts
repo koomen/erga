@@ -13,14 +13,14 @@
 //   - Route 53 A alias record pointing `<app>` at the ALB.
 //
 // The documents' domain (`*.<pages>`) keeps the shared origin-less CloudFront PagesDistribution + GatePages function
-// built in template.ts; the private agent listener (template-private.ts) stays unchanged alongside the ALB.
+// built in template-pages.ts; the private agent listener (template-private.ts) stays unchanged alongside the ALB.
 //
 // Trap: CloudFormation AWS::ElasticLoadBalancingV2::ListenerRule rejects `{{resolve:ssm-secure:...}}` and requires
 // AWS Secrets Manager (`{{resolve:secretsmanager:<secretId>:SecretString}}`). Each rule fits ALB's non-adjustable
 // 5-condition-value and 5-wildcard quotas. `SessionTimeout` on ListenerRule is an Integer (seconds, max 604800).
 
-import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
-import { HEALTH, SIGNED_OUT_AT } from "../../../gate/core.ts";
+import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, HEALTH, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
+import { pagesEdgeResources } from "./template-pages";
 
 type Json = Record<string, unknown>;
 const ref = (name: string) => ({ Ref: name });
@@ -48,8 +48,6 @@ export interface AlbOidc {
   authorize: string;
   token: string;
   userinfo: string;
-  end?: string;
-  logoutParam?: string;
   clientId: string;
   /** Secrets Manager secret name or ARN resolved via CloudFormation dynamic reference. */
   secretId: string;
@@ -315,21 +313,23 @@ export function albFrontResources(spec: AlbSpec, net: AlbNetwork): { ingress: Js
 /** Composes ALB app front door with shared origin-less CloudFront pages resources into a template Edge. */
 export function albEdge(
   spec: AlbSpec,
-  pagesDomain: string,
-  net: AlbNetwork,
-  pagesResources: Json
+  pages: { domain: string; zone: string; code: string },
+  net: AlbNetwork
 ): { ingress: Json; role: Json[]; resources: Json; parameters: Json; outputs: Json } {
   const alb = albFrontResources(spec, net);
   return {
     ingress: alb.ingress,
     role: [],
-    resources: { ...alb.resources, ...pagesResources },
+    resources: {
+      ...alb.resources,
+      ...pagesEdgeResources({ stack: spec.stack, pages: pages.domain, pagesZone: pages.zone, pagesCode: pages.code }),
+    },
     parameters: {
-      PagesCertificate: { Type: "String", Description: `The ACM certificate of *.${pagesDomain}, in us-east-1` },
+      PagesCertificate: { Type: "String", Description: `The ACM certificate of *.${pages.domain}, in us-east-1` },
     },
     outputs: {
       AppHost: { Value: spec.app },
-      PagesHost: { Value: pagesDomain },
+      PagesHost: { Value: pages.domain },
       ...alb.outputs,
     },
   };

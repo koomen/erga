@@ -17,11 +17,11 @@ import {
   type GateCode,
   idpSecretParam,
   NAT_USER_DATA,
-  NO_ORIGIN,
   paramPath,
   stackTemplate,
   TEMPLATE_MAX,
 } from "../../../deploy/hosts/aws/template";
+import { NO_ORIGIN } from "../../../deploy/hosts/aws/template-pages";
 import { instanceReader } from "../../../deploy/cli/running";
 import { liveParam } from "../../../deploy/hosts/aws/deployer/aws";
 import { signInOf } from "../../../deploy/own/facts";

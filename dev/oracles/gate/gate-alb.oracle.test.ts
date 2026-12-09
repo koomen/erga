@@ -11,11 +11,13 @@ import {
   albOf,
   albRegionOf,
   fromAlb,
+  HEALTH,
   isPrivateHealthHost,
   parseAlbSetting,
+  SIGNED_OUT_AT,
   SIGNED_OUT_HTML,
 } from "../../../gate/alb.ts";
-import { ASK, CALLER, SIGNED_OUT_AT } from "../../../gate/core.ts";
+import { ASK, CALLER } from "../../../gate/core.ts";
 import { readCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -411,7 +413,7 @@ defineOracle<
         observe("cfg", {
           hostOk,
           region: albRegionOf(SIGNER),
-          signedOutFits: SIGNED_OUT_HTML.length <= 1024,
+          signedOutFits: SIGNED_OUT_HTML.length <= 1024 && HEALTH === "/api/health" && SIGNED_OUT_AT === "/auth/signed-out",
           ssoOk,
           endUrl,
           hasEmail,

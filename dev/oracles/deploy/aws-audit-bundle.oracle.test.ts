@@ -134,7 +134,14 @@ function getShape(front: AuditPlan["front"]): Promise<AwsShape> {
           domains: DOMAINS,
           edge: {
             kind: "alb",
-            oidc: { ...OIDC, userinfo: "https://idp.example.com/userinfo", secretId: "arn:aws:secretsmanager:us-west-2:1:secret:x" },
+            oidc: {
+              issuer: OIDC.issuer,
+              authorize: OIDC.authorize,
+              token: OIDC.token,
+              userinfo: "https://idp.example.com/userinfo",
+              clientId: OIDC.clientId,
+              secretId: "arn:aws:secretsmanager:us-west-2:1:secret:x",
+            },
             signInDays: 7,
             pagesFunction: await buildPagesFunction({ shell: DOMAINS.app, https: true }),
           },

@@ -17,19 +17,18 @@ import {
   type AwsShape,
   CELLD_PORT,
   certificatesTemplate,
-  NO_ORIGIN,
   PRIVATE_AGENT_PORT,
   stackTemplate,
   TEMPLATE_MAX,
 } from "../../../deploy/hosts/aws/template.ts";
 import { ALB_FIXED_BODY_MAX, ALB_RULE_VALUES_MAX } from "../../../deploy/hosts/aws/template-alb.ts";
+import { NO_ORIGIN } from "../../../deploy/hosts/aws/template-pages.ts";
 import { readOptions } from "../../../deploy/own/cli.ts";
 import { signInOf } from "../../../deploy/own/facts.ts";
 import { changedVars, missing, nothingSeen, planText } from "../../../deploy/own/flow.ts";
 import { agentsOf, callbackOf, ssoAnswers } from "../../../deploy/own/plan.ts";
-import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
+import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, HEALTH, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
 import { buildPagesFunction } from "../../../gate/build.ts";
-import { HEALTH, SIGNED_OUT_AT } from "../../../gate/core.ts";
 
 const DOMAINS = { app: "erga.example.com", appZone: "Z1APP", pages: "example-pages.com", pagesZone: "Z2PAGES" };
 const ALB_OIDC = {
@@ -37,8 +36,6 @@ const ALB_OIDC = {
   authorize: "https://idp.example.com/authorize",
   token: "https://idp.example.com/token",
   userinfo: "https://idp.example.com/userinfo",
-  end: "https://idp.example.com/logout",
-  logoutParam: "logout_uri",
   clientId: "alb-client-1",
   secretId: albIdpSecretName("erga-example-com"),
 };
@@ -190,6 +187,9 @@ test("ALB template security invariants: every forward rule authenticates first, 
   expect(r.AppCertificate.Properties.DomainName).toBe(DOMAINS.app);
   expect(r.GatePages.Type).toBe("AWS::CloudFront::Function");
   expect(r.PagesDistribution.Properties.DistributionConfig.Origins[0].DomainName).toBe(NO_ORIGIN);
+  // ALB edge templates stay decoupled from the multi-mode gate/core.ts.
+  expect(readFileSync(join(import.meta.dir, "../../../deploy/hosts/aws/template-alb.ts"), "utf8")).not.toContain("gate/core");
+  expect(readFileSync(join(import.meta.dir, "../../../deploy/hosts/aws/template-pages.ts"), "utf8")).not.toContain("gate/core");
   expect(r.PagesRecordA.Properties.Name).toBe(`*.${DOMAINS.pages}`);
   expect(r.AppRecordA.Properties).toMatchObject({
     HostedZoneId: DOMAINS.appZone,
@@ -288,11 +288,12 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
 
   // awsEntry + ssoAnswers + signInOf + decodeSpec + deployerTemplate (ERGA_GATE = "0", no GATE_KEY).
   const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga-alb/0123456789abcdef";
+  const endUrl = "https://idp.example.com/logout";
   const oidc = {
     authorize: ALB_OIDC.authorize,
     token: ALB_OIDC.token,
     userinfo: ALB_OIDC.userinfo,
-    end: ALB_OIDC.end,
+    end: endUrl,
   };
   const entry = awsEntry(
     { ...ok.answers, region: "us-west-2", logoutParam: "logout_uri" },
@@ -308,7 +309,7 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
       signer: albArn,
       issuer: "https://idp.example.com",
       client: "alb-client-1",
-      end: ALB_OIDC.end,
+      end: endUrl,
       logoutParam: "logout_uri",
     },
   });
@@ -360,7 +361,7 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
       signer: albArn,
       issuer: "https://idp.example.com",
       client: "alb-client-1",
-      end: ALB_OIDC.end,
+      end: endUrl,
       email: { claim: "username", prefix: "idp_" },
     },
   });
@@ -415,7 +416,7 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
       authorization_endpoint: ALB_OIDC.authorize,
       token_endpoint: ALB_OIDC.token,
       userinfo_endpoint: ALB_OIDC.userinfo,
-      end_session_endpoint: ALB_OIDC.end,
+      end_session_endpoint: endUrl,
     })
   );
   expect(disc.userinfo).toBe(ALB_OIDC.userinfo);

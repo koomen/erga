@@ -4,25 +4,24 @@
 // The main stack, in the instance's region:
 //   - the network: a new VPC with a private subnet for the machine and a public one for its way out (a NAT machine or a
 //     NAT gateway), or a private subnet of a VPC the user names, which has its own way out;
-//   - the machine (celld and Chrome, deploy/hosts/aws/machine.ts): no public address, and only CloudFront may reach its port;
+//   - the machine (celld and Chrome, deploy/hosts/aws/machine.ts): no public address, and only the front door (ALB or
+//     CloudFront) may reach its port (plus the internal NLB on PRIVATE_AGENT_PORT when PrivateLink is enabled);
 //   - the bucket (celld's state, the releases, the programs), the KMS key (the bucket and the secrets), the role;
-//   - the edge (what answers the internet): CloudFront, two distributions, the app's and the pages', each with the
-//     machine as its VPC origin. With domains, a second stack in us-east-1 holds the ACM certificates, where CloudFront
-//     needs them (certificatesTemplate). One of two:
-//       cloudfront   nothing in front of Erga: the gate runs inside it (OAuth mode);
-//       gate         the gate in front, with the organization's OIDC sign-in (SSO: gate/mounts/aws/cloudfront.ts):
-//                    separate CloudFront Functions per behavior (sign-in, request check, response signer, and OAuth
-//                    when enabled) with their KeyValueStore in the us-east-1 stack, and a regional Lambda Function URL
-//                    with Origin Access Control in the main stack (replacing Lambda@Edge and the dummy S3 origin), plus
-//                    the key that only the distributions and the machine know (GATE_KEY: the origin's header). It needs
-//                    domains: the functions hold the app's host;
-//   - with domains: the Route 53 records of the app's name and the pages' wildcard name.
+//   - the edge (what answers the internet): the documents' host (`*.<pages>`) is always an origin-less CloudFront
+//     distribution with an inline CloudFront Function (`template-pages.ts`); the app host (`<app>`) is one of:
+//       alb          AWS Application Load Balancer (`template-alb.ts`) with native `authenticate-oidc` (SSO);
+//       cloudfront   plain CloudFront in front of Erga: the gate runs inside Erga (open Google/GitHub sign-in);
+//       gate         CloudFront SSO gate in front (`gate/mounts/aws/cloudfront.ts`, us-east-1 Functions + KeyValueStore
+//                    + regional Lambda Function URLs + GATE_KEY);
+//   - optional PrivateLink private agent listener (`template-private.ts`), and Route 53 alias records for `<app>` and
+//     `*.<pages>`. A second stack in us-east-1 holds CloudFront's ACM certificates (certificatesTemplate).
 //
 // The structure follows the answers (the way out, the domains); the sizes and the machine image are the template's
 // parameters, with defaults, which the user may change in the file.
 
 import { EXCHANGE, FRONT, PATTERNS } from "../../../gate/core.ts";
 import { albEdge, albIdpSecretName, albSecondSubnet, type AlbOidc } from "./template-alb";
+import { CLOUDFRONT_ZONE, NO_CACHE, pagesEdgeResources } from "./template-pages";
 import { PRIVATE_AGENT_PORT, privateAgentResources, type PrivateAgentSpec } from "./template-private";
 
 export { albIdpSecretName, PRIVATE_AGENT_PORT, type AlbOidc };
@@ -45,7 +44,7 @@ export interface AwsShape {
     | { kind: "alb"; oidc: AlbOidc; signInDays: number; pagesFunction: string };
   /**
    * Optional private agent path (AWS PrivateLink): internal NLB with regional ACM cert, VPC Endpoint Service allowing
-   * configured consumer AWS accounts, and EC2 private agent listener on PRIVATE_AGENT_PORT. Only with edge.kind == "gate".
+   * configured consumer AWS accounts, and EC2 private agent listener on PRIVATE_AGENT_PORT. With SSO (`alb` or `gate`).
    */
   privateAgent?: PrivateAgentSpec;
 }
@@ -87,12 +86,10 @@ export interface GateCode {
   lambda: string;
   oauthLambda?: string;
 }
-/** RFC 2606 unroutable placeholder origin for the origin-less PagesDistribution (GatePages answers 100% of requests at the edge). */
-export const NO_ORIGIN = "no-origin.invalid";
 /** Which CloudFront Function parts are present in `code`. */
 export const gatePartsOf = (code: GateCode): GatePart[] => GATE_PARTS.filter((part) => code.functions[part] != null);
 
-/** The port celld answers on, on the machine. Only CloudFront reaches it. */
+/** The port celld answers on, on the machine. Only the front door (ALB or CloudFront) reaches it. */
 export const CELLD_PORT = 8080;
 /** Where the instance's secrets are in Parameter Store: /erga/<stack>/<NAME>. */
 export const paramPath = (stack: string) => `/erga/${stack}/`;
@@ -149,10 +146,6 @@ export const NAT_USER_DATA = [
 
 /** CloudFront's managed origin request policy AllViewer: the viewer's Host, headers, cookies and query to the origin. */
 const ALL_VIEWER = "216adef6-5c7f-47e4-b989-5492eafa07d3";
-/** CloudFront's managed cache policy CachingDisabled: the gate's own answers are never a cache's. */
-const NO_CACHE = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
-/** Route 53's hosted zone of every CloudFront distribution, for an alias record. */
-const CLOUDFRONT_ZONE = "Z2FDTNDATAQYW2";
 
 /**
  * The viewer-request function: X-Forwarded-Host is the Host the viewer asked for.
@@ -395,50 +388,6 @@ function appDistribution(s: AwsShape, gate: boolean): Json {
   };
 }
 
-/**
- * Origin-less documents' distribution (`PagesDistribution`): one inline CloudFront Function (`GatePages`) serves the
- * public parent-fetch loader HTML and `/erga-sw.js` with zero cookies and returns 403 for direct files, with no S3
- * bucket, no VPC origin, and no origin secret. CloudFront requires one origin entry structurally; `NO_ORIGIN` is never
- * contacted because `GatePages` returns a generated response for every viewer request.
- */
-function pagesDistribution(s: AwsShape): Json {
-  return {
-    Type: "AWS::CloudFront::Distribution",
-    Properties: {
-      DistributionConfig: {
-        Comment: `${s.stack} pages`,
-        Enabled: true,
-        PriceClass: "PriceClass_100",
-        HttpVersion: "http2and3",
-        IPV6Enabled: true,
-        Aliases: [`*.${s.domains.pages}`],
-        ViewerCertificate: {
-          AcmCertificateArn: ref("PagesCertificate"),
-          SslSupportMethod: "sni-only",
-          MinimumProtocolVersion: "TLSv1.2_2021",
-        },
-        Origins: [
-          {
-            Id: "none",
-            DomainName: NO_ORIGIN,
-            CustomOriginConfig: { OriginProtocolPolicy: "https-only", HTTPSPort: 443 },
-          },
-        ],
-        DefaultCacheBehavior: {
-          TargetOriginId: "none",
-          ViewerProtocolPolicy: "redirect-to-https",
-          AllowedMethods: ["GET", "HEAD", "OPTIONS"],
-          CachedMethods: ["GET", "HEAD"],
-          Compress: true,
-          CachePolicyId: NO_CACHE,
-          FunctionAssociations: [{ EventType: "viewer-request", FunctionARN: functionArn("GatePages") }],
-        },
-      },
-      Tags: [{ Key: "erga", Value: s.stack }],
-    },
-  };
-}
-
 /** The main stack's template. */
 export function stackTemplate(s: AwsShape): Json {
   if (s.privateAgent && s.edge.kind == "cloudfront")
@@ -455,9 +404,8 @@ export function stackTemplate(s: AwsShape): Json {
             oidc: s.edge.oidc,
             signInDays: s.edge.signInDays,
           },
-          s.domains.pages,
-          net,
-          pagesEdgeResources(s, s.edge.pagesFunction)
+          { domain: s.domains.pages, zone: s.domains.pagesZone, code: s.edge.pagesFunction },
+          net
         )
       : cloudFront(s, s.edge.prefixList, s.edge.kind == "gate");
   const priv = s.privateAgent ? privateAgentResources(s.stack, s.privateAgent, net) : null;
@@ -606,7 +554,7 @@ export function stackTemplate(s: AwsShape): Json {
       },
     },
     Profile: { Type: "AWS::IAM::InstanceProfile", Properties: { Roles: [ref("Role")] } },
-    // Only CloudFront reaches celld's port (and, when enabled, the internal NLB reaches PRIVATE_AGENT_PORT); nothing else comes in.
+    // Only the front door (ALB or CloudFront) reaches celld's port (and, when enabled, the internal NLB reaches PRIVATE_AGENT_PORT).
     Firewall: {
       Type: "AWS::EC2::SecurityGroup",
       Properties: {
@@ -693,37 +641,10 @@ interface Edge {
   outputs: Json;
 }
 
-/** Shared origin-less pages CloudFront distribution, inline GatePages function, and *.pages Route 53 records. */
-function pagesEdgeResources(s: AwsShape, pagesCode: string): Json {
-  const r: Json = {
-    GatePages: {
-      Type: "AWS::CloudFront::Function",
-      Properties: {
-        Name: `${s.stack}-pages`,
-        AutoPublish: true,
-        FunctionConfig: { Comment: "Erga: inline parent-fetch pages loader and service worker", Runtime: "cloudfront-js-2.0" },
-        FunctionCode: pagesCode,
-      },
-    },
-    PagesDistribution: pagesDistribution(s),
-  };
-  for (const type of ["A", "AAAA"])
-    r[`PagesRecord${type}`] = {
-      Type: "AWS::Route53::RecordSet",
-      Properties: {
-        HostedZoneId: s.domains.pagesZone,
-        Name: `*.${s.domains.pages}`,
-        Type: type,
-        AliasTarget: { DNSName: att("PagesDistribution", "DomainName"), HostedZoneId: CLOUDFRONT_ZONE },
-      },
-    };
-  return r;
-}
-
 /**
  * CloudFront in front: the app distribution with the machine as its VPC origin, the shared origin-less pages
- * distribution, and their Route 53 alias records. `gate`: with the gate in front (its functions are the us-east-1
- * stack's, and their ARNs this stack's parameters), else with the function that says the viewer's host.
+ * distribution (`template-pages.ts`), and their Route 53 alias records. `gate`: with the gate in front (its functions
+ * are the us-east-1 stack's, and their ARNs this stack's parameters), else with the function that says the viewer's host.
  */
 function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
   const machineArn = sub("arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Machine}");
@@ -785,7 +706,7 @@ function cloudFront(s: AwsShape, prefixList: string, gate: boolean): Edge {
           },
         }),
     AppDistribution: appDistribution(s, gate),
-    ...pagesEdgeResources(s, pagesCode),
+    ...pagesEdgeResources({ stack: s.stack, pages: s.domains.pages, pagesZone: s.domains.pagesZone, pagesCode }),
   };
   for (const type of ["A", "AAAA"])
     resources[`AppRecord${type}`] = {

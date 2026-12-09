@@ -7,6 +7,7 @@
 //      parent, multi-label eTLD+1 sibling, shared) on both Cloudflare and AWS across both sign-in modes.
 
 import { Arbitrary, Schema } from "effect";
+import { CLOUDFRONT_ZONE, NO_CACHE, NO_ORIGIN, pagesEdgeResources } from "../../../deploy/hosts/aws/template-pages.ts";
 import { noAnswers, pagesOf, pagesProblem } from "../../../deploy/own/plan.ts";
 import * as gateBuild from "../../../gate/build.ts";
 import { after, ASK, CALLER, gate, open, RESOURCE, seal, SERVER } from "../../../gate/core.ts";
@@ -341,7 +342,7 @@ interface InlinePagesFnObs {
 
 defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
   id: "plan.phase2.aws.inline-pages-loader-function",
-  owns: ["gate/build.ts", "deploy/hosts/aws/gate.ts", "deploy/hosts/aws/template.ts"],
+  owns: ["gate/build.ts", "deploy/hosts/aws/gate.ts", "deploy/hosts/aws/template.ts", "deploy/hosts/aws/template-pages.ts"],
   law: {
     id: "PLAN.PHASE2.AWS_INLINE_PAGES_LOADER_FN",
     statement:
@@ -444,8 +445,54 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
         const { key: _k, ...settings } = cfg;
         const code = builder ? await builder(settings) : await gateBuild.buildFunction(pagesPart as gateBuild.Part, settings);
         const bytes = new TextEncoder().encode(code).length;
+        const stackName = `erga-${plan.appHost.replace(/\./g, "-")}`;
+        const res = pagesEdgeResources({ stack: stackName, pages: plan.pagesDomain, pagesZone: "Z2PAGES", pagesCode: code }) as Record<
+          string,
+          { Type: string; Properties: Record<string, any> }
+        >;
+        const distCfg = res.PagesDistribution?.Properties?.DistributionConfig;
+        const templateOk =
+          res.GatePages?.Type === "AWS::CloudFront::Function" &&
+          res.GatePages.Properties.Name === `${stackName}-pages` &&
+          res.GatePages.Properties.AutoPublish === true &&
+          res.GatePages.Properties.FunctionConfig?.Runtime === "cloudfront-js-2.0" &&
+          res.GatePages.Properties.FunctionConfig?.Comment === "Erga: inline parent-fetch pages loader and service worker" &&
+          res.GatePages.Properties.FunctionCode === code &&
+          res.PagesDistribution?.Type === "AWS::CloudFront::Distribution" &&
+          distCfg?.Comment === `${stackName} pages` &&
+          distCfg?.Enabled === true &&
+          distCfg?.PriceClass === "PriceClass_100" &&
+          distCfg?.HttpVersion === "http2and3" &&
+          distCfg?.IPV6Enabled === true &&
+          distCfg?.Aliases?.[0] === `*.${plan.pagesDomain}` &&
+          distCfg?.ViewerCertificate?.AcmCertificateArn?.Ref === "PagesCertificate" &&
+          distCfg?.ViewerCertificate?.SslSupportMethod === "sni-only" &&
+          distCfg?.ViewerCertificate?.MinimumProtocolVersion === "TLSv1.2_2021" &&
+          distCfg?.Origins?.[0]?.Id === "none" &&
+          distCfg?.Origins?.[0]?.DomainName === NO_ORIGIN &&
+          distCfg?.Origins?.[0]?.CustomOriginConfig?.OriginProtocolPolicy === "https-only" &&
+          distCfg?.DefaultCacheBehavior?.TargetOriginId === "none" &&
+          distCfg?.DefaultCacheBehavior?.ViewerProtocolPolicy === "redirect-to-https" &&
+          distCfg?.DefaultCacheBehavior?.AllowedMethods?.join(",") === "GET,HEAD,OPTIONS" &&
+          distCfg?.DefaultCacheBehavior?.CachedMethods?.join(",") === "GET,HEAD" &&
+          distCfg?.DefaultCacheBehavior?.Compress === true &&
+          distCfg?.DefaultCacheBehavior?.CachePolicyId === NO_CACHE &&
+          distCfg?.DefaultCacheBehavior?.FunctionAssociations?.[0]?.EventType === "viewer-request" &&
+          distCfg?.DefaultCacheBehavior?.FunctionAssociations?.[0]?.FunctionARN?.["Fn::GetAtt"]?.join(".") ===
+            "GatePages.FunctionMetadata.FunctionARN" &&
+          res.PagesDistribution.Properties.Tags?.[0]?.Key === "erga" &&
+          res.PagesDistribution.Properties.Tags?.[0]?.Value === stackName &&
+          (["A", "AAAA"] as const).every(
+            (t) =>
+              res[`PagesRecord${t}`]?.Type === "AWS::Route53::RecordSet" &&
+              res[`PagesRecord${t}`].Properties.HostedZoneId === "Z2PAGES" &&
+              res[`PagesRecord${t}`].Properties.Name === `*.${plan.pagesDomain}` &&
+              res[`PagesRecord${t}`].Properties.Type === t &&
+              res[`PagesRecord${t}`].Properties.AliasTarget?.DNSName?.["Fn::GetAtt"]?.join(".") === "PagesDistribution.DomainName" &&
+              res[`PagesRecord${t}`].Properties.AliasTarget?.HostedZoneId === CLOUDFRONT_ZONE
+          );
         observe("obs", {
-          functionExists: true,
+          functionExists: templateOk,
           under10Kb: bytes <= gateBuild.FUNCTION_MAX,
           refusedZero: gateBuild.refused(code).length === 0,
           loaderAndSw200NoCookie: code.includes("/erga-sw.js"),
