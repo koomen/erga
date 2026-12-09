@@ -69,7 +69,7 @@ async function compareCampaign<H, P, E>(
           lastFailure = fail;
           return false;
         }),
-      { runs, seed, size: spec.histories.size, maxShrinks: spec.histories.maxShrinks ?? 120 }
+      { runs, seed, size: spec.histories.size, maxShrinks: globalThis.__ergaGapsSilent ? 0 : (spec.histories.maxShrinks ?? 120) }
     )
   );
   if (res._tag === "Passed") return null;

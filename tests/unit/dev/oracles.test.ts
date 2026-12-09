@@ -515,4 +515,60 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
     // Same choices produce identical deterministic release order
     expect(await run([1, 0, 0])).toEqual(r1);
   });
+
+  test("gaps.ts persistent worker pool recovers from crashing and timing-out mutants on a single slot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "erga-gaps-recover-"));
+    try {
+      const targetFile = join(dir, "hazard.ts");
+      const oracleFile = join(dir, "hazard.oracle.test.ts");
+      writeFileSync(
+        targetFile,
+        [
+          "let poisoned = false;",
+          "export function compute(x: number): number {",
+          "  if (poisoned) return -1;",
+          "  if (x === -999) process.exit(1);",
+          "  if (x === -888) { for (;;) {} }",
+          "  if (x === -777) { poisoned = true; return -1; }",
+          "  return x + 1;",
+          "}",
+        ].join("\n"),
+        "utf8"
+      );
+      const indexUrl = resolve(import.meta.dir, "../../../dev/oracles/index.ts");
+      writeFileSync(
+        oracleFile,
+        [
+          `import { defineOracle, differs, pass } from ${JSON.stringify(indexUrl)};`,
+          `import { compute } from ${JSON.stringify(targetFile)};`,
+          "defineOracle({",
+          '  id: "selftest:hazard",',
+          '  law: { id: "inc", statement: "returns x + 1", authority: "self-test" },',
+          '  histories: { fixed: [{ name: "one", history: 1 }, { name: "five", history: 5 }] },',
+          "  model: (n: number) => n + 1,",
+          '  targets: [{ name: "real", kind: "real", drive(n, observe) { observe("out", compute(n)); } }],',
+          '  check: (_n, t, exp) => differs("inc", "out", t[0]?.value, exp) ?? pass,',
+          "});",
+        ].join("\n"),
+        "utf8"
+      );
+      const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
+      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--timeout", "500", "--json"], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      expect(code, `gaps.ts stderr: ${err}`).toBe(0);
+      const parsed = JSON.parse(out) as {
+        counts: { killed: number; survived: number; uncovered: number; timeout: number };
+      };
+      // `if (x === -999) -> if (true)` crashes worker (killed); `if (x === -888) -> if (true)` hangs (timeout);
+      // `if (x === -777) -> if (true)` poisons module state -> worker respawns so innocent `if (false)` guards still survive.
+      expect(parsed.counts.timeout).toBeGreaterThanOrEqual(1);
+      expect(parsed.counts.killed).toBeGreaterThanOrEqual(4);
+      expect(parsed.counts.survived).toBeGreaterThanOrEqual(3);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

@@ -185,6 +185,14 @@ export interface ProgrammaticResult {
   readonly failure?: FailureDetail;
 }
 
+export interface ReproCase {
+  readonly oracleId: string;
+  readonly target: string;
+  readonly route: RouteKind;
+  readonly unit: string;
+  run(): Promise<FailureDetail | null>;
+}
+
 export interface RegisteredOracle {
   readonly id: string;
   readonly law: Law;
@@ -192,6 +200,7 @@ export interface RegisteredOracle {
   readonly targets: readonly string[];
   runReproducible(targetFilter?: string): Promise<ProgrammaticResult>;
   runRandom(targetFilter?: string): Promise<ProgrammaticResult>;
+  buildReproCases(targetFilter?: string): Promise<ReproCase[]>;
 }
 
 declare global {
@@ -434,11 +443,12 @@ function scaledRuns(base?: number): number {
 export async function runCampaign<H, P, E>(
   spec: OracleSpec<H, P, E>,
   target: OracleTarget<P>,
-  opts: { seed?: number; replay?: string; runs?: number; unit: string }
+  opts: { seed?: number; replay?: string; runs?: number; maxShrinks?: number; unit: string }
 ): Promise<{ ok: true } | { ok: false; failure: FailureDetail; shrunkInput: H; replay: string }> {
   if (!spec.arbitrary) throw new Error(`Oracle ${spec.id} has no arbitrary for campaign ${opts.unit}`);
   let latchedClass: string | null = null;
   let lastLatchedFailure: FailureDetail | null = null;
+  const maxShrinks = opts.maxShrinks ?? (globalThis.__ergaGapsSilent ? 0 : (spec.histories.maxShrinks ?? 200));
 
   const checkRes = await Effect.runPromise(
     Arbitrary.checkEffect(
@@ -463,7 +473,7 @@ export async function runCampaign<H, P, E>(
         : {
             runs: opts.runs ?? scaledRuns(spec.histories.runs),
             size: spec.histories.size,
-            maxShrinks: spec.histories.maxShrinks ?? 200,
+            maxShrinks,
             ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
           }
     )
@@ -496,6 +506,31 @@ export async function sampleConstructedBases<H>(
   size?: number
 ): Promise<readonly H[]> {
   return Effect.runPromise(Arbitrary.sampleEffect(arb, { count, seed, ...(size !== undefined ? { size } : {}) }));
+}
+
+async function sampleCampaignHistories<H>(arb: Arbitrary.Arbitrary<H>, opts: { seed: number; runs: number; size?: number }): Promise<H[]> {
+  const out: H[] = [];
+  await Effect.runPromise(
+    Arbitrary.checkEffect(
+      arb,
+      (history) =>
+        Effect.sync(() => {
+          out.push(history);
+          return true;
+        }),
+      { runs: opts.runs, seed: opts.seed, size: opts.size, maxShrinks: 0 }
+    )
+  );
+  return out;
+}
+
+function clonerOf<H>(h: H): () => H {
+  try {
+    structuredClone(h);
+    return () => structuredClone(h);
+  } catch {
+    return () => h;
+  }
 }
 
 export function selectTargets<P>(targets: readonly OracleTarget<P>[], filter?: string): readonly OracleTarget<P>[] {
@@ -703,6 +738,160 @@ export function registerOracle<H, P = H, E = unknown>(
     return { ok: true, oracleId: spec.id, target: targets.map((t) => t.name).join(","), route: "random-seed", unit: "random seed" };
   };
 
+  const buildReproCases = async (targetFilter?: string): Promise<ReproCase[]> => {
+    const targets = selectTargets(spec.targets, targetFilter);
+    const fixedSeeds = spec.histories.fixedSeeds ?? (spec.arbitrary ? [0, 1] : []);
+    const cases: ReproCase[] = [];
+
+    const constructedCache: { name: string; enters: readonly string[]; histories: (() => H)[] }[] = [];
+    if (spec.arbitrary) {
+      for (let idx = 0; idx < (spec.histories.constructed ?? []).length; idx++) {
+        const c = spec.histories.constructed![idx]!;
+        const baseCount = c.bases ?? (c.build.length === 0 ? 1 : 3);
+        const seed = (fixedSeeds[0] ?? 0) + 1000 + idx;
+        const bases = await sampleConstructedBases(spec.arbitrary, baseCount, seed, spec.histories.size);
+        constructedCache.push({
+          name: c.name,
+          enters: c.enters,
+          histories: bases.map((base, b) => clonerOf(c.build(base, seed + b))),
+        });
+      }
+    }
+
+    const seedHistories = new Map<number, (() => H)[]>();
+    if (spec.arbitrary) {
+      const runs = scaledRuns(spec.histories.runs);
+      for (const seed of fixedSeeds) {
+        const sampled = await sampleCampaignHistories(spec.arbitrary, { seed, runs, size: spec.histories.size });
+        seedHistories.set(seed, sampled.map(clonerOf));
+      }
+    }
+
+    for (const target of targets) {
+      for (const f of spec.histories.fixed ?? []) {
+        cases.push({
+          oracleId: spec.id,
+          target: target.name,
+          route: "fixed-history",
+          unit: f.name,
+          run: async () => {
+            const res = await evaluateOnce(spec, target.drive, f.history, f.enters);
+            return res.ok ? null : res.failure!;
+          },
+        });
+      }
+
+      if (spec.histories.enumerated && spec.histories.enumerated.length > 0) {
+        const items = spec.histories.enumerated;
+        cases.push({
+          oracleId: spec.id,
+          target: target.name,
+          route: "enumerated",
+          unit: "enumerated",
+          run: async () => {
+            const allReached = new Set<string>();
+            for (const e of items) {
+              const res = await evaluateOnce(spec, target.drive, e.history);
+              if (!res.ok) return res.failure!;
+              for (const s of res.reached) allReached.add(s);
+            }
+            for (const req of spec.states ?? []) {
+              if (!allReached.has(req)) {
+                return {
+                  kind: "missed-reach",
+                  classKey: `missed-reach:${req}`,
+                  message: `enumerated histories never entered ${JSON.stringify(req)}`,
+                };
+              }
+            }
+            return null;
+          },
+        });
+      }
+
+      for (const c of constructedCache) {
+        for (let b = 0; b < c.histories.length; b++) {
+          const next = c.histories[b]!;
+          cases.push({
+            oracleId: spec.id,
+            target: target.name,
+            route: "constructed",
+            unit: `${c.name}#${b}`,
+            run: async () => {
+              const res = await evaluateOnce(spec, target.drive, next(), c.enters);
+              return res.ok ? null : res.failure!;
+            },
+          });
+        }
+      }
+
+      for (const seed of fixedSeeds) {
+        const list = seedHistories.get(seed) ?? [];
+        for (let k = 0; k < list.length; k++) {
+          const next = list[k]!;
+          cases.push({
+            oracleId: spec.id,
+            target: target.name,
+            route: "fixed-seed",
+            unit: `fixed seed ${seed}#${k}`,
+            run: async () => {
+              const res = await evaluateOnce(spec, target.drive, next());
+              return res.ok ? null : res.failure!;
+            },
+          });
+        }
+      }
+    }
+
+    if (spec.differential && differentialRunner) {
+      const [a, b] = spec.differential.against;
+      const activeNames = new Set(targets.map((t) => t.name));
+      if (activeNames.has(a) && activeNames.has(b)) {
+        const pair = `${a}<->${b}`;
+        for (const f of spec.histories.fixed ?? []) {
+          cases.push({
+            oracleId: spec.id,
+            target: pair,
+            route: "differential",
+            unit: `fixed:${f.name}`,
+            run: () => differentialRunner.runFixed(spec, f.history, `fixed:${f.name}`),
+          });
+        }
+        for (const c of constructedCache) {
+          for (let bIdx = 0; bIdx < c.histories.length; bIdx++) {
+            const next = c.histories[bIdx]!;
+            cases.push({
+              oracleId: spec.id,
+              target: pair,
+              route: "differential",
+              unit: `constructed:${c.name}#${bIdx}`,
+              run: () => differentialRunner.runFixed(spec, next(), `constructed:${c.name}#${bIdx}`),
+            });
+          }
+        }
+        if (spec.arbitrary) {
+          const seed = fixedSeeds[0] ?? 0;
+          const diffRuns = Math.min(20, scaledRuns(spec.histories.runs));
+          const diffList =
+            seedHistories.get(seed)?.slice(0, diffRuns) ??
+            (await sampleCampaignHistories(spec.arbitrary, { seed, runs: diffRuns, size: spec.histories.size })).map(clonerOf);
+          for (let k = 0; k < diffList.length; k++) {
+            const next = diffList[k]!;
+            cases.push({
+              oracleId: spec.id,
+              target: pair,
+              route: "differential",
+              unit: `seed:${seed}#${k}`,
+              run: () => differentialRunner.runFixed(spec, next(), `seed:${seed}`),
+            });
+          }
+        }
+      }
+    }
+
+    return cases;
+  };
+
   const registered: RegisteredOracle = {
     id: spec.id,
     law: spec.law,
@@ -710,6 +899,7 @@ export function registerOracle<H, P = H, E = unknown>(
     targets: spec.targets.map((t) => t.name),
     runReproducible,
     runRandom,
+    buildReproCases,
   };
 
   if (!globalThis.__ergaOracles) globalThis.__ergaOracles = [];

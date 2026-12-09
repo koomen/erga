@@ -17,7 +17,7 @@ import { ergaDir } from "../../deploy/cli/config.ts";
 import { ROOT, scratchRoot } from "../../deploy/root.ts";
 import { gapsDefaultJobs, machineActive, takeSlot, waitUntilClear } from "../turn.ts";
 import { recordLoadSpike, recordTelemetry } from "../workflow/telemetry.ts";
-import { getRegisteredOracles } from "./core.ts";
+import { getRegisteredOracles, type ReproCase } from "./core.ts";
 
 export interface MutantSite {
   readonly id: number;
@@ -377,13 +377,39 @@ interface SiteResult {
   readonly killedBy?: string;
 }
 
+const MARKER = "__ERGA_GAPS_JSON__";
+
+async function* readLines(stream: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const reader = stream.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+        yield buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+      }
+    }
+    buf += dec.decode();
+    if (buf.length > 0) yield buf;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+const sendMsg = (payload: unknown) => {
+  process.stdout.write(`${MARKER}${JSON.stringify(payload)}\n`);
+};
+
 // ---------------------------------------------------------------- worker entry (invoked via Bun.spawn + --preload)
 
 async function runWorker(): Promise<void> {
   const mode = process.env.ERGA_GAPS_MODE;
   const oraclePath = process.env.ERGA_GAPS_ORACLE!;
   const targetFilter = process.env.ERGA_GAPS_TARGET || "real";
-  const marker = "__ERGA_GAPS_JSON__";
 
   await import(oraclePath);
   const idFilter = (process.env.ERGA_GAPS_ID ?? "")
@@ -394,55 +420,135 @@ async function runWorker(): Promise<void> {
   const oracles = idFilter.length > 0 ? allOracles.filter((o) => idFilter.includes(o.id)) : allOracles;
   if (oracles.length === 0) {
     const suffix = idFilter.length > 0 ? ` matching --id ${idFilter.join(",")}` : "";
-    console.log(`${marker}${JSON.stringify({ error: `no oracles registered in ${oraclePath}${suffix}` })}`);
+    sendMsg({ error: `no oracles registered in ${oraclePath}${suffix}` });
     return;
   }
 
   if (mode === "discover") {
     const owned = [...new Set(oracles.flatMap((o) => o.owns))];
-    console.log(`${marker}${JSON.stringify({ ok: true, owns: owned })}`);
+    sendMsg({ ok: true, owns: owned });
     process.exit(0);
   }
 
-  if (mode === "baseline") {
+  if (mode === "worker") {
     globalThis.__ergaMutantId = -1;
-    globalThis.__ergaMutantHits = new Set<number>();
-    for (const o of oracles) {
-      const r = await o.runReproducible(targetFilter);
-      if (!r.ok) {
-        console.log(`${marker}${JSON.stringify({ error: `baseline failed in ${o.id} (${r.unit}): ${r.failure?.message}` })}`);
-        return;
-      }
-    }
-    const hits1 = [...globalThis.__ergaMutantHits].sort((a, b) => a - b);
-    globalThis.__ergaMutantHits = new Set<number>();
-    for (const o of oracles) {
-      const r = await o.runReproducible(targetFilter);
-      if (!r.ok) {
-        console.log(`${marker}${JSON.stringify({ error: `second baseline pass failed in ${o.id} (${r.unit}): ${r.failure?.message}` })}`);
-        return;
-      }
-    }
-    console.log(`${marker}${JSON.stringify({ ok: true, hitSites: hits1, oracles: oracles.map((o) => o.id) })}`);
-    process.exit(0);
-  }
+    const genHits = new Set<number>();
+    globalThis.__ergaMutantHits = genHits;
+    const cases: ReproCase[] = [];
+    for (const o of oracles) cases.push(...(await o.buildReproCases(targetFilter)));
 
-  if (mode === "batch") {
-    const ids = (process.env.ERGA_GAPS_IDS ?? "").split(",").filter(Boolean).map(Number);
-    const results: SiteResult[] = [];
-    for (const id of ids) {
+    if (process.env.ERGA_GAPS_BASELINE === "1") {
+      const allHits1 = new Set<number>(genHits);
+      const allHits2 = new Set<number>(genHits);
+      const caseHits1: number[][] = new Array(cases.length);
+      const caseHits2: number[][] = new Array(cases.length);
+      const costMs: number[] = new Array(cases.length);
+
+      for (let i = 0; i < cases.length; i++) {
+        const c = cases[i]!;
+        const hits = new Set<number>();
+        globalThis.__ergaMutantHits = hits;
+        const tc0 = performance.now();
+        const fail = await c.run();
+        costMs[i] = performance.now() - tc0;
+        if (fail) {
+          sendMsg({ op: "baseline", error: `baseline failed in ${c.oracleId} (${c.unit}): ${fail.message}` });
+          process.exit(0);
+        }
+        const list = [...hits];
+        caseHits1[i] = list;
+        for (const id of list) allHits1.add(id);
+      }
+
+      for (let i = 0; i < cases.length; i++) {
+        const c = cases[i]!;
+        const hits = new Set<number>();
+        globalThis.__ergaMutantHits = hits;
+        const fail = await c.run();
+        if (fail) {
+          sendMsg({ op: "baseline", error: `second baseline pass failed in ${c.oracleId} (${c.unit}): ${fail.message}` });
+          process.exit(0);
+        }
+        const list = [...hits];
+        caseHits2[i] = list;
+        for (const id of list) allHits2.add(id);
+      }
+
+      const siteCasesMap = new Map<number, Set<number>>();
+      for (let i = 0; i < cases.length; i++) {
+        for (const id of caseHits1[i]!) {
+          let s = siteCasesMap.get(id);
+          if (!s) {
+            s = new Set<number>();
+            siteCasesMap.set(id, s);
+          }
+          s.add(i);
+        }
+        for (const id of caseHits2[i]!) {
+          let s = siteCasesMap.get(id);
+          if (!s) {
+            s = new Set<number>();
+            siteCasesMap.set(id, s);
+          }
+          s.add(i);
+        }
+      }
+      const siteToCases: Record<number, number[]> = {};
+      for (const [id, set] of siteCasesMap) {
+        siteToCases[id] = [...set].sort((a, b) => costMs[a]! - costMs[b]! || caseHits1[a]!.length - caseHits1[b]!.length || a - b);
+      }
+      const fullSet = new Set<number>(genHits);
+      for (const id of allHits1) if (!allHits2.has(id) || !siteToCases[id]?.length) fullSet.add(id);
+      sendMsg({
+        op: "baseline",
+        ok: true,
+        hitSites: [...allHits1].sort((a, b) => a - b),
+        siteToCases,
+        fullSites: [...fullSet].sort((a, b) => a - b),
+        caseCount: cases.length,
+        oracles: oracles.map((o) => o.id),
+      });
+    } else {
+      sendMsg({ op: "ready", ok: true, caseCount: cases.length });
+    }
+
+    globalThis.__ergaMutantHits = undefined;
+    for await (const rawLine of readLines(Bun.stdin.stream())) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const req = JSON.parse(line) as { op: string; id?: number; caseIds?: number[]; full?: boolean };
+      if (req.op === "quit") process.exit(0);
+      if (req.op !== "test" || req.id === undefined) continue;
+
+      const id = req.id;
       globalThis.__ergaMutantId = id;
       globalThis.__ergaMutantHits = undefined;
       let killedBy: string | undefined;
-      for (const o of oracles) {
-        const r = await o.runReproducible(targetFilter);
-        if (!r.ok) {
-          killedBy = `${o.id} [${r.route}:${r.unit}] ${r.failure?.classKey ?? "fail"}`;
-          break;
+      let killedCase: ReproCase | undefined;
+      if (req.full) {
+        for (const o of oracles) {
+          const r = await o.runReproducible(targetFilter);
+          if (!r.ok) {
+            killedBy = `${o.id} [${r.route}:${r.unit}] ${r.failure?.classKey ?? "fail"}`;
+            break;
+          }
+        }
+      } else {
+        for (const ci of req.caseIds ?? []) {
+          const c = cases[ci];
+          if (!c) continue;
+          const fail = await c.run();
+          if (fail) {
+            killedBy = `${c.oracleId} [${c.route}:${c.unit}] ${fail.classKey ?? "fail"}`;
+            killedCase = c;
+            break;
+          }
         }
       }
       if (killedBy) {
-        results.push({ id, status: "killed", killedBy });
+        globalThis.__ergaMutantId = -1;
+        const dirty = killedCase ? (await killedCase.run()) !== null : false;
+        sendMsg({ op: "result", result: { id, status: "killed", killedBy } satisfies SiteResult, dirty });
         continue;
       }
       let randomKill = false;
@@ -454,14 +560,138 @@ async function runWorker(): Promise<void> {
           break;
         }
       }
-      results.push({ id, status: randomKill ? "random-only" : "survived", ...(killedBy ? { killedBy } : {}) });
+      globalThis.__ergaMutantId = -1;
+      sendMsg({
+        op: "result",
+        result: { id, status: randomKill ? "random-only" : "survived", ...(killedBy ? { killedBy } : {}) } satisfies SiteResult,
+        dirty: false,
+      });
     }
-    console.log(`${marker}${JSON.stringify({ ok: true, results })}`);
     process.exit(0);
   }
 }
 
 // ---------------------------------------------------------------- coordinator CLI
+
+class PersistentWorker {
+  private proc: ReturnType<typeof Bun.spawn>;
+  private pending: ((msg: { timedOut: boolean; crashed?: boolean; json?: any }) => void) | null = null;
+  private queued: any[] = [];
+  private stderrBuf = "";
+  dead = false;
+
+  constructor(planPath: string, oraclePath: string, targetFilter: string, envMore: Record<string, string>) {
+    const preload = resolve(import.meta.dir, "gaps-preload.ts");
+    const self = resolve(import.meta.dir, "gaps.ts");
+    this.proc = Bun.spawn(["bun", "--preload", preload, self], {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        ERGA_GAPS_PLAN: planPath,
+        ERGA_GAPS_ORACLE: oraclePath,
+        ERGA_GAPS_TARGET: targetFilter,
+        ERGA_GAPS_MODE: "worker",
+        ...envMore,
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    void this.pumpStdout();
+    void this.pumpStderr();
+    void this.proc.exited.then(() => {
+      this.dead = true;
+      const p = this.pending;
+      if (p) {
+        this.pending = null;
+        p({ timedOut: false, crashed: true });
+      }
+    });
+  }
+
+  private async pumpStdout() {
+    for await (const line of readLines(this.proc.stdout as ReadableStream<Uint8Array>)) {
+      const idx = line.indexOf(MARKER);
+      if (idx < 0) continue;
+      let parsed: any;
+      try {
+        parsed = JSON.parse(line.slice(idx + MARKER.length));
+      } catch {
+        continue;
+      }
+      const p = this.pending;
+      if (p) {
+        this.pending = null;
+        p({ timedOut: false, json: parsed });
+      } else {
+        this.queued.push(parsed);
+      }
+    }
+  }
+
+  private async pumpStderr() {
+    try {
+      this.stderrBuf = await new Response(this.proc.stderr as ReadableStream<Uint8Array>).text();
+    } catch {}
+  }
+
+  rawStderr(): string {
+    return this.stderrBuf.trim();
+  }
+
+  nextMessage(timeoutMs: number): Promise<{ timedOut: boolean; crashed?: boolean; json?: any }> {
+    if (this.queued.length > 0) return Promise.resolve({ timedOut: false, json: this.queued.shift() });
+    if (this.dead) return Promise.resolve({ timedOut: false, crashed: true });
+    return new Promise((done) => {
+      const timer = setTimeout(() => {
+        if (this.pending) {
+          this.pending = null;
+          this.kill();
+          done({ timedOut: true });
+        }
+      }, timeoutMs);
+      this.pending = (res) => {
+        clearTimeout(timer);
+        done(res);
+      };
+    });
+  }
+
+  async request(payload: unknown, timeoutMs: number): Promise<{ timedOut: boolean; crashed?: boolean; json?: any }> {
+    if (this.dead) return { timedOut: false, crashed: true };
+    const sink = this.proc.stdin as { write(s: string): void; flush(): void };
+    try {
+      sink.write(`${JSON.stringify(payload)}\n`);
+      sink.flush();
+    } catch {
+      this.kill();
+      return { timedOut: false, crashed: true };
+    }
+    return this.nextMessage(timeoutMs);
+  }
+
+  kill() {
+    this.dead = true;
+    try {
+      this.proc.kill("SIGKILL");
+    } catch {}
+  }
+
+  close() {
+    if (this.dead) return;
+    try {
+      const sink = this.proc.stdin as { write(s: string): void; flush(): void; end(): void };
+      sink.write('{"op":"quit"}\n');
+      sink.flush();
+      sink.end();
+    } catch {
+      this.kill();
+    }
+    setTimeout(() => {
+      if (!this.dead) this.kill();
+    }, 300).unref?.();
+  }
+}
 
 async function spawnWorker(
   planPath: string,
@@ -508,7 +738,6 @@ async function runCoordinator(): Promise<void> {
   const oracleIds: string[] = [];
   let targetFilter = "real";
   let timeoutMs = 15_000;
-  let batchSize = 15;
   let jobs = gapsDefaultJobs(availableParallelism());
   let asJson = false;
 
@@ -520,7 +749,7 @@ async function runCoordinator(): Promise<void> {
       if (v) oracleIds.push(v);
     } else if (a === "--target") targetFilter = args[++i] ?? "real";
     else if (a === "--timeout") timeoutMs = Number(args[++i] ?? 15_000);
-    else if (a === "--batch-size") batchSize = Math.max(1, Number(args[++i] ?? 15));
+    else if (a === "--batch-size") ++i;
     else if (a === "--jobs") jobs = Math.max(1, Number(args[++i] ?? jobs));
     else if (a === "--json") asJson = true;
     else targetFiles.push(a);
@@ -533,7 +762,6 @@ async function runCoordinator(): Promise<void> {
     process.exit(2);
   }
 
-  const t0 = performance.now();
   const started = new Date().toISOString();
   const oraclePath = realpathSync(resolve(oracleArg));
   const idEnv: Record<string, string> = oracleIds.length > 0 ? { ERGA_GAPS_ID: oracleIds.join(",") } : {};
@@ -564,6 +792,7 @@ async function runCoordinator(): Promise<void> {
       });
       recordLoadSpike(erga, { trigger: "gaps:start", active: machineActive(erga) });
     }
+    const t0 = performance.now();
     const load1mStart = Math.round(loadavg()[0] * 100) / 100;
     if (targetFiles.length === 0) {
       writeFileSync(planPath, JSON.stringify({ targets: {} }), "utf8");
@@ -592,74 +821,88 @@ async function runCoordinator(): Promise<void> {
 
     writeFileSync(planPath, JSON.stringify({ targets: targetsMap }), "utf8");
     const tBase = performance.now();
-    const baseline = await spawnWorker(
-      planPath,
-      oraclePath,
-      targetFilter,
-      { ...idEnv, ERGA_GAPS_MODE: "baseline" },
-      Math.max(timeoutMs, 30_000)
-    );
-    const baselineMs = Math.max(500, Math.round((performance.now() - tBase) / 2));
-    if (baseline.timedOut || !baseline.json?.ok) {
-      console.error(`Baseline failed: ${baseline.json?.error ?? baseline.raw}`);
-      process.exit(1);
-    }
-
-    const hitSet = new Set<number>(baseline.json.hitSites as number[]);
     const results = new Map<number, SiteResult>();
-    for (const s of allSites) {
-      if (!hitSet.has(s.id)) results.set(s.id, { id: s.id, status: "uncovered" });
-    }
-
-    const hitIds = allSites.filter((s) => hitSet.has(s.id)).map((s) => s.id);
-    const queue: number[][] = [];
-    for (let i = 0; i < hitIds.length; i += batchSize) queue.push(hitIds.slice(i, i + batchSize));
-    const singleTimeoutMs = Math.max(5_000, Math.min(timeoutMs, baselineMs * 4));
-
-    const runOneBatch = async (ids: number[]) => {
-      const r = await spawnWorker(
-        planPath,
-        oraclePath,
-        targetFilter,
-        { ...idEnv, ERGA_GAPS_MODE: "batch", ERGA_GAPS_IDS: ids.join(",") },
-        timeoutMs
-      );
-      if (!r.timedOut && r.json?.ok) {
-        for (const item of r.json.results as SiteResult[]) results.set(item.id, item);
-        return;
+    const baseWorker = new PersistentWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_BASELINE: "1" });
+    const pool: PersistentWorker[] = [baseWorker];
+    try {
+      const baseline = await baseWorker.nextMessage(Math.max(timeoutMs, 30_000));
+      const baselineMs = Math.max(500, Math.round((performance.now() - tBase) / 2));
+      if (baseline.timedOut || !baseline.json?.ok) {
+        console.error(`Baseline failed: ${baseline.json?.error ?? (baseWorker.rawStderr() || "worker exited")}`);
+        process.exit(1);
       }
-      if (ids.length === 1) {
-        results.set(ids[0]!, {
-          id: ids[0]!,
-          status: r.timedOut ? "timeout" : "killed",
-          killedBy: r.timedOut ? undefined : "process-crash",
-        });
-        return;
+
+      const hitSet = new Set<number>(baseline.json.hitSites as number[]);
+      const siteToCases = (baseline.json.siteToCases ?? {}) as Record<number, number[]>;
+      const fullSet = new Set<number>((baseline.json.fullSites ?? []) as number[]);
+      for (const s of allSites) {
+        if (!hitSet.has(s.id)) results.set(s.id, { id: s.id, status: "uncovered" });
       }
-      for (const single of ids) {
-        const sr = await spawnWorker(
-          planPath,
-          oraclePath,
-          targetFilter,
-          { ...idEnv, ERGA_GAPS_MODE: "batch", ERGA_GAPS_IDS: String(single) },
-          singleTimeoutMs
+
+      // Schedule full-repro and highest-fanout sites first so slower/timeout mutants overlap with fast tail kills.
+      const hitIds = allSites
+        .filter((s) => hitSet.has(s.id))
+        .map((s) => s.id)
+        .sort(
+          (a, b) =>
+            Number(fullSet.has(b)) - Number(fullSet.has(a)) || (siteToCases[b]?.length ?? 0) - (siteToCases[a]?.length ?? 0) || a - b
         );
-        if (!sr.timedOut && sr.json?.ok && sr.json.results?.[0]) {
-          results.set(single, sr.json.results[0]);
-        } else {
-          results.set(single, {
-            id: single,
-            status: sr.timedOut ? "timeout" : "killed",
-            killedBy: sr.timedOut ? undefined : "process-crash",
-          });
+      const singleTimeoutMs = Math.min(timeoutMs, Math.max(5_000, baselineMs * 4));
+      const workerCount = Math.min(jobs, Math.max(1, hitIds.length));
+      // Close the baseline worker so every mutant worker starts with clean, identical module state.
+      baseWorker.close();
+      const spawnReady = async (): Promise<PersistentWorker> => {
+        const w = new PersistentWorker(planPath, oraclePath, targetFilter, idEnv);
+        pool.push(w);
+        const ready = await w.nextMessage(Math.max(timeoutMs, 30_000));
+        if (ready.timedOut || !ready.json?.ok) {
+          w.kill();
+          throw new Error(`Worker startup failed: ${ready.json?.error ?? w.rawStderr()}`);
         }
-      }
-    };
+        return w;
+      };
+      const workers = hitIds.length > 0 ? await Promise.all(Array.from({ length: workerCount }, spawnReady)) : [];
+      let cursor = 0;
 
-    const worker = async () => {
-      for (let batch = queue.shift(); batch; batch = queue.shift()) await runOneBatch(batch);
-    };
-    await Promise.all(Array.from({ length: Math.min(jobs, Math.max(1, queue.length)) }, worker));
+      const drainSlot = async (initial: PersistentWorker) => {
+        let w = initial;
+        let fresh = true;
+        for (;;) {
+          const idx = cursor++;
+          if (idx >= hitIds.length) return;
+          const id = hitIds[idx]!;
+          const req = { op: "test", id, caseIds: siteToCases[id] ?? [], full: fullSet.has(id) };
+          for (let attempt = 0; attempt < 2; attempt++) {
+            if (w.dead) {
+              w = await spawnReady();
+              fresh = true;
+            }
+            const wasFresh = fresh;
+            fresh = false;
+            const res = await w.request(req, singleTimeoutMs);
+            if (!res.timedOut && !res.crashed && res.json?.result) {
+              if (res.json.dirty) {
+                w.kill();
+                if (!wasFresh && attempt == 0) continue;
+              }
+              results.set(id, res.json.result as SiteResult);
+              break;
+            }
+            w.kill();
+            results.set(id, {
+              id,
+              status: res.timedOut ? "timeout" : "killed",
+              killedBy: res.timedOut ? undefined : "process-crash",
+            });
+            break;
+          }
+        }
+      };
+
+      if (hitIds.length > 0) await Promise.all(workers.map(drainSlot));
+    } finally {
+      for (const w of pool) w.close();
+    }
 
     const counts: Record<SiteStatus, number> = { killed: 0, survived: 0, "random-only": 0, uncovered: 0, timeout: 0 };
     const perFile = new Map<string, { total: number; covered: number; counts: Record<SiteStatus, number> }>();

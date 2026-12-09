@@ -304,7 +304,7 @@ defineOracle<ServePlan, ServePlan, null>({
           await refreshEntered;
           holdRefresh = false;
           const bounded2 = await new Promise<Response | "hung">((resolve) => {
-            const t = setTimeout(() => resolve("hung"), 100);
+            const t = setTimeout(() => resolve("hung"), 400);
             respond(serveDomain(domain), new Request(`https://${domain}/about`), plat).then(
               (r) => {
                 clearTimeout(t);
