@@ -1,4 +1,4 @@
-// Unified Auth Plan Oracles (Phase 4):
+// Sign-in access & fresh sign-in race oracles, imported by dev/oracles/security/security-admit-caller.oracle.test.ts.
 //   1. No admin removes a user or ends their sessions: there is no endpoint and no `set_user` action for it
 //      (`remove` deletes a waiting invite only). What a person holds stays: their role, their browser session, their
 //      agents' grants and their live sockets. Their own sign-out ends their browser sessions at once and bans nobody:
@@ -8,8 +8,6 @@
 //      CloudFront mounts, with no refusal held on by another isolate at `/_edge/callback`; behind single sign-on a
 //      person with no role and no rule still comes in, with read only; and one whom an admin gives access (by role,
 //      Add user, domain rule, or Anyone) has it at once.
-//
-// Both are active on real Erga today and pass and are calibrated against the independent spec model (`toy`).
 
 import { Arbitrary, Schema } from "effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
@@ -25,8 +23,8 @@ import { distribution } from "../../machines/gate/model/cloudfront.ts";
 import { KEY } from "../../machines/gate/model/situations.ts";
 import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_PHASE_LABEL } from "./phases.ts";
-import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "./spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp } from "../plan/phases.ts";
+import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "../plan/spec-model.ts";
 
 // ============================================================================
 // Oracle 1 [Phase 4]: No Admin Removes A User Or Ends Their Sessions; Their Own Sign-Out Does,
@@ -46,7 +44,7 @@ interface NoRemoveObs extends SpecNoRemoveOutcome {
 }
 
 defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
-  id: "plan.phase4.access.no-admin-remove",
+  id: "security.access.no-admin-remove",
   owns: [
     "server/directory/users.ts",
     "server/directory/directory.ts",
@@ -55,10 +53,11 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     "server/identity/admit.ts",
   ],
   law: {
-    id: "PLAN.PHASE4.NO_ADMIN_REMOVE",
+    id: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
     statement:
-      "[Phase 4] No admin removes a user or ends their sessions: POST /api/admin/remove is no address, and set_user refuses a 'remove' of a login or an email. The person's role, browser session, agent grants and live bridge and room sockets stay. Their own sign-out ends their browser sessions at once and bans nobody: a fresh sign-in is admitted as before. Only the access rules refuse a sign-in: with the person's own role cleared, a fresh sign-in is admitted exactly when a domain or Anyone rule admits them.",
-    authority: `${PLAN_PHASE_LABEL["Phase 4"]}; Pete's decision of 8 December 2026 (the sign-in is the only gate); server/directory/users.ts`,
+      "No admin removes a user or ends their sessions: POST /api/admin/remove is no address, and set_user refuses a 'remove' of a login or an email. The person's role, browser session, agent grants and live bridge and room sockets stay. Their own sign-out ends their browser sessions at once and bans nobody: a fresh sign-in is admitted as before. Only the access rules refuse a sign-in: with the person's own role cleared, a fresh sign-in is admitted exactly when a domain or Anyone rule admits them.",
+    authority:
+      "server/directory/users.ts; server/directory/directory.ts; server/api.ts; server/operations/admin.ts; server/identity/admit.ts",
   },
   arbitrary: Arbitrary.schema(NoRemoveScenarioSchema),
   histories: {
@@ -322,11 +321,11 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE4.NO_ADMIN_REMOVE", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("SECURITY.ACCESS.NO_ADMIN_REMOVE", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-an-admin-way-to-remove-a-user",
-      law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
+      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
       history: "domain-by-email",
       target: "toy",
       corrupt: (trace) =>
@@ -334,7 +333,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     },
     {
       name: "catches-a-refused-remove-ending-the-session",
-      law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
+      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
       history: "no-rules-by-login",
       target: "toy",
       corrupt: (trace) =>
@@ -342,7 +341,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     },
     {
       name: "catches-a-refused-remove-revoking-grants",
-      law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
+      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
       history: "domain-and-anyone-by-email",
       target: "toy",
       corrupt: (trace) =>
@@ -350,7 +349,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     },
     {
       name: "catches-own-sign-out-leaving-old-session-alive",
-      law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
+      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
       history: "domain-by-email",
       target: "toy",
       corrupt: (trace) =>
@@ -358,7 +357,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     },
     {
       name: "catches-sign-out-banning-a-person-with-a-role",
-      law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
+      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
       history: "no-rules-by-login",
       target: "toy",
       corrupt: (trace) =>
@@ -366,7 +365,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     },
     {
       name: "catches-a-role-taken-away",
-      law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
+      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
       history: "no-rules-by-login",
       target: "toy",
       corrupt: (trace) =>
@@ -374,7 +373,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     },
     {
       name: "catches-no-role-and-no-rule-still-admitted",
-      law: "PLAN.PHASE4.NO_ADMIN_REMOVE",
+      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
       history: "no-rules-by-login",
       target: "toy",
       corrupt: (trace) =>
@@ -510,7 +509,7 @@ async function getCfReAddWorld() {
 }
 
 defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
-  id: "plan.phase4.grants.readd-callback-succeeds-at-once",
+  id: "security.grants.readd-callback-succeeds-at-once",
   owns: [
     "gate/core.ts",
     "server/identity/mount.ts",
@@ -519,10 +518,10 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     "server/directory/directory.ts",
   ],
   law: {
-    id: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
+    id: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
     statement:
-      "[Phase 4] After a person's sign-out, their cookie from before stays refused and their fresh sign-in succeeds at once on both Worker and CloudFront mounts: their role stays, and no isolate holds a refusal on. Behind single sign-on the sign-in decides who is in: a person with no explicit access and no rule still comes in at once as a user; after an admin updates their role or adds a rule, their fresh sign-in succeeds at once with no cached 403 refusal at /_edge/callback, immediate admission on the redirected page, and their new role read on the other isolate.",
-    authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Re-add callback race); server/identity/mount.ts; server/identity/admit.ts`,
+      "After a person's sign-out, their cookie from before stays refused and their fresh sign-in succeeds at once on both Worker and CloudFront mounts: their role stays, and no isolate holds a refusal on. Behind single sign-on the sign-in decides who is in: a person with no explicit access and no rule still comes in at once as a user; after an admin updates their role or adds a rule, their fresh sign-in succeeds at once with no cached 403 refusal at /_edge/callback, immediate admission on the redirected page, and their new role read on the other isolate.",
+    authority: "gate/core.ts; server/identity/mount.ts; server/identity/admit.ts; server/directory/users.ts; server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(ReAddScenarioSchema),
   histories: {
@@ -697,12 +696,11 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ??
-    pass,
+    differs("SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-cached-removed-403-at-worker-callback",
-      law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
+      law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-role-user",
       target: "toy",
       corrupt: (trace) =>
@@ -710,7 +708,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     },
     {
       name: "catches-stale-cache-refusing-cf-followup",
-      law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
+      law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-domain-rule",
       target: "toy",
       corrupt: (trace) =>
@@ -718,7 +716,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     },
     {
       name: "catches-a-person-with-no-role-refused-behind-single-sign-on",
-      law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
+      law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-add-user",
       target: "toy",
       corrupt: (trace) =>
@@ -726,14 +724,14 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     },
     {
       name: "catches-a-person-with-no-role-given-admin",
-      law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
+      law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-domain-rule",
       target: "toy",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), cfNoRole: "admin" } } : o)),
     },
     {
       name: "catches-the-role-given-not-read-on-the-other-isolate",
-      law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
+      law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-role-admin",
       target: "toy",
       corrupt: (trace) =>
@@ -741,7 +739,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     },
     {
       name: "catches-a-sign-out-banning-the-next-sign-in",
-      law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
+      law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-role-user",
       target: "toy",
       corrupt: (trace) =>
@@ -749,7 +747,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     },
     {
       name: "catches-old-cookie-surviving-a-sign-out",
-      law: "PLAN.PHASE4.GRANTS_READD_CALLBACK_NO_STALE_REMOVED",
+      law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
       history: "readd-by-add-user",
       target: "toy",
       corrupt: (trace) =>

@@ -24,6 +24,7 @@ import {
 } from "../../../server/identity/caller.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import "./sign-in-decides.ts";
 import { toyAccessAgentLabel, toyAdmit, type ToyAdmitState, toyIsLocal, toyProviderFor, toySignedOutAction } from "./toy.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
