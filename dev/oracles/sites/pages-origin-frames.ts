@@ -1,32 +1,9 @@
-// Unified Auth Plan Oracles (Planned — Phases 2 & 3): Frames, Parent-Fetch & /d/<id>/files/* Access.
-// Each law runs and passes against the independent spec model (`toy`) with calibrations today, and runs against
-// real Erga entry points (`real`) marked `expectFailureOn: ["real"]` with its target phase named. When Phase 2 or
-// Phase 3 lands, removing `expectFailureOn` turns each law into a live regression gate (with `real <-> toy` parity).
+// Frames, parent-fetch & /d/<id>/files/* access oracles, imported by dev/oracles/sites/sites-pages-origin.oracle.test.ts.
 
 import { Arbitrary, Schema } from "effect";
-import { CALLBACK, gate, seal, signedIn } from "../../../gate/core.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import {
-  APP_HOST,
-  callerHeader,
-  makeHttpsApp,
-  PAGES_DOMAIN,
-  PLAN_KEY,
-  PLAN_NOW_MS,
-  PLAN_NOW_S,
-  PLAN_PHASE_LABEL,
-  planGateConfig,
-  planPort,
-  planReq,
-} from "./phases.ts";
-import {
-  SPEC_ZERO_FRAME_CREDS,
-  type SpecAccessWorld,
-  type SpecUserState,
-  specCanViewDocument,
-  specPagesOrigin,
-  specShellFetch,
-} from "./spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../plan/phases.ts";
+import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specPagesOrigin, specShellFetch } from "../plan/spec-model.ts";
 
 const SECRET_FILE = "PRIVATE-DOC-BYTES-987654";
 
@@ -70,13 +47,13 @@ function badRelOf(kind: LoaderShell["badPathKind"], otherDocId: string): { path:
 }
 
 defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
-  id: "plan.phase2.frames.loader-only-and-shell-fetch",
+  id: "sites.frames.loader-only-and-shell-fetch",
   owns: ["server/app.ts", "server/documents/pages-origin.ts", "server/documents/routes.ts"],
   law: {
-    id: "PLAN.PHASE2.FRAMES_LOADER_AND_SHELL_FETCH",
+    id: "SITES.FRAMES.LOADER_AND_SHELL_FETCH",
     statement:
-      "[Phase 2] Pages origin serves only the public loader (200 HTML, identical across documents, zero Set-Cookie) and /erga-sw.js; direct file requests are 403 even with a cookie or pass, rogue Service-Worker: script is 403, and the shell /d/<id>/files/* route serves only GET/HEAD files of the opened document.",
-    authority: `${PLAN_PHASE_LABEL["Phase 2"]}; unified auth plan (Frames); server/documents/pages-origin.ts; server/documents/routes.ts`,
+      "Pages origin serves only the public loader (200 HTML, identical across documents, zero Set-Cookie) and /erga-sw.js; direct file requests are 403 even with a cookie or pass, rogue Service-Worker: script is 403, and the shell /d/<id>/files/* route serves only GET/HEAD files of the opened document.",
+    authority: "server/app.ts; server/documents/pages-origin.ts; server/documents/routes.ts",
   },
   arbitrary: Arbitrary.schema(LoaderShellSchema),
   histories: {
@@ -328,11 +305,11 @@ defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE2.FRAMES_LOADER_AND_SHELL_FETCH", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("SITES.FRAMES.LOADER_AND_SHELL_FETCH", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-loader-setting-cookie",
-      law: "PLAN.PHASE2.FRAMES_LOADER_AND_SHELL_FETCH",
+      law: "SITES.FRAMES.LOADER_AND_SHELL_FETCH",
       history: "get-dotdot-missing-header",
       target: "toy",
       corrupt: (trace) =>
@@ -342,7 +319,7 @@ defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
     },
     {
       name: "catches-direct-file-served-with-pass",
-      law: "PLAN.PHASE2.FRAMES_LOADER_AND_SHELL_FETCH",
+      law: "SITES.FRAMES.LOADER_AND_SHELL_FETCH",
       history: "head-encoded-dotdot-cross-site",
       target: "toy",
       corrupt: (trace) =>
@@ -350,7 +327,7 @@ defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
     },
     {
       name: "catches-path-traversal-accepted",
-      law: "PLAN.PHASE2.FRAMES_LOADER_AND_SHELL_FETCH",
+      law: "SITES.FRAMES.LOADER_AND_SHELL_FETCH",
       history: "get-other-doc-nav-dest",
       target: "toy",
       corrupt: (trace) =>
@@ -400,13 +377,13 @@ function evalFilesAccessSpec(plan: FilesAccess): { bob: boolean; anon: boolean }
 }
 
 defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
-  id: "plan.phase2.access.files-route-matches-view",
+  id: "sites.frames.files-route-matches-view",
   owns: ["server/documents/pages-origin.ts", "server/documents/routes.ts", "server/documents/view.ts"],
   law: {
-    id: "PLAN.PHASE2.ACCESS_FILES_MATCHES_VIEW",
+    id: "SITES.FRAMES.FILES_MATCHES_VIEW",
     statement:
-      "[Phase 2] Access to /d/<id>/files/* follows exactly the same rules as viewing the document across shares, share removal, user removal, and public documents.",
-    authority: `${PLAN_PHASE_LABEL["Phase 2"]}; unified auth plan (Access); server/documents/pages-origin.ts; server/documents/view.ts`,
+      "Access to /d/<id>/files/* follows exactly the same rules as viewing the document across shares, share removal, user removal, and public documents.",
+    authority: "server/documents/pages-origin.ts; server/documents/routes.ts; server/documents/view.ts",
   },
   arbitrary: Arbitrary.schema(FilesAccessSchema),
   histories: {
@@ -523,174 +500,15 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE2.ACCESS_FILES_MATCHES_VIEW", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
+    differs("SITES.FRAMES.FILES_MATCHES_VIEW", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-files-route-leaking-to-user-with-no-role",
-      law: "PLAN.PHASE2.ACCESS_FILES_MATCHES_VIEW",
+      law: "SITES.FRAMES.FILES_MATCHES_VIEW",
       history: "shared-then-role-cleared-bob",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as FilesAccessObs), bobViewEqualsFiles: false } } : o)),
-    },
-  ],
-});
-
-// ============================================================================
-// Oracle 3 [Phase 3]: Zero Frame Credentials in Every Configuration
-// ============================================================================
-
-const ZeroCredConfigSchema = Schema.Struct({
-  signIn: Schema.Literals(["oauth-open", "sso-oidc", "sso-access"]),
-  docSuffix: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 15 })),
-});
-type ZeroCredConfig = typeof ZeroCredConfigSchema.Type;
-
-defineOracle<ZeroCredConfig, ZeroCredConfig, typeof SPEC_ZERO_FRAME_CREDS>({
-  id: "plan.phase3.frames.zero-frame-credentials",
-  owns: ["gate/core.ts", "server/documents/view.ts", "server/documents/routes.ts", "server/documents/pages-origin.ts"],
-  law: {
-    id: "PLAN.PHASE3.FRAMES_ZERO_CREDENTIALS",
-    statement:
-      "[Phase 3] In every configuration (open OAuth, SSO OIDC, SSO Access), a document's frame receives zero cookies (no member/__Host-vouch/nonce/__Host-erga-pass), zero ?erga-pass= or meta[name=erga-pass], zero /_edge/vouch or accept.* handoff, zero /api/key edit keys, and zero pages-origin WebSockets.",
-    authority: `${PLAN_PHASE_LABEL["Phase 3"]}; unified auth plan (Frames); gate/core.ts; server/documents/view.ts; server/documents/routes.ts`,
-  },
-  arbitrary: Arbitrary.schema(ZeroCredConfigSchema),
-  histories: {
-    fixedSeeds: [0, 1],
-    runs: 10,
-    constructed: [
-      { name: "open-oauth-zero-creds", enters: ["oauth-open"], build: () => ({ signIn: "oauth-open", docSuffix: 1 }) },
-      { name: "sso-oidc-zero-creds", enters: ["sso-oidc"], build: () => ({ signIn: "sso-oidc", docSuffix: 2 }) },
-      { name: "sso-access-zero-creds", enters: ["sso-access"], build: () => ({ signIn: "sso-access", docSuffix: 3 }) },
-    ],
-  },
-  states: ["oauth-open", "sso-oidc", "sso-access"],
-  reached: (plan) => [plan.signIn],
-  determinism: true,
-  model: () => SPEC_ZERO_FRAME_CREDS,
-  targets: [
-    {
-      name: "toy",
-      kind: "toy",
-      drive(_plan, observe) {
-        observe("creds", SPEC_ZERO_FRAME_CREDS);
-      },
-    },
-    {
-      name: "real",
-      kind: "real",
-      async drive(plan, observe) {
-        const port = planPort();
-        const cfg = planGateConfig({
-          open: plan.signIn === "oauth-open",
-          idp:
-            plan.signIn === "sso-access"
-              ? "access"
-              : { sso: { authorize: "https://idp.example.com/auth", client: "cid", scope: "openid email profile" } },
-        });
-        const h = makeHttpsApp({ signInMode: plan.signIn === "oauth-open" ? "oauth" : "gate" });
-        const ada = await h.seedUser("ada", { role: "admin" });
-        const docId = `doczc${String(plan.docSuffix).padStart(3, "0")}`;
-        await h.seedDoc("ada", docId, `doc-${plan.docSuffix}`);
-
-        // 1. Check viewer HTML for ?erga-pass=, meta[name=erga-pass], or accept. preconnect
-        const adaAuth = callerHeader({
-          kind: "person",
-          p: ada.provider,
-          sub: ada.sub,
-          email: "ada@example.com",
-          name: "Ada",
-          i: PLAN_NOW_MS,
-          e: PLAN_NOW_S + 3600,
-        });
-        const viewRes = await h.callApp(
-          new Request(`https://${APP_HOST}/ada/doc-${plan.docSuffix}`, {
-            headers: { accept: "text/html", "sec-fetch-dest": "document", ...adaAuth },
-          })
-        );
-        const viewHtml = await viewRes.text();
-        const emitsPassInHtmlOrUrl = viewHtml.includes("erga-pass") || viewHtml.includes(`accept.${PAGES_DOMAIN}`);
-
-        // 2. Check gate signedIn() & content host for frame/handoff cookies (member, __Host-vouch, nonce)
-        let setsFrameCookie = false;
-        let usesGateHandoff = false;
-        if (plan.signIn !== "sso-access") {
-          const stateCookie = await seal(port, PLAN_KEY, "i", { s: "st1", v: "v".repeat(44), x: "/", p: "sso", t: "" }, PLAN_NOW_S + 600);
-          const si = await signedIn(
-            planReq({ method: "GET", path: CALLBACK, query: { state: "st1", code: "ok" }, cookies: { "__Host-signin": [stateCookie] } }),
-            cfg,
-            port,
-            { p: "sso", sub: ada.sub, email: "ada@example.com", name: "Ada" }
-          );
-          if (si.do === "respond" && si.cookies.some((c) => /(__Host-vouch|member|nonce)=/.test(c))) {
-            setsFrameCookie = true;
-          }
-        }
-        const contentAns = await gate(
-          planReq({
-            method: "GET",
-            host: `${docId}-ada.${PAGES_DOMAIN}`,
-            path: `/ada/doc-${plan.docSuffix}/index.html`,
-            headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" },
-          }),
-          cfg,
-          port
-        );
-        if (contentAns.do === "respond") {
-          if (contentAns.cookies.length > 0) setsFrameCookie = true;
-          if (contentAns.body.includes("/_edge/vouch") || contentAns.body.includes(`accept.${PAGES_DOMAIN}`)) {
-            usesGateHandoff = true;
-          }
-        }
-
-        // 3. Check POST /d/<id>/api/key (must NOT mint edit key in Phase 3)
-        const keyRes = await h.callApp(
-          new Request(`https://${APP_HOST}/d/${docId}/api/key`, {
-            method: "POST",
-            headers: { ...adaAuth, origin: `https://${APP_HOST}` },
-          })
-        );
-        const keyBody = await keyRes.text();
-        const mintsEditKey = keyRes.status === 200 && keyBody.includes("key");
-
-        // 4. Check pages-origin room socket route with ?key=
-        const sockRes = await h.callApp(
-          new Request(`https://${docId}-ada.${PAGES_DOMAIN}/d/${docId}/api/room?key=dummy`, {
-            method: "GET",
-            headers: { upgrade: "websocket", origin: `https://${docId}-ada.${PAGES_DOMAIN}` },
-          })
-        );
-        const allowsPagesSocket = sockRes.status === 101 || (sockRes.status === 403 && (await sockRes.text()).includes("key has expired"));
-
-        observe("creds", {
-          setsFrameCookie,
-          emitsPassInHtmlOrUrl,
-          usesGateHandoff,
-          mintsEditKey,
-          allowsPagesSocket,
-        });
-      },
-    },
-  ],
-  check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE3.FRAMES_ZERO_CREDENTIALS", "creds", trace.find((o) => o.checkpoint === "creds")?.value, expected) ?? pass,
-  calibrations: [
-    {
-      name: "catches-frame-cookie-regression",
-      law: "PLAN.PHASE3.FRAMES_ZERO_CREDENTIALS",
-      history: "sso-oidc-zero-creds",
-      target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "creds" ? { ...o, value: { ...SPEC_ZERO_FRAME_CREDS, setsFrameCookie: true } } : o)),
-    },
-    {
-      name: "catches-edit-key-regression",
-      law: "PLAN.PHASE3.FRAMES_ZERO_CREDENTIALS",
-      history: "open-oauth-zero-creds",
-      target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "creds" ? { ...o, value: { ...SPEC_ZERO_FRAME_CREDS, mintsEditKey: true } } : o)),
     },
   ],
 });

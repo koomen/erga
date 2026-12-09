@@ -1,12 +1,11 @@
-// Unified Auth Plan Oracle (Active — Phase 0): Document viewing access rules.
+// Document viewing access rules oracle, imported by dev/oracles/data/data-directory.oracle.test.ts.
 // Encodes the exact document access law over generated multi-step histories of shares, share revocations,
-// public-link sharing, Anyone levels, domain/group rules, and a user's own role cleared. Phase 2's `/d/<id>/files/*`
-// oracle builds directly on this same independent access model (`specCanViewDocument`).
+// public-link sharing, anyone_sign_in, domain/group rules, and a user's own role cleared.
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS, PLAN_PHASE_LABEL } from "./phases.ts";
-import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specUserAllowed } from "./spec-model.ts";
+import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS } from "../plan/phases.ts";
+import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specUserAllowed } from "../plan/spec-model.ts";
 
 const AccessStepSchema = Schema.Literals([
   "share-bob-viewer",
@@ -157,13 +156,13 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
 }
 
 defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
-  id: "plan.access.document-view-rules",
+  id: "data.directory.document-view-rules",
   owns: ["server/directory/directory.ts", "server/directory/users.ts", "server/directory/access.ts", "server/documents/view.ts"],
   law: {
-    id: "PLAN.PHASE0.ACCESS_DOCUMENT_VIEW",
+    id: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
     statement:
-      "[Phase 0] Document viewing enforces ownership, explicit shares and unshares, public-link sharing + Anyone levels, Workspace domain rules, and a user's own role cleared identically to the independent access model.",
-    authority: `${PLAN_PHASE_LABEL["Phase 0"]}; unified auth plan (Access); server/directory/; server/documents/view.ts`,
+      "Document viewing enforces ownership, explicit shares and unshares, public-link sharing and anyone_sign_in, Workspace domain rules, and a user's own role cleared identically to the independent access model.",
+    authority: "server/directory/; server/documents/view.ts",
   },
   arbitrary: Arbitrary.schema(AccessHistorySchema),
   histories: {
@@ -329,11 +328,11 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     project: (trace) => trace.find((o) => o.checkpoint === "matrices")?.value,
   },
   check: (_plan, trace, expected) =>
-    differs("PLAN.PHASE0.ACCESS_DOCUMENT_VIEW", "matrices", trace.find((o) => o.checkpoint === "matrices")?.value, expected) ?? pass,
+    differs("DATA.DIRECTORY.DOCUMENT_VIEW_RULES", "matrices", trace.find((o) => o.checkpoint === "matrices")?.value, expected) ?? pass,
   calibrations: [
     {
       name: "catches-unshared-bob-still-viewing",
-      law: "PLAN.PHASE0.ACCESS_DOCUMENT_VIEW",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
       history: "share-unshare-and-clear-bob-role",
       corrupt: (trace) =>
         trace.map((o) => {
@@ -345,7 +344,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
     },
     {
       name: "catches-public-doc-visible-when-public-sharing-off",
-      law: "PLAN.PHASE0.ACCESS_DOCUMENT_VIEW",
+      law: "DATA.DIRECTORY.DOCUMENT_VIEW_RULES",
       history: "public-doc-toggle-and-anyone-sign-in-off",
       corrupt: (trace) =>
         trace.map((o) => {

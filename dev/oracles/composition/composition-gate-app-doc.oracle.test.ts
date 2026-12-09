@@ -4,11 +4,25 @@
 // Uploads + Journal + FileStore + CommentTables) with zero boundary mocks.
 
 import { Arbitrary, Schema } from "effect";
-import { defineOracle, differs, pass, type Observation, type OracleTarget, type Verdict } from "../index.ts";
-import { CookieJar } from "../gate/harness.ts";
+import { CALLBACK, gate, seal, signedIn } from "../../../gate/core.ts";
 import { pagesOrigin } from "../../../server/documents/index.ts";
 import { PAGE_HEADER } from "../../../shared/offline.ts";
 import { SSO } from "../../../shared/sign-in.ts";
+import { CookieJar } from "../gate/harness.ts";
+import { defineOracle, differs, pass, type Observation, type OracleTarget, type Verdict } from "../index.ts";
+import {
+  APP_HOST,
+  callerHeader,
+  makeHttpsApp,
+  PAGES_DOMAIN,
+  PLAN_KEY,
+  PLAN_NOW_MS,
+  PLAN_NOW_S,
+  planGateConfig,
+  planPort,
+  planReq,
+} from "../plan/phases.ts";
+import { SPEC_ZERO_FRAME_CREDS } from "../plan/spec-model.ts";
 import {
   buildFullStack,
   cookieHeader,
@@ -805,4 +819,163 @@ defineOracle<History, History, Record<string, unknown>>({
     },
   ],
   determinism: true,
+});
+
+// ============================================================================
+// Oracle 2: Zero Frame Credentials in Every Configuration (Gate <-> App <-> Documents)
+// ============================================================================
+
+const ZeroCredConfigSchema = Schema.Struct({
+  signIn: Schema.Literals(["oauth-open", "sso-oidc", "sso-access"]),
+  docSuffix: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 15 })),
+});
+type ZeroCredConfig = typeof ZeroCredConfigSchema.Type;
+
+defineOracle<ZeroCredConfig, ZeroCredConfig, typeof SPEC_ZERO_FRAME_CREDS>({
+  id: "composition.zero-frame-credentials",
+  owns: ["gate/core.ts", "server/documents/view.ts", "server/documents/routes.ts", "server/documents/pages-origin.ts"],
+  law: {
+    id: "COMPOSITION.ZERO_FRAME_CREDENTIALS",
+    statement:
+      "In every configuration (open OAuth, SSO OIDC, SSO Access), a document's frame receives zero cookies (no member/__Host-vouch/nonce/__Host-erga-pass), zero ?erga-pass= or meta[name=erga-pass], zero /_edge/vouch or accept.* handoff, zero /api/key edit keys, and zero pages-origin WebSockets.",
+    authority: "gate/core.ts; server/documents/view.ts; server/documents/routes.ts; server/documents/pages-origin.ts",
+  },
+  arbitrary: Arbitrary.schema(ZeroCredConfigSchema),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 10,
+    constructed: [
+      { name: "open-oauth-zero-creds", enters: ["oauth-open"], build: () => ({ signIn: "oauth-open", docSuffix: 1 }) },
+      { name: "sso-oidc-zero-creds", enters: ["sso-oidc"], build: () => ({ signIn: "sso-oidc", docSuffix: 2 }) },
+      { name: "sso-access-zero-creds", enters: ["sso-access"], build: () => ({ signIn: "sso-access", docSuffix: 3 }) },
+    ],
+  },
+  states: ["oauth-open", "sso-oidc", "sso-access"],
+  reached: (plan) => [plan.signIn],
+  determinism: true,
+  model: () => SPEC_ZERO_FRAME_CREDS,
+  targets: [
+    {
+      name: "toy",
+      kind: "toy",
+      drive(_plan, observe) {
+        observe("creds", SPEC_ZERO_FRAME_CREDS);
+      },
+    },
+    {
+      name: "real",
+      kind: "real",
+      async drive(plan, observe) {
+        const port = planPort();
+        const cfg = planGateConfig({
+          open: plan.signIn === "oauth-open",
+          idp:
+            plan.signIn === "sso-access"
+              ? "access"
+              : { sso: { authorize: "https://idp.example.com/auth", client: "cid", scope: "openid email profile" } },
+        });
+        const h = makeHttpsApp({ signInMode: plan.signIn === "oauth-open" ? "oauth" : "gate" });
+        const ada = await h.seedUser("ada", { role: "admin" });
+        const docId = `doczc${String(plan.docSuffix).padStart(3, "0")}`;
+        await h.seedDoc("ada", docId, `doc-${plan.docSuffix}`);
+
+        // 1. Check viewer HTML for ?erga-pass=, meta[name=erga-pass], or accept. preconnect
+        const adaAuth = callerHeader({
+          kind: "person",
+          p: ada.provider,
+          sub: ada.sub,
+          email: "ada@example.com",
+          name: "Ada",
+          i: PLAN_NOW_MS,
+          e: PLAN_NOW_S + 3600,
+        });
+        const viewRes = await h.callApp(
+          new Request(`https://${APP_HOST}/ada/doc-${plan.docSuffix}`, {
+            headers: { accept: "text/html", "sec-fetch-dest": "document", ...adaAuth },
+          })
+        );
+        const viewHtml = await viewRes.text();
+        const emitsPassInHtmlOrUrl = viewHtml.includes("erga-pass") || viewHtml.includes(`accept.${PAGES_DOMAIN}`);
+
+        // 2. Check gate signedIn() & content host for frame/handoff cookies (member, __Host-vouch, nonce)
+        let setsFrameCookie = false;
+        let usesGateHandoff = false;
+        if (plan.signIn !== "sso-access") {
+          const stateCookie = await seal(port, PLAN_KEY, "i", { s: "st1", v: "v".repeat(44), x: "/", p: "sso", t: "" }, PLAN_NOW_S + 600);
+          const si = await signedIn(
+            planReq({ method: "GET", path: CALLBACK, query: { state: "st1", code: "ok" }, cookies: { "__Host-signin": [stateCookie] } }),
+            cfg,
+            port,
+            { p: "sso", sub: ada.sub, email: "ada@example.com", name: "Ada" }
+          );
+          if (si.do === "respond" && si.cookies.some((c) => /(__Host-vouch|member|nonce)=/.test(c))) {
+            setsFrameCookie = true;
+          }
+        }
+        const contentAns = await gate(
+          planReq({
+            method: "GET",
+            host: `${docId}-ada.${PAGES_DOMAIN}`,
+            path: `/ada/doc-${plan.docSuffix}/index.html`,
+            headers: { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" },
+          }),
+          cfg,
+          port
+        );
+        if (contentAns.do === "respond") {
+          if (contentAns.cookies.length > 0) setsFrameCookie = true;
+          if (contentAns.body.includes("/_edge/vouch") || contentAns.body.includes(`accept.${PAGES_DOMAIN}`)) {
+            usesGateHandoff = true;
+          }
+        }
+
+        // 3. Check POST /d/<id>/api/key (must NOT mint edit key)
+        const keyRes = await h.callApp(
+          new Request(`https://${APP_HOST}/d/${docId}/api/key`, {
+            method: "POST",
+            headers: { ...adaAuth, origin: `https://${APP_HOST}` },
+          })
+        );
+        const keyBody = await keyRes.text();
+        const mintsEditKey = keyRes.status === 200 && keyBody.includes("key");
+
+        // 4. Check pages-origin room socket route with ?key=
+        const sockRes = await h.callApp(
+          new Request(`https://${docId}-ada.${PAGES_DOMAIN}/d/${docId}/api/room?key=dummy`, {
+            method: "GET",
+            headers: { upgrade: "websocket", origin: `https://${docId}-ada.${PAGES_DOMAIN}` },
+          })
+        );
+        const allowsPagesSocket = sockRes.status === 101 || (sockRes.status === 403 && (await sockRes.text()).includes("key has expired"));
+
+        observe("creds", {
+          setsFrameCookie,
+          emitsPassInHtmlOrUrl,
+          usesGateHandoff,
+          mintsEditKey,
+          allowsPagesSocket,
+        });
+      },
+    },
+  ],
+  check: (_plan, trace, expected) =>
+    differs("COMPOSITION.ZERO_FRAME_CREDENTIALS", "creds", trace.find((o) => o.checkpoint === "creds")?.value, expected) ?? pass,
+  calibrations: [
+    {
+      name: "catches-frame-cookie-regression",
+      law: "COMPOSITION.ZERO_FRAME_CREDENTIALS",
+      history: "sso-oidc-zero-creds",
+      target: "toy",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "creds" ? { ...o, value: { ...SPEC_ZERO_FRAME_CREDS, setsFrameCookie: true } } : o)),
+    },
+    {
+      name: "catches-edit-key-regression",
+      law: "COMPOSITION.ZERO_FRAME_CREDENTIALS",
+      history: "open-oauth-zero-creds",
+      target: "toy",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "creds" ? { ...o, value: { ...SPEC_ZERO_FRAME_CREDS, mintsEditKey: true } } : o)),
+    },
+  ],
 });

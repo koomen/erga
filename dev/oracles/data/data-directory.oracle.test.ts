@@ -9,6 +9,7 @@ import { Directory, roleMay } from "../../../server/directory/directory.ts";
 import type { Param, Sql, Statement } from "../../../server/directory/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import "./directory-view-rules.ts";
 import {
   makeToyDir,
   toyDirAdd,
