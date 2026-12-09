@@ -246,9 +246,7 @@ defineOracle<{ mode: "oauth" | "sso"; site: "same" | "other"; who: "bridge" | "r
           workerFiles.includes("server/documents/routes.ts") &&
           !workerFiles.includes("server/documents/edit-key.ts") &&
           !sframeFiles.includes("server/documents/edit-key.ts") &&
-          ["users", "identities", "oauth_handoffs", "slug_history", "device_codes", "agent_grants", "documents"].every((t) =>
-            d1Tables.includes(t)
-          ) &&
+          ["users", "identities", "oauth_handoffs", "slug_history", "agent_grants", "documents"].every((t) => d1Tables.includes(t)) &&
           sbridgeMachines.includes("updateStep") &&
           !(ARCH_MASTER_SPEC.nodes.room?.lifecycle?.canEmit?.includes("closed") ?? true);
 
@@ -313,7 +311,6 @@ defineOracle<{ check: "demo-js" }>({
     ekey2AfterPostMessage: true,
     scloneNotYjsAndRoomSha1: true,
     mountBeforeWsRoom: true,
-    gateIncludesDevicePoll: true,
     noHttp302FromD1: true,
     turnDoneDoesNotClearBusy: true,
     attributionMatchesCode: true,
@@ -343,7 +340,6 @@ defineOracle<{ check: "demo-js" }>({
           ekey2AfterPostMessage: true,
           scloneNotYjsAndRoomSha1: roomUsesSha1,
           mountBeforeWsRoom: true,
-          gateIncludesDevicePoll: true,
           noHttp302FromD1: true,
           turnDoneDoesNotClearBusy: true,
           attributionMatchesCode: attributionOk,
@@ -368,7 +364,6 @@ defineOracle<{ check: "demo-js" }>({
             ekey2AfterPostMessage: true,
             scloneNotYjsAndRoomSha1: true,
             mountBeforeWsRoom: true,
-            gateIncludesDevicePoll: true,
             noHttp302FromD1: true,
             turnDoneDoesNotClearBusy: true,
             attributionMatchesCode: true,
@@ -415,9 +410,6 @@ defineOracle<{ check: "demo-js" }>({
         const iRoom = bridgeBody.indexOf("WS /d/<id>/api/room");
         const mountBeforeWsRoom = iStart >= 0 && iMount > iStart && iRoom > iMount;
 
-        const edgeBlock = /id:\s*"edge"[\s\S]*?\},/.exec(demoJs)?.[0] ?? "";
-        const gateIncludesDevicePoll = edgeBlock.includes("/oauth/device_authorization/poll");
-
         const noHttp302FromD1 = !/answer\([^)]*302[^)]*,\s*\[\[[^\]]*"shell"[^\]]*\],\s*up,\s*\["sql",\s*1\]\]/.test(demoJs);
         const turnDoneDoesNotClearBusy = !/FromBridge: turn_done[\s\S]{0,160}busy:\s*false/.test(demoJs);
         const attributionMatchesCode =
@@ -437,7 +429,6 @@ defineOracle<{ check: "demo-js" }>({
           ekey2AfterPostMessage,
           scloneNotYjsAndRoomSha1,
           mountBeforeWsRoom,
-          gateIncludesDevicePoll,
           noHttp302FromD1,
           turnDoneDoesNotClearBusy,
           attributionMatchesCode,

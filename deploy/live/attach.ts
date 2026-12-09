@@ -3,7 +3,7 @@
 // One line per step: PASS, FAIL, or one SKIP line on a machine with no hc or no claude.
 //
 // It costs one haiku session per run. What it makes it removes at its end, also after a failure: the terminal, the
-// bridge's token (ada's approval of its device sign-in, in the headless browser: the rule-1 exception of AGENTS.md,
+// bridge's token (ada's approval of its OAuth sign-in, in the headless browser: the rule-1 exception of AGENTS.md,
 // a test person on a test instance, revoked in the same run), its daemon, the document, the temporary folders, and the
 // session's transcripts in ~/.claude/projects. The bridge runs with an ERGA_HOME of its own: Pete's ~/.erga is never
 // touched.
@@ -171,7 +171,7 @@ export async function attachSelf(r: AttachRun): Promise<void> {
         const first = await connect(1);
         const auth = `${home}/state/auth.json`;
         if (first?.needsAuth) {
-          // OAuth / device mode: ada approves the bridge's device sign-in.
+          // Unified OAuth 2.1 + PKCE loopback: ada approves the bridge's sign-in on /oauth/authorize.
           await r.page.goto(first.verificationUriComplete);
           await r.page.click('button[name="answer"][value="approve"]');
           const signed = await r.until(() => existsSync(auth) && readFileSync(auth, "utf8").includes(r.origin), 30_000);
@@ -179,21 +179,8 @@ export async function attachSelf(r: AttachRun): Promise<void> {
           tokenId = token && (await whoami(r.origin, token)).id;
           if (tokenId) r.tokens.push(tokenId);
           if (!tokenId) return { ok: false, note: "ada's approval gave the bridge no token" };
-        } else if (first?.error && /Device authorization failed \((401|404)\)/.test(first.error)) {
-          // Bridge mode (zero public device OAuth, e.g. AWS SSO default): ada mints a pasted token via /tokens/new.
-          const minted = await r.page.request.post(`${r.origin}/tokens/new`, {
-            headers: { Origin: r.origin },
-            data: { label: "Erga Bridge (live check)", scope: "documents" },
-          });
-          if (minted.status() == 403 || minted.status() == 404) return { ok: null, note: `pasted tokens unavailable (${minted.status()})` };
-          const token = minted.headers()["x-erga-token"] ?? "";
-          const body = (await minted.json().catch(() => ({}))) as { ok?: boolean; info?: { id?: string; expires?: number } };
-          if (!minted.ok() || !token || !body.info?.id)
-            return { ok: false, note: `POST /tokens/new gave ${minted.status()} without a token` };
-          tokenId = body.info.id;
-          r.tokens.push(tokenId);
-          const logged = bridge("login", r.origin, "--token", token);
-          if (!logged.ok) return { ok: false, note: `erga-bridge login --token failed: ${(logged.err || logged.out).slice(0, 200)}` };
+        } else if (first?.error && /has no sign-in for apps/.test(first.error)) {
+          return { ok: null, note: `external agents are off on ${r.origin}` };
         } else {
           return {
             ok: false,

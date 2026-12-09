@@ -8,17 +8,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   cachedToken,
-  clientIdFromLabel,
-  DEVICE_FLOW_DEPRECATION,
   discoverAuth,
   ergaFetch,
   type Fetch,
   grantLabelFor,
   login,
-  oauthAccessRemote,
   oauthRefresh,
+  oauthRemote,
   saveToken,
-  startAccessLoopback,
+  startOAuthLoopback,
 } from "../../../bridge/core/auth.ts";
 import { clientLabel } from "../../../gate/core.ts";
 import { normalizeUpdateSource, pinnedUrl, readPinnedOrigin, sha256Hex, writePinnedOrigin } from "../../../bridge/core/updater.ts";
@@ -45,22 +43,26 @@ afterEach(() => {
 const s256 = (v: string) => createHash("sha256").update(v).digest("base64url");
 
 describe("discoverAuth", () => {
-  test("detects standard Erga device-code host", async () => {
+  test("discovers standard Erga OAuth AS metadata (no device flow)", async () => {
     const fakeFetch: Fetch = async (url) => {
       expect(url).toBe("https://erga.example.com/.well-known/oauth-authorization-server");
       return Response.json({
-        device_authorization_endpoint: "https://erga.example.com/oauth/device_authorization",
+        issuer: "https://erga.example.com",
+        authorization_endpoint: "https://erga.example.com/oauth/authorize",
         token_endpoint: "https://erga.example.com/oauth/token",
+        registration_endpoint: "https://erga.example.com/oauth/register",
       });
     };
-    expect(await discoverAuth("https://erga.example.com", fakeFetch)).toMatchObject({
-      kind: "device",
-      device_authorization_endpoint: "https://erga.example.com/oauth/device_authorization",
+    expect(await discoverAuth("https://erga.example.com", fakeFetch)).toEqual({
+      issuer: "https://erga.example.com",
+      authorization_endpoint: "https://erga.example.com/oauth/authorize",
       token_endpoint: "https://erga.example.com/oauth/token",
+      registration_endpoint: "https://erga.example.com/oauth/register",
+      resource: "https://erga.example.com",
     });
   });
 
-  test("detects Cloudflare Access directly from /.well-known/oauth-authorization-server (200 without device endpoint)", async () => {
+  test("discovers Cloudflare Access directly from /.well-known/oauth-authorization-server", async () => {
     const fakeFetch: Fetch = async () =>
       Response.json({
         authorization_endpoint: "https://acme.cloudflareaccess.com/cdn-cgi/access/sso/oidc/app1/authorization",
@@ -68,7 +70,6 @@ describe("discoverAuth", () => {
         registration_endpoint: "https://acme.cloudflareaccess.com/cdn-cgi/access/sso/oidc/app1/registration",
       });
     expect(await discoverAuth("https://erga.example.com", fakeFetch)).toEqual({
-      kind: "access",
       issuer: "https://acme.cloudflareaccess.com",
       authorization_endpoint: "https://acme.cloudflareaccess.com/cdn-cgi/access/sso/oidc/app1/authorization",
       token_endpoint: "https://acme.cloudflareaccess.com/cdn-cgi/access/sso/oidc/app1/token",
@@ -103,7 +104,6 @@ describe("discoverAuth", () => {
       return new Response("Not found", { status: 404 });
     };
     expect(await discoverAuth("https://erga.example.com", fakeFetch)).toEqual({
-      kind: "access",
       issuer: "https://acme.cloudflareaccess.com/cdn-cgi/access/sso/oidc/app2",
       authorization_endpoint: "https://acme.cloudflareaccess.com/cdn-cgi/access/sso/oidc/app2/authorization",
       token_endpoint: "https://acme.cloudflareaccess.com/cdn-cgi/access/sso/oidc/app2/token",
@@ -111,11 +111,15 @@ describe("discoverAuth", () => {
       resource: "https://erga.example.com",
     });
   });
+
+  test("throws a clear error when external agents are off (no OAuth metadata)", async () => {
+    const offFetch: Fetch = async () => new Response("Not found", { status: 404 });
+    await expect(discoverAuth("https://off.example.com", offFetch)).rejects.toThrow(/has no sign-in for apps/);
+  });
 });
 
-describe("Access PKCE flows (local loopback and remote code paste)", () => {
+describe("Unified OAuth PKCE flows (local loopback and remote code paste)", () => {
   const accessMeta = {
-    kind: "access" as const,
     issuer: "https://acme.cloudflareaccess.com",
     authorization_endpoint: "https://acme.cloudflareaccess.com/oauth/authorize",
     token_endpoint: "https://acme.cloudflareaccess.com/oauth/token",
@@ -149,7 +153,7 @@ describe("Access PKCE flows (local loopback and remote code paste)", () => {
       return new Response("Not found", { status: 404 });
     };
 
-    const pending = await startAccessLoopback("https://erga.example.com", "erga-bridge", accessMeta, { fetch: fakeFetch });
+    const pending = await startOAuthLoopback("https://erga.example.com", "erga-bridge", accessMeta, { fetch: fakeFetch });
     try {
       const authUrl = new URL(pending.authUrl);
       const redirectUri = authUrl.searchParams.get("redirect_uri")!;
@@ -158,6 +162,7 @@ describe("Access PKCE flows (local loopback and remote code paste)", () => {
       expect(redirectUri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
       expect(registeredRedirect).toBe(redirectUri);
       expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256");
+      expect(authUrl.searchParams.get("expires")).toBeNull();
 
       // Bad state is rejected with 400 and does not settle the login promise.
       const bad = await fetch(`${redirectUri}?code=x&state=wrong-state`);
@@ -177,7 +182,6 @@ describe("Access PKCE flows (local loopback and remote code paste)", () => {
         refreshToken: "cf-refresh-tok-1",
         clientId: "cf-dcr-local-1",
         tokenEndpoint: accessMeta.token_endpoint,
-        authKind: "access",
       });
       expect(cachedToken("https://erga.example.com", "erga-bridge")).toEqual(saved);
     } finally {
@@ -188,7 +192,7 @@ describe("Access PKCE flows (local loopback and remote code paste)", () => {
   test("local loopback rejects cleanly when user denies consent", async () => {
     tempHome();
     const fakeFetch: Fetch = async () => Response.json({ client_id: "cf-dcr-deny" }, { status: 201 });
-    const pending = await startAccessLoopback("https://erga.example.com", "erga-bridge", accessMeta, { fetch: fakeFetch });
+    const pending = await startOAuthLoopback("https://erga.example.com", "erga-bridge", accessMeta, { fetch: fakeFetch });
     try {
       const wait = pending.wait();
       const authUrl = new URL(pending.authUrl);
@@ -222,7 +226,7 @@ describe("Access PKCE flows (local loopback and remote code paste)", () => {
       return new Response("Not found", { status: 404 });
     };
 
-    const saved = await oauthAccessRemote("https://erga.example.com", "erga-bridge", accessMeta, {
+    const saved = await oauthRemote("https://erga.example.com", "erga-bridge", accessMeta, {
       fetch: fakeFetch,
       show: (url) => {
         seenUrl = url;
@@ -237,7 +241,6 @@ describe("Access PKCE flows (local loopback and remote code paste)", () => {
       accessToken: "cf-remote-tok",
       refreshToken: "cf-remote-ref",
       tokenEndpoint: accessMeta.token_endpoint,
-      authKind: "access",
     });
   });
 
@@ -269,7 +272,6 @@ describe("Access PKCE flows (local loopback and remote code paste)", () => {
       clientId: "cf-client-revoked",
       expiresAt: Date.now() + 600_000,
       tokenEndpoint: accessMeta.token_endpoint,
-      authKind: "access",
     });
     const seenUa: string[] = [];
     const revokedFetch: Fetch = async (url, init) => {
@@ -310,71 +312,44 @@ describe("GitHub Releases installer, updater pinning, release packer, and connec
     expect(script).toContain("sha256sum");
   });
 
-  test("bridge registers '<client> · <host>' grant names, logs device-flow deprecation notice while keeping it working, and supports pasted tokens", async () => {
+  test("bridge registers '<client> · <host>' grant names via DCR and signs in over OAuth PKCE only", async () => {
     tempHome();
     const label = grantLabelFor("Erga Bridge", { host: "dev-box.example.local" });
     expect(label).toBe("Erga Bridge · dev-box");
-    expect(clientLabel(clientIdFromLabel(label))).toBe("Erga Bridge · dev-box");
     expect(grantLabelFor("Erga Bridge", { grantName: "Custom Laptop" })).toBe("Custom Laptop");
 
-    // Pasted token login saves directly with authKind: "pasted".
-    const pasted = await login("https://bridge-only.example.com", "Erga Bridge", {
-      token: "a.pasted.token",
-      grantName: "Erga Bridge · work-mac",
-    });
-    expect(pasted).toMatchObject({
-      origin: "https://bridge-only.example.com",
-      clientName: "Erga Bridge",
-      grantName: "Erga Bridge · work-mac",
-      accessToken: "a.pasted.token",
-      authKind: "pasted",
-    });
-
-    // Device flow still succeeds for one release, registers `<client>~<host>`, and logs a deprecation notice.
-    const logs: string[] = [];
-    let seenClientId = "";
-    const deviceFetch: Fetch = async (url, init) => {
+    let seenClientName = "";
+    const oauthFetch: Fetch = async (url, init) => {
       if (url.endsWith("/.well-known/oauth-authorization-server")) {
         return Response.json({
           issuer: "https://oauth.example.com",
           authorization_endpoint: "https://oauth.example.com/oauth/authorize",
-          device_authorization_endpoint: "https://oauth.example.com/oauth/device_authorization",
           token_endpoint: "https://oauth.example.com/oauth/token",
           registration_endpoint: "https://oauth.example.com/oauth/register",
         });
       }
-      if (url.endsWith("/oauth/device_authorization")) {
-        const body = JSON.parse(String(init?.body ?? "{}")) as { client_id?: string };
-        seenClientId = body.client_id ?? "";
-        return Response.json({
-          device_code: "dc-1",
-          user_code: "BCDF-GHJK",
-          verification_uri: "https://oauth.example.com/oauth/device",
-          verification_uri_complete: "https://oauth.example.com/oauth/device?code=v1",
-          expires_in: 600,
-          interval: 1,
-        });
-      }
-      if (url.endsWith("/oauth/device_authorization/poll")) {
-        return Response.json({ code: "code-1", redirect_uri: "https://oauth.example.com/oauth/device/done" });
+      if (url.endsWith("/oauth/register")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { client_name?: string };
+        seenClientName = body.client_name ?? "";
+        return Response.json({ client_id: "Erga-Bridge~work-mac.a1b2c3" }, { status: 201 });
       }
       if (url.endsWith("/oauth/token")) {
-        return Response.json({ access_token: "a.dev.tok", refresh_token: "r.dev.tok", expires_in: 3600 });
+        return Response.json({ access_token: "a.oauth.tok", refresh_token: "r.oauth.tok", expires_in: 3600 });
       }
       return new Response("not found", { status: 404 });
     };
     const logged = await login("https://oauth.example.com", "Erga Bridge", {
       open: false,
+      env: { SSH_CONNECTION: "10.0.0.1 1234 10.0.0.2 22" },
       host: "work-mac.local",
-      pollMs: 10,
-      fetch: deviceFetch,
-      log: (line) => logs.push(line),
+      fetch: oauthFetch,
+      log: () => {},
+      readCode: async () => "code-1",
     });
-    expect(seenClientId).toBe("Erga-Bridge~work-mac");
-    expect(clientLabel(seenClientId)).toBe("Erga Bridge · work-mac");
+    expect(seenClientName).toBe("Erga Bridge · work-mac");
+    expect(clientLabel(logged.clientId)).toBe("Erga Bridge · work-mac");
     expect(logged.grantName).toBe("Erga Bridge · work-mac");
-    expect(logged.authKind).toBe("device");
-    expect(logs).toContain(DEVICE_FLOW_DEPRECATION);
+    expect(logged.accessToken).toBe("a.oauth.tok");
   });
 
   test("updater preserves full HTTPS GitHub Releases path and refuses non-HTTPS remote origins", () => {

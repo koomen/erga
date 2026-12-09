@@ -1,5 +1,5 @@
-// The OAuth approve pages (/oauth/device, /oauth/authorize): a countdown state machine that switches
-// the approve card in place when the sign-in expires, plus one-click Copy for the retry command.
+// The OAuth approve pages (/oauth/authorize, /oauth/device/done): a countdown state machine that switches
+// the approve card in place when the sign-in expires, plus one-click Copy for the retry command or code.
 
 type CountdownState = { at: "waiting"; leftSec: number } | { at: "expired" };
 type CountdownEvent = { on: "tick"; now: number; deadline: number };

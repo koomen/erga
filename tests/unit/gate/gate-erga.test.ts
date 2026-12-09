@@ -600,12 +600,44 @@ test("EXTERNAL_AGENTS switch (off | bridge | oauth) is enforced across Worker ga
   });
   expect((await b.go(`${ORIGIN}/documents`)).status).toBe(200);
 
-  // Start in bridge mode: pasted token mints and works on /mcp, while OAuth endpoints return 404/401.
+  // Start in bridge mode: OAuth AS is on for loopback + /oauth/device/done, hosted connectors' callbacks are 400,
+  // removed RFC 8628 device endpoints are 404, and pasted tokens still work.
   s.platform.agents = "bridge";
-  expect((await b.go(`${ORIGIN}/.well-known/oauth-authorization-server`, { dest: "empty" })).status).toBe(404);
-  expect((await b.go(`${ORIGIN}/oauth/authorize`, { dest: "document" })).status).toBe(404);
+  const bridgeMeta = await b.go(`${ORIGIN}/.well-known/oauth-authorization-server`, { dest: "empty" });
+  expect(bridgeMeta.status).toBe(200);
+  expect((await bridgeMeta.json()).device_authorization_endpoint).toBeUndefined();
+  expect(
+    (
+      await s.fetch(`${ORIGIN}/oauth/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_name: "Erga Bridge", redirect_uris: ["http://127.0.0.1:4321/callback"] }),
+      })
+    ).status
+  ).toBe(201);
+  expect(
+    (
+      await s.fetch(`${ORIGIN}/oauth/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }),
+      })
+    ).status
+  ).toBe(400);
+  const bridgeAuthQ = new URLSearchParams({
+    response_type: "code",
+    client_id: "Erga-Bridge.a1b2c3",
+    redirect_uri: "http://127.0.0.1:4321/callback",
+    code_challenge: "a".repeat(43),
+    code_challenge_method: "S256",
+    state: "st1",
+  });
+  expect((await b.go(`${ORIGIN}/oauth/authorize?${bridgeAuthQ}`, { dest: "document" })).status).toBe(200);
+  bridgeAuthQ.set("redirect_uri", "https://claude.ai/api/mcp/auth_callback");
+  expect((await b.go(`${ORIGIN}/oauth/authorize?${bridgeAuthQ}`, { dest: "document" })).status).toBe(400);
+  // Removed RFC 8628 device endpoints are gone (404 when signed in, 401 anonymously behind SSO); /oauth/device/done stays for SSH PKCE paste.
   expect((await b.go(`${ORIGIN}/oauth/device`, { dest: "document" })).status).toBe(404);
-  expect((await b.go(`${ORIGIN}/oauth/device/done?code=abc&state=st`, { dest: "document" })).status).toBe(404);
+  expect((await b.go(`${ORIGIN}/oauth/device/done?code=abc&state=st`, { dest: "document" })).status).toBe(200);
   expect(
     (
       await s.fetch(`${ORIGIN}/oauth/device_authorization`, {

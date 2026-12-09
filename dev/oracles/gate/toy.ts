@@ -7,8 +7,9 @@ import type { Answer, Caller, Config, Identity, Proven, Req } from "../../../gat
 const HOUR = 3600;
 const B64 = /^[A-Za-z0-9_-]+$/;
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const REDIR =
-  /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$|^https:\/\/(antigravity\.google\/oauth-callback|claude\.(ai|com)\/api\/mcp\/auth_callback|chatgpt\.com\/connector_platform_oauth_redirect)$/;
+const LOOPBACK_RE = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$/;
+const HOSTED_RE =
+  /^https:\/\/(antigravity\.google\/oauth-callback|claude\.(ai|com)\/api\/mcp\/auth_callback|chatgpt\.com\/connector_platform_oauth_redirect)$/;
 const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
 const NONE: Proven = { kind: "none" };
 
@@ -56,7 +57,7 @@ const json = (s: number, b: unknown, h: Record<string, string> = {}) =>
 const unauth = (c: Config, bad?: boolean) =>
   res(401, "Sign in first.", {
     "www-authenticate": `${
-      c.agents === "oauth" ? `Bearer resource_metadata="${sch(c)}${c.shell}/.well-known/oauth-protected-resource"` : 'Bearer realm="erga"'
+      c.agents !== "off" ? `Bearer resource_metadata="${sch(c)}${c.shell}/.well-known/oauth-protected-resource"` : 'Bearer realm="erga"'
     }${bad ? ', error="invalid_token"' : ""}`,
   });
 const framed = (q: Req) => /^(iframe|frame|object|embed|fencedframe)$/.test(q.headers["sec-fetch-dest"] ?? "");
@@ -80,7 +81,10 @@ const toIn = (q: Req, c: Config, next?: string) =>
   (c.idp === "access" && next == null) || framed(q)
     ? unauth(c)
     : to(wq(c.chooser ?? "/_edge/sign-in", { next: next ?? wq(q.path, q.query) }));
-const okUri = (u: string, c: Config) => REDIR.test(u) || u === `${sch(c)}${c.shell}/oauth/device/done` || !!c.redirects?.includes(u);
+const okUri = (u: string, c: Config) =>
+  (c.agents !== "off" &&
+    (LOOPBACK_RE.test(u) || u === `${sch(c)}${c.shell}/oauth/device/done` || (c.agents !== "bridge" && HOSTED_RE.test(u)))) ||
+  !!c.redirects?.includes(u);
 const asked = (q: Req, c: Config) => {
   const { client_id: k, redirect_uri: r, code_challenge: ch, code_challenge_method: m, response_type: rt, state } = q.query;
   return rt === "code" &&
@@ -118,7 +122,7 @@ function callerOf(q: Req, c: Config, now: number): Proven | "bad" {
   } else if (/^Bearer(?:\s|$)/i.test(auth)) {
     if (c.agents === "off") return "bad";
     const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
-    const kind = c.agents === "oauth" && q.method === "POST" && q.path === "/oauth/refresh" ? "q" : "a";
+    const kind = q.method === "POST" && q.path === "/oauth/refresh" ? "q" : "a";
     const a = m ? toyOpen<{ p: string; sub: string; g: string; x?: string }>(c.key, kind, m[1], now) : null;
     if (!a) return "bad";
     who = { kind: "agent", p: a.p, sub: a.sub, g: a.g, x: a.x };
@@ -167,7 +171,7 @@ export function toyAfter(q: Req, c: Config, ask: string | null | undefined, who:
     };
   if (
     verb === "refresh" &&
-    c.agents === "oauth" &&
+    c.agents !== "off" &&
     c.idp !== "access" &&
     who.kind === "agent" &&
     q.method === "POST" &&
@@ -181,7 +185,7 @@ export function toyAfter(q: Req, c: Config, ask: string | null | undefined, who:
   if (c.agents === "off" || who.kind !== "person" || who.i == null || q.method !== "POST" || c.idp === "access" || elsewhere(q, c))
     return null;
   const days = now + (c.grantDays ?? 30) * 24 * HOUR;
-  const a = c.agents === "oauth" && q.path === "/oauth/authorize" ? asked(q, c) : null;
+  const a = q.path === "/oauth/authorize" ? asked(q, c) : null;
   const back = (o: Record<string, string>) => ({
     status: 302,
     headers: { location: wq(a!.redirect, { ...o, ...(a!.state ? { state: a!.state } : {}), iss: `${sch(c)}${c.shell}` }), ...NO_STORE },
@@ -244,6 +248,7 @@ function toyAgents(q: Req, c: Config, now: number, o: string): Answer | null {
     if (
       code &&
       code.r === f.redirect_uri &&
+      okUri(code.r, c) &&
       /^[A-Za-z0-9._~-]{43,128}$/.test(f.code_verifier ?? "") &&
       toyHash(f.code_verifier!) === code.ch
     )
@@ -269,7 +274,7 @@ export function toyGate(q: Req, c: Config): Answer {
   const now = Math.floor(q.now / 1000);
   const o = `${sch(c)}${c.shell}`;
   const [S, I, O] = [cn(c, "erga"), cn(c, "signin"), cn(c, "out")];
-  const oauth = c.agents === "oauth" && c.idp !== "access";
+  const oauth = c.agents !== "off" && c.idp !== "access";
   if (oauth && q.host === c.shell) {
     const ag = toyAgents(q, c, now, o);
     if (ag) return ag;
@@ -330,10 +335,8 @@ export function toyGate(q: Req, c: Config): Answer {
   const who = callerOf(q, c, now);
   if (who === "bad") return unauth(c, /^Bearer(?:\s|$)/i.test(q.headers.authorization ?? ""));
   if (oauth && q.method === "POST" && q.path === "/oauth/refresh") return who.kind === "agent" ? fwd(who) : unauth(c);
-  if (oauth && q.method === "POST" && (q.path === "/oauth/device_authorization" || q.path === "/oauth/device_authorization/poll"))
-    return fwd(NONE);
   if (who.kind === "person" && elsewhere(q, c)) return res(403, "csrf");
-  if (oauth && who.kind === "agent" && /^\/oauth\/(authorize|device(\/done)?)$/.test(q.path)) return res(403, "no-agent");
+  if (oauth && who.kind === "agent" && (q.path === "/oauth/authorize" || q.path === "/oauth/device/done")) return res(403, "no-agent");
   if (oauth && q.path === "/oauth/authorize") {
     if (!/^(GET|HEAD|POST)$/.test(q.method)) return res(405, "GET or POST only");
     if (who.kind !== "person") return isPage(q) ? toIn(q, c) : unauth(c);
@@ -359,10 +362,8 @@ export function toyGate(q: Req, c: Config): Answer {
   }
   if (who.kind === "none" && !c.open) return isPage(q) ? toIn(q, c) : unauth(c);
   if (
-    c.agents !== "oauth" &&
-    ((/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path) &&
-      (c.agents === "off" || c.idp !== "access" || q.path !== "/oauth/device/done" || q.method !== "GET")) ||
-      (c.agents === "off" && /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path)))
+    c.agents === "off" &&
+    /^\/(oauth(\/|$)|\.well-known\/oauth-|mcp(\/|$)|tokens\/(new|scope)(\/|$)|api\/agent\/bridge(\/|$))/.test(q.path)
   )
     return res(404, "Not found");
   return fwd(who);

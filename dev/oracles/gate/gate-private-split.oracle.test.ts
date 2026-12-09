@@ -5,13 +5,15 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
-import { buildFunction } from "../../../gate/build.ts";
+import { buildFunction, PARTS, partsFor } from "../../../gate/build.ts";
 import {
   type AgentMode,
   ASK,
   CALLER,
   type Caller,
   type Config,
+  EXCHANGE,
+  FORM,
   FRONT,
   open,
   PRIVATE,
@@ -115,7 +117,8 @@ function toyPrivateAuth(p: PrivateAuthPlan): PrivateAuthOutcome {
   const redirectAllowed =
     p.redirectKind == "trusted" ||
     p.redirectKind == "allowed" ||
-    (p.agents != "off" && (p.redirectKind == "loopback" || p.redirectKind == "hosted"));
+    (p.agents != "off" && p.redirectKind == "loopback") ||
+    (p.agents == "oauth" && p.redirectKind == "hosted");
   if (!redirectAllowed || !p.pkceValid) return { ...base, status: 400, body: "This authorization request isn't valid." };
 
   if (p.upstreamAsk == "none") return { ...base, status: 200, reached: true };
@@ -547,13 +550,16 @@ const cfBuiltCache = new Map<
   Promise<{
     reqCode: string;
     respCode: string;
+    agentsCode: string | null;
     reqFn: (e: unknown) => Promise<Record<string, any>>;
     respFn: (e: unknown) => Promise<Record<string, any>>;
+    agentsFn: ((e: unknown) => Promise<Record<string, any>>) | null;
   }>
 >();
 
 function loadBuiltCf(agents: AgentMode, privateHost: boolean) {
-  const key = `${agents}:${privateHost}`;
+  const mutant = (globalThis as { __ergaMutantId?: number }).__ergaMutantId ?? -1;
+  const key = `${mutant}:${agents}:${privateHost}`;
   let pending = cfBuiltCache.get(key);
   if (!pending) {
     pending = (async () => {
@@ -571,6 +577,7 @@ function loadBuiltCf(agents: AgentMode, privateHost: boolean) {
       };
       const reqCode = await buildFunction("request", cfg);
       const respCode = await buildFunction("response", cfg);
+      const agentsCode = agents != "off" ? await buildFunction("agents", cfg) : null;
       const dir = mkdtempSync(join(realpathSync(tmpdir()), "erga-cf-split-oracle-"));
       // Import a local KVS shim so sibling tests using mock.module("cloudfront") never hijack CF_KEY.
       writeFileSync(
@@ -583,8 +590,14 @@ function loadBuiltCf(agents: AgentMode, privateHost: boolean) {
       writeFileSync(respMod, (await buildFunction("response", cfg, true)).replaceAll('"cloudfront"', '"./cf-kvs.mjs"'));
       const reqFn = (await import(reqMod)).handler;
       const respFn = (await import(respMod)).handler;
+      let agentsFn: ((e: unknown) => Promise<Record<string, any>>) | null = null;
+      if (agents != "off") {
+        const agentsMod = join(dir, "agents.mjs");
+        writeFileSync(agentsMod, (await buildFunction("agents", cfg, true)).replaceAll('"cloudfront"', '"./cf-kvs.mjs"'));
+        agentsFn = (await import(agentsMod)).handler;
+      }
       rmSync(dir, { recursive: true, force: true });
-      return { reqCode, respCode, reqFn, respFn };
+      return { reqCode, respCode, agentsCode, reqFn, respFn, agentsFn };
     })();
     cfBuiltCache.set(key, pending);
   }
@@ -620,7 +633,8 @@ defineOracle<CfSplitPlan, CfSplitPlan, { ok: true }>({
       kind: "real",
       drive: async (p, observe) => {
         observe("reach", `${p.agents}:${p.privateHost}`);
-        const { reqCode, respCode, reqFn, respFn } = await loadBuiltCf(p.agents, p.privateHost);
+        const { reqCode, respCode, agentsFn, reqFn, respFn } = await loadBuiltCf(p.agents, p.privateHost);
+        const partsOk = partsFor(p.agents).length == (p.agents == "off" ? PARTS.length - 1 : PARTS.length);
         const nowS = Math.floor(Date.now() / 1000);
         const cfCookie = await seal(
           webPort,
@@ -640,7 +654,9 @@ defineOracle<CfSplitPlan, CfSplitPlan, { ok: true }>({
         const noPrivHost = !reqCode.includes(PRIV) && !respCode.includes(PRIV);
         const wireFolded = p.agents != "off" || (!reqCode.includes('"w"') && !respCode.includes(WIRE) && !respCode.includes('"w"'));
         const redirectsFolded =
-          !p.privateHost || (!reqCode.includes(TRUSTED) && !respCode.includes(TRUSTED) && !respCode.includes("/oauth/authorize"));
+          p.privateHost || p.agents == "off"
+            ? !reqCode.includes(TRUSTED) && !respCode.includes(TRUSTED) && (!p.privateHost || !respCode.includes("/oauth/authorize"))
+            : reqCode.includes(TRUSTED) && respCode.includes(TRUSTED);
 
         const docReq = await reqFn({
           context: { requestId: "cf-doc" },
@@ -689,8 +705,34 @@ defineOracle<CfSplitPlan, CfSplitPlan, { ok: true }>({
             cookies: {},
           },
         });
-        const expectAuthOpen = p.agents == "oauth" || p.privateHost;
+        const expectAuthOpen = p.agents != "off" || p.privateHost;
         const authGateOk = unauthAuth.statusCode == 302 && unauthOptAuth.statusCode == (expectAuthOpen ? 405 : 401);
+
+        let agentsPartOk = true;
+        if (agentsFn) {
+          const fPass = await seal(webPort, CF_KEY, "f", {}, nowS + 60);
+          const cfReg = (uri: string) =>
+            agentsFn({
+              context: { requestId: "cf-reg" },
+              request: {
+                method: "POST",
+                uri: "/oauth/register",
+                querystring: {},
+                headers: {
+                  host: { value: SHELL },
+                  [EXCHANGE]: { value: fPass },
+                  [FORM]: { value: webPort.enc(JSON.stringify({ client_name: "App", redirect_uris: [uri] })) },
+                },
+                cookies: {},
+              },
+            });
+          const [rLocal, rHosted, rConf] = await Promise.all([
+            cfReg("http://127.0.0.1:4321/cb"),
+            cfReg("https://claude.ai/api/mcp/auth_callback"),
+            cfReg(TRUSTED),
+          ]);
+          agentsPartOk = rLocal.statusCode == 201 && rHosted.statusCode == (p.agents == "oauth" ? 201 : 400) && rConf.statusCode == 201;
+        }
 
         const outResp = await respFn({
           context: { requestId: "cf-out" },
@@ -700,7 +742,18 @@ defineOracle<CfSplitPlan, CfSplitPlan, { ok: true }>({
         const outClears =
           !!outResp.cookies?.["__Host-erga"]?.attributes?.includes("Max-Age=0") && outResp.cookies?.["__Host-out"]?.value == "1";
 
-        observe("ok", noPrivHost && wireFolded && redirectsFolded && wireRuntimeOk && forgedRejected && authGateOk && outClears);
+        observe(
+          "ok",
+          partsOk &&
+            noPrivHost &&
+            wireFolded &&
+            redirectsFolded &&
+            wireRuntimeOk &&
+            forgedRejected &&
+            authGateOk &&
+            agentsPartOk &&
+            outClears
+        );
       },
     },
   ],

@@ -631,9 +631,9 @@ export async function main(argv: string[]) {
         origin,
         path: tokensPath(ergaDir(), origin),
         say,
-        show: (url, code) => {
+        show: (url) => {
           say(
-            `NEXT  Sign in: approve this command in your browser, with Admin power.${open ? " The page opens now:" : " Open:"}\n      ${url}\n      Code: ${code}`
+            `NEXT  Sign in: approve this command in your browser, with Admin power.${open ? " The page opens now:" : " Open:"}\n      ${url}`
           );
           if (open) void openBrowser(url);
         },

@@ -1,5 +1,5 @@
 // Spec-first adversarial oracle: Auth, OAuth 2.1/PKCE, RFC 9728, CSRF & AGENTS.md Rule 1 boundaries.
-// Derived independently from AGENTS.md Rule 1, RFC 6749, RFC 7636, RFC 8414, RFC 8628, RFC 9207, RFC 9728,
+// Derived independently from AGENTS.md Rule 1, RFC 6749, RFC 7636, RFC 8414, RFC 9207, RFC 9728,
 // and Fetch Metadata CSRF specs against Erga's public auth/gate/grants/operations interfaces.
 
 import { Database } from "bun:sqlite";
@@ -131,7 +131,7 @@ const GateScenarioSchema = Schema.Struct({
   badRedirectKind: Schema.Literals(["external", "fragment", "javascript", "https-loopback", "userinfo"]),
   badPkceKind: Schema.Literals(["wrong-verifier", "short-verifier", "wrong-client", "wrong-redirect", "expired-code"]),
   csrfKind: Schema.Literals(["cross-site-fetch", "foreign-origin", "same-site-fetch"]),
-  agentPath: Schema.Literals(["/oauth/authorize", "/oauth/device", "/oauth/device/done"]),
+  agentPath: Schema.Literals(["/oauth/authorize", "/oauth/device/done"]),
   mintVerb: Schema.Literals(["code grant1", "deny", "token grant1 1770003600"]),
   mutatingMethod: Schema.Literals(["POST", "PUT", "DELETE"]),
 });
@@ -213,7 +213,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           badRedirectKind: "fragment",
           badPkceKind: "wrong-redirect",
           csrfKind: "foreign-origin",
-          agentPath: "/oauth/device",
+          agentPath: "/oauth/device/done",
           mintVerb: "code grant1",
           mutatingMethod: "DELETE",
         }),
@@ -271,6 +271,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
     rfc8414Valid: true,
     unauthIncludesMetadata: true,
     badRedirectBlocked: true,
+    bridgeBlocksHostedAllowsLoopback: true,
     plainPkceBlocked: true,
     happyCodeIssAndStateOk: true,
     happyExchangeAndRefreshOk: true,
@@ -378,6 +379,54 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           port
         );
         const badRedirectBlocked = badRedirectRes.do === "respond" && badRedirectRes.status === 400;
+        const bridgeCfg = makeGateConfig({ agents: "bridge" });
+        const [bridgeLoopReg, bridgeHostedReg, bridgeHostedAuthz] = await Promise.all([
+          gate(
+            makeReq({
+              method: "POST",
+              path: "/oauth/register",
+              headers: { [FORM]: JSON.stringify({ client_name: "Erga Bridge", redirect_uris: [redirectUri] }) },
+              now: nowMs,
+            }),
+            bridgeCfg,
+            port
+          ),
+          gate(
+            makeReq({
+              method: "POST",
+              path: "/oauth/register",
+              headers: { [FORM]: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }) },
+              now: nowMs,
+            }),
+            bridgeCfg,
+            port
+          ),
+          gate(
+            makeReq({
+              method: "GET",
+              path: "/oauth/authorize",
+              cookies: { "__Host-erga": [shellCookie] },
+              query: {
+                response_type: "code",
+                client_id: clientId,
+                redirect_uri: "https://claude.ai/api/mcp/auth_callback",
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+                state,
+              },
+              now: nowMs,
+            }),
+            bridgeCfg,
+            port
+          ),
+        ]);
+        const bridgeBlocksHostedAllowsLoopback =
+          bridgeLoopReg.do === "respond" &&
+          bridgeLoopReg.status === 201 &&
+          bridgeHostedReg.do === "respond" &&
+          bridgeHostedReg.status === 400 &&
+          bridgeHostedAuthz.do === "respond" &&
+          bridgeHostedAuthz.status === 400;
         const plainPkceBlocked = plainPkceRes.do === "respond" && plainPkceRes.status === 400;
 
         // 4. Happy authorize -> after("code") produces RFC 9207 iss + state + signed code
@@ -557,6 +606,7 @@ defineOracle<GateScenario, GateScenario, Record<string, boolean>>({
           rfc8414Valid,
           unauthIncludesMetadata,
           badRedirectBlocked,
+          bridgeBlocksHostedAllowsLoopback,
           plainPkceBlocked,
           happyCodeIssAndStateOk,
           happyExchangeAndRefreshOk,
@@ -607,7 +657,6 @@ const GrantScenarioSchema = Schema.Struct({
   handoffSecond: Schema.Literals(["approved", "denied"]),
   signedOutDest: Schema.Literals(["document", "iframe", "empty"]),
   signedOutStatus: Schema.Literals([200, 401, 403]),
-  wrongDeviceClient: Schema.Boolean,
 });
 type GrantScenario = typeof GrantScenarioSchema.Type;
 
@@ -630,7 +679,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
   law: {
     id: "SPEC.AUTH.RULE1_GRANTS_AND_ISOLATION",
     statement:
-      "Per AGENTS.md Rule 1: agents never create or widen grants and never receive token-minting tools; document-scoped tokens and server-browser views never gain admin power or access other documents; double-exchange revokes grants immediately; principals with no access, and ended sign-ins, are refused with CloudFront-safe signedOut handling; OAuth handoffs and device codes are strictly single-use.",
+      "Per AGENTS.md Rule 1: agents never create or widen grants and never receive token-minting tools; document-scoped tokens and server-browser views never gain admin power or access other documents; double-exchange revokes grants immediately; principals with no access, and ended sign-ins, are refused with CloudFront-safe signedOut handling; OAuth handoffs are strictly single-use.",
     authority: "AGENTS.md Rule 1; server/identity/grants.ts; server/identity/admit.ts; server/operations/operation.ts; agents/tools.ts",
   },
   arbitrary: Arbitrary.schema(GrantScenarioSchema),
@@ -655,7 +704,6 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           handoffSecond: "denied",
           signedOutDest: "document",
           signedOutStatus: 401,
-          wrongDeviceClient: true,
         }),
       },
       {
@@ -675,7 +723,6 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           handoffSecond: "approved",
           signedOutDest: "empty",
           signedOutStatus: 403,
-          wrongDeviceClient: false,
         }),
       },
     ],
@@ -713,7 +760,6 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
     noAccessUserRefused: true,
     endedSessionHandledSafely: true,
     handoffSingleUse: true,
-    devicePollSingleUseAndClientBound: true,
   }),
   targets: [
     {
@@ -931,29 +977,10 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           (expectAskOut ? hdr(ASK) === "out" : hdr(ASK) === null) &&
           (expectRedirect ? outResp.status === 302 && hdr("location") === "/documents?tab=1" : outResp.status === plan.signedOutStatus);
 
-        // 8. Single-use OAuth handoff & single-use client-bound device poll
+        // 8. Single-use OAuth handoff
         const c1 = await grants.claimHandoff("ch-1", "http://127.0.0.1:4000/cb", "st-1", plan.handoffFirst, now);
         const c2 = await grants.claimHandoff("ch-1", "http://127.0.0.1:4000/cb", "st-1", plan.handoffSecond, now + 100);
         const handoffSingleUse = c1.claimed === true && c2.claimed === false && c2.outcome === plan.handoffFirst;
-
-        const devSecret = "spec-device-secret";
-        const dev = await grants.startDevice(devSecret, "Bridge.abc123", "A".repeat(43), now);
-        const foundDev = await grants.findDevice(devSecret, dev.verifyCode, now);
-        const approved =
-          foundDev?.state === "pending"
-            ? await grants.completeDevice(devSecret, foundDev.approveState, { ok: true, code: "c.signed.code" }, now)
-            : null;
-        const wrongClientPoll = plan.wrongDeviceClient
-          ? await grants.pollDevice(devSecret, dev.deviceCode, "Other.zzz999", now)
-          : { status: "invalid" as const };
-        const firstPoll = await grants.pollDevice(devSecret, dev.deviceCode, "Bridge.abc123", now);
-        const replayPoll = await grants.pollDevice(devSecret, dev.deviceCode, "Bridge.abc123", now + 10);
-        const devicePollSingleUseAndClientBound =
-          approved?.outcome === "approved" &&
-          wrongClientPoll.status === "invalid" &&
-          firstPoll.status === "approved" &&
-          firstPoll.code === "c.signed.code" &&
-          replayPoll.status === "invalid";
 
         observe("checks", {
           agentMakeRefused,
@@ -967,7 +994,6 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           noAccessUserRefused,
           endedSessionHandledSafely,
           handoffSingleUse,
-          devicePollSingleUseAndClientBound,
         });
       },
     },

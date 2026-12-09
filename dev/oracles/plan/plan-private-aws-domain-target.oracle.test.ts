@@ -62,7 +62,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
   law: {
     id: "PLAN.PHASE4.PRIVATE_LISTENER_PATHS_AND_METADATA",
     statement:
-      "[Phase 4] Across off, bridge, and oauth modes, the private listener serves only (/.well-known/oauth-*, /oauth/register, /oauth/token, /oauth/refresh, /mcp), refuses every other path with 404, advertises consistent privateHost OAuth metadata (with authorization_endpoint on the public shell), restricts redirects strictly to configured lists when agents=off (rejecting loopback and built-in hosted connectors), keeps public-shell Bearer refused when agents=off, emits matching iss on browser /oauth/authorize redirects, and exchanges shell-sealed PKCE codes on the private host.",
+      "[Phase 4] Across off, bridge, and oauth modes, the private listener serves only (/.well-known/oauth-*, /oauth/register, /oauth/token, /oauth/refresh, /mcp), refuses every other path with 404, advertises consistent privateHost OAuth metadata (with authorization_endpoint on the public shell), restricts redirects strictly to configured lists when agents=off (rejecting loopback and hosted), allows loopback but refuses built-in hosted connectors when agents=bridge, keeps public-shell Bearer refused when agents=off, emits matching iss on browser /oauth/authorize redirects, and exchanges shell-sealed PKCE codes on the private host.",
     authority: `${PLAN_PHASE_LABEL["Phase 4"]}; unified auth plan (Private listener); gate/agents.ts; gate/core.ts; gate/mounts/web.ts`,
   },
   arbitrary: Arbitrary.schema(PrivateListenerSchema),
@@ -119,7 +119,11 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         const loopbackAllowed = specIsAllowedRedirect("http://127.0.0.1:5555/cb", configured, plan.agentsMode);
         const hostedAllowed = specIsAllowedRedirect("https://claude.ai/api/mcp/auth_callback", configured, plan.agentsMode);
         const registerRedirectPolicyExact =
-          plan.agentsMode === "off" ? !loopbackAllowed && !hostedAllowed : loopbackAllowed && hostedAllowed;
+          plan.agentsMode === "off"
+            ? !loopbackAllowed && !hostedAllowed
+            : plan.agentsMode === "bridge"
+              ? loopbackAllowed && !hostedAllowed
+              : loopbackAllowed && hostedAllowed;
         observe("obs", {
           resourceMetaConsistent:
             specPrivateListenerAllowsPath(RESOURCE) &&
@@ -191,7 +195,9 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         const registerRedirectPolicyExact =
           plan.agentsMode === "off"
             ? regLoopback.do === "respond" && regLoopback.status === 400 && regHosted.do === "respond" && regHosted.status === 400
-            : regLoopback.do === "respond" && regLoopback.status === 201 && regHosted.do === "respond" && regHosted.status === 201;
+            : plan.agentsMode === "bridge"
+              ? regLoopback.do === "respond" && regLoopback.status === 201 && regHosted.do === "respond" && regHosted.status === 400
+              : regLoopback.do === "respond" && regLoopback.status === 201 && regHosted.do === "respond" && regHosted.status === 201;
 
         const bearerTok = await seal(port, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g9" }, PLAN_NOW_S + 3600);
         const mcpAns = await gate(

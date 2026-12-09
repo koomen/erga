@@ -52,12 +52,18 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     constructed: [
       con("metadata-endpoints", ["meta-resource"], () => mkOAuth({ clientName: "Claude Code (erga)" })),
       con("metadata-disabled-when-agents-off", [], () => mkOAuth({ agents: "off" })),
-      con("metadata-disabled-when-agents-bridge", [], () => mkOAuth({ agents: "bridge" })),
+      con("metadata-enabled-when-agents-bridge", ["meta-resource"], () => mkOAuth({ agents: "bridge" })),
       con("metadata-disabled-under-access", [], () => mkOAuth({ idpMode: "access" })),
       con("metadata-server", ["meta-server"], () => mkOAuth({ scenario: "metaServer" })),
       con("metadata-405", ["meta-405"], () => mkOAuth({ scenario: "metaBadMethod" })),
       con("register-ok", ["register-ok"], () =>
         mkOAuth({ scenario: "registerOk", redirectKind: "claude", clientName: "Claude Code (erga)" })
+      ),
+      con("register-bridge-rejects-hosted-claude", ["register-bad-uri"], () =>
+        mkOAuth({ agents: "bridge", scenario: "registerOk", redirectKind: "claude", clientName: "Claude Code (erga)" })
+      ),
+      con("register-bridge-allows-loopback", ["register-ok"], () =>
+        mkOAuth({ agents: "bridge", scenario: "registerOk", redirectKind: "ipv4", clientName: "My App!!!" })
       ),
       con("register-options", ["register-options"], () => mkOAuth({ scenario: "registerOptions" })),
       con("register-get-405", [], () => mkOAuth({ scenario: "registerGet" })),
@@ -85,11 +91,11 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
       con("pasted-token-bridge-ok", ["after-token-ok"], () => mkOAuth({ agents: "bridge", scenario: "pastedTokenOk" })),
       con("pasted-token-off-rejected", ["after-token-rejected"], () => mkOAuth({ agents: "off", scenario: "pastedTokenOk" })),
       con("pasted-token-agent-rejected", ["after-token-rejected"], () => mkOAuth({ scenario: "pastedTokenAgent" })),
-      con("device-and-bridge-public", ["device-post-nobody", "bridge-sso-blocked"], () =>
+      con("device-and-bridge-public", ["device-routes-closed", "bridge-sso-blocked"], () =>
         mkOAuth({ scenario: "deviceAndBridge", redirectKind: "deviceDone" })
       ),
       con("device-and-bridge-agents-off", [], () => mkOAuth({ agents: "off", scenario: "deviceAndBridge", redirectKind: "deviceDone" })),
-      con("device-and-bridge-agents-bridge", [], () =>
+      con("device-and-bridge-agents-bridge", ["device-routes-closed", "bridge-sso-blocked"], () =>
         mkOAuth({ agents: "bridge", scenario: "deviceAndBridge", redirectKind: "deviceDone" })
       ),
     ],
@@ -117,13 +123,14 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     "token-unsupported-grant",
     "token-refresh-needs-origin",
     "agent-bearer-ok",
-    "device-post-nobody",
+    "device-routes-closed",
     "bridge-sso-blocked",
   ],
   targets: ENGINES.map(driveOAuth),
   model: (plan) => ({
-    ergaOauth: plan.agents === "oauth" && plan.idpMode !== "access",
-    redirAllowed: plan.redirectKind !== "custom" || plan.withCustomRedirect,
+    ergaOauth: plan.agents !== "off" && plan.idpMode !== "access",
+    redirAllowed:
+      (plan.redirectKind !== "custom" || plan.withCustomRedirect) && (plan.redirectKind !== "claude" || plan.agents !== "bridge"),
   }),
   check: (plan, trace, expected) => {
     const byName = (cp: string) => trace.find((o) => o.checkpoint === cp)?.value as Record<string, any> | undefined;
@@ -175,17 +182,15 @@ defineOracle<OAuthHistory, OAuthHistory, { ergaOauth: boolean; redirAllowed: boo
     }
     if (plan.scenario === "deviceAndBridge") {
       const p = byName("publicOauth");
-      if (expected.ergaOauth)
-        return (
-          differs("gate.oauth-grants", "dev.post", p?.dev, "none") ??
-          differs("gate.oauth-grants", "dev.get", p?.devGet, 401) ??
-          differs("gate.oauth-grants", "poll.post", p?.poll, "none") ??
-          differs("gate.oauth-grants", "bridge.get", p?.bridge, 401) ??
-          differs("gate.oauth-grants", "llms.get", p?.llms, 401) ??
-          differs("gate.oauth-grants", "llms.post", p?.llmsPost, 401) ??
-          pass
-        );
-      return differs("gate.oauth-grants", "dev.off", p?.dev, 401) ?? differs("gate.oauth-grants", "bridge.off", p?.bridge, 401) ?? pass;
+      return (
+        differs("gate.oauth-grants", "dev.post", p?.dev, 401) ??
+        differs("gate.oauth-grants", "dev.get", p?.devGet, 401) ??
+        differs("gate.oauth-grants", "poll.post", p?.poll, 401) ??
+        differs("gate.oauth-grants", "bridge.get", p?.bridge, 401) ??
+        differs("gate.oauth-grants", "llms.get", p?.llms, 401) ??
+        differs("gate.oauth-grants", "llms.post", p?.llmsPost, 401) ??
+        pass
+      );
     }
     if (plan.scenario === "authzBadParams" && expected.ergaOauth)
       return differs("gate.oauth-grants", "authz.badParams", byName("authzEdge")?.status, 400) ?? pass;

@@ -6,7 +6,7 @@
 // The second journey is on a server of this file's own, with no agent key: a token of a smaller scope reaches its
 // document and nothing else, the agent's panel says how to turn the agent on, and the admin saves the server's keys
 // on /admin/agents (they are the whole server's).
-// The feedback watch of `bun erga` (deploy/cli/feedback.ts) signs in with device code, and the person gives it Admin power.
+// The feedback watch of `bun erga` (deploy/cli/feedback.ts) signs in with OAuth PKCE, and the person gives it Admin power.
 // A test never makes a token by itself: it asks as the Settings dialog does (POST /tokens/new), or as an agent does.
 import { mkdtempSync, statSync } from "node:fs";
 import { createServer } from "node:http";
@@ -21,9 +21,8 @@ import { getter, mint, signIn, soon, tool, unique, upload } from "./access";
 import { markOf, markSaved } from "../helpers/save-mark";
 import { watchCalls } from "../agent/panel";
 import { runTool } from "../helpers/tools";
-import { clientIdFromLabel, grantLabelFor } from "../../../bridge/core/auth";
+import { grantLabelFor } from "../../../bridge/core/auth";
 import { ENDED, NO_ADMIN, readTokens, tokensPath, watchFeedback } from "../../../deploy/cli/feedback";
-import { clientLabel } from "../../../gate/agents";
 
 const [s, own] = await Promise.all([servers.main(), servers.of("tokens")]);
 
@@ -250,10 +249,10 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
     }
   });
 
-  test("bun erga feedback signs in with device code: documents only reads no feedback; with Admin power it prints the unresolved feedback, then each new one; the next run needs no sign-in; a revoke ends it, and Deny stops it", async () => {
+  test("bun erga feedback signs in with OAuth PKCE: documents only reads no feedback; with Admin power it prints the unresolved feedback, then each new one; the next run needs no sign-in; a revoke ends it, and Deny stops it", async () => {
     const path = tokensPath(mkdtempSync(join(tmpdir(), "erga-feedback-")), root);
     const said: string[] = [],
-      shown: { url: string; code: string }[] = [];
+      shown: string[] = [];
     /** The watch's wait between two reads ends when the test says so. */
     let tick = () => {};
     let stop = false;
@@ -262,25 +261,23 @@ journey("a person approves an agent, and keeps their keys and tokens in Settings
         origin: root,
         path,
         say: (text) => said.push(text),
-        show: (url, code) => shown.push({ url, code }),
+        show: (url) => shown.push(url),
         sleep: () => new Promise<void>((r) => (tick = r)),
-        pollMs: 50,
         until: () => stop,
+        remote: false,
       });
     const says = (text: string) => until(() => said.some((line) => line.includes(text)), 10_000, `the watch says "${text}"`);
-    /** The person opens the device approval page that the command showed, sees the code and countdown, and answers. */
-    const watchLabel = clientLabel(clientIdFromLabel(grantLabelFor("Erga feedback watch")));
+    /** The person opens the OAuth approval page that the command showed, sees the countdown, and answers. */
+    const watchLabel = grantLabelFor("Erga feedback watch");
     const answer = async (i: number, click: (page: Page) => Promise<void>) => {
       const target = await until(() => shown[i], 10_000, "the approval page's address");
-      expect(new URL(target.url).pathname).toBe("/oauth/device");
-      expect(target.code).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-      await page.goto(target.url);
+      expect(new URL(target).pathname).toBe("/oauth/authorize");
+      await page.goto(target);
       expect(await page.textContent(".approve h2")).toContain(`${watchLabel} wants to act for you`);
-      expect(await page.textContent(".approve .code")).toBe(target.code);
       expect(await page.textContent("#handoff-left")).toMatch(/^\d+:\d{2}$/);
       await click(page);
-      await page.waitForURL((u) => u.pathname == "/oauth/device/done");
-      return { heading: await page.textContent(".card h2"), body: await page.textContent(".card p") };
+      await page.waitForURL((u) => u.hostname == "127.0.0.1" && u.pathname == "/callback");
+      return { heading: await page.textContent("h1"), body: await page.textContent("p") };
     };
     const send = async (text: string) => expect((await runTool(root, "send_feedback", { text })).status).toBe(200);
     const before = `Before the watch ${Date.now()}`;

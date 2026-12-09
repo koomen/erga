@@ -180,7 +180,7 @@ async function tokens() {
   $<HTMLElement>("section.tokens form.make").hidden = !pasted;
   $("section.tokens p.sub").textContent = pasted
     ? "A token lets an outside agent or script act as you, for 30 days at most."
-    : "Outside agents and bridges signed in through Cloudflare Access. Revoke stops an agent at once.";
+    : "Outside agents and bridges signed in via OAuth. Revoke stops an agent at once.";
   const rows = me.tokens ?? [];
   list.innerHTML = rows.length ? "" : `<li class="none">${pasted ? "No tokens yet." : "No connected agents yet."}</li>`;
   addTokens(rows);

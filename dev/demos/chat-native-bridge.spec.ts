@@ -74,7 +74,7 @@ export default defineDemo({
     d1: {
       title: "D1",
       zone: "worker",
-      bindsTo: { bindings: ["DB"], tables: ["documents", "users", "agent_grants", "device_codes"] },
+      bindsTo: { bindings: ["DB"], tables: ["documents", "users", "agent_grants"] },
     },
     doc: {
       title: "Document DO",
@@ -197,11 +197,11 @@ export default defineDemo({
       ],
     },
 
-    // Scene 2: Cold agent reads /llms.txt, installs bridge, authenticates (device-code), fetches /api/start, mounts clone, binds chat
+    // Scene 2: Cold agent reads /llms.txt, installs bridge, authenticates (OAuth 2.1 + PKCE), fetches /api/start, mounts clone, binds chat
     {
       id: "connect",
       label: "Install & connect",
-      traceId: "chat-native-bridge/connect-device",
+      traceId: "chat-native-bridge/connect-oauth",
       elided: [
         { op: "GET /bridge/latest.json", why: "collapsed inside install.sh step" },
         { op: "GET /bridge/bridge.js", why: "collapsed inside install.sh step" },
@@ -259,15 +259,14 @@ export default defineDemo({
               kind: "hop",
               wire: "bridge",
               from: "sbridge",
-              to: "worker",
-              via: "edge",
+              to: "edge",
               proto: "http",
               method: "POST",
-              path: "/oauth/device_authorization",
+              path: "/oauth/register",
               authHeader: "none",
-              label: "POST /oauth/device_authorization",
+              label: "POST /oauth/register (loopback PKCE client)",
               requires: { fromState: "installed" },
-              gateExpect: { do: "forward", caller: "none" },
+              gateExpect: { do: "body" },
             },
             {
               kind: "hop",
@@ -277,10 +276,10 @@ export default defineDemo({
               via: "edge",
               proto: "http",
               method: "GET",
-              path: "/oauth/device",
+              path: "/oauth/authorize",
               secFetchDest: "document",
               requires: { holds: ["sshell0"] },
-              label: "GET /oauth/device (signed-in browser approves code)",
+              label: "GET /oauth/authorize (signed-in browser opens approval)",
               gateExpect: { do: "forward", caller: "person" },
             },
             {
@@ -293,21 +292,7 @@ export default defineDemo({
               method: "POST",
               path: "/oauth/authorize",
               requires: { holds: ["sshell0"] },
-              label: "POST /oauth/authorize (Approve)",
-            },
-            {
-              kind: "hop",
-              wire: "bridge",
-              from: "sbridge",
-              to: "worker",
-              via: "edge",
-              proto: "http",
-              method: "POST",
-              path: "/oauth/device_authorization/poll",
-              authHeader: "none",
-              label: "POST /oauth/device_authorization/poll",
-              requires: { fromState: "installed" },
-              gateExpect: { do: "forward", caller: "none" },
+              label: "POST /oauth/authorize (Approve -> 302 loopback ?code=...)",
             },
             {
               kind: "hop",

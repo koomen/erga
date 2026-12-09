@@ -19,9 +19,7 @@ import { accessCaller } from "../../gate/access.ts";
 import {
   ACCESS_OPEN,
   CALLBACK,
-  DEVICE_AUTH,
   DEVICE_DONE,
-  DEVICE_POLL,
   gate,
   GATE_COOKIES,
   HEALTH,
@@ -71,17 +69,7 @@ const ROUTE_FILES = [
 ];
 
 /** Exact open paths handled or forwarded without proof by gate/core.ts behind SSO when OAuth is enabled. */
-export const GATE_OPEN_PATHS: readonly string[] = [
-  SIGN_IN,
-  CALLBACK,
-  RESOURCE,
-  SERVER,
-  ...PATTERNS.forms,
-  DEVICE_AUTH,
-  DEVICE_POLL,
-  SIGNED_OUT_AT,
-  HEALTH,
-];
+export const GATE_OPEN_PATHS: readonly string[] = [SIGN_IN, CALLBACK, RESOURCE, SERVER, ...PATTERNS.forms, SIGNED_OUT_AT, HEALTH];
 
 export const GATE_ALL_ROUTES: readonly { method: string; path: string }[] = [
   { method: "GET", path: SIGN_IN },

@@ -40,7 +40,7 @@ async function side(m: Setup, mount: "worker" | "cloudfront", agents: AgentMode,
   const b = await signedIn(w);
   await frameDoc(b);
   const tokens =
-    agents == "oauth"
+    agents != "off"
       ? await agentTokens(b)
       : {
           client: "pasted",
@@ -111,6 +111,12 @@ function* bodies(s: Side): Generator<[string, Request]> {
   const form = "application/x-www-form-urlencoded";
   const kinds: [string, string, string, Record<string, string>][] = [
     ["register: JSON on one line", "/oauth/register", JSON.stringify(client), { "content-type": "application/json" }],
+    [
+      "register: hosted connector callback",
+      "/oauth/register",
+      JSON.stringify({ redirect_uris: ["https://claude.ai/api/mcp/auth_callback"], client_name: "Claude" }),
+      { "content-type": "application/json" },
+    ],
     ["register: JSON on several lines", "/oauth/register", JSON.stringify(client, null, 2), { "content-type": "application/json" }],
     ["register: JSON as text/plain", "/oauth/register", JSON.stringify(client), { "content-type": "text/plain" }],
     ["register: JSON with no content type", "/oauth/register", JSON.stringify(client), {}],
@@ -199,7 +205,7 @@ export async function mounts(): Promise<MountParity> {
       m.site == "cross" ? ["oauth", "bridge", "off"] : ["oauth", "off"]
     ).map((agents) => ({
       agents: agents as AgentMode,
-      label: agents == "oauth" ? "" : `no OAuth server (${agents}): `,
+      label: agents == "oauth" ? "" : agents == "bridge" ? "bridge mode: " : "no OAuth server (off): ",
     }));
     if (m.site == "cross")
       variants.push({
@@ -236,7 +242,7 @@ export const CLASSES: [string, (d: Difference) => boolean][] = [
   ["a body's kind", (d) => /^(register|token): /.test(d.where)],
   ["a failed sign-in's answer", (d) => /refuses/.test(d.where)],
   ["no OAuth server", (d) => d.where.startsWith("no OAuth server")],
-  ["the agents' addresses on a host that is not the shell", (d) => /^(custom|document|other) /.test(d.where)],
+  ["the agents' addresses on a host that is not the shell", (d) => /^(?:bridge mode: )?(custom|document|other) /.test(d.where)],
   ["an unknown /.well-known/oauth- path", (d) => /oauth-x/.test(d.example)],
   ["the rest", () => true],
 ];
@@ -415,7 +421,7 @@ async function privateTrustedParity(): Promise<Outcome> {
       headers: { ...PAGE, "sec-fetch-dest": "iframe" },
       auth: false,
     });
-    // Shell OAuth endpoints match (404 in bridge, served in oauth).
+    // Shell OAuth endpoints match (404 in off, served in bridge and oauth).
     await compare("shell metadata", "/.well-known/oauth-authorization-server", { auth: false });
     await compare("shell register", "/oauth/register", {
       method: "POST",

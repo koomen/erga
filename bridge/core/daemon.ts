@@ -35,19 +35,15 @@ import { detectAgents, resolveAgentPreset } from "../drivers/presets.ts";
 import type { AgentDriver, AgentHandle, DriverEvent, McpServerSpec } from "../drivers/stdio.ts";
 import {
   defaultOrigin,
-  DEVICE_FLOW_DEPRECATION,
   discoverAuth,
   ergaFetch,
   ergaHome,
   getAccessToken,
   isRemoteSession,
   normalizeOrigin,
-  startAccessLoopback,
-  startDeviceLogin,
+  startOAuthLoopback,
   stateDir,
-  waitForDeviceLogin,
-  type PendingAccessLoopback,
-  type PendingDeviceAuth,
+  type PendingOAuthLoopback,
 } from "./auth.ts";
 import { ErgaBridgeClient } from "./bridge-client.ts";
 import {
@@ -282,8 +278,7 @@ export class ErgaDaemon {
   private mounts = new Map<string, MountedDoc>();
   private openingMounts = new Map<string, Promise<MountedDoc>>();
   private connections = new Map<string, AgentConnection>();
-  private pendingAuth = new Map<string, PendingDeviceAuth>();
-  private pendingAccessAuth = new Map<string, PendingAccessLoopback>();
+  private pendingAuth = new Map<string, PendingOAuthLoopback>();
   private updateState: UpdateState;
   private activeTurns = 0;
   private server: ReturnType<typeof Bun.serve> | null = null;
@@ -1046,8 +1041,8 @@ export class ErgaDaemon {
         await m.sync.stop().catch(() => {});
       }
       this.mounts.clear();
-      for (const p of this.pendingAccessAuth.values()) p.close();
-      this.pendingAccessAuth.clear();
+      for (const p of this.pendingAuth.values()) p.close();
+      this.pendingAuth.clear();
       this.server?.stop(true);
       this.server = null;
       this.cleanupOwnedFiles();
@@ -1228,48 +1223,25 @@ export class ErgaDaemon {
 
   private async beginNonBlockingAuth(origin: string): Promise<NeedsAuthResult> {
     const auth = await discoverAuth(origin);
-    if (auth.kind == "access") {
-      if (isRemoteSession()) {
-        return {
-          ok: false,
-          needsAuth: true,
-          origin,
-          verificationUri: origin,
-          verificationUriComplete: origin,
-          userCode: "",
-          message: `Run \`erga-bridge login ${origin}\` in your terminal to sign in through Cloudflare Access and paste the one-time code.`,
-        };
-      }
-      let pending = this.pendingAccessAuth.get(origin);
-      if (!pending || pending.expiresAt <= Date.now() + 15_000) {
-        pending?.close();
-        pending = await startAccessLoopback(origin, CLIENT_NAME, auth);
-        this.pendingAccessAuth.set(origin, pending);
-        void pending
-          .wait()
-          .catch((e) => this.log(`access auth failed: ${e instanceof Error ? e.message : e}`))
-          .finally(() => {
-            if (this.pendingAccessAuth.get(origin) === pending) this.pendingAccessAuth.delete(origin);
-          });
-      }
+    if (isRemoteSession()) {
       return {
         ok: false,
         needsAuth: true,
         origin,
-        verificationUri: pending.authUrl,
-        verificationUriComplete: pending.authUrl,
+        verificationUri: origin,
+        verificationUriComplete: origin,
         userCode: "",
-        message: `Open ${pending.authUrl} in your browser, approve sign-in, then retry.`,
+        message: `Run \`erga-bridge login ${origin}\` in your terminal to sign in in your browser and paste the one-time code.`,
       };
     }
-
     let pending = this.pendingAuth.get(origin);
     if (!pending || pending.expiresAt <= Date.now() + 15_000) {
-      this.log(DEVICE_FLOW_DEPRECATION);
-      pending = await startDeviceLogin(origin, CLIENT_NAME);
+      pending?.close();
+      pending = await startOAuthLoopback(origin, CLIENT_NAME, auth);
       this.pendingAuth.set(origin, pending);
-      void waitForDeviceLogin(pending)
-        .catch((e) => this.log(`device auth failed: ${e instanceof Error ? e.message : e}`))
+      void pending
+        .wait()
+        .catch((e) => this.log(`oauth sign-in failed: ${e instanceof Error ? e.message : e}`))
         .finally(() => {
           if (this.pendingAuth.get(origin) === pending) this.pendingAuth.delete(origin);
         });
@@ -1278,10 +1250,10 @@ export class ErgaDaemon {
       ok: false,
       needsAuth: true,
       origin,
-      verificationUri: pending.verificationUri,
-      verificationUriComplete: pending.verificationUriComplete,
-      userCode: pending.userCode,
-      message: `Open ${pending.verificationUriComplete} (code ${pending.userCode}) in your browser, approve sign-in, then retry.`,
+      verificationUri: pending.authUrl,
+      verificationUriComplete: pending.authUrl,
+      userCode: "",
+      message: `Open ${pending.authUrl} in your browser, approve sign-in, then retry.`,
     };
   }
 }

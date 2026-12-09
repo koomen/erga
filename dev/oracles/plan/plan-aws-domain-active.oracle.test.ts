@@ -201,8 +201,8 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
         const oauthPartsExact =
           oauthOn.includes("agents") &&
           oauthOn.length === PARTS.length &&
-          !bridgeOnly.includes("agents") &&
-          bridgeOnly.length === PARTS.length - 1 &&
+          bridgeOnly.includes("agents") &&
+          bridgeOnly.length === PARTS.length &&
           !agentsOff.includes("agents") &&
           agentsOff.length === PARTS.length - 1;
         observe("obs", { ...built, oauthPartsExact, refusedLabelMatches, validSettledAwaitClean } satisfies AwsFnObs);

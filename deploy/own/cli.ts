@@ -42,8 +42,8 @@
 //                                          application's own, 24 for a new one). With --front alb, --sign-in-days
 //                                          is that session's length, from 1 to 7
 //         --sign-in-days <days>            on AWS: how long a sign-in lasts, from 1 to 90 (default: 30)
-//       --agents off|bridge|oauth        external agents on the public edge: off (blocked publicly; --private-mcp still
-//                                        serves configured redirects), bridge (pasted token / Access), or oauth (full MCP OAuth).
+//       --agents off|bridge|oauth        external agents: off (blocked publicly; --private-mcp still works),
+//                                        bridge (local OAuth, hosted connectors off), or oauth (full MCP OAuth).
 //                                        Default: bridge on AWS SSO, oauth elsewhere.
 //       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an external agent service (repeatable)
 //       --trusted-redirect <uri>         deploy-trusted OAuth redirect URI for silent documents-only connect (repeatable; must also be allowed)

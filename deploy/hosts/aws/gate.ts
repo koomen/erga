@@ -43,7 +43,7 @@ export interface GateAgentOptions {
 
 /**
  * The gate's settings for an instance: its hosts, and the organization's sign-in. Only people with a proof come in.
- * `days`: how long a sign-in lasts (--sign-in-days). `agents`: external agents mode (default "bridge": zero public OAuth).
+ * `days`: how long a sign-in lasts (--sign-in-days). `agents`: external agents mode (default "bridge": local OAuth for erga-bridge, hosted connectors off).
  */
 export const gateSettings = (
   d: AwsShape["domains"],
@@ -106,7 +106,7 @@ export async function gateCode(
       idp: { [IDP]: { issuer: oidc.issuer, token: oidc.token, client: oidc.clientId, secret: idpSecretParam(stack) } },
       oauth: false,
     }).then((b) => inlineLambda(b, "callback")),
-    config.agents == "oauth"
+    config.agents != "off"
       ? buildLambda({ shell: d.app, region, idp: {}, oauth: true }).then((b) => inlineLambda(b, "OAuth"))
       : Promise.resolve(undefined),
   ]);

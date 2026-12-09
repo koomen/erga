@@ -51,7 +51,7 @@ const localInstructions = (mounts: readonly Mounted[]) =>
   `The Erga bridge runs on this machine. It keeps a live copy of each mounted document's files on this disk, in ~/.erga/docs/<host>/<owner>/<slug>/.
 ${mounts.length ? `Mounted now:\n${mounts.map((m) => `- ${m.url}: ${m.dir}`).join("\n")}` : "No document is mounted now."}
 A document has a copy only while it is mounted. \`erga-bridge open <document URL>\` mounts it and prints its folder ("dir"); for a mounted one it only prints the folder. A new document: \`erga-bridge open --create --title "<title>"\`. \`erga-bridge status\` lists the mounted documents, each with its folder. \`erga-bridge connect <document URL>\` mounts it too, and attaches the running agent session to the document's chat pane (pass \`--new\` to start a separate agent).
-If a command answers needsAuth: true, show your user its verificationUriComplete link and its userCode; they approve in their browser; then run it again. With no shell or no file tools, use the tools below.
+If a command answers needsAuth: true, show your user its verificationUriComplete link (or follow its message); they approve in their browser; then run it again. With no shell or no file tools, use the tools below.
 ${LOCAL_COPY_RULES}
 For a mounted document, this comes before edit and read below.`;
 

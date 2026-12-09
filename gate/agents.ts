@@ -26,7 +26,7 @@ import {
 
 declare const GATE_ACCESS: boolean | undefined;
 declare const GATE_AGENTS_OFF: boolean | undefined;
-declare const GATE_OAUTH_AS: boolean | undefined;
+declare const GATE_HOSTED_REDIRECTS: boolean | undefined;
 declare const GATE_OAUTH_UI: boolean | undefined;
 declare const GATE_TRUSTED: boolean | undefined;
 declare const GATE_TRUSTED_ALLOWED: boolean | undefined;
@@ -34,7 +34,7 @@ declare const GATE_PRIVATE: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
 declare const GATE_NO_REDIRECTS: boolean | undefined;
 
-/** External agents mode: off (blocked at public edge; privateHost still serves configured redirects), bridge, or oauth. */
+/** External agents mode: off (blocked publicly; privateHost still serves configured redirects), bridge (local OAuth, hosted callbacks off), or oauth (full MCP OAuth). */
 export type AgentMode = "off" | "bridge" | "oauth";
 
 /** The header /oauth/token's and /oauth/register's body comes in. */
@@ -43,23 +43,25 @@ export const TOKEN_PATH = "/oauth/token";
 export const REGISTER = "/oauth/register";
 /** Internal route the gate calls on Erga to confirm a grant is still live before refreshing its token. */
 export const REFRESH = "/oauth/refresh";
-/** Device authorization for remote or headless agents (RFC 8628): start and poll are POST-only; browser approves at /oauth/device. */
-export const DEVICE_AUTH = "/oauth/device_authorization";
-export const DEVICE_POLL = "/oauth/device_authorization/poll";
+/** One-time OAuth code display page for remote/SSH local agents (PKCE authorization_code callback). */
 export const DEVICE_DONE = "/oauth/device/done";
 /** Where an agent's app reads which server signs it in (RFC 9728), and that server's addresses (RFC 8414). */
 export const RESOURCE = "/.well-known/oauth-protected-resource";
 export const SERVER = "/.well-known/oauth-authorization-server";
 
-/** Loopback and hosted MCP apps' own OAuth callbacks, allowed beside DEVICE_DONE and Config.redirects (not when agents is off). */
-const ALLOWED_URI =
-  /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$|^https:\/\/(antigravity\.google\/oauth-callback|claude\.(ai|com)\/api\/mcp\/auth_callback|chatgpt\.com\/connector_platform_oauth_redirect)$/;
+/** Loopback callbacks for local agents (erga-bridge, local MCP), allowed whenever agents != "off". */
+const LOOPBACK_URI = /^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/[\x21-\x7e]*)?$/;
+/** Hosted MCP apps' own OAuth callbacks, allowed only when agents == "oauth". */
+const HOSTED_URI =
+  /^https:\/\/(antigravity\.google\/oauth-callback|claude\.(ai|com)\/api\/mcp\/auth_callback|chatgpt\.com\/connector_platform_oauth_redirect)$/;
 export const allowedRedirect = (
   u: string,
   c: Pick<Config, "https" | "shell" | "redirects" | "trustedRedirects"> & { agents?: AgentMode }
 ) =>
   (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF)
-    ? ALLOWED_URI.test(u) || u == `${scheme(c)}${c.shell}${DEVICE_DONE}`
+    ? LOOPBACK_URI.test(u) ||
+      u == `${scheme(c)}${c.shell}${DEVICE_DONE}` ||
+      ((typeof GATE_HOSTED_REDIRECTS == "undefined" ? c.agents != "bridge" : GATE_HOSTED_REDIRECTS) && HOSTED_URI.test(u))
     : false) ||
   (!(typeof GATE_NO_REDIRECTS != "undefined" && GATE_NO_REDIRECTS) && !!(c.redirects && c.redirects.includes(u))) ||
   ((typeof GATE_TRUSTED_ALLOWED == "undefined" ? false : GATE_TRUSTED_ALLOWED)
@@ -89,15 +91,11 @@ export function asked(q: Req, c: Config) {
 
 /** Whether a shell path belongs to an external-agent feature turned off by Config.agents. */
 export function agentBlocked(q: Req, c: Config): boolean {
-  if (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) return false;
-  else {
-    const off = typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF;
-    if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path)) {
-      if ((typeof GATE_PRIVATE == "undefined" ? !!c.privateHost : GATE_PRIVATE) && q.path == "/oauth/authorize") return false;
-      return off || !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) || q.path != DEVICE_DONE || q.method != "GET";
-    }
-    return off && /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path);
+  if (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF)) return false;
+  if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path)) {
+    return !((typeof GATE_PRIVATE == "undefined" ? !!c.privateHost : GATE_PRIVATE) && q.path == "/oauth/authorize");
   }
+  return /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path);
 }
 
 /** Handles all traffic addressed to `c.privateHost`: strictly agent OAuth metadata/register/token/refresh and /mcp; 404 elsewhere. */
@@ -128,7 +126,7 @@ export async function agents(q: Req, c: Config, p: Port): Promise<Answer | null>
     c.privateHost &&
     q.host == c.privateHost
   );
-  if (!priv && !((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) && q.host == c.shell)) return null;
+  if (!priv && !(!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) && q.host == c.shell)) return null;
   const now = Math.floor(q.now / 1000);
   if (q.path == TOKEN_PATH) return await token(q, c, p, now);
   if (q.path == REGISTER) return await register(q, c, p, now);
@@ -172,7 +170,9 @@ async function register(q: Req, c: Config, p: Port, now: number): Promise<Answer
         error: "invalid_redirect_uri",
         error_description: (typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF)
           ? "Only configured redirect URIs are allowed."
-          : "Only this computer's addresses (http://localhost) or allowed app callbacks.",
+          : (typeof GATE_HOSTED_REDIRECTS == "undefined" ? c.agents != "bridge" : GATE_HOSTED_REDIRECTS)
+            ? "Only this computer's addresses (http://localhost) or allowed app callbacks."
+            : "Only this computer's addresses (http://localhost) or configured redirect URIs.",
       });
   }
   if (m!.token_endpoint_auth_method != null && m!.token_endpoint_auth_method != "none")
@@ -234,23 +234,18 @@ function metadata(q: Req, c: Config): Answer | null {
     );
   return json(
     200,
-    Object.assign(
-      {
-        issuer: origin,
-        authorization_endpoint: `${authOrigin}/oauth/authorize`,
-        token_endpoint: `${origin}${TOKEN_PATH}`,
-        registration_endpoint: `${origin}${REGISTER}`,
-        response_types_supported: ["code"],
-        grant_types_supported: ["authorization_code", "refresh_token"],
-        token_endpoint_auth_methods_supported: ["none"],
-        code_challenge_methods_supported: ["S256"],
-        // The approval's answer names this issuer (RFC 9207; agentAfter).
-        authorization_response_iss_parameter_supported: true,
-      },
-      !priv && (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS)
-        ? { device_authorization_endpoint: `${authOrigin}${DEVICE_AUTH}` }
-        : {}
-    ),
+    {
+      issuer: origin,
+      authorization_endpoint: `${authOrigin}/oauth/authorize`,
+      token_endpoint: `${origin}${TOKEN_PATH}`,
+      registration_endpoint: `${origin}${REGISTER}`,
+      response_types_supported: ["code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
+      token_endpoint_auth_methods_supported: ["none"],
+      code_challenge_methods_supported: ["S256"],
+      // The approval's answer names this issuer (RFC 9207; agentAfter).
+      authorization_response_iss_parameter_supported: true,
+    },
     cache
   );
 }
@@ -341,11 +336,9 @@ export async function agentAfter(
     const onPriv = (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) && q.host == c.privateHost;
     if (q.host != c.shell && !onPriv) return null;
     if (
-      ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) ||
-        (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
+      (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) || onPriv) &&
       !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) &&
       verb == "refresh" &&
-      ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) || onPriv) &&
       who.kind == "agent" &&
       q.method == "POST" &&
       q.path == REFRESH
@@ -356,7 +349,7 @@ export async function agentAfter(
     if (q.host != c.shell) return null;
     const silent =
       (typeof GATE_TRUSTED == "undefined"
-        ? (c.agents == "oauth" || !!c.privateHost) && !!(c.trustedRedirects && c.trustedRedirects.length)
+        ? (c.agents != "off" || !!c.privateHost) && !!(c.trustedRedirects && c.trustedRedirects.length)
         : GATE_TRUSTED) &&
       q.method == "GET" &&
       q.path == "/oauth/authorize" &&
@@ -372,7 +365,7 @@ export async function agentAfter(
       return null;
     const maxH = Math.min((c.grantDays != null ? c.grantDays : 30) * 24, c.hours != null ? c.hours : SIGN_IN_DAYS * 24);
     const days = now + maxH * HOUR;
-    if ((typeof GATE_OAUTH_UI == "undefined" ? c.agents == "oauth" || !!c.privateHost : GATE_OAUTH_UI) && q.path == "/oauth/authorize") {
+    if ((typeof GATE_OAUTH_UI == "undefined" ? c.agents != "off" || !!c.privateHost : GATE_OAUTH_UI) && q.path == "/oauth/authorize") {
       const a = asked(q, c);
       if (silent && !(a && c.trustedRedirects && c.trustedRedirects.includes(a.redirect))) return null;
       if (a) {

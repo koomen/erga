@@ -72,9 +72,7 @@ import {
   type AgentMode,
   agents,
   asked,
-  DEVICE_AUTH,
   DEVICE_DONE,
-  DEVICE_POLL,
   FORM,
   privateGate,
   REFRESH,
@@ -115,13 +113,12 @@ import {
 
 export { EXCHANGE, formOf, front, GATE_COOKIES, isPage, open, parseForm, respond, seal, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX, TOKEN, typed };
 export { agents, allowedRedirect, clientLabel, type AgentMode } from "./agents.ts";
-export { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, FORM, REFRESH, RESOURCE, SERVER };
+export { DEVICE_DONE, FORM, REFRESH, RESOURCE, SERVER };
 
 // Optional compile-time flags injected only by gate/build.ts for CloudFront Functions (always undefined elsewhere).
 declare const GATE_ACCESS: boolean | undefined;
 declare const GATE_AGENTS_OFF: boolean | undefined;
 declare const GATE_OPEN: boolean | undefined;
-declare const GATE_OAUTH_AS: boolean | undefined;
 declare const GATE_OAUTH_UI: boolean | undefined;
 declare const GATE_PRIVATE: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
@@ -179,7 +176,7 @@ export interface Config {
   idp: Record<string, Idp> | "access";
   /** Where a browser with no sign-in goes: Erga's page of providers (OAuth), else the gate's own sign-in. */
   chooser?: string;
-  /** External agents: off (blocked), bridge (pasted/Access grants, no OAuth AS), or oauth (full MCP OAuth 2.1 AS). */
+  /** External agents: off (blocked publicly), bridge (local OAuth AS, hosted callbacks off), or oauth (full MCP OAuth 2.1 AS). */
   agents: AgentMode;
   /** OAuth redirect URIs an agent's app may use, besides this computer's (loopback). */
   redirects?: string[];
@@ -372,14 +369,13 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
     return forward(NOBODY);
   const who = await callerOf(q, c, p, now);
   if (who == "bad") return unauthorized(c, BEARER.test(q.headers.authorization || ""));
-  if (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" && c.idp != "access" : GATE_OAUTH_AS && !GATE_ACCESS) {
+  if (typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" && c.idp != "access" : !GATE_AGENTS_OFF && !GATE_ACCESS) {
     if (q.method == "POST" && q.path == REFRESH) return who.kind == "agent" ? forward(who) : unauthorized(c);
-    if (q.method == "POST" && (q.path == DEVICE_AUTH || q.path == DEVICE_POLL)) return forward(NOBODY);
   }
   if (who.kind == "person" && elsewhere(q, c)) return respond(403, "Only this site's own pages may do this.");
   if (
     typeof GATE_OAUTH_UI == "undefined"
-      ? (c.agents == "oauth" || !!c.privateHost) && c.idp != "access"
+      ? (c.agents != "off" || !!c.privateHost) && c.idp != "access"
       : (GATE_OAUTH_UI || GATE_PRIVATE) && !GATE_ACCESS
   ) {
     if (
@@ -387,7 +383,7 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
         (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
       who.kind == "agent" &&
       (q.path == "/oauth/authorize" ||
-        ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) && /^\/oauth\/device(\/done)?$/.test(q.path)))
+        (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) && q.path == DEVICE_DONE))
     )
       return respond(403, "Not for an agent.");
     if (q.path == "/oauth/authorize") {
@@ -433,7 +429,7 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
 const unauthorized = (c: Config, invalid?: boolean, host?: string) =>
   respond(401, "Sign in first.", {
     "www-authenticate": `${
-      (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) ||
+      !(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) ||
       ((typeof GATE_PRIVATE_LOCAL == "undefined" ? true : GATE_PRIVATE_LOCAL) && host)
         ? `Bearer resource_metadata="${scheme(c)}${host || c.shell}${RESOURCE}"`
         : 'Bearer realm="erga"'
@@ -472,7 +468,7 @@ export async function callerOf(q: Req, c: Config, p: Port, now?: number): Promis
       const m = /^Bearer\s+(\S+)\s*$/i.exec(auth);
       if (!m) return "bad";
       const isRef =
-        ((typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) ||
+        (!(typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF) ||
           ((typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL) && q.host == c.privateHost)) &&
         q.method == "POST" &&
         q.path == REFRESH;

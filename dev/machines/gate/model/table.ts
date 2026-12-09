@@ -41,7 +41,7 @@ export const REQUIREMENTS = {
   ],
   R11: [
     "An agent's app gets a token only when a person approves it in a browser. An agent never makes a token.",
-    "OAuth 2.1; RFC 8414, 9728, 7591, 8628, 6750; AGENTS.md rule 1",
+    "OAuth 2.1; RFC 8414, 9728, 7591, 6750; AGENTS.md rule 1",
   ],
   R12: ["Behind Access, Access is the only sign-in: its proof says who a person is, and whose agent an app is.", "main f116a107"],
   R13: ["Sign-out ends every cookie of the gate's in the browser.", "product need"],
@@ -77,9 +77,9 @@ function share(shared: Pick<Rule, "for" | "at" | "on">, rows: readonly Rule[]): 
 /** The gate's own paths (/_edge/...). */
 const OWN = ["sign-in", "callback", "edge"] as const;
 /** Every other path. */
-const REST = ["health", "metadata", "register", "token", "authorize", "device", "device-page", "public", "signed-out", "app"] as const;
+const REST = ["health", "metadata", "register", "token", "authorize", "device-page", "public", "signed-out", "app"] as const;
 /** Erga's paths where a caller must show who it is (the gate's own sign-in). */
-const GUARDED = ["health", "authorize", "device", "device-page", "public", "signed-out", "app"] as const;
+const GUARDED = ["health", "authorize", "device-page", "public", "signed-out", "app"] as const;
 /** The pages where a person approves an agent's app. */
 const APPROVAL = ["authorize", "device-page"] as const;
 /** The methods that change something. */
@@ -120,15 +120,6 @@ const APP = share({ for: { idp: "oidc" }, on: { host: "shell", route: GUARDED } 
     intent:
       "A bearer token that is forged, ended or of another kind: refuse, even if a good cookie comes with it. The answer tells the app to refresh.",
     req: ["R3", "R15"],
-    sure: "sure",
-  },
-  {
-    id: "device.start",
-    on: { route: "device", method: "POST" },
-    do: { forward: "none" },
-    intent:
-      "An agent on a machine with no browser starts or polls a device sign-in. The address names nobody: it goes on as nobody, whatever the request carries that opens. A person approves in a browser. (A token that does not open is refused here as everywhere.)",
-    req: ["R11"],
     sure: "sure",
   },
   {

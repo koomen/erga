@@ -1048,9 +1048,9 @@ test("ErgaDaemon connects ACP agents, defers updates during active turns, and re
   }
 });
 
-test("ErgaDaemon.openDocument with nonBlockingAuth returns device-code URL and saves token in background when approved", async () => {
-  let approved = false;
-  let deviceCalls = 0;
+test("ErgaDaemon.openDocument with nonBlockingAuth returns OAuth approval URL and saves token in background when approved", async () => {
+  let registerCalls = 0;
+  let registeredRedirect = "";
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -1058,31 +1058,22 @@ test("ErgaDaemon.openDocument with nonBlockingAuth returns device-code URL and s
       const url = new URL(req.url);
       if (url.pathname == "/.well-known/oauth-authorization-server") {
         return Response.json({
+          issuer: url.origin,
           authorization_endpoint: `${url.origin}/oauth/authorize`,
-          device_authorization_endpoint: `${url.origin}/oauth/device_authorization`,
           token_endpoint: `${url.origin}/oauth/token`,
           registration_endpoint: `${url.origin}/oauth/register`,
         });
       }
-      if (url.pathname == "/oauth/device_authorization") {
-        deviceCalls++;
-        return Response.json({
-          device_code: "dev-secret-1",
-          user_code: "BCDF-GHJK",
-          verification_uri: `${url.origin}/oauth/device`,
-          verification_uri_complete: `${url.origin}/oauth/device?user_code=BCDF-GHJK`,
-          expires_in: 600,
-          interval: 1,
-        });
-      }
-      if (url.pathname == "/oauth/device_authorization/poll") {
-        if (!approved) return Response.json({ error: "authorization_pending" }, { status: 400 });
-        return Response.json({ code: "signed-code-1", redirect_uri: `${url.origin}/oauth/device/done` });
+      if (url.pathname == "/oauth/register") {
+        registerCalls++;
+        const body = (await req.json()) as { redirect_uris?: string[] };
+        registeredRedirect = body.redirect_uris?.[0] ?? "";
+        return Response.json({ client_id: "Erga-Bridge.a1b2c3" }, { status: 201 });
       }
       if (url.pathname == "/oauth/token") {
         const body = new URLSearchParams(await req.text());
-        if (body.get("code") == "signed-code-1" && body.get("code_verifier")) {
-          return Response.json({ access_token: "tok-from-device", refresh_token: "ref-1", expires_in: 3600 });
+        if (body.get("code") == "signed-code-1" && body.get("code_verifier") && body.get("redirect_uri") == registeredRedirect) {
+          return Response.json({ access_token: "tok-from-oauth", refresh_token: "ref-1", expires_in: 3600 });
         }
         return Response.json({ error: "invalid_grant" }, { status: 400 });
       }
@@ -1090,7 +1081,7 @@ test("ErgaDaemon.openDocument with nonBlockingAuth returns device-code URL and s
     },
   });
 
-  const root = mkdtempSync(join(tmpdir(), "erga-daemon-device-"));
+  const root = mkdtempSync(join(tmpdir(), "erga-daemon-oauth-"));
   const prevHome = process.env.ERGA_HOME;
   const prevToken = process.env.ERGA_TOKEN;
   process.env.ERGA_HOME = root;
@@ -1102,15 +1093,22 @@ test("ErgaDaemon.openDocument with nonBlockingAuth returns device-code URL and s
   try {
     const first = await daemon.openDocument({ origin, document: "/d/doc1", nonBlockingAuth: true });
     expect(first.ok).toBe(false);
+    let authUrl = "";
     if (!first.ok) {
       expect(first.needsAuth).toBe(true);
-      expect(first.userCode).toBe("BCDF-GHJK");
+      authUrl = first.verificationUriComplete ?? "";
+      expect(authUrl).toContain(`${origin}/oauth/authorize?`);
     }
     await daemon.openDocument({ origin, document: "/d/doc1", nonBlockingAuth: true });
-    expect(deviceCalls).toBe(1);
+    expect(registerCalls).toBe(1);
 
-    approved = true;
-    await until(() => cachedToken(origin, "Erga Bridge")?.accessToken == "tok-from-device");
+    const parsed = new URL(authUrl);
+    const cb = new URL(parsed.searchParams.get("redirect_uri")!);
+    cb.searchParams.set("code", "signed-code-1");
+    cb.searchParams.set("state", parsed.searchParams.get("state")!);
+    const cbRes = await fetch(cb.toString());
+    expect(cbRes.status).toBe(200);
+    await until(() => cachedToken(origin, "Erga Bridge")?.accessToken == "tok-from-oauth");
   } finally {
     await daemon.stop();
     if (prevHome === undefined) delete process.env.ERGA_HOME;

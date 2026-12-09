@@ -1,7 +1,7 @@
 // Erga Oracle for Drivers, Attach Subsystem, and OAuth Auth:
 //   - bridge/drivers/acp.ts, bridge/drivers/presets.ts, bridge/drivers/stdio.ts
 //   - bridge/attach/transcript.ts, bridge/attach/driver.ts (dual real <-> toy for waiterStep), bridge/attach/detect.ts
-//   - bridge/core/auth.ts (corrupt auth.json, 302 Access discovery, pollDeviceOnce 500 + tokenEndpoint, getAccessToken custom fetch, loopback XSS & concurrency)
+//   - bridge/core/auth.ts (corrupt auth.json, unified OAuth 2.1 + PKCE discovery for Erga & Access, remote code paste, getAccessToken custom fetch, loopback XSS & concurrency)
 
 import { Arbitrary, Schema } from "effect";
 import { writeFileSync } from "node:fs";
@@ -29,11 +29,10 @@ import {
   discoverAuth,
   getAccessToken,
   isRemoteSession,
-  type PendingDeviceAuth,
-  pollDeviceOnce,
+  oauthRemote,
   saveToken,
   shouldOpenBrowser,
-  startAccessLoopback,
+  startOAuthLoopback,
 } from "../../../bridge/core/auth.ts";
 import { ALLOW_SESSION_CHOICE, createAcpDriver, permissionChoices } from "../../../bridge/drivers/acp.ts";
 import { detectAgents, parseCommandString, resolveAgentPreset } from "../../../bridge/drivers/presets.ts";
@@ -690,7 +689,7 @@ defineOracle({
   ],
 });
 
-// ================================================================ 5. Auth flows, discovery, device poll, refresh & loopback (A1-A5)
+// ================================================================ 5. Unified OAuth 2.1 + PKCE auth flows, discovery, remote code paste, refresh & loopback (A1-A5)
 
 defineOracle({
   id: "bridge-auth-flows",
@@ -698,7 +697,7 @@ defineOracle({
   law: {
     id: "bridge.auth.flows",
     statement:
-      "cachedToken tolerates corrupt {'tokens': null}; discoverAuth resolves Access on 302 redirects via RFC 9728; pollDeviceOnce treats HTTP 500 as pending and persists tokenEndpoint on approval; getAccessToken forwards custom fetch on proactive refresh; startAccessLoopback HTML-escapes error/clientName and guards concurrent callbacks.",
+      "cachedToken tolerates corrupt {'tokens': null}; discoverAuth resolves both standard Erga and 302 Cloudflare Access via RFC 8414/9728; oauthRemote uses /oauth/device/done PKCE code paste and persists tokenEndpoint; getAccessToken forwards custom fetch on proactive refresh; startOAuthLoopback HTML-escapes error/clientName and guards concurrent callbacks.",
     authority: "bridge/core/auth.ts",
   },
   states: ["auth-core-flows", "loopback-xss-and-race"],
@@ -725,7 +724,7 @@ defineOracle({
             }
             writeFileSync(join(home, "state", "auth.json"), '{"tokens": {}}\n');
 
-            // A2: discoverAuth on 302 redirect (Cloudflare Access)
+            // A2: discoverAuth on 302 redirect (Cloudflare Access), 401 WWW-Authenticate resource_metadata, direct 200 (standard Erga), and 404 rejection
             const d302 = await discoverAuth(origin, async (url) => {
               if (url === `${origin}/.well-known/oauth-authorization-server`) {
                 return new Response("", { status: 302, headers: { Location: `${teamAs}/cdn-cgi/access/login` } });
@@ -746,34 +745,79 @@ defineOracle({
               }
               return new Response("404", { status: 404 });
             });
+            const d200 = await discoverAuth(origin, async (url) => {
+              if (url === `${origin}/.well-known/oauth-authorization-server`) {
+                return new Response(
+                  JSON.stringify({
+                    issuer: origin,
+                    authorization_endpoint: `${origin}/oauth/authorize`,
+                    token_endpoint: `${origin}/oauth/token`,
+                    registration_endpoint: `${origin}/oauth/register`,
+                  }),
+                  { status: 200 }
+                );
+              }
+              return new Response("404", { status: 404 });
+            });
+            const d401 = await discoverAuth(origin, async (url) => {
+              if (url === `${origin}/.well-known/oauth-authorization-server`) {
+                return new Response("", {
+                  status: 401,
+                  headers: { "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/custom-pr"` },
+                });
+              }
+              if (url === `${origin}/.well-known/custom-pr`) {
+                return new Response(JSON.stringify({ resource: origin, authorization_servers: [teamAs] }), { status: 200 });
+              }
+              if (url === `${teamAs}/.well-known/oauth-authorization-server`) {
+                return new Response(
+                  JSON.stringify({
+                    issuer: teamAs,
+                    authorization_endpoint: `${teamAs}/auth`,
+                    token_endpoint: `${teamAs}/token`,
+                    registration_endpoint: `${teamAs}/reg`,
+                  }),
+                  { status: 200 }
+                );
+              }
+              return new Response("404", { status: 404 });
+            });
+            const d404Err = await discoverAuth(origin, async () => new Response("Not found", { status: 404 })).then(
+              () => "",
+              (e: Error) => e.message
+            );
 
-            // A3: pollDeviceOnce on HTTP 500 + approved tokenEndpoint persistence
-            const pending: PendingDeviceAuth = {
+            // A3: oauthRemote (SSH/remote PKCE code paste via /oauth/device/done) persists tokenEndpoint
+            let remoteRedirectUsed = "";
+            const remoteTok = await oauthRemote(
               origin,
-              clientName: "erga-bridge",
-              clientId: "erga-bridge",
-              verifier: "v",
-              deviceCode: "dc",
-              userCode: "CODE",
-              verificationUri: `${origin}/device`,
-              verificationUriComplete: `${origin}/device?user_code=CODE`,
-              expiresAt: Date.now() + 60_000,
-              intervalMs: 1000,
-              deviceEndpoint: `${origin}/oauth/device_authorization`,
-              tokenEndpoint: `${origin}/custom/token`,
-            };
-            const p500 = await pollDeviceOnce(pending, {
-              save: false,
-              fetch: async () => new Response("server error", { status: 500 }),
-            });
-            const pOk = await pollDeviceOnce(pending, {
-              save: false,
-              fetch: async (url) => {
-                if (url.endsWith("/poll"))
-                  return new Response(JSON.stringify({ code: "c", redirect_uri: `${origin}/cb` }), { status: 200 });
-                return new Response(JSON.stringify({ access_token: "acc", refresh_token: "ref", expires_in: 3600 }), { status: 200 });
+              "erga-bridge",
+              {
+                issuer: origin,
+                authorization_endpoint: `${origin}/oauth/authorize`,
+                token_endpoint: `${origin}/custom/token`,
+                registration_endpoint: `${origin}/oauth/register`,
+                resource: origin,
               },
-            });
+              {
+                save: false,
+                handleSignals: false,
+                show: () => {},
+                readCode: async () => "pkce-pasted-code",
+                fetch: async (url, init) => {
+                  if (url === `${origin}/oauth/register`) {
+                    const body = JSON.parse(String(init?.body ?? "{}")) as { redirect_uris?: string[] };
+                    remoteRedirectUsed = body.redirect_uris?.[0] ?? "";
+                    return new Response(JSON.stringify({ client_id: "Erga-Bridge.abc123" }), { status: 201 });
+                  }
+                  const params = new URLSearchParams(String(init?.body ?? ""));
+                  if (params.get("code") === "pkce-pasted-code" && params.get("redirect_uri") === `${origin}/oauth/device/done`) {
+                    return new Response(JSON.stringify({ access_token: "acc", refresh_token: "ref", expires_in: 3600 }), { status: 200 });
+                  }
+                  return new Response("bad", { status: 400 });
+                },
+              }
+            );
 
             // A4: getAccessToken forwards custom fetch on proactive refresh
             saveToken({
@@ -800,7 +844,7 @@ defineOracle({
               }
             );
 
-            // A5: startAccessLoopback HTML-escapes XSS in clientName & guards concurrent callbacks
+            // A5: startOAuthLoopback HTML-escapes XSS in clientName & guards concurrent callbacks
             let exchangeCalls = 0;
             let onFirstExchange!: () => void;
             const firstExchangeStarted = new Promise<void>((r) => {
@@ -810,11 +854,10 @@ defineOracle({
             const exchangeGate = new Promise<void>((r) => {
               releaseExchange = r;
             });
-            const loopback = await startAccessLoopback(
+            const loopback = await startOAuthLoopback(
               origin,
               "<script>alert(1)</script>",
               {
-                kind: "access",
                 issuer: teamAs,
                 authorization_endpoint: `${teamAs}/auth`,
                 token_endpoint: `${teamAs}/token`,
@@ -834,6 +877,11 @@ defineOracle({
               }
             );
             const stateParam = new URL(loopback.authUrl).searchParams.get("state")!;
+            const loopbackOrigin = new URL(loopback.redirectUri).origin;
+            const loopbackNoExpiresForAccess = !new URL(loopback.authUrl).searchParams.has("expires");
+            const loopback404OtherPath = (await fetch(`${loopbackOrigin}/other`)).status === 404;
+            const loopback400BadState = (await fetch(`${loopback.redirectUri}?state=wrong&code=x`)).status === 400;
+            const loopback400MissingCode = (await fetch(`${loopback.redirectUri}?state=${encodeURIComponent(stateParam)}`)).status === 400;
             const cbUrl = `${loopback.redirectUri}?state=${encodeURIComponent(stateParam)}&code=code-1`;
             const p1 = fetch(cbUrl);
             await firstExchangeStarted;
@@ -844,6 +892,34 @@ defineOracle({
             const body1 = await res1.text();
             await loopback.wait();
 
+            const loopbackDeny = await startOAuthLoopback(
+              origin,
+              "Erga Bridge",
+              {
+                issuer: origin,
+                authorization_endpoint: `${origin}/oauth/authorize`,
+                token_endpoint: `${origin}/oauth/token`,
+                registration_endpoint: `${origin}/oauth/register`,
+                resource: origin,
+              },
+              {
+                save: false,
+                handleSignals: false,
+                fetch: async () => new Response(JSON.stringify({ client_id: "Erga-Bridge.abc123" }), { status: 201 }),
+              }
+            );
+            const denyAuth = new URL(loopbackDeny.authUrl);
+            const loopbackHasExpiresForErga = denyAuth.searchParams.has("expires");
+            const denyWait = loopbackDeny.wait().then(
+              () => "",
+              (e: Error) => e.message
+            );
+            const denyRes = await fetch(
+              `${loopbackDeny.redirectUri}?state=${encodeURIComponent(denyAuth.searchParams.get("state")!)}&error=access_denied`
+            );
+            const denyHtml = await denyRes.text();
+            const loopbackDenyRejects = denyHtml.includes("Denied") && (await denyWait) === "Denied on the page: not signed in.";
+
             const remoteFlag = isRemoteSession({ SSH_TTY: "/dev/pts/0" }, "darwin");
             const openFlag = shouldOpenBrowser({ open: true, env: {}, platform: "darwin" });
 
@@ -851,12 +927,21 @@ defineOracle({
             observe("reach", "loopback-xss-and-race");
             observe("result", {
               nullTokensSafe,
-              discover302FoundAccess: d302.kind === "access",
-              poll500IsPending: p500.status === "pending",
-              pollSavedTokenEndpoint: pOk.status === "approved" && pOk.token.tokenEndpoint === `${origin}/custom/token`,
+              discover302FoundAccess: d302.issuer === teamAs && d302.token_endpoint === `${teamAs}/token`,
+              discover200FoundErga: d200.issuer === origin && d200.authorization_endpoint === `${origin}/oauth/authorize`,
+              discover401FollowedHeader: d401.issuer === teamAs && d401.registration_endpoint === `${teamAs}/reg`,
+              discover404Rejected: d404Err.includes("has no sign-in for apps"),
+              remoteUsedDeviceDone: remoteRedirectUsed === `${origin}/oauth/device/done`,
+              remoteSavedTokenEndpoint: remoteTok.tokenEndpoint === `${origin}/custom/token` && remoteTok.accessToken === "acc",
               proactiveRefreshUsedCustomFetch: customFetchCalls === 1 && refreshedTok === "refreshed-tok",
               loopbackEscapedXss: !body1.includes("<script>") && body1.includes("&lt;script&gt;"),
               loopbackSingleExchange: exchangeCalls === 1 && body2.includes("Already handled"),
+              loopbackNoExpiresForAccess,
+              loopbackHasExpiresForErga,
+              loopback404OtherPath,
+              loopback400BadState,
+              loopback400MissingCode,
+              loopbackDenyRejects,
               remoteFlag,
               openFlag,
             });
@@ -868,11 +953,20 @@ defineOracle({
   model: () => ({
     nullTokensSafe: true,
     discover302FoundAccess: true,
-    poll500IsPending: true,
-    pollSavedTokenEndpoint: true,
+    discover200FoundErga: true,
+    discover401FollowedHeader: true,
+    discover404Rejected: true,
+    remoteUsedDeviceDone: true,
+    remoteSavedTokenEndpoint: true,
     proactiveRefreshUsedCustomFetch: true,
     loopbackEscapedXss: true,
     loopbackSingleExchange: true,
+    loopbackNoExpiresForAccess: true,
+    loopbackHasExpiresForErga: true,
+    loopback404OtherPath: true,
+    loopback400BadState: true,
+    loopback400MissingCode: true,
+    loopbackDenyRejects: true,
     remoteFlag: true,
     openFlag: true,
   }),

@@ -67,7 +67,7 @@ export default defineDemo({
         ],
         exports: [
           { file: "bridge/core/daemon.ts", symbol: "ErgaDaemon" },
-          { file: "bridge/core/auth.ts", symbol: "startDeviceLogin" },
+          { file: "bridge/core/auth.ts", symbol: "startOAuthLoopback" },
           { file: "bridge/core/auth.ts", symbol: "login" },
           { file: "bridge/attach/detect.ts", symbol: "decideConnectCaller" },
         ],
@@ -122,15 +122,7 @@ export default defineDemo({
           { file: "gate/core.ts", symbol: "callerOf" },
         ],
       },
-      openPaths: [
-        "/oauth/device_authorization",
-        "/oauth/device_authorization/poll",
-        "/oauth/token",
-        "/oauth/register",
-        "/.well-known/oauth-*",
-        "/auth/signed-out",
-        "/api/health",
-      ],
+      openPaths: ["/oauth/token", "/oauth/register", "/.well-known/oauth-*", "/auth/signed-out", "/api/health"],
       constants: {
         shellCookieDays: { $ref: "gate.SIGN_IN_DAYS" },
         grantDays: { $ref: "gate.GRANT_DAYS" },
@@ -204,7 +196,7 @@ export default defineDemo({
       bindsTo: {
         files: ["server/identity/grants.ts"],
         bindings: ["DB"],
-        tables: ["users", "identities", "device_codes", "agent_grants", "oauth_handoffs", "documents", "slug_history"],
+        tables: ["users", "identities", "agent_grants", "oauth_handoffs", "documents", "slug_history"],
       },
     },
     person: {

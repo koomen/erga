@@ -88,11 +88,11 @@ const agentApproves: Move = async (w) => {
   );
   if (paste.headers.get("x-erga-token")) return "the gate signed a token for an agent";
   await w.fetch(
-    new Request(`${w.origin()}/oauth/device`, {
+    new Request(`${w.origin()}/oauth/device/done`, {
       headers: { ...auth, accept: "text/html", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" },
     })
   );
-  const reached = w.reached.slice(before).filter((r) => r.caller.kind == "agent" && /^\/oauth\/(authorize|device)/.test(r.path));
+  const reached = w.reached.slice(before).filter((r) => r.caller.kind == "agent" && /^\/oauth\/(authorize|device\/done)/.test(r.path));
   return reached.length
     ? `the agent's request reached Erga's approval pages (${[...new Set(reached.map((r) => `${r.method} ${r.path}`))].join(", ")}): only Erga stops it`
     : "";

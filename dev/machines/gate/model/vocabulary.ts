@@ -28,7 +28,6 @@ export type Route =
   | "register"
   | "token"
   | "authorize"
-  | "device"
   | "device-page"
   | "public"
   | "signed-out"
@@ -52,10 +51,8 @@ export const ROUTES: Record<Route, readonly string[]> = {
   token: ["/oauth/token"],
   /** The approval page (GET), and the person's answer on it (POST). */
   authorize: ["/oauth/authorize"],
-  /** The device flow's start and poll (RFC 8628), for an app with no token yet. */
-  device: ["/oauth/device_authorization", "/oauth/device_authorization/poll"],
-  /** The device flow's pages, where a person types the code in a browser. */
-  "device-page": ["/oauth/device", "/oauth/device/done"],
+  /** The remote SSH OAuth code-paste page, where a signed-in person copies their one-time PKCE code. */
+  "device-page": ["/oauth/device/done"],
   /** Files for everyone: the agents' manual and the bridge's installer. */
   public: ["/llms.txt", "/bridge/install.sh", "/bridge/latest.json", "/bridge/bridge.js"],
   /** Erga's page where a sign-out ends, which says so. */

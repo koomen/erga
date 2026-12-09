@@ -386,12 +386,18 @@ test("the gate's code is built for the instance: functions under 10 KB, regional
   });
   expect(gateSettings(domains, oidc, 30, "off").agents).toBe("off");
   expect(gateSettings(domains, oidc, 30, "oauth").agents).toBe("oauth");
-  // Default ("bridge") and "off" build only 3 CloudFront Functions and only the callback Lambda (no public OAuth).
-  for (const mode of [undefined, "bridge", "off"] as const) {
-    const noOauth = await gateCode("erga-example-com", domains, oidc, "us-west-2", 30, mode);
-    expect(Object.keys(noOauth.functions).sort()).toEqual(["edge", "request", "response"]);
-    expect(noOauth.oauthLambda).toBeUndefined();
-    expect(noOauth.lambda.length).toBeLessThanOrEqual(INLINE_MAX);
+  // "off" builds only 3 CloudFront Functions and only the callback Lambda (no public OAuth).
+  const noOauth = await gateCode("erga-example-com", domains, oidc, "us-west-2", 30, "off");
+  expect(Object.keys(noOauth.functions).sort()).toEqual(["edge", "request", "response"]);
+  expect(noOauth.oauthLambda).toBeUndefined();
+  expect(noOauth.lambda.length).toBeLessThanOrEqual(INLINE_MAX);
+  // Default ("bridge") builds all 4 CloudFront Functions + OAuth Lambda for local loopback OAuth, with hosted connector callbacks folded out.
+  for (const mode of [undefined, "bridge"] as const) {
+    const bridgeBuilt = await gateCode("erga-example-com", domains, oidc, "us-west-2", 30, mode);
+    expect(Object.keys(bridgeBuilt.functions).sort()).toEqual(["agents", "edge", "request", "response"]);
+    expect(bridgeBuilt.oauthLambda).toBeDefined();
+    expect(bridgeBuilt.oauthLambda!.length).toBeLessThanOrEqual(INLINE_MAX);
+    expect(bridgeBuilt.functions.agents).not.toMatch(/claude\.|chatgpt\.|antigravity\./);
   }
   // A sign-in lasts 30 days, or the days that the deploy says (--sign-in-days): in the code of the function that signs.
   expect(built.functions.response).toContain("hours:720");

@@ -2,7 +2,7 @@
 // sides of every check, with forged, expired and swapped values. (The rest: tests/unit/gate/gate-core.test.ts.)
 
 import { describe, expect, test } from "bun:test";
-import { clientLabel, DEVICE_AUTH, DEVICE_POLL, REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
+import { clientLabel, REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
 import {
   type Answer,
   ASK,
@@ -47,7 +47,6 @@ describe("MCP's authorization server", () => {
 
   test("the paths and headers that are written as plain text are the constants' (a function's bytes: core.ts, PATTERNS, GATE_HEADERS)", () => {
     expect(PATTERNS.forms).toEqual([TOKEN_PATH, REGISTER]);
-    expect(DEVICE_POLL).toBe(`${DEVICE_AUTH}/poll`);
     expect(GATE_HEADERS).toEqual([CALLER, ASK, FORM, TOKEN, FRONT, PRIVATE, WIRE, EXCHANGE, IDENTITY]);
   });
 
@@ -61,6 +60,7 @@ describe("MCP's authorization server", () => {
       registration_endpoint: "https://erga.example.com/oauth/register",
       grant_types_supported: ["authorization_code", "refresh_token"],
     });
+    expect(body.device_authorization_endpoint).toBeUndefined();
     for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"])
       expect(JSON.parse(responded(await gate(req(`https://erga.example.com${path}`), sso, port)).body).resource).toBe(
         "https://erga.example.com/mcp"
@@ -243,7 +243,15 @@ describe("MCP's authorization server", () => {
     expect(await after(q, sso, port, "code bad.grant")).toBeNull();
     expect(await after(q, sso, port, "nope grant1")).toBeNull();
     expect(await after(q, sso, port, null)).toBeNull();
-    expect(await after(q, { ...sso, agents: "bridge" }, port, "code grant1")).toBeNull();
+    expect(await after(q, { ...sso, agents: "bridge" }, port, "code grant1")).not.toBeNull();
+    expect(
+      await after(
+        { ...q, query: { ...q.query, redirect_uri: "https://claude.ai/api/mcp/auth_callback" } },
+        { ...sso, agents: "bridge" },
+        port,
+        "code grant1"
+      )
+    ).toBeNull();
     expect(await after(q, { ...sso, agents: "off" }, port, "code grant1")).toBeNull();
     const t = await seal(port, KEY, "a", { p: "sso", sub: "sub-ada", g: "g1" }, now + 60);
     expect(await after({ ...q, cookies: {}, headers: { authorization: `Bearer ${t}` } }, sso, port, "code grant1")).toBeNull();
@@ -404,8 +412,6 @@ describe("MCP's authorization server", () => {
     for (const [url, method] of [
       [whole, "GET"],
       [whole, "POST"],
-      ["https://erga.example.com/oauth/device", "GET"],
-      ["https://erga.example.com/oauth/device?user_code=ABCD-EFGH", "POST"],
       ["https://erga.example.com/oauth/device/done?code=c", "GET"],
     ])
       for (const dest of ["document", "empty"]) {
@@ -415,10 +421,8 @@ describe("MCP's authorization server", () => {
     // The agent's own addresses go on as before, and a person's approval pages too.
     expect(forwarded(await gate(req("https://erga.example.com/mcp", { method: "POST", bearer }), sso, port)).kind).toBe("agent");
     const cookie = { "__Host-erga": await shellCookie(sso) };
-    for (const url of [whole, "https://erga.example.com/oauth/device", "https://erga.example.com/oauth/device/done"])
+    for (const url of [whole, "https://erga.example.com/oauth/device/done"])
       expect(forwarded(await gate(req(url, { dest: "document", cookie }), sso, port)).kind).toBe("person");
-    // A device's start and poll name nobody, whatever comes with them.
-    expect(forwarded(await gate(req(`https://erga.example.com${DEVICE_AUTH}`, { method: "POST", bearer }), sso, port)).kind).toBe("none");
   });
 
   test("methods: the metadata is read only, the approval page takes GET and POST, and the health report passes for HEAD too", async () => {
@@ -469,18 +473,58 @@ describe("MCP's authorization server", () => {
     );
   });
 
-  test("bridge mode: no OAuth metadata/register/token/authorize, but Bearer tokens and pasted tokens work", async () => {
+  test("bridge mode: OAuth AS on for loopback and /oauth/device/done, hosted connectors off, Bearer and pasted tokens work", async () => {
     const bridge = { ...sso, agents: "bridge" as const };
     const s = { "__Host-erga": await shellCookie(bridge), "__Host-vouch": await memberCookie(bridge) };
-    expect(responded(await gate(req("https://erga.example.com/.well-known/oauth-authorization-server"), bridge, port)).status).toBe(401);
-    expect(responded(await gate(req("https://erga.example.com/oauth/token", { method: "POST", form: "" }), bridge, port)).status).toBe(401);
-    // Even signed in, OAuth paths are 404 (not forwarded to Erga).
-    expect(responded(await gate(req(await authorize(bridge), { cookie: s }), bridge, port)).status).toBe(404);
-    expect(responded(await gate(req("https://erga.example.com/oauth/device", { cookie: s }), bridge, port)).status).toBe(404);
-    expect(
-      responded(await gate(req("https://erga.example.com/.well-known/oauth-protected-resource", { cookie: s }), bridge, port)).status
-    ).toBe(404);
-    // Pasted tokens mint and Bearer tokens authenticate.
+    const meta = responded(await gate(req("https://erga.example.com/.well-known/oauth-authorization-server"), bridge, port));
+    expect(meta.status).toBe(200);
+    expect(JSON.parse(meta.body).device_authorization_endpoint).toBeUndefined();
+    expect(responded(await gate(req("https://erga.example.com/.well-known/oauth-protected-resource"), bridge, port)).status).toBe(200);
+    // Loopback and remote SSH /oauth/device/done register and authorize in bridge mode.
+    for (const uri of ["http://127.0.0.1:4321/callback", "http://localhost:8123/cb", "https://erga.example.com/oauth/device/done"]) {
+      expect(
+        responded(
+          await gate(
+            req("https://erga.example.com/oauth/register", { method: "POST", form: JSON.stringify({ redirect_uris: [uri] }) }),
+            bridge,
+            port
+          )
+        ).status
+      ).toBe(201);
+      const authUrl = (await authorize(bridge)).replace(encodeURIComponent("http://localhost:8123/callback"), encodeURIComponent(uri));
+      expect(forwarded(await gate(req(authUrl, { cookie: s }), bridge, port)).kind).toBe("person");
+    }
+    // Hosted connectors' callbacks are rejected 400 in bridge mode on both register and authorize.
+    for (const hosted of [
+      "https://antigravity.google/oauth-callback",
+      "https://claude.ai/api/mcp/auth_callback",
+      "https://claude.com/api/mcp/auth_callback",
+      "https://chatgpt.com/connector_platform_oauth_redirect",
+    ]) {
+      expect(
+        responded(
+          await gate(
+            req("https://erga.example.com/oauth/register", { method: "POST", form: JSON.stringify({ redirect_uris: [hosted] }) }),
+            bridge,
+            port
+          )
+        ).status
+      ).toBe(400);
+      const hostedAuth = (await authorize(bridge)).replace(
+        encodeURIComponent("http://localhost:8123/callback"),
+        encodeURIComponent(hosted)
+      );
+      expect(responded(await gate(req(hostedAuth, { cookie: s }), bridge, port)).status).toBe(400);
+    }
+    // Full PKCE approval + code exchange works in bridge mode.
+    const { code } = await approved(bridge);
+    const exchanged = responded(await trade({ ...CODE, code }, bridge));
+    expect(exchanged.status).toBe(200);
+    const { access_token } = JSON.parse(exchanged.body);
+    expect(forwarded(await gate(req("https://erga.example.com/mcp", { method: "POST", bearer: access_token }), bridge, port)).kind).toBe(
+      "agent"
+    );
+    // Pasted tokens still mint and Bearer tokens authenticate.
     const tokQ = req("https://erga.example.com/tokens/new", { method: "POST", cookie: s });
     expect(forwarded(await gate(tokQ, bridge, port)).kind).toBe("person");
     const minted = await after(tokQ, bridge, port, `token grant1 ${now + 3600}`);

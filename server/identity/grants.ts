@@ -23,30 +23,14 @@ import * as Schema from "effect/Schema";
 import { changeLogEntry } from "../../shared/attribution.ts";
 import { randomString } from "../../shared/bytes.ts";
 import { ALPHABET, type Directory, type Sql } from "../directory/index.ts";
-import { signed } from "../signed.ts";
 
 export type Scope = "document" | "documents" | "admin";
 export const SCOPES: readonly Scope[] = ["document", "documents", "admin"];
 /** The most days a grant lasts: its person approves again after that (the gate's Config.grantDays is the same). */
 export const GRANT_DAYS = 30;
 export const LABEL_MAX = 80;
-/** How long a remote device-code sign-in stays pending (10 minutes). */
-export const DEVICE_TTL_MS = 10 * 60_000;
 /** How long a completed OAuth authorization handoff is remembered to block replay (24 hours). */
 export const HANDOFF_TTL_MS = 24 * 60 * 60_000;
-/** Suggested seconds between device-code polls. */
-export const DEVICE_INTERVAL_S = 2;
-/** Unambiguous characters for short human-typed device codes (no 0/O/1/I/vowels). */
-const USER_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
-
-/** Normalizes a typed user code ("bcdf-ghjk" or "bcdf ghjk" -> "BCDFGHJK"). */
-export const normalizeUserCode = (raw: string): string => raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
-
-/** Formats an 8-character user code with a middle dash ("BCDF-GHJK"). */
-export const formatUserCode = (raw: string): string => {
-  const clean = normalizeUserCode(raw);
-  return clean.length == 8 ? `${clean.slice(0, 4)}-${clean.slice(4)}` : clean;
-};
 
 async function sha256Url(text: string): Promise<string> {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
@@ -54,27 +38,6 @@ async function sha256Url(text: string): Promise<string> {
   for (const b of bytes) bin += String.fromCharCode(b);
   return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-
-/** Signed tokens for the stateless device-code flow (no DB writes until an authenticated person approves or denies). */
-const DevicePoll = signed("device-poll", Schema.Struct({ i: Schema.String, c: Schema.String, ex: Schema.Finite }), DEVICE_TTL_MS / 1000);
-const DeviceVerify = signed(
-  "device-verify",
-  Schema.Struct({ h: Schema.String, u: Schema.String, c: Schema.String, ch: Schema.String, ex: Schema.Finite }),
-  DEVICE_TTL_MS / 1000
-);
-const DeviceApprove = signed(
-  "device-approve",
-  Schema.Struct({ h: Schema.String, u: Schema.String, c: Schema.String, ch: Schema.String, ex: Schema.Finite }),
-  DEVICE_TTL_MS / 1000
-);
-
-export type DeviceLookup =
-  | { state: "pending"; userCode: string; approveState: string; clientId: string; challenge: string; expires: number }
-  | { state: "approved" | "denied" | "expired"; clientId: string };
-
-export type DeviceCompleteResult = { outcome: "approved" | "denied" | "expired"; clientId: string } | { outcome: "missing" };
-
-export type DevicePollResult = { status: "approved"; code: string } | { status: "pending" | "denied" | "expired" | "invalid" };
 /** last_used is written at most this often, so an agent's request isn't a write every time. */
 const TOUCH_MS = 5 * 60 * 1000;
 
@@ -416,118 +379,6 @@ export class Grants {
     // Evict live bridge and document room WebSockets bound to this grant right away.
     await this.onRevoked?.(login, id).catch(() => {});
     return true;
-  }
-
-  // ---------------------------------------------------------------- remote device-code sign-in (stateless until approved)
-
-  /**
-   * Starts a device-code sign-in bound to `clientId` and PKCE `challenge` (S256). Purely stateless (signed with
-   * `secret`): writes nothing to the database so unauthenticated callers cannot fill `device_codes`. Only an
-   * authenticated person approving or denying at `/oauth/device/done` (`completeDevice`) writes a row.
-   */
-  async startDevice(
-    secret: string,
-    clientId: string,
-    challenge: string,
-    now = Date.now()
-  ): Promise<{ deviceCode: string; verifyCode: string; userCode: string; expiresIn: number; interval: number }> {
-    const id = randomString(32, ALPHABET);
-    const userCode = randomString(8, USER_ALPHABET);
-    const deviceHash = await sha256Url(id);
-    const expires = now + DEVICE_TTL_MS;
-    const until = Math.ceil(expires / 1000);
-    const [deviceCode, verifyCode] = await Promise.all([
-      DevicePoll.seal(secret, { i: id, c: clientId, ex: expires }, { now, until }),
-      DeviceVerify.seal(secret, { h: deviceHash, u: userCode, c: clientId, ch: challenge, ex: expires }, { now, until }),
-    ]);
-    return { deviceCode, verifyCode, userCode: formatUserCode(userCode), expiresIn: DEVICE_TTL_MS / 1000, interval: DEVICE_INTERVAL_S };
-  }
-
-  /** Verifies a signed device verification code (from `verification_uri_complete`) without writing to the database. */
-  async findDevice(secret: string, rawCode: string, now = Date.now()): Promise<DeviceLookup | null> {
-    const parsed = await DeviceVerify.read(secret, rawCode.trim(), now);
-    if (!parsed) return null;
-    const { h, u, c, ch, ex } = parsed.value;
-    const [row] = await this.sql.all<{ status: string }>("SELECT status FROM device_codes WHERE device_hash = ?1", h);
-    if (row?.status == "approved" || row?.status == "consumed") return { state: "approved", clientId: c };
-    if (row?.status == "denied") return { state: "denied", clientId: c };
-    if (parsed.expired || ex <= now) return { state: "expired", clientId: c };
-    const approveState = await DeviceApprove.seal(secret, { h, u, c, ch, ex }, { now, until: Math.ceil(ex / 1000) });
-    return {
-      state: "pending",
-      userCode: u,
-      approveState,
-      clientId: c,
-      challenge: ch,
-      expires: ex,
-    };
-  }
-
-  /**
-   * Records an authenticated person's approval (the gate-signed PKCE authorization code) or denial for a device-code
-   * sign-in. First write to `device_codes` in the flow; safe on reload.
-   */
-  async completeDevice(
-    secret: string,
-    approveState: string,
-    result: { ok: true; code: string } | { ok: false },
-    now = Date.now()
-  ): Promise<DeviceCompleteResult> {
-    const parsed = await DeviceApprove.read(secret, approveState, now);
-    if (!parsed) return { outcome: "missing" };
-    const { h, u, c, ch, ex } = parsed.value;
-    const readExisting = async (): Promise<DeviceCompleteResult | null> => {
-      const [existing] = await this.sql.all<{ status: string }>("SELECT status FROM device_codes WHERE device_hash = ?1", h);
-      if (!existing) return null;
-      if (existing.status == "approved" || existing.status == "consumed") return { outcome: "approved", clientId: c };
-      if (existing.status == "denied") return { outcome: "denied", clientId: c };
-      return { outcome: "expired", clientId: c };
-    };
-    const prior = await readExisting();
-    if (prior) return prior;
-    if (parsed.expired || ex <= now) return { outcome: "expired", clientId: c };
-    const status = result.ok ? "approved" : "denied";
-    await this.sql.run("DELETE FROM device_codes WHERE expires <= ?1", now);
-    const inserted = await this.sql.all<{ client_id: string }>(
-      `INSERT INTO device_codes (device_hash, user_code, approve_state, client_id, challenge, status, code, expires, created)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-       ON CONFLICT(device_hash) DO NOTHING RETURNING client_id`,
-      h,
-      `${u}:${h.slice(0, 12)}`,
-      h,
-      c,
-      ch,
-      status,
-      result.ok ? result.code : null,
-      ex,
-      now
-    );
-    if (inserted.length) return { outcome: status, clientId: c };
-    return (await readExisting()) ?? { outcome: "expired", clientId: c };
-  }
-
-  /** Polls a device-code sign-in by its signed `deviceCode` and consumes an approved code atomically once. */
-  async pollDevice(secret: string, deviceCode: string, clientId: string, now = Date.now()): Promise<DevicePollResult> {
-    const parsed = await DevicePoll.read(secret, deviceCode, now);
-    if (!parsed || parsed.value.c != clientId) return { status: "invalid" };
-    const { i, ex } = parsed.value;
-    if (parsed.expired || ex <= now) return { status: "expired" };
-    const deviceHash = await sha256Url(i);
-    const [row] = await this.sql.all<{ status: string; code: string | null; expires: number }>(
-      "SELECT status, code, expires FROM device_codes WHERE device_hash = ?1",
-      deviceHash
-    );
-    if (!row) return { status: "pending" };
-    if (Number(row.expires) <= now) return { status: "expired" };
-    if (row.status == "denied") return { status: "denied" };
-    if (row.status == "approved" && row.code) {
-      const taken = await this.sql.all<{ device_hash: string }>(
-        "UPDATE device_codes SET status = 'consumed', code = NULL WHERE device_hash = ?1 AND status = 'approved' RETURNING device_hash",
-        deviceHash
-      );
-      if (taken.length) return { status: "approved", code: row.code };
-    }
-    return { status: "invalid" };
   }
 
   // ---------------------------------------------------------------- single-use OAuth handoffs (oauth_handoffs)

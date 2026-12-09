@@ -10,10 +10,10 @@ import { SETTLED } from "./settled.ts";
 
 test("a settlement's first side is the inputs that agree with its first row", async () => {
   const a = await agreement();
-  expect(a.situations).toBe(143_376);
-  // Four settlements are about a part of their rows (a token at the device addresses, the cookie's holder, Access's
-  // agents, an open deployment behind Access), where the row's count says nothing.
-  for (const s of SETTLED.filter((x) => !["device", "sign-out", "access-agents", "open-access"].includes(x.theme))) {
+  expect(a.situations).toBe(138_000);
+  // Three settlements are about a part of their rows (the cookie's holder, Access's agents, an open deployment behind
+  // Access), where the row's count says nothing.
+  for (const s of SETTLED.filter((x) => !["sign-out", "access-agents", "open-access"].includes(x.theme))) {
     const r = a.rows[s.rows[0]];
     expect([s.rows[0], NAMES.filter((n) => r.sides[n] == "agrees").sort()]).toEqual([s.rows[0], [...s.sides[0][1]].sort()]);
   }

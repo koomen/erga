@@ -245,7 +245,7 @@ export async function approveLoopbackOAuth(o: {
 }
 
 /**
- * Fallback live check when public OAuth is off (e.g. AWS bridge mode): mints a pasted token, opens a live
+ * Fallback live check when public OAuth is off: mints a pasted token, opens a live
  * `/api/agent/bridge` WebSocket, revokes the grant, and confirms both 401 and immediate WebSocket closure.
  */
 export async function checkBridgeRevokeFallback(o: {

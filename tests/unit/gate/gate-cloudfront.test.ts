@@ -734,9 +734,19 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
     const bridgeReq = await load("request", bridgeCfg, "request-bridge");
     const bridgeRes = await load("response", bridgeCfg, "response-bridge");
     const bridgeAg = await load("agents", bridgeCfg, "agents-bridge");
-    // OAuth endpoints 404, but Bearer passes and pasted token mints.
-    expect((await bridgeAg(event(`https://${SHELL}/.well-known/oauth-authorization-server`, { dest: "empty" }))).statusCode).toBe(404);
-    expect((await bridgeReq(event(`https://${SHELL}/oauth/authorize`, { dest: "document", cookies: shell }))).statusCode).toBe(404);
+    // OAuth AS runs for local agents (loopback + /oauth/device/done), while hosted connector callbacks are refused 400.
+    const bridgeMeta = await bridgeAg(event(`https://${SHELL}/.well-known/oauth-authorization-server`, { dest: "empty" }));
+    expect(bridgeMeta.statusCode).toBe(200);
+    expect(JSON.parse(bridgeMeta.body.data).device_authorization_endpoint).toBeUndefined();
+    const challenge = await port.sha256("v".repeat(43));
+    const loopbackQ = `response_type=code&client_id=Erga-Bridge.a1b2c3&redirect_uri=${encodeURIComponent("http://127.0.0.1:4321/callback")}&code_challenge=${challenge}&code_challenge_method=S256&state=s1`;
+    const hostedQ = `response_type=code&client_id=Claude.a1b2c3&redirect_uri=${encodeURIComponent("https://claude.ai/api/mcp/auth_callback")}&code_challenge=${challenge}&code_challenge_method=S256&state=s1`;
+    const bridgeLoopAuth = await bridgeReq(event(`https://${SHELL}/oauth/authorize?${loopbackQ}`, { dest: "document", cookies: shell }));
+    expect(bridgeLoopAuth.statusCode).toBeUndefined();
+    expect(callerIn(bridgeLoopAuth).kind).toBe("person");
+    expect((await bridgeReq(event(`https://${SHELL}/oauth/authorize?${hostedQ}`, { dest: "document", cookies: shell }))).statusCode).toBe(
+      400
+    );
     const bridgeBearer = await bridgeReq(
       event(`https://${SHELL}/mcp`, { method: "POST", dest: "empty", headers: { authorization: `Bearer ${bearer}` } })
     );

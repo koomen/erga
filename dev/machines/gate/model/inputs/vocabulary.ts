@@ -1,15 +1,16 @@
 // The shared vocabulary (../vocabulary.ts) as it was when the nine inputs were written: with no page where a sign-out
 // ends, no answer of Erga's that asks "end" (gate-fix-sign-out added both), a fourth caller "member" (removed in
 // gate-fix-callers), and the cross-site hand-off (member/nonce cookies, accept host, vouch/accept/sign-out routes,
-// tickets — removed in Phase 3 parent-fetch frames), and a deny list of the gate's (`denied`: gone with "Sign out
-// everywhere", where Erga's server ends a person's sessions and the gate keeps no list). A view reads these words;
+// tickets — removed in Phase 3 parent-fetch frames), a deny list of the gate's (`denied`: gone with "Sign out
+// everywhere", where Erga's server ends a person's sessions and the gate keeps no list), and the RFC 8628 device
+// flow (`device`: removed when erga-bridge unified on OAuth 2.1 + PKCE). A view reads these words;
 // `older` says what a situation of today is in them, and `today` what an answer of theirs is in today's.
 
 import type * as Now from "../vocabulary.ts";
 
 export type { Method, Setup } from "../vocabulary.ts";
 export type Host = Now.Host | "accept";
-export type Route = Exclude<Now.Route, "signed-out"> | "vouch" | "accept" | "sign-out";
+export type Route = Exclude<Now.Route, "signed-out"> | "vouch" | "accept" | "sign-out" | "device";
 export type Carry = Now.Carry & { member: boolean; nonce: "none" | "nonce" | "mark"; denied: boolean };
 export type Cookie = Now.Cookie | "member" | "nonce" | "mark";
 export type Sent = Now.Sent | "ticket";

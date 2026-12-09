@@ -20,7 +20,7 @@ import { randomBytes } from "node:crypto";
 import { readdirSync } from "node:fs";
 import https from "node:https";
 import { join, resolve } from "node:path";
-import { ACCESS_OPEN, DEVICE_AUTH, DEVICE_POLL, HEALTH, signInCookies } from "../../gate/core.ts";
+import { ACCESS_OPEN, HEALTH, signInCookies } from "../../gate/core.ts";
 import { webPort } from "../../gate/port.ts";
 import { DEFAULT_BRANCH, DEFAULT_REPO } from "../cli/config.ts";
 import { heldSecrets, specOf } from "../cli/instance.ts";
@@ -310,8 +310,7 @@ const probe = (
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
 
 /** Paths the gate intentionally forwards to Erga as nobody on the shell (gate/core.ts). */
-const shellOpen = (method: string, path: string, includeHealth: boolean) =>
-  (includeHealth && method == "GET" && path == HEALTH) || (method == "POST" && (path == DEVICE_AUTH || path == DEVICE_POLL));
+const shellOpen = (method: string, path: string, includeHealth: boolean) => includeHealth && method == "GET" && path == HEALTH;
 
 /** The checks with requests alone: Erga behind the gate, as the people of the seed. */
 export async function ergaChecks(run: Run, report: Report): Promise<void> {

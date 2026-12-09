@@ -4,7 +4,7 @@
 //   - bridge/core/bridge-client.ts: error+close initial failure no zombie reconnect, stale socket close isolation, PING/PONG, updateSession, stop
 //   - bridge/core/mcp-server.ts: non-object JSON -32600, EOF trailing line, initialize/ping/tools/list/erga_api/skill/unknown method/error paths
 //   - bridge/attach/transcript.ts: multi-byte UTF-8 split across chunks, truncation reset, late file creation, Claude/Codex/Antigravity mirror transitions
-//   - bridge/core/auth.ts: concurrent saveToken tmp uniqueness, corrupt null token entries, discoverAuth/oauthRefresh/pollDeviceOnce/ergaFetch/login
+//   - bridge/core/auth.ts: concurrent saveToken tmp uniqueness, corrupt null token entries, discoverAuth/oauthRefresh/oauthRemote/ergaFetch/login
 
 import { closeSync, openSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";

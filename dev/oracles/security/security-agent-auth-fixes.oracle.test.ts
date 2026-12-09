@@ -13,7 +13,7 @@ import { Directory } from "../../../server/directory/index.ts";
 import { forwarded } from "../../../server/documents/routes.ts";
 import { respond } from "../../../server/http.ts";
 import { sessionOf } from "../../../server/identity/admit.ts";
-import { deviceDone, devicePage, devicePoll, deviceStart } from "../../../server/identity/device.ts";
+import { deviceDone } from "../../../server/identity/device.ts";
 import { Grants, type Maker } from "../../../server/identity/grants.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
@@ -22,10 +22,9 @@ import { BASE_NOW_MS } from "../gate/harness.ts";
 
 const BASE_NOW_S = Math.floor(BASE_NOW_MS / 1000);
 const ORIGIN = "https://erga.example.com";
-const CHALLENGE = "A".repeat(43);
 
 const SecurityFixSchema = Schema.Literals([
-  "stateless-device-flow-no-unauth-db-writes",
+  "stateless-remote-pkce-code-card-zero-db-writes",
   "grant-revoke-evicts-live-bridge-and-room-sockets",
   "no-access-closes-bridge-and-person-eviction-closes-rooms",
   "browser-sign-out-leaves-agent-grants-and-sockets-alive",
@@ -141,13 +140,13 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
   law: {
     id: "security.agent-auth-fixes",
     statement:
-      "Unauthenticated device flow start and poll write zero rows to device_codes (rows are written only when a signed-in person approves or denies); revoking a grant closes that grant's live bridge and document room sockets while leaving other grants and human tabs open; a person whose access was taken away loses their live bridge socket at its next frame, and evicting a person closes all of their room sockets; browser sign-out still leaves agent grants and live sockets alive.",
+      "Remote PKCE /oauth/device/done writes zero DB rows while requiring a signed-in human maker and refusing agents=off; revoking a grant closes that grant's live bridge and document room sockets while leaving other grants and human tabs open; a person whose access was taken away loses their live bridge socket at its next frame, and evicting a person closes all of their room sockets; browser sign-out still leaves agent grants and live sockets alive.",
     authority:
       "server/identity/device.ts; server/identity/grants.ts; server/directory/users.ts; agents/person/sessions.ts; document/room/participants.ts",
   },
   histories: {
     enumerated: [
-      { name: "stateless-device-flow-no-unauth-db-writes", history: "stateless-device-flow-no-unauth-db-writes" },
+      { name: "stateless-remote-pkce-code-card-zero-db-writes", history: "stateless-remote-pkce-code-card-zero-db-writes" },
       { name: "grant-revoke-evicts-live-bridge-and-room-sockets", history: "grant-revoke-evicts-live-bridge-and-room-sockets" },
       {
         name: "no-access-closes-bridge-and-person-eviction-closes-rooms",
@@ -160,7 +159,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
     ],
   },
   states: [
-    "stateless-device-flow-no-unauth-db-writes",
+    "stateless-remote-pkce-code-card-zero-db-writes",
     "grant-revoke-evicts-live-bridge-and-room-sockets",
     "no-access-closes-bridge-and-person-eviction-closes-rooms",
     "browser-sign-out-leaves-agent-grants-and-sockets-alive",
@@ -174,124 +173,30 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
       async drive(kind, observe) {
         observe("reach", kind);
         switch (kind) {
-          case "stateless-device-flow-no-unauth-db-writes": {
+          case "stateless-remote-pkce-code-card-zero-db-writes": {
             const { sql, platform } = await makeHarness();
             const countRows = async () => Number((await sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM device_codes"))[0]?.n ?? 0);
 
-            // 1. Unauthenticated POST /oauth/device_authorization must write ZERO rows.
-            const startRes = await respond(
-              deviceStart,
-              new Request(`${ORIGIN}/oauth/device_authorization`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ client_id: "Erga-Bridge.abc", code_challenge: CHALLENGE, code_challenge_method: "S256" }),
-              }),
-              platform
-            );
-            const started = (await startRes.json()) as {
-              device_code: string;
-              user_code: string;
-              verification_uri_complete: string;
-            };
-            const rowsAfterStart = await countRows();
-
-            // 2. Unauthenticated poll (valid pending + forged) must write ZERO rows.
-            const pollPending = await respond(
-              devicePoll,
-              new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ device_code: started.device_code, client_id: "Erga-Bridge.abc" }),
-              }),
-              platform
-            );
-            const pollPendingJson = (await pollPending.json()) as { error?: string };
-            const pollBad = await respond(
-              devicePoll,
-              new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ device_code: "forged-device-code", client_id: "Erga-Bridge.abc" }),
-              }),
-              platform
-            );
-            // 2b. verification_uri_complete's signed verify token must NOT work as device_code to poll.
-            const verifyParam = new URL(started.verification_uri_complete).searchParams.get("code") ?? "";
-            const pollWithVerify = await respond(
-              devicePoll,
-              new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ device_code: verifyParam, client_id: "Erga-Bridge.abc" }),
-              }),
-              platform
-            );
-            const rowsAfterPoll = await countRows();
-
-            // 3. Signed-in human opens verification_uri_complete: still ZERO rows until approve/deny.
             const humanHeader = {
               [CALLER]: writeCaller(
                 { kind: "person", p: "github", sub: "1001", email: "ada@example.com", name: "Ada", i: Date.now(), e: BASE_NOW_S + 3600 },
                 webPort
               ),
             };
-            const pageRes = await respond(devicePage, new Request(started.verification_uri_complete, { headers: humanHeader }), platform);
-            const pageHtml = await pageRes.text();
-            const rowsAfterPage = await countRows();
-
-            // Extract approve state from form action=/oauth/authorize?...state=...
-            const actionMatch = /action="([^"]+)"/.exec(pageHtml);
-            const actionUrl = actionMatch ? new URL(actionMatch[1]!.replace(/&amp;/g, "&"), ORIGIN) : null;
-            const approveState = actionUrl?.searchParams.get("state") ?? "";
-
-            // 4. Signed-in human completes approval at /oauth/device/done -> NOW writes 1 row.
+            const unauthRes = await respond(deviceDone, new Request(`${ORIGIN}/oauth/device/done?code=pkce-code-1`), platform);
             const doneRes = await respond(
               deviceDone,
-              new Request(`${ORIGIN}/oauth/device/done?state=${encodeURIComponent(approveState)}&code=gate-code-1`, {
-                headers: humanHeader,
-              }),
+              new Request(`${ORIGIN}/oauth/device/done?code=pkce-code-1`, { headers: humanHeader }),
               platform
             );
-            const rowsAfterApprove = await countRows();
-
-            // 5. Client polls once -> receives code; second poll fails (one-time).
-            const pollApproved = await respond(
-              devicePoll,
-              new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ device_code: started.device_code, client_id: "Erga-Bridge.abc" }),
-              }),
-              platform
-            );
-            const pollApprovedJson = (await pollApproved.json()) as { code?: string };
-            const pollAgain = await respond(
-              devicePoll,
-              new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ device_code: started.device_code, client_id: "Erga-Bridge.abc" }),
-              }),
-              platform
-            );
-
+            const doneHtml = await doneRes.text();
+            const rowsAfter = await countRows();
             const ok =
-              startRes.status === 200 &&
-              rowsAfterStart === 0 &&
-              pollPending.status === 400 &&
-              pollPendingJson.error === "authorization_pending" &&
-              pollBad.status === 400 &&
-              pollWithVerify.status === 400 &&
-              rowsAfterPoll === 0 &&
-              pageRes.status === 200 &&
-              pageHtml.includes(started.user_code) &&
-              rowsAfterPage === 0 &&
-              approveState.length > 0 &&
+              unauthRes.status === 302 &&
               doneRes.status === 200 &&
-              rowsAfterApprove === 1 &&
-              pollApproved.status === 200 &&
-              pollApprovedJson.code === "gate-code-1" &&
-              pollAgain.status === 400;
+              doneHtml.includes("pkce-code-1") &&
+              doneHtml.includes("Copy this code to your terminal") &&
+              rowsAfter === 0;
             observe("ok", ok);
             break;
           }
@@ -525,7 +430,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
     {
       name: "catches-unauth-device-db-write-regression",
       law: "security.agent-auth-fixes",
-      history: "stateless-device-flow-no-unauth-db-writes",
+      history: "stateless-remote-pkce-code-card-zero-db-writes",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { ...o, value: false } : o)),
     },
     {

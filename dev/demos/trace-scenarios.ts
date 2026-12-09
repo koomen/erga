@@ -11,13 +11,12 @@ import { join } from "node:path";
 import * as Y from "yjs";
 import type { ChatSql } from "../../agents/chat-store.ts";
 import { PersonAgents } from "../../agents/person/sessions.ts";
-import { pollDeviceOnce, saveToken, startDeviceLogin } from "../../bridge/core/auth.ts";
+import { discoverAuth, saveToken, startOAuthLoopback } from "../../bridge/core/auth.ts";
 import { ErgaDaemon } from "../../bridge/core/daemon.ts";
 import { sha256Hex, writePinnedOrigin } from "../../bridge/core/updater.ts";
 import { DriverEvents, type AgentDriver, type AgentHandle, type OpenSessionOptions } from "../../bridge/drivers/stdio.ts";
 import { PAGE_OPERATIONS } from "../../document/api/page-operations.ts";
 import { files, roomInfo } from "../../document/model/content.ts";
-import { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL } from "../../gate/core.ts";
 import { encodeStart } from "../../contracts/room/socket.ts";
 import { Encoder, MSG_STORED, writeSyncStep1 } from "../../contracts/room/yjs.ts";
 import { withTrace, type TraceEvent } from "./trace.ts";
@@ -128,7 +127,6 @@ function makeFakeServer(opts: {
   const emit: Emit = (ev) => opts.getEmit()(ev);
   const bundleSha = sha256Hex(opts.bundleBytes);
   const startBytes = makeYjsDocBytes();
-  let deviceApproved = false;
   const bridgeSockMap = new Map<unknown, ReturnType<PersonAgents["joinBridge"]>>();
 
   const server = Bun.serve<{ kind: "yjs" | "bridge"; login?: string }>({
@@ -169,41 +167,27 @@ function makeFakeServer(opts: {
         return Response.json({
           issuer: u.origin,
           authorization_endpoint: `${u.origin}/oauth/authorize`,
-          device_authorization_endpoint: `${u.origin}${DEVICE_AUTH}`,
           token_endpoint: `${u.origin}/oauth/token`,
           registration_endpoint: `${u.origin}/oauth/register`,
         });
       }
-      if (req.method == "POST" && p == DEVICE_AUTH) {
-        emit({ from: "sbridge", to: "worker", proto: "http", op: "POST", path: p, status: 200, milestone: true });
-        return Response.json({
-          device_code: "dev-123",
-          user_code: "WXYZ-4819",
-          verification_uri: `${u.origin}/oauth/device`,
-          verification_uri_complete: `${u.origin}/oauth/device?user_code=WXYZ-4819`,
-          expires_in: 600,
-          interval: 1,
-        });
+      if (req.method == "POST" && p == "/oauth/register") {
+        emit({ from: "sbridge", to: "edge", proto: "http", op: "POST", path: p, status: 201, milestone: true });
+        return Response.json({ client_id: "Erga-Bridge.abc123" }, { status: 201 });
       }
-      if (req.method == "GET" && p == "/oauth/device") {
+      if (req.method == "GET" && p == "/oauth/authorize") {
         emit({ from: "sshell", to: "worker", proto: "http", op: "GET", path: p, status: 200, milestone: true });
-        return new Response("<html>Approve WXYZ-4819</html>");
+        return new Response("<html>Approve Erga Bridge</html>");
       }
       if (req.method == "POST" && p == "/oauth/authorize") {
         emit({ from: "sshell", to: "worker", proto: "http", op: "POST", path: p, status: 302, milestone: true });
         emit({ from: "worker", to: "d1", proto: "sql", op: "INSERT agent_grants", milestone: true });
-        deviceApproved = true;
-        return new Response("", { status: 302, headers: { Location: `${u.origin}${DEVICE_DONE}?code=pkce-code-1&state=st1` } });
-      }
-      if (req.method == "GET" && p == DEVICE_DONE) {
-        emit({ from: "sshell", to: "worker", proto: "http", op: "GET", path: p, status: 200 });
-        emit({ from: "worker", to: "d1", proto: "sql", op: "UPDATE device_codes" });
-        return new Response("Approved.");
-      }
-      if (req.method == "POST" && p == DEVICE_POLL) {
-        emit({ from: "sbridge", to: "worker", proto: "http", op: "POST", path: p, status: 200, milestone: true });
-        if (!deviceApproved) return Response.json({ error: "authorization_pending" }, { status: 400 });
-        return Response.json({ code: "pkce-code-1", redirect_uri: `${u.origin}${DEVICE_DONE}` });
+        const redirect = u.searchParams.get("redirect_uri") ?? "http://127.0.0.1/callback";
+        const state = u.searchParams.get("state") ?? "";
+        const loc = new URL(redirect);
+        loc.searchParams.set("code", "pkce-code-1");
+        if (state) loc.searchParams.set("state", state);
+        return new Response("", { status: 302, headers: { Location: loc.toString() } });
       }
       if (req.method == "POST" && p == "/oauth/token") {
         emit({ from: "sbridge", to: "edge", proto: "http", op: "POST", path: p, status: 200, milestone: true });
@@ -338,13 +322,19 @@ async function runConnectScenario(): Promise<TraceEvent[]> {
       await fetch(`${origin}/bridge/bridge.js`);
       writePinnedOrigin(origin, home);
 
-      const pending = await startDeviceLogin(origin, "Erga Bridge");
-      await fetch(pending.verificationUriComplete);
-      const appRes = await fetch(`${origin}/oauth/authorize`, { method: "POST", redirect: "manual" });
-      const doneLoc = appRes.headers.get("location");
-      if (doneLoc) await fetch(doneLoc);
-      const polled = await pollDeviceOnce(pending);
-      if (polled.status != "approved") throw new Error(`Expected approved device auth, got ${polled.status}`);
+      const meta = await discoverAuth(origin);
+      const pending = await startOAuthLoopback(origin, "Erga Bridge", meta);
+      try {
+        await fetch(pending.authUrl);
+        const appRes = await fetch(pending.authUrl, { method: "POST", redirect: "manual" });
+        const cbLoc = appRes.headers.get("location");
+        if (!cbLoc) throw new Error("Expected redirect from POST /oauth/authorize");
+        await fetch(cbLoc);
+        const entry = await pending.wait();
+        if (!entry.accessToken) throw new Error("Expected OAuth access token");
+      } finally {
+        pending.close();
+      }
 
       const driver: AgentDriver = {
         id: "antigravity",
@@ -602,7 +592,7 @@ async function runUpdateScenario(): Promise<TraceEvent[]> {
 }
 
 const SCENARIOS: Record<string, () => Promise<TraceEvent[]>> = {
-  "chat-native-bridge/connect-device": runConnectScenario,
+  "chat-native-bridge/connect-oauth": runConnectScenario,
   "chat-native-bridge/stream": runStreamScenario,
   "chat-native-bridge/permission": runPermissionScenario,
   "chat-native-bridge/update": runUpdateScenario,

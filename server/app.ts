@@ -65,16 +65,13 @@ import { DOMAIN_LLM_PATH, domainLlmApi, isPageLlmPath, pageLlmApi } from "../age
 import { serverApi, unauthorized } from "./api.ts";
 import { documentRoutes, ergaAddress, isPagesSite } from "./documents/index.ts";
 import { domainOf, ERGA, LIVE_FILES, liveDoc, nothing, serveDomain, serveLiveFile, serveRoot, serveSitePath } from "./sites/index.ts";
-import { DEVICE_AUTH, DEVICE_DONE, DEVICE_POLL, REFRESH } from "../gate/core.ts";
+import { DEVICE_DONE, REFRESH } from "../gate/core.ts";
 import {
   agentModeOf,
   asking,
   authorize,
   chooseSignIn,
   deviceDone,
-  devicePage,
-  devicePoll,
-  deviceStart,
   DOMAIN_ERGA,
   DOMAIN_SIGN_OUT,
   domainPass,
@@ -139,7 +136,7 @@ export const app = (outside: Outside): Route =>
       return unauthorized(
         url.origin,
         true,
-        agentModeOf(p) == "oauth" || (!!p.oauth?.privateHost && url.host.toLowerCase() == p.oauth.privateHost)
+        agentModeOf(p) != "off" || (!!p.oauth?.privateHost && url.host.toLowerCase() == p.oauth.privateHost)
       );
     // A custom domain is its site's alone: the published files as they are, and of Erga's only the shared parts.
     // Under /_erga/ only, Erga's: the Document LLM API (window.ergaLLM) and signing in for it (identity/domain-pass.ts);
@@ -303,36 +300,12 @@ export const ROUTES: readonly RouteRow<Route>[] = [
     domain: "none",
     exempt: `${SECRET} (it hands a new token to an outside agent)`,
   },
-  // Device-code sign-in (server/identity/device.ts): start and poll are unauthenticated POSTs; a signed-in person approves in a browser.
-  {
-    method: "POST",
-    path: DEVICE_AUTH,
-    run: deviceStart,
-    action: "An agent starts a device-code sign-in",
-    domain: "none",
-    exempt: AGENT_SIGN_IN,
-  },
-  {
-    method: "POST",
-    path: DEVICE_POLL,
-    run: devicePoll,
-    action: "An agent polls for device-code sign-in approval",
-    domain: "none",
-    exempt: AGENT_SIGN_IN,
-  },
-  {
-    method: "GET",
-    path: "/oauth/device",
-    run: devicePage,
-    action: "Verify an agent's device code before approving or denying",
-    domain: "none",
-    exempt: `${SECRET} (it hands a new token to an outside agent)`,
-  },
+  // Remote PKCE callback page (server/identity/device.ts): displays the one-time authorization code for SSH/headless terminals.
   {
     method: "GET",
     path: DEVICE_DONE,
     run: deviceDone,
-    action: "Complete an agent's device-code approval after the gate signs its code",
+    action: "Show a one-time OAuth authorization code for a remote terminal",
     domain: "none",
     exempt: `${SECRET} (it hands a new token to an outside agent)`,
   },

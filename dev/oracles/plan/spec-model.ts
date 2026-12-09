@@ -217,8 +217,9 @@ export interface SpecAgentsDecision {
  * - `off` with configured `privateHost`: public shell STILL refuses Bearer, /mcp, /tokens/new, /oauth/register, /oauth/token,
  *   /.well-known/oauth-*, AND refuses loopback/hosted redirects on /oauth/authorize; ONLY browser /oauth/authorize for configured
  *   deployment redirects works behind sign-in while `privateHost` keeps serving its OAuth routes + /mcp.
- * - `bridge`: /tokens/new (person) and Bearer work; /oauth/register, /oauth/token, and /.well-known/oauth-* answer nothing.
- * - `oauth`: full OAuth flow + /tokens/new + Bearer.
+ * - `bridge`: local OAuth AS ON (loopback + /oauth/device/done + configured redirects), hosted connectors' callbacks OFF (400);
+ *   /tokens/new (person) and Bearer work.
+ * - `oauth`: full OAuth flow (local + hosted connectors' callbacks + configured redirects) + /tokens/new + Bearer.
  */
 export function specAgentsSwitch(
   mode: AgentsMode,
@@ -254,12 +255,15 @@ export function specAgentsSwitch(
       case "mcp-cookie":
       case "tokens-new-path":
       case "tokens-new-seal":
-        return { accepted: true, expectedStatuses: [200] };
       case "oauth-metadata":
-      case "oauth-register":
       case "oauth-token":
+        return { accepted: true, expectedStatuses: [200] };
+      case "oauth-register":
+        return opts.redirectKind === "hosted" ? { accepted: false, expectedStatuses: [400] } : { accepted: true, expectedStatuses: [201] };
       case "oauth-authorize":
-        return { accepted: false, expectedStatuses: [404] };
+        return opts.redirectKind === "hosted"
+          ? { accepted: false, expectedStatuses: [400] }
+          : { accepted: true, expectedStatuses: [200, 302] };
     }
   }
   // oauth
@@ -441,6 +445,7 @@ const BUILTIN_APP_REDIRECTS = new Set([
 export function specIsAllowedRedirect(uri: string, extraAllowed: readonly string[], agents: AgentsMode = "oauth"): boolean {
   if (!uri || uri.length > 500 || uri.includes("#")) return false;
   if (agents === "off") return extraAllowed.includes(uri);
+  if (agents === "bridge") return LOOPBACK_RE.test(uri) || extraAllowed.includes(uri);
   return LOOPBACK_RE.test(uri) || BUILTIN_APP_REDIRECTS.has(uri) || extraAllowed.includes(uri);
 }
 

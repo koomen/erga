@@ -29,6 +29,8 @@ function makeRoutePlatform(
   opts: {
     session?: Session | null;
     refusedAgent?: boolean;
+    agents?: "off" | "bridge" | "oauth";
+    privateHost?: string;
     domains?: string[];
     pagesDomain?: string;
     sharedPages?: string;
@@ -61,6 +63,8 @@ function makeRoutePlatform(
   };
   return {
     secret: "test-secret",
+    ...(opts.agents ? { agents: opts.agents } : {}),
+    ...(opts.privateHost ? { oauth: { privateHost: opts.privateHost } } : {}),
     signIn: opts.accessMode
       ? { mode: "gate", at: "inside", sso: { idp: "access" } }
       : { mode: "oauth", origins: { github: "https://github.com" } },
@@ -384,11 +388,18 @@ defineOracle<AppDeepCase>({
         } as never);
         try {
           if (kind === "refused-and-custom-domain") {
+            const agentHdr = { [CALLER]: webPort.enc(JSON.stringify({ kind: "agent", id: "g1" })) };
             const rRefused = await runApp(
-              new Request("https://erga.example/documents", {
-                headers: { [CALLER]: webPort.enc(JSON.stringify({ kind: "agent", id: "g1" })) },
-              }),
-              makeRoutePlatform({ refusedAgent: true, session: null })
+              new Request("https://erga.example/documents", { headers: agentHdr }),
+              makeRoutePlatform({ refusedAgent: true, session: null, agents: "bridge" })
+            );
+            const rRefusedOff = await runApp(
+              new Request("https://erga.example/documents", { headers: agentHdr }),
+              makeRoutePlatform({ refusedAgent: true, session: null, agents: "off", privateHost: "mcp.erga.example" })
+            );
+            const rRefusedPriv = await runApp(
+              new Request("https://mcp.erga.example/mcp", { method: "POST", headers: agentHdr }),
+              makeRoutePlatform({ refusedAgent: true, session: null, agents: "off", privateHost: "mcp.erga.example" })
             );
             // Custom domain with nothing live: shared part serves on GET/HEAD (not POST), /_erga/api/llm -> 404 nothing, /_erga/sign-out passes through
             const pNoLive = makeRoutePlatform({ domains: ["docs-empty.example"], liveDocId: null, session: null });
@@ -408,7 +419,13 @@ defineOracle<AppDeepCase>({
             const rCustUnknownErga = await runApp(new Request("https://docs-live.example/_erga/unknown"), pLive);
             const ok =
               rRefused.status === 401 &&
+              (rRefused.headers.get("www-authenticate") ?? "").includes("resource_metadata=") &&
               (rRefused.headers.get("www-authenticate") ?? "").includes("invalid_token") &&
+              rRefusedOff.status === 401 &&
+              (rRefusedOff.headers.get("www-authenticate") ?? "").includes('realm="erga"') &&
+              !(rRefusedOff.headers.get("www-authenticate") ?? "").includes("resource_metadata=") &&
+              rRefusedPriv.status === 401 &&
+              (rRefusedPriv.headers.get("www-authenticate") ?? "").includes("resource_metadata=") &&
               rCustShared.status === 200 &&
               rCustSharedHead.status === 200 &&
               rCustSharedPost.status === 404 &&

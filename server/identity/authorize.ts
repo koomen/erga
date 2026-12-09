@@ -1,8 +1,7 @@
 // MCP's sign-in, Erga's part (the MCP authorization spec: OAuth 2.1 with PKCE). The gate is the authorization server
-// (gate/core.ts: its metadata, the token endpoint, the tokens; it alone signs). An outside MCP app (Claude Code) adds
-// <origin>/mcp and opens /oauth/authorize in its person's browser; device sign-in (/oauth/device) also submits its
-// Approve or Deny form here. The gate lets that request through only for a person who is signed in, with a request that
-// is whole (a client, a redirect to this computer or one the deploy allows, a PKCE challenge). Here the person decides:
+// (gate/core.ts: its metadata, the token endpoint, the tokens; it alone signs). Outside MCP apps and erga-bridge open
+// /oauth/authorize in the user's browser. The gate lets that request through only for a person who is signed in, with
+// a request that is whole (a client, a redirect it may use, a PKCE challenge). Here the person decides:
 //
 //   GET  /oauth/authorize?...   the approval page: which app asks, what it gets, and a countdown if a deadline was given
 //   POST /oauth/authorize?...   Approve: single-use handoff claim + a grant (grants.ts) + gate code redirect
@@ -84,7 +83,7 @@ export const alreadyUsedCard = (label: string, outcome: "approved" | "denied", b
 export const authorize: Route = Effect.gen(function* () {
   const { request, platform, url } = yield* ctx;
   const agents = agentModeOf(platform);
-  const oauthUi = agents == "oauth" || !!platform.oauth?.privateHost;
+  const oauthUi = agents != "off" || !!platform.oauth?.privateHost;
   if (isAccessMode(platform.signIn) || !oauthUi) return text("Not found", 404, NO_STORE);
   const post = request.method == "POST";
   if (!post && request.method != "GET" && request.method != "HEAD") return text("GET or POST.", 405, { Allow: "GET, POST" });
@@ -110,7 +109,7 @@ export const authorize: Route = Effect.gen(function* () {
       agents,
       redirects: platform.oauth?.redirects,
     });
-  if (agents == "off" && !redirectAllowed) return text("This authorization request isn't valid.", 400, NO_STORE);
+  if (agents != "oauth" && !redirectAllowed) return text("This authorization request isn't valid.", 400, NO_STORE);
   const state = url.searchParams.get("state") ?? "";
   const deadlineMs = parseDeadlineMs(url.searchParams.get("expires"));
   const now = Date.now();

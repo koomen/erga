@@ -9,7 +9,8 @@
 // the row's decision in 90 % of the situations that it answers there). The page shows the counted numbers beside them.
 //
 // (The settlement about a removed person's new sign-in left with its rows on 8 December 2026: Remove became "Sign out
-// everywhere", the gate keeps no deny list, and the inputs' word `denied` is never true: inputs/vocabulary.ts.)
+// everywhere", the gate keeps no deny list, and the inputs' word `denied` is never true: inputs/vocabulary.ts. The
+// device-flow settlement left with `device.start` on 8 December 2026: erga-bridge signs in via OAuth PKCE only.)
 
 import type { Req } from "./table.ts";
 
@@ -86,7 +87,7 @@ export const SETTLED: Settlement[] = [
   {
     theme: "approval-agent",
     title: "An agent's token on the pages where a person approves an agent",
-    region: "The gate's own sign-in; /oauth/authorize, /oauth/device, /oauth/device/done; an agent's token",
+    region: "The gate's own sign-in; /oauth/authorize, /oauth/device/done; an agent's token",
     rows: ["approval.agent"],
     sides: [
       ["refuse (403)", ["neon-1", "neon-3", "neon-4"]],
@@ -194,20 +195,6 @@ export const SETTLED: Settlement[] = [
     ],
     why: "RFC 9110 15.5.6 (R15). The Opus tables do not read the method on these addresses. neon-1 and neon-3 also refuse OPTIONS on the metadata; a web app's preflight needs it (Fetch), so the table lets it pass.",
     req: ["R15"],
-    sure: "sure",
-    main: "agrees",
-  },
-  {
-    theme: "device",
-    title: "The device flow's start with a bearer token that does not open",
-    region: "The gate's own sign-in; POST /oauth/device, /oauth/device/token; a forged or ended token",
-    rows: ["device.start", "token.bad"],
-    sides: [
-      ["401", but("opus-1")],
-      ["on as nobody", ["opus-1"]],
-    ],
-    why: "R3: a credential that does not open is refused wherever it is shown (RFC 6750 3.1), so that an app learns that its token ended. opus-1's report lists the code's 401 as a finding; eight tables say that the 401 is right.",
-    req: ["R3", "R11"],
     sure: "sure",
     main: "agrees",
   },

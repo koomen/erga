@@ -644,8 +644,7 @@ test("exiting older daemon does not unlink a newer daemon's live bridge.sock or 
   }
 });
 
-test("device login opens browser in hc terminal on macOS, prints only over SSH or --no-open, saves token on approve, and handles deny, timeout, and SIGINT", async () => {
-  let pollMode: "pending" | "approved" | "denied" = "pending";
+test("OAuth login opens browser in hc terminal on macOS, uses code paste over SSH, prints only with --no-open, saves token on approve, refuses --token, and handles deny, timeout, and SIGINT", async () => {
   let seenVerifier = "";
 
   const server = Bun.serve({
@@ -655,32 +654,20 @@ test("device login opens browser in hc terminal on macOS, prints only over SSH o
       const url = new URL(req.url);
       if (url.pathname == "/.well-known/oauth-authorization-server") {
         return Response.json({
+          issuer: url.origin,
           authorization_endpoint: `${url.origin}/oauth/authorize`,
-          device_authorization_endpoint: `${url.origin}/oauth/device_authorization`,
           token_endpoint: `${url.origin}/oauth/token`,
           registration_endpoint: `${url.origin}/oauth/register`,
         });
       }
-      if (url.pathname == "/oauth/device_authorization") {
-        return Response.json({
-          device_code: "dev-code-1",
-          user_code: "BCDF-GHJK",
-          verification_uri: `${url.origin}/oauth/device`,
-          verification_uri_complete: `${url.origin}/oauth/device?user_code=BCDF-GHJK`,
-          expires_in: 600,
-          interval: 1,
-        });
-      }
-      if (url.pathname == "/oauth/device_authorization/poll") {
-        if (pollMode == "pending") return Response.json({ error: "authorization_pending" }, { status: 400 });
-        if (pollMode == "denied") return Response.json({ error: "access_denied" }, { status: 400 });
-        return Response.json({ code: "pkce-code-ok", redirect_uri: `${url.origin}/oauth/device/done` });
+      if (url.pathname == "/oauth/register") {
+        return Response.json({ client_id: "Erga-Bridge.a1b2c3" }, { status: 201 });
       }
       if (url.pathname == "/oauth/token") {
         const body = new URLSearchParams(await req.text());
         seenVerifier = body.get("code_verifier") ?? "";
         if (body.get("code") == "pkce-code-ok" && seenVerifier.length > 20) {
-          return Response.json({ access_token: "tok-device-ok", refresh_token: "ref-device-ok", expires_in: 3600 });
+          return Response.json({ access_token: "tok-oauth-ok", refresh_token: "ref-oauth-ok", expires_in: 3600 });
         }
         return Response.json({ error: "invalid_grant" }, { status: 400 });
       }
@@ -688,101 +675,109 @@ test("device login opens browser in hc terminal on macOS, prints only over SSH o
     },
   });
 
-  const home = mkdtempSync(join(tmpdir(), "erga-device-login-test-"));
+  const home = mkdtempSync(join(tmpdir(), "erga-oauth-login-test-"));
   const prevHome = process.env.ERGA_HOME;
   const prevServer = process.env.ERGA_SERVER;
   process.env.ERGA_HOME = home;
   delete process.env.ERGA_SERVER;
   const origin = `http://127.0.0.1:${server.port}`;
-  const expectedUrl = `${origin}/oauth/device?user_code=BCDF-GHJK`;
+
+  const hitCallback = async (authUrl: string, params: Record<string, string>) => {
+    const parsed = new URL(authUrl);
+    const cb = new URL(parsed.searchParams.get("redirect_uri")!);
+    cb.searchParams.set("state", parsed.searchParams.get("state")!);
+    for (const [k, v] of Object.entries(params)) cb.searchParams.set(k, v);
+    return fetch(cb.toString());
+  };
 
   try {
     expect(defaultOrigin()).toBe("http://localhost:4400");
 
-    // 1. macOS inside an hc terminal: opens the browser automatically AND prints URL + code, then saves token on approve.
-    pollMode = "pending";
+    // 1. macOS inside an hc terminal: opens the browser automatically AND prints URL, then saves token on loopback callback.
     const opened1: string[] = [];
     const logs1: string[] = [];
     const p1 = login(origin, "Erga Bridge", {
       env: { HC_TERMINAL_ID: "hc-99" },
       platform: "darwin",
-      pollMs: 25,
       openBrowser: (u) => {
         opened1.push(u);
       },
       log: (line) => logs1.push(line),
     });
     await until(() => opened1.length == 1);
-    expect(opened1).toEqual([expectedUrl]);
-    expect(logs1.join("\n")).toContain(expectedUrl);
-    expect(logs1.join("\n")).toContain("Code: BCDF-GHJK");
-    pollMode = "approved";
+    expect(opened1[0]).toStartWith(`${origin}/oauth/authorize?`);
+    expect(new URL(opened1[0]).searchParams.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
+    expect(new URL(opened1[0]).searchParams.get("expires")).toMatch(/^\d+$/);
+    expect(logs1.join("\n")).toContain(opened1[0]);
+    const cb1 = await hitCallback(opened1[0], { code: "pkce-code-ok" });
+    expect(cb1.status).toBe(200);
     const tok1 = await p1;
-    expect(tok1.accessToken).toBe("tok-device-ok");
-    expect(cachedToken(origin, "Erga Bridge")?.accessToken).toBe("tok-device-ok");
+    expect(tok1.accessToken).toBe("tok-oauth-ok");
+    expect(cachedToken(origin, "Erga Bridge")?.accessToken).toBe("tok-oauth-ok");
     expect(defaultOrigin()).toBe(origin);
 
-    // 2. Over SSH: prints URL + code only, does NOT open the browser.
-    pollMode = "approved";
+    // 2. Over SSH: uses /oauth/device/done remote PKCE code paste, prints URL only, does NOT open the browser.
     const openedSsh: string[] = [];
     const logsSsh: string[] = [];
-    await login(origin, "Erga Bridge", {
+    const tokSsh = await login(origin, "Erga Bridge", {
       env: { SSH_CONNECTION: "10.0.0.1 1234 10.0.0.2 22" },
       platform: "darwin",
-      pollMs: 25,
       openBrowser: (u) => {
         openedSsh.push(u);
       },
       log: (line) => logsSsh.push(line),
+      readCode: async () => "pkce-code-ok",
     });
     expect(openedSsh).toEqual([]);
-    expect(logsSsh.join("\n")).toContain(expectedUrl);
-    expect(logsSsh.join("\n")).toContain("Code: BCDF-GHJK");
+    expect(tokSsh.accessToken).toBe("tok-oauth-ok");
+    const sshUrl = /https?:\/\/\S+\/oauth\/authorize\?\S+/.exec(logsSsh.join("\n"))?.[0] ?? "";
+    expect(new URL(sshUrl).searchParams.get("redirect_uri")).toBe(`${origin}/oauth/device/done`);
 
-    // 3. With --no-open (`open: false`): prints URL + code only, does NOT open the browser.
+    // 3. With --no-open (`open: false`): prints loopback URL only, does NOT open the browser.
     const openedNoOpen: string[] = [];
     const logsNoOpen: string[] = [];
-    await login(origin, "Erga Bridge", {
+    const p3 = login(origin, "Erga Bridge", {
       open: false,
       env: {},
       platform: "darwin",
-      pollMs: 25,
       openBrowser: (u) => {
         openedNoOpen.push(u);
       },
       log: (line) => logsNoOpen.push(line),
     });
+    await until(() => logsNoOpen.some((l) => l.includes(`${origin}/oauth/authorize?`)));
     expect(openedNoOpen).toEqual([]);
-    expect(logsNoOpen.join("\n")).toContain(expectedUrl);
-    expect(logsNoOpen.join("\n")).toContain("Code: BCDF-GHJK");
+    const noOpenUrl = /https?:\/\/\S+\/oauth\/authorize\?\S+/.exec(logsNoOpen.join("\n"))![0];
+    await hitCallback(noOpenUrl, { code: "pkce-code-ok" });
+    expect((await p3).accessToken).toBe("tok-oauth-ok");
 
     // 4. Denied on page -> terse plain error.
-    pollMode = "denied";
-    const deniedErr = await login(origin, "Erga Bridge", { open: false, pollMs: 25, log: () => {} }).catch((e) => e as Error);
+    const logsDeny: string[] = [];
+    const pDeny = login(origin, "Erga Bridge", { open: false, env: {}, log: (l) => logsDeny.push(l) }).catch((e) => e as Error);
+    await until(() => logsDeny.some((l) => l.includes(`${origin}/oauth/authorize?`)));
+    await hitCallback(/https?:\/\/\S+\/oauth\/authorize\?\S+/.exec(logsDeny.join("\n"))![0], { error: "access_denied" });
+    const deniedErr = await pDeny;
     expect(deniedErr instanceof Error && deniedErr.message).toBe("Denied on the page: not signed in.");
 
     // 5. Timeout -> terse plain error.
-    pollMode = "pending";
-    const timeoutErr = await login(origin, "Erga Bridge", { open: false, pollMs: 25, timeoutMs: 80, log: () => {} }).catch(
-      (e) => e as Error
-    );
+    const timeoutErr = await login(origin, "Erga Bridge", { open: false, env: {}, timeoutMs: 80, log: () => {} }).catch((e) => e as Error);
     expect(timeoutErr instanceof Error && timeoutErr.message).toBe("Sign-in timed out.");
 
-    // 6. CLI `erga-bridge login <origin> --no-open`: prints URL + code; SIGINT exits 130 with cancel line.
+    // 6. CLI `erga-bridge login <origin> --no-open`: prints URL; SIGINT exits 130 with cancel line.
     const proc = Bun.spawn([process.execPath, BRIDGE_CLI, "login", origin, "--no-open"], {
-      env: { ...process.env, ERGA_HOME: home },
+      env: { ...process.env, ERGA_HOME: home, SSH_CONNECTION: "", SSH_TTY: "", ERGA_REMOTE: "" },
       stdout: "pipe",
       stderr: "pipe",
     });
     let stderr = "";
     const reader = proc.stderr.getReader();
     const dec = new TextDecoder();
-    while (!stderr.includes("Code: BCDF-GHJK")) {
+    while (!stderr.includes(`${origin}/oauth/authorize?`)) {
       const { value, done } = await reader.read();
       if (done) break;
       stderr += dec.decode(value);
     }
-    expect(stderr).toContain(expectedUrl);
+    expect(stderr).toContain(`${origin}/oauth/authorize?`);
     proc.kill("SIGINT");
     for (;;) {
       const { value, done } = await reader.read();
@@ -791,6 +786,13 @@ test("device login opens browser in hc terminal on macOS, prints only over SSH o
     }
     expect(await proc.exited).toBe(130);
     expect(stderr).toContain("Sign-in cancelled. Close the browser tab.");
+
+    // 7. CLI `erga-bridge login <origin> --token ...` fails cleanly (only OAuth sign-in exists).
+    const badCli = Bun.spawnSync([process.execPath, BRIDGE_CLI, "login", origin, "--token", "a.pasted.tok"], {
+      env: { ...process.env, ERGA_HOME: home },
+    });
+    expect(badCli.exitCode).not.toBe(0);
+    expect(badCli.stderr.toString()).toContain("--token was removed");
   } finally {
     if (prevHome === undefined) delete process.env.ERGA_HOME;
     else process.env.ERGA_HOME = prevHome;

@@ -53,7 +53,7 @@ export const THEMES: readonly { id: string; title: string; fits: (s: Situation, 
       s.idp == "access" &&
       ((s.phase == "request" &&
         s.host == "shell" &&
-        (s.bearer != "none" || ["metadata", "register", "token", "device", "device-page", "public", "authorize"].includes(s.route))) ||
+        (s.bearer != "none" || ["metadata", "register", "token", "device-page", "public", "authorize"].includes(s.route))) ||
         s.phase == "after"),
   },
   { id: "other-host", title: "A host name that is not Erga's", fits: (s) => s.phase == "request" && s.host == "other" },
@@ -63,11 +63,6 @@ export const THEMES: readonly { id: string; title: string; fits: (s: Situation, 
     id: "methods",
     title: "Methods that an address does not take",
     fits: (s) => s.phase == "request" && s.method != "GET" && s.method != "POST",
-  },
-  {
-    id: "device",
-    title: "The device flow's addresses",
-    fits: (s) => s.phase == "request" && (s.route == "device" || s.route == "device-page"),
   },
   { id: "sign-out", title: "Signing out", fits: (_s, row) => row == "after.out" || row == "after.out.access" },
   { id: "sign-in", title: "The sign-in's own steps", fits: (_s, row) => /^(sign-in|callback|signed)\./.test(row) },

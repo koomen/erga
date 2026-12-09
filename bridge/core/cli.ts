@@ -12,7 +12,7 @@
 //   erga-bridge agents
 //   erga-bridge status
 //   erga-bridge update  [--check]
-//   erga-bridge login   [server-url] [--no-open] [--name <label>] [--token <token>]
+//   erga-bridge login   [server-url] [--no-open] [--name <label>]
 //   erga-bridge mcp     [--server <url>]
 //   erga-bridge daemon  [--server <url>]
 //   erga-bridge stop
@@ -215,7 +215,7 @@ Usage:
   erga-bridge status
       The mounted documents, each with its folder, and the connected agents.
   erga-bridge update  [--check]
-  erga-bridge login   [server-url] [--no-open] [--name <label>] [--token <token>]
+  erga-bridge login   [server-url] [--no-open] [--name <label>]
   erga-bridge mcp     [--server <url>]
       Erga's tools over MCP (stdio): the page, comments, versions, sharing.
   erga-bridge daemon  [--server <url>]
@@ -229,12 +229,12 @@ A file you delete there is deleted for everyone. What changes while the bridge i
   const self = selfCommand();
 
   if (cmd == "login") {
+    if ("token" in flags) throw new Error("--token was removed. Run `erga-bridge login` to sign in through your browser.");
     const target = pos[0] ? normalizeOrigin(pos[0]) : server;
     await login(target, CLIENT_NAME, {
       log,
       ...(flags["no-open"] ? { open: false } : {}),
       ...(typeof flags.name == "string" ? { grantName: flags.name } : {}),
-      ...(typeof flags.token == "string" ? { token: flags.token } : {}),
     });
     console.log(`Signed in to ${target}.`);
     return;

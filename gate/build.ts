@@ -192,7 +192,7 @@ const build = async (
 export const PARTS = ["edge", "agents", "request", "response"] as const;
 export type Part = (typeof PARTS)[number];
 /** The CloudFront Function parts needed for a deploy's external-agents mode. */
-export const partsFor = (agents: AgentMode): readonly Part[] => (agents == "oauth" ? PARTS : ["edge", "request", "response"]);
+export const partsFor = (agents: AgentMode): readonly Part[] => (agents != "off" ? PARTS : ["edge", "request", "response"]);
 
 const withoutEnd = (idp: Record<string, Idp>) =>
   Object.fromEntries(Object.entries(idp).map(([name, i]) => [name, { ...i, end: undefined, logoutParam: undefined }]));
@@ -203,14 +203,14 @@ const endOnly = (idp: Record<string, Idp>) =>
 /** Trims unused fields per CloudFront Function part so each bundle stays under 10 KB. */
 function settingsFor(part: Part, config: Omit<Config, "key">) {
   // When privateHost is set, /oauth/authorize runs at the origin under its own key (handlePrivateAuthorize), never on CloudFront.
-  const oauthUi = config.agents == "oauth" && !config.privateHost;
+  const oauthUi = config.agents != "off" && !config.privateHost;
   const trusted =
     oauthUi && config.trustedRedirects && config.trustedRedirects.length
       ? config.trustedRedirects.filter((u) => allowedRedirect(u, config))
       : [];
   const trustedRedirects = trusted.length ? trusted : undefined;
   const rawRedirects =
-    (oauthUi || (part == "agents" && config.agents == "oauth")) && config.redirects && config.redirects.length ? config.redirects : [];
+    (oauthUi || (part == "agents" && config.agents != "off")) && config.redirects && config.redirects.length ? config.redirects : [];
   const redirects = rawRedirects.length ? rawRedirects : undefined;
   // `https`, `open`, and `privateHost` are folded via compile-time flags; privateHost never runs on CloudFront.
   const base = { ...config, https: undefined, open: undefined, redirects, trustedRedirects, privateHost: undefined };
@@ -277,7 +277,7 @@ export async function buildFunction(
   const settings = settingsFor(part, config);
   // Trap: syntax minification stays off — Bun's syntax minifier synthesizes destructuring and moves awaits into call arguments.
   // Build-time booleans match `config` verbatim so dead branches (e.g. Cloudflare Access or local HTTP on CloudFront) fold cleanly.
-  const oauthUi = config.agents == "oauth" && !config.privateHost;
+  const oauthUi = config.agents != "off" && !config.privateHost;
   const hasTrusted = !!settings.trustedRedirects?.length;
   const idps = typeof config.idp == "object" ? Object.values(config.idp) : [];
   const logoutParam = idps.length == 1 && idps[0].logoutParam ? idps[0].logoutParam : "post_logout_redirect_uri";
@@ -288,7 +288,7 @@ export async function buildFunction(
     GATE_OPEN: JSON.stringify(!!config.open),
     GATE_NO_TAG: JSON.stringify(!config.tag),
     GATE_AGENTS_OFF: JSON.stringify(config.agents == "off"),
-    GATE_OAUTH_AS: JSON.stringify(config.agents == "oauth"),
+    GATE_HOSTED_REDIRECTS: JSON.stringify(config.agents == "oauth"),
     GATE_OAUTH_UI: JSON.stringify(oauthUi),
     GATE_TRUSTED: JSON.stringify(hasTrusted),
     // `response` pre-filters trustedRedirects through allowedRedirect and drops duplicates from redirects.

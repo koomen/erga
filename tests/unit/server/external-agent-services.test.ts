@@ -627,14 +627,14 @@ describe("AWS front gate + private agent listener (x-erga-private + separate EC2
     const extra = { redirects: [TRUSTED_URI], trustedRedirects: [TRUSTED_URI], privateHost: PRIVATE_HOST };
     const cfSettings = gateSettings(domains, oidc, 30, "bridge", extra);
     const built = await gateCode("test-stack", domains, oidc, "us-east-1", 30, "bridge", extra);
-    expect(Object.keys(built.functions).sort()).toEqual(["edge", "request", "response"]);
-    expect(built.oauthLambda).toBeUndefined();
+    expect(Object.keys(built.functions).sort()).toEqual(["agents", "edge", "request", "response"]);
+    expect(built.oauthLambda).toBeDefined();
     for (const code of Object.values(built.functions)) {
       expect(new TextEncoder().encode(code).length).toBeLessThanOrEqual(FUNCTION_MAX);
       expect(refused(code)).toEqual([]);
     }
 
-    // Load the built CloudFront request + response functions with PLAN_KEY (distinct from EC2's edgeKey(SESSION_SECRET)).
+    // Load the built CloudFront agents + request + response functions with PLAN_KEY (distinct from EC2's edgeKey(SESSION_SECRET)).
     const dir = mkdtempSync(join(realpathSync(tmpdir()), "erga-priv-cf-"));
     try {
       mkdirSync(join(dir, "node_modules", "cloudfront"), { recursive: true });
@@ -643,11 +643,12 @@ describe("AWS front gate + private agent listener (x-erga-private + separate EC2
         join(dir, "node_modules", "cloudfront", "index.js"),
         `export default { kvs: () => ({ get: async (k) => (k == "key" ? ${JSON.stringify(PLAN_KEY)} : null), exists: async () => false }) };`
       );
-      const loadFn = async (part: "request" | "response") => {
+      const loadFn = async (part: "agents" | "request" | "response") => {
         const file = join(dir, `${part}.mjs`);
         writeFileSync(file, await buildFunction(part, cfSettings, true));
         return (await import(file)).handler as (event: unknown) => Promise<Record<string, any>>;
       };
+      const cfAgents = await loadFn("agents");
       const cfRequest = await loadFn("request");
       const cfResponse = await loadFn("response");
 
@@ -733,7 +734,7 @@ describe("AWS front gate + private agent listener (x-erga-private + separate EC2
       expect(dcrRes.status).toBe(201);
       const { client_id: clientId } = (await dcrRes.json()) as { client_id: string };
 
-      // 5. Public CloudFront (bridge + privateHost) blocks public OAuth AS metadata (404) but allows /oauth/authorize
+      // 5. Public CloudFront (bridge + privateHost) serves public OAuth metadata on GateAgents (local agents only) and allows /oauth/authorize
       const nowS = Math.floor(Date.now() / 1000);
       const shellCookie = await seal(
         webPort,
@@ -742,17 +743,17 @@ describe("AWS front gate + private agent listener (x-erga-private + separate EC2
         { p: "sso", sub: ada.sub, email: "ada@example.com", name: "Ada", i: Date.now() },
         nowS + 3600
       );
-      const pubMeta = await cfRequest({
+      const pubMeta = await cfAgents({
         context: { requestId: "cf-pub-meta" },
         request: {
           method: "GET",
           uri: SERVER,
           querystring: {},
           headers: { host: { value: APP_HOST } },
-          cookies: { "__Host-erga": { value: shellCookie } },
+          cookies: {},
         },
       });
-      expect(pubMeta.statusCode).toBe(404);
+      expect(pubMeta.statusCode).toBe(200);
 
       const { verifier, challenge } = await pkce("aws-private-flow");
       const authQuery = {

@@ -92,12 +92,13 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
     kind: engine.kind,
     async drive(plan, observe) {
       const cfg = buildConfig({ ...plan, open: false, topology: "cross" });
-      const ergaOauth = cfg.agents === "oauth" && cfg.idp !== "access";
+      const ergaOauth = cfg.agents !== "off" && cfg.idp !== "access";
       const shellC = await engine.signInCookies(BASE_NOW_MS, cfg, ALICE);
       const shellCookies = { [cookieNameOf(cfg, "erga")]: [parseSetCookie(shellC[0]!).value] };
       const personCaller = { kind: "person" as const, ...ALICE, i: BASE_NOW_MS, e: BASE_NOW_S + 3600 };
       const redir = redirectUriFor(plan.redirectKind, cfg);
-      const redirAllowed = plan.redirectKind !== "custom" || plan.withCustomRedirect;
+      const redirAllowed =
+        (plan.redirectKind !== "custom" || plan.withCustomRedirect) && (plan.redirectKind !== "claude" || cfg.agents !== "bridge");
       const challenge = await engine.sha256(VERIFIER);
 
       if (
@@ -193,7 +194,7 @@ export function driveOAuth(engine: GateEngine): OracleTarget<OAuthHistory> {
           llms: tagOf(rLlms),
           llmsPost: tagOf(rLlmsPost),
         });
-        if (ergaOauth && rDev.do === "forward") observe("reach", "device-post-nobody");
+        if (ergaOauth && rDev.do === "respond" && rDev.status === 401) observe("reach", "device-routes-closed");
         if (ergaOauth && rBridge.do === "respond" && rBridge.status === 401) observe("reach", "bridge-sso-blocked");
         return;
       }

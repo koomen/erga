@@ -394,24 +394,10 @@ export interface ToyOAuthModel {
   accessMode: boolean;
   handoffs: Map<string, "approved" | "denied">;
   grantsMade: { login: string; scope: string; label: string }[];
-  devices: Map<
-    string,
-    {
-      deviceCode: string;
-      userCode: string;
-      clientId: string;
-      challenge: string;
-      approveState: string;
-      expires: number;
-      state: "pending" | "approved" | "denied" | "expired";
-      code?: string;
-      consumed?: boolean;
-    }
-  >;
 }
 
 export function createToyOAuth(accessMode: boolean): ToyOAuthModel {
-  return { accessMode, handoffs: new Map(), grantsMade: [], devices: new Map() };
+  return { accessMode, handoffs: new Map(), grantsMade: [] };
 }
 
 // ============================================================================

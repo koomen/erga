@@ -1,7 +1,7 @@
 // Hardening Erga Oracle for Gate edge contracts, crypto boundaries, Access JWKS/JWT,
 // OAuth DCR/metadata/token wire format, and Core cookie/IdP/framing invariants.
 
-import { agents, FORM, REGISTER, RESOURCE, SERVER, TOKEN_PATH } from "../../../gate/agents.ts";
+import { agents, DEVICE_DONE, FORM, REFRESH, REGISTER, RESOURCE, SERVER, TOKEN_PATH } from "../../../gate/agents.ts";
 import {
   after,
   callerOf,
@@ -73,9 +73,29 @@ defineOracle<string>({
 
         // 1. gate/agents.ts OPTIONS CORS + 405 + register + metadata + token exact fields
         const offOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ agents: "off" }), port);
-        const bridgeOauthNull = await agents(
+        const bridgeOauthOn = await agents(
           makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }),
           makeCfg({ agents: "bridge" }),
+          port
+        );
+        const bridgeHostedRefused = await agents(
+          makeReq({
+            method: "POST",
+            host: cfg.shell,
+            path: REGISTER,
+            headers: { [FORM]: JSON.stringify({ redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }) },
+          }),
+          makeCfg({ agents: "bridge" }),
+          port
+        );
+        const offPrivRefused = await agents(
+          makeReq({
+            method: "POST",
+            host: "mcp.erga.example.com",
+            path: REGISTER,
+            headers: { [FORM]: JSON.stringify({ redirect_uris: ["http://127.0.0.1:4321/cb"] }) },
+          }),
+          makeCfg({ agents: "off", privateHost: "mcp.erga.example.com" }),
           port
         );
         const accessOauthNull = await agents(makeReq({ method: "GET", host: cfg.shell, path: RESOURCE }), makeCfg({ idp: "access" }), port);
@@ -327,7 +347,19 @@ defineOracle<string>({
         const tokGoodBody = tokGood?.do === "respond" ? JSON.parse(tokGood.body) : null;
 
         const agentsExact = {
-          gateOffGuards: offOauthNull === null && bridgeOauthNull === null && accessOauthNull === null && wrongHostNull === null,
+          gateOffGuards:
+            offOauthNull === null &&
+            bridgeOauthOn?.do === "respond" &&
+            bridgeOauthOn.status === 200 &&
+            bridgeHostedRefused?.do === "respond" &&
+            bridgeHostedRefused.status === 400 &&
+            JSON.parse(bridgeHostedRefused.body).error_description ===
+              "Only this computer's addresses (http://localhost) or configured redirect URIs." &&
+            offPrivRefused?.do === "respond" &&
+            offPrivRefused.status === 400 &&
+            JSON.parse(offPrivRefused.body).error_description === "Only configured redirect URIs are allowed." &&
+            accessOauthNull === null &&
+            wrongHostNull === null,
           needBodyActions: regNeedBody?.do === "body" && tokNeedBody?.do === "body",
           regBounds:
             regTenOk?.do === "respond" &&
@@ -470,6 +502,178 @@ defineOracle<string>({
           makeCfg({ open: true }),
           port
         );
+
+        // Agent mode boundaries across off / bridge / oauth / access: refresh, deviceDone 403, agentBlocked, after(), www-authenticate
+        const bridgeCfg = makeCfg({ agents: "bridge" });
+        const offCfg = makeCfg({ agents: "off" });
+        const offPrivCfg = makeCfg({ agents: "off", privateHost: "mcp.erga.example.com", redirects: ["https://emb.example.com/cb"] });
+        const qTok = await seal(port, cfg.key, "q", { p: "sso", sub: "u1", g: "g1", x: "x1" }, now + 60);
+        const aTok = await seal(port, cfg.key, "a", { p: "sso", sub: "u1", g: "g1" }, now + 3600);
+        const sTok = crossShellParsed.value;
+        const [
+          refBridgeAgent,
+          refBridgeAnon,
+          refOffAgent,
+          refOffPerson,
+          refAccessPerson,
+          devDoneAgentBridge,
+          devDoneAgentOff,
+          authzAgentBridge,
+          apiAgentBridge,
+          offAllowDocs,
+          offBlockAuthz,
+          offPrivAuthz,
+          offBlockMcp,
+          offBlockTokNew,
+          offBlockBridgeWs,
+          bridgeAllowMcp,
+          bridgeAllowDevDone,
+          unauthBridge,
+          unauthOff,
+        ] = await Promise.all([
+          gate(makeReq({ method: "POST", host: cfg.shell, path: REFRESH, headers: { authorization: `Bearer ${qTok}` } }), bridgeCfg, port),
+          gate(makeReq({ method: "POST", host: cfg.shell, path: REFRESH, cookies: { "__Host-erga": [sTok] } }), bridgeCfg, port),
+          gate(makeReq({ method: "POST", host: cfg.shell, path: REFRESH, headers: { authorization: `Bearer ${qTok}` } }), offCfg, port),
+          gate(
+            makeReq({
+              method: "POST",
+              host: cfg.shell,
+              path: REFRESH,
+              headers: { "sec-fetch-site": "same-origin" },
+              cookies: { "__Host-erga": [sTok] },
+            }),
+            offCfg,
+            port
+          ),
+          gate(
+            makeReq({
+              method: "POST",
+              host: accessCfg.shell,
+              path: REFRESH,
+              headers: { "sec-fetch-site": "same-origin" },
+              access: { p: "access", sub: "u1", email: "a@b", name: "A", e: now + 60 },
+            }),
+            accessCfg,
+            {
+              ...port,
+              access: (req) =>
+                req.access
+                  ? {
+                      kind: "person",
+                      p: "access",
+                      sub: req.access.sub,
+                      email: req.access.email,
+                      name: req.access.name,
+                      i: BASE_NOW_MS,
+                      e: req.access.e,
+                    }
+                  : { kind: "none" },
+            }
+          ),
+          gate(
+            makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, headers: { authorization: `Bearer ${aTok}` } }),
+            bridgeCfg,
+            port
+          ),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, headers: { authorization: `Bearer ${aTok}` } }), offCfg, port),
+          gate(
+            makeReq({ method: "GET", host: cfg.shell, path: "/oauth/authorize", headers: { authorization: `Bearer ${aTok}` } }),
+            bridgeCfg,
+            port
+          ),
+          gate(
+            makeReq({ method: "GET", host: cfg.shell, path: "/api/docs", headers: { authorization: `Bearer ${aTok}` } }),
+            bridgeCfg,
+            port
+          ),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/documents", cookies: { "__Host-erga": [sTok] } }), offCfg, port),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/oauth/authorize", cookies: { "__Host-erga": [sTok] } }), offCfg, port),
+          gate(
+            makeReq({
+              method: "GET",
+              host: cfg.shell,
+              path: "/oauth/authorize",
+              query: {
+                response_type: "code",
+                client_id: "emb.123456",
+                redirect_uri: "https://emb.example.com/cb",
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+              },
+              cookies: { "__Host-erga": [sTok] },
+            }),
+            offPrivCfg,
+            port
+          ),
+          gate(
+            makeReq({
+              method: "POST",
+              host: cfg.shell,
+              path: "/mcp",
+              headers: { "sec-fetch-site": "same-origin" },
+              cookies: { "__Host-erga": [sTok] },
+            }),
+            offCfg,
+            port
+          ),
+          gate(
+            makeReq({
+              method: "POST",
+              host: cfg.shell,
+              path: "/tokens/new",
+              headers: { "sec-fetch-site": "same-origin" },
+              cookies: { "__Host-erga": [sTok] },
+            }),
+            offCfg,
+            port
+          ),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/agent/bridge", cookies: { "__Host-erga": [sTok] } }), offCfg, port),
+          gate(
+            makeReq({
+              method: "POST",
+              host: cfg.shell,
+              path: "/mcp",
+              headers: { "sec-fetch-site": "same-origin" },
+              cookies: { "__Host-erga": [sTok] },
+            }),
+            bridgeCfg,
+            port
+          ),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: DEVICE_DONE, cookies: { "__Host-erga": [sTok] } }), bridgeCfg, port),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/docs" }), bridgeCfg, port),
+          gate(makeReq({ method: "GET", host: cfg.shell, path: "/api/docs" }), offCfg, port),
+        ]);
+        const agentCaller = { kind: "agent" as const, p: "sso", sub: "u1", g: "g1", x: "x1" };
+        const [afterRefBridge, afterRefOff, afterCodeBridge, afterTokOff] = await Promise.all([
+          after(makeReq({ method: "POST", host: cfg.shell, path: REFRESH }), bridgeCfg, port, "refresh", agentCaller),
+          after(makeReq({ method: "POST", host: cfg.shell, path: REFRESH }), offCfg, port, "refresh", agentCaller),
+          after(
+            makeReq({
+              method: "POST",
+              host: cfg.shell,
+              path: "/oauth/authorize",
+              headers: { "sec-fetch-site": "same-origin" },
+              query: {
+                response_type: "code",
+                client_id: "Erga-Bridge.abc123",
+                redirect_uri: "http://127.0.0.1:4321/cb",
+                code_challenge: challenge,
+                code_challenge_method: "S256",
+              },
+            }),
+            bridgeCfg,
+            port,
+            "code g1",
+            personCaller
+          ),
+          after(
+            makeReq({ method: "POST", host: cfg.shell, path: "/tokens/new", headers: { "sec-fetch-site": "same-origin" } }),
+            offCfg,
+            port,
+            `token g1 ${now + 3600}`,
+            personCaller
+          ),
+        ]);
         observe("reach", "core-wire-exact");
 
         const coreExact = {
@@ -500,6 +704,48 @@ defineOracle<string>({
           afterWrongHostNull: afterWrongHost === null,
           badSignedIn400: badSignedIn.do === "respond" && badSignedIn.status === 400,
           openFwdNoCookies: fwdOpen.do === "forward" && fwdOpen.cookies.length === 0,
+          agentModesExact:
+            refBridgeAgent.do === "forward" &&
+            refBridgeAgent.caller.kind === "agent" &&
+            refBridgeAnon.do === "respond" &&
+            refBridgeAnon.status === 401 &&
+            refOffAgent.do === "respond" &&
+            refOffAgent.status === 401 &&
+            refOffPerson.do === "respond" &&
+            refOffPerson.status === 404 &&
+            refAccessPerson.do === "forward" &&
+            refAccessPerson.caller.kind === "person" &&
+            devDoneAgentBridge.do === "respond" &&
+            devDoneAgentBridge.status === 403 &&
+            devDoneAgentBridge.body === "Not for an agent." &&
+            devDoneAgentOff.do === "respond" &&
+            devDoneAgentOff.status === 401 &&
+            authzAgentBridge.do === "respond" &&
+            authzAgentBridge.status === 403 &&
+            authzAgentBridge.body === "Not for an agent." &&
+            apiAgentBridge.do === "forward" &&
+            apiAgentBridge.caller.kind === "agent" &&
+            offAllowDocs.do === "forward" &&
+            offAllowDocs.caller.kind === "person" &&
+            offBlockAuthz.do === "respond" &&
+            offBlockAuthz.status === 404 &&
+            offPrivAuthz.do === "forward" &&
+            offBlockMcp.do === "respond" &&
+            offBlockMcp.status === 404 &&
+            offBlockTokNew.do === "respond" &&
+            offBlockTokNew.status === 404 &&
+            offBlockBridgeWs.do === "respond" &&
+            offBlockBridgeWs.status === 404 &&
+            bridgeAllowMcp.do === "forward" &&
+            bridgeAllowDevDone.do === "forward" &&
+            unauthBridge.do === "respond" &&
+            (unauthBridge.headers["www-authenticate"] ?? "").includes("resource_metadata=") &&
+            unauthOff.do === "respond" &&
+            !(unauthOff.headers["www-authenticate"] ?? "").includes("resource_metadata=") &&
+            Boolean(afterRefBridge?.headers["x-erga-token"]) &&
+            afterRefOff === null &&
+            afterCodeBridge?.status === 302 &&
+            afterTokOff === null,
         };
 
         observe("result", { agentsExact, coreExact });
@@ -540,6 +786,7 @@ defineOracle<string>({
       afterWrongHostNull: true,
       badSignedIn400: true,
       openFwdNoCookies: true,
+      agentModesExact: true,
     },
   }),
   check: (_h, trace, expected) => {

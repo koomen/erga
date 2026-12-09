@@ -2,7 +2,7 @@
 // grant_id recorded beside `via` in server changelogs and document history, and Access client natural-expiry renewal.
 
 import { expect, test } from "bun:test";
-import { clientIdFromLabel, DEVICE_FLOW_DEPRECATION, grantLabelFor } from "../../../bridge/core/auth.ts";
+import { grantLabelFor } from "../../../bridge/core/auth.ts";
 import { clientLabel } from "../../../gate/agents.ts";
 import { Directory } from "../../../server/directory/index.ts";
 import { gateConfig } from "../../../server/identity/caller.ts";
@@ -146,13 +146,19 @@ test("grants cap at sign_in_days, /oauth/authorize supports single-document scop
   ).toBeNull();
 });
 
-test("per-host grant labels round-trip through client_id and device-flow deprecation notice names alternatives", () => {
+test("per-host grant labels round-trip through /oauth/register and clientLabel", async () => {
+  const s = app();
   const labeled = grantLabelFor("Erga Bridge", { host: "dev-laptop.local" });
   expect(labeled).toBe("Erga Bridge · dev-laptop");
-  expect(clientLabel(`${clientIdFromLabel(labeled)}.abc123`)).toBe("Erga Bridge · dev-laptop");
+  const reg = await s.fetch("/oauth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_name: labeled, redirect_uris: ["http://127.0.0.1:4321/callback"], token_endpoint_auth_method: "none" }),
+  });
+  expect(reg.status).toBe(201);
+  const { client_id } = (await reg.json()) as { client_id: string };
+  expect(clientLabel(client_id)).toBe("Erga Bridge · dev-laptop");
   expect(grantLabelFor("Erga Bridge", { grantName: "CI Runner · us-west" })).toBe("CI Runner · us-west");
-  expect(DEVICE_FLOW_DEPRECATION).toContain("deprecated");
-  expect(DEVICE_FLOW_DEPRECATION).toContain("--token");
 });
 
 test("lowering sign_in_days on one isolate immediately caps new grants and gateConfig hours on another isolate", async () => {

@@ -3,18 +3,7 @@
 import { Database } from "bun:sqlite";
 import { Arbitrary, Schema } from "effect";
 import type { Directory, Sql } from "../../../server/directory/index.ts";
-import {
-  CODE_USED_TWICE,
-  DEVICE_INTERVAL_S,
-  DEVICE_TTL_MS,
-  formatUserCode,
-  GRANT_DAYS,
-  Grants,
-  HANDOFF_TTL_MS,
-  normalizeUserCode,
-  NOT_FOR_AGENTS,
-  ScopeError,
-} from "../../../server/identity/grants.ts";
+import { CODE_USED_TWICE, GRANT_DAYS, Grants, HANDOFF_TTL_MS, NOT_FOR_AGENTS, ScopeError } from "../../../server/identity/grants.ts";
 import { isAccessMode, providersOf, signInOf } from "../../../server/identity/mode.ts";
 import { assigned, RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, whyNot } from "../../../server/identity/usernames.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -709,35 +698,26 @@ defineOracle<GrantsScenarioPlan, GrantsScenarioPlan, { ok: true }>({
   determinism: true,
 });
 
-const DeviceHandoffSchema = Schema.Struct({
-  scenario: Schema.Literals([
-    "deviceHappyAndSingleConsume",
-    "deviceDeniedAndMissing",
-    "deviceExactExpiryCleanup",
-    "handoffExactExpiryAndReplay",
-    "handoffNewlineAndEmptyGuards",
-  ]),
+const HandoffSchema = Schema.Struct({
+  scenario: Schema.Literals(["handoffExactExpiryAndReplay", "handoffNewlineAndEmptyGuards"]),
   outcome: Schema.Literals(["approved", "denied"]),
 });
-type DeviceHandoffPlan = Schema.Schema.Type<typeof DeviceHandoffSchema>;
+type HandoffPlan = Schema.Schema.Type<typeof HandoffSchema>;
 
-defineOracle<DeviceHandoffPlan, DeviceHandoffPlan, { ok: true }>({
-  id: "identity.device-and-handoff",
+defineOracle<HandoffPlan, HandoffPlan, { ok: true }>({
+  id: "identity.oauth-handoff",
   owns: ["server/identity/grants.ts"],
   law: {
-    id: "identity.device-handoff",
+    id: "identity.oauth-handoff",
     statement:
-      "RFC 8628 device codes enforce TTL, normalization, idempotent completion, atomic single-delivery poll bound to client_id, and exact-expiry cleanup; OAuth handoffs enforce single-use claiming, exact-expiry consistency (now === expires), newline isolation, and empty-argument rejection.",
-    authority: "server/identity/grants.ts (startDevice..claimHandoff), RFC 8628",
+      "OAuth handoffs enforce single-use claiming, exact-expiry consistency (now === expires), newline isolation, and empty-argument rejection.",
+    authority: "server/identity/grants.ts (handoffOutcome, claimHandoff)",
   },
-  arbitrary: Arbitrary.schema(DeviceHandoffSchema),
+  arbitrary: Arbitrary.schema(HandoffSchema),
   histories: {
     fixedSeeds: [0, 1],
-    runs: 16,
+    runs: 12,
     constructed: [
-      con("device-happy", ["deviceHappyAndSingleConsume"], () => ({ scenario: "deviceHappyAndSingleConsume", outcome: "approved" })),
-      con("device-denied", ["deviceDeniedAndMissing"], () => ({ scenario: "deviceDeniedAndMissing", outcome: "denied" })),
-      con("device-exact-expiry", ["deviceExactExpiryCleanup"], () => ({ scenario: "deviceExactExpiryCleanup", outcome: "approved" })),
       con("handoff-exact-expiry", ["handoffExactExpiryAndReplay"], () => ({ scenario: "handoffExactExpiryAndReplay", outcome: "denied" })),
       con("handoff-newline-empty", ["handoffNewlineAndEmptyGuards"], () => ({
         scenario: "handoffNewlineAndEmptyGuards",
@@ -745,13 +725,7 @@ defineOracle<DeviceHandoffPlan, DeviceHandoffPlan, { ok: true }>({
       })),
     ],
   },
-  states: [
-    "deviceHappyAndSingleConsume",
-    "deviceDeniedAndMissing",
-    "deviceExactExpiryCleanup",
-    "handoffExactExpiryAndReplay",
-    "handoffNewlineAndEmptyGuards",
-  ],
+  states: ["handoffExactExpiryAndReplay", "handoffNewlineAndEmptyGuards"],
   targets: [
     {
       name: "real",
@@ -760,75 +734,8 @@ defineOracle<DeviceHandoffPlan, DeviceHandoffPlan, { ok: true }>({
         observe("reach", plan.scenario);
         const { db, grants } = makeGrantsEnv({ isAdmin: false, docReadable: false });
         const t0 = BASE_NOW_MS;
-        const secret = "test-device-secret";
 
         switch (plan.scenario) {
-          case "deviceHappyAndSingleConsume": {
-            const norm = normalizeUserCode("bcdf-ghjk ");
-            const fmt = formatUserCode("bcdfghjk");
-            const fmtShort = formatUserCode("bcdf");
-            const s = await grants.startDevice(secret, "Erga-Bridge", "c".repeat(43), t0);
-            const rowsBeforeApprove = (db.query("SELECT COUNT(*) AS n FROM device_codes").get() as { n: number }).n;
-            const found = await grants.findDevice(secret, s.verifyCode, t0 + 1000);
-            const pend = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", t0 + 1000);
-            const wrongCid = await grants.pollDevice(secret, s.deviceCode, "Other", t0 + 1000);
-            const c1 =
-              found?.state === "pending"
-                ? await grants.completeDevice(secret, found.approveState, { ok: true, code: "gate-code-1" }, t0 + 2000)
-                : null;
-            const c2 =
-              found?.state === "pending" ? await grants.completeDevice(secret, found.approveState, { ok: false }, t0 + 3000) : null;
-            const p1 = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", t0 + 4000);
-            const p2 = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", t0 + 5000);
-            const foundAfter = await grants.findDevice(secret, s.verifyCode, t0 + 6000);
-            observe(
-              "ok",
-              norm === "BCDFGHJK" &&
-                fmt === "BCDF-GHJK" &&
-                fmtShort === "BCDF" &&
-                rowsBeforeApprove === 0 &&
-                s.expiresIn === DEVICE_TTL_MS / 1000 &&
-                s.interval === DEVICE_INTERVAL_S &&
-                found?.state === "pending" &&
-                pend.status === "pending" &&
-                wrongCid.status === "invalid" &&
-                c1?.outcome === "approved" &&
-                c2?.outcome === "approved" &&
-                p1.status === "approved" &&
-                p1.code === "gate-code-1" &&
-                p2.status === "invalid" &&
-                foundAfter?.state === "approved"
-            );
-            break;
-          }
-          case "deviceDeniedAndMissing": {
-            const s = await grants.startDevice(secret, "Erga-Bridge", "c".repeat(43), t0);
-            const found = await grants.findDevice(secret, s.verifyCode, t0 + 1000);
-            const comp =
-              found?.state === "pending" ? await grants.completeDevice(secret, found.approveState, { ok: false }, t0 + 2000) : null;
-            const poll = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", t0 + 3000);
-            const missFind = await grants.findDevice(secret, "   ", t0);
-            const missComp = await grants.completeDevice(secret, "no-such-state", { ok: true, code: "x" }, t0);
-            observe("ok", comp?.outcome === "denied" && poll.status === "denied" && missFind === null && missComp.outcome === "missing");
-            break;
-          }
-          case "deviceExactExpiryCleanup": {
-            const s = await grants.startDevice(secret, "Erga-Bridge", "c".repeat(43), t0);
-            const tExp = t0 + DEVICE_TTL_MS;
-            const fExp = await grants.findDevice(secret, s.verifyCode, tExp);
-            const pExp = await grants.pollDevice(secret, s.deviceCode, "Erga-Bridge", tExp);
-            // Starting a new device writes 0 rows; completing an approved one at tExp cleans expired rows (<= not <).
-            const s0 = await grants.startDevice(secret, "Erga-Bridge", "a".repeat(43), t0);
-            const f0 = await grants.findDevice(secret, s0.verifyCode, t0 + 1000);
-            if (f0?.state === "pending") await grants.completeDevice(secret, f0.approveState, { ok: true, code: "old-code" }, t0 + 2000);
-            const s2 = await grants.startDevice(secret, "Erga-Bridge", "d".repeat(43), tExp);
-            const countAfterStart = (db.query("SELECT COUNT(*) AS n FROM device_codes").get() as { n: number }).n;
-            const f2 = await grants.findDevice(secret, s2.verifyCode, tExp);
-            if (f2?.state === "pending") await grants.completeDevice(secret, f2.approveState, { ok: true, code: "new-code" }, tExp);
-            const countAfterComplete = (db.query("SELECT COUNT(*) AS n FROM device_codes").get() as { n: number }).n;
-            observe("ok", fExp?.state === "expired" && pExp.status === "expired" && countAfterStart === 1 && countAfterComplete === 1);
-            break;
-          }
           case "handoffExactExpiryAndReplay": {
             const tExp = t0 + HANDOFF_TTL_MS;
             const c1 = await grants.claimHandoff("ch-1", "http://127.0.0.1:4000/cb", "st-1", "approved", t0);
@@ -866,11 +773,11 @@ defineOracle<DeviceHandoffPlan, DeviceHandoffPlan, { ok: true }>({
   ],
   model: () => ({ ok: true as const }),
   check: (plan, trace, expected) =>
-    differs("identity.device-handoff", plan.scenario, trace.find((o) => o.checkpoint === "ok")?.value, expected.ok) ?? pass,
+    differs("identity.oauth-handoff", plan.scenario, trace.find((o) => o.checkpoint === "ok")?.value, expected.ok) ?? pass,
   calibrations: [
     {
       name: "catches handoff exact-expiry off-by-one",
-      law: "identity.device-handoff",
+      law: "identity.oauth-handoff",
       history: "handoff-exact-expiry",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
     },

@@ -295,7 +295,7 @@ const mcp = Effect.fnUntraced(function* (ctx: ToolContext | null, origin: string
   const onPrivate = !!p.oauth?.privateHost && new URL(request.url).host.toLowerCase() == p.oauth.privateHost;
   if (agents == "off" && !onPrivate) return text("Not found", 404);
   // No token: the 401 that starts an MCP app's sign-in.
-  if (!ctx) return unauthorized(origin, false, agents == "oauth" || onPrivate);
+  if (!ctx) return unauthorized(origin);
   if (request.method != "POST") return text("This MCP server answers POSTs only (stateless, no event stream).", 405, { Allow: "POST" });
   const parsed = yield* body(Schema.Unknown);
   if (parsed._tag == "None") return json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);

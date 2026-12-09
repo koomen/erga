@@ -566,18 +566,19 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
   );
 
   await check("approval-words", 'The approval pages say "An app that calls itself <name> wants to act for you"', async () => {
-    const r = await fetch(`${run.origin}/oauth/device_authorization`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ client_id: "Erga live check", code_challenge: "x".repeat(43), code_challenge_method: "S256" }),
+    const q = new URLSearchParams({
+      response_type: "code",
+      client_id: "Erga-live-check.abc123",
+      redirect_uri: "http://127.0.0.1:49152/callback",
+      code_challenge: "x".repeat(43),
+      code_challenge_method: "S256",
+      state: "live-check",
     });
-    if (r.status == 401 || r.status == 404) return { ok: null, note: `public device OAuth is off (${r.status})` };
-    const body = (await r.json().catch(() => ({}))) as { user_code?: string; verification_uri_complete?: string };
-    if (!body.verification_uri_complete) return fail(`the device sign-in did not start: ${r.status}`);
-    await adaPage.goto(body.verification_uri_complete);
+    const res = await adaPage.goto(`${run.origin}/oauth/authorize?${q}`);
+    if (res && (res.status() == 401 || res.status() == 404)) return { ok: null, note: `public OAuth is off (${res.status()})` };
     const card = await adaPage.innerText(".approve").catch(() => "");
     const want = "An app that calls itself Erga live check wants to act for you: reading and editing your documents.";
-    return card.includes(want) ? pass("device page (not approved)") : fail(`the device page says: ${card.slice(0, 200)}`);
+    return card.includes(want) ? pass("authorize page (not approved)") : fail(`the authorize page says: ${card.slice(0, 200)}`);
   });
 
   await check(

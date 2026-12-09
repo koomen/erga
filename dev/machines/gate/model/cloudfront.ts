@@ -125,7 +125,7 @@ async function build(dir: string, settings: Omit<Config, "key">, n: number) {
       idp: { sso: { ...IDP, secret: "/erga/idp-secret" } },
       oauth: false,
     }),
-    settings.agents == "oauth" ? buildLambda({ shell: settings.shell, region: "us-west-2", idp: {}, oauth: true }) : Promise.resolve(null),
+    settings.agents != "off" ? buildLambda({ shell: settings.shell, region: "us-west-2", idp: {}, oauth: true }) : Promise.resolve(null),
   ]);
   const fn: Partial<Record<Part, Handler>> = {};
   for (const [part, code] of builtFns) {
@@ -169,7 +169,7 @@ export async function distribution(world: World): Promise<(request: Request) => 
     const event = eventOf(request, `cf-${n}-${id++}`);
     const part: Part = fits(path, PATTERNS.edge)
       ? "edge"
-      : world.c.agents == "oauth" && fits(path, [...PATTERNS.forms, ...PATTERNS.fixed])
+      : world.c.agents != "off" && fits(path, [...PATTERNS.forms, ...PATTERNS.fixed])
         ? "agents"
         : "request";
     const first = await fn[part]!(event);

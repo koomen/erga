@@ -1,4 +1,4 @@
-// Erga Security Oracle 3: OAuth 2.1 Approval Page & RFC 8628 Device Authorization Flow.
+// Erga Security Oracle 3: OAuth 2.1 Approval Page & Remote PKCE Callback Card.
 // Owns: server/identity/authorize.ts, server/identity/device.ts.
 
 import { Arbitrary, Schema } from "effect";
@@ -15,7 +15,7 @@ import {
   parseDeadlineMs,
   timedOutCard,
 } from "../../../server/identity/authorize.ts";
-import { deviceDone, devicePage, devicePoll, deviceStart } from "../../../server/identity/device.ts";
+import { deviceDone } from "../../../server/identity/device.ts";
 import { ScopeError } from "../../../server/identity/grants.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
@@ -51,6 +51,7 @@ const AuthzStepSchema = Schema.Struct({
 
 const AuthzPlanSchema = Schema.Struct({
   accessMode: Schema.Boolean,
+  agentMode: Schema.Literals(["oauth", "bridge", "off"]),
   steps: Schema.Array(AuthzStepSchema).check(Schema.isMinLength(1), Schema.isMaxLength(4)),
 });
 type AuthzPlan = Schema.Schema.Type<typeof AuthzPlanSchema>;
@@ -98,7 +99,7 @@ function evalToyAuthz(plan: AuthzPlan): AuthzStepObs[] {
   const model = createToyOAuth(plan.accessMode);
   const out: AuthzStepObs[] = [];
   for (const step of plan.steps) {
-    if (model.accessMode) {
+    if (model.accessMode || plan.agentMode === "off") {
       out.push({ status: 404, ask: null, kind: "access-404", grantCount: model.grantsMade.length, lastGrantScope: null });
       continue;
     }
@@ -139,6 +140,16 @@ function evalToyAuthz(plan: AuthzPlan): AuthzStepObs[] {
         status: 403,
         ask: null,
         kind: method === "HEAD" ? "head-403" : "maker-403",
+        grantCount: model.grantsMade.length,
+        lastGrantScope: model.grantsMade.at(-1)?.scope ?? null,
+      });
+      continue;
+    }
+    if (plan.agentMode === "bridge" && step.redirectKind !== "local") {
+      out.push({
+        status: 400,
+        ask: null,
+        kind: "bad-400",
         grantCount: model.grantsMade.length,
         lastGrantScope: model.grantsMade.at(-1)?.scope ?? null,
       });
@@ -237,10 +248,12 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
     constructed: [
       con("malformed-post-returns-400-not-500", ["malformed-post"], () => ({
         accessMode: false,
+        agentMode: "oauth",
         steps: [{ op: "postMalformedBody", actor: "adminUser", deadline: "future", clientKind: "bridge", redirectKind: "local" }],
       })),
       con("approve-once-then-replay-blocked", ["single-use"], () => ({
         accessMode: false,
+        agentMode: "oauth",
         steps: [
           { op: "get", actor: "adminUser", deadline: "soon", clientKind: "bridge", redirectKind: "local" },
           { op: "postApproveAdmin", actor: "adminUser", deadline: "soon", clientKind: "bridge", redirectKind: "local" },
@@ -250,6 +263,7 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
       })),
       con("non-admin-cannot-escalate-to-admin-scope", ["no-admin-escalation"], () => ({
         accessMode: false,
+        agentMode: "oauth",
         steps: [
           { op: "get", actor: "normalUser", deadline: "future", clientKind: "claude", redirectKind: "https" },
           { op: "postApproveAdmin", actor: "normalUser", deadline: "future", clientKind: "claude", redirectKind: "https" },
@@ -257,6 +271,7 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
       })),
       con("deny-then-approve-stays-denied", ["deny-single-use"], () => ({
         accessMode: false,
+        agentMode: "oauth",
         steps: [
           { op: "postDeny", actor: "normalUser", deadline: "future", clientKind: "generic", redirectKind: "custom" },
           { op: "postApproveDocs", actor: "normalUser", deadline: "future", clientKind: "generic", redirectKind: "custom" },
@@ -264,6 +279,7 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
       })),
       con("csrf-and-method-and-agent-refused", ["csrf-403", "method-405", "maker-403"], () => ({
         accessMode: false,
+        agentMode: "oauth",
         steps: [
           { op: "put", actor: "adminUser", deadline: "none", clientKind: "bridge", redirectKind: "local" },
           { op: "postBadOrigin", actor: "adminUser", deadline: "none", clientKind: "bridge", redirectKind: "local" },
@@ -273,6 +289,7 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
       })),
       con("expired-deadline-blocks-approve-and-scope-error", ["expired", "scope-error"], () => ({
         accessMode: false,
+        agentMode: "oauth",
         steps: [
           { op: "get", actor: "adminUser", deadline: "expired", clientKind: "bridge", redirectKind: "local" },
           { op: "postApproveDocs", actor: "adminUser", deadline: "expired", clientKind: "bridge", redirectKind: "local" },
@@ -281,7 +298,21 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
       })),
       con("access-mode-404", ["access-mode"], () => ({
         accessMode: true,
+        agentMode: "oauth",
         steps: [{ op: "get", actor: "adminUser", deadline: "none", clientKind: "bridge", redirectKind: "local" }],
+      })),
+      con("agents-off-404", ["agents-off"], () => ({
+        accessMode: false,
+        agentMode: "off",
+        steps: [{ op: "get", actor: "adminUser", deadline: "none", clientKind: "bridge", redirectKind: "local" }],
+      })),
+      con("agents-bridge-loopback-ok-hosted-400", ["agents-bridge"], () => ({
+        accessMode: false,
+        agentMode: "bridge",
+        steps: [
+          { op: "get", actor: "adminUser", deadline: "future", clientKind: "bridge", redirectKind: "local" },
+          { op: "get", actor: "adminUser", deadline: "future", clientKind: "claude", redirectKind: "https" },
+        ],
       })),
     ],
   },
@@ -299,6 +330,7 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
         const platform = {
           secret: "s",
           dev: () => false,
+          agents: plan.agentMode,
           signIn: plan.accessMode ? { mode: "gate", at: "inside", sso: { idp: "access" } } : { mode: "oauth", apps: {}, origins: {} },
           sessionOf: async () => currentSession,
           directory: {
@@ -471,130 +503,57 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
 });
 
 // ============================================================================
-// Oracle 7: RFC 8628 Device Authorization Flow (`server/identity/device.ts`)
+// Oracle 7: Remote PKCE Callback Card (`server/identity/device.ts`)
 // ============================================================================
 
 const DevicePlanSchema = Schema.Struct({
+  agentMode: Schema.Literals(["off", "bridge", "oauth"]),
   accessMode: Schema.Boolean,
-  startBodyKind: Schema.Literals([
-    "jsonValid",
-    "formValid",
-    "badChallenge",
-    "longClient",
-    "oversized",
-    "badJson",
-    "wrongMethod",
-    "protoForm",
-  ]),
-  pageActor: Schema.Literals(["adminUser", "normalUser", "agent", "signedOut"]),
-  pageCodeKind: Schema.Literals(["empty", "missing", "valid", "expired", "alreadyApproved", "alreadyDenied"]),
-  doneKind: Schema.Literals([
-    "approve",
-    "deny",
+  actor: Schema.Literals(["adminUser", "normalUser", "agent", "signedOut"]),
+  queryKind: Schema.Literals([
+    "validCode",
+    "maxLenCode",
+    "tooLongCode",
+    "whitespaceCode",
+    "controlCode",
+    "trimmedCode",
+    "errorOnly",
     "bothErrorAndCode",
-    "missingState",
-    "expiredDevice",
-    "accessCodeValid",
-    "accessCodeControl",
-    "accessCodeLong",
-    "accessErr",
-    "accessEmpty",
+    "whitespaceOnlyError",
+    "empty",
   ]),
-  pollKind: Schema.Literals(["json", "form", "badBody", "wrongClient"]),
 });
 type DevicePlan = Schema.Schema.Type<typeof DevicePlanSchema>;
 
 interface DeviceObs {
-  readonly startStatus: number;
-  readonly startError: string | null;
-  readonly pageStatus: number;
-  readonly pageKind: string;
-  readonly doneStatus: number;
-  readonly doneKind: string;
-  readonly pollStatus: number;
-  readonly pollError: string | null;
-  readonly pollHasCode: boolean;
+  readonly status: number;
+  readonly kind: string;
+  readonly noStore: boolean;
+  readonly hasCodeBox: boolean;
 }
 
 function evalToyDevice(plan: DevicePlan): DeviceObs {
-  const startOk = plan.startBodyKind === "jsonValid" || plan.startBodyKind === "formValid" || plan.startBodyKind === "protoForm";
-  const startStatus = plan.accessMode ? 404 : startOk ? 200 : 400;
-  const startError = plan.accessMode ? null : startOk ? null : "invalid_request";
-
-  let pageStatus = 200;
-  let pageKind = "approve-form";
-  if (plan.accessMode) {
-    pageStatus = 404;
-    pageKind = "access-404";
-  } else if (plan.pageActor === "signedOut") {
-    pageStatus = 302;
-    pageKind = "sign-in-redirect";
-  } else if (plan.pageActor === "agent") {
-    pageStatus = 403;
-    pageKind = "maker-403";
-  } else if (plan.pageCodeKind === "empty") pageKind = "code-form";
-  else if (plan.pageCodeKind === "missing") pageKind = "invalid-code";
-  else if (plan.pageCodeKind === "expired") pageKind = "expired-card";
-  else if (plan.pageCodeKind === "alreadyApproved") pageKind = "approved-card";
-  else if (plan.pageCodeKind === "alreadyDenied") pageKind = "denied-card";
-
-  let state: "pending" | "approved" | "denied" | "expired" =
-    plan.pageCodeKind === "expired"
-      ? "expired"
-      : plan.pageCodeKind === "alreadyApproved"
-        ? "approved"
-        : plan.pageCodeKind === "alreadyDenied"
-          ? "denied"
-          : "pending";
-
-  let doneStatus = 200;
-  let doneKind = "timed-out";
-  if (plan.pageActor === "signedOut") {
-    doneStatus = 302;
-    doneKind = "sign-in-redirect";
-  } else if (plan.pageActor === "agent") {
-    doneStatus = 403;
-    doneKind = "maker-403";
-  } else if (plan.accessMode) {
-    if (plan.doneKind === "deny" || plan.doneKind === "bothErrorAndCode" || plan.doneKind === "accessErr") doneKind = "denied";
-    else if (plan.doneKind === "approve" || plan.doneKind === "expiredDevice" || plan.doneKind === "accessCodeValid")
-      doneKind = "access-copy";
-    else doneKind = "timed-out";
-  } else {
-    if (plan.doneKind === "approve") {
-      state = "approved";
-      doneKind = "connected";
-    } else if (plan.doneKind === "deny" || plan.doneKind === "bothErrorAndCode") {
-      state = "denied";
-      doneKind = "denied";
-    } else if (plan.doneKind === "expiredDevice") {
-      state = "expired";
-      doneKind = "timed-out";
-    } else {
-      doneKind = "timed-out";
-    }
+  if (plan.agentMode === "off") {
+    return { status: 404, kind: "off-404", noStore: true, hasCodeBox: false };
   }
-
-  let pollStatus = 200;
-  let pollError: string | null = null;
-  let pollHasCode = false;
-  if (plan.accessMode) {
-    pollStatus = 404;
-  } else if (plan.pollKind === "badBody") {
-    pollStatus = 400;
-    pollError = "invalid_request";
-  } else if (plan.pollKind === "wrongClient") {
-    pollStatus = 400;
-    pollError = "invalid_grant";
-  } else if (state === "approved") {
-    pollStatus = 200;
-    pollHasCode = true;
-  } else {
-    pollStatus = 400;
-    pollError = state === "pending" ? "authorization_pending" : state === "denied" ? "access_denied" : "expired_token";
+  if (plan.actor === "signedOut") {
+    return { status: 302, kind: "sign-in-redirect", noStore: false, hasCodeBox: false };
   }
-
-  return { startStatus, startError, pageStatus, pageKind, doneStatus, doneKind, pollStatus, pollError, pollHasCode };
+  if (plan.actor === "agent") {
+    return { status: 403, kind: "maker-403", noStore: false, hasCodeBox: false };
+  }
+  if (plan.queryKind === "errorOnly" || plan.queryKind === "bothErrorAndCode") {
+    return { status: 200, kind: "denied", noStore: true, hasCodeBox: false };
+  }
+  if (
+    plan.queryKind === "validCode" ||
+    plan.queryKind === "maxLenCode" ||
+    plan.queryKind === "trimmedCode" ||
+    plan.queryKind === "whitespaceOnlyError"
+  ) {
+    return { status: 200, kind: "copy-code", noStore: true, hasCodeBox: true };
+  }
+  return { status: 200, kind: "timed-out", noStore: true, hasCodeBox: false };
 }
 
 defineOracle<DevicePlan, DevicePlan, DeviceObs>({
@@ -603,7 +562,7 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
   law: {
     id: "oauth-device",
     statement:
-      "Device authorization validates PKCE S256 challenge/client_id/body size in JSON or form, hides start/page/poll behind 404 in Access mode, fails closed when error accompanies code on /oauth/device/done, and returns RFC 8628 poll statuses accurately.",
+      "GET /oauth/device/done returns 404 no-store when agents=off, requires a signed-in human maker (302 signed out, 403 agent), fails closed when error accompanies code, rejects empty/oversized (>512)/whitespace/control codes, and renders the stateless one-time PKCE copy-code card identically for bridge/oauth and Access deployments.",
     authority: "server/identity/device.ts",
   },
   arbitrary: Arbitrary.schema(DevicePlanSchema),
@@ -611,61 +570,65 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
     fixedSeeds: [0, 1],
     runs: 30,
     constructed: [
+      con("done-off-returns-404", ["off-404"], () => ({
+        agentMode: "off",
+        accessMode: false,
+        actor: "adminUser",
+        queryKind: "validCode",
+      })),
       con("done-error-takes-precedence-over-code", ["done-error-precedence"], () => ({
+        agentMode: "bridge",
         accessMode: false,
-        startBodyKind: "jsonValid",
-        pageActor: "adminUser",
-        pageCodeKind: "valid",
-        doneKind: "bothErrorAndCode",
-        pollKind: "json",
+        actor: "adminUser",
+        queryKind: "bothErrorAndCode",
       })),
-      con("full-happy-path-form-and-json", ["device-happy"], () => ({
+      con("done-bridge-valid-code", ["bridge-valid"], () => ({
+        agentMode: "bridge",
         accessMode: false,
-        startBodyKind: "formValid",
-        pageActor: "normalUser",
-        pageCodeKind: "valid",
-        doneKind: "approve",
-        pollKind: "form",
+        actor: "normalUser",
+        queryKind: "validCode",
       })),
-      con("access-mode-done-valid", ["access-done-valid"], () => ({
+      con("done-access-max-len-code", ["access-max-len"], () => ({
+        agentMode: "oauth",
         accessMode: true,
-        startBodyKind: "jsonValid",
-        pageActor: "adminUser",
-        pageCodeKind: "valid",
-        doneKind: "accessCodeValid",
-        pollKind: "json",
+        actor: "adminUser",
+        queryKind: "maxLenCode",
       })),
-      con("access-mode-done-control-char-rejected", ["access-done-ctrl"], () => ({
+      con("done-too-long-code-rejected", ["too-long"], () => ({
+        agentMode: "oauth",
         accessMode: true,
-        startBodyKind: "jsonValid",
-        pageActor: "adminUser",
-        pageCodeKind: "valid",
-        doneKind: "accessCodeControl",
-        pollKind: "json",
+        actor: "adminUser",
+        queryKind: "tooLongCode",
       })),
-      con("oversized-body-and-agent-refused", ["body-limits"], () => ({
+      con("done-control-and-whitespace-rejected", ["ctrl-ws"], () => ({
+        agentMode: "bridge",
         accessMode: false,
-        startBodyKind: "oversized",
-        pageActor: "agent",
-        pageCodeKind: "missing",
-        doneKind: "missingState",
-        pollKind: "badBody",
+        actor: "adminUser",
+        queryKind: "controlCode",
       })),
-      con("proto-form-and-expired-device", ["proto-form", "expired-device"], () => ({
+      con("done-whitespace-code-rejected", ["ws-code"], () => ({
+        agentMode: "oauth",
         accessMode: false,
-        startBodyKind: "protoForm",
-        pageActor: "adminUser",
-        pageCodeKind: "expired",
-        doneKind: "expiredDevice",
-        pollKind: "wrongClient",
+        actor: "adminUser",
+        queryKind: "whitespaceCode",
       })),
-      con("already-denied-card", ["already-used"], () => ({
+      con("done-trimmed-and-ws-error-ok", ["trim-ok"], () => ({
+        agentMode: "bridge",
+        accessMode: true,
+        actor: "normalUser",
+        queryKind: "whitespaceOnlyError",
+      })),
+      con("done-agent-refused-403", ["agent-403"], () => ({
+        agentMode: "oauth",
         accessMode: false,
-        startBodyKind: "badJson",
-        pageActor: "normalUser",
-        pageCodeKind: "alreadyDenied",
-        doneKind: "deny",
-        pollKind: "json",
+        actor: "agent",
+        queryKind: "validCode",
+      })),
+      con("done-signed-out-302", ["signed-out-302"], () => ({
+        agentMode: "bridge",
+        accessMode: false,
+        actor: "signedOut",
+        queryKind: "empty",
       })),
     ],
   },
@@ -675,21 +638,12 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
       name: "real",
       kind: "real",
       drive: async (plan, observe) => {
-        let deviceState: "pending" | "approved" | "denied" | "expired" =
-          plan.pageCodeKind === "expired"
-            ? "expired"
-            : plan.pageCodeKind === "alreadyApproved"
-              ? "approved"
-              : plan.pageCodeKind === "alreadyDenied"
-                ? "denied"
-                : "pending";
-        let deviceCodeVal = "";
         const session: Session | null =
-          plan.pageActor === "adminUser"
+          plan.actor === "adminUser"
             ? { login: "ada", name: "Ada", admin: true }
-            : plan.pageActor === "normalUser"
+            : plan.actor === "normalUser"
               ? { login: "bo", name: "Bo", admin: true }
-              : plan.pageActor === "agent"
+              : plan.actor === "agent"
                 ? {
                     login: "ada",
                     name: "Ada",
@@ -700,248 +654,97 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
         const platform = {
           secret: "s",
           dev: () => false,
+          agents: plan.agentMode,
           signIn: plan.accessMode ? { mode: "gate", at: "inside", sso: { idp: "access" } } : { mode: "oauth", apps: {}, origins: {} },
           sessionOf: async () => session,
           directory: { users: { isAdmin: async (l: string) => l === "ada", allowed: async () => true } },
-          grants: {
-            maxDays: async () => 30,
-            startDevice: async () => ({ deviceCode: "dc-1", verifyCode: "vc-1", userCode: "ABCD-EFGH", expiresIn: 600, interval: 5 }),
-            findDevice: async (_secret: string, code: string) => {
-              if (code !== "vc-1" && code !== "ABCD-EFGH") return null;
-              return {
-                clientId: "Erga-Bridge.1",
-                userCode: "ABCDEFGH",
-                challenge: CHALLENGE,
-                approveState: "st-dev-1",
-                expires: Date.now() + 120_000,
-                state: deviceState,
-              };
-            },
-            completeDevice: async (_secret: string, state: string, res: { ok: true; code: string } | { ok: false }) => {
-              if (state !== "st-dev-1") return { outcome: "missing" as const };
-              if (plan.doneKind === "expiredDevice") {
-                deviceState = "expired";
-                return { outcome: "expired" as const, clientId: "Erga-Bridge.1" };
-              }
-              if (res.ok) {
-                deviceState = "approved";
-                deviceCodeVal = res.code;
-                return { outcome: "approved" as const, clientId: "Erga-Bridge.1" };
-              }
-              deviceState = "denied";
-              return { outcome: "denied" as const, clientId: "Erga-Bridge.1" };
-            },
-            pollDevice: async (_secret: string, dc: string, cid: string) => {
-              if (dc !== "dc-1" || cid !== "Erga-Bridge.1") return { status: "invalid" as const };
-              if (deviceState === "approved") return { status: "approved" as const, code: deviceCodeVal || "pkce-code" };
-              return { status: deviceState };
-            },
-          },
         } as unknown as Platform;
 
-        let startReq: Request;
-        if (plan.startBodyKind === "jsonValid") {
-          startReq = new Request(`${ORIGIN}/oauth/device_authorization`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ client_id: "Erga-Bridge.1", code_challenge: CHALLENGE, code_challenge_method: "S256" }),
-          });
-        } else if (plan.startBodyKind === "formValid") {
-          startReq = new Request(`${ORIGIN}/oauth/device_authorization`, {
-            method: "POST",
-            headers: { "content-type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({ client_id: "Erga-Bridge.1", code_challenge: CHALLENGE, code_challenge_method: "S256" }).toString(),
-          });
-        } else if (plan.startBodyKind === "badChallenge") {
-          startReq = new Request(`${ORIGIN}/oauth/device_authorization`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ client_id: "Erga-Bridge.1", code_challenge: "short", code_challenge_method: "S256" }),
-          });
-        } else if (plan.startBodyKind === "longClient") {
-          startReq = new Request(`${ORIGIN}/oauth/device_authorization`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ client_id: "a".repeat(201), code_challenge: CHALLENGE, code_challenge_method: "S256" }),
-          });
-        } else if (plan.startBodyKind === "oversized") {
-          startReq = new Request(`${ORIGIN}/oauth/device_authorization`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: "x".repeat(9000),
-          });
-        } else if (plan.startBodyKind === "badJson") {
-          startReq = new Request(`${ORIGIN}/oauth/device_authorization`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: "{bad",
-          });
-        } else if (plan.startBodyKind === "wrongMethod") {
-          startReq = new Request(`${ORIGIN}/oauth/device_authorization`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ client_id: "Erga-Bridge.1", code_challenge: CHALLENGE, code_challenge_method: "plain" }),
-          });
-        } else {
-          startReq = new Request(`${ORIGIN}/oauth/device_authorization`, {
-            method: "POST",
-            headers: { "content-type": "application/x-www-form-urlencoded" },
-            body: `__proto__=polluted&constructor=evil&client_id=Erga-Bridge.1&code_challenge=${CHALLENGE}&code_challenge_method=S256`,
-          });
-        }
-        const sResp = await respond(deviceStart, startReq, platform);
-        const sJson =
-          sResp.status === 404
-            ? null
-            : ((await sResp.json()) as {
-                error?: string;
-                device_code?: string;
-                user_code?: string;
-                verification_uri?: string;
-                verification_uri_complete?: string;
-                expires_in?: number;
-                interval?: number;
-              });
-        if (sResp.status === 200 && sJson) {
-          if (
-            sJson.device_code !== "dc-1" ||
-            sJson.user_code !== "ABCD-EFGH" ||
-            sJson.verification_uri !== `${ORIGIN}/oauth/device` ||
-            sJson.verification_uri_complete !== `${ORIGIN}/oauth/device?code=vc-1` ||
-            sJson.expires_in !== 600 ||
-            sJson.interval !== 5 ||
-            sResp.headers.get("cache-control") !== "no-store"
-          ) {
-            throw new Error("deviceStart response JSON or headers drifted");
-          }
-        }
-
-        const pQuery =
-          plan.pageCodeKind === "empty" ? "" : plan.pageCodeKind === "missing" ? "?user_code=NOPE-NOPE" : "?user_code=ABCD-EFGH";
         const pHeaders = new Headers();
-        if (plan.pageActor === "adminUser" || plan.pageActor === "normalUser") {
+        if (plan.actor === "adminUser" || plan.actor === "normalUser") {
           pHeaders.set(
             CALLER,
             hdr({
               kind: "person",
               p: "github",
-              sub: plan.pageActor === "adminUser" ? "sub-ada" : "sub-bo",
-              email: `${plan.pageActor}@example.com`,
-              name: plan.pageActor,
+              sub: plan.actor === "adminUser" ? "sub-ada" : "sub-bo",
+              email: `${plan.actor}@example.com`,
+              name: plan.actor,
               i: NOW_T,
               e: NOW_T / 1000 + 3600,
             })
           );
-        } else if (plan.pageActor === "agent") {
+        } else if (plan.actor === "agent") {
           pHeaders.set(CALLER, hdr({ kind: "agent", p: "github", sub: "sub-ada", g: "g1" }));
         }
-        const pResp = await respond(devicePage, new Request(`${ORIGIN}/oauth/device${pQuery}`, { headers: pHeaders }), platform);
-        const pText = await pResp.text();
-        const pageKind =
-          pResp.status === 404
-            ? "access-404"
-            : pResp.status === 302
-              ? "sign-in-redirect"
-              : pResp.status === 403
-                ? "maker-403"
-                : pText.includes("wants to act for you")
-                  ? "approve-form"
-                  : pText.includes("invalid or expired")
-                    ? "invalid-code"
-                    : pText.includes("Open the sign-in link")
-                      ? "code-form"
-                      : pText.includes("Sign-in timed out")
-                        ? "expired-card"
-                        : pText.includes("Already approved")
-                          ? "approved-card"
-                          : pText.includes("Already denied")
-                            ? "denied-card"
-                            : "other";
 
         const dParams = new URLSearchParams();
-        if (plan.doneKind === "approve") {
-          dParams.set("state", "st-dev-1");
-          dParams.set("code", "pkce-code-123");
-        } else if (plan.doneKind === "deny") {
-          dParams.set("state", "st-dev-1");
-          dParams.set("error", "access_denied");
-        } else if (plan.doneKind === "bothErrorAndCode") {
-          dParams.set("state", "st-dev-1");
+        if (plan.queryKind === "validCode") dParams.set("code", "pkce-code-123");
+        else if (plan.queryKind === "maxLenCode") dParams.set("code", "a".repeat(512));
+        else if (plan.queryKind === "tooLongCode") dParams.set("code", "a".repeat(513));
+        else if (plan.queryKind === "whitespaceCode") dParams.set("code", "bad code");
+        else if (plan.queryKind === "controlCode") dParams.set("code", "bad\ncode");
+        else if (plan.queryKind === "trimmedCode") dParams.set("code", "  trimmed-code  ");
+        else if (plan.queryKind === "errorOnly") dParams.set("error", "access_denied");
+        else if (plan.queryKind === "bothErrorAndCode") {
           dParams.set("error", "access_denied");
           dParams.set("code", "pkce-code-should-not-win");
-        } else if (plan.doneKind === "expiredDevice") {
-          dParams.set("state", "st-dev-1");
-          dParams.set("code", "pkce-code-late");
-        } else if (plan.doneKind === "accessCodeValid") {
-          dParams.set("code", "cf-access-code-123");
-        } else if (plan.doneKind === "accessCodeControl") {
-          dParams.set("code", "bad\ncode");
-        } else if (plan.doneKind === "accessCodeLong") {
-          dParams.set("code", "a".repeat(513));
-        } else if (plan.doneKind === "accessErr") {
-          dParams.set("error", "access_denied");
+        } else if (plan.queryKind === "whitespaceOnlyError") {
+          dParams.set("error", "   ");
+          dParams.set("code", "ok-code-456");
         }
-        const dResp = await respond(deviceDone, new Request(`${ORIGIN}${DEVICE_DONE}?${dParams}`, { headers: pHeaders }), platform);
+
+        const qs = dParams.toString();
+        const dResp = await respond(
+          deviceDone,
+          new Request(`${ORIGIN}${DEVICE_DONE}${qs ? `?${qs}` : ""}`, { headers: pHeaders }),
+          platform
+        );
         const dText = await dResp.text();
-        const doneKind =
-          dResp.status === 302
-            ? "sign-in-redirect"
-            : dResp.status === 403
-              ? "maker-403"
-              : dText.includes("<h2>Copy this code")
-                ? "access-copy"
-                : dText.includes("<h2>Connected</h2>")
-                  ? "connected"
+        if (dResp.status === 404 && dText !== "Not found") {
+          throw new Error("deviceDone 404 body mismatch");
+        }
+        if (dResp.status === 403 && dText !== "Only a user, signed in as themselves, can let an app act for them.") {
+          throw new Error("deviceDone 403 body mismatch");
+        }
+        if (dResp.status === 302 && !(dResp.headers.get("location") ?? "").startsWith("/auth/sign-in")) {
+          throw new Error("deviceDone 302 missing /auth/sign-in redirect");
+        }
+        if (dResp.status === 200) {
+          if (
+            !dText.includes("<title>Approve an agent") ||
+            !dText.includes(".copy-cmd") ||
+            !dText.includes("<span>Approve an agent</span>")
+          ) {
+            throw new Error("deviceDone 200 missing title, tokens CSS, or breadcrumb");
+          }
+          if (dText.includes('id="agent-input"')) {
+            throw new Error("deviceDone 200 must omit embedded agent pane");
+          }
+        }
+        if (dResp.status === 200 && plan.queryKind === "trimmedCode" && !dText.includes(">trimmed-code<")) {
+          throw new Error("deviceDone did not trim surrounding whitespace from code");
+        }
+        const kind =
+          dResp.status === 404
+            ? "off-404"
+            : dResp.status === 302
+              ? "sign-in-redirect"
+              : dResp.status === 403
+                ? "maker-403"
+                : dText.includes("<h2>Copy this code to your terminal</h2>")
+                  ? "copy-code"
                   : dText.includes("<h2>Denied</h2>")
                     ? "denied"
                     : dText.includes("<h2>Sign-in timed out</h2>")
                       ? "timed-out"
                       : "other";
 
-        let pollReq: Request;
-        if (plan.pollKind === "json") {
-          pollReq = new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ device_code: "dc-1", client_id: "Erga-Bridge.1" }),
-          });
-        } else if (plan.pollKind === "form") {
-          pollReq = new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-            method: "POST",
-            headers: { "content-type": "application/x-www-form-urlencoded" },
-            body: new URLSearchParams({ device_code: "dc-1", client_id: "Erga-Bridge.1" }).toString(),
-          });
-        } else if (plan.pollKind === "wrongClient") {
-          pollReq = new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ device_code: "dc-1", client_id: "Other.1" }),
-          });
-        } else {
-          pollReq = new Request(`${ORIGIN}/oauth/device_authorization/poll`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ device_code: "" }),
-          });
-        }
-        const poResp = await respond(devicePoll, pollReq, platform);
-        const poJson = poResp.status === 404 ? null : ((await poResp.json()) as { error?: string; code?: string; redirect_uri?: string });
-        if (poResp.status === 200 && poJson) {
-          if (poJson.redirect_uri !== `${ORIGIN}${DEVICE_DONE}` || poResp.headers.get("cache-control") !== "no-store") {
-            throw new Error("devicePoll 200 missing redirect_uri or no-store");
-          }
-        }
-
         observe("device", {
-          startStatus: sResp.status,
-          startError: sJson?.error ?? null,
-          pageStatus: pResp.status,
-          pageKind,
-          doneStatus: dResp.status,
-          doneKind,
-          pollStatus: poResp.status,
-          pollError: poJson?.error ?? null,
-          pollHasCode: Boolean(poJson?.code),
+          status: dResp.status,
+          kind,
+          noStore: dResp.headers.get("cache-control") === "no-store",
+          hasCodeBox: dText.includes('class="copy-cmd"') && dText.includes("<h1>Approve an agent</h1>"),
         } satisfies DeviceObs);
       },
     },

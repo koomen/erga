@@ -211,7 +211,7 @@ function toyAudit(p: AuditPlan): AuditOutcome {
   const hasPrivateConf = p.front == "gate-off-priv" || p.front == "alb-priv";
   const unitIds = isPagesOnly
     ? ["GatePages"]
-    : p.front == "gate-oauth"
+    : p.front == "gate-oauth" || p.front == "gate-bridge"
       ? ["GateAgents", "GateEdge", "GateLambda", "GateOauthLambda", "GatePages", "GateRequest", "GateResponse"]
       : ["GateEdge", "GateLambda", "GatePages", "GateRequest", "GateResponse"];
   const base: AuditOutcome = {
@@ -245,7 +245,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
   law: {
     id: "deploy.aws-audit-bundle-integrity",
     statement:
-      "writeAuditBundle produces deterministic SHA-256 bundles with unminified off/bridge edge code under AWS limits, and verifyDeployedAuditBundle/compareAuditBundle passes iff local files and live CloudFront/Lambda code match byte-for-byte.",
+      "writeAuditBundle produces deterministic SHA-256 bundles with unminified off-mode edge code under AWS limits, and verifyDeployedAuditBundle/compareAuditBundle passes iff local files and live CloudFront/Lambda code match byte-for-byte.",
     authority: "deploy/hosts/aws/audit.ts, gate/build.ts",
   },
   arbitrary: Arbitrary.schema(AuditPlan),
@@ -294,13 +294,13 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
           const deterministic = m1.bundleHash == m2.bundleHash && JSON.stringify(m1) == JSON.stringify(m2);
           const bDir = auditDir(dir, shape.stack);
 
-          // Unminified & syntax guarantee for off/bridge edge functions and callback Lambda.
+          // Unminified & syntax guarantee for off-mode edge functions and callback Lambda.
           let unminifiedOk = true;
           for (const u of m1.units) {
             const code = readFileSync(join(bDir, u.file), "utf8");
             if (u.kind == "cloudfront-function") {
               if (Buffer.byteLength(code) > FUNCTION_MAX || refused(code).length > 0) unminifiedOk = false;
-              if (u.logicalId != "GatePages" && (p.front == "gate-off" || p.front == "gate-off-priv" || p.front == "gate-bridge")) {
+              if (u.logicalId != "GatePages" && (p.front == "gate-off" || p.front == "gate-off-priv")) {
                 if (u.minified || isMinified(code)) unminifiedOk = false;
               }
             } else {

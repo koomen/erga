@@ -207,7 +207,7 @@ test("L4 real trace conformance catches fabricated R2 hop in view_page and unack
       {
         id: "connect",
         label: "Connect",
-        traceId: "chat-native-bridge/connect-device",
+        traceId: "chat-native-bridge/connect-oauth",
         elided: [],
         steps: [
           { kind: "hop", wire: "yjs", from: "sbridge", to: "doc", proto: "ws", method: "WS", path: "/d/:id/api/room", label: "WS room" },

@@ -9,10 +9,8 @@ import {
   getAccessToken,
   isRemoteSession,
   oauthRefresh,
-  pollDeviceOnce,
   saveToken,
   shouldOpenBrowser,
-  startDeviceLogin,
 } from "../../../bridge/core/auth.ts";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { runMcpServer } from "../../../bridge/core/mcp-server.ts";
@@ -384,7 +382,7 @@ defineOracle<string>({
   ],
 });
 
-// ================================================================ 6. auth.ts storage corruption, refresh, 401 retry, device flow & discovery
+// ================================================================ 6. auth.ts storage corruption, refresh, 401 retry & unified OAuth discovery
 
 defineOracle<string>({
   id: "bridge-auth-storage-refresh-and-discovery",
@@ -392,12 +390,12 @@ defineOracle<string>({
   law: {
     id: "bridge.auth.storage_refresh_discovery",
     statement:
-      "auth.ts tolerates null/corrupt token entries in defaultOrigin, supports concurrent saveToken writes without tmp collision, refreshes near-expiry tokens and 401 responses cleanly, clears unrefreshable tokens on 401, and enforces strict vs lenient discovery and device poll error mapping.",
+      "auth.ts tolerates null/corrupt token entries in defaultOrigin, supports concurrent saveToken writes without tmp collision, refreshes near-expiry tokens and 401 responses cleanly, clears unrefreshable tokens on 401, and discovers OAuth 2.1 metadata uniformly across standard Erga and Cloudflare Access while failing closed on 404/500.",
     authority: "bridge/core/auth.ts",
   },
-  states: ["auth-storage-and-refresh", "auth-discovery-and-device"],
+  states: ["auth-storage-and-refresh", "auth-discovery"],
   histories: {
-    fixed: [{ name: "auth-all", history: "all", enters: ["auth-storage-and-refresh", "auth-discovery-and-device"] }],
+    fixed: [{ name: "auth-all", history: "all", enters: ["auth-storage-and-refresh", "auth-discovery"] }],
   },
   targets: [
     {
@@ -495,84 +493,55 @@ defineOracle<string>({
             const clearedExplicit = cachedToken(origin, "cli-0") === null;
             observe("reach", "auth-storage-and-refresh");
 
-            // 4. Discovery (strict vs lenient, 401 -> resource_metadata -> Access AS), oauthRefresh, startDeviceLogin + pollDeviceOnce
-            let strict500Threw = false;
+            // 4. Unified OAuth 2.1 discovery (standard Erga 200, 401 -> resource_metadata -> Access AS, 404/500 fail closed) + oauthRefresh
+            let err500Threw = false;
             try {
-              await discoverAuth(origin, async () => new Response("err", { status: 500 }), true);
+              await discoverAuth(origin, async () => new Response("err", { status: 500 }));
             } catch {
-              strict500Threw = true;
+              err500Threw = true;
             }
-            const lenient500 = await discoverAuth(origin, async () => new Response("err", { status: 500 }), false);
-            const accessDisc = await discoverAuth(
-              origin,
-              async (url) => {
-                if (url.endsWith("/.well-known/oauth-authorization-server") && url.startsWith(origin)) {
-                  return new Response("unauth", {
-                    status: 401,
-                    headers: { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` },
-                  });
-                }
-                if (url.endsWith("/.well-known/oauth-protected-resource")) {
-                  return new Response(JSON.stringify({ authorization_servers: ["https://as.example.com/"] }), { status: 200 });
-                }
+            let err404Threw = false;
+            try {
+              await discoverAuth(origin, async () => new Response("Not found", { status: 404 }));
+            } catch (e) {
+              err404Threw = e instanceof Error && e.message.includes("has no sign-in for apps");
+            }
+            const ergaDisc = await discoverAuth(origin, async (url) => {
+              if (url === `${origin}/.well-known/oauth-authorization-server`) {
                 return new Response(
                   JSON.stringify({
-                    authorization_endpoint: "https://as.example.com/auth",
-                    token_endpoint: "https://as.example.com/token",
-                    registration_endpoint: "https://as.example.com/reg",
+                    issuer: origin,
+                    authorization_endpoint: `${origin}/oauth/authorize`,
+                    token_endpoint: `${origin}/oauth/token`,
+                    registration_endpoint: `${origin}/oauth/register`,
                   }),
                   { status: 200 }
                 );
-              },
-              true
-            );
+              }
+              return new Response("", { status: 404 });
+            });
+            const accessDisc = await discoverAuth(origin, async (url) => {
+              if (url.endsWith("/.well-known/oauth-authorization-server") && url.startsWith(origin)) {
+                return new Response("unauth", {
+                  status: 401,
+                  headers: { "www-authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` },
+                });
+              }
+              if (url.endsWith("/.well-known/oauth-protected-resource")) {
+                return new Response(JSON.stringify({ authorization_servers: ["https://as.example.com/"] }), { status: 200 });
+              }
+              return new Response(
+                JSON.stringify({
+                  authorization_endpoint: "https://as.example.com/auth",
+                  token_endpoint: "https://as.example.com/token",
+                  registration_endpoint: "https://as.example.com/reg",
+                }),
+                { status: 200 }
+              );
+            });
             const oauthRefBad = await oauthRefresh(origin, "cid", "r", {
               tokenEndpoint: `${origin}/oauth/token`,
               fetch: async () => new Response(JSON.stringify({}), { status: 200 }),
-            });
-            const pending = await startDeviceLogin(origin, "My App", {
-              fetch: async (url) => {
-                if (url.includes("well-known")) {
-                  return new Response(
-                    JSON.stringify({
-                      device_authorization_endpoint: `${origin}/oauth/device_authorization`,
-                      token_endpoint: `${origin}/oauth/token`,
-                    }),
-                    { status: 200 }
-                  );
-                }
-                return new Response(
-                  JSON.stringify({
-                    device_code: "dc-1",
-                    user_code: "ABCD-1234",
-                    verification_uri: `${origin}/oauth/device`,
-                    expires_in: 300,
-                    interval: 1,
-                  }),
-                  { status: 200 }
-                );
-              },
-            });
-            const pollPending = await pollDeviceOnce(pending, {
-              fetch: async () => new Response(JSON.stringify({ error: "authorization_pending" }), { status: 400 }),
-            });
-            const pollDenied = await pollDeviceOnce(pending, {
-              fetch: async () => new Response(JSON.stringify({ error: "access_denied" }), { status: 400 }),
-            });
-            const poll429 = await pollDeviceOnce(pending, {
-              fetch: async () => new Response("slow", { status: 429 }),
-            });
-            const pollExpired = await pollDeviceOnce({ ...pending, expiresAt: Date.now() - 1 }, { fetch: async () => new Response("") });
-            const pollApproved = await pollDeviceOnce(pending, {
-              save: false,
-              fetch: async (url) => {
-                if (url.endsWith("/poll")) {
-                  return new Response(JSON.stringify({ code: "code-1", redirect_uri: `${origin}/oauth/device/done` }), { status: 200 });
-                }
-                return new Response(JSON.stringify({ access_token: "dev-tok", refresh_token: "dev-ref", expires_in: 600 }), {
-                  status: 200,
-                });
-              },
             });
             const remoteEnvChecks = {
               ergaRemote: isRemoteSession({ ERGA_REMOTE: "1" }, "darwin") === true,
@@ -582,7 +551,7 @@ defineOracle<string>({
               linuxWayland: isRemoteSession({ WAYLAND_DISPLAY: "wayland-0" }, "linux") === false,
               openFalse: shouldOpenBrowser({ open: false, env: {}, platform: "darwin" }) === false,
             };
-            observe("reach", "auth-discovery-and-device");
+            observe("reach", "auth-discovery");
 
             result = {
               defOriginAfterNull,
@@ -593,11 +562,17 @@ defineOracle<string>({
               failStatus: failRes.status,
               clearedAfter401,
               clearedExplicit,
-              strict500Threw,
-              lenientKind: lenient500.kind,
-              accessKind: accessDisc.kind,
+              err500Threw,
+              err404Threw,
+              ergaDiscEndpointsOk:
+                ergaDisc.authorization_endpoint === `${origin}/oauth/authorize` &&
+                ergaDisc.token_endpoint === `${origin}/oauth/token` &&
+                ergaDisc.registration_endpoint === `${origin}/oauth/register`,
+              accessDiscEndpointsOk:
+                accessDisc.authorization_endpoint === "https://as.example.com/auth" &&
+                accessDisc.token_endpoint === "https://as.example.com/token" &&
+                accessDisc.registration_endpoint === "https://as.example.com/reg",
               oauthRefBadNull: oauthRefBad.tokens === null,
-              pollStatuses: [pollPending.status, pollDenied.status, poll429.status, pollExpired.status, pollApproved.status],
               remoteEnvChecks,
             };
           });
@@ -615,11 +590,11 @@ defineOracle<string>({
     failStatus: 401,
     clearedAfter401: true,
     clearedExplicit: true,
-    strict500Threw: true,
-    lenientKind: "device",
-    accessKind: "access",
+    err500Threw: true,
+    err404Threw: true,
+    ergaDiscEndpointsOk: true,
+    accessDiscEndpointsOk: true,
     oauthRefBadNull: true,
-    pollStatuses: ["pending", "denied", "pending", "expired", "approved"],
     remoteEnvChecks: {
       ergaRemote: true,
       ssh: true,

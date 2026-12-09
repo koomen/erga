@@ -4,7 +4,7 @@
 
 import { Schema } from "effect";
 import { buildFunction, buildLambda, FUNCTION_MAX, PARTS } from "../../../gate/build.ts";
-import { after, ASK, CALLER, type Config, DEVICE_AUTH, DEVICE_POLL, FORM, gate, open, seal } from "../../../gate/core.ts";
+import { after, ASK, CALLER, type Config, FORM, gate, open, seal } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { gateSettings, INLINE_MAX } from "../../../deploy/hosts/aws/gate.ts";
@@ -108,24 +108,25 @@ defineOracle<GateFix, GateFix, { ok: true }>({
             const openAns = await Promise.all(
               getPaths.map((path) => gate(makeReq({ method: "GET", host: openCfg.shell, path }), openCfg, webPort))
             );
-            // Device flow POST routes still forward when agents: "oauth", blocked when agents: "bridge" or "off".
+            // Removed RFC 8628 device flow POST routes never bypass SSO in any agent mode.
+            const removedDevicePaths = ["/oauth/device_authorization", "/oauth/device_authorization/poll"];
             const devOn = await Promise.all(
-              [DEVICE_AUTH, DEVICE_POLL].map((path) => gate(makeReq({ method: "POST", host: cfg.shell, path }), cfg, webPort))
+              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: cfg.shell, path }), cfg, webPort))
             );
             const offCfg = ssoCfg({ open: false, agents: "off" });
             const bridgeCfg = ssoCfg({ open: false, agents: "bridge" });
             const devOff = await Promise.all(
-              [DEVICE_AUTH, DEVICE_POLL].map((path) => gate(makeReq({ method: "POST", host: offCfg.shell, path }), offCfg, webPort))
+              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: offCfg.shell, path }), offCfg, webPort))
             );
             const devBridge = await Promise.all(
-              [DEVICE_AUTH, DEVICE_POLL].map((path) => gate(makeReq({ method: "POST", host: bridgeCfg.shell, path }), bridgeCfg, webPort))
+              removedDevicePaths.map((path) => gate(makeReq({ method: "POST", host: bridgeCfg.shell, path }), bridgeCfg, webPort))
             );
             const ok =
               apiAns.every((a) => a.do === "respond" && a.status === 401) &&
               pageAns.every((a) => a.do === "respond" && a.status === 302 && a.headers.location?.startsWith("/_edge/sign-in")) &&
               agentAns.every((a) => a.do === "forward" && a.caller.kind === "agent") &&
               openAns.every((a) => a.do === "forward" && a.caller.kind === "none") &&
-              devOn.every((a) => a.do === "forward" && a.caller.kind === "none") &&
+              devOn.every((a) => a.do === "respond" && a.status === 401) &&
               devOff.every((a) => a.do === "respond" && a.status === 401) &&
               devBridge.every((a) => a.do === "respond" && a.status === 401);
             observe("ok", ok);
@@ -275,7 +276,8 @@ defineOracle<GateFix, GateFix, { ok: true }>({
           }
           case "external-agents-switch-enforced-on-every-mount": {
             // Finding 3: agents: "off" blocks valid Bearer tokens, pasted token minting, /mcp, /tokens/new, and OAuth
-            // on BOTH Worker and CloudFront mounts; agents: "bridge" blocks OAuth AS while allowing Bearer + pasted tokens.
+            // on BOTH Worker and CloudFront mounts; agents: "bridge" enables local OAuth (loopback) + Bearer + pasted tokens
+            // while refusing hosted connectors' callbacks (400).
             const nowS = Math.floor(Date.now() / 1000);
             const results: boolean[] = [];
             for (const mount of ["worker", "cloudfront"] as const) {
@@ -315,9 +317,24 @@ defineOracle<GateFix, GateFix, { ok: true }>({
                 new Request(`${wOff.origin()}/tokens/new`, { method: "POST", headers: personH(shellOff) })
               );
               const offAuthz = await wOff.fetch(new Request(`${wOff.origin()}/oauth/authorize`, { headers: personH(shellOff) }));
-              // Signed-in human on agents: "bridge": /oauth/authorize -> 404, /settings/tokens -> 200 + x-erga-token minted.
-              const bridgeAuthz = await wBridge.fetch(
+              // On agents: "bridge", local OAuth works (loopback DCR -> 201, /oauth/authorize without params -> 400),
+              // hosted connectors' callbacks are refused (400), and /settings/tokens mints x-erga-token.
+              const bridgeAuthzBad = await wBridge.fetch(
                 new Request(`${wBridge.origin()}/oauth/authorize`, { headers: personH(shellBridge) })
+              );
+              const bridgeRegLocal = await wBridge.fetch(
+                new Request(`${wBridge.origin()}/oauth/register`, {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ client_name: "Erga Bridge", redirect_uris: ["http://127.0.0.1:4321/callback"] }),
+                })
+              );
+              const bridgeRegHosted = await wBridge.fetch(
+                new Request(`${wBridge.origin()}/oauth/register`, {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({ client_name: "Claude", redirect_uris: ["https://claude.ai/api/mcp/auth_callback"] }),
+                })
               );
               const bridgeMint = await wBridge.fetch(
                 new Request(`${wBridge.origin()}/settings/tokens`, { method: "POST", headers: personH(shellBridge) })
@@ -334,7 +351,9 @@ defineOracle<GateFix, GateFix, { ok: true }>({
                   offNewTok.status === 404 &&
                   offAuthz.status === 404 &&
                   offMint.headers.get("x-erga-token") === null &&
-                  bridgeAuthz.status === 404 &&
+                  bridgeAuthzBad.status === 400 &&
+                  bridgeRegLocal.status === 201 &&
+                  bridgeRegHosted.status === 400 &&
                   bridgeMint.status === 200 &&
                   !!bridgeMint.headers.get("x-erga-token")?.startsWith("a.")
               );
