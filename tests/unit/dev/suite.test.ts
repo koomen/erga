@@ -7,7 +7,7 @@ import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fastGitEnv, GIT_BIN, sh } from "../../../deploy/root";
-import { MODEL, oracles, planUnitJobs } from "../../../dev/unit";
+import { MODEL, oracles, planUnitJobs, runUnit } from "../../../dev/unit";
 import { budgets, overBudget, TOTAL_S } from "../../e2e/budget";
 
 const ROOT = resolve(import.meta.dir, "../../..");
@@ -111,4 +111,17 @@ test("GIT_BIN runs git and fastGitEnv preserves existing PATH entries", () => {
   expect(env.PATH).toContain("/custom/bin:/usr/bin");
   // Idempotent when called twice.
   expect(fastGitEnv(env).PATH).toBe(env.PATH);
+});
+
+test("runUnit calls beforeBatch before spawning each batch so checks can yield to active gates", async () => {
+  let hooks = 0;
+  const r = await runUnit(["tests/unit/dev/cores.test.ts"], {
+    jobs: 1,
+    beforeBatch: async () => {
+      hooks++;
+    },
+  });
+  expect(hooks).toBe(1);
+  expect(r.failed).toEqual([]);
+  expect(r.passed).toBeGreaterThan(0);
 });

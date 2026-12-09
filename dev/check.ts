@@ -96,20 +96,44 @@ let viteLoaded = false;
 // Build inline code once before unit tests so bunfig.toml's preload doesn't rebuild it per process (0.17 s each).
 const erga = ergaDir(ROOT);
 markErgaNoIndex(ROOT, erga);
-const checkSlot =
-  noLimit && !process.env.ERGA_TEST_RUN
-    ? await takeSlot({ dir: erga, kind: "check", limit: 2, what: "bun dev/check.ts --no-limit", log: console.log, maxWaitMs: 30_000 })
-    : { waitedMs: 0, free() {} };
-try {
-  if (noLimit && !process.env.ERGA_TEST_RUN) {
-    await waitUntilClear({
+const coordinated = noLimit && !process.env.ERGA_TEST_RUN;
+const checkSlot = coordinated
+  ? await takeSlot({
+      dir: erga,
+      kind: "check",
+      limit: 2,
+      what: "bun dev/check.ts --no-limit",
+      log: console.log,
+      maxWaitMs: 120_000,
+      yields: true,
+    })
+  : { waitedMs: 0, free() {}, setActive(_active: boolean) {} };
+let yielding: Promise<void> | null = null;
+/** Cooperatively yields between unit batches while a gate or live round runs, instead of getting SIGSTOPped mid-test. */
+const yieldIfBusy = (): Promise<void> => {
+  if (!coordinated) return Promise.resolve();
+  if (!activeLock(erga, "tests") && !activeSlots(erga, "live").length) return Promise.resolve();
+  if (!yielding) {
+    checkSlot.setActive?.(false);
+    yielding = waitUntilClear({
       dir: erga,
       locks: ["tests"],
       slots: ["live"],
       what: "bun dev/check.ts --no-limit",
       log: console.log,
-      maxWaitMs: 90_000,
-    });
+      maxWaitMs: 120_000,
+    })
+      .then(() => {})
+      .finally(() => {
+        yielding = null;
+        checkSlot.setActive?.(true);
+      });
+  }
+  return yielding;
+};
+try {
+  if (coordinated) {
+    await yieldIfBusy();
     t0 = performance.now();
   }
   recordLoadSpike(erga, { trigger: "check:start", active: machineActive(erga) });
@@ -155,6 +179,7 @@ try {
         jobs: unitJobs,
         ...(noLimit ? {} : { limitMs: LIMIT_MS - since() }),
         env: { ERGA_BUILT: "1" },
+        beforeBatch: coordinated ? yieldIfBusy : undefined,
       });
       if (r.unfinished.length)
         notRun.push(`${r.unfinished.length} unit test files that the time limit stopped (bun test ${r.unfinished.join(" ")})`);

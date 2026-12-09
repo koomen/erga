@@ -65,6 +65,18 @@ print(json.dumps({"ok": True, "version": "bbbbbbbbbbbb", "upload": upload, "chec
       const r = Bun.spawnSync(["bash", "-c", here], { env: { HOME, PATH: `${bin}:${PATH}`, FAKE: dir, ...env } });
       return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
     },
+    /** Async command execution for parallel stateless script checks. */
+    async commandAsync(env: Record<string, string>) {
+      const { PATH, HOME } = process.env;
+      const p = Bun.spawn(["bash", "-c", here], {
+        env: { HOME, PATH: `${bin}:${PATH}`, FAKE: dir, ...env },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      return { code, out, err };
+    },
     /** The lines of what a fake wrote: "asked" (the bucket's objects), "celld" (its calls). */
     said: (name: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8").trim().split("\n") : []),
     /** The settings of the Worker that celld loaded last. */

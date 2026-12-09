@@ -547,12 +547,12 @@ journey("a turn of the agent in the editor", () => {
     await ada.loaded();
     // The page asks one time what Undo can take back (it asked as it started, and again with the conversation).
     await expect.poll(() => button(page, "agent-undo")).toMatch(/^Undo the agent's last change/);
-    await page.waitForLoadState("networkidle");
+    expect(await input()).toBe("half a thought");
+    // The messages sent before show their files as they did (proves the conversation also finished loading).
+    await expect.poll(() => sentFiles("What do these show?")).toEqual(SENT);
+    await settle(page);
     expect(undoReads).toBe(1);
     page.off("request", undoRead);
-    expect(await input()).toBe("half a thought");
-    // The messages sent before show their files as they did.
-    await expect.poll(() => sentFiles("What do these show?")).toEqual(SENT);
     // The conversation read again has each stretch's line, with its steps out of sight: a reload closes them all.
     expect(await calls(page)).toEqual([]);
     expect((await worked(page)).some((l) => /^Worked for \d+s · 3 steps$/.test(l))).toBe(true);
@@ -616,6 +616,7 @@ journey("the agent on the documents' list", () => {
   /** The call on the card: its lines, as the person reads them. */
   const call = () => question().locator(".call").innerText();
   let reads = 0;
+  let readsDone = 0;
 
   test("with the panel closed, the page reads the conversation one time", async ({ tab }) => {
     page = tab.page;
@@ -626,6 +627,9 @@ journey("the agent on the documents' list", () => {
     });
     page.on("request", (r) => {
       if (r.url().includes("/api/agent/conversation")) reads++;
+    });
+    page.on("requestfinished", (r) => {
+      if (r.url().includes("/api/agent/conversation")) readsDone++;
     });
     await agentClosed(page);
     await page.addInitScript(FIRST_PAINT);
@@ -722,7 +726,7 @@ journey("the agent on the documents' list", () => {
   // Was: one conversation on every page ("when i'm in one document and talking to the assistant, and then I open
   // another document, ... I get a new agent thread, not a continuation of the previous one").
   test("each document has a thread of its own, and the list has one: a turn that runs as the person leaves answers in its own thread", async () => {
-    const [a, b] = [await s.fixture("empty"), await s.fixture("empty")];
+    const [a, b] = await Promise.all([s.fixture("empty"), s.fixture("empty")]);
     const listed = await page.locator("#agent-log > *").count();
     const shown = () =>
       page.evaluate(() =>
@@ -778,7 +782,7 @@ journey("the agent on the documents' list", () => {
   // document basis and also for the whole of the UI that is not a document e.g. the admin pages").
   // Then, of a document with no value: "use the value of the last document you were on; if there is none, open".
   test("the panel is open or closed as the person left it on each document, and as one on the pages outside a document, from the first frame; a new document takes the last document's", async () => {
-    const [a, b, c, d] = [await s.fixture("empty"), await s.fixture("empty"), await s.fixture("empty"), await s.fixture("empty")];
+    const [a, b, c, d] = await Promise.all([s.fixture("empty"), s.fixture("empty"), s.fixture("empty"), s.fixture("empty")]);
     /** The page is open: the panel as it showed since it first did (one value: it never changed in view). */
     const at = async (address: string) => {
       await goto(page, address);
@@ -866,6 +870,7 @@ journey("the agent on the documents' list", () => {
     // Each page reads the conversation as it starts, and again once its socket opens.
     for (const to of [`${s.root}/documents/archived?user=${LISA}`, docs()]) {
       reads = 0;
+      readsDone = 0;
       await page.goto(to);
       await until(() => page.evaluate(() => !!(window as any).__firstPaint), 5000, "the next page paints");
       const first = await page.evaluate(() => (window as any).__firstPaint);
@@ -878,8 +883,7 @@ journey("the agent on the documents' list", () => {
         model: "Erga Agent (script (test model))",
       });
       // The page's agent loads the conversation (and its socket reads it again): nothing changes that a person sees.
-      await until(() => reads >= 2, 5000, "the page and its socket read the conversation");
-      await page.waitForLoadState("networkidle");
+      await until(() => readsDone >= 2, 5000, "the page and its socket read the conversation");
       await settle(page);
       // (The panel's height may differ by a few pixels from page to page: only its place counts.)
       const { max: _, ...now } = await log();

@@ -328,3 +328,36 @@ test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess witho
     await child.exited;
   }
 });
+
+test("heavyProcessesToPause skips check slots that declare yields:true while still pausing non-yielding checks", () => {
+  const d = dir();
+  const folder = join(d, "jobs", "check.slots");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, "000000000000001-yielding.json"),
+    JSON.stringify({
+      pid: 7001,
+      pidStart: null,
+      command: "bun dev/check.ts --no-limit",
+      started: "2026-12-09T00:00:00Z",
+      active: true,
+      yields: true,
+    })
+  );
+  writeFileSync(
+    join(folder, "000000000000002-legacy.json"),
+    JSON.stringify({ pid: 7002, pidStart: null, command: "bun dev/check.ts --no-limit", started: "2026-12-09T00:00:00Z", active: true })
+  );
+  const entries = parsePsTable(
+    [
+      "  100     1 S    bun deploy/cli/main.ts test dev-velocity",
+      " 7001     1 S    bun dev/check.ts --no-limit",
+      " 7011  7001 S    bun test ./tests/unit/server/access.test.ts",
+      " 7002     1 S    bun dev/check.ts --no-limit",
+      " 7012  7002 S    bun test ./tests/unit/server/other.test.ts",
+    ].join("\n")
+  );
+  const res = heavyProcessesToPause({ entries, selfPid: 100, dir: d, isAlive: () => true });
+  expect(res.roots.map((r) => r.pid)).toEqual([7002]);
+  expect(res.pids).toEqual([7002, 7012]);
+});

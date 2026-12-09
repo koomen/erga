@@ -12,9 +12,10 @@
 
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { availableParallelism, loadavg } from "node:os";
 import { join } from "node:path";
 import { fastGitEnv } from "../deploy/root";
+import { timeFactor } from "../tests/e2e/helpers/cores";
 import { ROOT } from "./graph";
 
 export interface UnitRun {
@@ -149,7 +150,14 @@ export function planUnitJobs(
 
 export async function runUnit(
   files: string[],
-  o: { jobs?: number; limitMs?: number; env?: Record<string, string | undefined>; releaseGate?: Promise<unknown> } = {}
+  o: {
+    jobs?: number;
+    limitMs?: number;
+    env?: Record<string, string | undefined>;
+    releaseGate?: Promise<unknown>;
+    /** Called before spawning each test batch or release build (e.g. cooperative yield to an active gate/live round). */
+    beforeBatch?: () => Promise<void>;
+  } = {}
 ): Promise<UnitRun> {
   const out: UnitRun = { failed: [], unfinished: [], passed: 0, ms: {} };
   const { ready, waiting, shared, waits } = planUnitJobs(files);
@@ -180,17 +188,28 @@ export async function runUnit(
   let releaseDone = !shared.size;
   const release = shared.size
     ? (o.releaseGate ? o.releaseGate.catch(() => {}) : Promise.resolve())
-        .then(() => run(["bun", "tests/helpers/release.ts"]))
+        .then(async () => {
+          await o.beforeBatch?.();
+          return stopped ? { a: "", b: "", code: 1 } : run(["bun", "tests/helpers/release.ts"]);
+        })
         .then((r) => {
           releaseDone = true;
           return r;
         })
     : null;
   let noRelease = false;
-  const factor = Math.max(1, Number(o.env?.ERGA_TIME_FACTOR ?? process.env.ERGA_TIME_FACTOR) || 1);
-  // In the full suite (no quick-check limitMs), raise bun:test's 5 s per-test timeout so subprocess-heavy tests
-  // don't get killed while unit, browser, typecheck, and release build all compete for the machine's CPUs.
-  const timeoutArgs = o.limitMs ? [] : ["--timeout", String(Math.min(30_000, Math.round(15_000 * factor)))];
+  const explicitFactor = Math.max(1, Number(o.env?.ERGA_TIME_FACTOR ?? process.env.ERGA_TIME_FACTOR) || 1);
+  const cores = availableParallelism();
+  // In full/unlimited runs (no quick-check limitMs), scale bun:test's timeout and ERGA_TIME_FACTOR with current load
+  // so subprocess-heavy tests and until() waits don't fail under machine load (and never below an explicit caller factor).
+  const batchScaling = () => {
+    if (o.limitMs) return { timeoutArgs: [] as string[], moreEnv: {} as Record<string, string> };
+    const factor = Math.max(explicitFactor, timeFactor(loadavg()[0], cores));
+    return {
+      timeoutArgs: ["--timeout", String(Math.min(30_000, Math.round(15_000 * factor)))],
+      moreEnv: { ERGA_TIME_FACTOR: String(factor) },
+    };
+  };
   const nextBatch = async (): Promise<string[] | undefined> => {
     if (stopped) return undefined;
     if (releaseDone && waiting.length) return waiting.shift();
@@ -210,10 +229,16 @@ export async function runUnit(
         noRelease = true;
         continue;
       }
+      await o.beforeBatch?.();
+      if (stopped) {
+        out.unfinished.push(...batch);
+        break;
+      }
+      const { timeoutArgs, moreEnv } = batchScaling();
       const t = performance.now();
       const { a, b, code } = stopped
         ? { a: "", b: "", code: 1 }
-        : await run(["bun", "test", ...timeoutArgs, ...batch.map((f) => `./${f}`)], { ERGA_RELEASE_READY: "1" });
+        : await run(["bun", "test", ...timeoutArgs, ...batch.map((f) => `./${f}`)], { ERGA_RELEASE_READY: "1", ...moreEnv });
       if (stopped && code != 0) {
         out.unfinished.push(...batch);
         break;

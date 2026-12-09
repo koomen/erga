@@ -614,25 +614,36 @@ describe("the instance's document", () => {
         // statement that the deployer sends runs, and one that reaches for another table stops before celld.
         const sent = await deployerStatements();
         expect(sent.length).toBeGreaterThan(7);
-        for (const sql of sent) {
-          expect(allowed(sql, DEPLOYER)).toBe(true);
-          expect([sql, command({ SSM_action: "sql", SSM_version: "", SSM_sql: sql }).code]).toEqual([sql, 0]);
-          expect(said("celld").at(-1)).toBe(`d1 execute erga . --bucket s3://bucket/fleet --json --command ${sql}`);
+        const sentResults = await Promise.all(
+          sent.map(async (sql) => {
+            expect(allowed(sql, DEPLOYER)).toBe(true);
+            return [sql, (await machine.commandAsync({ SSM_action: "sql", SSM_version: "", SSM_sql: sql })).code] as const;
+          })
+        );
+        const celldLines = said("celld");
+        for (const [sql, code] of sentResults) {
+          expect([sql, code]).toEqual([sql, 0]);
+          expect(celldLines).toContain(`d1 execute erga . --bucket s3://bucket/fleet --json --command ${sql}`);
         }
         const ran = said("celld").length;
-        for (const sql of [...REACH, "UPDATE deploy_spec SET spec = 'x'", "DELETE FROM deploy_jobs", 'SELECT "x"', "SELECT 1; SELECT 2"]) {
-          const refused = command({ SSM_action: "sql", SSM_version: "", SSM_sql: sql });
+        const refusedSqls = [...REACH, "UPDATE deploy_spec SET spec = 'x'", "DELETE FROM deploy_jobs", 'SELECT "x"', "SELECT 1; SELECT 2"];
+        const refusedResults = await Promise.all(
+          refusedSqls.map(async (sql) => [sql, await machine.commandAsync({ SSM_action: "sql", SSM_version: "", SSM_sql: sql })] as const)
+        );
+        for (const [sql, refused] of refusedResults) {
           expect([sql, refused.code, refused.err]).toEqual([sql, 2, "not a statement of the record of the deploys\n"]);
         }
         expect(said("celld").length).toBe(ran);
         // A release's name that is not 12 hex characters, and an action that is not one: nothing runs.
         const calls = [said("asked").length, said("celld").length];
-        for (const env of [
-          { SSM_action: "load", SSM_version: "../x", SSM_sql: "" },
-          { SSM_action: "load", SSM_version: "", SSM_sql: "" },
-          { SSM_action: "shell", SSM_version: "", SSM_sql: "" },
-        ])
-          expect(command(env).code).toBe(2);
+        const badCodes = await Promise.all(
+          [
+            { SSM_action: "load", SSM_version: "../x", SSM_sql: "" },
+            { SSM_action: "load", SSM_version: "", SSM_sql: "" },
+            { SSM_action: "shell", SSM_version: "", SSM_sql: "" },
+          ].map(async (env) => (await machine.commandAsync(env)).code)
+        );
+        for (const code of badCodes) expect(code).toBe(2);
         // An agent from before 3.3.2746.0 gives the script no variable: it stops at once.
         const old = command({});
         expect(old.code).not.toBe(0);
