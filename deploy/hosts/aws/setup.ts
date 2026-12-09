@@ -430,24 +430,18 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
       ? "The certificates, validated by DNS, and the gate's code"
       : "The certificates, validated by DNS";
   const mainTitle = "The stack: network, machine, bucket and addresses";
-  const sync = cfGate && a.privateMcp ? { aws: mainAws, stack } : undefined;
   const ensureEdgeKey = async (store: string | undefined) => {
     if (!cfGate) return;
     if (!store) throw new Error(`The stack ${stack}-certs has no output Store.`);
-    const created = await putEdgeKey(edgeAws, store, sync);
-    log(
-      `${created ? "The gate's edge key is in its store: a new one." : "The gate's edge key is in its store already."}${sync ? " Synced to Parameter Store for the private agent listener." : ""}`
-    );
+    const created = await putEdgeKey(edgeAws, store);
+    log(created ? "The gate's edge key is in its store: a new one." : "The gate's edge key is in its store already.");
   };
 
   let outputs: Record<string, string>;
-  let storeArn: string | undefined;
   if (migration.order == "main-first") {
     log(`Migrating ${stack}: updating the main stack before ${stack}-certs so CloudFront detaches ${migration.retired.join(", ")} first.`);
-    storeArn = existingCerts.outputs.Store;
-    if (!sync) await ensureEdgeKey(storeArn);
+    await ensureEdgeKey(existingCerts.outputs.Store);
     outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(existingCerts.outputs))).outputs;
-    if (sync) await ensureEdgeKey(storeArn);
     try {
       await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
     } catch (e) {
@@ -461,18 +455,8 @@ export async function applyStacks(dir: string, a: Answers, log: (l: string) => v
       await edgeAws("ssm", "delete-parameter", "--name", idpSecretParam(stack)).catch(() => {});
   } else {
     const edge = await apply(edgeWhere, `${stack}-certs`, certsFile, certsTitle);
-    storeArn = edge.outputs.Store;
-    // Before the main stack exists, alias/erga-<stack> KMS key isn't created yet: write KVS first, then sync SSM after main.
-    if (cfGate) {
-      if (!storeArn) throw new Error(`The stack ${stack}-certs has no output Store.`);
-      log(
-        (await putEdgeKey(edgeAws, storeArn))
-          ? "The gate's edge key is in its store: a new one."
-          : "The gate's edge key is in its store already."
-      );
-    }
+    await ensureEdgeKey(edge.outputs.Store);
     outputs = (await apply(where, stack, mainFile, mainTitle, paramsFrom(edge.outputs))).outputs;
-    if (sync) await ensureEdgeKey(storeArn);
   }
   if (a.privateMcp && outputs.PrivateEndpointServiceId)
     await verifyPrivateDns(mainAws, a.privateMcp, outputs.PrivateEndpointServiceId, log);

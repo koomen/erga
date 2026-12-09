@@ -1,5 +1,5 @@
 // Optional AWS PrivateLink agent path (deploy/hosts/aws/template.ts, machine.ts, gate.ts, setup.ts):
-// internal NLB + regional ACM cert + VPC Endpoint Service + EC2 private listener + SSM edge key sync.
+// internal NLB + regional ACM cert + VPC Endpoint Service + EC2 private listener (separate signing key, no KVS sync).
 import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -8,18 +8,11 @@ import { join } from "node:path";
 import { decodeSpec } from "../../../deploy/deployer/spec";
 import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
-import { EDGE_KEY_VAR, putEdgeKey } from "../../../deploy/hosts/aws/gate";
+import { putEdgeKey } from "../../../deploy/hosts/aws/gate";
 import { deployScript, PRIVATE_AGENT_LOCATIONS, privateAgentNginxConf, provisionScript } from "../../../deploy/hosts/aws/machine";
 import { awsEntry, syncAwsEntry, verifyPrivateDns } from "../../../deploy/hosts/aws/setup";
 import { stackMigrationOrder } from "../../../deploy/hosts/aws/stack";
-import {
-  type AwsShape,
-  type GateCode,
-  paramPath,
-  PRIVATE_AGENT_PORT,
-  stackTemplate,
-  TEMPLATE_MAX,
-} from "../../../deploy/hosts/aws/template";
+import { type AwsShape, type GateCode, PRIVATE_AGENT_PORT, stackTemplate, TEMPLATE_MAX } from "../../../deploy/hosts/aws/template";
 import { noAnswers } from "../../../deploy/own/plan";
 import { appOf } from "../../../server/platform";
 
@@ -170,7 +163,7 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
   expect(JSON.parse(vars.SERVER_CONFIG)).toEqual({ feedback: false });
 });
 
-test("private agent EC2 listener config allows only agent paths, strips gate headers, injects private secret, and syncs edge key to SSM", async () => {
+test("private agent EC2 listener config allows only agent paths, strips gate headers, injects private secret, and keeps CloudFront edge key in KVS", async () => {
   const re = new RegExp(PRIVATE_AGENT_LOCATIONS);
   for (const allowed of [
     "/.well-known/oauth-protected-resource",
@@ -204,23 +197,16 @@ test("private agent EC2 listener config allows only agent paths, strips gate hea
   expect(prov).toContain("erga-private-agent.service");
   expect(prov).toContain("erga-private-agent-secret");
 
-  // putEdgeKey syncs existing CloudFront KVS edge key to regional SSM Parameter Store via 0600 temp file.
+  // putEdgeKey keeps CloudFront's KVS edge key strictly inside KVS (never syncs it to EC2 Parameter Store).
   const store = "arn:aws:cloudfront::1:key-value-store/abc";
-  const kvsValue = "e".repeat(64);
-  const ssmCalls: string[][] = [];
-  let ssmWritten = "";
-  const edgeAws = (async (...args: string[]) => (args[1] == "get-key" ? { Key: "key", Value: kvsValue } : null)) as Aws;
-  const mainAws = (async (...args: string[]) => {
-    ssmCalls.push(args);
-    const fileArg = args[args.indexOf("--value") + 1];
-    ssmWritten = readFileSync(fileArg.replace("file://", ""), "utf8");
-    return null;
+  const kvsCalls: string[][] = [];
+  const edgeAws = (async (...args: string[]) => {
+    kvsCalls.push(args);
+    return args[1] == "get-key" ? { Key: "key", Value: "e".repeat(64) } : null;
   }) as Aws;
-  expect(await putEdgeKey(edgeAws, store, { aws: mainAws, stack: "erga-example-com" })).toBe(false);
-  expect(ssmWritten).toBe(kvsValue);
-  expect(ssmCalls[0]).toContain(`${paramPath("erga-example-com")}${EDGE_KEY_VAR}`);
-  expect(ssmCalls[0]).toContain("alias/erga-erga-example-com");
-  expect(JSON.stringify(ssmCalls)).not.toContain(kvsValue);
+  expect(await putEdgeKey(edgeAws, store)).toBe(false);
+  expect(kvsCalls.length).toBe(1);
+  expect(kvsCalls[0][0]).toBe("cloudfront-keyvaluestore");
 
   // verifyPrivateDns upserts the TXT record in Route 53 and starts verification when pendingVerification.
   const dnsCalls: string[][] = [];
@@ -267,7 +253,7 @@ test("deployScript loads PRIVATE_AGENT_KEY when configured and fails closed if u
     `case "$1 $2" in
   "s3 cp") cat "$FAKE/release.tgz" > "$4" ;;
   "s3 ls") echo node ;;
-  "ssm get-parameters-by-path") echo '{"Parameters":[{"Name":"/erga/erga/GATE_EDGE_KEY","Value":"edge-key"}]}' ;;
+  "ssm get-parameters-by-path") echo '{"Parameters":[{"Name":"/erga/erga/SESSION_SECRET","Value":"session-secret"}]}' ;;
   "secretsmanager get-secret-value")
     case "$4" in
       "$FAKE_GATE") echo the-gate-key ;;
@@ -314,7 +300,7 @@ print(json.dumps({"ok": True, "version": "v1", "upload": upload, "checks": {}}))
     expect(vars).toMatchObject({
       GATE_KEY: "the-gate-key",
       PRIVATE_AGENT_KEY: "the-private-key",
-      GATE_EDGE_KEY: "edge-key",
+      SESSION_SECRET: "session-secret",
       PRIVATE_AGENT_HOST: "mcp.erga.example.com",
     });
     const bad = run("arn:bad");

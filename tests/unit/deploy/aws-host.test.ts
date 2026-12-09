@@ -379,7 +379,7 @@ test("the gate's code is built for the instance: functions under 10 KB, regional
     expect(new TextEncoder().encode(built.functions[part]!).length).toBeLessThanOrEqual(10 * 1024);
     expect(built.functions[part]).toContain("function handler(");
     expect(built.functions[part]).toContain('shell:"erga.example.com"');
-    expect(built.functions[part]).toContain('content:"example-pages.com"');
+    if (part == "request") expect(built.functions[part]).toContain('content:"example-pages.com"');
   }
   // Only people with a proof come in, and the organization's issuer signs them in, with this server's client there.
   expect(gateSettings(domains, oidc)).toEqual({

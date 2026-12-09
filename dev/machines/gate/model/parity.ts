@@ -18,6 +18,7 @@ import { toWeb } from "../../../../server/http.ts";
 import { serveClear, serveParentFetchLoader, serveParentFetchWorker } from "../../../../server/pages/index.ts";
 import { PAGES_VARY } from "../../../../shared/offline.ts";
 import { agentTokens, appPage, type Check, codeForm, frameDoc, type Outcome, outcomeOf, signedIn, type Tokens, worldOf } from "./checks.ts";
+import { PRIVATE_EDGE_KEY } from "./cloudfront.ts";
 import { JOURNEYS } from "./journeys.ts";
 import { APP, CHALLENGE, CUSTOM, hopOf, MODES, routeOf, WHOLE } from "./situations.ts";
 import { ROUTES, type Setup } from "./vocabulary.ts";
@@ -423,7 +424,8 @@ async function privateTrustedParity(): Promise<Outcome> {
       auth: false,
     });
 
-    // End-to-end: CloudFront-minted silent code has iss=https://mcp... and exchanges on the Worker privateHost mount.
+    // End-to-end: EC2-minted silent code has iss=https://mcp... and exchanges on the privateHost mount under PRIVATE_EDGE_KEY.
+    const wPriv = await worldOf(m, { mount: "worker", agents, config: { ...privCfg, key: PRIVATE_EDGE_KEY } });
     const cfSilent = await wCf.fetch(new Request(`${wCf.origin()}/oauth/authorize?${trustedQ}`, { headers: { ...PAGE, cookie: ckCf } }));
     const loc = cfSilent.headers.get("location");
     const locUrl = loc ? new URL(loc) : null;
@@ -436,7 +438,7 @@ async function privateTrustedParity(): Promise<Outcome> {
         : `status=${cfSilent.status} iss=${iss} code=${code.slice(0, 8)}`,
     ]);
 
-    const tokRes = await wWork.fetch(
+    const tokRes = await wPriv.fetch(
       new Request(`https://${PRIV_HOST}/oauth/token`, {
         method: "POST",
         headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -445,7 +447,7 @@ async function privateTrustedParity(): Promise<Outcome> {
     );
     const tokJson = tokRes.status == 200 ? ((await tokRes.json()) as { access_token?: string; refresh_token?: string }) : null;
     const mcpRes = tokJson?.access_token
-      ? await wWork.fetch(
+      ? await wPriv.fetch(
           new Request(`https://${PRIV_HOST}/mcp`, {
             method: "POST",
             headers: { authorization: `Bearer ${tokJson.access_token}` },
@@ -458,6 +460,21 @@ async function privateTrustedParity(): Promise<Outcome> {
       tokRes.status == 200 && mcpRes?.status == 200 && mcpRes.headers.get("x-erga-stub") == "agent"
         ? ""
         : `token=${tokRes.status} mcp=${mcpRes?.status} stub=${mcpRes?.headers.get("x-erga-stub")}`,
+    ]);
+    // Key split: privateHost rejects codes signed under CloudFront's KVS key, and CloudFront rejects cookies signed under PRIVATE_EDGE_KEY.
+    const wrongKeyTok = await wWork.fetch(
+      new Request(`https://${PRIV_HOST}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: codeForm(WHOLE.client_id, code, { redirect_uri: TRUSTED_CB }),
+      })
+    );
+    const bPriv = await signedIn(wPriv);
+    const ckPriv = bPriv.cookies(new URL(wPriv.origin()), wPriv.c.shell, true);
+    const cfRefusesPrivKey = await wCf.fetch(new Request(`${wCf.origin()}/api/x`, { headers: { cookie: ckPriv } }));
+    cases.push([
+      `${agents}: CloudFront and privateHost signing keys are isolated`,
+      wrongKeyTok.status == 400 && cfRefusesPrivKey.status == 401 ? "" : `wrongKeyTok=${wrongKeyTok.status} cf=${cfRefusesPrivKey.status}`,
     ]);
 
     for (const blocked of ["/", "/documents", "/oauth/authorize", "/_edge/sign-in", "/auth/signed-out"]) {

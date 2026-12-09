@@ -319,7 +319,7 @@ export function makeHttpsApp(
     pagesDomain?: string;
     agents?: AgentsMode;
     oauth?: { redirects?: string[]; trustedRedirects?: string[]; privateHost?: string | null };
-    privateAgent?: { host: string; key: string; edgeKey: string } | null;
+    privateAgent?: { host: string; key: string } | null;
   } = {}
 ) {
   const appHost = opts.appHost ?? APP_HOST;

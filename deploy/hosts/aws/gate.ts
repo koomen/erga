@@ -23,10 +23,7 @@ import { type AgentMode, type Config, SIGN_IN_DAYS } from "../../../gate/core.ts
 import { gateParam } from "./deployer/aws";
 import { gateHash } from "../../release";
 import type { Aws } from "./cli";
-import { type AwsShape, type GateCode, idpSecretParam, type Oidc, paramPath } from "./template";
-
-/** SSM parameter name under /erga/<stack>/ holding CloudFront's edge signing key when the private agent listener is enabled. */
-export const EDGE_KEY_VAR = "GATE_EDGE_KEY";
+import { type AwsShape, type GateCode, idpSecretParam, type Oidc } from "./template";
 
 /** Records which gate the stacks have now (deploy/release.ts, gateHash), after setup applied them. */
 export const putGateHash = (aws: Aws, stack: string, hash = gateHash()) =>
@@ -120,14 +117,11 @@ export async function gateCode(
  * Puts the edge key in the gate's KeyValueStore (`store`: its ARN, the us-east-1 stack's output), unless it has one: a
  * new key would end every sign-in and every agent's token. The key goes through a file of this user's only, never a
  * command line (a process list shows a command's words, and the CLI takes a value that starts with "-" for an option),
- * and the file goes at once.
- *
- * When `sync` is given (the optional EC2 private agent listener is enabled), writes that exact same signing key into
- * regional Parameter Store at `/erga/<stack>/GATE_EDGE_KEY` (encrypted with `alias/erga-<stack>`) so the EC2 private
- * gate mount (`gate/mounts/web.ts`) verifies CloudFront-minted OAuth codes and agent tokens with the same key.
+ * and the file goes at once. It never leaves the KeyValueStore: the EC2 private agent listener uses its own signing
+ * key derived from SESSION_SECRET so EC2 never holds the key that signs browser sign-in cookies.
  * The result: whether it made a new key in the KeyValueStore.
  */
-export async function putEdgeKey(aws: Aws, store: string, sync?: { aws: Aws; stack: string }): Promise<boolean> {
+export async function putEdgeKey(aws: Aws, store: string): Promise<boolean> {
   const existing = await aws<{ Value?: string }>("cloudfront-keyvaluestore", "get-key", "--kvs-arn", store, "--key", "key").then(
     (r) => r?.Value ?? "",
     (e: Error) => {
@@ -135,35 +129,15 @@ export async function putEdgeKey(aws: Aws, store: string, sync?: { aws: Aws; sta
       throw e;
     }
   );
-  const created = existing == null;
-  const value = created ? randomBytes(48).toString("base64url") : existing;
-  if (!created && !sync) return false;
+  if (existing != null) return false;
   const dir = mkdtempSync(join(tmpdir(), "erga-edge-key-"));
   const file = join(dir, "key");
-  writeFileSync(file, value, { mode: 0o600 });
+  writeFileSync(file, randomBytes(48).toString("base64url"), { mode: 0o600 });
   try {
-    if (created) {
-      const { ETag } = await aws<{ ETag: string }>("cloudfront-keyvaluestore", "describe-key-value-store", "--kvs-arn", store);
-      await aws("cloudfront-keyvaluestore", "put-key", "--kvs-arn", store, "--key", "key", "--value", `file://${file}`, "--if-match", ETag);
-    }
-    if (sync) {
-      if (!value) throw new Error("The gate's KeyValueStore has an empty edge key: cannot sync it to the private agent listener.");
-      await sync.aws(
-        "ssm",
-        "put-parameter",
-        "--name",
-        `${paramPath(sync.stack)}${EDGE_KEY_VAR}`,
-        "--type",
-        "SecureString",
-        "--key-id",
-        `alias/erga-${sync.stack}`,
-        "--overwrite",
-        "--value",
-        `file://${file}`
-      );
-    }
+    const { ETag } = await aws<{ ETag: string }>("cloudfront-keyvaluestore", "describe-key-value-store", "--kvs-arn", store);
+    await aws("cloudfront-keyvaluestore", "put-key", "--kvs-arn", store, "--key", "key", "--value", `file://${file}`, "--if-match", ETag);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  return created;
+  return true;
 }

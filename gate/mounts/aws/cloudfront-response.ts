@@ -4,6 +4,8 @@
 import { after, ASK, CALLBACK, type Caller, callerOf, endState, IDENTITY, type Identity, open, signedIn, WIRE } from "../../core.ts";
 import { type CfEvent, type CfResponse, config, port, reqOf, setCookies } from "./cloudfront.ts";
 
+declare const GATE_AGENTS_OFF: boolean | undefined;
+
 export async function handler(event: CfEvent): Promise<CfResponse> {
   const out = event.response!;
   const identity = out.headers[IDENTITY] && out.headers[IDENTITY].value;
@@ -23,6 +25,9 @@ export async function handler(event: CfEvent): Promise<CfResponse> {
   } else if (q.host == c.shell && q.path == CALLBACK) {
     // The Lambda named nobody for the code (its own page): the sign-in is over, so its state ends with it.
     cookies = [endState(c)];
+  } else if (typeof GATE_AGENTS_OFF != "undefined" && GATE_AGENTS_OFF) {
+    // External agents off: GateResponse only clears cookies on `out`, which needs no caller proof or x-erga-wire.
+    change = await after(q, c, port, ask, { kind: "none" });
   } else {
     // The caller as the request function found it, under its seal (cloudfront.ts, `scrub`); else from the request's
     // own proof. Never from a header without the seal: a viewer writes any header.

@@ -72,10 +72,9 @@ const SETTINGS = Config.all({
   /** Extra allowed OAuth redirect URIs and deploy-trusted silent redirect URIs. */
   oauthRedirects: text("OAUTH_REDIRECTS"),
   oauthTrustedRedirects: text("OAUTH_TRUSTED_REDIRECTS"),
-  /** Optional AWS PrivateLink agent listener host and keys. */
+  /** Optional AWS PrivateLink agent listener host and proxy header key. */
   privateAgentHost: text("PRIVATE_AGENT_HOST"),
   privateAgentKey: text("PRIVATE_AGENT_KEY"),
-  gateEdgeKey: text("GATE_EDGE_KEY"),
   /** How often a served site looks for a newer publish (ms); not a number: 0, every request. */
   siteRecheckMs: text("ERGA_SITE_RECHECK_MS").pipe(Config.map((v) => (v ? Number(v) || 0 : 5000))),
 });
@@ -168,9 +167,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
   const trustedRedirects = parseRedirectList(settings.oauthTrustedRedirects, "OAUTH_TRUSTED_REDIRECTS");
   const signIn = signInOfEnv(env);
   const privateAgent =
-    privateHost && settings.privateAgentKey && (settings.gateEdgeKey || (signIn.mode == "gate" && signIn.at == "alb"))
-      ? { host: privateHost, key: settings.privateAgentKey, ...(settings.gateEdgeKey ? { edgeKey: settings.gateEdgeKey } : {}) }
-      : null;
+    privateHost && settings.privateAgentKey && env.SESSION_SECRET ? { host: privateHost, key: settings.privateAgentKey } : null;
   // The server's own storage: its object.
   const own = () => env.OWN.getByName("own");
   const p: Platform = {

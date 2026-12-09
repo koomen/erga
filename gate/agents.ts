@@ -94,8 +94,10 @@ export function agentBlocked(q: Req, c: Config): boolean {
   if (typeof GATE_OAUTH_AS == "undefined" ? c.agents == "oauth" : GATE_OAUTH_AS) return false;
   else {
     const off = typeof GATE_AGENTS_OFF == "undefined" ? c.agents == "off" : GATE_AGENTS_OFF;
-    if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path))
+    if (/^\/(oauth(\/|$)|\.well-known\/oauth-)/.test(q.path)) {
+      if ((typeof GATE_PRIVATE == "undefined" ? !!c.privateHost : GATE_PRIVATE) && q.path == "/oauth/authorize") return false;
       return off || !(typeof GATE_ACCESS == "undefined" ? c.idp == "access" : GATE_ACCESS) || q.path != DEVICE_DONE || q.method != "GET";
+    }
     return off && /^\/(mcp|tokens\/(new|scope)|api\/agent\/bridge)(\/|$)/.test(q.path);
   }
 }

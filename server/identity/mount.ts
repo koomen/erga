@@ -27,8 +27,9 @@
 
 import { HttpServerResponse } from "effect/http";
 import { fromAlb, stripAlbHeaders } from "../../gate/alb.ts";
-import { type Exchanged, fromFront, fromPrivate, handle, type Mount, parseCookies } from "../../gate/mounts/web.ts";
+import { type Exchanged, fromFront, fromPrivate, handle, handlePrivateAuthorize, type Mount, parseCookies } from "../../gate/mounts/web.ts";
 import { webPort } from "../../gate/port.ts";
+import { overHttps } from "../../shared/http.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
 import { type ResolvedAccount, removed, shareAccount } from "./admit.ts";
@@ -86,7 +87,7 @@ export async function gated(platform: Platform, request: Request, erga: (request
       config: async (r) => {
         const u = new URL(r.url);
         return {
-          key: priv.edgeKey || (await edgeKey(platform.secret)),
+          key: await edgeKey(platform.secret),
           shell: platform.deploy.app || priv.host,
           privateHost: priv.host,
           content: contentDomain(platform, u),
@@ -106,7 +107,32 @@ export async function gated(platform: Platform, request: Request, erga: (request
   }
   if (signIn.mode == "gate" && signIn.at == "front") {
     const through = fromFront(request, signIn.key);
-    if (through) return erga(through);
+    if (through) {
+      const url = new URL(through.url);
+      const shell = platform.deploy.app || url.host.toLowerCase();
+      if (priv && url.host.toLowerCase() == shell && url.pathname == "/oauth/authorize") {
+        // Private agent OAuth codes are signed on EC2 with the server's own key (`edgeKey`), separate from CloudFront's KVS cookie key.
+        return handlePrivateAuthorize(
+          through,
+          {
+            key: await edgeKey(platform.secret),
+            shell,
+            privateHost: priv.host,
+            content: contentDomain(platform, url),
+            https: url.protocol == "https:" || !!overHttps(through.url),
+            open: false,
+            idp: {},
+            agents: agentModeOf(platform),
+            ...(platform.oauth?.redirects.length ? { redirects: platform.oauth.redirects } : {}),
+            ...(platform.oauth?.trustedRedirects.length ? { trustedRedirects: platform.oauth.trustedRedirects } : {}),
+            grantDays: GRANT_DAYS,
+          },
+          webPort,
+          erga
+        );
+      }
+      return erga(through);
+    }
     return new Response(null, { status: 403, headers: { "cache-control": "no-store" } });
   }
   let checked: { p: string; sub: string; account: ResolvedAccount | null } | null = null;

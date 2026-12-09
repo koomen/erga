@@ -128,32 +128,34 @@ const endOnly = (idp: Record<string, Idp>) =>
 
 /** Trims unused fields per CloudFront Function part so each bundle stays under 10 KB. */
 function settingsFor(part: Part, config: Omit<Config, "key">) {
-  const oauthUi = config.agents == "oauth" || !!config.privateHost;
+  // When privateHost is set, /oauth/authorize runs at the origin under its own key (handlePrivateAuthorize), never on CloudFront.
+  const oauthUi = config.agents == "oauth" && !config.privateHost;
   const trusted =
     oauthUi && config.trustedRedirects && config.trustedRedirects.length
       ? config.trustedRedirects.filter((u) => allowedRedirect(u, config))
       : [];
   const trustedRedirects = trusted.length ? trusted : undefined;
-  const rawRedirects = oauthUi && config.redirects && config.redirects.length ? config.redirects : [];
+  const rawRedirects =
+    (oauthUi || (part == "agents" && config.agents == "oauth")) && config.redirects && config.redirects.length ? config.redirects : [];
   const redirects = rawRedirects.length ? rawRedirects : undefined;
-  const privateHost = config.privateHost ? config.privateHost : undefined;
-  // `https` and `open` are folded via GATE_HTTPS / GATE_OPEN compile-time flags.
-  const base = { ...config, https: undefined, open: undefined, redirects, trustedRedirects, privateHost };
+  // `https`, `open`, and `privateHost` are folded via compile-time flags; privateHost never runs on CloudFront.
+  const base = { ...config, https: undefined, open: undefined, redirects, trustedRedirects, privateHost: undefined };
   if (part == "edge") {
     return {
       ...base,
+      content: undefined,
       idp: typeof base.idp == "object" ? withoutEnd(base.idp) : base.idp,
       agents: undefined,
       hours: undefined,
       grantDays: undefined,
       redirects: undefined,
       trustedRedirects: undefined,
-      privateHost: undefined,
     };
   }
   if (part == "agents") {
     return {
       ...base,
+      content: undefined,
       idp: typeof base.idp == "object" ? undefined : base.idp,
       hours: undefined,
       grantDays: undefined,
@@ -161,7 +163,6 @@ function settingsFor(part: Part, config: Omit<Config, "key">) {
       chooser: undefined,
       health: undefined,
       trustedRedirects: undefined,
-      privateHost: undefined,
     };
   }
   if (part == "request") {
@@ -172,15 +173,16 @@ function settingsFor(part: Part, config: Omit<Config, "key">) {
       hours: undefined,
       grantDays: undefined,
       trustedRedirects: undefined,
-      privateHost: undefined,
     };
   }
   // On `response`, `trustedRedirects` is already intersected with `allowedRedirect`, so omit duplicates from `redirects`.
   const extraRedirects = rawRedirects.filter((u) => !trusted.includes(u));
   return {
     ...base,
+    content: undefined,
     idp: typeof base.idp == "object" ? undefined : base.idp,
     agents: undefined,
+    grantDays: config.agents == "off" ? undefined : base.grantDays,
     redirects: extraRedirects.length ? extraRedirects : undefined,
     sites: undefined,
     chooser: undefined,
@@ -201,7 +203,7 @@ export async function buildFunction(
   const settings = settingsFor(part, config);
   // Trap: syntax minification stays off — Bun's syntax minifier synthesizes destructuring and moves awaits into call arguments.
   // Build-time booleans match `config` verbatim so dead branches (e.g. Cloudflare Access or local HTTP on CloudFront) fold cleanly.
-  const oauthUi = config.agents == "oauth" || !!config.privateHost;
+  const oauthUi = config.agents == "oauth" && !config.privateHost;
   const hasTrusted = !!settings.trustedRedirects?.length;
   const idps = typeof config.idp == "object" ? Object.values(config.idp) : [];
   const logoutParam = idps.length == 1 && idps[0].logoutParam ? idps[0].logoutParam : "post_logout_redirect_uri";

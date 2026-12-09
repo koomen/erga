@@ -14,6 +14,7 @@
 // with a key that the deploy gives the gate and Erga (core.ts, FRONT: the origin's fixed header): Erga answers no
 // request without it (`fromFront`).
 
+import { agentAfter, asked } from "../agents.ts";
 import {
   after,
   type Answer,
@@ -37,9 +38,12 @@ import {
   REFRESH,
   type Req,
   seal,
+  SIGN_IN_DAYS,
+  SIGN_IN_DAYS_MAX,
   signedIn,
   typed,
 } from "../core.ts";
+import { elsewhere, NO_STORE } from "../http.ts";
 
 /**
  * A request that came through the gate in front (core.ts, `front`: it carries Erga's GATE_KEY), as the app hears it:
@@ -221,6 +225,48 @@ export async function handle(request: Request, m: Mount): Promise<Response> {
   for (const [k, v] of Object.entries(change?.headers ?? {})) out.set(k, v);
   // (An answer that signs out sets none of the gate's cookies: it only ends them.)
   for (const cookie of [...(ask?.split(" ")[0] == "out" ? [] : a.cookies), ...(change?.cookies ?? [])]) out.append("set-cookie", cookie);
+  if (change?.status) {
+    await answer.body?.cancel();
+    return new Response(null, { status: change.status, headers: out });
+  }
+  return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: out });
+}
+
+/**
+ * Handles `/oauth/authorize` at the origin behind a front gate (CloudFront) when `privateHost` signs agent credentials
+ * under the origin's own key (`config.key`, separate from CloudFront's edge cookie key). Validates method, person
+ * caller, CSRF, and OAuth parameters (`asked`), forwards to `upstream`, and signs `code`/`deny` redirects locally while
+ * passing any other `x-erga-gate` ask (such as `out`) back to the front gate.
+ */
+export async function handlePrivateAuthorize(
+  request: Request,
+  config: Config,
+  port: Port,
+  upstream: (request: Request) => Promise<Response>
+): Promise<Response> {
+  const q = await reqOf(request, {});
+  if (q.dupQuery) return new Response("Bad request", { status: 400, headers: NO_STORE });
+  if (q.host != config.shell) return new Response("Not found", { status: 404, headers: NO_STORE });
+  const who = readCaller(request, port);
+  if (who.kind == "agent") return new Response("Not for an agent.", { status: 403, headers: NO_STORE });
+  if (!/^(GET|HEAD|POST)$/.test(q.method)) return new Response("GET or POST only", { status: 405, headers: NO_STORE });
+  if (who.kind != "person") return new Response("Sign in first.", { status: 401, headers: NO_STORE });
+  if (elsewhere(q, config)) return new Response("Only this site's own pages may do this.", { status: 403, headers: NO_STORE });
+  const hours =
+    config.hours ??
+    (who.e > 0 && who.i > 0
+      ? Math.max(1, Math.min(SIGN_IN_DAYS_MAX * 24, Math.round((who.e - Math.floor(who.i / 1000)) / 3600)))
+      : SIGN_IN_DAYS * 24);
+  const c: Config = { ...config, hours };
+  if (!asked(q, c)) return new Response("This authorization request isn't valid.", { status: 400, headers: NO_STORE });
+  const answer = await upstream(request);
+  const ask = answer.headers.get(ASK);
+  const verb = ask?.split(" ")[0];
+  if (verb != "code" && verb != "deny") return answer;
+  const change = await agentAfter(q, c, port, ask!.split(" "), who, Math.floor(q.now / 1000));
+  const out = new Headers(answer.headers);
+  out.delete(ASK);
+  for (const [k, v] of Object.entries(change?.headers ?? {})) out.set(k, v);
   if (change?.status) {
     await answer.body?.cancel();
     return new Response(null, { status: change.status, headers: out });

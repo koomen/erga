@@ -127,6 +127,7 @@ declare const GATE_AGENTS_OFF: boolean | undefined;
 declare const GATE_OPEN: boolean | undefined;
 declare const GATE_OAUTH_AS: boolean | undefined;
 declare const GATE_OAUTH_UI: boolean | undefined;
+declare const GATE_PRIVATE: boolean | undefined;
 declare const GATE_PRIVATE_LOCAL: boolean | undefined;
 declare const GATE_LOGOUT_PARAM: string | undefined;
 declare const GATE_NO_DENY: boolean | undefined;
@@ -383,7 +384,11 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
     if (q.method == "POST" && (q.path == DEVICE_AUTH || q.path == DEVICE_POLL)) return forward(NOBODY);
   }
   if (who.kind == "person" && elsewhere(q, c)) return respond(403, "Only this site's own pages may do this.");
-  if (typeof GATE_OAUTH_UI == "undefined" ? (c.agents == "oauth" || !!c.privateHost) && c.idp != "access" : GATE_OAUTH_UI && !GATE_ACCESS) {
+  if (
+    typeof GATE_OAUTH_UI == "undefined"
+      ? (c.agents == "oauth" || !!c.privateHost) && c.idp != "access"
+      : (GATE_OAUTH_UI || GATE_PRIVATE) && !GATE_ACCESS
+  ) {
     if (
       ((typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
         (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)) &&
@@ -395,7 +400,9 @@ export async function pass(q: Req, c: Config, p: Port): Promise<Answer> {
     if (q.path == "/oauth/authorize") {
       if (!/^(GET|HEAD|POST)$/.test(q.method)) return respond(405, "GET or POST only");
       if (who.kind != "person") return isPage(q) ? toSignIn(q, c) : unauthorized(c);
-      return asked(q, c) ? forward(who) : respond(400, "This authorization request isn't valid.");
+      if (typeof GATE_OAUTH_UI == "undefined" || GATE_OAUTH_UI)
+        return asked(q, c) ? forward(who) : respond(400, "This authorization request isn't valid.");
+      return forward(who);
     }
   }
   if (q.method == "GET" && q.path == SIGNED_OUT_AT) {
@@ -688,7 +695,6 @@ export async function after(
   who: Caller
 ): Promise<{ status?: number; headers: Record<string, string>; cookies: string[] } | null> {
   if (!ask) return null;
-  const now = Math.floor(q.now / 1000);
   const parts = ask.split(" ");
   const verb = parts[0];
   if (q.host == c.shell && verb == "out")
@@ -698,5 +704,12 @@ export async function after(
         ? []
         : [cookie(c, SHELL(c), "", 0), endState(c), cookie(c, OUT(c), "1", 30 * 24 * HOUR)],
     };
-  return await agentAfter(q, c, p, parts, who, now);
+  if (
+    (typeof GATE_AGENTS_OFF == "undefined" ? c.agents != "off" : !GATE_AGENTS_OFF) ||
+    (typeof GATE_OAUTH_UI == "undefined" ? !!c.privateHost : GATE_OAUTH_UI) ||
+    (typeof GATE_PRIVATE_LOCAL == "undefined" ? !!c.privateHost : GATE_PRIVATE_LOCAL)
+  ) {
+    return await agentAfter(q, c, p, parts, who, Math.floor(q.now / 1000));
+  }
+  return null;
 }

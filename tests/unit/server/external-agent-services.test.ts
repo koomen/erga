@@ -1,9 +1,10 @@
 // End-to-end tests for external agent services and the AWS private agent listener:
 //   - Config.redirects + Config.trustedRedirects silent top-level GET /oauth/authorize (strictly documents scope,
 //     single-use handoff, framed refusal, untrusted consent, disallowed 400, agent 403 Rule 1, agents: "off" 404);
-//   - AWS front gate + privateAgent listener (x-erga-private + GATE_EDGE_KEY): CloudFront-sealed authorize code
-//     with privateHost `iss` exchanged on the private listener, MCP calls returning public shell URLs, refresh,
-//     revocation WWW-Authenticate pointing at privateHost, 404 on non-agent paths, 403 on missing/forged header;
+//   - AWS front gate + privateAgent listener (x-erga-private + EC2-derived edgeKey, distinct from CloudFront KVS):
+//     EC2-sealed authorize code with privateHost `iss` exchanged on the private listener, MCP calls returning public
+//     shell URLs, refresh, revocation WWW-Authenticate pointing at privateHost, 404 on non-agent paths, 403 on
+//     missing/forged header, and cross-key rejection between CloudFront KVS and EC2 private agent signing keys;
 //   - Env parsers (parseRedirectList, parsePrivateHost), setup CLI flags (--oauth-redirect, --trusted-redirect),
 //     and AWS gateSettings / gateCode CloudFront Function budgets under 10,240 B with refused() == [].
 
@@ -19,6 +20,7 @@ import { buildFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import { REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
 import { ASK, CALLER, FRONT, PRIVATE, RESOURCE, SERVER, WIRE, open, seal } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
+import { edgeKey } from "../../../server/identity/caller.ts";
 import { gated, parsePrivateHost, parseRedirectList } from "../../../server/identity/index.ts";
 import { APP_HOST, makeHttpsApp, PAGES_DOMAIN, PLAN_KEY, PRIVATE_HOST } from "../../../dev/oracles/plan/phases.ts";
 
@@ -311,8 +313,10 @@ describe("external agent services: redirects, trusted silent authorize, and env/
         gateKey: FRONT_KEY,
         agents: "off",
         oauth: { redirects: [TRUSTED_URI, ALLOWED_URI], trustedRedirects: [TRUSTED_URI], privateHost: PRIVATE_HOST },
-        privateAgent: { host: PRIVATE_HOST, key: PRIVATE_KEY, edgeKey: PLAN_KEY },
+        privateAgent: { host: PRIVATE_HOST, key: PRIVATE_KEY },
       });
+      const ec2AgentKey = await edgeKey(h.platform.secret);
+      expect(ec2AgentKey).not.toBe(PLAN_KEY);
       const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
       await h.seedDoc("ada", "docoff01", "Off-Mode Private Doc");
 
@@ -390,7 +394,14 @@ describe("external agent services: redirects, trusted silent authorize, and env/
         "https://antigravity.google/oauth-callback",
         `https://${APP_HOST}/oauth/device/done`,
       ]) {
-        const badAuth = await cfRequest({
+        const badQs = new URLSearchParams({
+          response_type: "code",
+          client_id: clientId,
+          redirect_uri: badRedirect,
+          code_challenge: challenge,
+          code_challenge_method: "S256",
+        });
+        const badCfReq = await cfRequest({
           context: { requestId: "cf-bad-redir" },
           request: {
             method: "GET",
@@ -406,10 +417,21 @@ describe("external agent services: redirects, trusted silent authorize, and env/
             cookies: { "__Host-erga": { value: shellCookie } },
           },
         });
-        expect(badAuth.statusCode).toBe(400);
+        // CloudFront forwards authenticated /oauth/authorize to EC2 without x-erga-wire; EC2 rejects disallowed redirects with 400.
+        expect(badCfReq.headers[WIRE]).toBeUndefined();
+        const badOrigin = await gated(
+          h.platform,
+          new Request(`https://${APP_HOST}/oauth/authorize?${badQs}`, {
+            method: "GET",
+            headers: { [FRONT]: FRONT_KEY, [CALLER]: badCfReq.headers[CALLER].value, "sec-fetch-dest": "document" },
+          }),
+          h.callApp
+        );
+        expect(badOrigin.status).toBe(400);
       }
 
-      // 3. Public CloudFront silently authorizes configured trusted redirect (documents scope only, iss=https://<privateHost>).
+      // 3. Public CloudFront forwards authenticated /oauth/authorize without x-erga-wire; EC2 signs the code with its own key
+      //    (distinct from CloudFront's KVS key) and returns 302 directly with iss=https://<privateHost>.
       const authCfReq = await cfRequest({
         context: { requestId: "cf-off-auth" },
         request: {
@@ -429,6 +451,7 @@ describe("external agent services: redirects, trusted silent authorize, and env/
         },
       });
       expect(authCfReq.headers[CALLER]?.value).toBeTruthy();
+      expect(authCfReq.headers[WIRE]).toBeUndefined();
 
       const qs = new URLSearchParams({
         response_type: "code",
@@ -447,18 +470,41 @@ describe("external agent services: redirects, trusted silent authorize, and env/
         }),
         h.callApp
       );
-      const askHeader = ergaAuthRes.headers.get(ASK);
-      expect(askHeader).toMatch(/^code /);
+      expect(ergaAuthRes.status).toBe(302);
+      expect(ergaAuthRes.headers.get(ASK)).toBeNull();
+      const location = ergaAuthRes.headers.get("location")!;
 
+      // CloudFront viewer-response passes EC2's 302 through untouched (no x-erga-gate ask, no x-erga-wire needed).
       const cfSigned = await cfResponse({
         context: { requestId: "cf-off-auth" },
         request: authCfReq,
-        response: { statusCode: 200, headers: { [ASK]: { value: askHeader! } }, cookies: {} },
+        response: { statusCode: 302, headers: { location: { value: location } }, cookies: {} },
       });
       expect(cfSigned.statusCode).toBe(302);
       const redirectBack = new URL(cfSigned.headers.location.value);
       expect(redirectBack.searchParams.get("iss")).toBe(`https://${PRIVATE_HOST}`);
       const code = redirectBack.searchParams.get("code")!;
+      // Key isolation: CloudFront's KVS key cannot verify EC2's private OAuth code, and EC2's key cannot forge a shell cookie!
+      expect(await open(webPort, PLAN_KEY, "c", code, nowS)).toBeNull();
+      expect(await open(webPort, ec2AgentKey, "c", code, nowS)).toBeTruthy();
+      const forgedShellWithEc2Key = await seal(
+        webPort,
+        ec2AgentKey,
+        "s",
+        { p: "sso", sub: ada.sub, email: "ada@example.com", name: "Ada", i: Date.now() },
+        nowS + 3600
+      );
+      const forgedCf = await cfRequest({
+        context: { requestId: "cf-forged-ec2-key" },
+        request: {
+          method: "GET",
+          uri: "/api/tools/whoami",
+          querystring: {},
+          headers: { host: { value: APP_HOST } },
+          cookies: { "__Host-erga": { value: forgedShellWithEc2Key } },
+        },
+      });
+      expect(forgedCf.statusCode).toBe(401);
 
       // 4. Exchange code on private listener -> /mcp works on privateHost, refreshes, and Bearer is STILL 401 on public CloudFront!
       const tokRes = await gated(
@@ -568,7 +614,7 @@ describe("external agent services: redirects, trusted silent authorize, and env/
   });
 });
 
-describe("AWS front gate + private agent listener (x-erga-private + GATE_EDGE_KEY)", () => {
+describe("AWS front gate + private agent listener (x-erga-private + separate EC2 signing key)", () => {
   test("CloudFront bridge+privateHost+trusted functions build under 10 KB, silently authorize on shell, and exchange/call MCP/refresh on private listener", async () => {
     const oidc = {
       issuer: "https://idp.example.com",
@@ -588,7 +634,7 @@ describe("AWS front gate + private agent listener (x-erga-private + GATE_EDGE_KE
       expect(refused(code)).toEqual([]);
     }
 
-    // Load the built CloudFront request + response functions with the exact same edge key (PLAN_KEY) as GATE_EDGE_KEY.
+    // Load the built CloudFront request + response functions with PLAN_KEY (distinct from EC2's edgeKey(SESSION_SECRET)).
     const dir = mkdtempSync(join(realpathSync(tmpdir()), "erga-priv-cf-"));
     try {
       mkdirSync(join(dir, "node_modules", "cloudfront"), { recursive: true });
@@ -611,8 +657,10 @@ describe("AWS front gate + private agent listener (x-erga-private + GATE_EDGE_KE
         gateKey: FRONT_KEY,
         agents: "bridge",
         oauth: { redirects: [TRUSTED_URI], trustedRedirects: [TRUSTED_URI], privateHost: PRIVATE_HOST },
-        privateAgent: { host: PRIVATE_HOST, key: PRIVATE_KEY, edgeKey: PLAN_KEY },
+        privateAgent: { host: PRIVATE_HOST, key: PRIVATE_KEY },
       });
+      const ec2AgentKey = await edgeKey(h.platform.secret);
+      expect(ec2AgentKey).not.toBe(PLAN_KEY);
       const ada = await h.seedUser("ada", { role: "admin", access: "write", sub: "sub-ada" });
       await h.seedDoc("ada", "docpriv01", "Private Notes");
 
@@ -751,14 +799,13 @@ describe("AWS front gate + private agent listener (x-erga-private + GATE_EDGE_KE
         }),
         h.callApp
       );
-      const askHeader = ergaAuthRes.headers.get(ASK);
-      expect(askHeader).toMatch(/^code /);
-
-      // CloudFront viewer-response seals the PKCE code with `iss=https://<privateHost>`
+      // EC2 seals the private-listener PKCE code with its own key (`ec2AgentKey`) and returns 302 directly.
+      expect(ergaAuthRes.status).toBe(302);
+      expect(ergaAuthRes.headers.get(ASK)).toBeNull();
       const cfSigned = await cfResponse({
         context: { requestId: "cf-auth" },
         request: authCfReq,
-        response: { statusCode: 200, headers: { [ASK]: { value: askHeader! } }, cookies: {} },
+        response: { statusCode: 302, headers: { location: { value: ergaAuthRes.headers.get("location")! } }, cookies: {} },
       });
       expect(cfSigned.statusCode).toBe(302);
       const redirectBack = new URL(cfSigned.headers.location.value);
@@ -766,13 +813,14 @@ describe("AWS front gate + private agent listener (x-erga-private + GATE_EDGE_KE
       expect(redirectBack.searchParams.get("state")).toBe("st-aws");
       const code = redirectBack.searchParams.get("code")!;
       expect(code).toMatch(/^c\./);
+      expect(await open(webPort, PLAN_KEY, "c", code, nowS)).toBeNull();
 
       // Verify the created grant is strictly documents-scoped (never admin)
       const grants = (await h.grants.list("ada", 20)).grants;
       expect(grants).toHaveLength(1);
       expect(grants[0]!.scope).toBe("documents");
 
-      // 6. Exchange the CloudFront-sealed code on the EC2 private listener (shares GATE_EDGE_KEY == PLAN_KEY!)
+      // 6. Exchange the EC2-sealed code on the EC2 private listener (distinct key from CloudFront KVS!)
       const tokRes = await gated(
         h.platform,
         new Request(`http://${PRIVATE_HOST}${TOKEN_PATH}`, {
@@ -790,7 +838,8 @@ describe("AWS front gate + private agent listener (x-erga-private + GATE_EDGE_KE
       );
       expect(tokRes.status).toBe(200);
       const tokens = (await tokRes.json()) as { access_token: string; refresh_token: string };
-      expect(await open(webPort, PLAN_KEY, "a", tokens.access_token, Math.floor(Date.now() / 1000))).toMatchObject({
+      expect(await open(webPort, PLAN_KEY, "a", tokens.access_token, Math.floor(Date.now() / 1000))).toBeNull();
+      expect(await open(webPort, ec2AgentKey, "a", tokens.access_token, Math.floor(Date.now() / 1000))).toMatchObject({
         p: "sso",
         sub: ada.sub,
         g: grants[0]!.id,

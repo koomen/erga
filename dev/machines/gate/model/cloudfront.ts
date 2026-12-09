@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { buildFunction, buildLambda, type Part, partsFor } from "../../../../gate/build.ts";
 import { type Config, EXCHANGE, FRONT, PATTERNS } from "../../../../gate/core.ts";
 import type { UrlEvent, UrlResponse } from "../../../../gate/mounts/aws/lambda.ts";
+import { handlePrivateAuthorize } from "../../../../gate/mounts/web.ts";
 import { KEY } from "./situations.ts";
 import { IDP, type World } from "./world.ts";
 
@@ -49,6 +50,9 @@ type Lambda = (
   context: unknown,
   o: { fetch: typeof fetch; secret?: (name: string) => Promise<string>; frontSecret?: () => Promise<string> }
 ) => Promise<UrlResponse>;
+
+/** Separate signing key held only by the origin's private agent listener (never CloudFront KVS). */
+export const PRIVATE_EDGE_KEY = `${KEY}-private-origin`;
 
 const store = globalThis as { __gateStore?: { key: string } };
 let made = 0;
@@ -174,7 +178,10 @@ export async function distribution(world: World): Promise<(request: Request) => 
       // The origin's fixed header (deploy/hosts/aws/template.ts, OriginCustomHeaders): CloudFront writes it over a viewer's.
       const toErga = originRequest(first, request, body);
       toErga.headers.set(FRONT, KEY);
-      const answer = await world.erga(toErga);
+      const answer =
+        world.c.privateHost && new URL(toErga.url).host.toLowerCase() == world.c.shell && path == "/oauth/authorize"
+          ? await handlePrivateAuthorize(toErga, { ...world.c, key: PRIVATE_EDGE_KEY }, world.port, world.erga)
+          : await world.erga(toErga);
       const headers: Record<string, Value> = {};
       for (const [k, v] of answer.headers) if (k != "set-cookie") headers[k] = { value: v };
       const cookies: Record<string, Value> = {};

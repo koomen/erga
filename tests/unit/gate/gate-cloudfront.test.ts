@@ -720,6 +720,15 @@ describe("on CloudFront: the four functions as built, and the Lambda", () => {
       response: { statusCode: 200, headers: { [ASK]: { value: `token g1 ${Math.floor(Date.now() / 1000) + 3600}` } }, cookies: {} },
     });
     expect(offMint.headers[TOKEN]).toBeUndefined();
+    // With agents: off, GateRequest never writes x-erga-wire and GateResponse still clears cookies on `out`.
+    const offFwd = await offReq(event(`https://${SHELL}/documents`, { cookies: shell }));
+    expect(offFwd.headers["x-erga-wire"]).toBeUndefined();
+    const offOut = await offRes({
+      context: { requestId: "cf-off-out" },
+      request: offFwd,
+      response: { statusCode: 200, headers: { [ASK]: { value: "out" } }, cookies: {} },
+    });
+    expect(offOut.cookies["__Host-erga"]?.attributes).toContain("Max-Age=0");
 
     const bridgeCfg: Omit<Config, "key"> = { ...settings, agents: "bridge" };
     const bridgeReq = await load("request", bridgeCfg, "request-bridge");
