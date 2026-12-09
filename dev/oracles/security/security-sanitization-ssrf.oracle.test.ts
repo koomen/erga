@@ -1,4 +1,4 @@
-// Spec-first adversarial oracle: HTML/Markdown/CSS/SVG/URL sanitization, path traversal, open redirect & SSRF.
+// Cross-area attacker-view security oracle: HTML/Markdown/CSS/SVG/URL sanitization, path traversal, open redirect & SSRF.
 // Derived independently from HTML5, CSS, RFC 3986, RFC 9110, WHATWG URL, and SSRF security specs.
 
 import { Arbitrary, Schema } from "effect";
@@ -89,10 +89,10 @@ function xssStates(plan: XssScenario): Set<string> {
 }
 
 defineOracle<XssScenario, XssScenario, Record<string, boolean>>({
-  id: "spec.sanitization.html-markdown-css-xss",
+  id: "security.sanitization.html-markdown-css-xss",
   owns: ["contracts/page/ops.ts", "client/agent/markdown.ts", "contracts/page/messages.ts", "shared/html.ts", "server/security.ts"],
   law: {
-    id: "SPEC.SANITIZATION.XSS_CSS_CSP",
+    id: "SECURITY.SANITIZATION.XSS_CSS_CSP",
     statement:
       "checkHtml rejects all script/on*/erga-* polyglots (including nested template, svg, noscript, slash/whitespace/quote-adjacent attrs); markdown never emits executable script, event handlers, or dangerous href schemes; decodeFromPage blocks CSS exfiltration/breakout and malformed/dangerous URL schemes; esc/jsonInScript neutralize HTML & script breakouts; withSecurity enforces CSP, frame-ancestors, nonces, and HSTS.",
     authority:
@@ -264,12 +264,12 @@ defineOracle<XssScenario, XssScenario, Record<string, boolean>>({
   ],
   check: (_plan, trace, expected) => {
     const actual = trace.find((o) => o.checkpoint === "checks")?.value;
-    return differs("SPEC.SANITIZATION.XSS_CSS_CSP", "checks", actual, expected) ?? pass;
+    return differs("SECURITY.SANITIZATION.XSS_CSS_CSP", "checks", actual, expected) ?? pass;
   },
   calibrations: [
     {
       name: "catches-checkhtml-xss-bypass",
-      law: "SPEC.SANITIZATION.XSS_CSS_CSP",
+      law: "SECURITY.SANITIZATION.XSS_CSS_CSP",
       history: "noscript-css-breakout-and-icon-missing-slashes",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -278,7 +278,7 @@ defineOracle<XssScenario, XssScenario, Record<string, boolean>>({
     },
     {
       name: "catches-css-band-exfiltration-bypass",
-      law: "SPEC.SANITIZATION.XSS_CSS_CSP",
+      law: "SECURITY.SANITIZATION.XSS_CSS_CSP",
       history: "nested-template-slash-attr-and-streaming-md",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -377,7 +377,7 @@ function netPathStates(plan: NetPathScenario): Set<string> {
 }
 
 defineOracle<NetPathScenario, NetPathScenario, Record<string, boolean>>({
-  id: "spec.sanitization.paths-redirects-ssrf",
+  id: "security.sanitization.paths-redirects-ssrf",
   owns: [
     "document/model/pages.ts",
     "page-runtime/room/file-handle.ts",
@@ -386,7 +386,7 @@ defineOracle<NetPathScenario, NetPathScenario, Record<string, boolean>>({
     "worker/private-address.ts",
   ],
   law: {
-    id: "SPEC.SANITIZATION.PATHS_REDIRECTS_SSRF",
+    id: "SECURITY.SANITIZATION.PATHS_REDIRECTS_SSRF",
     statement:
       "Every path boundary rejects traversal (.., %2e, backslash, NUL, dotfiles, node_modules, _redirects); safeNext and fromThisSite prevent open redirects and cross-site mutations; privateHost and reachable fail closed on all IPv4/IPv6 SSRF obfuscations and non-HTTP(S)/WS schemes while allowing public endpoints.",
     authority:
@@ -561,12 +561,12 @@ defineOracle<NetPathScenario, NetPathScenario, Record<string, boolean>>({
   ],
   check: (_plan, trace, expected) => {
     const actual = trace.find((o) => o.checkpoint === "checks")?.value;
-    return differs("SPEC.SANITIZATION.PATHS_REDIRECTS_SSRF", "checks", actual, expected) ?? pass;
+    return differs("SECURITY.SANITIZATION.PATHS_REDIRECTS_SSRF", "checks", actual, expected) ?? pass;
   },
   calibrations: [
     {
       name: "catches-ssrf-v4-obfuscation-bypass",
-      law: "SPEC.SANITIZATION.PATHS_REDIRECTS_SSRF",
+      law: "SECURITY.SANITIZATION.PATHS_REDIRECTS_SSRF",
       history: "backslash-traversal-hex-imds-and-nat64-ssrf",
       corrupt: (trace) =>
         trace.map((o) =>
@@ -575,7 +575,7 @@ defineOracle<NetPathScenario, NetPathScenario, Record<string, boolean>>({
     },
     {
       name: "catches-path-traversal-bypass",
-      law: "SPEC.SANITIZATION.PATHS_REDIRECTS_SSRF",
+      law: "SECURITY.SANITIZATION.PATHS_REDIRECTS_SSRF",
       history: "nul-traversal-decimal-loopback-and-6to4-ssrf",
       corrupt: (trace) =>
         trace.map((o) =>
