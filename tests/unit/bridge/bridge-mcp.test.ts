@@ -11,6 +11,7 @@ import { daemonSocketPath, LOCAL_COPY_RULES } from "../../../bridge/core/daemon-
 import { files, roomInfo } from "../../../document/model/content.ts";
 import { encodeStart } from "../../../contracts/room/socket.ts";
 import { Decoder, Encoder, readSyncMessage, writeSyncStep1 } from "../../../contracts/room/yjs.ts";
+import { until } from "../../helpers/until.ts";
 
 const CLI = join(import.meta.dir, "../../..", "bridge", "core", "cli.ts");
 
@@ -51,8 +52,19 @@ function makeMcpClient(args: string[], env: Record<string, string>) {
   };
 
   const close = async () => {
-    proc.stdin.end();
-    await proc.exited;
+    try {
+      proc.stdin.end();
+    } catch {
+      /* already closed */
+    }
+    await until(() => proc.exitCode != null, 2_000).catch(() => {
+      try {
+        proc.kill("SIGKILL");
+      } catch {
+        /* exited */
+      }
+    });
+    await proc.exited.catch(() => {});
   };
 
   return {
@@ -157,6 +169,7 @@ test("erga-bridge mcp proxies remote Erga tools without duplicate local tools or
     server.stop(true);
     rmSync(home, { recursive: true, force: true });
   }
+  expect(existsSync(home)).toBe(false);
 });
 
 test("erga-bridge mcp dispatches stdio requests concurrently so a slow tool call does not block ping", async () => {
@@ -211,10 +224,12 @@ test("erga-bridge mcp dispatches stdio requests concurrently so a slow tool call
     expect(second.id).toBe(10);
     expect((second.result as { content?: Array<{ text?: string }> }).content?.[0]?.text).toBe("slow-done");
   } finally {
+    releaseTool();
     await client.close();
     server.stop(true);
     rmSync(home, { recursive: true, force: true });
   }
+  expect(existsSync(home)).toBe(false);
 });
 
 test("erga-bridge unmount closes a mounted document over bridge.sock without requiring --server", async () => {
@@ -272,6 +287,7 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
   const origin = `http://127.0.0.1:${server.port}`;
   saveToken({ origin, clientName: "Erga Bridge", clientId: "c1", accessToken: "tok", expiresAt: Date.now() + 60_000 });
   const daemon = new ErgaDaemon({ home, defaultOrigin: origin });
+  let unmountProc: ReturnType<typeof Bun.spawn> | null = null;
 
   try {
     await daemon.start();
@@ -283,10 +299,11 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
     writeFileSync(join(dir, "index.html"), "<h1>Hi there</h1>");
 
     const proc = Bun.spawn([process.execPath, CLI, "unmount", "doc1"], {
-      env: { ...process.env, ERGA_HOME: home },
+      env: { ...process.env, ERGA_HOME: home, ERGA_DAEMON_PARENT_PID: String(process.pid) },
       stdout: "pipe",
       stderr: "pipe",
     });
+    unmountProc = proc;
     const out = await new Response(proc.stdout).text();
     expect(await proc.exited).toBe(0);
     // The folder went to the trash, after a last sync: the edit that no sync had seen yet is in the document, and in the trash.
@@ -301,7 +318,15 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
     expect([existsSync(dir), readFileSync(join(answer.trash, "index.html"), "utf8")]).toEqual([false, "<h1>Hi there</h1>"]);
     expect(daemon.status().mounts).toEqual([]);
   } finally {
-    await daemon.stop();
+    if (unmountProc && unmountProc.exitCode == null) {
+      try {
+        unmountProc.kill("SIGKILL");
+      } catch {
+        /* exited */
+      }
+      await unmountProc.exited.catch(() => {});
+    }
+    await daemon.stop().catch(() => {});
     if (prevHome === undefined) delete process.env.ERGA_HOME;
     else process.env.ERGA_HOME = prevHome;
     if (prevTok !== undefined) process.env.ERGA_TOKEN = prevTok;
@@ -309,4 +334,5 @@ test("erga-bridge unmount closes a mounted document over bridge.sock without req
     serverDoc.destroy();
     rmSync(root, { recursive: true, force: true });
   }
+  expect(existsSync(root)).toBe(false);
 });

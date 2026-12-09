@@ -12,7 +12,7 @@ import { PersonAgents } from "../../../agents/person/sessions.ts";
 import { cachedToken, defaultOrigin, isRemoteSession, login, saveToken, shouldOpenBrowser, stateDir } from "../../../bridge/core/auth.ts";
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
-import { daemonLockPath, daemonRpc, daemonSocketPath } from "../../../bridge/core/daemon-io.ts";
+import { daemonLockPath, daemonRpc, daemonSocketPath, isPidAlive } from "../../../bridge/core/daemon-io.ts";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
 import { assets, files, roomInfo } from "../../../document/model/content.ts";
 import { digest } from "../../../document/room/room.ts";
@@ -438,6 +438,7 @@ test("ErgaDaemon deduplicates concurrent mounts and restricts bridge.sock permis
     serverDoc.destroy();
     rmSync(root, { recursive: true, force: true });
   }
+  expect(existsSync(root)).toBe(false);
 });
 
 test("isRemoteSession and shouldOpenBrowser open in macOS/Windows/Linux-with-display including hc terminals, and print only on SSH, ERGA_REMOTE=1, headless Linux, or --no-open", () => {
@@ -474,10 +475,10 @@ const BRIDGE_CLI = join(import.meta.dir, "../../..", "bridge", "core", "cli.ts")
 
 test("concurrent daemon startups enforce a single instance and reclaim stale dead-PID locks", async () => {
   const home = mkdtempSync("/tmp/erga-daemon-lock-");
-  const env = { ...process.env, ERGA_HOME: home, ERGA_TOKEN: "" };
+  const env = { ...process.env, ERGA_HOME: home, ERGA_TOKEN: "", ERGA_DAEMON_PARENT_PID: String(process.pid) };
   const procs: Array<ReturnType<typeof Bun.spawn>> = [];
   const spawnDaemonProc = () => {
-    const p = Bun.spawn([process.execPath, BRIDGE_CLI, "daemon"], { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+    const p = Bun.spawn([process.execPath, BRIDGE_CLI, "daemon"], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     procs.push(p);
     return p;
   };
@@ -551,6 +552,16 @@ test("concurrent daemon startups enforce a single instance and reclaim stale dea
     for (const p of procs) {
       if (p.exitCode == null) {
         try {
+          p.kill("SIGTERM");
+        } catch {
+          /* already dead */
+        }
+      }
+    }
+    await until(() => procs.every((p) => p.exitCode != null), 2_000).catch(() => {});
+    for (const p of procs) {
+      if (p.exitCode == null) {
+        try {
           p.kill("SIGKILL");
         } catch {
           /* already dead */
@@ -558,17 +569,20 @@ test("concurrent daemon startups enforce a single instance and reclaim stale dea
       }
     }
     await Promise.allSettled(procs.map((p) => p.exited));
+    await until(() => procs.every((p) => !isPidAlive(p.pid)), 2_000).catch(() => {});
     rmSync(home, { recursive: true, force: true });
   }
+  expect(existsSync(home)).toBe(false);
+  for (const p of procs) expect(isPidAlive(p.pid)).toBe(false);
 });
 
 test("exiting older daemon does not unlink a newer daemon's live bridge.sock or daemon.lock", async () => {
   const home = mkdtempSync("/tmp/erga-daemon-safe-stop-");
   const sock = daemonSocketPath(home);
   const lockPath = daemonLockPath(home);
-  const env = { ...process.env, ERGA_HOME: home, ERGA_TOKEN: "" };
+  const env = { ...process.env, ERGA_HOME: home, ERGA_TOKEN: "", ERGA_DAEMON_PARENT_PID: String(process.pid) };
 
-  const older = Bun.spawn([process.execPath, BRIDGE_CLI, "daemon"], { env, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+  const older = Bun.spawn([process.execPath, BRIDGE_CLI, "daemon"], { env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   let newerServer: ReturnType<typeof Bun.serve> | null = null;
   const d1 = new ErgaDaemon({ home });
 
@@ -634,14 +648,25 @@ test("exiting older daemon does not unlink a newer daemon's live bridge.sock or 
     newerServer?.stop(true);
     if (older.exitCode == null) {
       try {
+        older.kill("SIGTERM");
+      } catch {
+        /* already dead */
+      }
+      await until(() => older.exitCode != null, 2_000).catch(() => {});
+    }
+    if (older.exitCode == null) {
+      try {
         older.kill("SIGKILL");
       } catch {
         /* already dead */
       }
     }
     await older.exited.catch(() => {});
+    await until(() => !isPidAlive(older.pid), 2_000).catch(() => {});
     rmSync(home, { recursive: true, force: true });
   }
+  expect(existsSync(home)).toBe(false);
+  expect(isPidAlive(older.pid)).toBe(false);
 });
 
 test("OAuth login opens browser in hc terminal on macOS, uses code paste over SSH, prints only with --no-open, saves token on approve, refuses --token, and handles deny, timeout, and SIGINT", async () => {
@@ -769,23 +794,34 @@ test("OAuth login opens browser in hc terminal on macOS, uses code paste over SS
       stdout: "pipe",
       stderr: "pipe",
     });
-    let stderr = "";
-    const reader = proc.stderr.getReader();
-    const dec = new TextDecoder();
-    while (!stderr.includes(`${origin}/oauth/authorize?`)) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      stderr += dec.decode(value);
+    try {
+      let stderr = "";
+      const reader = proc.stderr.getReader();
+      const dec = new TextDecoder();
+      while (!stderr.includes(`${origin}/oauth/authorize?`)) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        stderr += dec.decode(value);
+      }
+      expect(stderr).toContain(`${origin}/oauth/authorize?`);
+      proc.kill("SIGINT");
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        stderr += dec.decode(value);
+      }
+      expect(await proc.exited).toBe(130);
+      expect(stderr).toContain("Sign-in cancelled. Close the browser tab.");
+    } finally {
+      if (proc.exitCode == null) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          /* exited */
+        }
+      }
+      await proc.exited.catch(() => {});
     }
-    expect(stderr).toContain(`${origin}/oauth/authorize?`);
-    proc.kill("SIGINT");
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      stderr += dec.decode(value);
-    }
-    expect(await proc.exited).toBe(130);
-    expect(stderr).toContain("Sign-in cancelled. Close the browser tab.");
 
     // 7. CLI `erga-bridge login <origin> --token ...` fails cleanly (only OAuth sign-in exists).
     const badCli = Bun.spawnSync([process.execPath, BRIDGE_CLI, "login", origin, "--token", "a.pasted.tok"], {
@@ -801,4 +837,5 @@ test("OAuth login opens browser in hc terminal on macOS, uses code paste over SS
     server.stop(true);
     rmSync(home, { recursive: true, force: true });
   }
+  expect(existsSync(home)).toBe(false);
 });
