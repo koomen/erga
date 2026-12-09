@@ -96,7 +96,6 @@ export async function onMachine(aws: Aws, machine: string, script: string, timeo
     JSON.stringify({ commands: [script], executionTimeout: [String(timeoutS)] })
   );
   for (let wait = 250; ; wait = Math.min(3000, wait * 2)) {
-    await pause(wait);
     const r = await aws<{ Status: string; StandardOutputContent: string; StandardErrorContent: string }>(
       "ssm",
       "get-command-invocation",
@@ -108,7 +107,10 @@ export async function onMachine(aws: Aws, machine: string, script: string, timeo
       if (/InvocationDoesNotExist/.test(e.message)) return null;
       throw e;
     });
-    if (!r || ["Pending", "InProgress", "Delayed"].includes(r.Status)) continue;
+    if (!r || ["Pending", "InProgress", "Delayed"].includes(r.Status)) {
+      await pause(wait);
+      continue;
+    }
     if (r.Status == "Success") return r.StandardOutputContent;
     throw new Error(
       `on the machine (${r.Status}): ${`${r.StandardOutputContent}\n${r.StandardErrorContent}`.trim().split("\n").slice(-6).join("\n")}`
@@ -136,6 +138,8 @@ const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const patternRe = (p: string) => (p.endsWith("*") ? escRe(p.slice(0, -1)) : `${escRe(p)}$`);
 /** Nginx location regex allowing only the gate's agent paths plus /mcp on the private listener. */
 export const PRIVATE_AGENT_LOCATIONS = `^(${[...PATTERNS.fixed, ...PATTERNS.forms].map(patternRe).join("|")}|/mcp($|/))`;
+/** Path of the dedicated nginx config for the optional EC2 private agent listener. */
+export const PRIVATE_AGENT_CONF = "/etc/nginx/erga-private-agent.conf";
 
 /**
  * Nginx config for the optional EC2 private agent listener (PRIVATE_AGENT_PORT -> 127.0.0.1:CELLD_PORT):
@@ -179,6 +183,41 @@ ${strip}
 `;
 }
 
+/**
+ * Rewrites `PRIVATE_AGENT_CONF` on an existing machine atomically to match `privateAgentNginxConf(host)`, validates
+ * it with `nginx -t`, and reloads nginx when changed. Prints `unchanged` or `updated` as its last line.
+ */
+export function syncPrivateAgentNginxScript(host: string): string {
+  const b64 = Buffer.from(privateAgentNginxConf(host), "utf8").toString("base64");
+  return `set -euo pipefail
+tmp=$(mktemp /etc/nginx/.erga-private-agent.conf.XXXXXX)
+trap 'rm -f "$tmp"' EXIT
+printf '%s' '${b64}' | base64 -d > "$tmp"
+chmod 644 "$tmp"
+if [ -f ${PRIVATE_AGENT_CONF} ] && cmp -s "$tmp" ${PRIVATE_AGENT_CONF}; then
+  echo "unchanged"
+  exit 0
+fi
+if systemctl is-active --quiet erga-private-agent; then
+  /usr/sbin/nginx -t -c "$tmp" >/dev/null 2>&1 || { /usr/sbin/nginx -t -c "$tmp" >&2; exit 1; }
+  mv "$tmp" ${PRIVATE_AGENT_CONF}
+  /usr/sbin/nginx -c ${PRIVATE_AGENT_CONF} -s reload || systemctl restart erga-private-agent
+else
+  mv "$tmp" ${PRIVATE_AGENT_CONF}
+  systemctl restart erga-private-agent
+fi
+echo "updated"
+`;
+}
+
+/** Reads `PRIVATE_AGENT_CONF` as single-line base64 (exact bytes) or prints `MISSING` when absent. */
+export const readPrivateAgentNginxScript = () =>
+  `set -euo pipefail
+if [ ! -f ${PRIVATE_AGENT_CONF} ]; then echo "MISSING"; exit 0; fi
+base64 < ${PRIVATE_AGENT_CONF} | tr -d '\\n'
+echo ""
+`;
+
 /** The machine's setup: celld, Chrome, and (when enabled) the private agent listener from the bucket/repos. Each part only when it isn't done. */
 export function provisionScript(o: { bucket: string; region: string; privateAgent?: { host: string; key: string } }): string {
   const chromeDir = `/opt/chrome-${CHROME.revision}`;
@@ -187,7 +226,7 @@ export function provisionScript(o: { bucket: string; region: string; privateAgen
     ? `if ! command -v nginx >/dev/null 2>&1; then
   dnf install -y -q nginx >/dev/null
 fi
-cat > /etc/nginx/erga-private-agent.conf <<'NGINXEOF'
+cat > ${PRIVATE_AGENT_CONF} <<'NGINXEOF'
 ${privateAgentNginxConf(o.privateAgent.host).trimEnd()}
 NGINXEOF
 cat > /usr/local/bin/erga-private-agent-secret <<'SECRETEOF'
@@ -209,7 +248,7 @@ After=network-online.target celld.service
 RuntimeDirectory=erga-private-agent
 RuntimeDirectoryMode=0700
 ExecStartPre=/usr/local/bin/erga-private-agent-secret
-ExecStart=/usr/sbin/nginx -c /etc/nginx/erga-private-agent.conf -g 'daemon off;'
+ExecStart=/usr/sbin/nginx -c ${PRIVATE_AGENT_CONF} -g 'daemon off;'
 Restart=always
 RestartSec=2
 [Install]

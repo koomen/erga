@@ -20,14 +20,17 @@ import {
   factsScript,
   healthScript,
   onMachine,
+  PRIVATE_AGENT_CONF,
   PRIVATE_AGENT_LOCATIONS,
   privateAgentNginxConf,
   provisionScript,
   putObject,
   putPrograms,
   putRelease,
+  readPrivateAgentNginxScript,
   recordScript,
   sqlScript,
+  syncPrivateAgentNginxScript,
   untilReachable,
 } from "../../../deploy/hosts/aws/machine.ts";
 import { keepLast, releasesDir, withKept } from "../../../deploy/pipeline/keep-last.ts";
@@ -196,6 +199,9 @@ async function driveRealMachine(h: MachineHistory, observe: (cp: string, v: unkn
 
   const privRe = new RegExp(PRIVATE_AGENT_LOCATIONS);
   const privConf = privateAgentNginxConf("mcp.erga.example.com");
+  const privSync = syncPrivateAgentNginxScript("mcp.erga.example.com");
+  const privRead = readPrivateAgentNginxScript();
+  const privB64 = Buffer.from(privConf, "utf8").toString("base64");
   const privLocationsOk =
     [
       "/.well-known/oauth-protected-resource",
@@ -207,7 +213,15 @@ async function driveRealMachine(h: MachineHistory, observe: (cp: string, v: unkn
     ].every((p) => privRe.test(p)) &&
     ["/", "/oauth/authorize", "/oauth/refresh", "/api/health", "/admin"].every((p) => !privRe.test(p)) &&
     privConf.includes(PRIVATE_AGENT_LOCATIONS) &&
-    !privConf.includes("/oauth/refresh");
+    !privConf.includes("/oauth/refresh") &&
+    privSync.includes(privB64) &&
+    privSync.includes(PRIVATE_AGENT_CONF) &&
+    privSync.includes("cmp -s") &&
+    privSync.includes("nginx -t -c") &&
+    privSync.includes("-s reload") &&
+    privRead.includes(PRIVATE_AGENT_CONF) &&
+    privRead.includes("MISSING") &&
+    privRead.includes("base64");
 
   observe("scripts", {
     cliArgsOk: sendArgsOk && getArgsOk && pingArgsOk && putObjArgsOk,

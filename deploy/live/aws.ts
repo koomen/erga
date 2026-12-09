@@ -515,7 +515,7 @@ export async function checkAwsAuditBundle(
   if (!existsSync(manifestPath(dir, entry.aws.stack))) return { problems: [], summary: "audit bundle absent locally" };
   const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
   const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
-  const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, net);
+  const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, net, entry.aws.machine);
   if (!res.ok)
     return {
       problems: auditProblems(res),

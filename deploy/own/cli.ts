@@ -588,6 +588,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
               const { changed } = aws.syncAwsEntry(cur, a);
               if (changed.length)
                 say(`PLAN  Its entry in .erga/config.json updates (${changed.join(", ")}) and deploys ${cur.branch} with --write-spec.`);
+              if (cur.aws.privateAgent) say("PLAN  Private agent nginx config on the machine syncs to the audit bundle if it differs.");
             }
           } else {
             await aws.writePlan(DIR, a);

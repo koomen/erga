@@ -18,6 +18,7 @@ import {
 } from "../../../deploy/hosts/aws/audit.ts";
 import type { Aws } from "../../../deploy/hosts/aws/cli.ts";
 import { gateCode } from "../../../deploy/hosts/aws/gate.ts";
+import { PRIVATE_AGENT_CONF } from "../../../deploy/hosts/aws/machine.ts";
 import type { AwsShape } from "../../../deploy/hosts/aws/template.ts";
 import { buildPagesFunction, FUNCTION_MAX, isMinified, LAMBDA_INLINE_MAX, refused } from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -176,8 +177,11 @@ const AuditPlan = Schema.Struct({
     "none",
     "live-cf-1byte",
     "live-lambda-1byte",
+    "live-ec2-1byte",
     "live-missing-cf",
     "live-missing-lambda",
+    "live-missing-ec2",
+    "live-ec2-no-machine",
     "local-file",
     "local-sums",
     "local-manifest-hash",
@@ -186,6 +190,7 @@ const AuditPlan = Schema.Struct({
     "local-missing-manifest",
     "local-bad-json",
     "local-unit-hash-mismatch",
+    "local-ec2-bad-path",
   ]),
   zipMethod: Schema.Literals(["stored", "deflated"]),
 });
@@ -210,11 +215,14 @@ function toyAudit(p: AuditPlan): AuditOutcome {
   const isAlb = p.front == "alb" || p.front == "alb-priv";
   const isPagesOnly = isAlb || p.front == "cloudfront";
   const hasPrivateConf = p.front == "gate-off-priv" || p.front == "alb-priv";
-  const unitIds = isPagesOnly
-    ? ["GatePages"]
-    : p.front == "gate-oauth" || p.front == "gate-bridge"
-      ? ["GateAgents", "GateEdge", "GateLambda", "GateOauthLambda", "GatePages", "GateRequest", "GateResponse"]
-      : ["GateEdge", "GateLambda", "GatePages", "GateRequest", "GateResponse"];
+  const unitIds = [
+    ...(isPagesOnly
+      ? ["GatePages"]
+      : p.front == "gate-oauth" || p.front == "gate-bridge"
+        ? ["GateAgents", "GateEdge", "GateLambda", "GateOauthLambda", "GatePages", "GateRequest", "GateResponse"]
+        : ["GateEdge", "GateLambda", "GatePages", "GateRequest", "GateResponse"]),
+    ...(hasPrivateConf ? ["PrivateAgentNginx"] : []),
+  ].sort();
   const base: AuditOutcome = {
     deterministic: true,
     unminifiedOk: true,
@@ -233,6 +241,10 @@ function toyAudit(p: AuditPlan): AuditOutcome {
   if (p.tamper == "live-missing-cf") return { ...base, ok: false, diffKind: "missing" };
   if (p.tamper == "live-lambda-1byte") return hasLambda ? { ...base, ok: false, diffKind: "drift" } : base;
   if (p.tamper == "live-missing-lambda") return hasLambda ? { ...base, ok: false, diffKind: "missing" } : base;
+  if (p.tamper == "live-ec2-1byte") return hasPrivateConf ? { ...base, ok: false, diffKind: "drift" } : base;
+  if (p.tamper == "live-missing-ec2" || p.tamper == "live-ec2-no-machine")
+    return hasPrivateConf ? { ...base, ok: false, diffKind: "missing" } : base;
+  if (p.tamper == "local-ec2-bad-path") return hasPrivateConf ? { ...base, ok: false, hasLocalError: true, diffKind: "missing" } : base;
   if (p.tamper == "local-missing-manifest" || p.tamper == "local-bad-json") {
     return { ...base, ok: false, hasLocalError: true, checked: 0 };
   }
@@ -260,8 +272,16 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
       con("clean-alb-priv", ["clean"], () => ({ front: "alb-priv", tamper: "none", zipMethod: "deflated" })),
       con("drift-live-cf", ["drift"], () => ({ front: "gate-off-priv", tamper: "live-cf-1byte", zipMethod: "deflated" })),
       con("drift-live-lambda", ["drift"], () => ({ front: "gate-off-priv", tamper: "live-lambda-1byte", zipMethod: "deflated" })),
+      con("drift-live-ec2", ["drift"], () => ({ front: "alb-priv", tamper: "live-ec2-1byte", zipMethod: "deflated" })),
       con("missing-live-cf", ["missing"], () => ({ front: "gate-bridge", tamper: "live-missing-cf", zipMethod: "stored" })),
       con("missing-live-lambda", ["missing"], () => ({ front: "gate-off", tamper: "live-missing-lambda", zipMethod: "deflated" })),
+      con("missing-live-ec2", ["missing"], () => ({ front: "gate-off-priv", tamper: "live-missing-ec2", zipMethod: "deflated" })),
+      con("missing-live-ec2-no-machine", ["missing"], () => ({
+        front: "alb-priv",
+        tamper: "live-ec2-no-machine",
+        zipMethod: "deflated",
+      })),
+      con("tamper-local-ec2-path", ["local-error"], () => ({ front: "alb-priv", tamper: "local-ec2-bad-path", zipMethod: "deflated" })),
       con("tamper-local-file", ["local-error"], () => ({ front: "gate-off-priv", tamper: "local-file", zipMethod: "deflated" })),
       con("tamper-local-sums", ["local-error"], () => ({ front: "gate-off", tamper: "local-sums", zipMethod: "stored" })),
       con("tamper-local-manifest-hash", ["local-error"], () => ({
@@ -304,9 +324,11 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               if (u.logicalId != "GatePages" && (p.front == "gate-off" || p.front == "gate-off-priv")) {
                 if (u.minified || isMinified(code)) unminifiedOk = false;
               }
-            } else {
+            } else if (u.kind == "lambda") {
               if (code.length > LAMBDA_INLINE_MAX) unminifiedOk = false;
               if (u.logicalId == "GateLambda" && (u.minified || isMinified(code))) unminifiedOk = false;
+            } else {
+              if (u.minified || u.name != PRIVATE_AGENT_CONF) unminifiedOk = false;
             }
           }
 
@@ -326,6 +348,18 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
           } else if (p.tamper == "live-missing-lambda") {
             const lam = m1.units.find((u) => u.kind == "lambda");
             if (lam) liveByLogical[lam.logicalId] = null;
+          } else if (p.tamper == "live-ec2-1byte") {
+            const ec2 = m1.units.find((u) => u.kind == "ec2-file");
+            if (ec2) liveByLogical[ec2.logicalId] = `${liveByLogical[ec2.logicalId]}# stale /oauth/refresh\n`;
+          } else if (p.tamper == "live-missing-ec2") {
+            const ec2 = m1.units.find((u) => u.kind == "ec2-file");
+            if (ec2) liveByLogical[ec2.logicalId] = null;
+          } else if (p.tamper == "local-ec2-bad-path") {
+            const hasEc2 = m1.units.some((u) => u.kind == "ec2-file");
+            if (hasEc2) {
+              const edited = { ...m1, units: m1.units.map((u) => (u.kind == "ec2-file" ? { ...u, name: "/etc/shadow" } : u)) };
+              writeFileSync(join(bDir, "manifest.json"), JSON.stringify(edited));
+            }
           } else if (p.tamper == "local-file") {
             writeFileSync(join(bDir, m1.units[0].file), `${readFileSync(join(bDir, m1.units[0].file), "utf8")} `);
           } else if (p.tamper == "local-sums") {
@@ -414,6 +448,18 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
                 );
                 return { Code: { Location: url } };
               }
+              if (args[0] == "ssm" && args[1] == "send-command") {
+                const inst = args[args.indexOf("--instance-ids") + 1];
+                if (inst != "i-0123456789abcdef0") throw new Error(`unexpected instance ${inst}`);
+                const params = JSON.parse(args[args.indexOf("--parameters") + 1]) as { commands: string[] };
+                if (!params.commands[0]?.includes(PRIVATE_AGENT_CONF)) throw new Error("expected PRIVATE_AGENT_CONF read");
+                return { Command: { CommandId: "cmd-audit-ec2" } };
+              }
+              if (args[0] == "ssm" && args[1] == "get-command-invocation") {
+                const ec2Code = liveByLogical.PrivateAgentNginx;
+                const out = ec2Code == null ? "MISSING\n" : `${Buffer.from(ec2Code, "utf8").toString("base64")}\n`;
+                return { Status: "Success", StandardOutputContent: out, StandardErrorContent: "" };
+              }
               throw new Error(`unexpected mainAws ${args.join(" ")}`);
             }) as Aws;
             const fakeFetch = (async (input: RequestInfo | URL) => {
@@ -428,7 +474,8 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               return new Response(bytes as BodyInit, { status: 200 });
             }) as typeof fetch;
 
-            result = await verifyDeployedAuditBundle(dir, shape.stack, mainAws, edgeAws, fakeFetch);
+            const machine = p.tamper == "live-ec2-no-machine" ? undefined : "i-0123456789abcdef0";
+            result = await verifyDeployedAuditBundle(dir, shape.stack, mainAws, edgeAws, fakeFetch, machine);
             // Sanity: readAuditManifest matches sha256Hex on clean runs.
             if (p.tamper == "none") {
               const reread = readAuditManifest(dir, shape.stack);
@@ -477,6 +524,15 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
       name: "catches 1-byte deployed Lambda drift",
       law: "deploy.aws-audit-bundle-integrity",
       history: "drift-live-lambda",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "outcome" ? { checkpoint: o.checkpoint, value: { ...(o.value as AuditOutcome), ok: true, diffKind: "none" } } : o
+        ),
+    },
+    {
+      name: "catches live EC2 private-agent nginx drift",
+      law: "deploy.aws-audit-bundle-integrity",
+      history: "drift-live-ec2",
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint == "outcome" ? { checkpoint: o.checkpoint, value: { ...(o.value as AuditOutcome), ok: true, diffKind: "none" } } : o

@@ -37,7 +37,7 @@ import { hasDeployer } from "./deployer";
 import { buildPagesFunction } from "../../../gate/build.ts";
 import { auditDir, readAuditManifest, writeAuditBundle } from "./audit";
 import { gateCode, putEdgeKey, putGateHash } from "./gate";
-import { provisionScript, putPrograms, onMachine, sqlScript, untilReachable } from "./machine";
+import { onMachine, provisionScript, putPrograms, sqlScript, syncPrivateAgentNginxScript, untilReachable } from "./machine";
 import {
   applyStack,
   CERT_REGION,
@@ -533,18 +533,27 @@ export function syncAwsEntry(existing: AwsEntry, a: Answers, outputs?: Record<st
   return { entry: { ...existing, aws, vars }, changed };
 }
 
-/** Applies synced AWS entry changes, reprovisions EC2 when PrivateLink changes, and deploys with `--write-spec`. */
+/** Applies synced AWS entry changes, keeps EC2 private-agent nginx in sync, and deploys with `--write-spec` when needed. */
 export async function updateAwsEntry(
   dir: string,
   cur: AwsEntry,
   a: Answers,
   outputs: Record<string, string>,
-  o: { noTests?: boolean; print: (line: string) => void }
+  o: {
+    noTests?: boolean;
+    print: (line: string) => void;
+    syncNginx?: (entry: AwsEntry, print: (line: string) => void) => Promise<"updated" | "unchanged">;
+  }
 ): Promise<{ entry: AwsEntry; changed: string[] }> {
   const res = syncAwsEntry(cur, a, outputs);
-  if (!res.changed.length) return res;
+  const syncNginx = o.syncNginx ?? syncPrivateAgentNginx;
+  if (!res.changed.length) {
+    if (res.entry.aws.privateAgent) await syncNginx(res.entry, o.print);
+    return res;
+  }
   writeConfig(dir, withEntry(readConfig(dir), res.entry));
   if (res.changed.includes("privateAgent")) await reprovisionMachine(res.entry, o.print);
+  else if (res.entry.aws.privateAgent) await syncNginx(res.entry, o.print);
   await deployInstance({
     dir,
     host: a.host,
@@ -627,6 +636,26 @@ export interface FirstAws {
   print: (line: string) => void;
   noTests?: boolean;
   suite?: DeployOptions["suite"];
+}
+
+/**
+ * Rewrites `/etc/nginx/erga-private-agent.conf` on an existing EC2 machine via SSM and reloads nginx when it differs
+ * from `privateAgentNginxConf(host)`. Returns `"updated"` or `"unchanged"`.
+ */
+export async function syncPrivateAgentNginx(
+  entry: AwsEntry,
+  print: (line: string) => void,
+  aws: Aws = awsCli({ profile: entry.profile, region: entry.aws.region })
+): Promise<"updated" | "unchanged"> {
+  if (!entry.aws.privateAgent) return "unchanged";
+  await untilReachable(aws, entry.aws.machine, print);
+  const out = (await onMachine(aws, entry.aws.machine, syncPrivateAgentNginxScript(entry.aws.privateAgent.host))).trim().split("\n").at(-1);
+  if (out == "updated") {
+    print("Private agent nginx config updated and reloaded.");
+    return "updated";
+  }
+  print("Private agent nginx config is up to date.");
+  return "unchanged";
 }
 
 /** Runs the idempotent machine provision script (celld, Chrome, and optional PrivateLink `:8082` nginx proxy). */

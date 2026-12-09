@@ -9,8 +9,16 @@ import { decodeSpec } from "../../../deploy/deployer/spec";
 import type { Aws } from "../../../deploy/hosts/aws/cli";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
 import { putEdgeKey } from "../../../deploy/hosts/aws/gate";
-import { deployScript, PRIVATE_AGENT_LOCATIONS, privateAgentNginxConf, provisionScript } from "../../../deploy/hosts/aws/machine";
-import { awsEntry, syncAwsEntry, verifyPrivateDns } from "../../../deploy/hosts/aws/setup";
+import {
+  deployScript,
+  PRIVATE_AGENT_CONF,
+  PRIVATE_AGENT_LOCATIONS,
+  privateAgentNginxConf,
+  provisionScript,
+  readPrivateAgentNginxScript,
+  syncPrivateAgentNginxScript,
+} from "../../../deploy/hosts/aws/machine";
+import { awsEntry, syncAwsEntry, syncPrivateAgentNginx, updateAwsEntry, verifyPrivateDns } from "../../../deploy/hosts/aws/setup";
 import { stackMigrationOrder } from "../../../deploy/hosts/aws/stack";
 import { type AwsShape, type GateCode, PRIVATE_AGENT_PORT, stackTemplate, TEMPLATE_MAX } from "../../../deploy/hosts/aws/template";
 import { noAnswers } from "../../../deploy/own/plan";
@@ -437,4 +445,134 @@ test("syncAwsEntry updates explicitly given deploy vars on an existing AWS entry
       trustedRedirects: ["https://service.example.org/cb"],
     }).changed
   ).toEqual([]);
+});
+
+test("syncPrivateAgentNginxScript atomically updates drifted nginx config, reloads, and stays idempotent; updateAwsEntry syncs even with zero entry changes", async () => {
+  const host = "mcp.erga.example.com";
+  const want = privateAgentNginxConf(host);
+  const syncScript = syncPrivateAgentNginxScript(host);
+  const readScript = readPrivateAgentNginxScript();
+  expect(Bun.spawnSync(["bash", "-n"], { stdin: Buffer.from(syncScript) }).exitCode).toBe(0);
+  expect(Bun.spawnSync(["bash", "-n"], { stdin: Buffer.from(readScript) }).exitCode).toBe(0);
+
+  // Execute the real bash scripts against a temp directory with fake nginx & systemctl binaries.
+  const dir = mkdtempSync(join(tmpdir(), "erga-priv-nginx-sync-"));
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const confPath = join(dir, "erga-private-agent.conf");
+  const actionsPath = join(dir, "actions.log");
+  const fakeNginx = join(bin, "nginx");
+  writeFileSync(
+    fakeNginx,
+    `#!/bin/bash
+echo "nginx $*" >> "${actionsPath}"
+if [ "$1" = "-t" ] && [ -f "${dir}/fail-test" ]; then echo "syntax error" >&2; exit 1; fi
+exit 0
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "systemctl"),
+    `#!/bin/bash
+echo "systemctl $*" >> "${actionsPath}"
+if [ "$1" = "is-active" ]; then [ ! -f "${dir}/inactive" ]; exit $?; fi
+exit 0
+`,
+    { mode: 0o755 }
+  );
+  const runBash = (script: string) =>
+    Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  const localizedSync = syncScript
+    .replaceAll("/etc/nginx/.erga-private-agent.conf.XXXXXX", `${dir}/.erga-private-agent.conf.XXXXXX`)
+    .replaceAll(PRIVATE_AGENT_CONF, confPath)
+    .replaceAll("/usr/sbin/nginx", fakeNginx);
+  const localizedRead = readScript.replaceAll(PRIVATE_AGENT_CONF, confPath);
+
+  try {
+    // Missing file reads as MISSING.
+    expect(runBash(localizedRead).stdout.toString().trim()).toBe("MISSING");
+
+    // Drifted file (e.g. old config with /oauth/refresh): nginx -t passes -> atomically updated + reloaded.
+    writeFileSync(confPath, "# old config allowing /oauth/refresh\n");
+    const first = runBash(localizedSync);
+    expect([first.exitCode, first.stdout.toString().trim()]).toEqual([0, "updated"]);
+    expect(readFileSync(confPath, "utf8")).toBe(want);
+    const firstActions = readFileSync(actionsPath, "utf8");
+    expect(firstActions).toContain("nginx -t -c ");
+    expect(firstActions).toContain(`nginx -c ${confPath} -s reload`);
+
+    // readPrivateAgentNginxScript round-trips exact bytes via base64.
+    const rawRead = runBash(localizedRead);
+    expect(rawRead.exitCode).toBe(0);
+    expect(Buffer.from(rawRead.stdout.toString().trim(), "base64").toString("utf8")).toBe(want);
+
+    // Second run with identical file is a no-op (no nginx -t or reload).
+    writeFileSync(actionsPath, "");
+    const second = runBash(localizedSync);
+    expect([second.exitCode, second.stdout.toString().trim()]).toEqual([0, "unchanged"]);
+    expect(readFileSync(actionsPath, "utf8")).toBe("");
+
+    // Failed nginx -t aborts before replacing the live config.
+    writeFileSync(confPath, "# previous working config\n");
+    writeFileSync(join(dir, "fail-test"), "1");
+    const bad = runBash(localizedSync);
+    expect(bad.exitCode).toBe(1);
+    expect(readFileSync(confPath, "utf8")).toBe("# previous working config\n");
+    rmSync(join(dir, "fail-test"));
+
+    // Inactive service writes config and calls systemctl restart erga-private-agent.
+    writeFileSync(join(dir, "inactive"), "1");
+    writeFileSync(actionsPath, "");
+    const restarted = runBash(localizedSync);
+    expect([restarted.exitCode, restarted.stdout.toString().trim()]).toEqual([0, "updated"]);
+    expect(readFileSync(confPath, "utf8")).toBe(want);
+    expect(readFileSync(actionsPath, "utf8")).toContain("systemctl restart erga-private-agent");
+
+    // syncPrivateAgentNginx + updateAwsEntry call SSM sync even when entry fields are unchanged.
+    const existing = awsEntry(
+      { ...viaGate, pages: "example-pages.com" },
+      "123456789012",
+      {
+        AppHost: "erga.example.com",
+        Bucket: "erga-bucket",
+        Machine: "i-0123456789abcdef0",
+        GateKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:GateKey-AbCdEf",
+        PrivateHost: host,
+        PrivateAgentKey: "arn:aws:secretsmanager:us-west-2:123456789012:secret:Priv-1",
+      },
+      undefined
+    );
+    const logs: string[] = [];
+    let ssmStatus = "updated\n";
+    const fakeAws = (async (...args: string[]) => {
+      if (args[1] == "describe-instance-information") return { InstanceInformationList: [{ PingStatus: "Online" }] };
+      if (args[1] == "send-command") return { Command: { CommandId: "c1" } };
+      if (args[1] == "get-command-invocation") return { Status: "Success", StandardOutputContent: ssmStatus, StandardErrorContent: "" };
+      throw new Error(`unexpected ${args.join(" ")}`);
+    }) as Aws;
+    expect(await syncPrivateAgentNginx(existing, (l) => logs.push(l), fakeAws)).toBe("updated");
+    expect(logs.at(-1)).toBe("Private agent nginx config updated and reloaded.");
+    ssmStatus = "unchanged\n";
+    expect(await syncPrivateAgentNginx(existing, (l) => logs.push(l), fakeAws)).toBe("unchanged");
+    expect(logs.at(-1)).toBe("Private agent nginx config is up to date.");
+
+    const syncedHosts: string[] = [];
+    const res = await updateAwsEntry(
+      dir,
+      existing,
+      { ...viaGate, pages: "example-pages.com" },
+      {},
+      {
+        print: () => {},
+        syncNginx: async (e) => {
+          syncedHosts.push(e.aws.privateAgent?.host ?? "");
+          return "updated";
+        },
+      }
+    );
+    expect(res.changed).toEqual([]);
+    expect(syncedHosts).toEqual([host]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

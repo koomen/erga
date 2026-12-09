@@ -76,6 +76,12 @@ test("writeAuditBundle writes verbatim unminified off+privateHost edge files, re
     expect(existsSync(join(bDir, "GateAgents.js"))).toBe(false);
     expect(existsSync(join(bDir, "GateOauthLambda.js"))).toBe(false);
     expect(existsSync(join(bDir, "erga-private-agent.conf"))).toBe(true);
+    expect(mOff.units.find((u) => u.logicalId == "PrivateAgentNginx")).toMatchObject({
+      file: "erga-private-agent.conf",
+      kind: "ec2-file",
+      name: "/etc/nginx/erga-private-agent.conf",
+      minified: false,
+    });
     expect(mOff.bundleHash).not.toBe(mOauth.bundleHash);
     expect(mOff.bundleHash).toMatch(/^[0-9a-f]{64}$/);
     expect(readAuditManifest(dir, "erga-test")).toEqual(mOff);
@@ -85,14 +91,20 @@ test("writeAuditBundle writes verbatim unminified off+privateHost edge files, re
       expect(isMinified(readFileSync(join(bDir, u.file), "utf8"))).toBe(false);
     }
 
-    // Compare live match vs drift vs missing.
+    // Compare live match vs drift vs missing (including EC2 private-agent nginx config).
     const live = Object.fromEntries(mOff.units.map((u) => [u.logicalId, readFileSync(join(bDir, u.file), "utf8")]));
     expect(compareAuditBundle(bDir, live).ok).toBe(true);
-    const drifted = compareAuditBundle(bDir, { ...live, GateRequest: `${live.GateRequest}\n// extra`, GateLambda: null });
+    const drifted = compareAuditBundle(bDir, {
+      ...live,
+      GateRequest: `${live.GateRequest}\n// extra`,
+      GateLambda: null,
+      PrivateAgentNginx: `${live.PrivateAgentNginx}# stale /oauth/refresh\n`,
+    });
     expect(drifted.ok).toBe(false);
     const lines = auditProblems(drifted);
     expect(lines.some((l) => l.includes("GateRequest") && l.includes("deployed code differs from bundle"))).toBe(true);
     expect(lines.some((l) => l.includes("GateLambda") && l.includes("missing on AWS"))).toBe(true);
+    expect(lines.some((l) => l.includes("PrivateAgentNginx") && l.includes("deployed code differs from bundle"))).toBe(true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

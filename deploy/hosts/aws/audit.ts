@@ -14,13 +14,13 @@ import * as Schema from "effect/Schema";
 import { isMinified } from "../../../gate/build.ts";
 import type { Fetch } from "../../deployer/http";
 import type { Aws } from "./cli";
-import { privateAgentNginxConf } from "./machine";
+import { onMachine, PRIVATE_AGENT_CONF, privateAgentNginxConf, readPrivateAgentNginxScript } from "./machine";
 import { CERT_REGION, templatesDir } from "./stack";
 import { type AwsShape, GATE_FUNCTIONS, gatePartsOf } from "./template";
 
 const AuditUnitSchema = Schema.Struct({
   file: Schema.String,
-  kind: Schema.Literals(["cloudfront-function", "lambda"]),
+  kind: Schema.Literals(["cloudfront-function", "lambda", "ec2-file"]),
   logicalId: Schema.String,
   name: Schema.optionalKey(Schema.String),
   stack: Schema.String,
@@ -130,7 +130,7 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
   const addUnit = (
     file: string,
     code: string,
-    meta: { kind: "cloudfront-function" | "lambda"; logicalId: string; name?: string; stack: string; region: string }
+    meta: { kind: "cloudfront-function" | "lambda" | "ec2-file"; logicalId: string; name?: string; stack: string; region: string }
   ) => {
     contents[file] = code;
     units.push({
@@ -190,7 +190,13 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
   }
 
   if (shape.privateAgent) {
-    contents["erga-private-agent.conf"] = privateAgentNginxConf(shape.privateAgent.host);
+    addUnit("erga-private-agent.conf", privateAgentNginxConf(shape.privateAgent.host), {
+      kind: "ec2-file",
+      logicalId: "PrivateAgentNginx",
+      name: PRIVATE_AGENT_CONF,
+      stack: shape.stack,
+      region,
+    });
   }
 
   const files: Record<string, string> = {};
@@ -274,6 +280,8 @@ export function compareAuditBundle(bundleDir: string, liveCode: Record<string, s
   for (const unit of manifest.units) {
     if (manifest.files[unit.file] != unit.sha256)
       localErrors.push(`manifest unit ${unit.logicalId} hash disagrees with manifest.files[${unit.file}]`);
+    if (unit.kind == "ec2-file" && unit.name != PRIVATE_AGENT_CONF)
+      localErrors.push(`manifest unit ${unit.logicalId} names unexpected EC2 path ${unit.name ?? ""}`);
     const live = Object.hasOwn(liveCode, unit.logicalId) ? liveCode[unit.logicalId] : null;
     if (live == null) {
       diffs.push({
@@ -310,12 +318,13 @@ export function compareAuditBundle(bundleDir: string, liveCode: Record<string, s
   };
 }
 
-/** Fetches the live deployed code for every unit in `manifest` from CloudFront (LIVE stage) and Lambda (ZIP `index.js`). */
+/** Fetches live deployed code for every unit in `manifest` (CloudFront LIVE, Lambda ZIP `index.js`, and EC2 nginx config via SSM). */
 export async function readDeployedEdgeCode(
   mainAws: Aws,
   edgeAws: Aws,
   manifest: AuditManifest,
-  net: Fetch = fetch
+  net: Fetch = fetch,
+  machine?: string
 ): Promise<Record<string, string | null>> {
   const live: Record<string, string | null> = {};
   const tmp = mkdtempSync(join(tmpdir(), "erga-audit-live-"));
@@ -331,6 +340,13 @@ export async function readDeployedEdgeCode(
           }
         );
         live[unit.logicalId] = got;
+      } else if (unit.kind == "ec2-file") {
+        if (!machine || unit.name != PRIVATE_AGENT_CONF) {
+          live[unit.logicalId] = null;
+          continue;
+        }
+        const out = (await onMachine(mainAws, machine, readPrivateAgentNginxScript())).trim();
+        live[unit.logicalId] = out == "MISSING" ? null : Buffer.from(out, "base64").toString("utf8");
       } else {
         const res = await mainAws<{ StackResourceDetail?: { PhysicalResourceId?: string } }>(
           "cloudformation",
@@ -390,7 +406,8 @@ export async function verifyDeployedAuditBundle(
   stack: string,
   mainAws: Aws,
   edgeAws: Aws,
-  net: Fetch = fetch
+  net: Fetch = fetch,
+  machine?: string
 ): Promise<AuditCheckResult> {
   const bDir = auditDir(dir, stack);
   let manifest: AuditManifest | null;
@@ -409,6 +426,6 @@ export async function verifyDeployedAuditBundle(
       diffs: [],
     };
   }
-  const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, net);
+  const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, net, machine);
   return compareAuditBundle(bDir, live);
 }

@@ -599,7 +599,9 @@ export async function main(argv: string[]) {
       const dir = ergaDir();
       const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
       const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
-      const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws).catch((e: Error) => fail(e.message));
+      const res = await verifyDeployedAuditBundle(dir, entry.aws.stack, mainAws, edgeAws, fetch, entry.aws.machine).catch((e: Error) =>
+        fail(e.message)
+      );
       let manifest = null;
       try {
         manifest = readAuditManifest(dir, entry.aws.stack);
@@ -610,7 +612,7 @@ export async function main(argv: string[]) {
       if (manifest) {
         for (const u of manifest.units)
           say(
-            `      ${u.logicalId.padEnd(16)} ${String(u.bytes).padStart(6)} B  ${u.minified ? "min  " : "unmin"}  sha256:${u.sha256.slice(0, 12)}  ${u.file}`
+            `      ${u.logicalId.padEnd(18)} ${String(u.bytes).padStart(6)} B  ${u.minified ? "min  " : "unmin"}  sha256:${u.sha256.slice(0, 12)}  ${u.file}`
           );
       }
       if (!res.ok) {
