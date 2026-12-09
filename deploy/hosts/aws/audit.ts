@@ -1,9 +1,11 @@
-// Per-deployment AWS edge audit bundle (.erga/aws/<stack>-audit/) and live deployed-code drift check:
-//   - writes verbatim deployed edge JS (`GatePages` + `GatePagesSw` + optional private nginx conf),
-//     a `sha256sum -c`-compatible SHA256SUMS, and a deterministic manifest.json with one top-level `bundleHash`;
-//   - `compareAuditBundle` checks both local bundle integrity and live AWS code byte-for-byte (failing on any drift);
-//   - `readDeployedEdgeCode` fetches CloudFront LIVE functions (`cloudfront get-function`) and live EC2 private-agent
-//     nginx config via SSM (`readPrivateAgentNginxScript`).
+// Per-deployment AWS edge audit bundle (.erga/aws/<stack>-audit/) and live deployed-code & network drift check:
+//   - writes verbatim deployed edge JS (`GatePages`, `GatePagesSw`), optional private nginx conf, canonical EC2
+//     `Firewall` ingress rules, and (for ALB fronts) canonical ALB listener rules, plus a `sha256sum -c`-compatible
+//     SHA256SUMS and deterministic manifest.json with one top-level `bundleHash`;
+//   - `compareAuditBundle` checks both local bundle integrity and live AWS state byte-for-byte (failing on any drift);
+//   - `readDeployedEdgeCode` fetches CloudFront LIVE functions (`cloudfront get-function`), live EC2 private-agent
+//     nginx config via SSM (`readPrivateAgentNginxScript`), live EC2 `Firewall` security group ingress
+//     (`ec2 describe-security-groups`), and live ALB listeners & rules (`elbv2 describe-listeners` / `describe-rules`).
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,13 +15,16 @@ import * as Schema from "effect/Schema";
 import type { Aws } from "./cli";
 import { onMachine, PRIVATE_AGENT_CONF, privateAgentNginxConf, readPrivateAgentNginxScript } from "./machine";
 import { templatesDir } from "./stack";
-import type { AwsShape } from "./template";
+import { type AwsShape, stackTemplate } from "./template";
 
 const isMinified = (code: string) => code.trim().split("\n").length <= 10;
 
+const AuditUnitKind = Schema.Literals(["cloudfront-function", "ec2-file", "ec2-firewall", "alb-listeners"]);
+type AuditUnitKind = typeof AuditUnitKind.Type;
+
 const AuditUnitSchema = Schema.Struct({
   file: Schema.String,
-  kind: Schema.Literals(["cloudfront-function", "ec2-file"]),
+  kind: AuditUnitKind,
   logicalId: Schema.String,
   name: Schema.optionalKey(Schema.String),
   stack: Schema.String,
@@ -72,6 +77,221 @@ export const formatChecksums = (files: Record<string, string>) =>
     .map((name) => `${files[name]}  ${name}`)
     .join("\n")}\n`;
 
+// ------------------------------------------------------------------ canonical Firewall & ALB specs (Q4 live audit)
+
+interface FirewallAtom {
+  protocol: string;
+  from: number | null;
+  to: number | null;
+  source: string;
+}
+
+const refName = (v: unknown): string => (v && typeof v == "object" && "Ref" in v ? String((v as { Ref: unknown }).Ref) : String(v));
+
+const sortFirewallAtoms = (atoms: FirewallAtom[]): string => {
+  atoms.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  return `${JSON.stringify(atoms, null, 2)}\n`;
+};
+
+/** Canonical EC2 `Firewall` ingress JSON derived from a CloudFormation template's `Resources`. */
+export function canonicalFirewallFromTemplate(resources: Record<string, any>): string {
+  const ingress = (resources.Firewall.Properties.SecurityGroupIngress ?? []) as Record<string, any>[];
+  const atoms: FirewallAtom[] = ingress.map((r) => {
+    const source = r.SourceSecurityGroupId
+      ? `sg:${refName(r.SourceSecurityGroupId)}`
+      : r.SourcePrefixListId
+        ? `pl:${String(r.SourcePrefixListId)}`
+        : r.CidrIp
+          ? `cidr:${String(r.CidrIp)}`
+          : r.CidrIpv6
+            ? `cidr6:${String(r.CidrIpv6)}`
+            : "none";
+    return {
+      protocol: String(r.IpProtocol),
+      from: typeof r.FromPort == "number" ? r.FromPort : null,
+      to: typeof r.ToPort == "number" ? r.ToPort : null,
+      source,
+    };
+  });
+  return sortFirewallAtoms(atoms);
+}
+
+/** Canonical EC2 `Firewall` ingress JSON normalized from live `ec2 describe-security-groups` `IpPermissions`. */
+export function canonicalFirewallFromAws(
+  ipPermissions: readonly Record<string, any>[],
+  physicalToLogical: ReadonlyMap<string, string>
+): string {
+  const atoms: FirewallAtom[] = [];
+  for (const p of ipPermissions) {
+    const protocol = String(p.IpProtocol);
+    const from = typeof p.FromPort == "number" ? p.FromPort : null;
+    const to = typeof p.ToPort == "number" ? p.ToPort : null;
+    const sources: string[] = [];
+    for (const pair of (p.UserIdGroupPairs ?? []) as { GroupId: string }[])
+      sources.push(`sg:${physicalToLogical.get(pair.GroupId) ?? pair.GroupId}`);
+    for (const pl of (p.PrefixListIds ?? []) as { PrefixListId: string }[]) sources.push(`pl:${pl.PrefixListId}`);
+    for (const ip of (p.IpRanges ?? []) as { CidrIp: string }[]) sources.push(`cidr:${ip.CidrIp}`);
+    for (const ip6 of (p.Ipv6Ranges ?? []) as { CidrIpv6: string }[]) sources.push(`cidr6:${ip6.CidrIpv6}`);
+    if (!sources.length) sources.push("none");
+    for (const source of sources) atoms.push({ protocol, from, to, source });
+  }
+  return sortFirewallAtoms(atoms);
+}
+
+const sortedStrings = (vals: readonly unknown[]): string[] => vals.map(String).sort();
+
+function normalizeAlbCondition(c: Record<string, any>): Record<string, unknown> {
+  const field = String(c.Field);
+  if (field == "host-header") return { field, values: sortedStrings(c.HostHeaderConfig.Values) };
+  if (field == "path-pattern") return { field, values: sortedStrings(c.PathPatternConfig.Values) };
+  if (field == "http-request-method") return { field, values: sortedStrings(c.HttpRequestMethodConfig.Values) };
+  if (field == "http-header")
+    return { field, name: String(c.HttpHeaderConfig.HttpHeaderName), values: sortedStrings(c.HttpHeaderConfig.Values) };
+  return { field, raw: c };
+}
+
+function normalizeAlbAction(a: Record<string, any>, physicalToLogical?: ReadonlyMap<string, string>): Record<string, unknown> {
+  const type = String(a.Type);
+  const mapTarget = (v: unknown) => {
+    const raw = refName(v);
+    return physicalToLogical?.get(raw) ?? raw;
+  };
+  if (type == "authenticate-oidc") {
+    const cfg = a.AuthenticateOidcConfig as Record<string, any>;
+    const extra = cfg.AuthenticationRequestExtraParams as Record<string, unknown> | undefined;
+    return {
+      type,
+      issuer: String(cfg.Issuer),
+      authorize: String(cfg.AuthorizationEndpoint),
+      token: String(cfg.TokenEndpoint),
+      userinfo: String(cfg.UserInfoEndpoint),
+      clientId: String(cfg.ClientId),
+      scope: String(cfg.Scope),
+      cookie: String(cfg.SessionCookieName),
+      timeout: Number(cfg.SessionTimeout),
+      onUnauthenticated: String(cfg.OnUnauthenticatedRequest),
+      extraParams: extra && Object.keys(extra).length ? extra : undefined,
+    };
+  }
+  if (type == "forward") {
+    const tgs = a.ForwardConfig?.TargetGroups as { TargetGroupArn: unknown; Weight?: number }[] | undefined;
+    if (tgs && (tgs.length != 1 || tgs[0].Weight != 1)) {
+      return {
+        type,
+        targets: tgs
+          .map((t) => ({ target: mapTarget(t.TargetGroupArn), weight: t.Weight ?? 1 }))
+          .sort((x, y) => x.target.localeCompare(y.target) || x.weight - y.weight),
+      };
+    }
+    return { type, target: mapTarget(tgs ? tgs[0].TargetGroupArn : a.TargetGroupArn) };
+  }
+  if (type == "fixed-response") {
+    const cfg = a.FixedResponseConfig as Record<string, any>;
+    return {
+      type,
+      statusCode: String(cfg.StatusCode),
+      contentType: String(cfg.ContentType),
+      messageBody: String(cfg.MessageBody),
+    };
+  }
+  if (type == "redirect") {
+    const cfg = a.RedirectConfig as Record<string, any>;
+    const host = cfg.Host && cfg.Host != "#{host}" ? String(cfg.Host) : undefined;
+    const path = cfg.Path && cfg.Path != "/#{path}" ? String(cfg.Path) : undefined;
+    const query = cfg.Query && cfg.Query != "#{query}" ? String(cfg.Query) : undefined;
+    return {
+      type,
+      protocol: String(cfg.Protocol),
+      port: String(cfg.Port),
+      statusCode: String(cfg.StatusCode),
+      host,
+      path,
+      query,
+    };
+  }
+  return { type, raw: a };
+}
+
+const actionOrder = (a: Record<string, any>) => Number(a.Order ?? 0);
+
+function normalizeAlbActions(actions: readonly Record<string, any>[], physicalToLogical?: ReadonlyMap<string, string>) {
+  return [...actions].sort((a, b) => actionOrder(a) - actionOrder(b)).map((a) => normalizeAlbAction(a, physicalToLogical));
+}
+
+function normalizeAlbRule(
+  priority: string,
+  conditions: readonly Record<string, any>[],
+  actions: readonly Record<string, any>[],
+  physicalToLogical?: ReadonlyMap<string, string>
+) {
+  const normConds = conditions.map(normalizeAlbCondition).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  return { priority, conditions: normConds, actions: normalizeAlbActions(actions, physicalToLogical) };
+}
+
+const prioRank = (p: string) => (p == "default" ? Number.MAX_SAFE_INTEGER : Number(p));
+
+interface CanonicalAlbListener {
+  port: number;
+  protocol: string;
+  sslPolicy?: string;
+  rules: ReturnType<typeof normalizeAlbRule>[];
+}
+
+const formatCanonicalAlb = (listeners: CanonicalAlbListener[]): string => {
+  listeners.sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
+  return `${JSON.stringify({ listeners }, null, 2)}\n`;
+};
+
+/** Canonical ALB listeners & rules JSON derived from a CloudFormation template's `Resources`. */
+export function canonicalAlbFromTemplate(resources: Record<string, any>): string {
+  const byListener = new Map<string, ReturnType<typeof normalizeAlbRule>[]>();
+  for (const res of Object.values(resources) as { Type: string; Properties: Record<string, any> }[]) {
+    if (res.Type != "AWS::ElasticLoadBalancingV2::ListenerRule") continue;
+    const p = res.Properties;
+    const id = refName(p.ListenerArn);
+    const list = byListener.get(id) ?? [];
+    list.push(normalizeAlbRule(String(p.Priority), p.Conditions, p.Actions));
+    byListener.set(id, list);
+  }
+  const listeners: CanonicalAlbListener[] = [];
+  for (const [id, res] of Object.entries(resources) as [string, { Type: string; Properties: Record<string, any> }][]) {
+    if (res.Type != "AWS::ElasticLoadBalancingV2::Listener") continue;
+    const p = res.Properties;
+    if (refName(p.LoadBalancerArn) != "Alb") continue;
+    const rules = [...(byListener.get(id) ?? []), normalizeAlbRule("default", [], p.DefaultActions)].sort(
+      (a, b) => prioRank(a.priority) - prioRank(b.priority)
+    );
+    listeners.push({
+      port: Number(p.Port),
+      protocol: String(p.Protocol),
+      ...(p.SslPolicy ? { sslPolicy: String(p.SslPolicy) } : {}),
+      rules,
+    });
+  }
+  return formatCanonicalAlb(listeners);
+}
+
+/** Canonical ALB listeners & rules JSON normalized from live `elbv2 describe-listeners` and `describe-rules`. */
+export function canonicalAlbFromAws(
+  liveListeners: readonly Record<string, any>[],
+  rulesByListenerArn: ReadonlyMap<string, readonly Record<string, any>[] | undefined>,
+  physicalToLogical: ReadonlyMap<string, string>
+): string {
+  const listeners: CanonicalAlbListener[] = liveListeners.map((l) => {
+    const rawRules = rulesByListenerArn.get(String(l.ListenerArn)) ?? [];
+    const rules = rawRules
+      .map((r) => normalizeAlbRule(r.IsDefault ? "default" : String(r.Priority), r.Conditions, r.Actions, physicalToLogical))
+      .sort((a, b) => prioRank(a.priority) - prioRank(b.priority));
+    return {
+      port: Number(l.Port),
+      protocol: String(l.Protocol),
+      ...(l.SslPolicy ? { sslPolicy: String(l.SslPolicy) } : {}),
+      rules,
+    };
+  });
+  return formatCanonicalAlb(listeners);
+}
+
 /**
  * Writes the per-deployment audit bundle for `shape` into `.erga/aws/<stack>-audit/`.
  * Every deployed CloudFront Function is written verbatim alongside `SHA256SUMS` and `manifest.json`.
@@ -84,7 +304,7 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
   const addUnit = (
     file: string,
     code: string,
-    meta: { kind: "cloudfront-function" | "ec2-file"; logicalId: string; name: string; stack: string; region: string }
+    meta: { kind: AuditUnitKind; logicalId: string; name: string; stack: string; region: string }
   ) => {
     contents[file] = code;
     units.push({
@@ -121,6 +341,25 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
       kind: "ec2-file",
       logicalId: "PrivateAgentNginx",
       name: PRIVATE_AGENT_CONF,
+      stack: shape.stack,
+      region,
+    });
+  }
+
+  const resources = (stackTemplate(shape) as { Resources: Record<string, any> }).Resources;
+  addUnit("Firewall.json", canonicalFirewallFromTemplate(resources), {
+    kind: "ec2-firewall",
+    logicalId: "Firewall",
+    name: "Firewall",
+    stack: shape.stack,
+    region,
+  });
+
+  if (shape.edge.kind == "alb") {
+    addUnit("AlbListeners.json", canonicalAlbFromTemplate(resources), {
+      kind: "alb-listeners",
+      logicalId: "AlbListeners",
+      name: "Alb",
       stack: shape.stack,
       region,
     });
@@ -245,7 +484,7 @@ export function compareAuditBundle(bundleDir: string, liveCode: Record<string, s
   };
 }
 
-/** Fetches live deployed code for every unit in `manifest` (CloudFront LIVE functions and EC2 nginx config via SSM). */
+/** Fetches live deployed state for every unit in `manifest` (CloudFront LIVE functions, EC2 nginx, Firewall SG, and ALB listeners/rules). */
 export async function readDeployedEdgeCode(
   mainAws: Aws,
   edgeAws: Aws,
@@ -253,6 +492,24 @@ export async function readDeployedEdgeCode(
   machine?: string
 ): Promise<Record<string, string | null>> {
   const live: Record<string, string | null> = {};
+  const needsStack = manifest.units.some((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
+  const logicalToPhysical = new Map<string, string>();
+  const physicalToLogical = new Map<string, string>();
+  if (needsStack) {
+    const stackRes = await mainAws<{ StackResources?: { LogicalResourceId: string; PhysicalResourceId: string }[] }>(
+      "cloudformation",
+      "describe-stack-resources",
+      "--stack-name",
+      manifest.stack
+    ).catch((e: Error) => {
+      if (/does not exist|ValidationError/i.test(e.message)) return null;
+      throw e;
+    });
+    for (const r of stackRes?.StackResources ?? []) {
+      logicalToPhysical.set(r.LogicalResourceId, r.PhysicalResourceId);
+      physicalToLogical.set(r.PhysicalResourceId, r.LogicalResourceId);
+    }
+  }
   const tmp = mkdtempSync(join(tmpdir(), "erga-audit-live-"));
   try {
     for (const unit of manifest.units) {
@@ -266,13 +523,53 @@ export async function readDeployedEdgeCode(
           }
         );
         live[unit.logicalId] = got;
-      } else {
+      } else if (unit.kind == "ec2-file") {
         if (!machine || unit.name != PRIVATE_AGENT_CONF) {
           live[unit.logicalId] = null;
           continue;
         }
         const out = (await onMachine(mainAws, machine, readPrivateAgentNginxScript())).trim();
         live[unit.logicalId] = out == "MISSING" ? null : Buffer.from(out, "base64").toString("utf8");
+      } else if (unit.kind == "ec2-firewall") {
+        const groupId = logicalToPhysical.get(unit.name!);
+        if (!groupId) {
+          live[unit.logicalId] = null;
+          continue;
+        }
+        const sgs = await mainAws<{ SecurityGroups?: { IpPermissions?: Record<string, any>[] }[] }>(
+          "ec2",
+          "describe-security-groups",
+          "--group-ids",
+          groupId
+        ).catch((e: Error) => {
+          if (/InvalidGroup\.NotFound|NotFound/i.test(e.message)) return null;
+          throw e;
+        });
+        const sg = sgs?.SecurityGroups?.[0];
+        live[unit.logicalId] = sg ? canonicalFirewallFromAws(sg.IpPermissions ?? [], physicalToLogical) : null;
+      } else {
+        const albArn = logicalToPhysical.get(unit.name!);
+        if (!albArn) {
+          live[unit.logicalId] = null;
+          continue;
+        }
+        const ls = await mainAws<{ Listeners?: Record<string, any>[] }>("elbv2", "describe-listeners", "--load-balancer-arn", albArn).catch(
+          (e: Error) => {
+            if (/LoadBalancerNotFound|NotFound/i.test(e.message)) return null;
+            throw e;
+          }
+        );
+        if (!ls?.Listeners) {
+          live[unit.logicalId] = null;
+          continue;
+        }
+        const rulesByArn = new Map<string, readonly Record<string, any>[] | undefined>();
+        for (const l of ls.Listeners) {
+          const arn = String(l.ListenerArn);
+          const rr = await mainAws<{ Rules?: Record<string, any>[] }>("elbv2", "describe-rules", "--listener-arn", arn);
+          rulesByArn.set(arn, rr.Rules);
+        }
+        live[unit.logicalId] = canonicalAlbFromAws(ls.Listeners, rulesByArn, physicalToLogical);
       }
     }
   } finally {

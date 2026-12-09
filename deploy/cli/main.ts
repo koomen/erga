@@ -617,9 +617,11 @@ export async function main(argv: string[]) {
       }
       if (!res.ok) {
         for (const p of auditProblems(res)) say(`      DIFF  ${p}`);
-        return fail("Deployed AWS edge code differs from the audit bundle.");
+        return fail("Deployed AWS edge and network configuration differs from the audit bundle.");
       }
-      say(`PASS  Deployed AWS edge code matches the audit bundle (${res.checked} units, sha256:${res.bundleHash.slice(0, 12)}).`);
+      say(
+        `PASS  Deployed AWS edge and network configuration matches the audit bundle (${res.checked} units, sha256:${res.bundleHash.slice(0, 12)}).`
+      );
       return;
     }
     case "feedback": {

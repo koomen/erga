@@ -37,8 +37,10 @@ test("writeAuditBundle writes verbatim GatePages.js, GatePagesSw.js and private 
     expect(existsSync(join(bDir, "GatePages.js"))).toBe(true);
     expect(existsSync(join(bDir, "GatePagesSw.js"))).toBe(true);
     expect(existsSync(join(bDir, "erga-private-agent.conf"))).toBe(true);
+    expect(existsSync(join(bDir, "Firewall.json"))).toBe(true);
+    expect(existsSync(join(bDir, "AlbListeners.json"))).toBe(true);
     expect(mPriv.front).toBe("alb");
-    expect(mPriv.units.map((u) => u.logicalId)).toEqual(["GatePages", "GatePagesSw", "PrivateAgentNginx"]);
+    expect(mPriv.units.map((u) => u.logicalId)).toEqual(["GatePages", "GatePagesSw", "PrivateAgentNginx", "Firewall", "AlbListeners"]);
     expect(mPriv.units.find((u) => u.logicalId == "PrivateAgentNginx")).toMatchObject({
       file: "erga-private-agent.conf",
       kind: "ec2-file",
@@ -78,9 +80,11 @@ test("writeAuditBundle writes verbatim GatePages.js, GatePagesSw.js and private 
     const mPlain = writeAuditBundle(dir, plainShape, "us-west-2");
     expect(existsSync(join(bDir, "GatePages.js"))).toBe(true);
     expect(existsSync(join(bDir, "GatePagesSw.js"))).toBe(true);
+    expect(existsSync(join(bDir, "Firewall.json"))).toBe(true);
+    expect(existsSync(join(bDir, "AlbListeners.json"))).toBe(false);
     expect(existsSync(join(bDir, "erga-private-agent.conf"))).toBe(false);
     expect(mPlain.front).toBe("cloudfront");
-    expect(mPlain.units.map((u) => u.logicalId)).toEqual(["GatePages", "GatePagesSw"]);
+    expect(mPlain.units.map((u) => u.logicalId)).toEqual(["GatePages", "GatePagesSw", "Firewall"]);
     expect(mPlain.bundleHash).not.toBe(mPriv.bundleHash);
     expect(readAuditManifest(dir, "erga-test")).toEqual(mPlain);
   } finally {
