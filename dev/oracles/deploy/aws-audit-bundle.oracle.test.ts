@@ -20,6 +20,7 @@ import type { AwsShape } from "../../../deploy/hosts/aws/template.ts";
 import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import "./aws-cloudfront-functions.ts";
+import "./aws-template-edge.ts";
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
 
