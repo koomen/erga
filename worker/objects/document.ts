@@ -42,6 +42,7 @@ import { DiskLink } from "../../document/store/disk";
 import type { Env } from "../env";
 import { CALLS, throughDoor, type CallAnswer } from "./document-door";
 import { RoomSocketQueue } from "./room-socket-queue";
+import { roomChecks } from "./room-checks";
 import { blobsOf } from "../blobs";
 import { renderer } from "../app";
 import { safeAvatar } from "../../shared/avatars";
@@ -61,8 +62,10 @@ export class DocumentObject extends DurableObject<Env> {
   private mirrors = new Set<WebSocket>();
   /** Per-socket FIFO chain, 3 s throttled revocation checks, and eviction tombstones for room WebSockets. */
   private wsQueue = new RoomSocketQueue<WebSocket>({
-    grantLive: (who, grant, now) => grantsOf(this.env).live(who, grant, now),
-    userAllowed: (who) => directoryOf(this.env).users.allowed(who),
+    ...roomChecks(
+      () => grantsOf(this.env),
+      () => directoryOf(this.env)
+    ),
     onRevoked: (who, grant) => {
       void this.evict(who, grant);
     },

@@ -57,6 +57,11 @@ export interface Answers {
   logoutParam: string;
   /** --email-claim <claim>:<prefix> (with --front alb): signed claim and required prefix holding the email address. */
   emailClaim: string;
+  /**
+   * --recheck-hours <hours> (with Cloudflare Access): how long Access's session for the application lasts, which is
+   * the re-check of a sign-in there ("": the application's own, a day for a new one). The server shows it, locked.
+   */
+  recheckHours: string;
   /** sso on AWS: how many days a sign-in at the gate lasts ("": the gate's 30). Elsewhere, an admin sets it on /admin/settings. */
   signInDays: string;
   /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default for the cloud/sign-in). */
@@ -130,6 +135,7 @@ export const noAnswers = (host: string): Answers => ({
   client: "",
   logoutParam: "",
   emailClaim: "",
+  recheckHours: "",
   signInDays: "",
   agents: "",
   oauthRedirects: [],
@@ -235,6 +241,12 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
         v,
         `"${v}" isn't <claim>:<prefix>, like preferred_username:corp| for "corp|ada@example.com".`
       );
+    case "recheckHours":
+      return is(
+        /^[1-9]\d{0,2}$/.test(v) && Number(v) <= ACCESS_SESSION_HOURS_MAX,
+        v,
+        `"${v}" isn't a whole number of hours from 1 to ${ACCESS_SESSION_HOURS_MAX}.`
+      );
     case "signInDays":
       return is(
         /^[1-9]\d?$/.test(v) && Number(v) <= SIGN_IN_DAYS_MAX,
@@ -294,14 +306,20 @@ export function parseKeep(raw: string): { value: Keep } | { problem: string } {
  */
 export function ssoAnswers(
   setting: string | undefined
-): Partial<Pick<Answers, "signIn" | "front" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "emailClaim">> {
+): Partial<Pick<Answers, "signIn" | "front" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "emailClaim" | "recheckHours">> {
   try {
     const o = JSON.parse(setting || "null") as {
-      access?: { team?: string; aud?: string };
+      access?: { team?: string; aud?: string; hours?: number };
       oidc?: { issuer?: string; client?: string; logoutParam?: string };
       alb?: { issuer?: string; client?: string; logoutParam?: string; email?: { claim?: string; prefix?: string } };
     } | null;
-    if (o?.access) return { signIn: "sso", team: o.access.team ?? "", aud: o.access.aud ?? "" };
+    if (o?.access)
+      return {
+        signIn: "sso",
+        team: o.access.team ?? "",
+        aud: o.access.aud ?? "",
+        ...(o.access.hours ? { recheckHours: String(o.access.hours) } : {}),
+      };
     if (o?.oidc)
       return {
         signIn: "sso",
@@ -434,16 +452,24 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null, albSigner?: stri
         ...(oidc?.end ? { end: oidc.end } : {}),
         ...(a.logoutParam ? { logoutParam: a.logoutParam } : {}),
         ...(email ? { email } : {}),
+        // The load balancer's session, in hours: the re-check of a sign-in there (deploy/hosts/aws/setup.ts gives the
+        // stack the same days). The server shows it, locked (server/identity/mode.ts, frontSessionHours).
+        hours: (Number(a.signInDays) || ALB_SIGN_IN_DAYS_MAX) * 24,
       },
     });
   }
-  if (viaAccess(a)) return JSON.stringify({ access: { team: a.team, aud: a.aud } });
+  // (With --recheck-hours, Access's session for the application: deploy/hosts/cloudflare/access.ts sets it.)
+  if (viaAccess(a))
+    return JSON.stringify({ access: { team: a.team, aud: a.aud, ...(a.recheckHours ? { hours: Number(a.recheckHours) } : {}) } });
   const end = oidc?.end ? { end: oidc.end } : {};
   const logoutParam = a.logoutParam ? { logoutParam: a.logoutParam } : {};
   return JSON.stringify({
     oidc: { issuer: a.issuer, authorize: oidc?.authorize ?? "", token: oidc?.token ?? "", client: a.client, ...end, ...logoutParam },
   });
 }
+
+/** The longest session of a Cloudflare Access application that setup sets, in hours (--recheck-hours): 30 days. */
+export const ACCESS_SESSION_HOURS_MAX = 720;
 
 /** The names of the plain settings that varsOf gives: what the answers decide in an entry. */
 export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS", "SERVER_DEFAULTS"];

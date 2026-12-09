@@ -10,6 +10,7 @@ export { setupRoute, TOKEN_FIELD, tokenSteps } from "./setup.ts";
 export {
   agentModeOf,
   allowsPrivateAgent,
+  frontSessionHours,
   isAccessMode,
   isAlbMode,
   parseAgentMode,

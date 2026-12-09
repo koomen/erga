@@ -452,6 +452,8 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
       code TEXT, expires INTEGER NOT NULL, created INTEGER NOT NULL
     );
     CREATE TABLE oauth_handoffs (handoff_hash TEXT PRIMARY KEY, outcome TEXT NOT NULL, expires INTEGER NOT NULL, created INTEGER NOT NULL);
+    CREATE TABLE identities (provider TEXT NOT NULL, subject TEXT NOT NULL, login TEXT NOT NULL, last_used INTEGER);
+    CREATE TABLE server_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE server_config_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, changes TEXT NOT NULL, via TEXT, grant_id TEXT);
   `);
   const sql: Sql = {
@@ -472,6 +474,7 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
       },
     },
     config: { get: async () => GRANT_DAYS },
+    recheck: { counts: () => true },
     find: async (id: string) => (id === "doc-1" ? { id: "doc-1" } : null),
     access: async () => opts.docReadable,
     publish: async (items: { key: string }[]) => {

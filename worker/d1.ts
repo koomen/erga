@@ -2,7 +2,7 @@
 // settings, on D1, through D1's API. A batch is one transaction.
 
 import { Directory, keyCheck, LOCAL_DEFAULTS, parseDeployed, type Param, type Permission, type Sql } from "../server/directory/index.ts";
-import { accountLookup, Grants, providersOf } from "../server/identity/index.ts";
+import { accountLookup, frontSessionHours, Grants, providersOf } from "../server/identity/index.ts";
 import { forgetDecisions } from "../server/documents/index.ts";
 
 import type { Env } from "./env";
@@ -84,9 +84,12 @@ export function directoryOf(env: Env): Directory {
       forgetDecisions(id);
       if (permissions.length) await documentOf(env, id).setPermissions(permissions.map((p) => ({ login: p.login, role: p.role })));
     };
+    // A front's own session is the re-check of a sign-in there: the setting shows its hours, locked.
+    const front = frontSessionHours(env.SSO ?? "");
     const dir = new Directory(sqlOn(env.DB), {
       admins: adminsOf(env),
-      locked: parseDeployed(env.SERVER_CONFIG),
+      locked: { ...parseDeployed(env.SERVER_CONFIG), ...(front != null ? { sign_in_recheck_hours: front } : {}) },
+      frontSession: front != null,
       // Local development: everyone may sign in there (server/identity/accounts.ts, mayJoin), so anyone may get a share.
       ...(env.DEV_LOGIN?.trim() ? { local: true } : {}),
       // The deploy's defaults (an instance's preset: SERVER_DEFAULTS). Locally users share with anyone with the link: Anyone

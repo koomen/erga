@@ -311,6 +311,8 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
       client: "alb-client-1",
       end: endUrl,
       logoutParam: "logout_uri",
+      // The load balancer's session, which is the re-check of a sign-in there: its 7 days, in hours.
+      hours: 168,
     },
   });
   expect(ssoAnswers(entry.vars.SSO)).toEqual({
@@ -363,6 +365,7 @@ test("CLI --front alb validation, defaults, awsEntry/spec/deployer wiring, disco
       client: "alb-client-1",
       end: endUrl,
       email: { claim: "username", prefix: "idp_" },
+      hours: 168,
     },
   });
   expect(ssoAnswers(entryWithEmail.vars.SSO)).toEqual({

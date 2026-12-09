@@ -4,10 +4,14 @@
 // - Narrows a legacy 7-path open-paths Bypass app to /_edge/vouch while preserving its reusable bypass policy.
 // - Completely idempotent on a second run (zero PUT/POST mutations).
 // - Fails cleanly on team mismatch or unknown explicit --aud.
+// - --recheck-hours: the session's length of the application, which the server's sign-in setting carries too.
 
 import { describe, expect, test } from "bun:test";
 import { accessBypassDomains, accessOAuthConfig, ensureAccessApps } from "../../../deploy/hosts/cloudflare/access.ts";
 import { Cloudflare } from "../../../deploy/hosts/cloudflare/deployer/cloudflare-api.ts";
+import { readOptions } from "../../../deploy/own/cli.ts";
+import { missing, nothingSeen, planText, type Seen, step } from "../../../deploy/own/flow.ts";
+import { ssoSetting, varsOf } from "../../../deploy/own/plan.ts";
 import { ACCOUNT_ID, mockCloudflare } from "../../mocks/mock-cloudflare.ts";
 
 const HOST = "erga.example.com";
@@ -130,6 +134,40 @@ describe("ensureAccessApps", () => {
     expect(bypass.policies).toEqual([{ id: "pol-bypass-reusable", decision: "bypass", reusable: true, precedence: 1 }]);
   });
 
+  test("--recheck-hours sets the session's length of the application, new or existing, and nothing else of it; without it the session stays", async () => {
+    const mock = mockCloudflare();
+    const cf = new Cloudflare("mock-token", mock.fetch);
+    // A new application lasts the hours given.
+    const first = await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", hours: 8 });
+    const main = () => (mock.state.accessApps ?? []).find((a) => a.id == first.mainId)!;
+    expect([first.mainCreated, main().session_duration]).toEqual([true, "8h"]);
+    // The same hours again: no write.
+    let before = mock.state.calls.length;
+    expect((await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", aud: first.aud, hours: 8 })).mainUpdated).toBe(false);
+    expect(mock.state.calls.slice(before).filter((c) => !c.startsWith("GET "))).toEqual([]);
+    // Other hours: one write, which keeps the application's Managed OAuth.
+    const oauth = main().oauth_configuration;
+    const lines: string[] = [];
+    const again = await ensureAccessApps(cf, ACCOUNT_ID, {
+      host: HOST,
+      team: "acme",
+      aud: first.aud,
+      hours: 48,
+      print: (l) => lines.push(l),
+    });
+    expect([again.mainUpdated, main().session_duration, main().oauth_configuration]).toEqual([true, "48h", oauth]);
+    expect(lines).toEqual([`Access: the session of ${HOST} lasts 48 hours now.`]);
+    // A run with no hours leaves the session as it is, and says that the server shows a day.
+    before = mock.state.calls.length;
+    lines.length = 0;
+    await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", aud: first.aud, print: (l) => lines.push(l) });
+    expect(mock.state.calls.slice(before).filter((c) => !c.startsWith("GET "))).toEqual([]);
+    expect(main().session_duration).toBe("48h");
+    expect(lines).toEqual([
+      `NOTE: the session of ${HOST} at Cloudflare Access lasts 48h, and Erga's Sign-in page shows the re-check as 24 hours: run setup with --recheck-hours to set both.`,
+    ]);
+  });
+
   test("rejects mismatched team name or unknown explicit AUD", async () => {
     const mock = mockCloudflare();
     const cf = new Cloudflare("mock-token", mock.fetch);
@@ -140,4 +178,59 @@ describe("ensureAccessApps", () => {
       `No Cloudflare Access application in team acme has Audience tag ${"9".repeat(64)}.`
     );
   });
+});
+
+test("--recheck-hours is an answer of the sign-in with Cloudflare Access: the server's setting carries it, a run that gives another changes it, and a run that names no sign-in keeps it", () => {
+  const options = (...args: string[]) => readOptions(HOST, args);
+  const AUD = "f".repeat(64);
+  const access = [
+    "--host",
+    "cloudflare",
+    "--sign-in",
+    "sso",
+    "--team",
+    "acme",
+    "--aud",
+    AUD,
+    "--pages",
+    "example-pages.com",
+    "--deploys",
+    "local",
+  ];
+  const a = options(...access).answers;
+  const eight = options(...access, "--recheck-hours", "8").answers;
+  expect(eight.recheckHours).toBe("8");
+  for (const bad of ["0", "721", "1.5", "day"])
+    expect(options("--recheck-hours", bad).problems).toEqual([`--recheck-hours: "${bad}" isn't a whole number of hours from 1 to 720.`]);
+  // Left out, the setting says nothing of it: an instance from before stays as it is.
+  expect(JSON.parse(ssoSetting(a)!)).toEqual({ access: { team: "acme", aud: AUD } });
+  expect(JSON.parse(ssoSetting(eight)!)).toEqual({ access: { team: "acme", aud: AUD, hours: 8 } });
+  // An instance that runs with the first setting: the hours change the sign-in's setting, with an admin too.
+  const built: Seen = {
+    ...nothingSeen,
+    login: { ok: true },
+    choices: [{ id: "a".repeat(32), name: "Ada Lovelace" }],
+    zones: ["example.com", "example-pages.com"],
+    account: "a".repeat(32),
+    live: { version: "abc123", healthy: true, signIn: "ok" },
+    vars: varsOf(a, undefined),
+  };
+  const at = (answers: typeof a, seen: Seen) => {
+    const first = step(answers, seen);
+    return step(first.answers, seen);
+  };
+  expect(at(eight, built).state).toEqual({ at: "update", vars: ["SSO"] });
+  expect(at(eight, { ...built, admin: true }).state).toEqual({ at: "move", vars: ["SSO"], pages: null });
+  // An instance with an admin keeps its hours in a run that names no sign-in.
+  const bare = options("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local").answers;
+  const kept = at(bare, { ...built, vars: varsOf(eight, undefined), admin: true });
+  expect([kept.answers.recheckHours, kept.state]).toEqual(["8", { at: "done" }]);
+  expect(planText(eight, built).join("\n")).toContain(
+    "(the team acme; Access's session lasts 8 hours, and a sign-in is checked again then)"
+  );
+  // Only Cloudflare Access has it: an issuer's sign-in, and no single sign-on, say why.
+  const only =
+    "--recheck-hours is only for Cloudflare Access (--sign-in sso --team): leave it out. With --front alb, --sign-in-days sets the session; elsewhere an admin sets the re-check on the server's Sign-in page.";
+  expect(missing({ ...eight, team: "", aud: "", issuer: "https://idp.example.com", client: "c" })).toEqual([only]);
+  expect(missing({ ...eight, signIn: "", team: "", aud: "", given: ["recheckHours"] })).toEqual([only]);
 });

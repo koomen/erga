@@ -302,7 +302,7 @@ async function behindAccess() {
   return { s, behind, proof, ada, access, pair };
 }
 
-test("the re-check: after its hours a page goes by the issuer and back with a new sign-in, and asks no account; the old sign-in's requests open nothing", async () => {
+test("the re-check: after its hours a page goes by the issuer and back with a new sign-in, and asks no account; the old sign-in's requests open nothing, and her agent's token stops until she is back", async () => {
   const { s, b, phone, outside } = await setUp();
   const HOUR = 3_600_000;
   const signIn = async (browser: typeof b) => {
@@ -312,12 +312,27 @@ test("the re-check: after its hours a page goes by the issuer and back with a ne
   expect([(await signIn(b)).status, (await signIn(phone)).status]).toEqual([200, 200]);
   const whoami = (browser: typeof b) =>
     browser.go(`${ORIGIN}/api/tools/whoami`, { method: "POST", headers: JSON_POST, body: "{}", dest: "empty" });
+  // Her agent's token, made in person.
+  const made = await b.go(`${ORIGIN}/tokens/new`, {
+    method: "POST",
+    dest: "empty",
+    headers: JSON_POST,
+    body: JSON.stringify({ label: "Script", scope: "documents" }),
+  });
+  const agent = () =>
+    s.fetch(`${ORIGIN}/api/tools/whoami`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${made.headers.get("x-erga-token")}`, "content-type": "application/json" },
+      body: "{}",
+    });
   await s.dir.config.set({ login: "tester", admin: true }, "sign_in_recheck_hours", 8);
-  expect((await whoami(b)).status).toBe(200);
+  expect([(await whoami(b)).status, (await agent()).status]).toEqual([200, 200]);
   setSystemTime(Date.now() + 9 * HOUR);
   try {
     // Her sign-in is 9 hours old: a request of it is nobody's, with no ask of the gate (its cookie stays).
     expect((await whoami(b)).status).toBe(401);
+    // Her agent's token stops with it: her last sign-in is that old.
+    expect((await agent()).status).toBe(401);
     expect(b.cookie("__Host-erga", SHELL)).toBeDefined();
     // Her page goes to the gate's sign-in and on to the issuer, which is not asked which account.
     const seen = outside.length;
@@ -330,6 +345,8 @@ test("the re-check: after its hours a page goes by the issuer and back with a ne
     const back = await b.go(`${ORIGIN}/_edge/callback?code=ada&state=${outside.at(-1)!.searchParams.get("state")}`);
     expect([back.status, b.trail]).toEqual([200, [`${SHELL}/_edge/callback`, `${SHELL}/documents`]]);
     expect((await whoami(b)).status).toBe(200);
+    // And her agent's, with the same token.
+    expect((await agent()).status).toBe(200);
     // Her phone, which the issuer does not sign in again: nothing opens there.
     expect((await whoami(phone)).status).toBe(401);
   } finally {

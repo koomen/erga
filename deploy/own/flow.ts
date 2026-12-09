@@ -225,6 +225,7 @@ export const OPTION_NAMES: Record<TextAnswer, string> = {
   client: "--client",
   logoutParam: "--logout-param",
   emailClaim: "--email-claim",
+  recheckHours: "--recheck-hours",
   signInDays: "--sign-in-days",
   agents: "--agents",
   embeddedAgent: "--embedded-agent",
@@ -287,6 +288,10 @@ export function missing(a: Answers): string[] {
     need.push("--logout-param goes with an OIDC issuer (--issuer, --client), not Cloudflare Access: leave it out.");
   if ((a.emailClaim || given("emailClaim")) && !isAlb(a))
     need.push("--email-claim is only for --front alb (--host aws --sign-in sso --front alb): leave it out.");
+  if ((a.recheckHours || given("recheckHours")) && !viaAccess(a))
+    need.push(
+      "--recheck-hours is only for Cloudflare Access (--sign-in sso --team): leave it out. With --front alb, --sign-in-days sets the session; elsewhere an admin sets the re-check on the server's Sign-in page."
+    );
   if (isAlb(a)) {
     if (a.agents && a.agents != "off")
       need.push("--front alb supports --agents off only (private agents via --private-mcp still work with --agents off).");
@@ -311,7 +316,7 @@ export function missing(a: Answers): string[] {
 }
 
 /** The options of the sign-in: a run that gives one of them gives the sign-in whole. */
-const SIGN_IN_KEYS: TextAnswer[] = ["signIn", "team", "aud", "issuer", "client", "logoutParam", "emailClaim"];
+const SIGN_IN_KEYS: TextAnswer[] = ["signIn", "team", "aud", "issuer", "client", "logoutParam", "emailClaim", "recheckHours"];
 const signInGiven = (a: Answers) => SIGN_IN_KEYS.some((k) => a.given.includes(k));
 
 /** What the code can find, so the user need not say it: the one account or profile that fits, the profile's region. */
@@ -781,7 +786,7 @@ export function planText(a: Answers, s: Seen): string[] {
           : a.where == "aws"
             ? `• your organization's sign-in, at the gate in front of Erga (${secret})${a.signInDays ? `; a sign-in lasts ${a.signInDays} days` : ""}`
             : viaAccess(a)
-              ? `• your organization's sign-in, with Cloudflare Access in front of ${a.host} (the team ${a.team}): Erga takes only a request with Access's proof for your application. Setup enables Managed OAuth on ${a.host} and configures the Bypass application for ${ACCESS_OPEN.join(", ")} automatically while keeping your identity providers and allow policies`
+              ? `• your organization's sign-in, with Cloudflare Access in front of ${a.host} (the team ${a.team}${a.recheckHours ? `; Access's session lasts ${a.recheckHours} hours, and a sign-in is checked again then` : ""}): Erga takes only a request with Access's proof for your application. Setup enables Managed OAuth on ${a.host} and configures the Bypass application for ${ACCESS_OPEN.join(", ")} automatically while keeping your identity providers and allow policies`
               : `• your organization's sign-in, at ${a.issuer} (${secret}): Erga's gate, inside its Worker, lets in only who signs in there. Nothing else is in front of the Worker`
       }. When the server runs, ${opens}: you sign in with your organization's sign-in, and you become the admin`;
   const tracks = `• it tracks ${a.branch} of ${a.repo}: a deploy gives it that branch's newest commit`;

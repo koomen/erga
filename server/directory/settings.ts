@@ -213,7 +213,7 @@ export const SETTINGS = {
   sign_in_recheck_hours: setting<number | null>({
     label: "Re-check sign-in with the provider",
     description:
-      "After this, a person's next page goes through the provider and straight back, if the provider still lets them in. For everyone who is signed in; not for agents' tokens. Behind Cloudflare Access and AWS's load balancer, their own session length is the re-check instead.",
+      "A sign-in older than this stops counting: the person's next page goes through the provider and straight back, if the provider still lets them in. Their agents' tokens and open documents count only while their last sign-in is younger than this. Behind Cloudflare Access and AWS's load balancer the session is theirs: its length is the re-check, setup sets it, and it is locked here.",
     values: `Hours, from 1 to ${SIGN_IN_DAYS_MAX * 24}, or null: never.`,
     default: null,
     // null, or "never" (as an agent or a deploy might say it), is never.

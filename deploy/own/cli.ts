@@ -37,6 +37,10 @@
 //                                          (default: post_logout_redirect_uri; e.g. logout_uri)
 //         --email-claim <claim>:<prefix>   with --front alb: signed claim and required prefix holding the email address
 //                                          when the issuer omits email / email_verified (e.g. preferred_username:corp|)
+//         --recheck-hours <hours>          with --team: how long Cloudflare Access's session lasts, from 1 to 720: the
+//                                          re-check of a sign-in there, which the server shows locked (default: the
+//                                          application's own, 24 for a new one). With --front alb, --sign-in-days
+//                                          is that session's length, from 1 to 7
 //         --sign-in-days <days>            on AWS: how long a sign-in lasts, from 1 to 90 (default: 30)
 //       --agents off|bridge|oauth        external agents on the public edge: off (blocked publicly; --private-mcp still
 //                                        serves configured redirects), bridge (pasted token / Access), or oauth (full MCP OAuth).
@@ -104,6 +108,7 @@ import {
   writeKeeps,
 } from "./first";
 import {
+  OPTION_NAMES,
   accountName,
   autoText,
   checksOf,
@@ -134,35 +139,10 @@ import { DIR, loadSecrets, namesAt, putSecret, saveSecrets, SSO_SECRET } from ".
 /** How long one run waits for the user: under the ten minutes that an agent's command may take. */
 const WAIT_MS = 8 * 60_000;
 
-/** The options that are answers, by the answer's key. */
-const OPTIONS: Record<string, TextAnswer> = {
-  "--host": "where",
-  "--sign-in": "signIn",
-  "--repo": "repo",
-  "--branch": "branch",
-  "--account": "account",
-  "--profile": "profile",
-  "--team": "team",
-  "--aud": "aud",
-  "--issuer": "issuer",
-  "--client": "client",
-  "--logout-param": "logoutParam",
-  "--email-claim": "emailClaim",
-  "--sign-in-days": "signInDays",
-  "--agents": "agents",
-  "--embedded-agent": "embeddedAgent",
-  "--agent-service-kind": "agentServiceKind",
-  "--agent-service-url": "agentServiceUrl",
-  "--agent-service-name": "agentServiceName",
-  "--agent-service-logo": "agentServiceLogo",
-  "--pages": "pages",
-  "--stack": "stack",
-  "--front": "front",
-  "--egress": "egress",
-  "--private-mcp": "privateMcp",
-  "--deploys": "deploys",
-  "--auto-deploy": "auto",
-};
+/** The options that are answers, by the answer's key: each answer's option, as the user types it (flow.ts, OPTION_NAMES). */
+const OPTIONS = Object.fromEntries(
+  Object.entries(OPTION_NAMES).flatMap(([key, option]) => (option.startsWith("--") ? [[option, key as TextAnswer]] : []))
+) as Record<string, TextAnswer>;
 const FLAGS = ["--dry-run", "--no-tests", "--yes", "--remote"];
 
 interface Run {

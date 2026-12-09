@@ -12,7 +12,8 @@
 //     the caller says when its sign-in was made). The gate keeps no state, and no list of people: it still takes an
 //     ended sign-in's cookie for good, so the app's answer asks the gate to end that browser's cookies (`signedOut`).
 //     With the admins' re-check (the setting sign_in_recheck_hours), a sign-in older than its hours is nobody's too,
-//     and its page goes by the provider again (`tooOld`);
+//     and its page goes by the provider again (`tooOld`); an agent's grant is good only while its person's last
+//     sign-in is younger than those hours (grants.ts, directory/recheck.ts);
 //   - nobody the gate knows, in a request of the server's own browser: while it renders a document's page in the viewer
 //     for an agent (view_page), Erga answers its requests for Erga's own addresses in process (worker/render.ts),
 //     and marks each request that the viewer's own page made (`viewRequest`). The mark names the person and one
@@ -33,7 +34,7 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { redirect } from "../http.ts";
 import { safeNext } from "../pages/index.ts";
 import { asking, callerOf, DEV, providerFor } from "./caller.ts";
-import { agentModeOf, isAccessMode, isAlbMode } from "./mode.ts";
+import { agentModeOf, isAccessMode } from "./mode.ts";
 
 /** Asked more than once for one request (the route, then the account corner): worked out once. */
 const sessions = new WeakMap<Request, Promise<Session | null>>();
@@ -102,16 +103,14 @@ const HOUR = 3_600_000;
 /**
  * Whether the sign-in is older than the admins' re-check. A page load asks from half its hours on, so that few open
  * documents meet the end: nothing renews a sign-in under a page that stays open. Never behind Cloudflare Access or
- * AWS's load balancer: the session is theirs, and its length is the re-check there (the load balancer gives no time
- * of the sign-in at all).
+ * AWS's load balancer: the session is theirs, and its length is the re-check there (directory/recheck.ts).
  *
  * Trap: a page under /auth/ is a step of the sign-in itself (the chooser after Cancel, a refusal's page), and a
  * document's own origin has no sign-in: neither is ever sent to the provider, or a sign-in that fails goes round.
  */
 function tooOld(platform: Platform, request: Request, url: URL, who: { p: string; i: number }, recheck: string | null): boolean {
-  if (isAccessMode(platform.signIn) || isAlbMode(platform.signIn)) return false;
   // (Its row came with the account's, in the one query of a person's request: read live, on every isolate.)
-  const hours = platform.directory.config.ofRow("sign_in_recheck_hours", recheck);
+  const hours = platform.directory.recheck.hours(recheck);
   if (hours == null) return false;
   const page =
     request.method == "GET" &&
@@ -132,10 +131,10 @@ async function accountOf(
   platform: Platform,
   who: { p: string; sub: string },
   url: URL
-): Promise<{ login: string; sessionsEnded: number; recheck: string | null } | null> {
-  if (ofDev(platform, who)) return platform.dev(url) ? { login: who.sub, sessionsEnded: 0, recheck: null } : null;
+): Promise<{ login: string; sessionsEnded: number; recheck: string | null; checked: number | null } | null> {
+  if (ofDev(platform, who)) return platform.dev(url) ? { login: who.sub, sessionsEnded: 0, recheck: null, checked: null } : null;
   const id = await platform.directory.identities.find(providerFor(platform, who), who.sub);
-  return id ? { login: id.login, sessionsEnded: id.sessionsEnded, recheck: id.recheck } : null;
+  return id ? { login: id.login, sessionsEnded: id.sessionsEnded, recheck: id.recheck, checked: id.lastUsed } : null;
 }
 
 async function person(platform: Platform, request: Request, who: Extract<Proven, { kind: "person" }>, url: URL): Promise<Session | null> {
@@ -163,6 +162,10 @@ async function person(platform: Platform, request: Request, who: Extract<Proven,
     ended.add(request);
     return null;
   }
+  // This sign-in is their last check with a provider, when the gate made it by itself: their agents' tokens and open
+  // connections count by it (directory/recheck.ts).
+  if (!ofDev(platform, who))
+    await platform.directory.recheck.passed(providerFor(platform, who), who.sub, who.i, account.checked).catch(() => {});
   const as = dev ? url.searchParams.get("user")?.trim().slice(0, 40) : null;
   return {
     login: user.login,

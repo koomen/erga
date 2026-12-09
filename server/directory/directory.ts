@@ -52,6 +52,7 @@ import { Activity } from "./activity.ts";
 import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
 import { Identities, type SignInProvider, type Vouched } from "./identities.ts";
+import { Recheck } from "./recheck.ts";
 import { providerName, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
 import { SLUG_MAX, slugify } from "../../document/model/pages.ts";
@@ -117,6 +118,8 @@ export class Directory {
   readonly activity: Activity;
   /** How each account signs in (its GitHub and Google identities), and usernames. */
   readonly identities: Identities;
+  /** The re-check of a sign-in with its provider (recheck.ts). */
+  readonly recheck: Recheck;
   /** Who may use the server, by group: the access rules (the Access page). */
   readonly rules: AccessRules;
   /** The people an admin added before their first sign-in (the Access page). */
@@ -152,6 +155,8 @@ export class Directory {
       locked?: Record<string, unknown>;
       defaults?: Record<string, unknown>;
       local?: boolean;
+      /** A front's own session is the re-check of a sign-in (recheck.ts). */
+      frontSession?: boolean;
       providers?: readonly SignInProvider[];
       lookup?: AccountLookup;
       changed?: (key: string) => Promise<void>;
@@ -202,6 +207,7 @@ export class Directory {
         await this.adminChanged(key == "anyone_access" ? ["setting:anyone_access", "setting:public_sharing"] : [`setting:${key}`]);
       },
     });
+    this.recheck = new Recheck(sql, this.config, !!opts.frontSession);
   }
 
   /**

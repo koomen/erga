@@ -22,7 +22,7 @@
 // (accounts.ts). Only this folder reads the mode. The rest of the app asks it what to show: the ways to sign in
 // (signInChoices, settings.ts), the status (authOps), and the providers an admin adds a person by (providersOf).
 
-import { type Alb, parseAlbSetting } from "../../gate/alb.ts";
+import { type Alb, ALB_SIGN_IN_DAYS_MAX, parseAlbSetting } from "../../gate/alb.ts";
 import type { AgentMode } from "../../gate/core.ts";
 import { oidcOf, type Sso, ssoOf } from "../../gate/sso.ts";
 import { OIDC, SSO } from "../../shared/sign-in.ts";
@@ -102,6 +102,27 @@ export const isAccessMode = (signIn: SignIn | null | undefined): boolean =>
 
 /** Whether an AWS Application Load Balancer (`--front alb`) is in front of this server. */
 export const isAlbMode = (signIn: SignIn | null | undefined): boolean => signIn?.mode == "gate" && signIn.at == "alb";
+
+/** A new Cloudflare Access application's session, in hours (deploy/hosts/cloudflare/access.ts makes it so). */
+export const ACCESS_SESSION_HOURS = 24;
+
+/**
+ * Where a front's own session is the re-check of a sign-in (Cloudflare Access, the load balancer), its hours: the
+ * admins' setting sign_in_recheck_hours is locked to them, and Erga refuses nobody for the age of a check
+ * (server/directory/recheck.ts). Setup writes them in SSO ("hours": deploy/own/plan.ts, ssoSetting); a setting from
+ * before has what setup made then (a day at Access, the load balancer's most). Null: the sign-in is Erga's own.
+ */
+export function frontSessionHours(sso: string): number | null {
+  let o: { access?: { hours?: unknown }; alb?: { hours?: unknown } } | null = null;
+  try {
+    o = JSON.parse(sso.trim() || "null");
+  } catch {}
+  const front = o?.access ?? o?.alb;
+  if (!front || typeof front != "object") return null;
+  const { hours } = front;
+  if (typeof hours == "number" && Number.isInteger(hours) && hours > 0) return hours;
+  return o?.access ? ACCESS_SESSION_HOURS : ALB_SIGN_IN_DAYS_MAX * 24;
+}
 
 /** Whether a sign-in mode allows the AWS PrivateLink agent listener (only AWS `front` or `alb` gates). */
 export const allowsPrivateAgent = (signIn: SignIn | null | undefined): boolean =>

@@ -107,7 +107,13 @@ export async function firstDeploy(o: First): Promise<string> {
   let a = o.answers;
   const cf = new Cloudflare(o.token, o.net);
   if (viaAccess(a)) {
-    const access = await ensureAccessApps(cf, a.account, { host: a.host, team: a.team, aud: a.aud || undefined, print });
+    const access = await ensureAccessApps(cf, a.account, {
+      host: a.host,
+      team: a.team,
+      aud: a.aud || undefined,
+      hours: Number(a.recheckHours) || undefined,
+      print,
+    });
     a = { ...a, team: access.team, aud: access.aud };
     if (access.needsAllowPolicy) {
       print(`NOTE: add an Allow policy to ${a.host} in Cloudflare Zero Trust so your people can sign in.`);
@@ -260,6 +266,7 @@ export async function moveDeploy(
       host: answers.host,
       team: answers.team,
       aud: answers.aud || undefined,
+      hours: Number(answers.recheckHours) || undefined,
       print: o.print ?? console.log,
     });
     answers = { ...answers, team: access.team, aud: access.aud };

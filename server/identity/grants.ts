@@ -149,6 +149,13 @@ const fromRow = (r: Row): Grant => ({
 });
 /** A grant that works at ?2: not revoked, not ended. */
 const LIVE = "revoked IS NULL AND expires > ?2";
+/**
+ * With a grant's row, in its own query: when its person last passed a provider, and the stored row of the admins'
+ * re-check. A grant is good only while that check counts (directory/recheck.ts).
+ */
+const CHECK = `(SELECT MAX(COALESCE(i.last_used, 0)) FROM identities i WHERE i.login = agent_grants.login) AS checked,
+  (SELECT c.value FROM server_config c WHERE c.key = 'sign_in_recheck_hours') AS recheck`;
+type Checked = { checked: number | null; recheck: string | null };
 
 export class Grants {
   private readonly onRevoked?: (login: string, id: string) => Promise<void>;
@@ -221,26 +228,31 @@ export class Grants {
     return this.dir.publish([{ key: `token:${id}`, to: [login] }]);
   }
 
-  /** Lightweight read-only check: whether `id` is still a live, unrevoked grant belonging to `login`. */
+  /**
+   * Lightweight read-only check: whether `id` is still a live, unrevoked grant belonging to `login`, whose person's
+   * last check with a provider still counts (an agent's open connections ask).
+   */
   async live(login: string, id: string, now = Date.now()): Promise<boolean> {
     if (!id) return false;
-    const rows = await this.sql.all<{ id: string }>(
-      `SELECT id FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`,
+    const [row] = await this.sql.all<{ id: string } & Checked>(
+      `SELECT id, ${CHECK} FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`,
       id,
       now,
       login.toLowerCase()
     );
-    return rows.length > 0;
+    return !!row && this.dir.recheck.counts(row.checked, row.recheck, now);
   }
 
   /**
    * The grant an agent's token names, if it works now: there is such a row, it is this person's (as the gate names them
-   * in the token), nobody revoked it, and it has not ended. Asked on every request of an agent, of the database.
+   * in the token), nobody revoked it, it has not ended, and its person's last check with a provider still counts
+   * (the admins' re-check). Asked on every request of an agent, of the database.
    */
   async good(agent: { p: string; sub: string; g: string; x?: string }, now = Date.now()): Promise<Grant | null> {
-    const [row] = await this.sql.all<Row>(`SELECT * FROM agent_grants WHERE id = ?1 AND ${LIVE}`, agent.g, now);
+    const [row] = await this.sql.all<Row & Checked>(`SELECT *, ${CHECK} FROM agent_grants WHERE id = ?1 AND ${LIVE}`, agent.g, now);
     // A scope that this code does not know (a row of other code) gives nothing: never a wider scope in its place.
     if (!row || row.provider != agent.p || row.subject != agent.sub || !SCOPES.includes(row.scope as Scope)) return null;
+    if (!this.dir.recheck.counts(row.checked, row.recheck, now)) return null;
     // One exchange of its code only (see the top). The grant's first token says which: in one statement, so that of
     // two first tokens at once only one does.
     const x = agent.x ?? null;

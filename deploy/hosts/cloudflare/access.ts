@@ -132,7 +132,7 @@ function putBodyOf(app: AccessApp, patch: Record<string, unknown>): Record<strin
 export async function ensureAccessApps(
   cf: Cloudflare,
   accountId: string,
-  opts: { host: string; team?: string; aud?: string; print?: (line: string) => void }
+  opts: { host: string; team?: string; aud?: string; hours?: number; print?: (line: string) => void }
 ): Promise<AccessSetupResult> {
   const acc = `/accounts/${accountId}`;
   const host = opts.host.toLowerCase();
@@ -165,7 +165,7 @@ export async function ensureAccessApps(
       self_hosted_domains: [host],
       destinations: [{ type: "public", uri: host }],
       app_launcher_visible: false,
-      session_duration: "24h",
+      session_duration: `${opts.hours ?? 24}h`,
       http_only_cookie_attribute: true,
       same_site_cookie_attribute: "lax",
       oauth_configuration: oauth,
@@ -185,6 +185,23 @@ export async function ensureAccessApps(
       print(`Access: enabled Managed OAuth + DCR on ${main.name} (existing IdPs and policies preserved).`);
     }
   }
+
+  // The session's length is the re-check of a sign-in here (--recheck-hours): only a run that gives it changes it.
+  if (opts.hours && main.session_duration != `${opts.hours}h`) {
+    main = (await cf.call<AccessApp>(
+      "PUT",
+      `${acc}/access/apps/${main.id}`,
+      `set the session's length of Access application ${main.name}`,
+      putBodyOf(main, { session_duration: `${opts.hours}h` })
+    ))!;
+    mainUpdated = true;
+    print(`Access: the session of ${main.name} lasts ${opts.hours} hours now.`);
+  }
+
+  if (!opts.hours && main.session_duration && main.session_duration != "24h")
+    print(
+      `NOTE: the session of ${main.name} at Cloudflare Access lasts ${main.session_duration}, and Erga's Sign-in page shows the re-check as 24 hours: run setup with --recheck-hours to set both.`
+    );
 
   // 2. Tiny Bypass app for ACCESS_OPEN (`["<host>/_edge/vouch", "<host>/api/health"]`)
   const wantBypass = accessBypassDomains(host);
