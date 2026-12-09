@@ -29,13 +29,11 @@ import { noteRun, takeTurn, type Turn } from "../../dev/turn";
 import { scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
 import { budgets, overBudget } from "./budget";
-import { busyCores, timeFactor } from "./helpers/cores";
+import { busyCores, suiteLimit, timeFactor } from "./helpers/cores";
 import { buildWorker } from "./helpers/worker-build";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const E2E = join(ROOT, "node_modules/.bin/e2e");
-/** The suite's time limit, in seconds, on this Mac (16 cores). A smaller machine has none. ERGA_TEST_LIMIT_S sets it. */
-const LIMIT_S = Number(process.env.ERGA_TEST_LIMIT_S) || (availableParallelism() >= 16 ? 60 : 0);
 const args = process.argv.slice(2);
 const flag = (name: string) => {
   const i = args.indexOf(name);
@@ -53,7 +51,6 @@ const env: Record<string, string | undefined> = {
   ...process.env,
   E2E_TELEMETRY_DISABLED: "1",
   ERGA_TEST_RUN: mark,
-  ERGA_TIME_FACTOR: process.env.ERGA_TIME_FACTOR || String(timeFactor(loadavg()[0], availableParallelism(), busyCores())),
 };
 const BROWSER = named.length ? "end-to-end tests" : "browser tests";
 
@@ -168,6 +165,11 @@ const erga = (() => {
   }
 })();
 if (erga) turn = await takeTurn({ dir: erga, what: `bun run test in ${ROOT}`, log: console.log });
+// Measure load once the run actually starts (after any wait for the turn), and scale both per-test limits and the
+// 60 s whole-suite limit by the same factor (1 on a quiet 16-core machine).
+const factor = Number(process.env.ERGA_TIME_FACTOR) || timeFactor(loadavg()[0], availableParallelism(), busyCores());
+env.ERGA_TIME_FACTOR = String(factor);
+const LIMIT_S = suiteLimit(availableParallelism(), factor, Number(process.env.ERGA_TEST_LIMIT_S) || 0);
 const t0 = Date.now();
 // The editor's files and the inline code, built once: the typecheck, the unit tests and every dev server read them.
 const built = await sh(["bun", "client/build.ts"]);
@@ -240,7 +242,8 @@ console.log(
 );
 if (!e2eOnly && ok && LIMIT_S && run > LIMIT_S) {
   ok = false;
-  console.log(`\n== time limit\nThe suite took ${Math.round(run)} s: its limit is ${LIMIT_S} s on this machine.`);
+  const scaled = factor > 1 && !Number(process.env.ERGA_TEST_LIMIT_S) ? ` (60 s × ${factor} load factor)` : "";
+  console.log(`\n== time limit\nThe suite took ${Math.round(run)} s: its limit is ${LIMIT_S} s on this machine${scaled}.`);
   console.log(
     over.length
       ? `Over their budget (tests/e2e/COVERAGE.md):\n  ${overText.join("\n  ")}`

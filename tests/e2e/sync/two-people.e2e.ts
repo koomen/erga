@@ -604,10 +604,11 @@ journey("two people on one page", () => {
 
 const TOKEN = /⟦[a-z0-9.]+⟧/g;
 
-/** The places where a token may go: not inside another token. */
+/** The places where a token may go: not inside another token, and not inside an HTML tag (rebase drops conflicting tag-internal hunks, document/model/merge.ts). */
 function slots(text: string): number[] {
   const inside = new Set<number>();
   for (const m of text.matchAll(TOKEN)) for (let i = m.index! + 1; i < m.index! + m[0].length; i++) inside.add(i);
+  for (const m of text.matchAll(/<[^<>]*>/g)) for (let i = m.index! + 1; i < m.index! + m[0].length; i++) inside.add(i);
   const out: number[] = [];
   for (let i = 0; i <= text.length; i++) if (!inside.has(i)) out.push(i);
   return out;

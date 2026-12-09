@@ -89,6 +89,12 @@ export function timeFactor(load: number, cores: number, busy = 0): number {
   return Math.min(3, Math.max(1, Math.round(Math.max(load / n, 1 + busy / n) * 10) / 10));
 }
 
+/** The suite's whole-run time limit in seconds on a 16+ core machine (60 s quiet, scaled by `factor`); 0 on smaller machines. */
+export function suiteLimit(cores: number, factor: number, explicit = 0): number {
+  if (explicit > 0) return explicit;
+  return cores >= 16 ? Math.round(60 * Math.max(1, factor)) : 0;
+}
+
 /** The cores in use right now, by all processes: the sum of `ps`'s CPU shares. 0 when `ps` gives none. */
 export function busyCores(): number {
   const out = spawnSync("ps", ["-A", "-o", "%cpu="], { encoding: "utf8", timeout: 10_000 }).stdout ?? "";

@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cgroupCores, testJobs, timeFactor } from "../../e2e/helpers/cores";
+import { cgroupCores, suiteLimit, testJobs, timeFactor } from "../../e2e/helpers/cores";
 
 const GB = 2 ** 30;
 function cgroup(files: Record<string, string>): string {
@@ -66,4 +66,10 @@ test("the time limits' factor: 1 on a quiet machine, the load or the busy cores 
   expect([timeFactor(2, 16, 0), timeFactor(2, 16, 12), timeFactor(30, 16, 4)]).toEqual([1, 1.8, 1.9]);
   // A small machine (GitHub's runner has 4 cores) always has the most: it is slow in bursts with no load to measure.
   expect([timeFactor(0, 4), timeFactor(0, 15), timeFactor(0, 16)]).toEqual([3, 3, 1]);
+});
+
+test("the suite's time limit scales with the load factor (60 s quiet, explicit override wins, none under 16 cores)", () => {
+  expect([5, 20, 50, 100].map((load) => suiteLimit(16, timeFactor(load, 16)))).toEqual([60, 78, 180, 180]);
+  expect(suiteLimit(16, 2.5, 45)).toBe(45);
+  expect(suiteLimit(8, 3)).toBe(0);
 });

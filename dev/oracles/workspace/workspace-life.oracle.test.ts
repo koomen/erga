@@ -6,6 +6,7 @@ import { Arbitrary, Schema } from "effect";
 import { Document, type DocumentDeps, type DocumentDirectory, type DocumentInfo, type Open } from "../../../document/life/document.ts";
 import { later, stop } from "../../../document/life/later.ts";
 import type { BlobRef } from "../../../document/store/blobs.ts";
+import { manualClock } from "../../../tests/helpers/clock.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { until } from "../../../tests/helpers/until.ts";
 import { defineOracle, differs, pass, scheduleFrom, type OracleTarget } from "../index.ts";
@@ -22,40 +23,46 @@ const LaterSchema = Schema.Struct({
 type LaterCase = typeof LaterSchema.Type;
 
 async function driveRealLater(c: LaterCase, observe: (cp: string, val: unknown) => void): Promise<void> {
+  const mc = manualClock();
   let polls = 0;
   let fired = false;
-  let doneResolve: (() => void) | null = null;
-  const done = new Promise<void>((r) => (doneResolve = r));
-  let fib: ReturnType<typeof later> | null = null;
+  let cancelExt = false;
 
-  const initialMs = c.cancelAt === "before-first" ? 60_000 : 1;
-  fib = later(
+  const initialMs = c.cancelAt === "before-first" ? 100 : 10;
+  const fib = later(
     initialMs,
     () => {
       fired = true;
-      doneResolve?.();
     },
     () => {
       const idx = polls++;
       const w = c.extensions[idx] ?? 0;
       if (c.cancelAt === "during-ext" && w > 0) {
-        queueMicrotask(() => {
-          if (fib) stop(fib);
-          doneResolve?.();
-        });
-        return 60_000;
+        cancelExt = true;
+        return 100;
       }
       return w;
-    }
+    },
+    mc.clock
   );
 
   const hasFiber = fib != null;
   if (c.cancelAt === "before-first") {
+    await mc.tick();
     stop(fib);
-    await Effect.runPromise(Effect.sleep(5));
+    await mc.tick();
+    // Advance past initialMs: a broken no-op stop() fires then() here.
+    await mc.advance(500);
+  } else if (c.cancelAt === "during-ext") {
+    await mc.advance(initialMs);
+    if (cancelExt) {
+      stop(fib);
+      await mc.tick();
+    }
+    // Advance past the 100 ms extension (and any remaining delays): a broken no-op stop() fires then() here.
+    await mc.advance(500);
   } else {
-    await done;
-    if (c.cancelAt === "during-ext") await Effect.runPromise(Effect.sleep(5));
+    await mc.advance(500);
   }
 
   observe("out", { fired, polls, hasFiber });
