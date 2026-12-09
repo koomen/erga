@@ -10,9 +10,6 @@ import type { Storage } from "../store/storage.ts";
 /** Where the copy of the permissions is kept in the document's storage. */
 const PERMS = "perms";
 
-/** Where its share counter is kept: how many times a share of it ended (Permissions.shares). */
-const SHARES = "shares";
-
 /** How long a document trusts its copy of its permissions before it reads them again (in the background): changes are pushed, so this only covers one that didn't arrive. */
 const PERMISSIONS_FRESH_MS = 5 * 60_000;
 
@@ -34,25 +31,11 @@ export class Permissions {
   /** Its permissions as the directory last said, and when (undefined: not read yet; null: none kept). */
   private perms: { list: PersonRole[]; at: number } | null | undefined = undefined;
 
-  /** Its share counter (undefined: not read yet). */
-  private ended: number | undefined = undefined;
-
   constructor(private o: AccessOptions) {}
 
   /** Storage was emptied or replaced: the copy is read again. */
   forget(): void {
     this.perms = undefined;
-    this.ended = undefined;
-  }
-
-  /**
-   * The share counter: how many times a share of the document ended. A pass to its files (server/documents/pages-origin.ts)
-   * carries the counter of when it was made, and opens them only while that is still the counter: whoever lost their
-   * share keeps no pass that works, and the others get a new one at their next load.
-   */
-  async shares(): Promise<number> {
-    this.ended ??= (await this.o.storage.get<number>(SHARES)) ?? 0;
-    return this.ended;
   }
 
   /**
@@ -60,8 +43,8 @@ export class Permissions {
    * the person the app signed in) and what their permission lets them
    * do, from this document's copy of its permissions (Directory.decide, the
    * directory's own rule). It goes on with x-erga-access; a Response refuses
-   * it. A GET of a file with a key the app checked (x-erga-checked:
-   * the viewer's files, the editor's pages origin) needs no one.
+   * it. A GET or HEAD of `/doc/*` with `x-erga-checked` (a live-verified public
+   * or `/_home` file read from the app server) needs no signed-in caller.
    */
   async authorize(request: Request): Promise<Request | Response> {
     const headers = new Headers(request.headers);
@@ -71,13 +54,6 @@ export class Permissions {
     if (headers.has(DOC_HEADERS.checked)) {
       headers.delete(DOC_HEADERS.who);
       if (!read || !url.pathname.startsWith("/doc/") || headers.get("upgrade")) return new Response("Not allowed", { status: 403 });
-      // The pass is from before a share ended (x-erga-shares: its counter).
-      const rawShares = headers.get(DOC_HEADERS.shares);
-      if (rawShares == null || !/^\d+$/.test(rawShares) || Number(rawShares) != (await this.shares()))
-        return new Response("This link has expired: reload the page.", {
-          status: 403,
-          headers: { "Content-Type": "text/plain; charset=utf-8" },
-        });
       return new Request(request, { headers });
     }
     const who = askerFrom(headers);
@@ -111,11 +87,8 @@ export class Permissions {
   async setPermissions(list: readonly PersonRole[], at = Date.now()): Promise<void> {
     if (this.perms === undefined) this.perms = (await this.o.storage.get<{ list: PersonRole[]; at: number }>(PERMS)) ?? null;
     if (this.perms && this.perms.at > at) return;
-    // Someone (or anyone with the link) is no longer on the list: a share ended, and the passes made before stop.
-    const ended = this.perms?.list.some((had) => !list.some((p) => p.login == had.login));
     this.perms = { list: list.map((p) => ({ login: p.login, role: p.role })), at };
     await this.o.storage.put(PERMS, this.perms);
-    if (ended) await this.o.storage.put(SHARES, (this.ended = (await this.shares()) + 1));
   }
 
   /**

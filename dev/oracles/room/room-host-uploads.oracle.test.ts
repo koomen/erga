@@ -134,7 +134,7 @@ const realHostHttpTarget: OracleTarget<HostHttpPlan> = {
       [DOC_HEADERS.who]: JSON.stringify({ login: "ada" }),
       [DOC_HEADERS.person]: JSON.stringify({ id: "ada", name: "Ada" }),
     };
-    const passHdr = { [DOC_HEADERS.checked]: "files", [DOC_HEADERS.shares]: "0" };
+    const passHdr = { [DOC_HEADERS.checked]: "files" };
 
     // Missing-doc paths before create()
     const missingView = await Effect.runPromise(host.view({ login: "ada" }, { page: "" }));

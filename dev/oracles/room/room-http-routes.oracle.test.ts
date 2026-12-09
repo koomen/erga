@@ -128,7 +128,7 @@ const realHttpRoutesTarget: OracleTarget<HttpRoutesPlan> = {
         )
       );
       await storage.put(KEYS.unwritten, ["index.html"]);
-      const passHdr = { [DOC_HEADERS.checked]: "files", [DOC_HEADERS.shares]: "0" };
+      const passHdr = { [DOC_HEADERS.checked]: "files" };
       const docRoot = await Effect.runPromise(host.handle(new Request("https://example.com/doc/", { headers: passHdr })));
       const docRootEtag = docRoot.headers.get("etag") ?? "";
       const doc304 = await Effect.runPromise(

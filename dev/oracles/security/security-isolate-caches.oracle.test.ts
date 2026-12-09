@@ -1,15 +1,19 @@
-// Erga Oracle for Fix #2 Cross-Isolate Caches:
+// Erga Oracle for Fix #2 Cross-Isolate Caches & Single-DO Public/_home File Reads:
 //   - Users.known (hydrated by Identities.find -> Users.rememberRow, evicted on endSessions/remove/role changes)
 //   - Directory.known (accessOf verdicts evicted on cross-isolate role/access/sessions changes and sign-out)
-//   - docShares (public DO share epoch cache with live SQL isPublic check and single 403 retry)
+//   - Public & /_home parent-fetch file reads (live SQL isPublic check, 0 docs.view calls, 1 docs.fetch call, forged-header stripping)
 //   - sharedAccounts (single-Request SSO lookup reuse, never crossing requests)
 //
 // Law: for any interleaving of requests across two independent isolates (A, B) with removal, role demotion,
 // document unsharing/re-sharing, grant revocation, and sign-out, NO request after a change is admitted with the
 // old verdict — except a bearer-grant request inside the documented <10 s Users.known window on an isolate that
-// cached the user before the change and has not since refreshed via Identities.find or local mutation.
+// cached the user before the change and has not since refreshed via Identities.find or local mutation. Every
+// public or /_home file read makes 0 docs.view calls, makes 1 docs.fetch call iff live SQL permits (0 calls and
+// 401 immediately across isolates when unshared), and strips client-supplied internal x-erga-* headers.
 
 import { Arbitrary, Schema } from "effect";
+import { Permissions } from "../../../document/api/permissions.ts";
+import { HOME_OWNER } from "../../../document/model/names.ts";
 import { writeCaller } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { CALLER, type Proven } from "../../../gate/core.ts";
@@ -19,11 +23,13 @@ import { respond } from "../../../server/http.ts";
 import { actingAdmin, removed, sessionOf, shareAccount } from "../../../server/identity/admit.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
+import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
 
 const REMEMBER_MS = 10_000;
 const BASE_NOW = 1_800_000_000_000;
 const DOC_ID = "orcl0001";
+const HOME_DOC_ID = "home0001";
 const ROOT = { login: "root", admin: true } as const;
 const ADA = { login: "ada" } as const;
 
@@ -45,7 +51,18 @@ const OpSchema = Schema.Union([
   Schema.Struct({ t: Schema.Literal("reqSso"), iso: Schema.Literals(["A", "B"]) }),
   Schema.Struct({ t: Schema.Literal("reqUnknownSso"), iso: Schema.Literals(["A", "B"]) }),
   Schema.Struct({ t: Schema.Literal("deleteUserRow") }),
-  Schema.Struct({ t: Schema.Literal("reqPublic"), iso: Schema.Literals(["A", "B"]), warmView: Schema.Boolean }),
+  Schema.Struct({
+    t: Schema.Literal("reqPublic"),
+    iso: Schema.Literals(["A", "B"]),
+    target: Schema.Literals(["doc", "home"]),
+    warmView: Schema.Boolean,
+    forgedHeaders: Schema.Boolean,
+  }),
+  Schema.Struct({
+    t: Schema.Literal("reqDocDirect"),
+    iso: Schema.Literals(["A", "B"]),
+    forgedHeaders: Schema.Boolean,
+  }),
   Schema.Struct({ t: Schema.Literal("reqBearer"), iso: Schema.Literals(["A", "B"]) }),
 ]);
 
@@ -124,6 +141,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       "INSERT INTO identities (provider, subject, login, handle, created) VALUES ('sso', 'sub-alice', 'alice', 'alice@example.com', 1)"
     );
     const { doc } = await setupDir.add({ id: DOC_ID, owner: "ada", title: "Oracle Doc", created: 1, expires: null });
+    await setupDir.add({ id: HOME_DOC_ID, owner: HOME_OWNER, title: "Home", created: 1, expires: null });
     if (plan.initDocRole) await setupDir.share(ADA, doc.id, "alice", plan.initDocRole);
     if (plan.initPublic) await setupDir.share(ADA, doc.id, "*", "viewer");
 
@@ -133,9 +151,29 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
       B: new Directory(sql, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } }),
     };
 
-    let currentShares = 1;
     let grantActive = true;
+    let viewCalls = 0;
+    let fetchCalls = 0;
+    let lastFetchReq: Request | null = null;
+    let lastAuthReq: Request | null = null;
     const bearerScope = plan.bearerAdminScope ? "admin" : "documents";
+    const makePerms = (id: string, owner: string) =>
+      new Permissions({
+        storage: new MemoryStorage(),
+        directory: {
+          decide: (who, d, perms) =>
+            new Directory(rawSql, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } }).decide(who, d, perms),
+          permissions: (docId) =>
+            new Directory(rawSql, { admins: ["root"], defaults: { anyone_access: "public", public_sharing: true } }).permissions(docId),
+        },
+        info: async () => ({ id, owner }),
+        background: (w) => void w.catch(() => {}),
+        log: () => {},
+      });
+    const docPerms = makePerms(DOC_ID, "ada");
+    const homePerms = makePerms(HOME_DOC_ID, HOME_OWNER);
+    await docPerms.setPermissions(await setupDir.permissions(DOC_ID), now);
+    await homePerms.setPermissions(await setupDir.permissions(HOME_DOC_ID), now);
 
     const makePlatform = (iso: Iso): Platform => {
       const dir = dirs[iso];
@@ -151,19 +189,26 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
             grantActive && who.g == "g-alice" ? { id: "g-alice", login: "alice", scope: bearerScope, label: "Agent" } : null,
         },
         docs: {
-          view: async () => ({
-            role: "viewer",
-            name: null,
-            ver: "v1",
-            file: "index.html",
-            canonical: "",
-            shares: currentShares,
-            quiet: true,
-          }),
-          fetch: async (_at: unknown, req: Request) => {
-            const sentShares = req.headers.get("x-erga-shares");
-            if (sentShares != null && Number(sentShares) != currentShares) return new Response("expired", { status: 403 });
-            return new Response("h1{color:teal}", { status: 200, headers: { "Content-Type": "text/css; charset=utf-8" } });
+          view: async () => {
+            viewCalls++;
+            return {
+              role: "viewer",
+              name: null,
+              ver: "v1",
+              file: "index.html",
+              canonical: "",
+              quiet: true,
+            };
+          },
+          fetch: async (at: { id: string; owner: string }, req: Request) => {
+            fetchCalls++;
+            lastFetchReq = req;
+            lastAuthReq = null;
+            const perms = at.id == HOME_DOC_ID ? homePerms : docPerms;
+            const auth = await perms.authorize(req);
+            if (auth instanceof Response) return auth;
+            lastAuthReq = auth;
+            return new Response("secret-file-bytes", { status: 200, headers: { "Content-Type": "text/css; charset=utf-8" } });
           },
         },
         sessionOf: (r: Request) => sessionOf(plat, r),
@@ -267,13 +312,13 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           // Sharing with a removed user is refused by whyNoShare; leave truth unchanged.
         }
         if (shared) {
+          await docPerms.setPermissions(await dirs[op.iso].permissions(DOC_ID), now);
           if (op.who == "alice") {
             if (truth.aliceDocRole && !op.role) observe("reach", "unshared-user");
             truth.aliceDocRole = op.role;
           } else {
             const wasPublic = truth.isPublic;
             truth.isPublic = op.role != null;
-            currentShares++;
             if (wasPublic && !truth.isPublic) observe("reach", "unshared-public");
             if (!wasPublic && truth.isPublic) observe("reach", "reshared-public");
           }
@@ -364,18 +409,103 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         )
           err = `reqSso(${op.iso}) executed ${readsUsed} SQL reads for warm read user (expected <=1 via Directory.known hit)`;
       } else if (op.t == "reqPublic") {
+        const targetId = op.target == "home" ? HOME_DOC_ID : DOC_ID;
         if (op.warmView) {
-          await respond(documentRoutes, new Request(`https://erga.example/ada/${doc.slug}`), plats[op.iso]);
+          const viewPath = op.target == "home" ? "/_home" : `/ada/${doc.slug}`;
+          await respond(documentRoutes, new Request(`https://erga.example${viewPath}`), plats[op.iso]);
+        }
+        const viewsBefore = viewCalls;
+        const fetchesBefore = fetchCalls;
+        lastFetchReq = null;
+        const headers: Record<string, string> = {
+          "X-Erga-Parent-Fetch": "1",
+          "Sec-Fetch-Site": "same-origin",
+          "Sec-Fetch-Dest": "empty",
+        };
+        if (op.forgedHeaders) {
+          headers["x-erga-checked"] = "files";
+          headers["x-erga-who"] = JSON.stringify({ login: "ada" });
+          headers["x-erga-access"] = "edit";
         }
         const fileRes = await respond(
           documentRoutes,
-          new Request(`https://erga.example/d/${DOC_ID}/files/style.css`, {
-            headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
-          }),
+          new Request(`https://erga.example/d/${targetId}/files/style.css`, { headers }),
           plats[op.iso]
         );
-        const wantStatus = truth.isPublic ? 200 : 401;
-        if (fileRes.status != wantStatus) err = `reqPublic(${op.iso}) status=${fileRes.status} expected=${wantStatus}`;
+        const wantOk = op.target == "home" || truth.isPublic;
+        const wantStatus = wantOk ? 200 : 401;
+        if (fileRes.status != wantStatus) err = `reqPublic(${op.iso},${op.target}) status=${fileRes.status} expected=${wantStatus}`;
+        else if (viewCalls != viewsBefore)
+          err = `reqPublic(${op.iso},${op.target}) called docs.view (${viewCalls - viewsBefore}x; expected 0)`;
+        else if (wantOk && fetchCalls != fetchesBefore + 1)
+          err = `reqPublic(${op.iso},${op.target}) fetchCalls delta=${fetchCalls - fetchesBefore} expected=1`;
+        else if (!wantOk && fetchCalls != fetchesBefore) err = `reqPublic(${op.iso},${op.target}) called docs.fetch on denied private doc`;
+        else if (wantOk && lastFetchReq) {
+          const sent = lastFetchReq as Request;
+          if (sent.headers.get("x-erga-checked") != "files") err = "reqPublic missing x-erga-checked=files";
+          else if (sent.headers.has("x-erga-who") || sent.headers.has("x-erga-access") || sent.headers.has("x-erga-shares"))
+            err = "reqPublic leaked forged or legacy internal headers to DO";
+        }
+        if (op.target == "home" && wantOk) observe("reach", "home-single-do");
+        if (op.forgedHeaders && !wantOk) observe("reach", "forged-public-denied");
+      } else if (op.t == "reqDocDirect") {
+        // Signed-in request straight to /d/<id>/doc/<file> (routes.ts forwards to DO for Permissions.authorize to decide).
+        // Even with forged x-erga-checked: files, x-erga-who, x-erga-access, x-erga-shares, forwardedAs must strip them
+        // so the document sees no x-erga-checked and a signed-in person without a role gets 403 and no file.
+        const caller: Proven = {
+          kind: "person",
+          p: "sso",
+          sub: "sub-alice",
+          email: "alice@example.com",
+          name: "Alice",
+          i: truth.cookieIssuedAt,
+          e: Math.floor(now / 1000) + 3600,
+        };
+        const headers: Record<string, string> = { [CALLER]: makeCallerHeader(caller) };
+        if (op.forgedHeaders) {
+          headers["x-erga-checked"] = "files";
+          headers["x-erga-who"] = JSON.stringify({ login: "ada", admin: true });
+          headers["x-erga-access"] = "edit";
+          headers["x-erga-shares"] = "0";
+        }
+        const fetchesBefore = fetchCalls;
+        lastFetchReq = null;
+        lastAuthReq = null;
+        const docRes = await respond(
+          documentRoutes,
+          new Request(`https://erga.example/d/${DOC_ID}/doc/secret.txt`, { headers }),
+          plats[op.iso]
+        );
+        const body = await docRes.text();
+        refreshIsoBearerCache(op.iso);
+
+        const wantSession = truth.cookieIssuedAt > truth.ended && truthAllowed(truth);
+        const effRole = wantSession ? truthEffectiveDocRole(truth, truthMayWrite(truth)) : null;
+        const wantStatus = !wantSession ? 401 : effRole ? 200 : 403;
+        const wantAccess = effRole == "editor" ? "edit" : effRole == "viewer" ? "view" : null;
+
+        if (docRes.status != wantStatus) err = `reqDocDirect(${op.iso}) status=${docRes.status} expected=${wantStatus}`;
+        else if (!wantSession) {
+          if (fetchCalls != fetchesBefore) err = `reqDocDirect(${op.iso}) touched DO without valid session`;
+          else if (body.includes("secret-file-bytes")) err = `reqDocDirect(${op.iso}) leaked file bytes without session`;
+        } else {
+          if (fetchCalls != fetchesBefore + 1 || !lastFetchReq) err = `reqDocDirect(${op.iso}) did not forward to DO once`;
+          else {
+            const sent = lastFetchReq as Request;
+            const sentWho = JSON.parse(sent.headers.get("x-erga-who") ?? "null") as { login?: string; admin?: boolean } | null;
+            if (sent.headers.has("x-erga-checked")) err = `reqDocDirect(${op.iso}) forwarded incoming x-erga-checked to DO`;
+            else if (sent.headers.has("x-erga-access")) err = `reqDocDirect(${op.iso}) forwarded incoming x-erga-access to DO`;
+            else if (sent.headers.has("x-erga-shares")) err = `reqDocDirect(${op.iso}) forwarded incoming x-erga-shares to DO`;
+            else if (sentWho?.login != "alice")
+              err = `reqDocDirect(${op.iso}) forwarded wrong x-erga-who=${sent.headers.get("x-erga-who")}`;
+            else if (!effRole && body.includes("secret-file-bytes"))
+              err = `reqDocDirect(${op.iso}) returned file to signed-in person with no role`;
+            else if (effRole && (lastAuthReq as Request | null)?.headers.get("x-erga-access") != wantAccess)
+              err = `reqDocDirect(${op.iso}) authorized access=${(lastAuthReq as Request | null)?.headers.get("x-erga-access")} expected=${wantAccess}`;
+          }
+        }
+        if (op.forgedHeaders && wantSession && !effRole) observe("reach", "forged-doc-direct-norole-denied");
+        if (op.forgedHeaders && wantSession && effRole == "viewer") observe("reach", "forged-doc-direct-viewer-stripped");
       } else if (op.t == "reqBearer") {
         const caller: Proven = { kind: "agent", p: "erga", sub: "sub-alice", g: "g-alice" };
         const req = new Request(`https://erga.example/d/${DOC_ID}/files/style.css`, {
@@ -435,14 +565,15 @@ defineOracle<CacheHistory, CacheHistory, null>({
     "server/directory/users.ts",
     "server/directory/directory.ts",
     "server/documents/pages-origin.ts",
+    "server/documents/routes.ts",
     "server/identity/admit.ts",
   ],
   law: {
     id: "security.isolate-caches.law",
     statement:
-      "Across two independent isolates sharing one database, no cookie, SSO, public file, or revoked-grant request after removal, role demotion, unsharing, or sign-out is admitted with the old verdict; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s.",
+      "Across two independent isolates sharing one database, no cookie, SSO, public file, direct /d/<id>/doc/*, or revoked-grant request after removal, role demotion, unsharing, or sign-out is admitted with the old verdict; forwardedAs strips forged x-erga-checked, x-erga-who, x-erga-access, and x-erga-shares so a signed-in person without a role gets no file; only an active bearer grant may observe a cached Users.known verdict within its documented <10 s window, and never after 10 s.",
     authority:
-      "server/directory/users.ts, server/directory/identities.ts, server/directory/directory.ts, server/documents/pages-origin.ts, server/identity/admit.ts",
+      "server/directory/users.ts, server/directory/identities.ts, server/directory/directory.ts, server/documents/pages-origin.ts, server/documents/routes.ts, server/identity/admit.ts",
   },
   arbitrary: Arbitrary.schema(CacheHistorySchema),
   histories: {
@@ -499,7 +630,17 @@ defineOracle<CacheHistory, CacheHistory, null>({
       },
       {
         name: "cross-isolate-demote-unshare-public-reshare-and-bearer-ttl",
-        enters: ["demoted", "unshared-user", "unshared-public", "reshared-public", "bearer-10s-window", "ttl-expired", "revoked-grant"],
+        enters: [
+          "demoted",
+          "unshared-user",
+          "unshared-public",
+          "reshared-public",
+          "home-single-do",
+          "forged-public-denied",
+          "bearer-10s-window",
+          "ttl-expired",
+          "revoked-grant",
+        ],
         history: {
           initRole: "admin",
           initDocRole: "editor",
@@ -507,17 +648,18 @@ defineOracle<CacheHistory, CacheHistory, null>({
           bearerAdminScope: true,
           ops: [
             { t: "reqCookie", iso: "A" },
-            { t: "reqPublic", iso: "A", warmView: true },
+            { t: "reqPublic", iso: "A", target: "home", warmView: false, forgedHeaders: true },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: true, forgedHeaders: false },
             // Demote admin -> read on B; cookie on A sees non-admin immediately.
             { t: "setRole", iso: "B", role: "read" },
             { t: "reqCookie", iso: "A" },
-            // Unshare user + public on B; A sees 401/403 immediately, then reshare public recovers via 403 retry.
+            // Unshare user + public on B; A sees 401/403 immediately (0 DO calls, even with forged headers), then reshare recovers in 1 DO call (0 docs.view).
             { t: "share", iso: "B", who: "alice", role: null },
             { t: "share", iso: "B", who: "*", role: null },
             { t: "reqCookie", iso: "A" },
-            { t: "reqPublic", iso: "A", warmView: false },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true },
             { t: "share", iso: "B", who: "*", role: "viewer" },
-            { t: "reqPublic", iso: "A", warmView: false },
+            { t: "reqPublic", iso: "A", target: "doc", warmView: false, forgedHeaders: true },
             // Bearer grant within 10s window on A after removal on B, then past 10s TTL -> denied; revokeGrant -> 0 ms denied.
             { t: "reqBearer", iso: "A" },
             { t: "remove", iso: "B" },
@@ -531,6 +673,27 @@ defineOracle<CacheHistory, CacheHistory, null>({
           ],
         },
       },
+      {
+        name: "forged-x-erga-checked-on-doc-direct-stripped-for-norole-and-viewer",
+        enters: ["forged-doc-direct-norole-denied", "forged-doc-direct-viewer-stripped", "unshared-user"],
+        history: {
+          initRole: "write",
+          initDocRole: null,
+          initPublic: false,
+          bearerAdminScope: false,
+          ops: [
+            // Signed-in person without a role sends forged x-erga-checked: files, x-erga-who, x-erga-access, x-erga-shares to /d/<id>/doc/<file>.
+            // Document must see no x-erga-checked (or access/shares) and person must get 403 and no file.
+            { t: "reqDocDirect", iso: "A", forgedHeaders: true },
+            // Grant viewer role on B; signed-in viewer sends the same forged headers -> document sees no x-erga-checked and authorizes view (not edit).
+            { t: "share", iso: "B", who: "alice", role: "viewer" },
+            { t: "reqDocDirect", iso: "A", forgedHeaders: true },
+            // Unshare on B; signed-in person immediately gets 403 and no file even with forged headers.
+            { t: "share", iso: "B", who: "alice", role: null },
+            { t: "reqDocDirect", iso: "A", forgedHeaders: true },
+          ],
+        },
+      },
     ],
   },
   states: [
@@ -541,6 +704,10 @@ defineOracle<CacheHistory, CacheHistory, null>({
     "unshared-user",
     "unshared-public",
     "reshared-public",
+    "home-single-do",
+    "forged-public-denied",
+    "forged-doc-direct-norole-denied",
+    "forged-doc-direct-viewer-stripped",
     "bearer-10s-window",
     "ttl-expired",
     "revoked-grant",

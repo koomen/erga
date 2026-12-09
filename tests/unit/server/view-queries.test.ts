@@ -204,7 +204,6 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   await dir.users.signedIn("bo");
   await dir.sharing();
 
-  let currentShares = 2;
   let viewCalls = 0;
   let fetchCalls = 0;
   let sessionImpl: (req: Request) => Promise<Session | null> = async () => ({ login: "bo", name: "Bo" });
@@ -219,13 +218,10 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
     docs: {
       view: async () => {
         viewCalls++;
-        return { role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "", shares: currentShares, quiet: true };
+        return { role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "", quiet: true };
       },
-      fetch: async (_at: unknown, req: Request) => {
+      fetch: async () => {
         fetchCalls++;
-        if (req.headers.get("x-erga-checked") == "files" && Number(req.headers.get("x-erga-shares")) != currentShares) {
-          return new Response("expired", { status: 403 });
-        }
         return new Response("body{color:black}", { status: 200, headers: { "Content-Type": "text/css; charset=utf-8" } });
       },
     },
@@ -250,28 +246,20 @@ test("parent-fetch /d/<id>/files/* loads doc+permissions in 1 query overlapped w
   const signedRes = await pfReq("style.css");
   expect([signedRes.status, seen.reads]).toEqual([200, 1]);
 
-  // 2. Public viewer page seeds share counter; 3 subsequent public files make 0 docs.view calls and 1 DB query each.
+  // 2. Public file reads on a cold isolate make 0 docs.view calls, 1 docs.fetch call, and 1 DB query each.
   sessionImpl = async () => null;
-  const pageRes = await respond(documentRoutes, new Request(`https://erga.test/ada/${doc.slug}`), platform);
-  expect([pageRes.status, viewCalls]).toEqual([200, 1]);
   for (const rel of ["index.html", "style.css", "logo.png"]) {
     seen.reads = 0;
+    const prevFetch = fetchCalls;
     const r = await pfReq(rel);
-    expect([r.status, viewCalls, seen.reads]).toEqual([200, 1, 1]);
+    expect([r.status, viewCalls, fetchCalls, seen.reads]).toEqual([200, 0, prevFetch + 1, 1]);
   }
 
-  // 3. If DO's share counter bumps while doc remains public, stale counter gets 403 -> refreshes live once -> 200.
-  currentShares = 3;
-  const refreshed = await pfReq("style.css");
-  expect([refreshed.status, viewCalls]).toEqual([200, 2]);
-  const reused = await pfReq("logo.png");
-  expect([reused.status, viewCalls]).toEqual([200, 2]);
-
-  // 4. Revoking public share cuts off public file access immediately (401 without calling DO).
+  // 3. Revoking public share cuts off public file access immediately (401 without calling DO).
   await dir.share({ login: "ada" }, doc.id, "*", null);
   const prevFetch = fetchCalls;
   const revoked = await pfReq("style.css");
-  expect([revoked.status, fetchCalls]).toEqual([401, prevFetch]);
+  expect([revoked.status, viewCalls, fetchCalls]).toEqual([401, 0, prevFetch]);
 });
 
 test("cold isolate Identities.find hydrates Users, accessOf short-circuits write, and signedIn writes last_seen in background", async () => {
@@ -393,15 +381,13 @@ test("cross-isolate removal, role demotion, and public unsharing take effect imm
   await isoA.share({ login: "ada" }, doc.id, "bob", "editor");
   await isoA.share({ login: "ada" }, doc.id, "*", "viewer");
 
-  // Warm Isolate B's caches: Users.known + Directory.known + docShares.
+  // Warm Isolate B's caches: Users.known + Directory.known.
   await isoB.identities.find("sso", "sub-bob");
   expect(await isoB.users.isAdmin("bob")).toBe(true);
   expect(await isoB.mayWrite("bob")).toBe(true);
 
-  let currentShares = 1;
   let viewCalls = 0;
   let fetchCalls = 0;
-  let unshareOnFirstFetch = false;
   const platB = {
     sessionOf: async () => null,
     directory: isoB,
@@ -413,18 +399,10 @@ test("cross-isolate removal, role demotion, and public unsharing take effect imm
     docs: {
       view: async () => {
         viewCalls++;
-        return { role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "", shares: currentShares, quiet: true };
+        return { role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "", quiet: true };
       },
-      fetch: async (_at: unknown, req: Request) => {
+      fetch: async () => {
         fetchCalls++;
-        if (unshareOnFirstFetch) {
-          unshareOnFirstFetch = false;
-          // Simulate Isolate A unsharing `*` in the 1 ms window between Isolate B's load() and docs.fetch().
-          await isoA.share({ login: "ada" }, doc.id, "*", null);
-          currentShares = 2;
-          return new Response("expired", { status: 403 });
-        }
-        if (Number(req.headers.get("x-erga-shares")) != currentShares) return new Response("expired", { status: 403 });
         return new Response("body{}", { status: 200, headers: { "Content-Type": "text/css; charset=utf-8" } });
       },
     },
@@ -439,10 +417,9 @@ test("cross-isolate removal, role demotion, and public unsharing take effect imm
       platB
     );
 
-  // Warm Isolate B's knownShares cache via public view.
-  expect((await respond(documentRoutes, new Request(`https://erga.test/ada/${doc.slug}`), platB)).status).toBe(200);
+  // Cold Isolate B public file read makes 0 docs.view calls and 1 docs.fetch call.
   expect((await pfB()).status).toBe(200);
-  expect(viewCalls).toBe(1);
+  expect([viewCalls, fetchCalls]).toEqual([0, 1]);
 
   // 1. Role demotion on Isolate A (admin -> read, no sign-out) is seen immediately on Isolate B's next Identities.find.
   await isoA.users.setUserRole(root, "bob", "read");
@@ -457,32 +434,9 @@ test("cross-isolate removal, role demotion, and public unsharing take effect imm
   expect(await isoB.users.allowed("bob")).toBe(false);
   expect(await isoB.users.signedIn("bob")).toBeNull();
 
-  // 3. Direct cross-isolate unshare while knownShares is still warm on Isolate B -> 401 immediately with 0 DO calls.
-  const { doc: doc2 } = await isoA.add({ id: "xiso0002", owner: "ada", title: "Shared 2", created: 1, expires: null });
-  await isoA.share({ login: "ada" }, doc2.id, "*", "viewer");
-  const pfB2 = () =>
-    respond(
-      documentRoutes,
-      new Request(`https://erga.test/d/${doc2.id}/files/style.css`, {
-        headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
-      }),
-      platB
-    );
-  expect((await respond(documentRoutes, new Request(`https://erga.test/ada/${doc2.slug}`), platB)).status).toBe(200);
-  expect((await pfB2()).status).toBe(200);
-  await isoA.share({ login: "ada" }, doc2.id, "*", null);
+  // 3. Direct cross-isolate unshare on Isolate A -> Isolate B refuses 401 immediately with 0 DO calls.
+  await isoA.share({ login: "ada" }, doc.id, "*", null);
   const vBeforeDirect = viewCalls;
   const fBeforeDirect = fetchCalls;
-  expect([(await pfB2()).status, viewCalls, fetchCalls]).toEqual([401, vBeforeDirect, fBeforeDirect]);
-
-  // 4. Unshare race during DO 403 retry: Isolate B re-checks live SQL isPublic() and refuses 401 without retrying docs.view/fetch.
-  unshareOnFirstFetch = true;
-  const viewsBefore = viewCalls;
-  const fetchesBefore = fetchCalls;
-  const raced = await pfB();
-  expect([raced.status, viewCalls, fetchCalls]).toEqual([401, viewsBefore, fetchesBefore + 1]);
-
-  // 5. Subsequent public file read on Isolate B refuses 401 immediately with 0 DO calls.
-  const afterUnshare = await pfB();
-  expect([afterUnshare.status, viewCalls, fetchCalls]).toEqual([401, viewsBefore, fetchesBefore + 1]);
+  expect([(await pfB()).status, viewCalls, fetchCalls]).toEqual([401, vBeforeDirect, fBeforeDirect]);
 });

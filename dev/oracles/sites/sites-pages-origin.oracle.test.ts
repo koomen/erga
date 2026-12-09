@@ -159,7 +159,8 @@ interface ParentFetchObs {
   readonly hasMissingPostMessage: boolean;
   readonly forwardedNoCookie: boolean;
   readonly forwardedNoPfHeader: boolean;
-  readonly forwardedShares: string | null;
+  readonly forwardedChecked: string | null;
+  readonly viewCalls: number;
   readonly fileRegexOk: boolean;
 }
 
@@ -188,7 +189,7 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
       con("private-no-access-403", () => ({ scenario: "privateNoAccess403", shared: false })),
       con("html-page-editor", () => ({ scenario: "htmlPageEdit", shared: false })),
       con("html-page-viewer-shared", () => ({ scenario: "htmlPageReadOnly", shared: true })),
-      con("public-page-with-shares", () => ({ scenario: "publicPage", shared: false })),
+      con("public-page-single-do", () => ({ scenario: "publicPage", shared: false })),
       con("asset-css", () => ({ scenario: "assetCss", shared: false })),
       con("asset-pdf-inline", () => ({ scenario: "assetPdfInline", shared: false })),
       con("doc-302-to-204-redirect", () => ({ scenario: "docRedirect302To204", shared: false })),
@@ -204,6 +205,7 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
       kind: "real",
       async drive(p, observe) {
         let forwardedReq: Request | null = null;
+        let viewCalls = 0;
         const docRow = { id: "abcd1234", owner: "ada", slug: "notes", title: "Notes", created: 1, expires: null };
         const plat = {
           pagesDomain: () => "pages.example.com",
@@ -213,7 +215,10 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
             isPublic: async () => p.scenario === "publicPage",
           },
           docs: {
-            view: async () => ({ role: "viewer", ver: "v1", file: "index.html", canonical: "", shares: 3, quiet: true }),
+            view: async () => {
+              viewCalls++;
+              return { role: "viewer", ver: "v1", file: "index.html", canonical: "", quiet: true };
+            },
             fetch: async (_at: unknown, req: Request) => {
               forwardedReq = req;
               if (p.scenario === "missingPage404" || p.scenario === "missingAsset404") return new Response("missing", { status: 404 });
@@ -289,7 +294,8 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
           hasMissingPostMessage: body.includes('postMessage({type:"erga-missing"}'),
           forwardedNoCookie: !forwardedReq || !(forwardedReq as Request).headers.has("cookie"),
           forwardedNoPfHeader: !forwardedReq || !(forwardedReq as Request).headers.has("x-erga-parent-fetch"),
-          forwardedShares: forwardedReq ? (forwardedReq as Request).headers.get("x-erga-shares") : null,
+          forwardedChecked: forwardedReq ? (forwardedReq as Request).headers.get("x-erga-checked") : null,
+          viewCalls,
           fileRegexOk: FILE.test("img/a.png") && !FILE.test("index.html") && !FILE.test("a.htm"),
         } satisfies ParentFetchObs);
       },
@@ -340,7 +346,10 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
       return violation("parent-fetch-file-security", "html-edit", "editor HTML response violated contract", { actual: o, expected: 200 });
     if (p.scenario === "htmlPageReadOnly" && (o.status !== 200 || !o.hasReader || o.readerEditor))
       return violation("parent-fetch-file-security", "html-viewer", "viewer HTML response violated contract", { actual: o, expected: 200 });
-    if (p.scenario === "publicPage" && (o.status !== 200 || !o.hasReader || o.readerEditor || o.forwardedShares !== "3"))
+    if (
+      p.scenario === "publicPage" &&
+      (o.status !== 200 || !o.hasReader || o.readerEditor || o.forwardedChecked !== "files" || o.viewCalls !== 0)
+    )
       return violation("parent-fetch-file-security", "public-page", "public HTML response violated contract", { actual: o, expected: 200 });
     if (p.scenario === "assetCss" && (o.status !== 200 || o.hasReader || o.frameCsp !== "frame-ancestors https://app.example.com"))
       return violation("parent-fetch-file-security", "css", "CSS response violated contract", { actual: o, expected: 200 });

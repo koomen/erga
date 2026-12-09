@@ -43,8 +43,6 @@ const PermStepSchema = Schema.Union([
     method: Schema.Literals(["GET", "HEAD", "POST", "PUT"]),
     pathname: Schema.Literals(["/doc/index.html", "/api/doc", "/doc/sub/a.css"]),
     upgrade: Schema.Boolean,
-    sharesDelta: Schema.Literals([-1, 0, 1, 99]),
-    sharesMode: Schema.Literals(["number", "omit", "empty", "garbage"]),
   }),
   Schema.Struct({
     op: Schema.Literal("setDirList"),
@@ -116,15 +114,12 @@ const realPermTarget: OracleTarget<PermHistory> = {
       const s = plan[i]!;
       if (s.op === "setPermissions") {
         const list = dedupPerms(s.list);
-        const beforeShares = await perms.shares();
         const beforeList = await rawStorage.get<{ list: PersonRole[]; at: number }>("perms");
         const at = t0 + s.atOffset;
         await perms.setPermissions(list, at);
-        const afterShares = await perms.shares();
         const afterList = await rawStorage.get<{ list: PersonRole[]; at: number }>("perms");
         if (beforeList && beforeList.at > at && afterList?.at === beforeList.at) observe("reach", "stale-push-ignored");
-        if (afterShares > beforeShares) observe("reach", "share-revoked-bump");
-        observe(`step:${i}`, { op: "setPermissions", shares: afterShares, permsReads });
+        observe(`step:${i}`, { op: "setPermissions", permsReads });
       } else if (s.op === "authorizeUser") {
         const headers = new Headers();
         if (s.login === "badJson") headers.set(DOC_HEADERS.who, "{bad");
@@ -145,20 +140,24 @@ const realPermTarget: OracleTarget<PermHistory> = {
           observe(`step:${i}`, { op: "authorizeUser", status: 200, access, permsReads });
         }
       } else if (s.op === "authorizePass") {
-        const headers = new Headers({ [DOC_HEADERS.checked]: "files", [DOC_HEADERS.who]: JSON.stringify({ login: "ada" }) });
+        const headers = new Headers({
+          [DOC_HEADERS.checked]: "files",
+          [DOC_HEADERS.who]: JSON.stringify({ login: "ada" }),
+          [DOC_HEADERS.access]: "edit",
+        });
         if (s.upgrade) headers.set("upgrade", "websocket");
-        const curShares = await perms.shares();
-        if (s.sharesMode === "number") headers.set(DOC_HEADERS.shares, String(curShares + s.sharesDelta));
-        else if (s.sharesMode === "empty") headers.set(DOC_HEADERS.shares, "");
-        else if (s.sharesMode === "garbage") headers.set(DOC_HEADERS.shares, "abc");
         const res = await perms.authorize(new Request(`http://doc${s.pathname}`, { method: s.method, headers }));
         if (res instanceof Response) {
-          if (s.sharesMode === "omit" && res.status === 403) observe("reach", "pass-missing-shares-rejected");
-          observe("reach", (await res.text()).includes("expired") ? "pass-expired" : "pass-denied-route");
-          observe(`step:${i}`, { op: "authorizePass", status: res.status, whoStripped: true });
+          observe("reach", "pass-denied-route");
+          observe(`step:${i}`, { op: "authorizePass", status: res.status, whoStripped: true, accessStripped: true });
         } else {
           observe("reach", "pass-allowed");
-          observe(`step:${i}`, { op: "authorizePass", status: 200, whoStripped: !res.headers.has(DOC_HEADERS.who) });
+          observe(`step:${i}`, {
+            op: "authorizePass",
+            status: 200,
+            whoStripped: !res.headers.has(DOC_HEADERS.who),
+            accessStripped: !res.headers.has(DOC_HEADERS.access),
+          });
         }
       } else if (s.op === "setDirList") {
         dirList = dedupPerms(s.list);
@@ -177,7 +176,7 @@ const realPermTarget: OracleTarget<PermHistory> = {
       } else if (s.op === "forget") {
         perms.forget();
         observe("reach", "cache-forgotten");
-        observe(`step:${i}`, { op: "forget", shares: await perms.shares() });
+        observe(`step:${i}`, { op: "forget" });
       }
     }
   },
@@ -194,15 +193,12 @@ const toyPermTarget: OracleTarget<PermHistory> = {
       const s = plan[i]!;
       if (s.op === "setPermissions") {
         const list = dedupPerms(s.list);
-        const beforeShares = perms.shares();
         const at = t0 + s.atOffset;
         const stale = lastAt != null && lastAt > at;
         perms.setPermissions(list, at);
         if (!stale) lastAt = at;
         else observe("reach", "stale-push-ignored");
-        const afterShares = perms.shares();
-        if (afterShares > beforeShares) observe("reach", "share-revoked-bump");
-        observe(`step:${i}`, { op: "setPermissions", shares: afterShares, permsReads: perms.permsReads });
+        observe(`step:${i}`, { op: "setPermissions", permsReads: perms.permsReads });
       } else if (s.op === "authorizeUser") {
         const login = s.login === "none" || s.login === "badJson" ? null : s.login;
         const wasStale = lastAt != null && t0 - lastAt >= 300_000;
@@ -217,19 +213,9 @@ const toyPermTarget: OracleTarget<PermHistory> = {
         if (r.status === 200 && s.forgedAccess === "edit" && r.access === "view") observe("reach", "forged-access-stripped");
         observe(`step:${i}`, { op: "authorizeUser", status: r.status, access: r.access, permsReads: perms.permsReads });
       } else if (s.op === "authorizePass") {
-        const sharesHdr =
-          s.sharesMode === "omit"
-            ? null
-            : s.sharesMode === "empty"
-              ? ""
-              : s.sharesMode === "garbage"
-                ? "abc"
-                : String(perms.shares() + s.sharesDelta);
-        const status = perms.authorizePass(s.method, s.pathname, s.upgrade, sharesHdr);
-        const routeOk = (s.method === "GET" || s.method === "HEAD") && s.pathname.startsWith("/doc/") && !s.upgrade;
-        if (s.sharesMode === "omit" && status === 403) observe("reach", "pass-missing-shares-rejected");
-        observe("reach", status === 200 ? "pass-allowed" : routeOk ? "pass-expired" : "pass-denied-route");
-        observe(`step:${i}`, { op: "authorizePass", status, whoStripped: true });
+        const status = perms.authorizePass(s.method, s.pathname, s.upgrade);
+        observe("reach", status === 200 ? "pass-allowed" : "pass-denied-route");
+        observe(`step:${i}`, { op: "authorizePass", status, whoStripped: true, accessStripped: true });
       } else if (s.op === "setDirList") {
         perms.dirList = dedupPerms(s.list);
         observe(`step:${i}`, { op: "setDirList", count: perms.dirList.length });
@@ -247,7 +233,7 @@ const toyPermTarget: OracleTarget<PermHistory> = {
       } else if (s.op === "forget") {
         perms.forget();
         observe("reach", "cache-forgotten");
-        observe(`step:${i}`, { op: "forget", shares: perms.shares() });
+        observe(`step:${i}`, { op: "forget" });
       }
     }
   },
@@ -256,10 +242,8 @@ const toyPermTarget: OracleTarget<PermHistory> = {
 const passOp = (
   method: "GET" | "HEAD" | "POST" | "PUT",
   pathname: "/doc/index.html" | "/api/doc" | "/doc/sub/a.css" = "/doc/index.html",
-  upgrade = false,
-  sharesDelta: -1 | 0 | 1 | 99 = 0,
-  sharesMode: "number" | "omit" | "empty" | "garbage" = "number"
-): PermHistory[number] => ({ op: "authorizePass", method, pathname, upgrade, sharesDelta, sharesMode });
+  upgrade = false
+): PermHistory[number] => ({ op: "authorizePass", method, pathname, upgrade });
 
 defineOracle<PermHistory, PermHistory, Observation[]>({
   id: "room.permissions-and-revocation",
@@ -267,16 +251,13 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
   law: {
     id: "room.permissions-and-revocation",
     statement:
-      "Permissions enforces timestamp-ordered cache updates, monotonic share counters, strict x-erga-shares header validation (rejecting missing/empty/garbage), pass route/method/upgrade checks, forged x-erga-access stripping, 401/403/404 auth, stale background refresh, owner lookup, and forget reload.",
+      "Permissions enforces timestamp-ordered cache updates, checked-file route/method/upgrade restrictions (GET/HEAD on /doc/* without upgrade, stripping x-erga-who and x-erga-access), forged x-erga-access stripping, 401/403/404 auth, stale background refresh, owner lookup, and forget reload.",
     authority: "document/api/permissions.ts",
   },
   arbitrary: Arbitrary.schema(PermHistorySchema),
   states: [
     "stale-push-ignored",
-    "share-revoked-bump",
     "pass-allowed",
-    "pass-expired",
-    "pass-missing-shares-rejected",
     "pass-denied-route",
     "forged-access-stripped",
     "auth-401",
@@ -290,20 +271,12 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
     runs: 40,
     constructed: [
       {
-        name: "revocation-missing-shares-and-passes",
-        enters: [
-          "stale-push-ignored",
-          "share-revoked-bump",
-          "pass-allowed",
-          "pass-expired",
-          "pass-missing-shares-rejected",
-          "pass-denied-route",
-          "cache-forgotten",
-        ],
+        name: "checked-routes-and-permission-updates",
+        enters: ["stale-push-ignored", "pass-allowed", "pass-denied-route", "cache-forgotten"],
         build: () => [
-          passOp("GET", "/doc/index.html", false, 0, "omit"),
-          passOp("GET", "/doc/index.html", false, 0, "empty"),
-          passOp("GET", "/doc/index.html", false, 0, "garbage"),
+          passOp("POST"),
+          passOp("GET", "/api/doc"),
+          passOp("GET", "/doc/index.html", true),
           {
             op: "setPermissions",
             list: [
@@ -323,13 +296,8 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
           { op: "queryRole", login: "bo" },
           passOp("GET"),
           passOp("HEAD"),
-          passOp("POST"),
-          passOp("GET", "/api/doc"),
-          passOp("GET", "/doc/index.html", true),
           { op: "setPermissions", list: [{ login: "ada", role: "owner" }], atOffset: -5_000 },
           { op: "setPermissions", list: [{ login: "ada", role: "owner" }], atOffset: 20_000 },
-          passOp("GET", "/doc/index.html", false, -1),
-          passOp("GET"),
           { op: "forget" },
           { op: "queryOwner" },
         ],
@@ -372,11 +340,13 @@ defineOracle<PermHistory, PermHistory, Observation[]>({
   differential: { against: ["real", "toy"], project: publicTrace },
   calibrations: [
     {
-      name: "catches-missing-shares-accepted",
+      name: "catches-non-doc-pass-accepted",
       law: "room.permissions-and-revocation",
-      history: "revocation-missing-shares-and-passes",
+      history: "checked-routes-and-permission-updates",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "step:0" ? { ...o, value: { op: "authorizePass", status: 200, whoStripped: true } } : o)),
+        trace.map((o) =>
+          o.checkpoint === "step:0" ? { ...o, value: { op: "authorizePass", status: 200, whoStripped: true, accessStripped: true } } : o
+        ),
     },
   ],
   determinism: true,

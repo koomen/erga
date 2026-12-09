@@ -303,16 +303,16 @@ export async function documentRoute(platform: Pick<Platform, "directory">, first
 // <id>-<owner>.<pages domain> (or <id>-<owner>.localhost:<port> on this
 // machine), for readers and editors alike, in the viewer's one frame
 // (view.ts), and the page editor reaches into it there (see page-runtime/room/frame.ts).
-// That origin has no cookies. It serves the document's files under a token,
-// signed here, that opens this one document for a week; the viewer's page
-// hands it out to whoever may open the document.
+// That origin holds no cookies, passes or keys: its public loader boots a
+// service worker that relays every file request over a MessageChannel port to
+// the viewer shell on the app origin (`GET /d/<id>/files/*`, pages-origin.ts),
+// where access is checked live against the user's session or public sharing.
 
 /**
  * A request for the document's host: the path inside the document, who's asking (x-erga-who: the document decides what they
  * may do), and whether it's an agent with a token; never what the browser
- * claimed: those headers are replaced. `checked`: a file read with a key the
- * app checked itself (the document's pages origin),
- * for nobody in particular.
+ * claimed: those headers are replaced. `checked`: a live-verified public or
+ * `/_home` file read (`"files"`) authorized by the app server for no signed-in caller.
  */
 export function forwarded(request: Request, url: URL, rest: string, session: Session | null, checked?: "files"): Request {
   const person = session && {
@@ -340,7 +340,7 @@ export function forwardedAs(
 ): Request {
   const inner = new URL(rest + url.search, url.origin);
   const headers = new Headers(request.headers);
-  for (const h of [...Object.values(DOC_HEADERS), "authorization"]) headers.delete(h);
+  for (const h of [...Object.values(DOC_HEADERS), "x-erga-shares", "authorization"]) headers.delete(h);
   if (person)
     headers.set(
       DOC_HEADERS.person,

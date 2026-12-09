@@ -11,7 +11,7 @@
 // (the directory pushes every change; D1 stays the truth) and decides with the directory's own rule
 // (permissions.ts), so a request here asks the database nothing. What they may do goes on as x-erga-access ("edit",
 // or "view": their room connection is then read-only, and so is every participant of theirs, and the files they
-// send whole). A read of a file with a key the app checked (the viewer's files, the editor's pages origin) says so
+// send whole). A live-verified public or /_home file read from the app server says so
 // in x-erga-checked. A request that came through an agent of theirs also says how they act through it
 // (x-erga-via): the user and it name the participant that an operation runs as (/api/operations/<name>, which
 // only the server calls).
@@ -522,11 +522,9 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       const role = who ? yield* self.roleOf(who) : null;
       const name = info.name ?? null;
       if (!role && !opts.anyone) return { role: null, name };
-      const shares = yield* io(() => self.access.shares());
-      return yield* self.hold(self.views.answer(info, role, name, opts.page)).pipe(
-        Effect.map((answer) => ({ ...answer, shares })),
-        Effect.catchTag("NoSuchDocument", () => Effect.succeed(null))
-      );
+      return yield* self
+        .hold(self.views.answer(info, role, name, opts.page))
+        .pipe(Effect.catchTag("NoSuchDocument", () => Effect.succeed(null)));
     });
   }
 

@@ -647,7 +647,7 @@ test("a closed document redirects clean subpage links without waking its room, p
   w.boot();
   expect(w.document.isOpen()).toBe(false);
   const ask = (path: string) =>
-    Effect.runPromise(w.document.handle(new Request(`http://doc${path}`, { headers: { "x-erga-checked": "1", "x-erga-shares": "0" } })));
+    Effect.runPromise(w.document.handle(new Request(`http://doc${path}`, { headers: { "x-erga-checked": "1" } })));
 
   // Clean subpage address -> relative redirect to <name>/index.html; room stays closed.
   const clean = await ask("/doc/projects/plan");

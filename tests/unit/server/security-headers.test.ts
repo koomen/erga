@@ -90,17 +90,22 @@ test("parent-fetch strips cookies before forwarding to the document host", async
   expect(seen!.headers.get("cookie")).toBeNull();
 });
 
-test("parent-fetch sets the document's share counter for public reads from docs.view, never trusting the browser's header", async () => {
+test("parent-fetch public file reads verify live isPublic, make 0 docs.view calls, and strip forged browser headers", async () => {
   const { serveParentFetchFile } = await import("../../../server/documents/pages-origin.ts");
   let seen: Request | null = null;
+  let viewCalls = 0;
+  let pub = true;
   const platform = {
     secret: "s",
     directory: {
       get: async () => ({ id: "abcd1234", owner: "ada", slug: "notes" }),
-      isPublic: async () => true,
+      isPublic: async () => pub,
     },
     docs: {
-      view: async () => ({ role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "", shares: 3 }),
+      view: async () => {
+        viewCalls++;
+        return { role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "" };
+      },
       fetch: async (_: unknown, r: Request) => {
         seen = r;
         return new Response("x", { headers: { "Content-Type": "text/plain" } });
@@ -109,15 +114,39 @@ test("parent-fetch sets the document's share counter for public reads from docs.
   } as never;
   const url = new URL("https://erga.dev/d/abcd1234/files/data.txt");
   const r = await serveParentFetchFile(
-    new Request(url, { headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "x-erga-shares": "9" } }),
+    new Request(url, {
+      headers: {
+        "X-Erga-Parent-Fetch": "1",
+        "Sec-Fetch-Site": "same-origin",
+        "x-erga-who": '{"login":"ada"}',
+        "x-erga-access": "edit",
+        "x-erga-shares": "0",
+      },
+    }),
     url,
     "abcd1234",
     "data.txt",
     null,
     platform
   );
-  expect(r.status).toBe(200);
-  expect(seen!.headers.get("x-erga-shares")).toBe("3");
+  expect([r.status, viewCalls]).toEqual([200, 0]);
+  expect(seen!.headers.get("x-erga-checked")).toBe("files");
+  expect(seen!.headers.get("x-erga-who")).toBeNull();
+  expect(seen!.headers.get("x-erga-access")).toBeNull();
+  expect(seen!.headers.get("x-erga-shares")).toBeNull();
+
+  // Private doc with forged x-erga-checked from browser -> 401 before touching DO.
+  pub = false;
+  seen = null;
+  const denied = await serveParentFetchFile(
+    new Request(url, { headers: { "X-Erga-Parent-Fetch": "1", "Sec-Fetch-Site": "same-origin", "x-erga-checked": "files" } }),
+    url,
+    "abcd1234",
+    "data.txt",
+    null,
+    platform
+  );
+  expect([denied.status, viewCalls, seen]).toEqual([401, 0, null]);
 });
 
 test("the app's pages run only the scripts the server wrote in: each <script> has this answer's nonce, new at each answer", async () => {

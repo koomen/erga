@@ -301,6 +301,9 @@ defineOracle<DocRoutesCase>({
             authorization: "Bearer secret",
             [DOC_HEADERS.person]: '{"id":"evil"}',
             [DOC_HEADERS.who]: '{"login":"evil","admin":true}',
+            [DOC_HEADERS.checked]: "files",
+            [DOC_HEADERS.access]: "edit",
+            "x-erga-shares": "0",
           },
         });
         const fwd = forwarded(
@@ -323,11 +326,16 @@ defineOracle<DocRoutesCase>({
           drOwnerSlug?.id === DOC_ID &&
           drBadOwner === null &&
           fwd.headers.get("authorization") === null &&
+          fwd.headers.get(DOC_HEADERS.access) === null &&
+          fwd.headers.get("x-erga-shares") === null &&
           (fwd.headers.get(DOC_HEADERS.person) ?? "").includes("\\u00c5da") &&
           fwd.headers.get(DOC_HEADERS.checked) === "files" &&
           fwd.headers.get(DOC_HEADERS.via) !== null &&
           fwdNoSess.headers.get(DOC_HEADERS.person) === null &&
-          fwdNoSess.headers.get(DOC_HEADERS.who) === null;
+          fwdNoSess.headers.get(DOC_HEADERS.who) === null &&
+          fwdNoSess.headers.get(DOC_HEADERS.checked) === null &&
+          fwdNoSess.headers.get(DOC_HEADERS.access) === null &&
+          fwdNoSess.headers.get("x-erga-shares") === null;
         observe("result", { ok });
       },
     },

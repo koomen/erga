@@ -97,7 +97,7 @@ function makePlatform(opts: { role?: "owner" | "viewer" | null; session?: Sessio
       activity: { add: async () => {} },
     },
     docs: {
-      view: async () => ({ role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "", shares: 0 }),
+      view: async () => ({ role: "viewer", name: null, ver: "v1", file: "index.html", canonical: "" }),
       fetch: async (_doc: unknown, req: Request) => {
         const u = new URL(req.url);
         if (u.pathname == "/doc/blog") return new Response(null, { status: 302, headers: { Location: "blog/index.html" } });

@@ -36,7 +36,7 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { pastedTokensOn } from "../identity/index.ts";
 import { bridgeInstallUrl } from "../../shared/bridge-install.ts";
 import { githubRepo } from "../../shared/release-run.ts";
-import { FILE, invalidateShares, pagesOrigin, rememberShares } from "./pages-origin.ts";
+import { FILE, pagesOrigin } from "./pages-origin.ts";
 import { forwarded } from "./routes.ts";
 import {
   accountHtml,
@@ -73,8 +73,6 @@ interface Decision {
   file: string;
   /** The page's own address under the document's ("" for its own page). */
   canonical: string;
-  /** The document's share counter (document/model/access.ts): the pass to its files carries it. */
-  shares?: number;
   /** How many pages the document has (more than one: its crumb opens its tree); null if not counted yet. */
   pages?: number | null;
   /** The page's head's details (shared/page-head.ts): the tab's title and icon, and a link's preview. */
@@ -216,7 +214,6 @@ function keepDecision(platform: Platform, key: string, d: Decision, stamp: Decis
  * from `platform.edge.cache` so other isolates in the same POP drop stale mappings immediately.
  */
 export function forgetDecisions(id?: string, platform?: Platform, opts?: ForgetOptions): Promise<void> {
-  invalidateShares(id);
   const edgeKeys = new Set<string>();
   if (id == null) {
     allChanged = Date.now();
@@ -340,11 +337,9 @@ async function serveRawFile(
   url: URL,
   at: { id: string; owner: string },
   wanted: string,
-  session: Session | null,
-  shares?: number
+  session: Session | null
 ): Promise<HttpServerResponse.HttpServerResponse> {
   const inner = forwarded(request, url, `/doc/${wanted}`, session, session ? undefined : "files");
-  if (!session && shares != null) inner.headers.set("x-erga-shares", String(shares));
   const answer = await platform.docs.fetch({ id: at.id, owner: at.owner.toLowerCase() }, inner);
   if (answer.status == 404) {
     await answer.body?.cancel();
@@ -436,7 +431,6 @@ async function address(
       ver: answer.ver,
       file: answer.file,
       canonical: answer.canonical ?? "",
-      shares: answer.shares,
       pages: row?.pages ?? null,
       head: answer.head,
       ...(row?.scratch ? { scratch: { expires: row.expires } } : {}),
@@ -489,7 +483,7 @@ async function publicView(
     const answer = await platform.docs.view(row.id, null, { page: wanted, anyone: true });
     if (!answer) return null;
     if (answer.file == null && FILE.test(wanted))
-      return serveRawFile(platform, request, url, { id: row.id, owner: row.owner }, wanted, null, answer.shares);
+      return serveRawFile(platform, request, url, { id: row.id, owner: row.owner }, wanted, null);
     if (answer.file == null || answer.ver == null) return null;
     d = {
       id: row.id,
@@ -500,12 +494,10 @@ async function publicView(
       ver: answer.ver,
       file: answer.file,
       canonical: answer.canonical ?? "",
-      shares: answer.shares,
       head: answer.head,
     };
     if (answer.quiet) keepDecision(platform, key, d, stamp);
   }
-  if (d.shares != null) rememberShares(platform.docs, d.id, d.shares);
   const canonical = `${addressOf(d)}${suffix(d.canonical)}`;
   if (!samePath(url.pathname, canonical) && !samePath(url.pathname, `${canonical}/`))
     return redirect(canonical + url.search, 302, { "Cache-Control": "no-store" });

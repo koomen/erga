@@ -57,7 +57,6 @@ type History = typeof HistorySchema.Type;
 interface ModelState {
   bobRole: "none" | "viewer" | "editor";
   bobRemoved: boolean;
-  sharesCounter: number;
   tokens: {
     ada: { active: boolean; scope: "documents" | "document" | "admin" } | null;
     bob: { active: boolean; scope: "documents" | "document" | "admin" } | null;
@@ -216,11 +215,10 @@ const realTarget: OracleTarget<History> = {
             headers: { "Content-Type": "application/json", Origin: SHELL_ORIGIN },
             body: JSON.stringify({ document: docA.id, login: "bob", role: s.role }),
           });
-          const shares = await stack.slotOf(docA.id).storage.get<number>("shares");
           if (s.role == "viewer") observe("reach", "shared-viewer");
           if (s.role == "editor") observe("reach", "shared-editor");
-          if (s.role == "none" && (shares ?? 0) > 0) observe("reach", "share-revoked-counter-bumped");
-          observe(`step:${i}`, { op: s.op, role: s.role, status: res.status, shares: shares ?? 0 });
+          if (s.role == "none" && res.status == 200) observe("reach", "share-revoked");
+          observe(`step:${i}`, { op: s.op, role: s.role, status: res.status });
         } else if (s.op == "bob_probe") {
           const readRes = await sendWithJar(stack.fetchThroughGate, jars.bob, `/d/${docA.id}/api/doc`);
           const pfRes = await sendWithJar(stack.fetchThroughGate, jars.bob, `/d/${docA.id}/files/index.html`, {
@@ -411,7 +409,6 @@ function runModel(plan: History): Record<string, unknown> {
   const m: ModelState = {
     bobRole: "none",
     bobRemoved: false,
-    sharesCounter: 0,
     tokens: { ada: null, bob: null },
     docAContent: DOC_HTML_INIT,
     commentCount: 0,
@@ -476,14 +473,13 @@ function runModel(plan: History): Record<string, unknown> {
       }
     } else if (s.op == "share_bob") {
       if (s.role == "none") {
-        if (m.bobRole != "none") m.sharesCounter++;
         m.bobRole = "none";
-        expected[`step:${i}`] = { op: s.op, role: s.role, status: 200, shares: m.sharesCounter };
+        expected[`step:${i}`] = { op: s.op, role: s.role, status: 200 };
       } else if (m.bobRemoved) {
-        expected[`step:${i}`] = { op: s.op, role: s.role, refused: true, shares: m.sharesCounter };
+        expected[`step:${i}`] = { op: s.op, role: s.role, refused: true };
       } else {
         m.bobRole = s.role;
-        expected[`step:${i}`] = { op: s.op, role: s.role, status: 200, shares: m.sharesCounter };
+        expected[`step:${i}`] = { op: s.op, role: s.role, status: 200 };
       }
     } else if (s.op == "bob_probe") {
       if (m.bobRemoved) {
@@ -590,7 +586,7 @@ const checkTrace = (plan: History, trace: readonly Observation[], expected: Reco
       continue;
     }
     if (exp.refused) {
-      const ok = actual.status != 200 && actual.shares == exp.shares;
+      const ok = actual.status != 200;
       if (!ok) return differs("composition.gate-app-doc", key, actual, exp, "sharing with removed user must be refused")!;
       continue;
     }
@@ -697,7 +693,7 @@ defineOracle<History, History, Record<string, unknown>>({
           "viewer-cannot-edit-or-upload",
           "shared-editor",
           "editor-can-edit-and-upload",
-          "share-revoked-counter-bumped",
+          "share-revoked",
           "revoked-parent-fetch-403",
           "mcp-agent-call-ok",
           "restarted-doc-intact",
@@ -730,7 +726,7 @@ defineOracle<History, History, Record<string, unknown>>({
     "shared-editor",
     "viewer-cannot-edit-or-upload",
     "editor-can-edit-and-upload",
-    "share-revoked-counter-bumped",
+    "share-revoked",
     "revoked-parent-fetch-403",
     "token-minted-documents",
     "token-minted-document",

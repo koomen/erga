@@ -59,7 +59,7 @@ test("the viewer's page in the server's browser does not follow the document's c
     pagesDomain: () => "erga-pages.test",
     signIn: { mode: "oauth" },
     edge: { cache: null, background: (work: Promise<unknown>) => void work.catch(() => {}) },
-    docs: { view: async () => ({ role: "owner", name: null, test: false, ver: "l1", file: "index.html", canonical: "", shares: 0 }) },
+    docs: { view: async () => ({ role: "owner", name: null, test: false, ver: "l1", file: "index.html", canonical: "" }) },
   } as unknown as Platform;
   const follows = async () =>
     (await (await respond(documentRoutes, new Request(`https://erga.test/ada/${doc.slug}`), platform)).text()).includes('name="erga-ver"');

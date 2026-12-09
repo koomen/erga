@@ -57,37 +57,6 @@ function missingPage(shell: string, prefix: string): Response {
 
 const PF_VARY = "X-Erga-Parent-Fetch, X-Erga-Page, Range, Cookie, Authorization, Sec-Fetch-Site, Sec-Fetch-Dest, Service-Worker";
 
-/** How long a document's public share counter is reused across its parent-fetch subresources (same window as view.ts). */
-const SHARES_MS = 10_000;
-let sharesAllEpoch = 0;
-const sharesDocEpoch = new Map<string, number>();
-const docShares = new WeakMap<Platform["docs"], Map<string, { at: number; shares: number; all: number; doc: number }>>();
-
-/** Remembers a document's share counter for SHARES_MS (fail-safe: the DO still enforces exact x-erga-shares). */
-export function rememberShares(docs: Platform["docs"], id: string, shares: number): void {
-  let map = docShares.get(docs);
-  if (!map) docShares.set(docs, (map = new Map()));
-  if (map.size > 5000) map.clear();
-  map.set(id, { at: Date.now(), shares, all: sharesAllEpoch, doc: sharesDocEpoch.get(id) ?? 0 });
-}
-
-/** Drops remembered public share counters when permissions or public sharing change (called by view.ts forgetDecisions). */
-export function invalidateShares(id?: string): void {
-  if (id == null) {
-    sharesAllEpoch++;
-    return;
-  }
-  if (sharesDocEpoch.size > 5000) sharesDocEpoch.clear();
-  sharesDocEpoch.set(id, (sharesDocEpoch.get(id) ?? 0) + 1);
-}
-
-function knownShares(docs: Platform["docs"], id: string): number | null {
-  const hit = docShares.get(docs)?.get(id);
-  if (!hit) return null;
-  if (hit.all != sharesAllEpoch || hit.doc != (sharesDocEpoch.get(id) ?? 0) || Date.now() - hit.at >= SHARES_MS) return null;
-  return hit.shares;
-}
-
 /** A document and its permissions, asked for alongside sessionOf so parent-fetch file reads pay one DB round trip. */
 export type LoadedFileDoc = Awaited<ReturnType<Platform["directory"]["load"]>>;
 
@@ -157,8 +126,6 @@ export async function serveParentFetchFile(
   if (!doc) return plain("Not found", 404);
   let canEdit = false;
   let canComment = false;
-  let publicShares: number | undefined;
-  let cachedShares: number | null = null;
   if (session) {
     const role = permissions
       ? await platform.directory.decide(whoOf(session), doc, permissions)
@@ -173,15 +140,6 @@ export async function serveParentFetchFile(
         ? permissions.some((p) => p.login == ANYONE) && (await platform.directory.sharing())
         : await platform.directory.isPublic(doc.id));
     if (!isPublic) return plain("Sign in first", 401);
-    cachedShares = knownShares(platform.docs, doc.id);
-    if (cachedShares != null) {
-      publicShares = cachedShares;
-    } else {
-      const v = await platform.docs.view(doc.id, null, { page: "", anyone: true });
-      if (!v) return plain("Not found", 404);
-      publicShares = v.shares ?? 0;
-      rememberShares(platform.docs, doc.id, publicShares);
-    }
   }
 
   const shell = url.origin;
@@ -211,29 +169,14 @@ export async function serveParentFetchFile(
   const cleanUrl = new URL(url);
   cleanUrl.search = "";
   const at = { id: doc.id, owner: doc.owner.toLowerCase() };
-  const makeInner = (shares?: number) => {
-    const req = forwarded(
-      new Request(cleanUrl, { method: request.method, headers: asked }),
-      cleanUrl,
-      `/doc${rel}`,
-      session,
-      session ? undefined : "files"
-    );
-    if (shares != null) req.headers.set("x-erga-shares", String(shares));
-    return req;
-  };
-  let answer = await platform.docs.fetch(at, makeInner(publicShares));
-  // If a cached public share counter went stale, re-verify public access live before refreshing the share counter once.
-  if (answer.status == 403 && !session && cachedShares != null) {
-    await answer.body?.cancel();
-    docShares.get(platform.docs)?.delete(doc.id);
-    if (doc.owner != HOME_OWNER && !(await platform.directory.isPublic(doc.id))) return plain("Sign in first", 401);
-    const v = await platform.docs.view(doc.id, null, { page: "", anyone: true });
-    if (!v) return plain("Not found", 404);
-    publicShares = v.shares ?? 0;
-    rememberShares(platform.docs, doc.id, publicShares);
-    answer = await platform.docs.fetch(at, makeInner(publicShares));
-  }
+  const inner = forwarded(
+    new Request(cleanUrl, { method: request.method, headers: asked }),
+    cleanUrl,
+    `/doc${rel}`,
+    session,
+    session ? undefined : "files"
+  );
+  const answer = await platform.docs.fetch(at, inner);
   if (answer.status == 403) {
     await answer.body?.cancel();
     return plain("Not allowed", 403);

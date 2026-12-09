@@ -119,12 +119,10 @@ export class ToyRoom {
   }
 }
 
-// 2. Permissions & share revocation
+// 2. Permissions & authorization
 export class ToyPermissions {
   private cache: { list: ToyPerm[]; at: number } | null | undefined = undefined;
   private diskPerms: { list: ToyPerm[]; at: number } | null = null;
-  private diskShares = 0;
-  private memShares: number | undefined = undefined;
   permsReads = 0;
   docExists = true;
   constructor(
@@ -132,10 +130,7 @@ export class ToyPermissions {
     public dirList: ToyPerm[]
   ) {}
   forget(): void {
-    this.cache = this.memShares = undefined;
-  }
-  shares(): number {
-    return (this.memShares ??= this.diskShares);
+    this.cache = undefined;
   }
   private loadCache() {
     if (this.cache === undefined) {
@@ -147,10 +142,8 @@ export class ToyPermissions {
   setPermissions(list: readonly ToyPerm[], at: number): void {
     const cur = this.loadCache();
     if (cur && cur.at > at) return;
-    const ended = cur?.list.some((had) => !list.some((p) => p.login === had.login)) ?? false;
     this.cache = { list: list.map((p) => ({ login: p.login, role: p.role })), at };
     this.diskPerms = { list: [...this.cache.list], at };
-    if (ended) this.diskShares = this.memShares = this.shares() + 1;
   }
   private effectiveList(now: number): ToyPerm[] {
     const kept = this.loadCache();
@@ -169,10 +162,9 @@ export class ToyPermissions {
   owner(now: number): string | null {
     return this.docExists ? (this.effectiveList(now).find((p) => p.role === "owner")?.login ?? this.docOwner) : null;
   }
-  authorizePass(method: string, pathname: string, upgrade: boolean, sharesHeader: string | null): number {
+  authorizePass(method: string, pathname: string, upgrade: boolean): number {
     const routeOk = (method === "GET" || method === "HEAD") && pathname.startsWith("/doc/") && !upgrade;
-    if (!routeOk) return 403;
-    return sharesHeader != null && /^\d+$/.test(sharesHeader) && Number(sharesHeader) === this.shares() ? 200 : 403;
+    return routeOk ? 200 : 403;
   }
   authorizeUser(login: string | null, now: number): { status: number; access: "edit" | "view" | null } {
     if (!login) return { status: 401, access: null };

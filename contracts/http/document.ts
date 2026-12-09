@@ -41,7 +41,6 @@ export const DOC_HEADERS = {
   grant: "x-erga-grant",
   checked: "x-erga-checked",
   access: "x-erga-access",
-  shares: "x-erga-shares",
   view: "x-erga-view",
 } as const;
 
