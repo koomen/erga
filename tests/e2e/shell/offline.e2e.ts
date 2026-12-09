@@ -68,6 +68,8 @@ async function workersIn(ed: Editor) {
   await until(() => ed.eval<boolean>(active), 10_000, "the shell's worker");
   const kept = `caches.open("erga-offline-v1").then((c) => c.match(location.href.replace(/[?#].*$/, "") + "?edit=&erga-page=")).then((r) => !!r)`;
   await until(() => ed.eval<boolean>(kept), 10_000, "the shell's page in the copy");
+  const firstPage = `caches.open("erga-offline-v1").then((c) => c.keys()).then((ks) => ks.some((r) => /\\/d\\/[^/]+\\/files\\/index\\.html\\?.*erga-page=/.test(r.url)))`;
+  await until(() => ed.eval<boolean>(firstPage), 10_000, "the document's first page in the copy");
   // The shell's worker keeps only its own origin's files (never the document's cross-origin frame URL).
   expect(
     await ed.eval<string[]>(

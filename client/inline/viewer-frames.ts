@@ -45,8 +45,9 @@ export default function viewerFrames(pages: string): void {
   const portStreams = new Map<MessagePort, Map<number, ActiveStream>>();
   const pfFetched: { url: string; page: boolean }[] = [];
   const pfSeen = new Set<string>();
-  const pfWatchers = new Set<(item: { url: string; page: boolean }) => void>();
-  const notePf = (url: string, page: boolean) => {
+  const pfWatchers = new Set<(item: { url: string; page: boolean }, uncontrolled?: boolean) => void>();
+  const isUncontrolled = () => typeof navigator == "undefined" || !navigator.serviceWorker?.controller;
+  const notePf = (url: string, page: boolean, uncontrolled = false) => {
     if (pfFetched.length >= 200) return;
     const k = `${page ? 1 : 0}|${url}`;
     if (pfSeen.has(k)) return;
@@ -55,7 +56,7 @@ export default function viewerFrames(pages: string): void {
     pfFetched.push(item);
     for (const cb of pfWatchers)
       try {
-        cb(item);
+        cb(item, uncontrolled);
       } catch {}
   };
   const pagesPrefix = () => {
@@ -79,7 +80,7 @@ export default function viewerFrames(pages: string): void {
     if (badRel(rel) || /[?&]erga-v=/.test(u.search)) return null;
     return `${location.origin}/d/${encodeURIComponent(docId)}/files/${rel}${userQuery}`;
   };
-  let prefetched: { url: string; ac: AbortController; res: Promise<Response> } | null = null;
+  let prefetched: { url: string; ac: AbortController; res: Promise<Response>; uncontrolled: boolean } | null = null;
   const clearPrefetch = () => {
     if (!prefetched) return;
     prefetched.ac.abort();
@@ -89,6 +90,7 @@ export default function viewerFrames(pages: string): void {
     clearPrefetch();
     const targetUrl = pageFetchTarget(url);
     if (!targetUrl) return;
+    const uncontrolled = isUncontrolled();
     const ac = new AbortController();
     const res = fetch(targetUrl, {
       method: "GET",
@@ -98,7 +100,10 @@ export default function viewerFrames(pages: string): void {
       signal: ac.signal,
     });
     res.catch(() => {});
-    prefetched = { url: targetUrl, ac, res };
+    // Record uncontrolled prefetches immediately so keepOffline() always includes the first page in erga-keep
+    // even if the app SW activates and claims the page before the iframe consumes this prefetch.
+    if (uncontrolled) notePf(targetUrl, true, true);
+    prefetched = { url: targetUrl, ac, res, uncontrolled };
   };
   const closePort = (p: MessagePort, notify: boolean) => {
     pfPorts.delete(p);
@@ -168,12 +173,6 @@ export default function viewerFrames(pages: string): void {
       targetUrl = `${location.origin}/d/${encodeURIComponent(docId)}/files/${rel}${userQuery}`;
     }
     const range = typeof msg.range == "string" && msg.range ? msg.range : null;
-    if (range) {
-      headers.Range = range;
-      fetchCache = "no-store";
-    } else if (method == "GET") {
-      notePf(targetUrl, isPage);
-    }
     let hit: typeof prefetched = null;
     if (isPage && prefetched) {
       if (method == "GET" && !range && !headers["x-erga-reload"] && prefetched.url == targetUrl) {
@@ -182,6 +181,12 @@ export default function viewerFrames(pages: string): void {
       } else {
         clearPrefetch();
       }
+    }
+    if (range) {
+      headers.Range = range;
+      fetchCache = "no-store";
+    } else if (method == "GET") {
+      notePf(targetUrl, isPage, hit ? hit.uncontrolled : isUncontrolled());
     }
     const ac = hit ? hit.ac : new AbortController();
     const st: ActiveStream = { ac, credits: STREAM_CREDITS };

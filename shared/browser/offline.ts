@@ -32,7 +32,7 @@ export async function signInOffline(): Promise<void> {
 
 interface FramesPfApi {
   pfFetched?: { url: string; page: boolean }[];
-  pfWatch?: (cb: (item: { url: string; page: boolean }) => void) => void;
+  pfWatch?: (cb: (item: { url: string; page: boolean }, uncontrolled?: boolean) => void) => void;
 }
 
 /**
@@ -84,8 +84,8 @@ export async function keepOffline(page: string): Promise<boolean> {
   keep();
   if (document.readyState != "complete") addEventListener("load", keep, { once: true });
   sw.addEventListener?.("controllerchange", keep);
-  frames()?.pfWatch?.(() => {
-    if (!sw.controller) keep();
+  frames()?.pfWatch?.((_item, uncontrolled) => {
+    if (!sw.controller || uncontrolled) keep();
   });
   return true;
 }

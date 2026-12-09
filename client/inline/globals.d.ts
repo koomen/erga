@@ -9,8 +9,8 @@ interface ErgaFrames {
   send(m: unknown, transfer?: Transferable[]): boolean;
   /** Parent-fetch URLs fetched by the shell before the app-origin SW took control (for initial offline caching). */
   pfFetched?: { url: string; page: boolean }[];
-  /** Subscribes to newly recorded parent-fetch URLs (used by keepOffline when fetches arrive before SW control). */
-  pfWatch?(cb: (item: { url: string; page: boolean }) => void): void;
+  /** Subscribes to newly recorded parent-fetch URLs (used by keepOffline when fetches ran without an active SW controller). */
+  pfWatch?(cb: (item: { url: string; page: boolean }, uncontrolled?: boolean) => void): void;
   /** The address of the page the frame shows, on its pages origin (the metas erga-pages and erga-page). */
   src(): string;
   /** How much larger than its own size the frame shows (the editor's zoom: client/viewer/zoom.ts). */
