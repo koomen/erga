@@ -28,8 +28,12 @@ import { ROOT } from "../../root";
 export { hasDeployer } from "./deployer/cloudflare";
 export { DEPLOYER_TAG, deployerName } from "./deployer/worker-form";
 
+const builtModules = new Map<string, string>();
+
 /** deploy/hosts/cloudflare/deployer/worker-main.ts as one module: what the Worker runs. `version`: the release that the code is of, which the deployer says. */
 export async function deployerModule(version: string): Promise<string> {
+  const hit = builtModules.get(version);
+  if (hit) return hit;
   const built = await Bun.build({
     entrypoints: [join(ROOT, "deploy/hosts/cloudflare/deployer/worker-main.ts")],
     target: "browser",
@@ -39,7 +43,9 @@ export async function deployerModule(version: string): Promise<string> {
   });
   if (!built.success || built.outputs.length != 1)
     throw new DeployError({ message: `The deployer's code did not build: ${built.logs.map(String).join("; ") || "no module"}` });
-  return built.outputs[0].text();
+  const text = await built.outputs[0].text();
+  builtModules.set(version, text);
+  return text;
 }
 
 /**

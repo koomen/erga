@@ -208,11 +208,15 @@ export function deployerTemplate(o: DeployerShape): Json {
   };
 }
 
+let cachedDeployerCode: Uint8Array | null = null;
+
 /** The function's code: the deployer for Node, as one CommonJS file (index.js: the template's handler is index.handler). */
 export async function deployerCode(): Promise<Uint8Array> {
+  if (cachedDeployerCode) return cachedDeployerCode;
   const built = await Bun.build({ entrypoints: [join(import.meta.dir, "deployer-entry.ts")], target: "node", format: "cjs" });
   if (!built.success) throw new AggregateError(built.logs, "building the deployer's code failed");
-  return new Uint8Array(await built.outputs[0].arrayBuffer());
+  cachedDeployerCode = new Uint8Array(await built.outputs[0].arrayBuffer());
+  return cachedDeployerCode;
 }
 
 /** A zip with one file, stored as it is (no compression), which every user may read: a Lambda function's code. */

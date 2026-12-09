@@ -45,7 +45,7 @@ const ISOLATE =
   /mock\.module|process\.chdir|process\.env(?:\.[A-Z0-9_]+|\[[^\]]+\])\s*=|delete\s+process\.env|(?:globalThis|global)\.[A-Za-z0-9_$]+\s*=|Object\.defineProperty\(\s*(?:globalThis|global)|setSystemTime|Date\.now\s*=|spyOn\(\s*(?:Date|console|process|globalThis|fetch)|\buseAssets\(/;
 /** Files that start subprocesses, servers, browsers, Miniflare, or git repos: run solo and early (LPT-first). */
 const HEAVY =
-  /Bun\.spawn|spawnSync|\bspawn\(|\bexecFile|\bexecSync|\bserve\(|createServer|miniflare|helpers\/(?:erga-doc|git-world|browser|aws-machine|cloudflare-setup|cloudflare-move|join-local|page-keys)/;
+  /Bun\.spawn|spawnSync|\bspawn\(|\bexecFile|\bexecSync|\bserve(?:<[^>]*>)?\(|createServer|miniflare|verifyDemoSpec|helpers\/(?:erga-doc|git-world|browser|aws-machine|cloudflare-setup|cloudflare-move|join-local|page-keys)/;
 
 const MODEL_MAIN = "dev/machines/gate/model/model.test.ts";
 const MODEL_BUGS = "dev/machines/gate/model/bugs.test.ts";
@@ -128,6 +128,8 @@ export function planUnitJobs(
   const byLenDesc = (a: string[], b: string[]) => (contents.get(b[0]!)?.length ?? 0) - (contents.get(a[0]!)?.length ?? 0);
   heavyReady.sort(byLenDesc);
   heavyWait.sort(byLenDesc);
+  isolateReady.sort(byLenDesc);
+  isolateWait.sort(byLenDesc);
   const oracleJobs = [...oracleGroups.values()].sort((a, b) => b.length - a.length);
   const fastReadyJobs = [...fastReadyByDir.values()].flatMap((g) => chunk(g, BATCH_SIZE));
   const fastWaitJobs = chunk(fastWait, BATCH_SIZE);

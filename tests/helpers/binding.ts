@@ -80,12 +80,11 @@ export async function instanceOn(d1: D1, made?: ReturnType<typeof mockCloudflare
   // The deployer is in the account, as setup installs it: each upload of the instance's Worker binds it.
   if (!mock.state.scripts["erga-next-deployer"])
     await installDeployer(new Cloudflare("mock-setup-token", mock.fetch), { account: FLEET_ACCOUNT, worker: "erga-next" });
-  await d1.prepare("CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)").all();
   const { statementsOf } = await import("../../deploy/hosts/cloudflare/deployer/d1-binding");
+  const stmts = ["CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE)"];
   for (const name of Object.keys(release.migrations).sort())
-    await d1.batch(
-      [...statementsOf(release.migrations[name]), `INSERT INTO d1_migrations (name) VALUES ('${name}')`].map((s) => d1.prepare(s))
-    );
+    stmts.push(...statementsOf(release.migrations[name]), `INSERT INTO d1_migrations (name) VALUES ('${name}')`);
+  await d1.batch(stmts.map((s) => d1.prepare(s)));
   const sql = sqlOf(d1);
   await Effect.runPromise(writeSpec(sql, SPEC));
   const hub = github();

@@ -27,11 +27,20 @@ export const bundleOf = (sha: string) =>
       files: { "bundle/index.js": btoa("export default {}") },
     })
   );
+let packedBase: { index: Record<string, unknown>; files: Record<string, string> } | null = null;
+const builtBundles = new Map<string, Uint8Array>();
+
 /** The release that the deploy tests share, as GitHub's build of `sha` packs it. */
 export function builtBundle(sha: string) {
-  const bundle = JSON.parse(new TextDecoder().decode(packRelease(join(ROOT, ".build/release"))));
-  bundle.index.version = short(sha);
-  return new TextEncoder().encode(JSON.stringify(bundle));
+  const hit = builtBundles.get(sha);
+  if (hit) return hit;
+  packedBase ??= JSON.parse(new TextDecoder().decode(packRelease(join(ROOT, ".build/release")))) as {
+    index: Record<string, unknown>;
+    files: Record<string, string>;
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...packedBase, index: { ...packedBase.index, version: short(sha) } }));
+  builtBundles.set(sha, bytes);
+  return bytes;
 }
 export const digestOf = async (bytes: Uint8Array) =>
   `sha256:${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(bytes)))].map((b) => b.toString(16).padStart(2, "0")).join("")}`;

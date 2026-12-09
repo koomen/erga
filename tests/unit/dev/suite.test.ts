@@ -69,6 +69,7 @@ test("unit runner batches clean files by folder, combines model+bugs, keeps isol
     "tests/rules/paths.test.ts": "spawnSync('git', ['ls-files'])",
     "tests/rules/worker-start.test.ts": "resolveConfig({}, 'build')",
     "tests/unit/bridge/slow.test.ts": "import { ergaWith } from '../../helpers/erga-doc.ts'",
+    "tests/unit/bridge/typed-serve.test.ts": "Bun.serve<{ k: number }>({ port: 0, fetch() { return new Response(); } })",
     "tests/unit/server/env.test.ts": "process.env.FOO = '1'",
     "tests/unit/server/a.test.ts": "expect(1).toBe(1)",
     "tests/unit/server/b.test.ts": "expect(2).toBe(2)",
@@ -81,6 +82,7 @@ test("unit runner batches clean files by folder, combines model+bugs, keeps isol
   expect(p.ready).toEqual([
     ["dev/machines/gate/model/agreement.test.ts"],
     ["dev/machines/gate/model/model.test.ts", "dev/machines/gate/model/bugs.test.ts"],
+    ["tests/unit/bridge/typed-serve.test.ts"],
     ["tests/unit/bridge/slow.test.ts"],
     ["dev/oracles/alpha/a.oracle.test.ts", "dev/oracles/alpha/b.oracle.test.ts"],
     ["dev/oracles/beta/c.oracle.test.ts"],

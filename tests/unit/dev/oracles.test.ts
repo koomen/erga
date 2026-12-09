@@ -567,4 +567,43 @@ describe("dev/oracles/schedule deterministic promise interleaving", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 20_000);
+
+  test("cached passing traces still catch differential divergence on fixed and seed campaigns with replay", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "erga-oracle-diff-"));
+    try {
+      const oracleFile = join(dir, "diverge.oracle.test.ts");
+      const indexUrl = resolve(import.meta.dir, "../../../dev/oracles/index.ts");
+      const effectUrl = Bun.resolveSync("effect", import.meta.dir);
+      writeFileSync(
+        oracleFile,
+        [
+          `import { Arbitrary, Schema } from ${JSON.stringify(effectUrl)};`,
+          `import { defineOracle, pass } from ${JSON.stringify(indexUrl)};`,
+          "defineOracle({",
+          '  id: "selftest:diverge",',
+          '  law: { id: "nonneg", statement: "returns >= 0", authority: "self-test" },',
+          "  arbitrary: Arbitrary.schema(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 10 })))),",
+          '  histories: { fixed: [{ name: "two", history: 2 }], fixedSeeds: [0], runs: 8, random: false },',
+          "  model: () => true,",
+          "  targets: [",
+          '    { name: "real", kind: "real", drive(n, observe) { observe("v", n); } },',
+          '    { name: "toy", kind: "toy", drive(n, observe) { observe("v", n >= 2 ? n + 1 : n); } },',
+          "  ],",
+          "  check: (_n, t) => ((t[0]?.value as number) >= 0 ? pass : { ok: false, law: 'nonneg', checkpoint: 'v', message: 'neg' }),",
+          '  differential: { against: ["real", "toy"] },',
+          "});",
+        ].join("\n"),
+        "utf8"
+      );
+      const proc = Bun.spawn(["bun", "test", oracleFile], { stdout: "pipe", stderr: "pipe" });
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      const combined = out + err;
+      expect(code).not.toBe(0);
+      expect(combined).toContain("projected traces diverged between real and toy on fixed:two");
+      expect(combined).toContain("projected traces diverged between real and toy on seed:0");
+      expect(combined).toContain("ORACLE_REPLAY=");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

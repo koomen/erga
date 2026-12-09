@@ -34,9 +34,8 @@ import {
   worked,
 } from "./panel";
 
-const s = await servers.main();
-/** A bare server, with no agent key and no scripted model: there the agent is off. */
-const off = await servers.of("agent-bare");
+/** Main server + a bare server with no agent key or scripted model (agent off), started together. */
+const [s, off] = await Promise.all([servers.main(), servers.of("agent-bare")]);
 
 /** Logins of this file's own: each has their own agent and conversation. */
 const ADA = "TurnAda",

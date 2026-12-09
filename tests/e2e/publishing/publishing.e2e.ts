@@ -30,14 +30,16 @@ import {
   write,
 } from "./publishing";
 
-const main = await servers.main();
-const own = await servers.of("publishing", {
-  env: {
-    ERGA_AGENT_MODEL: "script",
-    ERGA_SITE_RECHECK_MS: "0",
-    ERGA_DEPLOY: JSON.stringify({ domains: [SITE, BLOG], app: { kind: "domain", hostname: "127.0.0.1" } }),
-  },
-});
+const [main, own] = await Promise.all([
+  servers.main(),
+  servers.of("publishing", {
+    env: {
+      ERGA_AGENT_MODEL: "script",
+      ERGA_SITE_RECHECK_MS: "0",
+      ERGA_DEPLOY: JSON.stringify({ domains: [SITE, BLOG], app: { kind: "domain", hostname: "127.0.0.1" } }),
+    },
+  }),
+]);
 
 const DOT = `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#123"/></svg>`;
 

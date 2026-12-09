@@ -508,9 +508,12 @@ export async function sampleConstructedBases<H>(
   return Effect.runPromise(Arbitrary.sampleEffect(arb, { count, seed, ...(size !== undefined ? { size } : {}) }));
 }
 
-async function sampleCampaignHistories<H>(arb: Arbitrary.Arbitrary<H>, opts: { seed: number; runs: number; size?: number }): Promise<H[]> {
+async function sampleCampaignHistories<H>(
+  arb: Arbitrary.Arbitrary<H>,
+  opts: { seed: number; runs: number; size?: number }
+): Promise<H[] | null> {
   const out: H[] = [];
-  await Effect.runPromise(
+  const res = await Effect.runPromise(
     Arbitrary.checkEffect(
       arb,
       (history) =>
@@ -521,7 +524,7 @@ async function sampleCampaignHistories<H>(arb: Arbitrary.Arbitrary<H>, opts: { s
       { runs: opts.runs, seed: opts.seed, size: opts.size, maxShrinks: 0 }
     )
   );
-  return out;
+  return res._tag === "Passed" ? out : null;
 }
 
 function clonerOf<H>(h: H): () => H {
@@ -762,7 +765,7 @@ export function registerOracle<H, P = H, E = unknown>(
     if (spec.arbitrary) {
       const runs = scaledRuns(spec.histories.runs);
       for (const seed of fixedSeeds) {
-        const sampled = await sampleCampaignHistories(spec.arbitrary, { seed, runs, size: spec.histories.size });
+        const sampled = (await sampleCampaignHistories(spec.arbitrary, { seed, runs, size: spec.histories.size })) ?? [];
         seedHistories.set(seed, sampled.map(clonerOf));
       }
     }
@@ -874,7 +877,7 @@ export function registerOracle<H, P = H, E = unknown>(
           const diffRuns = Math.min(20, scaledRuns(spec.histories.runs));
           const diffList =
             seedHistories.get(seed)?.slice(0, diffRuns) ??
-            (await sampleCampaignHistories(spec.arbitrary, { seed, runs: diffRuns, size: spec.histories.size })).map(clonerOf);
+            ((await sampleCampaignHistories(spec.arbitrary, { seed, runs: diffRuns, size: spec.histories.size })) ?? []).map(clonerOf);
           for (let k = 0; k < diffList.length; k++) {
             const next = diffList[k]!;
             cases.push({
@@ -934,6 +937,33 @@ export function registerOracle<H, P = H, E = unknown>(
   const expectFailSet = new Set(spec.expectFailureOn ?? []);
   const expectsFailure = (t: OracleTarget<P>) => expectFailSet.has(t.name) || expectFailSet.has(t.kind);
 
+  // Memoize resolved deterministic histories and passing traces across targets/differential within one bun:test run.
+  const conBasesMemo = new Map<number, readonly (() => H)[]>();
+  const getConstructed = async (idx: number): Promise<readonly (() => H)[]> => {
+    const c = spec.histories.constructed![idx]!;
+    const seed = (fixedSeeds[0] ?? 0) + 1000 + idx;
+    let bases = conBasesMemo.get(idx);
+    if (!bases) {
+      const baseCount = c.bases ?? (c.build.length === 0 ? 1 : 3);
+      bases = (await sampleConstructedBases(spec.arbitrary!, baseCount, seed, spec.histories.size)).map(clonerOf);
+      conBasesMemo.set(idx, bases);
+    }
+    return bases.map((base, b) => () => c.build(base(), seed + b));
+  };
+  const seedMemo = new Map<number, readonly (() => H)[] | null>();
+  const getSeedList = async (seed: number): Promise<readonly (() => H)[] | null> => {
+    if (seedMemo.has(seed)) return seedMemo.get(seed)!;
+    const sampled = await sampleCampaignHistories(spec.arbitrary!, {
+      seed,
+      runs: scaledRuns(spec.histories.runs),
+      size: spec.histories.size,
+    });
+    const list = sampled ? sampled.map(clonerOf) : null;
+    seedMemo.set(seed, list);
+    return list;
+  };
+  const traceMemo = spec.differential && spec.determinism !== false ? new Map<string, Observation[]>() : null;
+
   describe(spec.id, () => {
     for (const target of targets) {
       const wantFail = expectsFailure(target);
@@ -953,6 +983,7 @@ export function registerOracle<H, P = H, E = unknown>(
         for (const f of spec.histories.fixed ?? []) {
           test(`fixed: ${f.name}`, async () => {
             const res = await evaluateOnce(spec, target.drive, f.history, f.enters);
+            if (res.ok && traceMemo && !wantFail) traceMemo.set(`${target.name}:fixed:${f.name}`, res.trace);
             judge(
               res.ok,
               `fixed: ${f.name}`,
@@ -1002,17 +1033,16 @@ export function registerOracle<H, P = H, E = unknown>(
           for (let idx = 0; idx < (spec.histories.constructed ?? []).length; idx++) {
             const c = spec.histories.constructed![idx]!;
             test(`constructed: ${c.name}`, async () => {
-              const baseCount = c.bases ?? (c.build.length === 0 ? 1 : 3);
-              const seed = (fixedSeeds[0] ?? 0) + 1000 + idx;
-              const bases = await sampleConstructedBases(spec.arbitrary!, baseCount, seed, spec.histories.size);
+              const list = await getConstructed(idx);
               let failed: { b: number; h: H; failure: FailureDetail } | null = null;
-              for (let b = 0; b < bases.length; b++) {
-                const h = c.build(bases[b]!, seed + b);
+              for (let b = 0; b < list.length; b++) {
+                const h = list[b]!();
                 const res = await evaluateOnce(spec, target.drive, h, c.enters);
                 if (!res.ok) {
                   failed = { b, h, failure: res.failure! };
                   break;
                 }
+                if (traceMemo && !wantFail) traceMemo.set(`${target.name}:con:${c.name}#${b}`, res.trace);
               }
               if (failed) {
                 judge(
@@ -1029,6 +1059,21 @@ export function registerOracle<H, P = H, E = unknown>(
 
           for (const seed of fixedSeeds) {
             test(`fixed seed ${seed}`, async () => {
+              if (!wantFail) {
+                const list = await getSeedList(seed);
+                if (list) {
+                  let okAll = true;
+                  for (let k = 0; k < list.length; k++) {
+                    const res = await evaluateOnce(spec, target.drive, list[k]!());
+                    if (!res.ok) {
+                      okAll = false;
+                      break;
+                    }
+                    if (traceMemo) traceMemo.set(`${target.name}:seed:${seed}#${k}`, res.trace);
+                  }
+                  if (okAll) return;
+                }
+              }
               const res = await runCampaign(spec, target, { seed, unit: `fixed seed ${seed}` });
               judge(
                 res.ok,
@@ -1055,22 +1100,22 @@ export function registerOracle<H, P = H, E = unknown>(
 
         if (spec.determinism !== false) {
           test("determinism", async () => {
-            const samples: { label: string; history: H }[] = [];
-            for (const f of spec.histories.fixed ?? []) samples.push({ label: `fixed:${f.name}`, history: f.history });
-            for (const e of (spec.histories.enumerated ?? []).slice(0, 6)) samples.push({ label: `enum:${e.name}`, history: e.history });
+            const samples: { label: string; history: () => H }[] = [];
+            for (const f of spec.histories.fixed ?? []) samples.push({ label: `fixed:${f.name}`, history: clonerOf(f.history) });
+            for (const e of (spec.histories.enumerated ?? []).slice(0, 6))
+              samples.push({ label: `enum:${e.name}`, history: clonerOf(e.history) });
             if (spec.arbitrary) {
               for (let idx = 0; idx < (spec.histories.constructed ?? []).length; idx++) {
                 const c = spec.histories.constructed![idx]!;
-                const seed = (fixedSeeds[0] ?? 0) + 1000 + idx;
-                const bases = await sampleConstructedBases(spec.arbitrary, 1, seed, spec.histories.size);
-                samples.push({ label: `constructed:${c.name}`, history: c.build(bases[0]!, seed) });
+                const list = await getConstructed(idx);
+                if (list.length > 0) samples.push({ label: `constructed:${c.name}`, history: list[0]! });
               }
               const gen = await sampleConstructedBases(spec.arbitrary, 3, (fixedSeeds[0] ?? 0) + 777, spec.histories.size);
-              for (let i = 0; i < gen.length; i++) samples.push({ label: `generated:${i}`, history: gen[i]! });
+              for (let i = 0; i < gen.length; i++) samples.push({ label: `generated:${i}`, history: clonerOf(gen[i]!) });
             }
             for (const s of samples) {
-              const r1 = await evaluateOnce(spec, target.drive, s.history);
-              const r2 = await evaluateOnce(spec, target.drive, s.history);
+              const r1 = await evaluateOnce(spec, target.drive, s.history());
+              const r2 = await evaluateOnce(spec, target.drive, s.history());
               const e1 = encodeData(r1.trace, { canonicalKeyOrder: false });
               const e2 = encodeData(r2.trace, { canonicalKeyOrder: false });
               if (e1 !== e2) {
@@ -1123,13 +1168,26 @@ export function registerOracle<H, P = H, E = unknown>(
     }
 
     if (spec.differential && differentialRunner) {
-      const [a, b] = spec.differential.against;
+      const diff = spec.differential;
+      const [a, b] = diff.against;
       const activeNames = new Set(targets.map((t) => t.name));
+      const diffCheck = async (key: string, history: H, label: string): Promise<FailureDetail | null> => {
+        const tA = traceMemo?.get(`${a}:${key}`);
+        const tB = traceMemo?.get(`${b}:${key}`);
+        if (tA && tB) {
+          const plan = resolvePlan(spec, history);
+          if (diff.allow && diff.allow(plan) !== null) return null;
+          const projA = diff.project ? diff.project(tA, plan) : tA;
+          const projB = diff.project ? diff.project(tB, plan) : tB;
+          if (sameData(projA, projB)) return null;
+        }
+        return differentialRunner.runFixed(spec, history, label);
+      };
       if (activeNames.has(a) && activeNames.has(b)) {
         describe(`differential [${a} <-> ${b}]`, () => {
           for (const f of spec.histories.fixed ?? []) {
             test(`fixed: ${f.name}`, async () => {
-              const fail = await differentialRunner.runFixed(spec, f.history, `fixed:${f.name}`);
+              const fail = await diffCheck(`fixed:${f.name}`, f.history, `fixed:${f.name}`);
               if (fail) throw new OracleViolationError(formatFailureMessage(spec, `${a}<->${b}`, `fixed:${f.name}`, fail, f.history), fail);
             });
           }
@@ -1137,12 +1195,10 @@ export function registerOracle<H, P = H, E = unknown>(
             for (let idx = 0; idx < (spec.histories.constructed ?? []).length; idx++) {
               const c = spec.histories.constructed![idx]!;
               test(`constructed: ${c.name}`, async () => {
-                const baseCount = c.bases ?? (c.build.length === 0 ? 1 : 3);
-                const seed = (fixedSeeds[0] ?? 0) + 1000 + idx;
-                const bases = await sampleConstructedBases(spec.arbitrary!, baseCount, seed, spec.histories.size);
-                for (let bIdx = 0; bIdx < bases.length; bIdx++) {
-                  const h = c.build(bases[bIdx]!, seed + bIdx);
-                  const fail = await differentialRunner.runFixed(spec, h, `constructed:${c.name}#${bIdx}`);
+                const list = await getConstructed(idx);
+                for (let bIdx = 0; bIdx < list.length; bIdx++) {
+                  const h = list[bIdx]!();
+                  const fail = await diffCheck(`con:${c.name}#${bIdx}`, h, `constructed:${c.name}#${bIdx}`);
                   if (fail) {
                     throw new OracleViolationError(
                       formatFailureMessage(spec, `${a}<->${b}`, `constructed:${c.name} (base ${bIdx})`, fail, h),
@@ -1154,6 +1210,18 @@ export function registerOracle<H, P = H, E = unknown>(
             }
             for (const seed of fixedSeeds) {
               test(`fixed seed ${seed}`, async () => {
+                const list = await getSeedList(seed);
+                if (list) {
+                  let okAll = true;
+                  for (let k = 0; k < list.length; k++) {
+                    const fail = await diffCheck(`seed:${seed}#${k}`, list[k]!(), `seed:${seed}`);
+                    if (fail) {
+                      okAll = false;
+                      break;
+                    }
+                  }
+                  if (okAll) return;
+                }
                 const fail = await differentialRunner.runCampaign(spec, seed, scaledRuns(spec.histories.runs));
                 if (fail) {
                   throw new OracleViolationError(
