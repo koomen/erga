@@ -660,3 +660,74 @@ export async function checkTrustedSilentConnect(o: {
     }
   }
 }
+
+const APPROVAL_LOOPBACK = "http://127.0.0.1:49152/callback";
+const APPROVAL_WANT = "An app that calls itself Erga live check wants to act for you: reading and editing your documents.";
+const INVALID_AUTH_REQUEST = "This authorization request isn't valid.";
+
+/**
+ * Picks the redirect URI for `approval-words`: loopback by default, or an untrusted configured redirect when
+ * `EXTERNAL_AGENTS=off` (a trusted redirect silently 302s without showing the approval page).
+ */
+export function approvalRedirectOf(vars: Record<string, string> | null | undefined): { uri: string; configured: boolean } {
+  if (vars?.EXTERNAL_AGENTS == "off") {
+    const raw = vars.OAUTH_REDIRECTS;
+    if (raw?.trim()) {
+      const trusted = new Set(trustedRedirectsOf(vars));
+      const untrusted = parseRedirectList(raw, "OAUTH_REDIRECTS").find((u) => !trusted.has(u));
+      if (untrusted) return { uri: untrusted, configured: true };
+    }
+  }
+  return { uri: APPROVAL_LOOPBACK, configured: false };
+}
+
+/**
+ * Pure decision for `approval-words`:
+ * - 401/404 skips (`public OAuth is off`).
+ * - 400 `"This authorization request isn't valid."` for loopback when `/.well-known/oauth-authorization-server` is 404
+ *   skips (`agents: "off"` + `privateHost`: loopback refused, only configured redirects allowed).
+ * - 400 when public OAuth metadata IS up (or for a configured redirect) fails with the real status and body.
+ */
+export function evaluateApprovalWords(o: {
+  status: number | null;
+  body: string;
+  card: string;
+  metaStatus: number | null;
+  configuredRedirect?: boolean;
+}): LiveOk {
+  if (o.status == 401 || o.status == 404) return { ok: null, note: `public OAuth is off (${o.status})` };
+  if (o.status == 400 && !o.configuredRedirect && o.body.trim() == INVALID_AUTH_REQUEST && o.metaStatus == 404)
+    return { ok: null, note: "public OAuth is off (400 loopback refused, metadata 404)" };
+  if (o.card.includes(APPROVAL_WANT)) return pass("authorize page (not approved)");
+  if (o.status != null && o.status != 200) return fail(`authorize answered ${o.status}: ${(o.body || o.card).trim().slice(0, 200)}`);
+  return fail(`the authorize page says: ${o.card.slice(0, 200)}`);
+}
+
+/** Live check: `/oauth/authorize` shows the expected approval words, or skips cleanly when public OAuth is off. */
+export async function checkApprovalWords(o: {
+  origin: string;
+  adaPage: Page;
+  vars: Record<string, string> | null | undefined;
+}): Promise<LiveOk> {
+  const { uri, configured } = approvalRedirectOf(o.vars);
+  const q = new URLSearchParams({
+    response_type: "code",
+    client_id: "Erga-live-check.abc123",
+    redirect_uri: uri,
+    code_challenge: "x".repeat(43),
+    code_challenge_method: "S256",
+    state: "live-check",
+  });
+  const res = await o.adaPage.goto(`${o.origin}/oauth/authorize?${q}`);
+  const status = res?.status() ?? null;
+  if (status == 401 || status == 404)
+    return evaluateApprovalWords({ status, body: "", card: "", metaStatus: null, configuredRedirect: configured });
+  if (status == 400 && !configured) {
+    const body = (await res!.text().catch(() => "")).trim();
+    const meta = await o.adaPage.request.get(`${o.origin}/.well-known/oauth-authorization-server`, { maxRedirects: 0 });
+    return evaluateApprovalWords({ status, body, card: "", metaStatus: meta.status(), configuredRedirect: configured });
+  }
+  const card = await o.adaPage.innerText(".approve").catch(() => "");
+  const body = status != 200 && res ? await res.text().catch(() => "") : "";
+  return evaluateApprovalWords({ status, body, card, metaStatus: null, configuredRedirect: configured });
+}

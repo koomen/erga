@@ -11,7 +11,9 @@ import { join } from "node:path";
 import { type Entry, entryOf, readConfig, withEntry, writeConfig } from "../../../deploy/cli/config.ts";
 import { flagsOf, refusalOf } from "../../../deploy/cli/flags.ts";
 import {
+  approvalRedirectOf,
   checkPublicOffLockdown,
+  evaluateApprovalWords,
   extractTokenExpSec,
   trustedRedirectLocation,
   trustedRedirectsOf,
@@ -592,4 +594,70 @@ test("ALB live setup flags, edge refusal sweep, and direct-to-EC2 anti-spoofing 
       noCorsFetchStatus: 200,
     }).problems
   ).toHaveLength(4);
+});
+
+test("approval-words skips 400 loopback refusal only when public OAuth metadata is 404, or uses an untrusted configured redirect", () => {
+  expect(approvalRedirectOf(undefined)).toEqual({ uri: "http://127.0.0.1:49152/callback", configured: false });
+  expect(
+    approvalRedirectOf({
+      EXTERNAL_AGENTS: "off",
+      OAUTH_REDIRECTS: JSON.stringify(["https://trusted.example.com/callback"]),
+      OAUTH_TRUSTED_REDIRECTS: JSON.stringify(["https://trusted.example.com/callback"]),
+    })
+  ).toEqual({ uri: "http://127.0.0.1:49152/callback", configured: false });
+  expect(
+    approvalRedirectOf({
+      EXTERNAL_AGENTS: "off",
+      OAUTH_REDIRECTS: JSON.stringify(["https://trusted.example.com/callback", "https://app.example.com/cb"]),
+      OAUTH_TRUSTED_REDIRECTS: JSON.stringify(["https://trusted.example.com/callback"]),
+    })
+  ).toEqual({ uri: "https://app.example.com/cb", configured: true });
+
+  // agents=off + privateHost (staging-aws, staging-alb): 400 loopback refusal + 404 metadata skips cleanly.
+  expect(
+    evaluateApprovalWords({
+      status: 400,
+      body: "This authorization request isn't valid.",
+      card: "",
+      metaStatus: 404,
+      configuredRedirect: false,
+    })
+  ).toEqual({ ok: null, note: "public OAuth is off (400 loopback refused, metadata 404)" });
+  // 401/404 skips cleanly.
+  expect(evaluateApprovalWords({ status: 404, body: "Not found", card: "", metaStatus: null })).toEqual({
+    ok: null,
+    note: "public OAuth is off (404)",
+  });
+  // 400 when public OAuth IS enabled (metadata 200) or for a configured redirect must FAIL, never skip.
+  expect(
+    evaluateApprovalWords({
+      status: 400,
+      body: "This authorization request isn't valid.",
+      card: "",
+      metaStatus: 200,
+      configuredRedirect: false,
+    })
+  ).toEqual({ ok: false, note: "authorize answered 400: This authorization request isn't valid." });
+  expect(
+    evaluateApprovalWords({
+      status: 400,
+      body: "This authorization request isn't valid.",
+      card: "",
+      metaStatus: 404,
+      configuredRedirect: true,
+    })
+  ).toEqual({ ok: false, note: "authorize answered 400: This authorization request isn't valid." });
+  // 200 with expected approval words passes; unexpected words fail.
+  expect(
+    evaluateApprovalWords({
+      status: 200,
+      body: "",
+      card: "An app that calls itself Erga live check wants to act for you: reading and editing your documents.",
+      metaStatus: null,
+    })
+  ).toEqual({ ok: true, note: "authorize page (not approved)" });
+  expect(evaluateApprovalWords({ status: 200, body: "", card: "Something else", metaStatus: null })).toEqual({
+    ok: false,
+    note: "the authorize page says: Something else",
+  });
 });

@@ -23,7 +23,14 @@ import type { AddressInfo } from "node:net";
 import { type Browser, type BrowserContext, type BrowserType, chromium, firefox, type Page, webkit } from "playwright-core";
 import { type AwsEntry, type Entry, entryOf, ergaDir, isAws, readConfig } from "../cli/config.ts";
 import { ROOT } from "../root.ts";
-import { checkBridgeRevokeFallback, checkGrantCap, checkTrustedSilentConnect, type LiveBridgeSocket, openBridgeSocket } from "./agents.ts";
+import {
+  checkApprovalWords,
+  checkBridgeRevokeFallback,
+  checkGrantCap,
+  checkTrustedSilentConnect,
+  type LiveBridgeSocket,
+  openBridgeSocket,
+} from "./agents.ts";
 import { attachSelf } from "./attach.ts";
 import { ALB_COOKIE_PREFIX } from "../../gate/alb.ts";
 import {
@@ -565,21 +572,9 @@ async function once(run: Run, browser: Browser, only: (c: string) => boolean, me
       })
   );
 
-  await check("approval-words", 'The approval pages say "An app that calls itself <name> wants to act for you"', async () => {
-    const q = new URLSearchParams({
-      response_type: "code",
-      client_id: "Erga-live-check.abc123",
-      redirect_uri: "http://127.0.0.1:49152/callback",
-      code_challenge: "x".repeat(43),
-      code_challenge_method: "S256",
-      state: "live-check",
-    });
-    const res = await adaPage.goto(`${run.origin}/oauth/authorize?${q}`);
-    if (res && (res.status() == 401 || res.status() == 404)) return { ok: null, note: `public OAuth is off (${res.status()})` };
-    const card = await adaPage.innerText(".approve").catch(() => "");
-    const want = "An app that calls itself Erga live check wants to act for you: reading and editing your documents.";
-    return card.includes(want) ? pass("authorize page (not approved)") : fail(`the authorize page says: ${card.slice(0, 200)}`);
-  });
+  await check("approval-words", 'The approval pages say "An app that calls itself <name> wants to act for you"', () =>
+    checkApprovalWords({ origin: run.origin, adaPage, vars: run.entry?.vars })
+  );
 
   await check(
     "gate-answers",
