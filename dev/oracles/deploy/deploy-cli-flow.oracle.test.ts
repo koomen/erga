@@ -13,6 +13,8 @@ import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
+import "./cli-domain-and-running.ts";
+import "./cli-release-and-observe.ts";
 import {
   type AwsEntry,
   type CloudflareEntry,
