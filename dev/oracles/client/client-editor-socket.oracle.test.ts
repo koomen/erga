@@ -38,6 +38,7 @@ import { Collab } from "../../../page-runtime/room/collab.ts";
 import { makePortSocket } from "../../../page-runtime/room/port-socket.ts";
 import { MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, type Observation, type OracleTarget, pass, violation } from "../index.ts";
+import "./live-socket-room-protocol.ts";
 import "./shell-room-protocol.ts";
 
 const LAW = "editor-start-and-socket";
