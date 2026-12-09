@@ -962,7 +962,8 @@ export function registerOracle<H, P = H, E = unknown>(
     seedMemo.set(seed, list);
     return list;
   };
-  const traceMemo = spec.differential && spec.determinism !== false ? new Map<string, Observation[]>() : null;
+  const traceMemo = spec.determinism !== false ? new Map<string, Observation[]>() : null;
+  let detGenMemo: readonly (() => H)[] | null = null;
 
   describe(spec.id, () => {
     for (const target of targets) {
@@ -1003,6 +1004,7 @@ export function registerOracle<H, P = H, E = unknown>(
                 firstFail = { name: e.name, history: e.history, failure: res.failure! };
                 break;
               }
+              if (traceMemo && !wantFail) traceMemo.set(`${target.name}:enum:${e.name}`, res.trace);
               for (const s of res.reached) allReached.add(s);
             }
             if (firstFail) {
@@ -1069,7 +1071,7 @@ export function registerOracle<H, P = H, E = unknown>(
                       okAll = false;
                       break;
                     }
-                    if (traceMemo) traceMemo.set(`${target.name}:seed:${seed}#${k}`, res.trace);
+                    if (traceMemo && spec.differential) traceMemo.set(`${target.name}:seed:${seed}#${k}`, res.trace);
                   }
                   if (okAll) return;
                 }
@@ -1100,23 +1102,29 @@ export function registerOracle<H, P = H, E = unknown>(
 
         if (spec.determinism !== false) {
           test("determinism", async () => {
-            const samples: { label: string; history: () => H }[] = [];
-            for (const f of spec.histories.fixed ?? []) samples.push({ label: `fixed:${f.name}`, history: clonerOf(f.history) });
+            const samples: { label: string; key?: string; history: () => H }[] = [];
+            for (const f of spec.histories.fixed ?? [])
+              samples.push({ label: `fixed:${f.name}`, key: `${target.name}:fixed:${f.name}`, history: clonerOf(f.history) });
             for (const e of (spec.histories.enumerated ?? []).slice(0, 6))
-              samples.push({ label: `enum:${e.name}`, history: clonerOf(e.history) });
+              samples.push({ label: `enum:${e.name}`, key: `${target.name}:enum:${e.name}`, history: clonerOf(e.history) });
             if (spec.arbitrary) {
               for (let idx = 0; idx < (spec.histories.constructed ?? []).length; idx++) {
                 const c = spec.histories.constructed![idx]!;
                 const list = await getConstructed(idx);
-                if (list.length > 0) samples.push({ label: `constructed:${c.name}`, history: list[0]! });
+                if (list.length > 0)
+                  samples.push({ label: `constructed:${c.name}`, key: `${target.name}:con:${c.name}#0`, history: list[0]! });
               }
-              const gen = await sampleConstructedBases(spec.arbitrary, 3, (fixedSeeds[0] ?? 0) + 777, spec.histories.size);
-              for (let i = 0; i < gen.length; i++) samples.push({ label: `generated:${i}`, history: clonerOf(gen[i]!) });
+              if (!detGenMemo) {
+                detGenMemo = (await sampleConstructedBases(spec.arbitrary, 3, (fixedSeeds[0] ?? 0) + 777, spec.histories.size)).map(
+                  clonerOf
+                );
+              }
+              for (let i = 0; i < detGenMemo.length; i++) samples.push({ label: `generated:${i}`, history: detGenMemo[i]! });
             }
             for (const s of samples) {
-              const r1 = await evaluateOnce(spec, target.drive, s.history());
+              const t1 = (s.key ? traceMemo?.get(s.key) : undefined) ?? (await evaluateOnce(spec, target.drive, s.history())).trace;
               const r2 = await evaluateOnce(spec, target.drive, s.history());
-              const e1 = encodeData(r1.trace, { canonicalKeyOrder: false });
+              const e1 = encodeData(t1, { canonicalKeyOrder: false });
               const e2 = encodeData(r2.trace, { canonicalKeyOrder: false });
               if (e1 !== e2) {
                 throw new OracleViolationError(

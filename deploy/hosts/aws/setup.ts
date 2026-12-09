@@ -41,12 +41,14 @@ import {
   CERT_REGION,
   changeLines,
   cloudFrontPrefixList,
+  hostedZones,
   type Planned,
   planStack,
   stackMigrationOrder,
   stackState,
   templatePath,
   writeTemplates,
+  zoneIn,
   zoneOf,
 } from "./stack";
 import { albIdpSecretName, type AwsShape, type Oidc, paramPath } from "./template";
@@ -103,22 +105,26 @@ async function discoverAlbOidc(issuer: string, net: Fetch = fetch): Promise<Omit
 export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape> {
   const aws = awsCli(whereOf(a));
   const [vpcId, subnetId] = a.egress.includes("/") ? a.egress.split("/") : [];
-  const app = await zoneOf(aws, a.host),
-    pages = await zoneOf(aws, pagesOf(a));
+  const alb = isAlb(a);
+  const [zones, { pages: pagesFunction, sw: pagesSwFunction }, edgeExtra] = await Promise.all([
+    hostedZones(aws),
+    buildPagesFunctions({ shell: a.host, https: true }),
+    alb ? discoverAlbOidc(a.issuer, net) : cloudFrontPrefixList(aws),
+  ]);
+  const app = zoneIn(zones, a.host),
+    pages = zoneIn(zones, pagesOf(a));
   if (!app || !pages) throw new Error(`${!app ? a.host : pagesOf(a)} has no Route 53 hosted zone in this account.`);
   const stack = stackOf(a);
   const domains = { app: a.host, appZone: app.id, pages: pagesOf(a), pagesZone: pages.id };
-  const alb = isAlb(a);
   let privateAgent: AwsShape["privateAgent"];
   if (a.privateMcp) {
-    const privZone = await zoneOf(aws, a.privateMcp);
+    const privZone = zoneIn(zones, a.privateMcp);
     if (!privZone) throw new Error(`${a.privateMcp} has no Route 53 hosted zone in this account.`);
     privateAgent = { host: a.privateMcp, zone: privZone.id, principals: a.privatePrincipals };
   }
   const egress: AwsShape["egress"] = vpcId ? { kind: "vpc", vpcId, subnetId } : { kind: a.egress as "nat-instance" | "nat-gateway" };
-  const { pages: pagesFunction, sw: pagesSwFunction } = await buildPagesFunctions({ shell: domains.app, https: true });
   if (alb) {
-    const oidc = await discoverAlbOidc(a.issuer, net);
+    const oidc = edgeExtra as Awaited<ReturnType<typeof discoverAlbOidc>>;
     return {
       stack,
       egress,
@@ -140,12 +146,11 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
       ...(privateAgent ? { privateAgent } : {}),
     };
   }
-  const prefixList = await cloudFrontPrefixList(aws);
   return {
     stack,
     egress,
     domains,
-    edge: { kind: "cloudfront", prefixList, pagesFunction, pagesSwFunction },
+    edge: { kind: "cloudfront", prefixList: edgeExtra as string, pagesFunction, pagesSwFunction },
   };
 }
 
@@ -181,35 +186,42 @@ export async function observeAws(dir: string, a: Answers, seen: Seen): Promise<S
   seen.login = { ok: true };
   seen.account = me.account;
   const aws = awsCli(where);
-  seen.zones = (
-    await aws<{ HostedZones: { Name: string; Config: { PrivateZone: boolean } }[] }>("route53", "list-hosted-zones").catch(() => ({
-      HostedZones: [],
-    }))
-  ).HostedZones.filter((z) => !z.Config.PrivateZone).map((z) => z.Name.replace(/\.$/, ""));
-  if (!a.region) return seen;
+  const readZones = () =>
+    aws<{ HostedZones: { Name: string; Config: { PrivateZone: boolean } }[] }>("route53", "list-hosted-zones")
+      .catch(() => ({ HostedZones: [] }))
+      .then((r) => r.HostedZones.filter((z) => !z.Config.PrivateZone).map((z) => z.Name.replace(/\.$/, "")));
+  if (!a.region) {
+    seen.zones = await readZones();
+    return seen;
+  }
   const name = stackOf(a);
-  const st = await stackState(aws, name);
+  const [zones, st, params, oidcRes, appSecret] = await Promise.all([
+    readZones(),
+    stackState(aws, name),
+    aws<{ Parameters: { Name: string }[] }>("ssm", "get-parameters-by-path", "--path", paramPath(name)).catch(() => null),
+    isAlb(a) && a.issuer
+      ? discoverAlbOidc(a.issuer).then(
+          ({ authorize, token, userinfo, end }) => ({ authorize, token, userinfo, ...(end ? { end } : {}) }),
+          (e: Error) => ({ why: e.message })
+        )
+      : Promise.resolve(undefined),
+    sso(a) ? idpSecretThere(a) : Promise.resolve(false),
+  ]);
+  seen.zones = zones;
   const files = templatesOf(dir, a);
   seen.stack = {
     status: st.status,
     outputs: st.outputs,
     resources: files.flatMap(resourcesOf),
   };
-  const params = await aws<{ Parameters: { Name: string }[] }>("ssm", "get-parameters-by-path", "--path", paramPath(name)).catch(
-    () => null
-  );
-  if (isAlb(a) && a.issuer)
-    seen.oidc = await discoverAlbOidc(a.issuer).then(
-      ({ authorize, token, userinfo, end }) => ({ authorize, token, userinfo, ...(end ? { end } : {}) }),
-      (e: Error) => ({ why: e.message })
-    );
+  if (oidcRes !== undefined) seen.oidc = oidcRes;
   seen.held = (params?.Parameters ?? []).map((p) => p.Name.split("/").at(-1)!);
-  seen.app = sso(a) && (await idpSecretThere(a));
+  seen.app = appSecret;
   if (!st.outputs.Machine) return seen;
-  seen.deployer = await hasDeployer(aws, name).catch(() => false);
-  // The server as AWS shows it: the release on record, the machine's own health check, and the release's settings.
+  // The server as AWS shows it: deployer presence, release on record, health check, and deploy facts.
   const machine = { machine: st.outputs.Machine, bucket: st.outputs.Bucket, region: where.region };
-  const version = await liveOnAws(aws, name).catch(() => null);
+  const [deployer, version] = await Promise.all([hasDeployer(aws, name).catch(() => false), liveOnAws(aws, name).catch(() => null)]);
+  seen.deployer = deployer;
   if (!version) return { ...seen, live: { version: null, healthy: false, signIn: null } };
   const [h, facts] = await Promise.all([
     healthOnAws(aws, machine.machine).catch(() => null),

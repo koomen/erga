@@ -327,6 +327,15 @@ test("what an instance on AWS runs, and its health: the parameter that each depl
   // An AWS error is the answer's error.
   const broken = instanceReader({ aws: () => async () => Promise.reject(new Error("aws ssm get-parameter failed: ExpiredToken")) });
   expect((await broken(entry)).error).toBe("aws ssm get-parameter failed: ExpiredToken");
+  // With expectVersion (watchRelease polling), SSM health checks are skipped while liveParam is still on an older release.
+  calls.length = 0;
+  report = JSON.stringify({ ok: true, version: "def456abc123", checks: { db: { ok: true } } });
+  const polling = instanceReader({ aws: () => fake, expectVersion: "def456abc1230000000000000000000000000000" });
+  expect(await polling(entry)).toEqual({ version: "abc123def456", healthy: null });
+  expect(calls).toEqual(["ssm get-parameter"]);
+  live = "def456abc123";
+  expect(await polling(entry)).toEqual({ version: "def456abc123", healthy: true });
+  expect(calls).toContain("ssm send-command");
 });
 
 test("on the machine: a release's deploy facts for bun erga register, and setup's look for an admin in the database", () => {
@@ -360,6 +369,12 @@ test("on the machine: a release's deploy facts for bun erga register, and setup'
     expect(readFileSync(join(dir, "asked"), "utf8").trim()).toBe("s3://bucket/releases/v1.tgz");
     expect(readFileSync(join(dir, "celld"), "utf8").trim()).toBe(`d1 execute erga . --bucket s3://bucket/fleet --command ${ADMIN_SQL}`);
     expect(adminIn(out)).toBe("ada@example.com");
+    // Once healthy.tgz is on disk, sqlScript extracts wrangler.json locally with zero S3 downloads.
+    rmSync(join(dir, "asked"), { force: true });
+    writeFileSync(join(dir, "state", "healthy.tgz"), readFileSync(join(dir, "release.tgz")));
+    expect(adminIn(run(sqlScript({ bucket: "bucket", region: "us-west-2", sql: ADMIN_SQL })))).toBe("ada@example.com");
+    expect(readFileSync(join(dir, "celld"), "utf8").trim()).toBe(`d1 execute erga . --bucket s3://bucket/fleet --command ${ADMIN_SQL}`);
+    expect(() => readFileSync(join(dir, "asked"))).toThrow();
     // No admin: no row. celld's echo of the statement is not a row.
     expect(adminIn("| who |\n")).toBeNull();
     expect(adminIn(`Executing: ${ADMIN_SQL}`)).toBeNull();

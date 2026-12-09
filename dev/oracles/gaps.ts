@@ -15,7 +15,7 @@ import { join, relative, resolve } from "node:path";
 import { parseAst } from "vite";
 import { ergaDir } from "../../deploy/cli/config.ts";
 import { ROOT, scratchRoot } from "../../deploy/root.ts";
-import { gapsDefaultJobs, machineActive, takeSlot, waitUntilClear } from "../turn.ts";
+import { activeLock, activeSlots, gapsDefaultJobs, machineActive, takeSlot, waitUntilClear } from "../turn.ts";
 import { recordLoadSpike, recordTelemetry } from "../workflow/telemetry.ts";
 import { getRegisteredOracles, type ReproCase } from "./core.ts";
 
@@ -161,26 +161,44 @@ export function instrumentFile(
   let searchCol = 0;
   let lastJsPos = -1;
   let lastLoc = { line: 1, col: 1 };
+  let lastMatchedJsLine = 1;
+  let lastMatchedTsLine = 1;
+  const jsToTsLine = new Map<number, number>();
 
   const mapLine = (jsPos: number, snippet: string): { line: number; col: number } => {
     if (jsPos === lastJsPos) return lastLoc;
     const lc = posToLineCol(jsLineStarts, jsPos);
+    const knownTs = jsToTsLine.get(lc.line);
     const needle = snippet.replace(/\s+/g, " ").trim().slice(0, 32);
+    if (knownTs !== undefined) {
+      const col = needle.length >= 2 ? origLines[knownTs - 1]!.indexOf(needle) : -1;
+      lastJsPos = jsPos;
+      lastLoc = { line: knownTs, col: col >= 0 ? col + 1 : lc.col };
+      return lastLoc;
+    }
     if (needle.length >= 4) {
-      for (let i = searchLine; i < origLines.length; i++) {
+      const start = Math.max(0, lc.line < lastMatchedJsLine ? Math.min(searchLine, lastMatchedTsLine - 1) : searchLine);
+      const maxScan = needle.length < 10 ? Math.min(origLines.length, start + 80) : origLines.length;
+      for (let i = start; i < maxScan; i++) {
         const from = i === searchLine ? searchCol : 0;
         const col = origLines[i]!.indexOf(needle, from);
         if (col >= 0) {
-          searchLine = i;
-          searchCol = col + 1;
+          if (i >= searchLine) {
+            searchLine = i;
+            searchCol = col + 1;
+          }
+          lastMatchedJsLine = lc.line;
+          lastMatchedTsLine = i + 1;
+          jsToTsLine.set(lc.line, i + 1);
           lastJsPos = jsPos;
           lastLoc = { line: i + 1, col: col + 1 };
           return lastLoc;
         }
       }
     }
+    const est = Math.max(1, Math.min(origLines.length, lastMatchedTsLine + (lc.line - lastMatchedJsLine)));
     lastJsPos = jsPos;
-    lastLoc = { line: Math.min(origLines.length, lc.line), col: lc.col };
+    lastLoc = { line: est, col: lc.col };
     return lastLoc;
   };
 
@@ -552,7 +570,18 @@ async function runWorker(): Promise<void> {
         continue;
       }
       let randomKill = false;
-      for (const o of oracles) {
+      const randomOracles =
+        req.full || !req.caseIds?.length
+          ? oracles
+          : (() => {
+              const hitOracles = new Set<string>();
+              for (const ci of req.caseIds) {
+                const c = cases[ci];
+                if (c) hitOracles.add(c.oracleId);
+              }
+              return oracles.filter((o) => hitOracles.has(o.id));
+            })();
+      for (const o of randomOracles) {
         const r = await o.runRandom(targetFilter);
         if (!r.ok) {
           randomKill = true;
@@ -740,6 +769,16 @@ async function runCoordinator(): Promise<void> {
   let timeoutMs = 15_000;
   let jobs = gapsDefaultJobs(availableParallelism());
   let asJson = false;
+  const lineRanges: [number, number][] = [];
+  const addLines = (spec: string) => {
+    for (const part of spec.split(",")) {
+      const m = /^(\d+)(?:-(\d+))?$/.exec(part.trim());
+      if (!m) continue;
+      const lo = Number(m[1]),
+        hi = m[2] ? Number(m[2]) : lo;
+      lineRanges.push([Math.min(lo, hi), Math.max(lo, hi)]);
+    }
+  };
 
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -750,6 +789,7 @@ async function runCoordinator(): Promise<void> {
     } else if (a === "--target") targetFilter = args[++i] ?? "real";
     else if (a === "--timeout") timeoutMs = Number(args[++i] ?? 15_000);
     else if (a === "--batch-size") ++i;
+    else if (a === "--lines") addLines(args[++i] ?? "");
     else if (a === "--jobs") jobs = Math.max(1, Number(args[++i] ?? jobs));
     else if (a === "--json") asJson = true;
     else targetFiles.push(a);
@@ -757,7 +797,7 @@ async function runCoordinator(): Promise<void> {
 
   if (!oracleArg) {
     console.error(
-      "Usage: bun dev/oracles/gaps.ts [target.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--target real] [--batch-size 15] [--timeout 15000] [--jobs N] [--json]"
+      "Usage: bun dev/oracles/gaps.ts [target.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--lines 10-25,40] [--target real] [--timeout 15000] [--jobs N] [--json]"
     );
     process.exit(2);
   }
@@ -770,26 +810,54 @@ async function runCoordinator(): Promise<void> {
   const repoReal = realpathSync(ROOT);
   const trackMachine = !process.env.ERGA_TEST_RUN && (oraclePath == repoReal || oraclePath.startsWith(`${repoReal}/`));
   const erga = trackMachine ? ergaDir(ROOT) : "";
+  let waitedMs = 0;
+  if (trackMachine) {
+    waitedMs += await waitUntilClear({
+      dir: erga,
+      locks: ["tests"],
+      slots: ["live"],
+      what: `gaps.ts ${relative(ROOT, oraclePath)}`,
+      log: (l) => console.error(`NOTE  ${l}`),
+    });
+  }
   const slot = trackMachine
     ? await takeSlot({
         dir: erga,
         kind: "gaps",
         limit: 1,
+        yields: true,
         what: `gaps.ts ${relative(ROOT, oraclePath)}`,
         log: (l) => console.error(`NOTE  ${l}`),
       })
-    : { waitedMs: 0, free() {} };
-  let waitedMs = slot.waitedMs;
+    : { waitedMs: 0, free() {}, setActive() {} };
+  waitedMs += slot.waitedMs;
+
+  let yieldPromise: Promise<void> | null = null;
+  const yieldIfBusy = async () => {
+    if (!trackMachine) return;
+    if (yieldPromise) return yieldPromise;
+    if (!activeLock(erga, "tests") && activeSlots(erga, "live").length == 0) return;
+    yieldPromise = (async () => {
+      slot.setActive?.(false);
+      try {
+        waitedMs += await waitUntilClear({
+          dir: erga,
+          locks: ["tests"],
+          slots: ["live"],
+          what: `gaps.ts ${relative(ROOT, oraclePath)}`,
+          log: (l) => console.error(`NOTE  ${l}`),
+        });
+      } finally {
+        slot.setActive?.(true);
+        yieldPromise = null;
+      }
+    })();
+    return yieldPromise;
+  };
 
   try {
     if (trackMachine) {
-      waitedMs += await waitUntilClear({
-        dir: erga,
-        locks: ["tests"],
-        slots: ["live"],
-        what: `gaps.ts ${relative(ROOT, oraclePath)}`,
-        log: (l) => console.error(`NOTE  ${l}`),
-      });
+      await yieldIfBusy();
       recordLoadSpike(erga, { trigger: "gaps:start", active: machineActive(erga) });
     }
     const t0 = performance.now();
@@ -806,7 +874,7 @@ async function runCoordinator(): Promise<void> {
     }
 
     const targetsMap: Record<string, string> = {};
-    const allSites: MutantSite[] = [];
+    let allSites: MutantSite[] = [];
     let nextId = 0;
 
     for (const tf of targetFiles) {
@@ -817,6 +885,9 @@ async function runCoordinator(): Promise<void> {
       targetsMap[abs] = inst.code;
       allSites.push(...inst.sites);
       nextId = inst.nextId;
+    }
+    if (lineRanges.length > 0) {
+      allSites = allSites.filter((s) => lineRanges.some(([lo, hi]) => s.line >= lo && s.line <= hi));
     }
 
     writeFileSync(planPath, JSON.stringify({ targets: targetsMap }), "utf8");
@@ -868,6 +939,7 @@ async function runCoordinator(): Promise<void> {
         let w = initial;
         let fresh = true;
         for (;;) {
+          await yieldIfBusy();
           const idx = cursor++;
           if (idx >= hitIds.length) return;
           const id = hitIds[idx]!;

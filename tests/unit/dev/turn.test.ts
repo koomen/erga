@@ -13,8 +13,12 @@ import {
   activeSlots,
   checkUnitJobs,
   gapsDefaultJobs,
+  heavyProcessesToPause,
+  isHeavyJobCommand,
   isLoadSpike,
   machineActive,
+  parsePsTable,
+  pauseHeavyJobs,
   takeSlot,
   takeTurn,
   waitUntilClear,
@@ -109,6 +113,13 @@ test("takeSlot caps concurrent heavy jobs in FIFO order and reaps dead processes
   while (!said.length) await Bun.sleep(1);
   expect(said[0]).toContain("waiting for gaps slot: place 1 in queue (limit 1");
   expect(got2).toBe(false);
+  // Queued waiter stays invisible to machineActive() until it actually acquires the slot.
+  expect(machineActive(d).gaps).toBe(1);
+  // Cooperatively yielding marks the active holder inactive without releasing FIFO ownership.
+  s1.setActive?.(false);
+  expect(machineActive(d).gaps).toBe(0);
+  s1.setActive?.(true);
+  expect(machineActive(d).gaps).toBe(1);
   s1.free();
   const s2 = await p2;
   expect(s2.waitedMs).toBeGreaterThan(0);
@@ -186,5 +197,134 @@ test("markNoIndex and scratchRoot place Spotlight exclusion markers on macOS wit
     expect(existsSync(join(erga, ".metadata_never_index"))).toBe(true);
     expect(scratchRoot()).toBe("/private/tmp/erga.noindex");
     expect(existsSync("/private/tmp/erga.noindex/.metadata_never_index")).toBe(true);
+  }
+});
+
+test("isHeavyJobCommand and heavyProcessesToPause select unslotted heavy trees and protect gate, live, shells, and yielding slots", () => {
+  expect(isHeavyJobCommand("/Users/x/.bun/bin/bun dev/oracles/gaps.ts server/app.ts --oracle a.oracle.test.ts")).toBe(true);
+  expect(isHeavyJobCommand("bun test tests/unit/a.test.ts")).toBe(true);
+  expect(isHeavyJobCommand("bun run check")).toBe(true);
+  expect(isHeavyJobCommand("/opt/homebrew/bin/node /tmp/w/node_modules/.bin/e2e run")).toBe(true);
+  expect(isHeavyJobCommand("vitest run")).toBe(true);
+  // Shells, live rounds, bridges, and agent processes are never matched.
+  expect(isHeavyJobCommand("/opt/homebrew/bin/bash -c 'bun erga test foo && bun dev/oracles/gaps.ts'")).toBe(false);
+  expect(isHeavyJobCommand("bun erga live staging.erga.dev")).toBe(false);
+  expect(isHeavyJobCommand("bun deploy/live/checks.ts")).toBe(false);
+  expect(isHeavyJobCommand("bun bridge/cli.ts erga-bridge")).toBe(false);
+
+  const psText = [
+    "  100     1 S    /bin/zsh",
+    "  200   100 S    bun dev/workflow/test-run.ts", // gate (self)
+    "  201   200 S    bun tests/e2e/run.ts", // gate child
+    "  202   201 S    node /tmp/node_modules/.bin/e2e run", // gate grandchild
+    "  300     1 S    bun dev/oracles/gaps.ts --oracle old-branch.oracle.test.ts", // unslotted rogue gaps.ts!
+    "  301   300 R    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // rogue worker 1
+    "  302   300 R    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // rogue worker 2
+    "  400     1 S    bun dev/oracles/gaps.ts --oracle yielding.oracle.test.ts", // cooperative slot holder
+    "  401   400 S    /Users/x/.bun/bin/bun run /repo/dev/oracles/gaps.ts", // cooperative worker
+    "  500     1 S    bun erga live staging.erga.dev", // live slot holder
+    "  501   500 S    node /tmp/node_modules/.bin/e2e run", // child of live
+    "  600     1 T    bun test already-stopped.test.ts", // already stopped
+    "  700     1 S    bun test unslotted-unit.test.ts", // unslotted bun test
+  ].join("\n");
+  const entries = parsePsTable(psText);
+  expect(entries.length).toBe(13);
+
+  const d = dir();
+  const gapsFolder = join(d, "jobs", "gaps.slots");
+  const liveFolder = join(d, "jobs", "live.slots");
+  mkdirSync(gapsFolder, { recursive: true });
+  mkdirSync(liveFolder, { recursive: true });
+  writeFileSync(
+    join(gapsFolder, "0001-yielding.json"),
+    JSON.stringify({ pid: 400, pidStart: "x", command: "gaps", started: "2026-01-01T00:00:00Z", active: true, yields: true })
+  );
+  writeFileSync(
+    join(liveFolder, "0001-live.json"),
+    JSON.stringify({ pid: 500, pidStart: "x", command: "live", started: "2026-01-01T00:00:00Z", active: true })
+  );
+
+  const sel = heavyProcessesToPause({ entries, selfPid: 200, dir: d, isAlive: () => true });
+  expect(sel.roots.map((r) => r.pid)).toEqual([300, 700]);
+  // Parent-first order: 300 before its workers 301 & 302; gate (200..202), yielding (400..401), live (500..501), stopped (600) excluded.
+  expect(sel.pids).toEqual([300, 301, 302, 700]);
+});
+
+test("pauseHeavyJobs pauses initial and mid-gate heavy jobs and resumes every PID once on resume()", async () => {
+  const d = dir();
+  const events: string[] = [];
+  const logs: string[] = [];
+  let scan = 0;
+  const readPs = () => {
+    scan++;
+    return scan == 1
+      ? `  9001     1 R    bun dev/oracles/gaps.ts --oracle a.oracle.test.ts\n  9002  9001 R    bun run /x/dev/oracles/gaps.ts\n`
+      : `  9001     1 T    bun dev/oracles/gaps.ts --oracle a.oracle.test.ts\n  9002  9001 T    bun run /x/dev/oracles/gaps.ts\n  9003     1 R    bun test late.test.ts\n`;
+  };
+  const guard = pauseHeavyJobs({
+    dir: d,
+    log: (l) => logs.push(l),
+    pollMs: 15,
+    readPs,
+    signal: (pid, sig) => events.push(`${sig}:${pid}`),
+  });
+  expect(guard.pausedCount()).toBe(2);
+  expect(events).toEqual(["SIGSTOP:9001", "SIGSTOP:9002"]);
+  // Wait for one periodic sweep to catch late-arriving PID 9003 mid-gate.
+  const deadline = Date.now() + 2000;
+  while (guard.pausedCount() < 3 && Date.now() < deadline) await Bun.sleep(5);
+  expect(guard.pausedCount()).toBe(3);
+  expect(events).toEqual(["SIGSTOP:9001", "SIGSTOP:9002", "SIGSTOP:9003"]);
+  expect(guard.pausedCommands().length).toBe(2);
+
+  guard.resume();
+  guard.resume(); // idempotent
+  expect(events).toEqual(["SIGSTOP:9001", "SIGSTOP:9002", "SIGSTOP:9003", "SIGCONT:9001", "SIGCONT:9002", "SIGCONT:9003"]);
+  expect(logs.some((l) => l.includes("Paused 2 unslotted heavy"))).toBe(true);
+  expect(logs.some((l) => l.includes("Resumed 3 paused heavy"))).toBe(true);
+});
+
+test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess without stranding it", async () => {
+  if (process.platform == "win32") return;
+  const d = dir();
+  // Spawn a real benign bun subprocess whose argv matches a test command (sleeps until signaled to exit).
+  const child = Bun.spawn(["bun", "-e", 'console.log("up"); setInterval(() => console.log("tick"), 30);', "--", "dev/oracles/gaps.ts"], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  try {
+    const reader = child.stdout.getReader();
+    const first = await reader.read();
+    expect(new TextDecoder().decode(first.value)).toContain("up");
+
+    const guard = pauseHeavyJobs({
+      dir: d,
+      log: () => {},
+      pollMs: 5000,
+      readPs: () => `  ${child.pid}     1 S    bun dev/oracles/gaps.ts --oracle fake.oracle.test.ts\n`,
+    });
+    expect(guard.pausedCount()).toBe(1);
+    const statPaused = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(child.pid)], { stdout: "pipe" })
+      .stdout.toString()
+      .trim();
+    expect(statPaused).toContain("T");
+
+    guard.resume();
+    const readStat = () =>
+      Bun.spawnSync(["ps", "-o", "stat=", "-p", String(child.pid)], { stdout: "pipe" })
+        .stdout.toString()
+        .trim();
+    const deadline = Date.now() + 2000;
+    let statAfter = readStat();
+    while (Date.now() < deadline && (!statAfter || statAfter.includes("T"))) await Bun.sleep(5).then(() => (statAfter = readStat()));
+    expect(statAfter).not.toContain("T");
+    reader.releaseLock();
+  } finally {
+    try {
+      process.kill(child.pid, "SIGCONT");
+    } catch {}
+    child.kill("SIGKILL");
+    await child.exited;
   }
 });

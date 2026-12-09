@@ -27,6 +27,8 @@ function ensureTemplate() {
   const [origin, clone] = [join(top, "origin.git"), join(top, "clone")];
   sh(top, "git", "init", "--quiet", "--bare", "-b", "main", origin);
   sh(top, "git", "clone", "--quiet", origin, clone);
+  sh(clone, "git", "config", "user.name", "t");
+  sh(clone, "git", "config", "user.email", "t@t");
   sh(clone, "git", "switch", "--quiet", "-c", "main");
   const base = commit(clone, "a.txt", "one");
   sh(clone, "git", "push", "--quiet", "origin", "main");

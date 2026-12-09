@@ -25,7 +25,7 @@ import { availableParallelism, loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { Glob } from "bun";
 import { ergaDir } from "../../deploy/cli/config";
-import { noteRun, takeTurn, type Turn } from "../../dev/turn";
+import { noteRun, pauseHeavyJobs, type PauseGuard, takeTurn, type Turn } from "../../dev/turn";
 import { markErgaNoIndex, scratchRoot } from "../../deploy/root";
 import { MODEL, oracles, runUnit } from "../../dev/unit";
 import { budgets, overBudget } from "./budget";
@@ -141,8 +141,10 @@ function sweep() {
 }
 
 let turn: Turn = { waitedMs: 0, free() {} };
+let heavyGuard: PauseGuard = { pausedCount: () => 0, pausedCommands: () => [], resume() {} };
 let workerBuild: string | null = null;
 const end = (code: number): never => {
+  heavyGuard.resume();
   turn.free();
   sweep();
   // After this process: the folder holds each server's files and each browser's profile.
@@ -166,7 +168,10 @@ const erga = (() => {
     return null;
   }
 })();
-if (erga) turn = await takeTurn({ dir: erga, what: `bun run test in ${ROOT}`, log: console.log });
+if (erga) {
+  turn = await takeTurn({ dir: erga, what: `bun run test in ${ROOT}`, log: console.log });
+  if (!turn.inherited) heavyGuard = pauseHeavyJobs({ dir: erga, log: console.log });
+}
 // Measure load once the run actually starts (after any wait for the turn), and scale both per-test limits and the
 // 60 s whole-suite limit by the same factor (1 on a quiet 16-core machine).
 const factor = Number(process.env.ERGA_TIME_FACTOR) || timeFactor(loadavg()[0], availableParallelism(), busyCores());
@@ -217,17 +222,17 @@ const unit = async (): Promise<Step> => {
   return { name: "unit tests", ok: !r.failed.length, seconds: seconds(t), out };
 };
 if (skipE2e) console.log("\n== browser tests: skipped (non-runtime diff on passed base)");
-const afterWorkerBuild = async (): Promise<Step[]> => {
+const afterWorkerBuild = async (): Promise<Step | null> => {
   workerBuild = await workerBuildP;
-  const runBrowsers = !skipE2e && !aborted;
-  return Promise.all([...(runBrowsers ? [browserTests()] : []), ...(e2eOnly ? [] : [fast(step("typecheck", tsc, VITE_CONFIG))])]);
+  return !skipE2e && !aborted ? browserTests() : null;
 };
-const [fmt, unitRes, postBuild] = await Promise.all([
+const [fmt, typeStep, unitRes, browserRes] = await Promise.all([
   formatStep ?? Promise.resolve(null),
+  e2eOnly ? Promise.resolve(null) : fast(step("typecheck", tsc, VITE_CONFIG)),
   e2eOnly ? Promise.resolve(null) : unit(),
   afterWorkerBuild(),
 ]);
-const steps: Step[] = [...(fmt ? [fmt] : []), ...(unitRes ? [unitRes] : []), ...postBuild];
+const steps: Step[] = [fmt, typeStep, unitRes, browserRes].filter((s): s is Step => !!s);
 // The browser tests' output is above: their end first, then the other steps, the failed ones last.
 steps.sort((a, b) => Number(!a.ok) - Number(!b.ok));
 for (const s of steps) {

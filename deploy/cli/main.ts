@@ -167,27 +167,44 @@ async function merge(args: string[]) {
   const dir = ergaDir();
   const r = await mergeBranches({ dir, merges }).catch((e: Error) => fail(e.message));
   // What comes of the commit, with main's lock free again: its release on GitHub, and the instances that deploy it.
-  const { readConfig, repoName } = await import("./config");
+  const { isAws, readConfig, repoName } = await import("./config");
   const { watchRelease } = await import("../../dev/workflow/merge");
   const { ASKED, commitsOf, ghRun, releasedAt, unreleasedOf } = await import("./observe");
   const { instanceReader, recordReader } = await import("./running");
+  const { awsCli } = await import("../hosts/aws/cli");
+  const { gateParam } = await import("../hosts/aws/deployer/aws");
   const repo = `github.com/${needRepo()}`;
   const sha = r.merged.at(-1)!.sha;
   const entries = readConfig(dir).instances.filter((e) => e.branch == "main" && repoName(e.repo) == repo);
   const record = recordReader();
-  const ask = instanceReader();
+  const ask = instanceReader({ expectVersion: sha });
+  const installedGateOf = async (e: (typeof entries)[number]): Promise<string | null> => {
+    if (!isAws(e) || !r.gateHash) return null;
+    const aws = awsCli({ profile: e.profile, region: e.aws.region });
+    return aws<{ Parameter: { Value: string } }>("ssm", "get-parameter", "--name", gateParam(e.aws.stack)).then(
+      (p) => p.Parameter.Value,
+      () => null
+    );
+  };
   const ok = await watchRelease({
     dir,
     sha,
     branch: "main",
     instances: await Promise.all(
-      entries.map(async (e) => ({
-        host: e.host,
-        mode: await record(e).then(
-          (d) => d.mode,
-          () => null
-        ),
-      }))
+      entries.map(async (e) => {
+        const [mode, installedGate] = await Promise.all([
+          record(e).then(
+            (d) => d.mode,
+            () => null
+          ),
+          installedGateOf(e),
+        ]);
+        const needsSetup =
+          mode == "commits" && r.gateHash && installedGate && installedGate != r.gateHash
+            ? `installed gate ${installedGate.slice(0, 8)} != ${r.gateHash.slice(0, 8)}; run bun erga setup ${e.host}`
+            : undefined;
+        return { host: e.host, mode, ...(needsSetup ? { needsSetup } : {}) };
+      })
     ),
     runOf: ghRun(repo),
     ask: (host) => ask(entries.find((e) => e.host == host)!),

@@ -100,17 +100,21 @@ function writeLauncher(home: string): string {
   return path;
 }
 
+let baseBridgeBundle: string | null = null;
 async function buildBridgeBundle(version: string): Promise<Uint8Array> {
-  const built = await Bun.build({
-    entrypoints: [CLI],
-    target: "bun",
-    format: "esm",
-    minify: true,
-    splitting: false,
-    define: { "process.env.ERGA_BRIDGE_VERSION": JSON.stringify(version) },
-  });
-  if (!built.success) throw new Error(built.logs.map((l) => l.message).join("\n"));
-  return new Uint8Array(await built.outputs[0].arrayBuffer());
+  if (!baseBridgeBundle) {
+    const built = await Bun.build({
+      entrypoints: [CLI],
+      target: "bun",
+      format: "esm",
+      minify: false,
+      splitting: false,
+      define: { "process.env.ERGA_BRIDGE_VERSION": JSON.stringify("__ERGA_TEST_BRIDGE_VER__") },
+    });
+    if (!built.success) throw new Error(built.logs.map((l) => l.message).join("\n"));
+    baseBridgeBundle = await built.outputs[0].text();
+  }
+  return new TextEncoder().encode(baseBridgeBundle.replaceAll("__ERGA_TEST_BRIDGE_VER__", version));
 }
 
 function writeMinimalAcpScript(dir: string): string {

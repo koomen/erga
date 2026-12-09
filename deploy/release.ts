@@ -16,7 +16,7 @@
 // (The landing project is built into the Worker itself.)
 
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type { ReleaseIndex } from "./deployer/release-format.ts";
 import { releaseBindings } from "./hosts/cloudflare/deployer/bindings.ts";
@@ -125,6 +125,12 @@ export async function makeRelease(): Promise<ReleaseIndex> {
   if (!existsSync(join(SITE, "manifest.json"))) throw new Error(".build isn't built: run bun run build first");
   // The build copies .build into its assets: last run's release mustn't go in.
   rmSync(OUT, { recursive: true, force: true });
+  const sha =
+    process.env.WORKERS_CI_COMMIT_SHA ||
+    Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"], { cwd: ROOT }).stdout.toString().trim() ||
+    "dev";
+  // Build the deployer module concurrently with `cf build` (neither reads the other's outputs).
+  const deployerP = deployerModule(sha.slice(0, 12));
   const build = Bun.spawn(["bunx", "cf", "build"], {
     cwd: ROOT,
     env: { ...process.env, CF_QUIET: "1", NO_COLOR: "1" },
@@ -140,10 +146,8 @@ export async function makeRelease(): Promise<ReleaseIndex> {
   rmSync(staging, { recursive: true, force: true });
   mkdirSync(staging, { recursive: true });
   const modules = files(join(built, "bundle"));
-  cpSync(join(built, "bundle"), join(staging, "bundle"), { recursive: true, filter: (p) => !p.includes("/.vite") });
-  // The Worker as one module, which celld runs on AWS (deploy/hosts/aws/deployer/celld.ts): celld takes one, and a deploy has no
-  // bundler (the deployer in the cloud is a Lambda).
-  const one = await Bun.build({
+  // The Worker as one module, which celld runs on AWS (deploy/hosts/aws/deployer/celld.ts): overlap with copying bundle/assets/migrations.
+  const oneP = Bun.build({
     entrypoints: [join(built, "bundle", worker.manifest?.mainModule ?? "index.js")],
     outdir: join(staging, "celld"),
     target: "browser",
@@ -161,7 +165,7 @@ export async function makeRelease(): Promise<ReleaseIndex> {
       },
     ],
   });
-  if (!one.success) throw new AggregateError(one.logs, "bundling the Worker as one module (for celld) failed");
+  cpSync(join(built, "bundle"), join(staging, "bundle"), { recursive: true, filter: (p) => !p.includes("/.vite") });
   // Not the inline code (client/build.ts) or Spotlight marker: the Worker's bundle has inline code, and markers stay local.
   const all = files(SITE).filter(
     (p) => !p.startsWith("release/") && !p.startsWith("release.") && p != "inline-code.ts" && p != ".metadata_never_index"
@@ -190,13 +194,11 @@ export async function makeRelease(): Promise<ReleaseIndex> {
   const migrations = files(join(ROOT, "server/migrations")).filter((n) => n.endsWith(".sql"));
   cpSync(join(ROOT, "server/migrations"), join(staging, "migrations"), { recursive: true });
 
-  const sha =
-    process.env.WORKERS_CI_COMMIT_SHA ||
-    Bun.spawnSync(["git", "rev-parse", "--short", "HEAD"], { cwd: ROOT }).stdout.toString().trim() ||
-    "dev";
+  const [one, deployerCode] = await Promise.all([oneP, deployerP]);
+  if (!one.success) throw new AggregateError(one.logs, "bundling the Worker as one module (for celld) failed");
   // The deployer on Cloudflare, as one module: each deploy gives it to the instance's deployer (deploy/hosts/cloudflare/deployer.ts).
   mkdirSync(join(staging, DEPLOYER_MODULE, ".."), { recursive: true });
-  writeFileSync(join(staging, DEPLOYER_MODULE), await deployerModule(sha.slice(0, 12)));
+  writeFileSync(join(staging, DEPLOYER_MODULE), deployerCode);
   const index: ReleaseIndex = {
     version: sha.slice(0, 12),
     built: new Date().toISOString(),
@@ -211,8 +213,7 @@ export async function makeRelease(): Promise<ReleaseIndex> {
   };
   writeFileSync(join(staging, "release.json"), JSON.stringify(index, null, 2));
   rmSync(OUT, { recursive: true, force: true });
-  cpSync(staging, OUT, { recursive: true });
-  rmSync(staging, { recursive: true, force: true });
+  renameSync(staging, OUT);
   return index;
 }
 

@@ -493,85 +493,106 @@ export async function readDeployedEdgeCode(
 ): Promise<Record<string, string | null>> {
   const live: Record<string, string | null> = {};
   const needsStack = manifest.units.some((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
-  const logicalToPhysical = new Map<string, string>();
-  const physicalToLogical = new Map<string, string>();
-  if (needsStack) {
-    const stackRes = await mainAws<{ StackResources?: { LogicalResourceId: string; PhysicalResourceId: string }[] }>(
-      "cloudformation",
-      "describe-stack-resources",
-      "--stack-name",
-      manifest.stack
-    ).catch((e: Error) => {
-      if (/does not exist|ValidationError/i.test(e.message)) return null;
-      throw e;
-    });
-    for (const r of stackRes?.StackResources ?? []) {
-      logicalToPhysical.set(r.LogicalResourceId, r.PhysicalResourceId);
-      physicalToLogical.set(r.PhysicalResourceId, r.LogicalResourceId);
-    }
-  }
   const tmp = mkdtempSync(join(tmpdir(), "erga-audit-live-"));
   try {
-    for (const unit of manifest.units) {
-      if (unit.kind == "cloudfront-function") {
-        const outFile = join(tmp, `${unit.logicalId}.js`);
-        const got = await edgeAws("cloudfront", "get-function", "--name", unit.name!, "--stage", "LIVE", outFile).then(
-          () => readFileSync(outFile, "utf8"),
-          (e: Error) => {
-            if (/NoSuchFunctionExists|NotFound|not found/i.test(e.message)) return null;
-            throw e;
-          }
-        );
-        live[unit.logicalId] = got;
-      } else if (unit.kind == "ec2-file") {
-        if (!machine || unit.name != PRIVATE_AGENT_CONF) {
-          live[unit.logicalId] = null;
-          continue;
-        }
-        const out = (await onMachine(mainAws, machine, readPrivateAgentNginxScript())).trim();
-        live[unit.logicalId] = out == "MISSING" ? null : Buffer.from(out, "base64").toString("utf8");
-      } else if (unit.kind == "ec2-firewall") {
-        const groupId = logicalToPhysical.get(unit.name!);
-        if (!groupId) {
-          live[unit.logicalId] = null;
-          continue;
-        }
-        const sgs = await mainAws<{ SecurityGroups?: { IpPermissions?: Record<string, any>[] }[] }>(
-          "ec2",
-          "describe-security-groups",
-          "--group-ids",
-          groupId
+    const stackResP = needsStack
+      ? mainAws<{ StackResources?: { LogicalResourceId: string; PhysicalResourceId: string }[] }>(
+          "cloudformation",
+          "describe-stack-resources",
+          "--stack-name",
+          manifest.stack
         ).catch((e: Error) => {
-          if (/InvalidGroup\.NotFound|NotFound/i.test(e.message)) return null;
+          if (/does not exist|ValidationError/i.test(e.message)) return null;
           throw e;
-        });
-        const sg = sgs?.SecurityGroups?.[0];
-        live[unit.logicalId] = sg ? canonicalFirewallFromAws(sg.IpPermissions ?? [], physicalToLogical) : null;
-      } else {
-        const albArn = logicalToPhysical.get(unit.name!);
-        if (!albArn) {
-          live[unit.logicalId] = null;
-          continue;
-        }
-        const ls = await mainAws<{ Listeners?: Record<string, any>[] }>("elbv2", "describe-listeners", "--load-balancer-arn", albArn).catch(
-          (e: Error) => {
-            if (/LoadBalancerNotFound|NotFound/i.test(e.message)) return null;
-            throw e;
+        })
+      : Promise.resolve(null);
+
+    const directUnits = manifest.units.filter((u) => u.kind == "cloudfront-function" || u.kind == "ec2-file");
+    const stackUnits = manifest.units.filter((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
+
+    const fetchDirect = Promise.all(
+      directUnits.map(async (unit) => {
+        if (unit.kind == "cloudfront-function") {
+          const outFile = join(tmp, `${unit.logicalId}.js`);
+          const got = await edgeAws("cloudfront", "get-function", "--name", unit.name!, "--stage", "LIVE", outFile).then(
+            () => readFileSync(outFile, "utf8"),
+            (e: Error) => {
+              if (/NoSuchFunctionExists|NotFound|not found/i.test(e.message)) return null;
+              throw e;
+            }
+          );
+          live[unit.logicalId] = got;
+        } else {
+          if (!machine || unit.name != PRIVATE_AGENT_CONF) {
+            live[unit.logicalId] = null;
+            return;
           }
-        );
-        if (!ls?.Listeners) {
-          live[unit.logicalId] = null;
-          continue;
+          const out = (await onMachine(mainAws, machine, readPrivateAgentNginxScript())).trim();
+          live[unit.logicalId] = out == "MISSING" ? null : Buffer.from(out, "base64").toString("utf8");
         }
-        const rulesByArn = new Map<string, readonly Record<string, any>[] | undefined>();
-        for (const l of ls.Listeners) {
-          const arn = String(l.ListenerArn);
-          const rr = await mainAws<{ Rules?: Record<string, any>[] }>("elbv2", "describe-rules", "--listener-arn", arn);
-          rulesByArn.set(arn, rr.Rules);
-        }
-        live[unit.logicalId] = canonicalAlbFromAws(ls.Listeners, rulesByArn, physicalToLogical);
+      })
+    );
+
+    const fetchStack = stackResP.then(async (stackRes) => {
+      const logicalToPhysical = new Map<string, string>();
+      const physicalToLogical = new Map<string, string>();
+      for (const r of stackRes?.StackResources ?? []) {
+        logicalToPhysical.set(r.LogicalResourceId, r.PhysicalResourceId);
+        physicalToLogical.set(r.PhysicalResourceId, r.LogicalResourceId);
       }
-    }
+      await Promise.all(
+        stackUnits.map(async (unit) => {
+          if (unit.kind == "ec2-firewall") {
+            const groupId = logicalToPhysical.get(unit.name!);
+            if (!groupId) {
+              live[unit.logicalId] = null;
+              return;
+            }
+            const sgs = await mainAws<{ SecurityGroups?: { IpPermissions?: Record<string, any>[] }[] }>(
+              "ec2",
+              "describe-security-groups",
+              "--group-ids",
+              groupId
+            ).catch((e: Error) => {
+              if (/InvalidGroup\.NotFound|NotFound/i.test(e.message)) return null;
+              throw e;
+            });
+            const sg = sgs?.SecurityGroups?.[0];
+            live[unit.logicalId] = sg ? canonicalFirewallFromAws(sg.IpPermissions ?? [], physicalToLogical) : null;
+          } else {
+            const albArn = logicalToPhysical.get(unit.name!);
+            if (!albArn) {
+              live[unit.logicalId] = null;
+              return;
+            }
+            const ls = await mainAws<{ Listeners?: Record<string, any>[] }>(
+              "elbv2",
+              "describe-listeners",
+              "--load-balancer-arn",
+              albArn
+            ).catch((e: Error) => {
+              if (/LoadBalancerNotFound|NotFound/i.test(e.message)) return null;
+              throw e;
+            });
+            if (!ls?.Listeners) {
+              live[unit.logicalId] = null;
+              return;
+            }
+            const rulesByArn = new Map<string, readonly Record<string, any>[] | undefined>();
+            await Promise.all(
+              ls.Listeners.map(async (l) => {
+                const arn = String(l.ListenerArn);
+                const rr = await mainAws<{ Rules?: Record<string, any>[] }>("elbv2", "describe-rules", "--listener-arn", arn);
+                rulesByArn.set(arn, rr.Rules);
+              })
+            );
+            live[unit.logicalId] = canonicalAlbFromAws(ls.Listeners, rulesByArn, physicalToLogical);
+          }
+        })
+      );
+    });
+
+    await Promise.all([fetchDirect, fetchStack]);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

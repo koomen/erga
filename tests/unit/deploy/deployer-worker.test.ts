@@ -21,7 +21,7 @@ import { FLEET_ACCOUNT } from "../../mocks/mock-cloudflare";
 import { seal } from "../../../deploy/hosts/cloudflare/deployer/token";
 import { instanceOn, KEY, SPEC } from "../../helpers/binding.ts";
 import { bindingsOf, prepareRelease, release, ROOT, SHA1, SHA2, SHA3 } from "../../helpers/deploys.ts";
-import { builtBundle } from "../../helpers/github.ts";
+import { lightBundle } from "../../helpers/github.ts";
 
 const run = Effect.runPromise;
 const short = (sha: string) => sha.slice(0, 12);
@@ -46,9 +46,9 @@ beforeAll(async () => {
 afterAll(() => runtime?.dispose());
 
 /** The instance, with a new database of the runtime as the deployer's binding. `once`: one run of the deployer, and the line that it said. */
-async function instance(o: { auto?: boolean } = {}) {
+async function instance(o: { auto?: boolean; full?: boolean } = {}) {
   const d1 = (await runtime.getD1Database(NAMES[next++])) as unknown as D1;
-  const made = await instanceOn(d1);
+  const made = await instanceOn(d1, undefined, { light: !o.full });
   if (o.auto !== false) await run(made.sql("INSERT INTO deploy_control (id, auto) VALUES (1, 1)", []));
   const once = async () => {
     const lines: string[] = [];
@@ -79,7 +79,7 @@ const kind = (call: string) =>
 
 describe("a run of the deployer", () => {
   test("auto-deploy: the head's release goes on the instance in one run, with its job's copy on the instance", async () => {
-    const { mock, sql, hub, state, once, runs, stored, calls } = await instance();
+    const { mock, sql, hub, state, once, runs, stored, calls } = await instance({ full: true });
     expect(runs()).toBe(short(SHA1));
     const line = await once();
     expect(line).toMatch(new RegExp(`^${AT}\\. Its deploy is done\\. \\((\\d+) calls\\)$`));
@@ -145,7 +145,7 @@ describe("a run of the deployer", () => {
     const { hub, sql, once, runs } = await instance();
     const sha256 = "a".repeat(64);
     const path = `/_erga/shared/${sha256}/compiler.wasm`;
-    const bundle = JSON.parse(new TextDecoder().decode(builtBundle(SHA2)));
+    const bundle = JSON.parse(new TextDecoder().decode(lightBundle(SHA2)));
     bundle.index.large = [{ path, sha256, size: 28_400_000, source: "templates/shared/typst/compiler.wasm" }];
     hub.state.releases.set(SHA2, new TextEncoder().encode(JSON.stringify(bundle)));
     await once();
@@ -314,7 +314,7 @@ describe("a run of the deployer", () => {
 
     // Only a commit that the deployer's look saw: any other is refused with no call, though GitHub has a release of
     // it (a commit of another branch, or an old one: the instance's own operation offers neither).
-    hub.state.releases.set(SHA3, builtBundle(SHA3));
+    hub.state.releases.set(SHA3, lightBundle(SHA3));
     await asks(sql, `deploy ${SHA3}`);
     const from = hub.state.calls.length;
     expect(await once()).toContain(
@@ -426,7 +426,7 @@ describe("a run of the deployer", () => {
     {
       // A release from before a release carried the deployer's code.
       const { sql, hub, store, once, calls } = await instance();
-      const bundle = JSON.parse(new TextDecoder().decode(builtBundle(SHA2))) as { files: Record<string, string> };
+      const bundle = JSON.parse(new TextDecoder().decode(lightBundle(SHA2))) as { files: Record<string, string> };
       delete bundle.files["deployer/worker.js"];
       hub.state.releases.set(SHA2, new TextEncoder().encode(JSON.stringify(bundle)));
       expect(await once()).toContain("Its deploy is done.");
@@ -500,7 +500,7 @@ describe("a run of the deployer", () => {
     const { sql, hub, once, runs, stored } = await instance({ auto: false });
     await run(sql("INSERT INTO deploy_control (id, auto, auto_mode) VALUES (1, 1, 'releases')", []));
     hub.state.commits.unshift({ sha: SHA3, title: "Untagged head", at: Date.parse("2026-11-19T10:05:00Z") });
-    hub.state.releases.set(SHA3, builtBundle(SHA3));
+    hub.state.releases.set(SHA3, lightBundle(SHA3));
     hub.state.tags = [{ name: "v0.2.0", sha: SHA2, annotated: true }];
 
     const line = await once();
@@ -542,7 +542,7 @@ describe("a run of the deployer", () => {
     expect((await run(sql("SELECT error FROM deploy_control WHERE id = 1", [])))[0]).toBe("null");
 
     // Two releases: the newest one deploys.
-    hub.state.releases.set(SHA1, builtBundle(SHA1));
+    hub.state.releases.set(SHA1, lightBundle(SHA1));
     hub.state.tags.push({ name: "v0.2.0", sha: SHA1 }, { name: "v0.3.0", sha: SHA2 });
     expect(await once()).toContain("Its deploy is done.");
     expect(runs()).toBe(short(SHA2));

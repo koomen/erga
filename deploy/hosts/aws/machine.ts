@@ -469,7 +469,7 @@ export const sqlScript = (o: { bucket: string; region: string; sql: string }) =>
 export AWS_REGION=${o.region}
 version=$(tail -1 /var/lib/erga/deployed)
 dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT && cd "$dir"
-aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz
+if [ -f ${KEPT} ]; then tar -xzf ${KEPT} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
 celld d1 execute erga . --bucket ${fleet(o.bucket)} --command "${bashDoubleQuote(o.sql)}" 2>&1
 `;
 
@@ -486,7 +486,7 @@ export AWS_REGION=${o.region}
 version=$(tail -1 /var/lib/erga/deployed 2>/dev/null || true)
 if [ -z "$version" ]; then echo "no such table: the machine runs no release yet"; exit 1; fi
 dir=$(mktemp -d) && trap 'rm -rf "$dir"' EXIT && cd "$dir"
-aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz
+if [ -f ${KEPT} ]; then tar -xzf ${KEPT} ./wrangler.json; else aws s3 cp s3://${o.bucket}/releases/$version.tgz - --quiet | tar -xz ./wrangler.json; fi
 celld d1 execute erga . --bucket ${fleet(o.bucket)} --json --command "${o.sql}"
 `;
 

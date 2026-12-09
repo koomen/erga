@@ -27,8 +27,8 @@ process.env.E2E_TELEMETRY_DISABLED = "1";
  */
 process.env.ERGA_TIME_FACTOR ||= String(timeFactor(loadavg()[0], availableParallelism(), busyCores()));
 const FACTOR = Number(process.env.ERGA_TIME_FACTOR);
-/** Each test's time limit (tests/e2e/helpers/fixtures.ts gives it to every test that doesn't name its own). */
-process.env.ERGA_TEST_MS ||= String(15_000 * FACTOR);
+/** Each test's time limit (tests/e2e/helpers/fixtures.ts gives it to every test that doesn't name its own). Leaves headroom above DISK_MS (15 s * FACTOR). */
+process.env.ERGA_TEST_MS ||= String(25_000 * FACTOR);
 if (hermetic()) {
   if (!process.env.ERGA_BUILT) {
     const r = spawnSync("bun", ["client/build.ts"], {

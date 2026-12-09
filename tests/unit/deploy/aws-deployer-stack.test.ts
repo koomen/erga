@@ -3,6 +3,7 @@
 // with a fake AWS CLI. The role's statements and what the deployer does with them: tests/unit/deploy/aws-deployer.test.ts.
 
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -228,6 +229,61 @@ await installDeployer(${JSON.stringify(join(dir, ".erga"))}, ${JSON.stringify(en
         const sent = new Uint8Array(Bun.spawnSync(["unzip", "-p", join(dir, "aws.zip"), "index.js"]).stdout);
         expect(sent.length).toBeGreaterThan(100_000);
         expect(Bun.hash(sent)).toBe(Bun.hash(await deployerCode()));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    SLOW
+  );
+
+  test(
+    "install skips Lambda upload and waiters when stack has no changes and CodeSha256 already matches",
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "erga-install-noop-"));
+      try {
+        const wantSha = createHash("sha256")
+          .update(zipOne("index.js", await deployerCode()))
+          .digest("base64");
+        const stack = (StackStatus: string, outputs: Record<string, string> = {}) =>
+          JSON.stringify({
+            Stacks: [{ StackStatus, Outputs: Object.entries(outputs).map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue })) }],
+          });
+        writeFileSync(
+          join(dir, "aws"),
+          `#!/bin/sh
+echo "$*" | head -1 >> "$0.log"
+case "$*" in
+  "cloudformation describe-stacks --stack-name erga-example "*) echo '${stack("UPDATE_COMPLETE", { Key: shape.key, Bucket: shape.bucket })}' ;;
+  "cloudformation describe-stacks"*) echo '${stack("UPDATE_COMPLETE", { Deployer: "erga-example-deployer" })}' ;;
+  "cloudformation create-change-set"*|"cloudformation delete-change-set"*) echo '{}' ;;
+  "cloudformation describe-change-set"*) echo '{"Status":"FAILED","StatusReason":"No updates are to be performed."}' ;;
+  "lambda get-function-configuration"*) echo '${JSON.stringify({ CodeSha256: wantSha, State: "Active", LastUpdateStatus: "Successful" })}' ;;
+  *) echo "unexpected call: $*" >&2; exit 1 ;;
+esac
+`
+        );
+        chmodSync(join(dir, "aws"), 0o755);
+        const entry = {
+          host: "erga.example.com",
+          repo: "github.com/example/erga",
+          branch: "main",
+          profile: "work",
+          aws: facts,
+          vars: {},
+        };
+        const r = Bun.spawnSync(
+          [
+            "bun",
+            "-e",
+            `import { installDeployer } from "${join(ROOT, "deploy/hosts/aws/deployer.ts")}";
+await installDeployer(${JSON.stringify(join(dir, ".erga"))}, ${JSON.stringify(entry)}, (line) => console.log(line));`,
+          ],
+          { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, cwd: ROOT }
+        );
+        expect([r.exitCode, r.stderr.toString()]).toEqual([0, ""]);
+        expect(r.stdout.toString()).toContain("is up to date");
+        const calls = readFileSync(join(dir, "aws.log"), "utf8").trim().split("\n");
+        expect(calls.some((c) => c.includes("update-function-code") || c.includes("lambda wait"))).toBe(false);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

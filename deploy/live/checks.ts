@@ -824,7 +824,7 @@ export async function liveChecks(host: string, o: { browsers: string[]; only: st
   const unknown = (o.only ?? []).filter((c) => !CHECKS.includes(c));
   if (unknown.length) throw new Error(`No such check: ${unknown.join(", ")} (${CHECKS.join(", ")}).`);
   const erga = dir ?? ergaDir(ROOT);
-  const liveSlot = await takeSlot({ dir: erga, kind: "live", limit: 2, what: `bun erga live ${host}`, log: console.log });
+  const liveSlot = await takeSlot({ dir: erga, kind: "live", limit: 3, what: `bun erga live ${host}`, log: console.log });
   let waitedMs = liveSlot.waitedMs;
   let t0 = Date.now();
   let started = new Date(t0).toISOString();

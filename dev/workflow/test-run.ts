@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { loadavg } from "node:os";
 import { join } from "node:path";
 import { failureOf } from "../../deploy/cli/flow";
-import { machineActive, waitUntilClear } from "../turn";
+import { machineActive, pauseHeavyJobs, type PauseGuard, waitUntilClear } from "../turn";
 import { gateRefusal, type TestRun } from "./gate";
 import { takeLock } from "./jobs";
 import { alive, ownStart } from "./pid";
@@ -74,16 +74,30 @@ export interface SuiteOptions {
 }
 
 /** The suite, in a folder that has the tree's files, with its output into the file `log`: e2e's report (null: none). The tests give a fake. */
-export type Suite = (dir: string, log: string, opts?: SuiteOptions) => unknown;
+export type Suite = (dir: string, log: string, opts?: SuiteOptions) => unknown | Promise<unknown>;
 
-const suite: Suite = (dir, log, opts) => {
+const suite: Suite = async (dir, log, opts) => {
   // No scripts: workerd's check of its binary takes 3 s of each run, and the tests start it all the same; and a folder
   // that goes after the run needs no git hook (package.json, prepare).
-  const i = sh(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], { cwd: dir });
-  if (!i.ok) writeFileSync(log, `bun install failed: ${i.err.slice(-600)}\n`);
+  const install = Bun.spawn(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], {
+    cwd: dir,
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  const [installCode, installErr] = await Promise.all([install.exited, new Response(install.stderr).text()]);
+  if (installCode != 0) writeFileSync(log, `bun install failed: ${installErr.slice(-600)}\n`);
   else {
+    // Async spawn keeps the event loop alive so pauseHeavyJobs() sweeps mid-gate and SIGINT/SIGTERM resume cleanly.
     const env = opts?.skipE2e ? { ...process.env, ERGA_SKIP_E2E: "1" } : process.env;
-    sh(["sh", "-c", 'exec bun run test > "$0" 2>&1', log], { cwd: dir, env });
+    const proc = Bun.spawn(["sh", "-c", 'exec bun run test > "$0" 2>&1', log], {
+      cwd: dir,
+      env,
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    await proc.exited;
   }
   try {
     return JSON.parse(readFileSync(join(dir, ".e2e/report.json"), "utf8"));
@@ -111,6 +125,8 @@ export async function testRun(o: {
   log: (line: string) => void;
   suite?: Suite;
   waitMs?: number;
+  /** Override heavy-process pause guard (default: active for real suite runs, disabled for fake suites in unit tests). */
+  pauseHeavy?: () => PauseGuard;
 }): Promise<TestRun> {
   const git = (...args: string[]) => sh(["git", ...args], { cwd: o.clone });
   const say = (r: TestRun) => {
@@ -149,6 +165,11 @@ export async function testRun(o: {
   }
   const waitedMs = Date.now() - tWait0;
   const load1mStart = Math.round(loadavg()[0] * 100) / 100;
+  const guard: PauseGuard = o.pauseHeavy
+    ? o.pauseHeavy()
+    : !o.suite && !process.env.ERGA_TEST_RUN
+      ? pauseHeavyJobs({ dir: o.dir, log: o.log })
+      : { pausedCount: () => 0, pausedCommands: () => [], resume() {} };
   recordLoadSpike(o.dir, { trigger: "gate:start", active: machineActive(o.dir) });
   const key = o.tree.slice(0, 12);
   markErgaNoIndex(o.clone, o.dir);
@@ -196,6 +217,7 @@ export async function testRun(o: {
       failedCount: r.failed.length,
       failedTests: r.failed.slice(0, 10),
       steps: parseStepSeconds(out),
+      pausedHeavy: guard.pausedCommands(),
       load1m: load1mStart,
       load1mEnd,
     });
@@ -245,7 +267,7 @@ export async function testRun(o: {
         `NOTE  Skipping browser tests: diff against passed base touches non-runtime files only (${changed!.length} ${changed!.length == 1 ? "file" : "files"}).`
       );
     o.log(`      bun run test on ${o.what} ... (the log: ${logFile})`);
-    const failed = failedOf((o.suite ?? suite)(dir, logFile, { skipE2e }));
+    const failed = failedOf(await (o.suite ?? suite)(dir, logFile, { skipE2e }));
     const out = readFileSync(logFile, "utf8");
     if (/^all passing/m.test(out)) {
       const passedRun = end({ state: "passed" });
@@ -269,6 +291,7 @@ export async function testRun(o: {
     recordGate(failedRun, "", true);
     return failedRun;
   } finally {
+    guard.resume();
     if (existsSync(dir)) git("worktree", "remove", "--force", dir);
     free();
   }

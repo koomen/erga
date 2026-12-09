@@ -72,8 +72,6 @@ beforeEach(() => {
       },
     ],
   });
-  run("git", "config", "user.name", "t");
-  run("git", "config", "user.email", "t@t");
   tests = 0;
   lines = [];
 });

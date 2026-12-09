@@ -53,17 +53,27 @@ export async function cloudFrontPrefixList(aws: Aws): Promise<string> {
   return id;
 }
 
-/** The Route 53 hosted zone of `domain` in the account (the longest that holds it), or null. */
-export async function zoneOf(aws: Aws, domain: string): Promise<{ id: string; name: string } | null> {
+export interface HostedZone {
+  id: string;
+  name: string;
+}
+
+/** Public Route 53 hosted zones in the account (fetched once so shapeOf resolves app, pages, and privateMcp without extra calls). */
+export async function hostedZones(aws: Aws): Promise<HostedZone[]> {
   const zones = (
     await aws<{ HostedZones: { Id: string; Name: string; Config: { PrivateZone: boolean } }[] }>("route53", "list-hosted-zones")
   ).HostedZones;
-  const fit = zones
-    .filter((z) => !z.Config.PrivateZone)
-    .map((z) => ({ id: z.Id.replace("/hostedzone/", ""), name: z.Name.replace(/\.$/, "") }))
-    .filter((z) => domain == z.name || domain.endsWith(`.${z.name}`))
-    .sort((a, b) => b.name.length - a.name.length);
-  return fit[0] ?? null;
+  return zones.filter((z) => !z.Config.PrivateZone).map((z) => ({ id: z.Id.replace("/hostedzone/", ""), name: z.Name.replace(/\.$/, "") }));
+}
+
+/** Longest matching hosted zone for `domain` from a pre-fetched zone list, or null. */
+export function zoneIn(zones: readonly HostedZone[], domain: string): HostedZone | null {
+  return zones.filter((z) => domain == z.name || domain.endsWith(`.${z.name}`)).sort((a, b) => b.name.length - a.name.length)[0] ?? null;
+}
+
+/** The Route 53 hosted zone of `domain` in the account (the longest that holds it), or null. */
+export async function zoneOf(aws: Aws, domain: string): Promise<HostedZone | null> {
+  return zoneIn(await hostedZones(aws), domain);
 }
 
 export interface StackState {
@@ -199,7 +209,7 @@ export async function planStack(where: Where, stack: string, templateFile: strin
       if (/didn't contain changes|No updates/.test(d.StatusReason ?? "")) return { stack, where, changeSet: null, changes: [] };
       throw new Error(`AWS refused the template of ${stack}: ${d.StatusReason}`);
     }
-    await pause(3000);
+    await pause(1500);
   }
 }
 
@@ -238,6 +248,6 @@ export async function applyStack(p: Planned, log: (line: string) => void, takes 
         `${p.stack} ${creating ? "was not made" : "did not change"} (${s.status}): ${why ? `${why.LogicalResourceId}: ${why.ResourceStatusReason}` : "see the CloudFormation console"}`
       );
     }
-    await pause(10_000);
+    await pause(3000);
   }
 }

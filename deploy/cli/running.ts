@@ -35,6 +35,8 @@ export interface ReaderOptions {
    * the default is none: the reader takes the health row, as behind a sign-in.
    */
   host?: Fetch;
+  /** When polling for a target commit (watchRelease), skip EC2 SSM health checks until AWS `liveParam` reaches it. */
+  expectVersion?: string;
 }
 
 /** How long an instance's address has for its health report. */
@@ -92,6 +94,20 @@ export function instanceReader(o: ReaderOptions = {}): Ask {
       const { awsCli } = await import("../hosts/aws/cli");
       const { healthOnAws, liveOnAws } = await import("../hosts/aws/deploy");
       const aws = (o.aws ?? awsCli)({ profile: e.profile, region: e.aws.region });
+      if (o.expectVersion) {
+        const version = await liveOnAws(aws, e.aws.stack);
+        if (!version || !o.expectVersion.startsWith(version)) {
+          return {
+            version,
+            healthy: null,
+            ...(version ? {} : { error: `no release on record yet: bun erga deploy ${e.host}` }),
+          };
+        }
+        const h = await healthOnAws(aws, e.aws.machine);
+        const healthy = h ? h.ok && h.version == version : null;
+        const health = !h ? "the machine's server gave no health report" : healthy ? undefined : h.why || `it runs ${h.version ?? "?"}`;
+        return { version, healthy, ...(health ? { health } : {}) };
+      }
       const [version, h] = await Promise.all([liveOnAws(aws, e.aws.stack), healthOnAws(aws, e.aws.machine)]);
       const healthy = h ? h.ok && (!version || h.version == version) : null;
       const health = !h ? "the machine's server gave no health report" : healthy ? undefined : h.why || `it runs ${h.version ?? "?"}`;

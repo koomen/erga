@@ -389,9 +389,10 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
         const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
         return { out, err, code };
       };
-      const [fullRun, idRun] = await Promise.all([
+      const [fullRun, idRun, linesRun] = await Promise.all([
         runGaps(["--oracle", oracleFile]),
         runGaps(["--oracle", multiFile, "--id", "selftest:first"]),
+        runGaps([targetFile, "--oracle", oracleFile, "--lines", "1-3"]),
       ]);
       expect(fullRun.code, `gaps.ts stderr: ${fullRun.err}`).toBe(0);
       const report = JSON.parse(fullRun.out) as { total: number; counts: Record<string, number>; files: { file: string }[] };
@@ -402,6 +403,10 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       expect(idReport.covered).toBeGreaterThan(0);
       expect(idReport.counts.killed).toBeGreaterThanOrEqual(2);
       expect(idReport.counts.killed).toBeLessThan(report.counts.killed);
+      expect(linesRun.code, `gaps.ts --lines stderr: ${linesRun.err}`).toBe(0);
+      const linesReport = JSON.parse(linesRun.out) as { total: number };
+      expect(linesReport.total).toBeGreaterThan(0);
+      expect(linesReport.total).toBeLessThan(report.total);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

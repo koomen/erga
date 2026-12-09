@@ -295,3 +295,31 @@ test("--rerun clears a cached failed tree, logs the rerun, and never re-runs a p
     ["gate", true, null, true],
   ]);
 });
+
+test("testRun starts pauseHeavy guard before the suite and always resumes on pass, failure, or throw", async () => {
+  const w = world();
+  const order: string[] = [];
+  const makeGuard = () => {
+    order.push("pause");
+    return {
+      pausedCount: () => 1,
+      pausedCommands: () => ["999:bun dev/oracles/gaps.ts"],
+      resume: () => {
+        order.push("resume");
+      },
+    };
+  };
+  await testRun({
+    dir: w.dir,
+    clone: w.clone,
+    tree: w.tree,
+    what: "feature",
+    log: () => {},
+    pauseHeavy: makeGuard,
+    suite: () => {
+      order.push("suite-throw");
+      throw new Error("boom");
+    },
+  });
+  expect(order).toEqual(["pause", "suite-throw", "resume"]);
+});

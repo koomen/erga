@@ -15,7 +15,7 @@ import { DeployerState, type Env, type Fetch, type IO } from "../../deploy/hosts
 import { installDeployer } from "../../deploy/hosts/cloudflare/deployer";
 import { FLEET_ACCOUNT, mockCloudflare } from "../mocks/mock-cloudflare";
 import { bindingsOf, bootstrap, databaseOf, release, SHA1, SHA2 } from "./deploys.ts";
-import { builtBundle, github } from "./github.ts";
+import { builtBundle, github, lightBundle } from "./github.ts";
 
 /** The spec of the mock's second instance (next.example.com), which tracks main of example/erga. */
 export const SPEC: Spec = {
@@ -74,7 +74,7 @@ export function storeBinding(): Env["STATE"] & { cell: Map<string, string> } {
  * next asks the version before answers, healthy. `made`: the mock, when
  * the test made the instance on it already (bootstrap).
  */
-export async function instanceOn(d1: D1, made?: ReturnType<typeof mockCloudflare>) {
+export async function instanceOn(d1: D1, made?: ReturnType<typeof mockCloudflare>, opts: { light?: boolean } = {}) {
   const mock = made ?? mockCloudflare({ fleet: true });
   if (!made) await bootstrap(mock);
   // The deployer is in the account, as setup installs it: each upload of the instance's Worker binds it.
@@ -88,7 +88,7 @@ export async function instanceOn(d1: D1, made?: ReturnType<typeof mockCloudflare
   const sql = sqlOf(d1);
   await Effect.runPromise(writeSpec(sql, SPEC));
   const hub = github();
-  hub.state.releases.set(SHA2, builtBundle(SHA2));
+  hub.state.releases.set(SHA2, opts.light ? lightBundle(SHA2) : builtBundle(SHA2));
   const from = mock.state.calls.length;
   const state = {
     now: Date.parse("2026-11-20T10:00:00Z"),

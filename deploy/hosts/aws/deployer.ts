@@ -15,6 +15,7 @@
 // Trap: the role is the narrowest that works (tests/unit/deploy/aws-deployer.test.ts runs a whole deploy against it). A new call
 // of the deployer gets a new statement with one action and one resource, never a wildcard that covers it.
 
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -296,10 +297,26 @@ export async function installDeployer(
   for (const l of changeLines(plan)) log(`  ${l}`);
   vet(plan);
   await applyStack(plan, log, "about a minute");
+  const zipBytes = zipOne("index.js", await deployerCode());
+  if (!plan.changeSet) {
+    // When the deployer stack had no template changes and the live Lambda already has identical zip bytes,
+    // skip upload and both Lambda waiters (~10-15 s saved on every setup re-run).
+    const wantSha = createHash("sha256").update(zipBytes).digest("base64");
+    const cur = await aws<{ CodeSha256?: string; State?: string; LastUpdateStatus?: string }>(
+      "lambda",
+      "get-function-configuration",
+      "--function-name",
+      name
+    ).catch(() => null);
+    if (cur?.CodeSha256 == wantSha && cur.State == "Active" && cur.LastUpdateStatus != "InProgress") {
+      log(`The deployer: done. The function ${name} is up to date (looks at GitHub each minute).`);
+      return;
+    }
+  }
   const tmp = mkdtempSync(join(tmpdir(), "erga-deployer-"));
   try {
     const zip = join(tmp, "deployer.zip");
-    writeFileSync(zip, zipOne("index.js", await deployerCode()));
+    writeFileSync(zip, zipBytes);
     // (A new function takes no code until it is active, and runs the new code only when its update ended.)
     await aws("lambda", "wait", "function-active-v2", "--function-name", name);
     await aws("lambda", "update-function-code", "--function-name", name, "--zip-file", `fileb://${zip}`);

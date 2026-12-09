@@ -29,17 +29,46 @@ export const bundleOf = (sha: string) =>
   );
 let packedBase: { index: Record<string, unknown>; files: Record<string, string> } | null = null;
 const builtBundles = new Map<string, Uint8Array>();
+const lightBundles = new Map<string, Uint8Array>();
+
+function loadPackedBase() {
+  return (packedBase ??= JSON.parse(new TextDecoder().decode(packRelease(join(ROOT, ".build/release")))) as {
+    index: Record<string, unknown>;
+    files: Record<string, string>;
+  });
+}
 
 /** The release that the deploy tests share, as GitHub's build of `sha` packs it. */
 export function builtBundle(sha: string) {
   const hit = builtBundles.get(sha);
   if (hit) return hit;
-  packedBase ??= JSON.parse(new TextDecoder().decode(packRelease(join(ROOT, ".build/release")))) as {
-    index: Record<string, unknown>;
-    files: Record<string, string>;
-  };
-  const bytes = new TextEncoder().encode(JSON.stringify({ ...packedBase, index: { ...packedBase.index, version: short(sha) } }));
+  const base = loadPackedBase();
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...base, index: { ...base.index, version: short(sha) } }));
   builtBundles.set(sha, bytes);
+  return bytes;
+}
+
+/** A lightweight release bundle with the real index, migrations, and deployer code, but a single asset and stub Worker (~15 KB vs ~10 MB). */
+export function lightBundle(sha: string) {
+  const hit = lightBundles.get(sha);
+  if (hit) return hit;
+  const base = loadPackedBase();
+  const assets = ((base.index.assets as string[] | undefined) ?? []).slice(0, 1);
+  const files: Record<string, string> = { "bundle/index.js": btoa("export default {}") };
+  for (const a of assets) {
+    const k = `assets/${a}`;
+    if (base.files[k] != null) files[k] = base.files[k];
+  }
+  for (const [k, v] of Object.entries(base.files)) {
+    if (k.startsWith("migrations/") || k.startsWith("deployer/")) files[k] = v;
+  }
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      index: { ...base.index, version: short(sha), mainModule: "index.js", modules: ["index.js"], assets },
+      files,
+    })
+  );
+  lightBundles.set(sha, bytes);
   return bytes;
 }
 export const digestOf = async (bytes: Uint8Array) =>

@@ -130,7 +130,7 @@ export function planUnitJobs(
   heavyWait.sort(byLenDesc);
   isolateReady.sort(byLenDesc);
   isolateWait.sort(byLenDesc);
-  const oracleJobs = [...oracleGroups.values()].sort((a, b) => b.length - a.length);
+  const oracleJobs = [...oracleGroups.values()].flatMap((g) => chunk(g, 6)).sort((a, b) => b.length - a.length);
   const fastReadyJobs = [...fastReadyByDir.values()].flatMap((g) => chunk(g, BATCH_SIZE));
   const fastWaitJobs = chunk(fastWait, BATCH_SIZE);
 

@@ -1,14 +1,17 @@
 // Machine-wide coordination of heavy jobs across all worktrees, via `.erga/jobs/` in the main clone:
 //   - `takeTurn`: one `bun run test` at a time (`tests.lock`, FIFO `tests.queue/`), yielding first to active `live` slots.
-//   - `takeSlot`: bounded FIFO concurrency slots (`<kind>.slots/`): `live` (max 2), `gaps` (max 1), `check` (max 2).
+//   - `takeSlot`: bounded FIFO concurrency slots (`<kind>.slots/`): `live` (max 3), `gaps` (max 1), `check` (max 2).
 //   - `waitUntilClear`: yields before starting when higher-priority locks/slots are held by a non-ancestor process.
+//   - `pauseHeavyJobs`: branch-independent SIGSTOP/SIGCONT gate guard for unslotted/non-yielding heavy test or gaps.ts
+//     processes (with a crash-safe watchdog so even SIGKILL resumes every paused PID within 1 s).
 //   - Pure sizing & spike helpers (`gapsDefaultJobs`, `checkUnitJobs`, `isLoadSpike`) keep load bounded on multi-agent hosts.
 //
 // A child of a lock/slot holder inherits its parent's turn (checked via `ancestors(process.pid)`) so nested runs
 // (such as `bun erga test` spawning `bun run test`, or `oracles.test.ts` spawning `gaps.ts`) never deadlock.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { scratchRoot } from "../deploy/root";
 import { lockPath, takeLock } from "./workflow/jobs";
 import { alive, ownStart } from "./workflow/pid";
 
@@ -32,6 +35,10 @@ export interface SlotHolder {
   pidStart: string | null;
   command: string;
   started: string;
+  /** False while queued or cooperatively yielded to a gate/live run (omitted in older slot files -> treated as active). */
+  active?: boolean;
+  /** True when the holder cooperatively yields between work units on tests.lock/live.slots without needing SIGSTOP. */
+  yields?: boolean;
 }
 
 /** The time of the last run, in seconds (60 before the first), for the wait to expect: tests/e2e/run.ts notes it. */
@@ -72,7 +79,7 @@ export function activeLock(dir: string, host: string, isAlive: (pid: number, sta
 
 const slotsDir = (dir: string, kind: string) => join(dir, "jobs", `${kind}.slots`);
 
-/** Returns live holders in `<dir>/jobs/<kind>.slots/`, reaping any whose process is gone. */
+/** Returns live active holders in `<dir>/jobs/<kind>.slots/`, reaping dead entries and skipping queued/yielded waiters. */
 export function activeSlots(dir: string, kind: string, isAlive: (pid: number, start: unknown) => boolean = alive): SlotHolder[] {
   const folder = slotsDir(dir, kind);
   if (!existsSync(folder)) return [];
@@ -82,11 +89,26 @@ export function activeSlots(dir: string, kind: string, isAlive: (pid: number, st
     try {
       const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
       if (h && isAlive(h.pid, h.pidStart)) {
-        out.push(h);
+        if (h.active !== false) out.push(h);
         continue;
       }
     } catch {}
     rmSync(p, { force: true });
+  }
+  return out;
+}
+
+/** Returns all live slot holders (active or waiting) in `<dir>/jobs/<kind>.slots/`, for process-tree protection. */
+function liveSlotHolders(dir: string, kind: string, isAlive: (pid: number, start: unknown) => boolean = alive): SlotHolder[] {
+  const folder = slotsDir(dir, kind);
+  if (!existsSync(folder)) return [];
+  const out: SlotHolder[] = [];
+  for (const name of readdirSync(folder).sort()) {
+    const p = join(folder, name);
+    try {
+      const h = JSON.parse(readFileSync(p, "utf8")) as SlotHolder;
+      if (h && isAlive(h.pid, h.pidStart)) out.push(h);
+    } catch {}
   }
   return out;
 }
@@ -108,6 +130,10 @@ export interface Turn {
   /** How long it waited. */
   waitedMs: number;
   free(): void;
+  /** True when the lock/slot was inherited from an ancestor process (caller should not free or spawn another guard). */
+  inherited?: boolean;
+  /** Marks a held slot active or yielded while cooperatively pausing for a higher-priority gate or live run. */
+  setActive?: (active: boolean) => void;
 }
 
 /**
@@ -167,24 +193,41 @@ export async function takeSlot(o: {
   maxWaitMs?: number;
   pollMs?: number;
   parents?: number[];
+  yields?: boolean;
   isAlive?: (pid: number, start: unknown) => boolean;
 }): Promise<Turn> {
-  if (process.env.ERGA_NO_LOAD_WAIT == "1") return { waitedMs: 0, free() {} };
+  if (process.env.ERGA_NO_LOAD_WAIT == "1") return { waitedMs: 0, free() {}, setActive() {} };
   const t0 = Date.now();
   const isAlive = o.isAlive ?? alive;
   const fam = new Set(o.parents ?? ancestors(process.pid));
-  const existing = activeSlots(o.dir, o.kind, isAlive);
-  if (existing.some((h) => fam.has(h.pid))) return { waitedMs: 0, free() {} };
+  const existing = liveSlotHolders(o.dir, o.kind, isAlive);
+  if (existing.some((h) => fam.has(h.pid))) return { waitedMs: 0, free() {}, setActive() {} };
 
   const folder = slotsDir(o.dir, o.kind);
   mkdirSync(folder, { recursive: true });
   const mine = `${String(t0).padStart(15, "0")}-${String(process.pid).padStart(8, "0")}-${Math.random().toString(36).slice(2, 6)}.json`;
   const path = join(folder, mine);
-  writeFileSync(
-    path,
-    JSON.stringify({ pid: process.pid, pidStart: ownStart(), command: o.what, started: new Date(t0).toISOString() } satisfies SlotHolder)
-  );
-  const free = () => rmSync(path, { force: true });
+  const holderBase: SlotHolder = {
+    pid: process.pid,
+    pidStart: ownStart(),
+    command: o.what,
+    started: new Date(t0).toISOString(),
+    ...(o.yields ? { yields: true } : {}),
+  };
+  const writeState = (active: boolean) => {
+    try {
+      writeFileSync(path, JSON.stringify({ ...holderBase, active } satisfies SlotHolder));
+    } catch {}
+  };
+  writeState(false);
+  let freed = false;
+  const free = () => {
+    freed = true;
+    rmSync(path, { force: true });
+  };
+  const setActive = (active: boolean) => {
+    if (!freed) writeState(active);
+  };
   const limit = Math.max(1, o.limit);
   const maxWaitMs = o.maxWaitMs ?? 120_000;
   let said = -1;
@@ -207,7 +250,10 @@ export async function takeSlot(o: {
         rmSync(p, { force: true });
       }
       const rank = live.indexOf(mine);
-      if (rank < 0 || rank < limit || Date.now() - t0 >= maxWaitMs) return { waitedMs: Date.now() - t0, free };
+      if (rank < 0 || rank < limit || Date.now() - t0 >= maxWaitMs) {
+        writeState(true);
+        return { waitedMs: Date.now() - t0, free, setActive };
+      }
       const place = rank - limit + 1;
       if (place != said) {
         o.log(`waiting for ${o.kind} slot: place ${place} in queue (limit ${limit} at once on this machine)`);
@@ -242,7 +288,7 @@ export async function takeTurn(o: {
     }
   };
   const held = holder();
-  if (held && parents.includes(held.pid)) return { waitedMs: 0, free() {} };
+  if (held && parents.includes(held.pid)) return { waitedMs: 0, inherited: true, free() {} };
 
   await waitUntilClear({
     dir: o.dir,
@@ -299,4 +345,268 @@ export async function takeTurn(o: {
   } finally {
     leave();
   }
+}
+
+export interface PsEntry {
+  pid: number;
+  ppid: number;
+  stat: string;
+  args: string;
+}
+
+/** Parses `ps -axo pid=,ppid=,stat=,args=` output into process entries. */
+export function parsePsTable(output: string): PsEntry[] {
+  const out: PsEntry[] = [];
+  for (const line of output.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
+    if (!m) continue;
+    out.push({ pid: Number(m[1]), ppid: Number(m[2]), stat: m[3]!, args: m[4]!.trim() });
+  }
+  return out;
+}
+
+/**
+ * True when a process command line is a heavy local test, oracle, or check job (never a shell wrapper, agent,
+ * editor daemon, bridge, or `bun erga live` check).
+ */
+export function isHeavyJobCommand(args: string): boolean {
+  const trimmed = args.trim();
+  if (!trimmed) return false;
+  if (/deploy\/live\/|\berga\s+live\b|erga-bridge/.test(trimmed)) return false;
+  const sp = trimmed.search(/\s/);
+  const bin = basename(sp < 0 ? trimmed : trimmed.slice(0, sp));
+  const rest = sp < 0 ? "" : trimmed.slice(sp + 1).trim();
+  if (bin == "bun") {
+    if (/(?:^|\s|\/)dev\/oracles\/gaps\.ts(?:\s|$)/.test(rest)) return true;
+    if (/(?:^|\s|\/)(?:dev\/(?:check|unit)\.ts|tests\/e2e\/run\.ts)(?:\s|$)/.test(rest)) return true;
+    if (/^(?:--\S+\s+)*(?:test(?:\s|$)|run\s+(?:test|test:e2e|check)(?:\s|$))/.test(rest)) return true;
+    return false;
+  }
+  if (bin == "node") {
+    return /node_modules\/(?:\.bin\/(?:e2e|vitest)|(?:e2e|vitest)\/)/.test(rest);
+  }
+  return bin == "vitest" || bin == "e2e";
+}
+
+/**
+ * Pure selection of heavy process roots and all their descendants to pause (SIGSTOP) during a gate run:
+ * excludes `selfPid` (its ancestors and descendants), live `tests.lock` / `live.slots` trees, cooperative
+ * `yields: true` slot holders, and processes already stopped (`T`) or zombie (`Z`). Returns PIDs parent-first.
+ */
+export function heavyProcessesToPause(o: {
+  entries: readonly PsEntry[];
+  selfPid: number;
+  dir?: string;
+  protectedPids?: readonly number[];
+  isAlive?: (pid: number, start: unknown) => boolean;
+}): { roots: PsEntry[]; pids: number[] } {
+  const byPid = new Map<number, PsEntry>();
+  const children = new Map<number, number[]>();
+  for (const e of o.entries) {
+    byPid.set(e.pid, e);
+    let list = children.get(e.ppid);
+    if (!list) {
+      list = [];
+      children.set(e.ppid, list);
+    }
+    list.push(e.pid);
+  }
+  const addDescendants = (start: number, out: Set<number>) => {
+    const queue = [start];
+    while (queue.length) {
+      const p = queue.shift()!;
+      if (out.has(p)) continue;
+      out.add(p);
+      for (const c of children.get(p) ?? []) queue.push(c);
+    }
+  };
+
+  const excluded = new Set<number>();
+  // Own process tree: self + all descendants first, then all ancestors.
+  addDescendants(o.selfPid, excluded);
+  for (let p = byPid.get(o.selfPid)?.ppid ?? 0, steps = 0; p > 1 && steps < 64; steps++) {
+    excluded.add(p);
+    p = byPid.get(p)?.ppid ?? 0;
+  }
+
+  const protect = new Set<number>(o.protectedPids ?? []);
+  if (o.dir && !o.protectedPids) {
+    const isAlive = o.isAlive ?? alive;
+    const tLock = activeLock(o.dir, "tests", isAlive);
+    if (tLock) protect.add(tLock.pid);
+    for (const h of liveSlotHolders(o.dir, "live", isAlive)) protect.add(h.pid);
+    for (const kind of ["gaps", "check"] as const) {
+      for (const h of liveSlotHolders(o.dir, kind, isAlive)) {
+        if (h.yields) protect.add(h.pid);
+      }
+    }
+  }
+  for (const pid of protect) addDescendants(pid, excluded);
+
+  const matched = new Map<number, PsEntry>();
+  for (const e of o.entries) {
+    if (excluded.has(e.pid)) continue;
+    if (/[TZ]/.test(e.stat)) continue;
+    if (isHeavyJobCommand(e.args)) matched.set(e.pid, e);
+  }
+
+  // Keep only top-most matched roots (skip matched children whose parent is also matched) for clean logging.
+  const roots: PsEntry[] = [];
+  for (const e of matched.values()) {
+    let anc = e.ppid;
+    let covered = false;
+    for (let steps = 0; anc > 1 && steps < 64; steps++) {
+      if (matched.has(anc)) {
+        covered = true;
+        break;
+      }
+      anc = byPid.get(anc)?.ppid ?? 0;
+    }
+    if (!covered) roots.push(e);
+  }
+
+  // Collect roots + all non-excluded, non-stopped descendants parent-first so parents pause before spawning more children.
+  const pids: number[] = [];
+  const seen = new Set<number>();
+  for (const r of roots) {
+    const queue = [r.pid];
+    while (queue.length) {
+      const p = queue.shift()!;
+      if (seen.has(p) || excluded.has(p)) continue;
+      const entry = byPid.get(p);
+      if (!entry || /[TZ]/.test(entry.stat)) continue;
+      seen.add(p);
+      pids.push(p);
+      for (const c of children.get(p) ?? []) queue.push(c);
+    }
+  }
+  return { roots, pids };
+}
+
+export interface PauseGuard {
+  /** Number of distinct PIDs paused over the lifetime of this guard. */
+  pausedCount(): number;
+  /** Short summaries of paused heavy root commands (for telemetry). */
+  pausedCommands(): string[];
+  /** Resumes all paused PIDs (SIGCONT), stops the watchdog, and removes signal/exit handlers. Idempotent. */
+  resume(): void;
+}
+
+/**
+ * Branch-independent gate protection: pauses (SIGSTOP) any heavy test/oracle/check processes outside `.erga/jobs`
+ * cooperative slots (including their worker children) for the gate's duration, sweeps periodically to catch jobs
+ * launched mid-gate, and guarantees SIGCONT on normal return, exit, signal, or crash (via a POSIX watchdog).
+ */
+export function pauseHeavyJobs(o: {
+  dir: string;
+  log: (line: string) => void;
+  pollMs?: number;
+  readPs?: () => string;
+  signal?: (pid: number, sig: "SIGSTOP" | "SIGCONT") => void;
+}): PauseGuard {
+  if (process.env.ERGA_NO_LOAD_WAIT == "1" || process.platform == "win32") {
+    return { pausedCount: () => 0, pausedCommands: () => [], resume() {} };
+  }
+  const readPs =
+    o.readPs ?? (() => Bun.spawnSync(["ps", "-axo", "pid=,ppid=,stat=,args="], { stdout: "pipe", stderr: "ignore" }).stdout.toString());
+  const sendSig =
+    o.signal ??
+    ((pid: number, sig: "SIGSTOP" | "SIGCONT") => {
+      try {
+        process.kill(pid, sig);
+      } catch {}
+    });
+
+  const paused = new Set<number>();
+  const loggedRoots = new Set<number>();
+  const rootCommands: string[] = [];
+  let pidFile = "";
+  let watchdog: ReturnType<typeof Bun.spawn> | null = null;
+  let resumed = false;
+
+  const ensureWatchdog = () => {
+    if (!pidFile) pidFile = join(scratchRoot(), `erga-paused-${process.pid}-${Math.random().toString(36).slice(2, 6)}.pids`);
+    try {
+      writeFileSync(pidFile, `${[...paused].join("\n")}\n`);
+    } catch {}
+    if (!watchdog && !o.signal) {
+      // Safety net: if this gate process is SIGKILLed, resume every paused PID within 1 s.
+      watchdog = Bun.spawn(
+        [
+          "sh",
+          "-c",
+          'p="$1"; f="$2"; while kill -0 "$p" 2>/dev/null; do sleep 1; done; [ -f "$f" ] && { xargs kill -CONT < "$f" 2>/dev/null || true; rm -f "$f"; }',
+          "_",
+          String(process.pid),
+          pidFile,
+        ],
+        { stdin: "ignore", stdout: "ignore", stderr: "ignore" }
+      );
+      watchdog.unref();
+    }
+  };
+
+  const sweep = () => {
+    if (resumed) return;
+    const entries = parsePsTable(readPs());
+    const { roots, pids } = heavyProcessesToPause({ entries, selfPid: process.pid, dir: o.dir });
+    const fresh = pids.filter((p) => !paused.has(p));
+    if (!fresh.length) return;
+    for (const p of fresh) paused.add(p);
+    ensureWatchdog();
+    for (const p of fresh) sendSig(p, "SIGSTOP");
+    const newRoots = roots.filter((r) => !loggedRoots.has(r.pid));
+    for (const r of newRoots) {
+      loggedRoots.add(r.pid);
+      rootCommands.push(`${r.pid}:${r.args.slice(0, 100)}`);
+    }
+    if (newRoots.length) {
+      const desc = newRoots.map((r) => `${r.pid} (${r.args.slice(0, 80)})`).join(", ");
+      o.log(`NOTE  Paused ${fresh.length} unslotted heavy process(es) during gate: ${desc}`);
+    }
+  };
+
+  const timer = setInterval(sweep, o.pollMs ?? 2_000);
+  timer.unref();
+
+  const onSig = (sig: NodeJS.Signals) => {
+    resume();
+    process.kill(process.pid, sig);
+  };
+  const onSigInt = () => onSig("SIGINT");
+  const onSigTerm = () => onSig("SIGTERM");
+  const onSigHup = () => onSig("SIGHUP");
+
+  const resume = () => {
+    if (resumed) return;
+    resumed = true;
+    clearInterval(timer);
+    process.off("exit", resume);
+    process.off("SIGINT", onSigInt);
+    process.off("SIGTERM", onSigTerm);
+    process.off("SIGHUP", onSigHup);
+    if (paused.size) {
+      for (const p of paused) sendSig(p, "SIGCONT");
+      o.log(`NOTE  Resumed ${paused.size} paused heavy process(es) after gate.`);
+    }
+    if (pidFile) rmSync(pidFile, { force: true });
+    if (watchdog) {
+      try {
+        watchdog.kill("SIGKILL");
+      } catch {}
+      watchdog = null;
+    }
+  };
+
+  process.once("exit", resume);
+  process.once("SIGINT", onSigInt);
+  process.once("SIGTERM", onSigTerm);
+  process.once("SIGHUP", onSigHup);
+  sweep();
+
+  return {
+    pausedCount: () => paused.size,
+    pausedCommands: () => [...rootCommands],
+    resume,
+  };
 }

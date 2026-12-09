@@ -3,7 +3,8 @@
 // goes at the end, and an old one is taken over.
 
 import { expect, test } from "bun:test";
-import { rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LOCK, LOCK_MS, lockStep, type Run, tryBranch } from "../../../dev/workflow/try";
 import { commit, gitWorld, sh } from "../../helpers/git-world.ts";
@@ -19,15 +20,34 @@ Object.assign(process.env, {
 const DONE: Run = { status: "completed", conclusion: "success", url: "https://github.example/run/1" };
 const REPO = "Example/Erga";
 
+let taskTpl: { top: string; origin: string; base: string; task: string } | null = null;
+
 /** A clone whose origin has main and the branch `task`, one commit ahead of it. */
 function world() {
-  const w = gitWorld("erga-try-");
-  sh(w.clone, "git", "switch", "--quiet", "-c", "task");
-  const task = commit(w.clone, "b.txt", "the task's change");
-  sh(w.clone, "git", "push", "--quiet", "origin", "task");
+  if (!taskTpl || !existsSync(taskTpl.top)) {
+    const w = gitWorld("erga-try-tpl-");
+    sh(w.clone, "git", "switch", "--quiet", "-c", "task");
+    const task = commit(w.clone, "b.txt", "the task's change");
+    sh(w.clone, "git", "push", "--quiet", "origin", "task");
+    taskTpl = { top: w.top, origin: w.origin, base: w.base, task };
+    process.once("exit", () => rmSync(w.top, { recursive: true, force: true }));
+  }
+  const top = realpathSync(mkdtempSync(join(tmpdir(), "erga-try-")));
+  const [origin, clone] = [join(top, "origin.git"), join(top, "clone")];
+  cpSync(taskTpl.top, top, { recursive: true });
+  const cfgPath = join(clone, ".git", "config");
+  writeFileSync(cfgPath, readFileSync(cfgPath, "utf8").replaceAll(taskTpl.origin, origin));
   /** A ref of the origin: its commit, or "". */
-  const at = (ref: string) => Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", ref], { cwd: w.origin }).stdout.toString().trim();
-  return { ...w, task, at, of: (format: string, ref: string) => sh(w.origin, "git", "log", "-1", `--format=${format}`, ref) };
+  const at = (ref: string) => Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", ref], { cwd: origin }).stdout.toString().trim();
+  return {
+    top,
+    origin,
+    clone,
+    base: taskTpl.base,
+    task: taskTpl.task,
+    at,
+    of: (format: string, ref: string) => sh(origin, "git", "log", "-1", `--format=${format}`, ref),
+  };
 }
 
 /** A try in the clone: what it said, its result or its error. No pause takes time. */

@@ -346,4 +346,23 @@ test("the watch fails when an instance does not run the commit 5 minutes after i
     false,
     ["FAIL  GitHub's run of 39954c7e69b0 can't be read (gh: not signed in): its release is not known."],
   ]);
+
+  // An instance flagged needsSetup (e.g. AWS gate-hash mismatch) skips the 5-minute poll while other hosts still deploy.
+  const polled: string[] = [];
+  const gateBlocked = await watch({
+    sha: GOOD,
+    runOf: async () => GOOD_RUN,
+    instances: [
+      { host: "example.com", mode: "commits" },
+      { host: "aws.example.com", mode: "commits", needsSetup: "installed gate 11111111 != 22222222; run bun erga setup aws.example.com" },
+    ],
+    ask: async (host) => (polled.push(host), { version: GOOD.slice(0, 12), healthy: true }),
+  });
+  expect(gateBlocked.ok).toBe(false);
+  expect(polled).toEqual(["example.com"]);
+  expect(gateBlocked.said.slice(2)).toEqual([
+    "NOTE  aws.example.com cannot auto-deploy b18e82a54a3e: installed gate 11111111 != 22222222; run bun erga setup aws.example.com (skipping 5-minute wait).",
+    "PASS  example.com runs b18e82a54a3e, healthy.",
+    "FAIL  aws.example.com did not auto-deploy b18e82a54a3e: installed gate 11111111 != 22222222; run bun erga setup aws.example.com.",
+  ]);
 });

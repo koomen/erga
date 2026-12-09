@@ -69,8 +69,31 @@ export const bindingsOf = (state: MockState, script: string) =>
 export const databaseOf = (state: MockState, script: string) =>
   state.databases.find((d) => d.uuid == bindingsOf(state, script).DB.database_id)!;
 
+let bootstrappedFleet: { state: MockState; secrets: MockState["secrets"] } | null = null;
+
 /** The first deploy of the second instance, from a machine: its Worker, with its secrets. */
 export async function bootstrap(mock: ReturnType<typeof mockCloudflare>) {
+  if (mock.state && mock.state.calls.length == 0 && mock.state.scripts.erga && !mock.state.scripts["erga-next"]) {
+    if (!bootstrappedFleet) {
+      const tmpl = mockCloudflare({ fleet: true });
+      await runPipeline(
+        new Cloudflare("mock-setup-token", tmpl.fetch),
+        { ...release, version: SHA1.slice(0, 12) },
+        next({ secrets: nextSecrets }),
+        { ...quick, report: () => {} }
+      );
+      bootstrappedFleet = { state: structuredClone(tmpl.state), secrets: structuredClone(tmpl.state.secrets) };
+    }
+    const { buckets, now, unhealthy, silent, failNext } = mock.state;
+    Object.assign(mock.state, structuredClone(bootstrappedFleet.state));
+    if (buckets?.length) mock.state.buckets = [...new Set([...(mock.state.buckets ?? []), ...buckets])];
+    if (now) mock.state.now = now;
+    if (unhealthy) mock.state.unhealthy = unhealthy;
+    if (silent) mock.state.silent = silent;
+    if (failNext) mock.state.failNext = failNext;
+    mock.state.secrets = structuredClone(bootstrappedFleet.secrets);
+    return;
+  }
   await runPipeline(
     new Cloudflare("mock-setup-token", mock.fetch),
     { ...release, version: SHA1.slice(0, 12) },

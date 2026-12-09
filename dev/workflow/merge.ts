@@ -14,9 +14,10 @@
 // skips the gate. It holds the lock .erga/jobs/main.lock, and writes its job record (jobs.ts, startJob) under "main",
 // which `bun erga clean` (folders.ts) reads to find squashed branches.
 
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { isAncestor, pushTo, remoteHead } from "../../deploy/cli/deploy";
+import { gateHash } from "../../deploy/release";
 import {
   type Answer,
   type DeployRecord,
@@ -39,6 +40,8 @@ import { ROOT, scratchRoot, sh } from "../../deploy/root";
 export interface Merged {
   merged: { branch: string; sha: string }[];
   left: { branch: string; why: string }[];
+  /** AWS edge gate hash of the merged tip commit, when `gate/build.ts` exists in the repo. */
+  gateHash?: string;
 }
 
 /**
@@ -156,6 +159,7 @@ export async function mergeBranches(o: {
     if (!result.merged.length) throw new Error(result.left.map((l) => l.why).join("\n"));
 
     const sha = head();
+    if (existsSync(join(dir, "gate", "build.ts"))) result.gateHash = gateHash(join(dir, "gate"), dir);
     job.note({ commit: sha });
     // main may have moved while the tests ran: then the commit would not reach the branch.
     const main = remoteHead(clone, "origin", "main");
@@ -230,8 +234,8 @@ export async function watchRelease(o: {
   dir?: string;
   sha: string;
   branch: string;
-  /** The instances that track the branch, each with its auto-deploy mode (null: its record gave none). */
-  instances: { host: string; mode: DeployRecord["mode"] | null }[];
+  /** The instances that track the branch, each with its auto-deploy mode (null: its record gave none) and optional setup blocker. */
+  instances: { host: string; mode: DeployRecord["mode"] | null; needsSetup?: string }[];
   runOf: (sha: string) => Promise<ReleaseRun>;
   /** What an instance runs now, and its health. */
   ask: (host: string) => Promise<Answer>;
@@ -263,7 +267,8 @@ export async function watchRelease(o: {
   const unknown = (why: string) => (
     record({ ok: false, stage: "release", error: why }), log(`FAIL  ${why}: its release is not known.`), false
   );
-  const auto = o.instances.filter((i) => i.mode == "commits");
+  const blocked = o.instances.filter((i) => i.mode == "commits" && i.needsSetup);
+  const auto = o.instances.filter((i) => i.mode == "commits" && !i.needsSetup);
   const answers = () => Promise.all(auto.map(async ({ host }) => ({ host, ...(await o.ask(host)) })));
 
   // GitHub's run, until its end.
@@ -303,9 +308,20 @@ export async function watchRelease(o: {
     else if (!mode) log(`NOTE  ${host} gave no record of its deploys: bun erga status says what it runs.`);
   }
   if (!auto.length) {
-    record({ ok: true, stage: "release", releaseDurationSec, deployDurationSec: 0, deployed: [], late: [] });
-    return true;
+    for (const b of blocked)
+      log(`FAIL  ${b.host} cannot auto-deploy ${short}: ${b.needsSetup} (skipping ${DEPLOY_MS / 60_000}-minute wait).`);
+    record({
+      ok: blocked.length == 0,
+      stage: blocked.length ? "deploy" : "release",
+      releaseDurationSec,
+      deployDurationSec: 0,
+      deployed: [],
+      late: blocked.map((b) => b.host),
+    });
+    return blocked.length == 0;
   }
+  for (const b of blocked)
+    log(`NOTE  ${b.host} cannot auto-deploy ${short}: ${b.needsSetup} (skipping ${DEPLOY_MS / 60_000}-minute wait).`);
   // Each instance that deploys every commit, until it runs this one.
   const deployStart = now();
   for (let since = deployStart; ; await pause(LOOK_MS)) {
@@ -323,14 +339,16 @@ export async function watchRelease(o: {
           : `it is not healthy${a.health ? ` (${a.health})` : ""}`;
       log(`FAIL  ${a.host} does not run ${short}, ${DEPLOY_MS / 60_000} minutes after its release: ${said}. bun erga status says why.`);
     }
+    for (const b of blocked) log(`FAIL  ${b.host} did not auto-deploy ${short}: ${b.needsSetup}.`);
+    const ok = on.length == all.length && blocked.length == 0;
     record({
-      ok: on.length == all.length,
+      ok,
       stage: "deploy",
       releaseDurationSec,
       deployDurationSec: Math.max(0, Math.round((now() - deployStart) / 1000)),
       deployed: on.map((a) => a.host),
-      late: missed.map((a) => a.host),
+      late: [...missed.map((a) => a.host), ...blocked.map((b) => b.host)],
     });
-    return on.length == all.length;
+    return ok;
   }
 }
