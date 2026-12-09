@@ -41,14 +41,14 @@ export type CheckEffect = { do: "run"; why: string } | { do: "wait"; ms: number 
 export const CHECK_START: CheckState = { at: "idle", last: 0, failures: 0 };
 
 /** A check for `why`, now or once the gap since the last one has passed. */
-function ask(last: number, failures: number, why: string, now: number): { state: CheckState; effects: CheckEffect[] } {
-  const wait = last + MIN_GAP_MS - now;
+function ask(last: number, failures: number, why: string, now: number, gapMs: number): { state: CheckState; effects: CheckEffect[] } {
+  const wait = last + gapMs - now;
   return wait > 0
     ? { state: { at: "waiting", why, last, failures }, effects: [{ do: "wait", ms: wait }] }
     : { state: { at: "checking", why, next: null, last: now, failures }, effects: [{ do: "run", why }] };
 }
 
-export function checkStep(s: CheckState, e: CheckEvent): { state: CheckState; effects: CheckEffect[] } {
+export function checkStep(s: CheckState, e: CheckEvent, gapMs = MIN_GAP_MS): { state: CheckState; effects: CheckEffect[] } {
   const same = { state: s, effects: [] };
   if (s.at == "reloading") return same;
   switch (e.type) {
@@ -56,12 +56,12 @@ export function checkStep(s: CheckState, e: CheckEvent): { state: CheckState; ef
       return { state: { at: "reloading" }, effects: [] };
     case "ask":
       if (s.at == "checking") return { state: { ...s, next: stronger(s.next, e.why) }, effects: [] };
-      return ask(s.last, s.failures, s.at == "waiting" ? stronger(s.why, e.why) : e.why, e.now);
+      return ask(s.last, s.failures, s.at == "waiting" ? stronger(s.why, e.why) : e.why, e.now, gapMs);
     case "timer":
-      return s.at == "waiting" ? ask(s.last, s.failures, s.why, e.now) : same;
+      return s.at == "waiting" ? ask(s.last, s.failures, s.why, e.now, gapMs) : same;
     case "done":
       if (s.at != "checking") return same;
-      return s.next == null ? { state: { at: "idle", last: s.last, failures: 0 }, effects: [] } : ask(s.last, 0, s.next, e.now);
+      return s.next == null ? { state: { at: "idle", last: s.last, failures: 0 }, effects: [] } : ask(s.last, 0, s.next, e.now, gapMs);
     case "failed":
       // The server isn't answering (it's restarting): ask again, for the reason that asks most, a little later each time.
       if (s.at != "checking") return same;

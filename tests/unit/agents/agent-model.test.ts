@@ -182,6 +182,7 @@ test("Opus 5.5 at normal speed has no fast mode; an API error shows in the trans
     meta: {},
     tag: "page",
     hooks: { about: () => null },
+    retryMs: 1,
   });
   loop.start(loop.cfg!, "You help admins.", []);
   const done = new Promise<void>((resolve) =>
@@ -216,6 +217,7 @@ function opus(stored: StoredChat | null = null, side: { prompt?: string; tools?:
     meta: {},
     tag: "page",
     hooks: { about: () => null },
+    retryMs: 1,
   });
   loop.start(loop.cfg!, side.prompt ?? "You help.", side.tools ?? []);
   loop.subscribe((ev) => void events.push(ev));

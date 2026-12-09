@@ -54,24 +54,24 @@ const toyStronger = (have: string | null, why: string) => (have == null || (toyI
 
 export const TOY_CHECK_START: CheckState = { at: "idle", last: 0, failures: 0 };
 
-function toyAsk(last: number, failures: number, why: string, now: number): { state: CheckState; effects: CheckEffect[] } {
-  const wait = last + TOY_MIN_GAP_MS - now;
+function toyAsk(last: number, failures: number, why: string, now: number, gapMs: number): { state: CheckState; effects: CheckEffect[] } {
+  const wait = last + gapMs - now;
   if (wait > 0) return { state: { at: "waiting", why, last, failures }, effects: [{ do: "wait", ms: wait }] };
   return { state: { at: "checking", why, next: null, last: now, failures }, effects: [{ do: "run", why }] };
 }
 
-export function toyCheckStep(s: CheckState, e: CheckEvent): { state: CheckState; effects: CheckEffect[] } {
+export function toyCheckStep(s: CheckState, e: CheckEvent, gapMs = TOY_MIN_GAP_MS): { state: CheckState; effects: CheckEffect[] } {
   if (s.at === "reloading") return { state: s, effects: [] };
   if (e.type === "reloading") return { state: { at: "reloading" }, effects: [] };
   if (e.type === "ask") {
     if (s.at === "checking") return { state: { ...s, next: toyStronger(s.next, e.why) }, effects: [] };
     const why = s.at === "waiting" ? toyStronger(s.why, e.why) : e.why;
-    return toyAsk(s.last, s.failures, why, e.now);
+    return toyAsk(s.last, s.failures, why, e.now, gapMs);
   }
-  if (e.type === "timer") return s.at === "waiting" ? toyAsk(s.last, s.failures, s.why, e.now) : { state: s, effects: [] };
+  if (e.type === "timer") return s.at === "waiting" ? toyAsk(s.last, s.failures, s.why, e.now, gapMs) : { state: s, effects: [] };
   if (e.type === "done") {
     if (s.at !== "checking") return { state: s, effects: [] };
-    return s.next == null ? { state: { at: "idle", last: s.last, failures: 0 }, effects: [] } : toyAsk(s.last, 0, s.next, e.now);
+    return s.next == null ? { state: { at: "idle", last: s.last, failures: 0 }, effects: [] } : toyAsk(s.last, 0, s.next, e.now, gapMs);
   }
   if (s.at !== "checking") return { state: s, effects: [] };
   return {

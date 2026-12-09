@@ -665,6 +665,13 @@ defineOracle<DeepRunScenario>({
               status: 401,
               headers: { "content-type": "application/json" },
             }),
+          () =>
+            new Response(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }), {
+              status: 529,
+              headers: { "content-type": "application/json" },
+            }),
+          () =>
+            new Response(anthropicSse({ text: "retried", stopReason: "end_turn" }), { headers: { "content-type": "text/event-stream" } }),
         ];
         let calls = 0;
         globalThis.fetch = (async () => {
@@ -681,7 +688,7 @@ defineOracle<DeepRunScenario>({
             model: "sonnet",
             effort: "medium",
           };
-          const loop = startLoop({ cfg, stored: null, store: null, meta: {}, tag: "page", hooks: { about: () => null } });
+          const loop = startLoop({ cfg, stored: null, store: null, meta: {}, tag: "page", hooks: { about: () => null }, retryMs: 1 });
           loop.start(cfg, "sys", []);
           const runPrompt = async (q: string) => {
             const evs: LogEvent[] = [];
@@ -698,9 +705,12 @@ defineOracle<DeepRunScenario>({
           const eDrop = await runPrompt("p4");
           const eMidErr = await runPrompt("p5");
           const eAuth = await runPrompt("p6");
+          const tRetry0 = Date.now();
+          const eRetry = await runPrompt("p7");
+          const retryElapsed = Date.now() - tRetry0;
           const errOf = (evs: LogEvent[]) => evs.find((e) => e.t === "error")?.text ?? "";
           const ok =
-            calls === 7 &&
+            calls === 9 &&
             errOf(eLen).includes("length limit") &&
             errOf(eFilter).includes("declined") &&
             ePause.some((e) => e.t === "text" && e.delta === "part1") &&
@@ -708,7 +718,10 @@ defineOracle<DeepRunScenario>({
             errOf(ePause) === "" &&
             errOf(eDrop).includes("closed before its answer ended") &&
             errOf(eMidErr).includes("Busy") &&
-            errOf(eAuth).includes("API key");
+            errOf(eAuth).includes("API key") &&
+            eRetry.some((e) => e.t === "text" && e.delta === "retried") &&
+            errOf(eRetry) === "" &&
+            retryElapsed < 250;
           observe("result", { ok });
         } finally {
           globalThis.fetch = realFetch;

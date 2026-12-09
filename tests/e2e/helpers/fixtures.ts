@@ -126,6 +126,7 @@ const ONE = {
   ERGA_VERSION_MAX_MS: String(SHORT.max),
   ERGA_SITE_RECHECK_MS: "0",
   ERGA_VIEW_TELL_MS: "200",
+  ERGA_PROBLEM_HOLD_MS: "900",
 };
 
 export const servers = {

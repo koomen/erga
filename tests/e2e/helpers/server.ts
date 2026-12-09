@@ -36,6 +36,7 @@ const LOCAL: Record<string, string> = {
       "ERGA_RENDER_ALLOW",
       "ERGA_SITE_RECHECK_MS",
       "ERGA_VIEW_TELL_MS",
+      "ERGA_PROBLEM_HOLD_MS",
       "ERGA_VERSION_IDLE_MS",
       "ERGA_VERSION_MAX_MS",
       "ERGA_ROOM_IDLE_MS",
@@ -182,6 +183,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<Server> {
     );
   };
   const env = cleanEnv({
+    ERGA_MIRROR_POLL_MS: "150",
+    ERGA_MIRROR_DEBOUNCE_MS: "15",
     ...plain,
     ...(opts.latency ? { ERGA_DEV_LATENCY_MS: opts.latency } : {}),
     ...opts.processEnv,

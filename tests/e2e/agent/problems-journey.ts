@@ -53,6 +53,8 @@ export async function runAgentPageProblemsChecks(tab: Tab, s: Server, login: str
     base: join(syncRoot, "synced"),
     token: async () => t.token,
     onCodeProblem: (notice) => localNotices.push(notice),
+    problemHoldMs: 900,
+    pollEveryMs: 40,
   });
   const bridge = new ErgaBridgeClient({
     origin: s.root,
@@ -86,6 +88,9 @@ export async function runAgentPageProblemsChecks(tab: Tab, s: Server, login: str
     await Promise.all([
       (async () => {
         await p.setViewportSize({ width: 1200, height: 800 });
+        await p.addInitScript(() => {
+          if (window.top == window) (window as unknown as { __ergaTimescale?: number }).__ergaTimescale = 0.3;
+        });
         await p.goto(`${s.root}${doc.address}?user=${owner.login}&edit`);
         await until(editorReady, 10_000, "editor ready");
       })(),

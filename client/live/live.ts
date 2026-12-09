@@ -35,12 +35,14 @@ import {
   CHECK_START,
   checkStep,
   isStrong,
+  MIN_GAP_MS,
   reloadStep,
   type CheckEvent,
   type CheckState,
   type ReloadEvent,
   type ReloadState,
 } from "./release-state";
+import { ms } from "../../shared/browser/timescale";
 import { ASSET_PREFIX, stemOf } from "../../shared/assets";
 
 declare global {
@@ -271,7 +273,7 @@ function inUse(): Map<string, string> {
 let checking: CheckState = CHECK_START,
   checkTimer = 0;
 function checkGo(e: CheckEvent): void {
-  const next = checkStep(checking, e);
+  const next = checkStep(checking, e, ms(MIN_GAP_MS));
   checking = next.state;
   for (const f of next.effects) {
     if (f.do == "wait") {

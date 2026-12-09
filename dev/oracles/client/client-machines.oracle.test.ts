@@ -125,12 +125,21 @@ function runRelease(
     }
   }
   const strong = { failed: strongFn("a request failed"), reconnected: strongFn("reconnected"), loaded: strongFn("loaded") };
+  // Custom gapMs (e.g. scaled in tests via window.__ergaTimescale) governs the gap between checks without changing default MIN_GAP_MS.
+  const scaled = (() => {
+    const s1 = cStep(start, { type: "ask", why: "loaded", now: BASE_T }, 300);
+    const s2 = cStep(s1.state, { type: "done", now: BASE_T + 50 }, 300);
+    const s3 = cStep(s2.state, { type: "ask", why: "reconnected", now: BASE_T + 100 }, 300);
+    const s4 = cStep(s3.state, { type: "timer", now: BASE_T + 300 }, 300);
+    return { wait: s3.effects, run: s4.effects };
+  })();
   if (observe) {
     observe("strong", strong);
     observe("checks", checks);
     observe("reloads", reloads);
+    observe("scaled", scaled);
   }
-  return { strong, checks, reloads };
+  return { strong, checks, reloads, scaled };
 }
 
 defineOracle<ReleaseHistory, ReleasePlan, ReturnType<typeof runRelease>>({
@@ -209,10 +218,15 @@ defineOracle<ReleaseHistory, ReleasePlan, ReturnType<typeof runRelease>>({
   ],
   differential: {
     against: ["real", "toy"],
-    project: (t) => ({ strong: obsOf(t, "strong"), checks: obsOf(t, "checks"), reloads: obsOf(t, "reloads") }),
+    project: (t) => ({ strong: obsOf(t, "strong"), checks: obsOf(t, "checks"), reloads: obsOf(t, "reloads"), scaled: obsOf(t, "scaled") }),
   },
   check: (_plan, trace, expected) => {
-    const actual = { strong: obsOf(trace, "strong"), checks: obsOf(trace, "checks"), reloads: obsOf(trace, "reloads") };
+    const actual = {
+      strong: obsOf(trace, "strong"),
+      checks: obsOf(trace, "checks"),
+      reloads: obsOf(trace, "reloads"),
+      scaled: obsOf(trace, "scaled"),
+    };
     return differs("client.live.release-state.law", "trace", actual, expected, "release-state trace diverged from model") ?? pass;
   },
   calibrations: [

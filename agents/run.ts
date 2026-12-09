@@ -112,6 +112,8 @@ export interface LoopOptions {
   /** The tag a message's context goes in ("<editor>" in a document, "<page>" on the admin pages). */
   tag: string;
   hooks: LoopHooks;
+  /** Base exponential backoff delay (ms) before retrying a passing model error (defaults to 500). */
+  retryMs?: number;
 }
 
 /** The model's side: its prompt and tools, once there are settings (`start`). */
@@ -426,7 +428,11 @@ export function startLoop(opts: LoopOptions): AgentLoop {
         );
       });
       yield* ask.pipe(
-        Effect.retry({ schedule: Schedule.exponential("500 millis"), times: TRIES - 1, while: (e) => !shown && passing(e) }),
+        Effect.retry({
+          schedule: Schedule.exponential(`${opts.retryMs ?? 500} millis`),
+          times: TRIES - 1,
+          while: (e) => !shown && passing(e),
+        }),
         // A defect too (a bug, a provider's surprise): the person sees what went wrong, and the run ends.
         Effect.catchCause((cause) => Effect.fail(modelError(Cause.squash(cause), asked)))
       );

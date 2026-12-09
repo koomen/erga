@@ -49,6 +49,9 @@ import { ROOT } from "../deploy/root.ts";
 
 /** The largest file a document on disk takes: the room reads each whole when it opens, over a WebSocket. */
 const MAX_FILE = 10_000_000;
+/** Fallback poll interval & watch debounce for linked disk mirrors (shorter in tests via env). */
+const MIRROR_POLL_MS = Math.max(20, Number(process.env.ERGA_MIRROR_POLL_MS) || 1000);
+const MIRROR_DEBOUNCE_MS = Math.max(5, Number(process.env.ERGA_MIRROR_DEBOUNCE_MS) || 60);
 
 /** What each model provider answers to a key it doesn't know (error.message, read on 2026-11-19). */
 const REFUSALS: Record<string, string> = {
@@ -432,7 +435,7 @@ class Mirror {
     // The watcher can miss a change (one made just as it starts, or on a busy machine): a look every second catches those.
     this.poller = setInterval(() => {
       this.poll(false).catch(() => {});
-    }, 1000);
+    }, MIRROR_POLL_MS);
     return this.connect();
   }
 
@@ -573,7 +576,7 @@ class Mirror {
       this.timer ??= setTimeout(() => {
         this.timer = undefined;
         this.take().catch(() => {});
-      }, 60);
+      }, MIRROR_DEBOUNCE_MS);
     });
     this.watcher.on("error", (e) => this.log(`stopped watching ${folder}: ${e.message}`));
   }
