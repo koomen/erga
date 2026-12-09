@@ -27,6 +27,8 @@ import { defineOracle, differs, pass } from "../index.ts";
 import { DOMAINS, getShape, makeLiveInfraFromShape, OIDC } from "./aws-audit-world.ts";
 import "./aws-cloudfront-functions.ts";
 import "./aws-template-edge.ts";
+import "./aws-setup-plan.ts";
+import "./aws-setup-apply.ts";
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
 
