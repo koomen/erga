@@ -20,7 +20,7 @@ import { gated } from "../../../server/identity/mount.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp } from "../https-app.ts";
+import { APP_HOST, asCaller, makeHttpsApp } from "../https-app.ts";
 import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "../auth-model.ts";
 import { checkNoAdminRemoveBoundaries, checkReAddAndMountBoundaries } from "./sign-in-decides-checks.ts";
 
@@ -213,23 +213,26 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         // Admin Ada asks for each way that removed a user: none is there.
         const asAda = (path: string, payload: Record<string, unknown>) =>
           h.callApp(
-            new Request(`https://${APP_HOST}${path}`, {
-              method: "POST",
-              headers: {
-                ...callerHeader({
-                  kind: "person",
-                  p: ada.provider,
-                  sub: ada.sub,
-                  email: "ada@example.com",
-                  name: "Ada",
-                  i: nowMs,
-                  e: nowS + 3600,
-                }),
-                origin: `https://${APP_HOST}`,
-                "content-type": "application/json",
+            asCaller(
+              `https://${APP_HOST}${path}`,
+              {
+                kind: "person",
+                p: ada.provider,
+                sub: ada.sub,
+                email: "ada@example.com",
+                name: "Ada",
+                i: nowMs,
+                e: nowS + 3600,
               },
-              body: JSON.stringify(payload),
-            })
+              {
+                method: "POST",
+                headers: {
+                  origin: `https://${APP_HOST}`,
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify(payload),
+              }
+            )
           );
         const statuses = [
           (await asAda("/api/admin/remove", target)).status,
@@ -243,35 +246,28 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
 
         // 1. His browser session from before still works.
         const oldBrowserReq = () =>
-          new Request(`https://${APP_HOST}/documents`, {
-            headers: {
-              ...callerHeader({
-                kind: "person",
-                p: bob.provider,
-                sub: bob.sub,
-                email: "bob@example.com",
-                name: "Bob",
-                i: oldSignInMs,
-                e: nowS + 3600,
-              }),
-              "sec-fetch-dest": "document",
+          asCaller(
+            `https://${APP_HOST}/documents`,
+            {
+              kind: "person",
+              p: bob.provider,
+              sub: bob.sub,
+              email: "bob@example.com",
+              name: "Bob",
+              i: oldSignInMs,
+              e: nowS + 3600,
             },
-          });
+            { headers: { "sec-fetch-dest": "document" } }
+          );
         const browserSessionKept = (await h.platform.sessionOf(oldBrowserReq()))?.login === "bob";
 
         // 2. His agents' grants still work, and his live sockets stay open.
         const docGrantSess = await h.platform.sessionOf(
-          new Request(`https://${APP_HOST}/mcp`, {
-            method: "POST",
-            headers: callerHeader({ kind: "agent", p: bob.provider, sub: bob.sub, g: gDoc.id }),
-          })
+          asCaller(`https://${APP_HOST}/mcp`, { kind: "agent", p: bob.provider, sub: bob.sub, g: gDoc.id }, { method: "POST" })
         );
         const adminGrantSess = gAdmin
           ? await h.platform.sessionOf(
-              new Request(`https://${APP_HOST}/api/tools`, {
-                method: "GET",
-                headers: callerHeader({ kind: "agent", p: bob.provider, sub: bob.sub, g: gAdmin.id }),
-              })
+              asCaller(`https://${APP_HOST}/api/tools`, { kind: "agent", p: bob.provider, sub: bob.sub, g: gAdmin.id }, { method: "GET" })
             )
           : null;
         const agentGrantsKept = docGrantSess?.agent?.id === gDoc.id && (!gAdmin || adminGrantSess?.agent?.id === gAdmin.id);
@@ -287,16 +283,14 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         const freshSignInMs = Date.now() + 5_000;
         const freshSignIn = () =>
           h.platform.sessionOf(
-            new Request(`https://${APP_HOST}/documents`, {
-              headers: callerHeader({
-                kind: "person",
-                p: bob.provider,
-                sub: bob.sub,
-                email: "bob@example.com",
-                name: "Bob",
-                i: freshSignInMs,
-                e: Math.floor(freshSignInMs / 1000) + 3600,
-              }),
+            asCaller(`https://${APP_HOST}/documents`, {
+              kind: "person",
+              p: bob.provider,
+              sub: bob.sub,
+              email: "bob@example.com",
+              name: "Bob",
+              i: freshSignInMs,
+              e: Math.floor(freshSignInMs / 1000) + 3600,
             })
           );
         const freshSess = await freshSignIn();

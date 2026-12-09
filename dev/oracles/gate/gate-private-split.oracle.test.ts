@@ -3,7 +3,8 @@
 // and fails closed (404, never reaching upstream) when `deploy.app` is unset.
 
 import { Arbitrary, Schema } from "effect";
-import { PRIVATE, SERVER } from "../../../gate/core.ts";
+import { ALB_HEADER } from "../../../gate/alb.ts";
+import { ASK, PRIVATE, SERVER } from "../../../gate/core.ts";
 import { allowsPrivateAgent, privateAgentOf, type SignIn } from "../../../server/identity/mode.ts";
 import { gated } from "../../../server/identity/mount.ts";
 import type { Platform } from "../../../server/platform.ts";
@@ -16,6 +17,34 @@ const CONTENT = "pages.example.net";
 const TRUSTED = "https://trusted.example.org/cb";
 const EC2_KEY = "origin-private-agent-signing-key-distinct-from-alb-9876543210";
 const PRIV_KEY = "private-agent-listener-secret-key-32-chars-abcdef";
+const ALB_SIGNER = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
+
+let albJwtPromise: Promise<{ ask: typeof fetch; jwt: string }> | null = null;
+function albJwtFixture() {
+  return (albJwtPromise ??= (async () => {
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const spki = Buffer.from(await crypto.subtle.exportKey("spki", pair.publicKey)).toString("base64");
+    const pem = `-----BEGIN PUBLIC KEY-----\n${spki}\n-----END PUBLIC KEY-----\n`;
+    const ask = (async () => new Response(pem, { status: 200 })) as unknown as typeof fetch;
+    const head = Buffer.from(
+      JSON.stringify({
+        alg: "ES256",
+        kid: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        signer: ALB_SIGNER,
+        iss: "https://idp.example.com",
+        client: "cid-1",
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+    ).toString("base64url");
+    const body = Buffer.from(JSON.stringify({ sub: "sub-ada", email: "ada@example.com", email_verified: true, name: "Ada" })).toString(
+      "base64url"
+    );
+    const sig = new Uint8Array(
+      await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, new TextEncoder().encode(`${head}.${body}`))
+    );
+    return { ask, jwt: `${head}.${body}.${Buffer.from(sig).toString("base64url")}` };
+  })());
+}
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
 
@@ -34,6 +63,7 @@ interface ScopeOutcome {
   privateAgentResolved: boolean;
   status: number;
   reachedUpstream: boolean;
+  albAuthGatedByPriv: boolean;
 }
 
 function makeSignIn(kind: ScopePlan["signInKind"]): SignIn {
@@ -73,12 +103,14 @@ function toyScope(p: ScopePlan): ScopeOutcome {
   const allowsPrivate = p.signInKind == "alb";
   const privateAgentResolved = allowsPrivate && p.hasHost && p.hasKey && p.hasSecret;
   if (allowsPrivate) {
-    if (p.reqHost == "private" && p.deployAppSet) return { allowsPrivate, privateAgentResolved, status: 200, reachedUpstream: false };
-    return { allowsPrivate, privateAgentResolved, status: 404, reachedUpstream: false };
+    if (p.reqHost == "private" && p.deployAppSet)
+      return { allowsPrivate, privateAgentResolved, status: 200, reachedUpstream: false, albAuthGatedByPriv: true };
+    return { allowsPrivate, privateAgentResolved, status: 404, reachedUpstream: false, albAuthGatedByPriv: true };
   }
-  if (p.signInKind == "oauth") return { allowsPrivate, privateAgentResolved, status: 404, reachedUpstream: false };
+  if (p.signInKind == "oauth")
+    return { allowsPrivate, privateAgentResolved, status: 404, reachedUpstream: false, albAuthGatedByPriv: true };
   const onShell = !p.deployAppSet || p.reqHost == "shell";
-  return { allowsPrivate, privateAgentResolved, status: onShell ? 401 : 404, reachedUpstream: false };
+  return { allowsPrivate, privateAgentResolved, status: onShell ? 401 : 404, reachedUpstream: false, albAuthGatedByPriv: true };
 }
 
 defineOracle<ScopePlan, ScopePlan, ScopeOutcome>({
@@ -184,11 +216,37 @@ defineOracle<ScopePlan, ScopePlan, ScopeOutcome>({
 
         const req = new Request(`https://${host}${SERVER}`, { headers: { [PRIVATE]: PRIV_KEY } });
         const res = await gated(platform, req, erga);
+
+        // Verify ALB /oauth/authorize activates iff `priv` (`platform.privateAgent`) is configured, never from `oauth.privateHost` alone.
+        let albAuthGatedByPriv = true;
+        if (p.signInKind == "alb" && p.reqHost == "shell" && p.deployAppSet) {
+          const { ask, jwt } = await albJwtFixture();
+          const authUrl = `https://${SHELL}/oauth/authorize?response_type=code&client_id=A.1&redirect_uri=${encodeURIComponent(TRUSTED)}&code_challenge=${"a".repeat(43)}&code_challenge_method=S256&state=s1`;
+          const albPlatBase = { ...platform, signIn: { ...platform.signIn, ask } } as unknown as Platform;
+          const noPrivRes = await gated(
+            { ...albPlatBase, privateAgent: null },
+            new Request(authUrl, { headers: { [ALB_HEADER]: jwt } }),
+            erga
+          );
+          const withPrivRes = await gated(
+            albPlatBase,
+            new Request(authUrl, { headers: { [ALB_HEADER]: jwt } }),
+            async () => new Response("ok", { status: 200, headers: { [ASK]: "code g1" } })
+          );
+          const loc = withPrivRes.headers.get("location") ?? "";
+          albAuthGatedByPriv =
+            noPrivRes.status == 404 &&
+            withPrivRes.status == 302 &&
+            loc.startsWith(`${TRUSTED}?`) &&
+            new URL(loc).searchParams.get("iss") == `https://${PRIV}`;
+        }
+
         observe("outcome", {
           allowsPrivate,
           privateAgentResolved,
           status: res.status,
           reachedUpstream,
+          albAuthGatedByPriv,
         } satisfies ScopeOutcome);
       },
     },

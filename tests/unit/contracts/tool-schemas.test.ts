@@ -38,11 +38,11 @@ async function server() {
   const ada = { login: "ada", provider: "github", subject: "1001" };
   const grant = await grants.make(ada, "Ada's", { scope: "admin" });
   // As Ada's agent with that grant (the gate names it so).
-  const agent = calling({ kind: "agent", p: ada.provider, sub: ada.subject, g: grant.id });
+  const agent = { kind: "agent" as const, p: ada.provider, sub: ada.subject, g: grant.id };
   const call = (path: string, init: RequestInit = {}) =>
     respond(
       serverApi,
-      new Request(`${ORIGIN}${path}`, { ...init, headers: { ...agent, "Content-Type": "application/json", ...init.headers } }),
+      calling(`${ORIGIN}${path}`, agent, { ...init, headers: { "Content-Type": "application/json", ...init.headers } }),
       platform
     );
   return { call };

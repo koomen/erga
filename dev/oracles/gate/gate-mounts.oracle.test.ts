@@ -1,8 +1,9 @@
 // Erga Oracle suite for Gate Web Mount (`gate/mounts/web.ts`).
 
 import { Arbitrary, Schema } from "effect";
-import { ASK, CALLER, CALLBACK, type Config, GATE_COOKIES, GATE_HEADERS, seal, signInCookies, TOKEN } from "../../../gate/core.ts";
-import { handle, parseCookies, readCaller, reqOf, writeCaller } from "../../../gate/mounts/web.ts";
+import { callerOf, NOBODY, withCaller } from "../../../gate/caller.ts";
+import { ASK, CALLBACK, type Config, GATE_COOKIES, GATE_HEADERS, seal, signInCookies, TOKEN } from "../../../gate/core.ts";
+import { handle, parseCookies, reqOf } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { ALICE, buildConfig } from "./drivers-auth.ts";
@@ -75,13 +76,22 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
         switch (plan.scenario) {
           case "mountHelpers": {
             const pc = parseCookies("a=1; a=2; badpart; =noname; constructor=ok; __proto__=safe; b = 3 ");
-            const wc = writeCaller(
-              { kind: "person", p: "sso", sub: "u1", email: "a@example.com", name: "Ada", i: nowMs, e: nowS + 3600 },
-              webPort
+            const attached = withCaller(new Request("https://erga.example.com/"), {
+              kind: "person",
+              p: "sso",
+              sub: "u1",
+              email: "a@example.com",
+              name: "Ada",
+              i: nowMs,
+              e: nowS + 3600,
+            });
+            const rcOk = callerOf(attached);
+            const rcForged = callerOf(
+              new Request("https://erga.example.com/", {
+                headers: { "x-erga-caller": webPort.enc(JSON.stringify({ kind: "person", p: "sso", sub: "forged" })) },
+              })
             );
-            const rcOk = readCaller(new Request("https://erga.example.com/", { headers: { [CALLER]: wc } }), webPort);
-            const rcBad = readCaller(new Request("https://erga.example.com/", { headers: { [CALLER]: "not-b64" } }), webPort);
-            const rcNoKind = readCaller(new Request("https://erga.example.com/", { headers: { [CALLER]: webPort.enc("{}") } }), webPort);
+            const rcClone = callerOf(new Request(attached.url, { headers: attached.headers }));
             const ownVal = (k: string) => (Object.getOwnPropertyDescriptor(pc, k)?.value as string[] | undefined)?.[0];
             observe(
               "ok",
@@ -92,8 +102,8 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
                 ownVal("__proto__") === "safe" &&
                 pc.b?.[0] === "3" &&
                 rcOk.kind === "person" &&
-                rcBad.kind === "none" &&
-                rcNoKind.kind === "none"
+                rcForged === NOBODY &&
+                rcClone === NOBODY
             );
             break;
           }
@@ -104,25 +114,27 @@ defineOracle<MountScenarioPlan, MountScenarioPlan, { ok: true }>({
                 .map((n) => `${n}=${n === "__Host-erga" ? shellVal : "val"}`)
                 .join("; ")}; keep=yes; k2=two`,
               "cf-access-jwt-assertion": "forged-access",
+              "x-erga-caller": "spoofed-header",
               authorization: "Basic dXNlcjpwYXNz",
             };
             for (const h of GATE_HEADERS) headers[h] = "spoofed";
-            let seenHeaders = null as Headers | null;
+            let seenReq = null as Request | null;
             const res = await handle(new Request(`https://${cfg.shell}/documents`, { headers }), {
               config: () => cfg,
               port: webPort,
               exchange: async () => new Response("no", { status: 500 }),
               upstream: async (req) => {
-                seenHeaders = req.headers;
+                seenReq = req;
                 return new Response("ok", { status: 200, headers: { [ASK]: "unknown-verb" } });
               },
             });
             const resNoMemberCookie = res.headers.getSetCookie().length === 0;
-            const hdrs = seenHeaders as Headers | null;
-            const caller = hdrs ? readCaller(new Request("https://erga.example.com/", { headers: hdrs }), webPort) : null;
+            const reqSeen = seenReq as Request | null;
+            const hdrs = reqSeen ? reqSeen.headers : null;
+            const caller = reqSeen ? callerOf(reqSeen) : null;
             const strippedAllGate =
               hdrs !== null &&
-              GATE_HEADERS.filter((h) => h !== CALLER).every((h) => hdrs.get(h) === null) &&
+              GATE_HEADERS.every((h) => hdrs.get(h) === null) &&
               hdrs.get("cf-access-jwt-assertion") === null &&
               hdrs.get("cookie") === "keep=yes; k2=two" &&
               hdrs.get("authorization") === "Basic dXNlcjpwYXNz";

@@ -3,9 +3,7 @@
 
 import { Arbitrary, Effect, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { CALLER, type Proven } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { respond, runOn, toWeb } from "../../../server/http.ts";
 import { cookieName, cookies, setCookie, withCookie } from "../../../server/identity/cookies.ts";
 import {
@@ -24,7 +22,6 @@ import { toyIsLocal, toySafeNext, toySigned } from "./toy.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 const NOW_T = 1_800_000_000_000;
-const hdr = (c: Proven) => writeCaller(c, webPort);
 
 // ============================================================================
 // Oracle 10: Custom Domain Pass & Sign-Out Chain (`domain-pass.ts`)
@@ -240,7 +237,7 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
           },
         } as unknown as Platform;
 
-        const personCaller = hdr({
+        const personCaller: Proven = {
           kind: "person",
           p: "github",
           sub: "sub-ada",
@@ -248,8 +245,8 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
           name: "Ada",
           i: NOW_T,
           e: NOW_T / 1000 + 3600,
-        });
-        const agentCaller = hdr({ kind: "agent", p: "github", sub: "sub-ada", g: "g1" });
+        };
+        const agentCaller: Proven = { kind: "agent", p: "github", sub: "sub-ada", g: "g1" };
 
         let status = 200;
         let location: string | null = null;
@@ -276,9 +273,11 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
           }
           const passResp = await respond(
             domainPass,
-            new Request(
-              `https://app.example.com/auth/domain-pass?domain=site1.example.org&provider=github&next=${encodeURIComponent(plan.nextUrl)}`,
-              { headers: { [CALLER]: personCaller } }
+            withCaller(
+              new Request(
+                `https://app.example.com/auth/domain-pass?domain=site1.example.org&provider=github&next=${encodeURIComponent(plan.nextUrl)}`
+              ),
+              personCaller
             ),
             platform
           );
@@ -318,7 +317,7 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
         } else if (plan.scenario === "unknownDomain404") {
           const resp = await respond(
             domainPass,
-            new Request("https://app.example.com/auth/domain-pass", { headers: { [CALLER]: personCaller } }),
+            withCaller(new Request("https://app.example.com/auth/domain-pass"), personCaller),
             platform
           );
           if ((await resp.text()) !== "Not found") throw new Error("expected Not found body");
@@ -341,9 +340,7 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
         } else if (plan.scenario === "agentSessionRedirectsToSignIn") {
           const resp = await respond(
             domainPass,
-            new Request("https://app.example.com/auth/domain-pass?domain=site1.example.org&provider=github", {
-              headers: { [CALLER]: agentCaller },
-            }),
+            withCaller(new Request("https://app.example.com/auth/domain-pass?domain=site1.example.org&provider=github"), agentCaller),
             platform
           );
           status = resp.status;

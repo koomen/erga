@@ -5,9 +5,9 @@
 // Bearer `/mcp` forwarding with complete header/cookie scrubbing, and `/oauth/authorize` parsing & code/deny signing.
 
 import { Arbitrary, Schema } from "effect";
-import { ALB_HEADERS } from "../../../gate/alb.ts";
-import { ASK, CALLER, GATE_HEADERS, open, RESOURCE, seal, SERVER } from "../../../gate/core.ts";
-import { readCaller } from "../../../gate/mounts/web.ts";
+import { ALB_HEADERS, ALB_STRIP_HEADERS } from "../../../gate/alb.ts";
+import { callerOf, type Proven } from "../../../gate/caller.ts";
+import { ASK, open, RESOURCE, seal, SERVER } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import {
   type FinishPrivateAuthorize,
@@ -706,7 +706,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
 
         // Refresh token checks: live grant (verifies upstream URL/method/caller & cancels body), no-x grant, revoked, missing/bad ASK
         let seenRefreshUrl = "";
-        let seenRefreshCaller: ReturnType<typeof readCaller> | null = null;
+        let seenRefreshCaller: Proven | null = null;
         let refreshBodyCancelled = false;
         const refForm = (rt = tokGoodJson.refresh_token ?? "") => ({
           grant_type: "refresh_token",
@@ -715,7 +715,7 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         });
         const refLive = await tokPost(refForm(), {}, async (r) => {
           seenRefreshUrl = `${r.method} ${r.url}`;
-          seenRefreshCaller = readCaller(r, webPort);
+          seenRefreshCaller = callerOf(r);
           return new Response(
             new ReadableStream({
               cancel() {
@@ -732,10 +732,10 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           { p: "sso", sub: "sub-ada", g: "g9", k: "Embedded.abc123", u: NOW_S + 7200 },
           NOW_S + 7200
         );
-        let seenNoXCaller: ReturnType<typeof readCaller> | null = null;
+        let seenNoXCaller: Proven | null = null;
         const [refNoX, refRevoked, refNoAsk, refBadAsk, refWrongKind] = await Promise.all([
           tokPost(refForm(noXRefreshTok), {}, async (r) => {
-            seenNoXCaller = readCaller(r, webPort);
+            seenNoXCaller = callerOf(r);
             return new Response("ok", { status: 200, headers: { [ASK]: "refresh" } });
           }),
           tokPost(refForm(), {}, async () => new Response("no", { status: 401 })),
@@ -747,8 +747,8 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
             async () => new Response("ok", { status: 200, headers: { [ASK]: "refresh" } })
           ),
         ]);
-        const refCaller = seenRefreshCaller as ReturnType<typeof readCaller> | null;
-        const noXRefCaller = seenNoXCaller as ReturnType<typeof readCaller> | null;
+        const refCaller = seenRefreshCaller as Proven | null;
+        const noXRefCaller = seenNoXCaller as Proven | null;
         const refLiveJson = (await refLive.json()) as { token_type?: string; expires_in?: number };
         const tokenExchangeAndRefreshExact =
           tokOpt.status === 204 &&
@@ -830,13 +830,12 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
         const forgedHeaders: Record<string, string> = {
           authorization: `bearer ${tokGoodJson.access_token}  `,
           cookie: "AWSELBAuthSessionCookie-0=secret; theme=dark",
-          "cf-access-jwt-assertion": "forged-access",
+          "x-erga-caller": "spoofed",
           "x-keep": "yes",
           "content-type": "application/json",
         };
-        for (const h of [...GATE_HEADERS, ...ALB_HEADERS]) if (h !== PRIVATE) forgedHeaders[h] = "spoofed";
-        let seenMcpReq: { url: string; method: string; body: string; headers: Headers; caller: ReturnType<typeof readCaller> } | null =
-          null;
+        for (const h of ALB_STRIP_HEADERS) if (h !== PRIVATE) forgedHeaders[h] = "spoofed";
+        let seenMcpReq: { url: string; method: string; body: string; headers: Headers; caller: Proven } | null = null;
         const mcpPostRes = await send(
           "/mcp?v=1",
           { method: "POST", headers: forgedHeaders, body: '{"id":1}' },
@@ -847,19 +846,19 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
               method: r.method,
               body: await r.text(),
               headers: new Headers(r.headers),
-              caller: readCaller(r, webPort),
+              caller: callerOf(r),
             };
             return new Response('{"ok":true}', { status: 201, statusText: "Created", headers: { [ASK]: "out", "x-reply": "1" } });
           },
           `http://${priv}`
         );
         const noXAccessTok = await seal(webPort, PLAN_KEY, "a", { p: "sso", sub: "sub-ada", g: "g9" }, NOW_S + 600);
-        let seenHeadReq: { method: string; hasBody: boolean; caller: ReturnType<typeof readCaller> } | null = null;
+        let seenHeadReq: { method: string; hasBody: boolean; caller: Proven } | null = null;
         const origGetAnswer = new Response("no-ask", { status: 405 });
         const orig101Answer = { status: 101, headers: new Headers({ [ASK]: "ws" }) } as unknown as Response;
         const [mcpHeadRes, mcpGetRes, mcp101Res] = await Promise.all([
           send("/mcp", { method: "HEAD", headers: { authorization: `Bearer ${noXAccessTok}` } }, {}, async (r) => {
-            seenHeadReq = { method: r.method, hasBody: r.body !== null, caller: readCaller(r, webPort) };
+            seenHeadReq = { method: r.method, hasBody: r.body !== null, caller: callerOf(r) };
             return new Response(null, { status: 200 });
           }),
           send("/mcp", { method: "GET", headers: { authorization: `Bearer ${tokGoodJson.access_token}` } }, {}, async () => origGetAnswer),
@@ -870,9 +869,9 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           method: string;
           body: string;
           headers: Headers;
-          caller: ReturnType<typeof readCaller>;
+          caller: Proven;
         } | null;
-        const headS = seenHeadReq as { method: string; hasBody: boolean; caller: ReturnType<typeof readCaller> } | null;
+        const headS = seenHeadReq as { method: string; hasBody: boolean; caller: Proven } | null;
         const wantMetaHdr = `Bearer resource_metadata="https://${priv}${RESOURCE}"`;
         const mcpForwardAndScrubExact =
           mcpNoAuth.status === 401 &&
@@ -902,9 +901,8 @@ defineOracle<PrivateListener, PrivateListener, PrivateListenerObs>({
           mcpS.caller.sub === "sub-ada" &&
           mcpS.caller.g === "g9" &&
           mcpS.caller.x === openedAccess?.x &&
-          GATE_HEADERS.filter((h) => h !== CALLER).every((h) => mcpS.headers.get(h) === null) &&
+          ALB_STRIP_HEADERS.every((h) => mcpS.headers.get(h) === null) &&
           ALB_HEADERS.every((h) => mcpS.headers.get(h) === null) &&
-          mcpS.headers.get("cf-access-jwt-assertion") === null &&
           mcpS.headers.get("authorization") === null &&
           mcpS.headers.get("cookie") === null &&
           mcpS.headers.get("x-keep") === "yes" &&

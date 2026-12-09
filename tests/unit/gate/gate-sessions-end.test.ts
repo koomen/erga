@@ -159,7 +159,7 @@ test("behind ALB SSO: Erga refuses a person whose access ended on app-origin par
     e: Date.now() / 1000 + 3600,
   };
   const ask = (url: string, caller: Caller, headers: Record<string, string> = {}) =>
-    s.erga(new Request(url, { redirect: "manual", headers: { ...calling(caller), ...headers } }));
+    s.erga(calling(url, caller, { redirect: "manual", headers }));
   await ask(`${ORIGIN}/auth/sso`, ada);
   expect((await s.dir.identities.find("sso", "sub-ada"))?.login).toBe("ada");
   const at = (await ask(`${ORIGIN}/new`, ada)).headers.get("location")!;

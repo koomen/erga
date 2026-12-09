@@ -527,7 +527,8 @@ test("POST /mcp and POST /api/tools drain pendingProblems into the next tool res
 
   const ada = { login: "ada", provider: "github", subject: "1001" };
   const grant = await grants.make(ada, "MCP Client", { scope: "documents" });
-  const headers = { ...calling({ kind: "agent", p: ada.provider, sub: ada.subject, g: grant.id }), "Content-Type": "application/json" };
+  const agent = { kind: "agent" as const, p: ada.provider, sub: ada.subject, g: grant.id };
+  const headers = { "Content-Type": "application/json" };
 
   try {
     // Queue a runtime problem for this MCP grant.
@@ -547,7 +548,7 @@ test("POST /mcp and POST /api/tools drain pendingProblems into the next tool res
     // Next MCP tools/call (`skill`) receives pendingProblems + appended [erga] notice + the new manual rule.
     const res = await respond(
       serverApi,
-      new Request("https://example.com/mcp", {
+      calling("https://example.com/mcp", agent, {
         method: "POST",
         headers,
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "skill", arguments: {} } }),
@@ -570,7 +571,7 @@ test("POST /mcp and POST /api/tools drain pendingProblems into the next tool res
     // Subsequent call has no pendingProblems (already drained).
     const res2 = await respond(
       serverApi,
-      new Request("https://example.com/api/tools/skill", { method: "POST", headers, body: "{}" }),
+      calling("https://example.com/api/tools/skill", agent, { method: "POST", headers, body: "{}" }),
       platform
     );
     const body2 = (await res2.json()) as { ok: boolean; pendingProblems?: unknown[] };

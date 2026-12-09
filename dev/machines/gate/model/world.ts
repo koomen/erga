@@ -18,12 +18,12 @@
 // The browser's cookie rules are RFC 6265bis and CHIPS: host-only and Domain cookies, Path, the __Host- prefix,
 // SameSite, Partitioned (kept by the top-level site), and a script's document.cookie (never HttpOnly).
 
+import { callerOf } from "../../../../gate/caller.ts";
 import {
   ACCESS_OPEN,
   ACCESS_SIGN_OUT,
   type AgentMode,
   ASK,
-  CALLER,
   type Caller,
   type Config,
   type Identity,
@@ -144,10 +144,7 @@ export class World {
   /** Erga: see the top. */
   readonly erga = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
-    let caller: Caller = { kind: "none" };
-    try {
-      caller = JSON.parse(Buffer.from(request.headers.get(CALLER) ?? "", "base64url").toString());
-    } catch {}
+    const caller: Caller = callerOf(request);
     const cookies = (request.headers.get("cookie") ?? "")
       .split(";")
       .map((p) => p.split("=")[0].trim())

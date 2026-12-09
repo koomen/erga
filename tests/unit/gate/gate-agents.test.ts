@@ -3,20 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { clientLabel, REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
-import {
-  type Answer,
-  ASK,
-  CALLER,
-  type Config,
-  EXCHANGE,
-  FORM,
-  GATE_HEADERS,
-  open,
-  PATTERNS,
-  PRIVATE,
-  seal,
-  TOKEN,
-} from "../../../gate/core.ts";
+import { type Answer, ASK, type Config, EXCHANGE, FORM, GATE_HEADERS, open, PATTERNS, PRIVATE, seal, TOKEN } from "../../../gate/core.ts";
 import {
   access,
   after,
@@ -44,7 +31,7 @@ describe("MCP's authorization server", () => {
 
   test("the paths and headers that are written as plain text are the constants' (a function's bytes: core.ts, PATTERNS, GATE_HEADERS)", () => {
     expect(PATTERNS.forms).toEqual([TOKEN_PATH, REGISTER]);
-    expect(GATE_HEADERS).toEqual([CALLER, ASK, FORM, TOKEN, PRIVATE, EXCHANGE]);
+    expect(GATE_HEADERS).toEqual([ASK, FORM, TOKEN, PRIVATE, EXCHANGE]);
   });
 
   test("the metadata is fixed JSON, open, and names the registration endpoint", async () => {

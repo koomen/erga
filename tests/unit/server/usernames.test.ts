@@ -207,30 +207,30 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
     encryptionKey: "local:secret",
   };
   const setEmail = await s.erga(
-    new Request("https://erga.example/api/tools/set_setting", {
-      method: "POST",
-      headers: {
-        origin: "https://erga.example",
-        "content-type": "application/json",
-        ...calling({
-          kind: "person",
-          p: "sso",
-          sub: "sub-tester",
-          email: "tester@example.com",
-          name: "Tester",
-          i: Date.now(),
-          e: Math.floor(Date.now() / 1000) + 3600,
-        }),
+    calling(
+      "https://erga.example/api/tools/set_setting",
+      {
+        kind: "person",
+        p: "sso",
+        sub: "sub-tester",
+        email: "tester@example.com",
+        name: "Tester",
+        i: Date.now(),
+        e: Math.floor(Date.now() / 1000) + 3600,
       },
-      body: JSON.stringify({ key: "usernames", value: "email" }),
-    })
+      {
+        method: "POST",
+        headers: { origin: "https://erga.example", "content-type": "application/json" },
+        body: JSON.stringify({ key: "usernames", value: "email" }),
+      }
+    )
   );
   expect(setEmail.status).toBe(200);
   const join = (sub: string, email: string) =>
     s.erga(
-      new Request("https://erga.example/auth/sso?next=/documents", {
-        redirect: "manual",
-        headers: calling({
+      calling(
+        "https://erga.example/auth/sso?next=/documents",
+        {
           kind: "person",
           p: "sso",
           sub,
@@ -238,8 +238,9 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
           name: "New Person",
           i: Date.now(),
           e: Math.floor(Date.now() / 1000) + 3600,
-        }),
-      })
+        },
+        { redirect: "manual" }
+      )
     );
   // First sign-in with free email prefix: skips /auth/username and creates the account immediately.
   const first = await join("sub-pete", "Pete@Example.com");
@@ -255,20 +256,19 @@ test("usernames: email under SSO (/auth/sso). A verified email creates the accou
     .join("; ");
   const page = await (
     await s.erga(
-      new Request("https://erga.example/auth/username", {
-        headers: {
-          Cookie: cookie,
-          ...calling({
-            kind: "person",
-            p: "sso",
-            sub: "sub-pete-2",
-            email: "pete@other.example",
-            name: "Other Pete",
-            i: Date.now(),
-            e: Math.floor(Date.now() / 1000) + 3600,
-          }),
+      calling(
+        "https://erga.example/auth/username",
+        {
+          kind: "person",
+          p: "sso",
+          sub: "sub-pete-2",
+          email: "pete@other.example",
+          name: "Other Pete",
+          i: Date.now(),
+          e: Math.floor(Date.now() / 1000) + 3600,
         },
-      })
+        { headers: { Cookie: cookie } }
+      )
     )
   ).text();
   expect(page).toContain("The Erga account <b>pete</b> is already taken.");

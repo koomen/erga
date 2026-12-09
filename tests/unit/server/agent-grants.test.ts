@@ -18,7 +18,7 @@ const ORIGIN = "https://erga.test";
 const ada: Maker = { login: "ada", provider: "github", subject: "1001" },
   bo: Maker = { login: "bo", provider: "github", subject: "1002" };
 /** An agent with one of the person's grants, as the gate names it. */
-const agent = (who: Maker, g: string) => calling({ kind: "agent", p: who.provider, sub: who.subject, g });
+const agent = (who: Maker, g: string) => ({ kind: "agent" as const, p: who.provider, sub: who.subject, g });
 
 /** A server: root (a bootstrap admin), ada (an admin), bo (a user); ada's documents one and two, bo's three. */
 async function server() {
@@ -49,7 +49,7 @@ async function server() {
   const send = (who: Maker, g: string, path: string, init: RequestInit = {}) =>
     respond(
       serverApi,
-      new Request(`${ORIGIN}${path}`, { ...init, headers: { "Content-Type": "application/json", ...agent(who, g) } }),
+      calling(`${ORIGIN}${path}`, agent(who, g), { ...init, headers: { "Content-Type": "application/json", ...init.headers } }),
       platform
     );
   /** Calls one of the server API's tools with a grant of Ada's: its status and body. */

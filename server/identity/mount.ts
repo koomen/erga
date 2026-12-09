@@ -86,11 +86,11 @@ export async function gated(platform: Platform, request: Request, erga: (request
         alb: signIn.alb,
         shell: platform.deploy.app ?? "",
         ...(signIn.ask ? { ask: signIn.ask } : {}),
-        ...(platform.oauth?.privateHost
+        ...(priv
           ? {
-              privateHost: platform.oauth.privateHost,
-              redirects: platform.oauth.redirects,
-              trustedRedirects: platform.oauth.trustedRedirects,
+              privateHost: priv.host,
+              redirects: platform.oauth?.redirects,
+              trustedRedirects: platform.oauth?.trustedRedirects,
               edgeKey: () => edgeKey(platform.secret),
               signInDays: () => platform.directory.config.get("sign_in_days", { fresh: true }),
               grantDays: GRANT_DAYS,

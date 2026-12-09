@@ -5,9 +5,8 @@
 // variant that it can make. It names no bug. What it finds is in `saw`; bugs.ts says which bug each failure is.
 
 import { ALB_HEADER, type Alb, fromAlb } from "../../../../gate/alb.ts";
+import { callerOf } from "../../../../gate/caller.ts";
 import { ASK, REFRESH } from "../../../../gate/core.ts";
-import { readCaller } from "../../../../gate/mounts/web.ts";
-import { webPort } from "../../../../gate/port.ts";
 import { fromPrivate, PRIVATE } from "../../../../gate/private.ts";
 import { APP, MODES, modeKey, VERIFIER, WHOLE } from "./situations.ts";
 import type { Setup } from "./vocabulary.ts";
@@ -164,7 +163,7 @@ export async function makeAlbPrivateHarness(o: {
   const jwt = await sign();
   const upstream = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
-    const caller = readCaller(request, webPort);
+    const caller = callerOf(request);
     const ans = (status: number, askVal?: string) =>
       new Response(JSON.stringify({ erga: true, who: caller.kind }), {
         status,

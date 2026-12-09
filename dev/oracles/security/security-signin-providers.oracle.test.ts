@@ -2,9 +2,8 @@
 // Owns: server/identity/sign-in.ts, server/identity/providers.ts.
 
 import { Arbitrary, Schema } from "effect";
-import { ASK, CALLER, SIGN_IN, type Proven } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { type Proven, withCaller } from "../../../gate/caller.ts";
+import { ASK, SIGN_IN } from "../../../gate/core.ts";
 import { Directory, NotAllowed } from "../../../server/directory/index.ts";
 import { respond, runOn, toWeb } from "../../../server/http.ts";
 import { AuthApps } from "../../../server/identity/apps.ts";
@@ -26,7 +25,6 @@ import { defineOracle, differs, pass, violation } from "../index.ts";
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 const ORIGIN = "https://erga.example.com";
 const NOW_T = 1_800_000_000_000;
-const hdr = (c: Proven) => writeCaller(c, webPort);
 
 const SignInProvPlanSchema = Schema.Struct({
   signInCase: Schema.Literals([
@@ -315,7 +313,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
             );
             signResp = toWeb(r as never);
           } else if (plan.signInCase === "ssoSignInValid") {
-            const c = hdr({
+            const c: Proven = {
               kind: "person",
               p: "sso",
               sub: "sub-ada",
@@ -323,8 +321,8 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
               name: "Ada",
               i: NOW_T,
               e: NOW_T / 1000 + 3600,
-            });
-            signResp = await respond(ssoSignIn, new Request(`${ORIGIN}/auth/sso?next=/docs`, { headers: { [CALLER]: c } }), platform);
+            };
+            signResp = await respond(ssoSignIn, withCaller(new Request(`${ORIGIN}/auth/sso?next=/docs`), c), platform);
           } else if (plan.signInCase === "ssoSignInNoPerson" || plan.signInCase === "ssoInOauth404") {
             signResp = await respond(ssoSignIn, new Request(`${ORIGIN}/auth/sso`), platform);
           } else if (plan.signInCase === "signOutCrossSiteConfirm") {
@@ -339,10 +337,10 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
               { provider: "github", subject: "77", handle: "ada2", name: "Ada2", emails: [] },
               { role: "user" }
             );
-            const c = hdr({ kind: "person", p: "github", sub: "77", email: "", name: "Ada2", i: NOW_T, e: NOW_T / 1000 + 3600 });
+            const c: Proven = { kind: "person", p: "github", sub: "77", email: "", name: "Ada2", i: NOW_T, e: NOW_T / 1000 + 3600 };
             signResp = await respond(
               signOut,
-              new Request(`${ORIGIN}/auth/logout`, { method: "POST", headers: { origin: ORIGIN, [CALLER]: c } }),
+              withCaller(new Request(`${ORIGIN}/auth/logout`, { method: "POST", headers: { origin: ORIGIN } }), c),
               platform
             );
           } else if (plan.signInCase === "signedOutPageAnon") {
@@ -350,8 +348,8 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
           } else if (plan.signInCase === "signedOutPageEnd") {
             signResp = await respond(signedOutPage, new Request(`${ORIGIN}/auth/signed-out?end=1`), platform);
           } else {
-            const c = hdr({ kind: "person", p: "github", sub: "1", email: "", name: "A", i: NOW_T, e: NOW_T / 1000 + 3600 });
-            signResp = await respond(signedOutPage, new Request(`${ORIGIN}/auth/signed-out`, { headers: { [CALLER]: c } }), platform);
+            const c: Proven = { kind: "person", p: "github", sub: "1", email: "", name: "A", i: NOW_T, e: NOW_T / 1000 + 3600 };
+            signResp = await respond(signedOutPage, withCaller(new Request(`${ORIGIN}/auth/signed-out`), c), platform);
           }
           const failed = toWeb(signInFailed("secret-internal-reason"));
           if ((await failed.text()).includes("secret-internal-reason")) throw new Error("signInFailed leaked internal reason");

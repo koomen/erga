@@ -5,7 +5,7 @@
 import { expect, test } from "bun:test";
 import { sessionOf, viewRequest } from "../../../server/identity/admit.ts";
 import { callerOf } from "../../../server/identity/caller.ts";
-import { calling, server as app } from "../../helpers/app";
+import { server as app } from "../../helpers/app";
 import { type Platform, whoOf } from "../../../server/platform.ts";
 import { VIA } from "../../../shared/attribution.ts";
 
@@ -46,16 +46,20 @@ test("anywhere else it is nobody, not even the dev login", async () => {
 test("a request brings no caller, token, cookie or address, whatever a page's script wrote in it; only the mark names a person", async () => {
   const admin = { kind: "person", p: "dev", sub: "tester", email: "", name: "tester", i: Date.now(), e: Date.now() / 1000 + 3600 } as const;
   const forged = {
-    ...calling(admin),
+    "x-erga-caller": Buffer.from(JSON.stringify(admin)).toString("base64url"),
     Authorization: "Bearer a-token",
     Cookie: "erga=1; erga_signed_out=1",
     "CF-Connecting-IP": "203.0.113.9",
     "X-Forwarded-For": "203.0.113.9",
     "X-Kept": "1",
   };
-  // Not the viewer's own page (the document's page, a worker): nobody.
+  // Not the viewer's own page (the document's page, a worker): nobody (forged x-erga-caller header is ignored).
   const other = asked(`/d/${DOC}`, null, forged);
-  expect([...other.headers]).toEqual([["x-kept", "1"]]);
+  expect(other.headers.get("authorization")).toBeNull();
+  expect(other.headers.get("cookie")).toBeNull();
+  expect(other.headers.get("cf-connecting-ip")).toBeNull();
+  expect(other.headers.get("x-forwarded-for")).toBeNull();
+  expect(other.headers.get("x-kept")).toBe("1");
   expect(callerOf(other)).toEqual({ kind: "none" });
   expect(await sessionOf(fake(true), other)).toBeNull();
   // The viewer's own page: its person, never who the header names.

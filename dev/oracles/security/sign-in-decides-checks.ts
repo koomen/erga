@@ -2,11 +2,11 @@
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/sign-in-decides.ts`.
 
 import { ALB_HEADERS } from "../../../gate/alb.ts";
+import { callerOf, type Proven } from "../../../gate/caller.ts";
 import { fromPrivate } from "../../../gate/private.ts";
 import {
   ACCESS_SIGN_OUT,
   ASK,
-  CALLER,
   HEALTH,
   type Config as GateConfig,
   type Req as GateRequest,
@@ -29,7 +29,7 @@ import { cookieName } from "../../../server/identity/cookies.ts";
 import { type Maker } from "../../../server/identity/grants.ts";
 import { gated } from "../../../server/identity/mount.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PAGES_DOMAIN, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../https-app.ts";
+import { APP_HOST, asCaller, makeHttpsApp, PAGES_DOMAIN, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../https-app.ts";
 
 const REAL_DATE_NOW = Date.now.bind(Date);
 
@@ -306,16 +306,14 @@ async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<void> {
     const bobMaker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
     const gDoc = await h.grants.make(bobMaker, "DocTok", { scope: "document", docId: "docsi001" });
     const gAdm = await h.grants.make(adaMaker, "AdmTok", { scope: "admin" });
-    const mcp = (c: Parameters<typeof callerHeader>[0], extra?: Record<string, string>, host = APP_HOST) =>
-      new Request(`https://${host}/mcp`, { headers: { ...extra, ...callerHeader(c) } });
+    const mcp = (c: Proven, extra?: Record<string, string>, host = APP_HOST) =>
+      asCaller(`https://${host}/mcp`, c, extra ? { headers: extra } : undefined);
     const pReq = (p: string, sub: string, name: string, path = "/documents", method = "GET", dest?: string, issuedAt = now) =>
-      new Request(`https://${APP_HOST}${path}`, {
-        method,
-        headers: {
-          ...callerHeader({ kind: "person", p, sub, email: "b@e", name, i: issuedAt, e: PLAN_NOW_S + 3600 }),
-          ...(dest ? { "sec-fetch-dest": dest } : {}),
-        },
-      });
+      asCaller(
+        `https://${APP_HOST}${path}`,
+        { kind: "person", p, sub, email: "b@e", name, i: issuedAt, e: PLAN_NOW_S + 3600 },
+        { method, ...(dest ? { headers: { "sec-fetch-dest": dest } } : {}) }
+      );
     const docSess = await sessionOf(h.platform, mcp({ kind: "agent", p: bob.provider, sub: bob.sub, g: gDoc.id }));
     const admSess = await sessionOf(h.platform, mcp({ kind: "agent", p: ada.provider, sub: ada.sub, g: gAdm.id }));
     const offPlat = {
@@ -504,20 +502,29 @@ export async function checkNoAdminRemoveBoundaries(failures: string[]): Promise<
 
   const nowMs = PLAN_NOW_MS;
   const nowS = PLAN_NOW_S;
-  const personHdr = (u: { provider: string; sub: string }, email: string, name: string) =>
-    callerHeader({ kind: "person", p: u.provider, sub: u.sub, email, name, i: nowMs, e: nowS + 3600 });
-  const adaHdr = personHdr(ada, "ada@example.com", "Ada");
-  const bobHdr = personHdr(bob, "bob@example.com", "Bob");
-  const admTokHdr = callerHeader({ kind: "agent", p: ada.provider, sub: ada.sub, g: gAdaAdm.id });
-  const docsTokHdr = callerHeader({ kind: "agent", p: ada.provider, sub: ada.sub, g: gAdaDocs.id });
+  const personCaller = (u: { provider: string; sub: string }, email: string, name: string): Proven => ({
+    kind: "person",
+    p: u.provider,
+    sub: u.sub,
+    email,
+    name,
+    i: nowMs,
+    e: nowS + 3600,
+  });
+  const adaCaller = personCaller(ada, "ada@example.com", "Ada");
+  const bobCaller = personCaller(bob, "bob@example.com", "Bob");
+  const admTokCaller: Proven = { kind: "agent", p: ada.provider, sub: ada.sub, g: gAdaAdm.id };
+  const docsTokCaller: Proven = { kind: "agent", p: ada.provider, sub: ada.sub, g: gAdaDocs.id };
 
   const callJson = async (
     method: string,
     url: string,
+    caller: Proven | null,
     headers: Record<string, string>,
     body?: string
   ): Promise<{ status: number; headers: Headers; body: Record<string, unknown> | null }> => {
-    const res = await h.callApp(new Request(url, { method, headers, ...(body !== undefined ? { body } : {}) }));
+    const req = new Request(url, { method, headers, ...(body !== undefined ? { body } : {}) });
+    const res = await h.callApp(caller ? asCaller(url, caller, { method, headers, ...(body !== undefined ? { body } : {}) }) : req);
     const txt = await res.text();
     let parsed: Record<string, unknown> | null = null;
     try {
@@ -529,104 +536,122 @@ export async function checkNoAdminRemoveBoundaries(failures: string[]): Promise<
     callJson(
       "POST",
       `https://${APP_HOST}/api/tools/${name}`,
-      { ...adaHdr, origin: `https://${APP_HOST}`, "content-type": "application/json" },
+      adaCaller,
+      { origin: `https://${APP_HOST}`, "content-type": "application/json" },
       JSON.stringify(payload)
     );
 
   // 1. server/api.ts: auth, pages-origin block, CSRF Origin check (browser vs agent), JSON/tool validation, GET /api/tools, /llms.txt, /mcp.
-  const unauthTools = await callJson("GET", `https://${APP_HOST}/api/tools`, {});
-  const pagesToolsRes = toWeb(
-    await runOn(serverApi, new Request(`https://doc1.${PAGES_DOMAIN}/api/tools`, { headers: adaHdr }), h.platform)
-  );
+  const unauthTools = await callJson("GET", `https://${APP_HOST}/api/tools`, null, {});
+  const pagesToolsRes = toWeb(await runOn(serverApi, asCaller(`https://doc1.${PAGES_DOMAIN}/api/tools`, adaCaller), h.platform));
   const pagesTools = { status: pagesToolsRes.status, headers: pagesToolsRes.headers, body: null };
   const csrfBad = await callJson(
     "POST",
     `https://${APP_HOST}/api/tools/people`,
-    { ...adaHdr, origin: "https://evil.example.com", "content-type": "application/json" },
+    adaCaller,
+    { origin: "https://evil.example.com", "content-type": "application/json" },
     "{}"
   );
   const agentNoOrigin = await callJson(
     "POST",
     `https://${APP_HOST}/api/tools/people`,
-    { ...admTokHdr, "content-type": "application/json" },
+    admTokCaller,
+    { "content-type": "application/json" },
     "{}"
   );
   const docsTokAdminBlocked = await callJson(
     "POST",
     `https://${APP_HOST}/api/tools/people`,
-    { ...docsTokHdr, "content-type": "application/json" },
+    docsTokCaller,
+    { "content-type": "application/json" },
     "{}"
   );
   const bobAdminBlocked = await callJson(
     "POST",
     `https://${APP_HOST}/api/tools/people`,
-    { ...bobHdr, origin: `https://${APP_HOST}`, "content-type": "application/json" },
+    bobCaller,
+    { origin: `https://${APP_HOST}`, "content-type": "application/json" },
     "{}"
   );
   const badJson = await callJson(
     "POST",
     `https://${APP_HOST}/api/tools/people`,
-    { ...adaHdr, origin: `https://${APP_HOST}`, "content-type": "application/json" },
+    adaCaller,
+    { origin: `https://${APP_HOST}`, "content-type": "application/json" },
     "{bad"
   );
   const arrJson = await callJson(
     "POST",
     `https://${APP_HOST}/api/tools/people`,
-    { ...adaHdr, origin: `https://${APP_HOST}`, "content-type": "application/json" },
+    adaCaller,
+    { origin: `https://${APP_HOST}`, "content-type": "application/json" },
     "[]"
   );
   const unkTool = await adaTool("no_such_tool", {});
   const slashTool = await callJson(
     "POST",
     `https://${APP_HOST}/api/tools/a/b`,
-    { ...adaHdr, origin: `https://${APP_HOST}`, "content-type": "application/json" },
+    adaCaller,
+    { origin: `https://${APP_HOST}`, "content-type": "application/json" },
     "{}"
   );
-  const adaListTools = await callJson("GET", `https://${APP_HOST}/api/tools`, adaHdr);
-  const bobListTools = await callJson("GET", `https://${APP_HOST}/api/tools`, bobHdr);
+  const adaListTools = await callJson("GET", `https://${APP_HOST}/api/tools`, adaCaller, {});
+  const bobListTools = await callJson("GET", `https://${APP_HOST}/api/tools`, bobCaller, {});
   const llmsRes = await h.callApp(new Request(`https://${APP_HOST}/llms.txt`));
   const llmsBody = await llmsRes.text();
 
   // MCP JSON-RPC surface: 401 + resource_metadata, 405 GET, parse error, empty batch, notification 202, initialize, ping, tools/list, tools/call (ok & error), unknown method.
-  const mcpUnauth = await callJson("POST", `https://${APP_HOST}/mcp`, {}, "{}");
-  const mcpGet = await callJson("GET", `https://${APP_HOST}/mcp`, admTokHdr);
-  const mcpParseErr = await callJson("POST", `https://${APP_HOST}/mcp`, admTokHdr, "{");
-  const mcpEmptyBatch = await callJson("POST", `https://${APP_HOST}/mcp`, admTokHdr, "[]");
+  const mcpUnauth = await callJson("POST", `https://${APP_HOST}/mcp`, null, {}, "{}");
+  const mcpGet = await callJson("GET", `https://${APP_HOST}/mcp`, admTokCaller, {});
+  const mcpParseErr = await callJson("POST", `https://${APP_HOST}/mcp`, admTokCaller, {}, "{");
+  const mcpEmptyBatch = await callJson("POST", `https://${APP_HOST}/mcp`, admTokCaller, {}, "[]");
   const mcpNotify = await callJson(
     "POST",
     `https://${APP_HOST}/mcp`,
-    admTokHdr,
+    admTokCaller,
+    {},
     JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })
   );
   const mcpInit = await callJson(
     "POST",
     `https://${APP_HOST}/mcp`,
-    admTokHdr,
+    admTokCaller,
+    {},
     JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } })
   );
-  const mcpPing = await callJson("POST", `https://${APP_HOST}/mcp`, admTokHdr, JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }));
+  const mcpPing = await callJson(
+    "POST",
+    `https://${APP_HOST}/mcp`,
+    admTokCaller,
+    {},
+    JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" })
+  );
   const mcpList = await callJson(
     "POST",
     `https://${APP_HOST}/mcp`,
-    admTokHdr,
+    admTokCaller,
+    {},
     JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list" })
   );
   const mcpCallOk = await callJson(
     "POST",
     `https://${APP_HOST}/mcp`,
-    admTokHdr,
+    admTokCaller,
+    {},
     JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "people", arguments: {} } })
   );
   const mcpCallDenied = await callJson(
     "POST",
     `https://${APP_HOST}/mcp`,
-    docsTokHdr,
+    docsTokCaller,
+    {},
     JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "people", arguments: {} } })
   );
   const mcpUnkMethod = await callJson(
     "POST",
     `https://${APP_HOST}/mcp`,
-    admTokHdr,
+    admTokCaller,
+    {},
     JSON.stringify({ jsonrpc: "2.0", id: 6, method: "bogus/method" })
   );
   check(
@@ -776,7 +801,7 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
     new Request(`https://${privHost}/mcp`, {
       headers: {
         [PRIVATE]: privKey,
-        [CALLER]: "forged",
+        "x-erga-caller": "forged",
         ...Object.fromEntries(ALB_HEADERS.map((h) => [h, "forged"])),
       },
     }),
@@ -790,7 +815,7 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
     new Request(`https://${privHost}/mcp`, {
       headers: {
         [PRIVATE]: privKey,
-        [CALLER]: "forged",
+        "x-erga-caller": "forged",
         authorization: `Bearer ${privTok}`,
         ...Object.fromEntries(ALB_HEADERS.map((h) => [h, "forged"])),
       },
@@ -802,6 +827,7 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
     }
   );
   const strippedReq = strippedDirectSeen as Request | null;
+  const strippedCaller = strippedReq ? callerOf(strippedReq) : null;
   check(
     failures,
     strippedNoBearer.status === 401 &&
@@ -809,7 +835,8 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
       strippedReq != null &&
       !strippedReq.headers.has(PRIVATE) &&
       !strippedReq.headers.has("authorization") &&
-      strippedReq.headers.get(CALLER) !== "forged" &&
+      strippedCaller?.kind === "agent" &&
+      strippedCaller.sub === "sub-ada" &&
       ALB_HEADERS.every((h) => !strippedReq.headers.has(h)),
     "fromPrivate leaked stripped secret or ALB headers when no other headers remained"
   );
@@ -870,24 +897,25 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
     dev: (u: URL) => u.hostname === "127.0.0.1",
     signIn: { ...devApp.platform.signIn, devLogin: "pete" },
   };
-  let devCaller1 = "";
+  let devCaller1 = { kind: "none" } as Proven;
   await gated(devPlat, new Request("http://127.0.0.1:8787/documents"), async (req) => {
-    devCaller1 = req.headers.get(CALLER) ?? "";
+    devCaller1 = callerOf(req);
     return new Response("ok");
   });
-  let devCallerAs = "";
+  let devCallerAs = { kind: "none" } as Proven;
   await gated(devPlat, new Request("http://127.0.0.1:8787/documents?user=Ada%20Lovelace"), async (req) => {
-    devCallerAs = req.headers.get(CALLER) ?? "";
+    devCallerAs = callerOf(req);
     return new Response("ok");
   });
-  let devSignedOutKept = "";
+  let devSignedOutKept = { kind: "none" } as Proven;
   const devOutName = cookieName(new URL("http://127.0.0.1:8787/documents"), SIGNED_OUT);
   await gated(devPlat, new Request("http://127.0.0.1:8787/documents", { headers: { cookie: `${devOutName}=1` } }), async (req) => {
-    devSignedOutKept = req.headers.get(CALLER) ?? "";
+    devSignedOutKept = callerOf(req);
     return new Response("ok");
   });
-  const decodeCaller = (c: string) =>
-    c ? (JSON.parse(Buffer.from(c, "base64url").toString("utf8")) as { kind?: string; sub?: string }) : {};
+  const dc1 = devCaller1 as Proven;
+  const dcAs = devCallerAs as Proven;
+  const dcOut = devSignedOutKept as Proven;
   check(
     failures,
     privWrongHost.status === 404 &&
@@ -898,9 +926,11 @@ export async function checkReAddAndMountBoundaries(failures: string[]): Promise<
       privHadAlb === false &&
       failCb.status >= 400 &&
       albNoHdr.status === 401 &&
-      decodeCaller(devCaller1).sub === "pete" &&
-      decodeCaller(devCallerAs).sub === "ada-lovelace" &&
-      decodeCaller(devSignedOutKept).kind === "none",
+      dc1.kind === "person" &&
+      dc1.sub === "pete" &&
+      dcAs.kind === "person" &&
+      dcAs.sub === "ada-lovelace" &&
+      dcOut.kind === "none",
     "server/identity/mount.ts private/sso-fail/alb/dev checks failed"
   );
 

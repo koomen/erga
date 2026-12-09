@@ -28,7 +28,8 @@
 // ?user=Ada, else as the dev login, unless the browser signed in or out itself): its subject is the account's login.
 // It counts on this machine only.
 
-import { ACCESS_SIGN_OUT, CALLER, type Proven, SIGN_IN } from "../../gate/core.ts";
+import type { Proven } from "../../gate/caller.ts";
+import { ACCESS_SIGN_OUT, SIGN_IN } from "../../gate/core.ts";
 import type { Users } from "../directory/index.ts";
 import { type Platform, type Session, whoOf } from "../platform.ts";
 import { redirect } from "../http.ts";
@@ -228,7 +229,7 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
 const views = new WeakMap<Request, { login: string; doc: string }>();
 
 /** What a gate or the edge in front writes in a request, or reads from it: never a page's script's to say. */
-const NOT_A_PAGES = [CALLER, "authorization", "cookie", "cf-connecting-ip", "x-forwarded-for"];
+const NOT_A_PAGES = ["authorization", "cookie", "cf-connecting-ip", "x-forwarded-for"];
 
 /**
  * A request of the server's own browser, for the app to answer in process (worker/render.ts). It is nobody the

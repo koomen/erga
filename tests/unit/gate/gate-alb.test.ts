@@ -14,8 +14,8 @@ import {
   parseAlbSetting,
   SIGNED_OUT_HTML,
 } from "../../../gate/alb.ts";
-import { ASK, GATE_HEADERS, PRIVATE, SIGNED_OUT_AT } from "../../../gate/core.ts";
-import { readCaller } from "../../../gate/mounts/web.ts";
+import { callerOf, withCaller } from "../../../gate/caller.ts";
+import { ASK, PRIVATE, SIGNED_OUT_AT } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import { gated } from "../../../server/identity/index.ts";
 import { isAlbMode, signInOf } from "../../../server/identity/mode.ts";
@@ -81,8 +81,8 @@ async function albListener(
 
 describe("gate model: AWS ALB front door", () => {
   test("zero unauthenticated internet requests reach EC2, sign-out clears ALB shards without login loop, and SameSite=None CSRF is blocked", async () => {
-    // Keep ALB_STRIP_HEADERS strictly in sync with core's GATE_HEADERS + Access + ALB_HEADERS.
-    expect([...ALB_STRIP_HEADERS] as string[]).toEqual([...GATE_HEADERS, "cf-access-jwt-assertion", ...ALB_HEADERS]);
+    // Keep ALB_STRIP_HEADERS strictly aligned with ALB's boundary headers (`x-erga-gate`, `x-erga-private`, `x-amzn-oidc-*`).
+    expect([...ALB_STRIP_HEADERS] as string[]).toEqual([ASK, PRIVATE, ...ALB_HEADERS]);
 
     const alb = await makeKeyPair();
     const attacker = await makeKeyPair();
@@ -448,19 +448,31 @@ describe("gate model: AWS ALB front door", () => {
     // Non-ALB gate (`at: "inside"`): cross-origin WebSocket to /api/agent/events is refused 403 by the route itself.
     const cf = makeHttpsApp({ signInMode: "gate", agents: "off" });
     await cf.seedUser("ada", { role: "admin", sub: "sub-ada" });
-    const cfCaller = Buffer.from(
-      JSON.stringify({ kind: "person", p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada", i: Date.now() })
-    ).toString("base64url");
+    const cfCaller = {
+      kind: "person" as const,
+      p: "sso",
+      sub: "sub-ada",
+      email: "ada@example.com",
+      name: "Ada",
+      i: Date.now(),
+      e: Math.floor(Date.now() / 1000) + 3600,
+    };
     const cfCrossWs = await cf.callApp(
-      new Request(`https://${APP_HOST}/api/agent/events`, {
-        headers: { "x-erga-caller": cfCaller, upgrade: "websocket", origin: "https://evil.example.org" },
-      })
+      withCaller(
+        new Request(`https://${APP_HOST}/api/agent/events`, {
+          headers: { upgrade: "websocket", origin: "https://evil.example.org" },
+        }),
+        cfCaller
+      )
     );
     expect(cfCrossWs.status).toBe(403);
     const cfNonWs = await cf.callApp(
-      new Request(`https://${APP_HOST}/api/agent/events`, {
-        headers: { "x-erga-caller": cfCaller, origin: `https://${APP_HOST}` },
-      })
+      withCaller(
+        new Request(`https://${APP_HOST}/api/agent/events`, {
+          headers: { origin: `https://${APP_HOST}` },
+        }),
+        cfCaller
+      )
     );
     expect(cfNonWs.status).toBe(426);
   });
@@ -514,7 +526,7 @@ describe("gate model: AWS ALB front door", () => {
       const req = new Request(`https://${APP_HOST}/documents`, { headers: { [ALB_HEADER]: jwt } });
       const proof = await albOf(req, cfg, ask);
       const res = await fromAlb(req, { alb: cfg, shell: APP_HOST, ask }, async (uReq) => {
-        caller = readCaller(uReq, webPort) as unknown as Record<string, unknown>;
+        caller = callerOf(uReq) as unknown as Record<string, unknown>;
         return new Response("ok", { status: 200 });
       });
       return { proof, res, caller };

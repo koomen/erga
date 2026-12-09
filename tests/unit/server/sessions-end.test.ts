@@ -2,9 +2,8 @@
 // every isolate, and bans nobody. A role taken away, and given back, counts at once on every isolate too.
 
 import { expect, setSystemTime, test } from "bun:test";
-import { ASK, CALLER } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { type Caller, withCaller } from "../../../gate/caller.ts";
+import { ASK } from "../../../gate/core.ts";
 import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
 import { text } from "../../../server/http.ts";
 import { sessionOf, signedOut } from "../../../server/identity/admit.ts";
@@ -100,23 +99,20 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
 
   const signInAt = Date.now() - 5_000;
   const reqFor = (i: number, path = "/api/tools/whoami") =>
-    new Request(`https://erga.example.com${path}`, {
-      method: path == "/api/tools/whoami" ? "POST" : "GET",
-      headers: {
-        [CALLER]: writeCaller(
-          {
-            kind: "person",
-            p: "sso",
-            sub: "sub-bob",
-            email: "bob@example.com",
-            name: "Bob",
-            i,
-            e: Math.floor(i / 1000) + 3600,
-          },
-          webPort
-        ),
-      },
-    });
+    withCaller(
+      new Request(`https://erga.example.com${path}`, {
+        method: path == "/api/tools/whoami" ? "POST" : "GET",
+      }),
+      {
+        kind: "person",
+        p: "sso",
+        sub: "sub-bob",
+        email: "bob@example.com",
+        name: "Bob",
+        i,
+        e: Math.floor(i / 1000) + 3600,
+      }
+    );
 
   // Warm Isolate B's 10 s Users.known cache (first request populates cache + last_seen).
   expect((await sessionOf(platformB, reqFor(signInAt)))?.login).toBe("bob");
@@ -186,15 +182,12 @@ test("the re-check (sign_in_recheck_hours): a sign-in older than its hours opens
   const HOUR = 3_600_000;
   // A request with a sign-in made `hours` ago: a page load (`dest` document), or a page's own request.
   const req = (hours: number, o: { path?: string; dest?: string; p?: string; host?: string } = {}) =>
-    new Request(`https://${o.host ?? "erga.example.com"}${o.path ?? "/ada/notes?x=1"}`, {
-      headers: {
-        ...(o.dest ? { "sec-fetch-dest": o.dest } : {}),
-        [CALLER]: writeCaller(
-          { kind: "person", p: o.p ?? "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: Date.now() - hours * HOUR, e: 1e12 },
-          webPort
-        ),
-      },
-    });
+    withCaller(
+      new Request(`https://${o.host ?? "erga.example.com"}${o.path ?? "/ada/notes?x=1"}`, {
+        headers: o.dest ? { "sec-fetch-dest": o.dest } : undefined,
+      }),
+      { kind: "person", p: o.p ?? "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: Date.now() - hours * HOUR, e: 1e12 }
+    );
   const answer = (platform: Platform, r: Request): (number | string | null)[] => {
     const a = signedOut(platform, r, text("for nobody", 401));
     return [a.status, a.headers.location ?? null, a.headers[ASK] ?? null];
@@ -268,8 +261,7 @@ test("the re-check follows a person: their agents' tokens and open connections c
   } as unknown as Platform;
   const HOUR = 3_600_000;
   const start = Date.now();
-  const request = (caller: Parameters<typeof writeCaller>[0]) =>
-    new Request("https://erga.example.com/api/tools/documents", { headers: { [CALLER]: writeCaller(caller, webPort) } });
+  const request = (caller: Caller) => withCaller(new Request("https://erga.example.com/api/tools/documents"), caller);
   const agent = () => sessionOf(platform, request({ kind: "agent", p: "sso", sub: "sub-bob", g: grant.id }));
   // Bob's browser, with a sign-in made `hours` ago.
   const bob = (hours: number) =>

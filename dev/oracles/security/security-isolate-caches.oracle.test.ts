@@ -13,14 +13,11 @@
 import { Arbitrary, Schema } from "effect";
 import { Permissions } from "../../../document/api/permissions.ts";
 import { HOME_OWNER } from "../../../document/model/names.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
-import { CALLER, type Proven } from "../../../gate/core.ts";
+import { type Proven, withCaller } from "../../../gate/caller.ts";
+import { ASK } from "../../../gate/core.ts";
 import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
 import { documentRoutes, forgetDecisions } from "../../../server/documents/index.ts";
-import { respond } from "../../../server/http.ts";
-import { ASK } from "../../../gate/core.ts";
-import { text } from "../../../server/http.ts";
+import { respond, text } from "../../../server/http.ts";
 import { actingAdmin, sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -109,10 +106,6 @@ function truthEffectiveDocRole(s: TruthState): "editor" | "commenter" | "viewer"
   const own = s.aliceDocRole;
   const any = s.anyoneDocRole;
   return own && any ? (DOC_ROLE_RANK[own] >= DOC_ROLE_RANK[any] ? own : any) : (own ?? any);
-}
-
-function makeCallerHeader(caller: Proven): string {
-  return writeCaller(caller as never, webPort);
 }
 
 async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) => void): Promise<void> {
@@ -305,7 +298,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           i: now,
           e: Math.floor(now / 1000) + 3600,
         };
-        const req = new Request("https://erga.example/documents", { headers: { [CALLER]: makeCallerHeader(caller) } });
+        const req = withCaller(new Request("https://erga.example/documents"), caller);
         if (await sessionOf(plats[op.iso], req)) err = `reqUnknownSso(${op.iso}) admitted an unknown subject`;
         else if (signedOut(plats[op.iso], req, text("ok", 200)).headers[ASK] != null)
           err = `reqUnknownSso(${op.iso}) ended=true for unknown subject`;
@@ -360,14 +353,16 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           i: truth.cookieIssuedAt,
           e: Math.floor(now / 1000) + 3600,
         };
-        const req = new Request(`https://erga.example/d/${DOC_ID}/files/style.css`, {
-          headers: {
-            [CALLER]: makeCallerHeader(caller),
-            "X-Erga-Parent-Fetch": "1",
-            "Sec-Fetch-Site": "same-origin",
-            "Sec-Fetch-Dest": "empty",
-          },
-        });
+        const req = withCaller(
+          new Request(`https://erga.example/d/${DOC_ID}/files/style.css`, {
+            headers: {
+              "X-Erga-Parent-Fetch": "1",
+              "Sec-Fetch-Site": "same-origin",
+              "Sec-Fetch-Dest": "empty",
+            },
+          }),
+          caller
+        );
         const sess = await sessionOf(plats[op.iso], req);
         const isAdm = await actingAdmin(dirs[op.iso].users, sess);
         const fileRes = await respond(documentRoutes, req, plats[op.iso]);
@@ -391,9 +386,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           i: truth.cookieIssuedAt,
           e: Math.floor(now / 1000) + 3600,
         };
-        const req = new Request("https://erga.example/documents", {
-          headers: { [CALLER]: makeCallerHeader(caller) },
-        });
+        const req = withCaller(new Request("https://erga.example/documents"), caller);
         const readsBefore = sqlReads;
         const prevCache = truth.bearerCache[op.iso];
         const prevDirAt = truth.dirKnownAt[op.iso];
@@ -488,7 +481,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           i: truth.cookieIssuedAt,
           e: Math.floor(now / 1000) + 3600,
         };
-        const headers: Record<string, string> = { [CALLER]: makeCallerHeader(caller) };
+        const headers: Record<string, string> = {};
         if (op.forgedHeaders) {
           headers["x-erga-checked"] = "files";
           headers["x-erga-who"] = JSON.stringify({ login: "ada", admin: true });
@@ -500,7 +493,7 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
         lastAuthReq = null;
         const docRes = await respond(
           documentRoutes,
-          new Request(`https://erga.example/d/${DOC_ID}/doc/secret.txt`, { headers }),
+          withCaller(new Request(`https://erga.example/d/${DOC_ID}/doc/secret.txt`, { headers }), caller),
           plats[op.iso]
         );
         const body = await docRes.text();
@@ -541,14 +534,16 @@ async function driveReal(plan: CacheHistory, observe: (cp: string, v: unknown) =
           observe("reach", "doc-direct-anyone-commenter");
       } else if (op.t == "reqBearer") {
         const caller: Proven = { kind: "agent", p: "erga", sub: "sub-alice", g: "g-alice" };
-        const req = new Request(`https://erga.example/d/${DOC_ID}/files/style.css`, {
-          headers: {
-            [CALLER]: makeCallerHeader(caller),
-            "X-Erga-Parent-Fetch": "1",
-            "Sec-Fetch-Site": "same-origin",
-            "Sec-Fetch-Dest": "empty",
-          },
-        });
+        const req = withCaller(
+          new Request(`https://erga.example/d/${DOC_ID}/files/style.css`, {
+            headers: {
+              "X-Erga-Parent-Fetch": "1",
+              "Sec-Fetch-Site": "same-origin",
+              "Sec-Fetch-Dest": "empty",
+            },
+          }),
+          caller
+        );
         const cached = truth.bearerCache[op.iso];
         // A negative Users.known entry always re-reads live in Users.allowed(), refreshing Users.known; only a fresh positive entry stays cached.
         const positiveHit = cached != null && cached.allowed && now - cached.at < REMEMBER_MS;

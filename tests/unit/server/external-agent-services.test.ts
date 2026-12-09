@@ -13,7 +13,7 @@ import { missing } from "../../../deploy/own/flow.ts";
 import { varsOf } from "../../../deploy/own/plan.ts";
 import { REGISTER, TOKEN_PATH } from "../../../gate/agents.ts";
 import { ALB_HEADER, parseAlbSetting } from "../../../gate/alb.ts";
-import { ASK, CALLER, PRIVATE, RESOURCE, SERVER, open, seal } from "../../../gate/core.ts";
+import { ASK, PRIVATE, RESOURCE, SERVER, open, seal } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import { edgeKey } from "../../../server/identity/caller.ts";
 import { gated, parsePrivateHost, parseRedirectList } from "../../../server/identity/index.ts";
@@ -299,7 +299,7 @@ describe("AWS ALB + private agent listener (x-erga-private + EC2 edgeKey)", () =
       new Request(`https://${PRIVATE_HOST}${SERVER}`, {
         headers: {
           [PRIVATE]: "wrong-key-at-least-32-characters-long",
-          [CALLER]: webPort.enc(JSON.stringify({ kind: "agent", p: "sso", sub: ada.sub, g: "forged" })),
+          "x-erga-caller": webPort.enc(JSON.stringify({ kind: "agent", p: "sso", sub: ada.sub, g: "forged" })),
         },
       }),
       h.callApp

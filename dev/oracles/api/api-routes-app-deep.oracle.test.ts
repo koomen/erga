@@ -1,8 +1,7 @@
 // Deep HTTP routing, security boundary, and header-sanitization oracles for server/documents/routes.ts and server/app.ts.
 import { Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { CALLER } from "../../../gate/core.ts";
-import { webPort } from "../../../gate/port.ts";
+import { withCaller } from "../../../gate/caller.ts";
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
 import { app } from "../../../server/app.ts";
 import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs } from "../../../server/documents/routes.ts";
@@ -388,17 +387,17 @@ defineOracle<AppDeepCase>({
         } as never);
         try {
           if (kind === "refused-and-custom-domain") {
-            const agentHdr = { [CALLER]: webPort.enc(JSON.stringify({ kind: "agent", id: "g1" })) };
+            const agent = { kind: "agent" as const, p: "sso", sub: "s1", g: "g1" };
             const rRefused = await runApp(
-              new Request("https://erga.example/documents", { headers: agentHdr }),
+              withCaller(new Request("https://erga.example/documents"), agent),
               makeRoutePlatform({ refusedAgent: true, session: null, agents: "bridge" })
             );
             const rRefusedOff = await runApp(
-              new Request("https://erga.example/documents", { headers: agentHdr }),
+              withCaller(new Request("https://erga.example/documents"), agent),
               makeRoutePlatform({ refusedAgent: true, session: null, agents: "off", privateHost: "mcp.erga.example" })
             );
             const rRefusedPriv = await runApp(
-              new Request("https://mcp.erga.example/mcp", { method: "POST", headers: agentHdr }),
+              withCaller(new Request("https://mcp.erga.example/mcp", { method: "POST" }), agent),
               makeRoutePlatform({ refusedAgent: true, session: null, agents: "off", privateHost: "mcp.erga.example" })
             );
             // Custom domain with nothing live: shared part serves on GET/HEAD (not POST), /_erga/api/llm -> 404 nothing, /_erga/sign-out passes through

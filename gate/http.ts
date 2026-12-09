@@ -1,6 +1,9 @@
 // Internal value, cookie, query and response helpers for gate/core.ts.
 
-import type { Answer, Caller, Config, Port, Req } from "./core.ts";
+import { NOBODY, type Caller } from "./caller.ts";
+import type { Answer, Config, Port, Req } from "./core.ts";
+
+export { NOBODY };
 
 export const same = (a: string, b: string) => {
   let d = a.length ^ b.length;
@@ -143,8 +146,6 @@ export const forward = (caller: Caller): Answer => ({
   caller,
   cookies: [],
 });
-
-export const NOBODY: { kind: "none" } = { kind: "none" };
 
 /**
  * A page's own request (a frame's or a tab's document): the only kind a redirect to sign in helps, and the only answer

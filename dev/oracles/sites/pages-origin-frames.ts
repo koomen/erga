@@ -2,7 +2,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
+import { APP_HOST, asCaller, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
 import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specPagesOrigin, specShellFetch } from "../auth-model.ts";
 
 const SECRET_FILE = "PRIVATE-DOC-BYTES-987654";
@@ -256,39 +256,37 @@ defineOracle<LoaderShell, LoaderShell, LoaderShellObs>({
         const rogueSw403 = rogueRes.status === 403;
 
         // 5. App-origin /d/<id>/files/<rel> route (GET|HEAD allowed; POST/PUT/DELETE, traversal, and bad fetch context refused)
-        const adaCaller = callerHeader({
-          kind: "person",
+        const adaCaller = {
+          kind: "person" as const,
           p: ada.provider,
           sub: ada.sub,
           email: "ada@example.com",
           name: "Ada",
           i: PLAN_NOW_MS,
           e: PLAN_NOW_S + 3600,
-        });
+        };
         const pfHeaders = {
-          ...adaCaller,
           "x-erga-parent-fetch": "1",
           "sec-fetch-site": "same-origin",
           "sec-fetch-dest": "empty",
         };
         const validFilesRes = await h.callApp(
-          new Request(`https://${APP_HOST}/d/docpf001/files/style.css`, { method: plan.validMethod, headers: pfHeaders })
+          asCaller(`https://${APP_HOST}/d/docpf001/files/style.css`, adaCaller, { method: plan.validMethod, headers: pfHeaders })
         );
         const badMethodRes = await h.callApp(
-          new Request(`https://${APP_HOST}/d/docpf001/files/style.css`, { method: plan.badMethod, headers: pfHeaders })
+          asCaller(`https://${APP_HOST}/d/docpf001/files/style.css`, adaCaller, { method: plan.badMethod, headers: pfHeaders })
         );
         const bad = badRelOf(plan.badPathKind, "docpf002");
         const badPathRes = await h.callApp(
-          new Request(`https://${APP_HOST}/d/docpf001/files/${bad.rel}`, { method: "GET", headers: pfHeaders })
+          asCaller(`https://${APP_HOST}/d/docpf001/files/${bad.rel}`, adaCaller, { method: "GET", headers: pfHeaders })
         );
         const badCtxHeaders: Record<string, string> = {
-          ...adaCaller,
           ...(plan.badFetchKind !== "missing-header" ? { "x-erga-parent-fetch": "1" } : {}),
           "sec-fetch-site": plan.badFetchKind === "cross-site" ? "cross-site" : "same-origin",
           "sec-fetch-dest": plan.badFetchKind === "nav-dest" ? "document" : "empty",
         };
         const badCtxRes = await h.callApp(
-          new Request(`https://${APP_HOST}/d/docpf001/files/style.css`, { method: "GET", headers: badCtxHeaders })
+          asCaller(`https://${APP_HOST}/d/docpf001/files/style.css`, adaCaller, { method: "GET", headers: badCtxHeaders })
         );
 
         observe("obs", {
@@ -455,29 +453,28 @@ defineOracle<FilesAccess, FilesAccess, FilesAccessObs>({
         if (plan.bobRoleCleared) await h.dir.users.add(root, "bob", { access: false });
 
         const probe = async (who: { provider: string; sub: string; login: string } | null) => {
-          const auth = who
-            ? callerHeader({
-                kind: "person",
+          const caller = who
+            ? {
+                kind: "person" as const,
                 p: who.provider,
                 sub: who.sub,
                 email: `${who.login}@example.com`,
                 name: who.login,
                 i: PLAN_NOW_MS,
                 e: PLAN_NOW_S + 3600,
-              })
-            : {};
+              }
+            : ({ kind: "none" } as const);
           const viewRes = await h.callApp(
-            new Request(`https://${APP_HOST}/ada/shared-doc`, {
-              headers: { accept: "text/html", "sec-fetch-dest": "document", ...auth },
+            asCaller(`https://${APP_HOST}/ada/shared-doc`, caller, {
+              headers: { accept: "text/html", "sec-fetch-dest": "document" },
             })
           );
           const filesRes = await h.callApp(
-            new Request(`https://${APP_HOST}/d/docfa001/files/index.html`, {
+            asCaller(`https://${APP_HOST}/d/docfa001/files/index.html`, caller, {
               headers: {
                 "x-erga-parent-fetch": "1",
                 "sec-fetch-site": "same-origin",
                 "sec-fetch-dest": "empty",
-                ...auth,
               },
             })
           );

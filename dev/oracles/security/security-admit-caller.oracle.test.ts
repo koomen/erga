@@ -3,8 +3,8 @@
 
 import { Arbitrary, Schema } from "effect";
 import { HttpServerResponse } from "effect/http";
-import { ASK, CALLBACK, CALLER, HEALTH, type Identity, type Proven, SIGN_IN, SIGNED_OUT_AT } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
+import { type Identity, type Proven, withCaller } from "../../../gate/caller.ts";
+import { ASK, CALLBACK, HEALTH, SIGN_IN, SIGNED_OUT_AT } from "../../../gate/core.ts";
 import { webPort } from "../../../gate/port.ts";
 import { toWeb } from "../../../server/http.ts";
 import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
@@ -29,10 +29,7 @@ import "./sign-in-decides.ts";
 import { toyAccessAgentLabel, toyAdmit, type ToyAdmitState, toyIsLocal, toyProviderFor, toySignedOutAction } from "./toy.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
-
-function callerHeader(caller: Proven | { kind: "person"; p: string; sub: string; email: string; name: string }): string {
-  return writeCaller(caller as never, webPort);
-}
+let edgeProbe = 0;
 
 // ============================================================================
 // Oracle 4: Session Admission, View Requests, Revocation & Signed-Out (`admit.ts`)
@@ -499,7 +496,9 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
         let viewStrippedHeaders = true;
         if (f.useViewRequest) {
           const forged = new Headers({
-            [CALLER]: callerHeader({ kind: "person", p: DEV, sub: "devuser", email: "", name: "dev", i: NOW_T, e: NOW_T / 1000 + 3600 }),
+            "x-erga-caller": webPort.enc(
+              JSON.stringify({ kind: "person", p: DEV, sub: "devuser", email: "", name: "dev", i: NOW_T, e: NOW_T / 1000 + 3600 })
+            ),
             authorization: "Bearer forged-tok",
             cookie: "erga=forged",
             "cf-connecting-ip": "198.51.100.1",
@@ -510,7 +509,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
           });
           req = viewRequest(f.url, { method: plan.method, headers: forged }, f.viewMark);
           viewStrippedHeaders =
-            !req.headers.has(CALLER) &&
+            callerOf(req).kind === "none" &&
             !req.headers.has("authorization") &&
             !req.headers.has("cookie") &&
             !req.headers.has("cf-connecting-ip") &&
@@ -518,10 +517,10 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
             req.headers.get("x-kept") === "ok";
         } else {
           const headers = new Headers();
-          if (f.caller.kind !== "none") headers.set(CALLER, callerHeader(f.caller));
           if (plan.ua) headers.set("user-agent", plan.ua);
           if (plan.secFetchDest) headers.set("sec-fetch-dest", plan.secFetchDest);
           req = new Request(f.url, { method: plan.method, headers });
+          if (f.caller.kind !== "none") withCaller(req, f.caller as Proven);
         }
 
         const s1 = await sessionOf(platform, req);
@@ -558,12 +557,10 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
           );
           if ((await sessionOf(platform, rootMark)) !== null || (await sessionOf(platform, singleMark)) !== null) extraChecksOk = false;
         } else if (plan.actor === "agentAccessValid") {
-          const noClientReq = new Request(f.url, {
-            headers: { [CALLER]: callerHeader({ kind: "agent", p: "access", sub: "sub-ada", g: "gRevoked" }) },
-          });
+          const noClientReq = withCaller(new Request(f.url), { kind: "agent", p: "access", sub: "sub-ada", g: "gRevoked" });
           if ((await sessionOf(platform, noClientReq)) !== null) extraChecksOk = false;
           const nullGrantPlat = { ...platform, grants: { ...platform.grants, forAccessClient: async () => null } } as unknown as Platform;
-          const acReq = new Request(f.url, { headers: { [CALLER]: callerHeader(f.caller) } });
+          const acReq = withCaller(new Request(f.url), f.caller as Proven);
           if ((await sessionOf(nullGrantPlat, acReq)) !== null) extraChecksOk = false;
           const adminAcPlat = {
             ...platform,
@@ -572,7 +569,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
               forAccessClient: async () => ({ id: "gA", login: "ada", label: "x", scope: "admin", docId: null }),
             },
           } as unknown as Platform;
-          const acAdminReq = new Request(f.url, { headers: { [CALLER]: callerHeader(f.caller) } });
+          const acAdminReq = withCaller(new Request(f.url), f.caller as Proven);
           if ((await sessionOf(adminAcPlat, acAdminReq))?.admin !== true) extraChecksOk = false;
         } else if (plan.actor === "personActive" && !plan.devHost) {
           let seenName: string | null | undefined;
@@ -589,7 +586,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
               },
             },
           } as unknown as Platform;
-          await sessionOf(spyPlat, new Request(f.url, { headers: { [CALLER]: callerHeader(f.caller) } }));
+          await sessionOf(spyPlat, withCaller(new Request(f.url), f.caller as Proven));
           if (seenName !== null) extraChecksOk = false;
         }
 
@@ -897,20 +894,21 @@ defineOracle<CallerPlan, CallerPlan, CallerObs>({
         } as unknown as Platform;
 
         const rawCaller = plan.memberOnlyCaller
-          ? { kind: "person" as const, p: "github", sub: "1", email: "Ada@Example.COM", name: "Ada" }
+          ? ({ kind: "person" as const, p: "github", sub: "1", email: "Ada@Example.COM", name: "Ada" } as unknown as Proven)
           : { kind: "person" as const, p: "github", sub: "1", email: "Ada@Example.COM", name: "Ada", i: NOW_T, e: NOW_T / 1000 + 3600 };
-        const req = new Request(urlStr, { headers: { [CALLER]: callerHeader(rawCaller) } });
+        const req = withCaller(new Request(urlStr), rawCaller);
         const who = callerOf(req);
         const id: Identity = { p: "github", sub: "1", email: "Ada@Example.COM", name: "" };
         const vouched = vouchedOf(platform, id);
         const askedWeb = toWeb(asking(HttpServerResponse.empty({ status: 200 }), "out"));
 
-        for (let i = 0; i < 6; i++) await edgeKey(`s-${i}`);
+        const tag = `${plan.mode}-${plan.path}-${++edgeProbe}`;
+        for (let i = 0; i < 6; i++) await edgeKey(`s-${tag}-${i}`);
         const cfg = await gateConfig(platform, url);
         const cookiesList = await signInCookiesFor(platform, url, id, NOW_T);
         const vNamed = vouchedOf(platform, { p: "github", sub: "2", email: "", name: "Ada" });
-        const ek1 = await edgeKey("caller-secret");
-        const ekExpected = await webPort.hmac("erga-edge-key:caller-secret", "the gate inside the Worker");
+        const ek1 = await edgeKey(`caller-secret-${tag}`);
+        const ekExpected = await webPort.hmac(`erga-edge-key:caller-secret-${tag}`, "the gate inside the Worker");
         const nonLocalPortContent = contentDomain(platform, new URL("https://app.example.com:8443/"));
         const callerExtraOk =
           vNamed.name === "Ada" && vNamed.emails.length === 0 && ek1 === ekExpected && nonLocalPortContent === "pages.example.com";

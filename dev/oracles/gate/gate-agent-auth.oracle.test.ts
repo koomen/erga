@@ -3,7 +3,8 @@
 
 import { Schema } from "effect";
 import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
-import { after, ASK, CALLER, type Config, FORM, gate, open, seal } from "../../../gate/core.ts";
+import { callerOf } from "../../../gate/caller.ts";
+import { after, ASK, type Config, FORM, gate, open, seal } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
 import { webPort } from "../../../gate/port.ts";
 import { World } from "../../machines/gate/model/world.ts";
@@ -145,9 +146,8 @@ defineOracle<GateFix, GateFix, { ok: true }>({
               port: webPort,
               exchange: async () => new Response("no", { status: 400 }),
               upstream: async (req: Request) => {
-                const raw = req.headers.get(CALLER);
-                const who = raw ? (JSON.parse(Buffer.from(raw, "base64url").toString()) as { kind?: string; g?: string }) : null;
-                if (who?.kind === "agent" && who.g === "grant-1" && !grantRevoked) {
+                const who = callerOf(req);
+                if (who.kind === "agent" && who.g === "grant-1" && !grantRevoked) {
                   return new Response("", { status: 200, headers: { [ASK]: "refresh" } });
                 }
                 return new Response("Sign in first", { status: 401 });

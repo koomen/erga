@@ -28,9 +28,7 @@ import { gated, Grants, sessionOf } from "../../server/identity/index.ts";
 import { useAssets } from "../../server/pages/index.ts";
 import type { Platform } from "../../server/platform";
 import type { AssetManifest } from "../../shared/assets.ts";
-import { CALLER, type Caller } from "../../gate/core.ts";
-import { writeCaller } from "../../gate/mounts/web.ts";
-import { webPort } from "../../gate/port.ts";
+import { type Caller, withCaller } from "../../gate/caller.ts";
 import { memory } from "./memory-sql";
 import { memorySite, type MemorySite } from "./sites";
 import { promised, type Promised } from "./promised";
@@ -87,8 +85,9 @@ const LANDING = { "index.html": "<!doctype html><html><head><title>Erga</title><
 
 export const ROOT = "http://localhost";
 
-/** The header the gate names a caller in: for a test that calls a route itself, with no gate in front of it. */
-export const calling = (caller: Caller) => ({ [CALLER]: writeCaller(caller, webPort) });
+/** Attaches a verified caller in memory to a Request: for a test that calls a route itself, with no gate in front. */
+export { withCaller };
+export const calling = (url: string, caller: Caller, init?: RequestInit) => withCaller(new Request(url, init), caller);
 
 export interface ServerOptions {
   /** The documents' timers (the versions' pause, the write delay): short unless said. */

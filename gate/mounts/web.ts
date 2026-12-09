@@ -4,20 +4,20 @@
 //   1. the request as the core reads it (`reqOf`);
 //   2. the core's answer; the two things it can't do itself: /oauth/token's body into the header, and the sign-in's
 //      code exchange (`exchange`), after which the core signs;
-//   3. on to Erga (`upstream`), without the gate's cookies and tokens, with the caller in a header written here;
+//   3. on to Erga (`upstream`), without the gate's cookies and tokens, with the caller attached in memory (`gate/caller.ts`);
 //   4. what Erga's answer asks of the gate (core.ts, `after`), and the cookies the core adds.
 //
 // It decides nothing: each decision is the core's, or (the two that need the network) access.ts's and oidc.ts's.
 //
-// Trap: the caller's header is written on every request that goes on, whatever came in under its name. Erga trusts it
-// only because nothing reaches Erga but through here (or `gate/alb.ts` / `gate/private.ts` on AWS SSO).
+// Trap: verified identity is attached directly to the forwarded `Request` in memory (`withCaller`), never in an HTTP
+// header, and `new Request(request.url, ...)` is used instead of `new Request(request, { headers })` so stripping every
+// header never hits Bun's empty-Headers copy bug.
 
+import { withCaller } from "../caller.ts";
 import {
   after,
   type Answer,
   ASK,
-  type Caller,
-  CALLER,
   type Config,
   endState,
   EXCHANGE,
@@ -119,17 +119,6 @@ const answerOf = (a: Extract<Answer, { do: "respond" }>, more: string[] = []) =>
   return new Response(a.status == 204 || a.status == 302 ? null : a.body, { status: a.status, headers });
 };
 
-/** The caller as the header carries it, and back (Erga's side reads it). */
-export const writeCaller = (caller: Caller, port: Port) => port.enc(JSON.stringify(caller));
-export function readCaller(request: Request, port: Port): Caller {
-  try {
-    const c = JSON.parse(port.dec(request.headers.get(CALLER) ?? "") ?? "");
-    return c && typeof c.kind == "string" ? c : { kind: "none" };
-  } catch {
-    return { kind: "none" };
-  }
-}
-
 /** The gate's answer to a request, or Erga's behind it. */
 export async function handle(request: Request, m: Mount): Promise<Response> {
   const c = await m.config(request);
@@ -141,10 +130,7 @@ export async function handle(request: Request, m: Mount): Promise<Response> {
     a = await gate(q, c, m.port);
   }
   if (a.do == "refresh") {
-    const check = new Request(new URL(REFRESH, request.url), {
-      method: "POST",
-      headers: { [CALLER]: writeCaller({ kind: "agent", ...a.agent }, m.port) },
-    });
+    const check = withCaller(new Request(new URL(REFRESH, request.url), { method: "POST" }), { kind: "agent", ...a.agent });
     const verified = await m.upstream(check);
     if (verified.status == 200 && verified.headers.get(ASK)?.split(" ")[0] == "refresh") {
       q.headers[EXCHANGE] = await seal(m.port, c.key, "v", a.agent, Math.floor(q.now / 1000) + 60);
@@ -174,7 +160,7 @@ export async function handle(request: Request, m: Mount): Promise<Response> {
   }
   if (a.do == "respond") return answerOf(a);
   if (a.do != "forward") return new Response("Bad request", { status: 400 });
-  // On to Erga: none of the gate's cookies or tokens, and the caller as the gate found it.
+  // On to Erga: none of the gate's cookies or tokens, and the caller attached in memory.
   const headers = new Headers(request.headers);
   const drop = new Set(GATE_COOKIES(c));
   const kept = (headers.get("cookie") ?? "").split(";").filter((part) => part.trim() && !drop.has(part.split("=")[0].trim()));
@@ -182,8 +168,8 @@ export async function handle(request: Request, m: Mount): Promise<Response> {
   else headers.delete("cookie");
   if (/^Bearer(?:\s|$)/i.test(headers.get("authorization") ?? "")) headers.delete("authorization");
   for (const h of [...GATE_HEADERS, "cf-access-jwt-assertion"]) headers.delete(h);
-  headers.set(CALLER, writeCaller(a.caller, m.port));
-  const answer = await m.upstream(new Request(request, { headers }));
+  const fwd = withCaller(new Request(request.url, { method: request.method, headers, body: request.body }), a.caller);
+  const answer = await m.upstream(fwd);
   const ask = answer.headers.get(ASK);
   // A socket's answer goes as it is (a copy would lose the socket).
   if (answer.status == 101 || (!ask && !a.cookies.length)) return answer;

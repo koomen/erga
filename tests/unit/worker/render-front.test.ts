@@ -97,14 +97,7 @@ async function front(allow: string[] | null = [], content = "localhost") {
     if (path == "/manifest.json") return Response.json(MANIFEST);
     return new Response("", { headers: { "Content-Type": path.endsWith(".css") ? "text/css" : "text/javascript" } });
   };
-  const ask = (path: string, init: RequestInit = {}) =>
-    s.erga(
-      new Request(ORIGIN + path, {
-        redirect: "manual",
-        ...init,
-        headers: { ...calling(ADA), ...(init.headers as Record<string, string>) },
-      })
-    );
+  const ask = (path: string, init: RequestInit = {}) => s.erga(calling(ORIGIN + path, ADA, { redirect: "manual", ...init }));
   const tool = async (name: string, args: object) => {
     const r = await ask(`/api/tools/${name}`, {
       method: "POST",
@@ -210,7 +203,7 @@ for (const content of SITES)
       `Promise.all([
       fetch("${ORIGIN}/d/${id}/api/doc").then((r) => r.status, () => "refused"),
       fetch("${ORIGIN}/d/${id}/api/doc", { mode: "no-cors" }).then((r) => r.type, () => "refused"),
-      fetch("/d/${id}/api/doc", { headers: { "x-erga-caller": "${calling(ADA)["x-erga-caller"]}", Authorization: "Bearer x" } }).then((r) => r.status),
+      fetch("/d/${id}/api/doc", { headers: { "x-erga-caller": "${Buffer.from(JSON.stringify(ADA)).toString("base64url")}", Authorization: "Bearer x" } }).then((r) => r.status),
     ])`
     );
     expect(tried).toEqual(["refused", "opaque", 403]);

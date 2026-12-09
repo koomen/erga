@@ -17,9 +17,8 @@ import {
   SIGNED_OUT_AT,
   SIGNED_OUT_HTML,
 } from "../../../gate/alb.ts";
-import { ASK, CALLER } from "../../../gate/core.ts";
-import { readCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { callerOf } from "../../../gate/caller.ts";
+import { ASK } from "../../../gate/core.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
@@ -556,7 +555,7 @@ defineOracle<
         let sawUpstream: { caller: { kind: string; p?: string; sub?: string; email?: string }; headers: Headers } | null = null;
         const trusted = "https://agent.example.org/cb";
         const challenge = "a".repeat(43);
-        const cookieHeader = `${ALB_COOKIE_PREFIX}-0=abc; ${ALB_COOKIE_PREFIX}-1=def; ${ALB_NONCE_COOKIE}=xyz; __Host-erga=forged; __Host-out=1; theme=dark`;
+        const cookieHeader = `${ALB_COOKIE_PREFIX}-0=abc; ${ALB_COOKIE_PREFIX}-1=def; ${ALB_NONCE_COOKIE}=xyz; theme=dark`;
         let req: Request;
         switch (plan.scenario) {
           case "authedGet":
@@ -566,7 +565,7 @@ defineOracle<
                 "x-amzn-oidc-identity": "sub-ada",
                 "x-amzn-oidc-accesstoken": "secret-access",
                 authorization: "Bearer leaked-token",
-                [CALLER]: "forged-caller",
+                "x-erga-caller": "forged-caller",
                 cookie: cookieHeader,
               },
             });
@@ -725,7 +724,7 @@ defineOracle<
           },
           async (upstreamReq) => {
             sawUpstream = {
-              caller: readCaller(upstreamReq, webPort) as { kind: string; p?: string; sub?: string; email?: string },
+              caller: callerOf(upstreamReq) as { kind: string; p?: string; sub?: string; email?: string },
               headers: new Headers(upstreamReq.headers),
             };
             // An ended session's page (server/identity/admit.ts, `signedOut`): the same address again, asking "out".
@@ -1039,7 +1038,7 @@ defineOracle<EmailClaimPlan, EmailClaimPlan, { accepted: boolean; status: number
         const proof = await albOf(req, alb, ask, NOW_MS);
         let sawCaller: { email?: string } | null = null;
         const res = await fromAlb(req, { alb, shell: "erga.example.com", ask, now: NOW_MS }, async (uReq) => {
-          sawCaller = readCaller(uReq, webPort) as { email?: string };
+          sawCaller = callerOf(uReq) as { email?: string };
           return new Response("ok", { status: 200 });
         });
         const upstreamEmail = (sawCaller as { email?: string } | null)?.email ?? null;

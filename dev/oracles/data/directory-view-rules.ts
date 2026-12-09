@@ -4,7 +4,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS } from "../https-app.ts";
+import { APP_HOST, makeHttpsApp, PLAN_NOW_MS, withCaller } from "../https-app.ts";
 import { type SpecAccessWorld, type SpecUserState, specCanViewDocument, specUserAllowed } from "../auth-model.ts";
 
 const AccessStepSchema = Schema.Literals([
@@ -236,23 +236,21 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
             "sec-fetch-dest": "document",
             "sec-fetch-mode": "navigate",
           };
+          const req = new Request(`https://${APP_HOST}/ada/notes`, { method: "GET", headers });
           if (who) {
             // Each view probes current access rules with a fresh sign-in after the preceding step.
             const signInMs = ++clockMs;
-            Object.assign(
-              headers,
-              callerHeader({
-                kind: "person",
-                p: who.provider,
-                sub: who.sub,
-                email: `${who.login}@example.com`,
-                name: who.login,
-                i: signInMs,
-                e: Math.floor(signInMs / 1000) + 3600,
-              })
-            );
+            withCaller(req, {
+              kind: "person",
+              p: who.provider,
+              sub: who.sub,
+              email: `${who.login}@example.com`,
+              name: who.login,
+              i: signInMs,
+              e: Math.floor(signInMs / 1000) + 3600,
+            });
           }
-          const res = await h.callApp(new Request(`https://${APP_HOST}/ada/notes`, { method: "GET", headers }));
+          const res = await h.callApp(req);
           return res.status === 200;
         };
 

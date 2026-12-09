@@ -54,11 +54,12 @@
 // lost). A person's request that changes something counts only from the shell's own pages (`elsewhere`).
 //
 // Trap: the gate's cookies and tokens never reach Erga (`GATE_COOKIES`; a mount drops them and Authorization; behind
-// Access, Access's proof too: its header and its cookies). Erga hears only the caller, in a header that the mount
-// always writes itself.
+// Access, Access's proof too: its header and its cookies). Erga reads only the in-memory caller attached by the mount
+// (`gate/caller.ts`: `WeakMap<Request, Proven>`), never an HTTP header.
 
 import { SIGNED_OUT_HTML } from "./alb.ts";
 import { agentAfter, agentBlocked, type AgentMode, agents, asked, DEVICE_DONE, FORM, REFRESH, RESOURCE, SERVER } from "./agents.ts";
+import { type Caller, type Identity, NOBODY, type Proven } from "./caller.ts";
 import {
   cookie,
   each,
@@ -72,7 +73,6 @@ import {
   isContent,
   isPage,
   local,
-  NOBODY,
   OUT,
   open,
   parseForm,
@@ -93,6 +93,7 @@ import { PRIVATE } from "./private.ts";
 
 export { EXCHANGE, formOf, GATE_COOKIES, isPage, open, parseForm, PRIVATE, respond, seal, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX, TOKEN, typed };
 export { agents, allowedRedirect, clientLabel, type AgentMode } from "./agents.ts";
+export { type Caller, type Identity, NOBODY, type Proven };
 export { DEVICE_DONE, FORM, REFRESH, RESOURCE, SERVER };
 
 /** The gate's tools, from where it runs. Each text result is base64url. */
@@ -163,26 +164,6 @@ export interface Config {
   health?: string;
 }
 
-/** Who a sign-in says someone is. */
-export interface Identity {
-  /** The issuer's name (Config.idp's key, or "access"). */
-  p: string;
-  sub: string;
-  email: string;
-  name: string;
-}
-
-/** Who the shell's own proofs name (`callerOf`): nobody, a person, or an agent. */
-export type Proven =
-  | { kind: "none" }
-  /** A person, by their sign-in. `i`: when they signed in (milliseconds); `e`: when this sign-in ends (seconds). */
-  | ({ kind: "person"; i: number; e: number } & Identity)
-  /** An agent of the person, by the grant `g` (or Access OAuth client `c` when `p == "access"`). `x`: the exchange of the grant's code that made its token (`token`). */
-  | { kind: "agent"; p: string; sub: string; g: string; x?: string; c?: string };
-
-/** Who is calling, as Erga hears it: nobody, a person, or an agent. */
-export type Caller = Proven;
-
 export interface Req {
   method: string;
   /** The Host header, lowercase. */
@@ -222,8 +203,6 @@ export type Answer =
 /** The headers of a request that the gate reads (Req.headers), besides the body's (FORM): a mount copies these. */
 export const READ = ["authorization", "sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "origin", "accept"];
 
-/** The header Erga hears the caller in; a mount always writes it. */
-export const CALLER = "x-erga-caller";
 /** The header Erga's answer asks the gate in (`after`); a mount always removes it. */
 export const ASK = "x-erga-gate";
 
@@ -258,10 +237,10 @@ export const ACCESS_OPEN = [HEALTH];
 export const ACCESS_SIGN_OUT = "/cdn-cgi/access/logout";
 
 /**
- * Every header of the gate's own. A mount drops each of them from a request that goes on, whoever wrote it, and
- * then writes its own: no part of the gate, and not Erga, reads one that a client sent.
+ * Every header of the gate's own. A mount drops each of them from a request that goes on, whoever wrote it: no part
+ * of the gate, and not Erga, reads one that a client sent.
  */
-export const GATE_HEADERS = [CALLER, ASK, FORM, TOKEN, PRIVATE, EXCHANGE];
+export const GATE_HEADERS = [ASK, FORM, TOKEN, PRIVATE, EXCHANGE];
 
 // ---------------------------------------------------------------- the gate
 

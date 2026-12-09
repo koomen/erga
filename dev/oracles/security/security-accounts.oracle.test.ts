@@ -2,9 +2,7 @@
 // Owns: server/identity/accounts.ts.
 
 import { Arbitrary, Schema } from "effect";
-import { CALLER, type Proven } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { Directory, type Vouched } from "../../../server/directory/index.ts";
 import { respond, runOn, toWeb } from "../../../server/http.ts";
 import { devSignIn, ended, mayJoin, resolve, usernameStep, vouchedSignIn } from "../../../server/identity/accounts.ts";
@@ -17,7 +15,6 @@ import { type ToyAccountDir, toyResolveAccount, toySafeNext } from "./toy.ts";
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 const ORIGIN = "https://erga.example.com";
 const NOW_T = 1_800_000_000_000;
-const hdr = (c: Proven) => writeCaller(c, webPort);
 
 const AccountPlanSchema = Schema.Struct({
   scenario: Schema.Literals([
@@ -285,7 +282,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
               .map((c) => c.split(";")[0])
               .find((c) => c.startsWith("erga_join=")) ?? "";
           const callerSub = plan.scenario === "usernameFlowWrongSubject" ? "other-sub" : baseV.subject;
-          const callerHdr = hdr({
+          const caller: Proven = {
             kind: "person",
             p: baseV.provider,
             sub: callerSub,
@@ -293,35 +290,37 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
             name: "Erin",
             i: NOW_T,
             e: NOW_T / 1000 + 3600,
-          });
+          };
           await respond(
             usernameStep,
-            new Request(`${ORIGIN}/auth/username?check=erin`, { headers: { cookie: joinCookie, [CALLER]: callerHdr } }),
+            withCaller(new Request(`${ORIGIN}/auth/username?check=erin`, { headers: { cookie: joinCookie } }), caller),
             platform
           );
           await respond(
             usernameStep,
-            new Request(`${ORIGIN}/auth/username`, { headers: { cookie: joinCookie, [CALLER]: callerHdr } }),
+            withCaller(new Request(`${ORIGIN}/auth/username`, { headers: { cookie: joinCookie } }), caller),
             platform
           );
           if (plan.scenario === "usernameFlowMethod405") {
             const resp = await respond(
               usernameStep,
-              new Request(`${ORIGIN}/auth/username`, { method: "DELETE", headers: { cookie: joinCookie, [CALLER]: callerHdr } }),
+              withCaller(new Request(`${ORIGIN}/auth/username`, { method: "DELETE", headers: { cookie: joinCookie } }), caller),
               platform
             );
             httpStatus = resp.status;
           } else {
             const postHeaders = new Headers({
               cookie: joinCookie,
-              [CALLER]: callerHdr,
               "content-type": "application/x-www-form-urlencoded",
               origin: plan.scenario === "usernameFlowCsrf" ? "https://evil.example.com" : ORIGIN,
             });
             const wanted = plan.scenario === "usernameFlowBadName" ? "admin" : "erin";
             const resp = await respond(
               usernameStep,
-              new Request(`${ORIGIN}/auth/username`, { method: "POST", headers: postHeaders, body: `username=${wanted}` }),
+              withCaller(
+                new Request(`${ORIGIN}/auth/username`, { method: "POST", headers: postHeaders, body: `username=${wanted}` }),
+                caller
+              ),
               platform
             );
             httpStatus = resp.status;

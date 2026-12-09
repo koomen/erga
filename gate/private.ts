@@ -1,19 +1,20 @@
 // Standalone AWS PrivateLink agent boundary (`:8082`) and browser `/oauth/authorize` code signing:
-// Self-contained (zero imports from anywhere in the repo) so reviewers auditing AWS ALB + PrivateLink
-// read `gate/alb.ts`, this file, and `server/identity/{mount,mode}.ts`.
+// Imports only `./caller.ts` (35-line in-memory `WeakMap<Request, Proven>`) so reviewers auditing AWS ALB + PrivateLink
+// read `gate/caller.ts`, `gate/alb.ts`, this file, and `server/identity/{mount,mode}.ts`.
 //
 // Serves strictly:
 //   - GET|HEAD|OPTIONS `/.well-known/oauth-protected-resource` (and `/mcp` suffix)
 //   - GET|HEAD|OPTIONS `/.well-known/oauth-authorization-server`
 //   - POST|OPTIONS     `/oauth/register` (RFC 7591 DCR, configured redirects only)
 //   - POST|OPTIONS     `/oauth/token` (PKCE S256 `authorization_code` and live-checked `refresh_token`)
-//   - *                `/mcp` (Bearer-authenticated agent requests only; scrubs all gate/ALB/Access headers & cookies)
+//   - *                `/mcp` (Bearer-authenticated agent requests only; scrubs all private/ALB headers, Authorization, and Cookie)
 // Every other path (including `/oauth/refresh`, `/oauth/authorize`, `/documents`, `/admin`, `/_edge/*`) returns 404.
+
+import { withCaller } from "./caller.ts";
 
 /** Shared secret header injected by EC2's private nginx listener (`:8082`). Never accepted from outside. */
 export const PRIVATE = "x-erga-private";
 
-const CALLER = "x-erga-caller";
 const ASK = "x-erga-gate";
 const RESOURCE = "/.well-known/oauth-protected-resource";
 const SERVER = "/.well-known/oauth-authorization-server";
@@ -25,23 +26,11 @@ const B64 = /^[A-Za-z0-9_-]+$/;
 const BEARER = /^Bearer(?:\s|$)/i;
 const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
 const CORS = { "access-control-allow-origin": "*", "access-control-allow-headers": "content-type", "access-control-allow-methods": "POST" };
-const STRIP_HEADERS = [
-  CALLER,
-  ASK,
-  "x-erga-form",
-  "x-erga-token",
-  PRIVATE,
-  "x-erga-exchange",
-  "cf-access-jwt-assertion",
-  "x-amzn-oidc-data",
-  "x-amzn-oidc-identity",
-  "x-amzn-oidc-accesstoken",
-] as const;
+const STRIP_HEADERS = [ASK, PRIVATE, "x-amzn-oidc-data", "x-amzn-oidc-identity", "x-amzn-oidc-accesstoken"] as const;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
-const encodeCaller = (caller: Record<string, unknown>) => b64url(enc.encode(JSON.stringify(caller)));
 
 const same = (a: string, b: string) => {
   let d = a.length ^ b.length;
@@ -339,12 +328,9 @@ export async function fromPrivate(
       return json(400, { error: "unsupported_grant_type" });
     }
     if (!g || g.k != f.client_id || !(g.u > nowSec)) return json(400, { error: "invalid_grant" });
-    const who = { p: g.p, sub: g.sub, g: g.g, x: g.x };
+    const who = { p: g.p, sub: g.sub, g: g.g, ...(g.x !== undefined ? { x: g.x } : {}) };
     if (f.grant_type == "refresh_token") {
-      const check = new Request(`${origin}${REFRESH}`, {
-        method: "POST",
-        headers: { [CALLER]: encodeCaller({ kind: "agent", ...who }) },
-      });
+      const check = withCaller(new Request(`${origin}${REFRESH}`, { method: "POST" }), { kind: "agent", ...who });
       const verified = await upstream(check);
       await verified.body?.cancel();
       if (verified.status != 200 || verified.headers.get(ASK)?.split(" ")[0] != "refresh") return json(400, { error: "invalid_grant" });
@@ -373,8 +359,13 @@ export async function fromPrivate(
     for (const h of STRIP_HEADERS) headers.delete(h);
     headers.delete("authorization");
     headers.delete("cookie");
-    headers.set(CALLER, encodeCaller({ kind: "agent", p: tok.p, sub: tok.sub, g: tok.g, x: tok.x }));
-    const fwd = new Request(`${origin}${path}${url.search}`, { method, headers, body: request.body });
+    const fwd = withCaller(new Request(`${origin}${path}${url.search}`, { method, headers, body: request.body }), {
+      kind: "agent",
+      p: tok.p,
+      sub: tok.sub,
+      g: tok.g,
+      ...(tok.x !== undefined ? { x: tok.x } : {}),
+    });
     const answer = await upstream(fwd);
     if (answer.status == 101 || !answer.headers.has(ASK)) return answer;
     const out = new Headers(answer.headers);

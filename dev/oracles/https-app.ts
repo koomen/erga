@@ -4,9 +4,8 @@ import { createHash, createHmac } from "node:crypto";
 import * as Effect from "effect/Effect";
 import { DocumentHost } from "../../document/api/host.ts";
 import { BLOB_HEADER, serveBlob } from "../../document/store/blobs.ts";
-import { CALLER, type Config, type Port, type Proven, type Req } from "../../gate/core.ts";
-import { writeCaller } from "../../gate/mounts/web.ts";
-import { webPort } from "../../gate/port.ts";
+import { type Proven, withCaller } from "../../gate/caller.ts";
+import type { Config, Port, Req } from "../../gate/core.ts";
 import type { Sso } from "../../gate/sso.ts";
 import { app } from "../../server/app.ts";
 import { Directory, type Route, type Sql } from "../../server/directory/index.ts";
@@ -87,7 +86,8 @@ export function planReq(overrides: Partial<Req> = {}): Req {
   };
 }
 
-export const callerHeader = (caller: Proven) => ({ [CALLER]: writeCaller(caller, webPort) });
+export { withCaller };
+export const asCaller = (url: string, caller: Proven, init?: RequestInit): Request => withCaller(new Request(url, init), caller);
 
 /**
  * Full HTTPS non-dev in-memory Erga server (`server/app.ts` + real `Directory`, `Grants`, `DocumentHost`).

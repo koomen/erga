@@ -13,7 +13,6 @@ import { defineOracle, differs, pass } from "../index.ts";
 import {
   type AgentsMode,
   APP_HOST,
-  callerHeader,
   makeHttpsApp,
   PLAN_KEY,
   PLAN_NOW_MS,
@@ -22,6 +21,7 @@ import {
   planGateConfig,
   planPort,
   planReq,
+  withCaller,
 } from "../https-app.ts";
 import { type SpecAgentSurface, specAgentsSwitch, specCappedGrantEnd, specTrustedAuthorize } from "../auth-model.ts";
 
@@ -914,15 +914,15 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           },
         });
         const ada = await h.seedUser("ada", { role: "admin", sub: "sub-ada" });
-        const adaAuth = callerHeader({
-          kind: "person",
+        const adaCaller = {
+          kind: "person" as const,
           p: ada.provider,
           sub: ada.sub,
           email: "ada@example.com",
           name: "Ada",
           i: PLAN_NOW_MS,
           e: PLAN_NOW_S + 3600,
-        });
+        };
 
         const buildAuthUrl = (uri: string, state: string) => {
           const u = new URL(`https://${APP_HOST}/oauth/authorize`);
@@ -955,7 +955,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
           );
           trustedLoc = trustedRes.status === 302 ? new URL(trustedRes.headers.get("location")!) : null;
         } else {
-          const trustedAppRes = await h.callApp(new Request(trustedUrl, { method: "GET", headers: adaAuth }));
+          const trustedAppRes = await h.callApp(withCaller(new Request(trustedUrl, { method: "GET" }), adaCaller));
           trustedAsk = trustedAppRes.headers.get("x-erga-gate") ?? "";
           const trustedGateReq = planReq({
             method: "GET",
@@ -1017,7 +1017,7 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
 
         // 2. Untrusted allowed redirect -> STILL consent page (200 HTML, no `code` ask, no extra grant)
         const untrustedUrl = buildAuthUrl(UNTRUSTED_ALLOWED_URI, "st-untrusted");
-        const untrustedAppRes = await h.callApp(new Request(untrustedUrl, { method: "GET", headers: adaAuth }));
+        const untrustedAppRes = await h.callApp(withCaller(new Request(untrustedUrl, { method: "GET" }), adaCaller));
         const untrustedHtml = await untrustedAppRes.text();
         const afterUntrustedCount = (await h.grants.list("ada", 20)).total;
         const untrustedStillShowsConsentWithoutGrant =
@@ -1063,8 +1063,10 @@ defineOracle<SilentAuth, SilentAuth, SilentAuthObs>({
         // 3a. Loopback & built-in hosted redirects: refused 400 when agents=off, loopback-only when agents=bridge, both allowed when agents=oauth
         const loopbackGate = await gateStatus(LOOPBACK_URI, "st-loop");
         const hostedGate = await gateStatus(HOSTED_URI, "st-hosted");
-        const loopbackApp = await h.callApp(new Request(buildAuthUrl(LOOPBACK_URI, "st-loop-app"), { method: "GET", headers: adaAuth }));
-        const hostedApp = await h.callApp(new Request(buildAuthUrl(HOSTED_URI, "st-hosted-app"), { method: "GET", headers: adaAuth }));
+        const loopbackApp = await h.callApp(
+          withCaller(new Request(buildAuthUrl(LOOPBACK_URI, "st-loop-app"), { method: "GET" }), adaCaller)
+        );
+        const hostedApp = await h.callApp(withCaller(new Request(buildAuthUrl(HOSTED_URI, "st-hosted-app"), { method: "GET" }), adaCaller));
         const loopbackAndHostedMatchAgentsPolicy = isOffPriv
           ? loopbackGate === 400 && hostedGate === 400 && loopbackApp.status === 400 && hostedApp.status === 400
           : agents === "bridge"

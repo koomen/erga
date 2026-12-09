@@ -4,6 +4,7 @@
 import { PersonAgents, type BridgeSocketEntry, type PanelSocketEntry } from "../../../agents/person/sessions.ts";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
+import type { Proven } from "../../../gate/caller.ts";
 import { ACCESS_SIGN_OUT, ASK, SIGN_IN } from "../../../gate/core.ts";
 import { NotAllowed } from "../../../server/directory/users.ts";
 import { text } from "../../../server/http.ts";
@@ -11,7 +12,7 @@ import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, view
 import { CODE_USED_TWICE, HANDOFF_TTL_MS, type Maker, ScopeError } from "../../../server/identity/grants.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
+import { APP_HOST, asCaller, makeHttpsApp, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
 
 const REAL_DATE_NOW = Date.now.bind(Date);
 
@@ -146,20 +147,19 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     const goodStale = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gBlank.id }, now);
     const liveStale = await h.grants.live("bob", gBlank.id, now);
     const makeBobPersonReq = (url: string, issuedAt: number, dest?: string) =>
-      new Request(url, {
-        headers: {
-          ...callerHeader({
-            kind: "person",
-            p: bob.provider,
-            sub: bob.sub,
-            email: "bob@example.com",
-            name: "Bob Builder",
-            i: issuedAt,
-            e: PLAN_NOW_S + 3600,
-          }),
-          ...(dest ? { "sec-fetch-dest": dest } : {}),
+      asCaller(
+        url,
+        {
+          kind: "person",
+          p: bob.provider,
+          sub: bob.sub,
+          email: "bob@example.com",
+          name: "Bob Builder",
+          i: issuedAt,
+          e: PLAN_NOW_S + 3600,
         },
-      });
+        dest ? { headers: { "sec-fetch-dest": dest } } : undefined
+      );
     const youngDocSess = await sessionOf(h.platform, makeBobPersonReq(`https://${APP_HOST}/documents`, now - 30 * 60_000, "document"));
     const halfDocReq = makeBobPersonReq(`https://${APP_HOST}/documents`, now - 3_600_000, "document");
     const halfDocSess = await sessionOf(h.platform, halfDocReq);
@@ -321,8 +321,8 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     );
 
     // 4. Admit boundaries: scope admin/onlyDoc, agents=off vs privateHost, Access agent, viewRequest, exact-eq sign-out, unknown sub, memoization.
-    const mcp = (c: Parameters<typeof callerHeader>[0], extra?: Record<string, string>, host = APP_HOST) =>
-      new Request(`https://${host}/mcp`, { headers: { ...extra, ...callerHeader(c) } });
+    const mcp = (c: Proven, extra?: Record<string, string>, host = APP_HOST) =>
+      asCaller(`https://${host}/mcp`, c, extra ? { headers: extra } : undefined);
     const docSess = await sessionOf(h.platform, mcp({ kind: "agent", p: bob.provider, sub: bob.sub, g: gDoc.id }));
     const admSess = await sessionOf(h.platform, mcp({ kind: "agent", p: ada.provider, sub: ada.sub, g: gAdm.id }));
     const docOnlyAdmin = await actingAdmin(h.dir.users, docSess);
@@ -374,9 +374,11 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     h.dir.users.forget("bob");
     const vReq = (path: string, as: { login: string; doc: string } | null = { login: "bob", doc: "docbob01" }, hdrs = new Headers()) =>
       viewRequest(`https://${APP_HOST}${path}`, { method: "GET", headers: hdrs }, as);
-    const forgedHdr = new Headers(
-      callerHeader({ kind: "person", p: ada.provider, sub: ada.sub, email: "a@e", name: "Ada", i: now, e: PLAN_NOW_S + 3600 })
-    );
+    const forgedHdr = new Headers({
+      "x-erga-caller": Buffer.from(
+        JSON.stringify({ kind: "person", p: ada.provider, sub: ada.sub, email: "a@e", name: "Ada", i: now, e: PLAN_NOW_S + 3600 })
+      ).toString("base64url"),
+    });
     const viewOkSess = await sessionOf(h.platform, vReq("/d/docbob01/files/index.html", { login: "bob", doc: "docbob01" }, forgedHdr));
     const viewToolsSess = await sessionOf(h.platform, vReq("/api/tools/list_files"));
     const viewAddrSess = await sessionOf(h.platform, vReq("/bob/bob-notes"));
@@ -386,13 +388,11 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
 
     // Person: unknown subject, WeakMap memoization, exact-equality sign-out (`account.sessionsEnded` AND `user.ended` independently), signedOut modes.
     const pReq = (p: string, sub: string, name: string, path = "/documents", method = "GET", dest?: string) =>
-      new Request(`https://${APP_HOST}${path}`, {
-        method,
-        headers: {
-          ...callerHeader({ kind: "person", p, sub, email: "b@e", name, i: now, e: PLAN_NOW_S + 3600 }),
-          ...(dest ? { "sec-fetch-dest": dest } : {}),
-        },
-      });
+      asCaller(
+        `https://${APP_HOST}${path}`,
+        { kind: "person", p, sub, email: "b@e", name, i: now, e: PLAN_NOW_S + 3600 },
+        { method, ...(dest ? { headers: { "sec-fetch-dest": dest } } : {}) }
+      );
     const unkSess = await sessionOf(h.platform, pReq("github", "unknown-sub", ""));
     const bobFirstReq = pReq(bob.provider, bob.sub, "Bob Builder");
     const p1 = sessionOf(h.platform, bobFirstReq);

@@ -4,8 +4,9 @@
 
 import { beforeAll, describe, expect, test } from "bun:test";
 import { accessOf } from "../../../gate/access.ts";
-import { ACCESS_OPEN, ASK, CALLER, type Caller, type Config, open, seal, TOKEN } from "../../../gate/core.ts";
-import { handle, type Mount, readCaller } from "../../../gate/mounts/web.ts";
+import { callerOf } from "../../../gate/caller.ts";
+import { ACCESS_OPEN, ASK, type Caller, type Config, open, seal, TOKEN } from "../../../gate/core.ts";
+import { handle, type Mount } from "../../../gate/mounts/web.ts";
 import { oidcExchange } from "../../../gate/oidc.ts";
 import { webPort as port } from "../../../gate/port.ts";
 import { ssoOf } from "../../../gate/sso.ts";
@@ -18,7 +19,7 @@ function erga() {
   const fetch = async (request: Request): Promise<Response> => {
     seen.push(request);
     const url = new URL(request.url);
-    const who = readCaller(request, port);
+    const who = callerOf(request);
     const headers = new Headers({ "content-type": "application/json" });
     const ask = url.searchParams.get("ask");
     if (ask) headers.set(ASK, ask);
@@ -118,7 +119,7 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
     ).toString("base64url");
     const answer = await handle(
       new Request(`https://${SHELL}/x`, {
-        headers: { cookie: `erga_join=abc; __Host-erga=${shell}; theme=dark`, [CALLER]: forged, [ASK]: "out" },
+        headers: { cookie: `erga_join=abc; __Host-erga=${shell}; theme=dark`, "x-erga-caller": forged, [ASK]: "out" },
       }),
       mount
     );
@@ -127,21 +128,23 @@ describe("the gate inside a Worker, with the organization's sign-in: an OIDC iss
     expect(said.cookie).toBe("erga_join=abc; theme=dark");
     expect(upstream.seen.at(-1)!.headers.get(ASK)).toBeNull();
     // With no proof at all, the forged header gets nowhere.
-    expect((await handle(new Request(`https://${SHELL}/x`, { headers: { [CALLER]: forged } }), mount)).status).toBe(401);
+    expect((await handle(new Request(`https://${SHELL}/x`, { headers: { "x-erga-caller": forged } }), mount)).status).toBe(401);
   });
 
   test("no header of the gate's own goes on to Erga as a client wrote it", async () => {
     const { b, mount, upstream } = setUp();
     await signIn(b);
-    const names = ["caller", "gate", "form", "token", "private", "exchange"].map((n) => `x-erga-${n}`);
+    const names = ["gate", "form", "token", "private", "exchange"].map((n) => `x-erga-${n}`);
     const headers = Object.fromEntries(names.map((n) => [n, "written-by-the-client"]));
     await handle(
-      new Request(`https://${SHELL}/x`, { headers: { ...headers, cookie: `__Host-erga=${b.cookie("__Host-erga", SHELL)!.value}` } }),
+      new Request(`https://${SHELL}/x`, {
+        headers: { ...headers, "x-erga-caller": "written-by-the-client", cookie: `__Host-erga=${b.cookie("__Host-erga", SHELL)!.value}` },
+      }),
       mount
     );
     const got = upstream.seen.at(-1)!.headers;
     expect(names.filter((n) => got.get(n) == "written-by-the-client")).toEqual([]);
-    expect(readCaller(upstream.seen.at(-1)!, port)).toMatchObject({ kind: "person", sub: "sub-ada" });
+    expect(callerOf(upstream.seen.at(-1)!)).toMatchObject({ kind: "person", sub: "sub-ada" });
   });
 
   test("a sign-in the issuer refuses signs nobody in", async () => {

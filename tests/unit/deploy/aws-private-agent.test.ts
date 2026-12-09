@@ -204,7 +204,8 @@ test("private agent EC2 listener config allows only agent paths, strips gate and
   expect(conf).toContain("proxy_pass http://127.0.0.1:8080;");
   expect(conf).toContain("proxy_buffering off;");
   expect(conf).toContain("proxy_set_header X-Forwarded-Host mcp.erga.example.com;");
-  expect(conf).toContain('proxy_set_header x-erga-caller "";');
+  expect(conf).toContain('proxy_set_header x-erga-gate "";');
+  expect(conf).not.toContain("x-erga-caller");
   expect(conf).toContain('proxy_set_header x-amzn-oidc-data "";');
   expect(conf).toContain("include /run/erga-private-agent/secret.conf;");
   expect(conf).toContain('return 404 "Not found";');

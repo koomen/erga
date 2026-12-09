@@ -11,9 +11,8 @@ import { PersonAgents } from "../../../agents/person/sessions.ts";
 import { opsOf, toolsFor } from "../../../agents/tools.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
-import { ASK, CALLER } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { callerOf, withCaller } from "../../../gate/caller.ts";
+import { ASK } from "../../../gate/core.ts";
 import { Directory, type Param, type Sql, type Statement } from "../../../server/directory/index.ts";
 import { forwarded } from "../../../server/documents/routes.ts";
 import { respond } from "../../../server/http.ts";
@@ -185,16 +184,19 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
             const { sql, platform } = await makeHarness();
             const countRows = async () => Number((await sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM device_codes"))[0]?.n ?? 0);
 
-            const humanHeader = {
-              [CALLER]: writeCaller(
-                { kind: "person", p: "github", sub: "1001", email: "ada@example.com", name: "Ada", i: Date.now(), e: BASE_NOW_S + 3600 },
-                webPort
-              ),
+            const humanCaller = {
+              kind: "person" as const,
+              p: "github",
+              sub: "1001",
+              email: "ada@example.com",
+              name: "Ada",
+              i: Date.now(),
+              e: BASE_NOW_S + 3600,
             };
             const unauthRes = await respond(deviceDone, new Request(`${ORIGIN}/oauth/device/done?code=pkce-code-1`), platform);
             const doneRes = await respond(
               deviceDone,
-              new Request(`${ORIGIN}/oauth/device/done?code=pkce-code-1`, { headers: humanHeader }),
+              withCaller(new Request(`${ORIGIN}/oauth/device/done?code=pkce-code-1`), humanCaller),
               platform
             );
             const doneHtml = await doneRes.text();
@@ -236,9 +238,7 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
 
             // Forwarded room request must carry the grant header so DocumentObject stamps Tab.grant.
             const agentSession = await platform.sessionOf(
-              new Request(`${ORIGIN}/d/doc11111/api/room`, {
-                headers: { [CALLER]: writeCaller({ kind: "agent", p: "github", sub: "1001", g: g1.id }, webPort) },
-              })
+              withCaller(new Request(`${ORIGIN}/d/doc11111/api/room`), { kind: "agent", p: "github", sub: "1001", g: g1.id })
             );
             const fwd = forwarded(
               new Request(`${ORIGIN}/d/doc11111/api/room`),
@@ -405,20 +405,18 @@ defineOracle<SecurityFix, SecurityFix, { ok: true }>({
             await dir.users.endSessions("ada", Date.now());
 
             const browserSess = await platform.sessionOf(
-              new Request(`${ORIGIN}/documents`, {
-                headers: {
-                  [CALLER]: writeCaller(
-                    { kind: "person", p: "github", sub: "1001", email: "ada@example.com", name: "Ada", i: issuedAt, e: BASE_NOW_S + 3600 },
-                    webPort
-                  ),
-                },
+              withCaller(new Request(`${ORIGIN}/documents`), {
+                kind: "person",
+                p: "github",
+                sub: "1001",
+                email: "ada@example.com",
+                name: "Ada",
+                i: issuedAt,
+                e: BASE_NOW_S + 3600,
               })
             );
             const agentSess = await platform.sessionOf(
-              new Request(`${ORIGIN}/mcp`, {
-                method: "POST",
-                headers: { [CALLER]: writeCaller({ kind: "agent", p: "github", sub: "1001", g: g.id }, webPort) },
-              })
+              withCaller(new Request(`${ORIGIN}/mcp`, { method: "POST" }), { kind: "agent", p: "github", sub: "1001", g: g.id })
             );
             await conn.message(JSON.stringify({ type: "bind", doc: "doc11111" }));
             const state = await agents.agentState("ada", "doc11111", ORIGIN);
@@ -668,10 +666,11 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           docId: docA.id,
         });
         const encodeCaller = (c: object) => Buffer.from(JSON.stringify(c), "utf8").toString("base64url");
-        const docAgentReq = new Request("https://app.example.com/api/tools/list_documents", {
-          headers: {
-            [CALLER]: encodeCaller({ kind: "agent", p: "google", sub: "sub-ada", g: docGrant.id }),
-          },
+        const docAgentReq = withCaller(new Request("https://app.example.com/api/tools/list_documents"), {
+          kind: "agent",
+          p: "google",
+          sub: "sub-ada",
+          g: docGrant.id,
         });
         const docSession = await sessionOf(platform, docAgentReq);
         const adminOp = OPERATIONS.find((o) => o.admin)!;
@@ -717,7 +716,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
 
         // 4. Server's own browser (`viewRequest`): strips spoofed auth/caller headers, isolates to one doc, no admin
         const spoofHeaders = new Headers({
-          [CALLER]: encodeCaller({
+          "x-erga-caller": encodeCaller({
             kind: "person",
             p: "google",
             sub: "sub-ada",
@@ -749,7 +748,7 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const sViewB = await sessionOf(platform, viewOnDocB);
         const sViewAdmin = await sessionOf(platform, viewOnAdmin);
         const viewRequestStripsSpoofAndIsolates =
-          !viewOnDocA.headers.has(CALLER) &&
+          callerOf(viewOnDocA).kind === "none" &&
           !viewOnDocA.headers.has("authorization") &&
           !viewOnDocA.headers.has("cookie") &&
           !viewOnDocA.headers.has("x-forwarded-for") &&
@@ -765,8 +764,12 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
         const x1Ok = await grants.good({ p: "google", sub: "sub-ada", g: liveDocsGrant.id, x: "ex-one" }, now);
         const x2Bad = await grants.good({ p: "google", sub: "sub-ada", g: liveDocsGrant.id, x: "ex-two" }, now + 1000);
         const x1AfterRevoke = await grants.good({ p: "google", sub: "sub-ada", g: liveDocsGrant.id, x: "ex-one" }, now + 2000);
-        const revokedReq = new Request("https://app.example.com/api/tools/list_documents", {
-          headers: { [CALLER]: encodeCaller({ kind: "agent", p: "google", sub: "sub-ada", g: liveDocsGrant.id, x: "ex-one" }) },
+        const revokedReq = withCaller(new Request("https://app.example.com/api/tools/list_documents"), {
+          kind: "agent",
+          p: "google",
+          sub: "sub-ada",
+          g: liveDocsGrant.id,
+          x: "ex-one",
         });
         const doubleExchangeRevokesGrant =
           x1Ok != null && x2Bad === null && x1AfterRevoke === null && (await refusedAgent(platform, revokedReq));
@@ -776,21 +779,20 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
           scope: "documents",
         });
         await dir.users.add({ login: "ada", admin: true }, "alice", { access: false });
-        const alicePersonReq = new Request("https://app.example.com/documents", {
-          headers: {
-            [CALLER]: encodeCaller({
-              kind: "person",
-              p: "google",
-              sub: "sub-alice",
-              email: "alice@example.com",
-              name: "Alice",
-              i: now,
-              e: now / 1000 + 3600,
-            }),
-          },
+        const alicePersonReq = withCaller(new Request("https://app.example.com/documents"), {
+          kind: "person",
+          p: "google",
+          sub: "sub-alice",
+          email: "alice@example.com",
+          name: "Alice",
+          i: now,
+          e: now / 1000 + 3600,
         });
-        const aliceAgentReq = new Request("https://app.example.com/api/tools/list_documents", {
-          headers: { [CALLER]: encodeCaller({ kind: "agent", p: "google", sub: "sub-alice", g: aliceGrant.id }) },
+        const aliceAgentReq = withCaller(new Request("https://app.example.com/api/tools/list_documents"), {
+          kind: "agent",
+          p: "google",
+          sub: "sub-alice",
+          g: aliceGrant.id,
         });
         const noAccessUserRefused =
           (await sessionOf(platform, alicePersonReq)) === null &&
@@ -799,20 +801,20 @@ defineOracle<GrantScenario, GrantScenario, Record<string, boolean>>({
 
         // 7. Ended session refused & signedOut obeys CloudFront <400 / page redirect rule
         await dir.users.endSessions("ada");
-        const stalePersonReq = new Request("https://app.example.com/documents?tab=1", {
-          headers: {
-            [CALLER]: encodeCaller({
-              kind: "person",
-              p: "google",
-              sub: "sub-ada",
-              email: "ada@example.com",
-              name: "Ada",
-              i: 1,
-              e: now / 1000 + 3600,
-            }),
-            ...(plan.signedOutDest !== "empty" ? { "sec-fetch-dest": plan.signedOutDest } : {}),
-          },
-        });
+        const stalePersonReq = withCaller(
+          new Request("https://app.example.com/documents?tab=1", {
+            headers: plan.signedOutDest !== "empty" ? { "sec-fetch-dest": plan.signedOutDest } : undefined,
+          }),
+          {
+            kind: "person",
+            p: "google",
+            sub: "sub-ada",
+            email: "ada@example.com",
+            name: "Ada",
+            i: 1,
+            e: now / 1000 + 3600,
+          }
+        );
         const staleSess = await sessionOf(platform, stalePersonReq);
         const outResp = signedOut(platform, stalePersonReq, HttpServerResponse.text("x", { status: plan.signedOutStatus }));
         const hdr = (name: string): string | null => {

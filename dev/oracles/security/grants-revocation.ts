@@ -17,7 +17,7 @@ import { whoOf } from "../../../server/platform.ts";
 import { byLine, VIA } from "../../../shared/attribution.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../https-app.ts";
+import { APP_HOST, asCaller, makeHttpsApp, PLAN_KEY, PLAN_NOW_MS, PLAN_NOW_S, planGateConfig } from "../https-app.ts";
 import { type SpecGrantActorOutcome, specGrantHistoryLine, specGrantLabel, specGrantLifecycle } from "../auth-model.ts";
 import { check, checkGrantsAdmitAndUsers, checkSocketEvictionBoundaries } from "./grants-revocation-checks.ts";
 
@@ -200,26 +200,21 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         }
 
         // 1. Browser session check
-        const browserReq = new Request(`https://${APP_HOST}/documents`, {
-          headers: callerHeader({
-            kind: "person",
-            p: bob.provider,
-            sub: bob.sub,
-            email: "bob@example.com",
-            name: "Bob",
-            i: PLAN_NOW_MS,
-            e: PLAN_NOW_S + 3600,
-          }),
+        const browserReq = asCaller(`https://${APP_HOST}/documents`, {
+          kind: "person",
+          p: bob.provider,
+          sub: bob.sub,
+          email: "bob@example.com",
+          name: "Bob",
+          i: PLAN_NOW_MS,
+          e: PLAN_NOW_S + 3600,
         });
         const browserSessionWorks = (await h.platform.sessionOf(browserReq)) != null;
 
         // 2. HTTP/MCP agent check for g1 and g2
         const httpFor = async (gId: string) =>
           (await h.platform.sessionOf(
-            new Request(`https://${APP_HOST}/mcp`, {
-              method: "POST",
-              headers: callerHeader({ kind: "agent", p: bob.provider, sub: bob.sub, g: gId }),
-            })
+            asCaller(`https://${APP_HOST}/mcp`, { kind: "agent", p: bob.provider, sub: bob.sub, g: gId }, { method: "POST" })
           )) != null;
         const grantHttpWorks = await httpFor(g1.id);
         const otherGrantHttpWorks = await httpFor(g2.id);
@@ -259,10 +254,7 @@ defineOracle<RevokeScenario, RevokeScenario, SpecGrantActorOutcome>({
         const failures: string[] = [];
         if (plan.action === "active") {
           const g1Sess = await h.platform.sessionOf(
-            new Request(`https://${APP_HOST}/mcp`, {
-              method: "POST",
-              headers: callerHeader({ kind: "agent", p: bob.provider, sub: bob.sub, g: g1.id }),
-            })
+            asCaller(`https://${APP_HOST}/mcp`, { kind: "agent", p: bob.provider, sub: bob.sub, g: g1.id }, { method: "POST" })
           );
           check(
             failures,
@@ -443,25 +435,24 @@ defineOracle<SignOutHistory, SignOutHistory, SignOutHistoryObs>({
         const signInAt = PLAN_NOW_MS - 5_000;
         await h.dir.users.endSessions("ada", PLAN_NOW_MS);
 
-        const browserReq = new Request(`https://${APP_HOST}/documents`, {
-          headers: callerHeader({
-            kind: "person",
-            p: ada.provider,
-            sub: ada.sub,
-            email: "ada@example.com",
-            name: "Ada",
-            i: signInAt,
-            e: PLAN_NOW_S + 3600,
-          }),
+        const browserReq = asCaller(`https://${APP_HOST}/documents`, {
+          kind: "person",
+          p: ada.provider,
+          sub: ada.sub,
+          email: "ada@example.com",
+          name: "Ada",
+          i: signInAt,
+          e: PLAN_NOW_S + 3600,
         });
         const browserEndedAfterSignOut = (await h.platform.sessionOf(browserReq)) === null;
         const outResp = signedOut(h.platform, browserReq, text("ok", 200));
         const signedOutHeaderSet = outResp.headers[ASK] === "out";
 
-        const agentReq = new Request(`https://${APP_HOST}/mcp`, {
-          method: "POST",
-          headers: callerHeader({ kind: "agent", p: ada.provider, sub: ada.sub, g: grant.id }),
-        });
+        const agentReq = asCaller(
+          `https://${APP_HOST}/mcp`,
+          { kind: "agent", p: ada.provider, sub: ada.sub, g: grant.id },
+          { method: "POST" }
+        );
         const agentSession = await h.platform.sessionOf(agentReq);
         const grantAliveAfterSignOut = agentSession?.agent?.id === grant.id;
         const grantSocketAliveAfterSignOut = !sockClosed;

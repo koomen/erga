@@ -12,7 +12,7 @@ import { World } from "../../machines/gate/model/world.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
   APP_HOST,
-  callerHeader,
+  asCaller,
   makeHttpsApp,
   PLAN_KEY,
   PLAN_NOW_MS,
@@ -20,6 +20,7 @@ import {
   planGateConfig,
   planPort,
   planReq,
+  withCaller,
 } from "../https-app.ts";
 import { specIsAllowedRedirect, specTrustedAuthorize } from "../auth-model.ts";
 
@@ -427,17 +428,14 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
           const authUrl = new URL(`https://${APP_HOST}/oauth/authorize`);
           for (const [k, v] of Object.entries(authQuery)) authUrl.searchParams.set(k, v);
           const appRes = await h.callApp(
-            new Request(authUrl, {
-              method: "GET",
-              headers: callerHeader({
-                kind: "person",
-                p: ada.provider,
-                sub: ada.sub,
-                email: "ada@example.com",
-                name: "Ada",
-                i: PLAN_NOW_MS,
-                e: PLAN_NOW_S + 3600,
-              }),
+            withCaller(new Request(authUrl, { method: "GET" }), {
+              kind: "person",
+              p: ada.provider,
+              sub: ada.sub,
+              email: "ada@example.com",
+              name: "Ada",
+              i: PLAN_NOW_MS,
+              e: PLAN_NOW_S + 3600,
             })
           );
           const html = await appRes.text();
@@ -462,21 +460,25 @@ defineOracle<RedirectRule1, RedirectRule1, RedirectRule1Obs>({
           ...(plan.agentScope === "document" ? { docId: "docrule1" } : {}),
         });
         const agentAppAuth = await h.callApp(
-          new Request(`https://${APP_HOST}/oauth/authorize?client_id=Connector.abc123&redirect_uri=${encodeURIComponent(EXTRA_REDIRECT)}`, {
-            method: "GET",
-            headers: callerHeader({ kind: "agent", p: ada.provider, sub: ada.sub, g: existingGrant.id }),
-          })
+          asCaller(
+            `https://${APP_HOST}/oauth/authorize?client_id=Connector.abc123&redirect_uri=${encodeURIComponent(EXTRA_REDIRECT)}`,
+            { kind: "agent", p: ada.provider, sub: ada.sub, g: existingGrant.id },
+            { method: "GET" }
+          )
         );
         const agentTokensNew = await h.callApp(
-          new Request(`https://${APP_HOST}/tokens/new`, {
-            method: "POST",
-            headers: {
-              ...callerHeader({ kind: "agent", p: ada.provider, sub: ada.sub, g: existingGrant.id }),
-              origin: `https://${APP_HOST}`,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({ label: "Sneaky", scope: "documents" }),
-          })
+          asCaller(
+            `https://${APP_HOST}/tokens/new`,
+            { kind: "agent", p: ada.provider, sub: ada.sub, g: existingGrant.id },
+            {
+              method: "POST",
+              headers: {
+                origin: `https://${APP_HOST}`,
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ label: "Sneaky", scope: "documents" }),
+            }
+          )
         );
         const agentAfterCode = await after(
           planReq({

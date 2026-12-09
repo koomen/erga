@@ -27,7 +27,8 @@ import { BUILD_HEADER, CHECK_HEADER } from "../../../server/live.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
 import { PAGE_HEADER } from "../../../shared/offline.ts";
 import { defineOracle, differs, pass as oraclePass } from "../index.ts";
-import { APP_HOST, callerHeader, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S } from "../https-app.ts";
+import type { Proven } from "../../../gate/caller.ts";
+import { APP_HOST, makeHttpsApp, PAGES_DOMAIN, PLAN_NOW_MS, PLAN_NOW_S, withCaller } from "../https-app.ts";
 import { SPEC_ZERO_FRAME_CREDS } from "../auth-model.ts";
 import { checkGateBoundaries, type ZeroCredConfig } from "./zero-frame-gate-checks.ts";
 
@@ -144,7 +145,11 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         };
         const flushBg = () => Promise.all(bgTasks.splice(0));
 
-        const appReq = (path: string, init?: RequestInit) => h.callApp(new Request(`https://${APP_HOST}${path}`, init));
+        const appReq = (path: string, init?: RequestInit & { caller?: Proven }) => {
+          const { caller, ...reqInit } = init ?? {};
+          const req = new Request(`https://${APP_HOST}${path}`, reqInit);
+          return h.callApp(caller ? withCaller(req, caller) : req);
+        };
         const pfHeaders = (extra: Record<string, string> = {}) => ({
           "X-Erga-Parent-Fetch": "1",
           "Sec-Fetch-Site": "same-origin",
@@ -165,7 +170,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         });
         await h.seedDoc(HOME_OWNER, "home0001", HOME_SLUG, { "index.html": "<!doctype html><h1>Home</h1>" });
 
-        const adaAuth = callerHeader({
+        const adaAuth: Proven = {
           kind: "person",
           p: ada.provider,
           sub: ada.sub,
@@ -173,8 +178,8 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
           name: "Ada",
           i: PLAN_NOW_MS,
           e: PLAN_NOW_S + 3600,
-        });
-        const bobAuth = callerHeader({
+        };
+        const bobAuth: Proven = {
           kind: "person",
           p: bob.provider,
           sub: bob.sub,
@@ -182,12 +187,12 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
           name: "Bob",
           i: PLAN_NOW_MS,
           e: PLAN_NOW_S + 3600,
-        });
+        };
         const docGrant = await h.grants.make({ login: "ada", provider: ada.provider, subject: ada.sub }, "DocAgent", {
           scope: "document",
           docId,
         });
-        const adaDocAgentAuth = callerHeader({ kind: "agent", p: ada.provider, sub: ada.sub, g: docGrant.id });
+        const adaDocAgentAuth: Proven = { kind: "agent", p: ada.provider, sub: ada.sub, g: docGrant.id };
 
         // 1. Gate checks (gate/core.ts)
         const { setsFrameCookie, usesGateHandoff } = await checkGateBoundaries(plan, docId, ada.sub, failures);
@@ -222,7 +227,8 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         // 3. Viewer shell HTML, headers, caching, activity, roles, raw files (view.ts)
         const viewsStart = viewCalls;
         const viewRes = await appReq(`/ada/${slug}`, {
-          headers: { accept: "text/html", "sec-fetch-dest": "document", ...adaAuth },
+          caller: adaAuth,
+          headers: { accept: "text/html", "sec-fetch-dest": "document" },
         });
         await flushBg();
         const viewHtml = await viewRes.text();
@@ -270,7 +276,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         // Warm memory cache hit makes 0 extra docs.view calls; locating() returns null when warm, non-null when cold.
-        const viewCached = await appReq(`/ada/${slug}`, { headers: adaAuth });
+        const viewCached = await appReq(`/ada/${slug}`, { caller: adaAuth });
         await flushBg();
         const actCount2 = activityAdds.length;
         check(
@@ -287,21 +293,21 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         // ETag 304, HEAD & prefetch (no activity increment), X-Erga-Check: build 204, ?edit, /d/<id> 302, subpage, 404s.
-        const view304 = await appReq(`/ada/${slug}`, { headers: { "if-none-match": `W/${viewEtag}`, ...adaAuth } });
-        const viewHead = await appReq(`/ada/${slug}`, { method: "HEAD", headers: adaAuth });
-        const viewPrefetch = await appReq(`/ada/${slug}`, { headers: { "sec-purpose": "prefetch", ...adaAuth } });
+        const view304 = await appReq(`/ada/${slug}`, { caller: adaAuth, headers: { "if-none-match": `W/${viewEtag}` } });
+        const viewHead = await appReq(`/ada/${slug}`, { method: "HEAD", caller: adaAuth });
+        const viewPrefetch = await appReq(`/ada/${slug}`, { caller: adaAuth, headers: { "sec-purpose": "prefetch" } });
         await flushBg();
         const actAfter304HeadPrefetch = activityAdds.length;
-        const viewBuildCheck = await appReq(`/ada/${slug}`, { headers: { [CHECK_HEADER]: "build", ...adaAuth } });
-        const viewSlash = await appReq(`/ada/${slug}/`, { headers: adaAuth });
-        const viewEdit = await appReq(`/ada/${slug}?edit`, { headers: adaAuth });
+        const viewBuildCheck = await appReq(`/ada/${slug}`, { caller: adaAuth, headers: { [CHECK_HEADER]: "build" } });
+        const viewSlash = await appReq(`/ada/${slug}/`, { caller: adaAuth });
+        const viewEdit = await appReq(`/ada/${slug}?edit`, { caller: adaAuth });
         const viewEditHtml = await viewEdit.text();
-        const viewById = await appReq(`/d/${docId}?edit`, { headers: adaAuth });
-        const viewSub = await appReq(`/ada/${slug}/sub`, { headers: adaAuth });
+        const viewById = await appReq(`/d/${docId}?edit`, { caller: adaAuth });
+        const viewSub = await appReq(`/ada/${slug}/sub`, { caller: adaAuth });
         const viewSubHtml = await viewSub.text();
-        const viewNoPage = await appReq(`/ada/${slug}/missing-page`, { headers: adaAuth });
-        const viewBadId = await appReq("/d/BAD!", { headers: adaAuth });
-        const viewNoDoc = await appReq("/ada/no-such-doc", { headers: adaAuth });
+        const viewNoPage = await appReq(`/ada/${slug}/missing-page`, { caller: adaAuth });
+        const viewBadId = await appReq("/d/BAD!", { caller: adaAuth });
+        const viewNoDoc = await appReq("/ada/no-such-doc", { caller: adaAuth });
         check(
           failures,
           view304.status === 304 &&
@@ -331,9 +337,9 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         // Raw files via viewer address: PDF inline vs SVG sandbox vs missing 404.
-        const rawPdf = await appReq(`/ada/${slug}/paper.pdf`, { headers: adaAuth });
-        const rawSvg = await appReq(`/ada/${slug}/icon.svg`, { headers: adaAuth });
-        const rawMiss = await appReq(`/ada/${slug}/missing.png`, { headers: adaAuth });
+        const rawPdf = await appReq(`/ada/${slug}/paper.pdf`, { caller: adaAuth });
+        const rawSvg = await appReq(`/ada/${slug}/icon.svg`, { caller: adaAuth });
+        const rawMiss = await appReq(`/ada/${slug}/missing.png`, { caller: adaAuth });
         check(
           failures,
           rawPdf.status === 200 &&
@@ -355,10 +361,10 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         // Unauthorized signed-in user (Bob): 403 refused + access request state, zero frame metadata.
-        const bobRefused1 = await appReq(`/ada/${slug}`, { headers: bobAuth });
+        const bobRefused1 = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobRefusedHtml1 = await bobRefused1.text();
         await h.dir.requests.ask(docId, "bob");
-        const bobRefused2 = await appReq(`/ada/${slug}`, { headers: bobAuth });
+        const bobRefused2 = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobRefusedHtml2 = await bobRefused2.text();
         check(
           failures,
@@ -380,21 +386,22 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         // Non-admin Editor (Bob, feedback off), Commenter, Viewer (+ ?edit ignored), and Agent views.
         await h.dir.config.set({ login: "ada", admin: true }, "feedback", false);
         await h.dir.share({ login: "ada" }, docId, "bob", "editor");
-        const bobEditRes = await appReq(`/ada/${slug}`, { headers: bobAuth });
+        const bobEditRes = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobEditHtml = await bobEditRes.text();
         const bobEditAcct = JSON.parse(metaContent(bobEditHtml, "erga-account") ?? "null") as Record<string, unknown> | null;
         await h.dir.share({ login: "ada" }, docId, "bob", "commenter");
-        const bobCommentRes = await appReq(`/ada/${slug}`, { headers: bobAuth });
+        const bobCommentRes = await appReq(`/ada/${slug}`, { caller: bobAuth });
         const bobCommentHtml = await bobCommentRes.text();
-        const bobCommentPf = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders({ ...bobAuth, [PAGE_HEADER]: "1" }) });
+        const bobCommentPf = await appReq(`/d/${docId}/files/index.html`, { caller: bobAuth, headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
         const bobCommentPfBody = await bobCommentPf.text();
         await h.dir.share({ login: "ada" }, docId, "bob", "viewer");
-        const bobViewRes = await appReq(`/ada/${slug}?edit`, { headers: bobAuth });
+        const bobViewRes = await appReq(`/ada/${slug}?edit`, { caller: bobAuth });
         const bobViewHtml = await bobViewRes.text();
-        const agentViewRes = await appReq(`/ada/${slug}`, { headers: adaDocAgentAuth });
+        const agentViewRes = await appReq(`/ada/${slug}`, { caller: adaDocAgentAuth });
         const agentViewHtml = await agentViewRes.text();
         const agentPf = await appReq(`/d/${docId}/files/index.html`, {
-          headers: pfHeaders({ ...adaDocAgentAuth, [PAGE_HEADER]: "1" }),
+          caller: adaDocAgentAuth,
+          headers: pfHeaders({ [PAGE_HEADER]: "1" }),
         });
         const agentPfBody = await agentPf.text();
         const bobCommentCfg = viewerConfigOf(bobCommentHtml);
@@ -443,7 +450,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         // 4. Document routes security boundaries (routes.ts)
-        const keyRes = await appReq(`/d/${docId}/api/key`, { method: "POST", headers: { ...adaAuth, origin: `https://${APP_HOST}` } });
+        const keyRes = await appReq(`/d/${docId}/api/key`, { method: "POST", caller: adaAuth, headers: { origin: `https://${APP_HOST}` } });
         const keyBody = await keyRes.text();
         const mintsEditKey = keyRes.status === 200 && keyBody.includes("key");
         check(failures, keyRes.status === 404, `POST /d/<id>/api/key must 404, got ${keyRes.status}`);
@@ -456,7 +463,8 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         const sockBody = await sockRes.text();
         const allowsPagesSocket = sockRes.status === 101 || (sockRes.status === 403 && sockBody.includes("key has expired"));
         const crossWs = await appReq(`/d/${docId}/api/room`, {
-          headers: { upgrade: "websocket", origin: expectedPagesOrigin, ...adaAuth },
+          caller: adaAuth,
+          headers: { upgrade: "websocket", origin: expectedPagesOrigin },
         });
         check(
           failures,
@@ -468,9 +476,9 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
           "pages-origin & cross-origin WS refusal failed"
         );
 
-        const extOps = await appReq(`/d/${docId}/api/operations/read`, { method: "POST", headers: adaAuth });
-        const extTools = await appReq(`/d/${docId}/api/tools/read`, { method: "POST", headers: adaAuth });
-        const extDone = await appReq(`/d/${docId}/api/turn-done`, { method: "POST", headers: adaAuth });
+        const extOps = await appReq(`/d/${docId}/api/operations/read`, { method: "POST", caller: adaAuth });
+        const extTools = await appReq(`/d/${docId}/api/tools/read`, { method: "POST", caller: adaAuth });
+        const extDone = await appReq(`/d/${docId}/api/turn-done`, { method: "POST", caller: adaAuth });
         const homeView = await appReq("/_home");
         check(
           failures,
@@ -483,15 +491,16 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         const docHtmlDirect = await appReq(`/d/${docId}/doc/index.html`, {
-          headers: { ...adaAuth, "x-erga-checked": "files", "x-erga-shares": "0", authorization: "Bearer forged" },
+          caller: adaAuth,
+          headers: { "x-erga-checked": "files", "x-erga-shares": "0", authorization: "Bearer forged" },
         });
         const docHtmlDirectText = await docHtmlDirect.text();
-        const docBySlug = await appReq(`/ada/${slug}/doc/style.css`, { headers: adaAuth });
-        const docByOwnerId = await appReq(`/ada/${docId}/doc/style.css`, { headers: adaAuth });
+        const docBySlug = await appReq(`/ada/${slug}/doc/style.css`, { caller: adaAuth });
+        const docByOwnerId = await appReq(`/ada/${docId}/doc/style.css`, { caller: adaAuth });
         const docAnon = await appReq(`/d/${docId}/doc/index.html`);
-        const docBadId = await appReq("/d/BAD!/doc/index.html", { headers: adaAuth });
+        const docBadId = await appReq("/d/BAD!/doc/index.html", { caller: adaAuth });
         const apiDocAnon = await appReq(`/d/${docId}/api/doc`);
-        const apiDocAda = await appReq(`/d/${docId}/api/doc`, { headers: adaAuth });
+        const apiDocAda = await appReq(`/d/${docId}/api/doc`, { caller: adaAuth });
         const blobHash = "a".repeat(64);
         const blobGetAnon = await appReq(`/d/${docId}/api/blobs/${blobHash}`);
         const blobUnwaited = await appReq(`/d/${docId}/api/blobs/${blobHash}`, { method: "PUT", body: "x" });
@@ -520,17 +529,17 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
           "routes /doc/* sandbox, api/doc, slug/id routing, and blobs check failed"
         );
 
-        const postDocs = await appReq("/documents", { method: "POST", headers: adaAuth });
-        const headDocs = await appReq("/documents", { method: "HEAD", headers: adaAuth });
-        const delNew = await appReq("/new", { method: "DELETE", headers: adaAuth });
-        const putScratch = await appReq("/scratch", { method: "PUT", headers: adaAuth });
+        const postDocs = await appReq("/documents", { method: "POST", caller: adaAuth });
+        const headDocs = await appReq("/documents", { method: "HEAD", caller: adaAuth });
+        const delNew = await appReq("/new", { method: "DELETE", caller: adaAuth });
+        const putScratch = await appReq("/scratch", { method: "PUT", caller: adaAuth });
         const docsAnon = await appReq("/documents");
-        const docsAda = await appReq("/documents", { headers: adaAuth });
+        const docsAda = await appReq("/documents", { caller: adaAuth });
         const docsAdaHtml = await docsAda.text();
-        const docsArch = await appReq("/documents/archived", { headers: adaAuth });
+        const docsArch = await appReq("/documents/archived", { caller: adaAuth });
         const docsArchHtml = await docsArch.text();
-        const docsScratch = await appReq("/documents/scratch", { headers: adaAuth });
-        const docsOnlyDoc = await appReq("/documents", { headers: adaDocAgentAuth });
+        const docsScratch = await appReq("/documents/scratch", { caller: adaAuth });
+        const docsOnlyDoc = await appReq("/documents", { caller: adaDocAgentAuth });
         const eaNamed = ergaAddress(h.platform, "/documents");
         const eaById = ergaAddress(h.platform, `/d/${docId}`);
         const eaDoc = ergaAddress(h.platform, `/ada/${slug}`);
@@ -603,22 +612,26 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         // 5. Parent-fetch /d/<id>/files/* boundary (pages-origin.ts)
-        const pfPost = await appReq(`/d/${docId}/files/index.html`, { method: "POST", headers: pfHeaders(adaAuth) });
+        const pfPost = await appReq(`/d/${docId}/files/index.html`, { method: "POST", caller: adaAuth, headers: pfHeaders() });
         const pfNoHdr = await appReq(`/d/${docId}/files/index.html`, {
-          headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty", ...adaAuth },
+          caller: adaAuth,
+          headers: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "empty" },
         });
         const pfCrossSite = await appReq(`/d/${docId}/files/index.html`, {
-          headers: pfHeaders({ ...adaAuth, "Sec-Fetch-Site": "cross-site" }),
+          caller: adaAuth,
+          headers: pfHeaders({ "Sec-Fetch-Site": "cross-site" }),
         });
         const pfNavDest = await appReq(`/d/${docId}/files/index.html`, {
-          headers: pfHeaders({ ...adaAuth, "Sec-Fetch-Dest": "iframe" }),
+          caller: adaAuth,
+          headers: pfHeaders({ "Sec-Fetch-Dest": "iframe" }),
         });
         const pfSwHdr = await appReq(`/d/${docId}/files/index.html`, {
-          headers: pfHeaders({ ...adaAuth, "Service-Worker": "script" }),
+          caller: adaAuth,
+          headers: pfHeaders({ "Service-Worker": "script" }),
         });
-        const pfTrav = await appReq(`/d/${docId}/files/a%2f..%2fsecret.txt`, { headers: pfHeaders(adaAuth) });
-        const pfBadId = await appReq("/d/BAD!/files/index.html", { headers: pfHeaders(adaAuth) });
-        const pfNoDoc = await appReq("/d/zzzz9999/files/index.html", { headers: pfHeaders(adaAuth) });
+        const pfTrav = await appReq(`/d/${docId}/files/a%2f..%2fsecret.txt`, { caller: adaAuth, headers: pfHeaders() });
+        const pfBadId = await appReq("/d/BAD!/files/index.html", { caller: adaAuth, headers: pfHeaders() });
+        const pfNoDoc = await appReq("/d/zzzz9999/files/index.html", { caller: adaAuth, headers: pfHeaders() });
         const pfAnonPriv = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders() });
         check(
           failures,
@@ -642,32 +655,37 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         );
 
         const pfAdaHtml = await appReq(`/d/${docId}/files/index.html`, {
-          headers: pfHeaders({ ...adaAuth, [PAGE_HEADER]: "1", Cookie: "__Host-erga=secret" }),
+          caller: adaAuth,
+          headers: pfHeaders({ [PAGE_HEADER]: "1", Cookie: "__Host-erga=secret" }),
         });
         const pfAdaBody = await pfAdaHtml.text();
         const pfEtag = pfAdaHtml.headers.get("etag") ?? "";
         const pf304 = await appReq(`/d/${docId}/files/index.html`, {
-          headers: pfHeaders({ ...adaAuth, [PAGE_HEADER]: "1", "If-None-Match": `"other", ${pfEtag}` }),
+          caller: adaAuth,
+          headers: pfHeaders({ [PAGE_HEADER]: "1", "If-None-Match": `"other", ${pfEtag}` }),
         });
         const pfMismatch = await appReq(`/d/${docId}/files/index.html`, {
-          headers: pfHeaders({ ...adaAuth, [PAGE_HEADER]: "1", "If-None-Match": '"wrong"' }),
+          caller: adaAuth,
+          headers: pfHeaders({ [PAGE_HEADER]: "1", "If-None-Match": '"wrong"' }),
         });
         const pfHeadPage = await appReq(`/d/${docId}/files/index.html`, {
           method: "HEAD",
-          headers: pfHeaders({ ...adaAuth, [PAGE_HEADER]: "1" }),
+          caller: adaAuth,
+          headers: pfHeaders({ [PAGE_HEADER]: "1" }),
         });
         const pfRange = await appReq(`/d/${docId}/files/style.css`, {
-          headers: pfHeaders({ ...adaAuth, Range: "bytes=0-3", "x-erga-ver": "1" }),
+          caller: adaAuth,
+          headers: pfHeaders({ Range: "bytes=0-3", "x-erga-ver": "1" }),
         });
-        const pfVerAsset = await appReq(`/d/${docId}/files/style.css`, { headers: pfHeaders({ ...adaAuth, "x-erga-ver": "1" }) });
-        const pfBobHtml = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders({ ...bobAuth, [PAGE_HEADER]: "1" }) });
+        const pfVerAsset = await appReq(`/d/${docId}/files/style.css`, { caller: adaAuth, headers: pfHeaders({ "x-erga-ver": "1" }) });
+        const pfBobHtml = await appReq(`/d/${docId}/files/index.html`, { caller: bobAuth, headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
         const pfBobBody = await pfBobHtml.text();
-        const pfCss = await appReq(`/d/${docId}/files/style.css`, { headers: pfHeaders(adaAuth) });
-        const pfHead = await appReq(`/d/${docId}/files/style.css`, { method: "HEAD", headers: pfHeaders(adaAuth) });
-        const pfPdf = await appReq(`/d/${docId}/files/paper.pdf`, { headers: pfHeaders(adaAuth) });
-        const pfRedir = await appReq(`/d/${docId}/files/sub`, { headers: pfHeaders({ ...adaAuth, [PAGE_HEADER]: "1" }) });
-        const pfMissPage = await appReq(`/d/${docId}/files/nope.html`, { headers: pfHeaders({ ...adaAuth, [PAGE_HEADER]: "1" }) });
-        const pfMissAsset = await appReq(`/d/${docId}/files/nope.css`, { headers: pfHeaders(adaAuth) });
+        const pfCss = await appReq(`/d/${docId}/files/style.css`, { caller: adaAuth, headers: pfHeaders() });
+        const pfHead = await appReq(`/d/${docId}/files/style.css`, { method: "HEAD", caller: adaAuth, headers: pfHeaders() });
+        const pfPdf = await appReq(`/d/${docId}/files/paper.pdf`, { caller: adaAuth, headers: pfHeaders() });
+        const pfRedir = await appReq(`/d/${docId}/files/sub`, { caller: adaAuth, headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
+        const pfMissPage = await appReq(`/d/${docId}/files/nope.html`, { caller: adaAuth, headers: pfHeaders({ [PAGE_HEADER]: "1" }) });
+        const pfMissAsset = await appReq(`/d/${docId}/files/nope.css`, { caller: adaAuth, headers: pfHeaders() });
         check(
           failures,
           pfAdaHtml.status === 200 &&
@@ -822,15 +840,15 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
         const hasPubEdgeAfter = edgeStore.has(pubEdgeKey);
         const afterUnpubView = await appReq(`/ada/${slug}`);
         const afterUnpubPf = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders() });
-        const afterRevokeBobView = await appReq(`/ada/${slug}`, { headers: bobAuth });
-        const afterRevokeBobPf = await appReq(`/d/${docId}/files/index.html`, { headers: pfHeaders(bobAuth) });
-        await appReq(`/ada/${slug}`, { headers: adaAuth });
+        const afterRevokeBobView = await appReq(`/ada/${slug}`, { caller: bobAuth });
+        const afterRevokeBobPf = await appReq(`/d/${docId}/files/index.html`, { caller: bobAuth, headers: pfHeaders() });
+        await appReq(`/ada/${slug}`, { caller: adaAuth });
         await flushBg();
         const hadAdaEdgeBeforeGlobal = edgeStore.has(adaEdgeKey);
         const callsBeforeGlobalForget = viewCalls;
         await forgetDecisions(undefined, h.platform);
         const hasAdaEdgeAfterGlobal = edgeStore.has(adaEdgeKey);
-        const afterGlobalView = await appReq(`/ada/${slug}`, { headers: adaAuth });
+        const afterGlobalView = await appReq(`/ada/${slug}`, { caller: adaAuth });
         check(
           failures,
           hadPubEdgeBefore &&

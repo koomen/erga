@@ -1,5 +1,5 @@
 // A server behind the gate (server/identity/mode.ts, mode "gate"): the whole app in memory, testing how the
-// server responds when the gate has already verified the caller (x-erga-caller) and how the server's answers ask
+// server responds when the gate has already verified the caller (gate/caller.ts) and how the server's answers ask
 // the gate for what only the gate does (a code, a token, sign-out). The gate itself is tested in tests/unit/gate/gate-*.test.ts.
 
 import { expect, test } from "bun:test";
@@ -9,7 +9,7 @@ import { toWeb } from "../../../server/http.ts";
 import { asking } from "../../../server/identity/caller";
 import { authOps, signInChoices, signInOf } from "../../../server/identity/index.ts";
 import { setupUrl } from "../../../server/identity/setup-link.ts";
-import { calling, server as app } from "../../helpers/app";
+import { calling, server as app, withCaller } from "../../helpers/app";
 import { browser } from "../../helpers/gate.ts";
 import { asNewServer, rowsOf, TOKEN } from "../../helpers/new-server.ts";
 
@@ -43,13 +43,7 @@ async function behindGate() {
     encryptionKey: "local:secret",
   };
   const ask = (path: string, caller: Caller, init: RequestInit = {}) =>
-    s.erga(
-      new Request(ORIGIN + path, {
-        redirect: "manual",
-        ...init,
-        headers: { ...calling(caller), ...(init.headers as Record<string, string>) },
-      })
-    );
+    s.erga(calling(ORIGIN + path, caller, { redirect: "manual", ...init }));
   /** The cookies an answer set, as a browser sends them back. */
   const cookiesOf = (r: Response) =>
     r.headers
@@ -65,11 +59,7 @@ test("behind a gate, on a new server (AWS): the setup page names the person as t
   // On AWS the deployer is a Lambda function with a role of its own: the server binds none, and takes no token.
   s.platform.deploy.deployer = null;
   // Ada's browser, behind the gate: each request reaches the app with her as the verified caller.
-  const b = browser((request) => {
-    const headers = new Headers(request.headers);
-    for (const [name, value] of Object.entries(calling(ADA))) headers.set(name, value);
-    return s.erga(new Request(request, { headers }));
-  });
+  const b = browser((request) => s.erga(withCaller(request, ADA)));
   const form = { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" };
   const page = await b.go(await setupUrl("erga.example", s.platform.secret));
   expect([page.status, b.trail]).toEqual([200, ["erga.example/setup", "erga.example/setup"]]);
@@ -287,12 +277,7 @@ test("with a custom domain, the sign-out's tab goes by the domain's sign-out, an
   const out = await ask("/auth/logout", ADA, { method: "POST", headers: { Origin: ORIGIN } });
   expect(/"to":"([^"]+)"/.exec(await out.text())![1]).toBe("https://site.test/_erga/sign-out");
   // The domain's own cookie ends, and the tab goes on to /auth/signed-out?end (not to an app page that re-authenticates).
-  const hop = await s.erga(
-    new Request("https://site.test/_erga/sign-out", {
-      redirect: "manual",
-      headers: calling({ kind: "none" }),
-    })
-  );
+  const hop = await s.erga(calling("https://site.test/_erga/sign-out", { kind: "none" }, { redirect: "manual" }));
   expect([hop.status, hop.headers.get("location")]).toEqual([302, "https://erga.example/auth/signed-out?end"]);
 });
 
@@ -334,11 +319,7 @@ test("documents on another site: no warm hand-off frame, no accept preconnect, a
   await s.dir.config.set({ login: "tester", admin: true }, "usernames", "email");
   await ask("/auth/sso", ADA);
   expect(await (await ask("/documents", ADA)).text()).not.toContain("erga-warm");
-  const warm = await s.erga(
-    new Request("https://warm.localhost/erga-warm", {
-      headers: calling({ kind: "none" }),
-    })
-  );
+  const warm = await s.erga(calling("https://warm.localhost/erga-warm", { kind: "none" }));
   expect(warm.status).toBe(403);
   const at = (await ask("/new", ADA)).headers.get("location")!;
   const editor = await ask(at, ADA);

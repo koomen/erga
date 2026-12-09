@@ -3,9 +3,8 @@
 // a document's script always runs as nobody.
 
 import { expect, test } from "bun:test";
+import { callerOf as gateCallerOf } from "../../../gate/caller.ts";
 import { after as afterAs, type Caller } from "../../../gate/core.ts";
-import { readCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
 import { ssoOf } from "../../../gate/sso.ts";
 import { callerOf } from "../../../server/identity/caller";
 import { gated, sessionOf } from "../../../server/identity/index.ts";
@@ -96,7 +95,7 @@ test("a document's pages origin reaches Erga as nobody with no session, and bloc
     }
     return gated(s.platform, request, async (through) => {
       const session = await sessionOf(s.platform, through);
-      heard.push({ host: url.host, gate: readCaller(through, webPort), app: callerOf(through), session: session?.login ?? null });
+      heard.push({ host: url.host, gate: gateCallerOf(through), app: callerOf(through), session: session?.login ?? null });
       return s.erga(through);
     });
   });

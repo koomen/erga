@@ -1,20 +1,23 @@
-// Erga's side of the gate (gate/core.ts): the one check in front of every request. The gate says who calls, in a
-// header that it always writes itself (the caller); Erga decides what that caller may do (admit.ts), and asks the gate
-// for the few things only the gate does (it alone signs): an agent's code or token, and sign-out.
+// Erga's side of the gate (gate/caller.ts, gate/core.ts): the one check in front of every request. The gate attaches
+// the verified caller directly to the in-memory `Request` (`WeakMap<Request, Proven>`, never an HTTP header); Erga
+// decides what that caller may do (admit.ts), and asks the gate for the few things only the gate does (it alone signs):
+// an agent's code or token, and sign-out.
 //
-// Where the gate runs is the deploy's choice (mode.ts): inside this Worker, as its first call (mount.ts), or in front
-// of it. Erga's code is the same in both: it reads the caller here, and answers with the header that asks the gate.
+// Where the gate runs is the deploy's choice (mode.ts): inside this Worker via `gate/mounts/web.ts`, or behind AWS ALB
+// via `gate/alb.ts` (and `gate/private.ts` on `:8082`). Erga's code is the same in both: it reads the in-memory caller
+// here, and answers with the header that asks the gate.
 //
-// Trap: the caller's header counts only because nothing reaches the app but through the gate. worker/index.ts
-// passes every request through `gated` (mount.ts), and nothing else may call the app with an outside request.
+// Trap: `callerOf` reads only the in-memory `WeakMap<Request, Proven>` populated by the gate (`gate/caller.ts`); no
+// HTTP header or cookie can forge a caller. worker/index.ts passes every request through `gated` (mount.ts), and
+// nothing else may call the app with an outside request.
 // Trap: the gate's settings (gateConfig) read the database only where the gate signs a session or agent credential
 // (the callback, /oauth/authorize, and /tokens/new). Each request passes here before the app, and a new server's first
 // ones come before its database has a table (worker/dev.ts, /__erga/migrate): a read on every path stops them all.
 
 import { albEndUrl } from "../../gate/alb.ts";
-import { ASK, CALLBACK, type Config, HEALTH, type Identity, type Proven, SIGN_IN, SIGNED_OUT_AT, signInCookies } from "../../gate/core.ts";
+import { callerOf, type Identity } from "../../gate/caller.ts";
+import { ASK, CALLBACK, type Config, HEALTH, SIGN_IN, SIGNED_OUT_AT, signInCookies } from "../../gate/core.ts";
 import { webPort } from "../../gate/port.ts";
-import { readCaller } from "../../gate/mounts/web.ts";
 import { HttpServerResponse } from "effect/http";
 import { isLocal, overHttps } from "../../shared/http.ts";
 import { OIDC, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
@@ -25,8 +28,8 @@ import { agentModeOf } from "./mode.ts";
 import { type Provider, PROVIDERS, providerOf } from "./providers.ts";
 import { signInApp } from "./settings.ts";
 
-/** Who calls, as the gate found them: nobody, a person who signed in, or an agent. */
-export const callerOf = (request: Request): Proven => readCaller(request, webPort);
+/** Who calls, as the gate attached them in memory (`gate/caller.ts`): nobody, a person who signed in, or an agent. */
+export { callerOf };
 
 /** Local development's issuer: its subject is an account's login. It counts only there (admit.ts). */
 export const DEV = "dev";
@@ -58,12 +61,24 @@ export const asking = (response: HttpServerResponse.HttpServerResponse, ask: str
   HttpServerResponse.setHeaders(response, { [ASK]: ask, "Cache-Control": "no-store" });
 
 /** The edge key of a gate inside this Worker: from the server's secret, and apart from every other use of it. */
+const edgeText = new TextEncoder();
+const b64url = (bytes: Uint8Array) => {
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
 const keys = new Map<string, Promise<string>>();
 export const edgeKey = (secret: string) => {
   let key = keys.get(secret);
   if (!key) {
     if (keys.size > 4) keys.clear();
-    keys.set(secret, (key = Promise.resolve(webPort.hmac(`erga-edge-key:${secret}`, "the gate inside the Worker"))));
+    keys.set(
+      secret,
+      (key = crypto.subtle
+        .importKey("raw", edgeText.encode(`erga-edge-key:${secret}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"])
+        .then((k) => crypto.subtle.sign("HMAC", k, edgeText.encode("the gate inside the Worker")))
+        .then((sig) => b64url(new Uint8Array(sig))))
+    );
   }
   return key;
 };

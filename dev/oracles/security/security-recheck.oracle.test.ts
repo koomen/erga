@@ -14,9 +14,8 @@
 // development's: no provider to check with), the age of a person's last sign-in stops none of them.
 
 import { Arbitrary, Schema } from "effect";
-import { ASK, CALLER } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { type Caller, withCaller } from "../../../gate/caller.ts";
+import { ASK } from "../../../gate/core.ts";
 import { Directory } from "../../../server/directory/index.ts";
 import { text } from "../../../server/http.ts";
 import { sessionOf, signedOut } from "../../../server/identity/admit.ts";
@@ -192,9 +191,7 @@ defineOracle<Plan, Plan, Obs>({
           i: Date.now() - plan.quarters * QUARTER,
           e: 1e12,
         };
-        const request = new Request(`https://${host}${path}`, {
-          headers: { "sec-fetch-dest": dest, [CALLER]: writeCaller(caller, webPort) },
-        });
+        const request = withCaller(new Request(`https://${host}${path}`, { headers: { "sec-fetch-dest": dest } }), caller);
         const session = await sessionOf(platform, request);
         const answer = signedOut(platform, request, session ? text("theirs", 200) : text("for nobody", 401));
         observe("result", {
@@ -623,8 +620,7 @@ defineOracle<Follow, Follow, Followed>({
           if (q.startsWith("UPDATE identities SET last_used")) writes++;
           return run.call(sql, q, ...params);
         };
-        const request = (caller: Parameters<typeof writeCaller>[0]) =>
-          new Request("https://erga.example.com/api/tools/documents", { headers: { [CALLER]: writeCaller(caller, webPort) } });
+        const request = (caller: Caller) => withCaller(new Request("https://erga.example.com/api/tools/documents"), caller);
         // (With no identity, they have no sign-in here at all: local development's people.)
         if (!plan.identity) await sql.run("DELETE FROM identities WHERE login = 'bob'");
         // (Behind Access the sign-in is a session of Access's, which ends when Access says: `session` hours from now.)

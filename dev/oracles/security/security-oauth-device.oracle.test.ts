@@ -2,9 +2,8 @@
 // Owns: server/identity/authorize.ts, server/identity/device.ts.
 
 import { Arbitrary, Schema } from "effect";
-import { ASK, CALLER, DEVICE_DONE, type Proven } from "../../../gate/core.ts";
-import { writeCaller } from "../../../gate/mounts/web.ts";
-import { webPort } from "../../../gate/port.ts";
+import { type Proven, withCaller } from "../../../gate/caller.ts";
+import { ASK, DEVICE_DONE } from "../../../gate/core.ts";
 import { respond } from "../../../server/http.ts";
 import {
   alreadyUsedCard,
@@ -25,7 +24,6 @@ const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ 
 const ORIGIN = "https://erga.example.com";
 const CHALLENGE = "A".repeat(43);
 const NOW_T = 1_800_000_000_000;
-const hdr = (c: Proven) => writeCaller(c, webPort);
 
 // ============================================================================
 // Oracle 6: /oauth/authorize Single-Use, Deadline, CSRF & Scope (`authorize.ts`)
@@ -399,21 +397,19 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
           const isPost = step.op.startsWith("post");
           const method = isPost ? "POST" : step.op === "head" ? "HEAD" : step.op === "put" ? "PUT" : "GET";
           const headers = new Headers();
+          let caller: Proven | null = null;
           if (step.actor === "adminUser" || step.actor === "normalUser") {
-            headers.set(
-              CALLER,
-              hdr({
-                kind: "person",
-                p: "github",
-                sub: step.actor === "adminUser" ? "sub-ada" : "sub-bo",
-                email: `${step.actor}@example.com`,
-                name: step.actor,
-                i: NOW_T,
-                e: NOW_T / 1000 + 3600,
-              })
-            );
+            caller = {
+              kind: "person",
+              p: "github",
+              sub: step.actor === "adminUser" ? "sub-ada" : "sub-bo",
+              email: `${step.actor}@example.com`,
+              name: step.actor,
+              i: NOW_T,
+              e: NOW_T / 1000 + 3600,
+            };
           } else if (step.actor === "agent") {
-            headers.set(CALLER, hdr({ kind: "agent", p: "github", sub: "sub-ada", g: "g1" }));
+            caller = { kind: "agent", p: "github", sub: "sub-ada", g: "g1" };
           }
           let body: string | undefined;
           if (isPost) {
@@ -429,7 +425,8 @@ defineOracle<AuthzPlan, AuthzPlan, AuthzStepObs[]>({
               body = f.toString();
             }
           }
-          const resp = await respond(authorize, new Request(`${ORIGIN}/oauth/authorize?${q}`, { method, headers, body }), platform);
+          const req = new Request(`${ORIGIN}/oauth/authorize?${q}`, { method, headers, body });
+          const resp = await respond(authorize, caller ? withCaller(req, caller) : req, platform);
           const text = method === "HEAD" ? "" : await resp.text();
           const ask = resp.headers.get(ASK);
           const loc = resp.headers.get("location");
@@ -660,22 +657,19 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
           directory: { users: { isAdmin: async (l: string) => l === "ada", allowed: async () => true } },
         } as unknown as Platform;
 
-        const pHeaders = new Headers();
+        let pCaller: Proven | null = null;
         if (plan.actor === "adminUser" || plan.actor === "normalUser") {
-          pHeaders.set(
-            CALLER,
-            hdr({
-              kind: "person",
-              p: "github",
-              sub: plan.actor === "adminUser" ? "sub-ada" : "sub-bo",
-              email: `${plan.actor}@example.com`,
-              name: plan.actor,
-              i: NOW_T,
-              e: NOW_T / 1000 + 3600,
-            })
-          );
+          pCaller = {
+            kind: "person",
+            p: "github",
+            sub: plan.actor === "adminUser" ? "sub-ada" : "sub-bo",
+            email: `${plan.actor}@example.com`,
+            name: plan.actor,
+            i: NOW_T,
+            e: NOW_T / 1000 + 3600,
+          };
         } else if (plan.actor === "agent") {
-          pHeaders.set(CALLER, hdr({ kind: "agent", p: "github", sub: "sub-ada", g: "g1" }));
+          pCaller = { kind: "agent", p: "github", sub: "sub-ada", g: "g1" };
         }
 
         const dParams = new URLSearchParams();
@@ -695,11 +689,8 @@ defineOracle<DevicePlan, DevicePlan, DeviceObs>({
         }
 
         const qs = dParams.toString();
-        const dResp = await respond(
-          deviceDone,
-          new Request(`${ORIGIN}${DEVICE_DONE}${qs ? `?${qs}` : ""}`, { headers: pHeaders }),
-          platform
-        );
+        const dReq = new Request(`${ORIGIN}${DEVICE_DONE}${qs ? `?${qs}` : ""}`);
+        const dResp = await respond(deviceDone, pCaller ? withCaller(dReq, pCaller) : dReq, platform);
         const dText = await dResp.text();
         if (dResp.status === 404 && dText !== "Not found") {
           throw new Error("deviceDone 404 body mismatch");
