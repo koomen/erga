@@ -412,6 +412,115 @@ journey("comments in the editor", () => {
       card
     );
   });
+
+  test("⌘F searches only the document and open comment cards, never the agent pane; second ⌘F falls through to native find", async ({
+    tab,
+  }) => {
+    const page = tab.page;
+    // Open the agent pane, which already holds "May" from the @erga turn above, and verify assistive tech can read it.
+    await clickOn(page, "#agent-fab");
+    await until(() => page.evaluate(() => document.body.classList.contains("agent-open")), 3000, "agent pane opens");
+    await until(
+      () =>
+        page
+          .locator("#agent-log")
+          .textContent()
+          .then((t) => !!t?.includes("May")),
+      5000,
+      "agent log contains May"
+    );
+    const cdp = await page.context().newCDPSession(page);
+    const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+    await cdp.detach();
+    expect(nodes.some((n: { ignored?: boolean; name?: { value?: string } }) => !n.ignored && n.name?.value?.includes("May"))).toBe(true);
+
+    // With focus inside the agent pane, first Cmd/Ctrl+F opens Erga's labelled find bar and searches the document + comment cards.
+    await page.locator("#agent-input").focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    const barState = () =>
+      page.evaluate(() => {
+        const b = document.getElementById("erga-find");
+        const i = document.getElementById("erga-find-input");
+        return {
+          open: !!b && !b.hidden,
+          role: b?.getAttribute("role"),
+          label: i?.getAttribute("aria-label"),
+          focused: document.activeElement?.id == "erga-find-input",
+          count: document.getElementById("erga-find-count")?.textContent ?? "",
+          live: document.getElementById("erga-find-live")?.textContent ?? "",
+        };
+      });
+    await expect.poll(async () => (await barState()).open).toBe(true);
+    expect(await barState()).toMatchObject({ open: true, role: "search", label: "Find in document", focused: true });
+
+    await page.keyboard.type("May");
+    const highlights = () =>
+      ed.frame<{ total: number; inDoc: number; inComments: number; current: string | null }>(`(() => {
+        const all = [...(CSS.highlights.get("erga-find") || [])];
+        const cur = [...(CSS.highlights.get("erga-find-current") || [])][0];
+        const cr = document.querySelector("erga-comments")?.shadowRoot;
+        return {
+          total: all.length,
+          inDoc: all.filter((r) => document.body.contains(r.startContainer)).length,
+          inComments: cr ? all.filter((r) => cr.contains(r.startContainer)).length : 0,
+          current: cur ? cur.toString() : null,
+        };
+      })()`);
+    await expect.poll(async () => (await highlights()).total).toBeGreaterThan(1);
+    const hit = await highlights();
+    expect(hit.inDoc).toBe(1);
+    expect(hit.inComments).toBeGreaterThanOrEqual(2);
+    expect(hit.total).toBe(hit.inDoc + hit.inComments);
+    expect(hit.current).toBe("May");
+    await expect.poll(async () => (await barState()).count).toBe(`1 of ${hit.total}`);
+    expect((await barState()).live).toBe(`1 of ${hit.total} matches`);
+    // Outer shell (agent pane + chrome) never gets document find highlights.
+    expect(await page.evaluate(() => CSS.highlights.has("erga-find"))).toBe(false);
+
+    // Enter and Shift+Enter step forward and backward through matches.
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await barState()).count).toBe(`2 of ${hit.total}`);
+    expect((await barState()).live).toBe(`2 of ${hit.total} matches`);
+    await page.keyboard.press("Shift+Enter");
+    await expect.poll(async () => (await barState()).count).toBe(`1 of ${hit.total}`);
+
+    // Second Cmd/Ctrl+F while Erga's find bar is open does not preventDefault (falls through to native browser find).
+    await page.evaluate(() => {
+      const w = window as unknown as { __secondFindDefaultPrevented?: boolean };
+      w.__secondFindDefaultPrevented = undefined;
+      const onKey = (e: KeyboardEvent) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() == "f") {
+          w.__secondFindDefaultPrevented = e.defaultPrevented;
+          window.removeEventListener("keydown", onKey);
+        }
+      };
+      window.addEventListener("keydown", onKey);
+    });
+    await page.keyboard.press("ControlOrMeta+f");
+    expect(await page.evaluate(() => (window as unknown as { __secondFindDefaultPrevented?: boolean }).__secondFindDefaultPrevented)).toBe(
+      false
+    );
+
+    // Esc closes the bar, clears highlights, and returns focus to the document frame.
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await barState()).open).toBe(false);
+    await expect.poll(async () => (await highlights()).total).toBe(0);
+    await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("frame");
+
+    // Selecting text inside the document frame and pressing Cmd/Ctrl+F pre-fills the search box.
+    const spot = await ed.charAt("p", TEXT.indexOf("Lisbon"));
+    await ed.click(spot.x, spot.y);
+    for (let i = 0; i < 6; i++) await ed.press("Shift+ArrowRight");
+    await ed.press("ControlOrMeta+f");
+    await expect.poll(async () => (await barState()).open).toBe(true);
+    expect(await page.evaluate(() => (document.getElementById("erga-find-input") as HTMLInputElement).value)).toBe("Lisbon");
+    await expect.poll(async () => (await barState()).count).toBe("1 of 1");
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await barState()).open).toBe(false);
+
+    await clickOn(page, "#agent-close");
+    await until(() => page.evaluate(() => !document.body.classList.contains("agent-open")), 3000, "agent pane closes");
+  });
 });
 
 journey("comments in the viewer", () => {

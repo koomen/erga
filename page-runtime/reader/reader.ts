@@ -26,6 +26,7 @@ import { editClick, linkTarget, placeOf } from "../../shared/browser/link-target
 import { BOTTOM_ROOM, TOP_ROOM, topRoom, type Seat } from "../../shared/browser/top-room";
 import { initView, showView, viewOf, type View } from "./page-view";
 import { followMod, isAppShortcut, isMac } from "../../shared/browser/app-keys";
+import { FIND_HIGHLIGHT_CSS, mountPageFind } from "./page-find";
 import { mountPageFiles } from "./page-files";
 import { patchDocumentHtml } from "./viewer-patch";
 import { catchZoomGestures, zoomKey, type ZoomAim, type Zoomed } from "../../shared/browser/zoom";
@@ -69,6 +70,7 @@ export default function reader(C: ReaderConfig): void {
     } catch {}
   }
   watchParentFetchPort(tell);
+  mountPageFind(window, tell, C.shell);
   const editing = () => root.hasAttribute("data-erga-editing");
   // Document LLM API (client/common/page-llm.ts): proxied via viewer (client/viewer/viewer.ts).
   let llmId = 0;
@@ -324,8 +326,7 @@ export default function reader(C: ReaderConfig): void {
   const still = document.createElement("style");
   still.setAttribute("data-erga", "");
   // (And the editor's own parts on the page never print.)
-  still.textContent =
-    "html { overscroll-behavior: none; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; } html.erga-vv-pinched { touch-action: auto; } @media print { erga-controls, erga-comments, erga-caret, erga-peers, erga-note, erga-drop-caret, erga-drop-image { display: none !important; } }";
+  still.textContent = `html { overscroll-behavior: none; touch-action: pan-x pan-y; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; } html.erga-vv-pinched { touch-action: auto; } ${FIND_HIGHLIGHT_CSS} @media print { erga-controls, erga-comments, erga-caret, erga-peers, erga-note, erga-drop-caret, erga-drop-image { display: none !important; } }`;
   (document.head || root).append(still);
   // The room for the bars at the top of a scrolling page (shared/browser/top-room.ts), measured again when the page's
   // styles may have changed (its head, its root's attributes), as it loads, the window's size, or the room the viewer asks for (its

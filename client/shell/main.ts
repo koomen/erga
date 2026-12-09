@@ -534,7 +534,7 @@ const TITLE_NOT_SAVED = {
     "keydown",
     (e) => {
       const closes = e.key == "Escape" && e.composedPath().some((n) => n instanceof HTMLDialogElement && n.open);
-      if (!closes && !(e.target as Element).closest?.(".erga-qs") && appShortcut(e)) {
+      if (!closes && !(e.target as Element).closest?.(".erga-qs, #erga-find") && appShortcut(e)) {
         e.preventDefault();
         e.stopPropagation();
       }

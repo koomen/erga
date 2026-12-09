@@ -143,6 +143,8 @@ svg { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: 
 .sheet { bottom: 0; border-radius: 16px 16px 0 0; padding: 8px 14px 72px; overflow-y: auto; overscroll-behavior: contain; }
 .grab { width: 36px; height: 4px; border-radius: 2px; background: var(--rule); margin: 0 auto 10px; }
 .th:not(.sheet) .grab { display: none; }
+::highlight(erga-find) { background-color: rgba(250, 204, 21, 0.38); color: inherit; }
+::highlight(erga-find-current) { background-color: #ff9632; color: #111113; }
 `;
 
 const ICON = {

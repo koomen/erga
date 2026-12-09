@@ -143,3 +143,50 @@ body.agent-right .zoom-pill { right: auto; left: max(16px, env(safe-area-inset-l
 .zoom-pill[hidden], html.erga-full .zoom-pill { display: none; }
 @media (min-width: 641px) and (min-height: 481px) { .zoom-pill { display: none; } }
 @media (max-width: 640px), (max-height: 480px) { #btn-zoom { display: none !important; } }
+
+/* Document-only find bar (client/viewer/find.ts): floating glass pill below the top buttons bar, over the document. */
+.erga-find {
+  position: fixed; z-index: 1002; top: calc(var(--bars-bottom, 50px) + 8px); right: max(12px, env(safe-area-inset-right), calc(var(--frame-r, 0px) + 12px));
+  display: flex; align-items: center; gap: 3px; height: 38px; padding: 0 5px 0 10px; box-sizing: border-box;
+  border-radius: 12px; border: 0.5px solid rgba(0, 0, 0, 0.08);
+  -webkit-backdrop-filter: var(--glass-blur, blur(7px) saturate(1.8)); backdrop-filter: var(--glass-blur, blur(7px) saturate(1.8));
+  background: var(--glass-tinted, none), color-mix(in srgb, var(--glass-pg, #fff) 92%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), var(--glass-shadow, 0 2px 8px rgba(0, 0, 0, 0.07));
+  color: #1c1c1f; font: 500 13px/1 "Erga Inter", ui-sans-serif, system-ui, sans-serif;
+  transition: right 560ms cubic-bezier(0.45, 0, 0.15, 1);
+}
+.erga-find[hidden] { display: none; }
+html.page-dark .erga-find {
+  border-color: rgba(255, 255, 255, 0.12); background: color-mix(in srgb, #1c1c1f 92%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 10px rgba(0, 0, 0, 0.45); color: #ececf1;
+}
+.erga-find-input {
+  appearance: none; -webkit-appearance: none; border: 0; outline: none; background: transparent; color: inherit;
+  font: 400 13px/1.2 "Erga Inter", ui-sans-serif, system-ui, sans-serif; width: 152px; min-width: 80px;
+  -webkit-user-select: text; user-select: text;
+}
+.erga-find-input::-webkit-search-cancel-button { display: none; }
+.erga-find-input::placeholder { color: #71717a; }
+html.page-dark .erga-find-input::placeholder { color: #8f8f99; }
+.erga-find-count {
+  font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; color: #6b6b73;
+  padding: 0 6px; border-right: 1px solid rgba(0, 0, 0, 0.12);
+}
+.erga-find-count:empty { display: none; }
+html.page-dark .erga-find-count { color: #9a9aa4; border-right-color: rgba(255, 255, 255, 0.14); }
+.erga-find-count.empty { color: #c2410c; }
+html.page-dark .erga-find-count.empty { color: #fb923c; }
+.erga-find-btn {
+  appearance: none; border: 0; border-radius: 7px; width: 26px; height: 26px; padding: 0; margin: 0;
+  display: grid; place-items: center; background: transparent; color: #6b6b73; cursor: pointer;
+}
+html.page-dark .erga-find-btn { color: #9a9aa4; }
+.erga-find-btn:hover { background: rgba(161, 161, 169, 0.18); color: inherit; }
+.erga-find-btn:focus-visible { outline: 2px solid #3b7cf0; outline-offset: -1px; }
+.erga-find-btn svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.erga-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); margin: 0; }
+@media (max-width: 640px) {
+  .erga-find { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); }
+  .erga-find-input { flex: 1; width: auto; }
+}
+@media print { .erga-find { display: none !important; } }

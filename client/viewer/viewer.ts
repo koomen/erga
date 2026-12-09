@@ -13,6 +13,7 @@ import { keepOffline, rememberOrigin } from "../../shared/browser/offline";
 import { mountBand } from "./band";
 import { mountComment, type Commenter } from "./comment";
 import { mountEditBoot } from "./edit-boot";
+import { mountFind } from "./find";
 import { mountFull } from "./full";
 import { viewerLive } from "./live";
 import { mountNav } from "./nav";
@@ -90,6 +91,7 @@ mountLlm(docId);
 mountBand();
 mountFull();
 mountZoom();
+mountFind();
 if (config.edit) mountEditBoot(config.edit.scripts, config.edit.built);
 if (config.commenter) mountComment(`/d/${docId}`, config.commenter);
 if (config.tree) {

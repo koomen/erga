@@ -100,7 +100,11 @@ export type FromPage =
   | { type: "erga-llm"; id: number; op: "status" | "ask" | "sign-in"; raw: Record<string, unknown> }
   | { type: "erga-lived"; id: number; result: unknown }
   | { type: "erga-files-done"; id: number; result: "skip" | "restyled" | "reload" }
-  | { type: "erga-patch-done"; id: number; result: "patched" | "reload" };
+  | { type: "erga-patch-done"; id: number; result: "patched" | "reload" }
+  | { type: "erga-find-open"; selection?: string }
+  | { type: "erga-find-type"; text: string }
+  | { type: "erga-find-step"; dir: 1 | -1 }
+  | { type: "erga-find-state"; query: string; total: number; index: number };
 
 /** Messages sent from the viewer/editor shell to a document iframe. */
 export type ToPage =
@@ -141,7 +145,10 @@ export type ToPage =
   | { type: "erga-comment-failed"; card: string; error: string }
   | { type: "erga-comment-op-answer"; id: number; ok: true; result: unknown }
   | { type: "erga-comment-op-answer"; id: number; ok: false; error: string }
-  | { type: "erga-keep-page-done"; id: number; ok: boolean };
+  | { type: "erga-keep-page-done"; id: number; ok: boolean }
+  | { type: "erga-find"; query: string; index?: number }
+  | { type: "erga-find-step"; dir: 1 | -1 }
+  | { type: "erga-find-close" };
 
 // ------------------------------------------------------------------ plain-TS decoders for untrusted FromPage frames
 
@@ -418,6 +425,23 @@ export function decodeFromPage(raw: unknown): FromPage | null {
       return null;
     case "erga-patch-done":
       if (num(raw.id)) return { type: "erga-patch-done", id: raw.id, result: raw.result === "patched" ? "patched" : "reload" };
+      return null;
+    case "erga-find-open": {
+      const sel = typeof raw.selection == "string" && raw.selection ? raw.selection.slice(0, 200) : undefined;
+      return sel ? { type: "erga-find-open", selection: sel } : { type: "erga-find-open" };
+    }
+    case "erga-find-type":
+      return typeof raw.text == "string" && raw.text ? { type: "erga-find-type", text: raw.text.slice(0, 100) } : null;
+    case "erga-find-step":
+      return raw.dir === 1 || raw.dir === -1 ? { type: "erga-find-step", dir: raw.dir } : null;
+    case "erga-find-state":
+      if (typeof raw.query == "string" && num(raw.total) && num(raw.index))
+        return {
+          type: "erga-find-state",
+          query: raw.query.slice(0, 500),
+          total: Math.max(0, Math.min(5000, Math.floor(raw.total))),
+          index: Math.max(-1, Math.min(4999, Math.floor(raw.index))),
+        };
       return null;
     default:
       return null;
