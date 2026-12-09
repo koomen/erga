@@ -1,6 +1,7 @@
-// Builds the AWS documents' CloudFront Function (`GatePages`, `buildPagesFunction`) with the deploy's app origin in it
-// (CloudFront Functions have no environment variables at the edge). A CloudFront Function must stay under CloudFront's
-// 10 KB, in the syntax that cloudfront-js-2.0 takes, checked here with Vite's parseAst (`refused`).
+// Builds the AWS documents' two origin-less CloudFront Functions (`GatePages` for `*` and `GatePagesSw` for
+// `/erga-sw.js`, via `buildPagesFunctions`) with the deploy's app origin in them (CloudFront Functions have no
+// environment variables at the edge). Each CloudFront Function must stay under CloudFront's 10 KB, in the syntax
+// that cloudfront-js-2.0 takes, checked here with Vite's parseAst (`refused`).
 
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -154,16 +155,45 @@ function loadPagesInline(): Promise<{ loaderFn: string; swScript: string }> {
   return pagesInlineCache.value;
 }
 
+/** The two inline CloudFront Functions attached to `PagesDistribution` (`*` and `/erga-sw.js`). */
+export interface PagesFunctions {
+  /** Default behavior (`*`): loader HTML, `/erga-clear`, and 403 for direct files and rogue service workers. */
+  pages: string;
+  /** `/erga-sw.js` behavior: serves the offline parent-fetch service worker (GET/HEAD) and 403 for all else. */
+  sw: string;
+}
+
+const CF_RESPONSE_HELPERS =
+  `function f(c,t,k,b,x){var h={'content-type':{value:'text/'+t+';charset=utf-8'},'cache-control':{value:k},'x-content-type-options':{value:'nosniff'},vary:{value:${jsSingleQuote(PAGES_VARY)}}},o={statusCode:c,headers:h};if(x)for(var i in x)h[i]={value:x[i]};if(b)o.body={encoding:'text',data:b};return o}\n` +
+  `var F=f(403,'plain','no-store','Forbidden');\n`;
+
+/** Validates one CloudFront Function against CloudFront's 10 KB cap and `cloudfront-js-2.0` syntax, optionally appending ESM export. */
+export function finalizeFunction(part: string, source: string, module: boolean, onWarn?: (warning: string) => void): string {
+  const code = source + (module ? "export{handler};\n" : "");
+  const size = new TextEncoder().encode(code).length;
+  if (size > FUNCTION_MAX)
+    throw new Error(`The gate's CloudFront Function "${part}" is ${size} bytes: CloudFront takes ${FUNCTION_MAX} at most.`);
+  const syntax = refused(code);
+  if (syntax.length) throw new Error(`The gate's CloudFront Function "${part}" has syntax that CloudFront refuses: ${syntax.join(", ")}.`);
+  const warning = !module ? functionHeadroomWarning(part, size) : null;
+  if (warning) (onWarn ?? console.warn)(warning);
+  return code;
+}
+
 /**
- * One inline CloudFront Function for the documents' distribution (`PagesDistribution`) on AWS: serves only the public
- * parent-fetch loader HTML (with SHA-256 CSP and frame-ancestors restricted to the app origin) and `/erga-sw.js` with
- * zero cookies and zero origin hits, returning 403 for direct files and rogue service-worker scripts.
+ * Two inline CloudFront Functions for the documents' distribution (`PagesDistribution`) on AWS:
+ *   - `pages` (`GatePages`, default `*`): serves the public parent-fetch loader HTML (with SHA-256 CSP and
+ *     frame-ancestors restricted to the app origin) and `/erga-clear`, returning 403 for direct files, `/erga-sw.js`,
+ *     and rogue service-worker scripts;
+ *   - `sw` (`GatePagesSw`, `/erga-sw.js`): serves `/erga-sw.js` on GET/HEAD with `Service-Worker-Allowed: /`,
+ *     returning 403 for every other method or path.
+ * Both answer 100% of requests at the edge with zero cookies and zero origin hits.
  */
-export async function buildPagesFunction(
+export async function buildPagesFunctions(
   config: { shell: string; https: boolean },
   module = false,
   onWarn?: (warning: string) => void
-): Promise<string> {
+): Promise<PagesFunctions> {
   const { loaderFn, swScript } = await loadPagesInline();
   const appOrigin = `${config.https ? "https" : "http"}://${config.shell}`;
   const script = `${loaderFn}(${jsonInScript(appOrigin)});`;
@@ -171,26 +201,28 @@ export async function buildPagesFunction(
   const csp = parentFetchLoaderCsp(hash, appOrigin);
   const html = parentFetchLoaderHtml(script);
   const clear = `<!doctype html><script>(async()=>{let s=navigator.serviceWorker,c=caches;try{s.controller.postMessage({type:"erga-pf-clear"})}catch{}try{for(let k of await c.keys())await c.delete(k)}catch{}try{for(let r of await s.getRegistrations())await r.unregister()}catch{}parent.postMessage({type:"erga-cleared"},${jsonInScript(appOrigin)})})()</script>`;
-  // Written directly in cloudfront-js-2.0-safe ES5 so no origin is ever contacted and size stays under 10,240 B.
-  const body =
-    `var H=${jsSingleQuote(html)},S=${jsSingleQuote(swScript)};\n` +
-    `function f(c,t,k,b,x){var h={'content-type':{value:'text/'+t+';charset=utf-8'},'cache-control':{value:k},'x-content-type-options':{value:'nosniff'},vary:{value:${jsSingleQuote(PAGES_VARY)}}},o={statusCode:c,headers:h};if(x)for(var i in x)h[i]={value:x[i]};if(b)o.body={encoding:'text',data:b};return o}\n` +
-    `var F=f(403,'plain','no-store','Forbidden');\n` +
+  // Written directly in cloudfront-js-2.0-safe ES5 so no origin is ever contacted and each function stays well under 10,240 B.
+  const pagesSource =
+    `var H=${jsSingleQuote(html)};\n` +
+    CF_RESPONSE_HELPERS +
     `function handler(e){\n` +
     `  var r=e.request,u=r.uri,m=r.method,h=r.headers,w=h['service-worker'],n=h['sec-fetch-mode'],d=h['sec-fetch-dest'];\n` +
-    `  if(u=='/erga-sw.js'&&(m=='GET'||m=='HEAD'))return f(200,'javascript','no-cache',m=='HEAD'?'':S,{'service-worker-allowed':'/'});\n` +
+    `  if(u=='/erga-sw.js')return F;\n` +
     `  if(w&&/^script$/i.test(w.value.trim()))return F;\n` +
     `  if(u=='/erga-clear'&&m=='GET')return f(200,'html','no-store',${jsSingleQuote(clear)},{'content-security-policy':${JSON.stringify(`frame-ancestors ${appOrigin}`)},'referrer-policy':'no-referrer'});\n` +
     `  if(m=='GET'&&(u=='/erga-loader'||(n&&n.value=='navigate')||(d&&/^(iframe|frame|document)$/.test(d.value))))return f(200,'html','public,no-cache',H,{'content-security-policy':${JSON.stringify(csp)},'referrer-policy':'no-referrer'});\n` +
     `  return F;\n` +
-    `}\n` +
-    (module ? "export{handler};\n" : "");
-  const size = new TextEncoder().encode(body).length;
-  if (size > FUNCTION_MAX)
-    throw new Error(`The gate's CloudFront Function "pages" is ${size} bytes: CloudFront takes ${FUNCTION_MAX} at most.`);
-  const syntax = refused(body);
-  if (syntax.length) throw new Error(`The gate's CloudFront Function "pages" has syntax that CloudFront refuses: ${syntax.join(", ")}.`);
-  const warning = !module ? functionHeadroomWarning("pages", size) : null;
-  if (warning) (onWarn ?? console.warn)(warning);
-  return body;
+    `}\n`;
+  const swSource =
+    `var S=${jsSingleQuote(swScript)};\n` +
+    CF_RESPONSE_HELPERS +
+    `function handler(e){\n` +
+    `  var r=e.request,u=r.uri,m=r.method;\n` +
+    `  if(u=='/erga-sw.js'&&(m=='GET'||m=='HEAD'))return f(200,'javascript','no-cache',m=='HEAD'?'':S,{'service-worker-allowed':'/'});\n` +
+    `  return F;\n` +
+    `}\n`;
+  return {
+    pages: finalizeFunction("pages", pagesSource, module, onWarn),
+    sw: finalizeFunction("pages-sw", swSource, module, onWarn),
+  };
 }

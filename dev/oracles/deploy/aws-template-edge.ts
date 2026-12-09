@@ -21,7 +21,14 @@ import {
   albIdpSecretName,
   albSecondSubnet,
 } from "../../../deploy/hosts/aws/template-alb.ts";
-import { CLOUDFRONT_ZONE, NO_CACHE, NO_ORIGIN, type PagesSpec, pagesEdgeResources } from "../../../deploy/hosts/aws/template-pages.ts";
+import {
+  CLOUDFRONT_ZONE,
+  NO_CACHE,
+  NO_ORIGIN,
+  PAGES_SW_PATH,
+  type PagesSpec,
+  pagesEdgeResources,
+} from "../../../deploy/hosts/aws/template-pages.ts";
 import { PRIVATE_AGENT_PORT, type PrivateAgentSpec, privateAgentResources } from "../../../deploy/hosts/aws/template-private.ts";
 import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, HEALTH, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
@@ -75,6 +82,18 @@ function specPages(spec: PagesSpec): Json {
           CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
           FunctionAssociations: [{ EventType: "viewer-request", FunctionARN: att("GatePages", "FunctionMetadata.FunctionARN") }],
         },
+        CacheBehaviors: [
+          {
+            PathPattern: "/erga-sw.js",
+            TargetOriginId: "none",
+            ViewerProtocolPolicy: "redirect-to-https",
+            AllowedMethods: ["GET", "HEAD", "OPTIONS"],
+            CachedMethods: ["GET", "HEAD"],
+            Compress: true,
+            CachePolicyId: "4135ea2d-6df8-44a3-9df3-4b5a84be39ad",
+            FunctionAssociations: [{ EventType: "viewer-request", FunctionARN: att("GatePagesSw", "FunctionMetadata.FunctionARN") }],
+          },
+        ],
       },
       Tags: [{ Key: "erga", Value: spec.stack }],
     },
@@ -85,8 +104,17 @@ function specPages(spec: PagesSpec): Json {
       Properties: {
         Name: `${spec.stack}-pages`,
         AutoPublish: true,
-        FunctionConfig: { Comment: "Erga: inline parent-fetch pages loader and service worker", Runtime: "cloudfront-js-2.0" },
+        FunctionConfig: { Comment: "Erga: inline parent-fetch pages loader", Runtime: "cloudfront-js-2.0" },
         FunctionCode: spec.pagesCode,
+      },
+    },
+    GatePagesSw: {
+      Type: "AWS::CloudFront::Function",
+      Properties: {
+        Name: `${spec.stack}-pages-sw`,
+        AutoPublish: true,
+        FunctionConfig: { Comment: "Erga: inline parent-fetch service worker", Runtime: "cloudfront-js-2.0" },
+        FunctionCode: spec.pagesSwCode,
       },
     },
     PagesDistribution: dist,
@@ -111,7 +139,11 @@ function specPages(spec: PagesSpec): Json {
   };
 }
 
-function makeAlbInputs(h: AlbHistory): { spec: AlbSpec; net: AlbNetwork; pages: { domain: string; zone: string; code: string } } {
+function makeAlbInputs(h: AlbHistory): {
+  spec: AlbSpec;
+  net: AlbNetwork;
+  pages: { domain: string; zone: string; code: string; swCode: string };
+} {
   const spec: AlbSpec = {
     stack: h.stack,
     app: `${h.stack}.example.com`,
@@ -131,7 +163,12 @@ function makeAlbInputs(h: AlbHistory): { spec: AlbSpec; net: AlbNetwork; pages: 
   return {
     spec,
     net: { vpc: ref("Vpc"), publicSubnets },
-    pages: { domain: `pages.${h.stack}.example.net`, zone: "ZPAGES2", code: "function handler(e){return e.request;}" },
+    pages: {
+      domain: `pages.${h.stack}.example.net`,
+      zone: "ZPAGES2",
+      code: "function handler(e){return e.request;}",
+      swCode: "function handler(e){return {statusCode:200};}",
+    },
   };
 }
 
@@ -357,7 +394,13 @@ function specAlbEdge(h: AlbHistory): AlbTrace {
       role: [],
       resources: {
         ...albResources,
-        ...specPages({ stack: spec.stack, pages: pages.domain, pagesZone: pages.zone, pagesCode: pages.code }),
+        ...specPages({
+          stack: spec.stack,
+          pages: pages.domain,
+          pagesZone: pages.zone,
+          pagesCode: pages.code,
+          pagesSwCode: pages.swCode,
+        }),
       },
       parameters: { PagesCertificate: { Type: "String", Description: `The ACM certificate of *.${pages.domain}, in us-east-1` } },
       outputs: {
@@ -653,8 +696,14 @@ type PagesHistory = typeof PagesHistorySchema.Type;
 
 function specPagesOut(h: PagesHistory) {
   return {
-    constants: ["no-origin.invalid", "Z2FDTNDATAQYW2", "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"] as const,
-    resources: specPages({ stack: h.stack, pages: h.pages, pagesZone: h.pagesZone, pagesCode: "function handler(e){return e.request;}" }),
+    constants: ["no-origin.invalid", "Z2FDTNDATAQYW2", "4135ea2d-6df8-44a3-9df3-4b5a84be39ad", "/erga-sw.js"] as const,
+    resources: specPages({
+      stack: h.stack,
+      pages: h.pages,
+      pagesZone: h.pagesZone,
+      pagesCode: "function handler(e){return e.request;}",
+      pagesSwCode: "function handler(e){return {statusCode:200};}",
+    }),
   };
 }
 
@@ -664,7 +713,7 @@ defineOracle<PagesHistory, PagesHistory, ReturnType<typeof specPagesOut>>({
   law: {
     id: "deploy.aws.template-pages.law",
     statement:
-      "pagesEdgeResources emits a CloudFront JS-2.0 GatePages function, an origin-less PagesDistribution pinned to RFC 2606 no-origin.invalid with CachingDisabled and TLSv1.2_2021, and wildcard A/AAAA Route 53 alias records.",
+      "pagesEdgeResources emits two CloudFront JS-2.0 functions (GatePages on `*` and GatePagesSw on `/erga-sw.js`), an origin-less PagesDistribution pinned to RFC 2606 no-origin.invalid with CachingDisabled and TLSv1.2_2021, and wildcard A/AAAA Route 53 alias records.",
     authority: "deploy/hosts/aws/template-pages.ts",
   },
   arbitrary: Arbitrary.schema(PagesHistorySchema),
@@ -684,12 +733,13 @@ defineOracle<PagesHistory, PagesHistory, ReturnType<typeof specPagesOut>>({
       kind: "real",
       drive: (h, obs) =>
         obs("out", {
-          constants: [NO_ORIGIN, CLOUDFRONT_ZONE, NO_CACHE] as const,
+          constants: [NO_ORIGIN, CLOUDFRONT_ZONE, NO_CACHE, PAGES_SW_PATH] as const,
           resources: pagesEdgeResources({
             stack: h.stack,
             pages: h.pages,
             pagesZone: h.pagesZone,
             pagesCode: "function handler(e){return e.request;}",
+            pagesSwCode: "function handler(e){return {statusCode:200};}",
           }),
         }),
     },

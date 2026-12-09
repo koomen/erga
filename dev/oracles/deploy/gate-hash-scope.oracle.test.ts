@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { gateHash, gateInputPaths } from "../../../deploy/release.ts";
 import { ROOT } from "../../../deploy/root.ts";
-import { buildPagesFunction } from "../../../gate/build.ts";
+import { buildPagesFunctions } from "../../../gate/build.ts";
 import PAGES_INLINE from "../../../gate/inputs.json";
 import { defineOracle, differs, pass } from "../index.ts";
 
@@ -30,7 +30,7 @@ function actualEdgeLoaded(): Promise<Set<string>> {
         return res;
       }) as typeof Bun.build;
       try {
-        await buildPagesFunction({ shell: "erga.example.com", https: true }, false, () => {});
+        await buildPagesFunctions({ shell: "erga.example.com", https: true }, false, () => {});
       } finally {
         (Bun as unknown as { build: typeof Bun.build }).build = origBuild;
       }

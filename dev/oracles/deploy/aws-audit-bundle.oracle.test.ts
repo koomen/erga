@@ -17,7 +17,7 @@ import {
 import type { Aws } from "../../../deploy/hosts/aws/cli.ts";
 import { PRIVATE_AGENT_CONF } from "../../../deploy/hosts/aws/machine.ts";
 import type { AwsShape } from "../../../deploy/hosts/aws/template.ts";
-import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
+import { buildPagesFunctions, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import "./aws-cloudfront-functions.ts";
 import "./aws-template-edge.ts";
@@ -41,6 +41,7 @@ function getShape(front: AuditPlan["front"]): Promise<AwsShape> {
     pending = (async (): Promise<AwsShape> => {
       const stack = `erga-${front}`;
       const priv = front == "alb-priv" ? { host: "mcp.erga.example.com", zone: "Z1", principals: ["111122223333"] } : undefined;
+      const { pages: pagesFunction, sw: pagesSwFunction } = await buildPagesFunctions({ shell: DOMAINS.app, https: true });
       if (front == "cloudfront") {
         return {
           stack,
@@ -49,7 +50,8 @@ function getShape(front: AuditPlan["front"]): Promise<AwsShape> {
           edge: {
             kind: "cloudfront",
             prefixList: "pl-1234",
-            pagesFunction: await buildPagesFunction({ shell: DOMAINS.app, https: true }),
+            pagesFunction,
+            pagesSwFunction,
           },
         };
       }
@@ -61,7 +63,8 @@ function getShape(front: AuditPlan["front"]): Promise<AwsShape> {
           kind: "alb",
           oidc: OIDC,
           sessionHours: 168,
-          pagesFunction: await buildPagesFunction({ shell: DOMAINS.app, https: true }),
+          pagesFunction,
+          pagesSwFunction,
         },
         ...(priv ? { privateAgent: priv } : {}),
       };
@@ -76,8 +79,10 @@ const AuditPlan = Schema.Struct({
   tamper: Schema.Literals([
     "none",
     "live-cf-1byte",
+    "live-cf-sw-1byte",
     "live-ec2-1byte",
     "live-missing-cf",
+    "live-missing-cf-sw",
     "live-missing-ec2",
     "live-ec2-no-machine",
     "local-file",
@@ -110,7 +115,7 @@ interface AuditOutcome {
 function toyAudit(p: AuditPlan): AuditOutcome {
   const isAlb = p.front == "alb" || p.front == "alb-priv";
   const hasPrivateConf = p.front == "alb-priv";
-  const unitIds = hasPrivateConf ? ["GatePages", "PrivateAgentNginx"] : ["GatePages"];
+  const unitIds = hasPrivateConf ? ["GatePages", "GatePagesSw", "PrivateAgentNginx"] : ["GatePages", "GatePagesSw"];
   const base: AuditOutcome = {
     deterministic: true,
     edgeValid: true,
@@ -125,8 +130,8 @@ function toyAudit(p: AuditPlan): AuditOutcome {
     checked: unitIds.length,
   };
   if (p.tamper == "none") return base;
-  if (p.tamper == "live-cf-1byte") return { ...base, ok: false, diffKind: "drift" };
-  if (p.tamper == "live-missing-cf") return { ...base, ok: false, diffKind: "missing" };
+  if (p.tamper == "live-cf-1byte" || p.tamper == "live-cf-sw-1byte") return { ...base, ok: false, diffKind: "drift" };
+  if (p.tamper == "live-missing-cf" || p.tamper == "live-missing-cf-sw") return { ...base, ok: false, diffKind: "missing" };
   if (p.tamper == "live-ec2-1byte") return hasPrivateConf ? { ...base, ok: false, diffKind: "drift" } : base;
   if (p.tamper == "live-missing-ec2" || p.tamper == "live-ec2-no-machine")
     return hasPrivateConf ? { ...base, ok: false, diffKind: "missing" } : base;
@@ -144,7 +149,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
   law: {
     id: "deploy.aws-audit-bundle-integrity",
     statement:
-      "writeAuditBundle produces deterministic SHA-256 bundles with CloudFront JS-2.0 valid GatePages under 10 KB, and verifyDeployedAuditBundle/compareAuditBundle passes iff local files and live CloudFront Function code match byte-for-byte.",
+      "writeAuditBundle produces deterministic SHA-256 bundles with CloudFront JS-2.0 valid GatePages and GatePagesSw under 10 KB, and verifyDeployedAuditBundle/compareAuditBundle passes iff local files and live CloudFront Function code match byte-for-byte.",
     authority: "deploy/hosts/aws/audit.ts, gate/build.ts",
   },
   arbitrary: Arbitrary.schema(AuditPlan),
@@ -156,8 +161,10 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
       con("clean-alb", ["clean"], () => ({ front: "alb", tamper: "none" })),
       con("clean-alb-priv", ["clean"], () => ({ front: "alb-priv", tamper: "none" })),
       con("drift-live-cf", ["drift"], () => ({ front: "alb-priv", tamper: "live-cf-1byte" })),
+      con("drift-live-cf-sw", ["drift"], () => ({ front: "alb", tamper: "live-cf-sw-1byte" })),
       con("drift-live-ec2", ["drift"], () => ({ front: "alb-priv", tamper: "live-ec2-1byte" })),
       con("missing-live-cf", ["missing"], () => ({ front: "cloudfront", tamper: "live-missing-cf" })),
+      con("missing-live-cf-sw", ["missing"], () => ({ front: "cloudfront", tamper: "live-missing-cf-sw" })),
       con("missing-live-ec2", ["missing"], () => ({ front: "alb-priv", tamper: "live-missing-ec2" })),
       con("missing-live-ec2-no-machine", ["missing"], () => ({ front: "alb-priv", tamper: "live-ec2-no-machine" })),
       con("tamper-local-ec2-path", ["local-error"], () => ({ front: "alb-priv", tamper: "local-ec2-bad-path" })),
@@ -199,11 +206,13 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
           for (const u of m1.units) liveByLogical[u.logicalId] = readFileSync(join(bDir, u.file), "utf8");
 
           if (p.tamper == "live-cf-1byte") {
-            const firstCf = m1.units[0]!;
-            liveByLogical[firstCf.logicalId] = `${liveByLogical[firstCf.logicalId]} `;
+            liveByLogical.GatePages = `${liveByLogical.GatePages} `;
+          } else if (p.tamper == "live-cf-sw-1byte") {
+            liveByLogical.GatePagesSw = `${liveByLogical.GatePagesSw} `;
           } else if (p.tamper == "live-missing-cf") {
-            const firstCf = m1.units[0]!;
-            liveByLogical[firstCf.logicalId] = null;
+            liveByLogical.GatePages = null;
+          } else if (p.tamper == "live-missing-cf-sw") {
+            liveByLogical.GatePagesSw = null;
           } else if (p.tamper == "live-ec2-1byte") {
             const ec2 = m1.units.find((u) => u.kind == "ec2-file");
             if (ec2) liveByLogical[ec2.logicalId] = `${liveByLogical[ec2.logicalId]}# stale /oauth/refresh\n`;

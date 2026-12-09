@@ -12,8 +12,8 @@
 //       30  <app> (remaining GET/HEAD pages)              -> authenticate-oidc (authenticate -> 302) -> forward
 //   - Route 53 A alias record pointing `<app>` at the ALB.
 //
-// The documents' domain (`*.<pages>`) keeps the shared origin-less CloudFront PagesDistribution + GatePages function
-// built in template-pages.ts; the private agent listener (template-private.ts) stays unchanged alongside the ALB.
+// The documents' domain (`*.<pages>`) keeps the shared origin-less CloudFront PagesDistribution + GatePages/GatePagesSw
+// functions built in template-pages.ts; the private agent listener (template-private.ts) stays unchanged alongside the ALB.
 //
 // Trap: CloudFormation AWS::ElasticLoadBalancingV2::ListenerRule rejects `{{resolve:ssm-secure:...}}` and requires
 // AWS Secrets Manager (`{{resolve:secretsmanager:<secretId>:SecretString}}`). Each rule fits ALB's non-adjustable
@@ -315,7 +315,7 @@ export function albFrontResources(spec: AlbSpec, net: AlbNetwork): { ingress: Js
 /** Composes ALB app front door with shared origin-less CloudFront pages resources into a template Edge. */
 export function albEdge(
   spec: AlbSpec,
-  pages: { domain: string; zone: string; code: string },
+  pages: { domain: string; zone: string; code: string; swCode: string },
   net: AlbNetwork
 ): { ingress: Json; role: Json[]; resources: Json; parameters: Json; outputs: Json } {
   const alb = albFrontResources(spec, net);
@@ -324,7 +324,13 @@ export function albEdge(
     role: [],
     resources: {
       ...alb.resources,
-      ...pagesEdgeResources({ stack: spec.stack, pages: pages.domain, pagesZone: pages.zone, pagesCode: pages.code }),
+      ...pagesEdgeResources({
+        stack: spec.stack,
+        pages: pages.domain,
+        pagesZone: pages.zone,
+        pagesCode: pages.code,
+        pagesSwCode: pages.swCode,
+      }),
     },
     parameters: {
       PagesCertificate: { Type: "String", Description: `The ACM certificate of *.${pages.domain}, in us-east-1` },

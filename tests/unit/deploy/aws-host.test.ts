@@ -21,7 +21,7 @@ const shape: AwsShape = {
   stack: "erga",
   egress: { kind: "nat-instance" },
   domains: openDomains,
-  edge: { kind: "cloudfront", prefixList: "pl-82a045eb", pagesFunction: "P()" },
+  edge: { kind: "cloudfront", prefixList: "pl-82a045eb", pagesFunction: "P()", pagesSwFunction: "S()" },
 };
 const resources = (s: AwsShape) => stackTemplate(s).Resources as Record<string, { Type: string; Properties: Record<string, any> }>;
 
@@ -42,6 +42,7 @@ test("the machine is private: CloudFront's prefix list is its only way in, and i
   expect(r.Forwarded.Properties.FunctionCode).not.toContain("x-forwarded-proto");
   expect(r.PagesDistribution.Properties.DistributionConfig.Origins[0].DomainName).toBe(NO_ORIGIN);
   expect(r.GatePages.Properties.FunctionCode).toBe("P()");
+  expect(r.GatePagesSw.Properties.FunctionCode).toBe("S()");
   // The cache key has the host: each document's pages origin has its own files at the same paths.
   expect(r.CachePolicy.Properties.CachePolicyConfig.ParametersInCacheKeyAndForwardedToOrigin.HeadersConfig.Headers).toEqual(["Host"]);
   // The bucket outlives the stack: the documents are in it.

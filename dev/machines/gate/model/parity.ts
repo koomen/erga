@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../../gate/build.ts";
+import { buildPagesFunctions, FUNCTION_MAX, refused } from "../../../../gate/build.ts";
 import { type AgentMode, type Config } from "../../../../gate/core.ts";
 import { toWeb } from "../../../../server/http.ts";
 import { serveClear, serveParentFetchLoader, serveParentFetchWorker } from "../../../../server/pages/index.ts";
@@ -286,25 +286,55 @@ async function privateTrustedParity(): Promise<Outcome> {
   return outcomeOf(cases, "privateHost & trustedRedirects held across all agent modes");
 }
 
-/** F8(d): Parity between Worker pages-origin handlers and the built AWS GatePages CloudFront Function. */
+/** F8(d): Parity between Worker pages-origin handlers and the built AWS GatePages + GatePagesSw CloudFront Functions. */
 async function pagesParity(): Promise<Outcome> {
   const shell = "erga.example.com";
   const appOrigin = `https://${shell}`;
-  const deployed = await buildPagesFunction({ shell, https: true }, false, () => {});
+  const deployed = await buildPagesFunctions({ shell, https: true }, false, () => {});
   const cases: [string, string][] = [];
-  const bytes = new TextEncoder().encode(deployed).length;
-  cases.push([
-    "GatePages fits 10 KB and passes cloudfront-js-2.0 check",
-    bytes <= FUNCTION_MAX && !refused(deployed).length ? "" : `${bytes} B, refused=${refused(deployed).join(",")}`,
-  ]);
+  for (const [label, code] of [
+    ["GatePages", deployed.pages],
+    ["GatePagesSw", deployed.sw],
+  ] as const) {
+    const bytes = new TextEncoder().encode(code).length;
+    cases.push([
+      `${label} fits 10 KB and passes cloudfront-js-2.0 check`,
+      bytes <= FUNCTION_MAX && !refused(code).length ? "" : `${bytes} B, refused=${refused(code).join(",")}`,
+    ]);
+  }
 
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "pages-parity-"));
   try {
-    const file = join(dir, "pages.mjs");
-    writeFileSync(file, await buildPagesFunction({ shell, https: true }, true));
-    const cfHandler = (await import(file)).handler as (e: {
-      request: { method: string; uri: string; headers: Record<string, { value: string }> };
-    }) => { statusCode: number; headers: Record<string, { value: string }>; cookies?: unknown; body?: { data: string } };
+    const mod = await buildPagesFunctions({ shell, https: true }, true);
+    const pagesFile = join(dir, "pages.mjs");
+    const swFile = join(dir, "pages-sw.mjs");
+    writeFileSync(pagesFile, mod.pages);
+    writeFileSync(swFile, mod.sw);
+    type CfHandler = (e: { request: { method: string; uri: string; headers: Record<string, { value: string }> } }) => {
+      statusCode: number;
+      headers: Record<string, { value: string }>;
+      cookies?: unknown;
+      body?: { data: string };
+    };
+    const pagesHandler = (await import(pagesFile)).handler as CfHandler;
+    const swHandler = (await import(swFile)).handler as CfHandler;
+    // Mirrors PagesDistribution: CacheBehaviors routes /erga-sw.js to GatePagesSw; DefaultCacheBehavior routes * to GatePages.
+    const cfHandler: CfHandler = (e) => (e.request.uri == "/erga-sw.js" ? swHandler(e) : pagesHandler(e));
+
+    // Direct cross-function isolation checks.
+    const pagesOnSw = pagesHandler({
+      request: { method: "GET", uri: "/erga-sw.js", headers: { "sec-fetch-mode": { value: "navigate" } } },
+    });
+    const swOnDoc = swHandler({
+      request: { method: "GET", uri: "/ada/notes/index.html", headers: { "sec-fetch-mode": { value: "navigate" } } },
+    });
+    const swOnOptions = swHandler({ request: { method: "OPTIONS", uri: "/erga-sw.js", headers: {} } });
+    cases.push([
+      "GatePages refuses /erga-sw.js and GatePagesSw refuses other paths/methods",
+      pagesOnSw.statusCode == 403 && swOnDoc.statusCode == 403 && swOnOptions.statusCode == 403
+        ? ""
+        : `pagesOnSw=${pagesOnSw.statusCode}, swOnDoc=${swOnDoc.statusCode}, swOnOptions=${swOnOptions.statusCode}`,
+    ]);
 
     // Worker equivalent of server/app.ts's pages-origin routing (zero cookies, strict SW & nav checks).
     const workerPages = async (uri: string, method: string, headers: Record<string, string>): Promise<Response> => {

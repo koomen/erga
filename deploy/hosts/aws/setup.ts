@@ -10,7 +10,7 @@
 
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildPagesFunction } from "../../../gate/build.ts";
+import { buildPagesFunctions } from "../../../gate/build.ts";
 import { type AwsEntry, type Config, entryOf, readConfig, withEntry, writeConfig } from "../../cli/config";
 import { type DeployOptions, deployInstance } from "../../cli/deploy";
 import type { Fetch } from "../../deployer/http";
@@ -116,6 +116,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
     privateAgent = { host: a.privateMcp, zone: privZone.id, principals: a.privatePrincipals };
   }
   const egress: AwsShape["egress"] = vpcId ? { kind: "vpc", vpcId, subnetId } : { kind: a.egress as "nat-instance" | "nat-gateway" };
+  const { pages: pagesFunction, sw: pagesSwFunction } = await buildPagesFunctions({ shell: domains.app, https: true });
   if (alb) {
     const oidc = await discoverAlbOidc(a.issuer, net);
     return {
@@ -133,7 +134,8 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
           secretId: albIdpSecretName(stack),
         },
         sessionHours: albHours(a),
-        pagesFunction: await buildPagesFunction({ shell: domains.app, https: true }),
+        pagesFunction,
+        pagesSwFunction,
       },
       ...(privateAgent ? { privateAgent } : {}),
     };
@@ -143,7 +145,7 @@ export async function shapeOf(a: Answers, net: Fetch = fetch): Promise<AwsShape>
     stack,
     egress,
     domains,
-    edge: { kind: "cloudfront", prefixList, pagesFunction: await buildPagesFunction({ shell: domains.app, https: true }) },
+    edge: { kind: "cloudfront", prefixList, pagesFunction, pagesSwFunction },
   };
 }
 

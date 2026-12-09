@@ -4,9 +4,17 @@
 //   2. AWS inline pages-loader CloudFront Function fits strictly under 10,240 B with refused()==0,
 //      serves only public loader & /erga-sw.js, returns 403 on direct files and rogue SW with zero origin hits.
 
+import { createHash } from "node:crypto";
 import { Arbitrary, Schema } from "effect";
-import { CLOUDFRONT_ZONE, NO_CACHE, NO_ORIGIN, pagesEdgeResources } from "../../../deploy/hosts/aws/template-pages.ts";
-import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
+import { CLOUDFRONT_ZONE, NO_CACHE, NO_ORIGIN, PAGES_SW_PATH, pagesEdgeResources } from "../../../deploy/hosts/aws/template-pages.ts";
+import {
+  buildPagesFunctions,
+  finalizeFunction,
+  FUNCTION_MAX,
+  FUNCTION_WARN_HEADROOM,
+  functionHeadroomWarning,
+  refused,
+} from "../../../gate/build.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST } from "../https-app.ts";
 import { specPagesOrigin } from "../auth-model.ts";
@@ -104,9 +112,62 @@ defineOracle<AwsFnConfig, AwsFnConfig, AwsFnObs>({
         const key = `${mutant}|${plan.appSub}|${plan.https}`;
         let built = BUILT_CACHE.get(key);
         if (!built) {
-          const code = await buildPagesFunction({ shell: `${plan.appSub}.example.com`, https: plan.https });
-          const bytes = new TextEncoder().encode(code).length;
-          built = { allUnderLimit: bytes <= FUNCTION_MAX, allRefusedZero: refused(code).length === 0 };
+          const shell = `${plan.appSub}.example.com`;
+          const { pages, sw } = await buildPagesFunctions({ shell, https: plan.https });
+          const pagesBytes = new TextEncoder().encode(pages).length;
+          const swBytes = new TextEncoder().encode(sw).length;
+          const originOk = pages.includes(`frame-ancestors ${plan.https ? "https" : "http"}://${shell}`);
+          const exactFit = `function handler(){return "${"a".repeat(FUNCTION_MAX - 30)}";}`;
+          const tooBig = `function handler(){return "${"a".repeat(FUNCTION_MAX - 29)}";}`;
+          const nearCap = `function handler(){return "${"a".repeat(FUNCTION_MAX - 100)}";}`;
+          const small = "function handler(){return 1;}";
+          const warns: string[] = [];
+          const warnOk =
+            functionHeadroomWarning("pages", FUNCTION_MAX) !== null &&
+            functionHeadroomWarning("pages", FUNCTION_MAX - FUNCTION_WARN_HEADROOM) === null &&
+            functionHeadroomWarning("pages", FUNCTION_MAX - FUNCTION_WARN_HEADROOM + 1)?.includes("pages") === true &&
+            functionHeadroomWarning("pages", FUNCTION_MAX + 1) === null;
+          let throwsTooBig = false;
+          try {
+            finalizeFunction("pages", tooBig, false);
+          } catch (e) {
+            throwsTooBig = (e as Error).message.includes('"pages"');
+          }
+          let throwsSyntax = false;
+          try {
+            finalizeFunction("pages-sw", "const x = a ?? b?.c;", false);
+          } catch (e) {
+            const msg = (e as Error).message;
+            throwsSyntax = msg.includes('"pages-sw"') && msg.includes(", ");
+          }
+          const exactOk = finalizeFunction("pages", exactFit, false, () => {}).length === FUNCTION_MAX;
+          finalizeFunction("pages-sw", nearCap, false, (w) => warns.push(w));
+          const warnCountAfterNear = warns.length;
+          finalizeFunction("pages-sw", nearCap, true, (w) => warns.push(w));
+          finalizeFunction("pages-sw", small, false, (w) => warns.push(w));
+          const origWarn = console.warn;
+          let defaultWarned = false;
+          console.warn = (m?: unknown) => {
+            if (typeof m === "string" && m.includes("pages-sw")) defaultWarned = true;
+          };
+          try {
+            finalizeFunction("pages-sw", nearCap, false);
+          } finally {
+            console.warn = origWarn;
+          }
+          const finalizeOk =
+            exactOk &&
+            throwsTooBig &&
+            throwsSyntax &&
+            warnCountAfterNear === 1 &&
+            warns.length === 1 &&
+            warns[0]!.includes("pages-sw") &&
+            defaultWarned &&
+            finalizeFunction("pages", small, true).includes("export{handler};");
+          built = {
+            allUnderLimit: pagesBytes <= FUNCTION_MAX && swBytes <= FUNCTION_MAX && originOk && warnOk && finalizeOk,
+            allRefusedZero: refused(pages).length === 0 && refused(sw).length === 0,
+          };
           if (mutant === -1) BUILT_CACHE.set(key, built);
         }
         const probe = FORBIDDEN_SNIPPETS[plan.forbiddenProbe];
@@ -161,7 +222,7 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
   law: {
     id: "DEPLOY.AWS.INLINE_PAGES_LOADER_FN",
     statement:
-      "AWS documents' pages compile into one inline CloudFront Function under 10,240 B with refused()==0 that serves only the public loader and /erga-sw.js (zero cookies, zero origin hits) and returns 403 on direct files and rogue service-worker scripts.",
+      "AWS documents' pages compile into two origin-less CloudFront Functions (GatePages for `*` and GatePagesSw for `/erga-sw.js`) under 10,240 B with refused()==0 that serve only the public loader, /erga-clear, and /erga-sw.js (zero cookies, zero origin hits) and return 403 on direct files, cross-function paths, and rogue service-worker scripts.",
     authority: "gate/build.ts; deploy/hosts/aws/template.ts; deploy/hosts/aws/template-pages.ts",
   },
   arbitrary: Arbitrary.schema(InlinePagesFnSchema),
@@ -242,21 +303,32 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
       name: "real",
       kind: "real",
       async drive(plan, observe) {
-        const code = await buildPagesFunction({ shell: plan.appHost, https: true });
-        const bytes = new TextEncoder().encode(code).length;
+        const { pages, sw } = await buildPagesFunctions({ shell: plan.appHost, https: true });
+        const pagesBytes = new TextEncoder().encode(pages).length;
+        const swBytes = new TextEncoder().encode(sw).length;
         const stackName = `erga-${plan.appHost.replace(/\./g, "-")}`;
-        const res = pagesEdgeResources({ stack: stackName, pages: plan.pagesDomain, pagesZone: "Z2PAGES", pagesCode: code }) as Record<
-          string,
-          { Type: string; Properties: Record<string, any> }
-        >;
+        const res = pagesEdgeResources({
+          stack: stackName,
+          pages: plan.pagesDomain,
+          pagesZone: "Z2PAGES",
+          pagesCode: pages,
+          pagesSwCode: sw,
+        }) as Record<string, { Type: string; Properties: Record<string, any> }>;
         const distCfg = res.PagesDistribution?.Properties?.DistributionConfig;
+        const swBehavior = distCfg?.CacheBehaviors?.[0];
         const templateOk =
           res.GatePages?.Type === "AWS::CloudFront::Function" &&
           res.GatePages.Properties.Name === `${stackName}-pages` &&
           res.GatePages.Properties.AutoPublish === true &&
           res.GatePages.Properties.FunctionConfig?.Runtime === "cloudfront-js-2.0" &&
-          res.GatePages.Properties.FunctionConfig?.Comment === "Erga: inline parent-fetch pages loader and service worker" &&
-          res.GatePages.Properties.FunctionCode === code &&
+          res.GatePages.Properties.FunctionConfig?.Comment === "Erga: inline parent-fetch pages loader" &&
+          res.GatePages.Properties.FunctionCode === pages &&
+          res.GatePagesSw?.Type === "AWS::CloudFront::Function" &&
+          res.GatePagesSw.Properties.Name === `${stackName}-pages-sw` &&
+          res.GatePagesSw.Properties.AutoPublish === true &&
+          res.GatePagesSw.Properties.FunctionConfig?.Runtime === "cloudfront-js-2.0" &&
+          res.GatePagesSw.Properties.FunctionConfig?.Comment === "Erga: inline parent-fetch service worker" &&
+          res.GatePagesSw.Properties.FunctionCode === sw &&
           res.PagesDistribution?.Type === "AWS::CloudFront::Distribution" &&
           distCfg?.Comment === `${stackName} pages` &&
           distCfg?.Enabled === true &&
@@ -279,6 +351,16 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
           distCfg?.DefaultCacheBehavior?.FunctionAssociations?.[0]?.EventType === "viewer-request" &&
           distCfg?.DefaultCacheBehavior?.FunctionAssociations?.[0]?.FunctionARN?.["Fn::GetAtt"]?.join(".") ===
             "GatePages.FunctionMetadata.FunctionARN" &&
+          distCfg?.CacheBehaviors?.length === 1 &&
+          swBehavior?.PathPattern === PAGES_SW_PATH &&
+          swBehavior?.TargetOriginId === "none" &&
+          swBehavior?.ViewerProtocolPolicy === "redirect-to-https" &&
+          swBehavior?.AllowedMethods?.join(",") === "GET,HEAD,OPTIONS" &&
+          swBehavior?.CachedMethods?.join(",") === "GET,HEAD" &&
+          swBehavior?.Compress === true &&
+          swBehavior?.CachePolicyId === NO_CACHE &&
+          swBehavior?.FunctionAssociations?.[0]?.EventType === "viewer-request" &&
+          swBehavior?.FunctionAssociations?.[0]?.FunctionARN?.["Fn::GetAtt"]?.join(".") === "GatePagesSw.FunctionMetadata.FunctionARN" &&
           res.PagesDistribution.Properties.Tags?.[0]?.Key === "erga" &&
           res.PagesDistribution.Properties.Tags?.[0]?.Value === stackName &&
           (["A", "AAAA"] as const).every(
@@ -290,12 +372,54 @@ defineOracle<InlinePagesFn, InlinePagesFn, InlinePagesFnObs>({
               res[`PagesRecord${t}`].Properties.AliasTarget?.DNSName?.["Fn::GetAtt"]?.join(".") === "PagesDistribution.DomainName" &&
               res[`PagesRecord${t}`].Properties.AliasTarget?.HostedZoneId === CLOUDFRONT_ZONE
           );
+        const compileFn = (code: string) =>
+          new Function(`${code}\nreturn handler;`)() as (e: {
+            request: { method: string; uri: string; headers: Record<string, { value: string }> };
+          }) => { statusCode: number; headers: Record<string, { value: string }>; cookies?: unknown; body?: { data: string } };
+        const req = (uri: string, method = "GET", headers: Record<string, string> = {}) => ({
+          request: {
+            method,
+            uri,
+            headers: Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, { value: v }])),
+          },
+        });
+        const pagesFn = compileFn(pages);
+        const swFn = compileFn(sw);
+        const nav = pagesFn(req("/ada/notes/index.html", "GET", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe" }));
+        const scriptBody = /<script>([\s\S]+)<\/script>$/.exec(nav.body?.data ?? "")?.[1] ?? "";
+        const expectedSha = createHash("sha256").update(scriptBody).digest("base64");
+        const clear = pagesFn(req("/erga-clear", "GET", { "sec-fetch-dest": "iframe" }));
+        const swGet = swFn(req("/erga-sw.js", "GET", { "service-worker": "script" }));
+        const swHead = swFn(req("/erga-sw.js", "HEAD"));
+        const direct = pagesFn(req(plan.directPath, "GET", { "sec-fetch-dest": "empty" }));
+        const rogue = pagesFn(req("/ada/notes/sw.js", "GET", { "service-worker": "script", "sec-fetch-mode": "navigate" }));
+        const pagesOnSw = pagesFn(req("/erga-sw.js", "GET", { "sec-fetch-mode": "navigate" }));
+        const swOnDoc = swFn(req("/ada/notes/index.html", "GET", { "sec-fetch-mode": "navigate" }));
+        const swOptions = swFn(req("/erga-sw.js", "OPTIONS"));
         observe("obs", {
           functionExists: templateOk,
-          under10Kb: bytes <= FUNCTION_MAX,
-          refusedZero: refused(code).length === 0,
-          loaderAndSw200NoCookie: code.includes("/erga-sw.js"),
-          directFileAndRogueSw403: code.includes("403"),
+          under10Kb: pagesBytes <= FUNCTION_MAX && swBytes <= FUNCTION_MAX,
+          refusedZero: refused(pages).length === 0 && refused(sw).length === 0,
+          loaderAndSw200NoCookie:
+            nav.statusCode === 200 &&
+            !nav.cookies &&
+            nav.headers["content-security-policy"]?.value.includes(`script-src 'sha256-${expectedSha}'`) === true &&
+            nav.headers["content-security-policy"]?.value.includes(`frame-ancestors https://${plan.appHost}`) === true &&
+            clear.statusCode === 200 &&
+            !clear.cookies &&
+            clear.body?.data.includes(`"https://${plan.appHost}"`) === true &&
+            swGet.statusCode === 200 &&
+            !swGet.cookies &&
+            swGet.headers["service-worker-allowed"]?.value === "/" &&
+            swGet.body?.data.includes("erga-pf-loader-v1") === true &&
+            swHead.statusCode === 200 &&
+            swHead.body === undefined,
+          directFileAndRogueSw403:
+            direct.statusCode === 403 &&
+            rogue.statusCode === 403 &&
+            pagesOnSw.statusCode === 403 &&
+            swOnDoc.statusCode === 403 &&
+            swOptions.statusCode === 403,
         } satisfies InlinePagesFnObs);
       },
     },

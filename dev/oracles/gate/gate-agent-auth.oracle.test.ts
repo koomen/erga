@@ -2,7 +2,7 @@
 // grant refresh), external-agents switch enforcement, and AWS GatePages budget compliance.
 
 import { Schema } from "effect";
-import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
+import { buildPagesFunctions, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import { callerOf } from "../../../gate/caller.ts";
 import { after, ASK, type Config, FORM, gate, open, seal } from "../../../gate/core.ts";
 import { handle } from "../../../gate/mounts/web.ts";
@@ -171,9 +171,18 @@ defineOracle<GateFix, GateFix, { ok: true }>({
             break;
           }
           case "aws-pages-function-budget": {
-            const code = await buildPagesFunction({ shell: "erga.example.com", https: true });
-            const bytes = new TextEncoder().encode(code).length;
-            observe("ok", bytes > 0 && bytes <= FUNCTION_MAX && refused(code).length === 0);
+            const { pages, sw } = await buildPagesFunctions({ shell: "erga.example.com", https: true });
+            const pagesBytes = new TextEncoder().encode(pages).length;
+            const swBytes = new TextEncoder().encode(sw).length;
+            observe(
+              "ok",
+              pagesBytes > 0 &&
+                pagesBytes <= FUNCTION_MAX &&
+                swBytes > 0 &&
+                swBytes <= FUNCTION_MAX &&
+                refused(pages).length === 0 &&
+                refused(sw).length === 0
+            );
             break;
           }
           case "external-agents-switch-enforced": {

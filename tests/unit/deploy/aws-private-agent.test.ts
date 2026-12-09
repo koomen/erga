@@ -36,7 +36,7 @@ const gated: AwsShape = {
   stack: "erga-example-com",
   egress: { kind: "nat-instance" },
   domains,
-  edge: { kind: "alb", oidc, sessionHours: 168, pagesFunction: "P()" },
+  edge: { kind: "alb", oidc, sessionHours: 168, pagesFunction: "P()", pagesSwFunction: "S()" },
 };
 const viaGate = {
   ...noAnswers("erga.example.com"),
@@ -67,7 +67,7 @@ test("optional private agent path: internal NLB, regional ACM cert, VPC Endpoint
       stack: "erga",
       egress: { kind: "nat-instance" },
       domains,
-      edge: { kind: "cloudfront", prefixList: "pl-1", pagesFunction: "P()" },
+      edge: { kind: "cloudfront", prefixList: "pl-1", pagesFunction: "P()", pagesSwFunction: "S()" },
       privateAgent: { host: "mcp.erga.example.com", zone: "Z1", principals: [] },
     })
   ).toThrow("requires single sign-on on AWS");

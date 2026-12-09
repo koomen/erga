@@ -1,5 +1,5 @@
 // Per-deployment AWS edge audit bundle (.erga/aws/<stack>-audit/) and live deployed-code drift check:
-//   - writes verbatim deployed edge JS (`GatePages` + optional private nginx conf),
+//   - writes verbatim deployed edge JS (`GatePages` + `GatePagesSw` + optional private nginx conf),
 //     a `sha256sum -c`-compatible SHA256SUMS, and a deterministic manifest.json with one top-level `bundleHash`;
 //   - `compareAuditBundle` checks both local bundle integrity and live AWS code byte-for-byte (failing on any drift);
 //   - `readDeployedEdgeCode` fetches CloudFront LIVE functions (`cloudfront get-function`) and live EC2 private-agent
@@ -104,6 +104,14 @@ export function writeAuditBundle(dir: string, shape: AwsShape, region: string): 
     kind: "cloudfront-function",
     logicalId: "GatePages",
     name: `${shape.stack}-pages`,
+    stack: shape.stack,
+    region,
+  });
+
+  addUnit("GatePagesSw.js", shape.edge.pagesSwFunction, {
+    kind: "cloudfront-function",
+    logicalId: "GatePagesSw",
+    name: `${shape.stack}-pages-sw`,
     stack: shape.stack,
     region,
   });

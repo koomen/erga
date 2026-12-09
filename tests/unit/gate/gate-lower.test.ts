@@ -4,7 +4,7 @@
 // (tests/unit/gate/gate-cloudfront-pages.test.ts runs the pages function as built.)
 
 import { expect, test } from "bun:test";
-import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
+import { buildPagesFunctions, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 
 test("each kind of syntax that CloudFront refuses is named", () => {
   const kinds: [string, string][] = [
@@ -36,8 +36,10 @@ test("each kind of syntax that CloudFront refuses is named", () => {
   );
 });
 
-test("the built pages CloudFront Function has no refused syntax and stays under 10 KB", async () => {
-  const code = await buildPagesFunction({ shell: "app.example.com", https: true });
-  expect(refused(code)).toEqual([]);
-  expect(new TextEncoder().encode(code).length).toBeLessThanOrEqual(FUNCTION_MAX);
+test("the built pages CloudFront Functions have no refused syntax and stay under 10 KB", async () => {
+  const { pages, sw } = await buildPagesFunctions({ shell: "app.example.com", https: true });
+  for (const code of [pages, sw]) {
+    expect(refused(code)).toEqual([]);
+    expect(new TextEncoder().encode(code).length).toBeLessThanOrEqual(FUNCTION_MAX);
+  }
 });

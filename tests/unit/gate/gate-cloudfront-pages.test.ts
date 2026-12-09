@@ -1,6 +1,7 @@
-// Runtime tests for the inline AWS documents' CloudFront Function (`buildPagesFunction` in gate/build.ts):
-// serves only the public parent-fetch loader HTML and `/erga-sw.js` with zero cookies and zero origin hits,
-// returns 403 for direct non-navigation file requests and rogue service-worker scripts, and stays under 10,240 B.
+// Runtime tests for the inline AWS documents' CloudFront Functions (`buildPagesFunctions` in gate/build.ts):
+// `GatePages` (`*`) serves only the public parent-fetch loader HTML and `/erga-clear`, `GatePagesSw` (`/erga-sw.js`)
+// serves `/erga-sw.js`, both with zero cookies and zero origin hits, returning 403 for direct non-navigation file
+// requests, cross-function paths, and rogue service-worker scripts, and each staying well under 10,240 B.
 
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,23 +10,28 @@ import { dirname, join, relative, resolve } from "node:path";
 import { expect, test } from "bun:test";
 import { gateHash, gateInputPaths } from "../../../deploy/release.ts";
 import { ROOT } from "../../../deploy/root.ts";
-import { buildPagesFunction, FUNCTION_MAX, refused } from "../../../gate/build.ts";
+import { buildPagesFunctions, FUNCTION_MAX, refused } from "../../../gate/build.ts";
 import PAGES_INLINE from "../../../gate/inputs.json";
 import { SHELL } from "../../helpers/gate-mounts.ts";
 
-test("inline GatePages CloudFront Function serves loader and /erga-sw.js with zero cookies, valid CSP, and 403 for direct files", async () => {
-  const deployed = await buildPagesFunction({ shell: SHELL, https: true }, false, () => {});
-  expect(new TextEncoder().encode(deployed).length).toBeLessThanOrEqual(FUNCTION_MAX);
-  expect(refused(deployed)).toEqual([]);
-  expect(deployed).not.toContain("export");
-  expect(deployed).not.toContain("127.0.0.1");
+test("inline GatePages and GatePagesSw CloudFront Functions serve loader and /erga-sw.js with zero cookies, valid CSP, and 403 for direct files", async () => {
+  const deployed = await buildPagesFunctions({ shell: SHELL, https: true }, false, () => {});
+  for (const code of [deployed.pages, deployed.sw]) {
+    expect(new TextEncoder().encode(code).length).toBeLessThanOrEqual(FUNCTION_MAX);
+    expect(refused(code)).toEqual([]);
+    expect(code).not.toContain("export");
+    expect(code).not.toContain("127.0.0.1");
+  }
 
   const dir = mkdtempSync(join(tmpdir(), "erga-cf-pages-"));
   try {
-    const modCode = await buildPagesFunction({ shell: SHELL, https: true }, true);
-    const file = join(dir, "pages.mjs");
-    writeFileSync(file, modCode);
-    const { handler } = (await import(file)) as { handler: (e: unknown) => Record<string, any> };
+    const modCode = await buildPagesFunctions({ shell: SHELL, https: true }, true);
+    const pagesFile = join(dir, "pages.mjs");
+    const swFile = join(dir, "pages-sw.mjs");
+    writeFileSync(pagesFile, modCode.pages);
+    writeFileSync(swFile, modCode.sw);
+    const { handler } = (await import(pagesFile)) as { handler: (e: unknown) => Record<string, any> };
+    const { handler: swHandler } = (await import(swFile)) as { handler: (e: unknown) => Record<string, any> };
     const req = (uri: string, method = "GET", headers: Record<string, string> = {}) => ({
       request: {
         method,
@@ -34,16 +40,21 @@ test("inline GatePages CloudFront Function serves loader and /erga-sw.js with ze
       },
     });
 
-    // /erga-sw.js (GET and HEAD): 200, Service-Worker-Allowed: /, no cookies, HEAD omits body.
-    const sw = handler(req("/erga-sw.js", "GET", { "service-worker": "script" }));
+    // GatePagesSw /erga-sw.js (GET and HEAD): 200, Service-Worker-Allowed: /, no cookies, HEAD omits body; other methods/paths 403.
+    const sw = swHandler(req("/erga-sw.js", "GET", { "service-worker": "script" }));
     expect(sw.statusCode).toBe(200);
     expect(sw.headers["content-type"].value).toContain("text/javascript");
     expect(sw.headers["service-worker-allowed"].value).toBe("/");
     expect(sw.headers.vary.value).toBe("Sec-Fetch-Mode, Sec-Fetch-Dest, Service-Worker");
     expect(sw.cookies).toBeUndefined();
     expect(sw.body.data).toContain("erga-pf-loader-v1");
-    const swHead = handler(req("/erga-sw.js", "HEAD"));
+    const swHead = swHandler(req("/erga-sw.js", "HEAD"));
     expect([swHead.statusCode, swHead.body]).toEqual([200, undefined]);
+    expect(swHandler(req("/erga-sw.js", "OPTIONS")).statusCode).toBe(403);
+    expect(swHandler(req("/erga-sw.js", "POST")).statusCode).toBe(403);
+    expect(swHandler(req("/ada/notes/index.html", "GET", { "sec-fetch-mode": "navigate" })).statusCode).toBe(403);
+    // GatePages refuses /erga-sw.js directly (PagesDistribution routes /erga-sw.js to GatePagesSw).
+    expect(handler(req("/erga-sw.js", "GET", { "sec-fetch-mode": "navigate" })).statusCode).toBe(403);
 
     // Rogue service-worker script registration (including mixed case / /erga-clear): 403.
     const rogue = handler(req("/ada/notes/sw.js", "GET", { "service-worker": "script", "sec-fetch-mode": "navigate" }));
@@ -99,7 +110,7 @@ test("gateHash covers every repo file actually loaded by gate/build.ts (GatePage
     return res;
   }) as typeof Bun.build;
   try {
-    await buildPagesFunction({ shell: SHELL, https: true }, false, () => {});
+    await buildPagesFunctions({ shell: SHELL, https: true }, false, () => {});
   } finally {
     (Bun as unknown as { build: typeof Bun.build }).build = origBuild;
   }

@@ -28,7 +28,7 @@ import { signInOf } from "../../../deploy/own/facts.ts";
 import { changedVars, missing, nothingSeen, planText } from "../../../deploy/own/flow.ts";
 import { agentsOf, callbackOf, ssoAnswers } from "../../../deploy/own/plan.ts";
 import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, HEALTH, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
-import { buildPagesFunction } from "../../../gate/build.ts";
+import { buildPagesFunctions } from "../../../gate/build.ts";
 import { frontSessionHours } from "../../../server/identity/mode.ts";
 
 const DOMAINS = { app: "erga.example.com", appZone: "Z1APP", pages: "example-pages.com", pagesZone: "Z2PAGES" };
@@ -45,7 +45,13 @@ const albShape = (overrides: Partial<AwsShape> = {}): AwsShape => ({
   stack: "erga-example-com",
   egress: { kind: "nat-instance" },
   domains: DOMAINS,
-  edge: { kind: "alb", oidc: ALB_OIDC, sessionHours: ALB_SIGN_IN_DAYS_MAX * 24, pagesFunction: "function handler(){}" },
+  edge: {
+    kind: "alb",
+    oidc: ALB_OIDC,
+    sessionHours: ALB_SIGN_IN_DAYS_MAX * 24,
+    pagesFunction: "function handler(){}",
+    pagesSwFunction: "function handler(){}",
+  },
   ...overrides,
 });
 
@@ -184,10 +190,20 @@ test("ALB template security invariants: every forward rule authenticates first, 
   for (const absent of ["AppDistribution", "Origin", "CachePolicy", "GateKey", "GateLambda", "GateOauthLambda", "Forwarded"])
     expect(r[absent]).toBeUndefined();
 
-  // Decision 2: origin-less CloudFront PagesDistribution + inline GatePages stay intact; AppCertificate is regional.
+  // Decision 2: origin-less CloudFront PagesDistribution + inline GatePages/GatePagesSw stay intact; AppCertificate is regional.
   expect(r.AppCertificate.Properties.DomainName).toBe(DOMAINS.app);
   expect(r.GatePages.Type).toBe("AWS::CloudFront::Function");
+  expect(r.GatePagesSw.Type).toBe("AWS::CloudFront::Function");
   expect(r.PagesDistribution.Properties.DistributionConfig.Origins[0].DomainName).toBe(NO_ORIGIN);
+  expect(r.PagesDistribution.Properties.DistributionConfig.CacheBehaviors).toMatchObject([
+    {
+      PathPattern: "/erga-sw.js",
+      TargetOriginId: "none",
+      FunctionAssociations: [
+        { EventType: "viewer-request", FunctionARN: { "Fn::GetAtt": ["GatePagesSw", "FunctionMetadata.FunctionARN"] } },
+      ],
+    },
+  ]);
   // ALB edge templates stay decoupled from the multi-mode gate/core.ts.
   expect(readFileSync(join(import.meta.dir, "../../../deploy/hosts/aws/template-alb.ts"), "utf8")).not.toContain("gate/core");
   expect(readFileSync(join(import.meta.dir, "../../../deploy/hosts/aws/template-pages.ts"), "utf8")).not.toContain("gate/core");
@@ -219,22 +235,32 @@ test("ALB template security invariants: every forward rule authenticates first, 
   expect(Object.keys(certs.Outputs)).toEqual(["PagesCertificate"]);
 });
 
-test("ALB composes with PrivateLink, writes indented templates under 51.2 KB with real GatePages, and refuses invalid configs", async () => {
-  const realPages = await buildPagesFunction({ shell: DOMAINS.app, https: true });
+test("ALB composes with PrivateLink, writes templates under 51.2 KB with real GatePages/GatePagesSw, and refuses invalid configs", async () => {
+  const realPages = await buildPagesFunctions({ shell: DOMAINS.app, https: true });
+  const plainAlb = albShape({
+    edge: { kind: "alb", oidc: ALB_OIDC, sessionHours: 5, pagesFunction: realPages.pages, pagesSwFunction: realPages.sw },
+  });
   const withPriv = albShape({
-    edge: { kind: "alb", oidc: ALB_OIDC, sessionHours: 5, pagesFunction: realPages },
+    edge: { kind: "alb", oidc: ALB_OIDC, sessionHours: 5, pagesFunction: realPages.pages, pagesSwFunction: realPages.sw },
     privateAgent: { host: "mcp.erga.example.com", zone: "Z1APP", principals: ["111122223333"] },
   });
   const dir = mkdtempSync(join(tmpdir(), "erga-alb-tmpl-"));
   try {
+    // Plain ALB with real GatePages + GatePagesSw stays pretty-printed under 51.2 KB.
+    const [, plainMainPath] = writeTemplates(dir, plainAlb);
+    const plainMainText = readFileSync(plainMainPath, "utf8");
+    expect(Buffer.byteLength(plainMainText)).toBeLessThan(TEMPLATE_MAX);
+    expect(plainMainText).toContain('\n  "Resources": {');
+
+    // ALB + PrivateLink with real GatePages + GatePagesSw compacts cleanly under 51.2 KB.
     const [certsPath, mainPath] = writeTemplates(dir, withPriv);
     const certsText = readFileSync(certsPath, "utf8");
     const mainText = readFileSync(mainPath, "utf8");
     expect(Buffer.byteLength(certsText)).toBeLessThan(TEMPLATE_MAX);
     expect(Buffer.byteLength(mainText)).toBeLessThan(TEMPLATE_MAX);
-    // Human-readable indentation preserved for security review.
-    expect(mainText).toContain('\n  "Resources": {');
     const parsed = JSON.parse(mainText);
+    expect(parsed.Resources.GatePages.Type).toBe("AWS::CloudFront::Function");
+    expect(parsed.Resources.GatePagesSw.Type).toBe("AWS::CloudFront::Function");
     expect(parsed.Resources.PrivateNlb.Type).toBe("AWS::ElasticLoadBalancingV2::LoadBalancer");
     expect(parsed.Resources.Firewall.Properties.SecurityGroupIngress).toHaveLength(2);
     expect(parsed.Resources.Firewall.Properties.SecurityGroupIngress[1]).toMatchObject({
@@ -250,7 +276,17 @@ test("ALB composes with PrivateLink, writes indented templates under 51.2 KB wit
   expect(() => stackTemplate(albShape({ egress: { kind: "vpc", vpcId: "vpc-1", subnetId: "subnet-1" } }))).toThrow("two-zone");
   // The session is whole hours, from one to the load balancer's most (a week), and the listener gets them in seconds.
   const withHours = (sessionHours: number) =>
-    stackTemplate(albShape({ edge: { kind: "alb", oidc: ALB_OIDC, sessionHours, pagesFunction: "function handler(){}" } }));
+    stackTemplate(
+      albShape({
+        edge: {
+          kind: "alb",
+          oidc: ALB_OIDC,
+          sessionHours,
+          pagesFunction: "function handler(){}",
+          pagesSwFunction: "function handler(){}",
+        },
+      })
+    );
   for (const bad of [0, 169, 1.5, Number.NaN]) expect(() => withHours(bad)).toThrow("1 to 168");
   for (const hours of [1, 5, 168]) {
     const timeouts = [...JSON.stringify(withHours(hours)).matchAll(/"SessionTimeout":(\d+)/g)].map((m) => Number(m[1]));

@@ -36,8 +36,8 @@ export interface AwsShape {
    * (com.amazonaws.global.cloudfront.origin-facing), or an AWS Application Load Balancer (`alb`, company SSO).
    */
   edge:
-    | { kind: "cloudfront"; prefixList: string; pagesFunction: string }
-    | { kind: "alb"; oidc: AlbOidc; sessionHours: number; pagesFunction: string };
+    | { kind: "cloudfront"; prefixList: string; pagesFunction: string; pagesSwFunction: string }
+    | { kind: "alb"; oidc: AlbOidc; sessionHours: number; pagesFunction: string; pagesSwFunction: string };
   /**
    * Optional private agent path (AWS PrivateLink): internal NLB with regional ACM cert, VPC Endpoint Service allowing
    * configured consumer AWS accounts, and EC2 private agent listener on PRIVATE_AGENT_PORT. With ALB SSO only.
@@ -293,10 +293,10 @@ export function stackTemplate(s: AwsShape): Json {
             oidc: s.edge.oidc,
             sessionHours: s.edge.sessionHours,
           },
-          { domain: s.domains.pages, zone: s.domains.pagesZone, code: s.edge.pagesFunction },
+          { domain: s.domains.pages, zone: s.domains.pagesZone, code: s.edge.pagesFunction, swCode: s.edge.pagesSwFunction },
           net
         )
-      : cloudFront(s, s.edge.prefixList, s.edge.pagesFunction);
+      : cloudFront(s, s.edge.prefixList, s.edge.pagesFunction, s.edge.pagesSwFunction);
   const priv = s.privateAgent ? privateAgentResources(s.stack, s.privateAgent, net) : null;
   const role = att("Role", "Arn");
   const resources: Json = {
@@ -532,7 +532,7 @@ interface Edge {
  * that sets X-Forwarded-Host, the shared origin-less pages distribution (`template-pages.ts`), and their Route 53
  * alias records.
  */
-function cloudFront(s: AwsShape, prefixList: string, pagesCode: string): Edge {
+function cloudFront(s: AwsShape, prefixList: string, pagesCode: string, pagesSwCode: string): Edge {
   const machineArn = sub("arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Machine}");
   const resources: Json = {
     Origin: {
@@ -574,7 +574,7 @@ function cloudFront(s: AwsShape, prefixList: string, pagesCode: string): Edge {
       },
     },
     AppDistribution: appDistribution(s),
-    ...pagesEdgeResources({ stack: s.stack, pages: s.domains.pages, pagesZone: s.domains.pagesZone, pagesCode }),
+    ...pagesEdgeResources({ stack: s.stack, pages: s.domains.pages, pagesZone: s.domains.pagesZone, pagesCode, pagesSwCode }),
   };
   for (const type of ["A", "AAAA"])
     resources[`AppRecord${type}`] = {
