@@ -22,6 +22,7 @@ import {
   sha256Hex,
 } from "../../../deploy/deployer/source.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
+import "./deployer-http-github.ts";
 
 // ================================================================ 1. Release Format & Tampered Bundles
 
