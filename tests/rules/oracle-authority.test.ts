@@ -12,7 +12,8 @@ const ROOT = resolve(import.meta.dir, "../..");
 /** Returns violations for one parsed oracle against `root`. */
 export function authorityProblems(oracle: ParsedOracle, root = ROOT): string[] {
   const wrong: string[] = [];
-  const label = `${oracle.oracleFile} (${oracle.id || "unnamed"})`;
+  const loc = oracle.sourceFile === oracle.oracleFile ? oracle.oracleFile : `${oracle.oracleFile} -> ${oracle.sourceFile}`;
+  const label = `${loc} (${oracle.id || "unnamed"})`;
   if (oracle.dynamicOwns) {
     wrong.push(`${label}: owns must be a static array of repo-relative file paths`);
   }
@@ -47,14 +48,31 @@ export function authorityProblems(oracle: ParsedOracle, root = ROOT): string[] {
 }
 
 test("every oracle declares existing files as authorities (owns and law.authority)", () => {
-  const { oracleFiles, oracles } = scanOracles(ROOT);
+  const { oracleFiles, oracles, orphanOracles } = scanOracles(ROOT);
   const wrong: string[] = [];
   const filesWithOracles = new Set(oracles.map((o) => o.oracleFile));
   for (const f of oracleFiles) {
     if (!filesWithOracles.has(f)) wrong.push(`${f}: defines no oracle`);
   }
+  const helperOwners = new Map<string, Set<string>>();
   for (const o of oracles) {
+    if (o.sourceFile !== o.oracleFile) {
+      let set = helperOwners.get(o.sourceFile);
+      if (!set) {
+        set = new Set();
+        helperOwners.set(o.sourceFile, set);
+      }
+      set.add(o.oracleFile);
+    }
     wrong.push(...authorityProblems(o, ROOT));
+  }
+  for (const [helper, owners] of helperOwners) {
+    if (owners.size > 1) {
+      wrong.push(`${helper}: defines an oracle and is imported by multiple oracle test files (${[...owners].sort().join(", ")})`);
+    }
+  }
+  for (const o of orphanOracles) {
+    wrong.push(`${o.sourceFile} (${o.id || "unnamed"}): defines an oracle but is not imported by any *.oracle.test.ts`);
   }
   expect(wrong).toEqual([]);
 });

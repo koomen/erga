@@ -6,9 +6,9 @@
 //   bun dev/oracles/map.ts [file ...] [--area <area>] [--scores] [--unowned] [--all] [--jobs N] [--timeout MS] [--json]
 
 import { Glob } from "bun";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseAst } from "vite";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -37,6 +37,7 @@ const BRACE_PATH_RE = new RegExp(`((?:${ALL_ROOT_FOLDERS.join("|")})/[A-Za-z0-9_
 
 export interface ParsedOracle {
   readonly oracleFile: string;
+  readonly sourceFile: string;
   readonly id: string;
   readonly lawId: string;
   readonly authority: string;
@@ -123,13 +124,18 @@ function propertyOf(obj: AstNode | null, name: string): AstNode | null {
   return null;
 }
 
-/** Statically parses all `defineOracle` / `registerOracle` calls from one TypeScript oracle file. */
-export function parseOracleSource(oracleFile: string, source: string): ParsedOracle[] {
+interface ParsedModule {
+  readonly oracles: Omit<ParsedOracle, "oracleFile">[];
+  readonly imports: string[];
+}
+
+function parseOracleModule(sourceFile: string, source: string): ParsedModule {
   const js = transpiler.transformSync(source);
   const ast = parseAst(js) as unknown as AstNode;
   const constArrays = new Map<string, string[]>();
   const constStrings = new Map<string, string>();
-  const out: ParsedOracle[] = [];
+  const oracles: Omit<ParsedOracle, "oracleFile">[] = [];
+  const imports: string[] = [];
 
   const stringListOf = (node: unknown): { values: string[]; dynamic: boolean } | null => {
     if (!isAstNode(node)) return null;
@@ -158,6 +164,14 @@ export function parseOracleSource(oracleFile: string, source: string): ParsedOra
 
   const walk = (n: unknown) => {
     if (!isAstNode(n)) return;
+    if (
+      (n.type === "ImportDeclaration" || n.type === "ExportNamedDeclaration" || n.type === "ExportAllDeclaration") &&
+      isAstNode(n.source) &&
+      n.source.type === "Literal" &&
+      typeof n.source.value === "string"
+    ) {
+      imports.push(n.source.value);
+    }
     if (n.type === "VariableDeclarator" && isAstNode(n.id) && n.id.type === "Identifier" && typeof n.id.name === "string" && n.init) {
       const s = stringValueOf(n.init, constStrings);
       if (s != null) constStrings.set(n.id.name, s);
@@ -177,8 +191,8 @@ export function parseOracleSource(oracleFile: string, source: string): ParsedOra
         const authority = stringValueOf(propertyOf(law, "authority"), constStrings) ?? "";
         const ownsProp = propertyOf(first, "owns");
         const ownsParsed = ownsProp ? stringListOf(ownsProp) : { values: [], dynamic: false };
-        out.push({
-          oracleFile,
+        oracles.push({
+          sourceFile,
           id,
           lawId,
           authority,
@@ -196,7 +210,23 @@ export function parseOracleSource(oracleFile: string, source: string): ParsedOra
     }
   };
   walk(ast);
-  return out;
+  return { oracles, imports };
+}
+
+/** Statically parses all `defineOracle` / `registerOracle` calls from one TypeScript oracle file. */
+export function parseOracleSource(oracleFile: string, source: string, sourceFile = oracleFile): ParsedOracle[] {
+  return parseOracleModule(sourceFile, source).oracles.map((o) => ({ oracleFile, ...o }));
+}
+
+function resolveOracleImport(root: string, fromFile: string, specifier: string): string | null {
+  if (!specifier.startsWith(".")) return null;
+  const base = resolve(root, dirname(fromFile), specifier);
+  for (const candidate of [base, `${base}.ts`, join(base, "index.ts")]) {
+    if (!existsSync(candidate) || !statSync(candidate).isFile()) continue;
+    const rel = relative(root, candidate).replaceAll("\\", "/");
+    if (rel.startsWith("dev/oracles/") && rel.endsWith(".ts") && !rel.endsWith(".oracle.test.ts")) return rel;
+  }
+  return null;
 }
 
 /** Extracts every repo path (file or folder) mentioned in a `law.authority` string, expanding `{a,b}` braces. */
@@ -216,15 +246,55 @@ export function authorityPathsIn(authority: string): string[] {
   return [...new Set(paths)];
 }
 
-/** Scans all oracle test files under `dev/oracles/`. */
-export function scanOracles(root = ROOT): { oracleFiles: string[]; oracles: ParsedOracle[] } {
+/** Scans all oracle test files under `dev/oracles/`, following relative helper imports within `dev/oracles/`. */
+export function scanOracles(root = ROOT): {
+  oracleFiles: string[];
+  oracles: ParsedOracle[];
+  orphanOracles: ParsedOracle[];
+} {
   const oracleFiles = [...new Glob("dev/oracles/**/*.oracle.test.ts").scanSync(root)].sort();
+  const moduleCache = new Map<string, ParsedModule>();
+  const readParsed = (file: string): ParsedModule => {
+    const cached = moduleCache.get(file);
+    if (cached) return cached;
+    const parsed = parseOracleModule(file, readFileSync(join(root, file), "utf8"));
+    moduleCache.set(file, parsed);
+    return parsed;
+  };
+
   const oracles: ParsedOracle[] = [];
-  for (const file of oracleFiles) {
-    const src = readFileSync(join(root, file), "utf8");
-    oracles.push(...parseOracleSource(file, src));
+  const reachableHelpers = new Set<string>();
+
+  for (const oracleFile of oracleFiles) {
+    const visited = new Set<string>([oracleFile]);
+    const queue = [oracleFile];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      const mod = readParsed(current);
+      for (const spec of mod.oracles) {
+        oracles.push({ oracleFile, ...spec });
+      }
+      for (const imp of mod.imports) {
+        const next = resolveOracleImport(root, current, imp);
+        if (!next || visited.has(next)) continue;
+        visited.add(next);
+        reachableHelpers.add(next);
+        queue.push(next);
+      }
+    }
   }
-  return { oracleFiles, oracles };
+
+  const allTsFiles = [...new Glob("dev/oracles/**/*.ts").scanSync(root)].sort();
+  const oracleFileSet = new Set(oracleFiles);
+  const orphanOracles: ParsedOracle[] = [];
+  for (const file of allTsFiles) {
+    if (oracleFileSet.has(file) || reachableHelpers.has(file)) continue;
+    for (const spec of readParsed(file).oracles) {
+      orphanOracles.push({ oracleFile: file, ...spec });
+    }
+  }
+
+  return { oracleFiles, oracles, orphanOracles };
 }
 
 /** Lists tracked non-test, non-declaration TypeScript source files under `SOURCE_AREAS`. */

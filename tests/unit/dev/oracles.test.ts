@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Arbitrary, Effect, Schema } from "effect";
@@ -18,6 +18,7 @@ import {
 } from "../../../dev/oracles/index.ts";
 import { runCampaign } from "../../../dev/oracles/core.ts";
 import { instrumentFile } from "../../../dev/oracles/gaps.ts";
+import { scanOracles } from "../../../dev/oracles/map.ts";
 
 describe("dev/oracles data encoding and validation", () => {
   test("accepts valid data and distinguishes -0, NaN, bigint, undefined vs absent, Map, Set, Error", () => {
@@ -410,10 +411,10 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     }
   });
 
-  test("dev/oracles/map.ts emits per-area coverage and file -> oracle JSON", async () => {
+  test("dev/oracles/map.ts emits per-area coverage and file -> oracle JSON including sibling helper oracles", async () => {
     const mapScript = resolve(import.meta.dir, "../../../dev/oracles/map.ts");
     const root = resolve(import.meta.dir, "../../..");
-    const proc = Bun.spawn(["bun", mapScript, "shared/bytes.ts", "--json"], {
+    const proc = Bun.spawn(["bun", mapScript, "shared/bytes.ts", "client/shell/shell-room.ts", "--json"], {
       cwd: root,
       stdout: "pipe",
       stderr: "pipe",
@@ -429,10 +430,43 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     expect(parsed.areas.length).toBeGreaterThan(10);
     expect(parsed.totalOracleFiles).toBeGreaterThan(50);
     expect(parsed.totalLaws).toBeGreaterThan(100);
-    expect(parsed.files.length).toBe(1);
-    expect(parsed.files[0]!.file).toBe("shared/bytes.ts");
-    expect(parsed.files[0]!.oracles[0]?.oracleFile).toBe("dev/oracles/text/text-shared-state-format.oracle.test.ts");
-    expect(parsed.files[0]!.oracles[0]?.ids.length).toBeGreaterThan(0);
+    expect(parsed.files.length).toBe(2);
+    const bytesRow = parsed.files.find((f) => f.file === "shared/bytes.ts");
+    expect(bytesRow?.oracles[0]?.oracleFile).toBe("dev/oracles/text/text-shared-state-format.oracle.test.ts");
+    expect(bytesRow?.oracles[0]?.ids.length).toBeGreaterThan(0);
+    const shellRow = parsed.files.find((f) => f.file === "client/shell/shell-room.ts");
+    const editorRef = shellRow?.oracles.find((o) => o.oracleFile === "dev/oracles/client/client-editor-socket.oracle.test.ts");
+    expect(editorRef?.ids).toContain("client.editor-start-and-socket");
+    expect(editorRef?.ids).toContain("client.shell-room-and-port-protocol");
+
+    // scanOracles follows relative sibling helpers and flags unimported helper oracles as orphans:
+    const dir = mkdtempSync(join(tmpdir(), "erga-map-helpers-"));
+    try {
+      mkdirSync(join(dir, "dev/oracles/sample"), { recursive: true });
+      writeFileSync(
+        join(dir, "dev/oracles/sample/main.oracle.test.ts"),
+        `import "./extra.ts";\ndefineOracle({ id: "sample.main", owns: ["server/app.ts"], law: { id: "M", authority: "server/app.ts" } });\n`,
+        "utf8"
+      );
+      writeFileSync(
+        join(dir, "dev/oracles/sample/extra.ts"),
+        `defineOracle({ id: "sample.extra", owns: ["server/app.ts"], law: { id: "E", authority: "server/app.ts" } });\n`,
+        "utf8"
+      );
+      writeFileSync(
+        join(dir, "dev/oracles/sample/orphan.ts"),
+        `defineOracle({ id: "sample.orphan", owns: ["server/app.ts"], law: { id: "O", authority: "server/app.ts" } });\n`,
+        "utf8"
+      );
+      const scanned = scanOracles(dir);
+      expect(scanned.oracles.map((o) => [o.oracleFile, o.sourceFile, o.id])).toEqual([
+        ["dev/oracles/sample/main.oracle.test.ts", "dev/oracles/sample/main.oracle.test.ts", "sample.main"],
+        ["dev/oracles/sample/main.oracle.test.ts", "dev/oracles/sample/extra.ts", "sample.extra"],
+      ]);
+      expect(scanned.orphanOracles.map((o) => [o.sourceFile, o.id])).toEqual([["dev/oracles/sample/orphan.ts", "sample.orphan"]]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
