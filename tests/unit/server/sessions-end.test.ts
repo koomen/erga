@@ -9,7 +9,7 @@ import { Directory, type Param, type Sql } from "../../../server/directory/index
 import { text } from "../../../server/http.ts";
 import { sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import { Grants } from "../../../server/identity/grants.ts";
-import { frontSession, isAccessMode, isAlbMode, signInOf } from "../../../server/identity/mode.ts";
+import { frontSessionHours, isAccessMode, isAlbMode, signInOf } from "../../../server/identity/mode.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { roomChecks } from "../../../worker/objects/room-checks.ts";
 import { RoomSocketQueue } from "../../../worker/objects/room-socket-queue.ts";
@@ -233,14 +233,12 @@ test("the re-check (sign_in_recheck_hours): a sign-in older than its hours opens
   expect((await sessionOf(gate, req(0, { dest: "document" })))?.login).toBe("bob");
   // Behind Cloudflare Access and the load balancer the session is theirs (the server's directory knows it from the
   // sign-in's setting): Erga refuses none for its age.
-  for (const [frontSession, signIn] of [
-    ["access", { mode: "gate", at: "inside", sso: { idp: "access" } }],
-    ["alb", { mode: "gate", at: "alb", alb: {} }],
-  ] as const) {
-    const locked = { sign_in_recheck_hours: 8 };
-    const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, locked, frontSession });
+  const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, frontSession: true });
+  for (const signIn of [
+    { mode: "gate", at: "inside", sso: { idp: "access" } },
+    { mode: "gate", at: "alb", alb: {} },
+  ])
     expect((await sessionOf(on(signIn, fronts), req(89 * 24, { dest: "document" })))?.login).toBe("bob");
-  }
   // Off again: age refuses nobody.
   await dir.config.set(root, "sign_in_recheck_hours", null);
   dir.config.forget();
@@ -351,30 +349,26 @@ test("the re-check follows a person: their agents' tokens and open connections c
     setSystemTime(new Date(Date.now() + HOUR));
     expect(await counts()).toEqual(none);
     // A sign-in within a minute of the check kept is the same one (the callback wrote it): no write.
-    await dir.recheck.passed("sso", "sub-bob", { i: signedIn + 59_000, e: 1e12 }, signedIn, "8");
+    await dir.recheck.passed("sso", "sub-bob", signedIn + 59_000, signedIn);
     expect(asked.writes).toBe(1);
 
     // A person with no identity (local development's people) has no provider to check with: they count.
     expect(await dir.recheck.lately("root")).toBe(true);
-    // Behind the load balancer Erga knows no time of a sign-in: the age of a check stops nothing there.
-    const locked = { sign_in_recheck_hours: 8 };
-    const front = (frontSession: "access" | "alb") =>
-      new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, locked, frontSession });
-    const alb = front("alb");
-    expect([await new Grants(sql, alb).live("bob", grant.id), await alb.recheck.lately("bob"), await room(alb)]).toEqual([
+    // Where a front's own session is the re-check, Erga refuses none for the age of a check.
+    const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, frontSession: true });
+    expect([await new Grants(sql, fronts).live("bob", grant.id), await fronts.recheck.lately("bob"), await room(fronts)]).toEqual([
       true,
       true,
       true,
     ]);
-    expect((await new Grants(sql, alb).good({ p: "sso", sub: "sub-bob", g: grant.id }))?.id).toBe(grant.id);
+    expect((await new Grants(sql, fronts).good({ p: "sso", sub: "sub-bob", g: grant.id }))?.id).toBe(grant.id);
     // (Each request is a new sign-in there: none is written as a check.)
-    await alb.recheck.passed("sso", "sub-bob", { i: Date.now(), e: Date.now() / 1000 + 3600 }, 0, null);
+    await fronts.recheck.passed("sso", "sub-bob", Date.now(), 0);
     expect(asked.writes).toBe(1);
-
-    // Behind Cloudflare Access the setting is the hours of Access's session (8 here), and Bob's check is his session
-    // there. Access signs his agent in by itself and asks nobody about it again: Erga does. His last check is old, so
-    // his agent is nobody, its connection is closed, and his open tab too.
-    const access = front("access");
+    // Behind Cloudflare Access, Bob's agent (Access signs it in by itself), its connection and his open tab work with
+    // an old check, and go on after his session at Access ends: none of them waits for a page that he loads.
+    const locked = { sign_in_recheck_hours: 8 };
+    const access = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, locked, frontSession: true });
     const signIn = { mode: "gate", at: "inside", sso: { idp: "access" } };
     const behind = { ...platform, signIn, directory: access, grants: new Grants(sql, access) } as unknown as Platform;
     const viaAccess = async () => [
@@ -382,32 +376,14 @@ test("the re-check follows a person: their agents' tokens and open connections c
       await behind.grants.live("bob", grant.id),
       await room(access),
     ];
-    // Bob's browser comes by Access, which gave him a session of `hours`.
-    const comes = async (hours: number) => {
-      const e = Math.floor(Date.now() / 1000) + hours * 3600;
-      const caller = { kind: "person", p: "access", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: Date.now(), e } as const;
-      return (await sessionOf(behind, request(caller)))?.login;
-    };
-    expect(await viaAccess()).toEqual([null, false, false]);
-    // He opens a page. Access's session is longer than the setting says (24 hours, not 8): all of his counts until
-    // that session ends, not for 8 hours, and with no question to anyone.
-    expect(await comes(24)).toBe("bob");
-    expect(asked.writes).toBe(2);
     expect(await viaAccess()).toEqual(["bob", true, true]);
-    setSystemTime(new Date(Date.now() + 24 * HOUR - 2000));
+    // His browser comes by Access, with a session of an hour: it is written as no check.
+    const e = Math.floor(Date.now() / 1000) + 3600;
+    const caller = { kind: "person", p: "access", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: Date.now(), e } as const;
+    expect((await sessionOf(behind, request(caller)))?.login).toBe("bob");
+    expect(asked.writes).toBe(1);
+    setSystemTime(new Date(Date.now() + 2 * HOUR));
     expect(await viaAccess()).toEqual(["bob", true, true]);
-    setSystemTime(new Date(Date.now() + 3000));
-    expect(await viaAccess()).toEqual([null, false, false]);
-    // A session shorter than the setting says (1 hour): until its own end. A request of the same session writes nothing.
-    expect(await comes(1)).toBe("bob");
-    expect(await comes(1)).toBe("bob");
-    expect(asked.writes).toBe(3);
-    setSystemTime(new Date(Date.now() + HOUR - 2000));
-    expect(await viaAccess()).toEqual(["bob", true, true]);
-    setSystemTime(new Date(Date.now() + 3000));
-    expect(await viaAccess()).toEqual([null, false, false]);
-    // (Back to a sign-in of Erga's own that counts, for the rest.)
-    expect((await bob(0))?.login).toBe("bob");
 
     // Off again: all count.
     await dir.config.set(root, "sign_in_recheck_hours", null);
@@ -447,8 +423,7 @@ test("a front's own session is the re-check exactly where the sign-in is Cloudfl
     [JSON.stringify({ access: { team: "example", aud: "a".repeat(64), hours: "8" } }), 24],
   ];
   for (const [sso, hours] of cases) {
-    expect(frontSession(sso)?.hours ?? null).toBe(hours);
-    expect(frontSession(sso)?.front ?? null).toBe(hours == null ? null : sso.includes('"access"') ? "access" : "alb");
+    expect(frontSessionHours(sso)).toBe(hours);
     const signIn = signInOf({
       sso,
       ssoSecret: "secret",
@@ -460,5 +435,5 @@ test("a front's own session is the re-check exactly where the sign-in is Cloudfl
     expect(isAccessMode(signIn) || isAlbMode(signIn)).toBe(hours != null);
   }
   // Not JSON at all: no front's session (and the server does not come up: signInOf throws).
-  expect(frontSession("{")).toBeNull();
+  expect(frontSessionHours("{")).toBeNull();
 });

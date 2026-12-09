@@ -423,7 +423,7 @@ export const ALB_SESSION_HOURS_MAX = ALB_SIGN_IN_DAYS_MAX * 24;
 /**
  * The load balancer's session, in hours (--recheck-hours; its longest without): the re-check of a sign-in there. Each
  * run of setup gives the stack the same hours (deploy/hosts/aws/setup.ts) and writes them into SSO, of a new entry and
- * of one that exists (syncAwsEntry). The server shows them, locked (server/identity/mode.ts, frontSession).
+ * of one that exists (syncAwsEntry). The server shows them, locked (server/identity/mode.ts, frontSessionHours).
  */
 export const albHours = (a: Pick<Answers, "recheckHours">): number => Number(a.recheckHours) || ALB_SESSION_HOURS_MAX;
 

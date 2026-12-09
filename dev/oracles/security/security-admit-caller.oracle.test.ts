@@ -474,7 +474,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
               },
             },
             // (The re-check of a sign-in's age is off here: security-recheck.oracle.test.ts has its law.)
-            recheck: { hours: () => null, counts: () => true, passed: async () => {} },
+            recheck: { hours: () => null, passed: async () => {} },
             find: async (ref: string) => {
               const id = f.baseState.docs[ref];
               return id ? { id } : null;

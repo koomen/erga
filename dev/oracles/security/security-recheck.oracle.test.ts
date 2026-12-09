@@ -8,12 +8,10 @@
 // nobody. Behind Cloudflare Access and AWS's load balancer the session is theirs, and Erga refuses none for its age.
 //
 // The second law: with the setting at N hours, a person's agents' tokens and open connections count only while the
-// person's last sign-in is younger than N hours, and again after their next one, with no new token. Behind Cloudflare
-// Access, N is the hours of Access's session, and the person's sign-in is their session there: their agents (which
-// Access signs in, and asks nobody about again) and open connections count while the newest session that Erga saw
-// lasts, whatever its real length, and again once the person comes by Access anew. With the setting off, behind the
-// load balancer (Erga knows no time of a sign-in there), and for a person with no identity (local development's: no
-// provider to check with), the age of a person's last sign-in stops none of them.
+// person's last sign-in is younger than N hours, and again after their next one, with no new token. With the setting
+// off, behind Cloudflare Access and the load balancer (the session is the front's: an agent and an open document go
+// on after it ends, and wait for no page that their person loads), and for a person with no identity (local
+// development's: no provider to check with), the age of a person's last sign-in stops none of them.
 
 import { Arbitrary, Schema } from "effect";
 import { ASK, CALLER } from "../../../gate/core.ts";
@@ -23,7 +21,7 @@ import { Directory } from "../../../server/directory/index.ts";
 import { text } from "../../../server/http.ts";
 import { sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import { Grants } from "../../../server/identity/grants.ts";
-import { frontSession, signInOf } from "../../../server/identity/mode.ts";
+import { frontSessionHours, signInOf } from "../../../server/identity/mode.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { roomChecks } from "../../../worker/objects/room-checks.ts";
@@ -111,11 +109,11 @@ async function serverOn(front: Front, hours: number) {
   const root = { login: "root", admin: true };
   const sql = memory();
   const sso = ssoOf(front, hours);
-  const session = frontSession(sso);
+  const session = frontSessionHours(sso);
   const directory = new Directory(sql, {
     admins: ["root"],
     defaults: { anyone_sign_in: false },
-    ...(session ? { locked: { sign_in_recheck_hours: session.hours }, frontSession: session.front } : {}),
+    ...(session != null ? { locked: { sign_in_recheck_hours: session }, frontSession: true } : {}),
   });
   await directory.users.add(root, "bob", { role: "user" });
   const p = front == "oauth" ? "github" : "sso";
@@ -126,7 +124,7 @@ async function serverOn(front: Front, hours: number) {
     name: "Bob",
     emails: [{ email: "bob@example.com", verified: true }],
   });
-  if (!session && hours) await directory.config.set(root, "sign_in_recheck_hours", hours);
+  if (session == null && hours) await directory.config.set(root, "sign_in_recheck_hours", hours);
   const signIn = signInOf({
     sso,
     ssoSecret: "secret",
@@ -290,23 +288,23 @@ const FollowSchema = Schema.Struct({
   ask: Schema.Literals(["token", "agent-connection", "connection"]),
   /** The person signs in again first, in a browser. */
   again: Schema.Boolean,
-  /** Behind Access: the real length of the session that this new sign-in is, in hours (Access's, not the setting's). */
+  /** Behind Access: the length of the session that this new sign-in is, in hours. Its end stops nothing. */
   session: Schema.Literals([1, 8, 24, 720]),
   /** The person has an identity. Local development's people have none: no provider to check with. */
   identity: Schema.Boolean,
 });
 type Follow = typeof FollowSchema.Type;
 
-/** The hours that count: the setting's; behind Access its session's, which is a day where setup wrote none. */
-const followHours = (plan: Follow) => (plan.front == "access" ? plan.hours || 24 : plan.hours);
+/** A front signs people in, and the session is its own. */
+const fronted = (plan: Follow) => plan.front == "access" || plan.front == "alb";
 
 function followReach(plan: Follow): "off" | "front-session" | "no-provider" | "no-account" | "young" | "old" | "again" {
-  if (plan.front == "alb") return "front-session";
-  const hours = followHours(plan);
-  if (!hours) return "off";
   // (Behind Access an agent's person is found by their identity: with none, the agent is nobody's.)
-  if (!plan.identity) return plan.front == "access" && plan.ask == "token" ? "no-account" : "no-provider";
-  if (plan.quarters / 4 < hours) return "young";
+  if (plan.front == "access" && plan.ask == "token" && !plan.identity) return "no-account";
+  if (fronted(plan)) return "front-session";
+  if (!plan.hours) return "off";
+  if (!plan.identity) return "no-provider";
+  if (plan.quarters / 4 < plan.hours) return "young";
   return plan.again ? "again" : "old";
 }
 
@@ -317,12 +315,8 @@ interface Followed {
   readonly writes: number;
 }
 
-/**
- * Whether the new sign-in is a newer check than the one kept. Behind Access the check is the session's end less the
- * setting's hours: a session that ends later than the one kept counts till its own end.
- */
-const newer = (plan: Follow) =>
-  plan.front == "access" ? (plan.session - followHours(plan)) * 4 + plan.quarters > 0 : plan.front != "alb" && plan.quarters > 0;
+/** Whether the new sign-in is a newer check than the one kept. A front's session is written as no check. */
+const newer = (plan: Follow) => !fronted(plan) && plan.quarters > 0;
 
 /** The law. */
 const follows = (plan: Follow): Followed => ({
@@ -363,9 +357,9 @@ defineOracle<Follow, Follow, Followed>({
   law: {
     id: FOLLOWS,
     statement:
-      "With sign_in_recheck_hours at N, a person's agents' tokens and open connections (an agent's and a browser's) count only while the person's last sign-in is younger than N hours, and count again after their next sign-in, with the same token; behind Cloudflare Access, N is the hours of Access's session and the sign-in is the person's session there, which counts until it ends, whatever its real length (Access signs their agents in and asks nobody about them again); a browser's open tab is asked through its document room's own checks, and the room that refuses its message closes it; that sign-in is written as their last check one time, and a request of the sign-in already kept writes nothing. With the setting off, behind AWS's load balancer, and for a person with no identity (no provider to check with), the age of a person's last sign-in stops none of them.",
+      "With sign_in_recheck_hours at N, a person's agents' tokens and open connections (an agent's and a browser's) count only while the person's last sign-in is younger than N hours, and count again after their next sign-in, with the same token; a browser's open tab is asked through its document room's own checks, and the room that refuses its message closes it; that sign-in is written as their last check one time, and a request of the sign-in already kept writes nothing. With the setting off, behind Cloudflare Access and AWS's load balancer (the session is the front's: an agent and an open connection go on after it ends, with no page that their person loads, and a front's sign-in is written as no check), and for a person with no identity (no provider to check with), the age of a person's last sign-in stops none of them.",
     authority:
-      "Pete, 2026-12-08: when the re-check is on, a person's agents follow it; Pete, 2026-12-09: on Cloudflare Access too, with no prompt; server/directory/recheck.ts; worker/objects/room-checks.ts",
+      "Pete, 2026-12-08: when the re-check is on, a person's agents follow it; Pete, 2026-12-09: behind Cloudflare Access an agent must not need its person to load a page; server/directory/recheck.ts; worker/objects/room-checks.ts",
   },
   arbitrary: Arbitrary.schema(FollowSchema),
   histories: {
@@ -454,7 +448,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 24,
       }),
-      fol("access-young-token-counts", "young", {
+      fol("access-young-token-counts", "front-session", {
         front: "access",
         hours: 8,
         quarters: 31,
@@ -463,7 +457,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 8,
       }),
-      fol("access-old-token-stops", "old", {
+      fol("access-old-token-counts", "front-session", {
         front: "access",
         hours: 8,
         quarters: 32,
@@ -472,7 +466,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 8,
       }),
-      fol("access-old-token-stops-at-setups-day", "old", {
+      fol("access-old-token-counts-at-setups-day", "front-session", {
         front: "access",
         hours: 0,
         quarters: 96,
@@ -481,7 +475,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 24,
       }),
-      fol("access-old-agent-connection-stops", "old", {
+      fol("access-old-agent-connection-counts", "front-session", {
         front: "access",
         hours: 1,
         quarters: 4,
@@ -490,7 +484,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 1,
       }),
-      fol("access-old-connection-stops", "old", {
+      fol("access-old-connection-counts", "front-session", {
         front: "access",
         hours: 24,
         quarters: 2800,
@@ -499,7 +493,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 24,
       }),
-      fol("access-token-counts-after-the-next-session", "again", {
+      fol("access-next-session-writes-nothing", "front-session", {
         front: "access",
         hours: 8,
         quarters: 400,
@@ -508,7 +502,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 8,
       }),
-      fol("access-token-counts-after-a-short-session", "again", {
+      fol("access-token-counts-after-a-short-session-ends", "front-session", {
         front: "access",
         hours: 24,
         quarters: 2800,
@@ -517,7 +511,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 1,
       }),
-      fol("access-the-session-kept-writes-nothing", "young", {
+      fol("access-the-session-kept-writes-nothing", "front-session", {
         front: "access",
         hours: 8,
         quarters: 0,
@@ -526,7 +520,7 @@ defineOracle<Follow, Follow, Followed>({
         identity: true,
         session: 8,
       }),
-      fol("access-a-longer-session-is-written", "young", {
+      fol("access-a-longer-session-writes-nothing", "front-session", {
         front: "access",
         hours: 8,
         quarters: 0,
@@ -707,33 +701,38 @@ defineOracle<Follow, Follow, Followed>({
       corrupt: spoil((o) => ({ ...o, writes: 1 })),
     },
     { name: "catches-alb-agents-stopped-for-age", law: FOLLOWS, history: "alb-old-token-counts", corrupt: flip },
-    { name: "catches-an-old-access-agent-that-counts", law: FOLLOWS, history: "access-old-token-stops", corrupt: flip },
-    { name: "catches-access-hours-read-as-off", law: FOLLOWS, history: "access-old-token-stops-at-setups-day", corrupt: flip },
+    { name: "catches-an-access-agent-stopped-for-age", law: FOLLOWS, history: "access-old-token-counts", corrupt: flip },
     {
-      name: "catches-an-old-access-agent-connection-that-counts",
+      name: "catches-an-access-agent-stopped-at-setups-day",
       law: FOLLOWS,
-      history: "access-old-agent-connection-stops",
+      history: "access-old-token-counts-at-setups-day",
       corrupt: flip,
     },
-    { name: "catches-an-old-access-connection-that-counts", law: FOLLOWS, history: "access-old-connection-stops", corrupt: flip },
+    {
+      name: "catches-an-access-agent-connection-stopped-for-age",
+      law: FOLLOWS,
+      history: "access-old-agent-connection-counts",
+      corrupt: flip,
+    },
+    { name: "catches-an-access-connection-stopped-for-age", law: FOLLOWS, history: "access-old-connection-counts", corrupt: flip },
     { name: "catches-a-young-access-agent-stopped", law: FOLLOWS, history: "access-young-token-counts", corrupt: flip },
     {
-      name: "catches-an-access-agent-dead-after-the-next-session",
+      name: "catches-a-write-behind-access",
       law: FOLLOWS,
-      history: "access-token-counts-after-the-next-session",
+      history: "access-next-session-writes-nothing",
+      corrupt: spoil((o) => ({ ...o, writes: 1 })),
+    },
+    {
+      name: "catches-an-access-agent-stopped-after-a-short-session-ends",
+      law: FOLLOWS,
+      history: "access-token-counts-after-a-short-session-ends",
       corrupt: flip,
     },
     {
-      name: "catches-an-access-agent-dead-in-a-short-session",
+      name: "catches-a-longer-access-session-written",
       law: FOLLOWS,
-      history: "access-token-counts-after-a-short-session",
-      corrupt: flip,
-    },
-    {
-      name: "catches-an-access-session-not-written",
-      law: FOLLOWS,
-      history: "access-a-longer-session-is-written",
-      corrupt: spoil((o) => ({ ...o, writes: 0 })),
+      history: "access-a-longer-session-writes-nothing",
+      corrupt: spoil((o) => ({ ...o, writes: 1 })),
     },
     {
       name: "catches-a-write-for-the-access-session-kept",

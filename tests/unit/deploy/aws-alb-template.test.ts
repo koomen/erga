@@ -29,7 +29,7 @@ import { changedVars, missing, nothingSeen, planText } from "../../../deploy/own
 import { agentsOf, callbackOf, ssoAnswers } from "../../../deploy/own/plan.ts";
 import { ALB_COOKIE_PREFIX, ALB_SIGN_IN_DAYS_MAX, HEALTH, SIGNED_OUT_AT, SIGNED_OUT_HTML } from "../../../gate/alb.ts";
 import { buildPagesFunction } from "../../../gate/build.ts";
-import { frontSession } from "../../../server/identity/mode.ts";
+import { frontSessionHours } from "../../../server/identity/mode.ts";
 
 const DOMAINS = { app: "erga.example.com", appZone: "Z1APP", pages: "example-pages.com", pagesZone: "Z2PAGES" };
 const ALB_OIDC = {
@@ -692,7 +692,7 @@ test("each run of setup writes the load balancer's session, in hours, into the s
   // An entry from before the hours (its keys: signer, issuer, client, end), and setup's command as it was recorded:
   // the entry gets what a first deploy writes, and the server shows those hours, locked.
   const before = { ...made(run()), vars: { ...made(run()).vars, SSO: sign(base) } };
-  expect(frontSession(made(run()).vars.SSO)?.hours).toBe(168);
+  expect(frontSessionHours(made(run()).vars.SSO)).toBe(168);
   const synced = syncAwsEntry(before, run());
   expect(synced.changed).toEqual(["SSO"]);
   expect(synced.entry.vars.SSO).toBe(sign({ ...base, hours: 168 }));
@@ -705,8 +705,8 @@ test("each run of setup writes the load balancer's session, in hours, into the s
   const two = syncAwsEntry(synced.entry, run("--recheck-hours", "5"));
   expect(two.changed).toEqual(["SSO"]);
   expect(two.entry.vars.SSO).toBe(made(run("--recheck-hours", "5")).vars.SSO);
-  expect(frontSession(two.entry.vars.SSO)?.hours).toBe(5);
-  expect(frontSession(syncAwsEntry(two.entry, run()).entry.vars.SSO)?.hours).toBe(168);
+  expect(frontSessionHours(two.entry.vars.SSO)).toBe(5);
+  expect(frontSessionHours(syncAwsEntry(two.entry, run()).entry.vars.SSO)).toBe(168);
 
   // An email claim that the entry has stays with a run that does not name it, and the keys keep a first deploy's order
   // (an entry that an older setup wrote has "hours" before "email").
