@@ -128,12 +128,12 @@ async function inBrowser(
         try {
           const page = await context.newPage();
           if (run.l.mode == "open") {
-            await page.goto(`${run.origin}/auth/sign-in?next=/documents`, { waitUntil: "domcontentloaded" });
+            await gotoPage(page, `${run.origin}/auth/sign-in?next=/documents`);
             const text = await page.innerText("body");
             if (!text.includes("Continue with Test issuer") || !text.includes("Continue with GitHub"))
               return fail(`the sign-in page offers: ${text.replace(/\s+/g, " ").slice(0, 200)}`);
             await page.click("a.provider.oidc", { noWaitAfter: true });
-          } else await page.goto(`${run.origin}/documents`, { waitUntil: "domcontentloaded" });
+          } else await gotoPage(page, `${run.origin}/documents`);
           if (!(await atIssuer(run, page, person))) return fail(`no issuer's form at ${page.url()}`);
           await finishUsername(run, page, person, "/documents");
           if (!(await backAt(run, page, "/documents"))) return fail(`the sign-in ended at ${page.url()}`);

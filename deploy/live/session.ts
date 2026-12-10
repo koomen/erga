@@ -144,10 +144,9 @@ export async function finishUsername(run: Run, page: Page, who: Person, next: st
 /** Signs `who` in from a new page of `context`, at `next`: whether the issuer showed its form. Throws when it doesn't end at `next`. */
 export async function signIn(run: Run, context: BrowserContext, who: Person, next = "/documents"): Promise<{ page: Page; form: boolean }> {
   const page = await context.newPage();
-  watchPage(page);
   const cb = watchCallback(page, run.origin);
   const start = run.l.mode == "open" ? `/auth/oidc?next=${encodeURIComponent(next)}` : next;
-  await page.goto(run.origin + start, { waitUntil: "domcontentloaded" });
+  await gotoPage(page, run.origin + start);
   const form = await atIssuer(run, page, who, next);
   // A new member's first sign-in, where the setting usernames is choose: they choose their name, as a person does.
   await finishUsername(run, page, who, next, cb.failed);

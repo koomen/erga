@@ -41,7 +41,7 @@ import {
   watchCallback,
   watchPage,
 } from "../../../deploy/live/helpers.ts";
-import { checkServiceAgent, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
+import { checkServiceAgent, reloadUntil, restoreSettingArgs, serviceSettingsFrom } from "../../../deploy/live/service-agent.ts";
 import { mark, providerSetting, refusal, remove, setup, setupLine } from "../../../deploy/live/setup.ts";
 import issuerWorker from "../../../deploy/verify/idp.ts";
 import { SIGNED_OUT_HTML } from "../../../gate/alb.ts";
@@ -1065,4 +1065,28 @@ test("share-link is skipped where users may not share by link; else the link is 
     note: `the link did not show Bob the document: ${origin}/s/#<token> ["…"]`,
   });
   expect(dead.calls.slice(-2)).toEqual(end);
+});
+
+test("the service pane's check reloads past the 10 s another isolate keeps the old settings, not once at 6 s", async () => {
+  // A page reads GET /api/agent when it loads: each reload is one answer, stale until the window has passed.
+  const answers = [false, false, true];
+  let reloads = 0;
+  const until = async <T>(ready: () => T | Promise<T>) => (await ready()) || null;
+  expect(
+    await reloadUntil(
+      async () => answers[reloads],
+      async () => void reloads++,
+      until
+    )
+  ).toBe(2);
+  // Never branded: three reloads, then null.
+  let tries = 0;
+  expect(
+    await reloadUntil(
+      async () => false,
+      async () => void tries++,
+      until
+    )
+  ).toBeNull();
+  expect(tries).toBe(3);
 });

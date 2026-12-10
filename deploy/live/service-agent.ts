@@ -250,6 +250,26 @@ export function restoreSettingArgs(key: string, prev: ServiceSettingRow | undefi
   return !prev || prev.source == "default" || prev.value === prev.default ? { key, reset: true } : { key, value: prev.value };
 }
 
+/** Reloads after 6 s, 12 s and 18 s: past the 10 s that another isolate answers from settings it read before. */
+export const BRAND_RELOADS = 3;
+
+/**
+ * Waits until `ready`, reloading the page every 6 s, BRAND_RELOADS times: the reloads it took, or null. Trap: one
+ * reload at 6 s is not enough (2026-12-10 08:39Z and 14:21Z): an isolate that read the settings just before the change
+ * answers the old ones for 10 s, and a page reads GET /api/agent only when it loads.
+ */
+export async function reloadUntil(
+  ready: () => Promise<boolean>,
+  reload: () => Promise<void>,
+  until: <T>(ready: () => T | Promise<T>, ms?: number) => Promise<T | null>
+): Promise<number | null> {
+  for (let reloads = 0; ; reloads++) {
+    if (await until(ready, 6_000)) return reloads;
+    if (reloads == BRAND_RELOADS) return null;
+    await reload();
+  }
+}
+
 export async function checkServiceAgent(o: {
   origin: string;
   context: BrowserContext;
@@ -284,8 +304,8 @@ export async function checkServiceAgent(o: {
     await set("embedded_agent", "service");
 
     // 1. Open /documents, verify custom logo, custom name, and live SSE streaming.
-    // On multi-isolate deploys (Cloudflare Workers), another isolate may hold server_config for up to 5 s;
-    // reload once if the initial GET /api/agent hit a warm isolate before the setting change propagated.
+    // On multi-isolate deploys (Cloudflare Workers), another isolate answers GET /api/agent from the settings it read
+    // up to 10 s before (server/directory/settings.ts REMEMBER_MS): reloadUntil reloads until that window has passed.
     const fakeLog: string[] = [];
     // Chromium 142+ gates https:// -> http://127.0.0.1 requests behind the Local Network Access permission.
     await o.context.grantPermissions?.(["local-network-access"], { origin: o.origin }).catch(() => null);
@@ -295,19 +315,28 @@ export async function checkServiceAgent(o: {
     });
     tab.on("requestfailed", (req) => fakeLog.push(`reqfailed ${req.url()}: ${req.failure()?.errorText ?? ""}`));
     await tab.goto(`${o.origin}/documents`, { waitUntil: "domcontentloaded" });
+    const shown = (p: Page) =>
+      p.evaluate(() => ({
+        logo: !!document.querySelector<HTMLImageElement>("#agent-fab img.agent-logo"),
+        model: document.getElementById("agent-model")?.textContent?.trim() ?? "",
+        send: document.getElementById("agent-send")?.title ?? "",
+      }));
+    const branded = (v: { logo: boolean; model: string; send: string }) =>
+      v.logo && v.model.includes("Fake Quartermaster") && !v.send.includes("is disconnected");
+    let brandReloads = 0;
     const waitForBrand = async (p: Page) => {
-      const ready = () =>
-        p.evaluate(() => {
-          const logo = document.querySelector<HTMLImageElement>("#agent-fab img.agent-logo");
-          const model = document.getElementById("agent-model")?.textContent?.trim() ?? "";
-          const sendTitle = document.getElementById("agent-send")?.title ?? "";
-          return !!logo && model.includes("Fake Quartermaster") && !sendTitle.includes("is disconnected");
-        });
-      if (await o.until(ready, 6_000)) return true;
-      await p.reload();
-      return !!(await o.until(ready, 12_000));
+      const reloads = await reloadUntil(
+        () => shown(p).then(branded),
+        () => p.reload().then(() => {}),
+        o.until
+      );
+      brandReloads += reloads ?? 0;
+      return reloads == null
+        ? `the sidebar pane showed ${JSON.stringify(await shown(p).catch(() => null))} after ${BRAND_RELOADS} reloads (log: ${fakeLog.slice(-3).join(" | ")})`
+        : null;
     };
-    if (!(await waitForBrand(tab))) return fail("custom service logo or display name did not render in the sidebar pane");
+    const unbranded = await waitForBrand(tab);
+    if (unbranded) return fail(`custom service logo or display name did not render in the sidebar pane: ${unbranded}`);
 
     const openPane = async (p: Page) => {
       const isOpen = await p.evaluate(() => document.body.classList.contains("agent-open"));
@@ -355,7 +384,8 @@ export async function checkServiceAgent(o: {
 
     tab = await o.context.newPage();
     await tab.goto(`${o.origin}/documents`, { waitUntil: "domcontentloaded" });
-    if (!(await waitForBrand(tab))) return fail("reopened tab did not load external agent service pane");
+    const reopened = await waitForBrand(tab);
+    if (reopened) return fail(`reopened tab did not load external agent service pane: ${reopened}`);
     await openPane(tab);
     const restored = await o.until(async () => {
       const text =
@@ -398,7 +428,9 @@ export async function checkServiceAgent(o: {
     const aborted = await o.until(() => (fake.abortedRunIds.length > 0 ? true : null), 10_000);
     if (!aborted) return fail("clicking Stop did not send abort signal to service");
 
-    return pass("custom logo/name, SSE streaming, background run survived tab close, past runs listed, Stop aborted run");
+    return pass(
+      `custom logo/name (after ${brandReloads} reload${brandReloads == 1 ? "" : "s"}), SSE streaming, background run survived tab close, past runs listed, Stop aborted run`
+    );
   } catch (e) {
     return fail(e instanceof Error ? e.message : String(e));
   } finally {
