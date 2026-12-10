@@ -2,14 +2,14 @@
 // On-demand Bun-native mutation gap checker for Erga oracles.
 //
 // Usage:
-//   bun dev/oracles/gaps.ts <target1.ts> [target2.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--target real] [--timeout 15000] [--jobs 8] [--json] [--uncovered] [--load-time]
+//   bun dev/oracles/gaps.ts <target1.ts> [target2.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--target real] [--timeout 15000] [--jobs 8] [--json] [--uncovered]
 //
 // Strips TS via `Bun.Transpiler`, parses ESTree via `vite`'s `parseAst` (same Rust parser `gate/build.ts` uses),
 // instruments each target file once in memory with mutant switching (zero edits on disk), runs Phase A
 // (baseline + hit-site coverage), then Phase B (parallel batched workers flipping `globalThis.__ergaMutantId`)
 // and classifies each site: killed | survived | random-only | uncovered | timeout.
-// `--load-time` also tests the sites that only run while the files load (a file's constants): each in a process of its
-// own, with the fault in place before the first import. Without it they count as uncovered.
+// A site that runs only while the files load (a file's constants) is tested in a process of its own, with the fault
+// in place before the first import.
 
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -781,7 +781,6 @@ async function runCoordinator(): Promise<void> {
   let jobs = gapsDefaultJobs(availableParallelism());
   let asJson = false;
   let listUncovered = false;
-  let loadTime = false;
   const lineRanges: [number, number][] = [];
   const addLines = (spec: string) => {
     for (const part of spec.split(",")) {
@@ -806,7 +805,8 @@ async function runCoordinator(): Promise<void> {
     else if (a === "--jobs") jobs = Math.max(1, Number(args[++i] ?? jobs));
     else if (a === "--json") asJson = true;
     else if (a === "--uncovered") listUncovered = true;
-    else if (a === "--load-time") loadTime = true;
+    else if (a === "--load-time")
+      continue; // Until the runs that pass it have ended: it is always on.
     else targetFiles.push(a);
   }
 
@@ -999,7 +999,7 @@ async function runCoordinator(): Promise<void> {
       // Sites that run only while the files load: one process each, the fault in place from the start. A process that
       // cannot load the oracle with the fault in it has caught the fault.
       const known = new Set(allSites.map((s) => s.id));
-      const loadIds = loadTime ? ((baseline.json.loadSites ?? []) as number[]).filter((id) => known.has(id) && !hitSet.has(id)) : [];
+      const loadIds = ((baseline.json.loadSites ?? []) as number[]).filter((id) => known.has(id) && !hitSet.has(id));
       let loadCursor = 0;
       const drainLoad = async () => {
         for (;;) {
