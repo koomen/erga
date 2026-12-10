@@ -229,6 +229,73 @@ export async function runShareLinkChecks(): Promise<void> {
       assert(asks({ login, role: "none" }) === null, `"${login}" off asks nothing`);
       await s.dir.share({ login: "ada" }, doc.id, read, null);
     }
+    // Where the login is the link or anyone, the question names that, also with add_user (which lets no "*" sign in).
+    for (const add_user of [true, false]) {
+      assert(asks({ login: "*", role: "editor", add_user }) == "Share /ada/plan with anyone who has the link (editor)", "anyone, add_user");
+      assert(
+        asks({ login: " /S", role: "viewer", add_user }) == "Share /ada/plan with anyone who has its share link (viewer)",
+        "the link, with add_user"
+      );
+      assert(
+        asks({ login: "/s", reset_link: true, add_user }) == "Reset /ada/plan's share link: the old link stops working",
+        "a reset, with add_user"
+      );
+    }
+    assert(
+      asks({ login: "bob", role: "viewer", add_user: true }) == "Let bob sign in to this server, and share /ada/plan with them",
+      "a person with add_user asks as before"
+    );
+
+    // 8. A list that is behind changes nothing: a change of the link's role, or of anyone's, that names the role the
+    // list shows (from_role) is refused where the share has another role now, or is off; so a share that was turned
+    // off elsewhere is not made again by a lower role chosen in a list from before.
+    const roles = async () => [await s.dir.role(doc.id, "/s"), await s.dir.role(doc.id, "*"), await links()];
+    const share = (args: Record<string, unknown>) => as(ada, "share_document", { document: "plan", ...args });
+    await share({ login: "/s", role: "editor" });
+    await share({ login: "*", role: "editor" });
+    same(await roles(), ["editor", "editor", 1], "the list's two shares");
+    await s.dir.share({ login: "ada" }, doc.id, "/s", null);
+    await s.dir.share({ login: "ada" }, doc.id, "*", null);
+    for (const [login, what] of [
+      ["/s", "the share link"],
+      [" /S", "the share link"],
+      ["*", "the share with anyone"],
+      ["@*", "the share with anyone"],
+    ]) {
+      const behind = await share({ login, role: "viewer", from_role: "editor" });
+      assert(
+        behind.status == 409 && behind.error == `Changed elsewhere: ${what} is off now. Nothing changed.`,
+        `a list that is behind lowers "${login}": ${behind.status} ${behind.error}`
+      );
+    }
+    same(await roles(), [null, null, 0], "and makes no share again");
+    // The list that shows none makes one; one that shows none where there is one changes nothing.
+    assert((await share({ login: "/s", role: "viewer", from_role: "none" })).status == 200, "from none makes the link");
+    assert((await share({ login: "*", role: "viewer", from_role: "none" })).status == 200, "from none shares with anyone");
+    const made8 = await link();
+    const twice = await share({ login: "/s", role: "editor", from_role: "none" });
+    assert(
+      twice.status == 409 && twice.error == "Changed elsewhere: the share link is viewer now. Nothing changed.",
+      `from none where there is one: ${twice.error}`
+    );
+    assert((await share({ login: "*", role: "none", from_role: "editor" })).status == 409, "nor turns off from another role");
+    same(await roles(), ["viewer", "viewer", 1], "nothing changed");
+    // The role it has: the change goes through, and the link stays the same link.
+    assert((await share({ login: "/s", role: "commenter", from_role: "viewer" })).status == 200, "from the role it has");
+    assert((await share({ login: "*", role: "none", from_role: "viewer" })).status == 200, "anyone off, from the role it has");
+    same([...(await roles()), (await link()) == made8], ["commenter", null, 1, true], "changed");
+    // A reset from a list that is behind is refused the same way; a person's share takes no from_role.
+    const stale = await share({ login: "/s", reset_link: true, from_role: "editor" });
+    assert(stale.status == 409 && (await link()) == made8, "a reset from a list that is behind resets nothing");
+    assert((await share({ login: "cy", role: "viewer", from_role: "editor" })).status == 200, "a person's share reads no from_role");
+    // A link's permission that a failed write left with no link: there is nothing to reset, and a reset makes none.
+    // (Another document's link is not this one's.)
+    await s.dir.add({ id: "doclnk22", owner: "ada", title: "Other", slug: "other", created: 1000 });
+    await s.dir.share({ login: "ada" }, "doclnk22", "/s", "viewer");
+    await s.sql.run("DELETE FROM share_links WHERE doc_id = ?1", doc.id);
+    const orphan = await share({ login: "/s", reset_link: true });
+    assert(orphan.status == 409 && orphan.error!.startsWith("This document has no share link to reset"), "no link, no reset");
+    assert((await links()) == 1 && (await s.dir.links.token(doc.id)) == null, "and none is made");
   } finally {
     await disposeServer(s);
   }

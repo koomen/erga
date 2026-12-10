@@ -39,7 +39,7 @@ export class Links {
   async make(id: string, fresh: boolean): Promise<void> {
     if (!this.box)
       throw new NotAllowed({ message: "This server has no SECRETS_KEY to keep a share link with: bun deploy/setup.ts makes it." });
-    if (!fresh && (await this.sql.all("SELECT 1 FROM share_links WHERE doc_id = ?1", id)).length) return;
+    if (!fresh && (await this.has(id))) return;
     const token = randomToken();
     const { iv, data } = await this.box.seal(id, token);
     await this.sql.batch([
@@ -100,6 +100,11 @@ export class Links {
       Date.now()
     );
     return { id: r.doc_id, held: Number(r.held) > 0 };
+  }
+
+  /** Whether document `id` has a link now. */
+  async has(id: string): Promise<boolean> {
+    return (await this.sql.all("SELECT 1 FROM share_links WHERE doc_id = ?1", id)).length > 0;
   }
 
   /** Whether `login` holds document `id`'s link: they opened the one that is there now. */

@@ -40,6 +40,8 @@ const OAUTH = Object.keys(PROVIDERS) as Provider[];
 /** What an agent's question says of it. */
 /** What turning public sharing off does besides, in the question an agent's person is asked: one click does it all. */
 const LINKS_GO = ": this deletes every share link, and a document shared with anyone no longer opens at its address";
+/** The same for a reset: the default is off, unless the deploy gave another. */
+const LINKS_MAY_GO = `: if that turns it off, ${LINKS_GO.slice(2)}`;
 const proceeds = (args: Record<string, unknown>) =>
   args.proceed === true ? ", and let new users choose their usernames if that stops the usernames rule" : "";
 
@@ -122,7 +124,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
     ...ADMIN_TOOL_SPECS.set_setting,
     asks: (args) =>
       args.reset === true
-        ? `Put the server's setting ${said(args.key)} back to its default${proceeds(args)}`
+        ? `Put the server's setting ${said(args.key)} back to its default${args.key == "public_sharing" ? LINKS_MAY_GO : ""}${proceeds(args)}`
         : `Set the server's setting ${said(args.key)} to ${said(args.value)}${args.key == "public_sharing" && args.value === false ? LINKS_GO : ""}${proceeds(args)}`,
     run: async (args, caller) => {
       const { dir, who, platform } = caller;

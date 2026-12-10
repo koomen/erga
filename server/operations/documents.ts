@@ -309,13 +309,16 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     ...DOCUMENT_TOOL_SPECS.share_document,
     // Only a share with anyone, or letting someone sign in: a person is named, and sees it in their list.
     // Trap: the login is read as the share reads it (shareLogin): "@*", " /s" and "/S" are "*" and "/s" there too.
+    // And the link and anyone are read before add_user, which lets neither sign in: the question names the share made.
     asks: (args) =>
-      args.add_user === true
-        ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
-        : resets(args)
-          ? `Reset ${named(args.document)}'s share link: the old link stops working`
-          : !isPerson(shareLogin(args.login)) && args.role != "none"
+      resets(args)
+        ? `Reset ${named(args.document)}'s share link: the old link stops working`
+        : !isPerson(shareLogin(args.login))
+          ? args.role != "none"
             ? `Share ${named(args.document)} with anyone who has ${shareLogin(args.login) == LINK ? "its share link" : "the link"}${typeof args.role == "string" ? ` (${args.role})` : ""}`
+            : null
+          : args.add_user === true
+            ? `Let ${args.login} sign in to this server, and share ${named(args.document)} with them`
             : null,
     run: async (args, caller) => {
       const { dir } = caller;
@@ -335,8 +338,19 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (login) {
         // (Who holds the share link now: a change of it is a change for each of them.)
         const holders = login == LINK ? await dir.links.holders(doc.id) : [];
+        // The link's role, or anyone's, as the caller's list showed it: a list that is behind changes nothing (so a
+        // lower role chosen there makes no share again that was turned off elsewhere).
+        if (!isPerson(login) && args.from_role != null) {
+          const now = (await dir.role(doc.id, login)) ?? "none";
+          if (now != args.from_role)
+            throw new OperationError({
+              message: `Changed elsewhere: ${login == LINK ? "the share link" : "the share with anyone"} is ${now == "none" ? "off" : now} now. Nothing changed.`,
+              status: 409,
+            });
+        }
         // A reset makes a new link with the role the link has, whatever role came with it: it gives nothing new.
-        const had = resets(args) ? ((await dir.role(doc.id, LINK)) as Grant | null) : null;
+        // (A link there is: its permission alone, left by a write that failed, is nothing to reset.)
+        const had = resets(args) && (await dir.links.has(doc.id)) ? ((await dir.role(doc.id, LINK)) as Grant | null) : null;
         if (resets(args) && !had)
           throw new OperationError({
             message: 'This document has no share link to reset: share_document with "/s" and a role makes one.',

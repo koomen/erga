@@ -207,6 +207,12 @@ export const DOCUMENT_TOOL_SPECS = {
         "Admins: first let someone who can't sign in here yet do so, as the Access page's Add user does (an address waits for its first sign-in)."
       ),
       role: Schema.optionalKey(Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({ description: "none stops sharing." })),
+      from_role: Schema.optionalKey(
+        Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({
+          description:
+            'With "*" or "/s": the role the caller\'s list shows for it now (none: no share). Refused (409) where it has another role now, so a list that is behind changes nothing.',
+        })
+      ),
       reset_link: bool(
         'With "/s": a new share link in its place, with the role the link has (a role sent with it is ignored; with no link it is refused). The old one stops working, and nobody who opened it keeps its role.'
       ),

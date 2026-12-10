@@ -62,6 +62,16 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
       "Turn public sharing off for the whole server: this deletes every share link, and a document shared with anyone no longer opens at its address",
     "set_access asks public off, and says that the links go"
   );
+  // Back to its default is off wherever the deploy gave no other default: the question says what that deletes.
+  assert(
+    askText(adminOp("set_setting"), { key: "public_sharing", reset: true }) ==
+      "Put the server's setting public_sharing back to its default: if that turns it off, this deletes every share link, and a document shared with anyone no longer opens at its address",
+    `set_setting asks a reset of public_sharing: ${askText(adminOp("set_setting"), { key: "public_sharing", reset: true })}`
+  );
+  assert(
+    askText(adminOp("set_setting"), { key: "feedback", reset: true }) == "Put the server's setting feedback back to its default",
+    "a reset of another setting says nothing of links"
+  );
   assert(
     askText(setAccessOp, { action: "sign_in", rule: "anyone" }) === "Let anyone sign in to the server",
     "set_access asks sign_in anyone"
