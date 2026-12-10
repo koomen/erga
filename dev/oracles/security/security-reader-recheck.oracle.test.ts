@@ -262,6 +262,21 @@ defineOracle<History>({
         },
       },
       {
+        // (A random history of the gate of 2026-12-10: the harness spoke on the closed socket to the woken queue.)
+        name: "a-socket-the-room-closed-says-nothing-after-a-wake",
+        enters: ["removed-reader-cut-off"],
+        history: {
+          grant: false,
+          steps: [
+            { act: "wake", wait: 500 },
+            { act: "remove", wait: 500 },
+            { act: "edit", wait: 15_000 },
+            { act: "wake", wait: 2500 },
+            { act: "speak", wait: 15_000 },
+          ],
+        },
+      },
+      {
         name: "a-revoked-tokens-page-that-comes-back-is-asked-about-its-token",
         enters: ["refused-reader-comes-back"],
         history: {
@@ -421,7 +436,8 @@ defineOracle<History>({
             viewed: boolean[] = [],
             back: boolean[] = [],
             pub: boolean[] = [];
-          let n = 0;
+          let n = 0,
+            gone = false;
           /** The page's socket request, as the app forwards it: who, and the token. */
           const asked = new Headers({
             [DOC_HEADERS.who]: JSON.stringify({ login: "bo" }),
@@ -441,25 +457,32 @@ defineOracle<History>({
               viewed.push(!(await refusedViewer(queue, { login: "bo" })));
               if (!(await refusedRequest(queue, asked))) {
                 reader = sock({ ...readerTab, id: `t-bo-${n}` });
+                gone = false;
                 participants.join(reader, reader.tab);
                 await settle();
                 back.push(reader.sent.length > 0);
               } else back.push(false);
               // (What it got is what it saw: the room sends the document as it joins, before any answer comes back.)
             }
-            if (s.act == "wake") queue = newQueue();
+            // (A socket the room closed is gone when the object wakes: the runtime gives a woken object only its open
+            // ones, so nothing comes from it to the new queue.)
+            if (s.act == "wake") {
+              queue = newQueue();
+              gone = reader.closed != null;
+            }
             if (s.act == "remove") allowed = false;
             if (s.act == "allow") allowed = true;
             if (s.act == "revoke") live = false;
             if (s.act == "speak") {
               let handled = false;
-              await queue.message(
-                reader,
-                () => reader.tab,
-                async () => {
-                  handled = true;
-                }
-              );
+              if (!gone)
+                await queue.message(
+                  reader,
+                  () => reader.tab,
+                  async () => {
+                    handled = true;
+                  }
+                );
               // (The tab with no person named speaks too: always taken.)
               let plainHandled = false;
               await queue.message(
