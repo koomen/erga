@@ -501,7 +501,7 @@ export async function checkAwsAudit(entry: AwsEntry, dir: string = ergaDir()): P
   const run = await auditInstance(entry, dir, mainAws, edgeAws);
   const failed = run.facts.filter((f) => !f.ok);
   return {
-    problems: failed.map((f) => `audit ${f.id}: expected ${f.expected}, observed ${f.observed}`),
+    problems: [...failed.map((f) => `audit ${f.id}: expected ${f.expected}, observed ${f.observed}`), ...run.hints],
     summary: failed.length
       ? `audit FAILED (${failed.length} of ${run.facts.length} facts)`
       : `audit ok (${run.facts.length} facts, ${run.observed.live})`,

@@ -638,90 +638,48 @@ export async function readDeployedEdgeCode(
   const needsResources = manifest.units.some((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
   const tmp = mkdtempSync(join(tmpdir(), "erga-audit-live-"));
   try {
-    const resourcesP = needsResources ? resolveAwsResources(mainAws, manifest.stack, machine, albArnHint) : Promise.resolve(null);
-
-    const directUnits = manifest.units.filter((u) => u.kind == "cloudfront-function" || u.kind == "ec2-file");
-    const infraUnits = manifest.units.filter((u) => u.kind == "ec2-firewall" || u.kind == "alb-listeners");
-
-    const fetchDirect = Promise.all(
-      directUnits.map(async (unit) => {
-        if (unit.kind == "cloudfront-function") {
-          const outFile = join(tmp, `${unit.logicalId}.js`);
-          const got = await edgeAws("cloudfront", "get-function", "--name", unit.name!, "--stage", "LIVE", outFile).then(
-            () => readFileSync(outFile, "utf8"),
-            (e: Error) => {
-              if (/NoSuchFunctionExists|NotFound|not found/i.test(e.message)) return null;
-              throw e;
-            }
-          );
-          live[unit.logicalId] = got;
-        } else {
-          if (!machine || unit.name != PRIVATE_AGENT_CONF) {
-            live[unit.logicalId] = null;
-            return;
-          }
-          const out = (await readOnMachine(mainAws, manifest.stack, machine, "private-agent-conf")).trim();
-          live[unit.logicalId] = out == "MISSING" ? null : Buffer.from(out, "base64").toString("utf8");
-        }
-      })
-    );
-
-    const fetchInfra = resourcesP.then(async (resolved) => {
-      const logicalToPhysical = resolved?.logicalToPhysical ?? new Map<string, string>();
-      const physicalToLogical = resolved?.physicalToLogical ?? new Map<string, string>();
-      await Promise.all(
-        infraUnits.map(async (unit) => {
-          if (unit.kind == "ec2-firewall") {
-            const groupId = logicalToPhysical.get(unit.name!);
-            if (!groupId) {
-              live[unit.logicalId] = null;
-              return;
-            }
-            const sgs = await mainAws<{ SecurityGroups?: { IpPermissions?: Record<string, any>[] }[] }>(
-              "ec2",
-              "describe-security-groups",
-              "--group-ids",
-              groupId
-            ).catch((e: Error) => {
-              if (/InvalidGroup\.NotFound|NotFound/i.test(e.message)) return null;
-              throw e;
-            });
-            const sg = sgs?.SecurityGroups?.[0];
-            live[unit.logicalId] = sg ? canonicalFirewallFromAws(sg.IpPermissions ?? [], physicalToLogical) : null;
-          } else {
-            const albArn = logicalToPhysical.get(unit.name!);
-            if (!albArn) {
-              live[unit.logicalId] = null;
-              return;
-            }
-            const ls = await mainAws<{ Listeners?: Record<string, any>[] }>(
-              "elbv2",
-              "describe-listeners",
-              "--load-balancer-arn",
-              albArn
-            ).catch((e: Error) => {
-              if (/LoadBalancerNotFound|NotFound/i.test(e.message)) return null;
-              throw e;
-            });
-            if (!ls?.Listeners) {
-              live[unit.logicalId] = null;
-              return;
-            }
-            const rulesByArn = new Map<string, readonly Record<string, any>[] | undefined>();
-            await Promise.all(
-              ls.Listeners.map(async (l) => {
-                const arn = String(l.ListenerArn);
-                const rr = await mainAws<{ Rules?: Record<string, any>[] }>("elbv2", "describe-rules", "--listener-arn", arn);
-                rulesByArn.set(arn, rr.Rules);
-              })
-            );
-            live[unit.logicalId] = canonicalAlbFromAws(ls.Listeners, rulesByArn, physicalToLogical);
-          }
+    const resources = needsResources ? resolveAwsResources(mainAws, manifest.stack, machine, albArnHint) : Promise.resolve(null);
+    // One unit's read: null when it is not there or the read is refused (its fact shows it could not be read).
+    const readUnit = async (unit: AuditUnit): Promise<string | null> => {
+      if (unit.kind == "cloudfront-function") {
+        const outFile = join(tmp, `${unit.logicalId}.js`);
+        await edgeAws("cloudfront", "get-function", "--name", unit.name!, "--stage", "LIVE", outFile);
+        return readFileSync(outFile, "utf8");
+      }
+      if (unit.kind == "ec2-file") {
+        if (!machine || unit.name != PRIVATE_AGENT_CONF) return null;
+        const out = (await readOnMachine(mainAws, manifest.stack, machine, "private-agent-conf")).trim();
+        return out == "MISSING" ? null : Buffer.from(out, "base64").toString("utf8");
+      }
+      const resolved = await resources;
+      const physical = resolved?.logicalToPhysical.get(unit.name!);
+      if (!resolved || !physical) return null;
+      if (unit.kind == "ec2-firewall") {
+        const sgs = await mainAws<{ SecurityGroups?: { IpPermissions?: Record<string, any>[] }[] }>(
+          "ec2",
+          "describe-security-groups",
+          "--group-ids",
+          physical
+        );
+        const sg = sgs?.SecurityGroups?.[0];
+        return sg ? canonicalFirewallFromAws(sg.IpPermissions ?? [], resolved.physicalToLogical) : null;
+      }
+      const ls = await mainAws<{ Listeners?: Record<string, any>[] }>("elbv2", "describe-listeners", "--load-balancer-arn", physical);
+      if (!ls?.Listeners) return null;
+      const rules = await Promise.all(
+        ls.Listeners.map(async (l) => {
+          const arn = String(l.ListenerArn);
+          const rr = await mainAws<{ Rules?: Record<string, any>[] }>("elbv2", "describe-rules", "--listener-arn", arn);
+          return [arn, rr.Rules] as const;
         })
       );
-    });
-
-    await Promise.all([fetchDirect, fetchInfra]);
+      return canonicalAlbFromAws(ls.Listeners, new Map(rules), resolved.physicalToLogical);
+    };
+    await Promise.all(
+      manifest.units.map(async (unit) => {
+        live[unit.logicalId] = await orNull(readUnit(unit));
+      })
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -786,13 +744,7 @@ fi
 
 /** One of the audit's reads on the machine, through its document. */
 const readOnMachine = (aws: Aws, stack: string, machine: string, read: (typeof AUDIT_READS)[number]) =>
-  runOnMachine(aws, machine, auditDocument(stack), { read: [read] }, 120).catch((e: Error) => {
-    if (/InvalidDocument\b/.test(e.message))
-      throw new Error(
-        `The audit's Systems Manager document ${auditDocument(stack)} is not in the account: apply the Terraform module (audit.tf).`
-      );
-    throw e;
-  });
+  runOnMachine(aws, machine, auditDocument(stack), { read: [read] }, 120);
 
 /** Decodes machineReleaseScript's output. */
 export function parseMachineRelease(out: string): MachineRelease {
@@ -908,11 +860,27 @@ export async function readObserved(entry: AwsEntry, mainAws: Aws, probes: FrontP
 }
 
 /** The audit bundle's comparison as facts: each unit's sha-256 beside the live one's, and the bundle's own integrity. */
-export function bundleFacts(res: AuditCheckResult, manifest: AuditManifest | null, live: Record<string, string | null>): Fact[] {
+export function bundleFacts(
+  res: AuditCheckResult,
+  manifest: AuditManifest | null,
+  live: Record<string, string | null>,
+  privateAgent: boolean
+): Fact[] {
   const facts: Fact[] = [];
   const intact = res.localErrors.length ? res.localErrors.join("; ") : "intact";
   facts.push({ id: "edge.setup-bundle", group: "edge", expected: "intact", observed: intact, ok: intact == "intact" });
-  if (!manifest) facts.push({ id: "edge.units", group: "edge", expected: "the setup bundle's units", observed: UNREAD, ok: false });
+  if (!manifest) {
+    // No bundle to compare with: each unit writeAuditBundle makes for this instance is a fact that could not be read.
+    const ids = [
+      "edge.GatePages",
+      "edge.GatePagesSw",
+      ...(privateAgent ? ["edge.PrivateAgentNginx"] : []),
+      "network.Firewall",
+      "network.AlbListeners",
+    ];
+    for (const id of ids)
+      facts.push({ id, group: id.split(".")[0] as Fact["group"], expected: "the setup bundle's sha-256", observed: UNREAD, ok: false });
+  }
   for (const u of manifest?.units ?? []) {
     const group = u.kind == "ec2-firewall" || u.kind == "alb-listeners" ? "network" : "edge";
     const got = live[u.logicalId];
@@ -940,6 +908,8 @@ export interface AuditRun {
   observed: Observed;
   /** The live edge units, verbatim, by logical id. */
   liveEdge: Record<string, string | null>;
+  /** What to do so that reads it could not make can be made. */
+  hints: string[];
 }
 
 /** The whole audit of one AWS instance, from its entry and the audit bundle under `dir`: every fact, and whether all hold. */
@@ -957,12 +927,23 @@ export async function auditInstance(
   } catch {}
   const signInAt = signInAtOf(bDir);
   const probes = frontProbes(entry, onAlb(entry), signInAt);
+  const hints = new Set<string>();
+  // Every read on the machine goes through the audit's document: when it is missing, say how to make it.
+  const aws = (<T>(...args: string[]) =>
+    mainAws<T>(...args).catch((e: Error) => {
+      if (/InvalidDocument\b/.test(e.message))
+        hints.add(
+          `The audit's Systems Manager document ${auditDocument(entry.aws.stack)} is not in the account: apply the Terraform module (audit.tf).`
+        );
+      throw e;
+    })) as Aws;
   const [liveEdge, observed] = await Promise.all([
-    manifest ? readDeployedEdgeCode(mainAws, edgeAws, manifest, entry.aws.machine, albSignerOf(entry)) : Promise.resolve({}),
-    readObserved(entry, mainAws, probes, outside),
+    manifest ? readDeployedEdgeCode(aws, edgeAws, manifest, entry.aws.machine, albSignerOf(entry)) : Promise.resolve({}),
+    readObserved(entry, aws, probes, outside),
   ]);
-  const facts = judge(entry, observed, bundleFacts(compareAuditBundle(bDir, liveEdge), manifest, liveEdge), signInAt);
-  return { facts, ok: facts.every((f) => f.ok), observed, liveEdge };
+  const edge = bundleFacts(compareAuditBundle(bDir, liveEdge), manifest, liveEdge, !!entry.aws.privateAgent);
+  const facts = judge(entry, observed, edge, signInAt);
+  return { facts, ok: facts.every((f) => f.ok), observed, liveEdge, hints: [...hints] };
 }
 
 /** What an audit proves and what it does not: the evidence folder's README.txt (deploy/hosts/aws/README.md says the same). */
