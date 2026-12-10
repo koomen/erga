@@ -99,6 +99,9 @@ class World {
     return this.document.participants;
   }
   private inflight: Promise<unknown>[] = [];
+  /** The server's agent tokens: when each ends now ("login grant"), and how often the room asked. */
+  readonly tokens = new Map<string, number>();
+  asked = 0;
   constructor(
     readonly dir: Directory,
     private settings: () => Promise<AgentSettings> = async () => ({ missing: "no key in the tests" }),
@@ -124,6 +127,11 @@ class World {
       timing: { idleMs: 20, maxMs: 2000, writeDelay: 5, fileDelay: 30, closeIdleMs: this.closeIdleMs },
       background: () => {},
       log: () => {},
+      grantEnds: async (login, grant) => {
+        this.asked++;
+        const ends = this.tokens.get(`${login} ${grant}`);
+        return ends != null && ends > Date.now() ? ends : null;
+      },
     };
     this.document = new DocumentHost<FakeTab>(deps, {
       all: () => [...this.sockets],
@@ -135,7 +143,7 @@ class World {
   }
 
   /** A tab connects (the fetch that upgrades): the document opens, the tab joins and asks for what it lacks. `events`: an editor's tab, which hears events too. */
-  async connect(events = false, person = { id: "ada", name: "Ada" }): Promise<FakeTab> {
+  async connect(events = false, person = { id: "ada", name: "Ada" }, ends?: number): Promise<FakeTab> {
     expect(
       await Effect.runPromise(
         this.document.admit(
@@ -145,7 +153,7 @@ class World {
         )
       )
     ).not.toBeNull();
-    const tab = new FakeTab(this, { id: crypto.randomUUID(), readOnly: false, epoch: null, person, events });
+    const tab = new FakeTab(this, { id: crypto.randomUUID(), readOnly: false, epoch: null, person, events, ...(ends ? { ends } : {}) });
     this.sockets.add(tab);
     expect(this.tabs.join(tab, tab.tab)).toBe(true);
     this.deliver(
@@ -157,7 +165,10 @@ class World {
   }
 
   /** A shell tab connects (?events=1&shell=1): JSON hello, events and presence only, never Yjs sync. */
-  async connectShell(person = { id: "ada", name: "Ada" }, opts: { readOnly?: boolean; who?: Tab["who"] } = {}): Promise<FakeTab> {
+  async connectShell(
+    person = { id: "ada", name: "Ada" },
+    opts: { readOnly?: boolean; who?: Tab["who"]; ends?: number; grant?: string } = {}
+  ): Promise<FakeTab> {
     await Effect.runPromise(
       this.document.admit(
         new Request("http://doc/api/room?events=1&shell=1", {
@@ -173,6 +184,8 @@ class World {
       events: true,
       shell: true,
       ...(opts.who ? { who: opts.who } : {}),
+      ...(opts.ends ? { ends: opts.ends } : {}),
+      ...(opts.grant ? { grant: opts.grant, via: "their agent" } : {}),
     });
     this.sockets.add(tab);
     expect(this.tabs.join(tab, tab.tab)).toBe(true);
@@ -305,6 +318,125 @@ test("idle, the document closes and tabs stay; presence passes between them with
   // Written: the file, through the reopened room.
   const page = async () => new TextDecoder().decode((await w.storage.get<Uint8Array>("files/index.html"))!);
   await until(async () => (await page()) == "<!-- a --><p>two one Hi</p>");
+});
+
+test("a tab whose sign-in has ended hears nothing more and says nothing more: it leaves the room and closes with 4401, awake and as the document wakes; a tab with no end, or one to come, stays", async () => {
+  const real = Date.now;
+  let ahead = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => real() + ahead);
+  try {
+    const DAY = 24 * 3_600_000;
+    const w = await made();
+    const bo = { id: "bo", name: "Bo" };
+    const a = await w.connect();
+    const aShell = await w.connectShell();
+    // Bo's sign-in ends in a day: his tab and its shell; and a tab of his from a sign-in that ends in three.
+    const b = await w.connect(false, bo, Date.now() + DAY);
+    const bShell = await w.connectShell(bo, { ends: Date.now() + DAY });
+    const later = await w.connect(false, bo, Date.now() + 3 * DAY);
+    const heard = (t: typeof a, type: string) => t.events.filter((e) => (e as { type?: string }).type == type).length;
+    // Before its end, a tab is as any other.
+    a.type(3, "one ");
+    b.type(b.text()!.length, "<p>Bo</p>");
+    w.tabs.tellAll({ type: "news" });
+    await w.settle();
+    expect([b.text(), a.text(), heard(bShell, "news"), b.closed, bShell.closed]).toEqual([
+      "<p>one Hi</p><p>Bo</p>",
+      "<p>one Hi</p><p>Bo</p>",
+      1,
+      null,
+      null,
+    ]);
+    // Two days on: the next edit of another reaches the tabs whose sign-in goes on, and not his. His tab and its shell close.
+    ahead = 2 * DAY;
+    a.type(3, "two ");
+    w.tabs.tellAll({ type: "news" });
+    w.tabs.tell("bo", { type: "yours" });
+    w.tabs.commentsChanged();
+    await w.settle();
+    expect([a.text(), later.text(), b.text()]).toEqual([
+      "<p>two one Hi</p><p>Bo</p>",
+      "<p>two one Hi</p><p>Bo</p>",
+      "<p>one Hi</p><p>Bo</p>",
+    ]);
+    expect([b.closed, bShell.closed, a.closed, aShell.closed, later.closed]).toEqual([4401, 4401, null, null, null]);
+    expect([heard(bShell, "news"), heard(bShell, "yours"), heard(aShell, "news")]).toEqual([1, 0, 2]);
+    // What a tab types after its end reaches no one.
+    const c = await w.connect(false, bo, Date.now() + DAY);
+    ahead = 4 * DAY;
+    c.type(0, "late ");
+    await w.settle();
+    expect([c.closed, a.text()]).toEqual([4401, "<p>two one Hi</p><p>Bo</p>"]);
+    // A tab that sleeps through its end: the document closes, and as it wakes the tab joins no room.
+    const d = await w.connect(false, bo, Date.now() + DAY);
+    const dShell = await w.connectShell(bo, { ends: Date.now() + DAY });
+    await until(() => !w.document.isOpen());
+    ahead = 6 * DAY;
+    w.boot();
+    a.type(3, "three ");
+    await w.settle();
+    await until(() => d.closed != null && dShell.closed != null);
+    expect([a.text(), d.text(), d.closed, dShell.closed, a.closed]).toEqual([
+      "<p>three two one Hi</p><p>Bo</p>",
+      "<p>two one Hi</p><p>Bo</p>",
+      4401,
+      4401,
+      null,
+    ]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("an agent's connection that only listens hears nothing more once its token has ended, and closes as a revoked one's; a renewed token keeps it open, awake and after a sleep, until its new end", async () => {
+  const real = Date.now;
+  let ahead = 0;
+  const clock = spyOn(Date, "now").mockImplementation(() => real() + ahead);
+  try {
+    const DAY = 24 * 3_600_000;
+    const w = await made();
+    const bo = { id: "bo", name: "Bo" };
+    const start = Date.now();
+    // Two agents of Bo listen, each with a token that ends in a day.
+    w.tokens.set("bo g-ends", start + DAY).set("bo g-renewed", start + DAY);
+    const agent = (grant: string) => w.connectShell(bo, { who: { login: "Bo" }, ends: start + DAY, grant });
+    const ended = await agent("g-ends");
+    const renewed = await agent("g-renewed");
+    const news = (t: typeof ended) => t.events.flatMap((e) => ((e as { n?: number }).n != null ? [(e as { n: number }).n] : []));
+    w.tabs.tellAll({ type: "news", n: 1 });
+    await w.settle();
+    expect([news(ended), news(renewed), w.asked]).toEqual([[1], [1], 0]);
+    // Bo approves one agent again: its token ends in three days now. Two days on, the room asks the server one time
+    // for each: the renewed one hears all that came meanwhile, in order; the other hears none of it, and closes.
+    w.tokens.set("bo g-renewed", start + 3 * DAY);
+    ahead = 2 * DAY;
+    w.tabs.tellAll({ type: "news", n: 2 });
+    w.tabs.tellAll({ type: "site", n: 3 });
+    await w.settle();
+    w.tabs.tellAll({ type: "news", n: 4 });
+    await w.settle();
+    expect([news(ended), ended.closed, news(renewed), renewed.closed, renewed.tab.ends, w.asked]).toEqual([
+      [1],
+      4403,
+      [1, 2, 3, 4],
+      null,
+      start + 3 * DAY,
+      2,
+    ]);
+    // The object sleeps and wakes with nothing in memory: the new end is kept with the socket, and nothing is asked.
+    await until(() => !w.document.isOpen());
+    w.boot();
+    w.tabs.tellAll({ type: "news", n: 5 });
+    await w.settle();
+    expect([news(renewed), renewed.closed, w.asked]).toEqual([[1, 2, 3, 4, 5], null, 2]);
+    // At its new end the token is over: the connection hears nothing more, and closes.
+    ahead = 3 * DAY;
+    w.tabs.tellAll({ type: "news", n: 6 });
+    await w.settle();
+    expect([news(renewed), renewed.closed, w.asked]).toEqual([[1, 2, 3, 4, 5], 4403, 3]);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 test("a tab holding another history (the document's was lost) is closed as the document opens again, never merged", async () => {

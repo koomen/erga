@@ -25,6 +25,12 @@ const askerOf = Schema.decodeUnknownOption(AskerHeader);
 export const askerFrom = (headers: Headers): Asker | null =>
   Option.getOrNull(askerOf(headers.get(DOC_HEADERS.who) ?? "null")) as Asker | null;
 
+/** When a request's sign-in or token ends, as the app said (x-erga-ends: ms); undefined if it said none. */
+export function endsFrom(headers: Headers): number | undefined {
+  const ends = Number(headers.get(DOC_HEADERS.ends) || NaN);
+  return Number.isFinite(ends) ? ends : undefined;
+}
+
 export interface Person {
   id: string;
   name: string /** Their picture, as the app said (shared/avatars.ts); absent: none. */;

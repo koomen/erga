@@ -244,7 +244,7 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       "  return x + b;",
       "}",
     ].join("\n");
-    const inst = instrumentFile("sample.ts", src);
+    const inst = await instrumentFile("sample.ts", src);
     expect(inst.sites.length).toBeGreaterThan(3);
     expect(inst.code).toContain("__gmBin(");
     expect(inst.code).toContain("__gmIf(");
@@ -298,6 +298,28 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     }
   });
 
+  test.concurrent("each site's line is its line in the TS, past text the transform writes differently", async () => {
+    // The transform writes 'no such doc' and 10_000 its own way; the text search lost its place there (line 2 went to
+    // line 7, and every site after it was wrong).
+    const src = [
+      "export function f(x: number, y: string): string | number {",
+      "  if (x > 1) return 'no such doc';",
+      "  if (x > 10_000) return 2;",
+      "  type T = { a: string };",
+      "  const t: T = { a: y };",
+      "  if (t.a == 'b') return 3;",
+      '  return y ?? "no such doc";',
+      "}",
+    ].join("\n");
+    const lines = src.split("\n");
+    const { sites } = await instrumentFile("doc.ts", src);
+    const at = (op: string) => sites.filter((s) => s.op === op).map((s) => s.line);
+    expect(at("branch-true")).toEqual([2, 3, 6]);
+    expect(at("string-empty")).toEqual([2, 6, 7]);
+    expect(at("nullish-left")).toEqual([7]);
+    for (const s of sites) expect(lines[s.line - 1]!.slice(s.col - 1)).not.toBe("");
+  });
+
   test.concurrent("new mutation operators (nullish, ternary, string, array), monotonic mapLine, and owns auto-discovery", async () => {
     const src = [
       "export function pickLabel(x: string | null, items: string[]): string {",
@@ -309,7 +331,7 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       '  return list.join(":");',
       "}",
     ].join("\n");
-    const inst = instrumentFile("label.ts", src);
+    const inst = await instrumentFile("label.ts", src);
     const ops = new Set(inst.sites.map((s) => s.op));
     expect(ops.has("nullish-left")).toBe(true);
     expect(ops.has("nullish-right")).toBe(true);

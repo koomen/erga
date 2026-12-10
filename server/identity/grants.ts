@@ -186,14 +186,18 @@ export class Grants {
 
   /** Lightweight read-only check: whether `id` is still a live, unrevoked grant belonging to `login`. */
   async live(login: string, id: string, now = Date.now()): Promise<boolean> {
-    if (!id) return false;
-    const rows = await this.sql.all<{ id: string }>(
-      `SELECT id FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`,
+    return (await this.ends(login, id, now)) != null;
+  }
+
+  /** When the live grant `id` of `login` ends, as its row says now (a renewed one: later than before); null: it is not live. */
+  async ends(login: string, id: string, now = Date.now()): Promise<number | null> {
+    const rows = await this.sql.all<{ expires: number }>(
+      `SELECT expires FROM agent_grants WHERE id = ?1 AND login = ?3 AND ${LIVE}`,
       id,
       now,
       login.toLowerCase()
     );
-    return rows.length > 0;
+    return rows.length ? Number(rows[0]!.expires) : null;
   }
 
   /**

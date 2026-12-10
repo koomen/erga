@@ -230,6 +230,8 @@ defineOracle<DomainPassPlan, DomainPassPlan, DomainPassObs>({
             identities: {
               find: async (_p: string, sub: string) => (sub === "sub-ada" ? { login: "ada", sessionsEnded: 0 } : null),
             },
+            // (Behind the load balancer a browser's session ends the setting's days from now: admit.ts.)
+            config: { get: async () => 7 },
           },
           grants: {
             good: async (who: { g: string }) => (who.g === "g1" ? { id: "g1", login: "ada", scope: "documents", docId: null } : null),

@@ -78,6 +78,7 @@ export class DocumentHost<S extends TabSocket = TabSocket> extends Document<Serv
       viewed: () => this.viewed(),
       greet: (tell) => this.views.greet(tell),
       avatarOf: (person) => deps.avatarOf?.(person),
+      ...(deps.grantEnds ? { grantEnds: deps.grantEnds } : {}),
       hello: (person, canEdit) =>
         this.opened!.hello(person, canEdit).catch((e: unknown) => {
           deps.log(`couldn't greet ${person.id}'s tab: ${e}`);

@@ -4,7 +4,7 @@
 // Usage:
 //   bun dev/oracles/gaps.ts <target1.ts> [target2.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--target real] [--timeout 15000] [--jobs 8] [--json] [--uncovered]
 //
-// Strips TS via `Bun.Transpiler`, parses ESTree via `vite`'s `parseAst` (same Rust parser `gate/build.ts` uses),
+// Strips TS via `vite`'s `transformWithOxc` (its source map gives each site's line), parses ESTree via `vite`'s `parseAst` (same Rust parser `gate/build.ts` uses),
 // instruments each target file once in memory with mutant switching (zero edits on disk), runs Phase A
 // (baseline + hit-site coverage), then Phase B (parallel batched workers flipping `globalThis.__ergaMutantId`)
 // and classifies each site: killed | survived | random-only | uncovered | timeout.
@@ -99,11 +99,10 @@ const __gmStr = (id, v) => { __gmHit(id); return __gmId() === id ? "" : v; };
 const __gmArr = (id, v) => { __gmHit(id); return __gmId() === id ? [] : v; };
 `;
 
-const transpiler = new Bun.Transpiler({ loader: "ts" });
 const localRequire = createRequire(import.meta.url);
-let parseAstFn: ((code: string) => unknown) | null = null;
+let viteModule: typeof import("vite") | null = null;
 /** Lazy-load `vite` only in the coordinator / AST instrumenter so spawned worker processes skip Vite's import cost. */
-const loadParseAst = () => (parseAstFn ??= (localRequire("vite") as typeof import("vite")).parseAst);
+const loadVite = () => (viteModule ??= localRequire("vite") as typeof import("vite"));
 
 function isEstreeNode(v: unknown): v is EstreeNode {
   return !!v && typeof v === "object" && typeof (v as EstreeNode).type === "string" && typeof (v as EstreeNode).start === "number";
@@ -150,69 +149,74 @@ function posToLineCol(lineStarts: number[], pos: number): { line: number; col: n
   return { line: lineIdx + 1, col: pos - lineStarts[lineIdx]! + 1 };
 }
 
+const VLQ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** A source map's `mappings` as a lookup: a 1-based line and column of the output to the same of the source. */
+export function sourceMapLookup(mappings: string): (at: { line: number; col: number }) => { line: number; col: number } {
+  // Per output line, its segments [output col, source line, source col], all 0-based, in order.
+  const lines: [number, number, number][][] = [];
+  let srcLine = 0;
+  let srcCol = 0;
+  for (const text of mappings.split(";")) {
+    const segs: [number, number, number][] = [];
+    let outCol = 0;
+    for (const seg of text.split(",")) {
+      if (!seg) continue;
+      const v: number[] = [];
+      let n = 0;
+      let shift = 0;
+      for (const ch of seg) {
+        const d = VLQ.indexOf(ch);
+        n += (d & 31) << shift;
+        shift += 5;
+        if (d & 32) continue;
+        v.push(n & 1 ? -(n >>> 1) : n >>> 1);
+        n = 0;
+        shift = 0;
+      }
+      outCol += v[0]!;
+      if (v.length < 4) continue;
+      srcLine += v[2]!;
+      srcCol += v[3]!;
+      segs.push([outCol, srcLine, srcCol]);
+    }
+    lines.push(segs);
+  }
+  return ({ line, col }) => {
+    // The last segment at or before the column; else the line's first; else the nearest line above that has one.
+    for (let l = line - 1; l >= 0; l--) {
+      const segs = lines[l] ?? [];
+      if (segs.length === 0) continue;
+      const before = segs.filter((s) => s[0] <= col - 1);
+      const seg = l === line - 1 ? (before.at(-1) ?? segs[0]!) : segs.at(-1)!;
+      return { line: seg[1] + 1, col: seg[2] + 1 + (l === line - 1 ? Math.max(0, col - 1 - seg[0]) : 0) };
+    }
+    return { line: 1, col: 1 };
+  };
+}
+
 /** Transforms one TypeScript source file into a single mutant-switched JS string with zero AST duplication. */
-export function instrumentFile(
+export async function instrumentFile(
   filePath: string,
   source: string,
   startId = 0,
   displayFile = filePath
-): { code: string; sites: MutantSite[]; nextId: number } {
-  const js = transpiler.transformSync(source);
-  const ast = loadParseAst()(js) as EstreeNode;
-  const origLines = source.split("\n");
+): Promise<{ code: string; sites: MutantSite[]; nextId: number }> {
+  // Trap: a site's line comes from the transform's source map. Searching the TS text for a site's JS lost its place
+  // for good at the first text the transform writes differently (a quote, a number), so --lines found nothing past it.
+  const out = await loadVite().transformWithOxc(source, filePath.endsWith(".ts") ? filePath : `${filePath}.ts`, { sourcemap: true });
+  const js = out.code;
+  const ast = loadVite().parseAst(js) as unknown as EstreeNode;
+  const toSource = sourceMapLookup(out.map?.mappings ?? "");
   const jsLineStarts = lineIndexOf(js);
   const sites: MutantSite[] = [];
   let nextId = startId;
-  let searchLine = 0;
-  let searchCol = 0;
-  let lastJsPos = -1;
-  let lastLoc = { line: 1, col: 1 };
-  let lastMatchedJsLine = 1;
-  let lastMatchedTsLine = 1;
-  const jsToTsLine = new Map<number, number>();
-
-  const mapLine = (jsPos: number, snippet: string): { line: number; col: number } => {
-    if (jsPos === lastJsPos) return lastLoc;
-    const lc = posToLineCol(jsLineStarts, jsPos);
-    const knownTs = jsToTsLine.get(lc.line);
-    const needle = snippet.replace(/\s+/g, " ").trim().slice(0, 32);
-    if (knownTs !== undefined) {
-      const col = needle.length >= 2 ? origLines[knownTs - 1]!.indexOf(needle) : -1;
-      lastJsPos = jsPos;
-      lastLoc = { line: knownTs, col: col >= 0 ? col + 1 : lc.col };
-      return lastLoc;
-    }
-    if (needle.length >= 4) {
-      const start = Math.max(0, lc.line < lastMatchedJsLine ? Math.min(searchLine, lastMatchedTsLine - 1) : searchLine);
-      const maxScan = needle.length < 10 ? Math.min(origLines.length, start + 80) : origLines.length;
-      for (let i = start; i < maxScan; i++) {
-        const from = i === searchLine ? searchCol : 0;
-        const col = origLines[i]!.indexOf(needle, from);
-        if (col >= 0) {
-          if (i >= searchLine) {
-            searchLine = i;
-            searchCol = col + 1;
-          }
-          lastMatchedJsLine = lc.line;
-          lastMatchedTsLine = i + 1;
-          jsToTsLine.set(lc.line, i + 1);
-          lastJsPos = jsPos;
-          lastLoc = { line: i + 1, col: col + 1 };
-          return lastLoc;
-        }
-      }
-    }
-    const est = Math.max(1, Math.min(origLines.length, lastMatchedTsLine + (lc.line - lastMatchedJsLine)));
-    lastJsPos = jsPos;
-    lastLoc = { line: est, col: lc.col };
-    return lastLoc;
-  };
 
   const addSite = (node: EstreeNode, op: string, original: string, mutated: string): number => {
     const id = nextId++;
     const cleanOrig = original.slice(0, 80).replace(/\s+/g, " ");
     const cleanMut = mutated.slice(0, 80).replace(/\s+/g, " ");
-    const { line, col } = mapLine(node.start, cleanOrig);
+    const { line, col } = toSource(posToLineCol(jsLineStarts, node.start));
     sites.push({ id, file: displayFile, line, col, op, original: cleanOrig, mutated: cleanMut });
     return id;
   };
@@ -900,7 +904,7 @@ async function runCoordinator(): Promise<void> {
       const abs = realpathSync(resolve(tf));
       const src = readFileSync(abs, "utf8");
       const rel = relative(process.cwd(), abs);
-      const inst = instrumentFile(abs, src, nextId, rel);
+      const inst = await instrumentFile(abs, src, nextId, rel);
       targetsMap[abs] = inst.code;
       allSites.push(...inst.sites);
       nextId = inst.nextId;

@@ -6,7 +6,7 @@ import { Arbitrary, Schema } from "effect";
 import { ChangeSet, Text } from "@codemirror/state";
 import * as Y from "yjs";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
-import { accessOf, askerFrom, personOf, viaOf, type Role } from "../../../document/model/access.ts";
+import { accessOf, askerFrom, endsFrom, personOf, viaOf, type Role } from "../../../document/model/access.ts";
 import {
   agentName,
   applyChanges,
@@ -60,6 +60,7 @@ const AccessNamesSchema = Schema.Struct({
     "{broken",
   ]),
   viaHeader: Schema.Literals(["missing", '""', '"their agent"', '"a shared agent"', "123", "{bad"]),
+  endsHeader: Schema.Literals(["missing", "", "soon", "Infinity", "1800000000000"]),
   role: Schema.Literals(["owner", "editor", "commenter", "viewer", "none"]),
   owner: Schema.Literals(["ada", HOME_OWNER, "bo"]),
   slug: Schema.Literals(["trip", "home", "notes-2"]),
@@ -77,6 +78,8 @@ function runToyAccessNames(c: AccessNamesCase) {
   const asker = toyAskerFrom(c.whoHeader === "missing" ? null : c.whoHeader);
   const person = toyPersonOf(c.personHeader === "missing" ? null : c.personHeader);
   const via = toyViaOf(c.viaHeader === "missing" ? undefined : c.viaHeader);
+  // A sign-in's end is a number of milliseconds, or none.
+  const ends = c.endsHeader === "1800000000000" ? 1_800_000_000_000 : null;
   const access = toyAccessOf(c.role === "none" ? null : (c.role as Role));
   const row = makeNamingRow(c);
   const addr = toyAddressOf(row);
@@ -102,13 +105,14 @@ function runToyAccessNames(c: AccessNamesCase) {
           ? { ok: false, isNameError: true, message: "db down" }
           : { ok: false, isNameError: true, message: "raw fail" };
 
-  return { asker, person, via, access, addr, docName, get, set, homeAddr: HOME_ADDRESS };
+  return { asker, person, via, ends, access, addr, docName, get, set, homeAddr: HOME_ADDRESS };
 }
 
 async function driveRealAccessNames(c: AccessNamesCase, observe: (cp: string, val: unknown) => void): Promise<void> {
   const h = new Headers();
   if (c.whoHeader !== "missing") h.set(DOC_HEADERS.who, c.whoHeader);
   if (c.personHeader !== "missing") h.set(DOC_HEADERS.person, c.personHeader);
+  if (c.endsHeader !== "missing") h.set(DOC_HEADERS.ends, c.endsHeader);
 
   const asker = askerFrom(h);
   const person = personOf(h);
@@ -144,6 +148,7 @@ async function driveRealAccessNames(c: AccessNamesCase, observe: (cp: string, va
     asker,
     person,
     via,
+    ends: endsFrom(h) ?? null,
     access,
     addr,
     docName,
@@ -165,7 +170,7 @@ defineOracle<AccessNamesCase, AccessNamesCase, ReturnType<typeof runToyAccessNam
   law: {
     id: "workspace.access-names",
     statement:
-      "Header parsers (askerFrom, personOf, viaOf), role accessOf, addressOf (including HOME_OWNER -> /_home), nameOf, and namingFor match their pure specifications.",
+      "Header parsers (askerFrom, personOf, viaOf, endsFrom: a number of milliseconds or none), role accessOf, addressOf (including HOME_OWNER -> /_home), nameOf, and namingFor match their pure specifications.",
     authority: "document/model/access.ts, document/model/names.ts",
   },
   arbitrary: Arbitrary.schema(AccessNamesSchema),
@@ -179,6 +184,7 @@ defineOracle<AccessNamesCase, AccessNamesCase, ReturnType<typeof runToyAccessNam
           whoHeader: '{"login":"ada","by":"token","admin":true}',
           personHeader: '{"id":"u2","name":"Bo","avatar":"https://example.com/a.png"}',
           viaHeader: '"their agent"',
+          endsHeader: "1800000000000",
           role: "owner",
           owner: HOME_OWNER,
           slug: "home",
@@ -193,6 +199,7 @@ defineOracle<AccessNamesCase, AccessNamesCase, ReturnType<typeof runToyAccessNam
           whoHeader: '{"login":"ada"}',
           personHeader: '{"id":"u3","name":"Cy","avatar":123}',
           viaHeader: '"a shared agent"',
+          endsHeader: "soon",
           role: "editor",
           owner: "ada",
           slug: "trip",
@@ -207,6 +214,7 @@ defineOracle<AccessNamesCase, AccessNamesCase, ReturnType<typeof runToyAccessNam
           whoHeader: "not-json",
           personHeader: "{broken",
           viaHeader: '""',
+          endsHeader: "",
           role: "commenter",
           owner: "ada",
           slug: "trip",
@@ -221,6 +229,7 @@ defineOracle<AccessNamesCase, AccessNamesCase, ReturnType<typeof runToyAccessNam
           whoHeader: "null",
           personHeader: "null",
           viaHeader: "123",
+          endsHeader: "missing",
           role: "viewer",
           owner: "bo",
           slug: "notes-2",
@@ -235,6 +244,7 @@ defineOracle<AccessNamesCase, AccessNamesCase, ReturnType<typeof runToyAccessNam
           whoHeader: "missing",
           personHeader: "missing",
           viaHeader: "missing",
+          endsHeader: "Infinity",
           role: "none",
           owner: "bo",
           slug: "notes-2",

@@ -170,6 +170,8 @@ export interface DocumentDeps {
   pageTemplate?: string;
   /** A person's picture, if known (hosted: the one the app sent, shared/avatars.ts). */
   avatarOf?: (person: Person) => string | undefined;
+  /** When an agent's grant ends, as the server has it now; null: it is not live (Participants: an agent's tab past its end). */
+  grantEnds?: (login: string, grant: string) => Promise<number | null>;
   /** The files viewers see changed after a quiet while: whatever the server kept of them goes (where it can reach). */
   viewChanged?: (docId: string) => void;
   /** A runtime problem attributed to an external writer persisted past the flicker hold. */

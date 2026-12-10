@@ -24,9 +24,8 @@ import type { TreeOp } from "../../document/model/pages";
 import type { FileList, NameAnswer, TreeAnswer, TreeState } from "../../document/api/http";
 import type { Tab } from "../../document/room/participants";
 import { PING, PONG } from "../../contracts/room/socket";
-import { DOC_HEADERS } from "../../contracts/http/document";
 import type { Who } from "../../server/directory/index.ts";
-import { askerFrom, personOf, viaOf, type Role } from "../../document/model/access";
+import type { Role } from "../../document/model/access";
 import type { NamedRow } from "../../document/model/names";
 import { descriptionKey } from "../../agents/models";
 import { sandboxOf } from "../sandbox";
@@ -41,7 +40,7 @@ import { DiskLink } from "../../document/store/disk";
 import type { Env } from "../env";
 import { CALLS, throughDoor, type CallAnswer } from "./document-door";
 import { RoomSocketQueue } from "./room-socket-queue";
-import { roomChecks } from "./room-checks";
+import { grantEnds, roomChecks, tabFrom } from "./room-checks";
 import { blobsOf } from "../blobs";
 import { renderer } from "../app";
 import { safeAvatar } from "../../shared/avatars";
@@ -106,6 +105,7 @@ export class DocumentObject extends DurableObject<Env> {
     return {
       storage: this.ctx.storage,
       directory: directoryOf(env),
+      grantEnds: grantEnds(() => grantsOf(env)),
       tabs: {
         count: () => this.ctx.getWebSockets().length + this.mirrors.size,
         closeAll: (code, reason) => {
@@ -320,31 +320,9 @@ export class DocumentObject extends DurableObject<Env> {
     if (allowed instanceof Response) return allowed;
     request = allowed;
     const watch = url.searchParams.get("watch") == "view";
-    const shell = !watch && url.searchParams.get("shell") == "1";
-    const relay = shell && url.searchParams.get("relay") == "1";
     const opened = watch ? null : await run(this.document.admit(request));
     if (!watch && !opened) return new Response("No such document", { status: 404 });
-    const via = viaOf(request.headers.get(DOC_HEADERS.via));
-    const grant = request.headers.get(DOC_HEADERS.grant) || undefined;
-    const tab: Tab = {
-      id: crypto.randomUUID(),
-      readOnly: request.headers.get(DOC_HEADERS.access) != "edit",
-      epoch: shell && !relay ? null : url.searchParams.get("epoch") || null,
-      person: personOf(request.headers),
-      ...(via ? { via } : {}),
-      ...(grant ? { grant } : {}),
-      events: url.searchParams.get("events") == "1" || watch || shell,
-      // Whom it's for, as the app said: when the permissions change, whether they may still (Participants.permissionsChanged).
-      ...(askerFrom(request.headers) ? { who: askerFrom(request.headers)! } : {}),
-      // A viewer's page (?watch=view, client/viewer/live.ts): it hears what it shows change, never joins the room,
-      // and opens no closed document (Participants.watch).
-      ...(watch ? { watch: true } : {}),
-      // The editor's shell (?shell=1, client/shell/shell-room.ts): hears hello, events and JSON presence only, never joins Yjs sync
-      // unless ?relay=1 (parent-fetch: carries Yjs sync and awareness over the shell's socket).
-      ...(shell ? { shell: true } : {}),
-      ...(relay ? { relay: true } : {}),
-      ...(url.searchParams.get("comments") == "1" ? { comments: true } : {}),
-    };
+    const tab = tabFrom(request);
     const [client, server] = Object.values(new WebSocketPair());
     const accept = () => {
       this.ctx.acceptWebSocket(server);

@@ -18,8 +18,8 @@ export interface SpecPagesOriginInput {
 }
 
 export interface SpecPagesOriginDecision {
-  readonly status: 200 | 403 | 405;
-  readonly kind: "loader" | "sw" | "refused-rogue-sw" | "refused-direct-file" | "refused-method";
+  readonly status: 200 | 403;
+  readonly kind: "loader" | "sw" | "refused-rogue-sw" | "refused-direct-file";
   readonly setsCookie: boolean;
   readonly exposesDocumentBytes: boolean;
 }
@@ -30,6 +30,8 @@ export interface SpecPagesOriginDecision {
  *   and /erga-sw.js (200 JS).
  * - Any Service-Worker: script request to a path other than /erga-sw.js is ALWAYS 403.
  * - Any direct non-navigation file request is ALWAYS 403, even if cookies or ?erga-pass= are attached.
+ * - The loader is a GET's: any other method (HEAD, POST…) at a document's address is that same 403, not a 405.
+ * (Erga's own files there, /_erga/* and /erga/*, and the clear page are not in this model.)
  */
 export function specPagesOrigin(req: SpecPagesOriginInput): SpecPagesOriginDecision {
   if (req.path === "/erga-sw.js" && (req.method === "GET" || req.method === "HEAD")) {
@@ -38,15 +40,13 @@ export function specPagesOrigin(req: SpecPagesOriginInput): SpecPagesOriginDecis
   if (req.serviceWorkerHeader === "script") {
     return { status: 403, kind: "refused-rogue-sw", setsCookie: false, exposesDocumentBytes: false };
   }
-  if (req.method !== "GET" && req.method !== "HEAD") {
-    return { status: 405, kind: "refused-method", setsCookie: false, exposesDocumentBytes: false };
-  }
   const isNav =
-    req.path === "/erga-loader" ||
-    req.secFetchMode === "navigate" ||
-    req.secFetchDest === "iframe" ||
-    req.secFetchDest === "frame" ||
-    req.secFetchDest === "document";
+    req.method === "GET" &&
+    (req.path === "/erga-loader" ||
+      req.secFetchMode === "navigate" ||
+      req.secFetchDest === "iframe" ||
+      req.secFetchDest === "frame" ||
+      req.secFetchDest === "document");
   if (isNav) {
     return { status: 200, kind: "loader", setsCookie: false, exposesDocumentBytes: false };
   }

@@ -273,7 +273,19 @@ journey("offline, and back; then sign-out", () => {
     await page.context().route(new RegExp(`/d/${id}/files/index\\.html`), (r) => (failFiles ? r.abort("failed") : r.continue()));
     await goto(page, `${ed.address}?edit`);
     const note = () => page.evaluate(() => document.querySelector(".erga-frame-failed")?.textContent ?? null);
-    await soon(note, 10_000).toBe("Erga couldn\u2019t load this page. Check your connection and try again.Try again");
+    // Trap: this wait failed twice in loaded gates (2026-12-10) and never here: a failure says what the frames showed, and
+    // whether the worker still says it's offline (a worker that the browser started again forgot it).
+    const showed = async () => ({
+      frames: await Promise.all(
+        page.frames().map(async (f) => [f.url(), await f.evaluate(() => document.body?.innerText.slice(0, 120) ?? null).catch(() => "?")])
+      ),
+      workerOnline: await worker.evaluate(() => navigator.onLine).catch(() => "no worker"),
+    });
+    await soon(note, 10_000)
+      .toBe("Erga couldn\u2019t load this page. Check your connection and try again.Try again")
+      .catch(async (e: Error) => {
+        throw new Error(`${e.message}\nwhat the page showed: ${JSON.stringify(await showed())}`);
+      });
     // The server answers again.
     failFiles = false;
     await worker.evaluate(() => delete (navigator as { onLine?: boolean }).onLine);

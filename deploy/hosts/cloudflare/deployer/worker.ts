@@ -194,11 +194,11 @@ const hostOf = (t: CloudflareTarget) => (t.app.kind == "domain" ? t.app.hostname
 // ------------------------------------------------------------------ GitHub, and its registry
 
 /** One page of GitHub's, with no credential. null: 404. */
-async function page(c: Run, url: string, headers: Record<string, string> = {}, tries = 3): Promise<Response | null> {
+async function page(c: Run, url: string, headers: Record<string, string> = {}, waits = [5000, 5000]): Promise<Response | null> {
   const r = await net(c, url, { headers: { "User-Agent": DEPLOYER_AGENT, ...headers } });
   if (r.status == 404) return null;
-  // GitHub's rate limit (429) or its own fault (5xx) passes in seconds: ask again in this run, not a minute on.
-  if ((r.status == 429 || r.status >= 500) && tries > 1) return c.io.sleep(WAIT_EACH_MS).then(() => page(c, url, headers, tries - 1));
+  // GitHub's 429 or 5xx passes in seconds: ask again in this run (the refs longer: staging's outlived 10 s, Dec 10).
+  if ((r.status == 429 || r.status >= 500) && waits.length) return c.io.sleep(waits[0]!).then(() => page(c, url, headers, waits.slice(1)));
   if (r.status != 200) throw new Error(`${new URL(url).host} answered ${r.status}. The deployer looks again in a minute.`);
   return r;
 }
@@ -616,7 +616,7 @@ async function run(c: Run): Promise<string> {
   let head: string;
   let release: ReleaseState;
   try {
-    const refs = parseRefs((await (await page(c, githubUrl(c.spec, "refs")))?.text()) ?? "", branch);
+    const refs = parseRefs((await (await page(c, githubUrl(c.spec, "refs"), {}, [5000, 10_000, 20_000]))?.text()) ?? "", branch);
     if (!refs.head)
       throw new Error(`GitHub lists no branch ${branch} of ${repo}: the repository and the branch must be there, and public.`);
     head = refs.head;

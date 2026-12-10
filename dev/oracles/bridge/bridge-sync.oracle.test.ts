@@ -6,7 +6,7 @@
 //   - a person's change and an agent's change of one file that cross, a file that one removed and the other changed,
 //     the mount's merge and the host's new start (bridge-sync-crossing.ts)
 //
-// Survivors (84 faults in bridge/core/yjs-sync.ts, 2026-12-10; "seen" = by a probe, the others by reading):
+// Survivors (88 faults in bridge/core/yjs-sync.ts, 2026-12-10; "seen" = by a probe, the others by reading):
 //   - localIgnored's list (.git, node_modules, .erga, .erga-attachments, .DS_Store; 10): `ignored` refuses each of
 //     them first, as a dotfile or node_modules. The list stays as a second lock.
 //   - The watcher asks localIgnored, and the folder's pass asks again (3): each holds for the other. Seen: with both
@@ -30,6 +30,9 @@
 //     here; a nested change with no word of the watcher is found by the poll. The document's events have one shape.
 //     A change of the assets by the bridge itself is a delete, and the sync of it removes a file that is gone.
 //   - Logs and the text of a page's problem report (9).
+//   - A file that both made, when Erga refuses the folder's bytes (3): without the early way out, the document's
+//     pass leaves the folder's file once more (seen: the case of the refused upload holds), and one pass more runs.
+//     The copy's name for a name that starts with a dot (1): such a file is never synced.
 //   19 more faults are in code that no case of this oracle runs (gaps.ts does not name them).
 
 import { Arbitrary, Schema } from "effect";
@@ -303,7 +306,7 @@ defineOracle({
                     base,
                     token: async () => "tok",
                     watch: createVirtualWatcher().watch,
-                    onProblem: (p) => problems.push(p.lost),
+                    onProblem: (p) => problems.push(p.kind == "mount_lost"),
                   });
                   try {
                     await startFast(sync);
@@ -797,7 +800,8 @@ defineOracle<string>({
                     await sync.flush();
                     await flushTurns(4);
                     lostChecks = {
-                      reportedLost: problems.length === 1 && problems[0]!.lost === true && problems[0]!.text.includes("was replaced"),
+                      reportedLost:
+                        problems.length === 1 && problems[0]!.kind == "mount_lost" && problems[0]!.text.includes("was replaced"),
                       remotePreserved: room.snapshotTexts()["keep.md"] === "precious",
                       unsyncedNullBecauseStopped: (await sync.unsynced()) === null,
                     };

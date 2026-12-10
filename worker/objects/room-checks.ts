@@ -1,11 +1,55 @@
-// The checks a document's room makes of an open tab (worker/objects/document.ts), on the server's own grants and
+// What a document's object (worker/objects/document.ts) does for a tab's socket, apart from the socket: the tab it
+// makes of the app's request (tabFrom), and the checks its room makes of an open tab, on the server's own grants and
 // directory: an agent's grant still lives; a person may still come in. The room closes a tab that fails one, and its
-// page loads again.
+// page loads again. And when an agent's grant ends now (grantEnds), for a tab that is past the end it opened with.
 // Trap: they are made here, not in the document object, because no test can build that object.
 
+import { DOC_HEADERS } from "../../contracts/http/document.ts";
+import { askerFrom, endsFrom, personOf, viaOf } from "../../document/model/access.ts";
+import type { Tab } from "../../document/room/participants.ts";
 import type { Directory } from "../../server/directory/index.ts";
 import type { Grants } from "../../server/identity/index.ts";
 import type { RoomSocketQueueDeps } from "./room-socket-queue.ts";
+
+/**
+ * The tab of a request for the room's socket, as the app sent it on (server/documents/routes.ts, forwarded) and the
+ * document allowed it (x-erga-access): who it is, what it may, and when its sign-in or token ends.
+ */
+export function tabFrom(request: Request): Tab {
+  const ask = new URL(request.url).searchParams;
+  const watch = ask.get("watch") == "view";
+  const shell = !watch && ask.get("shell") == "1";
+  const relay = shell && ask.get("relay") == "1";
+  const via = viaOf(request.headers.get(DOC_HEADERS.via));
+  const grant = request.headers.get(DOC_HEADERS.grant) || undefined;
+  const ends = endsFrom(request.headers);
+  const who = askerFrom(request.headers);
+  return {
+    id: crypto.randomUUID(),
+    readOnly: request.headers.get(DOC_HEADERS.access) != "edit",
+    epoch: shell && !relay ? null : ask.get("epoch") || null,
+    person: personOf(request.headers),
+    ...(via ? { via } : {}),
+    ...(grant ? { grant } : {}),
+    ...(ends != null ? { ends } : {}),
+    events: ask.get("events") == "1" || watch || shell,
+    // Whom it's for, as the app said: when the permissions change, whether they may still (Participants.permissionsChanged).
+    ...(who ? { who } : {}),
+    // A viewer's page (?watch=view, client/viewer/live.ts): it hears what it shows change, never joins the room,
+    // and opens no closed document (Participants.watch).
+    ...(watch ? { watch: true } : {}),
+    // The editor's shell (?shell=1, client/shell/shell-room.ts): hears hello, events and JSON presence only, never joins Yjs sync
+    // unless ?relay=1 (parent-fetch: carries Yjs sync and awareness over the shell's socket).
+    ...(shell ? { shell: true } : {}),
+    ...(relay ? { relay: true } : {}),
+    ...(ask.get("comments") == "1" ? { comments: true } : {}),
+  };
+}
+
+export const grantEnds =
+  (grants: () => Pick<Grants, "ends">) =>
+  (login: string, grant: string): Promise<number | null> =>
+    grants().ends(login, grant);
 
 export const roomChecks = (
   grants: () => Pick<Grants, "live">,

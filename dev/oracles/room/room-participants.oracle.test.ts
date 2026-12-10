@@ -1,5 +1,5 @@
 // Oracles for Participants lifecycle, shell/watcher sockets, presence, undo/redo/turns, and permissions.
-// Owned modules: document/room/participants.ts.
+// Owned modules: document/room/participants.ts, document/room/ends.ts.
 
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -437,6 +437,276 @@ defineOracle<
       law: "room.participants-permissions-presence-and-done",
       history: "downgrade-viewer-and-null-spoof",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "out" ? { ...o, value: { ...(o.value as object), entryCanEdit: true } } : o)),
+    },
+  ],
+  determinism: true,
+});
+
+// ============================================================================
+// 1b. A tab whose sign-in has ended (`Tab.ends`): nothing more to it, nothing more from it, and it closes.
+//     An agent's tab: the server is asked for its token's end now, and a renewed one keeps the tab.
+// ============================================================================
+
+const SignInEndSchema = Schema.Struct({
+  /** The tab's sign-in: with no end, or an end one hour after the tab opens. */
+  ends: Schema.Boolean,
+  /** The clock at what happens next, from the sign-in's end (ms). */
+  at: Schema.Literals([-1, 0, 1]),
+  kind: Schema.Literals(["room", "shell", "watch"]),
+  how: Schema.Literals(["says", "edit", "event", "tell", "comments", "presence", "wakes"]),
+  /** The tab is an agent's, opened with a token, and what the server says of that token at the end the tab knew. */
+  agent: Schema.Literals(["no", "renewed", "ended", "fails"]),
+});
+type SignInEnd = typeof SignInEndSchema.Type;
+interface SignInEndOut {
+  /** Whether the tab heard anything from then on: of what happened, or of the event for every tab that follows it. */
+  heard: boolean;
+  /** Its answers (to "are you there?") and the events for every tab that it heard from then on, in order. */
+  events: string[];
+  /** Its close code and reason. */
+  closed: string | null;
+  /** How often the server was asked for its token's end. */
+  asked: 0 | 1 | "more";
+  /** The end kept with the tab, and whether the tab is else as it was. */
+  end: number | null;
+  same: boolean;
+  /** An hour on, at a renewed token's end: whether it hears the event then, and its close code and reason. */
+  later: { heard: boolean; closed: string | null };
+  /** A tab of the same room with no end: it hears the event, and stays. */
+  otherFine: boolean;
+}
+
+const realSignInEndTarget: OracleTarget<SignInEnd> = {
+  name: "real",
+  kind: "real",
+  async drive(plan, observe) {
+    interface FakeSock extends TabSocket {
+      tab: Tab;
+      closedCode: string | null;
+      sent: (string | Uint8Array)[];
+    }
+    const socks = new Set<FakeSock>();
+    const makeSock = (tab: Tab): FakeSock => ({
+      tab,
+      closedCode: null,
+      sent: [],
+      send(m) {
+        this.sent.push(m);
+      },
+      close(code, reason) {
+        this.closedCode = `${code} ${reason}`;
+        socks.delete(this);
+      },
+    });
+    const participants = new Participants<FakeSock>(
+      { all: () => [...socks], tabOf: (s) => s.tab, keep: (s, t) => void (s.tab = t) },
+      {
+        isOpen: () => true,
+        reopen: () => Effect.succeed(true),
+        activity: () => {},
+        viewed: () => Effect.succeed({ ver: "v" }),
+        greet: (tell) => tell({ ver: "v-open" }),
+        avatarOf: () => undefined,
+        // The token of Bo's agent: renewed for one hour more, ended, or the server does not answer (no renewal then).
+        grantEnds: async (login, grant) => {
+          asked++;
+          if (plan.agent == "fails") throw new Error("no database");
+          return plan.agent == "renewed" && login == "bo" && grant == "g1" && clock < END + HOUR ? END + HOUR : null;
+        },
+        hello: async () => ({ type: "hello" }),
+        joined: (send) => send({ type: "uploads", files: {} }),
+        left: () => {},
+        cutVersion: async () => "v1",
+        setTitle: async () => true,
+      }
+    );
+    const storeData = new Map<string, Uint8Array>([["index.html", new TextEncoder().encode("<p>hi</p>")]]);
+    const fileLayer = Layer.succeed(FileStore, {
+      list: Effect.sync(() => [...storeData.keys()]),
+      read: (p) => Effect.sync(() => storeData.get(p) ?? null),
+      write: (p, text) => Effect.sync(() => void storeData.set(p, new TextEncoder().encode(text))),
+      remove: (p) => Effect.sync(() => void storeData.delete(p)),
+    });
+    const END = 1_800_000_000_000;
+    const HOUR = 3_600_000;
+    let asked = 0;
+    const realNow = Date.now;
+    let clock = END - HOUR;
+    Date.now = () => clock;
+    const scope = Effect.runSync(Scope.make());
+    // The close waits for the work at hand (a microtask), and a hello and the server's answer for their promises.
+    const settled = async () => {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    };
+    try {
+      const room = await Effect.runPromise(
+        Room.make({ writeDelay: 60_000, fileDelay: 60_000 }).pipe(
+          Effect.provide(StateStore.none.pipe(Layer.provideMerge(fileLayer))),
+          Scope.provide(scope)
+        )
+      );
+      participants.opened(room, null);
+      const bo = { id: "bo", name: "Bo" };
+      const other = makeSock({
+        id: "t-ada",
+        readOnly: false,
+        epoch: null,
+        person: { id: "ada", name: "Ada" },
+        events: true,
+        comments: true,
+      });
+      socks.add(other);
+      participants.join(other, other.tab);
+      const subject = makeSock({
+        id: "t-bo",
+        readOnly: plan.kind == "watch",
+        epoch: null,
+        person: bo,
+        events: true,
+        comments: true,
+        ...(plan.kind == "shell" ? { shell: true } : plan.kind == "watch" ? { watch: true } : {}),
+        ...(plan.ends ? { ends: END } : {}),
+        ...(plan.agent != "no" ? { via: "their agent", grant: "g1", who: { login: "Bo" } } : {}),
+      });
+      socks.add(subject);
+      // It opens an hour before its sign-in's end, but one that sleeps through it: that one joins as the document wakes.
+      if (plan.how != "wakes") participants.join(subject, subject.tab);
+      await settled();
+      const before = subject.sent.length;
+      // (A tab that joins as the document wakes holds its history from then.)
+      const rest = (tab: Tab) => JSON.stringify({ ...tab, ends: 0, ...(plan.how == "wakes" ? { epoch: null } : {}) });
+      const was = rest(subject.tab);
+      const otherBefore = other.sent.length;
+      clock = END + plan.at;
+      if (plan.how == "says") await Effect.runPromise(participants.message(subject, PING));
+      else if (plan.how == "edit") {
+        const agent = participants.of({ id: "ada", name: "Ada" }, "their agent", true);
+        await participants.during(agent, { turn: null, activity: "editing", changes: true }, async () => {
+          await Effect.runPromise(participants.workspace(agent).write("index.html", "<p>v2</p>"));
+        });
+      } else if (plan.how == "event") participants.tellAll({ type: "news" });
+      else if (plan.how == "tell") participants.tell("bo", { type: "yours" });
+      else if (plan.how == "comments") participants.commentsChanged();
+      else if (plan.how == "presence") {
+        const e = new Encoder();
+        e.writeUint(1);
+        e.writeUint(111);
+        e.writeUint(1);
+        e.writeString(JSON.stringify({ user: { name: "Ada" } }));
+        await Effect.runPromise(
+          participants.message(
+            other,
+            roomMessage(MSG_AWARENESS, (w) => w.writeBytes(e.toBytes()))
+          )
+        );
+      } else participants.attach();
+      // The next event comes while the server is asked, and one more after its answer.
+      participants.tellAll({ type: "after" });
+      await settled();
+      participants.tellAll({ type: "after2" });
+      await settled();
+      const events = () =>
+        subject.sent.flatMap((m) => {
+          const type = typeof m != "string" ? "" : m.startsWith("{") ? String(JSON.parse(m).type) : m;
+          return /^after|^late/.test(type) || m == PONG ? [type] : [];
+        });
+      const out = {
+        heard: subject.sent.length > before,
+        events: events(),
+        closed: subject.closedCode,
+        asked: asked > 1 ? ("more" as const) : (asked as 0 | 1),
+        end: subject.tab.ends ?? null,
+        same: rest(subject.tab) == was,
+      };
+      clock = END + HOUR;
+      participants.tellAll({ type: "late" });
+      await settled();
+      observe("out", {
+        ...out,
+        later: { heard: events().includes("late"), closed: subject.closedCode },
+        otherFine:
+          other.closedCode == null &&
+          other.sent.length > otherBefore &&
+          other.sent.some((m) => typeof m == "string" && JSON.parse(m).type == "after"),
+      } satisfies SignInEndOut);
+    } finally {
+      Date.now = realNow;
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  },
+};
+
+defineOracle<SignInEnd, SignInEnd, SignInEndOut>({
+  id: "room.participants-sign-in-end",
+  owns: ["document/room/participants.ts", "document/room/ends.ts"],
+  law: {
+    id: "room.participants-sign-in-end",
+    statement:
+      "A tab whose sign-in has ended (Tab.ends, at its very millisecond) hears nothing more of the room (an edit, presence, an event, its user's own, the comments, a hello as the document wakes) and says nothing more to it: it closes with 4401, no final code. A tab with no end, or whose end is to come, hears and says as before, and every other tab stays. An agent's tab past the end it knew: the server is asked one time for its token's end now, and what the room has for the tab waits for the answer. A renewed token keeps the tab, which hears all of it in order and is kept with the new end, until that end; an ended token closes it with 4403, and it heard nothing; an answer that fails is no renewal, and closes it the same. A browser's tab asks nothing.",
+    authority: "document/room/ends.ts",
+  },
+  arbitrary: Arbitrary.schema(SignInEndSchema),
+  histories: {
+    fixedSeeds: [0, 1],
+    runs: 40,
+    fixed: [
+      { name: "ended-room-tab-hears-no-edit", history: { ends: true, at: 0, kind: "room", how: "edit", agent: "no" } },
+      { name: "ended-tab-says-nothing", history: { ends: true, at: 1, kind: "room", how: "says", agent: "no" } },
+      {
+        name: "a-millisecond-before-its-end-a-tab-hears-the-edit",
+        history: { ends: true, at: -1, kind: "room", how: "edit", agent: "no" },
+      },
+      { name: "ended-shell-hears-no-presence", history: { ends: true, at: 0, kind: "shell", how: "presence", agent: "no" } },
+      { name: "ended-viewer-hears-no-event", history: { ends: true, at: 1, kind: "watch", how: "event", agent: "no" } },
+      { name: "ended-tab-joins-no-room-as-the-document-wakes", history: { ends: true, at: 0, kind: "room", how: "wakes", agent: "no" } },
+      { name: "a-tab-with-no-end-stays", history: { ends: false, at: 1, kind: "shell", how: "tell", agent: "no" } },
+      { name: "an-agent-whose-token-ended-hears-no-edit", history: { ends: true, at: 0, kind: "room", how: "edit", agent: "ended" } },
+      { name: "an-agent-that-only-listens-hears-no-event", history: { ends: true, at: 1, kind: "room", how: "event", agent: "ended" } },
+      { name: "an-agent-whose-token-was-renewed-hears-on", history: { ends: true, at: 0, kind: "room", how: "event", agent: "renewed" } },
+      {
+        name: "an-agent-whose-token-was-renewed-hears-the-edit",
+        history: { ends: true, at: 0, kind: "room", how: "edit", agent: "renewed" },
+      },
+      { name: "an-agent-whose-token-was-renewed-says-on", history: { ends: true, at: 1, kind: "room", how: "says", agent: "renewed" } },
+      {
+        name: "an-agents-tab-closes-when-the-server-does-not-answer",
+        history: { ends: true, at: 0, kind: "room", how: "event", agent: "fails" },
+      },
+      { name: "an-agent-before-its-end-asks-nothing", history: { ends: true, at: -1, kind: "watch", how: "event", agent: "renewed" } },
+    ],
+  },
+  targets: [realSignInEndTarget],
+  model: (plan) => {
+    const END = 1_800_000_000_000;
+    const over = plan.ends && plan.at >= 0;
+    const asks = over && plan.agent != "no";
+    const stays = !over || plan.agent == "renewed";
+    const closed = stays ? null : plan.agent == "no" ? "4401 sign-in ended" : "4403 revoked";
+    // An hour on every end has come, a renewed one too.
+    const later = !plan.ends ? null : plan.agent == "no" ? "4401 sign-in ended" : "4403 revoked";
+    return {
+      heard: stays,
+      events: !stays ? [] : plan.how == "says" ? [PONG, "after", "after2"] : ["after", "after2"],
+      closed,
+      asked: asks ? 1 : 0,
+      end: !plan.ends ? null : asks && plan.agent == "renewed" ? END + 3_600_000 : END,
+      same: true,
+      later: { heard: later == null, closed: later },
+      otherFine: true,
+    };
+  },
+  check: (_p, trace, expected) => {
+    const got = trace.find((o) => o.checkpoint === "out")?.value;
+    if (!got) return violation("room.participants-sign-in-end", "out", "missing observation");
+    return differs("room.participants-sign-in-end", "out", got, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "catches-an-ended-tab-that-still-hears",
+      law: "room.participants-sign-in-end",
+      history: "ended-room-tab-hears-no-edit",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint === "out" ? { ...o, value: { ...(o.value as object), heard: true, closed: null } } : o)),
     },
   ],
   determinism: true,

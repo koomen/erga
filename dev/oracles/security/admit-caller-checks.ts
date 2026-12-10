@@ -86,9 +86,11 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
           actsAsAdmin: async () => true,
         },
         find: async (ref: string) => (ref === "/ada/notes" || ref === "/_home" ? { id: "doc1" } : null),
+        config: { get: async (key: string) => (key === "sign_in_days" ? 3 : null) },
       },
       grants: {
-        good: async (who: { g: string }) => (who.g === "g1" ? { id: "g1", login: "ada", scope: "documents", docId: null } : null),
+        good: async (who: { g: string }) =>
+          who.g === "g1" ? { id: "g1", login: "ada", scope: "documents", docId: null, expires: BASE_T + 9 * HOUR } : null,
       },
     } as unknown as Platform;
 
@@ -201,6 +203,39 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
       oldOut.status === 200 && oldOut.headers.get("location") === null && oldOut.headers.get(ASK) === null,
       "an old sign-in's answer is not changed"
     );
+
+    // 2e. A browser's session says when its sign-in ends, for what it opens that stays open: the end that the gate
+    //     gave; behind the load balancer (whose proof ends in minutes) the setting's days from now; an agent's
+    //     session, when its token does; never local development's.
+    const END = (Math.floor(BASE_T / 1000) + 3600) * 1000;
+    const fresh = () => withCaller(new Request(`${ORIGIN}/documents`), personCaller(BASE_T + 1));
+    check((await sessionOf(platform, fresh()))?.ends === END, "a browser's session ends when the gate's sign-in does");
+    const realNow = Date.now;
+    Date.now = () => BASE_T + 5;
+    try {
+      signInMode = { mode: "gate", at: "alb" } as unknown as Platform["signIn"];
+      check(
+        (await sessionOf(platform, fresh()))?.ends === BASE_T + 5 + 3 * 24 * HOUR,
+        "behind the load balancer a browser's session ends the setting's days from now"
+      );
+      signInMode = { mode: "gate", at: "inside", sso: { idp: "access", access: { team: "t", aud: "a" } } } as unknown as Platform["signIn"];
+      check((await sessionOf(platform, fresh()))?.ends === END, "behind Cloudflare Access a browser's session ends when its proof does");
+    } finally {
+      Date.now = realNow;
+      signInMode = { mode: "oauth", apps: {}, origins: {}, issuer: null, devLogin: "dev" } as unknown as Platform["signIn"];
+    }
+    devHost = true;
+    const devSession = await sessionOf(
+      platform,
+      withCaller(new Request("http://localhost:4712/documents"), personCaller(1000, DEV, "devuser"))
+    );
+    check(devSession?.login === "devuser" && !("ends" in devSession), "local development's sign-in has no end");
+    devHost = false;
+    const agentSession = await sessionOf(
+      platform,
+      withCaller(new Request(`${ORIGIN}/api/tools/whoami`), { kind: "agent", p: "github", sub: "sub-ada", g: "g1" })
+    );
+    check(agentSession?.agent?.id === "g1" && agentSession.ends === BASE_T + 9 * HOUR, "an agent's session ends when its token does");
 
     // 3. agentModeOf(platform) == "off" && !onPrivate blocks agents; privateHost admits agents even when agents="off"!
     const offPlat = {

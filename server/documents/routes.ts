@@ -320,7 +320,7 @@ export function forwarded(request: Request, url: URL, rest: string, session: Ses
     name: session.name,
     ...(session.avatar ? { avatar: session.avatar } : {}),
   };
-  return forwardedAs(request, url, rest, person, session && whoOf(session), checked, session?.agent?.id ?? null);
+  return forwardedAs(request, url, rest, person, session && whoOf(session), checked, session?.agent?.id, session?.ends);
 }
 
 /**
@@ -336,7 +336,8 @@ export function forwardedAs(
   person: { login: string; name: string; avatar?: string } | null,
   who: Who | null,
   checked?: "files",
-  grant?: string | null
+  grant?: string | null,
+  ends?: number
 ): Request {
   const inner = new URL(rest + url.search, url.origin);
   const headers = new Headers(request.headers);
@@ -349,6 +350,7 @@ export function forwardedAs(
   if (who) headers.set(DOC_HEADERS.who, ascii(JSON.stringify(who)));
   if (checked) headers.set(DOC_HEADERS.checked, checked);
   if (grant) headers.set(DOC_HEADERS.grant, grant);
+  if (ends != null) headers.set(DOC_HEADERS.ends, String(ends));
   // An agent's request says so, with how the person acts through it (JSON: a header is ASCII).
   if (who?.via) {
     headers.set(DOC_HEADERS.via, ascii(JSON.stringify(who.via)));

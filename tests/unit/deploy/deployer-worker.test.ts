@@ -173,13 +173,16 @@ describe("a run of the deployer", () => {
     const always: typeof next.io.fetch = (url, init) =>
       url == refs ? Promise.resolve(new Response("slow down", { status: 429 })) : next.io.fetch(url, init);
     said.length = 0;
+    // Staging's limit outlived 10 s (11:17Z, 2026-12-10): the refs are asked again over 35 s, in the minute before the next run.
+    const slept: number[] = [];
     console.log = (line: string) => void said.push(line);
     try {
-      await deployer({ ...next.io, fetch: always }).scheduled(null, next.env);
+      await deployer({ ...next.io, fetch: always, sleep: (ms) => (slept.push(ms), next.io.sleep(ms)) }).scheduled(null, next.env);
     } finally {
       console.log = log;
     }
-    expect(said.join("\n")).toBe("github.com answered 429. The deployer looks again in a minute. (3 calls)");
+    expect(said.join("\n")).toBe("github.com answered 429. The deployer looks again in a minute. (4 calls)");
+    expect(slept).toEqual([5000, 10_000, 20_000]);
   }, 30_000);
   test("a head that GitHub still builds: the run asks its registry again and deploys as soon as the release is there; with none in WAIT_MS it waits for the next run", async () => {
     const { hub, io, env, state, runs } = await instance();
@@ -721,7 +724,8 @@ describe("the deployer's size", () => {
     // Cloudflare's free plan stops a run at 50 calls.
     expect(CALLS).toBeLessThan(50);
     // The lock outlives a worst-case run (the wait for a release, upload, propagation, unhealthy) so a second tick never rolls back a running deploy.
-    expect(LOCK_MS).toBeGreaterThan(WAIT_MS + UPLOAD_MS + PROPAGATE_MS + HEALTH_MS);
+    const refsWait = 35_000; // the waits before asking GitHub's refs again
+    expect(LOCK_MS).toBeGreaterThan(refsWait + WAIT_MS + UPLOAD_MS + PROPAGATE_MS + HEALTH_MS);
   });
 });
 
