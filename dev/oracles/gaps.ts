@@ -809,8 +809,6 @@ async function runCoordinator(): Promise<void> {
     else if (a === "--jobs") jobs = Math.max(1, Number(args[++i] ?? jobs));
     else if (a === "--json") asJson = true;
     else if (a === "--uncovered") listUncovered = true;
-    else if (a === "--load-time")
-      continue; // Until the runs that pass it have ended: it is always on.
     else targetFiles.push(a);
   }
 
