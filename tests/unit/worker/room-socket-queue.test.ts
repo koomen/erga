@@ -2,7 +2,7 @@
 // (worker/objects/room-socket-queue.ts).
 
 import { expect, test } from "bun:test";
-import { ROOM_CHECK_MS, RoomSocketQueue, type RoomTab } from "../../../worker/objects/room-socket-queue.ts";
+import { memoryRefusals, ROOM_CHECK_MS, RoomSocketQueue, type RoomTab } from "../../../worker/objects/room-socket-queue.ts";
 
 test("room frames stay in strict FIFO order under shuffled D1 delays and async reopen, and push evict during in-flight D1 drops all queued frames", async () => {
   let nowMs = 1_000_000;
@@ -43,6 +43,7 @@ test("room frames stay in strict FIFO order under shuffled D1 delays and async r
   };
 
   const queue = new RoomSocketQueue<object>({
+    refusals: memoryRefusals(),
     grantLive: () => defer(() => grantLive),
     userAllowed: () => defer(() => userAllowed),
     onRevoked: (login, grant) => {
@@ -171,4 +172,27 @@ test("room frames stay in strict FIFO order under shuffled D1 delays and async r
   );
   expect(humanRan).toBe(false);
   expect(revokedEvents).toEqual([{ login: "ada", grant: "g1" }, { login: "ada" }]);
+});
+
+test("the refusals kept in the object's SQLite: one row a key, the later time kept, and dropped", async () => {
+  const { Database } = await import("bun:sqlite");
+  const { sqlRefusals } = await import("../../../worker/objects/room-checks.ts");
+  const db = new Database(":memory:");
+  const kept = sqlRefusals(<T>(q: string, ...p: (string | number)[]) => db.query(q).all(...p) as T[]);
+  expect(kept.all()).toEqual([]);
+  kept.put("u:bo", 1);
+  kept.put("g:bo:g1", 2);
+  kept.put("u:bo", 3);
+  expect(kept.all().sort()).toEqual([
+    ["g:bo:g1", 2],
+    ["u:bo", 3],
+  ]);
+  kept.drop("u:bo");
+  // Another object over the same storage (a wake) has what is left.
+  expect(sqlRefusals(<T>(q: string, ...p: (string | number)[]) => db.query(q).all(...p) as T[]).all()).toEqual([["g:bo:g1", 2]]);
+  // A deleted document's storage goes, and its table with it: nothing refused, nothing fails, and no table is made again.
+  db.run("DROP TABLE room_refused");
+  expect(kept.all()).toEqual([]);
+  kept.drop("g:bo:g1");
+  expect(db.query("SELECT name FROM sqlite_master WHERE name = 'room_refused'").all()).toEqual([]);
 });

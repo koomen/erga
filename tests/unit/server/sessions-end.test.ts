@@ -15,7 +15,7 @@ import { Grants } from "../../../server/identity/grants.ts";
 import { frontSignInDays, isAccessMode, isAlbMode, signInOf } from "../../../server/identity/mode.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { grantEnds, roomChecks, tabFrom } from "../../../worker/objects/room-checks.ts";
-import { RoomSocketQueue } from "../../../worker/objects/room-socket-queue.ts";
+import { memoryRefusals, RoomSocketQueue } from "../../../worker/objects/room-socket-queue.ts";
 import { ROOT, server as app, signIn } from "../../helpers/app.ts";
 import { memory } from "../../helpers/memory-sql.ts";
 
@@ -218,6 +218,7 @@ test("the age of a person's last sign-in stops nothing of theirs: an agent's tok
   const room = async (agent?: string) => {
     const seen = { taken: false, closed: 0 };
     const queue = new RoomSocketQueue<object>({
+      refusals: memoryRefusals(),
       ...roomChecks(
         () => grants,
         () => dir

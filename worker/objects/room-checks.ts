@@ -9,7 +9,7 @@ import { askerFrom, endsFrom, personOf, viaOf } from "../../document/model/acces
 import type { Sockets, Tab, TabSocket } from "../../document/room/participants.ts";
 import type { Directory } from "../../server/directory/index.ts";
 import type { Grants } from "../../server/identity/index.ts";
-import type { RoomSocketQueue, RoomSocketQueueDeps } from "./room-socket-queue.ts";
+import type { Refusals, RoomSocketQueue, RoomSocketQueueDeps } from "./room-socket-queue.ts";
 
 /** A socket as a Durable Object keeps it: what it is goes in its attachment, which lasts while the object sleeps. */
 export interface AttachedSocket extends TabSocket {
@@ -75,3 +75,40 @@ export const roomChecks = (
   grantLive: (who, grant, now) => grants().live(who, grant, now),
   userAllowed: (who) => directory().users.allowed(who),
 });
+
+/**
+ * Whether the room refuses a request the app let in (DocumentObject.fetch: a socket or a file): it names someone the room
+ * refused, who is still refused when asked now (RoomSocketQueue.admits). A request the app checked as a public
+ * document's names nobody for the document to check.
+ */
+export async function refusedRequest(queue: Pick<RoomSocketQueue<object>, "admits">, headers: Headers): Promise<boolean> {
+  if (headers.has(DOC_HEADERS.checked)) return false;
+  const asker = askerFrom(headers);
+  return !!asker && !(await queue.admits(asker.login, headers.get(DOC_HEADERS.grant) || undefined));
+}
+
+/** Whether the room refuses a view of the document to `who` (DocumentObject.view), as refusedRequest. */
+export const refusedViewer = async (queue: Pick<RoomSocketQueue<object>, "admits">, who: { login: string } | null): Promise<boolean> =>
+  !!who && !(await queue.admits(who.login));
+
+/**
+ * The refusals in the object's SQLite: a table of its own, made by the first refusal. Trap: the object's storage may go
+ * (a deleted document's), taking the table with it; reads find none then, and nothing else makes it again.
+ */
+export function sqlRefusals(exec: <T>(query: string, ...params: (string | number)[]) => T[]): Refusals {
+  const read = <T>(query: string, ...params: (string | number)[]): T[] => {
+    try {
+      return exec<T>(query, ...params);
+    } catch {
+      return [];
+    }
+  };
+  return {
+    all: () => read<{ key: string; at: number }>("SELECT key, at FROM room_refused").map((r) => [r.key, r.at]),
+    put: (key, at) => {
+      exec("CREATE TABLE IF NOT EXISTS room_refused (key TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+      exec("INSERT OR REPLACE INTO room_refused (key, at) VALUES (?, ?)", key, at);
+    },
+    drop: (key) => void read("DELETE FROM room_refused WHERE key = ?", key),
+  };
+}

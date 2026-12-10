@@ -25,8 +25,7 @@ import type { FileList, NameAnswer, TreeAnswer, TreeState } from "../../document
 import type { Tab } from "../../document/room/participants";
 import { PING, PONG } from "../../contracts/room/socket";
 import type { Who } from "../../server/directory/index.ts";
-import { askerFrom, type Role } from "../../document/model/access";
-import { DOC_HEADERS } from "../../contracts/http/document";
+import type { Role } from "../../document/model/access";
 import type { NamedRow } from "../../document/model/names";
 import { descriptionKey } from "../../agents/models";
 import { sandboxOf } from "../sandbox";
@@ -41,7 +40,7 @@ import { DiskLink } from "../../document/store/disk";
 import type { Env } from "../env";
 import { CALLS, throughDoor, type CallAnswer } from "./document-door";
 import { RoomSocketQueue } from "./room-socket-queue";
-import { grantEnds, roomChecks, tabFrom, tabSockets } from "./room-checks";
+import { grantEnds, refusedRequest, refusedViewer, roomChecks, sqlRefusals, tabFrom, tabSockets } from "./room-checks";
 import { blobsOf } from "../blobs";
 import { renderer } from "../app";
 import { safeAvatar } from "../../shared/avatars";
@@ -68,6 +67,9 @@ export class DocumentObject extends DurableObject<Env> {
     onRevoked: (who, grant) => {
       void this.evict(who, grant);
     },
+    refusals: sqlRefusals(
+      <T>(query: string, ...params: (string | number)[]) => this.ctx.storage.sql.exec(query, ...params).toArray() as T[]
+    ),
   });
   /** A document on disk: its files, through the dev server. */
   private disk = new DiskLink({
@@ -301,7 +303,7 @@ export class DocumentObject extends DurableObject<Env> {
   /** A viewer's page in one call (Document.view): what they may do, which file, the version, its text. */
   async view(who: Who | null, opts: { page: string; anyone?: boolean }): Promise<ViewAnswer | null> {
     // Someone the room refused: not on the app's word (RoomSocketQueue.admits).
-    if (who && !(await this.wsQueue.admits(who.login))) return { role: null, name: null };
+    if (await refusedViewer(this.wsQueue, who)) return { role: null, name: null };
     return run(this.document.view(who, opts));
   }
 
@@ -318,8 +320,7 @@ export class DocumentObject extends DurableObject<Env> {
     // Someone the room refused, let in by the app on a yes one of its isolates still remembers: their page comes back
     // (4403 reloads it). Not on the app's word: asked now (RoomSocketQueue.admits). (A request the app checked as a
     // public document's carries no person for the document to check.)
-    const asker = request.headers.has(DOC_HEADERS.checked) ? null : askerFrom(request.headers);
-    if (asker && !(await this.wsQueue.admits(asker.login, request.headers.get(DOC_HEADERS.grant) || undefined))) {
+    if (await refusedRequest(this.wsQueue, request.headers)) {
       if (!socket) return new Response("Not allowed", { status: 403 });
       const [client, server] = Object.values(new WebSocketPair());
       server.accept();

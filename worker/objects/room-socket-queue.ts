@@ -5,9 +5,26 @@
 // asks nothing.
 // The queue remembers whom it refused (a person, or one token of theirs): the page of a refused tab comes back (4403
 // reloads it), and the app lets it in on what one of its isolates remembers, a yes up to 10 s old. Such a person's
-// request is let in again only on a fresh yes (`admits`), asked then.
+// request is let in again only on a fresh yes (`admits`), asked then. The refusals are kept in the object's storage
+// (`refusals`): an object that sleeps and wakes, or restarts, within the isolates' memory still refuses. Each lasts
+// REFUSED_MS, the isolates' 10 s with a margin: after it, what the app says is fresh.
 
 export const ROOM_CHECK_MS = 3_000;
+/** How long the room refuses someone it refused without asking again: more than an isolate remembers a yes (10 s). */
+export const REFUSED_MS = 30_000;
+
+/** Where the refusals are kept: the document object's storage, or memory (tests). Key: "u:<login>" or "g:<login>:<grant>". */
+export interface Refusals {
+  all(): [key: string, at: number][];
+  put(key: string, at: number): void;
+  drop(key: string): void;
+}
+
+/** Refusals kept in memory only. */
+export function memoryRefusals(): Refusals {
+  const m = new Map<string, number>();
+  return { all: () => [...m], put: (k, at) => void m.set(k, at), drop: (k) => void m.delete(k) };
+}
 
 export interface RoomTab {
   readonly grant?: string;
@@ -18,6 +35,7 @@ export interface RoomSocketQueueDeps {
   grantLive: (login: string, grantId: string, now: number) => Promise<boolean>;
   userAllowed: (login: string) => Promise<boolean>;
   onRevoked: (login: string, grantId?: string) => void;
+  refusals: Refusals;
   now?: () => number;
 }
 
@@ -25,8 +43,6 @@ export class RoomSocketQueue<S extends object> {
   private checkedAt = new Map<string, number>();
   private queues = new WeakMap<S, Promise<void>>();
   private revoked = new WeakSet<S>();
-  /** Whom the room refused (keys as checkedAt's): let in again only on a yes asked anew (admits). */
-  private refused = new Set<string>();
   /** A check on its way, by key: a second ask meanwhile waits for it instead of asking again. */
   private asking = new Map<string, Promise<boolean>>();
 
@@ -39,8 +55,7 @@ export class RoomSocketQueue<S extends object> {
   /** Marks sockets evicted synchronously and clears cached check timestamps for `login` (or `grant`). */
   markEvicted(login: string, grant: string | undefined, sockets: Iterable<S>): void {
     const who = login.toLowerCase();
-    if (this.refused.size > 1_000) this.refused.clear();
-    this.refused.add(grant != null ? `g:${who}:${grant}` : `u:${who}`);
+    this.deps.refusals.put(grant != null ? `g:${who}:${grant}` : `u:${who}`, this.now());
     for (const ws of sockets) this.revoked.add(ws);
     for (const k of [...this.checkedAt.keys()]) {
       if (grant != null ? k == `g:${who}:${grant}` : k == `u:${who}` || k.startsWith(`g:${who}:`)) this.checkedAt.delete(k);
@@ -55,13 +70,18 @@ export class RoomSocketQueue<S extends object> {
     const who = login.toLowerCase();
     const person = `u:${who}`,
       token = grant ? `g:${who}:${grant}` : null;
-    if (!this.refused.has(person) && !(token && this.refused.has(token))) return true;
     const now = this.now();
+    // (Those past REFUSED_MS go: the app's yes is fresh by then.)
+    const refused = new Set<string>();
+    for (const [k, at] of this.deps.refusals.all())
+      if (now - at < REFUSED_MS) refused.add(k);
+      else this.deps.refusals.drop(k);
+    if (!refused.has(person) && !(token && refused.has(token))) return true;
     const yes =
       (!grant || (await this.deps.grantLive(who, grant, now).catch(() => false))) && (await this.deps.userAllowed(who).catch(() => false));
     if (!yes) return false;
-    this.refused.delete(person);
-    if (token) this.refused.delete(token);
+    this.deps.refusals.drop(person);
+    if (token) this.deps.refusals.drop(token);
     this.checkedAt.set(token ?? person, now);
     return true;
   }

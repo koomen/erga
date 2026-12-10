@@ -20,7 +20,7 @@ import { DocumentBehind } from "../../../server/platform.ts";
 import type { SiteObject } from "../../../server/sites/index.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { CALLS, type Call, type CallAnswer, callsThrough, type Door, throughDoor } from "../../../worker/objects/document-door.ts";
-import { ROOM_CHECK_MS, RoomSocketQueue, type RoomTab } from "../../../worker/objects/room-socket-queue.ts";
+import { memoryRefusals, ROOM_CHECK_MS, RoomSocketQueue, type RoomTab } from "../../../worker/objects/room-socket-queue.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { type FakeWs, installWorkerRuntimeMocks, makeFakeD1, makeFakeDoStorage, makeFakeWs, workerMod } from "./worker-harness.ts";
 
@@ -425,6 +425,7 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
   let inflightStarted: (() => void) | null = null;
 
   const q = new RoomSocketQueue<{ id: string }>({
+    refusals: memoryRefusals(),
     now: () => clock,
     grantLive: async (login, _g, _now) => {
       grantCalls++;
@@ -651,6 +652,7 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
   if (c.testOverflowCap) {
     let capChecks = 0;
     const capQ = new RoomSocketQueue<{ id: number }>({
+      refusals: memoryRefusals(),
       now: () => 50_000,
       grantLive: async () => true,
       userAllowed: async () => {
@@ -685,6 +687,7 @@ async function runRoomSocketQueue(c: QueueCase, skipTombstoneBug = false): Promi
   // 7. Default clock (deps.now omitted)
   let defChecks = 0;
   const defQ = new RoomSocketQueue<{ id: string }>({
+    refusals: memoryRefusals(),
     grantLive: async () => true,
     userAllowed: async () => {
       defChecks++;
