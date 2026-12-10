@@ -302,7 +302,9 @@ async function checkDirectHttpHelpers(): Promise<void> {
     assertTrue((await noBrowser.text()).includes("no browser"), "render omitted message");
 
     // files.stats failing -> graceful fallback; omitStats -> graceful fallback; UTF-8 multi-byte size
-    await Effect.runPromise(room.push("index.html", "<h1>héllo</h1>", null, participants.of({ id: "ada", name: "Ada" }, null, true)));
+    await Effect.runPromise(
+      room.push("index.html", "<h1>héllo</h1>", "storage", null, participants.of({ id: "ada", name: "Ada" }, null, true))
+    );
     await Effect.runPromise(room.flush);
     const fOk = await h1.calls.files();
     const fIdx = fOk.files.find((f) => f.path === "index.html")!;

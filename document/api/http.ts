@@ -493,7 +493,7 @@ export function makeHttp(opts: HostOptions) {
         const text = yield* req.text;
         const ifMatch = req.headers["if-match"]?.replace(/^W\//, "").replace(/"/g, "") ?? null;
         const who = opts.personOf(req);
-        const r = yield* room.push(rel, text, ifMatch, participants.of(who, who.via, opts.mayPut?.(req) ?? true, who.grant));
+        const r = yield* room.push(rel, text, "storage", ifMatch, participants.of(who, who.via, opts.mayPut?.(req) ?? true, who.grant));
         const problems =
           r.ok && isCheckablePath(rel)
             ? checkFile(rel, text)

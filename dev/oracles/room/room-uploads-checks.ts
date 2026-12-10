@@ -290,7 +290,7 @@ export async function checkUploadsDeep(): Promise<void> {
   // Unapplied rebase drops across write(), PUT /api/files/*, PUT /api/blobs/*, and putFile()!
   await Effect.runPromise(host.write({ "conflict.html": '<div class="base">hi</div>' }, []));
   const seedConflict = async () => {
-    await Effect.runPromise(opened.room.push("conflict.html", '<div class="room">hi</div>', null, participantAda));
+    await Effect.runPromise(opened.room.push("conflict.html", '<div class="room">hi</div>', "storage", null, participantAda));
     await Effect.runPromise(opened.room.flush);
     await storage.put(KEYS.file + "conflict.html", enc('<div class="base">hi</div>'));
   };

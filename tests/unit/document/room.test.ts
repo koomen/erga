@@ -301,7 +301,7 @@ test("concurrent agent and person edits merge without locking; viewers still can
     // Someone who may only view can't change it: not through the door, and not with a file that arrives whole.
     const dee = agentOf("dee", "Dee’s agent", false);
     expect(() => room.as(dee, () => files(room.doc).get("index.html")!.insert(0, "no"))).toThrow(/can only view/);
-    expect((await Effect.runPromise(Effect.result(room.push("index.html", "<p>no</p>", null, dee))))._tag).toBe("Failure");
+    expect((await Effect.runPromise(Effect.result(room.push("index.html", "<p>no</p>", "storage", null, dee))))._tag).toBe("Failure");
   });
 });
 

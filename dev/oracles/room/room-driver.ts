@@ -281,7 +281,7 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
           const rawStored = storeData.get(s.path);
           const ifMatch =
             s.etagMode === "current" ? (rawStored ? digest(rawStored) : null) : s.etagMode === "stale" ? "0000000000000000" : null;
-          const res = await Effect.runPromise(Effect.result(room.push(s.path, s.text, ifMatch, participant)));
+          const res = await Effect.runPromise(Effect.result(room.push(s.path, s.text, "storage", ifMatch, participant)));
           if (res._tag === "Failure") {
             observe("reach", "push-refused");
             observe(`step:${i}`, { op: "push", ok: false, reason: "view" });

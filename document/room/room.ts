@@ -731,15 +731,19 @@ export class Room {
    * An edit that arrives as a whole file (an upload): written to storage
    * and merged into the room in one turn of the queue. With `ifMatch` (an
    * etag from `etag`), it's refused if storage has moved on since, so a
-   * file based on an old version can't undo newer edits. `from`: the text
-   * it was made from, when its sender knows (else: what storage holds).
+   * file based on an old version can't undo newer edits. `from`: what the
+   * file was made from, which the merge takes as its base: "storage" (what
+   * storage holds: an upload, a git pull, a file of the sender's own) or the
+   * text it was made from (`{ text }`: the room's text, as a sender read it).
+   * No default: a file made from the room's text, merged from storage, puts
+   * typing in two times (dev/oracles/room/push-from.ts).
    */
   push(
     path: string,
     text: string,
+    from: "storage" | { text: string },
     ifMatch: string | null = null,
-    by: Participant | null = null,
-    from: string | null = null
+    by: Participant | null = null
   ): Effect.Effect<PushResult, StoreError> {
     const self = this;
     return this.inTurn(
@@ -755,7 +759,7 @@ export class Room {
         if (current == digest(bytes) && self.text(path) == text) return { ok: true, etag: current } as const;
         // The file was made from what storage holds: the room's edits since (not written yet) stay, merged with it.
         // (One made from the room's text has them already: they are in one time. withShared.)
-        const base = from ?? (before && self.asText(path, before));
+        const base = from == "storage" ? before && self.asText(path, before) : from.text;
         if (base != null) self.stored.set(path, withShared(base, self.text(path) ?? base, text));
         const dropped = self.takeText(path, text);
         yield* self.write(true);
