@@ -70,6 +70,8 @@
 //                                       a new Cloudflare instance from the user's answers: the checks and the plan
 //                                       (--dry-run), then the build; the user finishes on the new server's setup page
 //                                       (AWS uses Terraform: deploy/hosts/aws/terraform/ + bun erga register --terraform), which the command opens (bun erga setup --help)
+//   bun erga setup <host> [--dry-run]   an AWS instance, registered: opens its setup page, where the user becomes
+//                                       the first admin
 //   bun erga audit <host> [--out <dir>] checks that an instance runs exactly what the code and its entry say: its
 //                                       code against GitHub's build of its commit, its settings, a stranger's requests
 //                                       at its front door, and on AWS its edge and network against the setup bundle

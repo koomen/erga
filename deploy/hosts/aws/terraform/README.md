@@ -85,7 +85,9 @@ Terraform owns the AWS infrastructure (including the CloudFront edge functions a
    bun erga status
    bun erga audit erga.example.com
    ```
-4. A reviewer audits with their own AWS access: attach the `auditor_policy_arn` output's policy to their role or user
+4. The first admin: `bun erga setup erga.example.com` opens the server's setup page in your browser, with a link
+   that works one time. The page passes your organization's sign-in first; then one button makes you the admin.
+5. A reviewer audits with their own AWS access: attach the `auditor_policy_arn` output's policy to their role or user
    (reads, and the `<stack>-audit` Systems Manager document on the machine; nothing that changes anything), and give
    them `erga-bootstrap.json`. They run `bun erga register erga.example.com --host aws --profile <theirs> --terraform
    erga-bootstrap.json` (without `--bootstrap`: it writes only their own disk) and `bun erga audit erga.example.com`.

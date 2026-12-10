@@ -96,6 +96,7 @@ See `deploy/hosts/aws/terraform/README.md` for full module usage. After `terrafo
 terraform output -json erga_bootstrap > erga-bootstrap.json
 bun erga register <host> --host aws --profile <profile> --terraform erga-bootstrap.json --bootstrap
 bun erga deploy <host>
+bun erga setup <host>     # opens the server's setup page: there you become its first admin
 ```
 
 - **Domains.** Both `app_host` and `pages_domain` must be on Route 53 hosted zones in the AWS account, and

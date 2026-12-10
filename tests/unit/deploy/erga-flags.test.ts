@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { flagsOf, refusalOf, TAKES } from "../../../deploy/cli/flags";
 import { mergeProblem } from "../../../deploy/cli/flow";
-import { readOptions, wordsProblem } from "../../../deploy/own/cli";
+import { awsProblem, readOptions, wordsProblem } from "../../../deploy/own/cli";
 import { missing } from "../../../deploy/own/flow";
 import { ssoAnswers, ssoSetting, varsOf } from "../../../deploy/own/plan";
 import { commandOf } from "../../../deploy/verify/suite";
@@ -147,6 +147,12 @@ test("setup ignores no argument: an unknown option, one with no value, one two t
     "--yes goes with remove only (bun erga setup <host> remove --yes): leave it out. Nothing ran."
   );
   expect(words("--host", "cloudflare", "--deploys", "local", "--dry-run")).toBeNull();
+  // An AWS instance: Terraform made it, so setup only opens its setup page, and takes no answer.
+  expect(awsProblem("erga.example.com", [])).toBeNull();
+  expect(awsProblem("erga.example.com", ["--dry-run", "--remote"])).toBeNull();
+  expect(awsProblem("erga.example.com", ["--deploys", "local", "--dry-run"])).toBe(
+    "erga.example.com is an AWS instance: Terraform made it, and setup only opens its setup page. It takes --dry-run and --remote only, not --deploys local. Nothing ran."
+  );
   // An option that does nothing with the other answers: the command says so, before it looks at anything.
   const need = (...args: string[]) => missing(options(...args).answers);
   expect(

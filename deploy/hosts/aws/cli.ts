@@ -38,12 +38,23 @@ export function awsNow(...args: string[]): Ended {
   return { exitCode: r.exitCode, stdout: r.stdout.toString(), stderr: "" };
 }
 
-/** The AWS CLI for `where`. A failed call throws with the CLI's own words. */
+/**
+ * The CLI's own error line in its error output, without its "aws: [ERROR]: ": the callers read the error's code in it.
+ * Not the last line: AWS CLI 2.36 writes more after it ("Additional error details"), and a wrong call its help. With no
+ * such line, the last one.
+ */
+const errorLine = (stderr: string): string => {
+  const lines = stderr.trim().split("\n");
+  const said = lines.find((l) => /^aws: \[ERROR\]: |^An error occurred /.test(l)) ?? lines.at(-1)!;
+  return said.replace(/^aws: \[ERROR\]: /, "").trim();
+};
+
+/** The AWS CLI for `where`. A failed call throws with the CLI's own error line. */
 export function awsCli(where: Where): Aws {
   const scope = [...(where.profile ? ["--profile", where.profile] : []), "--region", where.region, "--output", "json"];
   return async <T>(...args: string[]) => {
     const r = pretend ? pretend([...args, ...scope]) : await $`aws ${args} ${scope}`.quiet().nothrow();
-    if (r.exitCode != 0) throw new Error(`aws ${args.slice(0, 2).join(" ")} failed: ${r.stderr.toString().trim().split("\n").at(-1)}`);
+    if (r.exitCode != 0) throw new Error(`aws ${args.slice(0, 2).join(" ")} failed: ${errorLine(r.stderr.toString())}`);
     const out = r.stdout.toString().trim();
     if (!out) return null as T;
     try {

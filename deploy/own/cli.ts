@@ -8,7 +8,10 @@
 // sees a secret or the link. The command never has the deployer's token either: the server hands it to the deployer.
 //
 //   bun erga setup <host> --host cloudflare --deploys cloud|local [<options>] [--dry-run]
-//       (AWS instances are provisioned with Terraform: deploy/hosts/aws/terraform/ + bun erga register --terraform)
+//   bun erga setup <host> [--dry-run]         an AWS instance: Terraform makes it (deploy/hosts/aws/terraform/), and bun
+//                                             erga register --terraform its entry. Setup has one step there, the last:
+//                                             it opens the setup page, where the user becomes the first admin.
+//                                             It takes --dry-run and --remote only.
 //       --repo <repo>          the repository that the instance tracks (default: github.com/koomen/erga)
 //       --branch <branch>      the branch of it that the instance tracks (default: main): its first deploy, and each
 //                              deploy after, takes that branch's head. bun erga track <host> changes both later.
@@ -64,8 +67,7 @@
 // Each run ends in one of these lines: DRY RUN (the plan), DONE, WAIT (the user's step is still open: run the same
 // command again) or FAIL (what is wrong, and what to do). A run again goes on from where the last one stopped. In a
 // clone with no entry for an Erga that runs at the address (another clone set it up), the run first takes it over: it
-// writes the entry, as bun erga register does, and goes on from where that instance is. On
-// AWS, a run on an instance that is done updates its stacks to this code's template (a deploy changes only the code).
+// writes the entry, as bun erga register does, and goes on from where that instance is.
 //
 // Trap: nothing here prints a secret, or the setup page's link: the agent reads this command's output, and whoever
 // opens the link can become the server's admin. The link goes to the browser only, or with --remote to the user's
@@ -199,18 +201,20 @@ async function build(a: Answers, seen: Seen, o: Run) {
   }
 }
 
+/** The secret that seals the setup page's link: only the machine that set the instance up holds it. */
+const linkSecret = (host: string, o: Run): string =>
+  loadSecrets(DIR)[host]?.SESSION_SECRET ||
+  fail(
+    `This machine does not hold the SESSION_SECRET of ${host} (.erga/secrets.json), so it can't make the setup page's link.`,
+    `Run the command on the machine that set ${host} up: ${o.again}`
+  );
+
 /**
  * The page step: the command opens the new server's setup page in the user's browser, with a link that works one time
  * (server/identity/setup.ts). The user finishes there, and the command waits for nothing.
  */
-async function page(a: Answers, o: Run) {
-  const secret = loadSecrets(DIR)[a.host]?.SESSION_SECRET;
-  if (!secret)
-    return fail(
-      `This machine does not hold the SESSION_SECRET of ${a.host} (.erga/secrets.json), so it can't make the setup page's link.`,
-      `Run the command on the machine that set ${a.host} up: ${o.again}`
-    );
-  const to = await setupUrl(a.host, secret);
+async function page(a: Pick<Answers, "host" | "remote">, o: Run) {
+  const to = await setupUrl(a.host, linkSecret(a.host, o));
   if (a.remote) tellUser(`Open this link in your browser. It works one time, for 30 minutes; never give it to your agent.\n${to}`);
   else openBrowser(to);
   pass(
@@ -643,6 +647,33 @@ export function wordsProblem(args: string[], rest: string[]): string | null {
   return null;
 }
 
+/**
+ * Why a run on an AWS instance stops, or null. Terraform made the instance (deploy/hosts/aws/terraform/), so no answer
+ * of setup's applies there: an option that would do nothing stops the run.
+ */
+export function awsProblem(host: string, args: string[]): string | null {
+  const more = args.filter((x) => x != "--dry-run" && x != "--remote");
+  return more.length
+    ? `${host} is an AWS instance: Terraform made it, and setup only opens its setup page. It takes --dry-run and --remote only, not ${more.join(" ")}. Nothing ran.`
+    : null;
+}
+
+/**
+ * An AWS instance: the setup page, where the user becomes its first admin. The command looks for no admin: the server
+ * that has one says on the page that its setup is done.
+ */
+async function onAws(host: string, remote: boolean, o: Run) {
+  linkSecret(host, o);
+  if (o.dryRun)
+    return say(
+      `DRY RUN  Nothing is made. ${host} runs on AWS, where Terraform made it. Without --dry-run, this command opens its setup page ${remote ? "with a link on the user's terminal" : "in the user's browser"}: there the user becomes its first admin.`
+    );
+  await page({ host, remote }, o);
+  say(
+    `DONE  Tell the user: the setup page of ${host} is ${remote ? "behind the link on their terminal" : "open in their browser"}. It passes their organization's sign-in first, where the instance has one; then they become its admin there. On a server that has an admin, the page says that the setup is done. The link works one time, for 30 minutes: when the page says that it works no more, run the same command again. Never open the page yourself.`
+  );
+}
+
 /** `bun erga setup <host> [<options>]`, or `bun erga setup <host> remove --yes`. */
 export async function setupMain(argv: string[]) {
   const [first, ...args] = argv;
@@ -660,6 +691,12 @@ export async function setupMain(argv: string[]) {
     if (wrong) return fail(wrong, "bun erga setup --help lists the options.");
     if (rest[0] == "remove") return await remove(host, flag("--yes"));
     const again = ["bun erga setup", host, ...args, ...(remote && !flag("--remote") ? ["--remote"] : [])].join(" ");
+    const entry = entryOf(readConfig(DIR), host);
+    if (entry && isAws(entry)) {
+      const stop = awsProblem(host, args);
+      if (stop) return fail(stop, `bun erga setup ${host}`);
+      return await onAws(host, remote, { dryRun: flag("--dry-run"), noTests: false, again, last: [] });
+    }
     await run({ ...answers, remote }, { dryRun: flag("--dry-run"), noTests: flag("--no-tests"), again, last: [] });
   } catch (e) {
     fail((e as Error).message, `bun erga setup ${host}`);
