@@ -123,9 +123,10 @@ export async function agentsPage(platform: Platform, session: Session) {
     body: `
   <section class="embedded-agent" aria-labelledby="embedded-agent-head" data-mode="${esc(embeddedMode)}">
     <h3 class="sub-head" id="embedded-agent-head">Sidebar agent</h3>
-    <p class="lede">Use Erga's built-in agent, or connect the sidebar pane to an external agent service.</p>
+    <p class="lede">The agent in the sidebar: Erga's own, or your organization's agent service.</p>
     ${embeddedAgent}
     ${agentService}
+    <p class="service-test" data-trusted="${platform.oauth?.trustedRedirects.length ? 1 : 0}"${embeddedMode == "service" ? "" : " hidden"}><button type="button" class="pill" id="service-test">Test the connection</button> <span class="hint" role="status"></span></p>
   </section>
   <section aria-labelledby="page-head" class="credentials">
     <ol class="rows settings">

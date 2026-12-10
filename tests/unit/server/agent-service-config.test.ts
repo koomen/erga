@@ -2,6 +2,7 @@
 // /admin/agents rendering, and /api/news/rows live setting rows.
 
 import { expect, test } from "bun:test";
+import { esc } from "../../../shared/html.ts";
 import { server } from "../../helpers/app.ts";
 import type { Platform } from "../../../server/platform.ts";
 
@@ -76,6 +77,19 @@ test("GET /api/agent defaults to builtin, refuses missing URL in service mode, a
   // /admin/agents and live row endpoints render the sidebar agent settings cleanly.
   const pageHtml = await (await s.fetch("http://127.0.0.1/admin/agents")).text();
   expect(pageHtml).toContain("Sidebar agent");
+  // Plain words, and a test of the connection for the admin to press.
+  expect(pageHtml).toContain("The agent in the sidebar: Erga's own, or your organization's agent service.");
+  for (const words of [
+    "Who answers",
+    "Kind of service",
+    "Where the service lives. It must be on the same site as this Erga and must allow this Erga to call it.",
+    "What people see in the sidebar.",
+    "The picture on the sidebar's round button.",
+  ])
+    expect(pageHtml).toContain(esc(words));
+  expect(pageHtml).toMatch(
+    /<p class="service-test" data-trusted="0"><button type="button" class="pill" id="service-test">Test the connection<\/button>/
+  );
   expect(pageHtml).toContain('id="set-embedded_agent"');
   expect(pageHtml).toContain("https://agents.example.com");
   expect(pageHtml).toContain("Team Quartermaster");

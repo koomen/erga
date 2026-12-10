@@ -816,7 +816,7 @@ const loader = createAgentLoader({
     updateThreadChrome(null, null, false);
     showLogo(a.logo ?? null);
     showName(a.service!.name);
-    const nextKey = `${a.service!.kind}\n${a.service!.url}\n${a.service!.name}`;
+    const nextKey = serviceKeyOf(a);
     if (!service || serviceKey != nextKey) {
       service?.destroy();
       serviceKey = nextKey;
@@ -989,8 +989,17 @@ function begin() {
   begun = true;
   events.start();
 }
-const serviceAgain = () => {
-  if (service && (serviceSignIn || serviceRetry)) void service.load();
+/** The service's settings in `a`, as one text; "": no service. */
+const serviceKeyOf = (a: AgentState) => (a.service ? [a.service.kind, a.service.url, a.service.name, a.service.connect].join("\n") : "");
+// The person is back at the tab: an admin's change to the service's settings shows now, with no reload (asked only
+// of a service's pane, or one that is off); else a pane that waits for the service asks it again.
+const serviceAgain = async () => {
+  if (!service && !off) return;
+  const a = await call("/api/agent?fresh")
+    .then((r) => r.json() as Promise<AgentState>)
+    .catch(() => null);
+  if (a && serviceKeyOf(a) != serviceKey) void load(0, true);
+  else if (service && (serviceSignIn || serviceRetry)) void service.load();
 };
 window.addEventListener("focus", serviceAgain);
 window.addEventListener("online", serviceAgain);

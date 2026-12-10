@@ -134,6 +134,11 @@ ol.rows > li.sites .set { margin: 6px 0 0; font-size: 12px; color: var(--chrome)
 
 /* API keys: a row for each provider (its key, and its models), then what only the deploy sets. */
 .own-note.empty { margin: 16px 0 0; padding: 24px; }
+/* The test of the agent service's connection, under its settings: the button, and what the test said beside it. */
+.service-test { display: flex; align-items: center; gap: 12px; margin: 0; padding: 14px 4px; }
+.service-test[hidden] { display: none; }
+main.admin-main .service-test .hint { margin: 0; }
+.service-test button { flex: none; }
 .provider .state .on { color: var(--fg-strong); font-weight: 500; }
 .provider .state .bad { color: var(--bad); }
 .provider .value .input.secret { width: 17em; }

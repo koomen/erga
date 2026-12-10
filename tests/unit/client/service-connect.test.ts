@@ -1,12 +1,13 @@
-// The service pane's first Connect (client/agent/service-connect.ts, shared/agent-service.ts): the connect address, the
-// card that says what Connect gives, and Reconnect. (The pane's other tests: ./agent-service.test.ts.)
+// The service pane's first Connect and the admin's test of the connection (client/agent/service-connect.ts,
+// shared/agent-service.ts): the connect address, the card that says what Connect gives, Reconnect, and the test's words.
+// (The pane's other tests: ./agent-service.test.ts.)
 
 import { describe, expect, test } from "bun:test";
 import type { LogItem } from "../../../contracts/http/agent-log.ts";
 import { agentServiceConnect, validAgentServiceConnect } from "../../../shared/agent-service.ts";
 import type { AgentServiceAdapter } from "../../../client/agent/service-adapter.ts";
 import { servicePanel } from "../../../client/agent/service-panel.ts";
-import { CONNECT_CARD, connectCard, connectionCard, viaConnect } from "../../../client/agent/service-connect.ts";
+import { CONNECT_CARD, connectCard, connectionCard, serviceTestLine, viaConnect } from "../../../client/agent/service-connect.ts";
 
 describe("first Connect gives access", () => {
   const BASE = "https://agents.example.com";
@@ -116,5 +117,38 @@ describe("first Connect gives access", () => {
     expect(await panel.answer(CONNECT_CARD, true)).toBeNull();
     expect(opened).toEqual([CONNECT]);
     expect(items.at(-1)).toMatchObject({ id: `connect:${CONNECT}`, choices: [{ label: "Not now" }, { label: "Reconnect" }] });
+  });
+});
+
+describe("the admin's test of the connection", () => {
+  const svc = { name: "Team Agent", url: "https://agents.example.com", connect: "https://agents.example.com/connect" };
+  const all = { site: "https://erga.example.com", connectSet: true, trusted: true };
+  const me = { ok: true as const, user: "ada@example.com" };
+
+  test("it says what answered the admin's browser", () => {
+    expect(serviceTestLine(svc, me, all)).toBe("Team Agent answers, allows this Erga, and knows you as ada@example.com.");
+    expect(serviceTestLine(svc, { ok: false, reason: "You are not signed in", signInUrl: `${svc.url}/auth/login` }, all)).toBe(
+      "Team Agent answers, allows this Erga, and signs people in."
+    );
+    expect(serviceTestLine(svc, { ok: false, reason: "Team Agent failed (500)" }, all)).toBe(
+      "Team Agent answers and allows this Erga, but it has a problem: Team Agent failed (500)."
+    );
+    // No answer: the browser cannot tell a service that is down from one that refuses this site, so it names both.
+    expect(serviceTestLine(svc, { ok: false, reason: "Couldn't reach Team Agent", unreachable: true }, { ...all, connectSet: false })).toBe(
+      "No answer from https://agents.example.com. Either nothing answers there, or it does not allow https://erga.example.com to call it with a person's sign-in."
+    );
+  });
+
+  test("and names the one thing that is missing for the first Connect to give access", () => {
+    const answers = "Team Agent answers, allows this Erga, and knows you as ada@example.com.";
+    expect(serviceTestLine({ ...svc, connect: "" }, me, { ...all, connectSet: false })).toBe(
+      `${answers} No connect address is set: a person signs in first, and gives Team Agent its access when a run asks.`
+    );
+    expect(serviceTestLine({ ...svc, connect: "" }, me, all)).toBe(
+      `${answers} The connect address is not a page of the service, so the pane does not use it.`
+    );
+    expect(serviceTestLine(svc, me, { ...all, trusted: false })).toBe(
+      `${answers} This Erga's deploy trusts no app, so Erga asks each person to approve Team Agent.`
+    );
   });
 });

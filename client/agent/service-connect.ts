@@ -99,6 +99,35 @@ export function asPerson(id: AgentServiceIdentity, emails: readonly string[], na
 export const viaConnect = (id: AgentServiceIdentity, connect: string): AgentServiceIdentity =>
   id.ok || id.unreachable || !connect ? id : { ...id, signInUrl: connect };
 
+/**
+ * The admin's test of the service (/admin/agents, client/admin/agents.ts), in words: what answered the admin's
+ * browser (which asks as the pane does), then the one thing that is missing for the first Connect to give the
+ * service its access. `site`: this Erga's address; `connectSet`: the admin set a connect address (`s.connect` is
+ * the one the pane gets: none, when it is not a page of the service); `trusted`: the deploy trusts an app's return
+ * address, so Erga's approval page can be skipped for it.
+ */
+export function serviceTestLine(
+  s: { readonly name: string; readonly url: string; readonly connect: string },
+  id: AgentServiceIdentity,
+  o: { readonly site: string; readonly connectSet: boolean; readonly trusted: boolean }
+): string {
+  if (!id.ok && id.unreachable)
+    return `No answer from ${s.url}. Either nothing answers there, or it does not allow ${o.site} to call it with a person's sign-in.`;
+  const answers = id.ok
+    ? `${s.name} answers, allows this Erga, and knows you as ${id.user}.`
+    : id.signInUrl
+      ? `${s.name} answers, allows this Erga, and signs people in.`
+      : `${s.name} answers and allows this Erga, but it has a problem: ${id.reason}.`;
+  const missing = !o.connectSet
+    ? `No connect address is set: a person signs in first, and gives ${s.name} its access when a run asks.`
+    : !s.connect
+      ? "The connect address is not a page of the service, so the pane does not use it."
+      : !o.trusted
+        ? `This Erga's deploy trusts no app, so Erga asks each person to approve ${s.name}.`
+        : "";
+  return missing ? `${answers} ${missing}` : answers;
+}
+
 /** The Connect card's id in the pane's log: its button's answer is the person's press (service-panel.ts, connect). */
 export const CONNECT_CARD = "service-connect";
 
