@@ -1,4 +1,4 @@
-// The cases of the law workspace.shown-lines (workspace-ops.oracle.test.ts): what an answer shows of a file is what
+// The cases of the law workspace.shown-lines (ops-laws.ts): what an answer shows of a file is what
 // the agent has seen of it. A grep's matches, a part of a read, the nearest line of an edit that failed: each whole
 // line in the answer, as it is now, and no other line. So a write with those lines as shown changes nothing in them,
 // and what others did in the lines that no answer showed stays.

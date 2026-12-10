@@ -1,4 +1,4 @@
-// Deep boundary checks for `room-wire.oracle.test.ts` covering:
+// Deep boundary checks for `wire-laws.ts` covering:
 //   - document/room/minimal.ts
 //   - contracts/room/{yjs,socket}.ts
 //   - document/api/view.ts

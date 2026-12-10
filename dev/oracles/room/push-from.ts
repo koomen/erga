@@ -4,7 +4,7 @@
 // merges ("<p>a</p>" stored, "<p>a b</p>" typed, "<p>a b b</p>" sent: one " b" or two?), so Room.push's guess
 // (withShared) is a net, wrong for about one random room-made file in four (dev/oracles/room/push-shared.ts). With the
 // base named there is nothing to guess: the file lands as sent, what was typed after it was made stays beside it, and
-// storage's text (behind or not) is not the base. Imported by room-core.oracle.test.ts.
+// storage's text (behind or not) is not the base. Imported by core-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
 import * as Effect from "effect/Effect";

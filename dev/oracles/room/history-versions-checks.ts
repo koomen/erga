@@ -1,4 +1,4 @@
-// Boundary & invariant checks for room-history-versions.oracle.test.ts:
+// Boundary & invariant checks for history-versions-laws.ts:
 // document/history/versions.ts and document/history/history.ts.
 
 import * as Effect from "effect/Effect";

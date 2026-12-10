@@ -1,4 +1,4 @@
-// Boundary & protocol verification helpers for `dev/oracles/room/room-participants.oracle.test.ts`.
+// Boundary & protocol verification helpers for `dev/oracles/room/participants-laws.ts`.
 // Pure helper module (no defineOracle), covering Participants lifecycle, join/watch/shell/relay sockets,
 // permissionsChanged/evict security boundaries, closed-room awareness anti-spoof, multi-agent undo/redo/undoTurn,
 // and Work timer/presence transitions.

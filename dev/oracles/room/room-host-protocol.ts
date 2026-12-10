@@ -5,7 +5,7 @@
 //   - Open-room lifecycle: isOpen/doc, first version cut (by, summary, no double-cut), view broadcast with digests & lastAuthor,
 //     naming.set syncing room title (set/slug-only/clear), setTitle idempotent skip & failure, restore, joined pending uploads,
 //     render empty-errors no-problem & docAddr attribution, runtime problem parsing, turn broadcast, and x-erga-grant forwarding.
-// Imported by dev/oracles/room/room-host-uploads.oracle.test.ts.
+// Imported by dev/oracles/room/host-uploads-laws.ts.
 
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

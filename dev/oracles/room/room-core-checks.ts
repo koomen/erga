@@ -1,4 +1,4 @@
-// Deep boundary and invariant checks for `document/room/room.ts` used by `room-core.oracle.test.ts`.
+// Deep boundary and invariant checks for `document/room/room.ts` used by `core-laws.ts`.
 
 import { createHash } from "node:crypto";
 import * as Clock from "effect/Clock";

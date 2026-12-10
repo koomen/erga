@@ -1,6 +1,6 @@
 // Files that arrive whole from an agent (the write tool's `files`, Uploads.write) beside a person's typing: an agent
 // that has read a file changes the text that it saw, so what the person typed since stays; a file that its writer
-// never read, and a person's own file, take the place of the text. Used by room-host-uploads.oracle.test.ts.
+// never read, and a person's own file, take the place of the text. Used by host-uploads-laws.ts.
 
 import * as Effect from "effect/Effect";
 import type * as Y from "yjs";

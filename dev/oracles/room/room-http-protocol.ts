@@ -6,7 +6,7 @@
 //     render (default path, clean path, non-page file rejected, preview edits, origin preserved across http://doc & .invalid),
 //     open_page (0/1/2 tabs, exact/clean/empty/non-page, URL formatting), undo/redo/undo-turn/turn-diff,
 //     pagesChanged dedup, treeOp delete unwait + non-delete no-deleted broadcast, moves 50-cap, entries() title/head/relative.
-// Imported by dev/oracles/room/room-host-uploads.oracle.test.ts.
+// Imported by dev/oracles/room/host-uploads-laws.ts.
 
 import * as Effect from "effect/Effect";
 import * as Y from "yjs";

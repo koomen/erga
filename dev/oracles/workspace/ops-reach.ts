@@ -1,4 +1,4 @@
-// The fixture of the document operations' oracle (workspace-ops.oracle.test.ts): a Reach on a real Y.Doc and a real
+// The fixture of the document operations' oracle (ops-laws.ts): a Reach on a real Y.Doc and a real
 // Workspace, with everything else the operations reach (versions, files, the sandbox, the participant's turn) faked
 // and recorded.
 

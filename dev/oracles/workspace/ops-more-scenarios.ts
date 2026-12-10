@@ -1,4 +1,4 @@
-// More histories of the document operations' oracle (workspace-ops.oracle.test.ts), on what its survivors showed it
+// More histories of the document operations' oracle (ops-laws.ts), on what its survivors showed it
 // did not hold: who may change the document (and when that is asked), what a glob reaches, the defaults and exact
 // bounds of read, grep and diff_versions, which API an edit goes to, and what the tree's operations answer.
 

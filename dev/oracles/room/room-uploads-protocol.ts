@@ -9,7 +9,7 @@
 //   - PUT /api/files/<path> (0-byte file, exact TEXT_MAX text, valid uppercase x-erga-sha256 large streaming, large dedup & size mismatch,
 //     large index 409, over-BUFFER_MAX without hash 400, missing doc 404, negative length 411, viewer 403, bad path 400, syntax problems).
 //   - putFile() via /api/operations/write (text <=TEXT_MAX, text >TEXT_MAX as blob, binary replace, index.html binary fail, limit fail, no-blobs).
-// Imported by dev/oracles/room/room-host-uploads.oracle.test.ts.
+// Imported by dev/oracles/room/host-uploads-laws.ts.
 
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
