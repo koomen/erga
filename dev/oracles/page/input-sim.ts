@@ -10,19 +10,21 @@ import { history } from "../../../page-runtime/room/history.ts";
 import { Page } from "../../../page-runtime/room/page.ts";
 import { createTextEditor } from "../../../templates/shared/text/ui/editor.ts";
 
-/** Listeners by event type; true marks one that hears a single event (`once`). */
-type Heard = Map<string, Map<EventListener, boolean>>;
+/** Listeners by event type: whether one hears a single event (`once`), and on the event's way down (`capture`). */
+type Heard = Map<string, Map<EventListener, { once: boolean; capture: boolean }>>;
 function listen(map: Heard, type: string, fn: EventListener, opts?: AddEventListenerOptions | boolean): void {
   let m = map.get(type);
   if (!m) map.set(type, (m = new Map()));
-  if (!m.has(fn)) m.set(fn, typeof opts == "object" && !!opts.once);
-  if (typeof opts == "object" && opts.signal) opts.signal.addEventListener("abort", () => map.get(type)?.delete(fn));
+  const o = typeof opts == "object" ? opts : { capture: !!opts };
+  if (!m.has(fn)) m.set(fn, { once: !!o.once, capture: !!o.capture });
+  if (o.signal) o.signal.addEventListener("abort", () => map.get(type)?.delete(fn));
 }
-function fire(map: Heard, ev: { type: string }): void {
+/** The listeners hear the event; with `capture`, only those of the way down (true) or of the way up (false). */
+function fire(map: Heard, ev: { type: string }, capture?: boolean): void {
   const m = map.get(ev.type);
-  for (const [fn, once] of [...(m ?? [])]) {
-    if (!m!.has(fn)) continue;
-    if (once) m!.delete(fn);
+  for (const [fn, o] of [...(m ?? [])]) {
+    if (!m!.has(fn) || (capture != null && o.capture != capture)) continue;
+    if (o.once) m!.delete(fn);
     fn(ev as unknown as Event);
   }
 }
@@ -32,7 +34,7 @@ export class SimNode {
   childNodes: SimNode[] = [];
   /** A shadow root's element (the root has no parent). */
   host: SimElement | null = null;
-  private heard: Heard = new Map();
+  heard: Heard = new Map();
   constructor(
     readonly nodeType: number,
     readonly nodeName: string,
@@ -69,12 +71,33 @@ export class SimNode {
   removeEventListener(type: string, fn: EventListener): void {
     this.heard.get(type)?.delete(fn);
   }
-  /** As a browser does: this node's listeners, then each ancestor's (in a shadow root: up to the root), then the document's. */
+  /**
+   * As a browser does: from the window down to this node for the listeners that capture, then this node's, then up
+   * again if the event bubbles (in a shadow root: to the root), each with its `on<type>` handler; a listener stops it.
+   */
   dispatchEvent(ev: Event): boolean {
     if (!ev.target) Object.defineProperty(ev, "target", { value: this, configurable: true });
+    const path: { heard: Heard }[] = [];
     let top: SimNode = this;
-    for (let cur: SimNode | null = this; cur; cur = cur.parentNode) fire((top = cur).heard, ev);
-    if (top === this.ownerDocument.documentElement) this.ownerDocument.dispatchEvent(ev);
+    for (let cur: SimNode | null = this; cur; cur = cur.parentNode) path.push((top = cur));
+    const doc = this.ownerDocument;
+    if (top === doc.documentElement) path.push(doc, doc.defaultView);
+    let stopped = false;
+    const stop = ev.stopPropagation;
+    Object.defineProperty(ev, "stopPropagation", {
+      configurable: true,
+      value() {
+        stopped = true;
+        stop?.call(ev);
+      },
+    });
+    const here = (at: { heard: Heard }, capture?: boolean) => {
+      fire(at.heard, ev, capture);
+      (at as unknown as Record<string, EventListener | undefined>)[`on${ev.type}`]?.(ev);
+    };
+    for (let i = path.length - 1; i > 0 && !stopped; i--) fire(path[i].heard, ev, true);
+    if (!stopped) here(path[0]);
+    for (let i = 1; i < path.length && !stopped && ev.bubbles !== false; i++) here(path[i], false);
     return !ev.defaultPrevented;
   }
   contains(other: SimNode | null): boolean {
@@ -722,16 +745,16 @@ export class SimWindow {
   Element = SimElement;
   innerWidth = 1000;
   devicePixelRatio = 1;
-  private listeners: Heard = new Map();
+  heard: Heard = new Map();
   constructor(readonly document: SimDocument) {}
   addEventListener(type: string, fn: EventListener, opts?: AddEventListenerOptions | boolean): void {
-    listen(this.listeners, type, fn, opts);
+    listen(this.heard, type, fn, opts);
   }
   removeEventListener(type: string, fn: EventListener): void {
-    this.listeners.get(type)?.delete(fn);
+    this.heard.get(type)?.delete(fn);
   }
   dispatchEvent(ev: { type: string }): boolean {
-    fire(this.listeners, ev);
+    fire(this.heard, ev);
     return true;
   }
   getSelection(): SimSelection {
@@ -775,7 +798,7 @@ export class SimDocument {
   activeElement: SimElement | null = null;
   readonly defaultView: SimWindow;
   private selection: SimSelection;
-  private listeners: Heard = new Map();
+  heard: Heard = new Map();
   private focused = true;
 
   constructor(src: string) {
@@ -849,13 +872,13 @@ export class SimDocument {
     return this.documentElement.querySelector(sel);
   }
   addEventListener(type: string, fn: EventListener, opts?: AddEventListenerOptions | boolean): void {
-    listen(this.listeners, type, fn, opts);
+    listen(this.heard, type, fn, opts);
   }
   removeEventListener(type: string, fn: EventListener): void {
-    this.listeners.get(type)?.delete(fn);
+    this.heard.get(type)?.delete(fn);
   }
   dispatchEvent(ev: { type: string }): boolean {
-    fire(this.listeners, ev);
+    fire(this.heard, ev);
     return true;
   }
   dispatch(ev: Omit<SimEvent, "defaultPrevented" | "preventDefault" | "stopPropagation">): SimEvent {
@@ -867,7 +890,7 @@ export class SimDocument {
       },
       stopPropagation() {},
     };
-    fire(this.listeners, full);
+    fire(this.heard, full);
     return full;
   }
 }

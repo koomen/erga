@@ -3,7 +3,8 @@
 // when a read fails, and the popover. The panel's histories are in ./pages-settings-panel.ts and
 // ./pages-settings-flows.ts. Imported by dev/oracles/client/client-pages.oracle.test.ts.
 //
-// Survivors: 372 of the 405 faults that gaps.ts plants in settings.ts are caught.
+// Survivors: 378 of the 410 faults that gaps.ts plants in settings.ts are caught, by this law and the law of the
+// failed reads (./pages-settings-errors.ts) together.
 //   - The style sheet, and the popover's tag and class names (7): no history reads the CSS, each one mounts on a new
 //     page (where there is no style sheet yet), and the fake page takes any tag.
 //   - `?? null` and `?? ""` where undefined does the same (5): the current version for Publish (`now != null`), the
@@ -16,8 +17,6 @@
 //   - The answer of the read around a published version (3): after a refusal the changed line throws in a promise
 //     that nothing waits for, and the list and the error line are the same; an answer for another published version
 //     is refused by applyAround itself.
-//   - `if (d)` as always in the read of the document (1): a failed read then throws in the same way, and Publishing
-//     and Viewer settings stay where the code hides them. No history holds what a failed `ls` shows.
 //   - Edit's first line (2): it differs with no page shown, and then the section with Edit is hidden.
 //   - `if (back == null) return` not taken (1): it writes the text of a note that is hidden. `if (undoTo)` as always
 //     (1): with nothing to undo the note with Undo is hidden.

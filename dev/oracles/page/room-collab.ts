@@ -77,8 +77,12 @@ const SessionSchema = Schema.Struct({
       // The browser loses its network, or only this socket closes.
       Schema.Struct({ op: Schema.Literal("drop"), how: Schema.Literals(["offline", "close"]) }),
       // back: the network returns. store: the room writes its files. reset: it loses its history. pause: the typing pauses,
-      // and the tab writes what waits.
-      Schema.Struct({ op: Schema.Literals(["back", "store", "reset", "pause"]) }),
+      // and the tab writes what waits. away: the editor leaves the room (close: the page stays), the room loses its
+      // history meanwhile, and the editor comes back.
+      Schema.Struct({ op: Schema.Literals(["back", "store", "reset", "pause", "away"]) }),
+      // The room makes the page anew (deleted and made again on disk): in two transactions (deleted, then made:
+      // document/room/room.ts) or in one; with the same text, a word more, or another text.
+      Schema.Struct({ op: Schema.Literal("remake"), two: Schema.Boolean, text: Schema.Literals(["same", "more", "other"]) }),
       // The page loads again. held: with what the page before held. start: its answer comes before the socket's, after
       // it, later still (offline: when the socket has failed and its next try is on its way), or there is none.
       Schema.Struct({ op: Schema.Literal("reload"), held: Schema.Boolean, start: Schema.Literals(["first", "last", "late", "none"]) }),
@@ -101,14 +105,20 @@ function editPage(text: string, other: boolean, op: "type" | "cut" | "swap", at:
   return `<p>${parts[0]}</p>\n<p>${parts[1]}</p>`;
 }
 
+/** The text of a page made anew. */
+const remade = (was: string, text: "same" | "more" | "other", i: number) =>
+  text == "same" ? was : text == "more" ? editPage(was, true, "type", 0, `m${i}`) : "<p>new</p>\n<p>page</p>";
+
 type Vec = Readonly<Record<string, number>>;
 const has = (v: Vec, need: Vec) => Object.entries(need).every(([s, n]) => (v[s] ?? 0) >= n);
 const both = (a: Vec, b: Vec): Vec => Object.fromEntries(Object.keys({ ...a, ...b }).map((s) => [s, Math.max(a[s] ?? 0, b[s] ?? 0)]));
 
 /** After each step: [the tab's text, the room's, the edits the tab sent, what the page heard]. */
 function sessionModel(h: Session) {
-  const hist: { s: string; n: number; text: string }[][] = [[], []];
+  // (A page made anew is another text: an edit of the one before, also one that the room had not heard, is not in it.)
+  const hist: { s: string; n: number; text: string; page: number }[][] = [[], []];
   let gen = 0,
+    pages = 0,
     tabs = 0,
     tabGen = 0,
     net = true,
@@ -127,14 +137,19 @@ function sessionModel(h: Session) {
   // What the browser keeps: the replica, of which history, and the base's texts as last written.
   let kept: { gen: number; at: Vec; base: Vec | null } | null = null;
   let said: string[] = [];
+  const covers = (v: Vec, e: { s: string; n: number }) => (v[e.s] ?? 0) >= e.n;
+  const pageAt = (v: Vec) => Math.max(0, ...hist.flat().map((e) => (covers(v, e) ? e.page : 0)));
   const textAt = (v: Vec) => {
-    const [mine, theirs] = hist.map((list) => list.reduce((text, e) => ((v[e.s] ?? 0) >= e.n ? e.text : text), ""));
+    const page = pageAt(v);
+    const [mine, theirs] = hist.map((list) => list.reduce((text, e) => (e.page == page && covers(v, e) ? e.text : text), ""));
     return `<p>${mine}</p>\n<p>${theirs}</p>`;
   };
-  const write = (s: string, n: number, text: string, was = "<p>\0</p>\n<p>\0</p>") => {
-    const old = PARTS.exec(was)!,
-      now = PARTS.exec(text)!;
-    for (const i of [0, 1]) if (now[i + 1] != old[i + 1]) hist[i].push({ s, n, text: now[i + 1] });
+  /** A write by one who holds `v`: the paragraphs it changes. With no `v`: the page, made anew. */
+  const write = (s: string, n: number, text: string, v?: Vec) => {
+    const old = PARTS.exec(v ? textAt(v) : "<p>\0</p>\n<p>\0</p>")!,
+      now = PARTS.exec(text)!,
+      page = v ? pageAt(v) : ++pages;
+    for (const i of [0, 1]) if (now[i + 1] != old[i + 1]) hist[i].push({ s, n, text: now[i + 1], page });
   };
   const begin = (text: string) => {
     write(`r${++gen}`, 1, text);
@@ -175,7 +190,7 @@ function sessionModel(h: Session) {
       .apply(Text.of(cur.split("\n")))
       .toString();
     if (next == cur) return;
-    write(`t${tabs}`, 1, next, cur);
+    write(`t${tabs}`, 1, next, tabAt);
     waits.push({ [`t${tabs}`]: 1 });
     tabAt = { ...tabAt, [`t${tabs}`]: 1 };
   };
@@ -225,7 +240,7 @@ function sessionModel(h: Session) {
       const was = textAt(v),
         next = editPage(was, other, o.op, o.at, `${other ? "b" : "a"}${i}`);
       sent = 0;
-      if (next != was) write(s, n, next, was);
+      if (next != was) write(s, n, next, v);
       if (next != was && other) {
         at = { ...at, [s]: n };
         if (up) take(at, true);
@@ -255,10 +270,17 @@ function sessionModel(h: Session) {
       begin(textAt(filed));
       if (up) said.push("down");
       if (up) stale();
+    } else if (o.op == "remake") {
+      const n = (at[`o${gen}`] ?? 0) + 1;
+      write(`o${gen}`, n, remade(textAt(at), o.text, i));
+      at = { ...at, [`o${gen}`]: n };
+      if (up) take(at, true);
     } else if (o.op == "pause") flush();
-    else if (o.op == "reload" && (net || h.keep)) {
+    else if ((o.op == "reload" || o.op == "away") && (net || h.keep)) {
+      // (Leaving the room writes what waits, as a page that goes does.)
       flush();
-      boot(o);
+      if (o.op == "away") begin(textAt(filed));
+      boot(o.op == "away" ? { held: false } : o);
     }
     return [textAt(tabAt), textAt(at), sent, said.join(" ")];
   };
@@ -289,9 +311,9 @@ async function session(h: Session, host: Host, timers: Timers, reach: (state: st
     if (wait) timers.fireByDelay(wait.delay);
   };
   /** The page loads: the one before goes (and writes its kept replica), a new replica starts. */
-  const boot = async (o: { held: boolean; start: "first" | "last" | "late" | "none" }) => {
+  const boot = async (o: { held: boolean; start: "first" | "last" | "late" | "none" }, hide = true) => {
     const held = o.held ? tab?.c.held() : null;
-    if (tab) {
+    if (tab && hide) {
       host.fire("pagehide");
       await idle();
       host.clear();
@@ -347,7 +369,20 @@ async function session(h: Session, host: Host, timers: Timers, reach: (state: st
     } else if (o.op == "store") room.store();
     else if (o.op == "reset") room.begin();
     else if (o.op == "pause") await pause();
-    else if (o.op == "reload" && (net || h.keep)) await boot(o);
+    else if (o.op == "remake") {
+      reach("remade");
+      const text = remade(room.text(), o.text, i);
+      if (o.two) files(room.other).delete(PAGE);
+      files(room.other).set(PAGE, new Y.Text(text));
+    } else if (o.op == "reload" && (net || h.keep)) await boot(o);
+    else if (o.op == "away" && (net || h.keep)) {
+      // (The page stays: no pagehide. What close() writes is written before the editor comes back.)
+      reach("away");
+      t.c.close();
+      await idle();
+      room.begin();
+      await boot({ held: false, start: "first" }, false);
+    }
     await settle();
     // (A stale history: the page loads again, as frame.ts does.)
     if (log.includes("stale")) {
@@ -944,6 +979,7 @@ type History = Session | Presence | Script;
  * A session, written out. `tab+1`: the tab types a word at place 1 (`-`: takes the word there out, `~`: changes it);
  * `other+1`: the other person does. offline, close: the network goes, or only the socket. reload: the page loads again
  * (`reload+held`: with what the page before held), and after a colon when its start answers (else first).
+ * `remake:more`: the room makes the page anew, with a word more (same, other); `delete+remake`: in two transactions.
  */
 function ops(keep: boolean, words: string): Session {
   const kinds: Record<string, string> = { "+": "type", "-": "cut", "~": "swap" };
@@ -952,6 +988,7 @@ function ops(keep: boolean, words: string): Session {
       [verb, start = "first"] = w.split(":");
     if (edit) return { op: kinds[edit[2]], by: edit[1], at: +edit[3] };
     if (verb.startsWith("reload")) return { op: "reload", held: verb == "reload+held", start };
+    if (verb.endsWith("remake")) return { op: "remake", two: verb != "remake", text: start };
     return verb == "offline" || verb == "close" ? { op: "drop", how: verb } : { op: verb };
   });
   return Schema.decodeUnknownSync(SessionSchema)({ mode: "session", keep, ops: list });
@@ -981,6 +1018,12 @@ const SESSIONS: [name: string, enters: string, keep: boolean, words: string][] =
   // The files hold a word the tab typed; the tab takes it out, and the history is lost before the typing pauses:
   // the tab writes the base that waits as it hears so, and the word stays out.
   ["stale-writes-the-base-that-waits", "history-reset", true, "tab+0 store tab-0 reset"],
+  // The same, but the editor leaves the room before the typing pauses, and comes back after the history is lost.
+  ["leaving-writes-the-base-that-waits", "away", true, "tab+0 store tab-0 away"],
+  // The page is deleted and made again, or replaced in one go: the editor is given a change of the text it holds (in
+  // which a word taken out before has no part), and holds the page's text after it, as the replica and the room do.
+  ["a-page-deleted-and-made-again", "remade", false, "tab-1 tab+1 delete+remake:more tab+0"],
+  ["a-page-replaced-in-one-go", "remade", false, "other-0 other+1 remake:other other+0"],
 ];
 /** Seats in short: who/when it was used/its caret, then busy or left. */
 const seats = (short: string) =>
@@ -1008,7 +1051,7 @@ defineOracle<History>({
     authority: "page-runtime/room/collab.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Union([SessionSchema, PresenceSchema])) as Arbitrary.Arbitrary<History>,
-  states: ["session", "opened-offline", "history-reset", "presence", ...MODES],
+  states: ["session", "opened-offline", "history-reset", "remade", "away", "presence", ...MODES],
   histories: {
     fixedSeeds: [0, 1],
     runs: 40,

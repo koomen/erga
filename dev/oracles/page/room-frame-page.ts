@@ -159,6 +159,8 @@ export interface FrameHarness {
   caretPoint: { node: SimNode; offset: number } | null;
   /** How far the page was scrolled, each time (window.scrollBy). */
   scrolls: number[];
+  /** The device has a finger and no mouse (the media query "(pointer: coarse)"). */
+  touch: boolean;
   /** No layout here: the blocks of the page's body are 30 px high, one under the other, and the window's scroll moves them. */
   layout(): void;
   fireWin(type: string, ev?: Record<string, unknown>): void;
@@ -195,6 +197,8 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
   const storage = new Map<string, string>();
   let rafs: (() => void)[] = [];
   const events: { type: string; detail?: unknown }[] = [];
+  /** The waits that start again each time they end (setInterval), each with its wait of now. */
+  const repeats = new Map<number, ReturnType<typeof setTimeout>>();
   const parent = {
     postMessage(msg: unknown, origin: string) {
       posted.push({ msg, origin });
@@ -221,6 +225,7 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
     pickers: [],
     caretPoint: null,
     scrolls: [],
+    touch: false,
     layout() {
       let top = -win.scrollY;
       for (const el of doc.body.children) {
@@ -359,7 +364,13 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
     },
     performance: { mark() {}, getEntriesByType: () => [{ domContentLoadedEventStart: 10 }] },
     createImageBitmap: async () => ({ width: 320, height: 200, close() {} }),
-    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    matchMedia: (query: string) => ({
+      get matches() {
+        return query == "(pointer: coarse)" && harness.touch;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    }),
     requestAnimationFrame: (fn: () => void) => rafs.push(fn),
     cancelAnimationFrame: () => {},
     scrollBy: (_x: number, y: number) => harness.scrolls.push(y),
@@ -371,8 +382,25 @@ export function makeHarness(pageHtml: string, o: { text?: boolean } = {}): Frame
     },
     setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
     clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
-    setInterval: () => 1,
-    clearInterval: () => {},
+    setInterval: (fn: () => void, ms: number) => {
+      const id = repeats.size + 1;
+      const again = () =>
+        repeats.set(
+          id,
+          setTimeout(() => {
+            again();
+            fn();
+          }, ms)
+        );
+      again();
+      return id;
+    },
+    clearInterval: (id: number) => {
+      clearTimeout(repeats.get(id));
+      repeats.set(id, undefined as never);
+    },
+    // (The tests' own setting of the page's waits: frame.ts sets it on the window, shared/browser/timescale.ts reads it.)
+    __ergaTimescale: undefined as number | undefined,
     dispatchEvent: (ev: Event) => {
       events.push({ type: ev.type, detail: (ev as CustomEvent).detail });
       return heard(ev);
