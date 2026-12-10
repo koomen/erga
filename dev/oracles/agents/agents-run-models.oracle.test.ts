@@ -1,4 +1,6 @@
 // Behavioral oracles for System 6 (The Agents): shared/models, agents/models, agents/run, agents/page-llm.
+//
+// Below the standard: 25% of the faults planted in shared/models.ts are caught (29 of 114).
 import { Arbitrary, Effect, Redacted, Schema } from "effect";
 import { AiError, LanguageModel, Prompt, type Response as AiResponse } from "effect/ai";
 import { HttpServerRequest } from "effect/http";

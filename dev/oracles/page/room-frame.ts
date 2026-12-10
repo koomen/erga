@@ -1,4 +1,6 @@
 // Erga Oracle for Page Runtime room frame coordinator (`page-runtime/room/frame.ts`).
+//
+// Below the standard: 27% of the faults planted in page-runtime/room/frame.ts are caught (222 of 811).
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";

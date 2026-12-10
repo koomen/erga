@@ -1,4 +1,7 @@
 // Deep HTTP routing, security boundary, and header-sanitization oracles for server/documents/routes.ts and server/app.ts.
+//
+// Below the standard: 43% of the faults planted in server/app.ts are caught (163 of 373); 51% together with
+// sites/sites-pages-origin.oracle.test.ts (191).
 import { Effect } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { withCaller } from "../../../gate/caller.ts";

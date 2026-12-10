@@ -1,5 +1,7 @@
 // Oracle: `gateHash()` and `gateInputPaths()` cover exactly the sources that build AWS `GatePages` —
 // every edge edit moves `gateHash()`, every server-only `gate/` edit leaves it unchanged.
+//
+// Below the standard: 23% of the faults planted in deploy/release.ts are caught (49 of 205).
 
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

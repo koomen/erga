@@ -8,6 +8,8 @@
 //     with "Try again", erga-pf-error/erga-missing/erga-unavailable, reload mount/erga-leave/erga-placed/abort/erga-reload-stop,
 //     deep location.replace, and focus-crossing handoff with fixing & focusSeq loop guards.
 // Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts.
+//
+// Below the standard: 59% of the faults planted in client/inline/viewer-frames.ts are caught (436 of 728).
 
 import viewerFrames from "../../../client/inline/viewer-frames.ts";
 import { PF_HEADER } from "../../../shared/offline.ts";

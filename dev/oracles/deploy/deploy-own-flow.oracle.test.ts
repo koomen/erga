@@ -1,6 +1,9 @@
 // Dual-target Erga Oracle for Setup Flow & Plan State Machine:
 //   - deploy/own/flow.ts
 //   - deploy/own/plan.ts
+//
+// Below the standard: 59% of the faults planted in deploy/own/flow.ts are caught (469 of 792), and 28% of those in
+// deploy/own/plan.ts (88 of 310).
 
 import { Arbitrary, Schema } from "effect";
 import type { CloudflareEntry } from "../../../deploy/cli/config.ts";

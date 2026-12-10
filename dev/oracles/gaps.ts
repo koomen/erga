@@ -8,6 +8,8 @@
 // instruments each target file once in memory with mutant switching (zero edits on disk), runs Phase A
 // (baseline + hit-site coverage), then Phase B (parallel batched workers flipping `globalThis.__ergaMutantId`)
 // and classifies each site: killed | survived | random-only | uncovered | timeout.
+// A site that runs only while the files load (a file's constants) is tested in a process of its own, with the fault
+// in place before the first import.
 
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -453,7 +455,11 @@ async function runWorker(): Promise<void> {
   }
 
   if (mode === "worker") {
-    globalThis.__ergaMutantId = -1;
+    // The sites that ran while the oracle and its targets loaded (the preload's set), and the fault a load-time worker
+    // starts with (the preload put it in place before the first import).
+    const loadHits = [...(globalThis.__ergaMutantHits ?? [])];
+    const preset = Number(process.env.ERGA_GAPS_MUTANT ?? -1);
+    globalThis.__ergaMutantId = Number.isInteger(preset) ? preset : -1;
     const genHits = new Set<number>();
     globalThis.__ergaMutantHits = genHits;
     const cases: ReproCase[] = [];
@@ -525,6 +531,7 @@ async function runWorker(): Promise<void> {
         op: "baseline",
         ok: true,
         hitSites: [...allHits1].sort((a, b) => a - b),
+        loadSites: loadHits,
         siteToCases,
         fullSites: [...fullSet].sort((a, b) => a - b),
         caseCount: cases.length,
@@ -798,6 +805,8 @@ async function runCoordinator(): Promise<void> {
     else if (a === "--jobs") jobs = Math.max(1, Number(args[++i] ?? jobs));
     else if (a === "--json") asJson = true;
     else if (a === "--uncovered") listUncovered = true;
+    else if (a === "--load-time")
+      continue; // Until the runs that pass it have ended: it is always on.
     else targetFiles.push(a);
   }
 
@@ -904,6 +913,7 @@ async function runCoordinator(): Promise<void> {
     await yieldIfBusy();
     const tBase = performance.now();
     const results = new Map<number, SiteResult>();
+    let loadTested = 0;
     const baseWorker = new PersistentWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_BASELINE: "1" });
     const pool: PersistentWorker[] = [baseWorker];
     try {
@@ -985,6 +995,37 @@ async function runCoordinator(): Promise<void> {
       };
 
       if (hitIds.length > 0) await Promise.all(workers.map(drainSlot));
+
+      // Sites that run only while the files load: one process each, the fault in place from the start. A process that
+      // cannot load the oracle with the fault in it has caught the fault.
+      const known = new Set(allSites.map((s) => s.id));
+      const loadIds = ((baseline.json.loadSites ?? []) as number[]).filter((id) => known.has(id) && !hitSet.has(id));
+      let loadCursor = 0;
+      const drainLoad = async () => {
+        for (;;) {
+          await yieldIfBusy();
+          const id = loadIds[loadCursor++];
+          if (id === undefined) return;
+          const w = new PersistentWorker(planPath, oraclePath, targetFilter, { ...idEnv, ERGA_GAPS_MUTANT: String(id) });
+          pool.push(w);
+          const ready = await w.nextMessage(Math.max(timeoutMs, 30_000));
+          if (ready.timedOut || !ready.json?.ok) {
+            w.kill();
+            results.set(id, ready.timedOut ? { id, status: "timeout" } : { id, status: "killed", killedBy: "load-crash" });
+            continue;
+          }
+          const res = await w.request({ op: "test", id, caseIds: [], full: true }, timeoutMs);
+          w.kill();
+          results.set(
+            id,
+            res.json?.result
+              ? (res.json.result as SiteResult)
+              : { id, status: res.timedOut ? "timeout" : "killed", killedBy: res.timedOut ? undefined : "process-crash" }
+          );
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(jobs, loadIds.length) }, drainLoad));
+      loadTested = loadIds.length;
     } finally {
       for (const w of pool) w.close();
     }
@@ -992,6 +1033,8 @@ async function runCoordinator(): Promise<void> {
     const counts: Record<SiteStatus, number> = { killed: 0, survived: 0, "random-only": 0, uncovered: 0, timeout: 0 };
     const perFile = new Map<string, { total: number; covered: number; counts: Record<SiteStatus, number> }>();
     const gaps: (MutantSite & SiteResult)[] = [];
+    // Of the load-time sites, how many were caught because the oracle could not load at all.
+    const loadCrashed = [...results.values()].filter((r) => r.killedBy === "load-crash").length;
     for (const s of allSites) {
       const r = results.get(s.id) ?? { id: s.id, status: "uncovered" as const };
       counts[r.status]++;
@@ -1044,7 +1087,22 @@ async function runCoordinator(): Promise<void> {
     }
 
     if (asJson) {
-      console.log(JSON.stringify({ ms, total: allSites.length, covered, killRate, counts, files: filesReport, gaps }, null, 2));
+      console.log(
+        JSON.stringify(
+          {
+            ms,
+            total: allSites.length,
+            covered,
+            killRate,
+            counts,
+            loadTime: { tested: loadTested, crashed: loadCrashed },
+            files: filesReport,
+            gaps,
+          },
+          null,
+          2
+        )
+      );
       return;
     }
 

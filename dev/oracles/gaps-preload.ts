@@ -21,16 +21,19 @@ if (planPath) {
   const escaped = Object.keys(targets).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 
   globalThis.__ergaGapsSilent = true;
-  globalThis.__ergaMutantId = -1;
+  // (A load-time worker of gaps.ts starts with its fault in place, before the first import.)
+  const preset = Number(process.env.ERGA_GAPS_MUTANT ?? -1);
+  globalThis.__ergaMutantId = Number.isInteger(preset) ? preset : -1;
   globalThis.__ergaMutantHits = new Set<number>();
 
   if (escaped.length > 0) {
-    const filter = new RegExp(`^(?:${escaped.join("|")})$`);
+    // An oracle may load a target a second time with a query (`settings.ts?fresh=1`): that copy gets the faults too.
+    const filter = new RegExp(`^(?:${escaped.join("|")})(?:\\?.*)?$`);
     Bun.plugin({
       name: "erga-oracle-gaps",
       setup(build) {
         build.onLoad({ filter }, (args) => {
-          const contents = targets[args.path];
+          const contents = targets[args.path.replace(/\?.*$/, "")];
           if (contents === undefined) return;
           return { contents, loader: "js" };
         });
