@@ -803,3 +803,62 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   await Promise.resolve();
   expect(await cb.detail()).toBe(" (callback 500: ALB 500 error)");
 });
+
+test("reader-recheck keeps open sign-in's first value in the instance's file before it changes it, and a round puts back what a killed one left", async () => {
+  const { checkReaderRecheck, restorePending } = await import("../../../deploy/live/reader-recheck.ts");
+  const { loadLive, setPending } = await import("../../../deploy/live/setup.ts");
+  const dir = mkdtempSync(join(tmpdir(), "erga-live-pending-"));
+  const host = "staging.example.com";
+  mkdirSync(join(dir, "live"));
+  writeFileSync(join(dir, "live", `${host}.json`), JSON.stringify({ host, mode: "open", password: "p" }));
+  const remember = (p: Parameters<typeof setPending>[1]) => setPending(host, p, dir);
+
+  // The check: the file has the value before the first change, and loses it once it is back.
+  const calls: string[] = [];
+  const deps = (backFails: boolean) =>
+    ({
+      remember,
+      tool: async (name: string, args: Record<string, unknown>) => {
+        if (name == "people") return { anyoneSignIn: false };
+        calls.push(`${name}:${args.on}:${JSON.stringify(loadLive(host, dir)?.pendingRestore ?? null)}`);
+        if (backFails && args.on === false) throw new Error("the round was killed");
+        return {};
+      },
+      newDoc: async () => ({ address: "/d/x/", id: "x", marker: "m" }),
+      fresh: async () => ({ close: async () => {} }),
+      signIn: async () => {
+        throw new Error("dee can't sign in");
+      },
+    }) as unknown as Parameters<typeof checkReaderRecheck>[0];
+  await expect(checkReaderRecheck(deps(false))).rejects.toThrow("dee can't sign in");
+  expect(calls).toEqual([
+    'set_access:true:{"anyoneSignIn":false}',
+    'share_document:undefined:{"anyoneSignIn":false}',
+    'set_access:false:{"anyoneSignIn":false}',
+  ]);
+  expect(loadLive(host, dir)?.pendingRestore).toBeUndefined();
+  expect(loadLive(host, dir)?.password).toBe("p");
+
+  // Put back fails (the round dies): the value stays, and the next round's first act puts it back and clears it.
+  calls.length = 0;
+  await expect(checkReaderRecheck(deps(true))).rejects.toThrow("dee can't sign in");
+  expect(loadLive(host, dir)?.pendingRestore).toEqual({ anyoneSignIn: false });
+  const asked: unknown[] = [];
+  const line = await restorePending(loadLive(host, dir)?.pendingRestore, async (name, args) => asked.push([name, args]), remember);
+  expect(asked).toEqual([["set_access", { action: "anyone", on: false }]]);
+  expect(line).toContain("off");
+  expect(loadLive(host, dir)?.pendingRestore).toBeUndefined();
+  // Nothing pending: nothing asked. A put-back that fails stays pending.
+  expect(await restorePending(undefined, async () => asked.push("no"), remember)).toBeNull();
+  remember({ anyoneSignIn: true });
+  await expect(
+    restorePending(
+      { anyoneSignIn: true },
+      async () => {
+        throw new Error("down");
+      },
+      remember
+    )
+  ).rejects.toThrow("down");
+  expect(loadLive(host, dir)?.pendingRestore).toEqual({ anyoneSignIn: true });
+});

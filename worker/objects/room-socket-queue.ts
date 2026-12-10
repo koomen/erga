@@ -1,5 +1,8 @@
 // Per-socket FIFO serialization, 3 s throttled revocation checks, and revocation tombstones for DocumentObject room
 // WebSockets (worker/objects/document.ts). No Cloudflare runtime types here so unit tests exercise it directly.
+// The check runs when a socket sends (`message`) and before the room sends it new content (`sending`): a tab that only
+// reads sends nothing, and without the second it got every edit after its person was removed. No timer: an idle room
+// asks nothing.
 
 export const ROOM_CHECK_MS = 3_000;
 
@@ -19,6 +22,8 @@ export class RoomSocketQueue<S extends object> {
   private checkedAt = new Map<string, number>();
   private queues = new WeakMap<S, Promise<void>>();
   private revoked = new WeakSet<S>();
+  /** A check on its way, by key: a second ask meanwhile waits for it instead of asking again. */
+  private asking = new Map<string, Promise<boolean>>();
 
   constructor(private readonly deps: RoomSocketQueueDeps) {}
 
@@ -52,6 +57,16 @@ export class RoomSocketQueue<S extends object> {
     });
   }
 
+  /**
+   * The room is about to send `ws` new content: the same check, started and not waited for (what goes while it's asked
+   * is within the bound). False once the socket is refused: nothing more goes to it.
+   */
+  sending(ws: S, tab: RoomTab | null): boolean {
+    if (this.revoked.has(ws)) return false;
+    void this.stillAllowed(ws, tab);
+    return true;
+  }
+
   private async stillAllowed(ws: S, tab: RoomTab | null): Promise<boolean> {
     if (this.revoked.has(ws)) return false;
     if (!tab?.who) return true;
@@ -59,14 +74,24 @@ export class RoomSocketQueue<S extends object> {
     const key = tab.grant ? `g:${who}:${tab.grant}` : `u:${who}`;
     const now = this.now();
     if (now - (this.checkedAt.get(key) ?? 0) < ROOM_CHECK_MS) return true;
-    if (tab.grant && !(await this.deps.grantLive(who, tab.grant, now).catch(() => true))) {
-      this.revoked.add(ws);
+    let asking = this.asking.get(key);
+    if (!asking) {
+      asking = this.ask(ws, who, tab.grant, key, now).finally(() => this.asking.delete(key));
+      this.asking.set(key, asking);
+    }
+    if (await asking) return !this.revoked.has(ws);
+    this.revoked.add(ws);
+    return false;
+  }
+
+  /** The directory's answer for the person (and the grant): false, refused (stillAllowed marks the socket). */
+  private async ask(ws: S, who: string, grant: string | undefined, key: string, now: number): Promise<boolean> {
+    if (grant && !(await this.deps.grantLive(who, grant, now).catch(() => true))) {
       this.checkedAt.delete(key);
-      this.deps.onRevoked(who, tab.grant);
+      this.deps.onRevoked(who, grant);
       return false;
     }
     if (!(await this.deps.userAllowed(who).catch(() => true))) {
-      this.revoked.add(ws);
       this.checkedAt.delete(key);
       this.deps.onRevoked(who);
       return false;

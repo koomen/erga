@@ -12,6 +12,9 @@
 //   for the end it knew has passed and nothing says it was renewed. Its agent connects again, and is checked as any
 //   request.
 //
+// - Before that, each message also asks the Worker's check of the person (Sockets.sending): a tab whose person was
+//   removed gets nothing more, and the Worker closes it (worker/objects/room-socket-queue.ts).
+//
 // What waits here is no record of who is in the document (participants.ts has the one): it lives for one answer.
 
 import * as Result from "effect/Result";
@@ -64,9 +67,13 @@ export class Ends<S extends TabSocket> {
     return lives;
   }
 
-  /** A message for a tab, unless what opened it has ended (an agent's waits for the server's answer). */
+  /**
+   * A message for a tab, unless what opened it has ended (an agent's waits for the server's answer), or its person may
+   * no longer have it (Sockets.sending: the Worker asks the directory again, at most once in 3 s, for a tab that only
+   * reads and so never says a thing).
+   */
   say(socket: S, tab: Tab | null, m: string | Uint8Array): void {
-    if (!(tab && this.over(socket, tab))) Result.try(() => socket.send(m));
-    else this.asked.get(socket)?.held.push(m);
+    if (tab && this.over(socket, tab)) this.asked.get(socket)?.held.push(m);
+    else if (!this.sockets.sending || this.sockets.sending(socket)) Result.try(() => socket.send(m));
   }
 }

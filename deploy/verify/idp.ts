@@ -30,6 +30,7 @@ const PEOPLE: Record<string, { sub: string; email: string; name: string }> = {
   ada: { sub: "sub-ada", email: "ada@example.com", name: "Ada" },
   bob: { sub: "sub-bob", email: "bob@example.com", name: "Bob" },
   cy: { sub: "sub-cy", email: "cy@example.com", name: "Cy" },
+  dee: { sub: "sub-dee", email: "dee@example.com", name: "Dee" },
 };
 /** Its cookie: who signed in at it last, signed with KEY. */
 const SESSION = "issuer_session";
