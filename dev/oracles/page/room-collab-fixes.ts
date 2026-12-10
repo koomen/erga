@@ -6,6 +6,7 @@
 //      it at once. A second loss of the history then made the deleted word come back.
 //    - A tab that heard its history was stale never wrote the base that waited (stale() let go of its keeper first).
 //      The next adopt worked against an older base, and a word the tab deleted after the files had it came back.
+//      close() writes it the same way (the viewer's "view", then "edit" again in the same page, with no pagehide).
 //    One tab edits alone, its socket up; the room stores its files, the typing pauses, or the room loses its history
 //    (the tab then loads again from what it kept, as frame.ts does). With one writer the room's text is the tab's.
 //    Survivors (on the lines of the two fixes, 7 of 14 caught):
@@ -186,7 +187,8 @@ function makeHost() {
 const OpSchema = Schema.Union([
   Schema.Struct({ op: Schema.Literals(["cut", "type"]), at: Schema.Literals([0, 1, 2, 3]) }),
   // store: the room writes its files. pause: the typing pauses (the tab writes its base). reset: the room loses its history.
-  Schema.Struct({ op: Schema.Literals(["store", "pause", "reset"]) }),
+  // away: the editor leaves the room (the viewer's "view": close), the room loses its history meanwhile, and it comes back.
+  Schema.Struct({ op: Schema.Literals(["store", "pause", "reset", "away"]) }),
 ]);
 const KeepSchema = Schema.Struct({ ops: Schema.Array(OpSchema).check(Schema.isMaxLength(10)) });
 type Keep = typeof KeepSchema.Type;
@@ -232,8 +234,8 @@ async function drive(h: Keep, timers: Timers, host: ReturnType<typeof makeHost>)
     while (timers.fireByDelay(1000)) await idle();
   };
   /** The page loads: the one before goes, and a new replica starts from the room and what this browser kept. */
-  const boot = async () => {
-    if (c) {
+  const boot = async (hide = true) => {
+    if (c && hide) {
       host.leave();
       await idle();
       for (const e of timers.pending()) e.cleared = true;
@@ -274,6 +276,13 @@ async function drive(h: Keep, timers: Timers, host: ReturnType<typeof makeHost>)
     } else if (o.op == "store") room.store();
     else if (o.op == "pause") await pause();
     else if (o.op == "reset") room.begin();
+    else if (o.op == "away") {
+      // (The page stays: no pagehide. What close() writes is written before the editor comes back.)
+      c!.close();
+      await idle();
+      room.begin();
+      await boot(false);
+    }
     await settle();
     // (A stale history: the page loads again, as frame.ts does in edit mode.)
     if (stale) await boot();
@@ -298,7 +307,7 @@ defineOracle<Keep>({
     authority: "page-runtime/room/collab.ts",
   },
   arbitrary: Arbitrary.schema(KeepSchema),
-  states: ["deleted-twice-reset", "stale-before-pause"],
+  states: ["deleted-twice-reset", "stale-before-pause", "close-before-pause"],
   histories: {
     fixedSeeds: [0, 1],
     runs: 30,
@@ -315,6 +324,12 @@ defineOracle<Keep>({
         enters: ["stale-before-pause"],
         history: { ops: [{ op: "type", at: 3 }, { op: "store" }, { op: "cut", at: 3 }, { op: "reset" }] },
       },
+      {
+        // The same, but the editor leaves the room (close) before the typing pauses, and comes back after the loss.
+        name: "close-writes-the-waiting-base",
+        enters: ["close-before-pause"],
+        history: { ops: [{ op: "type", at: 3 }, { op: "store" }, { op: "cut", at: 3 }, { op: "away" }] },
+      },
     ],
   },
   model: (h) => model(h),
@@ -323,6 +338,7 @@ defineOracle<Keep>({
     const ops = h.ops.map((o) => o.op).join(" ");
     if (ops.includes("cut reset reset")) s.add("deleted-twice-reset");
     if (/store cut reset/.test(ops)) s.add("stale-before-pause");
+    if (/store cut away/.test(ops)) s.add("close-before-pause");
     return s;
   },
   targets: [
