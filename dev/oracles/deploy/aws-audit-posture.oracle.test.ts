@@ -11,7 +11,51 @@
 // and a front door that answers as the load balancer's rules do. aws-audit-changes.ts holds the changes that edit
 // AWS's answers or the bundle; the others are in the drive below.
 //
-// Below the standard: 55% of the faults planted in deploy/hosts/aws/audit.ts are caught (327 of 588).
+// Survivors: 487 of the 588 faults that gaps.ts plants in deploy/hosts/aws/audit.ts are caught.
+//   - `realOutside` (16): the real public DNS, fetch and GitHub; the oracle gives the audit its own outside and never
+//     reaches a network.
+//   - compareAuditBundle's `ok` and `diffs` (13): the audit takes only its local errors and hashes the live units
+//     itself (bundleFacts); the diffs are the law of aws-audit-bundle.oracle.test.ts.
+//   - canonicalAlbFor's refusal of a session or a signed-out page that AWS would not take (6): the shapes here are
+//     valid, as the module's own validation makes them (variables.tf).
+//   - `"utf8"` as "" (7): with no encoding the read gives the bytes, which parse, hash, compare and are written the
+//     same.
+//   - A live source, condition or action written another way where the spec has none (12): a rule's ports as undefined
+//     for null, an unknown group named "undefined", a header's condition, an unknown condition or action or a split
+//     forward (its weights, its order) kept whole or dropped: the unit differs from the spec either way.
+//   - A guard for a field that AWS always gives, and this world with it (10): a permission's `IpRanges` and its
+//     sources (so no "none"), a group's `IpPermissions`, a single forward's target outside `ForwardConfig`, an
+//     action's `Order`, a listener's rules, "default" as the default rule's priority, a parameter's value, the
+//     folder's `Parameters`.
+//   - The same value either way (14): `?? null` and `?? {}` where the machine's script writes all four fields or
+//     undefined is read as null (parseMachineRelease 4, the load balancer's ARN 1, writeEvidence's settings 3); no
+//     instance read as a failed read (1); an unresolved id never looked up (1); the resolved ids, there whenever a
+//     unit needs them (2); a manifest that is not there read anyway, which fails as no manifest (1); SSO's
+//     `"null"` (1).
+//   - `machine ?`, `albArnHint ?` twice, `signerHint ?`, and the signer as a non-empty text (6): every entry names its
+//     machine and its load balancer (terraform.ts writes SSO's `alb.signer`).
+//   - `needsResources` (5): every bundle has a firewall and a listeners unit, and one of the two tests is enough.
+//   - AUDIT_READS and auditDocumentScript (4): the machine's document is generated/audit-document.json;
+//     tests/unit/deploy/aws-terraform.test.ts holds that file to these.
+//   - `recursive` where a bundle is written into a new folder, `force` where the temp folder is there (2).
+//   - The listeners' order by port `&&` protocol (1): the template's two listeners sort the same by protocol.
+//   - isMinified's `<= 10` (1): a unit of ten lines; the audit never reads a unit's `minified`.
+//   - `unit.name ?? ""` (1): the unit that names another path has a name.
+//   - The temp folder's prefix (1): no answer names it.
+//   - signInAtOf's `&&` as `||` (1): only a sign-in action has an `authorize`, and each has one.
+//   - writeEvidence's `existsSync(bundleDir) ?` (1): the bundle's folder is there in every history.
+//
+// Survivors: 153 of the 164 faults that gaps.ts plants in deploy/hosts/aws/posture.ts are caught.
+//   - `if (alb)` as true, twice (2): every AWS instance signs in through its load balancer (terraform.ts writes SSO's
+//     `alb`); there is no other shape to tell them apart.
+//   - The name given to `shown` for DEV_LOGIN, EXTERNAL_AGENTS and PRIVATE_AGENT_HOST (3): it only decides whether
+//     the value is hidden as a secret's, and neither these names nor "" are a secret's.
+//   - `if (release.celld)` as true, `b.value ?? ""`, a large part's `f.bytes ?` (3): GitHub's build here has its
+//     celld module and a value for each text setting, and names a large part by its hash, without bytes.
+//   - `kind: "aws"` as "" (1): awsVars drops the kind.
+//   - `version ?? UNREAD` in the expected text of code.github-build (1): with no deploy record the fact fails and
+//     says unread on its observed side; only the expected words differ.
+//   - `?.vars ?? null` (1): undefined is read as null.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

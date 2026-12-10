@@ -1,6 +1,6 @@
 // Deep HTTP routing, security boundary, and header-sanitization oracles for server/documents/routes.ts and server/app.ts.
 //
-// Survivors: 314 of the 373 faults that gaps.ts plants in server/app.ts are caught, and 3 more hang the run. The count
+// Survivors: 320 of the 376 faults that gaps.ts plants in server/app.ts are caught. The count
 // is of this file and sites/sites-pages-origin.oracle.test.ts together (the three laws that own app.ts).
 //   - The `action` text of a row of ROUTES (24) and its `domain: "none"` (12, one in SIGN): the audit's words, which
 //     tests/rules/agent-actions.test.ts reads. No answer depends on them.
