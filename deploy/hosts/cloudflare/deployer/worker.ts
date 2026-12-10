@@ -5,7 +5,7 @@
 // A run:
 //   1. Takes the deployer's lock (its own Durable Object: store.ts). A run that stopped frees it after LOCK_MS.
 //   2. Reads the instance's spec, and the admin's switch and ask (the instance's database, through the binding DB).
-//   3. Reads GitHub: the branch's head, its last commits, and whether each has a release (the head's: up to WAIT_MS).
+//   3. Reads GitHub: the head, its last commits (a refused feed: the head alone), and whether each has a release (up to WAIT_MS).
 //   4. Deploys, when an admin asked or auto-deploy has a new commit: the release from GitHub's registry (checked
 //      against its digest), its new migrations, the static files, the Worker. Then the instance's own /api/health
 //      must answer healthy two times in a row (up to PROPAGATE_MS while the old release still answers, HEALTH_MS once
@@ -622,7 +622,7 @@ async function run(c: Run): Promise<string> {
     head = refs.head;
     if (state.commits?.[0]?.sha != head) {
       const known = new Map((state.commits ?? []).map((k) => [k.sha, k.release]));
-      const feed = parseCommitsFeed((await (await page(c, githubUrl(c.spec, "commits")))?.text()) ?? "");
+      const feed = parseCommitsFeed((await (await page(c, githubUrl(c.spec, "commits")).catch(() => null))?.text()) ?? "");
       if (!feed) throw new Error("The deployer can't read GitHub's feed of the branch's commits.");
       if (feed[0]?.sha == head) state.commits = feed.slice(0, COMMITS).map((k) => ({ ...k, release: known.get(k.sha) }));
     }

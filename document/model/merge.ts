@@ -3,7 +3,7 @@
 // (the page patches only the units it touches, the caret stays put, and undo
 // works), and merged with edits the editor hasn't saved yet.
 
-import { ChangeSet, MapMode } from "@codemirror/state";
+import { ChangeSet, MapMode, Text } from "@codemirror/state";
 import { diffLists, diffWords } from "../../shared/diff.ts";
 
 /** The changes that turn `a` into `b`, line by line and then word by word (`byLine` false: word by word only). */
@@ -532,7 +532,7 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
   const ours = changesBetween(base, current, false);
   const tags: { from: number; to: number }[] = [];
   for (const m of base.matchAll(/<\/?[a-z][^<>]*>/gi)) tags.push({ from: m.index, to: m.index + m[0].length });
-  if (!tags.length) return { changes: theirs.map(ours), dropped: [] };
+  if (!tags.length) return { changes: apart(current, incoming, theirs, ours), dropped: [] };
   const ourRanges: [number, number][] = [];
   ours.iterChangedRanges((from, to) => ourRanges.push([from, to]));
   const kept: Hunk[] = [];
@@ -567,7 +567,58 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
     kept.push({ from, to, insert });
   });
   const safe = dropped.length ? ChangeSet.of(kept, base.length) : theirs;
-  return { changes: safe.map(ours), dropped };
+  return { changes: apart(current, incoming, safe, ours), dropped };
+}
+
+/** Marks a seam of a merge, while `apart` looks at what stands on its two sides. (A private-use character.) */
+const END = "\uE000";
+
+/**
+ * `theirs` over `ours` (both of `base`), as changes of `current`, with a space where the merge left two words as one
+ * that neither side has: one side took a word out with the space beside it, and the other changed that word, or put
+ * a word in beside it ("one two": "two" and "NEW two" gave "NEWtwo"). A seam is an end of a text that a side put in,
+ * or the place of a text that it took out, where that side's own text has no word on one side at least (a letter
+ * put in a word, and two words made one, are meant so). The space goes only between two words that the sides have.
+ */
+function apart(current: string, incoming: string, theirs: ChangeSet, ours: ChangeSet): ChangeSet {
+  const plain = theirs.map(ours);
+  if (current.includes(END) || incoming.includes(END)) return plain;
+  const isWord = (c: string | undefined) => c != null && WORD.test(c);
+  /** A side's changes with its seams marked, and the marks alone as changes of that side's own text. */
+  const marked = (side: ChangeSet, own: string) => {
+    const hunks: Hunk[] = [],
+      marks: Hunk[] = [];
+    side.iterChanges((from, to, fromB, toB, text) => {
+      const seam = (at: number) => !(isWord(own[at - 1]) && isWord(own[at]));
+      const [left, right] = [seam(fromB), seam(toB)];
+      hunks.push({ from, to, insert: (left ? END : "") + text.toString() + (right ? END : "") });
+      if (left) marks.push({ from: fromB, to: fromB, insert: END });
+      if (right) marks.push({ from: toB, to: toB, insert: END });
+    });
+    return { changes: ChangeSet.of(hunks, side.length), marks: ChangeSet.of(marks, own.length) };
+  };
+  const mine = marked(ours, current);
+  const mapped = marked(theirs, incoming).changes.map(mine.changes);
+  const merged = mapped.apply(mine.marks.apply(Text.of(current.split("\n")))).toString();
+  const WORDS = /[\p{L}\p{N}_]+/gu;
+  let words: Set<string> | null = null;
+  const known = (w: string) => (words ??= new Set([...current.matchAll(WORDS), ...incoming.matchAll(WORDS)].map((m) => m[0]))).has(w);
+  const fix: Hunk[] = [];
+  let spaced = false;
+  for (let at = merged.indexOf(END); at >= 0; ) {
+    let end = at;
+    while (merged[end] == END) end++;
+    let lo = at,
+      hi = end;
+    while (isWord(merged[lo - 1])) lo--;
+    while (isWord(merged[hi])) hi++;
+    const [left, right] = [merged.slice(lo, at), merged.slice(end, hi)];
+    const space = known(left) && known(right) && !known(left + right);
+    spaced ||= space;
+    fix.push({ from: at, to: end, insert: space ? " " : "" });
+    at = merged.indexOf(END, end);
+  }
+  return spaced ? mine.marks.compose(mapped).compose(ChangeSet.of(fix, merged.length)) : plain;
 }
 
 /**
@@ -650,7 +701,8 @@ function agreedSlice(base: string, current: string, incoming: string): string {
       theirs = current.slice(d.from, d.to);
     const curKept = (!was || keptAround(theirs, was)) && !inside(d.from) && !inside(d.to);
     const incKept = was == d.insert || (d.from == d.to && !!was && !!d.insert && (!theirs || keptAround(d.insert, was)));
-    agreed += current.slice(at, d.from) + (d.both || curKept || incKept ? was : "");
+    // (What `current` has left of the base's text here is the base's, not new: `incoming` took it out, or changed it.)
+    agreed += current.slice(at, d.from) + (d.both || curKept || incKept ? was : keptAround(was, theirs) ? theirs : "");
     at = d.to;
   }
   return agreed + current.slice(at);

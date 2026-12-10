@@ -267,5 +267,6 @@ export const EXPECTED_MERGE_QUALITY = {
   splitParaBesideSiblingRetag: "<h2>A</h2>\n<p>One two three</p>\n<p>four five six.</p>",
   retagAndAttrRebase: '<div class="b">x</div>',
   onceBothRetag: "<div>x!</div>",
-  onceBothDelAndAdd: "<p>b</p>\n<p>cd</p>",
+  // (Both put a paragraph in after "b": they come as one paragraph, with a space between the two words.)
+  onceBothDelAndAdd: "<p>b</p>\n<p>c d</p>",
 };

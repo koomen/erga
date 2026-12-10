@@ -184,6 +184,23 @@ describe("a run of the deployer", () => {
     expect(said.join("\n")).toBe("github.com answered 429. The deployer looks again in a minute. (4 calls)");
     expect(slept).toEqual([5000, 10_000, 20_000]);
   }, 30_000);
+  test("GitHub's feed of commits that stays refused (429): the run deploys the head all the same, as with a feed behind it", async () => {
+    // (staging-members, 13:01Z on 2026-12-10: the refs answered, the feed did not, and the deploy waited a minute.)
+    const made = await instance();
+    const feed = "https://github.com/example/erga/commits/main.atom";
+    const fetch: typeof made.io.fetch = (url, init) =>
+      url == feed ? Promise.resolve(new Response("slow down", { status: 429 })) : made.io.fetch(url, init);
+    const said: string[] = [];
+    const log = console.log;
+    console.log = (line: string) => void said.push(line);
+    try {
+      await deployer({ ...made.io, fetch }).scheduled(null, made.env);
+    } finally {
+      console.log = log;
+    }
+    expect(said.join("\n")).toMatch(new RegExp(`^${AT}\\. Its deploy is done\\. \\(\\d+ calls\\)$`));
+    expect(made.runs()).toBe(short(SHA2));
+  }, 30_000);
   test("a head that GitHub still builds: the run asks its registry again and deploys as soon as the release is there; with none in WAIT_MS it waits for the next run", async () => {
     const { hub, io, env, state, runs } = await instance();
     const built = hub.state.releases.get(SHA2)!;

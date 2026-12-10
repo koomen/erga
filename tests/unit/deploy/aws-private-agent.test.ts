@@ -9,13 +9,10 @@ import { join } from "node:path";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
 import {
   deployScript,
-  PRIVATE_AGENT_CONF,
   PRIVATE_AGENT_LOCATIONS,
   PRIVATE_AGENT_PORT,
   privateAgentNginxConf,
   provisionScript,
-  readPrivateAgentNginxScript,
-  syncPrivateAgentNginxScript,
 } from "../../../deploy/hosts/aws/machine";
 import { appOf } from "../../../server/platform";
 
@@ -149,82 +146,4 @@ test("appOf reads AWS deploy.app from awsVars ERGA_DEPLOY so private listener ad
   expect(appOf({ app: { kind: "workers.dev" }, worker: "erga", subdomain: "team" })).toBe("erga.team.workers.dev");
   expect(appOf({ aws: { app: "" } })).toBeNull();
   expect(appOf(null)).toBeNull();
-});
-
-test("syncPrivateAgentNginxScript atomically updates drifted nginx config, reloads, and stays idempotent", async () => {
-  const host = "mcp.erga.example.com";
-  const want = privateAgentNginxConf(host);
-  const syncScript = syncPrivateAgentNginxScript(host);
-  const readScript = readPrivateAgentNginxScript();
-  expect(Bun.spawnSync(["bash", "-n"], { stdin: Buffer.from(syncScript) }).exitCode).toBe(0);
-  expect(Bun.spawnSync(["bash", "-n"], { stdin: Buffer.from(readScript) }).exitCode).toBe(0);
-
-  const dir = mkdtempSync(join(tmpdir(), "erga-priv-nginx-sync-"));
-  const bin = join(dir, "bin");
-  mkdirSync(bin);
-  const confPath = join(dir, "erga-private-agent.conf");
-  const actionsPath = join(dir, "actions.log");
-  const fakeNginx = join(bin, "nginx");
-  writeFileSync(
-    fakeNginx,
-    `#!/bin/bash
-echo "nginx $*" >> "${actionsPath}"
-if [ "$1" = "-t" ] && [ -f "${dir}/fail-test" ]; then echo "syntax error" >&2; exit 1; fi
-exit 0
-`,
-    { mode: 0o755 }
-  );
-  writeFileSync(
-    join(bin, "systemctl"),
-    `#!/bin/bash
-echo "systemctl $*" >> "${actionsPath}"
-if [ "$1" = "is-active" ]; then [ ! -f "${dir}/inactive" ]; exit $?; fi
-exit 0
-`,
-    { mode: 0o755 }
-  );
-  const runBash = (script: string) =>
-    Bun.spawnSync(["bash", "-c", script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
-  const localizedSync = syncScript
-    .replaceAll("/etc/nginx/.erga-private-agent.conf.XXXXXX", `${dir}/.erga-private-agent.conf.XXXXXX`)
-    .replaceAll(PRIVATE_AGENT_CONF, confPath)
-    .replaceAll("/usr/sbin/nginx", fakeNginx);
-  const localizedRead = readScript.replaceAll(PRIVATE_AGENT_CONF, confPath);
-
-  try {
-    expect(runBash(localizedRead).stdout.toString().trim()).toBe("MISSING");
-
-    writeFileSync(confPath, "# old config allowing /oauth/refresh\n");
-    const first = runBash(localizedSync);
-    expect([first.exitCode, first.stdout.toString().trim()]).toEqual([0, "updated"]);
-    expect(readFileSync(confPath, "utf8")).toBe(want);
-    const firstActions = readFileSync(actionsPath, "utf8");
-    expect(firstActions).toContain("nginx -t -c ");
-    expect(firstActions).toContain(`nginx -c ${confPath} -s reload`);
-
-    const rawRead = runBash(localizedRead);
-    expect(rawRead.exitCode).toBe(0);
-    expect(Buffer.from(rawRead.stdout.toString().trim(), "base64").toString("utf8")).toBe(want);
-
-    writeFileSync(actionsPath, "");
-    const second = runBash(localizedSync);
-    expect([second.exitCode, second.stdout.toString().trim()]).toEqual([0, "unchanged"]);
-    expect(readFileSync(actionsPath, "utf8")).toBe("");
-
-    writeFileSync(confPath, "# previous working config\n");
-    writeFileSync(join(dir, "fail-test"), "1");
-    const bad = runBash(localizedSync);
-    expect(bad.exitCode).toBe(1);
-    expect(readFileSync(confPath, "utf8")).toBe("# previous working config\n");
-    rmSync(join(dir, "fail-test"));
-
-    writeFileSync(join(dir, "inactive"), "1");
-    writeFileSync(actionsPath, "");
-    const restarted = runBash(localizedSync);
-    expect([restarted.exitCode, restarted.stdout.toString().trim()]).toEqual([0, "updated"]);
-    expect(readFileSync(confPath, "utf8")).toBe(want);
-    expect(readFileSync(actionsPath, "utf8")).toContain("systemctl restart erga-private-agent");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });

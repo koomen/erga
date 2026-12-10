@@ -67,6 +67,21 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         }),
       },
       {
+        // A third of one title: "alpha" and "alpha-2" are taken, so free() must see the "<slug>-N" ones too (alpha-3).
+        name: "a-title-three-times",
+        enters: ["slug-collision"],
+        build: () => ({
+          ops: [
+            { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
+            { t: "add", id: "doc00002", owner: "alice", title: "Alpha" },
+            { t: "add", id: "doc00003", owner: "alice", title: "Alpha" },
+            { t: "locate", owner: "alice", seg: "alpha-2" },
+            { t: "locate", owner: "alice", seg: "alpha-3" },
+            { t: "rename", id: "doc00001", title: null, slug: "alpha-2" },
+          ],
+        }),
+      },
+      {
         name: "public-sharing-group-rules-and-uncapped-roles",
         enters: ["public-link-gated", "group-rule-admission", "user-keeps-doc-role", "only-doc-isolated", "rule-crud-validation"],
         build: () => ({

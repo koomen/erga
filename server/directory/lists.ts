@@ -67,9 +67,9 @@ export class Lists {
       /* searched as typed */
     }
     q = q.replace(/^\/+|\/+$/g, "").toLowerCase();
-    // instr, not LIKE: D1 refuses a LIKE pattern over 50 bytes, and a query is a person's text.
-    const match = `scratch = 0 AND (?1 = '' OR instr(LOWER(title), ?1) > 0 OR instr(LOWER(owner), ?1) > 0
-         OR instr(LOWER(owner || '/' || slug), ?1) > 0 OR id = ?1)`;
+    // instr, not LIKE: D1 refuses a LIKE pattern over 50 bytes, and a query is a person's text. An owner and a slug are
+    // kept in lower case (add, slugify), and "owner/slug" holds every part of the owner: the title alone needs LOWER.
+    const match = `scratch = 0 AND (?1 = '' OR instr(LOWER(title), ?1) > 0 OR instr(owner || '/' || slug, ?1) > 0 OR id = ?1)`;
     const [rows, [count]] = await Promise.all([
       this.sql.all<Row>(
         `SELECT * FROM documents WHERE ${match} ORDER BY COALESCE(modified, created) DESC LIMIT ?2`,
