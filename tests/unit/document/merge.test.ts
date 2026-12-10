@@ -339,22 +339,25 @@ test("a block put in or taken out with a change of the tag beside it is the bloc
 
 test("a block put in with a change of the tag beside it, when someone deletes that neighbour at the same time, stays whole", () => {
   const { details, state, projects } = block;
-  for (const [base, added, deleted, kept] of [
-    // The words typed in the deleted paragraph stay, as any typed there do.
+  for (const [base, added, deleted, kept, live = kept] of [
+    // The words typed in the deleted paragraph stay, as any typed there do, in a paragraph of their own. (In the room,
+    // two people at once (Yjs), they stay outside any paragraph: not the merge's.)
     [
       "<main>\n<p>One two.</p>\n<p>Next.</p>\n</main>",
       "<main>\n<p>One two. Three.</p>\n<p>New.</p>\n<p>Next.</p>\n</main>",
       "<main>\n<p>Next.</p>\n</main>",
+      "<main>\n<p>Three.</p>\n<p>New.</p>\n<p>Next.</p>\n</main>",
       "<main> Three.\n<p>New.</p>\n<p>Next.</p>\n</main>",
     ],
     [main(details, projects), main(details, state, projects.replace("<section>", '<section class="wide">')), main(details), state],
   ]) {
-    for (const merged of [
-      apply(deleted, rebase(base, deleted, added)),
-      apply(added, rebase(base, added, deleted)),
-      together(base, added, deleted),
+    for (const [merged, has] of [
+      [apply(deleted, rebase(base, deleted, added)), kept],
+      [apply(added, rebase(base, added, deleted)), kept],
+      [together(base, added, deleted), live],
     ]) {
-      expect(merged).toContain(kept);
+      // (The space before the words typed there may stay at the paragraph's start.)
+      expect(merged.replaceAll("<p> ", "<p>")).toContain(has);
       expect(merged).not.toContain("Projects");
       expect(sound(merged)).toBe(true);
     }

@@ -486,6 +486,9 @@ export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
         f30.mergeFallbacks.map((f) => `${f.document}:${f.n}`).join() === "doc-a:2,doc-c:1,doc-b:1",
       `analytics counts plain merges by day and document in its span (${JSON.stringify(f7.mergeFallbacks)})`
     );
+    // (Which documents fell back is the admin's to read: the store refuses anyone else, whatever the page asks.)
+    const notAdmin = await safe(() => s.dir.activity.mergeFallbacks({ login: "bob" }, 30));
+    assert(!notAdmin.ok && notAdmin.message.includes("Only an admin"), "merge fallbacks refuse a person who is not an admin");
 
     // set_access: keepsUsernames on group (the same, another Workspace, a GitHub organization, none), sign_in, public, validation
     await s.platform.own.put("auth:providers", { github: false, google: true });
