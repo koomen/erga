@@ -1,6 +1,6 @@
 // Oracle for client/admin/settings.ts (`client.admin.settings-page`). It holds the fix of the choice select that
 // crashed on a change and saved "never" as null.
-// Imported by dev/oracles/client/client-admin.oracle.test.ts.
+// Imported by dev/oracles/client/admin-laws.ts.
 
 import { Schema } from "effect";
 import adminSettings from "../../../client/admin/settings.ts";

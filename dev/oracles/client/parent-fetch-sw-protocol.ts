@@ -1,5 +1,5 @@
 // Oracle (Part 1: harness + isolation/cache law) for client/inline/parent-fetch-sw.ts.
-// Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts.
+// Imported by dev/oracles/client/parent-fetch-offline-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
 import parentFetchWorker from "../../../client/inline/parent-fetch-sw.ts";

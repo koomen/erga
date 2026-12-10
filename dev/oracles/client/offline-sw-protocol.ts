@@ -1,7 +1,7 @@
 // Protocol oracle for client/inline/offline-sw.ts: full kind() bypass matrix, cache-first /_erga/*,
 // redirect unwrapping, offline navigation/pencilAddress/503 unavailable/x-erga-reload, KEEP_MS pruning,
 // sign-out rollback, install/activate, and erga-keep message validation.
-// Imported by dev/oracles/client/client-offline-sw-cache.oracle.test.ts.
+// Imported by dev/oracles/client/offline-sw-cache-laws.ts.
 
 import offlineWorker from "../../../client/inline/offline-sw.ts";
 import { KEPT_AT, keptAddress, OFFLINE_CACHE, PAGE_HEADER, pencilAddress, PF_HEADER, SIGNED_OUT } from "../../../shared/offline.ts";

@@ -4,7 +4,7 @@
 //     line only while there was no list, and nothing cleared it).
 //   - A failed read of the document (ls) hid Viewer settings and Publishing with no word (loadDoc swallowed the error).
 //     Now what was shown stays, a line says the read failed, and Try again reads it again.
-// Imported by dev/oracles/client/client-pages.oracle.test.ts.
+// Imported by dev/oracles/client/pages-laws.ts.
 //
 // Survivors (on the lines of the fix, 8 of 11 caught; the rest of settings.ts is client.pages.settings-versions-window's):
 //   - loadDoc's guard against an older read that answers last (1): these reads never overlap.

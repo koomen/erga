@@ -1,7 +1,7 @@
 // Oracle for client/common/autosave.ts (`client.autosave.machine-and-owner`): differential real-vs-toy for
 // autoStart/autoStep plus virtual-clock DOM/SaveMark owner verification (PAUSE_MS, ready, data-unsaved, retry, stop).
 // The admin's access and sign-in settings save through it: the server ends with the last value shown.
-// Imported by dev/oracles/client/client-voice-rows.oracle.test.ts.
+// Imported by dev/oracles/client/voice-rows-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
 import { type Auto, type AutoEffect, type AutoEvent, autosave, autoStart, autoStep, PAUSE_MS } from "../../../client/common/autosave.ts";

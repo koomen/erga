@@ -11,7 +11,7 @@
 // fields and scroll (kept); a panel scrolled only sideways came back at the start when its content came late (kept),
 // and when it had the room but took no scroll yet (kept); the note went on with the words of a connection that was
 // back while a newer one was down (said).
-// Imported by dev/oracles/client/client-machines.oracle.test.ts.
+// Imported by dev/oracles/client/machines-laws.ts.
 //
 // Survivors: 512 of the 566 faults that gaps.ts plants in client/live/live.ts are caught.
 //   - text joined with `+` (6): the tool's fault changes only a sum of numbers, so these run as written.

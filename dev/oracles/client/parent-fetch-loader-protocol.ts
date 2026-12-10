@@ -6,7 +6,7 @@
 //      errors, controlled vs uncontrolled /erga-sw.js registration, waitActive (installing/waiting/reg.active/
 //      ready.active/redundant/4s-timeout controller preference), offline getRegistration("/") fallback, 21-ping
 //      cap, port dedup, controller swap before ack, oncontrollerchange guards, and 1500 ms fallback reload.
-// Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts.
+// Imported by dev/oracles/client/parent-fetch-offline-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
 import parentFetchLoader from "../../../client/inline/parent-fetch-loader.ts";

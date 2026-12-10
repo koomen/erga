@@ -1,5 +1,5 @@
 // Deep boundary checks for client/shell/shell-room.ts,
-// imported by dev/oracles/client/client-doc-files-cache.oracle.test.ts.
+// imported by dev/oracles/client/doc-files-cache-laws.ts.
 
 import { type EarlySocket, type ShellPresence, ShellRoom } from "../../../client/shell/shell-room.ts";
 import type { Hello } from "../../../contracts/http/document.ts";

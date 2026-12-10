@@ -6,7 +6,7 @@
 //   - keepParentFetchPage reuses OFFLINE_CACHE or fetches online with PF/PAGE headers, preserves authentic head & strips content-length,
 //     and fails closed on offline miss / non-ok / missing head / sign-out race.
 //   - signInOffline, rememberOrigin dedup, clearOffline (clearLocal, deleteKept, cache deletes, matching SW unregister), and idb() error handling.
-// Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts.
+// Imported by dev/oracles/client/parent-fetch-offline-laws.ts.
 
 import offlineWorker from "../../../client/inline/offline-sw.ts";
 import {

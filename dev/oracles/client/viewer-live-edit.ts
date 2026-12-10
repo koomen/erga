@@ -1,5 +1,5 @@
 // Oracle for client/viewer/live.ts (`client.viewer.live`). It holds the fix of the reload race.
-// Imported by dev/oracles/client/client-viewer.oracle.test.ts.
+// Imported by dev/oracles/client/viewer-laws.ts.
 //
 // Survivors: 214 of the 227 faults that gaps.ts plants in live.ts are caught.
 //   - `"?erga-v=" + targetVer` and `base + "/api/room?watch=view"` (2): the tool plants a fault only in a sum of

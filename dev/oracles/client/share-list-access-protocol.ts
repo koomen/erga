@@ -2,7 +2,7 @@
 // on refusal, concurrent-save re-read, lsAtMount dedup, safeAvatar/DOM badges/publicSharing, and a cache that one
 // document's list never writes over another's, a share by email that waits for a first sign-in, and the server's offer
 // to add someone who can't sign in. It holds the fix of that cache.
-// Imported by dev/oracles/client/client-auth-tools.oracle.test.ts.
+// Imported by dev/oracles/client/auth-tools-laws.ts.
 //
 // Survivors: 179 of the 193 faults that gaps.ts plants in share-list.ts are caught, and 5 more hang the run.
 //   - `notUsers ?? []` (1): a Set made from nothing is empty too.

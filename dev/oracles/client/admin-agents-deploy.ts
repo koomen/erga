@@ -1,5 +1,5 @@
 // Oracle for client/admin/deploy.ts (`client.admin.deploy-page`). It holds the fix of the confirm's poll race.
-// Imported by dev/oracles/client/client-admin.oracle.test.ts.
+// Imported by dev/oracles/client/admin-laws.ts.
 
 import { Schema } from "effect";
 import adminDeploy from "../../../client/admin/deploy.ts";

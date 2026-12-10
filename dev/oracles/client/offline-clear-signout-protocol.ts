@@ -6,7 +6,7 @@
 //      regex filtering, hidden <iframe> /erga-clear mounting, spoofed-origin and wrong-type rejection,
 //      multi-origin completion barrier (verified with clearOffline already settled AND held), 4000 ms
 //      timeout fallback, ORIGINS_KEY deletion, and safe redirect under empty/corrupted/throwing storage.
-// Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts.
+// Imported by dev/oracles/client/parent-fetch-offline-laws.ts.
 //
 // Survivors: 19 of the 25 faults that gaps.ts plants in sign-out.ts are caught. The other 6 give the same result:
 //   - `?? "[]"` as "" or as nothing (2): with no list kept, JSON.parse then fails or `.filter` of null does; the

@@ -1,7 +1,7 @@
 // The save mark on a page (mountSaveMark, shared/browser/save-mark.ts), as a person meets it: what the mark and its
 // card show after each thing that a source, the person or the clock does. The page here is a stand-in with only what
 // the mark touches. The model is the toy's step (toy.ts) and what its state says the page shows.
-// Imported by dev/oracles/client/client-offline-browser.oracle.test.ts, for the law `shared.browser.save-mark`.
+// Imported by dev/oracles/client/offline-browser-laws.ts, for the law `shared.browser.save-mark`.
 
 import { Schema } from "effect";
 import { mountSaveMark, type Event } from "../../../shared/browser/save-mark.ts";

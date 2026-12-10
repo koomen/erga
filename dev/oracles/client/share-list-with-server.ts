@@ -3,7 +3,7 @@
 // each right alone gave more together than either allows. share-list-access-protocol.ts holds the same rows over a
 // server of its own making; here the list's requests go to the tests' server, so a change of the one that the other
 // does not follow shows. (What an agent's question says of the link and of anyone is held with the operations:
-// dev/oracles/api/ops-share-link-checks.ts, ops-admin-people-checks.ts.) Imported by client-auth-tools.oracle.test.ts.
+// dev/oracles/api/ops-share-link-checks.ts, ops-admin-people-checks.ts.) Imported by auth-tools-laws.ts.
 
 import { shareList } from "../../../client/common/share-list.ts";
 import { KeyBox } from "../../../server/directory/api-keys.ts";

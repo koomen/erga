@@ -10,7 +10,7 @@
 //   - The scripted histories of viewer-frames-histories.ts, each with the facts it must show: who may speak to the
 //     viewer, what each request asks of the app, the headers, bodies and cancels of an answer; the person's copy of
 //     the document's files (what unlocks it, what it answers, what goes into it, what clears it); loads, swaps, focus.
-// Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts. The fake tab is viewer-frames-harness.ts.
+// Imported by dev/oracles/client/parent-fetch-offline-laws.ts. The fake tab is viewer-frames-harness.ts.
 //
 // Survivors: 661 of the 729 faults that gaps.ts plants in viewer-frames.ts are caught, and 1 more hangs the run.
 //   - Text joined with `+` (15: the meta's selector, `?user=`, the prefix's "/", src, the reload's key and address,

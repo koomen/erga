@@ -1,7 +1,7 @@
 // A page that watches its edits (watchUnsaved, shared/browser/unsaved.ts), as its person, its server and its clock
 // see it: the marks it shows, what the tab remembers, and its questions to the server. The model is a page with one
 // mark that says what a person may believe: `saved` only when the server said that it has every edit made here.
-// Imported by dev/oracles/client/client-offline-browser.oracle.test.ts, for the law `shared.browser.unsaved`.
+// Imported by dev/oracles/client/offline-browser-laws.ts, for the law `shared.browser.unsaved`.
 
 import { Schema } from "effect";
 import { GRACE_MS, watchUnsaved } from "../../../shared/browser/unsaved.ts";

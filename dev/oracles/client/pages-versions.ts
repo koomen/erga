@@ -1,7 +1,7 @@
 // Erga Oracle for the Document settings panel (client/pages/settings.ts, client/pages/versions.ts): the Versions
 // list's window, and the rest of the panel: Viewer settings (with a toy), Page details, Restore and Undo, what it says
 // when a read fails, and the popover. The panel's histories are in ./pages-settings-panel.ts and
-// ./pages-settings-flows.ts. Imported by dev/oracles/client/client-pages.oracle.test.ts.
+// ./pages-settings-flows.ts. Imported by dev/oracles/client/pages-laws.ts.
 //
 // Survivors: 378 of the 410 faults that gaps.ts plants in settings.ts are caught, by this law and the law of the
 // failed reads (./pages-settings-errors.ts) together.

@@ -1,6 +1,6 @@
 // Oracle (Part 2: port relay, streaming, timeouts, multi-client isolation, stale LOADER_CACHE refresh)
 // for client/inline/parent-fetch-sw.ts.
-// Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts.
+// Imported by dev/oracles/client/parent-fetch-offline-laws.ts.
 
 import { LOADER_CACHE } from "../../../shared/offline.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";

@@ -1,5 +1,5 @@
 // Deep boundary checks for shared/offline.ts and client/inline/viewer-frames.ts,
-// imported by dev/oracles/client/client-doc-files-cache.oracle.test.ts.
+// imported by dev/oracles/client/doc-files-cache-laws.ts.
 
 import viewerFrames from "../../../client/inline/viewer-frames.ts";
 import {
