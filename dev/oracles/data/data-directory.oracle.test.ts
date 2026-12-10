@@ -214,6 +214,24 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         }),
       },
       {
+        // An account that came in while anyone signs in, then added by its address: its next sign-in that verifies the
+        // address lists it (one that doesn't changes nothing), and the invite is gone.
+        name: "an-invite-lists-the-account-that-verifies-its-address",
+        enters: ["invite-lists-the-account"],
+        build: () => ({
+          ops: [
+            { t: "signIn", rule: "anyone" },
+            { t: "join", verified: false },
+            { t: "signIn", rule: "people" },
+            { t: "invite", who: "dee@example.com", role: "user" },
+            { t: "join", verified: false },
+            { t: "join", verified: true },
+            { t: "invite", who: "dee@example.com", role: "admin" },
+            { t: "join", verified: true },
+          ],
+        }),
+      },
+      {
         // A first sign-in comes in by the rule that is set: with the group, someone an admin added as a user stays out
         // while they are outside it (and no share waits for them); added as an admin, they come in (and a share waits).
         name: "first-sign-in-by-the-rule-that-is-set",
@@ -271,6 +289,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "group-offers-no-list",
     "invited-user-outside-group-stays-out",
     "refused-invite-still-waits",
+    "invite-lists-the-account",
     "invited-admin-joins",
     "invited-admin-address-waits",
     "email-to-account",
@@ -389,8 +408,10 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             // Her account the first time, with the role an admin added her with (accounts.ts's makeAccount); then a
             // sign-in again, as accounts.ts's resolve does. Each claims what waited.
             let joined = !!(await dir.users.get("dee"));
-            if (joined) await dir.identities.refreshEmails("dee", v);
-            else {
+            if (joined) {
+              await dir.identities.refreshEmails("dee", v);
+              await dir.invited("dee", v);
+            } else {
               const { may, person } = await dir.joining(v);
               if (may !== (await dir.mayJoin(v))) throw new Error("mayJoin differs from joining().may");
               if (may) {

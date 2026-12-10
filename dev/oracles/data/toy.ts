@@ -215,6 +215,15 @@ export function toyJoin(d: ToyDir, login: string, email: string, groups: string[
     const role = toyInvitedAs(d, email, verified);
     if (role) d.invited.delete(email);
     d.users.set(login, { admin: role === "admin", access: role === "user", groups });
+  } else {
+    // An account whose sign-in verifies an invited address takes the invite as a new account would: where it lets
+    // them in, its role is theirs (an admin stays one), and the wait ends.
+    const role = toyInvitedAs(d, email, verified);
+    const u = d.users.get(login)!;
+    if (role && (role === "admin" || toyRuleAdmits(d, { listed: true, groups }))) {
+      d.invited.delete(email);
+      d.users.set(login, role === "admin" ? { ...u, admin: true } : { ...u, access: true });
+    }
   }
   if (!verified) {
     if (d.emails.get(email) === login) d.emails.delete(email);

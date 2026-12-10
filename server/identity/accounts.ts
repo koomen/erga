@@ -73,7 +73,7 @@ export async function resolve(dir: Directory, v: Vouched, o: { join: boolean; cr
     // Its groups now, for the group rules, first: admission may depend on them.
     await identities.used(v);
     await identities.refreshEmails(known.login, v);
-    await dir.people.signedIn(v);
+    await dir.invited(known.login, v);
     dir.forgetAccess(known.login);
     users.forget(known.login);
     const user = await users.signedIn(known.login, v.name, { create: o.create });

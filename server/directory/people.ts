@@ -15,7 +15,7 @@
 //
 // Their first sign-in makes their account with that role (Identities.createAccount),
 // and the row goes: from then on they're a user (server/directory/users.ts). A sign-in
-// of an account that has the provider account already ends the wait too (signedIn).
+// of an account that has the provider account already gives it that role too (Directory.invited).
 //
 // A row with a `login` is no person who waits: it is an account that keeps its person across a change of the server's
 // sign-in (server/migrations/0001_erga.sql). `bun erga setup` alone writes it, with the person's address at the new sign-in,
@@ -181,7 +181,7 @@ export class People {
 
   /**
    * Someone with an account signed in: a person who waits as their provider account (an email their account verified
-   * only later) waits no more. The row goes; the account keeps its own role. Answers the row's id, or null.
+   * only later) waits no more. The row goes (its role is the account's: Directory.invited). Answers the row's id, or null.
    */
   async signedIn(v: Vouched): Promise<number | null> {
     const p = await this.match(v);

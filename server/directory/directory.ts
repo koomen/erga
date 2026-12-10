@@ -783,6 +783,26 @@ export class Directory {
     return { may: open || !!person, person };
   }
 
+  /**
+   * An account signed in, and its provider verifies an address that an admin added someone by: the invite is that
+   * account's, as a new account's would be (joining). Its role is the account's from now on (an admin stays one), and
+   * the wait ends. Where the rule refuses them, the invite waits on.
+   */
+  async invited(login: string, v: Vouched): Promise<void> {
+    const { person } = await this.joining(v);
+    if (!person) return;
+    await this.sql.run(
+      person.role == "admin"
+        ? "UPDATE users SET role = 'admin' WHERE login = ?1"
+        : "UPDATE users SET access = 'user', added_by = ?2, added_via = ?3 WHERE login = ?1",
+      ...(person.role == "admin" ? [login] : [login, person.addedBy, person.addedVia ?? null])
+    );
+    await this.people.signedIn(v);
+    this.users.forget(login);
+    this.users.accessChanged(login);
+    await this.users.pagesChanged([`user:${login}`]);
+  }
+
   /** Whether someone with no account yet may make one at their first sign-in. */
   async mayJoin(v: Vouched): Promise<boolean> {
     return (await this.joining(v)).may;

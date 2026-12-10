@@ -375,6 +375,38 @@ test("Google Workspace: the hd claim, never the email's domain; a personal accou
   expect((await resolve(dir, google("g1", "eve@example.com"), { join: false })).kind).toBe("refused");
 });
 
+test("an account added by an address it verifies later takes the invite at its next sign-in, where the rule lets it in", async () => {
+  const dir = fresh();
+  await dir.setSignIn(ADMIN, "anyone");
+  // Two accounts whose provider did not verify their address when they came in.
+  await joined(dir, "gia", google("g1", "gia@example.com", null, false));
+  await joined(dir, "hal", google("g2", "hal@example.com", null, false));
+  await dir.setSignIn(ADMIN, "people");
+  expect((await resolve(dir, google("g1", "gia@example.com", null, false), { join: false })).kind).toBe("refused");
+  // An admin adds each by its address: nobody signs in with it yet, so each waits.
+  const { person: gia } = await dir.addUser(ADMIN, { provider: "google", handle: "gia@example.com" }, "user");
+  const { person: hal } = await dir.addUser(ADMIN, { provider: "google", handle: "hal@example.com" }, "admin");
+  expect([gia?.role, hal?.role]).toEqual(["user", "admin"]);
+  // A sign-in that does not verify the address takes nothing.
+  expect((await resolve(dir, google("g1", "gia@example.com", null, false), { join: false })).kind).toBe("refused");
+  expect((await dir.people.list(ADMIN)).length).toBe(2);
+  // One that does: the account is listed (or an admin), by the admin who added it, and the wait ends.
+  expect(await resolve(dir, google("g1", "gia@example.com"), { join: false })).toEqual({ kind: "in", login: "gia" });
+  expect(await resolve(dir, google("g2", "hal@example.com"), { join: false })).toEqual({ kind: "in", login: "hal" });
+  const [g, h] = [await dir.users.get("gia", { fresh: true }), await dir.users.get("hal", { fresh: true })];
+  expect([g?.role, g?.access, g?.addedBy, h?.role, h?.access]).toEqual(["user", true, "koomen", "admin", false]);
+  expect(await dir.people.list(ADMIN)).toEqual([]);
+
+  // With the group as the rule, a user's invite does not let an account outside the group in: it waits on.
+  await dir.setSignIn(ADMIN, "anyone");
+  await joined(dir, "ivy", google("g3", "ivy@example.com", null, false));
+  await group(dir, "workspace", "example.org");
+  const { person: ivy } = await dir.addUser(ADMIN, { provider: "google", handle: "ivy@example.com" }, "user");
+  expect((await resolve(dir, google("g3", "ivy@example.com"), { join: false })).kind).toBe("refused");
+  expect((await dir.people.list(ADMIN)).map((p) => [p.id, p.subject])).toEqual([[ivy!.id, null]]);
+  expect((await dir.users.get("ivy", { fresh: true }))?.access).toBe(false);
+});
+
 test("GitHub organizations: as GitHub answered at each sign-in, recorded on the identity", async () => {
   const dir = fresh();
   await group(dir, "github_org", "acme");

@@ -273,7 +273,10 @@ export function dirReaches(plan: DirHistory): Set<string> {
       const invitedAs = toyInvitedAs(d, DEE.email, op.verified);
       // What the rule alone would say, with nobody invited.
       const byRule = toyMayJoin({ ...d, invited: new Map() }, DEE.email, DEE.groups, op.verified);
+      const listedBefore = d.users.get(DEE.login)?.access;
       const joined = toyJoin(d, DEE.login, DEE.email, DEE.groups, op.verified);
+      // An account, added by its address later: the sign-in that verifies the address lists it.
+      if (!first && listedBefore === false && d.users.get(DEE.login)?.access) r.add("invite-lists-the-account");
       if (joined && waited) r.add(op.verified ? "email-claimed" : "unverified-claims-nothing");
       if (first && joined && invitedAs === "admin" && !byRule) r.add("invited-admin-joins");
       if (first && !joined && invitedAs === "user" && toySignIn(d) === "group") r.add("invited-user-outside-group-stays-out");
