@@ -571,10 +571,10 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
 }
 
 /**
- * `base`, with each text in it that `current` put in and `incoming` has too, in the same place: that text, or that
- * text with more of the writer's after it or before it (a paragraph after one of the others'), or with the words
- * around it taken out. A rebase from it puts that text in one time, not two. A writer that learned of a change by other means than a
- * read writes it again (workspace.ts, merge).
+ * `base`, with each text in it that `current` put in and `incoming` has too, in the same place: that text, or a text
+ * of the writer's with it inside (a paragraph after one of the others', a word around theirs), or with the words
+ * around it taken out. A rebase from it puts that text in one time, not two. A writer that learned of a change by
+ * other means than a read writes it again (workspace.ts, merge).
  */
 export function withShared(base: string, current: string, incoming: string): string {
   if (current == base || incoming == base) return base;
@@ -584,8 +584,8 @@ export function withShared(base: string, current: string, incoming: string): str
     at = 0;
   changesBetween(base, current, false).iterChanges((from, to, _fb, _tb, text) => {
     const ours = text.toString();
-    // (A removal that both made needs nothing: a rebase removes a text one time.)
-    const has = theirs.some((t) => t.from <= from && t.to >= to && (t.insert.startsWith(ours) || t.insert.endsWith(ours)));
+    // (Not a removal: a rebase removes a text one time, and a text of the writer's there is not theirs.)
+    const has = theirs.some((t) => t.from <= from && t.to >= to && t.insert.includes(ours));
     if (!ours || !has) return;
     out += base.slice(at, from) + ours;
     at = to;

@@ -25,10 +25,11 @@ import { changesBetween, describeUnapplied, rebaseWithDrops, withShared, type Dr
 import { applyChanges, assets, files, folders } from "../model/content";
 import { cleanPath } from "../model/pages";
 import { aligned, type Change } from "./minimal";
+import { diffLists } from "../../shared/diff";
 import { aimEdits, type TextEdit } from "../../shared/text-edits";
 import { EDITS } from "../../contracts/tools/types";
 import { broke } from "./faults";
-import { filesNote, nearestNote } from "./nearest";
+import { filesNote, nearestLine, nearestNote } from "./nearest";
 import type { Participant, Room } from "./room";
 
 export { EDITS };
@@ -77,6 +78,12 @@ export function modelPath(path: string): Effect.Effect<string, WorkspaceError> {
   if (!clean) return fail("noPath", "give a file path");
   return Effect.succeed(clean);
 }
+
+/** `text` with changes that are all in its positions and apart from each other. */
+const applied = (text: string, changes: Change[]) =>
+  ChangeSet.of(changes, text.length)
+    .apply(Text.of(text.split("\n")))
+    .toString();
 
 export class Workspace {
   /** Each file as the participant last saw it (read or wrote): the base `write` merges from. */
@@ -142,6 +149,40 @@ export class Workspace {
     });
   }
 
+  /**
+   * The participant was shown some lines of the file as it is now (`sees`: a line's number, from 1), each whole, and
+   * no other line: a search's matches, a part of a read, the nearest line of an edit that failed. What it believes of
+   * those lines is what they say now. (Of a file that it never saw it believes nothing yet: a part's read begins
+   * with `read`.)
+   */
+  shown(path: string, sees: (line: number) => boolean) {
+    const t = files(this.doc).get(path),
+      seen = this.seen.get(path);
+    if (!t || seen == null || seen == t.toString()) return;
+    const parts = diffLists(seen.split("\n"), t.toString().split("\n")) ?? [];
+    const out: string[] = [];
+    let at = 1;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      if (!p.added && !p.removed) {
+        out.push(...p.value);
+        at += p.value.length;
+        continue;
+      }
+      // A change: the lines that the participant believes are there (`gone`), and the lines that are there now.
+      const gone = p.removed ? p.value : [];
+      const came = p.added ? p.value : parts[i + 1]?.added ? parts[++i].value : [];
+      const saw = came.map((_l, j) => sees(at + j));
+      // Line for line: each shown line is as it is now. New lines only: the shown ones are there. Else the lines
+      // do not pair: it has seen the change only if it was shown all of it.
+      if (gone.length == came.length) out.push(...came.map((l, j) => (saw[j] ? l : gone[j])));
+      else if (!gone.length) out.push(...came.filter((_l, j) => saw[j]));
+      else out.push(...(came.length && saw.every(Boolean) ? came : gone));
+      at += came.length;
+    }
+    this.seen.set(path, out.join("\n"));
+  }
+
   /** A file's text for an operation's own use (a search, a page's API): the participant is not shown it, so it has not seen it. */
   peek(path: string): Effect.Effect<string, WorkspaceError> {
     const self = this;
@@ -168,6 +209,9 @@ export class Workspace {
             "changed",
             `${aimed.label} isn't in the current text of ${path}: the file changed since the text your edit was based on (what you last read or wrote of it). Read ${path} again and retry.`
           );
+        // (The error shows the nearest line: whole, it is a line that the participant has seen.)
+        const near = nearestLine(current, e.oldText ?? "");
+        if (near && near.text == current.split("\n")[near.line - 1]) self.shown(path, (n) => n == near.line);
         return yield* fail(
           "notFound",
           `${aimed.label} isn't in the current text of ${path}${seen == current ? ", which is the same as when you last read it" : ""}.${
@@ -246,12 +290,7 @@ export class Workspace {
     if (seen != current)
       changesBetween(current, seen).iterChanges((from, to, _fb, _tb, text) => unseen.push({ from, to, insert: text.toString() }));
     const mine = changes.filter((c) => !unseen.some((u) => c.from < u.to && c.to > u.from));
-    this.see(
-      path,
-      ChangeSet.of([...mine, ...unseen], current.length)
-        .apply(Text.of(current.split("\n")))
-        .toString()
-    );
+    this.see(path, applied(current, [...mine, ...unseen]));
   }
 
   write(path: string, content: string): Effect.Effect<EditResult, WorkspaceError> {

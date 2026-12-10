@@ -25,7 +25,7 @@ import { EDITORS_READ_VERSIONS } from "../model/content";
 import { describeUnapplied, type DroppedChange } from "../model/merge";
 import { WorkspaceError, modelPath, type Workspace } from "../room/workspace";
 import { PAGE_OPERATIONS } from "./page-operations";
-import { readLines, type TextEdit } from "../../shared/text-edits";
+import { linesRead, readLines, type TextEdit } from "../../shared/text-edits";
 import { findInSource } from "../../shared/source-select";
 import { textApi } from "../../templates/shared/text/api/edits";
 import { inputProblem } from "./edit-input";
@@ -193,8 +193,10 @@ function readMany(c: Reach, glob: string): string {
   let out = "",
     i = 0;
   for (; i < paths.length; i++) {
-    const part = `==> ${paths[i]} <==\n${run(c.ws.read(paths[i]))}\n`;
+    const part = `==> ${paths[i]} <==\n${run(c.ws.peek(paths[i]))}\n`;
     if (out.length + part.length > MAX_BYTES) break;
+    // (Only a file in the answer is one that the participant has seen.)
+    run(c.ws.read(paths[i]));
     out += part;
   }
   return i < paths.length
@@ -240,19 +242,26 @@ const FILE_OPERATIONS: DocumentOperation[] = [
         const bytes = await c.readAsset(path);
         if (!bytes) throw new Error(`${path} doesn't exist`);
         return readFile(c, path, bytes);
-      } else all = run(c.ws.read(path));
+      } else all = run(c.ws.peek(path));
+      // Of the file as it is now, the participant has seen the lines that the answer shows whole, and no other.
+      const saw = (from: number, to: number) => {
+        if (p.version != null) return;
+        if (c.ws.seenAt(path) == null || (from == 1 && to == all.split("\n").length)) run(c.ws.read(path));
+        else c.ws.shown(path, (n) => n >= from && n <= to);
+      };
       if (p.selector != null || p.css_rule != null) {
         const found = findInSource(all, path, { selector: p.selector, cssRule: p.css_rule });
         if (typeof found == "string") throw new Error(found);
         const [a, b] = found.lines;
+        saw(a + (found.from > 0 && all[found.from - 1] != "\n" ? 1 : 0), b - (found.to < all.length && all[found.to] != "\n" ? 1 : 0));
         return text(
           `[${path}, ${a == b ? `line ${a}` : `lines ${a}-${b}`}: the ${p.selector != null ? `element "${p.selector}"` : `CSS rule "${p.css_rule}"`}]\n${all.slice(found.from, found.to)}`
         );
       }
       const lines = all.split("\n").length;
       if ((p.offset ?? 1) > lines && lines > 1) throw new Error(`Offset ${p.offset} is beyond the end of the file (${lines} lines)`);
-      const out = readLines(all, p.offset ?? 1, p.limit ?? MAX_LINES, MAX_BYTES);
-      return text(out);
+      saw(...linesRead(all.split("\n"), p.offset ?? 1, p.limit ?? MAX_LINES, MAX_BYTES));
+      return text(readLines(all, p.offset ?? 1, p.limit ?? MAX_LINES, MAX_BYTES));
     },
   },
   {
@@ -331,11 +340,16 @@ const FILE_OPERATIONS: DocumentOperation[] = [
       for (const f of c.ws.paths()) {
         if (out.length >= 100) break;
         if ((only && !only.test(f)) || !c.ws.isText(f)) continue;
+        // A line that the answer shows whole is one that the participant has seen (and no other line of the file).
+        const whole = new Set<number>();
         run(c.ws.peek(f))
           .split("\n")
           .forEach((line, i) => {
-            if (out.length < 100 && re.test(line)) out.push(`${f}:${i + 1}:${cut(line)}`);
+            if (out.length >= 100 || !re.test(line)) return;
+            out.push(`${f}:${i + 1}:${cut(line)}`);
+            if (line.length <= 300) whole.add(i + 1);
           });
+        if (whole.size) c.ws.shown(f, (n) => whole.has(n));
       }
       return text(out.length ? out.join("\n") + (out.length == 100 ? "\n[First 100 matches.]" : "") : "No matches.");
     },

@@ -1,8 +1,8 @@
 // The model and the driver of the law workspace.write-merges (workspace-room.oracle.test.ts): an agent that edits
 // and writes a file from what it remembers of it (what it read, with its own edits and writes), while others change
 // the same file. The agent never reads again unless the history says so: that is the case the law is for. It calls
-// the document's operations, as an agent's tools do; grep and document_api show it no file, so they change nothing
-// of what it remembers. An edit of its own (one line, every match of a class, or a page's edit by call_edit) adds only
+// the document's operations, as an agent's tools do. A grep shows it one line as it is now, and it remembers that
+// line so; document_api shows it no file, so it changes nothing of what it remembers. An edit of its own (one line, every match of a class, or a page's edit by call_edit) adds only
 // that edit to what it remembers.
 //
 // The file is a list of lines, <p class="C" id="lN">WORD</p>. A change is to one line's word (its text) or to its
@@ -26,7 +26,8 @@ export const MergeHistorySchema = Schema.Struct({
   steps: Schema.Array(
     Schema.Union([
       Schema.Struct({ op: Schema.Literal("read") }),
-      Schema.Struct({ op: Schema.Literal("grep") }),
+      // A search that shows the agent one line, as it is now.
+      Schema.Struct({ op: Schema.Literal("grep"), line: Schema.Literals(LINES) }),
       Schema.Struct({ op: Schema.Literal("apis") }),
       Schema.Struct({ op: Schema.Literal("other"), line: Schema.Literals(LINES), word: Schema.Literals(WORDS) }),
       Schema.Struct({ op: Schema.Literal("otherTag"), line: Schema.Literals(LINES), cls: Schema.Literals(CLASSES) }),
@@ -85,7 +86,8 @@ export function modelMerges(h: MergeHistory): { outcomes: MergeOutcome[]; text: 
   const outcomes: MergeOutcome[] = [];
   for (const s of h.steps) {
     if (s.op == "read") mem = actual.map((l) => ({ ...l }));
-    else if (s.op == "grep" || s.op == "apis") continue;
+    else if (s.op == "grep") mem[s.line] = { ...actual[s.line]! };
+    else if (s.op == "apis") continue;
     else if (s.op == "other") actual[s.line]!.word = s.word;
     else if (s.op == "otherTag") actual[s.line]!.cls = s.cls;
     else if (s.op == "otherAppend") actual.push({ cls: "a", word: s.word });
@@ -205,8 +207,10 @@ export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOut
   const outcomes: MergeOutcome[] = [];
   for (const s of h.steps) {
     if (s.op == "read") mem = parse(await call("read", { path: "index.html" }));
-    else if (s.op == "grep") await call("grep", { pattern: "class=" });
-    else if (s.op == "apis") await call("document_api", {});
+    else if (s.op == "grep") {
+      const shown = (await call("grep", { pattern: `id="l${s.line}"`, literal: true })).replace(/^index\.html:\d+:/, "");
+      mem[s.line] = parse(shown)[0]!;
+    } else if (s.op == "apis") await call("document_api", {});
     else if (s.op == "other") others(s.line, /(?<=>)[^<]*(?=<\/p>)/, s.word);
     else if (s.op == "otherTag") others(s.line, /(?<=class=")[^"]*/, s.cls);
     else if (s.op == "otherAppend")
@@ -272,8 +276,8 @@ export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOut
 }
 
 // ---- A change that the agent's write and others both made (law workspace.write-shared-change) ----
-// The agent read `base`; others made it `current`; the agent, which learned of their change by other means than a
-// read (a search's answer), writes `content`. `text` is the file after the write: their change one time.
+// The agent read `base`; others made it `current`; the agent, which learned of their change by no answer of the
+// room's (the person told it), writes `content`. `text` is the file after the write: their change one time.
 
 export const SHARED_CASES = {
   "the-same-word": {
@@ -305,6 +309,19 @@ export const SHARED_CASES = {
     current: "<p>one TWO three</p>\n",
     content: "<p>TWO</p>\n",
     text: "<p>TWO</p>\n",
+  },
+  "their-word-inside-a-word-of-the-agent": {
+    base: "<p>one two three</p>\n",
+    current: "<p>one TWO three</p>\n",
+    content: "<p>A-TWO-B</p>\n",
+    text: "<p>A-TWO-B</p>\n",
+  },
+  // What they took out is no text that the agent's content has: the agent's word there stays (beside theirs, as before).
+  "their-removal-is-not-shared-and-the-agents-word-stays": {
+    base: "<p>x x <b>bold</b></p>\n",
+    current: "<p>x a-b</p>\n",
+    content: "<p>x NEW</p>\n",
+    text: "<p>x a-NEW</p>\n",
   },
   "their-word-with-more-after-it": {
     base: "<p>Second point.</p>\n",
@@ -362,11 +379,10 @@ export const SHARED_CASES = {
 export type SharedCase = keyof typeof SHARED_CASES;
 export const SHARED_CASE_NAMES = Object.keys(SHARED_CASES) as [SharedCase, ...SharedCase[]];
 
-/** The case on a real Workspace: the file after the agent's write, and what the write said. */
-export async function driveShared(name: SharedCase): Promise<{ text: string; said: string }> {
-  const c = SHARED_CASES[name];
+/** An agent's operations on a real Workspace with one file, index.html: its text, and a call's answer (or "refused: " and why). */
+export function agentOn(base: string): { t: Y.Text; doc: Y.Doc; call: (op: string, args: Record<string, unknown>) => Promise<string> } {
   const doc = new Y.Doc();
-  const t = new Y.Text(c.base);
+  const t = new Y.Text(base);
   doc.transact(() => yFiles(doc).set("index.html", t));
   const p: Participant = {
     act: { login: "ada", via: "their agent" },
@@ -380,18 +396,29 @@ export async function driveShared(name: SharedCase): Promise<{ text: string; sai
     canEdit: () => true,
     edited: () => {},
     during: (_call: unknown, run: () => Promise<unknown>) => run(),
+    // (One old version, of any name: the file as it began.)
+    versions: {
+      state: () => Promise.reject(new Error("no versions here")),
+      files: () => Promise.resolve(new Map([["index.html", new TextEncoder().encode(base)]])),
+    },
   } as unknown as Reach;
   const call = (op: string, args: Record<string, unknown>): Promise<string> =>
     runOperation(reach, op, args).then(
       (r) => (r[0]?.type == "text" ? r[0].text : ""),
       (e) => `refused: ${(e as Error).message}`
     );
+  return { t, doc, call };
+}
+
+/** The case on a real Workspace: the file after the agent's write, and what the write said. */
+export async function driveShared(name: SharedCase): Promise<{ text: string; said: string }> {
+  const c = SHARED_CASES[name];
+  const { t, doc, call } = agentOn(c.base);
   await call("read", { path: "index.html" });
   doc.transact(() => {
     t.delete(0, t.length);
     t.insert(0, c.current);
   });
-  await call("grep", { pattern: "p" });
   const said = await call("write", { path: "index.html", content: c.content });
   return { text: t.toString(), said: said.split(".")[0]! };
 }

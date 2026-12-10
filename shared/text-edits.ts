@@ -113,11 +113,17 @@ export function applySpans(text: string, spans: readonly Span[]): string {
  */
 export function readLines(text: string, offset: number, limit: number, maxChars: number): string {
   const lines = text.split("\n");
+  const [first, end] = linesRead(lines, offset, limit, maxChars);
+  const out = lines.slice(first - 1, end).join("\n");
+  return end < lines.length ? `${out}\n\n[Showing lines ${first}-${end} of ${lines.length}. Use offset=${end + 1} to continue.]` : out;
+}
+
+/** The lines that `readLines` answers: the first and the last (from 1). */
+export function linesRead(lines: readonly string[], offset: number, limit: number, maxChars: number): [number, number] {
   const start = Math.max(0, offset - 1),
     last = Math.min(lines.length, start + limit);
   let end = start,
     size = -1;
   while (end < last && (end == start || size + 1 + lines[end].length <= maxChars)) size += 1 + lines[end++].length;
-  const out = lines.slice(start, end).join("\n");
-  return end < lines.length ? `${out}\n\n[Showing lines ${start + 1}-${end} of ${lines.length}. Use offset=${end + 1} to continue.]` : out;
+  return [start + 1, end];
 }

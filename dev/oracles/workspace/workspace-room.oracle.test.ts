@@ -501,7 +501,7 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
   law: {
     id: "workspace.write-merges",
     statement:
-      "An agent's edit or write changes only what its content differs in from what it last read or wrote: what others changed since stays, also over two writes with no read between, and after a grep or document_api (which show it no file); a tag that both changed keeps the others' value, and the write says which line was not applied.",
+      "An agent's edit or write changes only what its content differs in from what it last read or wrote: what others changed since stays, also over two writes with no read between, and after a document_api (which shows it no file) or a grep (which shows it one line: it has seen that line as it is now, and no other); a tag that both changed keeps the others' value, and the write says which line was not applied.",
     authority: "document/room/workspace.ts; document/api/operations.ts",
   },
   arbitrary: Arbitrary.schema(MergeHistorySchema),
@@ -530,11 +530,11 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
         },
       },
       {
-        name: "a-search-or-a-list-of-edits-between-shows-the-agent-nothing",
+        name: "a-search-shows-the-agent-one-line-and-a-list-of-edits-none",
         history: {
           steps: [
             { op: "other", line: 1, word: "red" },
-            { op: "grep" },
+            { op: "grep", line: 0 },
             { op: "write", line: 0, word: "one" },
             { op: "otherAppend", word: "x" },
             { op: "apis" },
@@ -595,7 +595,7 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
           steps: [
             { op: "other", line: 1, word: "two" },
             { op: "otherTag", line: 0, cls: "b" },
-            { op: "grep" },
+            { op: "grep", line: 2 },
             { op: "write", line: 1, word: "two" },
             { op: "writeBoth", cls: "b", word: "red" },
             { op: "other", line: 2, word: "x" },
@@ -611,11 +611,26 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
             { op: "otherAppend", word: "two" },
             { op: "other", line: 1, word: "red" },
             { op: "otherTag", line: 2, cls: "c" },
-            { op: "grep" },
+            { op: "grep", line: 0 },
             { op: "writeSeen", word: "blue" },
             { op: "otherAppend", word: "x" },
             { op: "writeSeen", word: "one" },
             { op: "write", line: 0, word: "two" },
+          ],
+        },
+      },
+      {
+        name: "a-line-that-a-search-showed-is-seen-and-the-others-are-not",
+        history: {
+          steps: [
+            { op: "other", line: 0, word: "two" },
+            { op: "other", line: 1, word: "red" },
+            { op: "otherTag", line: 1, cls: "b" },
+            { op: "grep", line: 1 },
+            { op: "edit", line: 1, word: "blue" },
+            { op: "write", line: 2, word: "x" },
+            { op: "writeTag", line: 1, cls: "c" },
+            { op: "edit", line: 0, word: "one" },
           ],
         },
       },
@@ -673,7 +688,7 @@ defineOracle<{ name: SharedCase }, { name: SharedCase }, { text: string; said: s
   law: {
     id: "workspace.write-shared-change",
     statement:
-      "A change that others made and that the agent's write has too (it learned of it from a search's answer, not a read) is made one time: the same text, or that text with more of the agent's before or after it, or with the next words taken out. Another text in the same place is not the same change: both stay.",
+      "A text that others put in and that the agent's write has too (it learned of it from the person, not from an answer of the room's) is put in one time: the same text, or a text of the agent's with it inside, or with the words around it taken out. Another text in the same place, or a removal of theirs, is not shared: both sides' texts stay.",
     authority: "document/room/workspace.ts; document/model/merge.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(SHARED_CASE_NAMES) })),

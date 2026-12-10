@@ -12,6 +12,7 @@ import { StoreError } from "../../../document/store/storage.ts";
 import { defineOracle, differs, pass, type OracleTarget } from "../index.ts";
 import { driveMoreOps, MORE_OPS_SCENARIOS } from "./ops-more-scenarios.ts";
 import { makeReach, txt } from "./ops-reach.ts";
+import { driveShown, SHOWN_CASE_NAMES, SHOWN_CASES } from "./shown-lines.ts";
 
 // ============================================================================
 // 1. Document operations & Tree ops (`document/api/operations.ts`)
@@ -465,4 +466,22 @@ defineOracle<OpsScenario, OpsScenario, { ok: boolean }>({
   model: () => ({ ok: true }),
   check: (_p, trace, expected) =>
     differs("workspace.operations", "out", trace.find((o) => o.checkpoint === "out")?.value, expected) ?? pass,
+});
+
+// What an answer shows of a file is what the agent has seen of it (the cases: shown-lines.ts).
+defineOracle<{ name: string }, { name: string }, { text: string }>({
+  id: "workspace.shown-lines",
+  owns: ["document/api/operations.ts", "document/room/workspace.ts"],
+  law: {
+    id: "workspace.shown-lines",
+    statement:
+      "An agent has seen the lines of a file that an answer showed it whole, as they are now, and no other line: a grep's matches, a part of a read (lines or an element), the nearest line of an edit that failed. Its next write changes nothing in a line that it writes as shown, and what others did in the lines that no answer showed stays.",
+    authority: "document/api/operations.ts; document/room/workspace.ts",
+  },
+  arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(SHOWN_CASE_NAMES) })),
+  histories: { fixedSeeds: [0], runs: 5, fixed: SHOWN_CASE_NAMES.map((name) => ({ name, history: { name } })) },
+  targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("text", await driveShown(h.name)) }],
+  model: (h) => ({ text: SHOWN_CASES[h.name]!.text }),
+  check: (_p, trace, expected) =>
+    differs("workspace.shown-lines", "text", trace.find((o) => o.checkpoint === "text")?.value, expected) ?? pass,
 });
