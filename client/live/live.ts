@@ -28,10 +28,12 @@
 // (`keep`: the editor's caret and view, the open task on the board, the files
 // attached to the agent's next message). The reloaded page puts it all back.
 // A page that keeps reloading (two versions answering at once, while a
-// deploy rolls out) waits longer each time. A script that finds the page on
-// another release for sure (one of the editor's files didn't load in the
-// document's frame: client/shell/main.ts) says so (`stale`): the page
-// reloads the same way, with no ask.
+// deploy rolls out) waits longer each time. A script whose page couldn't load
+// one of the editor's files (in the document's frame: client/shell/main.ts)
+// says so (`missed`): the page asks at once, and again later, as after a
+// connection that came back. It reloads only if the server answers with
+// another release: offline, or when the file was only one that this browser
+// didn't keep, nothing answers, and the page stays with what it shows.
 
 import { RESTORE_KEY, restored, type Saved } from "./restore";
 import type { ConnectionState, Live } from "./client";
@@ -136,9 +138,10 @@ export function mountLive(restore: () => Saved | null = restored): void {
       showNote();
     },
     check: (why) => check(why),
-    stale(why) {
-      console.info(`erga: ${why}: this page reloads at the next quiet moment`);
-      reloadSoon();
+    missed(why) {
+      console.info(`erga: ${why}: is the server on another release?`);
+      check("a request failed");
+      recheckSoon();
     },
     signedOut(fn) {
       if (out) fn();

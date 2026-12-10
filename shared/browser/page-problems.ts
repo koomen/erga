@@ -68,8 +68,8 @@ export function fileKind(tag: string, url: string): "stylesheet" | "script" | "i
  * Whether a file that didn't load is one of Erga's release (the editor's files, named by their hash, and the libraries
  * that import them), on the page's origin (`at`: its address; the viewer relays them there): no page names one by
  * mistake. It fails as a release rolls out (the page asks one version, the file another) or after one (the release
- * before's files are gone): the tab is on another release than the server, and loads again (Live.stale,
- * client/live/live.ts).
+ * before's files are gone), or the browser is offline and never kept it: the tab asks the server, and loads again
+ * for another release (Live.missed, client/live/live.ts).
  */
 export function isReleaseFile(url: string, at: string): boolean {
   const u = URL.canParse(url, at) ? new URL(url, at) : null;
