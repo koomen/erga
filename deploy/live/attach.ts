@@ -212,6 +212,7 @@ export function startAttachWarmup(): AttachWarmup {
       await ready;
       let doc: { address: string; id: string } | null = null;
       let connection = "";
+      let detached = false;
       let tokenId: string | null = null;
       const step = async (n: number, what: string, body: () => Promise<Ok>) => {
         let res: Ok;
@@ -351,16 +352,24 @@ export function startAttachWarmup(): AttachWarmup {
           "Detach from the pane: the bridge lets go, and the terminal stays alive",
           async () => {
             await r.page.click("#agent-model-btn");
-            const dc = r.page.locator("#agent-menu .dc");
+            const rows = await r.page.$$eval("#agent-menu .row", (els) =>
+              els
+                .filter((e) => e.querySelector(".dc"))
+                .map((e) => ({ id: (e as HTMLElement).dataset.id ?? "", name: e.querySelector(".name")?.textContent ?? "" }))
+            );
+            const { mine, others } = menuSessions(rows, connection);
+            if (!mine) return { ok: false, note: `ada's menu has no row of ${connection}${others}` };
+            const dc = r.page.locator(`#agent-menu .row[data-id="${mine}"] .dc`);
             const said = await dc.getAttribute("aria-label");
-            if (said != `Detach Claude Code (${name})`) return { ok: false, note: `the menu's button says "${said}"` };
+            if (said != `Detach Claude Code (${name})`) return { ok: false, note: `the menu's button says "${said}"${others}` };
             await dc.click();
             const gone = await poll(async () => !(await bridge("status")).out.includes(connection), 15_000);
-            if (!gone) return { ok: false, note: `the bridge still has ${connection}` };
+            if (!gone) return { ok: false, note: `the bridge still has ${connection}${others}` };
+            detached = true;
             const g = await hcJson<HcTerminal>("get", terminal);
             return g?.state == "live" && g.exit_code == null
-              ? { ok: true, note: `${connection} detached; ${terminal} is live` }
-              : { ok: false, note: `the terminal after Detach: ${JSON.stringify(g)}` };
+              ? { ok: true, note: `${connection} detached; ${terminal} is live${others}` }
+              : { ok: false, note: `the terminal after Detach: ${JSON.stringify(g)}${others}` };
           },
         ],
       ];
@@ -403,9 +412,14 @@ export function startAttachWarmup(): AttachWarmup {
         signalDetached();
         await step(
           7,
-          "teardown: the terminal killed and removed, the token revoked, the document deleted, the folders removed",
+          "teardown: the session detached, the terminal killed and removed, the token revoked, the document deleted, the folders removed",
           async () => {
             const problems: string[] = [];
+            // A step that failed before Detach leaves the session in ada's menu on every page: the bridge lets it go first.
+            if (connection && !detached) {
+              const d = await bridge("disconnect", connection);
+              if (!d.ok) problems.push(`disconnect ${connection}: ${(d.err || d.out).slice(0, 200)}`);
+            }
             const auth = `${home}/state/auth.json`;
             const token = existsSync(auth) ? bridgeToken(r.origin, auth) : null;
             const revokeToken = async () => {
@@ -432,6 +446,21 @@ export function startAttachWarmup(): AttachWarmup {
 /** `bun erga live`'s check of a real terminal agent attached to the pane: steps 1 to 7, a line each. */
 export async function attachSelf(r: AttachRun): Promise<void> {
   await startAttachWarmup().finish(r);
+}
+
+/**
+ * The run's own session among the attached sessions in ada's agent menu (rows with a Detach button), by its connection
+ * id, and a note on any other: a leftover of an earlier round, or one attached by hand.
+ */
+export function menuSessions(rows: readonly { id: string; name: string }[], connection: string): { mine: string | null; others: string } {
+  const mine = `local:${connection}`;
+  const others = rows.filter((r) => r.id != mine);
+  return {
+    mine: rows.some((r) => r.id == mine) ? mine : null,
+    others: others.length
+      ? ` (ada's menu also had ${others.length} other attached session${others.length == 1 ? "" : "s"}: ${others.map((o) => o.name || o.id).join(", ")})`
+      : "",
+  };
 }
 
 const answers = (page: Page) =>
