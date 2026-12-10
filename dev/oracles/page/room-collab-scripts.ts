@@ -33,7 +33,7 @@ import {
   Tab,
 } from "./room-collab-room.ts";
 
-export const MODES = ["sync", "paths", "standby", "ping", "ends", "reload", "stale-hello", "two-tabs"] as const;
+export const MODES = ["sync", "paths", "standby", "ping", "ends", "reload", "stale-hello", "two-tabs", "merge-throws"] as const;
 export type Script = { mode: (typeof MODES)[number] };
 
 export const EXPECTED: Record<Script["mode"], unknown> = {
@@ -98,6 +98,8 @@ export const EXPECTED: Record<Script["mode"], unknown> = {
   // The offline word is in the new history one time; the file that was deleted stays deleted, the new one is as the
   // new history has it.
   "two-tabs": { tabs: ["<p>one two</p>", "<p>one two</p>"], room: "<p>one two</p>", files: ["index.html", "new.html"], made: "n!" },
+  // (By lines: her paragraphs with the room's between them; each word of both is there.)
+  "merge-throws": { room: "<p>a b a b c a a</p>\n<p>R0x</p>\n<p>B0</p>\n", agreed: true, said: 1 },
 };
 
 async function sync(host: Host) {
@@ -495,6 +497,52 @@ async function twoTabs(host: Host, timers: Timers) {
   return out;
 }
 
+/**
+ * The room lost its history while the tab was away, and the merge of what the tab kept (adopt) throws on these texts
+ * (paragraphs joined by both: document/model/merge.ts, a throw that main's merge has). The tab's word goes in all the
+ * same, with the room's, and the page says once that it did so by a plain merge.
+ */
+async function mergeThrows(host: Host, timers: Timers) {
+  const room = new Room({ [PAGE]: "<p>a b a b</p>\n<p>c a a</p>\n<p>b</p>\n" });
+  const settle = async () => {
+    do await idle();
+    while (room.pump());
+  };
+  const load = async () => {
+    const t = openTab([], { keep: "doc", start: Promise.resolve(room.start()) });
+    await idle();
+    room.accept(t.socks[0]);
+    await settle();
+    t.c.join(ADA, PAGE, null);
+    t.editor = await started(t.c);
+    await settle();
+    return t;
+  };
+  const a = await load();
+  // Off the network she joins the first two paragraphs and types a word; the room puts a paragraph in, and stores.
+  a.socks[0].closes(1006);
+  a.c.push(change(a.editor, "<p>a b a b c a a</p>\n<p>B0</p>\n"));
+  room.edit("<p>a b a b</p>\n<p>R0x</p>\n<p>c a a</p>\n<p>b</p>\n");
+  room.store();
+  host.fire("pagehide");
+  await idle();
+  host.clear();
+  for (const e of timers.pending()) e.cleared = true;
+  room.begin();
+  let said = 0;
+  const { error } = console;
+  console.error = () => void said++;
+  try {
+    const b = await load();
+    const out = { room: room.text(), agreed: agreed(b) == room.text(), said };
+    b.c.close();
+    await idle();
+    return out;
+  } finally {
+    console.error = error;
+  }
+}
+
 export const SCRIPTS: Record<Script["mode"], (host: Host, timers: Timers) => Promise<unknown>> = {
   sync,
   paths,
@@ -504,4 +552,5 @@ export const SCRIPTS: Record<Script["mode"], (host: Host, timers: Timers) => Pro
   reload,
   "stale-hello": staleHello,
   "two-tabs": twoTabs,
+  "merge-throws": mergeThrows,
 };

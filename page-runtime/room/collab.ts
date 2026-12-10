@@ -310,6 +310,8 @@ export class Collab {
    * (`base`). That text may be behind the files: the room stored an edit, and lost its history before this tab heard so
    * (it was off the network). So what the files' text has already goes in no second time (document/model/merge.ts,
    * rebaseOnce). One tab takes it (claimKept), so they go in once.
+   * Trap: claimKept has taken it out of the browser before the merge runs, so nothing here may throw: a merge that
+   * throws goes in by a plain one (adopted), else what the tab typed off the network is gone.
    */
   private async adopt(k: Kept): Promise<void> {
     const bases = this.opts.keep ? await claimKept(this.opts.keep, k.epoch) : null;
@@ -324,7 +326,7 @@ export class Collab {
           ours = text.toString(),
           t = files(this.doc).get(path);
         if (base == null || ours == base || !t) continue;
-        const did = applyChanges(t, rebaseOnce(base, t.toString(), ours));
+        const did = applyChanges(t, adopted(path, base, t.toString(), ours));
         inserted ||= did.inserted;
         deleted ||= did.deleted;
       }
@@ -935,4 +937,18 @@ function textBefore(t: Y.Text): string {
   let s = "";
   for (let n = t._start; n; n = n.right) s += n.content.getContent().join("");
   return s;
+}
+
+/**
+ * The edits of `ours` (a kept replica's text of a file) as changes of `current`, both made from `base` (adopt). Where
+ * rebaseOnce throws (it does on some paragraphs joined by both), a plain merge of the two by lines, which can't: each
+ * line of both sides stays, and a line that both changed may show two times. The page says so in its console.
+ */
+function adopted(path: string, base: string, current: string, ours: string): ChangeSet {
+  try {
+    return rebaseOnce(base, current, ours);
+  } catch (e) {
+    console.error(`page editor: ${path}: what this tab kept went in by a plain merge (${e}); check the page`);
+    return changesBetween(base, ours).map(changesBetween(base, current));
+  }
 }
