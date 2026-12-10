@@ -185,6 +185,9 @@ export const app = (outside: Outside): Route =>
     if (isPagesSite(url, p)) return fromWeb(withSecurity(response, url, "pages"));
     // A document's own HTML (its files under /d/<id>/, a published page served directly) is its own: nothing of the site's goes in.
     const own = response.headers.has(OWN_ACCOUNT);
+    // The editor's built files go out as built: the same bytes for everyone, which any cache keeps for a year (pages/assets.ts).
+    // (The editor's page, /_erga/editor-<hash>.html, is HTML: a corner in it would be the first asker's, for everyone after.)
+    if (isAsset(url.pathname)) return fromWeb(withSecurity(response, url, "site"));
     const page = yield* call(() =>
       withAccount(
         response,
@@ -207,11 +210,11 @@ export const app = (outside: Outside): Route =>
         url.pathname + url.search
       )
     );
-    // And every page of the site's own follows a redeploy; not the editor's own files (editor.html is a part of a page).
-    // Then what every answer says about how a browser may use it: HTTPS only, no other site's frame (security.ts).
-    // (The script rule, a nonce in each <script>, on its pages: not the editor's files, which are as they were built.)
-    const live = own || isAsset(url.pathname) ? page : yield* call(() => withLive(page, request));
-    return fromWeb(withSecurity(live, url, "site", !isAsset(url.pathname)));
+    // And every page of the site's own follows a redeploy.
+    // Then what every answer says about how a browser may use it: HTTPS only, no other site's frame (security.ts),
+    // and the script rule, a nonce in each <script>.
+    const live = own ? page : yield* call(() => withLive(page, request));
+    return fromWeb(withSecurity(live, url, "site", true));
   });
 
 const SIGN = { domain: "none", exempt: SIGN_IN } as const;

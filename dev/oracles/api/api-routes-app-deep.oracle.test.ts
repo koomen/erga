@@ -25,6 +25,8 @@ import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs } fr
 import { CurrentPlatform, fromWeb, toWeb } from "../../../server/http.ts";
 import { CLEAR_PATH, OWN_ACCOUNT, useAssets, WORKER_PATH } from "../../../server/pages/index.ts";
 import { DOMAIN_SIGN_OUT } from "../../../server/identity/index.ts";
+import { ERGA } from "../../../server/sites/domains.ts";
+import { forgetSite } from "../../../server/sites/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { ERGA, forgetSite } from "../../../server/sites/index.ts";
 import { makeHttpsApp } from "../https-app.ts";
@@ -797,6 +799,8 @@ defineOracle<AppDeepCase>({
           const pSignedIn = makeRoutePlatform({ accessMode: true });
           const pSignedOut = makeRoutePlatform({ session: null });
           const rRootIn = await runApp(new Request("https://erga.example/?foo=1"), pSignedIn);
+          // (What this process remembers of the Erga domain's site is another test's: a file before this one published there.)
+          await forgetSite(pSignedOut, new URL("https://erga.example/"), ERGA);
           const rRootOut = await runApp(new Request("https://erga.example/"), pSignedOut);
           const rLogo = await runApp(new Request("https://erga.example/logo.png"), pSignedOut);
           const rRelease = await runApp(new Request("https://erga.example/api/release"), pSignedOut);

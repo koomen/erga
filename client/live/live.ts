@@ -227,6 +227,9 @@ export function mountLive(restore: () => Saved | null = restored): void {
     }
     const left = !out && navigator.onLine && !gone.length ? Math.min(...down.map((c) => c.since)) + NOTE_AFTER_MS - now() : 0;
     if (left > 0) {
+      // (None down for long enough: the note goes, with the words of a connection that may be back by now.)
+      note?.remove();
+      note = null;
       noteTimer = window.setTimeout(showNote, left);
       return;
     }
@@ -433,11 +436,10 @@ export function mountLive(restore: () => Saved | null = restored): void {
       }
     }
     const saved: Saved = { url: location.pathname + location.search, at: now(), page: savePage(), keep, ...(hand ? { hand } : {}) };
-    if (!session.set(RESTORE_KEY, JSON.stringify(saved))) {
-      // Too much to keep (files attached to a draft, say): keep the rest.
-      for (const [name, v] of Object.entries(keep)) if (JSON.stringify(v ?? null).length > 200_000) delete keep[name];
-      session.set(RESTORE_KEY, JSON.stringify(saved));
-    }
+    if (session.set(RESTORE_KEY, JSON.stringify(saved))) return;
+    // Too much to keep (files attached to a draft, say): keep the rest; else the page's own state alone.
+    for (const [name, v] of Object.entries(keep)) if (JSON.stringify(v ?? null).length > 200_000) delete keep[name];
+    if (!session.set(RESTORE_KEY, JSON.stringify(saved))) session.set(RESTORE_KEY, JSON.stringify({ ...saved, keep: {} }));
   }
 
   // A reload by hand, or the page left any other way: what the keepers that asked keep (everyReload), in case it's a reload.
@@ -561,8 +563,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
         for (const [k, [x, y]] of scrolls) {
           const el = k ? find(k) : document.scrollingElement;
           if (!el) continue;
-          // Only once there's room to scroll that far (its content may still be loading), or at the end.
-          if (el.scrollHeight - el.clientHeight + 1 < y && !last) continue;
+          // Only once there's room to scroll that far, down and across (its content may still be loading), or at the end.
+          if ((el.scrollHeight - el.clientHeight + 1 < y || el.scrollWidth - el.clientWidth + 1 < x) && !last) continue;
           if (k) {
             el.scrollLeft = x;
             el.scrollTop = y;
