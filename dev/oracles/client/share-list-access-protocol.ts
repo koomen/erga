@@ -1,7 +1,19 @@
 // Oracle for client/common/share-list.ts (`client.share-list.optimistic-and-doc-switch`): optimistic edits, rollback
 // on refusal, concurrent-save re-read, lsAtMount dedup, safeAvatar/DOM badges/publicSharing, and a cache that one
-// document's list never writes over another's. It holds the fix of that cache.
+// document's list never writes over another's, a share by email that waits for a first sign-in, and the server's offer
+// to add someone who can't sign in. It holds the fix of that cache.
 // Imported by dev/oracles/client/client-auth-tools.oracle.test.ts.
+//
+// Survivors: 168 of the 193 faults that gaps.ts plants in share-list.ts are caught, and 5 more hang the run.
+//   - ROLES and LOADING (11): code that runs when the file loads; the tool plants no fault there. The first history
+//     reads the three role names and "Loading…" off the page all the same.
+//   - `notUsers ?? []` (1): a Set made from nothing is empty too.
+//   - `before.permissions ?? []` (1): no history changes a share after an answer that has no list.
+//   - `at <= 0` (1): differs only for a change to the first row; in the histories that is the owner's, which has no menu.
+//   - `role != "none"` in the wait's line (2): the answer to a removal has no row for that address, so the line is
+//     empty either way.
+//   - `return false` as undefined (2): callers only ask whether it is true.
+//   - `again` not reset, or set without a change on its way (2): one read more or one read later; the list ends the same.
 
 import { Schema } from "effect";
 import { shareList } from "../../../client/common/share-list.ts";
@@ -140,7 +152,12 @@ class MiniOption extends MiniEl {
 // Law 1: client/common/share-list.ts (optimistic edits, rollback, doc-switch)
 // ============================================================================
 
-const ShareScenarioSchema = Schema.Literals(["renderAndOptimistic", "concurrencyAndRollback", "docSwitchStaleIsolation"]);
+const ShareScenarioSchema = Schema.Literals([
+  "renderAndOptimistic",
+  "concurrencyAndRollback",
+  "emailShareAndAdminOffer",
+  "docSwitchStaleIsolation",
+]);
 type ShareScenario = typeof ShareScenarioSchema.Type;
 let shareSeq = 0;
 
@@ -426,7 +443,12 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
       checkEq(bad, "uncached-change-shows-saving", h.status.textContent, "Saving…");
       resolvers.shift()!(Response.json({ ok: false, error: "Denied" }, { status: 403 }));
       await flushMicro();
-      checkEq(bad, "refused-submit-keeps-input-and-error", [h.who.value, h.status.textContent], ["first-add", "Denied"]);
+      checkEq(
+        bad,
+        "refused-submit-keeps-input-and-error-without-offer",
+        [h.who.value, h.status.textContent, h.status.children.length],
+        ["first-add", "Denied", 0]
+      );
 
       const pRead = list.read();
       resolvers.shift()!(
@@ -523,6 +545,107 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
       return bad;
     }
 
+    if (scenario == "emailShareAndAdminOffer") {
+      const calls: Record<string, unknown>[] = [];
+      const replies: Response[] = [];
+      globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+        calls.push(JSON.parse(String(init?.body ?? "{}")));
+        return replies.shift()!;
+      }) as typeof fetch;
+      const owner = { login: "alice", role: "owner", granted: null };
+      const dana = { login: "dana@example.com", role: "viewer", granted: null };
+      const bob = { login: "bob", role: "viewer", granted: null };
+      const shared = (...permissions: unknown[]) => Response.json({ ok: true, result: { permissions, publicSharing: false } });
+      const rows = () => h.people.children.map((li) => [li.children[1].textContent, ...li.children[1].children.map((c) => c.textContent)]);
+
+      const list = h.mount();
+      replies.push(Response.json({ ok: true, result: { access: { permissions: [owner], publicSharing: false } } }));
+      await list.read();
+
+      // A share by email is not drawn before the server answers whose address it is. Nobody has it yet: the row waits.
+      h.who.value = "Dana@Example.com";
+      h.roleSel.value = "viewer";
+      replies.push(shared(owner, dana));
+      h.add.emit("submit");
+      checkEq(bad, "email-share-not-drawn-before-answer", rows(), [["alice", "you"]]);
+      await flushMicro();
+      checkEq(
+        bad,
+        "email-share-waits-for-first-sign-in",
+        [
+          calls.at(-1),
+          rows(),
+          h.people.children[1]?.children[1].children.map((c) => [c.tag, c.title]),
+          h.status.textContent,
+          h.status.classList.contains("error"),
+          h.who.value,
+        ],
+        [
+          { document: docId, login: "Dana@Example.com", role: "viewer" },
+          [
+            ["alice", "you"],
+            ["dana@example.com", "waiting"],
+          ],
+          [["small", "Hasn't signed in yet: they'll see it when they first sign in"]],
+          "dana@example.com hasn't signed in yet: they'll see it when they first sign in.",
+          false,
+          "",
+        ]
+      );
+
+      // An address that an account has shows as that account: no wait.
+      h.who.value = "bob@example.com";
+      replies.push(shared(owner, dana, bob));
+      h.add.emit("submit");
+      await flushMicro();
+      checkEq(
+        bad,
+        "email-of-an-account-shows-its-username",
+        [rows(), h.status.textContent],
+        [[["alice", "you"], ["dana@example.com", "waiting"], ["bob"]], ""]
+      );
+
+      // Someone who can't sign in: the list is as before, the server's reason shows, and its offer is a button that
+      // sends the same share with add_user. The box empties only when that goes through.
+      h.who.value = "eve";
+      replies.push(Response.json({ ok: false, error: "eve can't sign in to this server.", offer: "Add eve as a user" }, { status: 400 }));
+      h.add.emit("submit");
+      checkEq(
+        bad,
+        "new-person-shows-last-at-once",
+        rows().map((r) => r[0]),
+        ["alice", "dana@example.com", "bob", "eve"]
+      );
+      await flushMicro();
+      const offer = h.status.children.at(-1);
+      checkEq(
+        bad,
+        "refusal-with-offer-shows-button",
+        [
+          rows().length,
+          h.status.textContent,
+          h.status.classList.contains("error"),
+          h.who.value,
+          offer?.tag,
+          offer?.type,
+          offer?.className,
+          offer?.textContent,
+          offer?.attrs.has("aria-label"),
+        ],
+        [3, "eve can't sign in to this server.", true, "eve", "button", "button", "text-btn offer", "Add eve as a user", false]
+      );
+      replies.push(shared(owner, dana, bob, { login: "eve", role: "viewer", granted: null }));
+      offer?.emit("click");
+      await flushMicro();
+      checkEq(
+        bad,
+        "offer-shares-with-add-user-and-empties-box",
+        [calls.at(-1), rows().length, h.status.textContent, h.status.classList.contains("error"), h.who.value],
+        [{ document: docId, login: "eve", role: "viewer", add_user: true }, 4, "", false, ""]
+      );
+      return bad;
+    }
+
     // docSwitchStaleIsolation (regression law for share-list.ts stale doc-switch cache clobbering)
     const resolvers: ((r: Response) => void)[] = [];
     globalThis.fetch = (() =>
@@ -575,7 +698,7 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
     list.tell("docB ok");
     errChangeA(Response.json({ ok: false, error: "Doc A error" }, { status: 400 }));
     await flushMicro();
-    checkEq(bad, "stale-doc-a-change-error-ignored", h.status.textContent, "docB ok");
+    checkEq(bad, "stale-doc-a-change-error-ignored", [h.status.textContent, h.who.value], ["docB ok", "err-a"]);
 
     // 2. Slow change() on docA settles AFTER switching back to warm docB -> must NOT clobber docB's cache
     h.setDoc(docA);
@@ -630,6 +753,7 @@ defineOracle<{ scenario: ShareScenario }, { scenario: ShareScenario }, null>({
     fixed: [
       { name: "render-and-optimistic-edits", history: { scenario: "renderAndOptimistic" } },
       { name: "concurrency-rollback-and-hidden", history: { scenario: "concurrencyAndRollback" } },
+      { name: "email-share-and-admin-offer", history: { scenario: "emailShareAndAdminOffer" } },
       { name: "doc-switch-stale-response-isolation", history: { scenario: "docSwitchStaleIsolation" } },
     ],
   },
