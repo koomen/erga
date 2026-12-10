@@ -142,6 +142,8 @@ export function documentsPage(
     <select id="share-org"><option value="none">No access</option><option value="viewer">Can view</option><option value="commenter">Can comment</option><option value="editor">Can edit</option></select>
   </div>
   <div class="links"></div>
+  <p class="locked" hidden></p>
+  <label class="editors" hidden><input type="checkbox" id="share-editors">Editors can share this document with others</label>
   <p class="hint" id="share-hint" role="status"></p>
   <div class="buttons"><button type="button" class="copy">Copy doc link</button><button type="button" class="primary done">Done</button></div>
 </dialog>

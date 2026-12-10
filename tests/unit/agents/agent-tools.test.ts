@@ -311,9 +311,17 @@ test("sharing: the owner sees and changes who has access; editors change the Doc
   expect([r.permissions.length, r.llmApi.on]).toEqual([3, true]);
   // The viewer's bars and the readers' agent are no options: the viewer always has both.
   expect((await failure(run(ada, "share_document", { document: "plan" }))).status).toBe(400);
-  const e = await failure(run({ dir, who: { login: "bo" } }, "share_document", { document: "aaaaaaaa", login: "cy", role: "editor" }));
-  expect([e.status, /owner/.test(e.message)]).toEqual([403, true]);
-  // Bo, an editor, changes the Document LLM API, and doesn't see who has access; Cy, not shared with, may not.
+  // Bo, an editor by name, shares it too (and sees who has access), until the owner turns that off: the switch is the owner's.
+  const bo = { dir, who: { login: "bo" } };
+  r = await run(bo, "share_document", { document: "aaaaaaaa", login: "cy", role: "viewer" });
+  expect([r.permissions.length, r.editorsShare]).toEqual([4, true]);
+  await run(bo, "share_document", { document: "aaaaaaaa", login: "cy", role: "none" });
+  expect((await failure(run(bo, "share_document", { document: "aaaaaaaa", editors_share: false }))).status).toBe(403);
+  r = await run(ada, "share_document", { document: "plan", editors_share: false });
+  expect([r.permissions.length, r.editorsShare]).toEqual([3, false]);
+  const e = await failure(run(bo, "share_document", { document: "aaaaaaaa", login: "cy", role: "editor" }));
+  expect([e.status, e.message]).toEqual([403, "Only the owner can share this document."]);
+  // Bo still changes the Document LLM API, and doesn't see who has access; Cy, not shared with, may not.
   r = await run({ dir, who: { login: "bo" } }, "share_document", { document: "aaaaaaaa", llm_api: false });
   expect([r.llmApi.on, "anyoneWithLink" in r, r.organization, r.permissions]).toEqual([false, false, undefined, undefined]);
   expect((await failure(run({ dir, who: { login: "cy" } }, "share_document", { document: "aaaaaaaa", llm_api: true }))).status).toBe(403);

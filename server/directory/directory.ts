@@ -1,42 +1,34 @@
-// The directory: every document's address, title, owner and who may do what
-// with it, in SQL, on D1 (worker/d1.ts; locally, the dev
-// server's D1). It sits behind the three-method `Sql` below, so the tests
-// run it on bun:sqlite. A document's content and live room stay with its own
-// host (a DocumentObject Durable Object, named by the document's id). The server's
-// users and admins and its settings are on the same
-// database, and reached through the directory: `dir.users`, `dir.config`,
-// and the API keys admins enter, `dir.credentials`, and each person's own, `dir.personKeys`.
+// The directory: every document's address, title, owner and who may do what with it, in SQL, on D1 (worker/d1.ts;
+// locally, the dev server's D1). It sits behind the three-method `Sql` below, so the tests run it on bun:sqlite. A
+// document's content and live room stay with its own host (a DocumentObject Durable Object, named by the document's
+// id). The server's users and admins and its settings are on the same database, and reached through the directory:
+// `dir.users`, `dir.config`, and the API keys admins enter, `dir.credentials`, and each person's own, `dir.personKeys`.
 //
-// Addresses: /d/<id> always works. /<owner>/<slug> is the pretty, canonical
-// one; /<owner>/<id> and /<owner>/<an old slug> lead to it. A slug is unique
-// among one owner's documents, lowercase letters, digits and dashes. It
-// follows the title (slugified) until someone sets it, and the title follows
-// the page's first heading until someone sets it. Every slug a document
-// leaves is kept in slug_history, so old links keep working, until another
-// of the owner's documents takes that slug (as GitHub does with renamed
-// repositories).
+// Addresses: /d/<id> always works. /<owner>/<slug> is the pretty, canonical one; /<owner>/<id> and /<owner>/<an old
+// slug> lead to it. A slug is unique among one owner's documents, lowercase letters, digits and dashes. It follows the
+// title (slugified) until someone sets it, and the title follows the page's first heading until someone sets it. Every
+// slug a document leaves is kept in slug_history, so old links keep working, until another of the owner's documents
+// takes that slug (as GitHub does with renamed repositories).
 //
-// Permissions: a document has one owner (who made it, whose address it's
-// under), and may have editors and viewers; a permission for "*" is one for
-// anyone who has the link, which counts only while the server lets users
-// share so (`sharing`: the Access page's switch). Whether someone may do
-// something with a document is decided in one place, `may`:
+// Permissions: a document has one owner (who made it, whose address it's under), and may have editors, commenters and
+// viewers; a permission for "*" is everyone's who can sign in (`org`), one for "/s" the share link's (`sharing`).
+// Whether someone may do something with a document is decided in one place, `may`:
 //
-//   open           owner, editor, viewer
+//   open           owner, editor, commenter, viewer
 //   edit, rename   owner, editor
-//   delete, share  owner
+//   delete         owner
+//   share          owner; its editors by name, while the owner lets them (mayShare)
 //
-// Server admins get nothing on documents by being admins. No list shows a
-// test document (`test`: one the test people made, whom Erga no longer has).
+// Server admins get nothing on documents by being admins. No list shows a test document (`test`: one the test people
+// made, whom Erga no longer has).
 //
-// The default homepage (owner HOME_OWNER, at /_home: nobody's) is the
-// exception: every admin edits it (homeRole), and it is on their list (`list`).
+// The default homepage (owner HOME_OWNER, at /_home: nobody's) is the exception: every admin edits it (homeRole), and
+// it is on their list (`list`).
 //
-// A document's host (its Durable Object) keeps a copy of the document's
-// permissions, so a request to the document needs no query here: it decides
-// with `decide`, the same rule `access` uses. D1 stays the truth: every
-// change here (`share`) is pushed to the host at once (`permissionsChanged`),
-// and the host reads them afresh when it has none, or an old copy.
+// A document's host (its Durable Object) keeps a copy of the document's permissions, so a request to the document needs
+// no query here: it decides with `decide`, the same rule `access` uses. D1 stays the truth: every change here (`share`)
+// is pushed to the host at once (`permissionsChanged`), and the host reads them afresh when it has none, or an old
+// copy.
 
 import * as Effect from "effect/Effect";
 import { ServerConfig, type SignInRule } from "./settings.ts";
@@ -53,7 +45,7 @@ import { Activity } from "./activity.ts";
 import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
 import { Identities, type SignInProvider, type Vouched, vouchedEmails } from "./identities.ts";
-import { sharee } from "./sharee.ts";
+import { sharee, unshared } from "./sharee.ts";
 import { providerName, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
 import { SLUG_MAX, slugify } from "../../document/model/pages.ts";
@@ -80,22 +72,10 @@ import {
   type Who,
   type Grant,
   GRANTS,
+  mayShare,
+  RANK,
+  roleMay,
 } from "./model.ts";
-
-const RANK: Record<Role, number> = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
-// "comment": see, add and reply to comments, and resolve one's own threads. The least role that may: a commenter,
-// between viewer and editor. Viewers see no comments.
-const ALLOWS: Record<Action, Role> = {
-  open: "viewer",
-  comment: "commenter",
-  edit: "editor",
-  rename: "editor",
-  delete: "owner",
-  share: "owner",
-};
-
-/** Whether a role (from `Directory.access`) allows an action: what `may` decides, for a caller that already has the role. */
-export const roleMay = (role: Role | null, action: Action): boolean => role != null && RANK[role] >= RANK[ALLOWS[action]];
 
 export const TITLE_MAX = 200;
 
@@ -137,10 +117,8 @@ export class Directory {
   private readonly lookup: AccountLookup | null;
 
   /**
-   * `admins`: the deploy's bootstrap admins. `locked`: settings
-   * the deploy fixes. `credentialSecret`: what the API keys are
-   * encrypted with (none: they can't be stored); `fallback`: which Worker
-   * secrets stand in for them.
+   * `admins`: the deploy's bootstrap admins. `locked`: settings the deploy fixes. `credentialSecret`: what the API keys
+   * are encrypted with (none: they can't be stored); `fallback`: which Worker secrets stand in for them.
    */
   /** Tells a document's host its permissions now (the platform's: its Durable Object keeps a copy); none: the document is gone. */
   private readonly permissionsChanged: (id: string, permissions: Permission[]) => Promise<void>;
@@ -311,9 +289,9 @@ export class Directory {
   /**
    * The document at /<owner>/<segment>, as `locate` finds it (or by id, given
    * `owner` "d"), and the role `who` has on it, as `access` decides: in one
-   * query, since a tool call needs both before it can answer.
+   * query, since a tool call needs both before it can answer. `shares`: whether they may share it (mayShare).
    */
-  async openAs(who: Who, owner: string, segment: string): Promise<{ doc: DocRow; role: Role | null } | null> {
+  async openAs(who: Who, owner: string, segment: string): Promise<{ doc: DocRow; role: Role | null; shares: boolean } | null> {
     const ownerLow = owner.toLowerCase();
     const found =
       ownerLow == "d"
@@ -341,7 +319,8 @@ export class Directory {
       { login: ANYONE, role: row.anyone },
       { login: LINK, role: row.link },
     ].filter((p): p is { login: string; role: Role } => p.role != null);
-    return { doc, role: await this.decide(who, doc, permissions) };
+    const role = await this.decide(who, doc, permissions);
+    return { doc, role, shares: mayShare(doc, role, row.own) };
   }
 
   /**
@@ -844,8 +823,8 @@ export class Directory {
   }
 
   /** Whether someone may do something with a document: every such decision comes here (see the top of this file). */
-  async may(who: Who | null, action: Action, doc: { id: string; owner: string }): Promise<boolean> {
-    return roleMay(await this.access(who, doc), action);
+  async may(who: Who | null, action: Action | "share", doc: { id: string; owner: string }): Promise<boolean> {
+    return action == "share" ? !(await unshared(this, who, doc)) : roleMay(await this.access(who, doc), action);
   }
 
   /** Everyone with a permission on a document: its owner first, then by login ("*" first among the rest). */
@@ -863,19 +842,25 @@ export class Directory {
     }));
   }
 
+  /** Whether a document's editors may share it: its owner's switch. The open pages hear, as of a share. */
+  async setEditorsShare(who: Who, doc: { id: string; owner: string }, on: boolean): Promise<void> {
+    if ((await this.access(who, doc)) != "owner") throw new NotAllowed({ message: "Only the owner can change this." });
+    await this.sql.run("UPDATE documents SET editors_share = ?2 WHERE id = ?1", doc.id, on ? 1 : 0);
+    await this.tell(doc.id, await this.permissions(doc.id));
+  }
+
   /**
-   * Gives someone (by username or email: sharee.ts; "*": anyone who has the address; signed out, they view it only;
-   * "/s": whoever opens its share link signed in, links.ts; `reset`: a new link in its place) a
-   * role on a document, or takes theirs away (null), as `who`, whom `may` must allow
-   * to share it. The owner's own permission can't be changed. A share with
-   * anyone is refused while users may not share so (sharing); one made before
-   * stays, and counts for nothing until they may again. `add`: an admin lets them sign in first. Returns everyone's
-   * permissions now.
+   * Gives someone (by username or email: sharee.ts; "*": everyone who can sign in, while not everyone may: org;
+   * "/s": whoever opens its share link, links.ts; `reset`: a new link in its place) a role on a document, or takes
+   * theirs away (null), as `who`, who must be one who may share it. The owner's own permission can't be changed. A
+   * share by link is refused while users may not share so (sharing); one made before stays, and counts for nothing
+   * until they may again. `add`: an admin lets them sign in first. Returns everyone's permissions now.
    */
   async share(who: Who, id: string, typed: string, role: Grant | null, o: { add?: boolean; reset?: boolean } = {}): Promise<Permission[]> {
     const doc = await this.get(id);
     if (!doc) throw new NotFound({ message: "There's no such document." });
-    if (!(await this.may(who, "share", doc))) throw new NotAllowed({ message: "Only its owner can share a document." });
+    const no = await unshared(this, who, doc);
+    if (no) throw new NotAllowed({ message: no });
     if (role != null && !GRANTS.includes(role)) throw new NotAllowed({ message: `"${role}" isn't a role: editor, commenter or viewer.` });
     // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
     const login = await sharee(this, typed, role != null, who, !!o.add);

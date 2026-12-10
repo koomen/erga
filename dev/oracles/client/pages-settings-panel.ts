@@ -33,7 +33,7 @@ export class FakeDoc {
   pending = false;
   pub: Publishing | null = makePub({ domain: "erga.example.com" });
   access: unknown = null;
-  tree: { entries: { path: string; type: string; head?: Record<string, string> }[]; index?: string; title?: string } = {
+  tree: { entries: { path: string; type: string; head?: Record<string, string> }[]; index?: string; title?: string; owner?: string } = {
     entries: [{ path: "index.html", type: "page", head: { title: "Doc" } }],
     index: "index.html",
     title: "Doc",
@@ -126,7 +126,14 @@ export async function mountPanel(
     before?.(env, anchor);
     const toggles: boolean[] = [];
     const mount = await getSettingsMount();
-    const inst = mount({ docId, query: "", anchor: anchor as unknown as HTMLElement, onToggle: (open) => toggles.push(open) });
+    // (The person is ada: a document whose tree names her its owner is hers.)
+    const inst = mount({
+      docId,
+      me: () => "ada",
+      query: "",
+      anchor: anchor as unknown as HTMLElement,
+      onToggle: (open) => toggles.push(open),
+    });
     const pop = env.doc.getElementById("doc-settings")!;
     await flush();
     const q = (id: string) => pop.querySelector(`#${id}`)!;
@@ -193,7 +200,7 @@ const noteOf = (a: Api): string | null =>
           : null;
 const accessOf = (w: World) => {
   const note = noteOf(w.api);
-  return w.canEdit ? { llmApi: { ...w.api, models: [...w.api.models], ...(note ? { note } : {}) }, anyoneWithLink: false } : null;
+  return w.canEdit ? { editorsShare: true, llmApi: { ...w.api, models: [...w.api.models], ...(note ? { note } : {}) } } : null;
 };
 /** What the admin or the owner does elsewhere (steps 4 to 7). */
 function elsewhere(w: World, step: number): void {

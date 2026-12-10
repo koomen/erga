@@ -136,13 +136,16 @@ test("sharing: editors, viewers and anyone with the link", async () => {
   // Bo and Cy may sign in here (a share goes only to someone who may).
   for (const l of ["bo", "cy"]) await dir.users.add({ login: "root", admin: true }, l);
   const one = (await dir.add(doc("aaaaaaaa", "One"))).doc;
-  // An editor may open, edit and rename; a viewer only open; neither delete nor share.
+  // An editor may open, edit and rename, and share while the owner lets editors; a viewer only open; neither deletes.
   await dir.share({ login: "ada" }, one.id, "Bo", "editor");
   await dir.share({ login: "ada" }, one.id, "cy", "viewer");
   const can = async (login: string) =>
     Promise.all((["open", "edit", "rename", "delete", "share"] as const).map((a) => dir.may({ login }, a, one)));
-  expect(await can("bo")).toEqual([true, true, true, false, false]);
+  expect(await can("bo")).toEqual([true, true, true, false, true]);
   expect(await can("cy")).toEqual([true, false, false, false, false]);
+  await dir.setEditorsShare({ login: "ada" }, one, false);
+  expect(await can("bo")).toEqual([true, true, true, false, false]);
+  await dir.setEditorsShare({ login: "ada" }, one, true);
   expect(await dir.access({ login: "dee" }, one)).toBeNull();
   // Shared documents are on the list of whoever they're shared with, with their role.
   expect((await dir.lists.list("bo")).map((d) => [d.id, d.role])).toEqual([["aaaaaaaa", "editor"]]);

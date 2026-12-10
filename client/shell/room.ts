@@ -65,8 +65,10 @@ export function mountRoom(shell: Shell) {
     else if (msg.type == "live" && msg.id && msg.req) shell.requests.answerLive(msg.id, msg.req);
     else if (msg.type == "name" && msg.name) shell.naming.showName(msg.name);
     else if (msg.type == "versions" || msg.type == "publishing") shell.docSettings?.event(msg.type);
-    else if (msg.type == "access") shell.sharing?.accessChanged();
-    else if (msg.type == "uploads") {
+    else if (msg.type == "access") {
+      shell.sharing?.accessChanged();
+      shell.docSettings?.event("access");
+    } else if (msg.type == "uploads") {
       window.ergaFrames?.invalidateVer?.();
       shell.uploads.heard((m as unknown as UploadsMessage).files);
     } else if (msg.type == "tree") {

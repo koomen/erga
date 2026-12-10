@@ -1,4 +1,5 @@
-// Share: the document with people (its owner only). (An agent: Connect an agent, the bar's own dialog: client/common/bars.ts.)
+// Share: the document with people (its owner, and its editors by name while the owner lets them: the card says who
+// may not). (An agent: Connect an agent, the bar's own dialog: client/common/bars.ts.)
 
 import { colorFor } from "../../shared/author";
 import { showCopied } from "../common/copied";
@@ -7,19 +8,12 @@ import { $, type Shell } from "./shell";
 
 export function mountSharing(shell: Shell) {
   const shareBtn = $("btn-share");
-  // Share (#btn-share, the Share card): who may view or edit the document, everyone on the server, and anyone with the link. Only its
-  // owner may (the app says where, meta erga-share). The button stays for everyone else too, off, and its tip says why
-  // (dimmed from the first frame: client/styles/editor.css). The list and its changes are client/common/share-list.ts's,
-  // as on My Documents' share dialog.
+  // Share (#btn-share, the Share card): who may view or edit the document, everyone on the server, and anyone with the
+  // link. Everyone who may edit the document has the card: who may not share it reads so there, and copies its link.
+  // The list and its changes are client/common/share-list.ts's, as on My Documents' share dialog.
   const sharing = $("sharing");
   const org = $("sharing-org") as HTMLSelectElement;
   const orgRow = org.closest<HTMLElement>(".sharing-org")!;
-  const shareAt = !!document.querySelector('meta[name="erga-share"]');
-  if (!shareAt) {
-    shareBtn.setAttribute("aria-disabled", "true");
-    shareBtn.dataset.tip = "Only the owner can share";
-    shareBtn.setAttribute("aria-label", "Share: only the document's owner can share it");
-  }
   const list = shareList({
     doc: () => shell.docId,
     me: () => shell.me.user,
@@ -31,6 +25,8 @@ export function mountSharing(shell: Shell) {
     orgSays: orgRow.querySelector(".who small")!,
     links: $("sharing-links"),
     status: $("sharing-status"),
+    locked: $("sharing-locked"),
+    editors: $("sharing-editors") as HTMLInputElement,
     shown: () => !sharing.hidden,
     look: {
       row: "share-grid",
@@ -44,7 +40,7 @@ export function mountSharing(shell: Shell) {
   // each change. A click opens the card at once with the last answer; while it's open, a fresher one redraws it.
   let readAt = 0;
   function reread() {
-    if (!shareAt || Date.now() - readAt < 2000) return;
+    if (Date.now() - readAt < 2000) return;
     readAt = Date.now();
     void list.read().then((ok) => {
       if (!ok) readAt = 0;
@@ -65,13 +61,10 @@ export function mountSharing(shell: Shell) {
     shareBtn.setAttribute("aria-expanded", String(open));
     if (!open) return;
     shell.chrome.cardOpened("sharing");
-    if (!shareAt) return;
     list.open();
     reread();
   }
-  shareBtn.addEventListener("click", () => {
-    if (shareAt) toggleSharing();
-  });
+  shareBtn.addEventListener("click", () => toggleSharing());
   // Copy link: the button confirms (showCopied), then the card closes and focus goes back.
   function closeAfterCopy() {
     if (sharing.hidden) return;
@@ -92,10 +85,10 @@ export function mountSharing(shell: Shell) {
     }
     showCopied(copyLink, closeAfterCopy);
   });
-  /** Its sharing changed (anyone's doing: another tab, an agent): an open card reads it again. */
+  /** Its sharing changed (anyone's doing: another tab, an agent): an open card reads it again, a closed one as it opens. */
   function accessChanged() {
-    if (sharing.hidden || !shareAt) return;
-    void list.read();
+    readAt = 0;
+    if (!sharing.hidden) reread();
   }
   return { toggleSharing, accessChanged };
 }

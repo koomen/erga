@@ -107,7 +107,12 @@ test("ls asks the database in three trips for the owner and two for an editor: w
   const owner = await ls("ada");
   expect([owner.trips, owner.canEdit, owner.publishing]).toEqual([3, true, true]);
   expect(owner.access?.permissions?.map((p) => p.login)).toEqual(["ada", "bo", "cy"]);
-  // An editor: the row with their role; then the settings. They see no list of people.
+  // An editor by name shares it, and is told as much as the owner.
+  const sharer = await ls("bo");
+  expect([sharer.trips, sharer.access?.permissions?.length]).toEqual([3, 3]);
+  // An editor who does not share it (the owner turned that off): the row with their role; then the settings. They see
+  // no list of people.
+  await dir.setEditorsShare({ login: "ada" }, doc, false);
   const editor = await ls("bo");
   expect([editor.trips, editor.canEdit, editor.publishing]).toEqual([2, true, true]);
   expect([editor.access?.permissions, !!editor.access?.llmApi]).toEqual([undefined, true]);

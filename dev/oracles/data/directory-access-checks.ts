@@ -839,7 +839,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
       () => dir.share({ login: "bob" }, "mini0001", "eve", "viewer"),
       NotAllowed,
       "share non-owner",
-      (m) => m === "Only its owner can share a document."
+      (m) => m === "Only the owner, and an editor this document is shared with by name, can share it."
     );
     await expectError(failures, () => dir.share({ login: "alice" }, "mini0001", "bad_login!", "viewer"), NotAllowed, "share bad login");
     await expectError(failures, () => dir.share({ login: "alice" }, "mini0001", "alice", "viewer"), NotAllowed, "share owner self");

@@ -86,6 +86,8 @@ export default function docs(c: DocsConfig): void {
     orgSays: share.querySelector("label[for=share-org] small")!,
     links: share.querySelector(".links")!,
     status: document.getElementById("share-hint")!,
+    locked: share.querySelector(".locked")!,
+    editors: document.getElementById("share-editors") as HTMLInputElement,
     shown: () => share.open,
     look: { row: "", link: "share-row", role: "", remove: { className: "act", innerHTML: c.close } },
   });

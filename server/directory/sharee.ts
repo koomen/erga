@@ -11,7 +11,7 @@
 // (`offer`: the Share box's button; `add`: what it does), as the Access page's Add user does, and then to share: while
 // the listed people are who signs in (with a group, only its members do, and no list lets someone else in).
 
-import { isPerson, shareLogin } from "./model.ts";
+import { isPerson, mayShare, noShare, shareLogin, type Who } from "./model.ts";
 import type { Directory } from "./directory.ts";
 import { EMAIL, LOGIN } from "./people.ts";
 import { groupOf } from "./access.ts";
@@ -93,4 +93,13 @@ async function joins(dir: Directory, email: string): Promise<boolean> {
   const people = (await dir.signIn()) == "people";
   if (await dir.people.waits(email, !people)) return true;
   return !people && dir.rules.matches({ groups: [groupOf("workspace", email.slice(email.lastIndexOf("@") + 1))] });
+}
+
+/**
+ * Why someone may not share a document (noShare, model.ts), as the database has it now; null: they may (mayShare):
+ * Directory.may's "share". One reading decides and says why: a switch turned meanwhile never gives the other's words.
+ */
+export async function unshared(dir: Directory, who: Who | null, doc: { id: string; owner: string }): Promise<string | null> {
+  const [role, now, own] = await Promise.all([dir.access(who, doc), dir.get(doc.id), who && dir.role(doc.id, who.login)]);
+  return mayShare(now, role, own) ? null : noShare(now);
 }

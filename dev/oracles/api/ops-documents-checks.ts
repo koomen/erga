@@ -533,16 +533,14 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
 
     // 7. share_document, viewersOf, accessOf (LLM API enable/models/guests/editor access/add_user/email/notUsers)
     const shEmpty = await safe(() => runOperation(shareOp, { document: doc.id }, ada));
-    assert(!shEmpty.ok && shEmpty.message === "Give a login and a role, llm_api, llm_api_model or llm_api_who.", "share empty exact 400");
+    assert(
+      !shEmpty.ok && shEmpty.message === "Give a login and a role, editors_share, llm_api, llm_api_model or llm_api_who.",
+      "share empty exact 400"
+    );
     const shHalf = await safe(() => runOperation(shareOp, { document: doc.id, login: "dan" }, ada));
     assert(!shHalf.ok && shHalf.message === "Give a login and its role (editor, viewer or none) together.", "share half exact 400");
 
-    // Editor (bob) can update llm_api_who (returns viewersOf without permissions), cannot share login!
-    const bobCantShare = await safe(() => runOperation(shareOp, { document: doc.id, login: "dan", role: "viewer" }, bob));
-    assert(
-      !bobCantShare.ok && bobCantShare.status === 403 && bobCantShare.message.includes("Only its owner can share"),
-      "editor cannot share login exact"
-    );
+    // (Who shares it beside the owner: ops-editors-share-checks.ts.)
 
     // Mock agentSettings: mode="server", anthropic key only, script model, null cfg, missing cfg
     const keyPlat = (cfg: unknown) => ({ ...s.platform, agentSettings: async () => cfg }) as unknown as Caller["platform"];
@@ -599,8 +597,8 @@ export async function runDocumentsCreateSaveShareWriteChecks(): Promise<void> {
       "llm_api picks first offered model & updates who"
     );
     assert(
-      String(bobLlm.llmApi.note).includes("viewers who aren't signed in") && !("permissions" in bobLlm),
-      "editor gets viewersOf & guests-off note"
+      String(bobLlm.llmApi.note).includes("viewers who aren't signed in") && "permissions" in bobLlm,
+      "an editor by name gets the list & guests-off note"
     );
 
     // Omitting llm_api / llm_api_model / llm_api_who preserves existing values; owner without login STILL gets permissions!

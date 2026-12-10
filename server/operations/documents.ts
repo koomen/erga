@@ -14,6 +14,7 @@ import {
   isPerson,
   LINK,
   modelOff,
+  noShare,
   organizationOf,
   type PageLlmWho,
   shareLogin,
@@ -28,6 +29,7 @@ import {
   type Caller,
   described,
   findDocument,
+  findWithRole,
   iso,
   pageLimit,
   said,
@@ -333,11 +335,20 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     run: async (args, caller) => {
       const { dir } = caller;
       const login = shareLogin(args.login);
-      // Roles are the owner's; the Document LLM API, anyone's who may edit it.
-      const doc = await findDocument(caller, args.document, login ? "share" : "edit");
+      // Roles are theirs who may share it (mayShare); whether its editors may, the owner's (the directory refuses
+      // anyone else: setEditorsShare); the Document LLM API, anyone's who may edit it.
+      const editors = args.editors_share as boolean | undefined;
+      const found = await findWithRole(caller, args.document, login ? null : "edit");
+      const { shares } = found;
+      // (Someone with no role in it is not told whether its editors may.)
+      if (login && !shares) throw new OperationError({ message: noShare(found.role ? found.doc : null), status: 403 });
+      const doc = editors == null ? found.doc : { ...found.doc, editorsShare: editors };
       const llm = args.llm_api != null || args.llm_api_model != null || args.llm_api_who != null;
-      if (!login && !llm)
-        throw new OperationError({ message: "Give a login and a role, llm_api, llm_api_model or llm_api_who.", status: 400 });
+      if (!login && !llm && editors == null)
+        throw new OperationError({
+          message: "Give a login and a role, editors_share, llm_api, llm_api_model or llm_api_who.",
+          status: 400,
+        });
       if (!login != !args.role && !resets(args))
         throw new OperationError({ message: "Give a login and its role (editor, viewer or none) together.", status: 400 });
       const asked = args.llm_api_model as ModelChoice | undefined;
@@ -345,6 +356,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (args.llm_api === true && !server!.enabled) throw new OperationError({ message: ADMIN_OFF, status: 409 });
       if (asked != null && !server!.models.includes(asked))
         throw new OperationError({ message: unavailable(asked, server!.keyed), status: 409 });
+      if (editors != null) await dir.setEditorsShare(caller.who, doc, editors);
       if (login) {
         // (Who holds the share link now: a change of it is a change for each of them.)
         const holders = login == LINK ? await dir.links.holders(doc.id) : [];
@@ -388,8 +400,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
         const on = args.llm_api == null ? had.on : args.llm_api === true;
         await dir.pageLlm.set(doc.id, { on, model: String(model), who: (args.llm_api_who as PageLlmWho | undefined) ?? had.who });
       }
-      const owner = !!login || (await dir.may(caller.who, "share", doc));
-      return { document: described(doc, caller), ...(owner ? await accessOf(caller, doc) : await viewersOf(caller, doc)) };
+      return { document: described(doc, caller), ...(shares ? await accessOf(caller, doc) : await viewersOf(caller, doc)) };
     },
   },
   {
@@ -473,7 +484,8 @@ const unavailable = (model: ModelChoice, keyed: readonly string[]) =>
     : `The server has no API key that runs ${MODELS[model].label} for the Document LLM API.`;
 
 /**
- * The document's Document LLM API, which anyone who may edit the document may see and change. `note`: why it doesn't
+ * Whether the document's editors may share it, and its Document LLM API, which anyone who may edit the document may
+ * see and change. `note`: why it doesn't
  * work now, or not for everyone it is on for (the admin's switch, the chosen model, viewers who aren't signed in).
  */
 export async function viewersOf(caller: Caller, doc: DocRow) {
@@ -489,6 +501,8 @@ export async function viewersOf(caller: Caller, doc: DocRow) {
           ? "On this server, viewers who aren't signed in can't use the Document LLM API: they sign in first."
           : null;
   return {
+    // Whether its editors may share it (the owner's switch: share_document editors_share).
+    editorsShare: doc.editorsShare,
     llmApi: {
       enabled: server.enabled,
       on: llm.on,
@@ -501,7 +515,7 @@ export async function viewersOf(caller: Caller, doc: DocRow) {
   };
 }
 
-/** Who a document is shared with, as the Share dialogs show it (its owner only), and its Document LLM API: ls's `access`. */
+/** Who a document is shared with, as the Share dialogs show it to who may share it, and what viewersOf says: ls's `access`. */
 export async function accessOf(caller: Caller, doc: DocRow) {
   const { dir } = caller;
   // All of it is asked at the same time; only who of them is no user, and their pictures, wait for the permissions.
@@ -513,7 +527,7 @@ export async function accessOf(caller: Caller, doc: DocRow) {
     dir.signedOutLinks(),
     organizationOf(dir),
     dir.requests.waiting(doc.owner, doc.id),
-    // The share link itself is for the owner's eyes, on the page: no agent's answer has it.
+    // The share link itself is for the eyes of who may share, on the page: no agent's answer has it.
     caller.who.via || !caller.origin ? null : dir.links.token(doc.id),
   ]);
   const [allowed, avatars] = await Promise.all([

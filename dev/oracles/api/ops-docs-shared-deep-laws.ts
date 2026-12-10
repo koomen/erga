@@ -85,7 +85,9 @@ function makeDocCaller(
   const dir = {
     get: async (id: string) => (id === doc.id ? doc : null),
     openAs: async (_who: unknown, _kind: string, ref: string) =>
-      ref === doc.id || ref === doc.slug ? { doc, role: overrides.mayDelete === false ? "editor" : "owner" } : null,
+      ref === doc.id || ref === doc.slug
+        ? { doc, role: overrides.mayDelete === false ? "editor" : "owner", shares: overrides.mayDelete !== false }
+        : null,
     find: async (_owner: string, slug: string) => (slug === doc.slug ? doc : null),
     route: async (id: string) => (id === doc.id ? { id: doc.id, owner: doc.owner } : null),
     may: async (_who: unknown, action: string) =>

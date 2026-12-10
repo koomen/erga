@@ -11,6 +11,8 @@
 // (data-tip, which tip() sets). It holds, top to bottom:
 //   - Page details: the page shown now, with its icon, title and description, and Edit, which opens its details
 //     (client/pages/page-head.ts: its title, description, icon and link picture, in its <head>).
+//   - Sharing, for anyone who may edit it: whether its editors may share it with others (editors_share). The owner's
+//     switch: for anyone else it is off, and a line says so. The Share card has it too (client/common/share-list.ts).
 //   - Viewer settings, for anyone who may edit it (their state from ls's access): the Document LLM API: whether its
 //     script may call a model as its viewer, which, and for whom: signed-in viewers or all of them (llm_api,
 //     llm_api_model, llm_api_who: window.ergaLLM). It holds in the viewer and on the published site. Where the
@@ -27,7 +29,7 @@
 //
 // It runs the operations (server/operations/: versions, restore_version, ls, set_publishing,
 // publish_document, share_document; over POST /api/tools/<name>), and refreshes on the event channel's
-// { type: "versions" }, { type: "publishing" } and { type: "tree" } (main.ts passes them on), open or not.
+// { type: "versions" }, { type: "publishing" }, { type: "tree" } and { type: "access" } (room.ts passes them on), open or not.
 // Someone who can't edit sees it all read-only.
 
 import type { ToolArgs, ToolResult } from "../../contracts/tools/index";
@@ -60,6 +62,8 @@ interface Tree {
   /** The document's own page; and its title. */
   index?: string;
   title?: string;
+  /** Its owner's login. */
+  owner?: string;
 }
 /** ls's access, as far as Viewer settings need it (for anyone who may edit it). */
 type Access = NonNullable<ToolResult<"ls">["access"]>;
@@ -67,6 +71,8 @@ type Access = NonNullable<ToolResult<"ls">["access"]>;
 export interface SettingsHost {
   /** The document's id (its /d/<id>). */
   docId: string;
+  /** Who looks at it (their login): the owner's switch is theirs to change only if they own it. */
+  me(): string | undefined;
   /** What every request carries (a local tab's ?user=), or "". */
   query: string;
   /** The gear. */
@@ -80,7 +86,7 @@ export interface Settings {
   isOpen(): boolean;
   /** Escape: closes the publishing menu or its question, else the popover. False if it wasn't open. */
   escape(): boolean;
-  /** An event from the channel ("versions", "publishing", "tree"). */
+  /** An event from the channel ("versions", "publishing", "tree", "access"). */
   event(type: string): void;
   /** Whether a node is part of the popover. */
   contains(node: Node): boolean;
@@ -156,6 +162,8 @@ span.ds-page-icon { background: color-mix(in srgb, var(--chrome) 35%, transparen
 /* Viewer settings: the Document LLM API, for anyone who may edit it. */
 .ds-llm-note { margin: 0 0 0 23px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
 .ds-llm-note:empty { display: none; }
+/* Sharing: under the owner's switch, for anyone else, whose it is. */
+.ds .ds-owner-note { margin: -4px 0 0 23px; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
 .ds-checks { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 10px; }
 .ds-check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--fg); cursor: pointer; }
 .ds-check input { margin: 0; width: 15px; height: 15px; accent-color: var(--caret); cursor: inherit; }
@@ -217,6 +225,14 @@ function mount(host: SettingsHost): Settings {
       <h3 id="ds-page-title">Page details</h3>
       <div class="ds-page-row"><div class="ds-page-title" id="ds-page-tab"></div><p class="ds-page-desc" id="ds-page-desc"></p><button type="button" class="ds-btn" id="ds-page-edit" aria-label="Edit the page's details">Edit</button></div>
     </section>
+    <section class="ds-sharing" id="ds-sharing" hidden aria-labelledby="ds-sharing-title">
+      <h3 id="ds-sharing-title">Sharing</h3>
+      <div class="ds-checks">
+        <label class="ds-check"><input type="checkbox" id="ds-editors-share">Editors can share this document with others</label>
+        <p class="ds-owner-note" id="ds-editors-note" hidden>Only the owner can change this.</p>
+      </div>
+      <p class="ds-error" id="ds-sharing-error" role="alert"></p>
+    </section>
     <section class="ds-agent" id="ds-agent" hidden aria-labelledby="ds-agent-title">
       <h3 id="ds-agent-title">Viewer settings</h3>
       <div class="ds-checks">
@@ -250,6 +266,10 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     llmModel = $<HTMLSelectElement>("ds-llm-model"),
     llmWho = $<HTMLSelectElement>("ds-llm-who"),
     llmNote = $("ds-llm-note");
+  const sharingSec = $("ds-sharing"),
+    sharingError = $("ds-sharing-error"),
+    editorsShare = $<HTMLInputElement>("ds-editors-share"),
+    editorsNote = $("ds-editors-note");
 
   /** A hover tip ("" removes it): the same words for a screen reader. */
   const tip = (el: Element, text: string) => {
@@ -410,8 +430,13 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
   });
 
   function renderAgent() {
-    agentSec.hidden = !access;
+    agentSec.hidden = sharingSec.hidden = !access;
     if (!access) return;
+    // Sharing: the owner's switch. Anyone else sees how it is, and that it isn't theirs.
+    const owns = !!tree?.owner && tree.owner == host.me();
+    editorsShare.checked = access.editorsShare;
+    editorsShare.disabled = agentBusy || !owns;
+    editorsNote.hidden = owns;
     const api = access.llmApi;
     llmOn.checked = api.on;
     // The choices, and the model chosen now even when the server no longer offers it.
@@ -429,20 +454,24 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     // Why it doesn't work now, in the server's words: the admin's switch, the chosen model, viewers who aren't signed in.
     llmNote.textContent = api.note ?? "";
   }
-  /** One of the switches (share_document's options): the server's answer says what holds now. */
-  async function setReader(options: Pick<ToolArgs<"share_document">, "llm_api" | "llm_api_model" | "llm_api_who">) {
+  /** One of the switches (share_document's options): the server's answer says what holds now. `error`: where a refusal shows. */
+  async function setReader(
+    options: Pick<ToolArgs<"share_document">, "editors_share" | "llm_api" | "llm_api_model" | "llm_api_who">,
+    error = agentError
+  ) {
     agentBusy = true;
-    agentError.textContent = "";
+    agentError.textContent = sharingError.textContent = "";
     renderAgent();
     try {
       access = await runTool("share_document", { document: host.docId, ...options });
     } catch (e) {
-      agentError.textContent = `Couldn't change it: ${(e as Error).message}`;
+      error.textContent = `Couldn't change it: ${(e as Error).message}`;
     }
     agentBusy = false;
     renderAgent();
   }
   // Each sends only its own change: a model the server no longer offers stays chosen (share_document refuses it).
+  editorsShare.addEventListener("change", () => setReader({ editors_share: editorsShare.checked }, sharingError));
   llmOn.addEventListener("change", () => setReader({ llm_api: llmOn.checked }));
   llmModel.addEventListener("change", () => setReader({ llm_api_model: llmModel.value as ToolArgs<"share_document">["llm_api_model"] }));
   llmWho.addEventListener("change", () => setReader({ llm_api_who: llmWho.value as ToolArgs<"share_document">["llm_api_who"] }));
@@ -655,7 +684,7 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
     },
     event(type) {
       // Open or not, so that it opens with what holds now. A burst (a version cut, then its description) is one refresh.
-      if (type != "publishing" && type != "versions" && type != "tree") return;
+      if (type != "publishing" && type != "versions" && type != "tree" && type != "access") return;
       const key = type == "versions" ? type : "doc";
       clearTimeout(pending[key]);
       pending[key] = window.setTimeout(() => (key == "doc" ? loadDoc() : loadVersions()), 120);

@@ -33,6 +33,8 @@ export interface DocRow {
   scratch: boolean;
   /** How many pages it has, as its object last counted; null if not counted yet. */
   pages: number | null;
+  /** Whether its editors may share it: the owner's switch (mayShare). */
+  editorsShare: boolean;
 }
 
 /** A document or project an admin's search finds (Directory.search). */
@@ -48,7 +50,31 @@ export interface DocFound {
 /** A role that can be given to someone (a document's owner is who made it, and stays so). */
 export const GRANTS = ["editor", "commenter", "viewer"] as const;
 export type Grant = (typeof GRANTS)[number];
-export type Action = "open" | "comment" | "edit" | "rename" | "delete" | "share";
+export type Action = "open" | "comment" | "edit" | "rename" | "delete";
+export const RANK: Record<Role, number> = { viewer: 1, commenter: 2, editor: 3, owner: 4 };
+// "comment": see, add and reply to comments, and resolve one's own threads. The least role that may: a commenter,
+// between viewer and editor. Viewers see no comments.
+const ALLOWS: Record<Action, Role> = {
+  open: "viewer",
+  comment: "commenter",
+  edit: "editor",
+  rename: "editor",
+  delete: "owner",
+};
+/** Whether a role (from `Directory.access`) allows an action: what `may` decides, for a caller that already has the role. */
+export const roleMay = (role: Role | null, action: Action): boolean => role != null && RANK[role] >= RANK[ALLOWS[action]];
+/**
+ * Whether someone may share a document, by their role on it (`role`: Directory.access): its owner; and, while the
+ * owner lets editors, someone whose own permission (`own`) is the editor's. Never by everyone's permission or the share
+ * link's: taking one of those away takes away all it gave, which it would not if its people had shared the document on.
+ */
+export const mayShare = (doc: { editorsShare: boolean } | null, role: Role | null, own: Role | null): boolean =>
+  role == "owner" || (role == "editor" && own == "editor" && !!doc?.editorsShare);
+/** What someone who may not share a document is told. */
+export const noShare = (doc: { editorsShare: boolean } | null): string =>
+  doc?.editorsShare
+    ? "Only the owner, and an editor this document is shared with by name, can share it."
+    : "Only the owner can share this document.";
 /** Someone asking to do something: a login (lowercase). */
 export interface Who {
   login: string;
@@ -189,6 +215,7 @@ export interface Row {
   expires: number | null;
   scratch?: number;
   pages?: number | null;
+  editors_share?: number;
 }
 export const fromRow = (r: Row): DocRow => ({
   id: r.id,
@@ -202,4 +229,5 @@ export const fromRow = (r: Row): DocRow => ({
   expires: r.expires == null ? null : Number(r.expires),
   scratch: !!r.scratch,
   pages: r.pages == null ? null : Number(r.pages),
+  editorsShare: r.editors_share != 0,
 });

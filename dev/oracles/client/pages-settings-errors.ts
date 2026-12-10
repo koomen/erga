@@ -143,7 +143,13 @@ defineOracle<Reads>({
             const mount = await getSettingsMount();
             const anchor = env.doc.createElement("button");
             env.body.append(anchor);
-            const inst = mount({ docId: `read-errors-${runs++}`, query: "", anchor: anchor as unknown as HTMLElement, onToggle: () => {} });
+            const inst = mount({
+              docId: `read-errors-${runs++}`,
+              me: () => "ada",
+              query: "",
+              anchor: anchor as unknown as HTMLElement,
+              onToggle: () => {},
+            });
             const pop = env.doc.getElementById("doc-settings")!;
             const q = (id: string) => pop.querySelector(`#${id}`);
             const seen = () => [

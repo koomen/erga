@@ -114,12 +114,11 @@ export function buildLiveReferenceDoc(comp: DemoScanComponent, port: number): { 
     .join(" ");
   const bandCss = comp.containerBand ? `--band: ${comp.containerBand};` : "";
   const bgCss = comp.containerBg && comp.containerBg != "rgba(0, 0, 0, 0)" ? comp.containerBg : "var(--band, var(--bg))";
-  const shareMeta = comp.editing ? '<meta name="erga-share" content="1">' : "";
   const inlineOverride = comp.inline
     ? ".erga-bar, .agent { position: relative !important; top: auto !important; left: auto !important; right: auto !important; bottom: auto !important; }"
     : "";
   const wrapPage = (body: string) =>
-    `<!doctype html><html class="${htmlCls}" data-theme="${comp.dark ? "dark" : "light"}"><head>${shareMeta}<style>${fonts}\n${chromeCss}\nhtml, body { ${bandCss} background: ${bgCss}; margin: 0; padding: 0; }\n${inlineOverride}</style></head><body class="${bodyCls}">${body}</body></html>`;
+    `<!doctype html><html class="${htmlCls}" data-theme="${comp.dark ? "dark" : "light"}"><head><style>${fonts}\n${chromeCss}\nhtml, body { ${bandCss} background: ${bgCss}; margin: 0; padding: 0; }\n${inlineOverride}</style></head><body class="${bodyCls}">${body}</body></html>`;
 
   if (comp.kind == "breadcrumbs") {
     const p = comp.props as {

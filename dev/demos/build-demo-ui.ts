@@ -121,9 +121,6 @@ export function adaptErgaCssForViewport(css: string): string {
   s = s.replace(/@media\s*\(min-width:\s*641px\)\s*and\s*\(min-height:\s*481px\)/g, "@container erga-vp (min-width: 641px)");
   s = s.replace(/@media\s*\(\s*((?:max|min)-width:\s*[^)]+)\)/g, "@container erga-vp ($1)");
 
-  // Specific editor.css meta check: allow demos to opt out with data-can-share="false".
-  s = s.replace(/:root:not\(:has\(meta\[name="erga-share"\]\)\)/g, '.erga-vp[data-can-share="false"]');
-
   // Map document/host root selectors onto `.erga-vp`.
   s = s.replace(/:root,\s*:host\b/g, ".erga-vp");
   s = s.replace(/html\.page-white,\s*:host\(\.page-white\)/g, ".erga-vp.page-white");
@@ -342,7 +339,6 @@ export function generateDemoUiScript(root = ROOT): { code: string; hash: string 
     if (o.agentRight) vp.classList.add("agent-right");
     if (o.layoutNarrow) vp.classList.add("layout-narrow");
     if (o.noMotion) vp.classList.add("no-motion");
-    if (o.canShare === false) vp.setAttribute("data-can-share", "false");
     if (o.width != null) vp.style.width = typeof o.width === "number" ? o.width + "px" : String(o.width);
     if (o.height != null) vp.style.height = typeof o.height === "number" ? o.height + "px" : String(o.height);
     if (o.band) vp.style.setProperty("--band", String(o.band));

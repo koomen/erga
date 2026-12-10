@@ -196,8 +196,9 @@ export const AccessRequestSchema = Schema.Struct({
   asked: Schema.NullOr(Schema.String),
 });
 
-/** Who a document is shared with (for owners: all fields; for non-owner editors: llmApi). */
+/** Who a document is shared with (for who may share it: all fields; for other editors: editorsShare and llmApi). */
 export const AccessSchema = Schema.Struct({
+  editorsShare: Schema.Boolean,
   llmApi: LlmApiSchema,
   permissions: Schema.optionalKey(Schema.Array(PermissionSchema)),
   notUsers: Schema.optionalKey(Schema.Array(Schema.String)),

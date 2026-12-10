@@ -2,11 +2,13 @@
 // share_document and the directory): the cases of the cross-review of 2026-12-10, where a list and a server that were
 // each right alone gave more together than either allows. share-list-access-protocol.ts holds the same rows over a
 // server of its own making; here the list's requests go to the tests' server, so a change of the one that the other
-// does not follow shows. (What an agent's question says of the link and of everyone is held with the operations:
+// does not follow shows. And who may share: the owner's switch, an editor by name who shares while it is on, and the
+// one line such an editor has once it is off. (What an agent's question says of the link and of everyone is held with the operations:
 // dev/oracles/api/ops-share-link-checks.ts, ops-admin-people-checks.ts.) Imported by auth-tools-laws.ts.
 
 import { shareList } from "../../../client/common/share-list.ts";
 import { KeyBox } from "../../../server/directory/api-keys.ts";
+import { noShare } from "../../../server/directory/model.ts";
 import { ROOT, server, signIn } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "../api/fixtures.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -19,6 +21,7 @@ class El {
   value = "";
   title = "";
   hidden = false;
+  checked = false;
   children: El[] = [];
   named = new Map<string, El>();
   listeners = new Map<string, ((e: unknown) => unknown)[]>();
@@ -71,16 +74,20 @@ const settle = async () => {
   for (let i = 0; i < 40; i++) await new Promise((r) => setTimeout(r, 0));
 };
 
-/** Ada's document with its share link (editor) and a share with everyone on the server (editor); her Share list on a small page, read once; the server behind it. */
-async function page() {
+/**
+ * Ada's document with its share link (editor) and a share with everyone on the server (editor), and Bob an editor by
+ * name; the Share list of `me` (ada, or bob) on a small page, read once; the server behind it.
+ */
+async function page(me: "ada" | "bob" = "ada") {
   const g = globalThis as Record<string, unknown>;
   const had = { document: g.document, Option: g.Option, location: g.location, fetch: g.fetch, navigator: g.navigator };
   const s = server();
-  const ada = await signIn(s, "ada");
+  const session = { ada: await signIn(s, "ada"), bob: await signIn(s, "bob") }[me];
   const doc = (await s.dir.add({ id: "docrow01", owner: "ada", title: "Plan", slug: "plan", created: 1000 })).doc;
   await s.platform.docs.create(doc, { "index.html": "<h1>Plan</h1>" }, "index.html", { expires: null });
   await s.dir.share({ login: "ada" }, doc.id, "/s", "editor");
   await s.dir.share({ login: "ada" }, doc.id, "*", "editor");
+  await s.dir.share({ login: "ada" }, doc.id, "bob", "editor");
   Object.assign(g, {
     document: { createElement: (tag: string) => new El(tag) },
     Option: class extends El {
@@ -95,22 +102,27 @@ async function page() {
     location: { search: "", origin: ROOT, pathname: "/ada/plan" },
     navigator: { clipboard: { writeText: async () => {} } },
     fetch: (url: string, init: RequestInit) =>
-      s.fetch(String(url), { ...init, headers: { ...(init.headers as object), Cookie: ada.cookie, Origin: ROOT } }),
+      s.fetch(String(url), { ...init, headers: { ...(init.headers as object), Cookie: session.cookie, Origin: ROOT } }),
   });
   const [people, add, org, links, status] = [new El("ul"), new El("form"), new El("select"), new El(), new El("p")];
+  // (The line for who may not share it; the owner's switch, in its label.)
+  const [orgRow, locked, label] = [new El(), new El("p"), new El("label")];
+  const editors = Object.assign(new El("input"), { closest: () => label });
   add.named.set("who", new El("input"));
   add.named.set("role", Object.assign(new El("select"), { value: "editor" }));
   const list = shareList({
     doc: () => doc.id,
-    me: () => "ada",
+    me: () => me,
     people: people as unknown as HTMLElement,
     add: add as unknown as HTMLFormElement,
-    orgRow: new El() as unknown as HTMLElement,
+    orgRow: orgRow as unknown as HTMLElement,
     org: org as unknown as HTMLSelectElement,
     orgName: new El("span") as unknown as HTMLElement,
     orgSays: new El("small") as unknown as HTMLElement,
     links: links as unknown as HTMLElement,
     status: status as unknown as HTMLElement,
+    locked: locked as unknown as HTMLElement,
+    editors: editors as unknown as HTMLInputElement,
     shown: () => true,
     look: { row: "", link: "share-row", role: "", remove: { className: "act", innerHTML: "×" } },
   });
@@ -127,6 +139,22 @@ async function page() {
     confirmOff: links.find((e) => e.tag == "button" && e.textContent == "Confirm no access")!,
     /** A choice in a menu, as she makes it. */
     choose: (menu: El, role: string) => ((menu.value = role), menu.fire("change")),
+    /** The line for who may not share it. */
+    line: () => locked.textContent,
+    /** The owner's switch, turned. */
+    turn: (on: boolean) => ((editors.checked = on), editors.fire("change")),
+    /**
+     * What of the list a person sees: the form and the people, the organization's row, the link's row, the line for
+     * who may not share it, the owner's switch (and whether it is on), and the status line.
+     */
+    sees: () => ({
+      list: !add.hidden && !people.hidden,
+      org: !orgRow.hidden,
+      link: !links.children[0].hidden,
+      locked: !locked.hidden,
+      switch: label.hidden ? null : editors.checked,
+      said: status.textContent,
+    }),
     /** What the server has, and what the list shows. */
     async now() {
       return {
@@ -200,6 +228,78 @@ const CASES = {
     },
     after: { link: "editor", everyone: "editor", shows: { link: "editor", everyone: "editor" } },
   },
+  // Who may share. The owner has the switch, and turning it off is saved.
+  "the-owner-turns-editors-sharing-off": {
+    run: async (p: Page) => {
+      const before = p.sees();
+      await p.turn(false);
+      await settle();
+      return { before, after: p.sees(), server: (await p.s.dir.get(p.doc.id))!.editorsShare };
+    },
+    after: {
+      before: { list: true, org: true, link: true, locked: false, switch: true, said: "" },
+      after: { list: true, org: true, link: true, locked: false, switch: false, said: "Owner only." },
+      server: false,
+    },
+  },
+  // An editor by name has the whole list while the owner lets editors share, and no switch; what they change is saved.
+  "an-editor-by-name-shares-and-has-no-switch": {
+    as: "bob",
+    run: async (p: Page) => {
+      const before = p.sees();
+      await p.choose(p.org, "viewer");
+      await settle();
+      return { before, after: p.sees(), everyone: await p.s.dir.role(p.doc.id, "*") };
+    },
+    after: {
+      before: { list: true, org: true, link: true, locked: false, switch: null, said: "" },
+      after: { list: true, org: true, link: true, locked: false, switch: null, said: "" },
+      everyone: "viewer",
+    },
+  },
+  // Once the owner turns it off, the editor's list is one line.
+  "an-editor-reads-only-the-line-once-it-is-off": {
+    as: "bob",
+    run: async (p: Page) => {
+      await p.s.dir.setEditorsShare({ login: "ada" }, p.doc, false);
+      await p.list.read();
+      return { ...p.sees(), line: p.line() };
+    },
+    after: { list: false, org: false, link: false, locked: true, switch: null, said: "", line: noShare({ editorsShare: false }) },
+  },
+  // An editor by the share with everyone alone (Bob is a commenter by name) reads the line, which says who shares it.
+  "an-editor-by-everyones-share-reads-who-shares": {
+    as: "bob",
+    run: async (p: Page) => {
+      await p.s.dir.share({ login: "ada" }, p.doc.id, "bob", "commenter");
+      await p.list.read();
+      return { ...p.sees(), line: p.line() };
+    },
+    after: {
+      list: false,
+      org: false,
+      link: false,
+      locked: true,
+      switch: null,
+      said: "",
+      line: noShare({ editorsShare: true }),
+    },
+  },
+  // Turned off while the editor's list is open: their change is refused, the line says why, nothing changed on the
+  // server, and the list is the one line.
+  "an-editors-change-after-it-went-off-is-refused": {
+    as: "bob",
+    run: async (p: Page) => {
+      await p.s.dir.setEditorsShare({ login: "ada" }, p.doc, false);
+      await p.choose(p.org, "viewer");
+      await settle();
+      return { sees: p.sees(), everyone: await p.s.dir.role(p.doc.id, "*") };
+    },
+    after: {
+      sees: { list: false, org: false, link: false, locked: true, switch: null, said: noShare({ editorsShare: false }) },
+      everyone: "editor",
+    },
+  },
 } as const;
 type Case = keyof typeof CASES;
 
@@ -209,7 +309,7 @@ defineOracle<{ name: Case }, { name: Case }, unknown>({
   law: {
     id: "share-list-and-server-agree",
     statement:
-      "With the real server behind the Share list: a list that is behind makes no share again that was turned off elsewhere, the link's or everyone's, alone or both in one moment, and shows both as off afterwards; a link that the page cannot show can still be turned off there, and then opens for nobody; and No access that is not confirmed leaves the link its role, which the menu shows.",
+      "With the real server behind the Share list: the owner has the switch that lets editors share, and turning it is saved; an editor by name has the whole list and no switch while it is on, and one line in the list's place once it is off, also when it goes off under an open list (the change is refused, said, and changes nothing); a list that is behind makes no share again that was turned off elsewhere, the link's or everyone's, alone or both in one moment, and shows both as off afterwards; a link that the page cannot show can still be turned off there, and then opens for nobody; and No access that is not confirmed leaves the link its role, which the menu shows.",
     authority: "client/common/share-list.ts",
   },
   histories: { fixed: (Object.keys(CASES) as Case[]).map((name) => ({ name, history: { name } })) },
@@ -219,7 +319,8 @@ defineOracle<{ name: Case }, { name: Case }, unknown>({
       name: "real",
       kind: "real",
       drive: async (h, observe) => {
-        const p = await page();
+        const c = CASES[h.name];
+        const p = await page("as" in c ? c.as : "ada");
         try {
           observe("after", await CASES[h.name].run(p));
         } finally {

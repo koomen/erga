@@ -4,6 +4,9 @@
 // to take it away: it counts again when sign-in is restricted); "Anyone with the link" (the share link,
 // "/s": its role, its address to copy, and Reset link, which makes a new one), only while the server lets users share
 // by link; and the form that adds someone. The two rows are independent: each has its own switch of the server's.
+// Who may share sees it: the owner, and an editor the document is shared with by name while the owner lets editors
+// share (the owner's switch under the rows, which only the owner sees). Anyone else who may edit it sees one line in
+// its place: only the owner can share it (ls's access has no `permissions` for them).
 // Each change is saved as it's made (the operation share_document, as an agent's is; ls reads the list), and shows
 // before the server answers. Two pages have it, each with its own elements and look: the documents list's Share dialog
 // (client/inline/documents.ts) and the editor's Share card (client/shell/sharing.ts).
@@ -32,6 +35,10 @@ export interface ShareList {
   orgSays: HTMLElement;
   links: HTMLElement;
   status: HTMLElement;
+  /** The line someone who may not share it sees in place of the form, the list and the rows. */
+  locked: HTMLElement;
+  /** The owner's switch, whether its editors may share it too: in a label, which only the owner sees. */
+  editors: HTMLInputElement;
   /** Whether the person sees the list now: an answer that comes while they don't is kept, not drawn. */
   shown(): boolean;
   /** The page's look: the classes of a row, of the share link's row and of its role menu, its Remove button, and a face's colour (none: the style's). */
@@ -56,6 +63,9 @@ const linkSays = (role: string, signedOut: boolean) =>
         ? "Linkholders can view without signing in"
         : `Signed-out visitors can view; sign in to ${role == "editor" ? "edit" : "comment"}`;
 
+/** Why someone who edits it does not share it (the server's words: server/directory/model.ts, noShare). */
+const OWNER_ONLY = "Only the owner can share this document.";
+const NOT_BY_NAME = "Only the owner, and an editor this document is shared with by name, can share it.";
 /** The organization's row's name: by the organization's name, where the server has one (server/directory/sharee.ts). */
 const orgName = (name?: string | null) => (name ? `Everyone in ${name}` : "Everyone on this server");
 /** What it says under its name, by its role. Signed in only: signed out, it opens for nobody (server/directory/directory.ts). */
@@ -108,9 +118,11 @@ export function shareList(o: ShareList) {
   linkBox.append(linkUrl, copy, reset, confirmReset, confirmOff);
   const linksOff = el("p", { className: "link-off", textContent: "Share links are turned off by an admin." });
   o.links.append(linkRow, linkBox, linksOff);
-  /** Until an answer says how it is, none of them shows, nor the organization's row. */
+  const editorsLabel = o.editors.closest("label")!;
+  /** Until an answer says how it is, none of them shows, nor the organization's row, the owner's switch and the locked line. */
   const linkUnknown = () => {
-    o.orgRow.hidden = linkRow.hidden = linkBox.hidden = linksOff.hidden = true;
+    o.orgRow.hidden = linkRow.hidden = linkBox.hidden = linksOff.hidden = editorsLabel.hidden = o.locked.hidden = true;
+    o.add.hidden = o.people.hidden = false;
   };
   linkUnknown();
   /**
@@ -125,7 +137,10 @@ export function shareList(o: ShareList) {
   };
   /** Who it's shared with (ls's access; the first read with the page's other parts: lsAtMount), or that after a change (share_document). */
   let first = true;
-  const call = (change?: { login: string; role: string; add: boolean; reset: boolean; from?: string }): Promise<Shared> => {
+  const call = (
+    change?: { login: string; role: string; add: boolean; reset: boolean; from?: string } | { editors: boolean }
+  ): Promise<Shared> => {
+    if (change && "editors" in change) return runTool("share_document", { document: o.doc(), editors_share: change.editors });
     if (change)
       return runTool("share_document", {
         document: o.doc(),
@@ -148,6 +163,14 @@ export function shareList(o: ShareList) {
   function draw(shared: Shared) {
     drawn = shared;
     const { permissions = [], notUsers, avatars, publicSharing, organization, link } = shared;
+    // Someone who may not share it has no list: the line says so, and nothing else shows.
+    const shares = !!shared.permissions;
+    o.locked.hidden = shares;
+    o.locked.textContent = shared.editorsShare ? NOT_BY_NAME : OWNER_ONLY;
+    o.add.hidden = o.people.hidden = !shares;
+    // The owner's switch: for the owner only.
+    editorsLabel.hidden = !permissions.some((p) => p.role == "owner" && p.login == o.me());
+    o.editors.checked = shared.editorsShare;
     o.people.replaceChildren();
     const pending = new Set(notUsers ?? []);
     let all = "none",
@@ -197,7 +220,7 @@ export function shareList(o: ShareList) {
     // The organization's row: there where the server has one, whatever it says of links. Where anyone signs in it has
     // none, and a share with everyone made before is kept: its row is there to take it away, and offers nothing else.
     const keptAll = !organization && all != "none";
-    o.orgRow.hidden = !organization && !keptAll;
+    o.orgRow.hidden = !shares || (!organization && !keptAll);
     o.orgName.textContent = orgName(organization?.name);
     for (const role of o.org.children as HTMLCollectionOf<HTMLOptionElement>)
       role.hidden = role.disabled = keptAll && role.value != "none" && role.value != all;
@@ -205,7 +228,7 @@ export function shareList(o: ShareList) {
     o.orgSays.textContent = keptAll ? KEPT : orgSays(all);
     const signedOut = shared.signedOutLinks === true;
     linkRow.hidden = !publicSharing;
-    linksOff.hidden = !!publicSharing;
+    linksOff.hidden = !shares || !!publicSharing;
     // (Until No access is confirmed, the menu has the role the link has.)
     linkRole.value = byLink;
     linkFace.classList.toggle("off", byLink == "none");
@@ -270,6 +293,37 @@ export function shareList(o: ShareList) {
       }
     }
   }
+  /**
+   * The owner's switch: saved as it's made; if the server refuses, it is as before, and the status line says why.
+   * (A read on its way may lack it: it is dropped, as with any change.)
+   */
+  o.editors.addEventListener("change", async () => {
+    const doc = o.doc(),
+      before = last();
+    tell("");
+    saving++;
+    changes++;
+    try {
+      const shared = await call({ editors: o.editors.checked });
+      if (doc == o.doc()) {
+        kept = { doc, shared };
+        draw(shared);
+        if (!shared.editorsShare) tell("Owner only.");
+      }
+    } catch (e) {
+      if (doc != o.doc()) return;
+      if (before) draw(before);
+      again = true;
+      tell((e as Error).message, true);
+    } finally {
+      saving--;
+      changes++;
+      if (!saving && again) {
+        again = false;
+        void read();
+      }
+    }
+  });
   /** Reads who it's shared with, and draws it if the list shows. False: the read failed (it says why, if it has nothing to show). */
   async function read(): Promise<boolean> {
     const doc = o.doc(),
@@ -353,7 +407,7 @@ export function shareList(o: ShareList) {
         linkUnknown();
       }
       tell(shared ? "" : LOADING);
-      who.focus();
+      if (!o.add.hidden) who.focus();
     },
     read,
   };

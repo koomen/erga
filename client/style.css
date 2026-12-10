@@ -275,6 +275,11 @@ button.copied { animation: copied-pop 260ms ease-out; }
 .sharing .link-act.danger { color: #c2410c; }
 .sharing .link-act.copied { color: #16a34a; }
 .sharing .link-off { margin: 4px 0 0; font-size: 12px; color: var(--soft); }
+/* The owner's switch, under the rows; and the line someone who may not share it sees in their place (share-list.ts). */
+.sharing-editors { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; padding-top: 9px; border-top: 1px solid var(--rule); font-size: 12.5px; color: var(--fg); cursor: pointer; }
+.sharing-editors input { margin: 0; width: 14px; height: 14px; accent-color: var(--caret); cursor: inherit; }
+.sharing-locked { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--soft); }
+.sharing :is(.sharing-editors, .sharing-locked, .sharing-add, .sharing-list)[hidden] { display: none; }
 /* Copy doc link, on its own line. */
 .sharing-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
 .text-btn { padding: 0; border: 0; background: none; color: var(--caret); font: 500 12.5px/1.6 var(--font-text); cursor: pointer; }

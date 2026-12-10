@@ -627,8 +627,11 @@ function runToyRoom(plan: RoomHistory): RoomTraceOut {
       else if (op.kind == "live") liveCalls++;
       else if (op.kind == "name") nameShows++;
       else if (op.kind == "versions" || op.kind == "publishing") docSettingsEvents.push(op.kind);
-      else if (op.kind == "access") accessChanges++;
-      else if (op.kind == "uploads") {
+      else if (op.kind == "access") {
+        // (The settings read the owner's switch again, as the Share card reads who it is shared with.)
+        accessChanges++;
+        docSettingsEvents.push("access");
+      } else if (op.kind == "uploads") {
         invalidatedVerCount++;
         uploadCalls++;
       }

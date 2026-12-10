@@ -38,7 +38,7 @@
     <a role="menuitem" id="account-out" href="/auth/logout">Sign out</a>
   </div>
 
-  <!-- Share: with people (its owner only: sharing.ts, from meta erga-share). An agent has its own button, Connect an agent (#btn-agent-share). -->
+  <!-- Share: with people (sharing.ts; who may not share it sees #sharing-locked). An agent has its own button, Connect an agent (#btn-agent-share). -->
   <div id="sharing" class="help share sharing" hidden role="dialog" aria-label="Share">
     <section id="sharing-people" aria-labelledby="sharing-title">
       <h2 id="sharing-title">Share with people</h2>
@@ -54,6 +54,8 @@
         <select id="sharing-org" class="role"><option value="none">No access</option><option value="viewer">Can view</option><option value="commenter">Can comment</option><option value="editor">Can edit</option></select>
       </div>
       <div id="sharing-links"></div>
+      <p id="sharing-locked" class="sharing-locked" hidden></p>
+      <label class="sharing-editors" hidden><input type="checkbox" id="sharing-editors">Editors can share this document with others</label>
       <div class="sharing-foot"><button type="button" id="sharing-copy" class="text-btn">Copy doc link</button></div>
       <p id="sharing-status" class="share-status sharing-status" role="status" aria-live="polite"></p>
     </section>

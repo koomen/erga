@@ -188,6 +188,9 @@ function makeShareHarness(initialDoc: string) {
   const orgSays = new MiniEl("small");
   const links = new MiniEl("div");
   const status = new MiniEl("div");
+  // (The line for who may not share it, and the owner's switch in its label.)
+  const locked = new MiniEl("p");
+  const editors = Object.assign(new MiniEl("input"), { closest: () => new MiniEl("label") });
   let currentDoc = initialDoc;
   let isShown = true;
 
@@ -233,6 +236,8 @@ function makeShareHarness(initialDoc: string) {
         orgSays: orgSays as unknown as HTMLElement,
         links: links as unknown as HTMLElement,
         status: status as unknown as HTMLElement,
+        locked: locked as unknown as HTMLElement,
+        editors: editors as unknown as HTMLInputElement,
         shown: () => isShown,
         look: {
           row: "share-row",

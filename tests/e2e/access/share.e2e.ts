@@ -18,7 +18,7 @@ import { markOf } from "../helpers/save-mark";
 
 const [s, own] = await Promise.all([servers.main(), servers.of("share")]);
 
-type Access = { permissions: { login: string; role: string }[]; requests: { login: string }[] };
+type Access = { permissions: { login: string; role: string }[]; requests: { login: string }[]; editorsShare: boolean };
 
 /**
  * From before the page's first frame to now, each state the editor's Share button had, as the person sees it: whether
@@ -49,6 +49,21 @@ const shareButton = (page: Page) =>
       tip: b.dataset.tip,
       card: !document.getElementById("sharing")!.hidden,
       states: (window as any).__share as string[],
+    };
+  });
+
+/** The editor's Share card as the person sees it: the people listed, whether the form shows, the line for who may not share, and whether the owner's switch shows. */
+const shareCard = (page: Page) =>
+  page.evaluate(() => {
+    const shows = (sel: string) => {
+      const e = document.querySelector<HTMLElement>(sel)!;
+      return !e.hidden && e.getClientRects().length > 0;
+    };
+    return {
+      people: [...document.querySelectorAll("#sharing-list li .who")].map((w) => w.firstChild!.textContent!.trim()),
+      form: shows("#sharing-add"),
+      locked: shows("#sharing-locked") ? document.getElementById("sharing-locked")!.innerText : "",
+      switch: shows(".sharing-editors"),
     };
   });
 
@@ -182,23 +197,38 @@ journey("an owner shares a document with a reader", () => {
   });
 
   // The Share button once showed and then went away for an editor who is not the owner.
-  test("an editor of someone's document sees Share off, from the first frame on, and a click opens nothing", async ({ tab }) => {
+  test("an editor by name has Share from the first frame on: the list while the owner lets editors share, one line once not; let again, they add someone", async ({
+    tab,
+  }) => {
     page = tab.page;
     await page.setViewportSize({ width: 1200, height: 800 });
     await agentClosed(page);
     await watchShare(page);
     await page.goto(`${root}${doc.at}&user=${ada}`);
     await editorUp(page);
-    expect(await shareButton(page)).toEqual({
-      shown: true,
-      off: true,
-      tip: "Only the owner can share",
-      card: false,
-      states: ["there 0.4"],
-    });
+    // Every state it had: there, at full strength; never gone, never dimmed.
+    expect(await shareButton(page)).toEqual({ shown: true, off: false, tip: "Share", card: false, states: ["there 1"] });
     await clickOn(page, "#btn-share");
-    // Every state it had: there and dimmed; never gone, never full strength.
-    expect(await shareButton(page)).toMatchObject({ card: false, states: ["there 0.4"] });
+    // The whole list, and no switch: that is the owner's.
+    await soon(() => shareCard(page)).toEqual({ people: [owner, ada], form: true, locked: "", switch: false });
+    await until(() => page.evaluate(() => document.body.classList.contains("erga-listening")), 15_000, "Ada's editor joined its room");
+    // The owner lets editors share no more: the open card is one line. Let again: the list is back, and she adds Cy
+    // with real keys. (The owner takes him out again, for the steps after this one.)
+    expect((await tool("share_document", { document: doc.id, editors_share: false })).status).toBe(200);
+    await soon(() => shareCard(page)).toEqual({
+      people: [],
+      form: false,
+      locked: "Only the owner can share this document.",
+      switch: false,
+    });
+    expect((await tool("share_document", { document: doc.id, editors_share: true })).status).toBe(200);
+    await soon(() => shareCard(page)).toEqual({ people: [owner, ada], form: true, locked: "", switch: false });
+    await page.locator("#sharing-add input").click();
+    await page.keyboard.type(cy);
+    await page.keyboard.press("Enter");
+    await soon(shared).toBe(`${owner}:owner,${ada}:editor,${cy}:editor`);
+    expect((await share(root, doc.id, cy, "none", owner)).status).toBe(200);
+    await page.keyboard.press("Escape");
   });
 
   test("access taken away while their editor is open: the page opens again and says so, and they write no more", async () => {
@@ -335,6 +365,13 @@ journey("an owner shares a document with a reader", () => {
     await soon(listed).toEqual([owner, ada, cy]);
     await share(root, doc.id, cy, "none", owner);
     await soon(listed).toEqual([owner, ada]);
+    // The owner's switch, on at the start: a click saves it, and a click puts it back.
+    const editors = page.locator("#sharing-editors");
+    expect(await editors.isChecked()).toBe(true);
+    await editors.click();
+    await soon(async () => (await access()).editorsShare).toBe(false);
+    await editors.click();
+    await soon(async () => (await access()).editorsShare).toBe(true);
   });
 
   test("the Share card takes an email: one of nobody here yet waits for their first sign-in, then is theirs; then it is their account's", async () => {
@@ -786,8 +823,8 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await admin("set_access", { action: "group", proceed: true });
   });
 
-  // (Cut list, brought back.) The homepage project has no owner: only an owner shares.
-  test("an admin in the homepage project's editor sees Share off, from the first frame on", async () => {
+  // (Cut list, brought back.) The homepage project has no owner: nobody shares it, and the card says so.
+  test("an admin in the homepage project's editor has Share from the first frame on, and its card is the one line", async () => {
     // The homepage project, as a deploy makes it.
     await deployHome(own);
     await page.setViewportSize({ width: 1200, height: 800 });
@@ -795,14 +832,13 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await watchShare(page);
     await page.goto(`${root}/_home?edit`);
     await editorUp(page);
-    expect(await shareButton(page)).toEqual({
-      shown: true,
-      off: true,
-      tip: "Only the owner can share",
-      card: false,
-      states: ["there 0.4"],
-    });
+    expect(await shareButton(page)).toEqual({ shown: true, off: false, tip: "Share", card: false, states: ["there 1"] });
     await clickOn(page, "#btn-share");
-    expect(await shareButton(page)).toMatchObject({ card: false, states: ["there 0.4"] });
+    await soon(() => shareCard(page)).toEqual({
+      people: [],
+      form: false,
+      locked: "Only the owner, and an editor this document is shared with by name, can share it.",
+      switch: false,
+    });
   });
 });

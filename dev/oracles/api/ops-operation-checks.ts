@@ -354,11 +354,9 @@ export async function runOperationCoreChecks(): Promise<void> {
     // findWithRole exact messages for delete, share, comment, edit
     const rDel = await safe(() => findWithRole(bob, doc.id, "delete"));
     assert(!rDel.ok && rDel.status === 403 && rDel.message === "Only its owner can delete a document.", "delete refusal message");
-    const rShare = await safe(() => findWithRole(bob, doc.id, "share"));
-    assert(
-      !rShare.ok && rShare.status === 403 && rShare.message === "Only its owner can share a document, or see who it's shared with.",
-      "share refusal message"
-    );
+    // Who may share comes with the role: a viewer does not.
+    const bobOpens = await findWithRole(bob, doc.id, "open");
+    assert(bobOpens.role === "viewer" && bobOpens.shares === false, "a viewer's role comes with shares: false");
     const rCom = await safe(() => findWithRole(bob, doc.id, "comment"));
     assert(
       !rCom.ok && rCom.status === 403 && rCom.message === "You can't see or add comments on that document.",

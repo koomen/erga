@@ -256,7 +256,7 @@ defineOracle<ZeroCredConfig, ZeroCredConfig, ZeroCredExpected>({
             metaContent(viewHtml, "erga-pages") === `${expectedPagesOrigin}/ada/${slug}/` &&
             metaContent(viewHtml, "erga-person") === "ada" &&
             metaContent(viewHtml, "erga-base") === `/d/${docId}` &&
-            metaContent(viewHtml, "erga-share") === "owner" &&
+            metaContent(viewHtml, "erga-share") === null &&
             metaContent(viewHtml, "erga-gated") === null &&
             metaContent(viewHtml, "erga-llm-token") === null &&
             ownerCfg.iconBase === `/d/${docId}/doc/` &&

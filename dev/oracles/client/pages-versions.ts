@@ -47,15 +47,15 @@ import {
 import { EDITORS_READ_VERSIONS } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { flush, mountEnv } from "./admin-dom-harness.ts";
-import { errorsScene, popoverScene, restoreScene } from "./pages-settings-flows.ts";
+import { errorsScene, popoverScene, restoreScene, sharingScene } from "./pages-settings-flows.ts";
 import { type Check, pageScene, type ViewerRow, viewerScene, viewerToy } from "./pages-settings-panel.ts";
 import { getSettingsMount, jsonRes, makePub, makeVersion, withPagesLock } from "./pages-settings.ts";
 
 /** The histories of the rest of the panel (./pages-settings-panel.ts, ./pages-settings-flows.ts), by mode. */
-const SCENES = { page: pageScene, restore: restoreScene, errors: errorsScene, popover: popoverScene };
+const SCENES = { page: pageScene, restore: restoreScene, errors: errorsScene, popover: popoverScene, sharing: sharingScene };
 
 const VersionsWindowSchema = Schema.Struct({
-  mode: Schema.Literals(["normal", "apart", "jump", "scroll-focus", "viewer", "page", "restore", "errors", "popover"]),
+  mode: Schema.Literals(["normal", "apart", "jump", "scroll-focus", "viewer", "page", "restore", "errors", "popover", "sharing"]),
   startTotal: Schema.Int.check(Schema.isBetween({ minimum: 18, maximum: 55 })),
   refreshesBefore: Schema.Int.check(Schema.isBetween({ minimum: 3, maximum: 18 })),
   olderPresses: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 })),
@@ -160,9 +160,25 @@ defineOracle({
         enters: ["win:popover"],
         history: { mode: "popover", startTotal: 30, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 4, steps: [] },
       },
+      {
+        name: "sharing-the-owners-switch-and-nobody-elses",
+        enters: ["win:sharing"],
+        history: { mode: "sharing", startTotal: 20, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 1, steps: [] },
+      },
     ],
   },
-  states: ["win:normal", "win:apart", "win:jump", "win:scroll-focus", "win:viewer", "win:page", "win:restore", "win:errors", "win:popover"],
+  states: [
+    "win:normal",
+    "win:apart",
+    "win:jump",
+    "win:scroll-focus",
+    "win:viewer",
+    "win:page",
+    "win:restore",
+    "win:errors",
+    "win:popover",
+    "win:sharing",
+  ],
   // Viewer settings have a toy (viewerToy): what the panel sends and shows after each step. The rest is checked as it
   // runs.
   model: (h): { window: { ok: true }; viewer: ViewerRow[] | null } => ({
@@ -359,6 +375,7 @@ defineOracle({
             env.body.append(anchor);
             const inst = mount({
               docId: `win-${h.mode}-${h.startTotal}`,
+              me: () => "ada",
               query: "",
               anchor: anchor as unknown as HTMLElement,
               onToggle: () => {},

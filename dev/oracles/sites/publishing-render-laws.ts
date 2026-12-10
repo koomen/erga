@@ -847,6 +847,7 @@ defineOracle<PublishCrash, PublishCrash, Record<string, boolean>>({
           expires: null,
           pages: 1,
           scratch: false,
+          editorsShare: true,
         };
         const docB: DocRow = { ...docA, id: "docbbbbbbbb2", slug: "site-b", title: "Site B" };
         const makeFiles = (label: string, version: number): SiteFiles => ({

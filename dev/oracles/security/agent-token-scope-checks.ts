@@ -315,7 +315,9 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
   const okOnlyDocOwn = await namedDocument(adaDocToken, docA.id);
   const viewerOpen = await findWithRole(caraViewer, docA.id, "open");
   const eBobDelete = await catchOpErr(() => findDocument(bobUser, docA.id, "delete"));
-  const eBobShare = await catchOpErr(() => findDocument(bobUser, docA.id, "share"));
+  // An editor by name shares it (the owner lets editors, at the start); through a token of another document, nothing.
+  const bobShares = (await findWithRole(bobUser, docA.id, "open")).shares;
+  const eBobShare = await catchOpErr(() => findWithRole({ ...bobUser, who: { ...bobUser.who, onlyDoc: docB.id } }, docA.id, "open"));
   const eDaveComment = await catchOpErr(() => findDocument(daveNone, docA.id, "comment"));
   const eCaraEdit = await catchOpErr(() => findDocument(caraViewer, docA.id, "edit"));
   const eDaveOpen = await catchOpErr(() => findDocument(daveNone, docA.id, "open"));
@@ -346,9 +348,9 @@ async function checkOperationBoundaries(failures: string[]): Promise<void> {
       eBobDelete?.status === 403 &&
       eBobDelete.message.includes("owner") &&
       eBobDelete.message.includes("delete") &&
+      bobShares === true &&
+      viewerOpen.shares === false &&
       eBobShare?.status === 403 &&
-      eBobShare.message.includes("owner") &&
-      eBobShare.message.includes("share") &&
       eDaveComment?.status === 403 &&
       eDaveComment.message.includes("comments") &&
       eCaraEdit?.status === 403 &&

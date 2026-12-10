@@ -182,7 +182,7 @@ export async function checkViewDocumentBoundaries(): Promise<string | null> {
         ownerHtml.includes('name="erga-address" content="/ada/alpha"') &&
         ownerHtml.includes('name="erga-person" content="ada"') &&
         ownerHtml.includes('name="erga-base" content="/d/vw000001"') &&
-        ownerHtml.includes('name="erga-share" content="owner"') &&
+        !ownerHtml.includes('name="erga-share"') &&
         !ownerHtml.includes('name="erga-gated"') &&
         !ownerHtml.includes('name="erga-llm-token"') &&
         ownerHtml.includes("/documents") &&

@@ -82,6 +82,7 @@ export function mountChrome(shell: Shell) {
         shell.docSettings =
           window.ergaSettings?.mount({
             docId: shell.docId,
+            me: () => shell.me.user,
             query: shell.as,
             anchor: settingsBtn,
             onToggle: (open) => open && cardOpened("settings"),

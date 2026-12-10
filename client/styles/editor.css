@@ -124,10 +124,6 @@ body.erga-editing.chrome-hidden .erga-view-buttons.erga-bar.chrome-top { transit
 /* The agent panel's insides (its head, the conversation, the box) are style.css's: the admin pages' panel has them too. */
 
 /* (The editor's own page actions, between Full screen and the pencil, and the others' fade: client/inline/viewer.css.) */
-/* Share, for anyone but the owner (no meta erga-share): there, off, from the first frame; its tip says why (client/shell/sharing.ts). */
-:root:not(:has(meta[name="erga-share"])) #btn-share { cursor: default; }
-:root:not(:has(meta[name="erga-share"])) #btn-share:hover { background: transparent; color: var(--chrome); }
-:root:not(:has(meta[name="erga-share"])) #btn-share svg { opacity: 0.4; }
 
 /* Who else is here, and their agents, in their colours: a stack of their avatars just left of the buttons' bar, in its band,
    outside its glass. It grows to the left, never over the bar. A hover, keyboard focus or a tap (.spread: people.ts) parts

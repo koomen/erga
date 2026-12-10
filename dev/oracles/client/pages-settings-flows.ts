@@ -1,6 +1,6 @@
 // Histories of the Document settings panel for its oracle (./pages-versions.ts): Restore and its Undo, what the panel
-// says when a read or a change fails, and the popover itself (the gear, Escape, a press outside, the channel's events,
-// Publish). Each runs the real panel on a fake page with a fake server (./pages-settings-panel.ts). It defines no oracle.
+// says when a read or a change fails, the popover itself (the gear, Escape, a press outside, the channel's events,
+// Publish), and Sharing (the owner's switch). Each runs the real panel on a fake page with a fake server (./pages-settings-panel.ts). It defines no oracle.
 
 import { RECENT } from "../../../client/pages/versions.ts";
 import { EDITORS_READ_VERSIONS } from "../../../document/model/content.ts";
@@ -469,6 +469,89 @@ export async function popoverScene(h: { startTotal: number; refreshesAfter: numb
     anchor.focus();
     inst.toggle(false);
     check(env.doc.activeElement === anchor && !inst.isOpen(), "closing it moved the focus");
+  } finally {
+    p.env.restore();
+  }
+}
+
+/**
+ * Sharing: whether the document's editors may share it, for anyone who may edit it. The owner's switch sends that one
+ * change, is off while it is on its way, and shows the server's answer; a refusal is said under it, and it shows what
+ * the server has. For anyone else it is off, with a line that says whose it is. The channel's "access" reads it again.
+ */
+export async function sharingScene(h: { startTotal: number }, check: Check): Promise<void> {
+  const doc = new FakeDoc(h.startTotal);
+  const api = { enabled: true, on: false, model: "haiku", models: ["haiku"], who: "signed_in", guests: false };
+  let editorsShare = true,
+    refuse = false,
+    held: ReturnType<typeof gate> | null = null;
+  const access = () => ({ editorsShare, llmApi: api });
+  doc.tree.owner = "ada";
+  doc.access = access();
+  const p = await mountPanel(async (name, body) => {
+    if (name != "share_document") return doc.answer(name, body);
+    held = gate();
+    await held.wait;
+    if (refuse) return { error: "Only the owner can change this.", status: 403 };
+    editorsShare = body.editors_share as boolean;
+    doc.access = access();
+    return { result: doc.access };
+  });
+  try {
+    const box = p.q("ds-editors-share");
+    const seen = () => [
+      p.q("ds-sharing").hidden,
+      box.checked,
+      box.disabled,
+      p.q("ds-editors-note").hidden,
+      p.q("ds-sharing-error").textContent,
+    ];
+    const same = (label: string, want: unknown[]) =>
+      check(JSON.stringify(seen()) == JSON.stringify(want), `${label}: ${JSON.stringify(seen())}, not ${JSON.stringify(want)}`);
+    /** The owner turns the switch: what is sent, and that it is off while the answer is on its way. */
+    const turn = async () => {
+      const from = p.sent.length;
+      box.checked = !box.checked;
+      box.dispatch("change");
+      await flush();
+      check(box.disabled === true, "the switch is not off while its change is on its way");
+      (held as ReturnType<typeof gate> | null)?.release();
+      await flush();
+      return p.sent.slice(from).filter((s) => s.name == "share_document");
+    };
+    p.inst.toggle(true);
+    same("the owner's switch, on at the start", [false, true, false, true, ""]);
+    const sent = await turn();
+    check(
+      JSON.stringify(sent) == JSON.stringify([{ name: "share_document", body: { document: "this", editors_share: false } }]),
+      `the owner's change sent ${JSON.stringify(sent)}`
+    );
+    same("off, as the server answered", [false, false, false, true, ""]);
+    refuse = true;
+    await turn();
+    same("a refusal is said, and the switch is as the server has it", [
+      false,
+      false,
+      false,
+      true,
+      "Couldn't change it: Only the owner can change this.",
+    ]);
+    refuse = false;
+    await turn();
+    same("on again, and the refusal's line is gone", [false, true, false, true, ""]);
+    // Turned off elsewhere (the Share card, another tab, an agent): the channel says so, and the panel reads it again.
+    editorsShare = false;
+    doc.access = access();
+    await p.event("access");
+    same("the channel's access reads it again", [false, false, false, true, ""]);
+    // Someone else's document: the switch shows how it is, and is not theirs.
+    doc.tree.owner = "bob";
+    await p.event("tree");
+    same("not the owner's: off, with whose it is", [false, false, true, false, ""]);
+    // Someone who may not edit it has no access to read: no section.
+    doc.access = null;
+    await p.event("tree");
+    check(p.q("ds-sharing").hidden === true, "Sharing shows for someone ls answers no access to");
   } finally {
     p.env.restore();
   }

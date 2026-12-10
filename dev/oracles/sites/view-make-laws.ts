@@ -512,7 +512,7 @@ defineOracle<ViewPlan, ViewPlan, null>({
           const ok =
             r.status === 200 &&
             html.includes('name="erga-base"') &&
-            html.includes('name="erga-share" content="owner"') &&
+            !html.includes('name="erga-share"') &&
             html.includes("feedbackContext") &&
             !html.includes("accept.pages.example.com") &&
             !linkHdr.includes("accept.pages.example.com");

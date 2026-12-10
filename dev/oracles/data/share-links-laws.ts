@@ -10,7 +10,7 @@ import { Arbitrary, Schema } from "effect";
 import type { Role } from "../../../document/model/access.ts";
 import { KeyBox } from "../../../server/directory/api-keys.ts";
 import { Directory } from "../../../server/directory/directory.ts";
-import { NO_LINK_SHARING, NO_ORGANIZATION } from "../../../server/directory/model.ts";
+import { NO_LINK_SHARING, NO_ORGANIZATION, noShare } from "../../../server/directory/model.ts";
 import { SETTINGS } from "../../../server/directory/settings.ts";
 import { NotAllowed } from "../../../server/directory/users.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
@@ -93,7 +93,9 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
   });
   for (const op of plan.ops) {
     if (op.t == "link") {
-      const why = !perms.has(op.id) ? "no-document" : op.by != "alice" ? "not-owner" : op.role && !sharing ? "sharing-off" : null;
+      // (An editor by name shares too: who-shares-laws.ts.)
+      const sharer = op.by == "alice" || perms.get(op.id)?.get(op.by) == "editor";
+      const why = !perms.has(op.id) ? "no-document" : !sharer ? "not-owner" : op.role && !sharing ? "sharing-off" : null;
       const had = links.get(op.id);
       if (why) reached.add(why);
       else if (!op.role) {
@@ -414,7 +416,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
               ? null
               : said == "There's no such document."
                 ? "no-document"
-                : said == "Only its owner can share a document."
+                : said == noShare({ editorsShare: true })
                   ? "not-owner"
                   : said == NO_LINK_SHARING
                     ? "sharing-off"

@@ -78,6 +78,11 @@
   #share .link-act.danger { color: #c2410c; }
   #share .link-act.copied { color: #16a34a; }
   .link-off { margin: 0 0 14px; font-size: 12.5px; color: var(--soft); }
+  /* The owner's switch, under the rows; and the line someone who may not share it sees in their place (share-list.ts). */
+  #share .editors { display: flex; align-items: center; gap: 8px; margin: 0 0 14px; font-size: 13px; color: var(--fg); cursor: pointer; }
+  #share .editors input { flex: none; margin: 0; padding: 0; width: 15px; height: 15px; accent-color: var(--link); cursor: inherit; }
+  #share .locked { margin: 0 0 14px; font-size: 13px; color: var(--soft); }
+  #share :is(.editors, .locked, .add, .people)[hidden] { display: none; }
   #share .buttons { justify-content: space-between; }
   /* The server's offer under a refusal (an admin's "Add … to this server and share": share-list.ts), on a line of its own. */
   #share-hint .offer { display: block; margin-top: 4px; padding: 0; border: 0; background: none; color: var(--link); font: inherit; font-weight: 500; cursor: pointer; }

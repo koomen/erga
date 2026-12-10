@@ -124,9 +124,8 @@ export const EDITOR_OPERATIONS: Operation[] = [
       if (isSharedDocument(args.document)) return lsShared(args, caller);
       // What the caller may do comes with the document's row. The rest is asked at the same time, never one after another:
       // a page asks this as it opens (tests/unit/agents/editor-operations.test.ts counts the trips to the database).
-      const { doc, role } = await findWithRole(caller, args.document, "open");
+      const { doc, role, shares: owner } = await findWithRole(caller, args.document, "open");
       const docs = platformOf(caller).docs;
-      const owner = roleMay(role, "share");
       const edits = roleMay(role, "edit");
       const [tree, list, publishing, access] = await Promise.all([
         docs.tree(doc),

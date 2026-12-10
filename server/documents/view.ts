@@ -572,7 +572,6 @@ async function render(
   const clone = link(`/new?from=${d.id}`, session);
   const here = pageAddress(d.file) ? `${address}/${pageAddress(d.file).split("/").map(encodeURIComponent).join("/")}` : address;
   const edit = canEdit ? editButton(withEdit(link(here, session)), false) : "";
-  const canShare = canEdit && !!session && roleMay(d.role, "share");
   // Everyone signed in who may open it has their agent here.
   const agent = hasAgent(session) && roleMay(d.role, "open");
   // Someone signed out: the page's token, for its model where the owner lets all viewers call it (agents/page-llm.ts).
@@ -584,7 +583,7 @@ async function render(
     (session && !session.agent && !session.view ? `<meta name="erga-person" content="${esc(session.login.toLowerCase())}">` : "") +
     (llmToken ? `<meta name="erga-llm-token" content="${esc(llmToken)}">` : "") +
     (canEdit && session
-      ? `<meta name="erga-base" content="/d/${d.id}">${canShare ? `<meta name="erga-share" content="owner">` : ""}${accountMeta(session, admin && !session.agent, feedback, feedbackContext)}`
+      ? `<meta name="erga-base" content="/d/${d.id}">${accountMeta(session, admin && !session.agent, feedback, feedbackContext)}`
       : "");
   const shell = viewerPage({
     title: d.title,
@@ -617,7 +616,7 @@ async function render(
         }
       : {}),
     // A scratch document, for its owner: Save, with how long an unsaved one stays (the setting; none if this one stays).
-    ...(canShare && d.scratch
+    ...(canEdit && d.role == "owner" && d.scratch
       ? { scratch: { hours: d.scratch.expires == null ? null : await platform.directory.config.get("delete_docs_after_hours") } }
       : {}),
   });

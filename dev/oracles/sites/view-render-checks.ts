@@ -91,7 +91,7 @@ export async function runViewRenderChecks(): Promise<boolean> {
         htmlOwner.includes('<meta name="erga-person" content="ada">') &&
         !htmlOwner.includes("erga-llm-token") &&
         htmlOwner.includes(`<meta name="erga-base" content="/d/${scratchDoc.id}">`) &&
-        htmlOwner.includes('<meta name="erga-share" content="owner">') &&
+        !htmlOwner.includes("erga-share") &&
         !htmlOwner.includes("erga-gated") &&
         accJson?.docs === "/documents" &&
         accJson?.settings === "#settings" &&

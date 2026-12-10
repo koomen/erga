@@ -295,7 +295,7 @@ defineOracle({
         name: "share-role-refused-and-array-args",
         enters: ["share-role-refused", "env-array-args-400"],
         build: () => ({
-          bobRoleOnA: "editor",
+          bobRoleOnA: "commenter",
           actor: "bob",
           refForm: "owner_slug",
           op: "share_document",

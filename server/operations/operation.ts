@@ -189,9 +189,9 @@ export function isSharedDocument(ref: unknown): boolean {
 
 /**
  * The document a caller names (an address, a URL, an id, or one of the person's slugs; nothing for the one open on the
- * page of the person's own agent), and the caller's role on it.
+ * page of the person's own agent), the caller's role on it, and whether they may share it (`shares`: mayShare).
  */
-async function named(caller: Caller, ref: unknown): Promise<{ doc: DocRow; role: Role | null }> {
+async function named(caller: Caller, ref: unknown): Promise<{ doc: DocRow; role: Role | null; shares: boolean }> {
   const { dir, who } = caller;
   if (isSharedDocument(ref)) throw new OperationError({ message: SHARED_READ_ONLY, status: 403 });
   if ((ref == null || ref === "") && caller.here) ref = caller.here;
@@ -202,10 +202,11 @@ async function named(caller: Caller, ref: unknown): Promise<{ doc: DocRow; role:
   const link = linkToken(ref, caller.origin);
   if (link != null) {
     const doc = link && who.onlyDoc == null ? await dir.openLink(who, link) : null;
-    if (!doc)
+    const found = doc && (await dir.openAs(who, "d", doc.id));
+    if (!found)
       throw new OperationError({ message: "That share link doesn't work: it was reset or turned off, or it isn't whole.", status: 404 });
-    await forgetDecisions(doc.id, caller.platform, { origin: caller.origin, address: nameOf(doc).address, who });
-    return { doc, role: await dir.access(who, doc) };
+    await forgetDecisions(found.doc.id, caller.platform, { origin: caller.origin, address: nameOf(found.doc).address, who });
+    return found;
   }
   const parts = refPath(ref).split("/").filter(Boolean);
   // The document and the caller's role on it, in one query.
@@ -239,23 +240,28 @@ export const namedDocument = async (caller: Caller, ref: unknown): Promise<DocRo
 export const findDocument = async (caller: Caller, ref: unknown, action: Action): Promise<DocRow> =>
   (await findWithRole(caller, ref, action)).doc;
 
-/** findDocument, with the caller's role on it: for an answer that says what else they may do, without asking again. */
-export async function findWithRole(caller: Caller, ref: unknown, action: Action): Promise<{ doc: DocRow; role: Role | null }> {
-  const { doc, role } = await named(caller, ref);
-  if (!roleMay(role, action)) {
+/**
+ * findDocument, with the caller's role on it, and whether they may share it: for an answer that says what else they
+ * may do, without asking again. No action (null): whatever they may do with it.
+ */
+export async function findWithRole(
+  caller: Caller,
+  ref: unknown,
+  action: Action | null
+): Promise<{ doc: DocRow; role: Role | null; shares: boolean }> {
+  const found = await named(caller, ref);
+  if (action && !roleMay(found.role, action)) {
     throw new OperationError({
       message:
         action == "delete"
           ? "Only its owner can delete a document."
-          : action == "share"
-            ? "Only its owner can share a document, or see who it's shared with."
-            : action == "comment"
-              ? "You can't see or add comments on that document."
-              : `You can't ${action} that document.`,
+          : action == "comment"
+            ? "You can't see or add comments on that document."
+            : `You can't ${action} that document.`,
       status: 403,
     });
   }
-  return { doc, role };
+  return found;
 }
 
 /** A document as answers name it: its id, title, address, and URL where the origin is known. */

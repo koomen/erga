@@ -117,7 +117,8 @@ Each document has its own conversation with you, and the other pages share one: 
 this one, and nothing ${owner} said in another.
 
 - documents: list_documents, create_document, delete_document, rename_document and
-  share_document: the documents list (/documents) and sharing (its owner's). create_document
+  share_document: the documents list (/documents) and sharing (its owner's, and that of an
+  editor it is shared with by name, unless its owner turned that off: editors_share). create_document
   with scratch makes a scratch document (/scratch: off the list, deleted as unedited ones are);
   save_document keeps one; list_documents with scratch lists those not deleted yet
   (/documents/scratch). archive_document moves one off ${owner}'s list into their archive

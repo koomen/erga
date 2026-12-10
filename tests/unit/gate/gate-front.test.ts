@@ -371,7 +371,7 @@ test("behind a gate or not, the Share dialog's row for everyone on the server wa
   expect(docsHtml).not.toContain("signed in or not");
   const docLoc = (await ask("/new", ADA)).headers.get("location")!;
   const editorHtml = await (await ask(docLoc, ADA)).text();
-  expect(editorHtml).toContain('<meta name="erga-share" content="owner">');
+  expect(editorHtml).not.toContain("erga-share");
   expect(editorHtml).not.toContain("erga-gated");
   // Without a gate (OAuth mode): the same row and words.
   const open = app();
