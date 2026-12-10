@@ -18,7 +18,10 @@ import {
 } from "../../../shared/agent-service.ts";
 import {
   newServiceRun,
+  qmConnectionFinder,
+  qmConnections,
   qmEventToServiceEvents,
+  qmHistoryConnections,
   qmHistoryToLogItems,
   qmTurnToServiceEvents,
   serviceBriefing,
@@ -34,6 +37,14 @@ import {
 } from "../../../client/agent/service-adapter.ts";
 import { quartermasterAdapter } from "../../../client/agent/quartermaster.ts";
 import { servicePanel } from "../../../client/agent/service-panel.ts";
+import {
+  CONNECT_CARD,
+  connectCard,
+  connectionCard,
+  connectStep,
+  type ConnectEvent,
+  type ConnectState,
+} from "../../../client/agent/service-connect.ts";
 
 describe("shared/agent-service validators", () => {
   test("accepts valid origins, names, and logos and rejects invalid or unsafe inputs", () => {
@@ -220,6 +231,7 @@ describe("servicePanel adapter-agnostic controller", () => {
       ],
       activeRunId: null,
       pendingApprovals: [],
+      connections: [],
     });
 
     const adapter: AgentServiceAdapter = {
@@ -235,7 +247,7 @@ describe("servicePanel adapter-agnostic controller", () => {
         return runs;
       },
       async loadThread(ref) {
-        return threads.get(ref) ?? { items: [], activeRunId: null, pendingApprovals: [] };
+        return threads.get(ref) ?? { items: [], activeRunId: null, pendingApprovals: [], connections: [] };
       },
       async startRun(input): Promise<AgentServiceStartResult> {
         runs = [{ id: "s-new", threadRef: input.threadRef, title: input.text }, ...runs];
@@ -278,6 +290,7 @@ describe("servicePanel adapter-agnostic controller", () => {
       off: (reason, signIn) => (seen.off = { reason, signIn }),
       runs: (list, current) => (seen.runs = { list, current }),
       activeRun: (runId) => (seen.activeRun = runId),
+      open: () => null,
     });
 
     // 1. Unauthenticated surfaces sign-in URL.
@@ -311,6 +324,7 @@ describe("servicePanel adapter-agnostic controller", () => {
       items: [{ kind: "user", text: "Edit intro" }],
       activeRunId: "run-42",
       pendingApprovals: [],
+      connections: [],
     });
     await panel.load();
     expect(seen.items?.busy).toBe(true);
@@ -334,6 +348,381 @@ describe("servicePanel adapter-agnostic controller", () => {
     panel.reset();
     expect(seen.runs?.current).not.toBe("web:ada:old");
     expect(seen.items).toEqual({ items: [], busy: false });
+  });
+});
+
+describe("an agent service that can't be reached", () => {
+  test("the adapter says so apart from a sign-in, and the panel passes it on for Try again", async () => {
+    const origFetch = globalThis.fetch;
+    let mode: "down" | "signed-out" | "up" = "down";
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      if (mode == "down") throw new TypeError("Failed to fetch");
+      const u = String(url);
+      if (mode == "signed-out") return Response.json({ loginUrl: "/auth/login" }, { status: 401 });
+      if (u.endsWith("/me")) return Response.json({ user: "ada" });
+      if (u.endsWith("/api/sessions")) return Response.json({ sessions: [] });
+      if (u.includes("/api/runs/active")) return Response.json({ runId: null });
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    const map = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    try {
+      const adapter = quartermasterAdapter("https://agents.example.com", "Team Agent");
+      expect(await adapter.identify()).toEqual({ ok: false, reason: "Couldn't reach Team Agent", unreachable: true });
+      const offs: unknown[] = [];
+      const panel = servicePanel(adapter, "doc123", {
+        items: () => {},
+        apply: () => {},
+        off: (reason, signIn, retry) => offs.push({ reason, signIn, retry }),
+        runs: () => {},
+        activeRun: () => {},
+        open: () => null,
+      });
+      await panel.load();
+      expect(offs.at(-1)).toEqual({ reason: "Couldn't reach Team Agent", signIn: undefined, retry: true });
+      // Signed out is not a fault of the service's: a link to sign in, no Try again.
+      mode = "signed-out";
+      await panel.load();
+      expect(offs.at(-1)).toEqual({
+        reason: "You are not signed in to Team Agent",
+        signIn: "https://agents.example.com/auth/login",
+        retry: false,
+      });
+      mode = "up";
+      await panel.load();
+      expect(offs.at(-1)).toEqual({ reason: null, signIn: undefined, retry: false });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
+describe("the Connect card and its sign-in window", () => {
+  const signedOut = {
+    ok: false as const,
+    reason: "You are not signed in to Team Agent",
+    signInUrl: "https://agents.example.com/auth/login",
+  };
+
+  test("connectStep: Connect opens the window, the window stays until the service knows the person, a closed window gives the card back", () => {
+    let s = { at: "checking" } as ConnectState;
+    const go = (ev: ConnectEvent) => {
+      const r = connectStep(s, ev);
+      s = r.state;
+      return r.effects;
+    };
+    expect(go({ t: "connect" })).toEqual([]);
+    expect(go({ t: "identity", id: signedOut })).toEqual([]);
+    expect(s).toEqual({ at: "signed-out", reason: signedOut.reason, signIn: signedOut.signInUrl });
+    expect(go({ t: "connect" })).toEqual(["open"]);
+    expect(s.at).toBe("connecting");
+    // Still signed out, or no answer for a moment: the window stays open.
+    expect(go({ t: "identity", id: signedOut })).toEqual([]);
+    expect(go({ t: "identity", id: { ok: false, reason: "Couldn't reach Team Agent", unreachable: true } })).toEqual([]);
+    expect(s.at).toBe("connecting");
+    expect(go({ t: "window-closed" })).toEqual([]);
+    expect(s).toEqual({ at: "signed-out", reason: signedOut.reason, signIn: signedOut.signInUrl });
+    expect(go({ t: "connect" })).toEqual(["open"]);
+    expect(go({ t: "identity", id: { ok: true, user: "ada" } })).toEqual(["close", "load"]);
+    expect(s).toEqual({ at: "connected", user: "ada" });
+    // A service with no sign-in page of its own has no window to open.
+    s = { at: "signed-out", reason: "No" };
+    expect(go({ t: "connect" })).toEqual([]);
+  });
+
+  test("the panel shows the card, opens one window on Connect, closes it when the person is signed in, and loads their conversation", async () => {
+    const map = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    let authed = false;
+    let asked = 0;
+    let signsInAt = -1;
+    const adapter: AgentServiceAdapter = {
+      kind: "quartermaster",
+      baseUrl: "https://agents.example.com",
+      name: "Team Agent",
+      async identify() {
+        if (++asked == signsInAt) authed = true;
+        return authed ? { ok: true, user: "ada" } : signedOut;
+      },
+      listRuns: async () => [],
+      loadThread: async () => ({
+        items: [{ kind: "assistant", text: "Welcome back" }],
+        activeRunId: null,
+        pendingApprovals: [],
+        connections: [],
+      }),
+      startRun: async () => ({ ok: false, reason: "no" }),
+      streamRun: () => ({ close() {} }),
+      sendReply: async () => ({ ok: false, reason: "no" }),
+      cancelRun: async () => {},
+    };
+    const opened: string[] = [];
+    const win = {
+      closed: false,
+      closes: 0,
+      close() {
+        this.closes++;
+        this.closed = true;
+      },
+    };
+    let items: LogItem[] = [];
+    let off: string | null = "?";
+    const panel = servicePanel(
+      adapter,
+      "doc123",
+      {
+        items: (list) => (items = list),
+        apply: () => {},
+        off: (reason) => (off = reason),
+        runs: () => {},
+        activeRun: () => {},
+        open: (url) => {
+          opened.push(url);
+          win.closed = false;
+          return win;
+        },
+      },
+      1
+    );
+    await panel.load();
+    expect(items).toEqual([connectCard("Team Agent")]);
+    expect(items[0]).toMatchObject({ id: CONNECT_CARD, status: "asking", choices: [{ label: "Connect Team Agent" }] });
+    expect(off).toBe(signedOut.reason);
+
+    // The person closes the window without signing in: the card stays, and Connect opens the window again.
+    const first = panel.answer(CONNECT_CARD, true);
+    expect(opened).toEqual([signedOut.signInUrl]);
+    win.closed = true;
+    expect(await first).toBe("");
+    expect(items).toEqual([connectCard("Team Agent")]);
+
+    // They sign in in the window, after the panel asked twice in vain: it closes the window and shows their conversation.
+    signsInAt = asked + 3;
+    const second = panel.answer(CONNECT_CARD, true);
+    expect(opened.length).toBe(2);
+    expect(await second).toBeNull();
+    expect(asked).toBe(signsInAt);
+    expect(win.closes).toBe(1);
+    expect(off).toBeNull();
+    expect(items).toEqual([{ kind: "assistant", text: "Welcome back" }]);
+  });
+});
+
+describe("connection cards: a run that needs a connection", () => {
+  const BASE = "https://agents.example.com";
+  const google = { url: `${BASE}/connect/redeem/4f1c9a7e2b?p=google`, what: "Google" };
+  const docs = { url: `${BASE}/keychain/docs`, what: "Team Docs" };
+
+  test("a connect address is known by its shape, once, and no other address is one", () => {
+    expect(qmConnections(BASE, `Open this link, tap Allow, then come back and tell me: ${google.url}`)).toEqual([google]);
+    expect(qmConnections(BASE, `{"provider":"google","connectUrl":"${google.url}"}\nOpen ${google.url}.`)).toEqual([google]);
+    expect(qmConnections(BASE, `Sign in to Team Docs first: [Connect Team Docs](${docs.url}). Then try again.`)).toEqual([docs]);
+    // With no link's words, the connector's own name.
+    expect(qmConnections(BASE, `See ${BASE}/keychain/team-docs`)).toEqual([{ url: `${BASE}/keychain/team-docs`, what: "Team docs" }]);
+    for (const not of [
+      "https://elsewhere.example.com/connect/redeem/4f1c9a7e2b?p=google",
+      `${BASE}.evil.example.com/keychain/docs`,
+      `${BASE}/keychain`,
+      `${BASE}/keychain/docs/more`,
+      `${BASE}/connect/redeem`,
+      `${BASE}/sessions/123`,
+      "no address at all",
+    ])
+      expect(qmConnections(BASE, `Open ${not} now`)).toEqual([]);
+  });
+
+  test("a run that ends asks for the connections its tools and its answer named; a failed run asks for none", () => {
+    const find = qmConnectionFinder(BASE);
+    const result: AgentServiceEvent = { type: "TOOL_CALL_RESULT", toolCallId: "c1", content: `{"connectUrl":"${google.url}"}` };
+    expect(find([result])).toEqual([result]);
+    // (The answer comes in pieces, and whole again at the end: one text.)
+    find([{ type: "TEXT_MESSAGE_CONTENT", delta: "Sign in first: [Connect Team", offset: 0 }]);
+    const whole: AgentServiceEvent = { type: "TEXT_MESSAGE_CONTENT", delta: `Sign in first: [Connect Team Docs](${docs.url}).`, offset: 0 };
+    const end: AgentServiceEvent = { type: "RUN_FINISHED", runId: "r1" };
+    expect(find([whole, end])).toEqual([
+      whole,
+      { type: "CONNECT_REQUEST", connection: docs },
+      { type: "CONNECT_REQUEST", connection: google },
+      end,
+    ]);
+    const failed = qmConnectionFinder(BASE);
+    const error: AgentServiceEvent = { type: "RUN_ERROR", message: "No" };
+    expect(failed([result, error])).toEqual([result, error]);
+    // The pane's run state takes the event as nothing: the panel shows the card.
+    expect(serviceRunStep(newServiceRun(), { type: "CONNECT_REQUEST", connection: google }).out).toEqual([]);
+  });
+
+  test("a thread's history asks only for what its last answer needs", () => {
+    const asks: QmItem[] = [
+      { seq: 1, kind: "UserMessage", text: "Add my meetings" },
+      { seq: 2, kind: "ToolResult", callId: "c1", text: `{"connectUrl":"${google.url}"}` },
+      { seq: 3, kind: "AgentMessage", text: "I need your calendar for that." },
+    ];
+    expect(qmHistoryConnections(BASE, asks)).toEqual([google]);
+    // The run that went on after the person connected, or the person's next message: no card.
+    expect(
+      qmHistoryConnections(BASE, [
+        ...asks,
+        { seq: 4, kind: "ToolResult", callId: "c2", text: "3 events" },
+        { seq: 5, kind: "AgentMessage", text: "Added three meetings." },
+      ])
+    ).toEqual([]);
+    expect(qmHistoryConnections(BASE, [...asks, { seq: 4, kind: "UserMessage", text: "Never mind" }])).toEqual([]);
+    expect(qmHistoryConnections(BASE, [])).toEqual([]);
+  });
+
+  test("connectStep: a card's Connect opens the window; it closes when the service goes on; a closed window leaves the card", () => {
+    let s = { at: "connected", user: "ada" } as ConnectState;
+    const go = (ev: ConnectEvent) => {
+      const r = connectStep(s, ev);
+      s = r.state;
+      return r.effects;
+    };
+    expect(go({ t: "went-on" })).toEqual([]);
+    expect(go({ t: "card", url: google.url })).toEqual(["open"]);
+    expect(s).toEqual({ at: "adding", user: "ada", url: google.url });
+    // One window: a second card waits for the first.
+    expect(go({ t: "card", url: docs.url })).toEqual([]);
+    expect(go({ t: "identity", id: { ok: true, user: "ada" } })).toEqual([]);
+    expect(go({ t: "went-on" })).toEqual(["close", "reload"]);
+    expect(s).toEqual({ at: "connected", user: "ada" });
+    expect(go({ t: "card", url: google.url })).toEqual(["open"]);
+    expect(go({ t: "window-closed" })).toEqual([]);
+    expect(s).toEqual({ at: "connected", user: "ada" });
+    // Signed out at the service meanwhile: the window goes, and the Connect card is next.
+    go({ t: "card", url: google.url });
+    expect(go({ t: "identity", id: { ok: false, reason: "No", signInUrl: `${BASE}/auth/login` } })).toEqual(["close"]);
+    expect(s.at).toBe("signed-out");
+    // Not connected to the service: no card's window.
+    expect(go({ t: "card", url: google.url })).toEqual([]);
+  });
+
+  test("the panel shows a card for each connection, opens its window, and goes on when the service does", async () => {
+    const map = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    (globalThis as Record<string, unknown>).location = { origin: "https://erga.example.com" };
+    const asks: LogItem = { kind: "assistant", text: "I need your calendar." };
+    const added: LogItem = { kind: "assistant", text: "Added three meetings." };
+    // What the service's thread holds: at look number `goesOnAt` it runs again, or has said more.
+    let looks = 0;
+    let goesOnAt = -1;
+    let then: Partial<AgentServiceThreadState> = {};
+    let thread: AgentServiceThreadState = { items: [asks], activeRunId: null, pendingApprovals: [], connections: [] };
+    const followed: string[] = [];
+    const adapter: AgentServiceAdapter = {
+      kind: "quartermaster",
+      baseUrl: BASE,
+      name: "Team Agent",
+      identify: async () => ({ ok: true, user: "ada" }),
+      listRuns: async () => [],
+      loadThread: async () => {
+        if (++looks == goesOnAt) thread = { ...thread, ...then };
+        return thread;
+      },
+      startRun: async () => ({
+        ok: true,
+        events: [
+          { type: "TEXT_MESSAGE_CONTENT", delta: "Sign in first." },
+          { type: "CONNECT_REQUEST", connection: docs },
+          { type: "RUN_FINISHED", runId: "" },
+        ],
+      }),
+      streamRun: (runId) => {
+        followed.push(runId);
+        return { close() {} };
+      },
+      sendReply: async () => ({ ok: false, reason: "not an approval" }),
+      cancelRun: async () => {},
+    };
+    const opened: string[] = [];
+    const win = {
+      closed: false,
+      closes: 0,
+      close() {
+        this.closes++;
+        this.closed = true;
+      },
+    };
+    let items: LogItem[] = [];
+    const applied: LogEvent[] = [];
+    const panel = servicePanel(
+      adapter,
+      "doc123",
+      {
+        items: (list) => (items = list),
+        apply: (ev) => applied.push(ev),
+        off: () => {},
+        runs: () => {},
+        activeRun: () => {},
+        open: (url) => {
+          opened.push(url);
+          win.closed = false;
+          return win;
+        },
+      },
+      1
+    );
+    // The thread's history ends on a connection: its card, after the answer.
+    thread = { ...thread, connections: [google] };
+    await panel.load();
+    const card = connectionCard("Team Agent", google);
+    expect(card).toMatchObject({
+      status: "asking",
+      detail: "Team Agent asks to connect:\nGoogle",
+      choices: [{ label: "Not now" }, { label: "Connect" }],
+    });
+    expect(items).toEqual([asks, card]);
+
+    // Connect, and the person closes the window with nothing done: the card is as it was ("": its buttons work again).
+    const closed = panel.answer(card.id, true);
+    expect(opened).toEqual([google.url]);
+    win.closed = true;
+    expect(await closed).toBe("");
+    expect(applied).toEqual([]);
+    expect(items).toEqual([asks, card]);
+
+    // Connect, and at the panel's third look the service runs on the thread again: the window closes, the card is a
+    // line, and the panel follows the run.
+    goesOnAt = looks + 3;
+    then = { activeRunId: "run-2", connections: [] };
+    expect(await panel.answer(card.id, true)).toBeNull();
+    expect(win.closes).toBe(1);
+    expect(followed).toEqual(["run-2"]);
+    expect(items).toEqual([asks]);
+    expect(applied).toContainEqual({ t: "tool", id: card.id, name: "Connected", path: null, status: "done", detail: "Google" });
+    // The card is answered: its id is no card's now.
+    expect(await panel.answer(card.id, true)).toBe("not an approval");
+
+    // A run so short that no look saw it: the thread's end is not what it was, so the window closes and the thread shows.
+    thread = { items: [asks], activeRunId: null, pendingApprovals: [], connections: [google] };
+    await panel.selectThread("web:ada:other");
+    goesOnAt = looks + 3;
+    then = { items: [asks, added], connections: [] };
+    expect(await panel.answer(card.id, true)).toBeNull();
+    expect(win.closes).toBe(2);
+    expect(items).toEqual([asks, added]);
+    expect(followed).toEqual(["run-2"]);
+
+    // A run's own request shows its card as the run ends; Not now makes it a line, and opens nothing.
+    expect(await panel.send("Open the team's notes", null, "m1")).toBeNull();
+    const second = connectionCard("Team Agent", docs);
+    const { kind: _, ...shown } = second;
+    expect(applied).toContainEqual({ t: "tool", ...shown });
+    expect(await panel.answer(second.id, false)).toBeNull();
+    expect(applied.at(-1)).toEqual({ t: "tool", id: second.id, name: "Not connected", path: null, status: "done", detail: "Team Docs" });
+    expect(opened.length).toBe(3);
   });
 });
 
@@ -388,7 +777,7 @@ describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
       expect(await qm.identify()).toEqual({ ok: true, user: "ada", displayName: "Ada" });
       expect(await qm.listRuns()).toEqual([{ id: "s1", threadRef: "web:ada:1", title: "Doc review" }]);
       const loaded = await qm.loadThread("web:ada:1");
-      expect(loaded).toEqual({ items: [{ kind: "user", text: "Hi" }], activeRunId: null, pendingApprovals: [] });
+      expect(loaded).toEqual({ items: [{ kind: "user", text: "Hi" }], activeRunId: null, pendingApprovals: [], connections: [] });
 
       const started = await qm.startRun({
         threadRef: "web:ada:1",

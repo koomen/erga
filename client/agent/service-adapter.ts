@@ -28,16 +28,31 @@ export interface AgentServiceApproval {
   readonly reason?: string;
 }
 
-/** Result of checking who the browser is signed in as at the external service. */
+/**
+ * Result of checking who the browser is signed in as at the external service. `unreachable`: the service gave no
+ * answer at all (it is down, or the network is), so asking again may work: the pane offers Try again.
+ */
 export type AgentServiceIdentity =
   | { readonly ok: true; readonly user: string; readonly displayName?: string }
-  | { readonly ok: false; readonly reason: string; readonly signInUrl?: string };
+  | { readonly ok: false; readonly reason: string; readonly signInUrl?: string; readonly unreachable?: true };
 
-/** Loaded state of one thread: transcript items, any active run still executing, and pending approvals. */
+/**
+ * A connection that a run needs and only the person can make, on a page of the service (its connect address): an
+ * account at another product, or the service's own access to this Erga. The pane shows it as a card.
+ */
+export interface AgentServiceConnection {
+  readonly url: string;
+  /** What gets connected, as the card names it ("Google"). */
+  readonly what: string;
+}
+
+/** Loaded state of one thread: transcript items, any active run still executing, pending approvals and connections. */
 export interface AgentServiceThreadState {
   readonly items: LogItem[];
   readonly activeRunId: string | null;
   readonly pendingApprovals: AgentServiceApproval[];
+  /** The connections that the thread's last answer asked for; none while a run is active. */
+  readonly connections: readonly AgentServiceConnection[];
 }
 
 /** Inputs to start a run (or send a follow-up/steering message) on a thread. */
@@ -72,6 +87,7 @@ export type AgentServiceEvent =
   | { readonly type: "TOOL_CALL_END"; readonly toolCallId: string }
   | { readonly type: "TOOL_CALL_RESULT"; readonly toolCallId: string; readonly content: string; readonly isError?: boolean }
   | { readonly type: "APPROVAL_REQUEST"; readonly approval: AgentServiceApproval }
+  | { readonly type: "CONNECT_REQUEST"; readonly connection: AgentServiceConnection }
   | { readonly type: "RUN_ERROR"; readonly message: string; readonly code?: string }
   | { readonly type: "RUN_FINISHED"; readonly runId: string };
 
@@ -243,6 +259,9 @@ export function serviceRunStep(run: ServiceRunState, ev: AgentServiceEvent): { r
     }
     case "APPROVAL_REQUEST":
       return { run: { ...run, status: "running" }, out: [approvalAskEvent(ev.approval)] };
+    // (The panel shows a connection's card itself: it keeps the address for the card's button.)
+    case "CONNECT_REQUEST":
+      return { run, out: [] };
     case "RUN_ERROR":
       return {
         run: { ...run, status: "done" },
@@ -338,6 +357,70 @@ export function qmEventToServiceEvents(ev: QmEvent, runId = ""): AgentServiceEve
     case "RUN_FINISHED":
       return [{ type: "RUN_FINISHED", runId: ev.runId }];
   }
+}
+
+/**
+ * The connect addresses in `text`, known by their shape: a page of the service at `base` that connects an account
+ * (`/connect/redeem/<link>?p=<provider>`), or the person's sign-in to one of the service's connectors
+ * (`/keychain/<connector>`, which Quartermaster writes as a Markdown link, "Connect <Name>"). One per address.
+ * (Quartermaster has no event for "this run needs a connection": it writes the address in a tool's result, and its
+ * model repeats it in the answer.)
+ */
+export function qmConnections(base: string, text: string): AgentServiceConnection[] {
+  const found = new Map<string, AgentServiceConnection>();
+  const named = new Map<string, string>();
+  for (const m of text.matchAll(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g)) named.set(m[2], m[1].replace(/^Connect\s+/i, "").trim());
+  const title = (w: string) => w.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+  for (const m of text.matchAll(/https?:\/\/[^\s)"'<>\\]+/g)) {
+    const url = m[0].replace(/[.,;:!?]+$/, "");
+    if (found.has(url) || !url.startsWith(`${base}/`)) continue;
+    const at = URL.canParse(url) ? new URL(url) : null;
+    const [, kind, a, b] = at?.pathname.split("/") ?? [];
+    const what =
+      kind == "connect" && a == "redeem" && b
+        ? title(at?.searchParams.get("p") || "an account")
+        : kind == "keychain" && a && !b
+          ? named.get(url) || title(a)
+          : "";
+    if (what) found.set(url, { url, what });
+  }
+  return [...found.values()];
+}
+
+/**
+ * Follows one run's events, and gives them back with a CONNECT_REQUEST, before the run's end, for each connect
+ * address that its tools' results or its answer named. A run that failed asks for none.
+ */
+export function qmConnectionFinder(base: string): (events: readonly AgentServiceEvent[]) => AgentServiceEvent[] {
+  let results = "";
+  let text = "";
+  return (events) =>
+    events.flatMap((ev): AgentServiceEvent[] => {
+      if (ev.type == "TOOL_CALL_RESULT") results += `\n${ev.content}`;
+      else if (ev.type == "TEXT_MESSAGE_CONTENT") text = ev.offset === undefined ? text + ev.delta : text.slice(0, ev.offset) + ev.delta;
+      else if (ev.type == "RUN_FINISHED")
+        return [...qmConnections(base, `${text}\n${results}`).map((connection) => ({ type: "CONNECT_REQUEST" as const, connection })), ev];
+      return [ev];
+    });
+}
+
+/**
+ * The connections that a thread's history ends on: those of its last answer and of the tool results before it, back
+ * to the message before. An answer after them (the run that went on once the person connected) ends them.
+ */
+export function qmHistoryConnections(base: string, all: readonly QmItem[]): AgentServiceConnection[] {
+  const shown = [...all].sort((a, b) => b.seq - a.seq).filter((it) => it.hidden !== true && it.body?.hidden !== true);
+  const says = (it: QmItem) =>
+    (it.kind == "AgentMessage" || it.kind == "UserMessage" || it.kind == "SteeringMessage") && !!str(it.text).trim();
+  // Newest first: the last thing said, and what the tools gave before it, back to the message before.
+  const last = shown.findIndex(says);
+  if (last < 0 || shown[last].kind != "AgentMessage") return [];
+  const before = shown.findIndex((it, i) => i > last && says(it));
+  const text = shown
+    .slice(last, before < 0 ? undefined : before)
+    .flatMap((it) => (it.kind == "AgentMessage" || it.kind == "ToolResult" ? [str(it.text)] : []))
+    .join("\n");
+  return qmConnections(base, text);
 }
 
 /** Translates Quartermaster session history items (plus any pending approvals) into Erga LogItems. */

@@ -1,0 +1,159 @@
+// The agent service's pane (client/agent/service-panel.ts) inside tests/e2e/agent/turn.e2e.ts: a service that can't
+// be reached and Try again, the Connect card and its sign-in window, then a run that needs a connection: its card,
+// its window, and the run that goes on. No service runs: the browser's requests to it are answered here.
+import { openEditor } from "../helpers/editor";
+import { expect, type Server, type Tab } from "../helpers/fixtures";
+import { owner, resetSetting } from "../page-model/model";
+
+const SERVICE = "http://127.0.0.1:9";
+
+export async function runServicePaneChecks(tab: Tab, s: Server): Promise<void> {
+  let at: "down" | "signed-out" | "signed-in" = "down";
+  // The service's thread: empty until the person asks; and its run after they connected their account: none yet.
+  let asked = false;
+  let goesOn = false;
+  const CONNECT = `${SERVICE}/connect/redeem/4f1c9a7e2b?p=google`;
+  const REPLY = `I need your calendar. Open this link, tap Allow, then come back and tell me: ${CONNECT}`;
+  await tab.page.context().route(`${SERVICE}/**`, (route) => {
+    if (at == "down") return route.abort("connectionrefused");
+    const path = new URL(route.request().url()).pathname;
+    const cors = {
+      "access-control-allow-origin": s.root,
+      "access-control-allow-credentials": "true",
+      "access-control-allow-headers": "content-type",
+    };
+    if (path == "/auth/login" || path.startsWith("/connect/"))
+      return route.fulfill({ status: 200, contentType: "text/html", body: "<title>The service</title>The service's own page" });
+    if (path == "/api/runs/run-2/events")
+      return route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        headers: cors,
+        body: `data: ${JSON.stringify({ type: "CUSTOM", name: "run", value: { status: "done", result: { status: "done", reply: "Added three meetings." } } })}\n\n`,
+      });
+    if (path == "/api/turn") asked = true;
+    const body =
+      path == "/me"
+        ? at == "signed-in"
+          ? { user: "ada" }
+          : { loginUrl: "/auth/login" }
+        : path == "/api/sessions"
+          ? { sessions: [] }
+          : path == "/api/runs/active"
+            ? { runId: goesOn ? "run-2" : null }
+            : path == "/api/turn"
+              ? { status: "done", reply: REPLY }
+              : path == "/api/sessions/row" && asked
+                ? { session: { id: "s1" } }
+                : path == "/api/sessions/s1"
+                  ? {
+                      items: [
+                        { seq: 1, kind: "UserMessage", text: "Add my meetings" },
+                        { seq: 2, kind: "AgentMessage", text: REPLY },
+                      ],
+                    }
+                  : path == "/api/sessions/s1/approvals"
+                    ? { approvals: [] }
+                    : null;
+    return route.fulfill({
+      status: path == "/me" && at != "signed-in" ? 401 : body ? 200 : 404,
+      contentType: "application/json",
+      headers: cors,
+      body: JSON.stringify(body ?? {}),
+    });
+  });
+  await owner(s, "set_setting", { key: "agent_service_url", value: SERVICE });
+  await owner(s, "set_setting", { key: "agent_service_name", value: "Team Agent" });
+  await owner(s, "set_setting", { key: "embedded_agent", value: "service" });
+  try {
+    const ed = await openEditor(tab, s, "page");
+    // (A service that is down or that knows nobody, and a thread with no session yet, are the browser's errors:
+    // nothing else may be one.)
+    tab.strict = false;
+    await ed.openAgent();
+    const pane = () =>
+      ed.eval<{ hint: string; box: string; card: string; button: string | null }>(
+        `(() => { const h = document.getElementById("agent-hint"), c = document.querySelector("#agent-log .msg-tool.asking"), b = c && c.querySelector("button"); return { hint: h.hidden ? "" : h.innerText, box: document.getElementById("agent-input").placeholder, card: c ? c.firstElementChild.innerText.split("\\n")[0] : "", button: b ? b.innerText + (b.disabled ? " (off)" : "") : null }; })()`
+      );
+    const DOWN = { hint: "Couldn't reach Team Agent. Try again.", box: "Team Agent is unavailable", card: "", button: null };
+    await expect.poll(pane, { message: "a service that can't be reached: the pane says so, with a way to try again" }).toEqual(DOWN);
+    // Still down: Try again asks, and the pane says the same.
+    await tab.page.click("#agent-hint button");
+    await ed.settle();
+    expect(await pane()).toEqual(DOWN);
+
+    // The service is back, and does not know this browser: Try again shows the Connect card, with no reload.
+    at = "signed-out";
+    await tab.page.click("#agent-hint button");
+    const CARD = { hint: "", box: "Connect to start", card: "To use Team Agent here, connect it once.", button: "Connect Team Agent" };
+    await expect.poll(pane, { message: "not signed in at the service: one card, one button" }).toEqual(CARD);
+
+    // Connect opens the service's sign-in page in a window of its own. Closed without a sign-in: the card's button works again.
+    let opened = tab.page.waitForEvent("popup");
+    await tab.page.click("#agent-log .msg-tool.asking button");
+    let win = await opened;
+    expect(win.url()).toBe(`${SERVICE}/auth/login`);
+    expect((await pane()).button).toBe("Connect Team Agent (off)");
+    await win.close();
+    await expect.poll(pane, { message: "the window closed with nobody signed in: the card is as it was" }).toEqual(CARD);
+
+    // Signed in, in the window: the pane closes it and is ready, with nothing for the person to do.
+    opened = tab.page.waitForEvent("popup");
+    await tab.page.click("#agent-log .msg-tool.asking button");
+    win = await opened;
+    at = "signed-in";
+    await expect.poll(() => win.isClosed(), { message: "the pane closes the window once the service knows the person" }).toBe(true);
+    await expect
+      .poll(pane, { message: "connected: the message box is ready" })
+      .toEqual({ hint: "", box: "Ask Team Agent…", card: "", button: null });
+
+    // A run that needs the person's account at another product: its answer names the service's connect address, and
+    // the pane shows a card for it.
+    await tab.page.fill("#agent-input", "Add my meetings");
+    await tab.page.press("#agent-input", "Enter");
+    const ASKS = { hint: "", box: "Ask Team Agent…", card: "Team Agent asks to connect:", button: "Not now" };
+    await expect.poll(pane, { message: "the run needs a connection: a card with what, Not now and Connect" }).toEqual(ASKS);
+    const card = () =>
+      ed.eval<string[]>(
+        `[...document.querySelectorAll("#agent-log .msg-tool")].map((el) => el.innerText.replace(/\\s+/g, " ").trim()).filter((t) => /onnect/.test(t))`
+      );
+    expect(await card()).toEqual(["Team Agent asks to connect: Google Not now Connect"]);
+
+    // Connect opens the address in the window. Closed with nothing done: the card is as it was.
+    opened = tab.page.waitForEvent("popup");
+    await tab.page.click("#agent-log .msg-tool.asking button.run");
+    win = await opened;
+    expect(win.url()).toBe(CONNECT);
+    await win.close();
+    await expect
+      .poll(() => ed.eval<boolean>(`!document.querySelector("#agent-log .msg-tool.asking button.run")?.disabled`), {
+        message: "the window closed with nothing connected: Connect works again",
+      })
+      .toBe(true);
+    expect(await pane()).toEqual(ASKS);
+
+    // Connected, in the window: the service runs on by itself, and the pane closes the window and shows the run.
+    opened = tab.page.waitForEvent("popup");
+    await tab.page.click("#agent-log .msg-tool.asking button.run");
+    win = await opened;
+    goesOn = true;
+    await expect.poll(() => win.isClosed(), { message: "the pane closes the window once the service goes on" }).toBe(true);
+    goesOn = false;
+    await expect
+      .poll(
+        () =>
+          ed.eval<string>(
+            `document.querySelector("#agent-log .msg-assistant:last-of-type, #agent-log .msg-assistant:last-child")?.innerText ?? ""`
+          ),
+        {
+          message: "the run that went on shows its answer",
+        }
+      )
+      .toContain("Added three meetings.");
+    // (The line is folded behind its turn's "worked" line: its words, as the page holds them.)
+    expect(await card(), "the card is a line now").toEqual(["ConnectedGoogle"]);
+    expect(tab.errors.filter((e) => !/Failed to load resource/.test(e))).toEqual([]);
+  } finally {
+    for (const key of ["embedded_agent", "agent_service_name", "agent_service_url"]) await resetSetting(s, key);
+  }
+}

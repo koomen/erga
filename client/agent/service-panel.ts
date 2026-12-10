@@ -7,9 +7,19 @@ import type { LogEvent, LogItem } from "../../contracts/http/agent-log";
 import type { AgentServiceKind } from "../../shared/agent-service";
 import { quartermasterAdapter } from "./quartermaster";
 import {
+  CONNECT_CARD,
+  connectCard,
+  connectionCard,
+  connectionLine,
+  connectStep,
+  type ConnectEvent,
+  type ConnectState,
+} from "./service-connect";
+import {
   newServiceRun,
   serviceRunStep,
   type AgentServiceAdapter,
+  type AgentServiceConnection,
   type AgentServiceEvent,
   type AgentServiceStartResult,
   type AgentServiceStream,
@@ -22,13 +32,27 @@ export interface ServicePanelHooks {
   items(items: LogItem[], busy: boolean): void;
   /** Applies one incremental LogEvent from the active run or user action. */
   apply(ev: LogEvent): void;
-  /** Called whenever the panel cannot talk to the service (null: connected); signIn links to the service's login page. */
-  off(reason: string | null, signIn?: string): void;
+  /**
+   * Called whenever the panel cannot talk to the service (null: connected); signIn links to the service's login page,
+   * and retry says that the service gave no answer, so load() again may work.
+   */
+  off(reason: string | null, signIn: string | undefined, retry: boolean): void;
   /** Updates the list of past runs/conversations and which threadRef is currently active. */
   runs(list: readonly AgentServiceThreadSummary[], current: string | null): void;
   /** Reports whether a remote run is currently active (enables the Stop button). */
   activeRun(runId: string | null): void;
+  /** Opens a page of the service (its sign-in, a connect address) in a small window of its own; null if the browser opened none. */
+  open(url: string): ServiceWindow | null;
 }
+
+/** The window, as the panel needs it: whether the person closed it, and its close. */
+export interface ServiceWindow {
+  readonly closed: boolean;
+  close(): void;
+}
+
+/** How often the panel asks the service (who the browser is; whether it runs again), while the window is open. */
+export const CONNECT_POLL_MS = 1000;
 
 export interface ServicePanel {
   readonly adapter: AgentServiceAdapter;
@@ -38,6 +62,10 @@ export interface ServicePanel {
   reset(): void;
   selectThread(threadRef: string): Promise<void>;
   refreshRuns(): Promise<void>;
+  /**
+   * The person's answer to an approval, or their press on a card: Connect opens the window in this press, and the
+   * answer comes when the window is gone. null: done; "": the card is as it was; else why the answer did not arrive.
+   */
   answer(requestId: string, approved: boolean): Promise<string | null>;
   destroy(): void;
 }
@@ -50,12 +78,27 @@ export function createServiceAdapter(kind: AgentServiceKind, baseUrl: string, na
   }
 }
 
-export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, hooks: ServicePanelHooks): ServicePanel {
+export function servicePanel(
+  adapter: AgentServiceAdapter,
+  doc: string | null,
+  hooks: ServicePanelHooks,
+  pollMs = CONNECT_POLL_MS
+): ServicePanel {
   let user: string | null = null;
   let threadRef: string | null = null;
   let activeRunId: string | null = null;
   let stream: AgentServiceStream | null = null;
   let cachedRuns: AgentServiceThreadSummary[] = [];
+  let conn: ConnectState = { at: "checking" };
+  let win: ServiceWindow | null = null;
+  /** The connection cards that the log shows, by their id. */
+  const cards = new Map<string, AgentServiceConnection>();
+  const card = (c: AgentServiceConnection) => {
+    const item = connectionCard(adapter.name, c);
+    cards.set(item.id, c);
+    return item;
+  };
+  const shown = ({ kind: _, ...item }: ReturnType<typeof card>): LogEvent => ({ t: "tool", ...item });
 
   const storageKey = () => `erga:service-thread:${adapter.kind}:${adapter.baseUrl}:${user}:${doc ?? "home"}`;
   const readStored = () => {
@@ -88,6 +131,7 @@ export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, h
   function applyEvents(run: ServiceRunState, events: readonly AgentServiceEvent[]): ServiceRunState {
     let cur = run;
     for (const ev of events) {
+      if (ev.type == "CONNECT_REQUEST") hooks.apply(shown(card(ev.connection)));
       const next = serviceRunStep(cur, ev);
       cur = next.run;
       for (const out of next.out) hooks.apply(out);
@@ -142,29 +186,97 @@ export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, h
     writeStored(target);
     const state = await adapter.loadThread(target);
     hooks.runs(cachedRuns, threadRef);
-    hooks.items(state.items, !!state.activeRunId);
+    cards.clear();
+    hooks.items([...state.items, ...state.connections.map(card)], !!state.activeRunId);
     if (state.activeRunId) follow(state.activeRunId);
+  }
+
+  async function loadThreadOf(who: string) {
+    user = who;
+    threadRef = readStored() ?? `web:${user}:${crypto.randomUUID()}`;
+    writeStored(threadRef);
+    hooks.off(null, undefined, false);
+    const [state, runs] = await Promise.all([adapter.loadThread(threadRef), adapter.listRuns(20).catch(() => [])]);
+    cachedRuns = runs;
+    hooks.runs(cachedRuns, threadRef);
+    cards.clear();
+    hooks.items([...state.items, ...state.connections.map(card)], !!state.activeRunId);
+    if (state.activeRunId) follow(state.activeRunId);
+  }
+
+  /** One event into the connection's state (service-connect.ts), and its effects done. */
+  async function step(ev: ConnectEvent) {
+    const before = conn;
+    const next = connectStep(conn, ev);
+    conn = next.state;
+    for (const effect of next.effects) {
+      if (effect == "open") {
+        win = conn.at == "connecting" ? hooks.open(conn.signIn) : conn.at == "adding" ? hooks.open(conn.url) : null;
+        if (!win) await step({ t: "window-closed" });
+      } else if (effect == "close") {
+        win?.close();
+        win = null;
+      } else if (effect == "reload") {
+        if (threadRef) await openThread(threadRef);
+      } else if (conn.at == "connected") await loadThreadOf(conn.user);
+    }
+    if (conn == before || conn.at == "connected" || conn.at == "checking" || conn.at == "adding") return;
+    detach();
+    hooks.off(conn.reason, conn.at == "unreachable" ? undefined : conn.signIn, conn.at == "unreachable");
+    // Not signed in, with a page to sign in on: the Connect card is all the pane shows.
+    if (conn.at == "signed-out" && conn.signIn && before.at != "connecting") hooks.items([connectCard(adapter.name)], false);
+  }
+
+  const tick = () => new Promise((done) => setTimeout(done, pollMs));
+
+  /** The Connect card's press: the sign-in window, until the service knows the person or the window is gone. */
+  async function signIn() {
+    await step({ t: "connect" });
+    while (conn.at == "connecting") {
+      await tick();
+      if (conn.at != "connecting") break;
+      // The person closed the window: one more ask, as they may have signed in before they closed it.
+      if (win?.closed) await step({ t: "window-closed" });
+      await step({ t: "identity", id: await adapter.identify() });
+    }
+    return conn.at == "connected";
+  }
+
+  function settle(id: string, c: AgentServiceConnection, connected: boolean) {
+    cards.delete(id);
+    hooks.apply(shown(connectionLine(id, c, connected)));
+  }
+
+  /**
+   * A connection card's Connect: its window, until the service goes on in the thread or the window is gone. The
+   * service went on when it runs on the thread again, or when the thread's end is no longer what it was when the
+   * window opened (a short run can start and end between two looks).
+   */
+  async function add(id: string, c: AgentServiceConnection) {
+    await step({ t: "card", url: c.url });
+    const ref = threadRef;
+    let was: string | null = null;
+    while (conn.at == "adding" && ref) {
+      const state = await adapter.loadThread(ref).catch(() => null);
+      if (conn.at != "adding") break;
+      const end = state && `${state.items.length} ${JSON.stringify(state.items.at(-1))}`;
+      if (state?.activeRunId || (was != null && end != null && end != was)) {
+        await step({ t: "went-on" });
+        if (state?.activeRunId) settle(id, c, true);
+        return true;
+      }
+      was ??= end;
+      if (win?.closed) await step({ t: "window-closed" });
+      else await tick();
+    }
+    return false;
   }
 
   return {
     adapter,
 
     async load() {
-      const id = await adapter.identify();
-      if (!id.ok) {
-        detach();
-        hooks.off(id.reason, id.signInUrl);
-        return;
-      }
-      user = id.user;
-      threadRef = readStored() ?? `web:${user}:${crypto.randomUUID()}`;
-      writeStored(threadRef);
-      hooks.off(null);
-      const [state, runs] = await Promise.all([adapter.loadThread(threadRef), adapter.listRuns(20).catch(() => [])]);
-      cachedRuns = runs;
-      hooks.runs(cachedRuns, threadRef);
-      hooks.items(state.items, !!state.activeRunId);
-      if (state.activeRunId) follow(state.activeRunId);
+      await step({ t: "identity", id: await adapter.identify() });
     },
 
     async send(text, page, id) {
@@ -195,6 +307,7 @@ export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, h
       threadRef = `web:${user}:${crypto.randomUUID()}`;
       writeStored(threadRef);
       hooks.runs(cachedRuns, threadRef);
+      cards.clear();
       hooks.items([], false);
     },
 
@@ -206,6 +319,13 @@ export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, h
     refreshRuns,
 
     async answer(requestId, approved) {
+      if (requestId == CONNECT_CARD) return (await signIn()) ? null : "";
+      const c = cards.get(requestId);
+      if (c) {
+        if (approved) return (await add(requestId, c)) ? null : "";
+        settle(requestId, c, false);
+        return null;
+      }
       const res = await adapter.sendReply(requestId, approved, crypto.randomUUID());
       if (!res.ok) {
         if (res.unauthorized) void this.load();
@@ -225,6 +345,10 @@ export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, h
 
     destroy() {
       detach();
+      // (A window left open is the person's: only a finished sign-in closes it.)
+      win = null;
+      conn = { at: "checking" };
+      cards.clear();
     },
   };
 }

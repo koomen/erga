@@ -15,7 +15,9 @@
 //   POST /api/approvals/:id           { approved, idempotencyKey }
 
 import {
+  qmConnectionFinder,
   qmEventToServiceEvents,
+  qmHistoryConnections,
   qmHistoryToLogItems,
   qmTurnToServiceEvents,
   serviceBriefing,
@@ -74,7 +76,7 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
     if (r.status == 401) return { ok: false, reason: `Sign in to ${name}, then try again`, unauthorized: true };
     if (r.status >= 300) return { ok: false, reason: reasonOf(r.body, r.status) };
     if (r.body.status == "queued" && r.body.runId) return { ok: true, runId: r.body.runId };
-    return { ok: true, events: qmTurnToServiceEvents(r.body) };
+    return { ok: true, events: qmConnectionFinder(base)(qmTurnToServiceEvents(r.body)) };
   }
 
   return {
@@ -84,7 +86,7 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
 
     async identify(): Promise<AgentServiceIdentity> {
       const me = await req<{ user?: string; displayName?: string; loginUrl?: string }>("GET", "/me").catch(() => null);
-      if (!me) return { ok: false, reason: `Couldn't reach ${name}` };
+      if (!me) return { ok: false, reason: `Couldn't reach ${name}`, unreachable: true };
       if (me.status == 401) {
         const at = me.body.loginUrl?.startsWith("/") ? me.body.loginUrl : "/auth/login";
         return { ok: false, reason: `You are not signed in to ${name}`, signInUrl: `${base}${at}` };
@@ -127,10 +129,12 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
         : [null, null];
       const entries = detail?.status == 200 && Array.isArray(detail.body.items) ? detail.body.items : [];
       const pendingApprovals = approvalsRes?.status == 200 && Array.isArray(approvalsRes.body.approvals) ? approvalsRes.body.approvals : [];
+      const activeRunId = active?.status == 200 && active.body.runId ? active.body.runId : null;
       return {
         items: qmHistoryToLogItems(entries, pendingApprovals),
-        activeRunId: active?.status == 200 && active.body.runId ? active.body.runId : null,
+        activeRunId,
         pendingApprovals,
+        connections: activeRunId ? [] : qmHistoryConnections(base, entries),
       };
     },
 
@@ -147,6 +151,7 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
 
     streamRun(runId: string, onEvent: (ev: AgentServiceEvent) => void, onLost: (reason?: string) => void): AgentServiceStream {
       let ended = false;
+      const withConnections = qmConnectionFinder(base);
       const es = new EventSource(`${base}/api/runs/${encodeURIComponent(runId)}/events`, { withCredentials: true });
       const stop = () => {
         ended = true;
@@ -160,7 +165,7 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
         } catch {
           return;
         }
-        for (const ev of qmEventToServiceEvents(raw, runId)) {
+        for (const ev of withConnections(qmEventToServiceEvents(raw, runId))) {
           onEvent(ev);
           if (ev.type == "RUN_FINISHED" || ev.type == "RUN_ERROR") {
             stop();
@@ -174,7 +179,7 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
         void req<QmSnapshot>("GET", `/api/runs/${encodeURIComponent(runId)}`).then(
           ({ body }) => {
             if (body.result || body.status == "done" || body.status == "failed") {
-              for (const ev of qmTurnToServiceEvents(body.result ?? { status: body.status }, runId)) onEvent(ev);
+              for (const ev of withConnections(qmTurnToServiceEvents(body.result ?? { status: body.status }, runId))) onEvent(ev);
             } else onLost(`Lost ${name}'s run. Its answer is in ${name}.`);
           },
           () => onLost()

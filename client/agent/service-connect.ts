@@ -1,0 +1,110 @@
+// The service pane's connection to its agent service, as one state (AGENTS.md, rule 6): who the browser is at the
+// service, and the one window that the pane opens on a page of the service: its sign-in page, or the connect address
+// of a connection that a run asked for. Pure: client/agent/service-panel.ts keeps the state, opens and closes the
+// window, and asks the service again each second while the window is open.
+//
+// The person leaves Erga only for a question that is the service's to ask, in a small window; when the service has
+// its answer (it knows the person; its run goes on), the pane closes the window, with nothing for the person to do.
+
+import type { LogItem } from "../../contracts/http/agent-log";
+import type { AgentServiceConnection, AgentServiceIdentity } from "./service-adapter";
+
+export type ConnectState =
+  | { readonly at: "checking" }
+  | { readonly at: "connected"; readonly user: string }
+  /** The service gave no answer: Try again. */
+  | { readonly at: "unreachable"; readonly reason: string }
+  /** Not signed in at the service: the Connect card, where the service names its sign-in page. */
+  | { readonly at: "signed-out"; readonly reason: string; readonly signIn?: string }
+  /** The sign-in window is open. */
+  | { readonly at: "connecting"; readonly reason: string; readonly signIn: string }
+  /** Connected, and the window is open on a connection's page (`url`). */
+  | { readonly at: "adding"; readonly user: string; readonly url: string };
+
+export type ConnectEvent =
+  /** The service's answer to "who is this browser?". */
+  | { readonly t: "identity"; readonly id: AgentServiceIdentity }
+  /** The person pressed Connect. */
+  | { readonly t: "connect" }
+  /** The person pressed a connection card's Connect. */
+  | { readonly t: "card"; readonly url: string }
+  /** The service went on in the thread (it runs again, or it has said more): it has the connection. */
+  | { readonly t: "went-on" }
+  /** The person closed the window (or the browser opened none). */
+  | { readonly t: "window-closed" };
+
+/** `open` and `close` the window; `load` the conversation of the person the service now knows; `reload` the thread. */
+export type ConnectEffect = "open" | "close" | "load" | "reload";
+
+export function connectStep(s: ConnectState, ev: ConnectEvent): { state: ConnectState; effects: ConnectEffect[] } {
+  switch (ev.t) {
+    case "identity": {
+      if (ev.id.ok)
+        return s.at == "adding"
+          ? { state: s, effects: [] }
+          : { state: { at: "connected", user: ev.id.user }, effects: s.at == "connecting" ? ["close", "load"] : ["load"] };
+      // While the window is open the service says "not signed in" until the person is: the window stays.
+      if (s.at == "connecting") return { state: s, effects: [] };
+      return {
+        state: ev.id.unreachable
+          ? { at: "unreachable", reason: ev.id.reason }
+          : { at: "signed-out", reason: ev.id.reason, ...(ev.id.signInUrl ? { signIn: ev.id.signInUrl } : {}) },
+        effects: s.at == "adding" ? ["close"] : [],
+      };
+    }
+    case "connect":
+      return s.at == "signed-out" && s.signIn
+        ? { state: { at: "connecting", reason: s.reason, signIn: s.signIn }, effects: ["open"] }
+        : { state: s, effects: [] };
+    case "card":
+      return s.at == "connected" ? { state: { at: "adding", user: s.user, url: ev.url }, effects: ["open"] } : { state: s, effects: [] };
+    case "went-on":
+      return s.at == "adding" ? { state: { at: "connected", user: s.user }, effects: ["close", "reload"] } : { state: s, effects: [] };
+    case "window-closed":
+      return s.at == "connecting"
+        ? { state: { at: "signed-out", reason: s.reason, signIn: s.signIn }, effects: [] }
+        : s.at == "adding"
+          ? { state: { at: "connected", user: s.user }, effects: [] }
+          : { state: s, effects: [] };
+  }
+}
+
+/** The Connect card's id in the pane's log: its button's answer is the person's press (service-panel.ts, connect). */
+export const CONNECT_CARD = "service-connect";
+
+/** The card a person who is not signed in at the service sees, in place of a conversation: one button. */
+export const connectCard = (name: string): LogItem => ({
+  kind: "tool",
+  id: CONNECT_CARD,
+  name: "connect",
+  path: null,
+  status: "asking",
+  detail: `To use ${name} here, connect it once.\nA window opens for you to sign in. Then ${name} works in your documents as you.`,
+  choices: [{ id: "connect", label: `Connect ${name}`, kind: "allow" }],
+});
+
+type ToolItem = Extract<LogItem, { kind: "tool" }>;
+
+/** The card of a connection that a run asked for: what, "Not now" and "Connect". Its id is its address. */
+export const connectionCard = (name: string, c: AgentServiceConnection): ToolItem => ({
+  kind: "tool",
+  id: `connect:${c.url}`,
+  name: "connect",
+  path: null,
+  status: "asking",
+  detail: `${name} asks to connect:\n${c.what}`,
+  choices: [
+    { id: "later", label: "Not now", kind: "deny" },
+    { id: "connect", label: "Connect", kind: "allow" },
+  ],
+});
+
+/** The card's line once it is answered: "Connected Google", or "Not connected Google". */
+export const connectionLine = (id: string, c: AgentServiceConnection, connected: boolean): ToolItem => ({
+  kind: "tool",
+  id,
+  name: connected ? "Connected" : "Not connected",
+  path: null,
+  status: "done",
+  detail: c.what,
+});
