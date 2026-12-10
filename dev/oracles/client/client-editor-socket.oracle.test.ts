@@ -43,6 +43,8 @@ import "./live-socket-room-protocol.ts";
 import "./page-frame-tools-protocol.ts";
 import "./sharing-page-requests-protocol.ts";
 import "./shell-room-protocol.ts";
+import "./shell-ui-and-alerts.ts";
+import "./shell-uploads-and-tree-files.ts";
 
 const LAW = "editor-start-and-socket";
 const PAGE = "index.html";

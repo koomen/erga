@@ -285,7 +285,7 @@ export function parseHtml(
       if (!m[4] && !VOID_TAGS.has(tag)) stack.push(node);
     } else if (m[5]) {
       const txt = unescHtml(m[5]);
-      top.textContent += txt;
+      top._appendText(txt);
       if (top.tag == "textarea") top.value += txt;
     }
   }
@@ -310,11 +310,12 @@ export class El {
   action = "";
   dateTime = "";
   title = "";
-  textContent = "";
+  private _text = "";
   returnValue = "";
   private _tabIndex: number | null = null;
   offsetWidth = 180;
   offsetHeight = 120;
+  clientWidth = 1024;
   draggable = false;
   rel = "";
   spellcheck = false;
@@ -381,6 +382,18 @@ export class El {
         return next;
       },
     };
+  }
+
+  get textContent() {
+    return this._text;
+  }
+  set textContent(v: string) {
+    for (const c of this.children) c.parentElement = null;
+    this.children = [];
+    this._text = String(v);
+  }
+  _appendText(v: string) {
+    this._text += v;
   }
 
   get className() {
@@ -555,7 +568,7 @@ export class El {
   append(...nodes: (El | string)[]) {
     for (const n of nodes) {
       if (typeof n == "string") {
-        this.textContent += n;
+        this._text += n;
         continue;
       }
       if (n.parentElement) n.remove();
@@ -566,10 +579,10 @@ export class El {
   replaceChildren(...nodes: (El | string)[]) {
     for (const c of this.children) c.parentElement = null;
     this.children = [];
-    this.textContent = "";
+    this._text = "";
     for (const n of nodes) {
-      if (typeof n == "string") this.textContent += n;
-      else if (n.tag == "#text") this.textContent += n.textContent;
+      if (typeof n == "string") this._text += n;
+      else if (n.tag == "#text") this._text += n.textContent;
       else this.append(n);
     }
   }
@@ -695,7 +708,13 @@ export class El {
     return this.dispatchEvent(ev);
   }
   dispatchEvent(ev: FakeEvent): FakeEvent {
-    if (!ev.target) ev.target = this;
+    if (!ev.target) {
+      try {
+        ev.target = this;
+      } catch {
+        // Native Event instances have a readonly target getter.
+      }
+    }
     for (const l of [...(this.listeners.get(ev.type) ?? [])]) {
       if (ev.immediateStopped) break;
       if (l.once) this.removeEventListener(ev.type, l.fn);
@@ -812,6 +831,8 @@ export interface EnvOptions {
   localStorage?: Storage;
   withErgaAdmin?: boolean;
   elementFromPoint?: (x: number, y: number) => El | null;
+  matchMedia?: (q: string) => { matches: boolean };
+  pathname?: string;
 }
 
 export function mountEnv(opts: EnvOptions = {}) {
@@ -924,19 +945,26 @@ export function mountEnv(opts: EnvOptions = {}) {
     "getComputedStyle",
     "innerWidth",
     "innerHeight",
+    "matchMedia",
+    "performance",
   ]);
   stubs.set("window", win);
   stubs.set("document", doc);
   stubs.set("CSS", { escape: (s: string) => s });
   stubs.set("innerWidth", 1024);
   stubs.set("innerHeight", 768);
+  stubs.set("performance", { now: () => perfNow });
+  stubs.set("matchMedia", opts.matchMedia ?? (() => ({ matches: false })));
   stubs.set("getComputedStyle", (el: El) => ({
     getPropertyValue: (k: string) => String(el.style?.[k] ?? ""),
   }));
+  const pathname = opts.pathname ?? "/d/doc-1/";
   stubs.set("location", {
     protocol: "https:",
     host: "example.com",
     origin: "https://example.com",
+    pathname,
+    href: `https://example.com${pathname}`,
     search: "",
     reload: () => reloadCalls.push("location"),
     assign: (url: string) => navCalls.push({ kind: "assign", url }),
