@@ -176,7 +176,13 @@ test("writeEvidence: sha256sum -c passes on the folder, and a secret's value is 
       live: "0123456789ab",
       machine: { deployed: "0123456789ab", health: "0123456789ab", files: { "index.js": "b".repeat(64) }, wrangler },
     };
-    const run = { facts: judge(entry, observed, [], null), ok: false, observed, liveEdge: { GatePages: "function handler() {}" } };
+    const run = {
+      facts: judge(entry, observed, [], null),
+      ok: false,
+      observed,
+      liveEdge: { GatePages: "function handler() {}" },
+      hints: [],
+    };
     const out = join(dir, "evidence");
     writeEvidence(out, entry, run, join(dir, "no-bundle"), new Date("2026-12-09T00:00:00Z"));
     const check = Bun.spawnSync(["shasum", "-a", "256", "-c", "SHA256SUMS"], { cwd: out });

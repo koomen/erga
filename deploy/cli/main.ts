@@ -738,6 +738,7 @@ export async function main(argv: string[]) {
       const mainAws = awsCli({ profile: entry.profile, region: entry.aws.region });
       const edgeAws = awsCli({ profile: entry.profile, region: CERT_REGION });
       const run = await auditInstance(entry, dir, mainAws, edgeAws).catch((e: Error) => fail(e.message));
+      for (const h of run.hints) say(`NEXT  ${h}`);
       const out = opt("--out") ?? join(awsDir(dir), `${entry.aws.stack}-evidence-${stamp}`);
       report(run.facts, out, writeEvidence(out, entry, run, auditDir(dir, entry.aws.stack), at));
       say(`PASS  ${run.facts.length} facts: ${entry.aws.app} runs ${run.observed.live}, exactly as the code and the entry say.`);

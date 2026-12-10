@@ -255,7 +255,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
                 JSON.stringify([{ type: "fixed-response", statusCode: "404", contentType: "text/plain", messageBody: "Not found" }]);
             if (!albShapeOk) edgeValid = false;
 
-            // Exercise direct canonicalizer edge branches (IPv6 CIDR, unknown SG, weighted TG, custom redirect host/path/query, extra OIDC param, unknown condition/action, default rule order, readDeployedEdgeCode gating & non-NotFound rethrow).
+            // Exercise direct canonicalizer edge branches (IPv6 CIDR, unknown SG, weighted TG, custom redirect host/path/query, extra OIDC param, unknown condition/action, default rule order, readDeployedEdgeCode gating & a refused read as unread).
             const p2l = new Map<string, string>();
             const fwWithCidr = canonicalFirewallFromAws(
               [
@@ -417,7 +417,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               !Object.hasOwn(albCustom.listeners[2]?.rules[2]?.actions[0] ?? {}, "extraParams");
             if (!customOk) edgeValid = false;
 
-            // Exercise readDeployedEdgeCode gating, empty AWS fields, and non-NotFound error propagation.
+            // Exercise readDeployedEdgeCode gating, empty AWS fields, and a refused read as that unit's unread value.
             let mainCalledOnCfOnly = false;
             await readDeployedEdgeCode(
               (async () => {
@@ -464,33 +464,28 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
               "i-0123456789abcdef0"
             );
             if (fwEmptyLive[fwUnit.logicalId] != "[]\n") edgeValid = false;
-            const rejectsOnDenied = async (failAt: "ec2" | "elbv2") => {
+            const unreadOnDenied = async (failAt: "ec2" | "elbv2") => {
               const units = failAt == "elbv2" ? [albUnit] : [fwUnit];
-              try {
-                await readDeployedEdgeCode(
-                  (async (...args: string[]) => {
-                    if (args[0] == "ec2" && args[1] == "describe-instances")
-                      return { Reservations: [{ Instances: [{ SecurityGroups: [{ GroupId: "sg-1" }] }] }] };
-                    if (args[0] == "elbv2" && args[1] == "describe-load-balancers")
-                      return { LoadBalancers: [{ LoadBalancerArn: "arn:alb", SecurityGroups: ["sg-alb"] }] };
-                    if (args[0] == "elbv2" && args[1] == "describe-target-groups") return { TargetGroups: [{ TargetGroupArn: "arn:tg" }] };
-                    if (args[0] == "ec2" && args[1] == "describe-security-groups" && failAt == "ec2")
-                      throw new Error("AccessDeniedException");
-                    if (args[0] == "elbv2" && args[1] == "describe-listeners" && failAt == "elbv2")
-                      throw new Error("AccessDeniedException");
-                    return { SecurityGroups: [] };
-                  }) as Aws,
-                  (async () => ({})) as Aws,
-                  { ...m1, units },
-                  "i-0123456789abcdef0",
-                  "arn:alb"
-                );
-                return false;
-              } catch {
-                return true;
-              }
+              const live = await readDeployedEdgeCode(
+                (async (...args: string[]) => {
+                  if (args[0] == "ec2" && args[1] == "describe-instances")
+                    return { Reservations: [{ Instances: [{ SecurityGroups: [{ GroupId: "sg-1" }] }] }] };
+                  if (args[0] == "elbv2" && args[1] == "describe-load-balancers")
+                    return { LoadBalancers: [{ LoadBalancerArn: "arn:alb", SecurityGroups: ["sg-alb"] }] };
+                  if (args[0] == "elbv2" && args[1] == "describe-target-groups") return { TargetGroups: [{ TargetGroupArn: "arn:tg" }] };
+                  if (args[0] == "ec2" && args[1] == "describe-security-groups" && failAt == "ec2")
+                    throw new Error("AccessDeniedException");
+                  if (args[0] == "elbv2" && args[1] == "describe-listeners" && failAt == "elbv2") throw new Error("AccessDeniedException");
+                  return { SecurityGroups: [] };
+                }) as Aws,
+                (async () => ({})) as Aws,
+                { ...m1, units },
+                "i-0123456789abcdef0",
+                "arn:alb"
+              );
+              return live[units[0]!.logicalId] === null;
             };
-            if (!(await rejectsOnDenied("ec2")) || !(await rejectsOnDenied("elbv2"))) edgeValid = false;
+            if (!(await unreadOnDenied("ec2")) || !(await unreadOnDenied("elbv2"))) edgeValid = false;
           }
 
           const liveByLogical: Record<string, string | null> = {};
@@ -541,7 +536,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
           let facts: Fact[];
           if (p.tamper == "local-bad-json" || p.tamper == "local-missing-manifest") {
             result = compareAuditBundle(bDir, {});
-            facts = bundleFacts(result, null, {});
+            facts = bundleFacts(result, null, {}, p.front == "alb-priv");
             const direct = compareAuditBundle(bDir, liveByLogical);
             if (direct.ok || direct.localErrors.length == 0 || direct.checked != 0) edgeValid = false;
           } else {
@@ -625,7 +620,7 @@ defineOracle<AuditPlan, AuditPlan, AuditOutcome>({
             const manifest = readAuditManifest(dir, shape.stack)!;
             const live = await readDeployedEdgeCode(mainAws, edgeAws, manifest, machine, liveInfra.physByLogical.get("Alb"));
             result = compareAuditBundle(bDir, live);
-            facts = bundleFacts(result, manifest, live);
+            facts = bundleFacts(result, manifest, live, p.front == "alb-priv");
             if (p.tamper == "none") {
               const reread = readAuditManifest(dir, shape.stack);
               if (!reread || reread.bundleHash != sha256Hex(readFileSync(join(bDir, "SHA256SUMS"), "utf8"))) edgeValid = false;
