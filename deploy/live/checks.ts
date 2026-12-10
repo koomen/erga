@@ -32,6 +32,7 @@ import { checkEditComments, checkOffline, type FrameCheckDeps } from "./frames.t
 import { checkReaderRecheck, restorePending } from "./reader-recheck.ts";
 import { frameCssResult, liveConcurrency, maskCallbackUrl, maskLiveUrl, removeToken, runPool, watchCallback } from "./helpers.ts";
 import { checkServiceAgent } from "./service-agent.ts";
+import { checkShareLink } from "./share-link.ts";
 import {
   Report,
   WAIT,
@@ -79,6 +80,7 @@ const ONCE_CHECKS = [
   "attach",
   "cancel",
   "reader-recheck",
+  "share-link",
 ] as const;
 /** The checks, by the names that --only takes. */
 export const CHECKS: readonly string[] = [...BROWSER_CHECKS, ...ONCE_CHECKS];
@@ -650,6 +652,10 @@ async function once(
         check("reader-recheck", "A reading tab whose person is removed closes at ada's next edits, and never shows one made after", () =>
           checkReaderRecheck({ ...frameDeps, remember: (p) => setPending(run.l.host, p, run.dir) })
         ),
+      // (After the browsers: Firefox signs Bob out one time, which would end this check's Bob too.)
+      check("share-link", "A share link opens the document for Bob at its own address, and a reset puts him out", () =>
+        checkShareLink(frameDeps)
+      ),
       check("grant-cap", "A grant cannot outlive the server's sign-in length (sign_in_days)", () =>
         checkGrantCap({
           origin: run.origin,

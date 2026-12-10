@@ -4,8 +4,9 @@ import type { Page } from "playwright-core";
 
 const AUTH_TRANSIT = /^\/(?:auth\/(?:oidc|sign-in|logout|callback)|_edge\/|oauth2\/)/;
 
-/** Masks sensitive query parameters (`erga-pass`, `t`, `code`, `state`) in URLs before printing diagnostics. */
-export const maskLiveUrl = (u: string): string => u.replace(/([?&](?:erga-pass|t|code|state)=)[^&#]*/gi, "$1<masked>");
+/** Masks sensitive query parameters (`erga-pass`, `t`, `code`, `state`) and a share link's token (/s/#…) in URLs before printing diagnostics. */
+export const maskLiveUrl = (u: string): string =>
+  u.replace(/([?&](?:erga-pass|t|code|state)=)[^&#]*/gi, "$1<masked>").replace(/(\/s\/?(?:\?[^#\s]*)?#)[\w-]+/g, "$1<masked>");
 
 /** A request with no answer for this long is a stalled connection, not a slow page (the checks wait 20 s). */
 export const UNANSWERED_MS = 5000;
