@@ -6,7 +6,7 @@
 //   - a person's change and an agent's change of one file that cross, a file that one removed and the other changed,
 //     the mount's merge and the host's new start (bridge-sync-crossing.ts)
 //
-// Survivors (88 faults in bridge/core/yjs-sync.ts, 2026-12-10; "seen" = by a probe, the others by reading):
+// Survivors (89 faults in bridge/core/yjs-sync.ts, 2026-12-10; "seen" = by a probe, the others by reading):
 //   - localIgnored's list (.git, node_modules, .erga, .erga-attachments, .DS_Store; 10): `ignored` refuses each of
 //     them first, as a dotfile or node_modules. The list stays as a second lock.
 //   - The watcher asks localIgnored, and the folder's pass asks again (3): each holds for the other. Seen: with both
@@ -29,10 +29,13 @@
 //   - The watcher (6): the oracles give their own, so node's own and `recursive` are the daemon's; `sep` is "/"
 //     here; a nested change with no word of the watcher is found by the poll. The document's events have one shape.
 //     A change of the assets by the bridge itself is a delete, and the sync of it removes a file that is gone.
-//   - Logs and the text of a page's problem report (9).
+//   - Logs and the text of a page's problem report (8).
 //   - A file that both made, when Erga refuses the folder's bytes (3): without the early way out, the document's
 //     pass leaves the folder's file once more (seen: the case of the refused upload holds), and one pass more runs.
 //     The copy's name for a name that starts with a dot (1): such a file is never synced.
+//   - The folder's pass after "both made it" went its own way (2): a text with no base is the document's text here
+//     (`prev ?? theirs`: the merge of one text with itself changes nothing), and a synced text has a base and is in
+//     the document (`||` for `&&`, when bytes take its place).
 //   19 more faults are in code that no case of this oracle runs (gaps.ts does not name them).
 
 import { Arbitrary, Schema } from "effect";

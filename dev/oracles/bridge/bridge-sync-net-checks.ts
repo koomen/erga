@@ -705,11 +705,11 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                 await settleTurns(sync.start(), "readopt start");
                 await settleTurns(sync.flush(), "readopt init flush");
 
-                // Locally edit edited-deleted.md & add local-both.md via disk flush (leaves remoteBase="base-ed" for edited-deleted.md, undefined for local-both.md, and 0 remoteCoalescer timers!), plus write untracked stale-extra.md right before resetEpoch
+                // Locally edit edited-deleted.md & add local-both.md via disk flush (leaves remoteBase="base-ed" for edited-deleted.md, undefined for local-both.md, and 0 remoteCoalescer timers!), plus the agent's new unread-extra.md right before resetEpoch (it stays, and reaches the document)
                 writeFileSync(join(dir, "edited-deleted.md"), "locally-edited");
                 writeFileSync(join(dir, "local-both.md"), "local-created");
                 await settleTurns(sync.flush(), "readopt pre-edit flush");
-                writeFileSync(join(dir, "stale-extra.md"), "remove-me");
+                writeFileSync(join(dir, "unread-extra.md"), "keep-me");
 
                 // First two reAdoptEpoch askStart attempts fail (once Error, once raw string) -> verifies L448, L449, L470, L522!
                 const socketsBefore4409 = sockets.length;
@@ -758,8 +758,9 @@ export async function runSyncNetworkAndEpochChecks(): Promise<void> {
                     snap["local-both.md"] === "remote-created" &&
                     existsSync(join(dir, "keep.md")) &&
                     existsSync(join(dir, "keep.bin")) &&
-                    !existsSync(join(dir, "stale-extra.md")),
-                  "reAdoptEpoch resurrects edited deleted, drops unchanged deleted, keeps text+asset on disk, cleans stale, handles base==null"
+                    snap["unread-extra.md"] === "keep-me" &&
+                    readFileSync(join(dir, "unread-extra.md"), "utf8") === "keep-me",
+                  "reAdoptEpoch resurrects edited deleted, drops unchanged deleted, keeps text+asset on disk, keeps an unread new file, handles base==null"
                 );
 
                 // Verify needsReAdopt was reset to false (L517): normal 1006 disconnect reconnects via connectSocket WITHOUT calling /api/start!

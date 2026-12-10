@@ -575,15 +575,14 @@ export class YjsDiskSync {
       const clean = cleanPath(dir);
       if (clean && !localIgnored(clean)) await mkdir(join(this.opts.dir, clean), { recursive: true });
     }
-    const textKeys = new Set(files(this.doc).keys());
-    await this.writeRemoteTexts(textKeys);
-    const assetKeys = new Set(assets(this.doc).keys());
-    await this.syncRemoteAssets(assetKeys);
-
-    const expected = new Set([...textKeys, ...assetKeys]);
-    for (const rel of await this.walkDisk()) {
-      if (!expected.has(rel)) await rm(join(this.opts.dir, rel), { force: true }).catch(() => {});
-    }
+    // A file that the document dropped goes from the folder, unless the folder changed it (writeRemoteTexts). A file
+    // that the bridge has not synced is the folder's new one (an agent made it a moment ago): the folder's pass adds
+    // it to the document.
+    const there = await this.walkDisk();
+    await this.writeRemoteTexts(new Set([...files(this.doc).keys(), ...there.filter((rel) => this.diskBase.has(rel))]));
+    await this.syncRemoteAssets(new Set([...assets(this.doc).keys(), ...there.filter((rel) => this.assetHashes.has(rel))]));
+    this.rescan = true;
+    this.scheduleDiskPass();
   }
 
   private async writeRemoteTexts(paths: Set<string>): Promise<void> {
