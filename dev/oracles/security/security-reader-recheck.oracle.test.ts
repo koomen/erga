@@ -4,6 +4,10 @@
 // socket sent something, and a reading tab sends nothing, so it kept getting every edit for as long as it stayed open.
 // Now the same check runs before the room sends a socket new content: never more often, never with no sends, and not
 // waited for (what goes while it's asked is within the bound).
+// It holds a second fix: a refused tab's page comes back (4403 reloads the page's frame, which opens the room again), and
+// the app let it in on a yes that one of its isolates still remembered (up to 10 s: staging, 2026-12-10 13:28Z, "Dee's
+// tab showed an edit made after it closed"). Now the room remembers whom it refused, and lets them in again only on a
+// fresh yes (RoomSocketQueue.admits): what the app remembers can't bring them back.
 //
 // The real Room and Participants, with the real RoomSocketQueue in front of the sockets as worker/objects/document.ts
 // puts it; the directory's answer is the person's state at the time it's asked.
@@ -20,6 +24,11 @@
 //     tabs of one person, which this law doesn't open (8).
 //   - The guard against an evict() that came while the directory was asked, and the cap on remembered checks
 //     (checkedAt over 1,000): neither is reached by one reader (4).
+//   - Whom the room refused (lines 42-66, admits and markEvicted's refusal: 21 of the 29 faults the law reaches; 8 survive):
+//     the cap at 1,000 refusals (3) and markEvicted's loop over checkedAt (1): one reader reaches neither; a refused
+//     token kept as its person's refusal (1): admits asks the same of the same tab, and differs only for that person's
+//     other tabs, which the law doesn't open; `return false` as undefined (1): callers ask whether it is true; the
+//     token's refusal ended or kept after a yes (2): a token, once revoked, never lives again here.
 
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -35,8 +44,8 @@ import { defineOracle, differs, pass } from "../index.ts";
 const StepSchema = Schema.Struct({
   // What happens: another person edits the page; the reader's tab sends the room something (it reads, so it's
   // dropped, but only once the check let it through); the reader is removed from (or given back) the document; the
-  // token its tab came in with is revoked; nothing.
-  act: Schema.Literals(["edit", "speak", "remove", "allow", "revoke", "idle"]),
+  // token its tab came in with is revoked; the reader's page comes back (a new socket, which the app let in); nothing.
+  act: Schema.Literals(["edit", "speak", "remove", "allow", "revoke", "reconnect", "idle"]),
   // Then time passes.
   wait: Schema.Literals([0, 500, 1000, 2500, 4000, 15_000]),
 });
@@ -48,8 +57,9 @@ const HistorySchema = Schema.Struct({
 type History = typeof HistorySchema.Type;
 
 /**
- * For each edit: whether the reader got it; for each of its sends: whether the room took it. Then what the directory
- * was asked, in order ("g" the grant, "u" the person), and whether the reader's tab closed. A tab with no person
+ * For each edit: whether the reader got it; for each of its sends: whether the room took it; for each time a refused
+ * reader's page comes back: whether the room let it in (and sent it the document). Then what the directory was asked,
+ * in order ("g" the grant, "u" the person), and whether the reader's tab closed. A tab with no person
  * (`who`) beside it gets every edit, and nobody is asked about it.
  */
 function model(h: History) {
@@ -72,8 +82,24 @@ function model(h: History) {
   check(); // (joining sends the room's first messages)
   const got: boolean[] = [],
     heard: boolean[] = [],
-    other: boolean[] = [];
+    other: boolean[] = [],
+    back: boolean[] = [];
   for (const s of h.steps) {
+    // The reader's page comes back. Refused: asked again, now, whatever was asked before; let in only on a yes. Not
+    // refused: let in as the app let it, and joining sends the room's first messages (check: what goes while it's asked).
+    if (s.act == "reconnect" && revoked) {
+      if (h.grant) asks += "g";
+      const yes = (!h.grant || live) && allowed;
+      if (!h.grant || live) asks += "u";
+      if (yes) {
+        revoked = false;
+        last = t;
+      }
+      back.push(yes);
+    } else if (s.act == "reconnect") {
+      back.push(true);
+      check();
+    }
     if (s.act == "remove") allowed = false;
     if (s.act == "allow") allowed = true;
     if (s.act == "revoke") live = false;
@@ -89,7 +115,7 @@ function model(h: History) {
     }
     t += s.wait;
   }
-  return { got, heard, other, asks, closed: revoked };
+  return { got, heard, other, back, asks, closed: revoked };
 }
 
 defineOracle<History>({
@@ -98,11 +124,11 @@ defineOracle<History>({
   law: {
     id: "security-removed-reader-stops-getting-edits",
     statement:
-      "A tab that only reads gets a document's edits until its person is found removed: the room asks about them before it sends new content, at most once in ROOM_CHECK_MS and never while nothing is sent; once refused, nothing more goes to the tab and it closes. A reader who still may read gets every edit.",
+      "A tab that only reads gets a document's edits until its person is found removed: the room asks about them before it sends new content, at most once in ROOM_CHECK_MS and never while nothing is sent; once refused, nothing more goes to the tab and it closes, and the person's page that comes back is let in only on a yes asked then. A reader who still may read gets every edit.",
     authority: "worker/objects/room-socket-queue.ts",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
-  states: ["removed-reader-cut-off", "idle-asks-nothing"],
+  states: ["removed-reader-cut-off", "idle-asks-nothing", "refused-reader-comes-back"],
   histories: {
     fixedSeeds: [51, 52],
     runs: 10,
@@ -160,6 +186,38 @@ defineOracle<History>({
         },
       },
       {
+        name: "a-refused-reader-that-comes-back-gets-nothing-until-a-yes",
+        enters: ["refused-reader-comes-back"],
+        history: {
+          grant: false,
+          steps: [
+            { act: "remove", wait: 4000 },
+            { act: "edit", wait: 500 },
+            { act: "reconnect", wait: 500 },
+            { act: "edit", wait: 4000 },
+            { act: "reconnect", wait: 0 },
+            { act: "allow", wait: 0 },
+            { act: "reconnect", wait: 500 },
+            { act: "edit", wait: 0 },
+          ],
+        },
+      },
+      {
+        name: "a-reader-whose-token-lives-comes-back-after-a-refusal-and-is-not-asked-again-at-once",
+        enters: ["refused-reader-comes-back"],
+        history: {
+          grant: true,
+          steps: [
+            { act: "reconnect", wait: 4000 },
+            { act: "remove", wait: 0 },
+            { act: "edit", wait: 500 },
+            { act: "allow", wait: 0 },
+            { act: "reconnect", wait: 500 },
+            { act: "edit", wait: 0 },
+          ],
+        },
+      },
+      {
         name: "a-removed-reader-that-speaks-is-refused",
         enters: ["removed-reader-cut-off"],
         history: {
@@ -177,7 +235,9 @@ defineOracle<History>({
   model,
   reached: (h) => {
     const s = new Set<string>();
-    if (model(h).closed) s.add("removed-reader-cut-off");
+    const m = model(h);
+    if (m.closed) s.add("removed-reader-cut-off");
+    if (m.back.length) s.add("refused-reader-comes-back");
     if (!h.steps.some((x) => x.act == "edit" || x.act == "speak") && h.steps.some((x) => x.act == "remove" || x.act == "revoke"))
       s.add("idle-asks-nothing");
     return s;
@@ -262,7 +322,7 @@ defineOracle<History>({
             )
           );
           participants.opened(room, null);
-          const reader = sock({
+          const readerTab: Tab = {
             id: "t-bo",
             readOnly: true,
             epoch: null,
@@ -270,7 +330,8 @@ defineOracle<History>({
             events: false,
             who: { login: "bo" },
             ...(h.grant ? { grant: "g1" } : {}),
-          });
+          };
+          let reader = sock(readerTab);
           participants.join(reader, reader.tab);
           // (A tab with no person named: the dev server's, say. It's never asked about.)
           const plain = sock({ id: "t-plain", readOnly: true, epoch: null, person: { id: "cy", name: "Cy" }, events: false });
@@ -279,9 +340,25 @@ defineOracle<History>({
           const ada = participants.of({ id: "ada", name: "Ada" }, "their agent", true);
           const got: boolean[] = [],
             heard: boolean[] = [],
-            other: boolean[] = [];
+            other: boolean[] = [],
+            back: boolean[] = [];
           let n = 0;
           for (const s of h.steps) {
+            // As worker/objects/document.ts: the app let the page in (on what an isolate of its remembers); the room asks.
+            if (s.act == "reconnect") {
+              // (Not refused: the page reloads, its socket closes, and a new one comes.)
+              if (reader.closed == null) {
+                participants.closed(reader);
+                reader.close(1000);
+              }
+              if (await queue.admits(readerTab.who!.login, readerTab.grant)) {
+                reader = sock({ ...readerTab, id: `t-bo-${n}` });
+                participants.join(reader, reader.tab);
+                await settle();
+                back.push(reader.sent.length > 0);
+              } else back.push(false);
+              // (What it got is what it saw: the room sends the document as it joins, before any answer comes back.)
+            }
             if (s.act == "remove") allowed = false;
             if (s.act == "allow") allowed = true;
             if (s.act == "revoke") live = false;
@@ -319,7 +396,7 @@ defineOracle<History>({
             }
             t += s.wait;
           }
-          observe("seen", { got, heard, other, asks, closed: reader.closed != null });
+          observe("seen", { got, heard, other, back, asks, closed: reader.closed != null });
         } finally {
           participants.detach();
           await Effect.runPromise(Scope.close(scope, { _tag: "Success", value: undefined } as never));

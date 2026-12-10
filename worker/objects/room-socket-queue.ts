@@ -3,6 +3,9 @@
 // The check runs when a socket sends (`message`) and before the room sends it new content (`sending`): a tab that only
 // reads sends nothing, and without the second it got every edit after its person was removed. No timer: an idle room
 // asks nothing.
+// The queue remembers whom it refused (a person, or one token of theirs): the page of a refused tab comes back (4403
+// reloads it), and the app lets it in on what one of its isolates remembers, a yes up to 10 s old. Such a person's
+// request is let in again only on a fresh yes (`admits`), asked then.
 
 export const ROOM_CHECK_MS = 3_000;
 
@@ -22,6 +25,8 @@ export class RoomSocketQueue<S extends object> {
   private checkedAt = new Map<string, number>();
   private queues = new WeakMap<S, Promise<void>>();
   private revoked = new WeakSet<S>();
+  /** Whom the room refused (keys as checkedAt's): let in again only on a yes asked anew (admits). */
+  private refused = new Set<string>();
   /** A check on its way, by key: a second ask meanwhile waits for it instead of asking again. */
   private asking = new Map<string, Promise<boolean>>();
 
@@ -34,10 +39,31 @@ export class RoomSocketQueue<S extends object> {
   /** Marks sockets evicted synchronously and clears cached check timestamps for `login` (or `grant`). */
   markEvicted(login: string, grant: string | undefined, sockets: Iterable<S>): void {
     const who = login.toLowerCase();
+    if (this.refused.size > 1_000) this.refused.clear();
+    this.refused.add(grant != null ? `g:${who}:${grant}` : `u:${who}`);
     for (const ws of sockets) this.revoked.add(ws);
     for (const k of [...this.checkedAt.keys()]) {
       if (grant != null ? k == `g:${who}:${grant}` : k == `u:${who}` || k.startsWith(`g:${who}:`)) this.checkedAt.delete(k);
     }
+  }
+
+  /**
+   * Whether a request of `login` (with the token `grant`) may come in, as the app let it: yes, unless the room refused
+   * them, the person or this token. Then the directory is asked now, and a yes ends the refusal.
+   */
+  async admits(login: string, grant?: string): Promise<boolean> {
+    const who = login.toLowerCase();
+    const person = `u:${who}`,
+      token = grant ? `g:${who}:${grant}` : null;
+    if (!this.refused.has(person) && !(token && this.refused.has(token))) return true;
+    const now = this.now();
+    const yes =
+      (!grant || (await this.deps.grantLive(who, grant, now).catch(() => false))) && (await this.deps.userAllowed(who).catch(() => false));
+    if (!yes) return false;
+    this.refused.delete(person);
+    if (token) this.refused.delete(token);
+    this.checkedAt.set(token ?? person, now);
+    return true;
   }
 
   /** Runs `work` strictly in FIFO arrival order for `ws` (used by message, close, and error handlers). */
