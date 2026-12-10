@@ -553,7 +553,15 @@ defineOracle({
               panel.scrollTop = 180;
               panel.scrollLeft = 12;
 
-              env.doc.body.append(pw, fileIn, hiddenIn, defIn, skipWrap, titleIn, chk, sel, ta, dup2, det, panel);
+              // A panel that keeps its own place (the agent's log: it opens at its newest, client/agent): its scroll is not kept.
+              const own = env.doc.createElement("div");
+              own.id = "own-log";
+              own.setAttribute("data-live-skip", "");
+              own.scrollHeight = 800;
+              own.clientHeight = 200;
+              own.scrollTop = 40;
+
+              env.doc.body.append(pw, fileIn, hiddenIn, defIn, skipWrap, titleIn, chk, sel, ta, dup2, det, panel, own);
               env.setWindowScroll(5, 120);
               env.doc.activeElement = titleIn;
 
@@ -590,6 +598,7 @@ defineOracle({
             page.details.some(([k, open]) => k == "#more" && open === true) &&
             page.scroll.some(([k, x, y]) => k == "" && x == 5 && y == 120) &&
             page.scroll.some(([k, x, y]) => k == "#pane" && x == 12 && y == 180) &&
+            !page.scroll.some(([k]) => k == "#own-log") &&
             page.focus?.key == "#title\\.1" &&
             page.focus.start == 2 &&
             page.focus.end == 6;

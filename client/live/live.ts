@@ -22,7 +22,8 @@
 // itself at a safe moment: not while you type, compose, drag or hold the
 // mouse button, once what it holds is on the server (each script's `flush`),
 // and at once if the tab is hidden. Before it reloads it keeps what it shows:
-// the scroll of the page and of every panel, the form fields,
+// the scroll of the page and of every panel (but one that keeps its own place,
+// [data-live-skip], as the agent's log does), the form fields,
 // the focus and the caret in them, and what each script keeps for itself
 // (`keep`: the editor's caret and view, the open task on the board, the files
 // attached to the agent's next message). The reloaded page puts it all back.
@@ -489,7 +490,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
     const s: PageState = { scroll: [], fields: [], details: [] };
     if (scrollX || scrollY) s.scroll.push(["", scrollX, scrollY]);
     for (const el of document.body.querySelectorAll("*")) {
-      if ((el.scrollTop || el.scrollLeft) && el.scrollHeight > el.clientHeight - 1) {
+      // (Not a panel that keeps its own place, [data-live-skip]: the agent's log opens at its newest, client/agent.)
+      if ((el.scrollTop || el.scrollLeft) && el.scrollHeight > el.clientHeight - 1 && !el.closest("[data-live-skip]")) {
         const k = keyOf(el);
         if (k) s.scroll.push([k, el.scrollLeft, el.scrollTop]);
       }
