@@ -1,7 +1,6 @@
 // Oracles for Room core and write scheduler (`document/room/{room,writes}.ts`).
 // Owned modules: document/room/{room,writes}.ts.
 
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -15,8 +14,8 @@ import { NOTHING, nextWrites, retryIn, type Commit, type Look, type Writes } fro
 import { FileStore, StateStore, StoreError, fileStoreOf, stateStoreOf } from "../../../document/store/storage.ts";
 import type { Author } from "../../../shared/author.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
-import { virtualClock } from "../../../tests/helpers/clock.ts";
 import { defineOracle, differs, pass, violation, type Observation, type OracleTarget } from "../index.ts";
+import { checkLazyWriteTiming, runRoomCoreBoundaryChecks } from "./room-core-checks.ts";
 import { RoomHistorySchema, realRoomTarget, toyRoomTarget, type RoomHistory } from "./room-driver.ts";
 import { toyNextWrites, toyRetryIn } from "./toy.ts";
 
@@ -160,6 +159,7 @@ const realPushEdgeTarget: OracleTarget<PushEdge> = {
       remove: (p) => Effect.sync(() => void storeData.delete(p)),
     });
     const scope = Effect.runSync(Scope.make());
+    let clean = false;
     try {
       const room = await Effect.runPromise(
         Room.make({ writeDelay: 60_000, fileDelay: 60_000 }).pipe(
@@ -185,46 +185,8 @@ const realPushEdgeTarget: OracleTarget<PushEdge> = {
 
       let noDoubleSleep = true;
       if (plan.checkLazyTiming) {
-        const st = new MemoryStorage();
-        await st.put("files/index.html", new TextEncoder().encode("<p>a</p>"));
-        const vc = virtualClock();
-        let wroteAt = 0;
-        let done!: () => void;
-        const waited = new Promise<void>((r) => {
-          done = r;
-        });
-        const inner = stateStoreOf(st);
-        const wrapped: typeof inner = {
-          ...inner,
-          commit: (c) =>
-            Effect.tap(inner.commit(c), () =>
-              Effect.sync(() => {
-                if (c.write.length > 0 && wroteAt === 0) {
-                  wroteAt = vc.now();
-                  done();
-                }
-              })
-            ),
-        };
-        const tScope = Effect.runSync(Scope.make());
-        try {
-          const timed = await Effect.runPromise(
-            Room.make({ writeDelay: 40, fileDelay: 80 }).pipe(
-              Effect.provideService(FileStore, fileStoreOf(st, { touch: async () => {} })),
-              Effect.provideService(StateStore, wrapped),
-              Effect.provideService(Clock.Clock, vc.clock),
-              Scope.provide(tScope)
-            )
-          );
-          const t0 = vc.now();
-          timed.as(ada, () => files(timed.doc).get("index.html")!.insert(3, "z"));
-          await waited;
-          // Single sleep fires at writeDelay+fileDelay (40+80=120ms); double sleep would add writeDelay again (160ms).
-          noDoubleSleep = wroteAt - t0 === 120 && vc.sleeps.length === 2 && vc.sleeps[0] === 40 && vc.sleeps[1] === 80;
-          observe("reach", "lazy-delay-timed");
-        } finally {
-          await Effect.runPromise(Scope.close(tScope, Exit.void).pipe(Effect.provideService(Clock.Clock, vc.clock)));
-        }
+        noDoubleSleep = await checkLazyWriteTiming();
+        observe("reach", "lazy-delay-timed");
       }
 
       observe("out", {
@@ -234,8 +196,9 @@ const realPushEdgeTarget: OracleTarget<PushEdge> = {
         folderPreserved,
         noDoubleSleep,
       });
+      clean = true;
     } finally {
-      await Effect.runPromise(Scope.close(scope, Exit.void));
+      if (clean) await Effect.runPromise(Scope.close(scope, Exit.void));
     }
   },
 };
@@ -314,7 +277,7 @@ const WriteStepSchema = Schema.Union([
   }),
   Schema.Struct({ op: Schema.Literal("committed") }),
   Schema.Struct({ op: Schema.Literal("failed") }),
-  Schema.Struct({ op: Schema.Literal("retryIn"), writeDelay: Schema.Literals([100, 400, 10_000]) }),
+  Schema.Struct({ op: Schema.Literal("retryIn"), writeDelay: Schema.Literals([100, 400, 10_000, 90_000]) }),
 ]);
 
 const WriteHistorySchema = Schema.Array(WriteStepSchema).check(Schema.isMinLength(1), Schema.isMaxLength(20));
@@ -479,6 +442,7 @@ defineOracle<WriteHistory, WriteHistory, Observation[]>({
           { op: "retryIn", writeDelay: 10_000 },
           { op: "committed" },
           { op: "retryIn", writeDelay: 10_000 },
+          { op: "retryIn", writeDelay: 90_000 },
         ],
       },
     ],
@@ -537,6 +501,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
       let treeEvents = 0;
       let titleEvents = 0;
       const scope1 = Effect.runSync(Scope.make());
+      let clean1 = false;
       let firstEpoch = "";
       try {
         const room = await Effect.runPromise(
@@ -581,7 +546,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
         const folderGone = room.exists("x") === null && !room.folderPaths().includes("x");
 
         // Read-only inTurn fails cleanly.
-        const roCreateExit = await Effect.runPromiseExit(room.create("ro.html", "<p>no</p>", ro));
+        const roCreateRes = await Effect.runPromise(Effect.result(room.create("ro.html", "<p>no</p>", ro)));
 
         // MSG_QUERY_AWARENESS & malformed wire frame returning false & presenceAs / isAwareness.
         const replies: Uint8Array[] = [];
@@ -637,7 +602,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
           rmMissing,
           rmOneOk,
           folderGone,
-          roFailed: Exit.isFailure(roCreateExit),
+          roFailed: roCreateRes._tag === "Failure",
           qOk,
           badOk,
           presOk,
@@ -647,8 +612,9 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
           reopenedSameEpoch,
           reopenedText,
         });
+        clean1 = true;
       } finally {
-        await Effect.runPromise(Scope.close(scope1, Exit.void));
+        if (clean1) await Effect.runPromise(Scope.close(scope1, Exit.void));
       }
       return;
     }
@@ -690,6 +656,7 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
     });
 
     const scope = Effect.runSync(Scope.make());
+    let clean = false;
     try {
       const room = await Effect.runPromise(
         Room.make({ writeDelay: 60_000, fileDelay: 60_000, log: (l) => logs.push(l) }).pipe(
@@ -725,8 +692,8 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
       const recoveredSaved = room.saved && new TextDecoder().decode(disk.get("index.html")!) === "<p>ROOM disk1 DISK</p>";
 
       // putBlob without store.putBlob fails cleanly; move binary without writeBytes fails cleanly.
-      const noBlobExit = await Effect.runPromiseExit(room.putBlob("x.bin", { hash: "h", size: 1, at: 1 }, ada));
-      const noMoveBinExit = await Effect.runPromiseExit(room.move("bin.dat", "bin2.dat", ada));
+      const noBlobRes = await Effect.runPromise(Effect.result(room.putBlob("x.bin", { hash: "h", size: 1, at: 1 }, ada)));
+      const noMoveBinRes = await Effect.runPromise(Effect.result(room.move("bin.dat", "bin2.dat", ada)));
 
       // Reopen with saved doc that has a stale "lock" and a missing file on disk (reconcile=true clears lock & forgets missing).
       const lockDoc = new Y.Doc();
@@ -750,6 +717,9 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
         await Effect.runPromise(Scope.close(scopeLock, Exit.void));
       }
 
+      const boundaryErr = await runRoomCoreBoundaryChecks();
+      if (boundaryErr) throw new Error(`room-core boundaries: ${boundaryErr}`);
+
       observe("out", {
         corruptRecovered,
         addedOk,
@@ -758,12 +728,13 @@ const realRoomTreeTarget: OracleTarget<RoomTreePlan> = {
         dirtyKeptOnDelete,
         failedNotSaved,
         recoveredSaved,
-        noBlobFailed: Exit.isFailure(noBlobExit),
-        noMoveBinFailed: Exit.isFailure(noMoveBinExit),
+        noBlobFailed: noBlobRes._tag === "Failure",
+        noMoveBinFailed: noMoveBinRes._tag === "Failure",
         lockAndGhostCleared,
       });
+      clean = true;
     } finally {
-      await Effect.runPromise(Scope.close(scope, Exit.void));
+      if (clean) await Effect.runPromise(Scope.close(scope, Exit.void));
     }
   },
 };
@@ -876,6 +847,7 @@ const realPushPartialTarget: OracleTarget<PushPartial> = {
     });
     const logs: string[] = [];
     const scope = Effect.runSync(Scope.make());
+    let clean = false;
     try {
       const room = await Effect.runPromise(
         Room.make({ writeDelay: 60_000, fileDelay: 60_000, log: (l) => logs.push(l) }).pipe(
@@ -951,8 +923,9 @@ const realPushPartialTarget: OracleTarget<PushPartial> = {
           ),
         } satisfies PushPartialOut);
       }
+      clean = true;
     } finally {
-      await Effect.runPromise(Scope.close(scope, Exit.void));
+      if (clean) await Effect.runPromise(Scope.close(scope, Exit.void));
     }
   },
 };

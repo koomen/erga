@@ -118,6 +118,7 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
       remove: (p) => Effect.sync(() => void storeData.delete(p)),
     });
     const scope = Effect.runSync(Scope.make());
+    let clean = false;
     try {
       const room = await Effect.runPromise(
         Room.make({ writeDelay: 60_000, fileDelay: 60_000 }).pipe(
@@ -201,9 +202,12 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
             }, "local");
             p.doc.off("update", onUp);
             if (captured) p.conn.receive(frame(MSG_SYNC, (e) => writeUpdate(e, captured!)));
-            if (room.epoch === initialEpoch) observe("reach", "epoch-protected");
+            if (room.epoch === initialEpoch && roomInfo(room.doc).get("epoch") === initialEpoch) observe("reach", "epoch-protected");
           }
-          observe(`step:${i}`, { op: "tamperEpoch", epochIntact: room.epoch === initialEpoch });
+          observe(`step:${i}`, {
+            op: "tamperEpoch",
+            epochIntact: room.epoch === initialEpoch && roomInfo(room.doc).get("epoch") === initialEpoch,
+          });
         } else if (s.op === "tabEdit") {
           const p = connected.get(s.peer);
           const before = room.text(s.path);
@@ -322,8 +326,9 @@ export const realRoomTarget: OracleTarget<RoomHistory> = {
           observe(`step:${i}`, { op: "leave", awareness: recordAwareness() });
         }
       }
+      clean = true;
     } finally {
-      await Effect.runPromise(Scope.close(scope, Exit.void));
+      if (clean) await Effect.runPromise(Scope.close(scope, Exit.void));
     }
   },
 };
