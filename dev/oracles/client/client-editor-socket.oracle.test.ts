@@ -42,6 +42,8 @@ import "./comment-box-protocol.ts";
 import "./live-socket-room-protocol.ts";
 import "./page-frame-tools-protocol.ts";
 import "./sharing-page-requests-protocol.ts";
+import "./shell-main.ts";
+import "./shell-naming-people-chrome.ts";
 import "./shell-room-protocol.ts";
 import "./shell-ui-and-alerts.ts";
 import "./shell-uploads-and-tree-files.ts";

@@ -511,6 +511,8 @@ defineOracle<WriterHistory, WriterHistory, ReturnType<typeof runWriter>>({
   determinism: true,
 });
 
+let freshRestoreMod: { restored: typeof restored; restoredFor: typeof restoredFor } | null = null;
+
 // ===========================================================================
 // ORACLE 6: Live client & restore (`client/live/client.ts`, `client/live/restore.ts`)
 // ===========================================================================
@@ -556,7 +558,7 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
     {
       name: "real",
       kind: "real",
-      drive(plan, obs) {
+      async drive(plan, obs) {
         const g = globalThis as Record<string, unknown>;
         const origWin = g.window,
           origLoc = g.location,
@@ -605,8 +607,14 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
             setItem: (k: string, v: string) => void store.set(k, v),
           };
           g.performance = { timeOrigin: origin, getEntriesByType: () => [{ type: "navigate" }] };
-          const saved = restored();
-          const val = restoredFor(plan.restoreKey);
+          let mod = { restored, restoredFor };
+          if ((globalThis as Record<string, unknown>).__ergaRestoreMemoUsed) {
+            const p = "../../../client/live/restore.ts";
+            freshRestoreMod ??= (await import(`${p}?client-machines=1`)) as typeof mod;
+            mod = freshRestoreMod;
+          }
+          const saved = mod.restored();
+          const val = mod.restoredFor(plan.restoreKey);
           obs("reach", "proto-safe");
           obs("out", {
             samples,

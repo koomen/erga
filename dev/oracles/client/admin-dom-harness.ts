@@ -154,7 +154,15 @@ export function makeEvent(type: string, init: Partial<FakeEvent> = {}): FakeEven
       ev.stopped = true;
       ev.immediateStopped = true;
     },
-    composedPath: () => [],
+    composedPath: () => {
+      const path: El[] = [];
+      let cur: El | null = ev.target ?? null;
+      while (cur) {
+        path.push(cur);
+        cur = cur.parentElement;
+      }
+      return path;
+    },
     ...init,
   };
   return ev;
@@ -186,6 +194,14 @@ function matchesSimple(el: El, simple: string): boolean {
     } else if (rest.startsWith(":popover-open")) {
       if (!el.popoverOpen) return false;
       rest = rest.slice(":popover-open".length);
+    } else if (rest.startsWith(":modal")) {
+      if (!el.modalOpen) return false;
+      rest = rest.slice(":modal".length);
+    } else if (rest.startsWith(":not(")) {
+      const end = rest.indexOf(")");
+      if (end < 0) return false;
+      if (matchesSimple(el, rest.slice(5, end))) return false;
+      rest = rest.slice(end + 1);
     } else if (rest.startsWith("[")) {
       const m = /^\[([a-zA-Z0-9_-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/.exec(rest)!;
       const attr = m[1];
@@ -333,6 +349,28 @@ export class El {
   focused = false;
   selected = false;
   modalOpen = false;
+  inert = false;
+  scrollWidth = 80;
+  referrerPolicy = "";
+  alt = "";
+  src = "";
+  get open() {
+    return this.modalOpen;
+  }
+  get childElementCount() {
+    return this.children.length;
+  }
+  get outerHTML(): string {
+    return `<${this.tag}${this.id ? ` id="${this.id}"` : ""}>${this._text}</${this.tag}>`;
+  }
+  getAnimations(): unknown[] {
+    return [];
+  }
+  attachShadow(): El {
+    const sr = new El("shadow-root");
+    sr.parentElement = this;
+    return sr;
+  }
   style: Record<string, unknown> & { setProperty: (k: string, v: string) => void } = {
     setProperty(k: string, v: string) {
       (this as Record<string, unknown>)[k] = v;
@@ -686,6 +724,9 @@ export class El {
   querySelector(selector: string): El | null {
     return this.querySelectorAll(selector)[0] ?? null;
   }
+  getElementById(id: string): El | null {
+    return this.querySelector(`#${id}`);
+  }
 
   addEventListener(type: string, fn: (e: FakeEvent) => void, opts?: boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal }) {
     const o = typeof opts == "boolean" ? { capture: opts } : opts;
@@ -745,10 +786,31 @@ export class El {
   setSelectionRange(_start: number, _end: number) {}
   bubble(type: string, init: Partial<FakeEvent> = {}): FakeEvent {
     const ev = makeEvent(type, { target: this, ...init });
+    const chain: El[] = [];
     let cur: El | null = this;
-    while (cur && !ev.stopped) {
-      cur.dispatchEvent(ev);
+    while (cur) {
+      chain.push(cur);
       cur = cur.parentElement;
+    }
+    // Capture phase: outermost ancestor down to parent
+    for (let i = chain.length - 1; i >= 1 && !ev.stopped; i--) {
+      const node = chain[i]!;
+      for (const l of [...(node.listeners.get(ev.type) ?? [])]) {
+        if (!l.capture) continue;
+        if (ev.immediateStopped) break;
+        if (l.once) node.removeEventListener(ev.type, l.fn);
+        l.fn(ev);
+      }
+    }
+    // Target + bubble phase: target up to outermost ancestor
+    for (let i = 0; i < chain.length && !ev.stopped; i++) {
+      const node = chain[i]!;
+      for (const l of [...(node.listeners.get(ev.type) ?? [])]) {
+        if (i > 0 && l.capture) continue;
+        if (ev.immediateStopped) break;
+        if (l.once) node.removeEventListener(ev.type, l.fn);
+        l.fn(ev);
+      }
     }
     return ev;
   }
@@ -831,8 +893,14 @@ export interface EnvOptions {
   localStorage?: Storage;
   withErgaAdmin?: boolean;
   elementFromPoint?: (x: number, y: number) => El | null;
-  matchMedia?: (q: string) => { matches: boolean };
+  matchMedia?: (q: string) => {
+    matches: boolean;
+    addEventListener?: (t: string, fn: () => void) => void;
+    removeEventListener?: (t: string, fn: () => void) => void;
+  };
   pathname?: string;
+  search?: string;
+  hash?: string;
 }
 
 export function mountEnv(opts: EnvOptions = {}) {
@@ -849,10 +917,77 @@ export function mountEnv(opts: EnvOptions = {}) {
   const rafQueue: (() => void)[] = [];
   const reloadCalls: string[] = [];
   const navCalls: Array<{ kind: "assign" | "replace" | "open"; url: string; target?: string; features?: string }> = [];
+  const historyCalls: Array<{ kind: "push" | "replace"; state: unknown; url?: string }> = [];
   const confirms: string[] = [];
   let wsInstance: { onopen?: () => void; onmessage?: (e: { data: string }) => void; close(): void } | null = null;
   const winEl = new El("window");
   let perfNow = 1000;
+  const pathname = opts.pathname ?? "/d/doc-1/";
+  const search = opts.search ?? "";
+  const hash = opts.hash ?? "";
+  const loc = {
+    protocol: "https:",
+    host: "example.com",
+    origin: "https://example.com",
+    pathname,
+    search,
+    hash,
+    get href() {
+      return `${loc.origin}${loc.pathname}${loc.search}${loc.hash}`;
+    },
+    reload: () => reloadCalls.push("location"),
+    assign: (url: string) => navCalls.push({ kind: "assign", url }),
+    replace: (url: string) => navCalls.push({ kind: "replace", url }),
+  };
+  const applyUrl = (url?: string | URL | null) => {
+    if (url == null) return;
+    const u = new URL(String(url), loc.href);
+    loc.pathname = u.pathname;
+    loc.search = u.search;
+    loc.hash = u.hash;
+  };
+  const historyObj = {
+    state: null as unknown,
+    replaceState(state: unknown, _title: string, url?: string | URL | null) {
+      historyObj.state = state;
+      if (url != null) applyUrl(url);
+      historyCalls.push({ kind: "replace", state, url: url == null ? undefined : String(url) });
+    },
+    pushState(state: unknown, _title: string, url?: string | URL | null) {
+      historyObj.state = state;
+      if (url != null) applyUrl(url);
+      historyCalls.push({ kind: "push", state, url: url == null ? undefined : String(url) });
+    },
+  };
+  class FakeMouseEvent {
+    type: string;
+    defaultPrevented = false;
+    immediateStopped = false;
+    [key: string]: unknown;
+    constructor(type: string, init: Record<string, unknown> = {}) {
+      this.type = type;
+      Object.assign(this, init);
+    }
+    preventDefault() {
+      this.defaultPrevented = true;
+    }
+    stopPropagation() {}
+    stopImmediatePropagation() {
+      this.immediateStopped = true;
+    }
+    composedPath() {
+      return [];
+    }
+  }
+  class FakeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  class FakeCSSTransition {
+    transitionProperty = "";
+  }
+  class FakeDialogElement extends El {}
 
   const win: Record<string, unknown> = {
     ergaLive: { connection() {}, signedOut() {} },
@@ -866,7 +1001,8 @@ export function mountEnv(opts: EnvOptions = {}) {
               reloadCalls.push("ergaAdmin");
             },
           },
-    performance: { now: () => perfNow },
+    performance: { now: () => perfNow, mark: () => {}, timeOrigin: BASE_NOW },
+    history: historyObj,
     innerWidth: 1024,
     innerHeight: 768,
     open: (url: string, target?: string, features?: string) => {
@@ -877,26 +1013,7 @@ export function mountEnv(opts: EnvOptions = {}) {
     clearTimeout: globalThis.clearTimeout,
     setInterval: globalThis.setInterval,
     clearInterval: globalThis.clearInterval,
-    MouseEvent: class FakeMouseEvent {
-      type: string;
-      defaultPrevented = false;
-      immediateStopped = false;
-      [key: string]: unknown;
-      constructor(type: string, init: Record<string, unknown> = {}) {
-        this.type = type;
-        Object.assign(this, init);
-      }
-      preventDefault() {
-        this.defaultPrevented = true;
-      }
-      stopPropagation() {}
-      stopImmediatePropagation() {
-        this.immediateStopped = true;
-      }
-      composedPath() {
-        return [];
-      }
-    },
+    MouseEvent: FakeMouseEvent,
     addEventListener: (t: string, fn: (e: FakeEvent) => void, o?: boolean | { once?: boolean; capture?: boolean; signal?: AbortSignal }) =>
       winEl.addEventListener(t, fn, o),
     removeEventListener: (t: string, fn: (e: FakeEvent) => void) => winEl.removeEventListener(t, fn),
@@ -934,6 +1051,7 @@ export function mountEnv(opts: EnvOptions = {}) {
     "window",
     "document",
     "location",
+    "history",
     "navigator",
     "confirm",
     "fetch",
@@ -947,29 +1065,41 @@ export function mountEnv(opts: EnvOptions = {}) {
     "innerHeight",
     "matchMedia",
     "performance",
+    "addEventListener",
+    "removeEventListener",
+    "dispatchEvent",
+    "MutationObserver",
+    "ResizeObserver",
+    "MouseEvent",
+    "CSSTransition",
+    "HTMLDialogElement",
   ]);
   stubs.set("window", win);
   stubs.set("document", doc);
+  stubs.set("location", loc);
+  stubs.set("history", historyObj);
   stubs.set("CSS", { escape: (s: string) => s });
   stubs.set("innerWidth", 1024);
   stubs.set("innerHeight", 768);
-  stubs.set("performance", { now: () => perfNow });
-  stubs.set("matchMedia", opts.matchMedia ?? (() => ({ matches: false })));
+  stubs.set("performance", { now: () => perfNow, mark: () => {}, timeOrigin: BASE_NOW });
+  stubs.set("matchMedia", (q: string) => {
+    if (!opts.matchMedia) return { matches: false, addEventListener() {}, removeEventListener() {} };
+    const res = opts.matchMedia(q);
+    if (!res.addEventListener) res.addEventListener = () => {};
+    if (!res.removeEventListener) res.removeEventListener = () => {};
+    return res;
+  });
+  stubs.set("addEventListener", win.addEventListener);
+  stubs.set("removeEventListener", win.removeEventListener);
+  stubs.set("dispatchEvent", win.dispatchEvent);
+  stubs.set("MutationObserver", FakeObserver);
+  stubs.set("ResizeObserver", FakeObserver);
+  stubs.set("MouseEvent", FakeMouseEvent);
+  stubs.set("CSSTransition", FakeCSSTransition);
+  stubs.set("HTMLDialogElement", FakeDialogElement);
   stubs.set("getComputedStyle", (el: El) => ({
     getPropertyValue: (k: string) => String(el.style?.[k] ?? ""),
   }));
-  const pathname = opts.pathname ?? "/d/doc-1/";
-  stubs.set("location", {
-    protocol: "https:",
-    host: "example.com",
-    origin: "https://example.com",
-    pathname,
-    href: `https://example.com${pathname}`,
-    search: "",
-    reload: () => reloadCalls.push("location"),
-    assign: (url: string) => navCalls.push({ kind: "assign", url }),
-    replace: (url: string) => navCalls.push({ kind: "replace", url }),
-  });
   stubs.set("navigator", { onLine: true, clipboard: opts.clipboard ?? { writeText: async () => {} } });
   stubs.set("requestAnimationFrame", (fn: () => void) => {
     rafQueue.push(fn);
@@ -1030,6 +1160,9 @@ export function mountEnv(opts: EnvOptions = {}) {
     docEl,
     win,
     winEl,
+    loc,
+    history: historyObj,
+    historyCalls,
     templates,
     localStore,
     reloadCalls,
