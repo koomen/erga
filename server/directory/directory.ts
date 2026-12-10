@@ -794,8 +794,9 @@ export class Directory {
     await this.sql.run(
       person.role == "admin"
         ? "UPDATE users SET role = 'admin' WHERE login = ?1"
-        : "UPDATE users SET access = 'user', added_by = ?2, added_via = ?3 WHERE login = ?1",
-      ...(person.role == "admin" ? [login] : [login, person.addedBy, person.addedVia ?? null])
+        : `UPDATE users SET access = 'user', added_by = (SELECT added_by FROM people WHERE id = ?2),
+            added_via = (SELECT added_via FROM people WHERE id = ?2) WHERE login = ?1`,
+      ...(person.role == "admin" ? [login] : [login, person.id])
     );
     await this.people.signedIn(v);
     this.users.forget(login);

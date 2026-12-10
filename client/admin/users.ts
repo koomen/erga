@@ -21,16 +21,23 @@ export default function adminUsers(c: UsersConfig): void {
       list = section.querySelector<HTMLElement>("ol.users")!;
     const role = addForm.dataset.role as NonNullable<ToolArgs<"set_user">["role"]>;
     const field = <T extends HTMLElement = HTMLInputElement>(name: string) => addForm.elements.namedItem(name) as unknown as T;
-    /** An operation on a user or a waiting person; their row, in each list, shows it (theirs is `login` or `person` in args, else in the answer). */
+    /** The changes started here: an answer that comes after a later change began leaves what that one shows. */
+    let changes = 0;
+    /**
+     * An operation on a user or a waiting person; their row, in each list, shows it (theirs is `login` or `person` in args, else in the answer).
+     * Trap: the row may come first, by the news, and the admin goes on: the answer then takes nothing of what they
+     * did since (the line of a later change, the next handle in the field). A refusal always shows.
+     */
     async function change(args: ToolArgs<"set_user">, saying: string) {
+      const mine = ++changes;
       say(hint, saying);
       try {
         const answer = await runTool("set_user", args);
-        say(hint, ("note" in answer && answer.note) || "");
+        if (mine == changes) say(hint, ("note" in answer && answer.note) || "");
+        if (args.action == "add" && field("handle").value.trim() == args.handle) field("handle").value = "";
         const login = args.login ?? ("user" in answer ? answer.user?.login : undefined),
           person = args.person ?? ("person" in answer && typeof answer.person == "object" ? answer.person?.person : undefined);
         await refresh(...(login ? [`user:${login}`] : []), ...(person != null ? [`person:${person}`] : []));
-        if (args.action == "add") field("handle").value = "";
       } catch (err) {
         say(hint, (err as Error).message, true);
       }

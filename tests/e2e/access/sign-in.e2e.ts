@@ -119,15 +119,37 @@ journey("who may sign in, on a server of its own", () => {
     const annSignsIn = () => signIn(`provider=google&subject=a${id}&handle=ann.${id}@example.net&email=ann.${id}@example.net`);
     await page.goto(`${root}/admin/access?user=tester`);
     expect(await page.isChecked('input[name="sign-in"][value=people]')).toBe(true);
-    // A Google account by its email: it waits among the listed people.
+    // A Google account by its email: it waits among the listed people. Its row comes as every admin's does, by the
+    // news; the add's own answer is slow (held in the page until the admin has gone on).
+    // Trap: hold it in the page, not with page.route: a route that ends as the page asks again leaves that request
+    // with no answer.
+    await page.evaluate(() => {
+      const real = window.fetch;
+      const go = new Promise<void>((r) => ((window as unknown as { answer: () => void }).answer = r));
+      let first = true;
+      window.fetch = (async (...a: Parameters<typeof fetch>) => {
+        const hold = first && String(a[0]).includes("/api/tools/set_user");
+        if (hold) first = false;
+        const r = await real(...a);
+        if (hold) await go;
+        return r;
+      }) as typeof fetch;
+    });
     await add(PEOPLE, "google", `ann.${id}@example.net`);
     const waiting = `${PEOPLE} ol.users > li.waiting:has(.handle:text-is("ann.${id}@example.net"))`;
     await page.locator(waiting).waitFor();
     // A GitHub login GitHub doesn't know: refused, in place.
     await add(PEOPLE, "github", `no-such-${id}`);
     await until(async () => (await hint())?.includes("GitHub has no account"), 5000, "an unknown login refused");
-    // The dev server's admin (DEV_LOGIN): already an admin, said, not refused.
-    await add(PEOPLE, "github", "tester");
+    // The admin types the next one, and only now the first add's answer comes: the refusal still shows, and what is
+    // typed stays. The dev server's admin (DEV_LOGIN): already an admin, said, not refused.
+    await page.fill(`${PEOPLE} form.add-user input[name=handle]`, "tester");
+    const settled = page.waitForResponse((r) => r.url().includes("/api/news/rows") && r.url().includes("person"));
+    await page.evaluate(() => (window as unknown as { answer: () => void }).answer());
+    await settled;
+    expect(await hint()).toContain("GitHub has no account");
+    expect(await page.inputValue(`${PEOPLE} form.add-user input[name=handle]`)).toBe("tester");
+    await page.click(`${PEOPLE} form.add-user button`);
     await until(async () => (await hint()) == "tester is already an admin.", 5000, "tester is already an admin");
     // Ann's first sign-in, with that email verified: her account is a user and she can create documents right away.
     await annSignsIn();

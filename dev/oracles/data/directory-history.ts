@@ -148,10 +148,16 @@ const mayNow = (d: ToyDir) => ({ carolMay: toyMaySignIn(d, "carol"), bobMay: toy
 
 const DEE = { login: "dee", email: "dee@example.com", groups: ["workspace:example.com"] };
 
+/** How every other invite is made: by the admin's agent. */
+export const VIA = "their admin agent";
+
 export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
   const d = startDir();
   const steps: unknown[] = [];
-  for (const op of plan.ops) {
+  /** Who added Dee's address, and how (the first to add it, while it waits). */
+  let inviter: { by: string; via: string | null } | null = null;
+  for (const [i, op] of plan.ops.entries()) {
+    const waited = d.invited.has(DEE.email);
     if (op.t === "add") {
       const r = toyDirAdd(d, op.id, op.owner, op.title);
       steps.push({ added: r.added, slug: r.doc.slug, title: r.doc.title });
@@ -187,12 +193,23 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
         isPublic: toySharing(d) && (d.perms.get(op.id)?.has("*") ?? false),
         with: [...(d.perms.get(op.id)?.keys() ?? [])].sort(),
       });
+      if (!waited && d.invited.has(DEE.email)) inviter = { by: op.caller, via: null };
     } else if (op.t === "join") {
+      const was = d.users.get(DEE.login);
       const joined = toyJoin(d, DEE.login, DEE.email, DEE.groups, op.verified);
       const dee = d.users.get(DEE.login);
-      steps.push({ joined, admin: !!dee?.admin, listed: !!dee?.access });
+      const waits = d.invited.has(DEE.email);
+      steps.push({
+        joined,
+        admin: !!dee?.admin,
+        listed: !!dee?.access,
+        waits,
+        told: !!was && waited && !waits,
+        by: was && !was.access && dee?.access ? inviter : null,
+      });
     } else if (op.t === "invite") {
       d.invited.set(op.who, op.role);
+      if (!waited && op.who == DEE.email) inviter = { by: "admin", via: i % 2 ? VIA : null };
       steps.push({ ok: true });
     } else if (op.t === "check") {
       const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
@@ -277,6 +294,8 @@ export function dirReaches(plan: DirHistory): Set<string> {
       const joined = toyJoin(d, DEE.login, DEE.email, DEE.groups, op.verified);
       // An account, added by its address later: the sign-in that verifies the address lists it.
       if (!first && listedBefore === false && d.users.get(DEE.login)?.access) r.add("invite-lists-the-account");
+      // The group refuses the account that an admin added as a user: the invite is not taken, and waits on.
+      if (!first && invitedAs === "user" && toySignIn(d) === "group" && d.invited.has(DEE.email)) r.add("account-invite-waits-under-group");
       if (joined && waited) r.add(op.verified ? "email-claimed" : "unverified-claims-nothing");
       if (first && joined && invitedAs === "admin" && !byRule) r.add("invited-admin-joins");
       if (first && !joined && invitedAs === "user" && toySignIn(d) === "group") r.add("invited-user-outside-group-stays-out");

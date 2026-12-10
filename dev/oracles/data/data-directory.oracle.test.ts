@@ -15,7 +15,7 @@ import { defineOracle, differs, pass } from "../index.ts";
 import { checkDirectoryAndAccessBoundaries } from "./directory-access-checks.ts";
 import "./directory-view-rules.ts";
 
-import { DirHistorySchema, DirHistory, whyOf, normalizeRuleVal, modelDirectory, dirReaches } from "./directory-history.ts";
+import { DirHistorySchema, DirHistory, whyOf, normalizeRuleVal, modelDirectory, dirReaches, VIA } from "./directory-history.ts";
 
 // ============================================================================
 // Oracle 3: Directory Slug Uniqueness, History, Sharing & Access Rules
@@ -214,8 +214,8 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         }),
       },
       {
-        // An account that came in while anyone signs in, then added by its address: its next sign-in that verifies the
-        // address lists it (one that doesn't changes nothing), and the invite is gone.
+        // An account that came in while anyone signs in, then added by its address (by the admin's agent): its next
+        // sign-in that verifies the address lists it (one that doesn't changes nothing), and the invite is gone.
         name: "an-invite-lists-the-account-that-verifies-its-address",
         enters: ["invite-lists-the-account"],
         build: () => ({
@@ -227,6 +227,24 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             { t: "join", verified: false },
             { t: "join", verified: true },
             { t: "invite", who: "dee@example.com", role: "admin" },
+            { t: "join", verified: true },
+          ],
+        }),
+      },
+      {
+        // Such an account, added (by the admin, in person) while the group refuses it: the invite waits on, and
+        // lists it once the listed people sign in.
+        name: "an-invite-waits-while-the-group-refuses-its-account",
+        enters: ["account-invite-waits-under-group", "invite-lists-the-account"],
+        build: () => ({
+          ops: [
+            { t: "signIn", rule: "anyone" },
+            { t: "join", verified: false },
+            { t: "invite", who: "dee@example.com", role: "user" },
+            { t: "group", kind: "github_org", value: "acme" },
+            { t: "signIn", rule: "group" },
+            { t: "join", verified: true },
+            { t: "signIn", rule: "people" },
             { t: "join", verified: true },
           ],
         }),
@@ -289,6 +307,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "group-offers-no-list",
     "invited-user-outside-group-stays-out",
     "refused-invite-still-waits",
+    "account-invite-waits-under-group",
     "invite-lists-the-account",
     "invited-admin-joins",
     "invited-admin-address-waits",
@@ -310,6 +329,8 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         const sql = memory();
         const dir = new Directory(sql, { admins: ["admin"], providers: ["github", "google"] });
         const admin = { login: "admin", admin: true };
+        const pages: string[] = [];
+        dir.users.pagesChanged = async (keys) => void pages.push(...keys);
         await dir.users.add(admin, "alice", { role: "admin" });
         await dir.users.add(admin, "bob", { role: "user", access: true });
         await dir.identities.createAccount("carol", {
@@ -388,7 +409,8 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             const logins = (await dir.permissions(op.id)).map((p) => p.login).sort();
             observe(`step:${i}`, { ok: why === null, why, isPublic: await dir.isPublic(op.id), with: logins });
           } else if (op.t === "invite") {
-            await dir.people.add(admin, { provider: "google", handle: op.who, subject: null }, op.role);
+            // (Every other one by the admin's agent: the account an invite lists keeps who added it, and how.)
+            await dir.people.add(i % 2 ? { ...admin, via: VIA } : admin, { provider: "google", handle: op.who, subject: null }, op.role);
             observe(`step:${i}`, { ok: true });
           } else if (op.t === "join") {
             // As a sign-in makes an account (server/identity/accounts.ts): where she may join, then the shares she waited for.
@@ -407,10 +429,14 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             };
             // Her account the first time, with the role an admin added her with (accounts.ts's makeAccount); then a
             // sign-in again, as accounts.ts's resolve does. Each claims what waited.
-            let joined = !!(await dir.users.get("dee"));
+            const was = await dir.users.get("dee");
+            let joined = !!was,
+              told = false;
             if (joined) {
               await dir.identities.refreshEmails("dee", v);
+              pages.length = 0;
               await dir.invited("dee", v);
+              told = pages.includes("user:dee");
             } else {
               const { may, person } = await dir.joining(v);
               if (may !== (await dir.mayJoin(v))) throw new Error("mayJoin differs from joining().may");
@@ -421,7 +447,10 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             }
             if (joined) await dir.claimShares("dee", v);
             const dee = await dir.users.get("dee");
-            observe(`step:${i}`, { joined, admin: dee?.role === "admin", listed: !!dee?.access });
+            const waits = await dir.people.waits("dee@example.com", false);
+            // An invite that lists the account: its admin pages hear of it, and it keeps who added it, and how.
+            const by = was && !was.access && dee?.access ? { by: dee.addedBy, via: dee.addedVia ?? null } : null;
+            observe(`step:${i}`, { joined, admin: dee?.role === "admin", listed: !!dee?.access, waits, told, by });
           } else if (op.t === "check") {
             const doc = await dir.get(op.id);
             const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
