@@ -271,6 +271,39 @@ export const tookOf = (run: { started: number; ended: number }) => {
   const s = Math.max(0, Math.round((run.ended - run.started) / 1000));
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 };
+/** A job of GitHub's run, as its jobs list gives it. */
+export interface RunJob {
+  name: string;
+  status: string;
+  conclusion: string | null;
+  completed_at: string | null;
+}
+
+/** The release workflow's last job (.github/workflows/release.yml): the release is out once it passed. */
+export const LAST_JOB = "publish";
+
+/**
+ * GitHub's run as its jobs say, or null while they run. The run's own status lags its jobs by minutes (run
+ * 48600885933 on 2026-12-10: publish passed at 17:07:29Z, the run said in_progress until 17:14:15Z), and a merge waited
+ * for it behind servers that already ran the release. Passed: the last job passed. Failed: every job ended, one not
+ * as success or skipped. Its end: the last job's.
+ */
+export function runOfJobs(run: { url: string; started: number }, jobs: RunJob[]): ReleaseRun | null {
+  const ended = Math.max(run.started, ...jobs.map((j) => Date.parse(j.completed_at ?? "") || 0));
+  if (jobs.some((j) => j.name == LAST_JOB && j.status == "completed" && j.conclusion == "success")) return { at: "passed", ...run, ended };
+  if (!jobs.length || jobs.some((j) => j.status != "completed")) return null;
+  const bad = jobs.filter((j) => j.conclusion != "success" && j.conclusion != "skipped");
+  if (!bad.length) return null;
+  const how = (c: string | null) => (c == "failure" ? "failed" : `ended with ${c}`);
+  return {
+    at: "failed",
+    ...run,
+    ended,
+    conclusion: bad[0].conclusion ?? "failure",
+    steps: bad.map((j) => `the job ${j.name} ${how(j.conclusion)}`),
+  };
+}
+
 /**
  * What failed in GitHub's run, from the log of its failed steps (`gh run view --log-failed`: each line is the job, the
  * step and the output): each job, with its step where gh names one. The run builds and publishes (release.yml): it

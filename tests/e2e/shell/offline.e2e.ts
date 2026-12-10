@@ -270,16 +270,29 @@ journey("offline, and back; then sign-out", () => {
       .find((w) => w.url() == `${at.origin}/erga-sw.js`)!;
     await worker.evaluate(() => Object.defineProperty(navigator, "onLine", { get: () => false, configurable: true }));
     let failFiles = true;
-    await page.context().route(new RegExp(`/d/${id}/files/index\\.html`), (r) => (failFiles ? r.abort("failed") : r.continue()));
+    // Each fetch of the page that the route saw (a pass: about five, each from the app's worker, each refused).
+    const hits: string[] = [];
+    await page.context().route(new RegExp(`/d/${id}/files/index\\.html`), (r) => {
+      hits.push(`${new Date().toISOString().slice(17, 23)}${r.request().serviceWorker() ? " (worker)" : ""}`);
+      return failFiles ? r.abort("failed") : r.continue();
+    });
     await goto(page, `${ed.address}?edit`);
     const note = () => page.evaluate(() => document.querySelector(".erga-frame-failed")?.textContent ?? null);
-    // Trap: this wait failed twice in loaded gates (2026-12-10) and never here: a failure says what the frames showed, and
-    // whether the worker still says it's offline (a worker that the browser started again forgot it).
+    // Trap: this wait failed in loaded gates (2026-12-10, three times; once in 22 runs here): the frame showed the
+    // document, and the pages origin's /erga-sw.js had no answer. A failure says what the frames showed, whether the
+    // worker still says it's offline (a worker that the browser started again forgot it), which fetches of the page
+    // the route saw, and which worker controls each frame.
     const showed = async () => ({
       frames: await Promise.all(
         page.frames().map(async (f) => [f.url(), await f.evaluate(() => document.body?.innerText.slice(0, 120) ?? null).catch(() => "?")])
       ),
       workerOnline: await worker.evaluate(() => navigator.onLine).catch(() => "no worker"),
+      // None: the page came from a copy (a keep of the step before that landed after the copy went?) or a prefetch.
+      routed: hits,
+      now: new Date().toISOString().slice(17, 23),
+      controllers: await Promise.all(
+        page.frames().map((f) => f.evaluate(() => navigator.serviceWorker?.controller?.scriptURL ?? null).catch(() => "?"))
+      ),
     });
     await soon(note, 10_000)
       .toBe("Erga couldn\u2019t load this page. Check your connection and try again.Try again")

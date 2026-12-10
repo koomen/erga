@@ -31,6 +31,14 @@ export const PRIVATE_AGENT_PORT = 8082;
  * thread of celld stood still for 9 s, its lease ran out and it fenced itself.
  */
 export const CELLD_MEMORY_PERCENT = 40;
+/**
+ * How long a cell nobody used stays in celld's memory (CELLD_IDLE_EVICT_S). Trap: celld's default is none, and then "a
+ * quiet node holds every cell it ever served until it reaches a watermark" (celld's evict_idle). Every live round makes
+ * new documents and people, so tf.aws held 4 cells at its first deploy of 2026-12-10 and 387 at 13:53Z; an adoption
+ * starts all of them again in the new generation while the old one still holds them, and at 15:54:49Z 79 such cells
+ * crossed the memory ceiling: celld refused every request for 64 s. A cell that comes back loads again (~150 ms).
+ */
+export const CELLD_IDLE_EVICT_SECONDS = 600;
 /** Hard-coded HTTP header_read_timeout in celld v0.6.3 (closes idle keep-alive sockets at 30 s). */
 export const CELLD_KEEP_ALIVE_SECONDS = 30;
 /** AWS ALB idle timeout in seconds: kept below CELLD_KEEP_ALIVE_SECONDS with a 5 s margin to avoid keep-alive reuse 502s. */
@@ -302,6 +310,7 @@ Environment=AWS_REGION=${o.region} CELLD_BUCKET=${fleet(o.bucket)} CELLD_ADDR=0.
 Environment=CELLD_INTERNAL_ADDR=${CELLD_INTERNAL}
 Environment=CELLD_WATCH=/var/lib/celld/state CELLD_ASSET_CACHE_DIR=/var/lib/celld/assets
 Environment=CELLD_MAX_RSS_MB=$celld_mb
+Environment=CELLD_IDLE_EVICT_S=${CELLD_IDLE_EVICT_SECONDS}
 ExecStart=/usr/local/bin/celld
 Restart=always
 RestartSec=2

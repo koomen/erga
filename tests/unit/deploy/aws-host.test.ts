@@ -34,7 +34,7 @@ test("celld has a listener of its own on the loopback, and the machine's setup f
   expect(script).toContain(`listens || { echo "celld doesn't start:`);
 });
 
-test("celld gives cells back at 40% of the machine's memory", () => {
+test("celld gives cells back at 40% of the machine's memory, and the ones nobody used for 10 minutes", () => {
   const script = provisionScript({ bucket: "bucket", region: "us-west-2" });
   const unit = script.slice(
     script.indexOf("cat > /etc/systemd/system/celld.service"),
@@ -42,6 +42,8 @@ test("celld gives cells back at 40% of the machine's memory", () => {
   );
   expect(unit).toContain("\nEnvironment=CELLD_MAX_RSS_MB=$celld_mb\n");
   expect(unit.indexOf("CELLD_MAX_RSS_MB")).toBeLessThan(unit.indexOf("ExecStart=/usr/local/bin/celld"));
+  // And gives back a cell nobody used for 10 minutes: else every cell since its start stays, and a deploy doubles them.
+  expect(unit).toContain("\nEnvironment=CELLD_IDLE_EVICT_S=600\n");
   // The setup's own line, run on a t4g.small's /proc/meminfo: 1,885,000 kB.
   const line = script.split("\n").find((l) => l.startsWith("celld_mb="));
   const dir = mkdtempSync(join(tmpdir(), "erga-meminfo-"));

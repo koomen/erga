@@ -4,7 +4,9 @@
 // the tests failed there. Now its run builds and publishes only: what fails is a job.)
 
 import { expect, test } from "bun:test";
-import { failedSteps, type Instance, type ReleaseRun, stateOf, statusText, type Unreleased } from "../../../deploy/cli/flow";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { failedSteps, type Instance, type ReleaseRun, runOfJobs, stateOf, statusText, type Unreleased } from "../../../deploy/cli/flow";
 import { watchRelease } from "../../../dev/workflow/merge";
 import { unreleasedOf } from "../../../deploy/cli/observe";
 
@@ -444,4 +446,43 @@ test("watchRelease overlaps async instances lookup with GitHub polling, triggers
   // Fast host verified on poll 1 and was never polled again during slow host's polls 2 and 3.
   expect(pollCount).toEqual({ "fast.example.com": 1, "slow.example.com": 3 });
   expect(order.slice(0, 3)).toEqual(["gh:1", "gh:2", "kick:fast.example.com,slow.example.com"]);
+});
+
+test("run 48600885933 on 2026-12-10: its jobs ended at 17:07:29Z, GitHub said in_progress until 17:14:15Z; the merge goes by the jobs", () => {
+  const run = { url: "https://github.com/example/erga/actions/runs/1", started: Date.parse("2026-12-10T17:06:46Z") };
+  const job = (name: string, status: string, conclusion: string | null, at: string | null = null) => ({
+    name,
+    status,
+    conclusion,
+    completed_at: at,
+  });
+  const build = job("build", "completed", "success", "2026-12-10T17:07:14Z");
+  expect(runOfJobs(run, [build, job("publish", "completed", "success", "2026-12-10T17:07:29Z")])).toEqual({
+    at: "passed",
+    ...run,
+    ended: Date.parse("2026-12-10T17:07:29Z"),
+  });
+  // Built, not yet published; or no job yet: it runs.
+  expect(runOfJobs(run, [build, job("publish", "in_progress", null)])).toBeNull();
+  expect(runOfJobs(run, [build])).toBeNull();
+  expect(runOfJobs(run, [])).toBeNull();
+  // A build that failed, its publish skipped: failed, by the job's name.
+  expect(
+    runOfJobs(run, [
+      job("build", "completed", "failure", "2026-12-10T17:08:00Z"),
+      job("publish", "completed", "skipped", "2026-12-10T17:08:00Z"),
+    ])
+  ).toEqual({
+    at: "failed",
+    ...run,
+    ended: Date.parse("2026-12-10T17:08:00Z"),
+    conclusion: "failure",
+    steps: ["the job build failed"],
+  });
+});
+
+test("the release's last job is publish, as runOfJobs reads it", () => {
+  const yml = readFileSync(join(import.meta.dir, "../../../.github/workflows/release.yml"), "utf8");
+  expect(yml).toMatch(/\n  publish:\n    needs: \[build\]\n/);
+  expect([...yml.matchAll(/^  ([a-z-]+):$/gm)].map((m) => m[1]).filter((j) => j != "push" && j != "run")).toEqual(["build", "publish"]);
 });

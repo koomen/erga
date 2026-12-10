@@ -11,6 +11,8 @@ import {
   latestTag,
   PROTECTED,
   type ReleaseRun,
+  type RunJob,
+  runOfJobs,
   type State,
   stateOf,
   type Unreleased,
@@ -159,7 +161,19 @@ export const ghRun =
       return { at: "unknown", why: "gh gave an answer that is not a run" };
     }
     const times = { url: run.url, started: Date.parse(run.started), ended: Date.parse(run.ended) };
-    if (run.status != "completed") return { at: "running", url: run.url, started: times.started };
+    // The jobs first: the run's own status ends minutes after them (runOfJobs).
+    const jobs = await spawned(
+      ["gh", "api", `repos/${name}/actions/runs/${run.id}/jobs`, "--jq", "[.jobs[] | {name, status, conclusion, completed_at}]"],
+      cwd
+    );
+    let byJobs: ReleaseRun | null = null;
+    try {
+      byJobs = jobs.ok ? runOfJobs({ url: run.url, started: times.started }, JSON.parse(jobs.out) as RunJob[]) : null;
+    } catch {
+      // Not a list of jobs: the run's own status says.
+    }
+    if (byJobs?.at == "passed") return byJobs;
+    if (run.status != "completed") return byJobs ?? { at: "running", url: run.url, started: times.started };
     if (run.conclusion == "success") return { at: "passed", ...times };
     const log = await spawned(["gh", "run", "view", String(run.id), "-R", name, "--log-failed"], cwd);
     return { at: "failed", ...times, conclusion: run.conclusion ?? "failure", steps: log.ok ? failedSteps(log.out) : [] };
