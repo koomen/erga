@@ -39,6 +39,7 @@ import {
   toyResolvePage,
   toyTreeEntries,
 } from "./toy.ts";
+import "./diff-shape.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

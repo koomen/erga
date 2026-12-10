@@ -20,7 +20,6 @@ import { DurableObject } from "cloudflare:workers";
 import type { DocumentDeps, FileData, OnDisk } from "../../document/life/document";
 import { DocumentHost } from "../../document/api/host";
 import type { ViewAnswer } from "../../document/api/view";
-import type { Writer } from "../../document/api/waits";
 import type { TreeOp } from "../../document/model/pages";
 import type { FileList, NameAnswer, TreeAnswer, TreeState } from "../../document/api/http";
 import type { Tab } from "../../document/room/participants";
@@ -213,8 +212,9 @@ export class DocumentObject extends DurableObject<Env> {
     return run(this.document.link(owner, id, index, disk));
   }
   // (Each call that opens the document holds it open until it's done: it doesn't close for being idle meanwhile.)
-  write(files: Record<string, FileData>, remove: string[], by?: Act, writer?: Writer, from?: Record<string, string>) {
-    return run(this.document.write(files, remove, by, writer, from));
+  // (Its arguments as they come: one left out here would not reach the document.)
+  write(...args: Parameters<DocumentHost["write"]>) {
+    return run(this.document.write(...args));
   }
   paths(): Promise<string[]> {
     return run(this.document.hold(this.document.paths()));

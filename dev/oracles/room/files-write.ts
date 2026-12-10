@@ -17,11 +17,18 @@ const BASE = file("Ready to edit.", "Last line.");
 
 /**
  * `read`: who reads the file first; then a person types WORD after "edit."; then `by` sends each of `writes` whole
- * (`from`: with the text before the typing as what the file was made from).
+ * (`typed`: what the person makes of "edit."; `from`: with the text before the typing, or the text now, as what the file was made from).
  */
 export const FILES_CASES: Record<
   string,
-  { read: "agent" | "person" | null; by: "agent" | "person"; from?: true; writes: readonly string[]; text: string }
+  {
+    read: "agent" | "person" | null;
+    by: "agent" | "person";
+    typed?: string;
+    from?: "before" | "now";
+    writes: readonly string[];
+    text: string;
+  }
 > = {
   "an-agents-files-keep-what-a-person-typed-since-its-read": {
     read: "agent",
@@ -63,16 +70,26 @@ export const FILES_CASES: Record<
   "a-file-with-the-text-it-was-made-from-keeps-what-a-person-typed-since": {
     read: null,
     by: "person",
-    from: true,
+    from: "before",
     writes: [file("Ready to edit.", "Last line, D.")],
     text: file("Ready to edit. WORD", "Last line, D."),
   },
   "an-agents-file-with-the-text-it-was-made-from-keeps-it-too": {
     read: null,
     by: "agent",
-    from: true,
+    from: "before",
     writes: [file("Ready to edit.", "Last line, D.")],
     text: file("Ready to edit. WORD", "Last line, D."),
+  },
+  // (The agent read the file before the person changed a word; the file was made from the text after. With the
+  // agent's own older text as the base, both words would be there.)
+  "a-file-with-the-text-it-was-made-from-goes-by-that-text-not-by-what-its-agent-read": {
+    read: "agent",
+    by: "agent",
+    typed: "change.",
+    from: "now",
+    writes: [file("Ready to go.", "Last line.")],
+    text: file("Ready to go.", "Last line."),
   },
 };
 
@@ -109,7 +126,8 @@ export async function driveFiles(name: FilesCase): Promise<{ text: string; writt
     )
   )) as unknown as { room: { doc: Y.Doc } };
   const t = files(opened.room.doc).get("index.html")!;
-  opened.room.doc.transact(() => applyChanges(t, changesBetween(t.toString(), t.toString().replace("edit.", "edit. WORD"))));
+  opened.room.doc.transact(() => applyChanges(t, changesBetween(t.toString(), t.toString().replace("edit.", c.typed ?? "edit. WORD"))));
+  const from = c.from == "now" ? t.toString() : c.from ? BASE : null;
   const written: string[] = [];
   let refused = 0;
   for (const content of c.writes) {
@@ -119,7 +137,7 @@ export async function driveFiles(name: FilesCase): Promise<{ text: string; writt
         [],
         { login: "ada", ...(c.by == "agent" ? { via: VIA } : {}) },
         undefined,
-        c.from ? { "index.html": BASE } : undefined
+        from != null ? { "index.html": from } : undefined
       )
     );
     written.push(...w.written);
