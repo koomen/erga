@@ -13,8 +13,10 @@
 //
 // Survivors (of the faults planted in `apart`, 2026-12-10): `own[at + 1]` for `own[at - 1]` where a side's seam is
 // found (1): it loses a side's mark at the start of a word, where the other side's seam is marked too. Two more
-// planted faults never end, and the run's time limit stops them. (Of the faults planted in the line of `agreedSlice`
-// that says what stands where the two differ: none.)
+// planted faults never end, and the run's time limit stops them. In the line of `agreedSlice` that says
+// what stands where the two differ, one fault by hand survives (the merger's): `was` for `theirs`, the base's whole
+// text for what she left of it. In 113,866 random histories it changes 10 results, all with a base behind both, and
+// in each only which of two new words comes first ("three NEW HERS" or "three HERS NEW"), which no law holds.
 
 import { Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";
