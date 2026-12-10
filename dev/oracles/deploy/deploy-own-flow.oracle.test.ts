@@ -4,7 +4,7 @@
 // The state machine runs in lockstep with the toy model (./toy.ts) on random histories. What the command says in each
 // situation (its options, each stop's reason, its plans) is in ./own-flow-says.ts.
 //
-// Survivors: 808 of the 820 faults that gaps.ts plants in deploy/own/flow.ts are caught.
+// Survivors: 806 of the 818 faults that gaps.ts plants in deploy/own/flow.ts are caught.
 //   - OPTION_NAMES' "<host>" (1): the address is the command's first word, no option, and nothing reads its name
 //     (deploy/own/cli.ts takes only the names that start with "--").
 //   - the ", " between ACCESS_OPEN's paths, in three texts (3): ACCESS_OPEN is one path.

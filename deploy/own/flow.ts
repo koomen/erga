@@ -376,11 +376,7 @@ export function keepsOf(
       by[x.login] = "given";
       if (x.keeps != keep.email) rows.push(keep);
     } else if (x.keeps && !given.has(x.keeps)) by[x.login] = "kept";
-    else if (
-      x.emails.length == 1 &&
-      !given.has(email) &&
-      !accounts.some((y) => y != x && (y.keeps == email || (!y.sso && y.emails.includes(email))))
-    ) {
+    else if (x.emails.length == 1 && !given.has(email) && !accounts.some((y) => y != x && (y.keeps == email || y.emails.includes(email)))) {
       by[x.login] = "verified";
       rows.push({ login: x.login, email });
     } else by[x.login] = "none";

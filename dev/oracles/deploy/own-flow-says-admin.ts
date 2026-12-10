@@ -64,6 +64,7 @@ const PEOPLE: Account[] = [
   account("gus", { emails: ["cy@example.com"] }),
   account("hal", { emails: ["shared@example.com"] }),
   account("ian", { emails: ["shared@example.com"] }),
+  // (kit has the address that jo took to the organization's sign-in: it is jo's there, and no row gives it to kit.)
   account("jo", { sso: true, emails: ["kit@example.com"] }),
   account("kit", { emails: ["kit@example.com"] }),
   account("lee", { emails: ["lee@example.com", "lee@example.net"] }),
@@ -344,7 +345,6 @@ export const ADMIN_SITUATIONS: Situation[] = [
           { login: "ada", email: "ada@example.com" },
           { login: "dee", email: "dee@example.com" },
           { login: "eve", email: "eve@example.com" },
-          { login: "kit", email: "kit@example.com" },
         ],
       },
       checks: ["Signed in to Cloudflare", "The account Example Org holds example.com"],
@@ -357,18 +357,38 @@ export const ADMIN_SITUATIONS: Situation[] = [
         "• its 12 accounts: with single sign-on a person is known by their email address there. Each person takes their account at their first sign-in:",
         "  - by the address that you gave (--keep): ada (an admin), bo",
         "  - by the address that a run before gave: cy (an admin)",
-        "  - by the address that Google verified at their sign-in before: dee, eve, kit",
+        "  - by the address that Google verified at their sign-in before: dee, eve",
         "  - with the organization's sign-in already: jo",
-        "  - with no address: fay, gus, hal, ian, lee. Erga has none for them (GitHub's sign-in gives none). Each stays, with its documents, and nobody signs in to it until a run gives its person's address: bun erga setup erga.example.com --keep <username>=<address>",
+        "  - with no address: fay, gus, hal, ian, kit, lee. Erga has none for them (GitHub's sign-in gives none). Each stays, with its documents, and nobody signs in to it until a run gives its person's address: bun erga setup erga.example.com --keep <username>=<address>",
         "• with single sign-on, anyone your organization's sign-in admits can sign in as a user",
         "• I write the change into this clone's entry of erga.example.com, and deploy the newest commit of the branch that it tracks",
       ],
       accounts: [
         "by the address that you gave (--keep): ada (an admin), bo",
         "by the address that a run before gave: cy (an admin)",
-        "by the address that Google verified at their sign-in before: dee, eve, kit",
+        "by the address that Google verified at their sign-in before: dee, eve",
         "with the organization's sign-in already: jo",
-        "with no address: fay, gus, hal, ian, lee. Erga has none for them (GitHub's sign-in gives none). Each stays, with its documents, and nobody signs in to it until a run gives its person's address: bun erga setup erga.example.com --keep <username>=<address>",
+        "with no address: fay, gus, hal, ian, kit, lee. Erga has none for them (GitHub's sign-in gives none). Each stays, with its documents, and nobody signs in to it until a run gives its person's address: bun erga setup erga.example.com --keep <username>=<address>",
+      ],
+    },
+  },
+  {
+    // The fix of a takeover: ada took her account at the organization's sign-in. ada2 has the same address from a
+    // Google sign-in before. A row for ada2 would wait for whoever gets that address there under a new subject.
+    name: "a second account with an address that is another's at the organization's sign-in is kept for nobody",
+    args: RUN,
+    seen: {
+      ...admin({ SSO: ACCESS_SSO, SERVER_DEFAULTS: SSO_DEFAULTS }, [
+        account("ada", { admin: true, sso: true, emails: ["ada@example.com"] }),
+        account("ada2", { emails: ["ada@example.com"] }),
+      ]),
+      ...KEEPS,
+    },
+    says: {
+      state: { at: "done" },
+      accounts: [
+        "with the organization's sign-in already: ada (an admin)",
+        "with no address: ada2. Erga has none for them (GitHub's sign-in gives none). Each stays, with its documents, and nobody signs in to it until a run gives its person's address: bun erga setup erga.example.com --keep <username>=<address>",
       ],
     },
   },
