@@ -217,7 +217,8 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     docs: {
       create: (doc, files, index, opts) => counted("doc", () => host(doc).create(doc.owner, doc.id, files, index, opts)),
       keep: (doc) => counted("doc", () => host(doc).keep()),
-      // (Each of its arguments, as they come: one left out here would not reach the document, and no test runs this file.)
+      // (Each of its arguments, as they come: one left out here would not reach the document. typing.e2e.ts, "an agent
+      // writes files from what it read", fails without the last.)
       write: (doc, ...rest) => counted("doc", () => host(doc).write(...rest)),
       paths: (doc) => counted("doc", () => host(doc).paths()),
       index: (doc) => counted("doc", () => host(doc).index()),
