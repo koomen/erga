@@ -16,6 +16,7 @@ import {
   withTempDir,
   withVirtualWebSocket,
 } from "./helpers.ts";
+import { deadline } from "../index.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -37,7 +38,7 @@ export async function pumpUnsynced(sync: YjsDiskSync, timers: { count(): number;
     }
   );
   let fires = 0;
-  const end = Date.now() + 400;
+  const end = Date.now() + deadline(400);
   while (!done) {
     if (timers.count() > 0) {
       if (++fires > 12) throw new Error("unsynced() exceeded retry cap");
@@ -57,7 +58,7 @@ async function waitForCondition(
   label: string,
   ms = 400
 ): Promise<void> {
-  const end = Date.now() + ms;
+  const end = Date.now() + deadline(ms);
   while (!pred()) {
     if (timers && timers.count() > 0) timers.fireAll();
     if (Date.now() > end) throw new Error(`condition not met: ${label}`);

@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { failureOf } from "../../../deploy/cli/flow";
 import { takeLock } from "../../../dev/workflow/jobs";
 import { mergeTree } from "../../../deploy/cli/observe";
-import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, telemetryPath } from "../../../dev/workflow/telemetry";
+import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, telemetryPath, unitFailedOf } from "../../../dev/workflow/telemetry";
 import {
   canSkipBrowserTests,
   failedOf,
@@ -257,6 +257,10 @@ test("time-limit-only failures are not cached and can run again, while telemetry
   expect(isTimeLimitOnly(limitOut, ["tests/e2e/a.e2e.ts: x"])).toBe(false);
   expect(isTimeLimitOnly(`${limitOut}\n== unit tests: FAILED (45 s)\n`, [])).toBe(false);
   expect(classifyGateFailure(limitOut, [])).toBe("time-limit");
+  // A unit test's failure is in the telemetry by its name, one time, though bun prints it again in its summary.
+  const unitOut =
+    "(pass) a [1.00ms]\n(fail) bridge-daemon-deep > [real] real > enumerated (2 histories) [600.76ms]\n(fail) x > y [2.1s]\n\n(fail) bridge-daemon-deep > [real] real > enumerated (2 histories) [600.76ms]\n";
+  expect(unitFailedOf(unitOut)).toEqual(["bridge-daemon-deep > [real] real > enumerated (2 histories)", "x > y"]);
   expect(parseStepSeconds(limitOut)).toEqual({
     "format and lint": 1,
     typecheck: 4,

@@ -39,6 +39,11 @@ export function parseStepSeconds(out: string): Record<string, number> {
   return steps;
 }
 
+/** The unit tests that failed, as `bun test` names them ("(fail) <name> [<time>]"), each one time, for the gate's telemetry. */
+export const unitFailedOf = (out: string): string[] => [
+  ...new Set([...out.matchAll(/^\(fail\) (.+?) \[[\d.]+m?s\]$/gm)].map((m) => m[1]!)),
+];
+
 export const telemetryPath = (dir: string) => join(dir, "telemetry.jsonl");
 
 /** Appends one JSONL event to `<dir>/telemetry.jsonl` (best-effort, never throws). */

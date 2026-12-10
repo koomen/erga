@@ -20,7 +20,7 @@ import { machineActive, pauseHeavyJobs, type PauseGuard, waitUntilClear } from "
 import { gateRefusal, type TestRun } from "./gate";
 import { takeLock } from "./jobs";
 import { alive, ownStart } from "./pid";
-import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, recordLoadSpike, recordTelemetry } from "./telemetry";
+import { classifyGateFailure, isTimeLimitOnly, parseStepSeconds, recordLoadSpike, recordTelemetry, unitFailedOf } from "./telemetry";
 import { markErgaNoIndex, scratchRoot, sh } from "../../deploy/root";
 
 export const runPath = (dir: string, tree: string) => join(dir, "tests", `${tree}.json`);
@@ -216,7 +216,7 @@ export async function testRun(o: {
       skipE2e,
       rerun: !!o.rerun,
       failedCount: r.failed.length,
-      failedTests: r.failed.slice(0, 10),
+      failedTests: [...r.failed, ...unitFailedOf(out)].slice(0, 10),
       steps: parseStepSeconds(out),
       pausedHeavy: guard.pausedCommands(),
       load1m: load1mStart,

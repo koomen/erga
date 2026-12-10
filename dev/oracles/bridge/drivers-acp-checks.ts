@@ -10,6 +10,7 @@
 import { ALLOW_SESSION_CHOICE, createAcpDriver, permissionChoices } from "../../../bridge/drivers/acp.ts";
 import type { DriverEvent } from "../../../bridge/drivers/stdio.ts";
 import { flushTurns, withVirtualAcpSpawn } from "./helpers.ts";
+import { deadline } from "../index.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -20,7 +21,7 @@ const REAL_CLEAR_TIMEOUT = globalThis.clearTimeout;
 
 export function settleFast<T>(p: Promise<T>, label: string, ms = 350): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
   return new Promise((resolve, reject) => {
-    const t = REAL_SET_TIMEOUT(() => reject(new Error(`did not settle promptly: ${label}`)), ms);
+    const t = REAL_SET_TIMEOUT(() => reject(new Error(`did not settle promptly: ${label}`)), deadline(ms));
     t.unref?.();
     p.then(
       (value) => {
@@ -36,7 +37,7 @@ export function settleFast<T>(p: Promise<T>, label: string, ms = 350): Promise<{
 }
 
 export async function waitUntil(pred: () => boolean, label: string, ms = 300): Promise<void> {
-  const end = Date.now() + ms;
+  const end = Date.now() + deadline(ms);
   while (!pred()) {
     if (Date.now() > end) throw new Error(`condition not met: ${label}`);
     await new Promise<void>((r) => setImmediate(r));

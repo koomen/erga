@@ -27,6 +27,7 @@ import {
   withTempDir,
   withVirtualWebSocket,
 } from "./helpers.ts";
+import { deadline } from "../index.ts";
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
@@ -42,7 +43,7 @@ export function settleTurns<T>(
   ms = 400
 ): Promise<{ settled: true; value: T } | { settled: true; error: unknown }> {
   return new Promise((resolve, reject) => {
-    const t = REAL_SET_TIMEOUT(() => reject(new Error(`did not settle promptly: ${label}`)), ms);
+    const t = REAL_SET_TIMEOUT(() => reject(new Error(`did not settle promptly: ${label}`)), deadline(ms));
     t.unref?.();
     p.then(
       (value) => {
@@ -109,7 +110,7 @@ export async function waitFsHops(path: string, hops = 6): Promise<void> {
 
 /** Polls a predicate across setImmediate turns (bounded by 400 ms safety deadline) for libuv-backed async transitions. */
 async function waitUntil(pred: () => boolean, label: string, ms = 400): Promise<void> {
-  const end = Date.now() + ms;
+  const end = Date.now() + deadline(ms);
   while (!pred()) {
     if (Date.now() > end) throw new Error(`condition not met: ${label}`);
     await new Promise<void>((r) => setImmediate(r));

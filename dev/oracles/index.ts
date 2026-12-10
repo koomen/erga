@@ -33,3 +33,9 @@ export {
 export { assertObservationData, encodeData, OracleDataError, sameData } from "./data.ts";
 export { defineOracle } from "./dual.ts";
 export { type DataScheduler, scheduleFrom } from "./schedule.ts";
+
+/**
+ * The real-clock deadline of an oracle's wait, which ends it only when the code under test hangs: `ms` in gaps.ts (a
+ * hung mutant dies fast), 10 times that in the suite and in `bun test` (a loaded machine never fails a correct run).
+ */
+export const deadline = (ms: number): number => (process.env.ERGA_GAPS_MODE ? ms : ms * 10);
