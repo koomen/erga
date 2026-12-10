@@ -506,10 +506,10 @@ export class ErgaDaemon {
    * the list and its agents end (they work in the folder), and nothing is removed.
    */
   private async syncProblem(origin: string, docId: string, problem: SyncProblem): Promise<void> {
-    this.event(problem.lost ? "mount_lost" : "delete_refused", undefined, { doc: docId });
+    this.event(problem.kind, undefined, { doc: docId });
     const agents = [...this.connections.values()].filter((c) => c.origin == origin && c.docId == docId);
     for (const c of agents) c.client.sendEvent(docId, { t: "error", text: problem.text });
-    if (!problem.lost) return;
+    if (problem.kind != "mount_lost") return;
     this.mounts.delete(mountKey(origin, docId));
     for (const c of agents) await this.disconnectAgent(c.id);
     this.persistBindings();

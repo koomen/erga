@@ -393,7 +393,7 @@ export async function runDaemonUnmountUpdateChecks(): Promise<void> {
                           process.chdir(suiteCwd);
                         }
 
-                        // (h) syncProblem: delete_refused (lost:false) + mount_lost (lost:true), verifying doc-1 agent is NOT touched when doc-2 fails!
+                        // (h) syncProblem: delete_refused + mount_lost, verifying doc-1 agent is NOT touched when doc-2 fails!
                         const d1Guard = await daemon.openDocument({ document: "/d/doc-1", connect: true });
                         const open2 = await daemon.openDocument({ document: "/d/doc-2", connect: true });
                         assert(

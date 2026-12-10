@@ -36,6 +36,10 @@ const TWO_COPIES = {
   "b (agent copy).md": "An older copy.\n",
   "b (agent copy 2).md": "The agent's new file.\n",
 };
+/** A file that is not text, as the cases write it: its bytes. */
+const bytesOf = (bytes: Uint8Array) => `bytes ${[...bytes].join(" ")}`;
+const PNG_A = new Uint8Array([137, 80, 78, 71, 1]);
+const PNG_P = new Uint8Array([137, 80, 78, 71, 2]);
 const COPY = { "a.md": WAS, "b.md": "The person's new file.\n", "b (agent copy).md": "The agent's new file.\n" };
 
 /**
@@ -44,9 +48,10 @@ const COPY = { "a.md": WAS, "b.md": "The person's new file.\n", "b (agent copy).
  * no word of the watcher), "stop" and "start": the bridge goes, and mounts the folder again, "reset": the host makes
  * the document again from its files ("behind": from files that lack the person's change), "timer" lets the pass that
  * waits longest run, "timers" every pass that waits, until none does, "flush" is the bridge's flush. "removes": the
- * agent removes the file, "person-removes": the person does, in the document. "makes": the agent makes a new file ("makes-unseen": with no word of the watcher; "makes-same": with the person's text)
- * b.md, "person-makes": the person does, with another text. `files`: the document's files and the folder's,
- * afterwards.
+ * agent removes the file, "person-removes": the person does, in the document. "makes": the agent makes a new file
+ * b.md ("makes-unseen": with no word of the watcher; "makes-same": with the person's text), "person-makes": the person
+ * does, with another text; "-image" and "-plain": a file that is not text, pic.png and LICENSE. `files`: the
+ * document's files and the folder's, afterwards (`folder`: the folder's, where they are not the same).
  */
 const CASES = {
   "the-folders-pass-comes-first": { steps: ["agent", "person", "timers"], files: { "a.md": BOTH } },
@@ -114,6 +119,40 @@ const CASES = {
     steps: ["person-makes-deep", "makes-deep", "timers"],
     files: { "a.md": WAS, "v1.2/b.md": "The person's new file.\n", "v1.2/b (agent copy).md": "The agent's new file.\n" },
   },
+  // The same for a file that is not text: an image, and a file with no ending.
+  "both-make-an-image-of-one-name": {
+    steps: ["makes-image", "person-makes-image", "timers"],
+    files: { "a.md": WAS, "pic.png": bytesOf(PNG_P), "pic (agent copy).png": bytesOf(PNG_A) },
+  },
+  "both-make-an-image-of-one-name-with-no-word-of-the-watcher": {
+    steps: ["makes-image-unseen", "person-makes-image", "timers"],
+    files: { "a.md": WAS, "pic.png": bytesOf(PNG_P), "pic (agent copy).png": bytesOf(PNG_A) },
+  },
+  "both-make-a-file-with-no-ending": {
+    steps: ["makes-plain", "person-makes-plain", "timers"],
+    files: { "a.md": WAS, LICENSE: bytesOf(PNG_P), "LICENSE (agent copy)": bytesOf(PNG_A) },
+  },
+  "both-make-an-image-of-one-name-with-the-same-bytes": {
+    steps: ["makes-image-same", "person-makes-image", "timers"],
+    files: { "a.md": WAS, "pic.png": bytesOf(PNG_P) },
+  },
+  // (The person's is text and the agent's is not, and the document's pass comes first.)
+  "the-person-makes-a-text-and-the-agent-bytes-of-one-name": {
+    steps: ["person-makes", "makes-bytes", "timers"],
+    files: { "a.md": WAS, "b.md": "The person's new file.\n", "b (agent copy).md": bytesOf(PNG_A) },
+  },
+  // (Erga does not take the folder's bytes: nothing moves, and nothing is said. When it takes them, both stay.)
+  "both-make-an-image-of-one-name-and-erga-refuses-the-upload": {
+    steps: ["upload-fails", "makes-image", "person-makes-image", "timers"],
+    files: { "a.md": WAS, "pic.png": bytesOf(PNG_P) },
+    folder: { "a.md": WAS, "pic.png": bytesOf(PNG_A) },
+  },
+  "both-make-an-image-of-one-name-and-erga-takes-the-upload-later": {
+    steps: ["upload-fails", "makes-image", "person-makes-image", "timers", "upload-works", "flush", "timers"],
+    files: { "a.md": WAS, "pic.png": bytesOf(PNG_P), "pic (agent copy).png": bytesOf(PNG_A) },
+  },
+  "the-agent-makes-an-image-alone": { steps: ["makes-image", "timers"], files: { "a.md": WAS, "pic.png": bytesOf(PNG_A) } },
+  "the-person-makes-an-image-alone": { steps: ["person-makes-image", "timers"], files: { "a.md": WAS, "pic.png": bytesOf(PNG_P) } },
   "both-make-a-file-of-one-name-with-one-text": {
     steps: ["person-makes", "makes-same", "timers"],
     files: { "a.md": WAS, "b.md": "The person's new file.\n" },
@@ -128,7 +167,8 @@ const CASES = {
 type Name = keyof typeof CASES;
 const NAMES = Object.keys(CASES) as Name[];
 type Files = Record<string, string>;
-type Seen = { document: Files; folder: Files; emptyFolder: boolean };
+/** `told`: what the bridge told the agent's pane of (the kinds of its problems). */
+type Seen = { document: Files; folder: Files; emptyFolder: boolean; told: string[] };
 
 function drive(name: Name): Promise<Seen> {
   return withTempDir("erga-sync-crossing-", async (home) => {
@@ -145,6 +185,7 @@ function drive(name: Name): Promise<Seen> {
         () =>
           withVirtualWebSocket({ onConnect: (ws) => room.onWsConnect(ws), onSend: (ws, data) => room.onWsSend(ws, data) }, async () => {
             const watcher = createVirtualWatcher();
+            const told: string[] = [];
             const mount = () =>
               new YjsDiskSync({
                 origin: "https://erga.example.com",
@@ -153,6 +194,7 @@ function drive(name: Name): Promise<Seen> {
                 base: join(home, "base"),
                 token: async () => "tok",
                 watch: watcher.watch,
+                onProblem: (p) => told.push(p.kind),
               });
             let sync = mount();
             const settled = async (work: Promise<void>, label: string) => {
@@ -169,7 +211,17 @@ function drive(name: Name): Promise<Seen> {
                 else if (step == "person-removes") room.doc.transact(() => files(room.doc).delete("a.md"), "server");
                 else if (step == "person-makes") room.setText("b.md", "The person's new file.\n");
                 else if (step == "person-makes-deep") room.setText("v1.2/b.md", "The person's new file.\n");
-                else if (step == "copy-there") room.setText("b (agent copy).md", "An older copy.\n");
+                else if (step == "person-makes-image") room.setAsset("pic.png", PNG_P);
+                else if (step == "makes-bytes") {
+                  writeFileSync(join(dir, "b.md"), PNG_A);
+                  watcher.emit("rename", "b.md");
+                } else if (step == "upload-fails" || step == "upload-works") room.uploadStatus = step == "upload-fails" ? 500 : 200;
+                else if (step == "person-makes-plain") room.setAsset("LICENSE", PNG_P);
+                else if (step.startsWith("makes-image") || step == "makes-plain") {
+                  const name = step == "makes-plain" ? "LICENSE" : "pic.png";
+                  writeFileSync(join(dir, name), step == "makes-image-same" ? PNG_P : PNG_A);
+                  if (step != "makes-image-unseen") watcher.emit("rename", name);
+                } else if (step == "copy-there") room.setText("b (agent copy).md", "An older copy.\n");
                 else if (step == "copy-unseen") writeFileSync(join(dir, "b (agent copy).md"), "An older copy.\n");
                 else if (step == "makes-deep") {
                   mkdirSync(join(dir, "v1.2"), { recursive: true });
@@ -188,6 +240,8 @@ function drive(name: Name): Promise<Seen> {
                   await flushTurns(8);
                 } else if (step == "start") await settled((sync = mount()).start(), "mount");
                 else if (step == "timer" || step == "timers") {
+                  // (A pass for a file that is not text waits for no timer: it is in the queue at once.)
+                  await settled(idle(), "the queue");
                   for (let n = step == "timer" ? 1 : 20; n > 0 && timers.fireNext(); n--) await settled(idle(), "a pass");
                 } else {
                   writeFileSync(join(dir, "a.md"), step == "same" ? `PERSON ${WAS}` : step == "more" ? BOTH : AGENT);
@@ -195,12 +249,18 @@ function drive(name: Name): Promise<Seen> {
                 }
               }
               await settled(idle(), "the last pass");
+              // (A file whose bytes are no text reads as its bytes.)
+              const read = (f: string) => {
+                const raw = readFileSync(join(dir, f));
+                return Buffer.from(raw.toString("utf8")).equals(raw) ? raw.toString("utf8") : bytesOf(new Uint8Array(raw));
+              };
               const folder = (readdirSync(dir, { recursive: true }) as string[])
-                .filter((f) => /^(a|b|v1\.2\/b)[. ]/.test(f) && statSync(join(dir, f)).isFile())
+                .filter((f) => /^(a|b|v1\.2\/b|pic|LICENSE)([. ]|$)/.test(f) && statSync(join(dir, f)).isFile())
                 .sort()
-                .map((f) => [f.replace(/\.offline-.*$/, ".offline"), readFileSync(join(dir, f), "utf8")]);
-              const { "y.md": _y, "z.md": _z, ...document } = room.snapshotTexts();
-              return { document, folder: Object.fromEntries(folder), emptyFolder: existsSync(join(dir, "kept/deep")) };
+                .map((f) => [f.replace(/\.offline-.*$/, ".offline"), read(f)]);
+              const { "y.md": _y, "z.md": _z, ...texts } = room.snapshotTexts();
+              const document = { ...texts, ...Object.fromEntries([...room.binaryFiles].map(([f, b]) => [f, bytesOf(b)])) };
+              return { document, folder: Object.fromEntries(folder), emptyFolder: existsSync(join(dir, "kept/deep")), told };
             } finally {
               await sync.stop();
             }
@@ -216,13 +276,18 @@ defineOracle<{ name: Name }, { name: Name }, Seen>({
   law: {
     id: "bridge.sync.crossing-changes-keep-both",
     statement:
-      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A new file of one name that both made, with other text, is two files in both: the document's under the name, the folder's beside it as \"<name> (agent copy).<ext>\". A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only.",
+      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A new file of one name that both made, with other text, is two files in both: the document's under the name, the folder's beside it as \"<name> (agent copy).<ext>\", also for a file that is not text, and the agent's pane is told. A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only.",
     authority: "bridge/core/yjs-sync.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(NAMES) })),
   histories: { fixedSeeds: [0], runs: 4, fixed: NAMES.map((name) => ({ name, history: { name } })) },
   targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("settled", await drive(h.name)) }],
-  model: (h) => ({ document: CASES[h.name].files, folder: CASES[h.name].files, emptyFolder: true }),
+  model: (h) => {
+    const { files, folder }: { files: Files; folder?: Files } = CASES[h.name];
+    // (One word to the agent's pane for each copy that the bridge made.)
+    const copies = Object.entries(files).filter(([name, its]) => name.includes("(agent copy") && its != "An older copy.\n");
+    return { document: files, folder: folder ?? files, emptyFolder: true, told: copies.map(() => "kept_both") };
+  },
   check: (_p, trace, expected) =>
     differs("bridge.sync.crossing-changes-keep-both", "settled", trace.find((o) => o.checkpoint === "settled")?.value, expected) ?? pass,
 });

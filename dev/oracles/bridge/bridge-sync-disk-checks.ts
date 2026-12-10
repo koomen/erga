@@ -463,7 +463,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     "conflicting HTML edits log both tagged and untagged drops joined by ', '"
                   );
 
-                  // Remote-created file not yet in diskBase: (a) local text of another kind is kept beside it (keepBoth); (b) local binary deletes remote Y.Text (L765)!
+                  // Remote-created file not yet in diskBase: (a) local text of another kind is kept beside it (keepBoth); (b) local bytes are kept beside it too!
                   timers.fireAll();
                   writeFileSync(join(dir, "race-t2.md"), "local-race");
                   vw.emit("change", "race-t2.md");
@@ -478,12 +478,15 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
 
                   writeFileSync(join(dir, "race-b2.md"), new Uint8Array([0, 1, 2, 255]));
                   vw.emit("change", "race-b2.md");
-                  room.setText("race-b2.md", "remote-text-replaced-by-bin");
+                  room.setText("race-b2.md", "remote-text");
                   timers.fireNext();
                   await settleTurns(sync.flush(), "race-b2 flush");
                   assert(
-                    !files(room.doc).has("race-b2.md") && room.binaryFiles.has("race-b2.md"),
-                    "binary overwriting remote-only Y.Text deletes Y.Text even when not in diskBase"
+                    room.snapshotTexts()["race-b2.md"] === "remote-text" &&
+                      readFileSync(join(dir, "race-b2.md"), "utf8") === "remote-text" &&
+                      !room.binaryFiles.has("race-b2.md") &&
+                      room.binaryFiles.has("race-b2 (agent copy).md"),
+                    "bytes that the folder made under the name of the document's new text stay beside it, as the agent copy"
                   );
 
                   // Upload failure: network error, token failure on existing text (L834!), HTTP 500 on existing text (L764/L847!); valid nested upload sends exact PUT headers & "/" path (L835!)
@@ -640,7 +643,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     await flushTurns(4);
                     assert(
                       bulkProbs.length === 1 &&
-                        bulkProbs[0]!.lost === false &&
+                        bulkProbs[0]!.kind == "delete_refused" &&
                         bulkProbs[0]!.text.includes("6 of this document's 7 files") &&
                         bulkLogs.some((l) => l.includes(", …")) &&
                         Object.keys(roomBulk.snapshotTexts()).length === 6 &&
@@ -840,7 +843,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
           intervals.fireMatching(888);
           await waitForCondition(() => probsGone.length === 1, null, "pollDisk reported lost mount");
           assert(
-            probsGone[0]!.lost === true &&
+            probsGone[0]!.kind == "mount_lost" &&
               probsGone[0]!.text.includes("is gone") &&
               timers.count() === 0 &&
               room.snapshotTexts()["safe.md"] === "keep",
@@ -859,7 +862,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
           await settleTurns(s.flush(), "rooted rep flush");
           assert(
             probsRep.length === 1 &&
-              probsRep[0]!.lost === true &&
+              probsRep[0]!.kind == "mount_lost" &&
               probsRep[0]!.text.includes("was replaced") &&
               room.snapshotTexts()["safe.md"] === "REMOTE-AFTER-REPLACE" &&
               readFileSync(join(d, "safe.md"), "utf8") === "MUTATED-IN-REPLACED-DIR",
@@ -877,7 +880,7 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
           }
           if (process.getuid?.() !== 0) {
             assert(
-              probsNR.length === 1 && probsNR[0]!.lost === true && probsNR[0]!.text.includes("cannot be read"),
+              probsNR.length === 1 && probsNR[0]!.kind == "mount_lost" && probsNR[0]!.text.includes("cannot be read"),
               "unreadable mount dir reports lost:true with 'cannot be read'"
             );
           }

@@ -69,9 +69,12 @@ function localIgnored(rel: string): boolean {
 
 export type SyncStatus = "connecting" | "synced" | "reconnecting" | "gone" | "closed";
 
-/** What the sync did not do, in words for the person: a lost mount (the sync stopped), or a refused delete. */
+/**
+ * What the sync did not do as asked, in words for the person: a lost mount (the sync stopped), a refused delete, or a
+ * file that the page and the folder each made under one name (both kept, the folder's under another name).
+ */
 export interface SyncProblem {
-  lost: boolean;
+  kind: "mount_lost" | "delete_refused" | "kept_both";
   text: string;
 }
 
@@ -295,7 +298,7 @@ export class YjsDiskSync {
     this.log(`mount lost: ${this.opts.dir} ${why}. Sync stopped; nothing deleted in the document.`);
     await this.stop();
     this.opts.onProblem?.({
-      lost: true,
+      kind: "mount_lost",
       text: `Erga stopped the sync of this document: its folder on this computer ${why}. No file was deleted. Connect the agent again.`,
     });
     return false;
@@ -596,11 +599,13 @@ export class YjsDiskSync {
       // The file has a change that the document has not yet (an agent wrote it a moment ago, or made it): the
       // document's text does not take its place, and a file that the document dropped stays. The folder's pass merges
       // the two, and writes what comes of it, or puts the file back in the document, or keeps both (applyDiskChanges).
-      const disk = await readFile(abs).then(
-        (b) => decodeUtf8(new Uint8Array(b)),
+      const there = await readFile(abs).then(
+        (b) => new Uint8Array(b),
         () => null
       );
-      if (disk != null && disk !== base && disk !== content) {
+      // (Bytes that are no text are a change too.)
+      const disk = there && decodeUtf8(there);
+      if (there && disk !== base && disk !== content) {
         this.dirty.add(rel);
         this.scheduleDiskPass();
         continue;
@@ -631,6 +636,12 @@ export class YjsDiskSync {
         continue;
       }
       if ((this.remoteAssetHashes.get(rel) == hash || this.assetHashes.get(rel) == hash) && existsSync(abs)) continue;
+      // (A file of this name that the folder made, and the bridge has not synced: the folder's pass keeps both.)
+      if (!this.assetHashes.has(rel) && !this.remoteAssetHashes.has(rel) && existsSync(abs)) {
+        this.dirty.add(rel);
+        this.scheduleDiskPass();
+        continue;
+      }
       if (!token) continue;
       const encoded = rel.split("/").map(encodeURIComponent).join("/");
       const res = await fetch(`${this.opts.origin}/d/${this.opts.docId}/doc/${encoded}`, {
@@ -781,7 +792,13 @@ export class YjsDiskSync {
         await this.problems.onSaved(rel, merged);
       } else {
         const hash = assetDigest(bytes);
-        if (this.assetHashes.get(rel) != hash) {
+        // (The page made a file of this name too, and the bridge has synced neither: both stay.)
+        const theirs = assets(this.doc).get(rel);
+        if (!this.assetHashes.has(rel) && !this.diskBase.has(rel) && (theirs ? theirs != hash : files(this.doc).has(rel))) {
+          if (!(await this.keepBothBytes(rel, bytes, hash))) continue;
+          if (theirs) await this.syncRemoteAssets(new Set([rel]));
+          else await this.writeRemoteTexts(new Set([rel]));
+        } else if (this.assetHashes.get(rel) != hash) {
           if (await this.upload(rel, bytes, hash)) {
             if (this.diskBase.has(rel) || files(this.doc).has(rel)) {
               await this.dropBase(rel);
@@ -808,7 +825,10 @@ export class YjsDiskSync {
     if (refused) {
       const what = `${sent.length} of this document's ${all.size} files`;
       this.log(`refused to delete ${what} in one pass: ${sent.slice(0, 5).join(", ")}${sent.length > 5 ? ", …" : ""}`);
-      this.opts.onProblem?.({ lost: false, text: `Erga did not delete ${what}: that is more than half of them. Delete them on the page.` });
+      this.opts.onProblem?.({
+        kind: "delete_refused",
+        text: `Erga did not delete ${what}: that is more than half of them. Delete them on the page.`,
+      });
     }
     for (const rel of gone) {
       if (this.diskBase.has(rel)) {
@@ -979,11 +999,7 @@ export class YjsDiskSync {
    * as "<name> (agent copy).<ext>", in the document and in the folder.
    */
   private async keepBoth(rel: string, text: string, theirs: string): Promise<void> {
-    // (A text file's name has an ending: isTextPath.)
-    const cut = rel.lastIndexOf(".");
-    const taken = (p: string) => files(this.doc).has(p) || assets(this.doc).has(p) || existsSync(join(this.opts.dir, p));
-    let copy = `${rel.slice(0, cut)} (agent copy)${rel.slice(cut)}`;
-    for (let n = 2; taken(copy); n++) copy = `${rel.slice(0, cut)} (agent copy ${n})${rel.slice(cut)}`;
+    const copy = this.copyName(rel);
     const made = new Y.Text();
     made.insert(0, text);
     this.doc.transact(() => files(this.doc).set(copy, made), this.LOCAL);
@@ -995,7 +1011,35 @@ export class YjsDiskSync {
       await this.setBase(path, its);
       await this.stampFile(path);
     }
-    this.log(`${rel} was made in the document and in the folder at once: the folder's text is kept as ${copy}`);
+    this.keptBoth(rel, copy);
+  }
+
+  /** The same for a file that is not text (an image): the folder's bytes go to Erga under the copy's name. False: they did not go. */
+  private async keepBothBytes(rel: string, bytes: Uint8Array, hash: string): Promise<boolean> {
+    const copy = this.copyName(rel);
+    if (!(await this.upload(copy, bytes, hash))) return false;
+    await rename(join(this.opts.dir, rel), join(this.opts.dir, copy));
+    await this.stampFile(copy);
+    this.keptBoth(rel, copy);
+    return true;
+  }
+
+  /** The name beside `rel` for the folder's file: the first that neither the document nor the folder has. */
+  private copyName(rel: string): string {
+    const dot = rel.lastIndexOf(".");
+    const cut = dot > rel.lastIndexOf("/") + 1 ? dot : rel.length;
+    const taken = (p: string) => files(this.doc).has(p) || assets(this.doc).has(p) || existsSync(join(this.opts.dir, p));
+    let copy = `${rel.slice(0, cut)} (agent copy)${rel.slice(cut)}`;
+    for (let n = 2; taken(copy); n++) copy = `${rel.slice(0, cut)} (agent copy ${n})${rel.slice(cut)}`;
+    return copy;
+  }
+
+  private keptBoth(rel: string, copy: string): void {
+    this.log(`${rel} was made in the document and in the folder at once: the folder's is kept as ${copy}`);
+    this.opts.onProblem?.({
+      kind: "kept_both",
+      text: `"${rel}" was made on the page and in this folder at the same time. Erga kept both: the page's is "${rel}", and this folder's is now "${copy}".`,
+    });
   }
 
   /** A file of the folder that no merge can take stays, under another name beside its own: it never syncs. */

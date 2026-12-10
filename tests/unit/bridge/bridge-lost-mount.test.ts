@@ -67,7 +67,7 @@ for (const [name, lose] of Object.entries(LOST)) {
         await until(e.closed);
 
         expect(e.paths()).toEqual(ALL);
-        expect(problems.map((p) => p.lost)).toEqual([true]);
+        expect(problems.map((p) => p.kind)).toEqual(["mount_lost"]);
         // The sync stopped and removed nothing: it made no folder at the old place again, and its record is as it was.
         const moved = name.includes("moved") || name.includes("removed");
         if (moved) expect(existsSync(dir)).toBe(false);
@@ -103,8 +103,8 @@ test("a delete of one file and a move of each page sync; a delete of most of a d
     for (const p of ["site/index.html", "site/notes/a.md", "logo.png"]) rmSync(join(dir, p));
     await sync.flush();
     expect(e.paths()).toEqual(moved.filter((p) => p != "site/about.html"));
-    expect(problems.map((p) => [p.lost, p.text])).toEqual([
-      [false, "Erga did not delete 3 of this document's 4 files: that is more than half of them. Delete them on the page."],
+    expect(problems.map((p) => [p.kind, p.text])).toEqual([
+      ["delete_refused", "Erga did not delete 3 of this document's 4 files: that is more than half of them. Delete them on the page."],
     ]);
 
     // The bridge syncs on: the next delete of one file goes to the document. The refused ones were not sent before it.
