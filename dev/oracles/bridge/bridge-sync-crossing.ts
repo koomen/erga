@@ -7,7 +7,8 @@
 // and timers that the case holds. The same for a file that one of them removed while the other changed it: before,
 // the pass that came first decided, and the document's pass removed the agent's changed file, the folder's pass the
 // file with the person's new words. And for a new file of one name that both made, with other text: before, the pass
-// that came first decided whose text stayed, and the other's was gone. Not held here: two such files that cross in
+// that came first decided whose text stayed, and the other's was gone. And for a host that makes the document again
+// while the folder has a new file that the bridge has not read: before, the bridge removed it. Not held here: two such files that cross in
 // the room itself, before the bridge has both (Yjs keeps one). Imported by bridge-sync.oracle.test.ts.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -46,11 +47,12 @@ const COPY = { "a.md": WAS, "b.md": "The person's new file.\n", "b (agent copy).
  * `steps`, in order: "person" types in the document, "agent" writes the file in the folder ("unseen": with no word of
  * the watcher; "same": the text that the person's change makes; "more": that text with the agent's change too, and
  * no word of the watcher), "stop" and "start": the bridge goes, and mounts the folder again, "reset": the host makes
- * the document again from its files ("behind": from files that lack the person's change), "timer" lets the pass that
+ * the document again from its files ("behind": from files that lack the person's change; "without": that lack a.md and
+ * each file that is not text), "timer" lets the pass that
  * waits longest run, "timers" every pass that waits, until none does, "flush" is the bridge's flush. "removes": the
  * agent removes the file, "person-removes": the person does, in the document. "makes": the agent makes a new file
  * b.md ("makes-unseen": with no word of the watcher; "makes-same": with the person's text), "person-makes": the person
- * does, with another text; "-image" and "-plain": a file that is not text, pic.png and LICENSE. `files`: the
+ * does, with another text; "-image" and "-plain": a file that is not text, pic.png and v1.2/LICENSE (no ending, in a folder with a dot). `files`: the
  * document's files and the folder's, afterwards (`folder`: the folder's, where they are not the same).
  */
 const CASES = {
@@ -130,7 +132,7 @@ const CASES = {
   },
   "both-make-a-file-with-no-ending": {
     steps: ["makes-plain", "person-makes-plain", "timers"],
-    files: { "a.md": WAS, LICENSE: bytesOf(PNG_P), "LICENSE (agent copy)": bytesOf(PNG_A) },
+    files: { "a.md": WAS, "v1.2/LICENSE": bytesOf(PNG_P), "v1.2/LICENSE (agent copy)": bytesOf(PNG_A) },
   },
   "both-make-an-image-of-one-name-with-the-same-bytes": {
     steps: ["makes-image-same", "person-makes-image", "timers"],
@@ -156,6 +158,25 @@ const CASES = {
   "both-make-a-file-of-one-name-with-one-text": {
     steps: ["person-makes", "makes-same", "timers"],
     files: { "a.md": WAS, "b.md": "The person's new file.\n" },
+  },
+  // The host loses its history while the agent's new file is in the folder and the bridge has not read it yet.
+  "the-host-starts-again-before-the-bridge-read-the-agents-new-file": {
+    steps: ["makes-unseen", "reset", "timers", "flush"],
+    files: { "a.md": WAS, "b.md": "The agent's new file.\n" },
+  },
+  "the-host-starts-again-before-the-pass-for-the-agents-new-file": {
+    steps: ["makes", "reset", "timers", "flush"],
+    files: { "a.md": WAS, "b.md": "The agent's new file.\n" },
+  },
+  "the-host-starts-again-before-the-bridge-read-the-agents-new-image": {
+    steps: ["makes-image-unseen", "reset", "timers"],
+    files: { "a.md": WAS, "pic.png": bytesOf(PNG_A) },
+  },
+  // That host's files lack a file that the bridge had synced: it goes from the folder, unless the agent changed it.
+  "the-host-starts-again-without-the-files": { steps: ["makes-image", "timers", "without", "timers", "flush"], files: {} },
+  "the-host-starts-again-without-the-file-that-the-agent-changed": {
+    steps: ["unseen", "without", "timers", "flush"],
+    files: { "a.md": AGENT },
   },
   "the-agent-removes-the-file-alone": { steps: ["removes", "timers"], files: {} },
   "the-person-removes-the-file-alone": { steps: ["person-removes", "timers"], files: {} },
@@ -216,9 +237,10 @@ function drive(name: Name): Promise<Seen> {
                   writeFileSync(join(dir, "b.md"), PNG_A);
                   watcher.emit("rename", "b.md");
                 } else if (step == "upload-fails" || step == "upload-works") room.uploadStatus = step == "upload-fails" ? 500 : 200;
-                else if (step == "person-makes-plain") room.setAsset("LICENSE", PNG_P);
+                else if (step == "person-makes-plain") room.setAsset("v1.2/LICENSE", PNG_P);
                 else if (step.startsWith("makes-image") || step == "makes-plain") {
-                  const name = step == "makes-plain" ? "LICENSE" : "pic.png";
+                  const name = step == "makes-plain" ? "v1.2/LICENSE" : "pic.png";
+                  mkdirSync(join(dir, "v1.2"), { recursive: true });
                   writeFileSync(join(dir, name), step == "makes-image-same" ? PNG_P : PNG_A);
                   if (step != "makes-image-unseen") watcher.emit("rename", name);
                 } else if (step == "copy-there") room.setText("b (agent copy).md", "An older copy.\n");
@@ -235,8 +257,11 @@ function drive(name: Name): Promise<Seen> {
                   if (step != "makes-unseen") watcher.emit("rename", "b.md");
                 } else if (step == "flush") await settled(sync.flush(), "flush");
                 else if (step == "stop") await sync.stop();
-                else if (step == "reset" || step == "behind") {
-                  room.resetEpoch("ep-2", { ...room.snapshotTexts(), ...(step == "behind" ? { "a.md": WAS } : {}) });
+                else if (step == "reset" || step == "behind" || step == "without") {
+                  const { "a.md": a, ...rest } = room.snapshotTexts();
+                  room.resetEpoch("ep-2", step == "without" ? rest : { ...rest, "a.md": step == "behind" ? WAS : a });
+                  if (step == "without") room.binaryFiles.clear();
+                  for (const [f, bytes] of room.binaryFiles) room.setAsset(f, bytes);
                   await flushTurns(8);
                 } else if (step == "start") await settled((sync = mount()).start(), "mount");
                 else if (step == "timer" || step == "timers") {
@@ -255,7 +280,7 @@ function drive(name: Name): Promise<Seen> {
                 return Buffer.from(raw.toString("utf8")).equals(raw) ? raw.toString("utf8") : bytesOf(new Uint8Array(raw));
               };
               const folder = (readdirSync(dir, { recursive: true }) as string[])
-                .filter((f) => /^(a|b|v1\.2\/b|pic|LICENSE)([. ]|$)/.test(f) && statSync(join(dir, f)).isFile())
+                .filter((f) => /^(a|b|v1\.2\/b|pic|v1\.2\/LICENSE)([. ]|$)/.test(f) && statSync(join(dir, f)).isFile())
                 .sort()
                 .map((f) => [f.replace(/\.offline-.*$/, ".offline"), read(f)]);
               const { "y.md": _y, "z.md": _z, ...texts } = room.snapshotTexts();
@@ -276,7 +301,7 @@ defineOracle<{ name: Name }, { name: Name }, Seen>({
   law: {
     id: "bridge.sync.crossing-changes-keep-both",
     statement:
-      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A new file of one name that both made, with other text, is two files in both: the document's under the name, the folder's beside it as \"<name> (agent copy).<ext>\", also for a file that is not text, and the agent's pane is told. A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only.",
+      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A new file of one name that both made, with other text, is two files in both: the document's under the name, the folder's beside it as \"<name> (agent copy).<ext>\", also for a file that is not text, and the agent's pane is told. A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only, and a new file in the folder that the bridge had not read then stays and reaches the document.",
     authority: "bridge/core/yjs-sync.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(NAMES) })),
