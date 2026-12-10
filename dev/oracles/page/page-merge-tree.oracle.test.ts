@@ -39,6 +39,7 @@ import {
   toyResolvePage,
   toyTreeEntries,
 } from "./toy.ts";
+import "./merge-histories-law.ts";
 import "./diff-shape.ts";
 import "./rewrite-keeps.ts";
 
