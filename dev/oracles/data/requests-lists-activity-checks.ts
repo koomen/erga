@@ -312,8 +312,9 @@ async function checkListsBoundaries(): Promise<void> {
   check(sBadUrl.total === 0 && sBadUrl.documents.length === 0, "invalid URL falls back to literal search without throwing");
   const sFtpUrl = await lists.search(root, "ftp://erga.example/ada/wild-slug");
   check(sFtpUrl.total === 0 && sFtpUrl.documents.length === 0, "non-http(s) URL must not strip scheme/host");
-  const sOwner = await lists.search(root, "ada");
-  check(sOwner.total === 2 && !sOwner.documents.some((d) => d.id === "lscr0001"), "search by owner excludes scratch docs");
+  // An owner in other case: its documents, not its scratch ones.
+  const sOwner = await lists.search(root, " AdA ");
+  check(sOwner.total === 2 && !sOwner.documents.some((d) => d.id === "lscr0001"), "search by owner, in any case, excludes scratch docs");
 
   // Limit clamping: default 20, NaN -> 20, fractional floor, 0/-5 -> 1, 150 -> 100
   for (let i = 0; i < 24; i++) {

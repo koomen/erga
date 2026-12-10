@@ -20,7 +20,17 @@ const DOC_IDS = ["doc00001", "doc00002", "doc00003"] as const;
 const ACTORS = ["alice", "bob", "carol", "dee"] as const;
 // The last of each: an address of 52 characters, whose LIKE pattern would be over D1's 50 bytes.
 const TITLES = ["Alpha", "Beta", "Admin", "New", "doc00001", "Notes from the long planning meeting about next year"] as const;
-const SLUGS = ["alpha", "beta", "custom", "admin", "new", "doc00001", "notes-from-the-long-planning-meeting-about-next-year"] as const;
+// "alpha-2" as an address of its own: the next "Alpha" must see the "<slug>-N" ones too.
+const SLUGS = [
+  "alpha",
+  "alpha-2",
+  "beta",
+  "custom",
+  "admin",
+  "new",
+  "doc00001",
+  "notes-from-the-long-planning-meeting-about-next-year",
+] as const;
 
 const DirOpSchema = Schema.Union([
   Schema.Struct({
@@ -39,7 +49,7 @@ const DirOpSchema = Schema.Union([
   Schema.Struct({
     t: Schema.Literal("locate"),
     owner: Schema.Literals(["alice", "bob"]),
-    seg: Schema.Literals([...SLUGS, "alpha-2", "doc00002"]),
+    seg: Schema.Literals([...SLUGS, "alpha-3", "doc00002"]),
   }),
   Schema.Struct({ t: Schema.Literal("setAnyoneSignIn"), on: Schema.Boolean }),
   Schema.Struct({ t: Schema.Literal("setPublicSharing"), on: Schema.Boolean }),
