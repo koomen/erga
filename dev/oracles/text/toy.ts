@@ -36,7 +36,9 @@ export function toySocketStep(rules: PhaseRules, phase: SocketPhase, event: Phas
       if (finalWhy) return { phase: { at: "ended", why: finalWhy }, effects: [{ do: "end", why: finalWhy, open: wasOpen }] };
       if (event.out) return { phase: { at: "ended", why: "signed-out" }, effects: [{ do: "end", why: "signed-out", open: wasOpen }] };
       // A socket that had its first exchange starts the count again; one that closed before it is one more failure.
-      const tries = phase.at === "open" && phase.ready ? 0 : phase.tries;
+      // A server that asks to be tried later (1013) is tried after the owner's longest wait: at least 5 failures.
+      const counted = phase.at === "open" && phase.ready ? 0 : phase.tries;
+      const tries = event.code === 1013 ? Math.max(counted, 5) : counted;
       if (rules.refuseAfter !== undefined && !wasOpen && !event.known && tries >= rules.refuseAfter) {
         return { phase: { at: "ended", why: "refused" }, effects: [{ do: "end", why: "refused", open: false }] };
       }

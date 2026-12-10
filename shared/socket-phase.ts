@@ -12,6 +12,10 @@
 //                               once is asked again after a longer wait each time, not ten times a second
 //                     --closed, a final code--> ended (it never comes back by itself)
 //   connecting --closed, never in, after `refuseAfter` failures--> ended, "refused"
+//   connecting | open --closed, TRY_LATER--> backoff, as at least LATER_TRIES failures: the server asks to be tried
+//                     later (the room couldn't ask the directory whether they may still read: worker/objects/
+//                     room-socket-queue.ts), so the next try waits its owner's longest, not 0.1 s; through a long
+//                     outage, each tab comes back once in that wait, however often it gets in before it is closed again
 //   backoff --out--> ended, "signed-out";  connecting | open --closed, out--> ended, "signed-out"
 //   any --stop--> stopped
 //
@@ -59,6 +63,11 @@ export interface PhaseRules {
   readonly refuseAfter?: number;
 }
 
+/** The close code of a server that asks to be tried later (WebSocket's "Try Again Later"): a wait of at least LATER_TRIES. */
+export const TRY_LATER = 1013;
+/** Failures that the owners' waits reach their longest at (0.1 s or 0.5 s, doubling: 2.5 s and 10 s). */
+export const LATER_TRIES = 5;
+
 /** Why a connection ended when this browser is signed out: its owner says nothing (the page says "Sign in": client/live/live.ts). */
 export const SIGNED_OUT = "signed-out";
 
@@ -89,7 +98,7 @@ export const socketStep =
         const why = e.code == null ? undefined : rules.final?.[e.code];
         if (why) return { phase: { at: "ended", why }, effects: [{ do: "end", why, open }] };
         if (e.out) return { phase: { at: "ended", why: SIGNED_OUT }, effects: [{ do: "end", why: SIGNED_OUT, open }] };
-        const tries = p.tries;
+        const tries = e.code == TRY_LATER ? Math.max(p.tries, LATER_TRIES) : p.tries;
         if (rules.refuseAfter != null && !open && !e.known && tries >= rules.refuseAfter)
           return { phase: { at: "ended", why: "refused" }, effects: [{ do: "end", why: "refused", open }] };
         return {

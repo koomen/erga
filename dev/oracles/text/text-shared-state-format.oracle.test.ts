@@ -53,7 +53,7 @@ const SocketEventSchema = Schema.Union([
   Schema.Struct({ type: Schema.Literal("out") }),
   Schema.Struct({
     type: Schema.Literal("closed"),
-    code: Schema.Literals([1000, 1006, 4403, 4404, 4408, 4409]),
+    code: Schema.Literals([1000, 1006, 1013, 4403, 4404, 4408, 4409]),
     known: Schema.Boolean,
     out: Schema.Boolean,
   }),
@@ -117,6 +117,28 @@ defineOracle<SocketHistory, SocketHistory, ReturnType<typeof runSocket>>({
     fixedSeeds: [0, 1],
     runs: 40,
     constructed: [
+      {
+        // (A long directory outage: the room closes each tab with 1013 as soon as it is in. Each time, the next try
+        // waits the owner's longest, never 0.1 s: no tight loop against the Worker.)
+        name: "try-later-waits-the-longest-each-time",
+        enters: ["open-ready", "backoff"],
+        build: () => ({
+          hasFinal: true,
+          refuseAfter: 2,
+          events: [
+            { type: "start" },
+            { type: "opened" },
+            { type: "ready" },
+            { type: "closed", code: 1013, known: true, out: false },
+            { type: "timer" },
+            { type: "opened" },
+            { type: "ready" },
+            { type: "closed", code: 1013, known: true, out: false },
+            { type: "timer" },
+            { type: "closed", code: 1006, known: true, out: false },
+          ],
+        }),
+      },
       {
         name: "open-ready-backoff-and-final",
         enters: ["open-ready", "backoff", "ended-final"],

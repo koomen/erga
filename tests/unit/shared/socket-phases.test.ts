@@ -88,6 +88,15 @@ test("room: 4404 ends it as gone, apart from down, and never retried", () => {
   expect(room(gone.phase, { type: "stop" }).phase).toEqual({ at: "stopped" });
 });
 
+test("1013 (try later): the next try waits the owners' longest, also right after a socket was ready", async () => {
+  const { backoff } = await import("../../../client/live/client");
+  const ready = room(start, { type: "opened" }, { type: "ready" }).phase;
+  const later = room(ready, { type: "closed", code: 1013, known: true });
+  expect(later.effects.at(-1)).toEqual({ do: "retry", tries: 5 });
+  // (The viewer's and the lists' wait for it: 10 s, give or take a quarter. The room's, page-runtime/room/collab.ts: 2.5 s.)
+  expect(backoff(5)).toBeGreaterThanOrEqual(7_500);
+});
+
 test("room: 4409 ends with stale; 4403 with reload; 4408 joins again", () => {
   const open = room(start, { type: "opened" }).phase;
   expect(room(open, { type: "closed", code: 4409, known: true }).effects).toEqual([{ do: "end", why: "stale", open: true }]);
