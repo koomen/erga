@@ -4,6 +4,9 @@
 // as it mounts, keeps it fresh from the event channel (and again behind as the pointer comes
 // to the gear), so a click opens it whole on the next frame, and nothing pops in after.
 //
+// A read that failed says so where it shows, and the line goes once a read works: the document's (ls) under the title,
+// with Try again, what was shown staying; the versions' in their section.
+//
 // Readers always see the document as it is now. No line of help anywhere: what needs a word has a hover tip
 // (data-tip, which tip() sets). It holds, top to bottom:
 //   - Page details: the page shown now, with its icon, title and description, and Edit, which opens its details
@@ -100,6 +103,7 @@ const CSS = `
 .ds h3 small { font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--chrome); }
 .ds-n { flex: none; font: 600 12px/1.3 var(--font-mono); color: var(--soft); font-feature-settings: "tnum"; }
 .ds-error:empty { display: none; }
+#ds-doc-error { margin: 8px 16px 0; }
 /* A hover tip: plain text in a small card, under the control, inside the panel. */
 .ds [data-tip] { position: relative; }
 .ds [data-tip]::after {
@@ -208,6 +212,7 @@ function mount(host: SettingsHost): Settings {
   pop.setAttribute("aria-labelledby", "ds-title");
   pop.innerHTML = `<div class="ds-sheet-grip" aria-hidden="true"></div>
     <h2 id="ds-title">Document settings</h2>
+    <p class="ds-error" id="ds-doc-error" role="alert" hidden><span id="ds-doc-error-text"></span> <button type="button" class="ds-quiet" id="ds-doc-retry">Try again</button></p>
     <section class="ds-page" id="ds-page" hidden aria-labelledby="ds-page-title">
       <h3 id="ds-page-title">Page details</h3>
       <div class="ds-page-row"><div class="ds-page-title" id="ds-page-tab"></div><p class="ds-page-desc" id="ds-page-desc"></p><button type="button" class="ds-btn" id="ds-page-edit" aria-label="Edit the page's details">Edit</button></div>
@@ -294,6 +299,8 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
       if (seq != loadSeq || !("versions" in d)) return;
       vstate = applyRefresh(vstate, d, published());
       loadError = null;
+      // (A line from a read that failed before is old news now.)
+      histError.textContent = "";
       render();
       renderPub();
       loadAround();
@@ -345,18 +352,27 @@ ${PUBLISHING_HTML}    <section class="ds-history" aria-labelledby="ds-history-ti
   /** The document as ls answers it: its tree, and its publishing and access (for whoever may edit it). `ls`: the read, if not its own. */
   async function loadDoc(ls = runTool("ls", { document: host.docId })) {
     const seq = ++docSeq;
-    const d = await ls.catch(() => null);
+    const d = await ls.catch((e: Error) => e);
     if (seq != docSeq) return;
-    if (d) tree = { ...d, entries: d.entries.map((e) => ({ ...e })) };
-    publishing.set(d?.publishing ?? null);
+    // A read that failed says so, with Try again; what was shown stays.
+    docError.hidden = !(d instanceof Error);
+    if (d instanceof Error) {
+      $("ds-doc-error-text").textContent = `Couldn't load the document's settings: ${d.message}`;
+      return;
+    }
+    tree = { ...d, entries: d.entries.map((e) => ({ ...e })) };
+    publishing.set(d.publishing ?? null);
     vstate = syncPublished(vstate, published());
-    access = d?.access ?? null;
+    access = d.access ?? null;
     renderPub();
     renderAgent();
     renderPage();
     if (vstate.data) render();
     loadAround();
   }
+
+  const docError = $("ds-doc-error");
+  $("ds-doc-retry").addEventListener("click", () => loadDoc());
 
   /** The page shown now: its file, the tab's title, and Details. */
   const pageSec = $("ds-page");
