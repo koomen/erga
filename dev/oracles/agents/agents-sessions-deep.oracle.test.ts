@@ -10,6 +10,9 @@ import type { Directory } from "../../../server/directory/index.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, scheduleFrom, type Verdict } from "../index.ts";
+import { type AuthSessionsCase, PERSON_SESSIONS_AUTH_CASES, runAuthSessionsCase } from "./person-sessions-auth-checks.ts";
+import { type BridgeSessionsCase, PERSON_SESSIONS_BRIDGE_CASES, runBridgeSessionsCase } from "./person-sessions-bridge-checks.ts";
+import { type CoreSessionsCase, PERSON_SESSIONS_CORE_CASES, runCoreSessionsCase } from "./person-sessions-core-checks.ts";
 
 function makeFullPlatform(
   opts: {
@@ -588,4 +591,71 @@ defineOracle<NotifyRace>({
     return differs("AGENTS-SESSIONS-03", "result", res, exp, "notifyPanels emitted stale state after newer state") ?? pass;
   },
   determinism: true,
+});
+
+// ================================================================ 3. Embedded Core & Control Laws
+
+defineOracle<CoreSessionsCase>({
+  id: "agents.person.sessions-core-laws",
+  owns: ["agents/person/sessions.ts"],
+  law: {
+    id: "AGENTS-SESSIONS-04",
+    statement:
+      "PersonAgents enforces dailyLimit, settings cache TTL and error messages, embedded admin/here/page/turnDone/token accounting, attachment/blob/dedup/context handling, modelChanged gating, tool approval/denial, wake, and clearConversation.",
+    authority: "agents/person/sessions.ts",
+  },
+  histories: {
+    fixed: [...PERSON_SESSIONS_CORE_CASES],
+  },
+  model: () => ({ ok: true }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (kind, observe) => {
+        const ok = await runCoreSessionsCase(kind);
+        observe("result", { ok });
+      },
+    },
+  ],
+  check: (_p, trace, exp): Verdict => {
+    const res = trace.find((o) => o.checkpoint === "result")?.value;
+    return differs("AGENTS-SESSIONS-04", "result", res, exp, "PersonAgents core law failed") ?? pass;
+  },
+  determinism: false,
+});
+
+// ================================================================ 4. Bridge Hydration, Protocol, Rooms, Problems, Eviction & Auth Laws
+
+defineOracle<BridgeSessionsCase | AuthSessionsCase>({
+  id: "agents.person.sessions-bridge-security-laws",
+  owns: ["agents/person/sessions.ts"],
+  law: {
+    id: "AGENTS-SESSIONS-05",
+    statement:
+      "PersonAgents enforces bridge hydration, local log persistence/busy cleanup, origin fallbacks, onlyDoc isolation, update offers, panel scoping, room/problem delegation, 4401 eviction with tombstones, and per-socket FIFO auth gating.",
+    authority: "agents/person/sessions.ts",
+  },
+  histories: {
+    fixed: [...PERSON_SESSIONS_BRIDGE_CASES, ...PERSON_SESSIONS_AUTH_CASES],
+  },
+  model: () => ({ ok: true }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (kind, observe) => {
+        const ok =
+          kind === "bridge-protocol-onlydoc-update-event-log-turndone" || kind === "rooms-problems-evict-and-bridge-auth-gate"
+            ? await runAuthSessionsCase(kind)
+            : await runBridgeSessionsCase(kind);
+        observe("result", { ok });
+      },
+    },
+  ],
+  check: (_p, trace, exp): Verdict => {
+    const res = trace.find((o) => o.checkpoint === "result")?.value;
+    return differs("AGENTS-SESSIONS-05", "result", res, exp, "PersonAgents bridge/security law failed") ?? pass;
+  },
+  determinism: false,
 });
