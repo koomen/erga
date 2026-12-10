@@ -9,6 +9,7 @@ import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { hold } from "../helpers/hold";
 import { runTool } from "../helpers/tools";
 import { runLocalBridgeChecks } from "./bridge-journey";
+import { runServicePaneChecks } from "./service-journey";
 import { checkAgentPaneDropGrid, setupAttachFiles } from "./drop-grid";
 import {
   agentOn,
@@ -908,4 +909,8 @@ journey("the agent on the documents' list", () => {
 
 test("no key: panel off; local bridge opens terminal, switches space, auto-expands on blocked, syncs edits", async ({ tab }) => {
   await runLocalBridgeChecks(tab, off);
+});
+
+test("an agent service that can't be reached: the pane says so, and Try again connects once it is back", async ({ tab }) => {
+  await runServicePaneChecks(tab, off);
 });

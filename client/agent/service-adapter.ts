@@ -28,10 +28,13 @@ export interface AgentServiceApproval {
   readonly reason?: string;
 }
 
-/** Result of checking who the browser is signed in as at the external service. */
+/**
+ * Result of checking who the browser is signed in as at the external service. `unreachable`: the service gave no
+ * answer at all (it is down, or the network is), so asking again may work: the pane offers Try again.
+ */
 export type AgentServiceIdentity =
   | { readonly ok: true; readonly user: string; readonly displayName?: string }
-  | { readonly ok: false; readonly reason: string; readonly signInUrl?: string };
+  | { readonly ok: false; readonly reason: string; readonly signInUrl?: string; readonly unreachable?: true };
 
 /** Loaded state of one thread: transcript items, any active run still executing, and pending approvals. */
 export interface AgentServiceThreadState {

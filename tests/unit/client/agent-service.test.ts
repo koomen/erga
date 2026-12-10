@@ -337,6 +337,55 @@ describe("servicePanel adapter-agnostic controller", () => {
   });
 });
 
+describe("an agent service that can't be reached", () => {
+  test("the adapter says so apart from a sign-in, and the panel passes it on for Try again", async () => {
+    const origFetch = globalThis.fetch;
+    let mode: "down" | "signed-out" | "up" = "down";
+    globalThis.fetch = (async (url: string | URL | Request) => {
+      if (mode == "down") throw new TypeError("Failed to fetch");
+      const u = String(url);
+      if (mode == "signed-out") return Response.json({ loginUrl: "/auth/login" }, { status: 401 });
+      if (u.endsWith("/me")) return Response.json({ user: "ada" });
+      if (u.endsWith("/api/sessions")) return Response.json({ sessions: [] });
+      if (u.includes("/api/runs/active")) return Response.json({ runId: null });
+      return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+    const map = new Map<string, string>();
+    (globalThis as Record<string, unknown>).localStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    try {
+      const adapter = quartermasterAdapter("https://agents.example.com", "Team Agent");
+      expect(await adapter.identify()).toEqual({ ok: false, reason: "Couldn't reach Team Agent", unreachable: true });
+      const offs: unknown[] = [];
+      const panel = servicePanel(adapter, "doc123", {
+        items: () => {},
+        apply: () => {},
+        off: (reason, signIn, retry) => offs.push({ reason, signIn, retry }),
+        runs: () => {},
+        activeRun: () => {},
+      });
+      await panel.load();
+      expect(offs.at(-1)).toEqual({ reason: "Couldn't reach Team Agent", signIn: undefined, retry: true });
+      // Signed out is not a fault of the service's: a link to sign in, no Try again.
+      mode = "signed-out";
+      await panel.load();
+      expect(offs.at(-1)).toEqual({
+        reason: "You are not signed in to Team Agent",
+        signIn: "https://agents.example.com/auth/login",
+        retry: false,
+      });
+      mode = "up";
+      await panel.load();
+      expect(offs.at(-1)).toEqual({ reason: null, signIn: undefined, retry: false });
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
+
 describe("quartermasterAdapter HTTP/SSE wire mapping", () => {
   test("calls Quartermaster endpoints with credentials:include and translates SSE + abort", async () => {
     const calls: { method: string; url: string; credentials?: RequestCredentials; body?: unknown }[] = [];

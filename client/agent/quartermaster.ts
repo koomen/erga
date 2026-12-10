@@ -84,7 +84,7 @@ export function quartermasterAdapter(baseUrl: string, name: string): AgentServic
 
     async identify(): Promise<AgentServiceIdentity> {
       const me = await req<{ user?: string; displayName?: string; loginUrl?: string }>("GET", "/me").catch(() => null);
-      if (!me) return { ok: false, reason: `Couldn't reach ${name}` };
+      if (!me) return { ok: false, reason: `Couldn't reach ${name}`, unreachable: true };
       if (me.status == 401) {
         const at = me.body.loginUrl?.startsWith("/") ? me.body.loginUrl : "/auth/login";
         return { ok: false, reason: `You are not signed in to ${name}`, signInUrl: `${base}${at}` };

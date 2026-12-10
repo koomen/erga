@@ -139,6 +139,8 @@ const input = $("agent-input") as HTMLTextAreaElement,
 let service: ServicePanel | null = null;
 let serviceKey = "";
 let serviceSignIn: string | null = null;
+// The service gave no answer: the pane offers Try again, and asks again by itself when the tab or the network comes back.
+let serviceRetry = false;
 let serviceRuns: readonly AgentServiceThreadSummary[] = [];
 let serviceThread: string | null = null;
 const talk = chat({
@@ -378,7 +380,7 @@ function renderBusy() {
   if (input.placeholder != placeholder) input.placeholder = placeholder;
   // (Drawn again only when it changed: the key field below it keeps what's typed.)
   if (off) {
-    const offKey = serviceSignIn ? `${off}\n${serviceSignIn}` : off;
+    const offKey = serviceSignIn ? `${off}\n${serviceSignIn}` : serviceRetry ? `${off}\nretry` : off;
     if (hint.dataset.off != offKey || hint.hidden) {
       showHint(off, true);
       hint.dataset.off = offKey;
@@ -390,6 +392,17 @@ function renderBusy() {
         a.rel = "noopener noreferrer";
         a.textContent = `Sign in to ${service?.adapter.name ?? "the agent service"}`;
         hint.append(`${off}. `, a, ".");
+      } else if (serviceRetry) {
+        // Fixed where it shows: no reload. The button is off while it asks, so a second press asks nothing twice.
+        hint.textContent = "";
+        const again = document.createElement("button");
+        again.type = "button";
+        again.textContent = "Try again";
+        again.addEventListener("click", () => {
+          again.disabled = true;
+          void service?.load().finally(() => (again.disabled = false));
+        });
+        hint.append(`${off}. `, again, ".");
       }
     }
     if (!service) noKeyLinks();
@@ -809,6 +822,7 @@ const loader = createAgentLoader({
       service?.destroy();
       serviceKey = nextKey;
       serviceSignIn = null;
+      serviceRetry = false;
       serviceRuns = [];
       serviceThread = null;
       stopBtn.hidden = true;
@@ -837,9 +851,10 @@ const loader = createAgentLoader({
             );
           if (ev.t == "tool" && ev.status != "running") window.dispatchEvent(new Event("erga:agent-tool"));
         },
-        off(reason, signIn) {
+        off(reason, signIn, retry) {
           off = reason;
           serviceSignIn = signIn ?? null;
+          serviceRetry = retry;
           renderBusy();
         },
         runs(list, current) {
@@ -866,6 +881,7 @@ const loader = createAgentLoader({
       service = null;
       serviceKey = "";
       serviceSignIn = null;
+      serviceRetry = false;
       serviceRuns = [];
       serviceThread = null;
       stopBtn.hidden = true;
@@ -968,9 +984,11 @@ function begin() {
   begun = true;
   events.start();
 }
-window.addEventListener("focus", () => {
-  if (service && serviceSignIn) void service.load();
-});
+const serviceAgain = () => {
+  if (service && (serviceSignIn || serviceRetry)) void service.load();
+};
+window.addEventListener("focus", serviceAgain);
+window.addEventListener("online", serviceAgain);
 if (document.body.classList.contains("agent-open")) void load();
 else
   new MutationObserver((_, o) => {

@@ -22,8 +22,11 @@ export interface ServicePanelHooks {
   items(items: LogItem[], busy: boolean): void;
   /** Applies one incremental LogEvent from the active run or user action. */
   apply(ev: LogEvent): void;
-  /** Called whenever the panel cannot talk to the service (null: connected); signIn links to the service's login page. */
-  off(reason: string | null, signIn?: string): void;
+  /**
+   * Called whenever the panel cannot talk to the service (null: connected); signIn links to the service's login page,
+   * and retry says that the service gave no answer, so load() again may work.
+   */
+  off(reason: string | null, signIn: string | undefined, retry: boolean): void;
   /** Updates the list of past runs/conversations and which threadRef is currently active. */
   runs(list: readonly AgentServiceThreadSummary[], current: string | null): void;
   /** Reports whether a remote run is currently active (enables the Stop button). */
@@ -153,13 +156,13 @@ export function servicePanel(adapter: AgentServiceAdapter, doc: string | null, h
       const id = await adapter.identify();
       if (!id.ok) {
         detach();
-        hooks.off(id.reason, id.signInUrl);
+        hooks.off(id.reason, id.signInUrl, !!id.unreachable);
         return;
       }
       user = id.user;
       threadRef = readStored() ?? `web:${user}:${crypto.randomUUID()}`;
       writeStored(threadRef);
-      hooks.off(null);
+      hooks.off(null, undefined, false);
       const [state, runs] = await Promise.all([adapter.loadThread(threadRef), adapter.listRuns(20).catch(() => [])]);
       cachedRuns = runs;
       hooks.runs(cachedRuns, threadRef);
