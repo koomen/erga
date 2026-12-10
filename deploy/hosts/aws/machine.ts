@@ -220,33 +220,6 @@ ${strip}
 `;
 }
 
-/**
- * Rewrites `PRIVATE_AGENT_CONF` on an existing machine atomically to match `privateAgentNginxConf(host)`, validates
- * it with `nginx -t`, and reloads nginx when changed. Prints `unchanged` or `updated` as its last line.
- */
-export function syncPrivateAgentNginxScript(host: string): string {
-  const b64 = Buffer.from(privateAgentNginxConf(host), "utf8").toString("base64");
-  return `set -euo pipefail
-tmp=$(mktemp /etc/nginx/.erga-private-agent.conf.XXXXXX)
-trap 'rm -f "$tmp"' EXIT
-printf '%s' '${b64}' | base64 -d > "$tmp"
-chmod 644 "$tmp"
-if [ -f ${PRIVATE_AGENT_CONF} ] && cmp -s "$tmp" ${PRIVATE_AGENT_CONF}; then
-  echo "unchanged"
-  exit 0
-fi
-if systemctl is-active --quiet erga-private-agent; then
-  /usr/sbin/nginx -t -c "$tmp" >/dev/null 2>&1 || { /usr/sbin/nginx -t -c "$tmp" >&2; exit 1; }
-  mv "$tmp" ${PRIVATE_AGENT_CONF}
-  /usr/sbin/nginx -c ${PRIVATE_AGENT_CONF} -s reload || systemctl restart erga-private-agent
-else
-  mv "$tmp" ${PRIVATE_AGENT_CONF}
-  systemctl restart erga-private-agent
-fi
-echo "updated"
-`;
-}
-
 /** Reads `PRIVATE_AGENT_CONF` as single-line base64 (exact bytes) or prints `MISSING` when absent. */
 export const readPrivateAgentNginxScript = () =>
   `set -euo pipefail
