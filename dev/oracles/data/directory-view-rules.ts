@@ -156,6 +156,8 @@ function evalSpecMatrix(history: AccessHistory): AccessMatrix[] {
   return out;
 }
 
+let drives = 0;
+
 defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
   id: "data.directory.document-view-rules",
   owns: ["server/directory/directory.ts", "server/directory/users.ts", "server/directory/access.ts", "server/documents/view.ts"],
@@ -221,7 +223,12 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
         const bob = await h.seedUser("bob", { role: "user" });
         const cy = await h.seedUser("cy", { role: "user", groups: ["workspace:example.com"] });
         const dan = await h.seedUser("dan", { role: "user", groups: [] });
-        await h.seedDoc("ada", "docacc01", "notes");
+        // Trap: the server keeps who may view an address in memory for the whole process (server/documents/view.ts), and
+        // each drive is a server of its own at the same host: a drive that bun's timeout left running beside the next one
+        // answered from the other's memory ("bob true" on a history that never shared, under a load of 80, 2026-12-10).
+        // Each drive's document has an address of its own.
+        const slug = `notes${++drives}`;
+        await h.seedDoc("ada", "docacc01", slug);
 
         const whoAda = { login: "ada", admin: true };
         // Grant cy and dan document shares first, then clear their individual server access so domain rules & Anyone can sign in decide!
@@ -237,7 +244,7 @@ defineOracle<AccessHistory, AccessHistory, AccessMatrix[]>({
             "sec-fetch-dest": "document",
             "sec-fetch-mode": "navigate",
           };
-          const req = new Request(`https://${APP_HOST}/ada/notes`, { method: "GET", headers });
+          const req = new Request(`https://${APP_HOST}/ada/${slug}`, { method: "GET", headers });
           if (who) {
             // Each view probes current access rules with a fresh sign-in after the preceding step.
             const signInMs = ++clockMs;
