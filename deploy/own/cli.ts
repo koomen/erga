@@ -58,8 +58,8 @@
 // the domain's wildcard DNS record and the Worker's route there; the Worker of the old address goes when a page
 // answers on the domain). A run again makes a record or a route that the pages' domain lacks. With single sign-on a person is known by their email address there, so each account keeps
 // its person by an address: --keep <username>=<address>; an account whose sign-in before verified one address
-// (Google's) keeps it by that one. GitHub's sign-in gives no address: the move stops until an admin's account has one.
-// The dry run says each change, and which accounts have no address yet.
+// (Google's, or the server's extra OIDC issuer's) keeps it by that one. GitHub's sign-in gives no address: the move
+// stops until an admin's account has one. The dry run says each change, and which accounts have no address yet.
 //
 // Each run ends in one of these lines: DRY RUN (the plan), DONE, WAIT (the user's step is still open: run the same
 // command again) or FAIL (what is wrong, and what to do). A run again goes on from where the last one stopped. In a
@@ -355,6 +355,7 @@ async function setUp(a: Answers, o: Run): Promise<"done" | "dry" | "wait" | "pag
       );
       return "dry";
     }
+    // (terminal: the dry run before the sign-in. It says no check, and its plan says the sign-in first: flow.ts, planText.)
     if (o.dryRun && (state.at == "app" || state.at == "build" || state.at == "page" || state.at == "terminal")) {
       printPlan(a, seen, []);
       return "dry";

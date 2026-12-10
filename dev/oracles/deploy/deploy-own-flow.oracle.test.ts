@@ -4,7 +4,7 @@
 // The state machine runs in lockstep with the toy model (./toy.ts) on random histories. What the command says in each
 // situation (its options, each stop's reason, its plans) is in ./own-flow-says.ts.
 //
-// Survivors: 806 of the 818 faults that gaps.ts plants in deploy/own/flow.ts are caught.
+// Survivors: 817 of the 829 faults that gaps.ts plants in deploy/own/flow.ts are caught.
 //   - OPTION_NAMES' "<host>" (1): the address is the command's first word, no option, and nothing reads its name
 //     (deploy/own/cli.ts takes only the names that start with "--").
 //   - the ", " between ACCESS_OPEN's paths, in three texts (3): ACCESS_OPEN is one path.
@@ -355,6 +355,7 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
     const pt = planText(cur, seen);
     const mt = moveText(cur, seen, { worker: "erga-example-com", again: "bun erga setup erga.example.com" });
     const chk = checksOf(cur, seen);
+    const looked = !!seen.login?.ok;
     const accName = accountName(cur, seen);
     const dtNew = deploysText(cur, "erga-example-com", "its setup page", false);
     const dtRuns = deploysText(cur, "erga-example-com", "its Deploy page", true);
@@ -367,10 +368,12 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
     const acTxt = accountsText(cur, seen, "bun erga setup erga.example.com");
 
     observe("text_checks", {
-      planMatchesHost: pt[0]!.includes("Cloudflare account") && pt.some((l) => l.includes("$5 a month")),
-      // (With no account answered the command has looked into none, and names no check.)
-      checksMatch: cur.account ? chk[0] === "Signed in to Cloudflare" : chk.length === 0,
-      freeLineMatch: !cur.account || (seen.live?.version ? chk.length === 2 : chk.length === 3 && chk[2] === "erga.example.com is free"),
+      // (Before the sign-in the plan names no account: it says the sign-in first.)
+      planMatchesHost: pt[0]!.includes("Cloudflare account") === looked && pt.some((l) => l.includes("$5 a month")),
+      // (Before the sign-in, and with no account answered, the command has looked into none, and names no check.)
+      checksMatch: looked && cur.account ? chk[0] === "Signed in to Cloudflare" : chk.length === 0,
+      freeLineMatch:
+        !(looked && cur.account) || (seen.live?.version ? chk.length === 2 : chk.length === 3 && chk[2] === "erga.example.com is free"),
       accNameOk: accName === (seen.choices.find((c) => c.id === cur.account)?.name ?? cur.account),
       deploysMatch:
         cur.deploys === "cloud"

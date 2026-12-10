@@ -72,7 +72,7 @@ export interface Account {
   admin: boolean;
   /** It signs in with the organization's single sign-on already. */
   sso: boolean;
-  /** The addresses that its sign-ins before verified (Google's sign-in gives one; GitHub's gives none). */
+  /** The addresses that its sign-ins before verified (Google's, or the server's extra OIDC issuer's; GitHub's gives none). */
   emails: string[];
   /** The address of the row that keeps the account for its person, when setup wrote one. */
   keeps: string | null;
@@ -340,7 +340,8 @@ const names = (all: string[], most = 12) => `${all.slice(0, most).join(", ")}${a
  *   sso       the account signs in with the organization's sign-in already
  *   given     --keep names it, with its person's address
  *   kept      a row from a run before keeps it
- *   verified  its sign-in before verified one address (Google's), which no other account has: that address keeps it
+ *   verified  its sign-in before verified one address (Google's, or the server's extra OIDC issuer's), which no
+ *             other account has: that address keeps it
  *   none      no address: nobody signs in to it, and it stays as it is, until a run gives its --keep
  */
 export function keepsOf(
@@ -611,10 +612,11 @@ export const accountName = (a: Answers, s: Seen) => s.choices.find((c) => c.id =
 
 /**
  * What the dry run checked, each as a line that passed. An address that this instance has already is not "free": the
- * plan says that it runs. With no account answered the command has looked into none (facts.ts, observe): no line.
+ * plan says that it runs. Before the sign-in, and with no account answered, the command has looked into none
+ * (facts.ts, observe): no line.
  */
 export function checksOf(a: Answers, s: Seen): string[] {
-  if (!a.account) return [];
+  if (!s.login?.ok || !a.account) return [];
   return [
     "Signed in to Cloudflare",
     `The account ${accountName(a, s)} holds ${zoneOf(a.host, s.zones)}`,
@@ -669,7 +671,9 @@ export function accountsText(a: Answers, s: Pick<Seen, "accounts">, again: strin
   return [
     ...(given.length ? [`by the address that you gave (--keep): ${names(given)}`] : []),
     ...(kept.length ? [`by the address that a run before gave: ${names(kept)}`] : []),
-    ...(verified.length ? [`by the address that Google verified at their sign-in before: ${names(verified)}`] : []),
+    ...(verified.length
+      ? [`by an address that Google (or the server's extra OIDC issuer) verified at their sign-in before: ${names(verified)}`]
+      : []),
     ...(has.length ? [`with the organization's sign-in already: ${names(has)}`] : []),
     ...(none.length
       ? [
@@ -731,7 +735,11 @@ export function moveText(a: Answers, s: Seen, o: { worker: string; again: string
   return lines;
 }
 
-/** The plan, as the agent says it before the user's yes. */
+/**
+ * The plan, as the agent says it before the user's yes. Before the sign-in to Cloudflare the command has looked at
+ * nothing: the plan names no account, and says the sign-in first (with --remote and no terminal the user runs the
+ * command themselves: stateOf, terminal), then what the answers alone give.
+ */
 export function planText(a: Answers, s: Seen): string[] {
   const secret = `you type its client secret ${a.remote ? "in your terminal" : "on a page that opens"}`;
   const opens = `its setup page opens ${a.remote ? "from a link on your terminal" : "in your browser"}`;
@@ -746,7 +754,12 @@ export function planText(a: Answers, s: Seen): string[] {
   const agentsLine = a.agents ? [`• external agents: ${agentsOf(a)}`] : [];
   const n = namesOf(a.host);
   return [
-    `I will make Erga at ${a.host}, in the Cloudflare account ${accountName(a, s)}:`,
+    ...(s.login?.ok
+      ? [`I will make Erga at ${a.host}, in the Cloudflare account ${accountName(a, s)}:`]
+      : [
+          `The command is not signed in to Cloudflare yet, so it has checked nothing. The sign-in is its first step, and yours${a.remote && !s.terminal ? ": this shell has no terminal (--remote), so you run the command in your own terminal" : ""}.`,
+          `After the sign-in it checks the account and the address. If ${a.host} is free, it makes Erga there:`,
+        ]),
     `• a Worker (${n.worker}), a D1 database, an R2 bucket and a DNS record`,
     `• the documents' pages on ${pagesOf(a)}: each document on a subdomain of its own`,
     signIn,
