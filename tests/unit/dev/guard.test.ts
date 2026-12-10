@@ -26,6 +26,10 @@ test("the known mistakes are refused, each with what to do", () => {
     ["rm -rf $DIR/build", "${VAR:?}"],
     ['rm -rf "${DIR}/build"', "${VAR:?}"],
     ["ln -s ../../node_modules node_modules", "bun install --frozen-lockfile"],
+    // A CPU burner runs on through a gate's pause (2026-12-10: four gates failed beside eight of them).
+    ["for i in 1 2; do nice -n 19 yes > /dev/null & done", "a gate pauses those"],
+    ["yes >/dev/null &", "a gate pauses those"],
+    ["stress-ng --cpu 8", "a gate pauses those"],
     ["bash <<EOF\ngit push origin task\nEOF", "bun erga push"],
     ["cat > a.md <<EOF\ntext\nEOF\ngit push", "bun erga push"],
   ];
@@ -46,6 +50,7 @@ test("the right forms run", () => {
     'rm -rf "${DIR:?}/build" /tmp/literal',
     "rm -f $(git ls-files -o)",
     "ln -s a.txt b.txt",
+    "yes | bun x --init",
     "bun run test",
     "grep -rn 'pkill' AGENTS.md",
     "cat > notes.md <<'EOF'\nnever a plain `git push`\ngit push origin main\nEOF\nwc -w notes.md",

@@ -40,6 +40,10 @@ export function verdict(command: string): Verdict | null {
       };
     if (/^rm\s/.test(p) && /\$(?!\{\w+:\?)(?!\()/.test(p))
       return { why: 'rm takes a literal path or "${VAR:?}": with a bare $VAR, an empty variable removes the wrong folder.' };
+    if (/^(nice\s+(-n\s*)?-?\d+\s+)?(yes\b.*>\s*\/dev\/null|stress(-ng)?\b)/.test(p))
+      return {
+        why: "No load of your own making: a gate's pause (dev/turn.ts, pauseHeavyJobs) stops test runs only, so a CPU burner runs on through the merger's gate and fails its browser tests. To try a test under load, run test runs (bun run test:e2e <file>) side by side: a gate pauses those.",
+      };
     if (/^ln\s+-\w*s/.test(p) && /node_modules/.test(p))
       return {
         why: "Never link node_modules: git add -A commits the link, and each deploy then fails. Run bun install --frozen-lockfile in the folder (bun erga start does it).",
