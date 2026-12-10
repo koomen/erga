@@ -158,8 +158,8 @@ What it proves, at the moment it ran:
 
 What it does not prove:
 - That GitHub's build is the source: rebuild the commit (bun deploy/pipeline/build.ts) and compare release-github.sha256.
-- The static files of an instance for members only: Cloudflare cannot give them back, and a stranger gets none (that
-  fact fails).
+- The static files of an instance for members only: Cloudflare cannot give them back, and a stranger gets none (a
+  known gap: that fact proves only that each is refused to a stranger).
 - Cloudflare's own settings around the Worker (Access, DNS, WAF), or anything after it ran.
 `;
 

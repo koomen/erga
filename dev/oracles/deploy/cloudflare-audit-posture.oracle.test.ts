@@ -3,7 +3,8 @@
 // security facts (the Worker version that serves, its modules, runtime config and static files against GitHub's build,
 // its settings, bindings and secrets, the front door) and passes on a deployment that is exactly what the code and the
 // entry say; any one change to the Worker, a setting, a binding or a front door answer, or a read that fails, makes it
-// fail and name that fact. On an instance for members only, a stranger reads no static file: that fact fails closed.
+// fail and name that fact. On an instance for members only, a stranger reads no static file: a known gap, where the
+// audit proves only that each is refused, and fails on one a stranger gets.
 //
 // The world is Cloudflare's API as a fake fetch that serves the Worker a deploy of GitHub's build makes
 // (worker-form.ts, workerMetadata), and a front door that answers as the server does for a stranger.
@@ -41,6 +42,7 @@ const FILES = 5;
 /** A change to the static files shows only where a stranger reads them. */
 const served = (s: Shape, observed: string): Shows => (s == "members" ? null : ["code.static-files", ALL_FILES, observed]);
 const ALL_FILES = `${FILES} files, as GitHub built them`;
+const REFUSED = `${FILES} files refused to a stranger (members only: their bytes are not proven)`;
 const SECRETS = "SECRETS_KEY, SESSION_SECRET (+ other secrets)";
 
 type Shape = "open" | "members" | "agents-off";
@@ -65,6 +67,7 @@ const CHANGES = {
   "code-large-byte": (s: Shape) => served(s, `3 same, 1 not served, 0 unread; differ: /_erga/shared/${LARGE}/big.wasm`),
   "code-assets-gone": (s: Shape) => served(s, "0 same, 5 not served, 0 unread"),
   "code-asset-unserved": () => null,
+  "code-members-file-open": (s: Shape) => (s == "members" ? ["code.static-files", REFUSED, "4 refused, 1 served, 0 unread"] : null),
   "code-health-garbage": () => ["code.health-version", VERSION, UNREAD],
   "settings-deploy-reordered": () => null,
   "settings-entry-drift": () => ["settings.SERVER_DEFAULTS", '{"public_sharing":false}', '{"public_sharing":true}'],
@@ -94,9 +97,7 @@ const Plan = Schema.Struct({
 });
 type Plan = typeof Plan.Type;
 
-/** What a clean deployment of the shape shows anyway: an instance for members only gives a stranger no static file. */
-const baseline = (s: Shape): Shows => (s == "members" ? ["code.static-files", ALL_FILES, UNREAD] : null);
-const expectedShows = (p: Plan): Shows => (CHANGES[p.change](p.shape) as Shows) ?? baseline(p.shape);
+const expectedShows = (p: Plan): Shows => CHANGES[p.change](p.shape) as Shows;
 
 /** The settings only the build's own upload gives (the entry gives the rest). */
 const BUILD_SETTINGS = ["settings.ERGA_VERSION", "settings.ERGA_UPLOAD"];
@@ -153,7 +154,7 @@ interface Outcome {
   unrecorded: string[];
   /** The changed fact, when the audit did not fail on it. */
   missed: string | null;
-  /** On no change: the facts that failed besides the baseline one. */
+  /** On no change: the facts that failed. */
   falseAlarms: string[];
   /** A secret's value shows in a fact. */
   leaked: boolean;
@@ -267,7 +268,7 @@ defineOracle<Plan, Plan, Outcome>({
   law: {
     id: "deploy.cloudflare-audit-posture",
     statement:
-      "For every Cloudflare instance shape, auditCloudflare records every required security fact (the serving version, its modules, runtime config and static files against GitHub's build, settings, bindings, secrets, front door), passes iff the deployment is exactly what the code and the entry say, fails naming the changed fact on any single change or failed read, fails closed on static files it cannot read, and never shows a secret.",
+      "For every Cloudflare instance shape, auditCloudflare records every required security fact (the serving version, its modules, runtime config and static files against GitHub's build, settings, bindings, secrets, front door), passes iff the deployment is exactly what the code and the entry say, fails naming the changed fact on any single change or failed read, fails closed on static files it cannot read, on an instance for members only passes only when a stranger is refused every static file (their bytes are a known gap), and never shows a secret.",
     authority: "deploy/hosts/cloudflare/posture.ts, deploy/hosts/cloudflare/deployer/worker-form.ts, deploy/live/front.ts",
   },
   arbitrary: Arbitrary.schema(Plan),
@@ -277,11 +278,12 @@ defineOracle<Plan, Plan, Outcome>({
     constructed: [
       con("clean-open", ["pass"], () => ({ shape: "open", change: "none" })),
       con("clean-agents-off", ["pass"], () => ({ shape: "agents-off", change: "none" })),
-      con("clean-members", ["fail"], () => ({ shape: "members", change: "none" })),
+      con("clean-members", ["pass"], () => ({ shape: "members", change: "none" })),
       ...(Object.keys(CHANGES) as Change[])
         .filter((c) => c != "none")
         .map((c) => {
-          const shape: Shape = c.startsWith("settings-agents") || c == "front-mcp-open" ? "agents-off" : "open";
+          const shape: Shape =
+            c.startsWith("settings-agents") || c == "front-mcp-open" ? "agents-off" : c == "code-members-file-open" ? "members" : "open";
           return con(`change-${c}`, [CHANGES[c](shape) ? "fail" : "pass"], () => ({ shape, change: c }) as Plan);
         }),
     ],
@@ -396,6 +398,7 @@ defineOracle<Plan, Plan, Outcome>({
         const served = (method: string, url: string) => {
           const u = new URL(url);
           const r = frontDoor(p.shape, method, u, files);
+          if (c == "code-members-file-open" && u.pathname == "/_erga/style.css") return { status: 200, body: files[u.pathname]! };
           if (c == "code-health-stale" && u.pathname == "/api/health")
             return { status: 200, body: JSON.stringify({ version: OTHER, upload: UPLOAD }) };
           if (c == "code-health-garbage" && u.pathname == "/api/health") return { status: 200, body: "<html>maintenance</html>" };
@@ -424,7 +427,6 @@ defineOracle<Plan, Plan, Outcome>({
         const target = want?.[0] ?? null;
         const changed = run.facts.find((f) => f.id == target);
         const norm = (v: string, w: string | undefined) => (w == ANY ? ANY : v.replace(/^[0-9a-f]{64}$/, H));
-        const baseId = baseline(p.shape)?.[0];
         observe("reach", run.ok ? "pass" : "fail");
         observe("outcome", {
           ok: run.ok,
@@ -436,7 +438,7 @@ defineOracle<Plan, Plan, Outcome>({
           shows: changed ? [changed.id, norm(changed.expected, want?.[1]), norm(changed.observed, want?.[2])] : null,
           unrecorded: required(p.shape).filter((id) => !run.facts.some((f) => f.id == id)),
           missed: target && !run.facts.some((f) => f.id == target && !f.ok) ? target : null,
-          falseAlarms: CHANGES[c](p.shape) ? [] : run.facts.filter((f) => !f.ok && f.id != baseId).map((f) => f.id),
+          falseAlarms: CHANGES[c](p.shape) ? [] : run.facts.filter((f) => !f.ok).map((f) => f.id),
           leaked: run.facts.some((f) => f.expected.includes(secretValue) || f.observed.includes(secretValue)),
         } satisfies Outcome);
       },
@@ -456,9 +458,9 @@ defineOracle<Plan, Plan, Outcome>({
         ),
     },
     {
-      name: "catches an audit that passes static files it could not read",
+      name: "catches an audit that passes a members-only instance that gives a stranger a static file",
       law: "deploy.cloudflare-audit-posture",
-      history: "clean-members",
+      history: "change-code-members-file-open",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint == "outcome" ? { ...o, value: { ...(o.value as Outcome), ok: true, shows: null } } : o)),
     },

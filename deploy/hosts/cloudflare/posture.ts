@@ -11,7 +11,8 @@
 // Facts, settings and the evidence's form are shared with AWS's audit (deploy/audit.ts).
 //
 // Trap: Cloudflare has no way to read back a version's static files: they are checked through the front door. On an
-// instance only for members (SSO) a stranger gets none of them, so that fact stays unread, and fails.
+// instance only for members (SSO) a stranger gets none of them: a known gap, where the fact proves only that the gate
+// refuses each one.
 
 import type { Release } from "../../deployer/release-format.ts";
 import { canonical, type Fact, fact, fileList, SECRET_NAMES, SECRETS_REQUIRED, settingFacts, sha256, shown, UNREAD } from "../../audit.ts";
@@ -83,6 +84,24 @@ export function servedAs(path: string, want: Uint8Array | undefined, wantHash: s
   const g = new TextDecoder().decode(got.bytes);
   const k = w.lastIndexOf("</body>");
   return k >= 0 && g.length > w.length && g.startsWith(w.slice(0, k)) && g.endsWith(w.slice(k)) ? "same" : "differs";
+}
+
+/**
+ * The static files of an instance for members only, a known gap: Cloudflare gives no static file back, and the gate
+ * refuses a stranger each one, so their bytes are not proven. The fact proves only that each is refused (401, 403, or
+ * a redirect to sign in), and fails on one a stranger gets or that could not be read.
+ */
+export function refusedFiles(n: number, got: (Served | null | undefined)[] | null): Fact {
+  const refused = (s: Served) => s.status == 401 || s.status == 403 || (s.status >= 300 && s.status < 400);
+  const r = got?.filter((s) => s && refused(s)).length ?? 0;
+  const unread = got?.filter((s) => !s).length ?? 0;
+  const want = `${n} files refused to a stranger (members only: their bytes are not proven)`;
+  return fact(
+    "code.static-files",
+    "code",
+    got ? want : UNREAD,
+    got && unread < n ? (r == n ? want : `${r} refused, ${n - r - unread} served, ${unread} unread`) : null
+  );
 }
 
 const BINDING_KEYS = ["class_name", "database_id", "bucket_name", "service"];
@@ -182,26 +201,29 @@ export function judge(spec: CloudflareSpec, seen: Observed): Fact[] {
     : null;
   facts.push(fact("code.runtime", "code", wantRuntime, seenRuntime));
   const files = gh ? releaseFiles(gh) : null;
-  const assets = gh ? servedAssets(gh) : {};
-  const tally = { same: 0, "not served": 0, differs: [] as string[], unread: 0 };
-  for (const [path, hash] of Object.entries(files ?? {})) {
-    const as = servedAs(path, assets[path], hash, seen.files[path]);
-    if (as == null) tally.unread++;
-    else if (as == "differs") tally.differs.push(path);
-    else tally[as]++;
-  }
   const n = Object.keys(files ?? {}).length;
-  facts.push(
-    fact(
-      "code.static-files",
-      "code",
-      files ? `${n} files, as GitHub built them` : UNREAD,
-      files && tally.unread < n
-        ? `${tally.same} same, ${tally["not served"]} not served, ${tally.unread} unread${tally.differs.length ? `; differ: ${tally.differs.slice(0, 5).join(", ")}` : ""}`
-        : null,
-      !!files && tally.same > 0 && tally.unread == 0 && !tally.differs.length
-    )
-  );
+  if (membersOnly(spec)) facts.push(refusedFiles(n, files && Object.keys(files).map((path) => seen.files[path])));
+  else {
+    const assets = gh ? servedAssets(gh) : {};
+    const tally = { same: 0, "not served": 0, differs: [] as string[], unread: 0 };
+    for (const [path, hash] of Object.entries(files ?? {})) {
+      const as = servedAs(path, assets[path], hash, seen.files[path]);
+      if (as == null) tally.unread++;
+      else if (as == "differs") tally.differs.push(path);
+      else tally[as]++;
+    }
+    facts.push(
+      fact(
+        "code.static-files",
+        "code",
+        files ? `${n} files, as GitHub built them` : UNREAD,
+        files && tally.unread < n
+          ? `${tally.same} same, ${tally["not served"]} not served, ${tally.unread} unread${tally.differs.length ? `; differ: ${tally.differs.slice(0, 5).join(", ")}` : ""}`
+          : null,
+        !!files && tally.same > 0 && tally.unread == 0 && !tally.differs.length
+      )
+    );
+  }
 
   // settings: each plain setting and binding as a deploy of the build gives them, and the secrets by name only.
   // Without the build's own upload, the entry still gives its settings: each is named, and the rest are unknown.

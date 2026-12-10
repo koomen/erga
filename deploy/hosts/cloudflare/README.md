@@ -28,5 +28,5 @@ What it proves, at the moment it runs:
 
 What it does not prove: that GitHub's build is the source (rebuild the commit with `bun deploy/pipeline/build.ts` and
 compare `release-github.sha256`); the static files of an instance for members only, which Cloudflare cannot give back
-and a stranger never gets (that fact fails); Cloudflare's own settings around the Worker (Access, DNS, WAF); anything
+and a stranger never gets (a known gap: the fact proves only that each is refused to a stranger); Cloudflare's own settings around the Worker (Access, DNS, WAF); anything
 after it ran.

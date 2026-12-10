@@ -6,7 +6,7 @@ import { sha256, UNREAD } from "../../../deploy/audit.ts";
 import type { CloudflareEntry } from "../../../deploy/cli/config.ts";
 import { writeCloudflareEvidence } from "../../../deploy/hosts/cloudflare/audit.ts";
 import type { CloudflareSpec } from "../../../deploy/hosts/cloudflare/deployer/worker-form.ts";
-import { judge, type Observed, servedAs } from "../../../deploy/hosts/cloudflare/posture.ts";
+import { judge, type Observed, refusedFiles, servedAs } from "../../../deploy/hosts/cloudflare/posture.ts";
 
 const enc = new TextEncoder();
 const spec: CloudflareSpec = {
@@ -90,4 +90,13 @@ test("writeCloudflareEvidence: sha256sum -c passes on the folder, and a secret's
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("refusedFiles: members only passes when a stranger is refused each file (401, 403, a redirect), else fails", () => {
+  const s = (status: number) => ({ status, bytes: new Uint8Array() });
+  expect(refusedFiles(3, [s(401), s(403), s(302)]).ok).toBe(true);
+  expect(refusedFiles(3, [s(401), s(200), s(404)])).toMatchObject({ ok: false, observed: "1 refused, 2 served, 0 unread" });
+  expect(refusedFiles(2, [s(401), null])).toMatchObject({ ok: false, observed: "1 refused, 0 served, 1 unread" });
+  expect(refusedFiles(2, [null, null])).toMatchObject({ ok: false, observed: UNREAD });
+  expect(refusedFiles(2, null)).toMatchObject({ ok: false, expected: UNREAD });
 });
