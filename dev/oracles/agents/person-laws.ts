@@ -1,4 +1,5 @@
-// Dual-target and integration behavioral oracles for System 6: agents/person/{bridge,sessions,routes}.ts.
+// Dual-target and integration behavioral oracles for System 6: agents/person/{bridge,routes}.ts.
+// (agents/person/sessions.ts: ./sessions-deep-laws.ts.)
 import { Arbitrary, Effect, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import {
@@ -18,11 +19,9 @@ import {
   threadKeyFor,
 } from "../../../agents/person/bridge.ts";
 import { agentApi, isAgentPath } from "../../../agents/person/routes.ts";
-import { type AgentSockets, type BridgeSocketEntry, docOf, PersonAgents } from "../../../agents/person/sessions.ts";
-import { type FromBridge, localChoice } from "../../../contracts/bridge/protocol.ts";
+import { localChoice } from "../../../contracts/bridge/protocol.ts";
 import { CurrentPlatform, toWeb } from "../../../server/http.ts";
 import type { Platform } from "../../../server/platform.ts";
-import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, type Verdict, violation } from "../index.ts";
 import { checkBridgeDeep, checkRoutesDeep } from "./person-bridge-routes-checks.ts";
 import {
@@ -456,205 +455,7 @@ defineOracle<readonly RawBridgeOp[]>({
   determinism: true,
 });
 
-// ================================================================ 2. PersonAgents Hibernation & Protocol (agents/person/sessions.ts)
-
-function makeStubPlatform(): Platform {
-  return {
-    agentSettings: async () => ({ missing: "no key" }),
-    directory: {
-      route: async (id: string) => ({ id, owner: "ada" }),
-      openAs: async () => null,
-      config: { get: async () => null },
-      activity: { serverTokens: async () => 0 },
-    },
-  } as unknown as Platform;
-}
-
-type SessionScenario =
-  | { readonly kind: "hibernation-asking" }
-  | { readonly kind: "hibernation-running" }
-  | { readonly kind: "hard-restart-closes-asking" }
-  | { readonly kind: "from-bridge-log" }
-  | { readonly kind: "only-doc-isolation" };
-
-defineOracle<SessionScenario>({
-  id: "agents.person.sessions-hibernation-and-log",
-  owns: ["agents/person/sessions.ts"],
-  law: {
-    id: "AGENTS-SESSIONS-01",
-    statement:
-      "PersonAgents preserves live bridge asking/running tools and busy:true across DO hibernation, closes them on hard restart when the bridge socket is gone, handles FromBridge { type: 'log' } frames by replacing & broadcasting the thread transcript, and enforces onlyDoc isolation.",
-    authority: "agents/person/sessions.ts, contracts/bridge/protocol.ts, tests/unit/agents/person-agent-hibernation.test.ts",
-  },
-  histories: {
-    enumerated: [
-      { name: "hibernation-asking", history: { kind: "hibernation-asking" } },
-      { name: "hibernation-running", history: { kind: "hibernation-running" } },
-      { name: "hard-restart-closes-asking", history: { kind: "hard-restart-closes-asking" } },
-      { name: "from-bridge-log", history: { kind: "from-bridge-log" } },
-      { name: "only-doc-isolation", history: { kind: "only-doc-isolation" } },
-    ],
-  },
-  states: ["hibernation-asking", "hibernation-running", "hard-restart-closes-asking", "from-bridge-log", "only-doc-isolation"],
-  model: (s) => {
-    switch (s.kind) {
-      case "hibernation-asking":
-        return { toolStatus: "asking", busy: true, docOfOk: true };
-      case "hibernation-running":
-        return { toolStatus: "running", busy: true, docOfOk: true };
-      case "hard-restart-closes-asking":
-        return { toolStatus: "error", busy: false, docOfOk: true };
-      case "from-bridge-log":
-        return { itemCount: 1, firstText: "Restored from local session", panelGotLog: true, docOfOk: true };
-      case "only-doc-isolation":
-        return { doc1Count: 1, doc2Count: 0, docOfOk: true };
-    }
-  },
-  targets: [
-    {
-      name: "real",
-      kind: "real",
-      drive: async (s, observe) => {
-        observe("reach", s.kind);
-        const docOfOk =
-          docOf(new URL("https://erga.example/api/agent?doc=doc1")) === "doc1" &&
-          docOf(new URL("https://erga.example/api/agent?doc=")) === null &&
-          docOf(new URL("https://erga.example/api/agent")) === null;
-        const sql = objectSql();
-
-        if (s.kind === "from-bridge-log") {
-          const panelReceived: Record<string, unknown>[] = [];
-          const bridgeEntry: BridgeSocketEntry = {
-            sockId: "s1",
-            info: { login: "ada", origin: "https://erga.example", grantId: "g1", onlyDoc: null, label: "Claude Code" },
-            send: () => {},
-            close: () => {},
-          };
-          const sockets: AgentSockets = {
-            panels: () => [
-              {
-                kind: "panel",
-                doc: "doc1",
-                login: "ada",
-                scope: "thread:doc1:ada",
-                origin: "https://erga.example",
-                send: (t) => panelReceived.push(JSON.parse(t)),
-              },
-            ],
-            bridges: () => [bridgeEntry],
-          };
-          const pa = new PersonAgents({ sql, platform: makeStubPlatform(), sockets });
-          await pa.bridgeMessage(
-            bridgeEntry,
-            JSON.stringify({ type: "hello", id: "b1", agent: "claude", label: "Claude Code", doc: "doc1" } satisfies FromBridge)
-          );
-          await pa.bridgeMessage(
-            bridgeEntry,
-            JSON.stringify({
-              type: "log",
-              doc: "doc1",
-              log: { items: [{ kind: "assistant", text: "Restored from local session" }], busy: false, undoable: 0 },
-            } satisfies FromBridge)
-          );
-          const conv = await pa.conversation("ada", "doc1");
-          const first = conv.items[0];
-          observe("result", {
-            itemCount: conv.items.length,
-            firstText: first && first.kind === "assistant" ? first.text : null,
-            panelGotLog: panelReceived.some((m) => m.type === "log"),
-            docOfOk,
-          });
-          return;
-        }
-
-        if (s.kind === "only-doc-isolation") {
-          const bridgeEntry: BridgeSocketEntry = {
-            sockId: "s-only",
-            info: { login: "ada", origin: "https://erga.example", grantId: "g1", onlyDoc: "doc1", label: "Scoped" },
-            send: () => {},
-            close: () => {},
-          };
-          const pa = new PersonAgents({ sql, platform: makeStubPlatform(), sockets: { panels: () => [], bridges: () => [bridgeEntry] } });
-          await pa.bridgeMessage(
-            bridgeEntry,
-            JSON.stringify({ type: "hello", id: "b1", agent: "claude", label: "Scoped", doc: "doc1" } satisfies FromBridge)
-          );
-          await pa.bridgeMessage(
-            bridgeEntry,
-            JSON.stringify({ type: "event", doc: "doc1", ev: { t: "text", delta: "ok" } } satisfies FromBridge)
-          );
-          await pa.bridgeMessage(
-            bridgeEntry,
-            JSON.stringify({ type: "event", doc: "doc2", ev: { t: "text", delta: "leaked" } } satisfies FromBridge)
-          );
-          const c1 = await pa.conversation("ada", "doc1");
-          const c2 = await pa.conversation("ada", "doc2");
-          observe("result", { doc1Count: c1.items.length, doc2Count: c2.items.length, docOfOk });
-          return;
-        }
-
-        // hibernation-asking / hibernation-running / hard-restart-closes-asking
-        const bridgeEntry: BridgeSocketEntry = {
-          sockId: "hib-1",
-          info: { login: "ada", origin: "https://erga.example", grantId: "g1", onlyDoc: null, label: "Claude Code" },
-          send: () => {},
-          close: () => {},
-        };
-        let liveBridges: BridgeSocketEntry[] = [bridgeEntry];
-        const sockets: AgentSockets = { panels: () => [], bridges: () => liveBridges };
-        const before = new PersonAgents({ sql, platform: makeStubPlatform(), sockets });
-        await before.bridgeMessage(
-          bridgeEntry,
-          JSON.stringify({
-            type: "hello",
-            id: "b1",
-            agent: "claude",
-            label: "Claude Code",
-            doc: "doc1",
-            threadId: "t1",
-          } satisfies FromBridge)
-        );
-        await before.agentPrompt("ada", "https://erga.example", "Run tool", null, undefined, "doc1", "Ada", "u1");
-        await before.bridgeMessage(
-          bridgeEntry,
-          JSON.stringify({
-            type: "event",
-            doc: "doc1",
-            ev:
-              s.kind === "hibernation-running"
-                ? { t: "tool", id: "call-1", name: "Bash", path: null, status: "running" }
-                : { t: "tool", id: "call-1", name: "Bash", path: null, status: "asking", detail: "Confirm?" },
-          } satisfies FromBridge)
-        );
-        if (s.kind === "hard-restart-closes-asking") liveBridges = [];
-        const after = new PersonAgents({ sql, platform: makeStubPlatform(), sockets });
-        const conv = await after.conversation("ada", "doc1");
-        const tool = conv.items.find((it) => it.kind === "tool");
-        observe("result", { toolStatus: tool && tool.kind === "tool" ? tool.status : null, busy: conv.busy, docOfOk });
-      },
-    },
-  ],
-  check: (_s, trace, exp): Verdict => {
-    const res = trace.find((o) => o.checkpoint === "result")?.value;
-    return differs("AGENTS-SESSIONS-01", "result", res, exp, "PersonAgents hibernation or log handling diverged") ?? pass;
-  },
-  calibrations: [
-    {
-      name: "hibernation-destroys-asking-card",
-      law: "AGENTS-SESSIONS-01",
-      difference: "PersonAgents hibernation",
-      history: "hibernation-asking",
-      corrupt: (trace) => {
-        const i = trace.findIndex((o) => o.checkpoint === "result");
-        if (i >= 0) trace[i] = { checkpoint: "result", value: { toolStatus: "error", busy: false, docOfOk: true } };
-        return trace;
-      },
-    },
-  ],
-  determinism: true,
-});
-
-// ================================================================ 3. Agent HTTP/WS Routes (agents/person/routes.ts)
+// ================================================================ 2. Agent HTTP/WS Routes (agents/person/routes.ts)
 
 const RoutePlanSchema = Schema.Struct({
   path: Schema.Literals(["/api/agent", "/api/agent/bridge", "/api/agent/events", "/api/agent/reset", "/api/agent/unknown"]),

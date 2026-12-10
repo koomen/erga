@@ -1,5 +1,5 @@
 // Deep security, schema, access-control & dispatch checks for agents/tools.ts,
-// imported by dev/oracles/agents/agents-tools.oracle.test.ts.
+// imported by dev/oracles/agents/tools-laws.ts.
 
 import * as Schema from "effect/Schema";
 import {

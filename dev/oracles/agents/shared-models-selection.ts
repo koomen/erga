@@ -1,7 +1,7 @@
 // Oracle for shared/models.ts (`agents.shared-models.selection`): which models a person can use with which keys and
 // settings, which one their agent is on, which ones a document's author may choose, and what the provider is asked
 // when an agent runs on a model it was offered: that model, at its own provider, with the key that opened it.
-// Imported by dev/oracles/agents/agents-run-models.oracle.test.ts.
+// Imported by dev/oracles/agents/run-models-laws.ts.
 //
 // Survivors: none. All 114 faults that gaps.ts plants in shared/models.ts are caught.
 
