@@ -1,31 +1,28 @@
 // Oracles for shared/browser dropped-file placement and upload state machine:
 //   - shared/browser/dropped.ts
 //   - shared/browser/uploads.ts
+// The uploads law has two halves: the real machine against a reference machine, step by step, and `lostOrTwice`,
+// which reads off the real machine alone that no file a person adds is lost without a sign or goes twice. What the
+// uploads show in words (alerts, rows, the page's files) is in ./shared-browser-uploads-shown.ts.
+//
+// Survivors: 544 of the 547 faults that gaps.ts plants in uploads.ts are caught.
+//   - `sends.length ? { ...s, files } : s` (1): a copy of the state with the same files in it.
+//   - `"id" in e ? ... : undefined` (1): an event without an id finds no file either way: every file has an id.
+//   - `bytes < 10 * MB` as <= (1): exactly 10 MB is "10 MB" with one decimal or with none.
 
 import { Arbitrary, Schema } from "effect";
 import { droppedFiles, placeIn } from "../../../shared/browser/dropped.ts";
 import {
   AGAIN_MS,
-  agentAlert,
-  agentKey,
   alertsOf,
   batchKey,
-  elementOf,
   fileKey,
   initial,
-  neverCame,
-  noPlace,
   PAUSES,
   pageOf,
-  placeKey,
-  problemOf,
-  raiseTo,
-  rowOf,
   SLOTS,
   SPEED_MS,
-  sizeText,
   step,
-  swept,
   TRIES,
   type Effect,
   type Event,
@@ -33,6 +30,7 @@ import {
   type Up,
 } from "../../../shared/browser/uploads.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
+import { SHOWN, shownByUploads } from "./shared-browser-uploads-shown.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 
@@ -349,31 +347,48 @@ function modelUploadStep(s: State, e: Event): [State, Effect[]] {
   }
 }
 
+const IDS = ["a.png", "b.png", "c.png", "d.png"] as const;
 const UploadActionSchema = Schema.Union([
-  Schema.Struct({ t: Schema.Literal("add"), id: Schema.Literals(["a.png", "b.png", "c.png", "d.png"]), sizeMb: Schema.Literals([1, 60]) }),
-  Schema.Struct({ t: Schema.Literal("checked"), id: Schema.Literals(["a.png", "b.png", "c.png", "d.png"]), have: Schema.Boolean }),
+  // (50 MB is the limit of these histories: a file of 50 MB goes in, one of 60 MB is too large.)
+  Schema.Struct({
+    t: Schema.Literal("add"),
+    id: Schema.Literals(IDS),
+    sizeMb: Schema.Literals([1, 50, 60]),
+    batch: Schema.Literals([1, 2]),
+  }),
+  Schema.Struct({ t: Schema.Literal("checked"), id: Schema.Literals(IDS), have: Schema.Boolean }),
+  Schema.Struct({ t: Schema.Literal("refused"), id: Schema.Literals(IDS), why: Schema.Literals(["size", "space", "other"]) }),
   Schema.Struct({ t: Schema.Literal("progress"), id: Schema.Literals(["a.png", "b.png"]), received: Schema.Literals([250_000, 500_000]) }),
-  Schema.Struct({ t: Schema.Literal("sent"), id: Schema.Literals(["a.png", "b.png", "c.png", "d.png"]) }),
-  Schema.Struct({ t: Schema.Literal("lost"), id: Schema.Literals(["a.png", "b.png"]) }),
+  Schema.Struct({ t: Schema.Literal("sent"), id: Schema.Literals(IDS) }),
+  Schema.Struct({ t: Schema.Literal("lost"), id: Schema.Literals(IDS) }),
   Schema.Struct({ t: Schema.Literal("online") }),
   Schema.Struct({ t: Schema.Literal("failed"), id: Schema.Literals(["a.png", "b.png"]), gone: Schema.Boolean }),
   Schema.Struct({ t: Schema.Literal("resume"), id: Schema.Literals(["a.png", "b.png"]) }),
   Schema.Struct({ t: Schema.Literal("retry"), id: Schema.Literals(["a.png", "b.png"]) }),
-  Schema.Struct({ t: Schema.Literal("cancel"), id: Schema.Literals(["a.png", "b.png"]) }),
-  Schema.Struct({ t: Schema.Literal("fixed"), maxMb: Schema.Literals([100]) }),
+  Schema.Struct({ t: Schema.Literal("cancel"), id: Schema.Literals(IDS) }),
+  Schema.Struct({ t: Schema.Literal("cancel-batch"), batch: Schema.Literals([1, 2]) }),
+  Schema.Struct({ t: Schema.Literal("fixed"), maxMb: Schema.Literals([60, 100]) }),
 ]);
 
 const UploadHistorySchema = Schema.Struct({
   actions: Schema.Array(UploadActionSchema).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
 });
 type UploadHistory = typeof UploadHistorySchema.Type;
+type UploadAction = UploadHistory["actions"][number];
+
+const REFUSALS = {
+  size: { t: "size", limitMb: 50 },
+  space: { t: "space", limitGb: 5, used: 4_980_000_000 },
+  other: { t: "other", text: "A folder is at its path." },
+} as const;
 
 function toEvents(plan: UploadHistory): Event[] {
   let now = 10_000;
   return plan.actions.map((a): Event => {
     now += 500;
-    if (a.t === "add") return { t: "add", batch: 1, files: [{ id: a.id, name: a.id, size: a.sizeMb * MB }] };
+    if (a.t === "add") return { t: "add", batch: a.batch, files: [{ id: a.id, name: a.id, size: a.sizeMb * MB }] };
     if (a.t === "checked") return { t: "checked", id: a.id, have: a.have };
+    if (a.t === "refused") return { t: "refused", id: a.id, why: REFUSALS[a.why] };
     if (a.t === "progress") return { t: "progress", id: a.id, received: a.received, now };
     if (a.t === "sent") return { t: "sent", id: a.id };
     if (a.t === "lost") return { t: "lost", id: a.id };
@@ -382,6 +397,7 @@ function toEvents(plan: UploadHistory): Event[] {
     if (a.t === "resume") return { t: "resume", id: a.id };
     if (a.t === "retry") return { t: "retry", id: a.id };
     if (a.t === "cancel") return { t: "cancel", id: a.id };
+    if (a.t === "cancel-batch") return { t: "cancel-batch", batch: a.batch };
     return { t: "fixed", maxMb: a.maxMb };
   });
 }
@@ -397,41 +413,265 @@ function runUploadTrace(events: Event[], stepper: typeof step) {
   return out;
 }
 
+/**
+ * What a person must never get: a file that is gone without a sign, or one that goes twice. Read off the real
+ * machine's states and effects alone, step by step: the reference machine above has no part in it. Each line is a
+ * promise that client/shell/uploads.ts relies on when it does the effects.
+ */
+function lostOrTwice(events: Event[], trace: Array<[State, Effect[]]>): string[] {
+  const bad: string[] = [];
+  let before = initial(50);
+  trace.forEach(([after, fx], i) => {
+    const e = events[i];
+    const say = (what: string) => bad.push(`step ${i} (${e.t}): ${what}`);
+    const was = new Map(before.files.map((u) => [u.id, u.state.t]));
+    // (The shell gives each new file a path that no file of the list has: an add of one that is there starts it anew.)
+    if (e.t == "add") for (const f of e.files) was.delete(f.id);
+    const is = new Map(after.files.map((u) => [u.id, u.state.t]));
+    const told = (t: Effect["t"]) => fx.flatMap((f) => (f.t == t && "id" in f ? [f.id] : [])).sort();
+    const entered = (t: string) =>
+      after.files
+        .filter((u) => u.state.t == t && was.get(u.id) != t)
+        .map((u) => u.id)
+        .sort();
+    const same = (a: string[], b: string[]) => a.join("\n") == b.join("\n");
+    const sending = after.files.filter((u) => u.state.t == "sending").length;
+
+    if (before.files.some((u) => !is.has(u.id)) || is.size != after.files.length) say("a file left the list, or is in it twice");
+    if (!same(told("send"), entered("sending"))) say("a file sends without its send, or is sent twice");
+    if (sending > SLOTS || (!after.online && sending > 0)) say("more than SLOTS files send, or one sends with the connection lost");
+    // A file that starts its check is asked about; when the connection is back, so is each that still waits for an answer.
+    const checks = told("check");
+    const asked =
+      !before.online && after.online ? after.files.filter((u) => u.state.t == "checking").map((u) => u.id) : entered("checking");
+    if (asked.some((id) => !checks.includes(id)) || checks.some((id) => is.get(id) != "checking"))
+      say("a check is not asked for, or is asked for no file");
+    if (!same(told("pause"), entered("pausing"))) say("a pause has no end");
+    if (fx.filter((f) => f.t == "again").length != (before.online && !after.online ? 1 : 0))
+      say("the lost connection is not tried again once");
+    if (!same(told("landed"), entered("done"))) say("a file is done without landing once");
+    // A request that still runs for a file that sends no more is stopped (one that ended by itself needs no stop).
+    const ended = e.t == "sent" || e.t == "lost" || e.t == "failed" ? e.id : null;
+    const stopped = before.files.filter((u) => u.state.t == "sending" && is.get(u.id) != "sending" && u.id != ended).map((u) => u.id);
+    if (!same(told("abort"), stopped.sort())) say("a request runs on for a file that sends no more");
+    // A cancelled file's element and its waiting write go: also when the server's answer comes after the cancel.
+    const late = e.t == "checked" && (!was.has(e.id) || was.get(e.id) == "cancelled") ? [e.id] : [];
+    if (!same(told("remove"), [...entered("cancelled"), ...late].sort())) say("a cancelled file is not removed once");
+    const moved = before.online != after.online || was.size != is.size || [...is].some(([id, t]) => was.get(id) != t);
+    if (moved && fx.at(-1)?.t != "show") say("a change is not shown");
+
+    // Its sign: a file on its way has its row and its place on the page; one that can't go in has a problem with a
+    // fix; one that is done has a row until its batch is over, which then counts it.
+    const { alerts, ended: over } = alertsOf(after, 0, false);
+    const page = pageOf(after, 0, false);
+    for (const u of after.files) {
+      const rows = alerts.filter((a) => a.key == batchKey(u.batch)).flatMap((a) => a.rows ?? []);
+      const row = rows.filter((r) => r.id == u.id).length;
+      const problem = alerts.filter((a) => a.key == fileKey(u.id) && a.kind == "error" && a.actions?.length).length;
+      const onPage = page.filter((f) => f.path == u.id);
+      const t = u.state.t;
+      const ok = isActiveUp(u)
+        ? row == 1 && problem == 0 && onPage.length == 1 && !onPage[0].problem
+        : t == "refused" || t == "failed"
+          ? row == 0 && problem == 1 && onPage.length == 1 && onPage[0].problem != null
+          : t == "done"
+            ? (row == 1) != over.some((b) => b.key == batchKey(u.batch)) && problem == 0 && onPage.length == 0
+            : row == 0 && problem == 0 && onPage.length == 0;
+      if (!ok) say(`${u.id} (${t}) has no sign, or two`);
+    }
+    before = after;
+  });
+  return bad;
+}
+
+const add = (id: (typeof IDS)[number], sizeMb: 1 | 50 | 60 = 1, batch: 1 | 2 = 1): UploadAction => ({ t: "add", id, sizeMb, batch });
+// The steps where a file can be lost or go twice, each as a history of its own.
+const uploadHistories: readonly { name: string; enters: string[]; history: UploadHistory }[] = [
+  {
+    name: "slots-retry-offline-fixed-and-views",
+    enters: ["sending", "pausing", "offline", "done"],
+    history: {
+      actions: [
+        add("a.png"),
+        add("b.png", 60),
+        { t: "checked", id: "a.png", have: false },
+        { t: "progress", id: "a.png", received: 250_000 },
+        { t: "failed", id: "a.png", gone: false },
+        { t: "resume", id: "a.png" },
+        { t: "lost", id: "a.png" },
+        { t: "online" },
+        { t: "sent", id: "a.png" },
+        { t: "fixed", maxMb: 100 },
+      ],
+    },
+  },
+  {
+    // The check's request has no answer: the file is asked about again when the connection is back. A file that is
+    // ready meanwhile does not send before that. The first request's answer may still come, after the second's: a
+    // file that sends, or is done, is not started or landed a second time by it.
+    name: "a-lost-check-is-asked-again",
+    enters: ["offline", "sending", "done"],
+    history: {
+      actions: [
+        add("a.png"),
+        { t: "lost", id: "a.png" },
+        add("c.png"),
+        { t: "checked", id: "c.png", have: false },
+        { t: "online" },
+        { t: "checked", id: "a.png", have: false },
+        { t: "checked", id: "a.png", have: false },
+        { t: "sent", id: "c.png" },
+        { t: "checked", id: "c.png", have: true },
+        { t: "sent", id: "a.png" },
+      ],
+    },
+  },
+  {
+    // One send has no answer: the two others stop and wait with it, the connection is tried again once (not once
+    // more for a check that is lost after it), and all four go when it is back, three at a time.
+    name: "a-lost-send-stops-the-others-and-all-go-again",
+    enters: ["offline", "sending", "done"],
+    history: {
+      actions: [
+        add("a.png"),
+        add("b.png"),
+        add("c.png"),
+        add("d.png"),
+        { t: "checked", id: "a.png", have: false },
+        { t: "checked", id: "b.png", have: false },
+        { t: "checked", id: "c.png", have: false },
+        { t: "progress", id: "a.png", received: 250_000 },
+        { t: "lost", id: "a.png" },
+        { t: "lost", id: "d.png" },
+        { t: "lost", id: "b.png" },
+        { t: "online" },
+        { t: "checked", id: "d.png", have: false },
+        { t: "sent", id: "a.png" },
+        { t: "sent", id: "b.png" },
+        { t: "sent", id: "d.png" },
+      ],
+    },
+  },
+  {
+    // The server fails a file's check: it pauses (1 s, then 3 s) and is checked again, three tries in all; then it
+    // says so, and "Try again" starts it anew. A send whose write the server dropped is written again at once.
+    name: "the-server-fails-a-check-three-times",
+    enters: ["pausing", "failed", "sending", "done"],
+    history: {
+      actions: [
+        add("a.png"),
+        { t: "failed", id: "a.png", gone: false },
+        { t: "resume", id: "a.png" },
+        { t: "failed", id: "a.png", gone: false },
+        { t: "resume", id: "a.png" },
+        { t: "failed", id: "a.png", gone: false },
+        { t: "retry", id: "a.png" },
+        { t: "checked", id: "a.png", have: true },
+        add("b.png"),
+        { t: "checked", id: "b.png", have: false },
+        { t: "failed", id: "b.png", gone: true },
+        { t: "checked", id: "b.png", have: false },
+        { t: "sent", id: "b.png" },
+      ],
+    },
+  },
+  {
+    // The server's answers that come late or for no file: a refusal at the check and one at the send (which stops
+    // it), none for a file that is done or unknown; a "checked" for a file that was cancelled meanwhile, or that is
+    // not in the list, takes the write back.
+    name: "refusals-and-answers-that-come-late",
+    enters: ["refused", "cancelled", "sending", "done"],
+    history: {
+      actions: [
+        { t: "checked", id: "d.png", have: false },
+        add("a.png"),
+        add("b.png"),
+        { t: "refused", id: "a.png", why: "size" },
+        { t: "checked", id: "b.png", have: false },
+        { t: "refused", id: "b.png", why: "space" },
+        add("c.png"),
+        { t: "checked", id: "c.png", have: true },
+        { t: "refused", id: "c.png", why: "other" },
+        { t: "refused", id: "d.png", why: "other" },
+        add("d.png"),
+        { t: "cancel", id: "d.png" },
+        { t: "checked", id: "d.png", have: true },
+        { t: "cancel", id: "a.png" },
+        { t: "cancel", id: "c.png" },
+      ],
+    },
+  },
+  {
+    // A file of exactly the limit goes in. When an admin raises the limit to a refused file's size, that file is
+    // checked; one that was refused for another reason stays refused.
+    name: "the-limit-and-its-edge",
+    enters: ["refused", "sending", "done"],
+    history: {
+      actions: [
+        add("a.png", 50),
+        add("b.png", 60),
+        { t: "refused", id: "a.png", why: "space" },
+        { t: "fixed", maxMb: 60 },
+        { t: "checked", id: "b.png", have: false },
+        { t: "sent", id: "b.png" },
+      ],
+    },
+  },
+  {
+    // "Cancel all" of one drop: its file that sends stops, its file that is checked goes, the other drop's file stays.
+    name: "cancel-one-batch-of-two",
+    enters: ["cancelled", "sending", "done"],
+    history: {
+      actions: [
+        add("a.png", 1, 1),
+        add("b.png", 1, 2),
+        add("c.png", 1, 2),
+        { t: "checked", id: "a.png", have: false },
+        { t: "checked", id: "b.png", have: false },
+        { t: "cancel-batch", batch: 2 },
+        { t: "cancel-batch", batch: 2 },
+        { t: "sent", id: "a.png" },
+        { t: "cancel-batch", batch: 1 },
+      ],
+    },
+  },
+  {
+    // The speed is that of the last 3 s: a sample of exactly 3 s ago is dropped, a newer one is kept.
+    name: "progress-keeps-the-last-three-seconds",
+    enters: ["sending"],
+    history: {
+      actions: [
+        add("a.png"),
+        { t: "checked", id: "a.png", have: false },
+        { t: "progress", id: "a.png", received: 250_000 },
+        { t: "online" },
+        { t: "online" },
+        { t: "online" },
+        { t: "online" },
+        { t: "online" },
+        { t: "progress", id: "a.png", received: 500_000 },
+        { t: "progress", id: "a.png", received: 500_000 },
+      ],
+    },
+  },
+];
+
 defineOracle({
   id: "shared.browser.uploads-machine",
   owns: ["shared/browser/uploads.ts"],
   law: {
     id: "SHARED.BROWSER_UPLOADS_STATE_AND_VIEWS",
     statement:
-      "uploads step matches the reference state machine (3-slot concurrency, pause/retry backoff, offline/online recovery, cancel/cancel-batch, admin limit raise); sizeText/raiseTo/problemOf/rowOf/alertsOf/agentAlert/neverCame/noPlace/pageOf/swept/elementOf format upload status, alerts, and HTML element ranges accurately.",
+      "uploads step matches the reference state machine (3-slot concurrency, pause/retry backoff, offline/online recovery, cancel/cancel-batch, admin limit raise); by its own states and effects no file leaves the list or is in it twice, each send, check, pause, landing, abort and removal is told exactly when its file needs it, a lost connection is tried again once, and every file has its one sign (a row, a problem with a fix, or its batch's count); sizeText/raiseTo/problemOf/rowOf/alertsOf/agentAlert/neverCame/noPlace/pageOf/swept/elementOf format upload status, alerts, and HTML element ranges accurately.",
     authority: "shared/browser/uploads.ts",
   },
   arbitrary: Arbitrary.schema(UploadHistorySchema),
   histories: {
     fixedSeeds: [0, 1],
     runs: 30,
-    fixed: [
-      {
-        name: "slots-retry-offline-fixed-and-views",
-        enters: ["sending", "pausing", "offline", "done"],
-        history: {
-          actions: [
-            { t: "add", id: "a.png", sizeMb: 1 },
-            { t: "add", id: "b.png", sizeMb: 60 },
-            { t: "checked", id: "a.png", have: false },
-            { t: "progress", id: "a.png", received: 250_000 },
-            { t: "failed", id: "a.png", gone: false },
-            { t: "resume", id: "a.png" },
-            { t: "lost", id: "a.png" },
-            { t: "online" },
-            { t: "sent", id: "a.png" },
-            { t: "fixed", maxMb: 100 },
-          ],
-        },
-      },
-    ],
+    fixed: uploadHistories,
   },
-  states: ["sending", "pausing", "offline", "done"],
+  states: ["sending", "pausing", "offline", "done", "refused", "failed", "cancelled"],
   reached(plan: UploadHistory) {
     const r = new Set<string>();
     for (const [st] of runUploadTrace(toEvents(plan), modelUploadStep)) {
@@ -439,7 +679,7 @@ defineOracle({
       for (const f of st.files) {
         if (f.state.t === "sending") r.add("sending");
         if (f.state.t === "pausing") r.add("pausing");
-        if (f.state.t === "done") r.add("done");
+        if (f.state.t === "done" || f.state.t === "refused" || f.state.t === "failed" || f.state.t === "cancelled") r.add(f.state.t);
       }
     }
     return r;
@@ -448,10 +688,8 @@ defineOracle({
     return {
       constants: { slots: 3, tries: 3, pauses: [1000, 3000], speedMs: 3000, againMs: 3000 },
       trace: runUploadTrace(toEvents(plan), modelUploadStep),
+      lostOrTwice: [],
       views: {
-        sizes: { tiny: "1 KB", kb: "86 KB", mbDec: "1.5 MB", mbWhole: "2 MB", mbBig: "64 MB", gb: "4.98 GB", gbWhole: "2 GB" },
-        raises: { r1: 50, r75: 100, r500: 500, r501: null },
-        keys: { batch: "upload:7", file: "upload-file:a.png", agent: "upload-agent:a.png", place: "upload-place:a.png" },
         slotLimitCappedAt3: true,
         fourthStartsOnSent: true,
         cancelBatchOnlyActive: true,
@@ -460,51 +698,7 @@ defineOracle({
         failedTerminalAfter3Tries: true,
         goneRechecksAtOnce: true,
         retryFromFailed: true,
-        problems: {
-          none: null,
-          failedActions: ["retry", "remove"],
-          sizeAdminActions: ["raise", "remove"],
-          sizeAdminLabel: "Raise the limit to 100 MB",
-          sizeNonAdminActions: ["remove"],
-          sizeTooBigAdminActions: ["remove"],
-          spaceTitle: "“big.zip” does not fit",
-          otherLead: "Not added.",
-        },
-        alertsActive: {
-          alertCount: 2,
-          batchTitle: "Uploading 2 files",
-          batchHasCancelAll: true,
-          batchEtaSec: "4 s left",
-          row0State: "running",
-          row1State: "waiting",
-        },
-        alertsOfflineSingle: {
-          title: "Uploading solo.png",
-          line: "1 file · waiting for the connection",
-          minLeftEta: "3 min left",
-        },
-        alertsEnded: [{ key: "upload:1", title: "1 file uploaded" }, { key: "upload:2" }],
-        agentAlerts: {
-          genericMine: "your agent",
-          genericOther: "Bob’s agent",
-          namedMine: "Alice, your agent",
-          namedOther: "Bob, Bob’s agent",
-          waitingState: "waiting",
-          runningState: "running",
-          zeroSizeP: 0,
-        },
-        neverCameTitle: "“clip.mp4” never came",
-        noPlaceWithWhyPoint: true,
-        noPlacePlain: true,
-        pageOfCount: 2,
-        sweptSameRefWhenActive: true,
-        sweptDropsDoneBatch: true,
-        elements: {
-          centeredP: { from: 9, to: 73 },
-          inlineImg: { from: 3, to: 30 },
-          anchorEscaped: { from: 4, to: 40 },
-          missing: null,
-        },
+        ...SHOWN,
       },
     };
   },
@@ -567,133 +761,11 @@ defineOracle({
         [sf, retryFx] = step(sf, { t: "retry", id: "x1" });
         const retryFromFailed = sf.files[1].state.t === "checking" && sf.files[1].tries === 0 && retryFx.some((f) => f.t === "check");
 
-        // problemOf checks
-        const mkUp = (id: string, name: string, size: number, state: Up["state"]): Up => ({
-          id,
-          batch: 1,
-          name,
-          size,
-          state,
-          received: 0,
-          samples: [],
-          tries: 0,
-        });
-        const pFailed = problemOf(mkUp("f", "doc.pdf", 100, { t: "failed", why: "500" }), true)!;
-        const pSizeAdmin = problemOf(mkUp("s", "vid.mp4", 75 * MB, { t: "refused", why: { t: "size", limitMb: 50 } }), true)!;
-        const pSizeUser = problemOf(mkUp("s", "vid.mp4", 75 * MB, { t: "refused", why: { t: "size", limitMb: 50 } }), false)!;
-        const pSizeHuge = problemOf(mkUp("h", "huge.bin", 600 * MB, { t: "refused", why: { t: "size", limitMb: 500 } }), true)!;
-        const pSpace = problemOf(
-          mkUp("sp", "big.zip", 100 * MB, { t: "refused", why: { t: "space", limitGb: 5, used: 4.98 * 1e9 } }),
-          true
-        )!;
-        const pOther = problemOf(mkUp("o", "dir", 10, { t: "refused", why: { t: "other", text: "exists" } }), true)!;
-
-        // alertsOf / rowOf / pageOf / swept
-        const sAct: State = {
-          online: true,
-          maxMb: 50,
-          files: [
-            {
-              id: "p1.png",
-              batch: 1,
-              name: "p1.png",
-              size: 1_000_000,
-              state: { t: "sending" },
-              received: 600_000,
-              samples: [
-                [1000, 500_000],
-                [2000, 600_000],
-              ], // 100 KB/s, 400 KB left -> 4 s left
-              tries: 0,
-            },
-            mkUp("p2.png", "p2.png", 0, { t: "waiting" }),
-            mkUp("bad.bin", "bad.bin", 70 * MB, { t: "refused", why: { t: "size", limitMb: 50 } }),
-          ],
-        };
-        const aAct = alertsOf(sAct, 2000, true);
-        const r0 = rowOf(sAct, sAct.files[0], 2000);
-        const r1 = rowOf(sAct, sAct.files[1], 2000);
-
-        const sOffSingle: State = {
-          online: false,
-          maxMb: 50,
-          files: [mkUp("solo.png", "solo.png", 1000, { t: "waiting" })],
-        };
-        const aOff = alertsOf(sOffSingle, 2000, false);
-
-        // ETA >= 90s -> minutes
-        const sSlow: State = {
-          online: true,
-          maxMb: 50,
-          files: [
-            {
-              id: "slow.bin",
-              batch: 1,
-              name: "slow.bin",
-              size: 200_000,
-              state: { t: "sending" },
-              received: 20_000,
-              samples: [
-                [1000, 19_000],
-                [2000, 20_000],
-              ], // 1000 B/s, 180s -> 3 min left
-              tries: 0,
-            },
-          ],
-        };
-        const minLeftEta = rowOf(sSlow, sSlow.files[0], 2000).detail?.split(" · ")[1] ?? "";
-
-        const sEnded: State = {
-          online: true,
-          maxMb: 50,
-          files: [
-            { ...mkUp("done1", "done1", 10, { t: "done" }), batch: 1 },
-            { ...mkUp("canc2", "canc2", 10, { t: "cancelled" }), batch: 2 },
-          ],
-        };
-        const aEnded = alertsOf(sEnded, 2000, false).ended;
-
-        const agGenMine = agentAlert("dir/a.png", { login: "alice", name: "Alice", via: "api", size: 1000, until: 1 }, 0, true);
-        const agGenOther = agentAlert("a.png", { login: "bob", name: "Bob", via: "api", size: 1000, got: 500, until: 1 }, 100, false);
-        const agNamedMine = agentAlert("a.png", { login: "alice", name: "Alice", size: 1000, got: 500, until: 1 }, 100, true);
-        const agNamedOther = agentAlert("a.png", { login: "bob", name: "Bob", size: 0, got: 0, until: 1 }, 0, false);
-
-        const nc = neverCame("videos/clip.mp4");
-        const npFull = noPlace("img/a.png", "read-only block", "about.html", { x: 10, y: 20 });
-        const npPlain = noPlace("a.png", "", "index.html");
-
-        const pg = pageOf(
-          {
-            online: true,
-            maxMb: 50,
-            files: [sAct.files[0], sAct.files[2], mkUp("done", "done", 10, { t: "done" })],
-          },
-          2000,
-          true
-        );
-
-        const sweptSameRefWhenActive = swept(sAct) === sAct;
-        const sweptDropsDoneBatch = swept(sEnded).files.length === 0;
-
-        const centeredHtml = `<p>hi</p>\n  <p style="text-align: center"><img alt="x" src="a+b.png"></p><p>z</p>`;
-        const inlineHtml = `<p><img src="a+b.png" alt="y"></p>`;
-        const linkHtml = `see <a href="a&amp;b&quot;c.pdf">a&b</a> ok`;
-
         observe("uploads", {
           constants: { slots: SLOTS, tries: TRIES, pauses: PAUSES, speedMs: SPEED_MS, againMs: AGAIN_MS },
           trace,
+          lostOrTwice: lostOrTwice(toEvents(plan), trace),
           views: {
-            sizes: {
-              tiny: sizeText(10),
-              kb: sizeText(86_000),
-              mbDec: sizeText(1_500_000),
-              mbWhole: sizeText(2_000_000),
-              mbBig: sizeText(64_000_000),
-              gb: sizeText(4_980_000_000),
-              gbWhole: sizeText(2_000_000_000),
-            },
-            raises: { r1: raiseTo(1), r75: raiseTo(75 * MB), r500: raiseTo(500 * MB), r501: raiseTo(501 * MB) },
-            keys: { batch: batchKey(7), file: fileKey("a.png"), agent: agentKey("a.png"), place: placeKey("a.png") },
             slotLimitCappedAt3,
             fourthStartsOnSent,
             cancelBatchOnlyActive,
@@ -702,52 +774,7 @@ defineOracle({
             failedTerminalAfter3Tries,
             goneRechecksAtOnce,
             retryFromFailed,
-            problems: {
-              none: problemOf(mkUp("w", "w", 10, { t: "waiting" }), true),
-              failedActions: pFailed.actions.map((a) => a.id),
-              sizeAdminActions: pSizeAdmin.actions.map((a) => a.id),
-              sizeAdminLabel: pSizeAdmin.actions[0].label,
-              sizeNonAdminActions: pSizeUser.actions.map((a) => a.id),
-              sizeTooBigAdminActions: pSizeHuge.actions.map((a) => a.id),
-              spaceTitle: pSpace.title,
-              otherLead: pOther.lead,
-            },
-            alertsActive: {
-              alertCount: aAct.alerts.length,
-              batchTitle: aAct.alerts[0].title,
-              batchHasCancelAll: (aAct.alerts[0].actions ?? []).some((a) => a.id === "cancel-all"),
-              batchEtaSec: r0.detail?.split(" · ")[1] ?? "",
-              row0State: r0.state,
-              row1State: r1.state,
-            },
-            alertsOfflineSingle: {
-              title: aOff.alerts[0].title,
-              line: aOff.alerts[0].line ?? "",
-              minLeftEta,
-            },
-            alertsEnded: aEnded,
-            agentAlerts: {
-              genericMine: agGenMine.by?.name ?? "",
-              genericOther: agGenOther.by?.name ?? "",
-              namedMine: agNamedMine.by?.name ?? "",
-              namedOther: agNamedOther.by?.name ?? "",
-              waitingState: agGenMine.rows?.[0]?.state ?? "",
-              runningState: agGenOther.rows?.[0]?.state ?? "",
-              zeroSizeP: agNamedOther.p ?? -1,
-            },
-            neverCameTitle: nc.title,
-            noPlaceWithWhyPoint: (npFull.detail?.includes("read-only block") ?? false) && (npFull.fix?.includes("(10, 20)") ?? false),
-            noPlacePlain:
-              !(npPlain.detail?.includes("The page gave this reason") ?? true) && !(npPlain.fix?.includes("at the point") ?? true),
-            pageOfCount: pg.length,
-            sweptSameRefWhenActive,
-            sweptDropsDoneBatch,
-            elements: {
-              centeredP: elementOf(centeredHtml, "a+b.png"),
-              inlineImg: elementOf(inlineHtml, "a+b.png"),
-              anchorEscaped: elementOf(linkHtml, 'a&b"c.pdf'),
-              missing: elementOf("<p>nothing</p>", "missing.png"),
-            },
+            ...shownByUploads(),
           },
         });
       },

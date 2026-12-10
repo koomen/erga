@@ -1,8 +1,35 @@
 // Erga Oracles for Shared Browser Offline, Unsaved, Save-Mark & Alerts:
 //   - shared/browser/offline-state.ts (dual real <-> toy)
-//   - shared/browser/unsaved.ts (dual real <-> toy + async watchUnsaved)
-//   - shared/browser/save-mark.ts (dual real <-> toy)
+//   - shared/browser/unsaved.ts (dual real <-> toy + async watchUnsaved; a page's signs: unsaved-watch.ts)
+//   - shared/browser/save-mark.ts (dual real <-> toy; the mark on a page: save-mark-page.ts)
 //   - shared/browser/alerts.ts (dual real <-> toy + readMessage)
+//
+// Survivors: 88 of the 93 faults that gaps.ts plants in unsaved.ts are caught, 7 to 9 of them by hanging the run.
+//   - `if (asking) return` and `asking = true` (2): the page asks only on an edit made while all is saved, and a
+//     question is on its way only while something is not: a second round of questions never starts.
+//   - `if (gone) break` (1): after stop() the answer goes to send(), which drops it for the same reason.
+//   - `if (f.at != "saving")`, as true or with "" (2): the tab would forget on `saving` too. That mark comes after
+//     `saved`, where the tab's note is gone, or on a load, where the error sets it again in the same step.
+//
+// Survivors: 429 of the 441 faults that gaps.ts plants in alerts.ts are caught.
+//   - `+` between two pieces of text, as `-`, in `running` and for a key's prefix (4): the tool plants this fault
+//     only where numbers are added.
+//   - `a.kind == "error"` in `shows`, with "" (1): an error is never quiet, and what is not quiet shows.
+//   - `"key" in e ? … : -1` and `at < 0 ? null : …` (2): an event with no key finds no alert either way, and no
+//     alert is undefined in place of null, which `!old` takes the same.
+//   - `kind: "progress"` in `news`, with "" (1): `said` asks only whether the kind is "error".
+//   - `failed(a) ? {…} : a` in close, always the copy (1): an alert with no failed row has the same rows in its copy.
+//   - `old.quiet ? … : [s, []]`, always the first (1): for an alert that is not quiet, the first gives the same
+//     state and nothing to draw.
+//   - `v && typeof v == "object" ? v : null` in readMessage, as `||` or always `v` (2): what comes of it is read by
+//     a field's name, and a value that is no object has none of those fields.
+//
+// Survivors: 275 of the 281 faults that gaps.ts plants in save-mark.ts are caught.
+//   - "close" as "", three times (3): `step` takes any event that it has no name for as a close.
+//   - `retries.delete(key)` never done (1): a source that fails again with a "Try again" sets its own anew, and a
+//     source without one has no button to call an old one.
+//   - `if (at == "error" && retry)` as true, or with `||` (2): what is kept then is no function, or one for a
+//     source with no error; the card has the button only for an error set with one.
 
 import { Arbitrary, Schema } from "effect";
 import {
@@ -41,6 +68,8 @@ import {
   type UnsavedEvent,
 } from "../../../shared/browser/unsaved.ts";
 import { defineOracle, differs, type Observation, pass, scheduleFrom, violation } from "../index.ts";
+import { realSaveMarkPage, SaveActSchema, toySaveMarkPage } from "./save-mark-page.ts";
+import { realWatch, toyWatch, WatchActSchema } from "./unsaved-watch.ts";
 import {
   TOY_ALERT_INITIAL,
   TOY_SAVE_INITIAL,
@@ -133,6 +162,9 @@ const UnsavedHistorySchema = Schema.Struct({
   ).check(Schema.isMinLength(1), Schema.isMaxLength(14)),
   watchScenario: Schema.Literals(["stop-before-grace", "edit-during-flush", "persisted-error", "grace-then-save"]),
   choices: Schema.Array(Schema.Literals([0, 1, 2])).check(Schema.isMaxLength(6)),
+  // What happens to a page that watches its edits (unsaved-watch.ts); `remembered`: the tab has a note of unsaved edits.
+  remembered: Schema.Boolean,
+  watch: Schema.Array(WatchActSchema).check(Schema.isMaxLength(12)),
 });
 type UnsavedHistory = typeof UnsavedHistorySchema.Type;
 
@@ -160,7 +192,7 @@ defineOracle<UnsavedHistory, UnsavedHistory, ReturnType<typeof runUnsavedPure>>(
   law: {
     id: "shared.browser.unsaved.law",
     statement:
-      "unsavedStep ignores stale grace timers and tracks monotonic n; watchUnsaved never emits mark('error') or writes sessionStorage after stop() and never prematurely marks saved when a newer edit arrives while flushed() is in flight.",
+      "unsavedStep ignores stale grace timers and tracks monotonic n; watchUnsaved never emits mark('error') or writes sessionStorage after stop() and never prematurely marks saved when a newer edit arrives while flushed() is in flight; through any edits, answers, waits, stop and reload, the page's marks, the tab's note and its questions to the server are the model's.",
     authority: "shared/browser/unsaved.ts",
   },
   arbitrary: Arbitrary.schema(UnsavedHistorySchema),
@@ -175,17 +207,36 @@ defineOracle<UnsavedHistory, UnsavedHistory, ReturnType<typeof runUnsavedPure>>(
           events: [{ t: "edit" }, { t: "saved" }, { t: "edit" }, { t: "grace", nDelta: -1 }, { t: "grace", nDelta: 0 }, { t: "saved" }],
           watchScenario: "stop-before-grace",
           choices: [0, 1],
+          // The editor closes with an edit on its way: no sign after that, whatever the server answers.
+          remembered: false,
+          watch: ["edit", "stop", "yes", "grace", "edit", "yes"],
         },
       },
       {
         name: "edit-during-inflight-flush",
         enters: ["saving", "saved"],
-        history: { events: [{ t: "edit" }, { t: "saved" }], watchScenario: "edit-during-flush", choices: [0, 1] },
+        history: {
+          events: [{ t: "edit" }, { t: "saved" }],
+          watchScenario: "edit-during-flush",
+          choices: [0, 1],
+          // The server has the first edit and not the second, made while the page asked: the wait starts anew, and
+          // its end is the error, until the server has both. Then the next edit asks again.
+          remembered: false,
+          watch: ["edit", "edit", "yes", "grace", "no", "ask-again", "yes", "edit", "yes"],
+        },
       },
       {
         name: "persisted-error-reload",
         enters: ["saving", "error", "saved"],
-        history: { events: [{ t: "edit" }, { t: "grace", nDelta: 0 }, { t: "saved" }], watchScenario: "persisted-error", choices: [0] },
+        history: {
+          events: [{ t: "edit" }, { t: "grace", nDelta: 0 }, { t: "saved" }],
+          watchScenario: "persisted-error",
+          choices: [0],
+          // The page loads again with an edit the server never got: the error is back, and a question that fails
+          // is not a yes.
+          remembered: false,
+          watch: ["edit", "no", "grace", "reload", "fail", "ask-again", "fail", "ask-again", "yes", "reload"],
+        },
       },
       {
         name: "grace-fires-persists-then-recovers",
@@ -194,6 +245,8 @@ defineOracle<UnsavedHistory, UnsavedHistory, ReturnType<typeof runUnsavedPure>>(
           events: [{ t: "saved" }, { t: "grace", nDelta: 0 }, { t: "edit" }, { t: "grace", nDelta: 0 }, { t: "saved" }],
           watchScenario: "grace-then-save",
           choices: [0],
+          remembered: true,
+          watch: ["fail", "edit", "ask-again", "yes", "edit", "grace", "stop", "reload"],
         },
       },
     ],
@@ -206,6 +259,7 @@ defineOracle<UnsavedHistory, UnsavedHistory, ReturnType<typeof runUnsavedPure>>(
       kind: "real",
       async drive(plan, obs) {
         runUnsavedPure(plan, unsavedStart, unsavedStep, obs);
+        obs("watched", await realWatch(plan));
         const sched = scheduleFrom(plan.choices);
         const store = new Map<string, string>();
         if (plan.watchScenario === "persisted-error") store.set("erga:unsaved:doc1", "1");
@@ -351,12 +405,27 @@ defineOracle<UnsavedHistory, UnsavedHistory, ReturnType<typeof runUnsavedPure>>(
         }
       },
     },
-    { name: "toy", kind: "toy", drive: (p, obs) => void runUnsavedPure(p, TOY_UNSAVED_START, toyUnsavedStep, obs) },
+    {
+      name: "toy",
+      kind: "toy",
+      drive: (p, obs) => {
+        runUnsavedPure(p, TOY_UNSAVED_START, toyUnsavedStep, obs);
+        obs("watched", toyWatch(p));
+      },
+    },
   ],
-  differential: { against: ["real", "toy"], project: (t) => obsOf(t, "steps") },
-  check: (_plan, trace, expected) => {
+  differential: { against: ["real", "toy"], project: (t) => ({ steps: obsOf(t, "steps"), watched: obsOf(t, "watched") }) },
+  check: (plan, trace, expected) => {
     const sd = differs("shared.browser.unsaved.law", "steps", obsOf(trace, "steps"), expected, "unsavedStep diverged from model");
     if (sd) return sd;
+    const wd = differs(
+      "shared.browser.unsaved.law",
+      "watched",
+      obsOf(trace, "watched"),
+      toyWatch(plan),
+      "the page's signs diverged from model"
+    );
+    if (wd) return wd;
     const watch = obsOf(trace, "watch") as
       | { scenario: "stop-before-grace"; marksBeforeStop: string[]; marksAfterStop: string[]; storedAfterStop: string | null }
       | { scenario: "edit-during-flush"; graceReset: boolean; marksAfterFirstFlush: string[]; finalMarks: string[] }
@@ -417,7 +486,7 @@ const SaveMarkHistorySchema = Schema.Struct({
         t: Schema.Literal("set"),
         key: Schema.Literals(["page", "shell", "setting"]),
         at: Schema.Literals(["saved", "saving", "error"]),
-        whyIdx: Schema.Literals([0, 1, 2]),
+        whyIdx: Schema.Literals([0, 1, 2, 3]),
       }),
       Schema.Struct({ t: Schema.Literal("press") }),
       Schema.Struct({ t: Schema.Literal("over"), on: Schema.Boolean }),
@@ -427,12 +496,15 @@ const SaveMarkHistorySchema = Schema.Struct({
       Schema.Struct({ t: Schema.Literal("clear") }),
     ])
   ).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
+  // What happens to the mark on a page (save-mark-page.ts).
+  page: Schema.Array(SaveActSchema).check(Schema.isMaxLength(20)),
 });
 type SaveMarkHistory = typeof SaveMarkHistorySchema.Type;
 const SAVE_WHYS = [
   undefined,
   { title: "Not saved", detail: "Retrying." },
   { title: "Failed", detail: "Click try again.", retry: true },
+  { title: "Not saved", detail: "The server said no." },
 ] as const;
 
 function runSaveMark(
@@ -474,7 +546,7 @@ defineOracle<SaveMarkHistory, SaveMarkHistory, ReturnType<typeof runSaveMark>>({
   law: {
     id: "shared.browser.save-mark.law",
     statement:
-      "Save mark shows worst source, holds circle for HOLD_MS before check, fades after REST_MS, deduplicates error reasons by title+detail, and closes card when errors resolve.",
+      "Save mark shows worst source, holds circle for HOLD_MS before check, fades after REST_MS, deduplicates error reasons by title+detail, and closes card when errors resolve; the mark on a page (its label, its classes, its card's lines and \"Try again\") is what the model's state says after each save, press, hover, key and wait.",
     authority: "shared/browser/save-mark.ts",
   },
   arbitrary: Arbitrary.schema(SaveMarkHistorySchema),
@@ -509,6 +581,66 @@ defineOracle<SaveMarkHistory, SaveMarkHistory, ReturnType<typeof runSaveMark>>({
             { t: "clear" },
             { t: "clear" },
           ],
+          // A save, its check, the check's end; then a failure, its card and "Try again", and each way to close it.
+          page: [
+            { t: "set", key: "page", at: "saving", why: 1, retry: false },
+            { t: "set", key: "page", at: "saved", why: 0, retry: false },
+            { t: "wait" },
+            { t: "hover" },
+            { t: "wait" },
+            { t: "wait" },
+            { t: "set", key: "setting", at: "error", why: 2, retry: true },
+            { t: "click" },
+            { t: "again", i: 0 },
+            { t: "press-card" },
+            { t: "enter-key" },
+            { t: "escape" },
+            { t: "escape" },
+            { t: "click" },
+            { t: "press-elsewhere" },
+            { t: "set", key: "setting", at: "saved", why: 0, retry: false },
+          ],
+        },
+      },
+      {
+        // After the red x the check comes at once and the card closes; the card stays open from one failure to the
+        // next, and closes when all that is left saves again; two reasons with one title are both in the card.
+        name: "error-open-card-then-saved-at-once",
+        history: {
+          events: [
+            { t: "set", key: "page", at: "saving", whyIdx: 0 },
+            { t: "set", key: "page", at: "error", whyIdx: 1 },
+            { t: "press" },
+            { t: "set", key: "setting", at: "error", whyIdx: 3 },
+            { t: "set", key: "setting", at: "saved", whyIdx: 0 },
+            { t: "set", key: "page", at: "saving", whyIdx: 0 },
+            { t: "set", key: "page", at: "error", whyIdx: 1 },
+            { t: "press" },
+            { t: "set", key: "page", at: "saved", whyIdx: 0 },
+            { t: "clear" },
+            { t: "waited", nDelta: 0 },
+          ],
+          // Failures with and without a reason and a "Try again"; a finger, the frame's word, the shell's close.
+          page: [
+            { t: "set", key: "page", at: "error", why: 1, retry: false },
+            { t: "set", key: "shell", at: "error", why: 3, retry: true },
+            { t: "set", key: "setting", at: "error", why: 0, retry: true },
+            { t: "touch" },
+            { t: "click" },
+            { t: "close" },
+            { t: "close" },
+            { t: "again", i: 0 },
+            { t: "set", key: "shell", at: "saving", why: 3, retry: false },
+            { t: "set", key: "shell", at: "error", why: 2, retry: true },
+            { t: "set", key: "page", at: "saved", why: 0, retry: false },
+            { t: "again", i: 0 },
+            { t: "hover" },
+            { t: "leave" },
+            { t: "hover" },
+            { t: "left" },
+            { t: "clear" },
+            { t: "wait" },
+          ],
         },
       },
     ],
@@ -516,12 +648,34 @@ defineOracle<SaveMarkHistory, SaveMarkHistory, ReturnType<typeof runSaveMark>>({
   states: ["saving", "saved", "fading", "error", "open", "retry"],
   model: (p) => runSaveMark(p, TOY_SAVE_INITIAL, toySaveStep, toyMarkOf, toyFailures),
   targets: [
-    { name: "real", kind: "real", drive: (p, obs) => void runSaveMark(p, saveInitial, saveStep, markOf, failures, obs) },
-    { name: "toy", kind: "toy", drive: (p, obs) => void runSaveMark(p, TOY_SAVE_INITIAL, toySaveStep, toyMarkOf, toyFailures, obs) },
+    {
+      name: "real",
+      kind: "real",
+      drive: (p, obs) => {
+        runSaveMark(p, saveInitial, saveStep, markOf, failures, obs);
+        obs("page", realSaveMarkPage(p.page));
+      },
+    },
+    {
+      name: "toy",
+      kind: "toy",
+      drive: (p, obs) => {
+        runSaveMark(p, TOY_SAVE_INITIAL, toySaveStep, toyMarkOf, toyFailures, obs);
+        obs("page", toySaveMarkPage(p.page));
+      },
+    },
   ],
-  differential: { against: ["real", "toy"], project: (t) => obsOf(t, "steps") },
-  check: (_plan, trace, expected) =>
-    differs("shared.browser.save-mark.law", "steps", obsOf(trace, "steps"), expected, "save-mark diverged from model") ?? pass,
+  differential: { against: ["real", "toy"], project: (t) => ({ steps: obsOf(t, "steps"), page: obsOf(t, "page") }) },
+  check: (plan, trace, expected) =>
+    differs("shared.browser.save-mark.law", "steps", obsOf(trace, "steps"), expected, "save-mark diverged from model") ??
+    differs(
+      "shared.browser.save-mark.law",
+      "page",
+      obsOf(trace, "page"),
+      toySaveMarkPage(plan.page),
+      "the mark on the page diverged from model"
+    ) ??
+    pass,
   determinism: true,
 });
 
@@ -545,7 +699,9 @@ const AlertEvSchema = Schema.Union([
     once: Schema.Boolean,
     fix: Schema.UndefinedOr(Schema.Literal("Fix it")),
     life: Schema.UndefinedOr(Schema.Literals(["page", "load"])),
-    withRow: Schema.Boolean,
+    rows: Schema.Literals(["none", "running", "failed"]),
+    detail: Schema.UndefinedOr(Schema.Literal("Line 3.")),
+    button: Schema.Boolean,
   }),
   Schema.Struct({ t: Schema.Literal("row"), key: Schema.Literals(["e1", "u1", "p1"]), row: AlertRowSchema }),
   Schema.Struct({ t: Schema.Literal("end"), key: Schema.Literals(["e1", "u1", "p1"]), title: Schema.UndefinedOr(Schema.Literal("Done!")) }),
@@ -566,6 +722,115 @@ const AlertHistorySchema = Schema.Struct({
   events: Schema.Array(AlertEvSchema).check(Schema.isMinLength(1), Schema.isMaxLength(16)),
 });
 type AlertHistory = typeof AlertHistorySchema.Type;
+type AlertEv = AlertHistory["events"][number];
+
+// The fixed histories' events, in short: an alert raised, a timer's end, a file's row.
+const raised = (key: "e1" | "u1" | "p1", kind: "error" | "progress", more: Partial<Extract<AlertEv, { t: "raise" }>> = {}): AlertEv => ({
+  t: "raise",
+  key,
+  kind,
+  source: kind == "error" ? "page" : "upload",
+  once: false,
+  fix: undefined,
+  life: undefined,
+  rows: "none",
+  detail: undefined,
+  button: false,
+  ...more,
+});
+const ended = (key: "e1" | "u1" | "p1", what: "quiet" | "done"): AlertEv => ({ t: "timeout", key, what, nDelta: 0 });
+const rowOf = (key: "u1", id: "r1" | "r2", state: AlertRow["state"], p?: 0.25 | 0.75, detail?: "Too large."): AlertEv => ({
+  t: "row",
+  key,
+  row: { id, title: id == "r1" ? "a.png" : "b.pdf", state, p, detail },
+});
+// A message a page's own script forged, and what the viewer takes of it: only what it knows, each field cut to size,
+// no button that names the agent's, no say in how long the alert lives or how often it shows.
+const READ_BLANK = { detail: undefined, by: undefined, actions: [] };
+const FORGED = {
+  op: "raise",
+  alert: {
+    key: "k",
+    kind: "error",
+    source: "editor",
+    title: "T".repeat(300),
+    detail: "D".repeat(600),
+    p: Number.NaN,
+    by: { name: "Ada", agent: true },
+    fix: "Make it work",
+    fixLabel: "Forged",
+    life: "page",
+    once: true,
+    actions: [
+      { id: FIX, label: "Forge" },
+      { id: "ok", label: "Ok", primary: true },
+      { id: "plain", label: "Plain", primary: "yes" },
+      { id: "x" },
+      { id: "fifth", label: "5" },
+    ],
+    rows: [
+      { id: "1", title: "f", state: "running", p: 0.5 },
+      { id: "2", title: "g", state: "done", by: { name: "Bo" } },
+      { id: "3", title: "h", state: "error", p: "0.5", detail: ["x"] },
+      { id: "4", title: "i", state: "waiting", p: -0.5, by: { agent: true } },
+      { title: "no id", state: "done" },
+      { id: "6", title: "no such state", state: "bad" },
+      "text",
+    ],
+  },
+};
+const FORGED_READ = {
+  t: "raise",
+  alert: {
+    key: "page/k",
+    kind: "error",
+    source: "editor",
+    by: { name: "Ada", agent: true },
+    actions: [
+      { id: "ok", label: "Ok", primary: true },
+      { id: "plain", label: "Plain" },
+    ],
+    rows: [
+      { ...READ_BLANK, id: "1", title: "f", state: "running", p: 0.5 },
+      { ...READ_BLANK, id: "2", title: "g", state: "done", p: undefined, by: { name: "Bo", agent: false } },
+      { ...READ_BLANK, id: "3", title: "h", state: "error", p: undefined },
+      { ...READ_BLANK, id: "4", title: "i", state: "waiting", p: undefined },
+    ],
+    p: undefined,
+    fix: "Make it work",
+    life: "load",
+  },
+};
+const OK = { key: "k", kind: "error", source: "editor", title: "x" };
+/** Messages that are no alert: each is refused whole. */
+const NOT_ALERTS: unknown[] = [
+  null,
+  "text",
+  { op: "end" },
+  { op: "end", key: 5 },
+  { op: "other", key: "k", alert: OK },
+  { op: "raise", alert: { ...OK, source: "agent" } },
+  { op: "raise", alert: { ...OK, kind: "other" } },
+  { op: "raise", alert: { ...OK, title: ["x"] } },
+  { op: "row", key: "k", row: { id: "1", title: "f", state: "bad" } },
+  { op: "row", key: "k", row: { title: "f", state: "done" } },
+];
+
+type AlertStepSeen = { state: AlertState; effects: AlertEffect[]; view: string; problems: number };
+/** The rules at the top of alerts.ts that hold after every event, in what the person sees: the one that broke. */
+function brokenRule(ev: AlertEv, before: AlertStepSeen | undefined, now: AlertStepSeen): string | undefined {
+  const was = before?.view ?? "none";
+  const runs = (before?.state.alerts ?? []).filter((a) => a.kind == "progress").map((a) => a.key);
+  if (ev.t == "raise" && ev.kind == "error" && now.effects.length && now.view != "card") return "a new error opens the card";
+  if (ev.t == "raise" && ev.kind == "progress" && ev.rows != "failed" && was != "card" && now.view == "card")
+    return "progress never opens the card";
+  if (ev.t == "close" && (now.view == "card" || now.problems > 0)) return "close dismisses every error";
+  if (ev.t == "close" && runs.some((key) => !now.state.alerts.some((a) => a.key == key))) return "close stops nothing that runs";
+  return undefined;
+}
+
+const PAGE_PROBLEM = { once: true, fix: "Fix it", life: "page" } as const;
+const EDITOR_PROBLEM = { source: "editor", life: "load", detail: "Line 3.", button: true } as const;
 
 function runAlerts(
   plan: AlertHistory,
@@ -591,7 +856,11 @@ function runAlerts(
           once: raw.once,
           ...(raw.fix ? { fix: raw.fix } : {}),
           ...(raw.life ? { life: raw.life } : {}),
-          ...(raw.withRow ? { rows: [{ id: "r1", title: "a.png", state: "running", p: 0.1 } as AlertRow] } : {}),
+          ...(raw.detail ? { detail: raw.detail } : {}),
+          ...(raw.button ? { actions: [{ id: "retry", label: "Try again" }] } : {}),
+          ...(raw.rows != "none"
+            ? { rows: [{ id: "r1", title: "a.png", state: raw.rows == "failed" ? "error" : "running", p: 0.1 } as AlertRow] }
+            : {}),
         },
       };
     } else if (raw.t === "timeout") {
@@ -620,7 +889,7 @@ defineOracle<AlertHistory, AlertHistory, ReturnType<typeof runAlerts>>({
   law: {
     id: "shared.browser.alerts.law",
     statement:
-      "Alerts step matches toy model across quiet/done timers, row progress painting, close dismissal, fix/fix-all, load/page lifecycle; readMessage strips forged FIX buttons, clamps lengths and p in [0,1], and prefixes keys.",
+      "Alerts step matches toy model across quiet/done timers, row progress painting, close dismissal, fix/fix-all, load/page lifecycle; a new error opens the card, progress never does, and close dismisses every error and stops nothing that runs; readMessage takes only the fields it knows from a page's message, cut to size, with no FIX button, p in [0,1] and a prefixed key, and refuses what is no alert.",
     authority: "shared/browser/alerts.ts",
   },
   arbitrary: Arbitrary.schema(AlertHistorySchema),
@@ -633,23 +902,92 @@ defineOracle<AlertHistory, AlertHistory, ReturnType<typeof runAlerts>>({
         enters: ["line", "card", "paint", "fix", "dismiss"],
         history: {
           events: [
-            { t: "raise", key: "u1", kind: "progress", source: "upload", once: false, fix: undefined, life: undefined, withRow: true },
-            { t: "timeout", key: "u1", what: "quiet", nDelta: 0 },
-            { t: "row", key: "u1", row: { id: "r1", title: "a.png", state: "running", p: 0.75, detail: undefined } },
-            { t: "row", key: "u1", row: { id: "r2", title: "b.pdf", state: "error", p: undefined, detail: "Too large." } },
+            raised("u1", "progress", { rows: "running" }),
+            ended("u1", "quiet"),
+            rowOf("u1", "r1", "running", 0.75),
+            rowOf("u1", "r2", "error", undefined, "Too large."),
             { t: "open" },
-            { t: "raise", key: "e1", kind: "error", source: "page", once: true, fix: "Fix it", life: "page", withRow: false },
-            { t: "raise", key: "e1", kind: "error", source: "page", once: true, fix: "Fix it", life: "page", withRow: false },
+            raised("e1", "error", PAGE_PROBLEM),
+            raised("e1", "error", PAGE_PROBLEM),
             { t: "act", key: "e1", action: FIX },
-            { t: "raise", key: "p1", kind: "error", source: "editor", once: false, fix: "Fix it", life: "load", withRow: false },
+            raised("p1", "error", { source: "editor", fix: "Fix it", life: "load" }),
             { t: "fix-all" },
-            { t: "raise", key: "p1", kind: "error", source: "editor", once: false, fix: undefined, life: "load", withRow: false },
+            raised("p1", "error", { source: "editor", life: "load" }),
             { t: "act", key: "p1", action: "retry" },
             { t: "close" },
             { t: "end", key: "u1", title: "Done!" },
-            { t: "timeout", key: "u1", what: "done", nDelta: 0 },
+            ended("u1", "done"),
             { t: "load" },
             { t: "page" },
+          ],
+        },
+      },
+      {
+        // Progress alone is never the card: nothing in its first second, then the line, the card when the person
+        // opens it, and that card until its last alert ends.
+        name: "upload-is-the-line-then-the-card-the-person-opened",
+        history: {
+          events: [
+            // One that ends in its first second never showed: nothing to draw.
+            raised("p1", "progress"),
+            { t: "end", key: "p1", title: "Done!" },
+            raised("u1", "progress"),
+            rowOf("u1", "r1", "running", 0.75),
+            ended("u1", "quiet"),
+            ended("u1", "quiet"),
+            raised("u1", "progress"),
+            { t: "open" },
+            raised("p1", "progress"),
+            ended("p1", "quiet"),
+            { t: "end", key: "p1", title: undefined },
+            ended("u1", "done"),
+            { t: "end", key: "u1", title: "Done!" },
+            // It starts again before "Done!" is over: the end of that wait takes nothing off.
+            raised("u1", "progress"),
+            ended("u1", "done"),
+            { t: "end", key: "u1", title: undefined },
+            { t: "open" },
+          ],
+        },
+      },
+      {
+        // A file that failed is a problem at once, said one time, and it stays when the upload ends.
+        name: "upload-with-a-failed-file-stays-as-a-problem",
+        history: {
+          events: [
+            raised("u1", "progress", { rows: "failed" }),
+            ended("u1", "quiet"),
+            rowOf("u1", "r2", "running", 0.25),
+            rowOf("u1", "r2", "running", 0.75),
+            rowOf("u1", "r2", "done"),
+            { t: "end", key: "u1", title: "Done!" },
+            rowOf("u1", "r1", "running", 0.25),
+            raised("p1", "progress", { rows: "failed" }),
+            { t: "end", key: "p1", title: undefined },
+            { t: "close" },
+          ],
+        },
+      },
+      {
+        // An error raised again is counted and said again; only an alert with a request goes to the agent; what was
+        // shown once shows again after the agent was asked, after the page loads again, and in another page.
+        name: "errors-counted-fixed-and-shown-once",
+        history: {
+          events: [
+            raised("e1", "error", PAGE_PROBLEM),
+            raised("p1", "error", EDITOR_PROBLEM),
+            raised("p1", "error", EDITOR_PROBLEM),
+            { t: "act", key: "p1", action: FIX },
+            raised("u1", "error", { source: "agent", once: true }),
+            { t: "fix-all" },
+            raised("e1", "error", PAGE_PROBLEM),
+            { t: "load" },
+            raised("u1", "error", { source: "agent", once: true }),
+            { t: "page" },
+            { t: "close" },
+            raised("u1", "error", { source: "agent", once: true }),
+            // An error that ends goes at once: "Done!" is for progress.
+            { t: "end", key: "u1", title: "Done!" },
           ],
         },
       },
@@ -663,58 +1001,49 @@ defineOracle<AlertHistory, AlertHistory, ReturnType<typeof runAlerts>>({
       kind: "real",
       drive: (p, obs) => {
         runAlerts(p, alertInitial, alertStep, alertView, problems, said, obs);
-        const msg = readMessage(
-          {
-            op: "raise",
-            alert: {
-              key: "k",
-              kind: "error",
-              source: "editor",
-              title: "T".repeat(300),
-              detail: "D".repeat(600),
-              p: Number.NaN,
-              by: { name: "Ada", agent: true },
-              actions: [
-                { id: FIX, label: "Forge" },
-                { id: "ok", label: "Ok", primary: true },
-              ],
-              rows: [
-                { id: "1", title: "f", state: "running", p: 0.5 },
-                { id: "2", title: "g", state: "done" },
-              ],
-            },
+        const page = (m: unknown) => readMessage(m, "page/");
+        const from = (events: AlertEvent[]) => events.reduce((s, e) => alertStep(s, e)[0], alertInitial);
+        const up = (key: string, more: object): AlertEvent => ({
+          t: "raise",
+          alert: { key, kind: "progress", source: "upload", title: `Up ${key}`, ...more },
+        });
+        const shown = (key: string, n: number): AlertEvent => ({ t: "timeout", key, what: "quiet", n });
+        const wrong = (key: string): AlertEvent => ({ t: "raise", alert: { key, kind: "error", source: "page", title: key } });
+        const msg = page(FORGED);
+        const s0 = from([msg!]);
+        const s1 = from([up("u1", { head: "Head1" }), shown("u1", 1)]);
+        const stopped: AlertEvent = {
+          t: "raise",
+          alert: {
+            key: "a",
+            kind: "error",
+            source: "agent",
+            title: "Stopped",
+            detail: "No answer.",
+            by: { name: "Ada", agent: true },
+            rows: [{ id: "1", title: "a.png", state: "error" }],
           },
-          "page/"
-        );
-        const rowMsg = readMessage({ op: "row", key: "k", row: { id: "1", title: "f", state: "waiting", p: 0 } }, "page/");
-        const endMsg = readMessage({ op: "end", key: "k", title: "Done" }, "page/");
-        const s0 = alertStep(alertInitial, msg!)[0];
-        const s1 = alertStep(
-          alertStep(alertInitial, { t: "raise", alert: { key: "u1", kind: "progress", source: "upload", title: "Up", head: "Head1" } })[0],
-          { t: "timeout", key: "u1", what: "quiet", n: 1 }
-        )[0];
-        const s2 = alertStep(
-          alertStep(s1, { t: "raise", alert: { key: "u2", kind: "progress", source: "upload", title: "Up2", line: "Line2" } })[0],
-          { t: "timeout", key: "u2", what: "quiet", n: 2 }
-        )[0];
+        };
         obs("helpers", {
           msg,
-          rowMsg,
-          endMsg,
+          upload: page({ op: "raise", alert: { key: "u", kind: "progress", source: "upload", title: "Uploading", p: 1 } }),
+          rowMsg: page({ op: "row", key: "k", row: { id: "1", title: "f", state: "waiting", p: 0 } }),
+          endMsg: page({ op: "end", key: "k", title: "Done" }),
+          badMsgs: NOT_ALERTS.map(page),
+          // The card's head and the line's words.
           h0: headline(s0),
           h1: headline(s1),
-          h2: headline(s2),
+          hQuiet: headline(from([up("u1", { head: "Head1" }), shown("u1", 1), up("u2", {})])),
+          h2: headline(from([up("u1", { head: "Head1" }), shown("u1", 1), up("u2", { line: "Line2" }), shown("u2", 2)])),
+          hProblems: headline(from([up("u1", {}), shown("u1", 1), wrong("e1"), wrong("e2")])),
           r0: running(s0),
           r1: running(s1),
-          r2: running(s2),
+          r2: running(from([up("u1", {}), shown("u1", 1), up("u2", { line: "Line2" }), shown("u2", 2)])),
           pRows: progress(s0.alerts[0]!),
           pEmpty: progress(s1.alerts[0]!),
           pDirect: progress({ ...s1.alerts[0]!, p: 0.4 }),
-          badMsgs: [
-            readMessage(null, "p/"),
-            readMessage({ op: "raise", alert: { key: "k", kind: "error", source: "agent", title: "x" } }, "p/"),
-            readMessage({ op: "row", key: "k", row: { id: "1", title: "f", state: "bad" } }, "p/"),
-          ],
+          // The card's words for a problem and for a file that failed with no reason given.
+          words: said(from([stopped]).alerts[0]!),
         });
       },
     },
@@ -725,52 +1054,39 @@ defineOracle<AlertHistory, AlertHistory, ReturnType<typeof runAlerts>>({
     },
   ],
   differential: { against: ["real", "toy"], project: (t) => obsOf(t, "steps") },
-  check: (_plan, trace, expected) => {
+  check: (plan, trace, expected) => {
     const sd = differs("shared.browser.alerts.law", "steps", obsOf(trace, "steps"), expected, "alerts step diverged from model");
     if (sd) return sd;
-    const h = obsOf(trace, "helpers") as Record<string, unknown> | undefined;
+    const steps = obsOf(trace, "steps") as ReturnType<typeof runAlerts>;
+    const rule = steps.map((now, i) => brokenRule(plan.events[i]!, steps[i - 1], now)).find(Boolean);
+    if (rule) return violation("shared.browser.alerts.law", "steps", rule, { actual: steps, expected: rule });
+    const h = obsOf(trace, "helpers");
     if (!h) return pass;
-    const want = {
-      h0: "1 problem",
-      h1: "Head1",
-      h2: "In progress",
-      r0: "",
-      r1: "Up",
-      r2: "Line2 · 1 more",
-      pRows: 0.75,
-      pEmpty: null,
-      pDirect: 0.4,
-      badMsgs: [null, null, null],
-    };
-    for (const [k, v] of Object.entries(want)) {
-      const d = differs("shared.browser.alerts.law", `helpers.${k}`, h[k], v, `alerts helper ${k} mismatch`);
-      if (d) return d;
-    }
-    const msg = h.msg as {
-      t: "raise";
-      alert: { key: string; title: string; detail: string; p: unknown; actions: { id: string }[] };
-    } | null;
-    if (
-      !msg ||
-      msg.alert.key !== "page/k" ||
-      msg.alert.title.length !== 200 ||
-      msg.alert.detail.length !== 500 ||
-      msg.alert.p !== undefined ||
-      msg.alert.actions.length !== 1 ||
-      msg.alert.actions[0]!.id !== "ok"
-    ) {
-      return violation("shared.browser.alerts.law", "helpers", "readMessage failed sanitization", {
-        actual: msg,
-        expected: "sanitized raise",
-      });
-    }
-    const rm = differs("shared.browser.alerts.law", "helpers.rowMsg", h.rowMsg, {
-      t: "row",
-      key: "page/k",
-      row: { id: "1", title: "f", state: "waiting", detail: undefined, p: 0, by: undefined, actions: [] },
-    });
-    if (rm) return rm;
-    return differs("shared.browser.alerts.law", "helpers.endMsg", h.endMsg, { t: "end", key: "page/k", title: "Done" }) ?? pass;
+    const cut = { t: "raise", alert: { ...FORGED_READ.alert, title: "T".repeat(200), detail: "D".repeat(500) } };
+    return (
+      differs("shared.browser.alerts.law", "helpers", h, {
+        msg: cut,
+        upload: {
+          t: "raise",
+          alert: { ...READ_BLANK, key: "page/u", kind: "progress", source: "upload", title: "Uploading", rows: [], p: 1, life: "load" },
+        },
+        rowMsg: { t: "row", key: "page/k", row: { ...READ_BLANK, id: "1", title: "f", state: "waiting", p: 0 } },
+        endMsg: { t: "end", key: "page/k", title: "Done" },
+        badMsgs: NOT_ALERTS.map(() => null),
+        h0: "1 problem",
+        h1: "Head1",
+        hQuiet: "Head1",
+        h2: "In progress",
+        hProblems: "Up u1 · 2 problems",
+        r0: "",
+        r1: "Up u1",
+        r2: "Line2 · 1 more",
+        pRows: 0.625,
+        pEmpty: null,
+        pDirect: 0.4,
+        words: ["Stopped\nAgent · by Ada · No answer.", "a.png\nAgent · It failed."],
+      }) ?? pass
+    );
   },
   determinism: true,
 });

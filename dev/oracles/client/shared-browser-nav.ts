@@ -2,6 +2,14 @@
 //   - shared/browser/link-target.ts
 //   - shared/browser/live-scope.ts
 //   - shared/browser/page-problems.ts
+//
+// Survivors: 78 of the 83 faults that gaps.ts plants in page-problems.ts are caught.
+//   - `new URL(pagesUrl, location.href)` as new URL(pagesUrl) (1): the server always writes the files' address whole
+//     (server/documents/pages-origin.ts), and a whole address reads the same with or without the page's.
+//   - `if (!rawUrl || /srcdoc/.test(rawUrl)) return ""` (2): without it an empty address resolves to the document's
+//     folder and about:srcdoc to another origin: "" both times.
+//   - `root.origin + base` (1): the tool plants a fault only in a sum of numbers, never in the joining of two texts.
+//   - `if (!path || !line)` as true (1): the stack is then read also when nothing is missing, and changes nothing.
 
 import { Arbitrary, Schema } from "effect";
 import type { Place } from "../../../contracts/page/reader.ts";
@@ -211,6 +219,7 @@ defineOracle({
         relExternal: "",
         relOutsidePath: "",
         relDecoded: "js/my app.js",
+        relBadUrl: "",
         resLink: {
           kind: "resource",
           path: "styles/main.css",
@@ -246,6 +255,10 @@ defineOracle({
           message: "Error: inline",
           page: "about.html",
         },
+        scriptNoStack: { kind: "script", path: "index.html", line: 0, message: "Error: late", page: "index.html" },
+        scriptFileAndLine: { kind: "script", path: "a.js", line: 12, message: "Error: both", page: "index.html" },
+        scriptLineOnly: { kind: "script", path: "app.js", line: 5, message: "Error: line", page: "index.html" },
+        scriptFileOnly: { kind: "script", path: "a.js", line: 33, message: "Error: file", page: "index.html" },
       },
     };
   },
@@ -346,6 +359,7 @@ defineOracle({
           relExternal: docRelativePath("https://cdn.example.com/a.js", base, pagesUrl),
           relOutsidePath: docRelativePath("https://pages.example.com/other/a.js", base, pagesUrl),
           relDecoded: docRelativePath("js/my%20app.js", base, pagesUrl),
+          relBadUrl: docRelativePath("http://[::1", base, pagesUrl),
           resLink: normalizePageProblem({ kind: "resource", tag: "link", url: "styles/main.css" }, base, pagesUrl, "index.html", own),
           resScriptExternal: normalizePageProblem(
             { kind: "resource", tag: "script", url: "https://cdn.example.com/a.js" },
@@ -399,7 +413,17 @@ defineOracle({
               message: "TypeError: boom",
               file: "",
               line: 0,
-              stack: "TypeError: boom\n at https://cdn.example.com/lib.js:9:1\n at https://pages.example.com/_d/tok/app.js:42:7",
+              // Frames that are not a line of a file of this document: another site's (also at the same path), this
+              // site's outside the document, the document's folder itself, a line 0.
+              stack: [
+                "TypeError: boom",
+                " at https://cdn.example.com/libs/vendor/lib.js:9:1",
+                " at https://cdn.example.com/_d/tok/evil.js:3:1",
+                " at https://pages.example.com/other/x.js:5:5",
+                " at https://pages.example.com/_d/tok/:7:1",
+                " at https://pages.example.com/_d/tok/zero.js:0:5",
+                " at https://pages.example.com/_d/tok/app.js:42:7",
+              ].join("\n"),
             },
             base,
             pagesUrl,
@@ -411,6 +435,35 @@ defineOracle({
             base,
             pagesUrl,
             "about.html",
+            own
+          ),
+          // The error's own file and line are kept; the stack gives only what is missing of the two.
+          scriptNoStack: normalizePageProblem(
+            { kind: "script", message: "Error: late", file: "", line: 0 },
+            base,
+            pagesUrl,
+            "index.html",
+            own
+          ),
+          scriptFileAndLine: normalizePageProblem(
+            { kind: "script", message: "Error: both", file: `${pagesUrl}a.js`, line: 12, stack: ` at ${pagesUrl}b.js:99:1` },
+            base,
+            pagesUrl,
+            "index.html",
+            own
+          ),
+          scriptLineOnly: normalizePageProblem(
+            { kind: "script", message: "Error: line", file: "", line: 5, stack: ` at ${pagesUrl}app.js:42:7` },
+            base,
+            pagesUrl,
+            "index.html",
+            own
+          ),
+          scriptFileOnly: normalizePageProblem(
+            { kind: "script", message: "Error: file", file: `${pagesUrl}a.js`, line: 0, stack: ` at ${pagesUrl}b.js:33:1` },
+            base,
+            pagesUrl,
+            "index.html",
             own
           ),
         };

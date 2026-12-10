@@ -7,6 +7,16 @@
 //      multi-origin completion barrier (verified with clearOffline already settled AND held), 4000 ms
 //      timeout fallback, ORIGINS_KEY deletion, and safe redirect under empty/corrupted/throwing storage.
 // Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts.
+//
+// Survivors: 19 of the 25 faults that gaps.ts plants in sign-out.ts are caught. The other 6 give the same result:
+//   - `?? "[]"` as "" or as nothing (2): with no list kept, JSON.parse then fails or `.filter` of null does; the
+//     catch around it leaves the origins empty, as "[]" does.
+//   - `return resolve()` and `return f` as undefined (2): resolve() and the frame are made all the same, and no
+//     caller reads what comes back.
+//   - `if (... || !left.delete(e.origin)) return` as if (false) (1): the tool still runs the test, so the origin is
+//     still taken out; going on then resolves only when no origin is left, which has resolved already.
+//   - `o + CLEAR_PATH` (1): the tool plants a fault only in a sum of numbers, never in the joining of two texts. The
+//     first history reads each frame's whole address all the same.
 
 import { Arbitrary, Schema } from "effect";
 import { KEPT } from "../../../client/common/quick-search.ts";
