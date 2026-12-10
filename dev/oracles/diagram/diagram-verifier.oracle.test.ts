@@ -1,6 +1,8 @@
 // Effect 4 Oracle Suite for `dev/demos/verify-demo-core.ts` (parallel branch isolation,
 // live codebase indexing, gate openPaths & route table truthfulness, all 8 machine checks,
 // bridge wire frame validation, and gate oracle modes).
+// Kept, outside the product's systems: these laws are the only check that the architecture diagrams stay true to the
+// code. They check documents, not product code, so the 80% strength target for oracles does not apply here.
 
 import { gate, HEALTH, SIGN_IN_DAYS, SIGNED_OUT_AT, type Req as GateReq } from "../../../gate/core.ts";
 import { GRANT_DAYS } from "../../../server/identity/grants.ts";

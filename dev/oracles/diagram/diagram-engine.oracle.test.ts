@@ -1,5 +1,7 @@
 // Effect 4 Oracle Suite for `dev/demos/demo-spec.ts` (spec engine: matrix expansion,
 // nested branch resolution, ledger schema, pure lifecycle typestate, wire-endpoint & protocol soundness).
+// Kept, outside the product's systems: these laws are the only check that the architecture diagrams stay true to the
+// code. They check documents, not product code, so the 80% strength target for oracles does not apply here.
 
 import { Arbitrary, Schema } from "effect";
 import { SIGN_IN_DAYS } from "../../../gate/core.ts";

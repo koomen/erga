@@ -2,7 +2,7 @@
 // On-demand Bun-native mutation gap checker for Erga oracles.
 //
 // Usage:
-//   bun dev/oracles/gaps.ts <target1.ts> [target2.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--target real] [--timeout 15000] [--jobs 8] [--json]
+//   bun dev/oracles/gaps.ts <target1.ts> [target2.ts ...] --oracle <oracle.test.ts> [--id <oracle-id>] [--target real] [--timeout 15000] [--jobs 8] [--json] [--uncovered]
 //
 // Strips TS via `Bun.Transpiler`, parses ESTree via `vite`'s `parseAst` (same Rust parser `gate/build.ts` uses),
 // instruments each target file once in memory with mutant switching (zero edits on disk), runs Phase A
@@ -773,6 +773,7 @@ async function runCoordinator(): Promise<void> {
   let timeoutMs = 15_000;
   let jobs = gapsDefaultJobs(availableParallelism());
   let asJson = false;
+  let listUncovered = false;
   const lineRanges: [number, number][] = [];
   const addLines = (spec: string) => {
     for (const part of spec.split(",")) {
@@ -796,6 +797,7 @@ async function runCoordinator(): Promise<void> {
     else if (a === "--lines") addLines(args[++i] ?? "");
     else if (a === "--jobs") jobs = Math.max(1, Number(args[++i] ?? jobs));
     else if (a === "--json") asJson = true;
+    else if (a === "--uncovered") listUncovered = true;
     else targetFiles.push(a);
   }
 
@@ -1001,7 +1003,7 @@ async function runCoordinator(): Promise<void> {
       pf.total++;
       if (r.status !== "uncovered") pf.covered++;
       pf.counts[r.status]++;
-      if (r.status === "survived" || r.status === "random-only" || r.status === "timeout") {
+      if (r.status === "survived" || r.status === "random-only" || r.status === "timeout" || (listUncovered && r.status === "uncovered")) {
         gaps.push({ ...s, ...r });
       }
     }

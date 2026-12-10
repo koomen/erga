@@ -2,6 +2,8 @@
 // Judges:
 //   1. `dev/demos/erga-architecture-master.spec.ts` & `dev/demos/erga-architecture-master-scenes.ts` against REAL Erga code & toy models
 //   2. Local synced `erga-architecture-master/demo.js` (discovered via `homedir()`; gracefully skipped when absent in CI)
+// Kept, outside the product's systems: these laws are the only check that the architecture diagrams stay true to the
+// code. They check documents, not product code, so the 80% strength target for oracles does not apply here.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
