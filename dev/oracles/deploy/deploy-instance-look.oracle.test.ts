@@ -2,14 +2,40 @@
 //   - deploy/deployer/instance.ts
 //   - deploy/deployer/look.ts
 //
-// Below the standard: 55% of the faults planted in deploy/deployer/look.ts are caught (141 of 254), and 76% of those
-// in deploy/deployer/instance.ts (165 of 217).
+// Survivors in deploy/deployer/look.ts (254 faults, 214 caught, 40 not; the look's reads and writes are
+// deploy-look-reads.ts's law, its stale jobs and retries this file's and deploy-look-gate-retry.ts's):
+//   - The reads' concurrency ("unbounded" x4): only their order changes.
+//   - known.read's start, null for undefined (latestRelease, the first tag), and the head's retry flag when the look
+//     did not know it: nothing tells them apart (4).
+//   - Two failures returned as undefined (the spec of another instance, an ask for a commit the look did not see): the
+//     tool lists them as unreached (2).
+//   - A fault in a job's work that is not a DeployError (3); a job that ends well, or whose row could not take all of
+//     its end (6): every deploy here stops at the release's bundle, which the registry does not have.
+//   - A lock that another job takes between the look's read and its open (6).
+//   - deploy()'s onBranch and a release fetched whole (248, 268's or, 319): no history has a whole release (3); a
+//     name of exactly 12 characters, a job's or a version's (90, 268's >=) (2).
+//   - An ask that changed before its job (3); a rollback ask (4); the first line of the auto-deploy job's log (2); an
+//     error before the instance's row was read (1).
+//
+// Survivors in deploy/deployer/instance.ts (218 faults, 182 caught: 170 killed, 12 hung; 36 not, of them 13 that no
+// history reaches):
+//   - fit's cut of a long command, source or failure: no history has one over its cap (5).
+//   - Texts and kinds these histories never meet: a rollback, the spec's empty row, a row that is not whole (3).
+//   - readJobs's paging: no store here has more jobs than a page asks for, so a page that comes short ends it alike (3).
+//   - readLog of a job with no row: every read here is of a job that has one (1).
+//   - take's lock: two jobs that start together, and a lock older than LEASE_MS, are the look's laws below, which
+//     go through `holds`, not take (7).
+//   - The writer's "running" texts and its equal edges (a line that fills the log exactly gives MAX_LOG either way),
+//     a retry with nothing to do, and the failed write's text put back in front: no eight events tell them apart (11).
+//   - The writer's owner (startWriter's runner): its wait for a write in flight, the wake, and its words for a write
+//     that never ended (6).
 
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";
 import { Arbitrary, Clock, Duration, Effect, Schema } from "effect";
 import { DeployError, type Fetch } from "../../../deploy/deployer/http.ts";
 import {
+  CHUNK,
   closeRunningJob,
   END_RETRIES,
   holds,
@@ -36,6 +62,7 @@ import type { Spec } from "../../../deploy/deployer/spec.ts";
 import type { AwsApi } from "../../../deploy/hosts/aws/deployer/aws.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import "./deploy-look-gate-retry.ts";
+import "./deploy-look-reads.ts";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -80,7 +107,8 @@ function makeFullDeployDb(withTables = true): { db: Database; sql: Sql } {
 const UTF8 = new TextEncoder();
 
 const WriterEventSchema = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("line"), line: Schema.Literals(["step", "ok ✓"]) }),
+  // ("big": a line of BIG characters, so two of them fill a log exactly, and a step before them makes the second cut.)
+  Schema.Struct({ type: Schema.Literal("line"), line: Schema.Literals(["step", "ok ✓", "big"]) }),
   Schema.Struct({ type: Schema.Literal("commit"), sha: Schema.Literals([SHA_A, SHA_B]) }),
   Schema.Struct({
     type: Schema.Literal("end"),
@@ -100,6 +128,12 @@ const WriterEventsHistorySchema = Schema.Struct({
 });
 type WriterEventsHistory = typeof WriterEventsHistorySchema.Type;
 
+/** The most text a job's log holds (instance.ts, MAX_LOG), and a line that fills half of it with its newline. */
+const LOG_CAP = 400_000;
+const BIG = "x".repeat(LOG_CAP / 2 - 1);
+const CUT_NOTE = "(The log is cut here: the rest is only where the command ran.)\n";
+const lineOf = (e: WriterEvent): WriterEvent => (e.type == "line" && e.line == "big" ? { ...e, line: BIG } : e);
+
 function toyStepWriter(w: Writer, ev: WriterEvent): { writer: Writer; effect: WriterEffect | null } {
   if (ev.type === "failed") {
     if (!w.flight) return { writer: w, effect: null };
@@ -118,9 +152,15 @@ function toyStepWriter(w: Writer, ev: WriterEvent): { writer: Writer; effect: Wr
   }
   const next: Writer = { ...w, failed: null };
   if (ev.type === "line") {
+    // The log keeps whole lines up to its cap; the first that doesn't fit leaves a note in its place, and then nothing.
     const line = `${ev.line}\n`;
-    next.text = w.text + line;
-    next.size = w.size + line.length;
+    if (w.size + line.length <= LOG_CAP) {
+      next.text = w.text + line;
+      next.size = w.size + line.length;
+    } else {
+      if (w.size < LOG_CAP) next.text = w.text + CUT_NOTE;
+      next.size = LOG_CAP;
+    }
   } else if (ev.type === "commit") next.sha = ev.sha;
   else if (ev.type === "end" && w.state.at === "running") {
     next.state = ev.state;
@@ -137,9 +177,24 @@ function toyStepWriter(w: Writer, ev: WriterEvent): { writer: Writer; effect: Wr
     const flight = { offset: 0, text: "", sha: null, state: { at: "running" } as const };
     return { writer: { ...next, flight }, effect: { do: "take" } };
   }
-  const flight = { offset: next.offset, text: next.text, sha: next.sha, state: next.state };
+  // A write carries CHUNK bytes at most, in whole characters; the job's end goes with the last of the text.
+  let n = 0,
+    bytes = 0;
+  for (const ch of next.text) {
+    const b = UTF8.encode(ch).byteLength;
+    if (bytes + b > CHUNK) break;
+    bytes += b;
+    n += ch.length;
+  }
+  const rest = next.text.slice(n);
+  const flight = {
+    offset: next.offset,
+    text: next.text.slice(0, n),
+    sha: next.sha,
+    state: rest ? ({ at: "running" } as const) : next.state,
+  };
   return {
-    writer: { ...next, text: "", sha: null, stated: true, flight },
+    writer: { ...next, text: rest, sha: null, stated: next.stated || !rest, flight },
     effect: { do: "write", id: next.id, ...flight },
   };
 }
@@ -150,7 +205,8 @@ function driveWriterEvents(
   observe: (cp: string, v: unknown) => void
 ) {
   let w = startWriter(h.startId);
-  const steps = h.events.map((ev) => {
+  const steps = h.events.map((e) => {
+    const ev = lineOf(e);
     const prev = w;
     const out = stepper(w, ev);
     if (ev.type === "retry" && out.effect?.do === "write") observe("reach", "writer:retry-emits");
@@ -158,7 +214,15 @@ function driveWriterEvents(
     if (ev.type === "failed" && !prev.flight) observe("reach", "writer:ignored-failed");
     if (ev.type === "end" && prev.state.at !== "running") observe("reach", "writer:second-end-ignored");
     w = out.writer;
-    return { effect: out.effect, offset: w.offset, failed: w.failed, settled: settled(w), state: w.state };
+    return {
+      effect: out.effect,
+      offset: w.offset,
+      failed: w.failed,
+      settled: settled(w),
+      state: w.state,
+      size: w.size,
+      waiting: w.text.length,
+    };
   });
   observe("steps", steps);
 }
@@ -203,6 +267,37 @@ defineOracle({
         },
       },
       {
+        name: "two-big-lines-fill-the-log-and-the-next-is-dropped",
+        enters: [],
+        history: {
+          startId: 1,
+          events: [
+            { type: "line", line: "big" },
+            { type: "line", line: "big" },
+            { type: "line", line: "step" },
+            { type: "end", state: { at: "done" } },
+            { type: "retry" },
+            { type: "written", id: undefined },
+            { type: "retry" },
+          ],
+        },
+      },
+      {
+        name: "a-line-past-the-cap-leaves-the-note",
+        enters: [],
+        history: {
+          startId: 1,
+          events: [
+            { type: "line", line: "step" },
+            { type: "written", id: undefined },
+            { type: "line", line: "big" },
+            { type: "line", line: "big" },
+            { type: "line", line: "ok ✓" },
+            { type: "written", id: undefined },
+          ],
+        },
+      },
+      {
         name: "deferred-take-retried-after-failure",
         enters: ["writer:deferred-take-retry"],
         history: {
@@ -223,9 +318,17 @@ defineOracle({
   model: (h) => {
     let w = startWriter(h.startId);
     return h.events.map((ev) => {
-      const out = toyStepWriter(w, ev);
+      const out = toyStepWriter(w, lineOf(ev));
       w = out.writer;
-      return { effect: out.effect, offset: w.offset, failed: w.failed, settled: settled(w), state: w.state };
+      return {
+        effect: out.effect,
+        offset: w.offset,
+        failed: w.failed,
+        settled: settled(w),
+        state: w.state,
+        size: w.size,
+        waiting: w.text.length,
+      };
     });
   },
   targets: [
