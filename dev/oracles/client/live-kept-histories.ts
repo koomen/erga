@@ -307,8 +307,6 @@ const TOUCH_MS = 150;
 const A_LOT = 250_000;
 const BRIM = 199_998;
 const LIMIT = { tight: 420_000, scant: 20_000 } as const;
-/** A panel that was scrolled only sideways and takes no scroll yet: the law says nothing of where it ends (see keptModel). */
-const unsure = (h: Kept) => h.pane == "across" && h.paneThen == "not yet";
 /** Where the next page is as it starts, and where its own code scrolled its list: 40 px down. */
 const OWN_PLACE = 40;
 type Value = string | boolean | null;
@@ -347,10 +345,8 @@ function keptOf(h: Kept): Map<string, Kept["keeps"][number]["holds"]> | null {
  * all that the scripts keep: the page's own fields and scroll stay while the storage takes them.
  * The next page puts all of it back as each part arrives, for 8 s: a field only where the person hasn't typed since,
  * the scroll once there is room down and across (to a pixel) and the focus once it takes, neither after the person
- * touched the page. What wasn't scrolled stays where the next page has it.
- * Not held: a panel scrolled only sideways that has the room but takes no scroll yet (`unsure`). live.ts takes a scroll
- * as done when the panel is as far down as it was, so it gives that one up at once; a panel scrolled down too is tried
- * again until it takes.
+ * touched the page. A panel that has the room but takes no scroll yet is tried again until it is there, down and
+ * across, or 2 px short; after that it is the page's own to move. What wasn't scrolled stays where the next page has it.
  */
 export function keptModel(h: Kept) {
   const kept = keptOf(h);
@@ -368,7 +364,8 @@ export function keptModel(h: Kept) {
   const [px, py] = PANE[h.pane];
   const paneAt = h.paneThen == "ready" || h.paneThen == "snaps" ? 0 : LATE_MS;
   const paneBack = (t: number) => back && h.pane != "top" && t >= paneAt && untouched(paneAt);
-  const pane = (t: number) => (unsure(h) ? null : paneBack(t) ? [px, h.paneThen == "snaps" && py ? py - 2 : py] : [0, 0]);
+  const snap = (v: number) => (h.paneThen == "snaps" && v ? v - 2 : v);
+  const pane = (t: number) => (paneBack(t) ? [snap(px), snap(py)] : [0, 0]);
   const focusAt = h.focusThen == "at once" ? 0 : LATE_MS;
   const focused = back && (h.focus == "the search field" || h.focus == "a button") && untouched(focusAt);
   return {
@@ -383,7 +380,7 @@ export function keptModel(h: Kept) {
       caret: focused && h.focus == "the search field" ? [1, 3] : null,
     },
     // (By then the page's own code moved the panel and the focus: nothing put them back a second time.)
-    end: { win: win(9000), pane: unsure(h) ? null : [paneBack(9000) ? px : 0, 7], list: OWN_PLACE, active: "ok" },
+    end: { win: win(9000), pane: [3, 7], list: OWN_PLACE, active: "ok" },
     keeps: NAMES.map((n) => {
       const holds = back ? kept?.get(n) : undefined;
       return holds == "a little" ? { n: 1 } : holds == "a lot" ? A_LOT : holds == "to the brim" ? BRIM : "nothing";
@@ -395,10 +392,11 @@ export function keptModel(h: Kept) {
 export function keptStates(h: Kept): string[] {
   const kept = keptOf(h);
   const asked = h.keeps.filter((k) => (h.leave == "a release" || k.every) && k.holds != "throws" && k.holds != "nothing");
-  const late = keptModel(h).settled.pane?.[0] && h.pane == "across" && h.paneThen == "grows";
+  const sideways = h.pane == "across" && keptModel(h).settled.pane[0];
   return [
     ...(kept && kept.size < new Set(asked.map((k) => k.name)).size ? ["live:keepers-dropped"] : []),
-    ...(late ? ["live:sideways-late"] : []),
+    ...(sideways && h.paneThen == "grows" ? ["live:sideways-late"] : []),
+    ...(sideways && h.paneThen == "not yet" ? ["live:sideways-stiff"] : []),
   ];
 }
 
@@ -425,7 +423,8 @@ class Pane extends FakeElement {
     Object.defineProperty(this, "scrollLeft", {
       get: () => this.left,
       set: (v: number) => {
-        if (!this.deaf) this.left = Math.min(v, Math.max(0, this.scrollWidth - this.clientWidth));
+        const to = Math.min(v, Math.max(0, this.scrollWidth - this.clientWidth));
+        if (!this.deaf) this.left = this.snaps && to ? to - 2 : to;
       },
     });
   }
@@ -603,7 +602,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
         };
         if (h.focusThen == "shown later") el.offsetParent = null;
       }
-      const where = () => ({ win: [whole.scrollLeft, whole.scrollTop], pane: unsure(h) ? null : [page.pane.left, page.pane.top] });
+      const where = () => ({ win: [whole.scrollLeft, whole.scrollTop], pane: [page.pane.left, page.pane.top] });
       const active = () => env.doc.activeElement?.id || "none";
 
       arrive(["there", "another default", "typed again", "something else"]);
@@ -632,7 +631,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
       await to(700);
       const settled = { ...where(), active: active(), caret: active() == "q" ? page.q.selectionSet : null };
       await to(1000);
-      page.pane.top = 7;
+      [page.pane.left, page.pane.top] = [3, 7];
       page.ok.focus();
       await to(8050);
       arrive(["too late"]);
@@ -810,6 +809,9 @@ export const keptFixed = named<Kept>("kept", [
   ["a-panel-scrolled-only-sideways", [], kept({ pane: "across" })],
   ["a-panel-scrolled-only-sideways-whose-content-comes-late", ["live:sideways-late"], kept({ pane: "across", paneThen: "grows" })],
   ["a-panel-scrolled-only-sideways-that-stops-short", [], kept({ pane: "across", paneThen: "snaps" })],
+  ["a-panel-scrolled-only-sideways-that-takes-no-scroll-yet", ["live:sideways-stiff"], kept({ pane: "across", paneThen: "not yet" })],
+  ["not-a-sideways-panel-s-scroll-after-the-wheel", [], kept({ pane: "across", paneThen: "grows", touch: "wheel" })],
+  ["a-panel-that-stops-short-both-ways", [], kept({ pane: "down and across", paneThen: "snaps" })],
   ["a-panel-s-scroll-once-it-is-shown", [], kept({ pane: "down and across", paneThen: "not yet" })],
   ["a-panel-that-stops-two-pixels-short", [], kept({ pane: "down", paneThen: "snaps" })],
   ["not-a-panel-s-scroll-after-a-touch", [], kept({ pane: "down", paneThen: "not yet", touch: "touchmove" })],

@@ -129,6 +129,14 @@ export function evidenceWrong(entry: AwsEntry, run: AuditRun, bundle: string, ou
     "setup/ holds the audit bundle as it is on the auditor's disk",
     same(Object.fromEntries(names.filter((n) => n.startsWith("setup/")).map((n) => [n.slice("setup/".length), text[n]])), setup)
   );
+  // What `sha256sum -c SHA256SUMS` takes in the bundle's folder: a line for each unit's file, by name.
+  const units = Object.keys(setup)
+    .filter((n) => n != "SHA256SUMS" && n != "manifest.json")
+    .sort();
+  hold(
+    "a bundle that the audit calls intact lists each of its units' files under its sha-256 in SHA256SUMS",
+    fact("edge.setup-bundle")?.observed != "intact" || setup.SHA256SUMS == units.map((n) => `${sha256(setup[n]!)}  ${n}\n`).join("")
+  );
   hold(
     "manifest.json names the instance, the running commit, the time and the result",
     same(json("manifest.json"), {

@@ -21,7 +21,7 @@
 // any await: the drive puts the fake in the global's place only for that step (asStranger), so no late request and no
 // other test ever meets it. If they come to ask after an await, give them a fetch of their own before you change this.
 //
-// Survivors: 96 of the 103 faults that gaps.ts plants in deploy/hosts/cloudflare/audit.ts are caught.
+// Survivors: 88 of the 95 faults that gaps.ts plants in deploy/hosts/cloudflare/audit.ts are caught.
 //   - `r?.deployments ?? []` and `latest ? … : null` (2): with no list, or no deployment in it, the fault throws in
 //     the read, and orNull gives null, as the code does for no deployment (api-no-deployment).
 //   - `latest.versions ?? []` (1): for a deployment that lists no version, code.deployment fails either way: it shows
@@ -32,15 +32,19 @@
 //   - `?.uuid ?? null` (1): with no database of that name, judge reads undefined as it reads null (settings-db-gone).
 //   - `o.version?.bindings ?? null` in the evidence (1): each use reads undefined as it reads null.
 //
-// Survivors: 272 of the 294 faults that gaps.ts plants in deploy/hosts/cloudflare/posture.ts are caught.
+// Survivors: 315 of the 338 faults that gaps.ts plants in deploy/hosts/cloudflare/posture.ts are caught, by this file
+// and ../security/security-members-front.oracle.test.ts together (297 by this file alone).
 //   - servedAs, a page against the build's (3): `k > 0` differs only for a page that starts with </body>; a page of
 //     the same length with the same start and end is the same bytes, which the hash caught before; `||` for `&&`
 //     differs only for a page with no </body>, and the build's page has one.
 //   - `spec.settings.SSO ?? ""` (1): parseJson gives null for nothing as for "".
 //   - the Access team's address (2): they differ only for a team that is no plain name, or a setting with neither an
 //     authorize address nor a team. No shape has one.
-//   - refused, a redirect's status (3): `<= 300` and `> 400` differ only for an answer 300 or 400 with a Location, and
-//     the front door's redirects of a file are 302; `return false` as undefined counts as not refused too.
+//   - httpKeptHere (2): `return true` as undefined leaves a 4xx to the probe's own rule, which takes it as refused
+//     too; `> 400` for `>= 400` differs only at 400, which the line before has answered.
+//   - The judge of a front door answer (2): httpKeptHere for every other probe differs only for one that is answered
+//     by a redirect to another site, and the organization's sign-in for an open instance only for an http request
+//     sent there. No change plays either.
 //   - `?? 0` of the three counts in refusedFiles (3): with no list of files the fact is UNREAD and reads no count.
 //   - runtimeLine's `??` for a value that is missing (6): the upload has each value, and so does the version, but in
 //     code-no-runtime, where the line differs from the build's either way. The five changes of one value each catch

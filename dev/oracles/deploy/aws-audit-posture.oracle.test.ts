@@ -11,7 +11,7 @@
 // and a front door that answers as the load balancer's rules do. aws-audit-changes.ts holds the changes that edit
 // AWS's answers or the bundle; the others are in the drive below.
 //
-// Survivors: 487 of the 588 faults that gaps.ts plants in deploy/hosts/aws/audit.ts are caught.
+// Survivors: 488 of the 590 faults that gaps.ts plants in deploy/hosts/aws/audit.ts are caught.
 //   - `realOutside` (16): the real public DNS, fetch and GitHub; the oracle gives the audit its own outside and never
 //     reaches a network.
 //   - compareAuditBundle's `ok` and `diffs` (13): the audit takes only its local errors and hashes the live units
@@ -37,9 +37,10 @@
 //   - `needsResources` (5): every bundle has a firewall and a listeners unit, and one of the two tests is enough.
 //   - AUDIT_READS and auditDocumentScript (4): the machine's document is generated/audit-document.json;
 //     tests/unit/deploy/aws-terraform.test.ts holds that file to these.
-//   - `recursive` where a bundle is written into a new folder, `force` where the temp folder is there (2).
+//   - rmSync's `recursive` for a new bundle and `force` for the temp folder (2): the bundle has no folder to remove
+//     yet, and the temp folder is always there.
 //   - The listeners' order by port `&&` protocol (1): the template's two listeners sort the same by protocol.
-//   - isMinified's `<= 10` (1): a unit of ten lines; the audit never reads a unit's `minified`.
+//   - isMinified's `<= 10` and its line break (2): the audit never reads a unit's `minified`.
 //   - `unit.name ?? ""` (1): the unit that names another path has a name.
 //   - The temp folder's prefix (1): no answer names it.
 //   - signInAtOf's `&&` as `||` (1): only a sign-in action has an `authorize`, and each has one.

@@ -218,7 +218,7 @@ export function makeLiveInfraFromShape(shape: AwsAuditShape) {
   const condition = (c: Block): Record<string, any> => {
     const [kind, [part]] = Object.entries(c.blocks)[0] as [string, Block[]];
     // AWS keeps no order of a condition's values.
-    const Values = (of(part!, "values") as string[]).toReversed();
+    const Values = (of(part!, "values") as string[]).reverse();
     // (A host or a path comes twice: AWS still fills the field `Values` that it had before the configs.)
     if (kind == "host_header") return { Field: "host-header", Values, HostHeaderConfig: { Values } };
     if (kind == "path_pattern") return { Field: "path-pattern", Values, PathPatternConfig: { Values } };
@@ -245,12 +245,12 @@ export function makeLiveInfraFromShape(shape: AwsAuditShape) {
       .map((r) => ({
         Priority: String(of(r, "priority")),
         IsDefault: false,
-        Conditions: r.blocks.condition!.map(condition).toReversed(),
-        Actions: r.blocks.action!.map(action).toReversed(),
+        Conditions: r.blocks.condition!.map(condition).reverse(),
+        Actions: r.blocks.action!.map(action).reverse(),
       }));
     rulesByArn.set(
       arn,
-      [...rules, { Priority: "default", IsDefault: true, Conditions: [], Actions: l.blocks.default_action!.map(action) }].toReversed()
+      [...rules, { Priority: "default", IsDefault: true, Conditions: [], Actions: l.blocks.default_action!.map(action) }].reverse()
     );
   }
 

@@ -7,12 +7,13 @@
 //     while a script holds it back, and only after what they wrote was sent.
 //   - kept (./live-kept-histories.ts): what the page that goes keeps (fields, scroll, focus, what scripts ask it to
 //     keep) and what the page that comes puts back, never over what the person did since.
-// It holds the fixes of three bugs: a storage too small for what the scripts keep kept nothing, not even the page's
-// fields and scroll (kept); a panel scrolled only sideways came back at the start when its content came late (kept);
-// the note went on with the words of a connection that was back while a newer one was down (said).
+// It holds the fixes of four bugs: a storage too small for what the scripts keep kept nothing, not even the page's
+// fields and scroll (kept); a panel scrolled only sideways came back at the start when its content came late (kept),
+// and when it had the room but took no scroll yet (kept); the note went on with the words of a connection that was
+// back while a newer one was down (said).
 // Imported by dev/oracles/client/client-machines.oracle.test.ts.
 //
-// Survivors: 509 of the 563 faults that gaps.ts plants in client/live/live.ts are caught.
+// Survivors: 512 of the 566 faults that gaps.ts plants in client/live/live.ts are caught.
 //   - text joined with `+` (6): the tool's fault changes only a sum of numbers, so these run as written.
 //   - `return false`, `return {}` and `return 0` as undefined (3): the caller asks only whether it is true, spreads
 //     it (nothing adds nothing), or does not read it.
@@ -96,7 +97,7 @@ defineOracle({
   law: {
     id: "client-live-restyle-safe-reload-and-state-restore",
     statement:
-      "An open page asks the server about its code as it loads, every minute while it is shown, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. When the storage is too small, what the scripts keep goes first, the largest before the rest, and the page's own fields and scroll stay. The page that comes puts them back, never over what the person did since, and a scroll once there is room for it down and across. While a connection stays down, or the person is signed out, a note at the foot of the page says so; it does not go on with the words of a connection that is back.",
+      "An open page asks the server about its code as it loads, every minute while it is shown, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. When the storage is too small, what the scripts keep goes first, the largest before the rest, and the page's own fields and scroll stay. The page that comes puts them back, never over what the person did since, and a scroll once there is room for it down and across, again until the panel takes it. While a connection stays down, or the person is signed out, a note at the foot of the page says so; it does not go on with the words of a connection that is back.",
     authority: "client/live/live.ts",
   },
   arbitrary: Arbitrary.schema(ReloadHistorySchema),
@@ -156,6 +157,7 @@ defineOracle({
     "live:note",
     "live:keepers-dropped",
     "live:sideways-late",
+    "live:sideways-stiff",
     "live:note-after-another-is-back",
   ],
   model: (h: ReloadHistory): unknown =>
