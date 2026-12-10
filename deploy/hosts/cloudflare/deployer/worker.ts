@@ -542,20 +542,20 @@ async function job(
   c.state.job = { row: Number(made.id), sha };
   if (!by && sha) c.state.tried = { sha, n: (c.state.tried?.sha == sha ? c.state.tried.n : 0) + 1, ok: false };
   await c.store.put(c.state);
-  const lines: string[] = [];
-  let failed = await work((line) => void lines.push(line)).then(() => null, said);
+  // Each log line ends with its step's time, the seconds since the line before: a slow job names its slow step.
+  let [last, lines] = [now, [] as string[]];
+  const log = (line: string) => void lines.push(`${line} [${Math.round((-last + (last = c.io.now())) / 100) / 10} s]`);
+  let failed = await work(log).then(() => null, said);
   if (failed) {
-    const t = c.state.tried;
     if (
       !by &&
-      t &&
-      t.sha == sha &&
-      t.n < TRIES &&
+      c.state.tried?.sha === sha &&
+      c.state.tried.n < TRIES &&
       !failed.includes("It will try") &&
       (failed.startsWith("Upload the Worker: ") || /timed? ?out|abort/i.test(failed))
     )
       failed += " It will try again on the next run.";
-    lines.push(failed);
+    log(failed);
   }
   await end(c, lines, failed);
   return `${c.at}. ${by ? `The ${kind} that ${by} asked for` : "Its deploy"} ${failed ? `failed: ${failed}` : "is done."}`;

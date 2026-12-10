@@ -100,7 +100,8 @@ describe("a run of the deployer", () => {
     const [job, ...more] = await run(readJobs(sql));
     expect(more).toEqual([]);
     expect(job).toMatchObject({ kind: "deploy", command: `deploy ${SHA2}`, source: "auto-deploy", sha: SHA2, state: { at: "done" } });
-    expect((await logOf(sql, job.id)).split("\n").map((l) => l.replace(/: done.*$/, ": done"))).toEqual([
+    // Each line of the job ends with its step's time.
+    expect((await logOf(sql, job.id)).split("\n").map((l) => l.replace(/: done.*$/, ": done").replace(/ \[\d+(\.\d)? s\]$/, ""))).toEqual([
       `${AT}: auto-deploy deploys its release.`,
       "Fetch the release from GitHub: done",
       "Set up the database's tables: done",
@@ -271,7 +272,8 @@ describe("a run of the deployer", () => {
     expect(calls().map(kind).at(-1)).toBe(`POST /accounts/${FLEET_ACCOUNT}/workers/scripts/erga-next/deployments`);
     const [job] = await run(readJobs(sql));
     expect(job.state).toMatchObject({ at: "failed" });
-    expect(await logOf(sql, job.id)).toContain("It goes back to ");
+    // The health step's line has its time: the 30 seconds that the health took.
+    expect(await logOf(sql, job.id)).toMatch(/It goes back to \S+, which ran before\. \[30 s\]\n/);
     // The head stays: the deployer waits for a new commit, or for an ask.
     expect(await once()).toBe(`${AT}. Its deploy failed: the deployer waits for a new commit, or for an admin's ask. (1 calls)`);
     expect(await run(readJobs(sql))).toHaveLength(1);
