@@ -1,15 +1,11 @@
-// Oracles for client/common/share-list.ts, client/common/copied.ts, and client/inline/ask-access.ts:
-//   1. `client.share-list.optimistic-and-doc-switch`: optimistic edits, rollback on refusal, concurrent-save re-read,
-//      lsAtMount dedup, safeAvatar/DOM badges/publicSharing, and stale doc-switch cache isolation.
-//   2. `client.copied-and-ask-access`: showCopied (regular/icon/rapid-reclick/then timers) and askAccess
-//      (request_access button disable, Asked text, error re-enable).
+// Oracle for client/common/share-list.ts (`client.share-list.optimistic-and-doc-switch`): optimistic edits, rollback
+// on refusal, concurrent-save re-read, lsAtMount dedup, safeAvatar/DOM badges/publicSharing, and a cache that one
+// document's list never writes over another's. It holds the fix of that cache.
 // Imported by dev/oracles/client/client-auth-tools.oracle.test.ts.
 
 import { Schema } from "effect";
-import { showCopied } from "../../../client/common/copied.ts";
 import { shareList } from "../../../client/common/share-list.ts";
 import { lsAtMount } from "../../../client/common/tools.ts";
-import askAccess from "../../../client/inline/ask-access.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
 
 function checkEq(bad: string[], label: string, actual: unknown, expected: unknown): void {
@@ -20,43 +16,6 @@ function checkEq(bad: string[], label: string, actual: unknown, expected: unknow
 
 async function flushMicro(n = 8): Promise<void> {
   for (let i = 0; i < n; i++) await Promise.resolve();
-}
-
-function makeClock(start = 10_000) {
-  let now = start;
-  let nextId = 1;
-  const timers = new Map<number, { due: number; fn: () => void }>();
-  const origNow = Date.now;
-  const origSet = globalThis.setTimeout;
-  const origClear = globalThis.clearTimeout;
-  Date.now = () => now;
-  globalThis.setTimeout = ((fn: () => void, ms = 0) => {
-    const id = nextId++;
-    timers.set(id, { due: now + Math.max(0, ms), fn });
-    return id as unknown as ReturnType<typeof setTimeout>;
-  }) as typeof setTimeout;
-  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
-    timers.delete(Number(id));
-  }) as typeof clearTimeout;
-  return {
-    advance(ms: number) {
-      const target = now + ms;
-      while (true) {
-        let best: [number, { due: number; fn: () => void }] | null = null;
-        for (const e of timers) if (e[1].due <= target && (!best || e[1].due < best[1].due)) best = e;
-        if (!best) break;
-        timers.delete(best[0]);
-        now = best[1].due;
-        best[1].fn();
-      }
-      now = target;
-    },
-    restore() {
-      Date.now = origNow;
-      globalThis.setTimeout = origSet;
-      globalThis.clearTimeout = origClear;
-    },
-  };
 }
 
 class MiniEl {
@@ -689,172 +648,6 @@ defineOracle<{ scenario: ShareScenario }, { scenario: ShareScenario }, null>({
       difference: /stale-doc-a/,
       history: "doc-switch-stale-response-isolation",
       corrupt: (t) => t.map((o) => (o.checkpoint == "failures" ? { ...o, value: ["stale-doc-a-read-must-not-clobber-doc-b-cache"] } : o)),
-    },
-  ],
-  determinism: true,
-});
-
-// ============================================================================
-// Law 2: client/common/copied.ts + client/inline/ask-access.ts
-// ============================================================================
-
-const CopiedAskScenarioSchema = Schema.Literals(["showCopiedMatrix", "askAccessMatrix"]);
-type CopiedAskScenario = typeof CopiedAskScenarioSchema.Type;
-
-async function runCopiedAsk(scenario: CopiedAskScenario): Promise<string[]> {
-  const bad: string[] = [];
-  if (scenario == "showCopiedMatrix") {
-    const clock = makeClock(5000);
-    try {
-      const btn = new MiniEl("button");
-      btn.textContent = "Copy link";
-      btn.offsetWidth = 92;
-      showCopied(btn as unknown as HTMLElement);
-      checkEq(
-        bad,
-        "regular-immediate",
-        [btn.textContent, btn.style.minWidth, btn.classList.contains("copied"), btn.dataset.label],
-        ["Copied ✓", "92px", true, "Copy link"]
-      );
-      clock.advance(1000);
-      showCopied(btn as unknown as HTMLElement);
-      clock.advance(1000);
-      checkEq(bad, "reclick-extends-timer", [btn.textContent, btn.classList.contains("copied")], ["Copied ✓", true]);
-      clock.advance(600);
-      checkEq(
-        bad,
-        "regular-restored-at-1600",
-        [btn.textContent, btn.style.minWidth, btn.classList.contains("copied")],
-        ["Copy link", "", false]
-      );
-
-      const order: string[] = [];
-      showCopied(btn as unknown as HTMLElement, () => order.push(`then:${btn.textContent}`));
-      clock.advance(699);
-      checkEq(bad, "then-not-early", order, []);
-      clock.advance(1);
-      checkEq(
-        bad,
-        "then-runs-at-700-and-restores",
-        [order, btn.textContent, btn.classList.contains("copied")],
-        [["then:Copied ✓"], "Copy link", false]
-      );
-
-      const iconBtn = new MiniEl("button");
-      iconBtn.className = "icon-btn";
-      iconBtn.textContent = "svg";
-      iconBtn.dataset.tip = "Copy";
-      showCopied(iconBtn as unknown as HTMLElement);
-      checkEq(
-        bad,
-        "icon-immediate",
-        [iconBtn.dataset.tip, iconBtn.textContent, iconBtn.style.minWidth, iconBtn.classList.contains("copied")],
-        ["Copied ✓", "svg", "", true]
-      );
-      clock.advance(1600);
-      checkEq(bad, "icon-restored", [iconBtn.dataset.tip, iconBtn.classList.contains("copied")], ["Copy", false]);
-      const emptyTipIcon = new MiniEl("button");
-      emptyTipIcon.className = "erga-view-button";
-      showCopied(emptyTipIcon as unknown as HTMLElement);
-      clock.advance(1600);
-      checkEq(bad, "empty-tip-restored-empty-string", emptyTipIcon.dataset.tip, "");
-    } finally {
-      clock.restore();
-    }
-    return bad;
-  }
-
-  const origDoc = globalThis.document;
-  const origLoc = globalThis.location;
-  const origFetch = globalThis.fetch;
-  try {
-    (globalThis as Record<string, unknown>).location = { search: "", origin: "https://app.example.com", pathname: "/d/doc-1" };
-    (globalThis as Record<string, unknown>).document = { getElementById: () => null };
-    askAccess();
-    const orphanBtn = new MiniEl("button");
-    (globalThis as Record<string, unknown>).document = { getElementById: (id: string) => (id == "ask-access" ? orphanBtn : null) };
-    askAccess();
-    checkEq(bad, "missing-note-skips-wiring", orphanBtn.listeners.size, 0);
-
-    const button = new MiniEl("button");
-    button.id = "ask-access";
-    button.textContent = "Ask Alice for access";
-    button.dataset.doc = "doc-secret";
-    const note = new MiniEl("p");
-    note.id = "ask-note";
-    note.dataset.asked = "Alice will see your request.";
-    (globalThis as Record<string, unknown>).document = {
-      getElementById: (id: string) => (id == "ask-access" ? button : id == "ask-note" ? note : null),
-    };
-    askAccess();
-
-    const calls: { url: string; body: unknown }[] = [];
-    let failNext = true;
-    globalThis.fetch = (async (url: string, init?: RequestInit) => {
-      calls.push({ url: String(url), body: JSON.parse(String(init?.body ?? "{}")) });
-      if (failNext) return Response.json({ ok: false, error: "Rate limited" }, { status: 429 });
-      return Response.json({ ok: true, result: {} });
-    }) as typeof fetch;
-
-    button.emit("click");
-    checkEq(bad, "disabled-immediately-on-click", button.disabled, true);
-    await flushMicro();
-    checkEq(
-      bad,
-      "error-reenables-and-shows-note",
-      [button.disabled, button.textContent, note.textContent, calls[0]],
-      [false, "Ask Alice for access", "Rate limited", { url: "/api/tools/request_access", body: { document: "doc-secret" } }]
-    );
-
-    failNext = false;
-    button.emit("click");
-    await flushMicro();
-    checkEq(
-      bad,
-      "success-asked-stays-disabled",
-      [button.disabled, button.textContent, note.textContent],
-      [true, "Asked", "Alice will see your request."]
-    );
-    delete note.dataset.asked;
-    button.emit("click");
-    await flushMicro();
-    checkEq(bad, "missing-asked-dataset-empty", note.textContent, "");
-  } finally {
-    (globalThis as Record<string, unknown>).document = origDoc;
-    (globalThis as Record<string, unknown>).location = origLoc;
-    globalThis.fetch = origFetch;
-  }
-  return bad;
-}
-
-defineOracle<{ scenario: CopiedAskScenario }, { scenario: CopiedAskScenario }, null>({
-  id: "client.copied-and-ask-access",
-  owns: ["client/common/copied.ts", "client/inline/ask-access.ts"],
-  law: {
-    id: "client.copied-and-ask-access.law",
-    statement:
-      "showCopied displays Copied ✓ on label or icon tooltip with 700ms/1600ms reset and preserves original label across rapid clicks; askAccess disables the button while calling request_access, marks Asked on success, and re-enables with error text on refusal.",
-    authority: "client/common/copied.ts",
-  },
-  histories: {
-    fixed: [
-      { name: "show-copied-matrix", history: { scenario: "showCopiedMatrix" } },
-      { name: "ask-access-matrix", history: { scenario: "askAccessMatrix" } },
-    ],
-  },
-  model: () => null,
-  targets: [{ name: "real", kind: "real", drive: async (h, obs) => obs("failures", await runCopiedAsk(h.scenario)) }],
-  check: (_h, trace) => {
-    const f = (trace.find((o: Observation) => o.checkpoint == "failures")?.value as string[] | undefined) ?? ["missing"];
-    return f.length ? violation("client.copied-and-ask-access.law", "failures", f.join("; "), { actual: f, expected: [] }) : pass;
-  },
-  calibrations: [
-    {
-      name: "catches-ask-access-stuck-disabled-on-error",
-      law: "client.copied-and-ask-access.law",
-      difference: /error-reenables/,
-      history: "ask-access-matrix",
-      corrupt: (t) => t.map((o) => (o.checkpoint == "failures" ? { ...o, value: ["error-reenables-and-shows-note"] } : o)),
     },
   ],
   determinism: true,

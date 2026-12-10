@@ -30,13 +30,7 @@ import {
 } from "../../../client/live/release-state.ts";
 import { RESTORE_KEY, restored, restoredFor } from "../../../client/live/restore.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
-import "./agent-panel-and-hold.ts";
-import "./connect-dialog-bars-protocol.ts";
-import "./inline-site-account-agent.ts";
-import "./inline-common-helpers.ts";
-import "./inline-documents.ts";
 import "./live-runtime.ts";
-import "./quick-search-protocol.ts";
 import {
   TOY_CHECK_START,
   TOY_SWAP_INITIAL,

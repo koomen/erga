@@ -806,18 +806,6 @@ export function toyZoomAim(s: Zoom, next: Zoom, w: number, h: number): Omit<Zoom
   return { x: (at.x - s.x) / s.level, y: (at.y - s.y) / s.level, to: at.y / next.level, w: w / now.w, top: s.phase !== "pinching" };
 }
 
-// --- 12. Pending uploads lifecycle model (page-runtime/room/pending.ts) ---
-
-export interface ToyPendingState {
-  readonly own: Set<string>;
-  readonly others: Set<string>;
-  readonly pictures: Set<string>;
-  readonly landed: Set<string>;
-  readonly stopped: boolean;
-  readonly activeRaf: boolean;
-  readonly revokedCount: number;
-}
-
 export type ToyPendingAction =
   | { readonly t: "setOwn"; readonly paths: readonly { readonly path: string; readonly hasImage: boolean }[] }
   | { readonly t: "setOthers"; readonly paths: readonly string[] }
