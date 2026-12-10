@@ -173,8 +173,9 @@ export async function halfInSecondTab(page: Page) {
   await page.keyboard.type("for a thread that ends");
   await expect.poll(() => typed(phone)).toBe("for a thread that ends");
   await phone.click("#agent-reset");
-  await expect.poll(() => typed(page)).toBe("");
-  expect(await typed(phone)).toBe("");
+  // Each tab empties its box when the reset comes back on its own room socket (client/agent/person-agent.ts), in either
+  // order: the tab that clicked is not the first by rule.
+  await expect.poll(async () => [await typed(phone), await typed(page)]).toEqual(["", ""]);
   expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.includes("draft")).length)).toBe(1);
   await phone.close();
 }
