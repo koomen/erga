@@ -17,7 +17,7 @@ import { gzipSync } from "node:zlib";
 import { Arbitrary, Effect, Schema } from "effect";
 import type { AwsEntry } from "../../../deploy/cli/config.ts";
 import type { Release } from "../../../deploy/deployer/release-format.ts";
-import { type AuditOutside, auditInstance, writeAuditBundle } from "../../../deploy/hosts/aws/audit.ts";
+import { type AuditOutside, auditDir, auditInstance, writeAuditBundle } from "../../../deploy/hosts/aws/audit.ts";
 import type { Aws } from "../../../deploy/hosts/aws/cli.ts";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws.ts";
 import { celldProject } from "../../../deploy/hosts/aws/deployer/celld.ts";
@@ -25,6 +25,7 @@ import { privateAgentNginxConf } from "../../../deploy/hosts/aws/machine.ts";
 import { UNREAD } from "../../../deploy/audit.ts";
 import type { FrontAnswer, FrontProbe } from "../../../deploy/live/front.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { EDITS, type Edit, H, type Shows, writtenOtherwise } from "./aws-audit-changes.ts";
 import { type AuditFront, getShape, makeLiveInfraFromShape, OIDC } from "./aws-audit-world.ts";
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
@@ -37,15 +38,13 @@ const MACHINE = "i-0123456789abcdef0";
 const PARAMS = "SECRETS_KEY, SESSION_SECRET (+ other secrets), each SecureString";
 const ALB_IDLE = "< 30s (below celld keep-alive)";
 const HTTPS = "redirect https://erga.example.com";
-/** Any sha-256: the audit shows hashes, and the oracle checks that they differ, not which. */
-const H = "#";
 const LARGE = "7".repeat(64);
 
-/**
- * One change to the deployment, and the fact the audit must fail on with what that fact shows (expected, observed);
- * null: the change touches nothing in that shape.
- */
-type Shows = readonly [id: string, expected: string, observed: string] | null;
+const DOCUMENT_MISSING =
+  "The audit's Systems Manager document erga-alb-priv-audit is not in the account: apply the Terraform module (audit.tf).";
+const CONF_DENIED = "cat: /etc/nginx/erga-private-agent.conf: Permission denied";
+
+/** One change to the deployment, and what the audit must then show (aws-audit-changes.ts, Shows). */
 const CHANGES = {
   none: () => null,
   "code-no-live-record": () => ["code.live-record", "a 12-digit commit", UNREAD],
@@ -59,12 +58,21 @@ const CHANGES = {
   "code-loaded-other": () => ["code.machine-loaded", VERSION, OTHER],
   "code-no-github-build": () => ["code.github-build", `GitHub's build of ${VERSION}`, UNREAD],
   "code-machine-unread": () => ["code.machine-loaded", VERSION, UNREAD],
+  "code-no-kept-release": () => ["code.server-config", UNREAD, UNREAD],
   "edge-gate-other": () => ["edge.installed-build", H, H],
+  "edge-gate-unread": () => ["edge.installed-build", H, UNREAD],
   "edge-cf-byte": () => ["edge.GatePages", H, H],
+  "edge-sw-byte": () => ["edge.GatePagesSw", H, H],
+  "edge-nginx-changed": (f: AuditFront) => (f == "alb-priv" ? ["edge.PrivateAgentNginx", H, H] : null),
+  "edge-nginx-gone": (f: AuditFront) => (f == "alb-priv" ? ["edge.PrivateAgentNginx", H, UNREAD] : null),
+  // The audit's reads on the machine go through its own document: with none, the audit says what to apply.
+  "edge-nginx-unread": (f: AuditFront) => (f == "alb-priv" ? { stops: `on the machine (Failed): ${CONF_DENIED}` } : null),
+  "edge-no-audit-document": (f: AuditFront) => (f == "alb-priv" ? { stops: DOCUMENT_MISSING } : ["code.machine-loaded", VERSION, UNREAD]),
   "settings-agents-oauth": () => ["settings.agents-off", "off", "oauth"],
   "settings-agents-unset": () => ["settings.agents-off", "off", "(unset)"],
   "settings-dev-login": () => ["settings.no-dev-login", "(unset)", "1"],
   "settings-sso-signer": () => ["settings.sso-signer", ALB_ARN, EVIL_ARN],
+  "settings-sso-unset": () => ["settings.sso-signer", ALB_ARN, "(unset)"],
   "settings-param-override": () => [
     "settings.parameter-store",
     PARAMS,
@@ -72,6 +80,7 @@ const CHANGES = {
   ],
   "settings-param-plain": () => ["settings.parameter-store", PARAMS, "SECRETS_KEY:SecureString, SESSION_SECRET:String"],
   "settings-param-missing": () => ["settings.parameter-store", PARAMS, "SESSION_SECRET:SecureString, SSO_CLIENT_SECRET:SecureString"],
+  "settings-params-unread": () => ["settings.parameter-store", PARAMS, UNREAD],
   "settings-secret-in-vars": () => ["settings.GITHUB_CLIENT_SECRET", "(unset)", "(set)"],
   "settings-entry-drift": () => ["settings.SERVER_DEFAULTS", '{"public_sharing":false}', '{"public_sharing":true}'],
   "settings-private-host": (f: AuditFront) =>
@@ -93,13 +102,16 @@ const CHANGES = {
   "network-alb-idle-1": () => null,
   "network-alb-idle-29": () => null,
   "network-private-dns": (f: AuditFront) =>
-    f == "alb-priv" ? ["network.private-host-public-dns", "no public address", "198.51.100.9"] : null,
+    f == "alb-priv" ? ["network.private-host-public-dns", "no public address", "198.51.100.9, 203.0.113.4"] : null,
   "front-mcp-open": () => ["front.mcp", "401", "200"],
   "front-no-https": () => ["front.http-to-https", HTTPS, "200"],
   "front-forged-host": () => ["front.forged-host", "400", `redirect ${OIDC.authorize}`],
   "front-unreachable": () => ["front.http-to-https", HTTPS, UNREAD],
+  ...(Object.fromEntries(Object.entries(EDITS).map(([name, e]) => [name, e.shows])) as Record<keyof typeof EDITS, Edit["shows"]>),
 } satisfies Record<string, (f: AuditFront) => Shows>;
 type Change = keyof typeof CHANGES;
+/** A manifest that cannot be read names no unit: the audit records that, and no fact of a unit. */
+const NO_UNITS: Change[] = ["bundle-no-manifest", "bundle-manifest-broken"];
 
 const Plan = Schema.Struct({
   front: Schema.Literals(["alb", "alb-priv"]),
@@ -107,21 +119,42 @@ const Plan = Schema.Struct({
 });
 type Plan = typeof Plan.Type;
 
-/** For a failed read: the facts that rest on it, which must all fail. */
-const RESTS_ON: Partial<Record<Change, (id: string) => boolean>> = {
-  "code-machine-unread": (id) =>
-    (id.startsWith("code.") && !["code.live-record", "code.github-build"].includes(id)) ||
-    (id.startsWith("settings.") && id != "settings.parameter-store"),
+const onMachine = (id: string) =>
+  (id.startsWith("code.") && !["code.live-record", "code.github-build"].includes(id)) ||
+  (id.startsWith("settings.") && id != "settings.parameter-store");
+
+/**
+ * For a failed read: the facts that rest on it. Each must fail and say that something could not be read; "differs":
+ * it must fail, and it shows another value.
+ */
+const RESTS_ON: Partial<Record<Change, (id: string) => boolean | "differs">> = {
+  "code-machine-unread": onMachine,
+  "edge-no-audit-document": onMachine,
+  "code-no-kept-release": (id) => (id == "code.files" ? "differs" : onMachine(id) && !["code.machine-loaded", "code.health-version"].includes(id)),
   "code-no-github-build": (id) =>
     ["code.files", "code.server-module", "code.server-config", "edge.installed-build", "settings.ERGA_SITE_RECHECK_MS"].includes(id),
   "code-no-live-record": (id) => ["code.machine-loaded", "code.health-version", "code.github-build", "settings.ERGA_VERSION"].includes(id),
+  // (The firewall's rule names the load balancer's group, which the audit then cannot tell from any other.)
   "network-alb-unread": (id) =>
-    id == "settings.sso-signer" || id == "network.alb-idle-timeout" || id == "network.AlbListeners" || id == "network.Firewall",
+    id == "network.Firewall" ? "differs" : id == "settings.sso-signer" || id == "network.alb-idle-timeout" || id == "network.AlbListeners",
   "network-machine-unread": (id) => id == "network.machine-public-address" || id == "network.Firewall",
   "front-unreachable": (id) => id.startsWith("front."),
+  "bundle-no-manifest": (id) => id == "edge.units",
+  "bundle-manifest-broken": (id) => id == "edge.units",
+  "bundle-unit-hash": (id) => id == "edge.GatePages" && "differs",
+  "bundle-conf-path": (id) => id == "edge.PrivateAgentNginx",
 };
 
-/** The facts every audit of a shape records, whatever the deployment shows. */
+/** The facts of the audit bundle's units, one for each. */
+const unitFacts = (front: AuditFront) => [
+  "edge.GatePages",
+  "edge.GatePagesSw",
+  "network.Firewall",
+  "network.AlbListeners",
+  ...(front == "alb-priv" ? ["edge.PrivateAgentNginx"] : []),
+];
+
+/** The facts every audit of a shape records, whatever the deployment shows; its settings come each with one more. */
 function required(front: AuditFront): string[] {
   const all = [
     "code.live-record",
@@ -132,10 +165,7 @@ function required(front: AuditFront): string[] {
     "code.server-module",
     "code.server-config",
     "edge.setup-bundle",
-    "edge.GatePages",
-    "edge.GatePagesSw",
     "edge.installed-build",
-    "network.Firewall",
     "network.machine-public-address",
     "settings.EXTERNAL_AGENTS",
     "settings.parameter-store",
@@ -146,7 +176,7 @@ function required(front: AuditFront): string[] {
   ];
   const alb = [
     ...all,
-    "network.AlbListeners",
+    ...unitFacts(front),
     "network.alb-idle-timeout",
     "settings.SSO",
     "settings.agents-off",
@@ -164,19 +194,23 @@ function required(front: AuditFront): string[] {
   ];
   return front == "alb"
     ? [...alb, "settings.no-oauth-redirects", "settings.no-oauth-trusted-redirects"]
-    : [...alb, "edge.PrivateAgentNginx", "network.private-host-public-dns", "settings.PRIVATE_AGENT_HOST"];
+    : [...alb, "network.private-host-public-dns", "settings.PRIVATE_AGENT_HOST"];
 }
 
 interface Outcome {
   ok: boolean;
+  /** The error the audit stops with, when it gives no facts. */
+  stops: string | null;
   /** Each fact's group is its id's first word, a fact the audit could not read never passes, and ok is all facts'. */
   consistent: boolean;
-  /** Facts that passed though the read they rest on failed (a read failure must fail every fact that needs it). */
+  /** Facts that passed, or failed without a word of it, though the read they rest on failed. */
   wronglyOk: string[];
   /** What the changed fact shows: [id, expected, observed], each sha-256 as #. */
-  shows: Shows;
+  shows: readonly [id: string, expected: string, observed: string] | null;
   /** Required facts the audit did not record. */
   unrecorded: string[];
+  /** Facts the audit recorded that the shape does not have. */
+  unexpected: string[];
   /** The changed fact, when the audit did not fail on it. */
   missed: string | null;
   /** On no change: the facts that failed anyway. */
@@ -185,10 +219,20 @@ interface Outcome {
   outsidePolicy: string[];
 }
 
+const quiet = { consistent: true, wronglyOk: [], unrecorded: [], unexpected: [], missed: null, falseAlarms: [], outsidePolicy: [] };
 const model = (p: Plan): Outcome => {
   const shows = CHANGES[p.change](p.front) as Shows;
-  return { ok: shows == null, consistent: true, wronglyOk: [], shows, unrecorded: [], missed: null, falseAlarms: [], outsidePolicy: [] };
+  if (shows && "stops" in shows) return { ...quiet, ok: false, stops: shows.stops, shows: null };
+  const noUnits = NO_UNITS.includes(p.change);
+  return { ...quiet, ok: shows == null, stops: null, shows, unrecorded: noUnits ? unitFacts(p.front) : [], unexpected: noUnits ? ["edge.units"] : [] };
 };
+
+/** The state a change brings the audit to. */
+const reaches = (shows: Shows) => (shows == null ? "pass" : "stops" in shows ? "stop" : "fail");
+/** An argument of an AWS CLI call. */
+const arg = (call: string[], flag: string) => (call.includes(flag) ? call[call.indexOf(flag) + 1] : undefined);
+/** AWS takes its time to answer: no answer is there before the audit waits for it. */
+const answered = () => new Promise<void>((done) => setImmediate(done));
 
 const enc = new TextEncoder();
 

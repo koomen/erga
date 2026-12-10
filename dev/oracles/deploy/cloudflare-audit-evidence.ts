@@ -82,7 +82,8 @@ export function evidence(entry: CloudflareEntry, run: CloudflareAuditRun, never:
     );
     const seen: Record<string, string> = {};
     for (const [n, h] of Object.entries(o.modules ?? {})) seen[`modules/${n}`] = h;
-    for (const [path, s] of Object.entries(o.files)) seen[`files${path}`] = !s ? UNREAD : s.status == 200 ? sha256(s.bytes) : `(${s.status})`;
+    for (const [path, s] of Object.entries(o.files))
+      seen[`files${path}`] = !s ? UNREAD : s.status == 200 ? sha256(s.bytes) : `(${s.status})`;
     hold(
       "release-cloudflare.sha256 lists each module as Cloudflare gave it back, and each static file as the front door served it",
       same(listed(text["release-cloudflare.sha256"]), seen)
@@ -93,13 +94,22 @@ export function evidence(entry: CloudflareEntry, run: CloudflareAuditRun, never:
         json("settings.json"),
         bindings
           ? bindings
-              .map((b) => (b.type == "secret_text" ? { name: b.name, type: b.type } : b.type == "plain_text" ? { ...b, text: shown(b.name, b.text) } : b))
+              .map((b) =>
+                b.type == "secret_text"
+                  ? { name: b.name, type: b.type }
+                  : b.type == "plain_text"
+                    ? { ...b, text: shown(b.name, b.text) }
+                    : b
+              )
               .sort((a, b) => a.name.localeCompare(b.name))
           : UNREAD
       )
     );
     hold("runtime.json is the version's runtime config", same(json("runtime.json"), o.version?.runtime ?? UNREAD));
-    hold("front.json holds the health answer and each answer at the front door", same(json("front.json"), { health: o.health, ...o.front }));
+    hold(
+      "front.json holds the health answer and each answer at the front door",
+      same(json("front.json"), { health: o.health, ...o.front })
+    );
     hold(
       "manifest.json names the instance, the Worker's version and commit, the time and the result",
       same(json("manifest.json"), {

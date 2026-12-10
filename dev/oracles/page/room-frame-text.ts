@@ -83,7 +83,7 @@ export const TEXT_EXPECTED: Record<TextMode, Record<string, unknown>> = {
     gone: [true, 2, [["The file wasn't added", "The text where the file was dropped changed meanwhile. Drop it again.", "upload"]]],
     pasted: [true, [[["files/pasted.pdf", null]], false]],
     menus: [["image"], ["heading"], ["image"]],
-    picked: [true, [[["images/pick.png", null]], false], 1, true, 1, 2, 4],
+    picked: [true, [[["images/pick.png", null]], false], 1, true, 1, 2, 4, 1],
     inRoom: true,
     late: [3, 4, ["The file wasn't added", "The page is loading again. Drop or paste the file again in a moment.", "upload"], true],
   },
@@ -309,13 +309,13 @@ async function play(mode: TextMode, timers: Timers): Promise<Record<string, unkn
       menus.push(await slash("he"));
       const F = E.replace("pasted.pdf</a></p>", "pasted.pdf</a></p>\n<h2></h2>");
       picked.push(h().shown() === F, h().pickers.length);
-      // (No file chosen: nothing goes in, and the viewer hears of none.)
+      // (No file chosen: nothing goes in, the viewer hears of none, and no alert is raised.)
       h().key("z", MOD);
       menus.push(await slash("im"));
       pick();
       await flushMicrotasks(20);
       const G = h().shown();
-      picked.push(h().pickers.length, uploads().length);
+      picked.push(h().pickers.length, uploads().length, alerts().length);
       await s.sync(port, room);
       const inRoom = textOf(room) === G;
       // Files chosen while the page loads again (a script came meanwhile) have nowhere to go in: an alert says so.
