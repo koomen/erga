@@ -517,7 +517,7 @@ export class Room {
     files(this.doc).forEach((text, path) => {
       if (!/\.html?$/i.test(path) || !tr.changed.has(text as Y.AbstractType<any>)) return;
       const src = text.toString(),
-        runs = looseLeft(text, tr, this.blocksOut);
+        runs = looseLeft(text, this.blocksOut);
       this.transact(author, this, () => {
         for (const r of runs.reverse()) {
           // (Beside items of a list, an item of its own; with a line break after it, unless the text has one there.)

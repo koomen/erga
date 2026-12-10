@@ -702,6 +702,29 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
   return { changes: apart(current, safe.apply(Text.of(base.split("\n"))).toString(), safe, ours), dropped };
 }
 
+/**
+ * `side` (changes of a base, that make `own`), with letters put in at a word's end, where `other` put a text in too and
+ * left that word as it was, as the word's last letter and them: the letters stay with their word, before the other's
+ * text ("onex": "onexx", and "onex HERS" give "onexx HERS", not "onex HERSx").
+ */
+function atWordEnd(side: ChangeSet, own: string, other: ChangeSet): ChangeSet {
+  // (A change that also takes out text there is one hunk with the text it puts in: not a place it only put a text in.)
+  const at: number[] = [];
+  other.iterChanges((from, to) => from == to && at.push(from));
+  const hunks: Hunk[] = [];
+  side.iterChanges((from, to, fromB, _tb, text) => {
+    const insert = text.toString();
+    const glue =
+      at.includes(to) &&
+      from == to &&
+      WORD.test(own.charAt(fromB - 1)) &&
+      WORD.test(insert.charAt(0)) &&
+      !WORD.test(own.charAt(fromB + insert.length));
+    hunks.push(glue ? { from: from - 1, to, insert: own[fromB - 1] + insert } : { from, to, insert });
+  });
+  return ChangeSet.of(hunks, side.length);
+}
+
 /** Marks a seam of a merge, while `apart` looks at what stands on its two sides. (A private-use character.) */
 const END = "\uE000";
 
@@ -713,6 +736,7 @@ const END = "\uE000";
  * put in a word, and two words made one, are meant so). The space goes only between two words that the sides have.
  */
 function apart(current: string, incoming: string, theirs: ChangeSet, ours: ChangeSet): ChangeSet {
+  theirs = atWordEnd(theirs, incoming, ours);
   const plain = theirs.map(ours);
   if (current.includes(END) || incoming.includes(END)) return plain;
   const isWord = (c: string | undefined) => c != null && WORD.test(c);

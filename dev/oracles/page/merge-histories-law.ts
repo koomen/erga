@@ -513,6 +513,14 @@ const p = (...lines: string[]) => lines.map((l) => `<p>${l}</p>\n`).join("");
 const TEXTS: Record<string, { base: string; room: string; back: string; want?: string; keeps?: string[]; html?: true; path?: Path }> = {
   // Both have the two paragraphs joined (she pressed Backspace at the second one's start; the room stored it and lost
   // its history), and the base has not. Off the network she typed one word more.
+  // She typed a word after the paragraph's last word; the page (an agent's write, a page that comes back, a file)
+  // typed a letter at that word's end. The letter stays with its word, not glued to hers.
+  ...Object.fromEntries(
+    (["once", "write", "whole"] as const).map((path) => [
+      `${path}-a-letter-at-a-words-end-stays-with-it-where-she-typed-a-word-after-it`,
+      { base: p("onex"), room: p("onex HERS"), back: p("onexx"), want: p("onexx HERS"), path },
+    ])
+  ),
   "her-word-typed-after-a-join-that-both-have-is-kept": {
     base: p("one two", "three"),
     room: p("one two three"),

@@ -3,10 +3,8 @@
 // beside the blocks, where nobody can edit it by hand (shared/syntax-check.ts, htmlStructureFaults). The room puts it
 // in a paragraph (an item) of its own, in the same update (room.ts, tidy; loose.ts). Imported by room-core.oracle.test.ts.
 //
-// Survivors: (loose.ts, 25 of 33 before its range check became Yjs's isDeleted, which took 4 of the 8; room.ts tidy, 12/15)
+// Survivors: (loose.ts, 15/18; room.ts tidy, 12/15)
 // - tookTag's `&&` as `||`: a struct that is no Item has no text, so the test reads it as no tag either way.
-// - `?? 0` of a client the room had not seen: such text is new anyway, and its origins say the rest.
-// - origin `||` right origin as `&&`: text typed in a block taken out has both among what was taken out here.
 // - the run's ends `<` / `>` as `<=` / `>=`: typed text that only touches a run's end is in no history here.
 // - tidy's `.html?` and `tr.changed` tests: every file here is one HTML file that the change touched; they save work.
 // - the newline after the closing tag: the law reads blocks, not where a line breaks.
@@ -44,9 +42,9 @@ const Plan = Schema.Struct({
 /**
  * `legacy`: the page has loose text of its own ("OLD"), beside a paragraph that an agent took out before. `own`: then
  * one tab takes OLD out, and the other types loose text of its own where it was, two times ("TMP", which the first
- * takes out, then "OWN").
+ * takes out, then "OWN"). `agent`: an agent takes the blocks out, in the room.
  */
-type Plan = typeof Plan.Type & { legacy?: true; own?: true };
+type Plan = typeof Plan.Type & { legacy?: true; own?: true; agent?: true };
 
 const LEGACY = "<main>\nOLD\n";
 
@@ -108,7 +106,14 @@ async function drive(p: Plan) {
               f(text(by));
               for (let i = 0; i < 3; i++) await tick();
             }
-          const out = () => text(a).delete(t.out[0], t.out[1] - t.out[0]);
+          const out = () =>
+            p.agent
+              ? room.as(participant("cy", "an agent"), () =>
+                  files(room.doc)
+                    .get("index.html")!
+                    .delete(t.out[0], t.out[1] - t.out[0])
+                )
+              : text(a).delete(t.out[0], t.out[1] - t.out[0]);
           const type = () => text(b).insert(t.type.at, t.type.text);
           if (p.typedFirst) type(), out();
           else out(), type();
@@ -167,6 +172,12 @@ defineOracle({
       { name: "typed-in-a-paragraph-that-stays", history: plan({ typed: { at: 2, after: 1 } }) },
       // (Loose text of the page's own, which no tab changed now, stays as it is.)
       { name: "the-pages-own-loose-text-stays", history: plan({ legacy: true, out: { at: 2, n: 1 }, typed: { at: 2, after: 1 } }) },
+      {
+        // (An agent takes it out in the room itself, before the typing reaches it. After it, the agent's text has the
+        // typing, which goes with the paragraph.)
+        name: "an-agent-takes-the-paragraph-out-before-the-typing-reaches-the-room",
+        history: plan({ agent: true, typed: { at: 0, after: 1 } }),
+      },
       // (And loose text that a tab typed as such, where another had taken out a word, not a block.)
       {
         name: "loose-text-typed-where-a-word-was-taken-out-stays",
