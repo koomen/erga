@@ -15,6 +15,7 @@ import { runTool } from "../helpers/tools";
 import { editorUp, firstSignIn, getter, newDoc, sent, share, signedOut, signedOutCookie, signIn, soon, unique } from "./access";
 import { clickOn } from "../helpers/press";
 import { markOf } from "../helpers/save-mark";
+import { hold } from "../helpers/hold";
 
 const [s, own] = await Promise.all([servers.main(), servers.of("share")]);
 
@@ -513,6 +514,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     });
   /** The question before link sharing goes off (a dialog of the page's own), as it shows; "" while there is none. */
   const offAsked = () => page.evaluate(() => (document.querySelector("dialog.proceed[open]") as HTMLElement | null)?.innerText ?? "");
+  const press = (key: string) => page.keyboard.press(key);
   /**
    * Flips the switch on the Access page with the Space key, as the admin does; turning it on asks nothing, and
    * turning it off asks in the page's dialog, where Tab and Enter take "Turn off and delete links".
@@ -521,11 +523,11 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     expect(await shown()).toBe(on ? "off" : "on");
     // (No Save button: the switch saves as it changes, and the save mark says so.)
     await page.focus("#public-sharing");
-    await page.keyboard.press("Space");
+    await press("Space");
     if (!on) {
       await soon(offAsked).toContain("Turn off link sharing?");
-      await page.keyboard.press("Tab");
-      await page.keyboard.press("Enter");
+      await press("Tab");
+      await press("Enter");
     }
     await soon(shown).toBe(on ? "on" : "off");
     await saved(`public sharing ${on ? "on" : "off"}`);
@@ -543,7 +545,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
   /** Moves Sign-in's choice with an arrow key, from the chosen option; it saves by itself. */
   const moveRule = async (key: "ArrowUp" | "ArrowDown", to: string) => {
     await page.focus('input[name="sign-in"]:checked');
-    await page.keyboard.press(key);
+    await press(key);
     await soon(rule).toBe(to);
     await saved(`Sign-in: ${to}`);
   };
@@ -612,7 +614,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     expect(await stranger(closed.address)).toBe(302);
     await page.selectOption("#share-org", "none");
     await soon(() => signedIn(closed.address)).toBe(403);
-    await page.keyboard.press("Escape");
+    await press("Escape");
     await access();
     await setPublic(true);
     expect(await asked()).toBe("");
@@ -675,13 +677,13 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     expect(await row()).toBe("none | Off | no box");
     await page.selectOption('#share select[aria-label="Share link access"]', "commenter");
     await soon(hint).toBe("Link created.");
-    await page.keyboard.press("Escape");
+    await press("Escape");
     // Off: the admin is asked first, with how many links go; Cancel keeps the switch on.
     await access();
     await page.focus("#public-sharing");
-    await page.keyboard.press("Space");
+    await press("Space");
     await soon(offAsked).toContain("This deletes the one active share link immediately.");
-    await page.keyboard.press("Escape");
+    await press("Escape");
     await soon(offAsked).toBe("");
     expect(await shown()).toBe("on");
     await setPublic(false);
@@ -691,7 +693,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await soon(() => page.isVisible("#share .link-off")).toBe(true);
     expect(await page.textContent("#share .link-off")).toBe("Share links are turned off by an admin.");
     expect([await page.isVisible("#share-org"), await page.isVisible("#share .link-box")]).toEqual([true, false]);
-    await page.keyboard.press("Escape");
+    await press("Escape");
     await access();
     await setPublic(true);
   });
@@ -714,21 +716,38 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await page.context().clearCookies({ name: out.name });
     await access();
     await page.focus("#signed-out-links");
-    await page.keyboard.press("Space");
+    await press("Space");
     await soon(offAsked).toContain("Existing link-shared documents will become viewable without signing in.");
-    // While it asks, the setting is saved elsewhere, as it is: its row comes to the page again. The row waits until the
-    // question ends, or Escape would give the focus back to a switch that is gone, and Space would do nothing (in two
-    // loaded gates, 2026-12-10: the page heard the change it made a moment before, as it loaded).
-    const heard = page.waitForResponse((r) => r.url().includes("/api/news/rows") && r.url().includes("signed_out_links"));
+    // Saved elsewhere meanwhile, as it is: its row waits, or Escape's focus would go to a switch that is gone.
+    const heard = page.waitForResponse((r) => r.url().includes("/api/news/rows"));
     expect((await runTool(root, "set_access", { action: "signed_out", on: false })).status).toBe(200);
     await heard;
-    await page.keyboard.press("Escape");
+    await press("Escape");
     await soon(offAsked).toBe("");
     expect(await reads()).toBe(false);
-    await page.keyboard.press("Space");
+    // A slow server: on goes; off meanwhile; on asks again, put away. The server's on never shows.
+    const sets = await hold(page, { url: /\/api\/tools\/set_access/ });
+    await press("Space");
     await soon(offAsked).toContain("Allow signed-out reading?");
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Enter");
+    await press("Tab");
+    await press("Enter");
+    await soon(sets.waiting).toBe(1);
+    await press("Space");
+    await soon(reads).toBe(false);
+    await press("Space");
+    await soon(offAsked).toContain("Allow signed-out reading?");
+    await press("Escape");
+    const onHeard = page.waitForResponse(async (r) => r.url().includes("/news/rows") && (await r.text()).includes('links\\" checked'));
+    await sets.pass();
+    await onHeard;
+    expect(await reads()).toBe(false);
+    await sets.end();
+    await saved("signed-out reading off again");
+    expect(await reads()).toBe(false);
+    await press("Space");
+    await soon(offAsked).toContain("Allow signed-out reading?");
+    await press("Tab");
+    await press("Enter");
     await soon(reads).toBe(true);
     await saved("signed-out reading on");
     // Signed out, the link opens the document at its own address, to view: no editor, and no agent of the page's.
@@ -763,7 +782,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     expect(await orgRow()).toBe(
       "Everyone on this server | viewer | Not in use while anyone can sign in. It counts again when sign-in is restricted."
     );
-    await page.keyboard.press("Escape");
+    await press("Escape");
     await access();
     await moveRule("ArrowUp", "people");
     expect(await shown()).toBe("on");
@@ -793,14 +812,14 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     // (Was: '"rex@example.net" isn't a login'.) Mo's card says why, and to ask an admin; it offers her nothing.
     await card(hers.at, mo);
     await page.keyboard.type(rex);
-    await page.keyboard.press("Enter");
+    await press("Enter");
     await soon(status).toBe(`${rex} doesn't have access to this Erga server yet. Ask an admin to add them, then share it again.`);
     expect(await page.locator("#sharing-status button").count()).toBe(0);
     // The admin's card says the same, and offers to add them; its button does, and shares.
     const mine = await newDoc(root);
     await card(mine.at, "tester");
     await page.keyboard.type(kit);
-    await page.keyboard.press("Enter");
+    await press("Enter");
     await soon(status).toBe(`${kit} doesn't have access to this Erga server yet.Add ${kit} to this server and share`);
     expect(await listed()).toEqual(["tester"]);
     await clickOn(page, "#sharing-status button.offer");
@@ -824,7 +843,7 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
           `${document.querySelector(".sharing-org label")!.textContent} | ${(document.getElementById("sharing-org") as HTMLSelectElement).value}`
       )
     ).toBe("Everyone in example.org | viewer");
-    await page.keyboard.press("Escape");
+    await press("Escape");
     await admin("set_access", { action: "sign_in", rule: "people", proceed: true });
     await admin("set_access", { action: "group", proceed: true });
   });

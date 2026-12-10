@@ -15,8 +15,8 @@ type Rule = NonNullable<ToolArgs<"set_access">["rule"]>;
 
 /**
  * Asks before a switch of Sharing changes (`ok`: its button's words, red where it deletes): true, go on. Meanwhile its
- * row is unsaved, so a change heard from the server waits (client/common/live-rows.ts): a row that came again would
- * take the switch that the question gives the focus back to.
+ * row has data-asking, so a change heard from the server waits (client/common/live-rows.ts): a row that came again
+ * would take the switch that the question gives the focus back to. (Its own mark: data-unsaved is its save's.)
  */
 async function asks(row: HTMLElement, title: string, text: string, ok: string, danger = false): Promise<boolean> {
   const d = Object.assign(document.createElement("dialog"), { className: "proceed links-off" });
@@ -26,11 +26,11 @@ async function asks(row: HTMLElement, title: string, text: string, ok: string, d
   d.querySelector("p")!.textContent = text;
   d.querySelector("button[value=ok]")!.textContent = ok;
   document.body.append(d);
-  row.toggleAttribute("data-unsaved", true);
+  row.toggleAttribute("data-asking", true);
   d.showModal();
   await new Promise((closed) => d.addEventListener("close", closed, { once: true }));
   d.remove();
-  row.removeAttribute("data-unsaved");
+  row.removeAttribute("data-asking");
   return d.returnValue == "ok";
 }
 

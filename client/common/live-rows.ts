@@ -208,7 +208,8 @@ function put(el: HTMLElement, o: LiveList, key: string, row: Row): boolean {
   const old = el.querySelector<HTMLElement>(`:scope > [data-live="${CSS.escape(key)}"]`);
   // (A field of the row, or of the list's rows together, holds a value that the server does not have yet, or refused:
   // client/common/autosave.ts.)
-  if ((old ?? el).closest("[data-unsaved]")) return false;
+  // (Or the page asks about the row's change: client/admin/access.ts.)
+  if ((old ?? el).closest("[data-unsaved], [data-asking]")) return false;
   if (old && typing(old) && !own.has(key)) return false;
   own.delete(key);
   if (!row) {
