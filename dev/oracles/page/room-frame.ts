@@ -847,11 +847,13 @@ defineOracle<FrameMode>({
               // standby -> edit -> view
               harness.sendShell(makeEditMode({ mode: "standby" }));
               await flushMicrotasks(16);
-              const standbyKeptCollab = fh!.page === null && fh!.collab !== null;
+              // (Was a bug: standing by, the page's own edit call and its file handle were still the stopped editor's.)
+              const standbyKeptCollab =
+                fh!.page === null && fh!.collab !== null && fileFn("data.txt") === null && harness.win.__ergaCall === undefined;
 
               harness.sendShell(makeEditMode({ mode: "edit" }));
               await flushMicrotasks(24);
-              const reenteredEdit = fh!.page !== null;
+              const reenteredEdit = fh!.page !== null && fileFn("data.txt") !== null;
 
               harness.sendShell({ type: "erga-mode", mode: "view" });
               await flushMicrotasks(16);

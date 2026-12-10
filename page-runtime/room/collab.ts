@@ -206,6 +206,8 @@ export class Collab {
       });
     }
     this.hello.catch(() => {});
+    // (Not in the room for the others until it says so: present.)
+    this.awareness.setLocalState(null);
     this.awareness.on("change", ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
       // This tab's own cursor moving is no news to it.
       if ([...added, ...updated, ...removed].some((c) => c != this.doc.clientID)) opts.onPresence();
@@ -697,6 +699,9 @@ export class Collab {
     this.opts.onRemote(deltaToChanges(event.delta, before), authorOf(this.doc, tr));
   };
 
+  /** The page's text as it was when its Y.Text went: what the editor holds until a new one comes. */
+  private lastText = "";
+
   private filesChanged(events: Y.YEvent<any>[]): void {
     if (!this.live) return;
     const others = new Set<string>();
@@ -707,10 +712,11 @@ export class Collab {
             others.add(k);
             continue;
           }
-          // The document itself was replaced (deleted and recreated on disk).
-          const old = this.text?.toString() ?? "";
+          // The page itself went, or came again (deleted and made again on disk: in one transaction, or one each). The
+          // editor holds the text it had until then.
+          if (this.text) this.lastText = textBefore(this.text);
           this.bind();
-          if (this.text) this.opts.onRemote(changesBetween(old, this.text.toString()), authorOf(this.doc, e.transaction));
+          if (this.text) this.opts.onRemote(changesBetween(this.lastText, this.text.toString()), authorOf(this.doc, e.transaction));
         }
       } else if (e.target instanceof Y.Text && e.target !== this.text) {
         const item = e.target._item;
@@ -919,4 +925,14 @@ export class Collab {
       this.doc.on("update", check);
     });
   }
+}
+
+/**
+ * A text as it was before `tr`, which deleted it. A deleted Y.Text reads as "", but what `tr` deleted keeps its
+ * content until the transaction ends; what was deleted before has none (the doc collected it: Yjs's gc).
+ */
+function textBefore(t: Y.Text): string {
+  let s = "";
+  for (let n = t._start; n; n = n.right) s += n.content.getContent().join("");
+  return s;
 }

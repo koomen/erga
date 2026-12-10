@@ -175,8 +175,10 @@ export function takePageEdits(ed: EditorCore): void {
   };
   const win = ed.win as EditWindow | null;
   if (!win) return;
-  win.__ergaCall = (edit, input) => pageEdit(ed, win, edit, input);
-  for (const [edit, input, done] of win.__ergaCallQueue?.splice(0) ?? []) void win.__ergaCall(edit, input).then(done);
+  const call = (win.__ergaCall = (edit, input) => pageEdit(ed, win, edit, input));
+  // (Once the editor stops (the viewer said standby or view), a call waits for the next editor: this one's text is old.)
+  ed.cleanup.push(() => (win.__ergaCall = undefined));
+  for (const [edit, input, done] of win.__ergaCallQueue?.splice(0) ?? []) void call(edit, input).then(done);
 }
 
 /**
@@ -196,7 +198,7 @@ async function pageEdit(ed: EditorCore, win: Window, edit: unknown, input: unkno
   const html = src(ed);
   const r = await ed.config.pageEdit(html, edit, input);
   if ("error" in r) return refuse(r.error);
-  if (win != ed.win || src(ed) != html) return refuse("the page changed while its edit was made. Try once more.");
+  if (ed.stopped || win != ed.win || src(ed) != html) return refuse("the page changed while its edit was made. Try once more.");
   make(ed, r.changes, "input.page", r.caret);
   return { ok: true };
 }

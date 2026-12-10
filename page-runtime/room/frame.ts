@@ -389,9 +389,10 @@ function join(run: number) {
   if (signedOut) c.signedOut();
   // (No presence yet: the editor brings it as it goes on the page.)
   c.join(m.me, m.path, null);
-  // A text file beside the page, for the page's own script (ergaEditor.file: file-handle.ts).
+  // A text file beside the page, for the page's own script (ergaEditor.file: file-handle.ts). None while the editor is
+  // off the page (standby), as page-editing-api.ts says.
   window.__ergaFile = (path) => {
-    const at = collab == c ? filePathOf(m.path, path) : null;
+    const at = collab == c && editing()?.mode == "edit" ? filePathOf(m.path, path) : null;
     return at ? fileHandle(c.doc, () => editing()?.me ?? null, at) : null;
   };
   window.ergaFrame = frameHandle;

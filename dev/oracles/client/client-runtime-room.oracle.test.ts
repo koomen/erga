@@ -619,6 +619,8 @@ const ChangeHistorySchema = Schema.Struct({
   concurrentChangeDuringPageEdit: Schema.Boolean,
   pageEditError: Schema.Boolean,
   editName: Schema.Literals(["addRow", ""]),
+  // The editor stops (the viewer said standby or view: page.ts, stop) before the page's own edit call, or while it is made.
+  stop: Schema.Literals(["no", "before", "during"]),
 });
 type ChangeHistory = typeof ChangeHistorySchema.Type;
 
@@ -639,21 +641,32 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
       {
         name: "dup-id-stripped-and-stale-page-edit-refused",
         enters: ["dup-stripped", "undone", "page-edit-refused"],
-        history: { insertDupId: true, concurrentChangeDuringPageEdit: true, pageEditError: false, editName: "addRow" },
+        history: { insertDupId: true, concurrentChangeDuringPageEdit: true, pageEditError: false, editName: "addRow", stop: "no" },
       },
       {
         name: "clean-page-edit-applied",
         enters: ["undone", "page-edit-ok"],
-        history: { insertDupId: false, concurrentChangeDuringPageEdit: false, pageEditError: false, editName: "addRow" },
+        history: { insertDupId: false, concurrentChangeDuringPageEdit: false, pageEditError: false, editName: "addRow", stop: "no" },
       },
       {
         name: "page-edit-error-refused",
         enters: ["undone", "page-edit-refused"],
-        history: { insertDupId: false, concurrentChangeDuringPageEdit: false, pageEditError: true, editName: "addRow" },
+        history: { insertDupId: false, concurrentChangeDuringPageEdit: false, pageEditError: true, editName: "addRow", stop: "no" },
+      },
+      {
+        // (Was a bug: after standby, the page's own call was still taken, and made against the stopped editor's old text.)
+        name: "page-edit-after-stop-waits",
+        enters: ["undone", "page-edit-waits"],
+        history: { insertDupId: false, concurrentChangeDuringPageEdit: false, pageEditError: false, editName: "addRow", stop: "before" },
+      },
+      {
+        name: "page-edit-during-stop-refused",
+        enters: ["undone", "page-edit-refused"],
+        history: { insertDupId: false, concurrentChangeDuringPageEdit: false, pageEditError: false, editName: "addRow", stop: "during" },
       },
     ],
   },
-  states: ["dup-stripped", "undone", "page-edit-ok", "page-edit-refused"],
+  states: ["dup-stripped", "undone", "page-edit-ok", "page-edit-refused", "page-edit-waits"],
   model: () => null,
   targets: [
     {
@@ -707,8 +720,16 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
         make(ed, []);
         const afterEmptyMake = ed.state.doc.toString();
 
-        const callPromise = win.__ergaCall!(plan.editName, {});
-        if (plan.editName) {
+        // The editor stops as page.ts's stop does: its cleanups run.
+        const stop = () => {
+          ed.stopped = true;
+          for (const f of ed.cleanup.splice(0)) f();
+        };
+        if (plan.stop == "before") stop();
+        // (As ergaEditor.call: with no editor, the call waits for the next one.)
+        const callPromise = win.__ergaCall?.(plan.editName, {}) ?? Promise.resolve(null);
+        if (plan.stop == "during") stop();
+        if (plan.editName && (plan.stop != "before" || pageEditCalls)) {
           if (plan.concurrentChangeDuringPageEdit) {
             dispatch(ed, { changes: { from: 33, to: 33, insert: "!" }, userEvent: "input.type" }, "own");
           }
@@ -719,7 +740,7 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
           }
         }
         const editRes = await callPromise;
-        obs("reach", editRes.ok ? "page-edit-ok" : "page-edit-refused");
+        obs("reach", !editRes ? "page-edit-waits" : editRes.ok ? "page-edit-ok" : "page-edit-refused");
         const boundaryError =
           plan.insertDupId && plan.concurrentChangeDuringPageEdit && !plan.pageEditError && plan.editName === "addRow"
             ? await checkChangeBoundaries()
@@ -753,7 +774,7 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
       afterRedo: string;
       afterInsert: string;
       afterEmptyMake: string;
-      editRes: { ok: boolean; error?: string };
+      editRes: { ok: boolean; error?: string } | null;
       notices: number;
       finalDoc: string;
       updateCount: number;
@@ -783,8 +804,22 @@ defineOracle<ChangeHistory, ChangeHistory, null>({
         expected: out.afterInsert,
       });
     }
-    const wantOk = !!plan.editName && !plan.concurrentChangeDuringPageEdit && !plan.pageEditError;
-    if (out.editRes.ok !== wantOk || out.notices !== (wantOk ? 0 : 1)) {
+    if (plan.stop == "before") {
+      if (out.editRes !== null || out.pageEditCalls !== 0 || out.finalDoc !== out.afterInsert)
+        return violation("page-runtime.room.change.law", "out", "a stopped editor took the page's own edit", {
+          actual: out,
+          expected: { editRes: null, pageEditCalls: 0, finalDoc: out.afterInsert },
+        });
+      return pass;
+    }
+    const wantOk = !!plan.editName && !plan.concurrentChangeDuringPageEdit && !plan.pageEditError && plan.stop == "no";
+    const wantDoc = plan.concurrentChangeDuringPageEdit && plan.editName ? null : out.afterInsert;
+    if (!wantOk && wantDoc != null && out.finalDoc !== wantDoc)
+      return violation("page-runtime.room.change.law", "out", "a refused page edit changed the text", {
+        actual: out.finalDoc,
+        expected: wantDoc,
+      });
+    if (out.editRes?.ok !== wantOk || out.notices !== (wantOk ? 0 : 1)) {
       return violation("page-runtime.room.change.law", "out", "takePageEdits ok/notice mismatch", {
         actual: out,
         expected: { ok: wantOk, notices: wantOk ? 0 : 1 },
