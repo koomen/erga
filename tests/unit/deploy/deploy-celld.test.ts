@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import { AwsFacts } from "../../../deploy/cli/config";
 import { awsVars } from "../../../deploy/hosts/aws/deployer/aws";
 import { celldProject, celldTgz, tar } from "../../../deploy/hosts/aws/deployer/celld";
-import { gateHash } from "../../../deploy/release";
+import { gateHash } from "../../../deploy/gate-hash";
 import type { AwsTarget } from "../../../deploy/deployer/spec";
 import { prepareRelease, release, ROOT } from "../../helpers/deploys.ts";
 

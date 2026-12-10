@@ -10,7 +10,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadRelease, type Release } from "../../deploy/deployer/release-format";
-import { gateHash } from "../../deploy/release";
+import { gateHash } from "../../deploy/gate-hash";
 
 const ROOT = new URL("../..", import.meta.url).pathname;
 const DIR = join(ROOT, ".build/release");
