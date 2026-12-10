@@ -2,7 +2,7 @@
 // arguments. A name the object does not know is an answer, not a failed call.
 
 import { expect, test } from "bun:test";
-import { CALLS, callsThrough, throughDoor } from "../../../worker/objects/document-door";
+import { AGAIN, CALLS, callsThrough, throughDoor } from "../../../worker/objects/document-door";
 
 class Fake {
   private title = "Plan";
@@ -56,10 +56,61 @@ test("the caller's side: each call goes through the door with its name and argum
       );
     },
   };
-  const calls = callsThrough(door, (op) => new Error(`behind: ${op}`));
+  const calls = callsThrough(
+    () => door,
+    (op) => new Error(`behind: ${op}`)
+  );
   expect(Object.keys(calls).sort()).toEqual([...CALLS].sort());
   expect(await calls.rename({ id: "ada" }, { title: "Trip" })).toEqual({ ok: true, by: "ada", title: "Trip" });
   expect(sent).toEqual([["rename", [{ id: "ada" }, { title: "Trip" }]]]);
   expect(calls.view(null, { page: "" })).rejects.toThrow("behind: view");
   expect(calls.paths()).rejects.toThrow("the document failed");
+});
+
+test("a deploy resets the object: a call that only reads, or create, goes again through a new door; a write fails", async () => {
+  const reset = () => Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true });
+  let fails = 1;
+  let created = false;
+  const opened: number[] = [];
+  const sent: string[] = [];
+  const open = () => {
+    opened.push(opened.length);
+    return {
+      call: async (op: string): Promise<{ ok: true; value: unknown }> => {
+        sent.push(op);
+        // The first create runs, then its answer is lost to the reset.
+        if (op == "create" && !created) {
+          created = true;
+          throw reset();
+        }
+        if (op == "create") return { ok: true, value: false };
+        if (fails-- > 0) throw reset();
+        return { ok: true, value: op };
+      },
+    };
+  };
+  const pauses: number[] = [];
+  const calls = callsThrough(
+    open,
+    (op) => new Error(`behind: ${op}`),
+    async (ms) => void pauses.push(ms)
+  );
+  expect(await calls.paths()).toBe("paths");
+  expect(await calls.create("ada", "d1", {}, "index.html", {})).toBe(true);
+  expect(sent).toEqual(["paths", "paths", "create", "create"]);
+  expect(opened.length).toBe(4);
+  expect(pauses).toEqual([100, 100]);
+  fails = 1;
+  await expect(calls.write()).rejects.toThrow("reset");
+  // Three tries at most; an overloaded object is not asked again.
+  fails = 5;
+  await expect(calls.tree()).rejects.toThrow("reset");
+  const busy = callsThrough(
+    () => ({ call: () => Promise.reject(Object.assign(new Error("overloaded"), { retryable: true, overloaded: true })) }),
+    (op) => new Error(op),
+    async () => {}
+  );
+  await expect(busy.paths()).rejects.toThrow("overloaded");
+  expect(AGAIN).not.toContain("write");
+  expect(AGAIN).not.toContain("comments");
 });

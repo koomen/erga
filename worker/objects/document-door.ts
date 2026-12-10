@@ -44,19 +44,55 @@ export async function throughDoor(target: object, calls: readonly string[], op: 
 export type Door = { call(op: string, args: readonly unknown[]): Promise<CallAnswer>; fetch(request: Request): Promise<Response> };
 
 /**
- * The caller's side of the door: a function for each call, which sends its name and arguments through `door` and gives
- * the method's answer. An object that doesn't know the call fails with `behind(op)`.
+ * The calls that may go again after the object reset (a deploy: Cloudflare's "Durable Object reset because its code
+ * was updated", an error it marks `retryable`), when nobody knows whether the first one ran: they only read, or
+ * (create) do nothing a second time. A write such as `write` or `comments` could land twice, so it fails instead.
+ */
+export const AGAIN: readonly Call[] = [
+  "create",
+  "paths",
+  "index",
+  "snapshot",
+  "diskPath",
+  "versionsState",
+  "currentFiles",
+  "tree",
+  "fileList",
+];
+const TRIES = 3;
+
+/** A reset object's failure, which Cloudflare says may go again (and not an overloaded one's, which more calls make worse). */
+export const isReset = (e: unknown): boolean =>
+  e instanceof Error && (e as { retryable?: unknown }).retryable === true && (e as { overloaded?: unknown }).overloaded !== true;
+
+/**
+ * The caller's side of the door: a function for each call, which sends its name and arguments through the door that
+ * `open` gives and gives the method's answer. An object that doesn't know the call fails with `behind(op)`. A call of
+ * AGAIN that fails with a reset goes again, through a new door (a stub that threw may stay broken), TRIES times at most.
  */
 export function callsThrough(
-  door: Pick<Door, "call">,
-  behind: (op: Call) => Error
+  open: () => Pick<Door, "call">,
+  behind: (op: Call) => Error,
+  pause: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))
 ): Record<Call, (...args: unknown[]) => Promise<unknown>> {
   const through =
     (op: Call) =>
-    async (...args: unknown[]) => {
-      const answer = await door.call(op, args);
-      if (!answer.ok) throw behind(op);
-      return answer.value;
+    async (...args: unknown[]): Promise<unknown> => {
+      for (let tries = 1; ; tries++) {
+        const answer = await open()
+          .call(op, args)
+          .catch((e: unknown) => {
+            if (tries < TRIES && AGAIN.includes(op) && isReset(e)) return null;
+            throw e;
+          });
+        if (answer == null) {
+          await pause(100 * tries);
+          continue;
+        }
+        if (!answer.ok) throw behind(op);
+        // create answers false when the id is taken: after a reset, that is the first try's own document.
+        return op == "create" && tries > 1 && answer.value === false ? true : answer.value;
+      }
     };
   return Object.fromEntries(CALLS.map((op) => [op, through(op)])) as Record<Call, (...args: unknown[]) => Promise<unknown>>;
 }

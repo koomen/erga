@@ -189,7 +189,10 @@ async function runDoorAndStub(c: DoorCase, allowUnlistedBug = false): Promise<Do
 
   // Direct callsThrough check with custom behind error
   const customErr = new Error(`behind:${op}`);
-  const rawStub = callsThrough({ call: async (o) => (o == op ? { ok: false, unknown: o } : { ok: true, value: o }) }, () => customErr);
+  const rawStub = callsThrough(
+    () => ({ call: async (o) => (o == op ? { ok: false, unknown: o } : { ok: true, value: o }) }),
+    () => customErr
+  );
   let customBehindOk = false;
   try {
     await rawStub[op]();
