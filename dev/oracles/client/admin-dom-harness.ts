@@ -22,6 +22,13 @@ export async function flush(ticks = 20): Promise<void> {
   for (let i = 0; i < ticks; i++) await Promise.resolve();
 }
 
+let domLock: Promise<unknown> = Promise.resolve();
+export function withDomLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = domLock.then(fn, fn);
+  domLock = next.catch(() => {});
+  return next;
+}
+
 export function makeStubGlobals(keys: readonly string[]) {
   const saved = Object.fromEntries(keys.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
   return {
@@ -658,6 +665,33 @@ export class El {
       p.children.splice(idx + 1, 0, n);
       n.parentElement = p;
     }
+  }
+  before(...nodes: El[]) {
+    const p = this.parentElement;
+    if (!p) return;
+    for (const n of nodes) {
+      if (n.parentElement) n.remove();
+      const idx = p.children.indexOf(this);
+      p.children.splice(idx, 0, n);
+      n.parentElement = p;
+    }
+  }
+  prepend(...nodes: (El | string)[]) {
+    let at = 0;
+    for (const n of nodes) {
+      if (typeof n == "string") {
+        this._text = n + this._text;
+        continue;
+      }
+      if (n.parentElement) n.remove();
+      n.parentElement = this;
+      this.children.splice(at++, 0, n);
+    }
+  }
+  getRootNode(): El {
+    let cur: El = this;
+    while (cur.parentElement) cur = cur.parentElement;
+    return cur;
   }
 
   contains(node: El | null): boolean {
