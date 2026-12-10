@@ -25,6 +25,8 @@ import {
 } from "../../../shared/browser/zoom.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 import { checkTopRoomAndViewportBoundaries, checkZoomBoundaries } from "./layout-zoom-checks.ts";
+import "./shared-browser-nav.ts";
+import "./shared-browser-uploads.ts";
 import { toyClampZoom, toyInsetOf, toyLayOf, toySeatOf, toyStepZoom, toyZoomAim, toyZoomStep } from "./toy.ts";
 
 const obsOf = (trace: readonly Observation[], cp: string) => trace.find((o) => o.checkpoint === cp)?.value;

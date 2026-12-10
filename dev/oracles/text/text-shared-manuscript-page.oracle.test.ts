@@ -26,6 +26,8 @@ import {
 } from "../../../shared/manuscript.ts";
 import { headIn, insertHead, localLibraries, pageAgain, pageOf, sourceDigest } from "../../../shared/page-html.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import "./shared-ops-meta.ts";
+import "./shared-security-media.ts";
 
 // ============================================================================
 // Oracle 1: Manuscript Parser, Entity Decoder & Incremental editRuns (`shared/manuscript.ts`)

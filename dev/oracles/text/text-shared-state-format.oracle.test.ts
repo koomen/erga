@@ -37,6 +37,8 @@ import {
 } from "../../../shared/socket-phase.ts";
 import { plural, sleep, throttle, timeAgo } from "../../../shared/time.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import "./shared-machines.ts";
+import "./shared-security-http.ts";
 import { toyKeptAddress, toyPencilAddress, toySocketStep } from "./toy.ts";
 
 // ============================================================================
