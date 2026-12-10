@@ -14,6 +14,7 @@ import { modelPath, Workspace, WorkspaceError } from "../../../document/room/wor
 import type { DocumentDeps, DocumentInfo } from "../../../document/life/document.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { defineOracle, differs, pass, type OracleTarget } from "../index.ts";
+import { driveMerges, type MergeHistory, MergeHistorySchema, modelMerges } from "./write-merges.ts";
 import { ToyWorkspace, type ToyWsOutcome } from "./toy.ts";
 
 // ============================================================================
@@ -479,6 +480,152 @@ defineOracle<WsHistory, WsHistory, ReturnType<typeof runToyWorkspace> | null>({
     if (expected === null) return pass;
     return differs("workspace.room-ops", "trace", actual, expected) ?? pass;
   },
+});
+
+// ============================================================================
+// 1b. A write from what the agent remembers keeps what others did (`document/room/workspace.ts`)
+// ============================================================================
+
+defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
+  id: "workspace.write-merges",
+  owns: ["document/room/workspace.ts", "document/api/operations.ts"],
+  law: {
+    id: "workspace.write-merges",
+    statement:
+      "An agent's edit or write changes only what its content differs in from what it last read or wrote: what others changed since stays, also over two writes with no read between, and after a grep or document_api (which show it no file); a tag that both changed keeps the others' value, and the write says which line was not applied.",
+    authority: "document/room/workspace.ts; document/api/operations.ts",
+  },
+  arbitrary: Arbitrary.schema(MergeHistorySchema),
+  histories: {
+    fixedSeeds: [0, 1, 2],
+    runs: 60,
+    fixed: [
+      {
+        name: "write-after-own-edit-keeps-what-others-typed",
+        history: {
+          steps: [
+            { op: "other", line: 1, word: "red" },
+            { op: "edit", line: 2, word: "blue" },
+            { op: "write", line: 0, word: "one" },
+          ],
+        },
+      },
+      {
+        name: "second-write-with-no-read-between-keeps-what-others-typed",
+        history: {
+          steps: [
+            { op: "other", line: 1, word: "red" },
+            { op: "write", line: 0, word: "one" },
+            { op: "write", line: 2, word: "two" },
+          ],
+        },
+      },
+      {
+        name: "a-search-or-a-list-of-edits-between-shows-the-agent-nothing",
+        history: {
+          steps: [
+            { op: "other", line: 1, word: "red" },
+            { op: "grep" },
+            { op: "write", line: 0, word: "one" },
+            { op: "otherAppend", word: "x" },
+            { op: "apis" },
+            { op: "write", line: 2, word: "two" },
+          ],
+        },
+      },
+      {
+        name: "others-append-while-the-agent-writes-twice",
+        history: {
+          steps: [
+            { op: "otherAppend", word: "x" },
+            { op: "write", line: 0, word: "one" },
+            { op: "otherAppend", word: "red" },
+            { op: "write", line: 1, word: "two" },
+            { op: "write", line: 1, word: "two" },
+          ],
+        },
+      },
+      {
+        name: "edit-of-a-line-others-changed-says-changed-until-read",
+        history: {
+          steps: [
+            { op: "other", line: 0, word: "red" },
+            { op: "edit", line: 0, word: "blue" },
+            { op: "write", line: 1, word: "x" },
+            { op: "edit", line: 0, word: "blue" },
+            { op: "read" },
+            { op: "edit", line: 0, word: "blue" },
+          ],
+        },
+      },
+      {
+        name: "a-tag-both-changed-stays-the-others-and-is-not-written-later",
+        history: {
+          steps: [
+            { op: "otherTag", line: 0, cls: "b" },
+            { op: "writeTag", line: 0, cls: "c" },
+            { op: "writeTag", line: 1, cls: "c" },
+            { op: "write", line: 2, word: "two" },
+          ],
+        },
+      },
+      {
+        name: "a-write-applied-in-part-says-so",
+        history: {
+          steps: [
+            { op: "otherTag", line: 0, cls: "b" },
+            { op: "other", line: 1, word: "red" },
+            { op: "writeBoth", cls: "c", word: "two" },
+            { op: "writeBoth", cls: "c", word: "x" },
+          ],
+        },
+      },
+      {
+        name: "an-edit-of-every-match-then-a-write-keeps-what-others-typed",
+        history: {
+          steps: [
+            { op: "other", line: 1, word: "two" },
+            { op: "otherAppend", word: "red" },
+            { op: "editAll", cls: "b" },
+            { op: "write", line: 0, word: "blue" },
+            { op: "writeTag", line: 2, cls: "c" },
+          ],
+        },
+      },
+      {
+        name: "an-edit-of-every-match-is-not-remembered-in-a-line-that-others-changed",
+        history: {
+          steps: [
+            { op: "writeTag", line: 1, cls: "b" },
+            { op: "otherTag", line: 1, cls: "a" },
+            { op: "editAll", cls: "c" },
+            { op: "writeTag", line: 1, cls: "b" },
+            { op: "writeTag", line: 1, cls: "a" },
+          ],
+        },
+      },
+      {
+        name: "a-page-edit-then-a-write-keeps-what-others-typed",
+        history: {
+          steps: [
+            { op: "other", line: 1, word: "two" },
+            { op: "callEdit", line: 0, word: "red" },
+            { op: "write", line: 2, word: "blue" },
+            { op: "otherTag", line: 1, cls: "c" },
+            { op: "callEdit", line: 1, word: "x" },
+            { op: "callEdit", line: 2, word: "x" },
+            { op: "writeTag", line: 0, cls: "b" },
+          ],
+        },
+      },
+    ],
+  },
+  targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("merged", await driveMerges(h)) }],
+  model: modelMerges,
+  check: (_p, trace, expected) =>
+    expected === null
+      ? pass
+      : (differs("workspace.write-merges", "merged", trace.find((o) => o.checkpoint === "merged")?.value, expected) ?? pass),
 });
 
 // ============================================================================

@@ -20,6 +20,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Y from "yjs";
+import { ChangeSet, Text } from "@codemirror/state";
 import { changesBetween, describeUnapplied, rebaseWithDrops, type DroppedChange } from "../model/merge";
 import { applyChanges, assets, files, folders } from "../model/content";
 import { cleanPath } from "../model/pages";
@@ -135,10 +136,17 @@ export class Workspace {
   read(path: string): Effect.Effect<string, WorkspaceError> {
     const self = this;
     return Effect.gen(function* () {
-      path = yield* modelPath(path);
-      const text = (yield* self.text(path)).toString();
-      self.see(path, text);
+      const text = yield* self.peek(path);
+      self.see(yield* modelPath(path), text);
       return text;
+    });
+  }
+
+  /** A file's text for an operation's own use (a search, a page's API): the participant is not shown it, so it has not seen it. */
+  peek(path: string): Effect.Effect<string, WorkspaceError> {
+    const self = this;
+    return Effect.gen(function* () {
+      return (yield* self.text(yield* modelPath(path))).toString();
     });
   }
 
@@ -172,14 +180,8 @@ export class Workspace {
       const minimal = aligned(current, spans);
       if (!minimal.length) return { path, at: spans[0].from, summary: `No change: the new text is the same as the old.` };
       const at = self.apply(path, t, minimal);
-      // (What each replaced, as text: an edit by selector names it otherwise.)
-      const done = self.edited(
-        path,
-        t,
-        spans.map((x) => ({ oldText: current.slice(x.from, x.to), newText: x.insert })),
-        minimal,
-        at
-      );
+      self.believe(path, current, minimal);
+      const done = { path, at, summary: `Edited ${path} (${minimal.length} change${minimal.length > 1 ? "s" : ""}).` };
       // An oldText found only with other white space: the agent learns the file's own.
       const which = aimed.loose.map((i) => (edits.length > 1 ? `edits[${i}]` : "oldText")).join(", ");
       const summary = which ? `${done.summary} (${which}: found with other white space than given.)` : done.summary;
@@ -224,7 +226,7 @@ export class Workspace {
       );
       if (!minimal.length) return { path, at: 0, summary: `No change to ${path}.` };
       const at = self.apply(path, t, minimal);
-      self.see(path, t.toString());
+      self.believe(path, current, minimal);
       return {
         path,
         at,
@@ -232,12 +234,23 @@ export class Workspace {
       };
     });
   }
-  /** The edit's result, and what the participant now believes the file says: what it saw, with its edits. */
-  private edited(path: string, t: Y.Text, edits: { oldText: string; newText: string }[], minimal: Change[], at: number): EditResult {
-    let seen: string | null = this.seen.get(path) ?? null;
-    for (const e of edits) seen = seen != null && seen.split(e.oldText).length == 2 ? seen.replace(e.oldText, () => e.newText) : null;
-    this.see(path, seen ?? t.toString());
-    return { path, at, summary: `Edited ${path} (${minimal.length} change${minimal.length > 1 ? "s" : ""}).` };
+  /**
+   * What the participant believes the file says after its own changes to the `current` text: what it saw, with those
+   * changes. What others did since stays out (it has not seen that, so its next write must not take it out); so does a
+   * change of its own to a text that it has not seen (an edit of every match).
+   */
+  private believe(path: string, current: string, changes: Change[]) {
+    const seen = this.seen.get(path) ?? current;
+    const unseen: Change[] = [];
+    if (seen != current)
+      changesBetween(current, seen).iterChanges((from, to, _fb, _tb, text) => unseen.push({ from, to, insert: text.toString() }));
+    const mine = changes.filter((c) => !unseen.some((u) => c.from < u.to && c.to > u.from));
+    this.see(
+      path,
+      ChangeSet.of([...mine, ...unseen], current.length)
+        .apply(Text.of(current.split("\n")))
+        .toString()
+    );
   }
 
   write(path: string, content: string): Effect.Effect<EditResult, WorkspaceError> {
@@ -288,7 +301,9 @@ export class Workspace {
         self.room.as(self.p, () => void applyChanges(t!, changes));
         self.cursor(path, Y.createRelativePositionFromTypeIndex(t, at, -1), null);
       }
-      self.see(path, t.toString());
+      // What the participant believes now is what it wrote, not the merged text: it has not seen what others did, so
+      // its next write must not take that out.
+      self.see(path, content);
       const note = dropped.length ? describeUnapplied(dropped.map((d) => ({ path, ...d }))) : "";
       const summary = dropped.length
         ? changes.empty

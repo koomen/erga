@@ -64,6 +64,31 @@ function toyRebase(base: string, current: string, next: string): string {
   return current;
 }
 
+/**
+ * What the participant believes after its own changes to `current`: what it saw, with those changes. What others did
+ * since (one span here) stays out, and so does a change of its own inside that span (a text that it has not seen).
+ */
+function toyBelieve(seen: string, current: string, changes: readonly { from: number; to: number; insert: string }[]): string {
+  let all = [...changes];
+  if (seen !== current) {
+    let pre = 0;
+    const min = Math.min(seen.length, current.length);
+    while (pre < min && seen.charCodeAt(pre) === current.charCodeAt(pre)) pre++;
+    let suf = 0;
+    while (suf < min - pre && seen.charCodeAt(seen.length - 1 - suf) === current.charCodeAt(current.length - 1 - suf)) suf++;
+    const unseen = { from: pre, to: current.length - suf, insert: seen.slice(pre, seen.length - suf) };
+    all = [...all.filter((c) => !(c.from < unseen.to && c.to > unseen.from)), unseen];
+  }
+  all.sort((a, b) => a.from - b.from || a.to - b.to);
+  let out = "";
+  let pos = 0;
+  for (const c of all) {
+    out += current.slice(pos, c.from) + c.insert;
+    pos = c.to;
+  }
+  return out + current.slice(pos);
+}
+
 function isValidBase64(s: string): boolean {
   const clean = s.replace(/\s+/g, "");
   if (clean.length % 4 === 1) return false;
@@ -208,12 +233,7 @@ export class ToyWorkspace {
     if (!changed) return { ok: true, kind: "edit", path: p.path, changed: false, loose: [], text: current };
 
     this.files.set(p.path, next);
-    let seen: string | null = this.seen.get(p.path) ?? null;
-    for (const s of spans) {
-      const oldSub = current.slice(s.from, s.to);
-      seen = seen != null && seen.split(oldSub).length === 2 ? seen.replace(oldSub, () => s.insert) : null;
-    }
-    this.seen.set(p.path, seen ?? next);
+    this.seen.set(p.path, toyBelieve(this.seen.get(p.path) ?? current, current, spans));
     this.seenWhen.set(p.path, true);
     return { ok: true, kind: "edit", path: p.path, changed: true, loose, text: next };
   }
@@ -236,7 +256,7 @@ export class ToyWorkspace {
     const changed = next !== current;
     if (changed) {
       this.files.set(p.path, next);
-      this.seen.set(p.path, next);
+      this.seen.set(p.path, toyBelieve(this.seen.get(p.path) ?? current, current, sorted));
       this.seenWhen.set(p.path, true);
     }
     return { ok: true, kind: "change", path: p.path, changed, text: next };
@@ -260,7 +280,8 @@ export class ToyWorkspace {
     const merged = base != null ? toyRebase(base, current, content) : content;
     const changed = merged !== current;
     this.files.set(p.path, merged);
-    this.seen.set(p.path, merged);
+    // The participant believes what it wrote, not the merged text (which it has not seen).
+    this.seen.set(p.path, content);
     this.seenWhen.set(p.path, true);
     return { ok: true, kind: "write", path: p.path, created: false, changed, text: merged };
   }

@@ -116,9 +116,9 @@ const run = <T>(op: Effect.Effect<T, WorkspaceError>): T => Effect.runSync(Effec
  */
 async function apisOf(c: Reach, path: string): Promise<{ html: string; own: PageEdits | null; code: string | null }> {
   if (!/\.html?$/i.test(path)) throw new Error(`${path} isn't a page: its edits are the source's (edit, write).`);
-  const html = run(c.ws.read(path));
+  const html = run(c.ws.peek(path));
   const module = apiPathOf(path, html);
-  const code = module && c.ws.paths().includes(module) ? run(c.ws.read(module)) : null;
+  const code = module && c.ws.paths().includes(module) ? run(c.ws.peek(module)) : null;
   if (module && code == null)
     throw new Error(`${path} names ${module} as its API (<meta name="erga-api">), but the document has no such file.`);
   const own = code == null ? null : await describePageApi(c.sandbox, code);
@@ -210,7 +210,7 @@ async function editMany(c: Reach, glob: string, edits: readonly TextEdit[]): Pro
   const done: string[] = [];
   for (const f of c.ws.paths()) {
     if (!only.test(f) || !c.ws.isText(f)) continue;
-    const here = run(c.ws.read(f));
+    const here = run(c.ws.peek(f));
     const mine = edits.filter((e) => here.includes(e.oldText!)).map((e) => ({ ...e, replaceAll: true }));
     if (!mine.length) continue;
     const r = await Effect.runPromise(Effect.mapError(c.ws.edit(f, mine), (e) => new Error(e.message)));
@@ -331,7 +331,7 @@ const FILE_OPERATIONS: DocumentOperation[] = [
       for (const f of c.ws.paths()) {
         if (out.length >= 100) break;
         if ((only && !only.test(f)) || !c.ws.isText(f)) continue;
-        run(c.ws.read(f))
+        run(c.ws.peek(f))
           .split("\n")
           .forEach((line, i) => {
             if (out.length < 100 && re.test(line)) out.push(`${f}:${i + 1}:${cut(line)}`);
