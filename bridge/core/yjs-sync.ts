@@ -60,6 +60,7 @@ function localIgnored(rel: string): boolean {
   const parts = rel.split("/");
   for (const p of parts) {
     if (KEPT.test(p)) return true;
+    // (`ignored` refuses each of these already, as a dotfile or node_modules: a second lock, if a dotfile is ever let in.)
     if (p == ".git" || p == "node_modules" || p == ".erga" || p == ".erga-attachments" || p == ".DS_Store") return true;
     if (p.endsWith(".swp") || p.endsWith(".swo") || p.endsWith(".tmp") || p.endsWith("~") || /^\.#/.test(p)) return true;
   }
@@ -588,18 +589,13 @@ export class YjsDiskSync {
       if (!rel || localIgnored(rel)) continue;
       const yText = files(this.doc).get(rel);
       const abs = join(this.opts.dir, rel);
-      if (!yText) {
-        await this.dropBase(rel);
-        this.remoteBase.delete(rel);
-        await rm(abs, { force: true }).catch(() => {});
-        continue;
-      }
-      const content = yText.toString();
-      this.remoteBase.set(rel, content);
+      const content = yText?.toString();
+      if (content != null) this.remoteBase.set(rel, content);
       const base = this.diskBase.get(rel);
       if (base === content && existsSync(abs)) continue;
       // The file has a change that the document has not yet (an agent wrote it a moment ago): the document's text does
-      // not take its place. The folder's pass merges the two, and writes what comes of it (applyDiskChanges).
+      // not take its place, and a file that the document dropped stays. The folder's pass merges the two, and writes
+      // what comes of it, or puts the file back in the document (applyDiskChanges).
       const disk =
         base == null
           ? null
@@ -610,6 +606,12 @@ export class YjsDiskSync {
       if (disk != null && disk !== base && disk !== content) {
         this.dirty.add(rel);
         this.scheduleDiskPass();
+        continue;
+      }
+      if (content == null) {
+        await this.dropBase(rel);
+        this.remoteBase.delete(rel);
+        await rm(abs, { force: true }).catch(() => {});
         continue;
       }
       await writeAtomic(abs, content);
@@ -736,7 +738,8 @@ export class YjsDiskSync {
       const s = await stat(abs).catch((e: NodeJS.ErrnoException) => (e.code == "ENOENT" || e.code == "ENOTDIR" ? null : e));
       if (s instanceof Error) continue;
       if (!s || !s.isFile()) {
-        if (this.diskBase.has(rel) || this.assetHashes.has(rel)) gone.push(rel);
+        // (A file with a change of the document's on its way to the folder goes not: that change brings it back.)
+        if (!this.remoteDirty.has(rel) && (this.diskBase.has(rel) || this.assetHashes.has(rel))) gone.push(rel);
         continue;
       }
       this.stamps.set(rel, `${s.mtimeMs}:${s.size}`);
@@ -916,7 +919,8 @@ export class YjsDiskSync {
         const base = this.diskBase.get(rel);
         if (text === base || text === theirs?.toString()) continue;
         if (theirs && base != null) {
-          const { changes, dropped } = rebaseWithDrops(base, theirs.toString(), text);
+          const now = theirs.toString();
+          const { changes, dropped } = rebaseWithDrops(withShared(base, now, text), now, text);
           if (!changes.empty) this.doc.transact(() => applyChanges(theirs, changes), this.LOCAL);
           if (dropped.length)
             this.log(

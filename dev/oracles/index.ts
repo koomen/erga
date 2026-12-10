@@ -36,6 +36,11 @@ export { type DataScheduler, scheduleFrom } from "./schedule.ts";
 
 /**
  * The real-clock deadline of an oracle's wait, which ends it only when the code under test hangs: `ms` in gaps.ts (a
- * hung mutant dies fast), 10 times that in the suite and in `bun test` (a loaded machine never fails a correct run).
+ * hung mutant dies fast), 10 times that in the suite and in `bun test` (a loaded machine never fails a correct run),
+ * and never more than DEADLINE_CAP_MS.
+ * Trap: a wait that outlives bun's own timeout for the test (15 s at the least: dev/unit.ts) ends as a timeout, not
+ * as its own failure. The test's `finally` then never runs, and the globals it stubbed (setTimeout, fetch, WebSocket)
+ * stay for the files after it: the gate of 2026-12-10 had bridge-daemon-deep, then bridge-auth-flows, hang 30 s each.
  */
-export const deadline = (ms: number): number => (process.env.ERGA_GAPS_MODE ? ms : ms * 10);
+export const deadline = (ms: number): number => (process.env.ERGA_GAPS_MODE ? ms : Math.min(ms * 10, DEADLINE_CAP_MS));
+export const DEADLINE_CAP_MS = 10_000;

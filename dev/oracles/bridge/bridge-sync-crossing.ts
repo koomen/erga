@@ -4,16 +4,27 @@
 // document (applyDiskChanges, 80 ms after the watcher's word, or by the poll each second). Before, the first pass
 // wrote the document's text over the file with no look at it: when it came first, the agent's change was gone from
 // the folder and never reached the document. Each case here runs the real YjsDiskSync on a real folder, with a room
-// and timers that the case holds. Imported by bridge-sync.oracle.test.ts.
+// and timers that the case holds. The same for a file that one of them removed while the other changed it: before,
+// the pass that came first decided, and the document's pass removed the agent's changed file, the folder's pass the
+// file with the person's new words. Not held here: both make a new file of one name at the same moment (the pass that
+// comes first decides whose text stays). Imported by bridge-sync.oracle.test.ts.
 
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
-import { files } from "../../../document/model/content.ts";
+import { files, folders } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { settleTurns } from "./bridge-sync-net-checks.ts";
-import { createVirtualWatcher, VirtualYjsRoom, withControlledTimers, withFetchStub, withTempDir, withVirtualWebSocket } from "./helpers.ts";
+import {
+  createVirtualWatcher,
+  flushTurns,
+  VirtualYjsRoom,
+  withControlledTimers,
+  withFetchStub,
+  withTempDir,
+  withVirtualWebSocket,
+} from "./helpers.ts";
 
 const WAS = "line one\nline two\nline three\n";
 const AGENT = WAS.replace("line three", "line three AGENT");
@@ -21,43 +32,97 @@ const BOTH = `PERSON ${AGENT}`;
 
 /**
  * `steps`, in order: "person" types in the document, "agent" writes the file in the folder ("unseen": with no word of
- * the watcher; "same": the text that the person's change makes), "timer" lets the pass that waits longest run,
- * "timers" every pass that waits, until none does, "flush" is the bridge's flush.
+ * the watcher; "same": the text that the person's change makes; "more": that text with the agent's change too, and
+ * no word of the watcher), "stop" and "start": the bridge goes, and mounts the folder again, "reset": the host makes
+ * the document again from its files ("behind": from files that lack the person's change), "timer" lets the pass that
+ * waits longest run, "timers" every pass that waits, until none does, "flush" is the bridge's flush. "removes": the
+ * agent removes the file, "person-removes": the person does, in the document. "makes": the agent makes a new file
+ * b.md, "person-makes": the person does, with another text. `files`: the document's files and the folder's,
+ * afterwards.
  */
 const CASES = {
-  "the-folders-pass-comes-first": { steps: ["agent", "person", "timers"], text: BOTH },
-  "the-documents-pass-comes-first": { steps: ["person", "agent", "timers"], text: BOTH },
-  "a-flush-with-both-changes-waiting": { steps: ["agent", "person", "flush"], text: BOTH },
-  "the-documents-pass-comes-before-the-poll-has-seen-the-file": { steps: ["person", "unseen", "timers"], text: BOTH },
-  "two-changes-of-the-person-around-the-agents": { steps: ["person", "agent", "timer", "person", "timers"], text: `PERSON ${BOTH}` },
-  "the-same-change-by-both-and-the-documents-pass-first": { steps: ["person", "same", "timers"], text: `PERSON ${WAS}` },
-  "the-same-change-by-both-and-the-folders-pass-first": { steps: ["same", "person", "timers"], text: `PERSON ${WAS}` },
-  "the-person-alone": { steps: ["person", "timers"], text: `PERSON ${WAS}` },
-  "the-agent-alone": { steps: ["agent", "timers"], text: AGENT },
+  "the-folders-pass-comes-first": { steps: ["agent", "person", "timers"], files: { "a.md": BOTH } },
+  "the-documents-pass-comes-first": { steps: ["person", "agent", "timers"], files: { "a.md": BOTH } },
+  "a-flush-with-both-changes-waiting": { steps: ["agent", "person", "flush"], files: { "a.md": BOTH } },
+  "the-documents-pass-comes-before-the-poll-has-seen-the-file": { steps: ["person", "unseen", "timers"], files: { "a.md": BOTH } },
+  "two-changes-of-the-person-around-the-agents": {
+    steps: ["person", "agent", "timer", "person", "timers"],
+    files: { "a.md": `PERSON ${BOTH}` },
+  },
+  "the-same-change-by-both-and-the-documents-pass-first": { steps: ["person", "same", "timers"], files: { "a.md": `PERSON ${WAS}` } },
+  "the-same-change-by-both-and-the-folders-pass-first": { steps: ["same", "person", "timers"], files: { "a.md": `PERSON ${WAS}` } },
+  // A file that one removed and the other changed stays, with the change, whichever pass comes first.
+  "the-agent-removes-the-file-that-the-person-changed-and-the-folders-pass-first": {
+    steps: ["removes", "person", "timers"],
+    files: { "a.md": `PERSON ${WAS}` },
+  },
+  "the-agent-removes-the-file-that-the-person-changed-and-the-documents-pass-first": {
+    steps: ["person", "removes", "timers"],
+    files: { "a.md": `PERSON ${WAS}` },
+  },
+  "the-agent-removes-the-file-that-the-person-changed-and-a-flush": {
+    steps: ["removes", "person", "flush"],
+    files: { "a.md": `PERSON ${WAS}` },
+  },
+  "the-person-removes-the-file-that-the-agent-changed-and-the-folders-pass-first": {
+    steps: ["agent", "person-removes", "timers"],
+    files: { "a.md": AGENT },
+  },
+  "the-person-removes-the-file-that-the-agent-changed-and-the-documents-pass-first": {
+    steps: ["person-removes", "agent", "timers"],
+    files: { "a.md": AGENT },
+  },
+  // A mount merges what the folder changed while the bridge was away, as the live passes do.
+  "a-mount-after-both-changed-the-file": { steps: ["stop", "person", "unseen", "start"], files: { "a.md": BOTH } },
+  "a-mount-after-both-made-one-change-and-the-agent-one-more": { steps: ["stop", "person", "more", "start"], files: { "a.md": BOTH } },
+  // The host loses its state and makes the document again from its files, which have the agent's change: once.
+  "the-host-starts-again-after-the-agents-change-reached-it": {
+    steps: ["person", "timers", "more", "flush", "reset", "timers", "flush"],
+    files: { "a.md": BOTH },
+  },
+  // The host loses its state and makes the document again from files that lack the person's change. The bridge only
+  // wrote her change to the folder: it is not the folder's own, and the bridge does not put it back as if it were.
+  "the-host-starts-again-from-files-without-the-persons-change": {
+    steps: ["person", "timers", "behind", "timers", "flush"],
+    files: { "a.md": WAS },
+  },
+  "the-agent-removes-the-file-alone": { steps: ["removes", "timers"], files: {} },
+  "the-person-removes-the-file-alone": { steps: ["person-removes", "timers"], files: {} },
+  "the-agent-makes-a-file-alone": { steps: ["makes", "timers"], files: { "a.md": WAS, "b.md": "The agent's new file.\n" } },
+  "the-person-makes-a-file-alone": { steps: ["person-makes", "timers"], files: { "a.md": WAS, "b.md": "The person's new file.\n" } },
+  "the-person-alone": { steps: ["person", "timers"], files: { "a.md": `PERSON ${WAS}` } },
+  "the-agent-alone": { steps: ["agent", "timers"], files: { "a.md": AGENT } },
 } as const;
 type Name = keyof typeof CASES;
 const NAMES = Object.keys(CASES) as Name[];
-type Seen = { document: string; folder: string };
+type Files = Record<string, string>;
+type Seen = { document: Files; folder: Files; emptyFolder: boolean };
 
 function drive(name: Name): Promise<Seen> {
   return withTempDir("erga-sync-crossing-", async (home) => {
     const dir = join(home, "docs");
     const room = new VirtualYjsRoom("doc-crossing");
     room.setText("a.md", WAS);
+    // (Two files more: the bridge refuses to delete more than half of a document's files in one pass.)
+    for (const other of ["y.md", "z.md"]) room.setText(other, "Another file.\n");
+    // (And a folder with no file in it, inside another: each mount makes it in the agent's folder, also when it is there.)
+    room.doc.transact(() => folders(room.doc).set("kept/deep", true));
     return withControlledTimers((timers) =>
       withFetchStub(
         (input, init) => room.handleFetch(input, init),
         () =>
           withVirtualWebSocket({ onConnect: (ws) => room.onWsConnect(ws), onSend: (ws, data) => room.onWsSend(ws, data) }, async () => {
             const watcher = createVirtualWatcher();
-            const sync = new YjsDiskSync({
-              origin: "https://erga.example.com",
-              docId: "doc-crossing",
-              dir,
-              base: join(home, "base"),
-              token: async () => "tok",
-              watch: watcher.watch,
-            });
+            const mount = () =>
+              new YjsDiskSync({
+                origin: "https://erga.example.com",
+                docId: "doc-crossing",
+                dir,
+                base: join(home, "base"),
+                token: async () => "tok",
+                watch: watcher.watch,
+              });
+            let sync = mount();
             const settled = async (work: Promise<void>, label: string) => {
               const r = await settleTurns(work, label);
               if ("error" in r) throw r.error;
@@ -69,16 +134,32 @@ function drive(name: Name): Promise<Seen> {
               const idle = () => (sync as unknown as { queue: Promise<void> }).queue;
               for (const step of CASES[name].steps) {
                 if (step == "person") room.doc.transact(() => files(room.doc).get("a.md")!.insert(0, "PERSON "), "server");
-                else if (step == "flush") await settled(sync.flush(), "flush");
+                else if (step == "person-removes") room.doc.transact(() => files(room.doc).delete("a.md"), "server");
+                else if (step == "person-makes") room.setText("b.md", "The person's new file.\n");
+                else if (step == "removes" || step == "makes") {
+                  if (step == "removes") rmSync(join(dir, "a.md"));
+                  else writeFileSync(join(dir, "b.md"), "The agent's new file.\n");
+                  watcher.emit("rename", step == "removes" ? "a.md" : "b.md");
+                } else if (step == "flush") await settled(sync.flush(), "flush");
+                else if (step == "stop") await sync.stop();
+                else if (step == "reset" || step == "behind") {
+                  room.resetEpoch("ep-2", { ...room.snapshotTexts(), ...(step == "behind" ? { "a.md": WAS } : {}) });
+                  await flushTurns(8);
+                } else if (step == "start") await settled((sync = mount()).start(), "mount");
                 else if (step == "timer" || step == "timers") {
                   for (let n = step == "timer" ? 1 : 20; n > 0 && timers.fireNext(); n--) await settled(idle(), "a pass");
                 } else {
-                  writeFileSync(join(dir, "a.md"), step == "same" ? `PERSON ${WAS}` : AGENT);
-                  if (step != "unseen") watcher.emit("change", "a.md");
+                  writeFileSync(join(dir, "a.md"), step == "same" ? `PERSON ${WAS}` : step == "more" ? BOTH : AGENT);
+                  if (step == "agent" || step == "same") watcher.emit("change", "a.md");
                 }
               }
               await settled(idle(), "the last pass");
-              return { document: room.snapshotTexts()["a.md"], folder: readFileSync(join(dir, "a.md"), "utf8") };
+              const folder = readdirSync(dir)
+                .filter((f) => /^[ab]\.md/.test(f))
+                .sort()
+                .map((f) => [f.replace(/\.offline-.*$/, ".offline"), readFileSync(join(dir, f), "utf8")]);
+              const { "y.md": _y, "z.md": _z, ...document } = room.snapshotTexts();
+              return { document, folder: Object.fromEntries(folder), emptyFolder: existsSync(join(dir, "kept/deep")) };
             } finally {
               await sync.stop();
             }
@@ -94,13 +175,13 @@ defineOracle<{ name: Name }, { name: Name }, Seen>({
   law: {
     id: "bridge.sync.crossing-changes-keep-both",
     statement:
-      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting.",
+      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only.",
     authority: "bridge/core/yjs-sync.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(NAMES) })),
   histories: { fixedSeeds: [0], runs: 4, fixed: NAMES.map((name) => ({ name, history: { name } })) },
   targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("settled", await drive(h.name)) }],
-  model: (h) => ({ document: CASES[h.name].text, folder: CASES[h.name].text }),
+  model: (h) => ({ document: CASES[h.name].files, folder: CASES[h.name].files, emptyFolder: true }),
   check: (_p, trace, expected) =>
     differs("bridge.sync.crossing-changes-keep-both", "settled", trace.find((o) => o.checkpoint === "settled")?.value, expected) ?? pass,
 });

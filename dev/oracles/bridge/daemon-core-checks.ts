@@ -511,6 +511,10 @@ export async function runDaemonCoreChecks(): Promise<void> {
                 );
 
                 // problem & problems_clear on mounted doc-1 -> delivers to doc-1 ONLY (not doc-2!), catches notify error, then problems_clear removes file!
+                // Trap: the agent's notify fails from before the problem comes. The notice goes out as soon as the file is
+                // written, and on a loaded machine before a look sees the file: set after that look, it came too late,
+                // and the notice went through with no error to catch (the gate, 2026-12-10).
+                notifyThrows = true;
                 const doc2Unrelated = await daemon.connectAgent({ id: "doc2-agent", document: "/d/doc-2" });
                 assert(doc2Unrelated.ok === true, "doc-2 agent connected for isolation check");
                 wsBridge1Live.serverSendText(
@@ -525,12 +529,10 @@ export async function runDaemonCoreChecks(): Promise<void> {
                   })
                 );
                 await waitUntil(() => existsSync(join(openRes.dir, PROBLEMS_FILE)), "mounted problem writes .erga-problems.json");
-                notifyThrows = true;
                 timers.fireAll();
                 await waitUntil(
                   () => logs.some((l) => l.includes("could not deliver problem notice") && l.includes("notify-boom")),
-                  "deliverProblemNotice catches error",
-                  3000 // (Real file IO: 400 ms was too short on a loaded machine, in the gate.)
+                  "deliverProblemNotice catches error"
                 );
                 assert(
                   !logs.some((l) => l.includes("could not deliver problem notice to doc2-agent")),

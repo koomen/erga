@@ -444,7 +444,9 @@ journey("a page's own edits: its buttons, and call_edit", () => {
 
   test("the page's buttons edit its source: add, delete, move, add under; each is one undo; the buttons take no caret", async ({ tab }) => {
     // The page asks another site for its fonts: it gets an empty stylesheet here, so no step waits on the internet.
-    await tab.page.route(/^https:\/\/fonts\.googleapis\.com\//, (r) => r.fulfill({ contentType: "text/css", body: "" }));
+    // Trap: route the tab's context, not its page. The frame's service worker (parent-fetch) asks for the stylesheet
+    // itself, and a page's route never sees that request: the real one came, and its fonts failed (the gate, 2026-12-10).
+    await tab.page.context().route(/^https:\/\/fonts\.googleapis\.com\//, (r) => r.fulfill({ contentType: "text/css", body: "" }));
     ed = await openEditor(tab, s, "page-api");
     expect(await views()).toEqual(START);
     expect(await ed.frame<boolean>(`${F}.documentElement.hasAttribute("data-erga-editing") && window.ergaEditor.editing`)).toBe(true);
