@@ -1,41 +1,42 @@
 // Erga Oracle for Page Runtime room frame coordinator (`page-runtime/room/frame.ts`).
 //
-// Survivors: 143 of the 814 faults planted in page-runtime/room/frame.ts are not caught (671 are: 82%).
+// Survivors: 143 of the 818 faults planted in page-runtime/room/frame.ts are not caught (675 are: 82%).
 //   4  The tool plants none and counts them: a `+` between two strings stays as it is (gaps.ts, __gmAdd).
-//      Lines 126, 189, 533, 694.
+//      Lines 126, 189, 534, 702.
 //   8  A page on an origin of its own (reader.worker: 291, 308, 349, 387). Its copy of the page and its kept
 //      replica need IndexedDB (kept.ts, shared/browser/offline.ts), which the page of these histories has not.
 //   6  The text editor's half fails to load (319-324). Here it is loaded before the page asks, and no network fails.
-//   8  Words for a person at DevTools, which no code reads: the performance marks (84, 305, 582), the error on a
-//      page that is no document's (88), the log line of a stopped reload (903).
+//   8  Words for a person at DevTools, which no code reads: the performance marks (84, 305, 583), the error on a
+//      page that is no document's (88), the log line of a stopped reload (911).
 //   9  When the text editor's half loads, not whether the page gets it (299, 300, 312, 314): loaded early, edit()
 //      asks the page again (line 484); `once: false` leaves a listener whose promise is settled; and a page that
 //      is "complete" has a DOMContentLoaded time, so either half of line 299's test says so.
-//  15  undefined for null, or a return value that no caller reads (101, 206, 350, 396, 460, 563, 614, 644, 682,
-//      700, 703, 798, 831, 879, 1022): each reader takes both the same way (`?.`, `!x`, `== null`).
-//  19  A second guard holds. The state machine drops what is not of its run and phase (frame-state.ts: 421, 816,
-//      835, 850). send() takes the room's note down in the step that made it when nobody edits (416). A timer or
-//      a listener that outlives the editor finds no page and no editor (602, 928, 952, 957). A second refresh
-//      loop ends in a reload that reload() refuses (784, 793). collab and me are there together (184).
+//  15  undefined for null, or a return value that no caller reads (101, 206, 350, 396, 460, 564, 615, 645, 683,
+//      708, 711, 806, 839, 887, 1030): each reader takes both the same way (`?.`, `!x`, `== null`).
+//  19  A second guard holds. The state machine drops what is not of its run and phase (frame-state.ts: 421, 824,
+//      843, 858). send() takes the room's note down in the step that made it when nobody edits (416). A timer or
+//      a listener that outlives the editor finds no page and no editor (603, 936, 960, 965). A second refresh
+//      loop ends in a reload that reload() refuses (792, 801). collab and me are there together (184).
 //  38  The same value, or the same picture. 0 for a size under 0, "" for no corner (144-151). At the edge the page
 //      moves by 0 (265). `base` is read by no code, and the folders count the same (96). "idle" is never compared
 //      (99). The comments know their own words (201). A timescale never set reads as 1 (207). What is in place
-//      is placed again (239, 377, 614, 985-1000; 1035, 1039: the moves watcher hears the same scroll). The inner
-//      test decides (474, 498, 505). The part is gone, or the next mount replaces it (553, 559, 577, 609).
-//      Set.delete of what is not there (689). fileHandle answers null for no path (396).
-//  15  Always so while a page is edited: the viewer's port (352-355), the room (288, 563, 651, 879), the page
-//      (871), a list of held keys (833), a reload's reason (884: render.ts names one each time), the page's
-//      folder under the prefix (692), `collab == c` while its watcher lives (453). A notice with a fix has ": "
-//      (645: change.ts, refuse). A commenter makes no edit to watch (451).
+//      is placed again (239, 377, 615, 993-1008; 1043, 1047: the moves watcher hears the same scroll). The inner
+//      test decides (474, 499, 506). The part is gone, or the next mount replaces it (554, 560, 578, 610).
+//      Set.delete of what is not there (691). fileHandle answers null for no path (396).
+//  15  Always so while a page is edited: the viewer's port (352-355), the room (288, 564, 652, 887), the page
+//      (879), a list of held keys (841), a reload's reason (892: render.ts names one each time), the page's
+//      folder under the prefix (700), `collab == c` while its watcher lives (453). A notice with a fix has ": "
+//      (646: change.ts, refuse). A commenter makes no edit to watch (451).
 //  17  Not played. A caret whose range has no box (262, 263: each has one on this page). The editor's text and
-//      the room's apart after an own edit (498, 501: only if a change of the room's never reached the page; 453:
+//      the room's apart after an own edit (499, 502: only if a change of the room's never reached the page; 453:
 //      its watcher asked after the room changed). A picture of the page that changes and was not on its way
-//      (372). The editor stopped in the task that rendered it, or while a dropped file is measured (530, 690).
-//      A file pasted where the page has no point (733). A "/" choice in a paragraph that is no "/" any more
-//      (739). A page that is no document's (88).
+//      (372). The editor stopped in the task that rendered it (531). Another editor in its place while a
+//      dropped file is measured (694).
+//      A file pasted where the page has no point (741). A "/" choice in a paragraph that is no "/" any more
+//      (747). A page that is no document's (88).
 //   3  Throws in a task or a listener of its own where the original does nothing, and nothing shown, sent or
 //      stored changes: no first word or zoom to read (271, 273), a change of the room's while standing by (361).
-//   1  The same on a Mac, where the suite runs (619: isMac ? e.metaKey : e.ctrlKey).
+//   1  The same on a Mac, where the suite runs (620: isMac ? e.metaKey : e.ctrlKey).
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
@@ -140,6 +141,7 @@ const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
     ],
     named: ["images/drop-2.png", "files/spec-2.pdf", "", "not today", true, 0],
     gone: [{ type: "erga-upload-act", path: "images/drop.png", action: "gone" }],
+    closed: [4, [["images/late.png", "the editor closed before the file went in"]], true],
   },
   "reload-flush-keep-pagehide-stale": {
     waitsForAgent: [0, false],
@@ -417,10 +419,13 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
         asks.push(ask);
         return { box: { x: 10, y: 10, width: 100, height: 80 }, label: "slot", edit, input: { slot: 1 } };
       };
-      const drop = async (name: string, type: string, n: number) => {
-        dropOn(name, type);
+      const sent = async (n: number) => {
         for (let i = 0; i < 200 && told("erga-upload").length < n; i++) await flushMicrotasks(8);
         return told("erga-upload")[n - 1] as { files: { path: string; noPlace?: string }[]; point?: unknown };
+      };
+      const drop = async (name: string, type: string, n: number) => {
+        dropOn(name, type);
+        return sent(n);
       };
       const img = (path: string) => `<p><img src="../${path}"></p>`;
 
@@ -448,8 +453,26 @@ async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unkno
       fh()!.page!.undo();
       fh()!.page!.undo();
       const gone = told("erga-upload-act");
+
+      // The editor closes while a dropped picture is measured: the file goes to the document's files all the same,
+      // with no place on the page, and the viewer hears why.
+      let measured = () => {};
+      harness.win.createImageBitmap = () =>
+        new Promise((size) => {
+          measured = () => size({ width: 320, height: 200, close() {} });
+        });
+      harness.win.ergaDrop = undefined;
+      const text = textOf(room);
+      dropOn("late.png", "image/png");
       await word("view");
-      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, gone };
+      const closed: unknown[] = [told("erga-upload").length];
+      measured();
+      const late = await sent(5);
+      closed.push(
+        late.files.map((f) => [f.path, f.noPlace]),
+        textOf(room) === text
+      );
+      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, gone, closed };
     } else if (mode === "reload-flush-keep-pagehide-stale") {
       const serverDoc = makeServerDoc("ep-f4", { [PAGE]: DOC_HTML, "notes/app.js": "console.log(1)" });
       const port = await boot(serverDoc, "ep-f4");
