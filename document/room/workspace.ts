@@ -21,7 +21,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Y from "yjs";
 import { ChangeSet, Text } from "@codemirror/state";
-import { changesBetween, describeUnapplied, rebaseWithDrops, type DroppedChange } from "../model/merge";
+import { changesBetween, describeUnapplied, rebaseWithDrops, withShared, type DroppedChange } from "../model/merge";
 import { applyChanges, assets, files, folders } from "../model/content";
 import { cleanPath } from "../model/pages";
 import { aligned, type Change } from "./minimal";
@@ -287,11 +287,13 @@ export class Workspace {
       // Never a wholesale replace. The participant's change is what it did to the
       // version it last saw, rebased over what others have done since (the
       // same merge the room uses for edits on disk), so their edits survive.
+      // A change that it and others both made (it learned of theirs from a search's answer, not a read) is made
+      // one time.
       const base = self.seen.get(path);
       const current = t.toString();
       const { changes, dropped } =
         base != null
-          ? rebaseWithDrops(base, current, content)
+          ? rebaseWithDrops(withShared(base, current, content), current, content)
           : { changes: changesBetween(current, content), dropped: [] as DroppedChange[] };
       let at = 0;
       changes.iterChanges((_fa, _ta, _fb, toB) => {

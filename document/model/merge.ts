@@ -454,6 +454,29 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
   return { changes: safe.map(ours), dropped };
 }
 
+/**
+ * `base`, with each change in it that `current` and `incoming` both made (the same text in the same place): a rebase
+ * from it makes that change one time, not two. A writer that learned of a change by other means than a read writes it
+ * again (workspace.ts, merge).
+ */
+export function withShared(base: string, current: string, incoming: string): string {
+  if (current == base || incoming == base) return base;
+  const ours = new Set<string>();
+  changesBetween(base, current).iterChanges((from, to, _fb, _tb, text) => ours.add(`${from} ${to} ${text}`));
+  const shared: { from: number; to: number; insert: string }[] = [];
+  changesBetween(base, incoming).iterChanges((from, to, _fb, _tb, text) => {
+    if (ours.has(`${from} ${to} ${text}`)) shared.push({ from, to, insert: text.toString() });
+  });
+  if (!shared.length) return base;
+  let out = "",
+    at = 0;
+  for (const c of shared) {
+    out += base.slice(at, c.from) + c.insert;
+    at = c.to;
+  }
+  return out + base.slice(at);
+}
+
 export function rebase(base: string, current: string, incoming: string): ChangeSet {
   return rebaseWithDrops(base, current, incoming).changes;
 }

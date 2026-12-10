@@ -8,7 +8,8 @@
 // The file is a list of lines, <p class="C" id="lN">WORD</p>. A change is to one line's word (its text) or to its
 // class (inside its tag). The model merges line by line, three ways: the agent's change is what its content differs in
 // from its memory; what others changed stays. A tag that both changed keeps the others' value, and the write says so.
-// A word that both changed is outside this law (the model answers null).
+// A change that the agent and others both made, the same one, is made one time. A word that both changed, each to
+// another word, is outside this law (the model answers null).
 
 import { Schema } from "effect";
 import * as Y from "yjs";
@@ -70,7 +71,7 @@ export interface MergeOutcome {
 }
 
 /**
- * The model: null when the history has the agent and others change the same word, or has the agent edit every match of
+ * The model: null when the history has the agent and others change the same word to two words, or has the agent edit every match of
  * a class that others changed in a line it remembers (not this law).
  */
 export function modelMerges(h: MergeHistory): { outcomes: MergeOutcome[]; text: string } | null {
@@ -117,7 +118,8 @@ export function modelMerges(h: MergeHistory): { outcomes: MergeOutcome[]; text: 
       if (tag) {
         const mine = mem[tag.line]!,
           now = actual[tag.line]!;
-        if (tag.cls != mine.cls) {
+        if (tag.cls != mine.cls && tag.cls != now.cls) {
+          // (The same change as the others': made one time, so nothing to do.)
           // Both changed the tag: the others' stays, and the agent is told.
           if (now.cls != mine.cls) unapplied.push(tag.line + 1);
           else {
@@ -131,7 +133,7 @@ export function modelMerges(h: MergeHistory): { outcomes: MergeOutcome[]; text: 
       if (word) {
         const mine = mem[word.line]!,
           now = actual[word.line]!;
-        if (word.word != mine.word) {
+        if (word.word != mine.word && word.word != now.word) {
           if (now.word != mine.word) return null;
           now.word = word.word;
           wrote = true;

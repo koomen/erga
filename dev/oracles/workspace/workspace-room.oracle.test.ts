@@ -581,6 +581,21 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
         },
       },
       {
+        name: "a-change-that-the-agent-and-others-both-made-is-made-one-time",
+        history: {
+          steps: [
+            { op: "other", line: 1, word: "two" },
+            { op: "otherTag", line: 0, cls: "b" },
+            { op: "grep" },
+            { op: "write", line: 1, word: "two" },
+            { op: "writeBoth", cls: "b", word: "red" },
+            { op: "other", line: 2, word: "x" },
+            { op: "edit", line: 2, word: "x" },
+            { op: "write", line: 2, word: "x" },
+          ],
+        },
+      },
+      {
         name: "an-edit-of-every-match-then-a-write-keeps-what-others-typed",
         history: {
           steps: [

@@ -51,6 +51,9 @@ function toyRebase(base: string, current: string, next: string): string {
     return { from: pre, to: a.length - suf, insert: b.slice(pre, b.length - suf) };
   };
   const c = diffSpan(base, current);
+  // The writer made the others' change too (its text has that change whole): the change is made one time.
+  const own = diffSpan(current, next);
+  if (own.to < c.from || own.from > c.from + c.insert.length) return next;
   const n = diffSpan(base, next);
   if (c.to <= n.from) {
     // c before or at same insertion point as n (current comes first, matching rebase)
