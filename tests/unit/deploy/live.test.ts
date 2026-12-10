@@ -878,3 +878,61 @@ test("reader-recheck keeps open sign-in's first value in the instance's file bef
   ).rejects.toThrow("down");
   expect(loadLive(host, dir)?.pendingRestore).toEqual({ anyoneSignIn: true });
 });
+
+test("a goto the browser aborts before any answer (Firefox's NS_ERROR_ABORT) is tried once more, and the check's line says so", async () => {
+  const { gotoPage, withGotoNotes } = await import("../../../deploy/live/session.ts");
+  const fakePage = (errors: string[]) => {
+    const listeners = new Map<string, ((...a: unknown[]) => void)[]>();
+    const main = {};
+    let gotos = 0;
+    const page = {
+      mainFrame: () => main,
+      frames: () => [],
+      evaluate: async () => null,
+      on: (ev: string, fn: (...a: unknown[]) => void) => void listeners.set(ev, [...(listeners.get(ev) ?? []), fn]),
+      goto: async (url: string) => {
+        const err = errors[gotos++];
+        if (err == "answered") {
+          const req = {
+            isNavigationRequest: () => true,
+            frame: () => main,
+            url: () => url,
+          };
+          for (const fn of listeners.get("response") ?? [])
+            fn({
+              request: () => req,
+              url: () => url,
+              status: () => 200,
+              headers: () => ({}),
+            });
+          throw new Error("page.goto: NS_ERROR_ABORT");
+        }
+        if (err) throw new Error(err);
+      },
+    };
+    return {
+      page: page as unknown as Parameters<typeof gotoPage>[0],
+      gotos: () => gotos,
+    };
+  };
+  const url = "https://app.example.com/bob/doc?t=secret";
+
+  const aborted = fakePage(["page.goto: NS_ERROR_ABORT"]);
+  const r = await withGotoNotes(async () => (await gotoPage(aborted.page, url), { ok: true, note: "frame ok" }));
+  expect(aborted.gotos()).toBe(2);
+  expect(r).toEqual({
+    ok: true,
+    note: "frame ok; goto https://app.example.com/bob/doc?t=<masked> tried twice: the browser aborted the first before any answer",
+  });
+
+  // Twice aborted: the check fails, as before.
+  const twice = fakePage(["page.goto: NS_ERROR_ABORT", "page.goto: NS_ERROR_ABORT"]);
+  await expect(gotoPage(twice.page, url)).rejects.toThrow(/NS_ERROR_ABORT/);
+  // The server answered, or another error: never tried again.
+  for (const errors of [["answered"], ["page.goto: Timeout 30000ms exceeded"]]) {
+    const once = fakePage(errors);
+    await expect(withGotoNotes(async () => (await gotoPage(once.page, url), { ok: true, note: "" }))).rejects.toThrow();
+    expect(once.gotos()).toBe(1);
+  }
+  expect(await withGotoNotes(async () => ({ ok: true, note: "fine" }))).toEqual({ ok: true, note: "fine" });
+});

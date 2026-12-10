@@ -49,6 +49,7 @@ import {
   signIn,
   tool,
   until,
+  withGotoNotes,
   workerName,
   type Ok,
   type Run,
@@ -99,7 +100,7 @@ async function inBrowser(
     if (!only(id)) return;
     let r: Ok;
     try {
-      r = await body();
+      r = await withGotoNotes(body);
     } catch (e) {
       r = fail(short(e));
     }
@@ -389,7 +390,7 @@ async function once(
     if (!only(id)) return;
     let r: Ok;
     try {
-      r = await body();
+      r = await withGotoNotes(body);
     } catch (e) {
       r = fail(short(e));
     }
