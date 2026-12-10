@@ -376,7 +376,7 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       if (!Object.keys(files).length && !remove.size) throw new OperationError({ message: "Nothing to do: files is empty.", status: 400 });
       // A file on the agent's own disk ({blob, size}) waits for its bytes, which come to the document's own address.
       const writer = caller.origin ? { who: caller.who, name: caller.name ?? caller.who.login, origin: caller.origin } : undefined;
-      const r = await platform.docs.write(doc, files, [...remove], actOf(caller), writer);
+      const r = await platform.docs.write(doc, files, [...remove], actOf(caller), writer, "seen");
       return {
         ...described((await platform.directory.get(doc.id)) ?? doc, caller),
         ...r,

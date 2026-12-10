@@ -202,7 +202,8 @@ export interface Platform {
      * Files arriving whole into an existing document (an upload): written,
      * and merged into its room as edits; `remove` deletes files; `by`: who, and how when not in person.
      * `writer`: who wrote, when their write may wait for a file's bytes (document/api/waits.ts). `from`: the text that
-     * a file was made from (what snapshot gave), so what others typed since stays.
+     * a file was made from (what snapshot gave), so what others typed since stays; "seen": each file from the text that
+     * its writer, an agent, has read (the write tool). Else a file takes the place of the text: a restore, a copy.
      */
     write(
       doc: Route,
@@ -210,7 +211,7 @@ export interface Platform {
       remove: string[],
       by?: Act,
       writer?: Writer,
-      from?: Record<string, string>
+      from?: Record<string, string> | "seen"
     ): Promise<Written>;
     /** Every file a document holds. */
     paths(doc: Route): Promise<string[]>;

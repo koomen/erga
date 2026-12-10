@@ -429,7 +429,7 @@ export async function runEditorDeepChecks(): Promise<void> {
           return r;
         },
         write: async (...a: Parameters<typeof s.platform.docs.write>) => {
-          headFrom = a[5]?.["index.html"];
+          headFrom = typeof a[5] == "object" ? a[5]["index.html"] : a[5];
           return s.platform.docs.write(...a);
         },
       },

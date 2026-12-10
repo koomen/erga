@@ -175,7 +175,15 @@ const realDocOpsTarget: OracleTarget<DocOpsCase> = {
         case "write_replace_toString": {
           const protoName = c.kind === "write_replace_constructor" ? "constructor" : "toString";
           await s.platform.docs.create(doc, { "index.html": "<h1>Notes</h1>", [protoName]: "stale" }, "index.html", { expires: null });
-          await runOperation(op("write"), { document: doc.id, replace: true, files: { "index.html": "<h1>Clean</h1>" } }, ada);
+          // (The write tool's files go as "seen": an agent's file changes the text that it read. uploads.ts.)
+          let how: unknown = null;
+          const docs = {
+            ...s.platform.docs,
+            write: (...a: Parameters<typeof s.platform.docs.write>) => ((how = a[5]), s.platform.docs.write(...a)),
+          };
+          const seen = { ...ada, platform: { ...s.platform, docs } } as unknown as typeof ada;
+          await runOperation(op("write"), { document: doc.id, replace: true, files: { "index.html": "<h1>Clean</h1>" } }, seen);
+          if (how !== "seen") throw new Error('the write tool\'s files must go as "seen"');
           const paths = await s.platform.docs.paths(doc);
           observe("res", { stillPresent: paths.includes(protoName), hasIndex: paths.includes("index.html") });
           return;

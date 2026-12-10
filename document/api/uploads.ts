@@ -189,7 +189,7 @@ export class Uploads {
     remove: string[],
     by?: Act | Participant,
     writer?: Writer,
-    from?: Record<string, string>
+    from?: Record<string, string> | "seen"
   ): Effect.Effect<Written, StoreError | NoSuchDocument> {
     const self = this;
     return this.host.hold(
@@ -208,7 +208,7 @@ export class Uploads {
     remove: string[],
     by: Participant | null,
     writer?: Writer,
-    from?: Record<string, string>
+    from?: Record<string, string> | "seen"
   ): Promise<Written> {
     const info = (await this.host.info())!;
     const out: Written = { written: [], removed: [], refused: [] };
@@ -269,10 +269,11 @@ export class Uploads {
         }
       }
       if (text != null && isTextPath(path) && (!blobs || new TextEncoder().encode(text).length <= TEXT_MAX)) {
-        // A writer that has read the file (an agent) changes the text that it saw, as its write of one file does: what
-        // others typed since stays (workspace.ts). Else the file takes the place of the text that is there.
-        const made = from && Object.hasOwn(from, path) ? from[path] : null;
-        const ws = made == null && by?.author.kind == "agent" ? opened.participants.workspace(by) : null;
+        // The write tool's files (`from` "seen"): an agent that has read the file changes the text that it saw, as its
+        // write of one file does, so what others typed since stays (workspace.ts). Else the file takes the place of the
+        // text that is there (a restored version, a copy, a person's upload).
+        const made = from && from != "seen" && Object.hasOwn(from, path) ? from[path] : null;
+        const ws = from == "seen" && by?.author.kind == "agent" ? opened.participants.workspace(by) : null;
         const r =
           ws && ws.seenAt(path) != null
             ? await Effect.runPromise(
