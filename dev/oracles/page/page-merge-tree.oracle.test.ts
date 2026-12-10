@@ -41,6 +41,7 @@ import {
 } from "./toy.ts";
 import "./merge-histories-law.ts";
 import "./diff-shape.ts";
+import "./lines-stay.ts";
 import "./rewrite-keeps.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;

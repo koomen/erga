@@ -574,8 +574,10 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
     }
     kept.push({ from, to, insert });
   });
-  const safe = dropped.length ? ChangeSet.of(kept, base.length) : theirs;
-  return { changes: apart(current, incoming, safe, ours), dropped };
+  if (!dropped.length) return { changes: apart(current, incoming, theirs, ours), dropped };
+  // (The seams are those of the text that the kept changes make: it is not the incoming text.)
+  const safe = ChangeSet.of(kept, base.length);
+  return { changes: apart(current, safe.apply(Text.of(base.split("\n"))).toString(), safe, ours), dropped };
 }
 
 /** Marks a seam of a merge, while `apart` looks at what stands on its two sides. (A private-use character.) */
