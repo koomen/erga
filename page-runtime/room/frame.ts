@@ -685,9 +685,16 @@ async function dropFiles(list: File[], to: { at: number } | { point: { x: number
   const taken = new Set([...files(collab.doc).keys(), ...assets(collab.doc).keys(), ...awaited].map((p) => p.toLowerCase()));
   const named: { file: File; path: string; noPlace?: string }[] = list.slice(0, 50).map((file) => ({ file, path: pathFor(file, taken) }));
   for (const f of named) awaited.add(f.path);
+  const was = page;
   const sizes = await Promise.all(named.map((f) => imageSize(f.file)));
   if (place) drops.delete(place);
-  if (!page) return;
+  // The editor stopped (or another took its place) while they were measured: no place on the page is theirs now. They
+  // go to the document's files all the same, and the viewer says so (client/shell/uploads.ts, noPlace).
+  if (!page || page != was) {
+    for (const f of named) f.noPlace = "the editor closed before the file went in";
+    window.parent?.postMessage({ type: "erga-upload", files: named }, SHELL);
+    return;
+  }
   // From this page's folder (a page in blog/ reaches images/ as ../images/).
   const up = "../".repeat(HERE.startsWith(BASE) ? HERE.slice(BASE.length).split("/").filter(Boolean).length : 0);
   const items = named.map((f, i) => ({
