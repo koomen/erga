@@ -416,3 +416,4 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
   },
   determinism: true,
 });
+import "./live-fixes.ts";
