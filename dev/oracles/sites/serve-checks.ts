@@ -1,4 +1,4 @@
-// Deep boundary checks for server/sites/serve.ts (imported by sites-serve.oracle.test.ts):
+// Deep boundary checks for server/sites/serve.ts (imported by serve-laws.ts):
 //   - cacheKey (ERGA vs custom domain hostname)
 //   - refresh (known tag sent on recheck, forgetSite in-flight returns 200 without resurrecting, !copy deletes cache vs copy puts exact JSON headers)
 //   - cached (invalid served shape rejected, missing hit -> null)

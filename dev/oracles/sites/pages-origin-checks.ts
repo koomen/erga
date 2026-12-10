@@ -1,5 +1,5 @@
 // Comprehensive boundary checks for server/documents/pages-origin.ts and server/pages/worker.ts,
-// imported by dev/oracles/sites/sites-pages-origin.oracle.test.ts.
+// imported by dev/oracles/sites/pages-origin-laws.ts.
 
 import * as Base64 from "effect/encoding/Base64";
 import { ANYONE, type DocRow } from "../../../server/directory/index.ts";

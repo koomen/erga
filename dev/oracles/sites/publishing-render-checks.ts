@@ -1,5 +1,5 @@
 // Deep boundary checks for server/sites/{snapshot,render,state,publishing}.ts,
-// imported by dev/oracles/sites/sites-publishing-render.oracle.test.ts.
+// imported by dev/oracles/sites/publishing-render-laws.ts.
 
 import { TOKEN_SLOT } from "../../../server/sites/llm-token.ts";
 import { Publishing, type PublishingDeps } from "../../../server/sites/publishing.ts";

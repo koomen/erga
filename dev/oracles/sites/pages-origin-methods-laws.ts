@@ -5,7 +5,7 @@
 //
 // Survivors (on server/app.ts's pages-origin lines 362-383, 29 of 35 caught):
 //   - Which worker script /erga-sw.js is (2), Erga's own files there (/_erga/*, /erga/*) (2), and the whole branch
-//     `if (pagesSite)` (1): not in this model; sites-pages-origin.oracle.test.ts holds them.
+//     `if (pagesSite)` (1): not in this model; pages-origin-laws.ts holds them.
 //   - `sec-fetch-dest ?? ""` without its "": null never matches the navigation's names either.
 
 import { Arbitrary, Schema } from "effect";

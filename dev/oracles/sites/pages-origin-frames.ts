@@ -1,4 +1,4 @@
-// Frames, parent-fetch & /d/<id>/files/* access oracles, imported by dev/oracles/sites/sites-pages-origin.oracle.test.ts.
+// Frames, parent-fetch & /d/<id>/files/* access oracles, imported by dev/oracles/sites/pages-origin-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
 import { defineOracle, differs, pass } from "../index.ts";
