@@ -223,7 +223,7 @@ Total: ~$29/month for open sign-in, ~$46–50/month for ALB SSO (plus PrivateLin
 - A secret updated in Parameter Store takes effect on the next deploy; the ALB OIDC client secret in Secrets Manager
   takes effect on the next `bun erga setup`.
 - Single EC2 machine: each durable write flushes to S3 (~90 ms per celld docs).
-- A deploy reaches the machine ~10 s after `celld deploy`; an open editor during that restart recovers on reload.
+- A deploy nudges celld's loopback operator endpoint (`POST http://127.0.0.1:8081/reload`) right after `celld deploy` so adoption finishes in < 1 s instead of waiting up to 30 s for celld's pointer poll; an open editor during that swap recovers on reload.
 - Erga's sign-out ends the organization's IdP session only when the issuer publishes `end_session_endpoint` and allows
   `https://<host>/auth/signed-out` as a post-logout redirect URI (use `--logout-param <name>` when the issuer uses a
   different query parameter such as `logout_uri`).

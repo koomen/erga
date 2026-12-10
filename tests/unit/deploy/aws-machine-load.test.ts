@@ -18,13 +18,18 @@ test(
   "a load is healthy only with its own answer; the way back loads what the last healthy load ran, with its settings",
   () => {
     const machine = fakeMachine(documentScript({ bucket: "bucket", region: "us-west-2", stack: "erga-example" }));
-    const { command, said, loaded, inBucket, stale } = machine;
+    const { command, said, loaded, inBucket, stale, reloadFail } = machine;
     try {
       // No release yet: nothing to go back to.
       const nothing = command({ SSM_action: "back", SSM_version: "", SSM_sql: "" });
       expect([nothing.code, nothing.err]).toEqual([1, "the machine ran no release yet: it has none to go back to\n"]);
       // A load: the release with the machine's secrets and a name of this load's own, which the server's health says.
       expect(command(load).code).toBe(0);
+      expect(said("reload")).toEqual(["-fsS -m 15 -X POST http://127.0.0.1:8081/reload"]);
+      // A failed loopback reload nudge degrades cleanly to the health poll.
+      reloadFail(true);
+      expect(command(load).code).toBe(0);
+      reloadFail(false);
       const first = loaded().ERGA_UPLOAD;
       expect(loaded()).toEqual({ ERGA_VERSION: "bbbbbbbbbbbb", SESSION_SECRET: "s", ERGA_UPLOAD: UPLOAD });
 
@@ -51,8 +56,10 @@ test(
       expect(loaded().SERVER_CONFIG).toBe("{");
       stale(false);
       const asked = said("asked").length;
+      const reloadsBeforeBack = said("reload").length;
       const back = command({ SSM_action: "back", SSM_version: "cccccccccccc", SSM_sql: "" });
       expect([back.code, back.err, back.out.trim().split("\n").at(-1)]).toEqual([0, "", "runs bbbbbbbbbbbb"]);
+      expect(said("reload")).toHaveLength(reloadsBeforeBack + 1);
       expect(loaded()).toEqual({ ERGA_VERSION: "bbbbbbbbbbbb", SESSION_SECRET: "s", ERGA_UPLOAD: UPLOAD });
       expect(loaded().ERGA_UPLOAD).not.toBe(second);
       expect(said("asked").length).toBe(asked);

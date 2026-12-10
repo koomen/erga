@@ -253,7 +253,13 @@ async function driveRealMachine(h: MachineHistory, observe: (cp: string, v: unkn
     provHasHashes:
       prov.includes(CELLD.sha256) &&
       prov.includes(CHROME.sha256) &&
+      prov.includes("Environment=CELLD_INTERNAL_ADDR=127.0.0.1:8081") &&
       prov.includes("--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222"),
+    loadNudgesReload: [dep, back, doc].every((s) =>
+      s.includes(
+        "celld deploy . --bucket s3://erga-bucket/fleet 2>&1 | quiet | tail -2; curl -fsS -m 15 -X POST http://127.0.0.1:8081/reload >/dev/null 2>&1 || true;"
+      )
+    ),
     backHasKept: back.includes("/var/lib/erga/healthy.tgz") && back.includes("/var/lib/erga/wrangler.json"),
     depWranglerPlainBeforeSecrets:
       dep.includes('cp wrangler.json "$live/plain-wrangler.json"') &&

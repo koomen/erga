@@ -26,10 +26,17 @@ esac`
   );
   tool("celld", `echo "$@" >> "$FAKE/celld"; [ "$1" = deploy ] && cp wrangler.json "$FAKE/loaded.json"; true`);
   // The server's health report: the Worker that celld loaded last says its load's name. $FAKE/stale: celld took no
-  // new Worker, and the one before answers, healthy, with the same version.
+  // new Worker, and the one before answers, healthy, with the same version. A loopback POST /reload nudge is recorded
+  // in $FAKE/reload (and fails when $FAKE/reload-fail exists so the script's fallback to polling is tested).
   tool(
     "curl",
-    `python3 -c 'import json, os, sys
+    `if [[ "$*" == *"/reload"* ]]; then
+  echo "$*" >> "$FAKE/reload"
+  [ -f "$FAKE/reload-fail" ] && exit 22
+  echo '{"ok":true,"outcome":"adopted"}'
+  exit 0
+fi
+python3 -c 'import json, os, sys
 d = os.environ["FAKE"]
 stale = os.path.exists(d + "/stale")
 upload = "before" if stale else json.load(open(d + "/loaded.json"))["vars"].get("ERGA_UPLOAD")
@@ -85,6 +92,11 @@ print(json.dumps({"ok": True, "version": "bbbbbbbbbbbb", "upload": upload, "chec
     stale(on: boolean) {
       if (on) writeFileSync(join(dir, "stale"), "");
       else rmSync(join(dir, "stale"), { force: true });
+    },
+    /** Whether the loopback POST /reload nudge fails (must degrade cleanly to the health poll). */
+    reloadFail(on: boolean) {
+      if (on) writeFileSync(join(dir, "reload-fail"), "");
+      else rmSync(join(dir, "reload-fail"), { force: true });
     },
     remove: () => rmSync(dir, { recursive: true, force: true }),
   };

@@ -332,7 +332,9 @@ const healthCurl = () => `curl -sS -m 10 localhost:${CELLD_PORT}/api/health 2>/d
 
 /**
  * Loads a release that is in the bucket: the database's migrations first (they only add: the release that runs now
- * still works on the new schema), then the Worker, then it waits until the new version answers. Trap: celld's node
+ * still works on the new schema), then the Worker (`celld deploy` plus a best-effort `POST /reload` nudge on celld's
+ * loopback internal listener so adoption happens immediately instead of waiting up to 30 s for celld's pointer poll),
+ * then it waits until the new version answers. Trap: celld's node
  * takes its lease (nodes/ in the fleet's folder) only when it has a deployment, and celld d1 needs that node: the
  * first release goes the other way, the Worker and then the migrations. The secrets go into
  * the settings on the machine only, never into the bucket's release. The machine adds the version to its list of
@@ -436,7 +438,7 @@ c["vars"]["ERGA_UPLOAD"] = os.environ["upload"]
 json.dump(c, open("wrangler.json", "w"))' < "$live/params.json"
 quiet() { grep -v 'jemalloc\\|allocator' || true; }
 migrate() { celld d1 migrations apply erga . --bucket ${fleet(o.bucket)} 2>&1 | quiet | tail -3; }
-load() { celld deploy . --bucket ${fleet(o.bucket)} 2>&1 | quiet | tail -2; }
+load() { celld deploy . --bucket ${fleet(o.bucket)} 2>&1 | quiet | tail -2; curl -fsS -m 15 -X POST http://${CELLD_INTERNAL}/reload >/dev/null 2>&1 || true; }
 if [ -s "$live/nodes.txt" ]; then
   migrate
   load
