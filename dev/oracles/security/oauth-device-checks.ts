@@ -1,4 +1,4 @@
-// Boundary & security checks for security-oauth-device.oracle.test.ts:
+// Boundary & security checks for oauth-device-laws.ts:
 // server/identity/authorize.ts (single-doc scope lock, silent trusted redirect + clickjacking framing refusal,
 // privateHost, redirect fragment/protocol checks, whereBack, handoff claim races, countdown/UI) & route runner.
 

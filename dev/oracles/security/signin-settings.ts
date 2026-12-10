@@ -1,5 +1,5 @@
 // Erga Security Oracle for OAuth & gate sign-in settings (`server/identity/settings.ts`).
-// Imported by dev/oracles/security/security-signin-providers.oracle.test.ts.
+// Imported by dev/oracles/security/signin-providers-laws.ts.
 //
 // Survivors: 147 of the 171 faults that gaps.ts plants in server/identity/settings.ts are caught.
 //   - Words of a refusal (6): the gate's message (1), " or " between providers' names (2), the setup page's summary

@@ -1,4 +1,4 @@
-// Sign-in access & fresh sign-in race oracles, imported by dev/oracles/security/security-admit-caller.oracle.test.ts.
+// Sign-in access & fresh sign-in race oracles, imported by dev/oracles/security/admit-caller-laws.ts.
 //   1. Only the one rule that is set decides who signs in. An admin always does; under `anyone` everybody with an
 //      account; under `people` only the listed; under `group` only the one group's members (no group: admins only).
 //      No other rule lets a person in: a listed person outside the group is out under `group`, and the group's member

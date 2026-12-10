@@ -1,5 +1,5 @@
 // Deep security & boundary checks for server/identity/admit.ts and server/identity/caller.ts,
-// imported by dev/oracles/security/security-admit-caller.oracle.test.ts.
+// imported by dev/oracles/security/admit-caller-laws.ts.
 
 import { HttpServerResponse } from "effect/http";
 import { type Proven, withCaller } from "../../../gate/caller.ts";

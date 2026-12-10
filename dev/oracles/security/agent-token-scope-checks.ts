@@ -1,5 +1,5 @@
 // Protocol & boundary verification helpers for `security.agent-token-and-doc-scope`.
-// Pure helper module (no defineOracle), imported only by `dev/oracles/security/security-agent-auth-fixes.oracle.test.ts`.
+// Pure helper module (no defineOracle), imported only by `dev/oracles/security/agent-auth-fixes-laws.ts`.
 // Exercises `server/operations/operation.ts`, `agents/tools.ts`, and (via `grants-revocation-checks.ts`) `grants.ts` + `admit.ts`.
 
 import * as Schema from "effect/Schema";

@@ -1,5 +1,5 @@
 // Protocol & boundary verification helpers for `security.sanitization.html-markdown-css-xss` and `security.sanitization.paths-redirects-ssrf`.
-// Pure helper module (no defineOracle), imported only by `dev/oracles/security/security-sanitization-ssrf.oracle.test.ts`.
+// Pure helper module (no defineOracle), imported only by `dev/oracles/security/sanitization-ssrf-laws.ts`.
 
 import * as Y from "yjs";
 import { address as mdAddress, markdown } from "../../../client/agent/markdown.ts";

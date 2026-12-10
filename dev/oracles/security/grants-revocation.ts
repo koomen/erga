@@ -1,4 +1,4 @@
-// Grant revocation, sign-out & history attribution oracles, imported by dev/oracles/security/security-agent-auth-fixes.oracle.test.ts.
+// Grant revocation, sign-out & history attribution oracles, imported by dev/oracles/security/agent-auth-fixes-laws.ts.
 //   1. Revoking a grant immediately stops HTTP/MCP, /oauth/token refresh, and that grant's
 //      live bridge & document room WebSockets while leaving other grants and human tabs open.
 //   2. Browser sign-out invalidates browser sessions while leaving agent grants and sockets alive.

@@ -1,4 +1,4 @@
-// Deep boundary checks for security-isolate-caches.oracle.test.ts:
+// Deep boundary checks for isolate-caches-laws.ts:
 //   - server/directory/identities.ts (full coverage of vouchedEmails, usernameFrom, groupsOf, find, of, byLogin, emails, link, used, usernameProblem, inUse, suggest, createAccount)
 //   - server/documents/routes.ts (PAGES 405/Allow, listDocuments, ergaAddress, documentRoute, /_home, /api/operations|tools|turn-done, AWAITED PUT, WS origin & 101 trackRoom, sandbox/nosniff/OWN_ACCOUNT, forwarded/forwardedAs)
 //   - server/directory/{users,directory}.ts exact TTL (< vs <= 10s), rememberRow/evictBefore, avatars, claimFirstAdmin, addUser, factsOf/forgetAccess

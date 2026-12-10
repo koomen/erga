@@ -33,7 +33,7 @@
 //   - `o.version?.bindings ?? null` in the evidence (1): each use reads undefined as it reads null.
 //
 // Survivors: 315 of the 338 faults that gaps.ts plants in deploy/hosts/cloudflare/posture.ts are caught, by this file
-// and ../security/security-members-front.oracle.test.ts together (297 by this file alone).
+// and ../security/members-front-laws.ts together (297 by this file alone).
 //   - servedAs, a page against the build's (3): `k > 0` differs only for a page that starts with </body>; a page of
 //     the same length with the same start and end is the same bytes, which the hash caught before; `||` for `&&`
 //     differs only for a page with no </body>, and the build's page has one.

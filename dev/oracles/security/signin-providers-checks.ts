@@ -1,4 +1,4 @@
-// Boundary & protocol verification helpers for `dev/oracles/security/security-signin-providers.oracle.test.ts`.
+// Boundary & protocol verification helpers for `dev/oracles/security/signin-providers-laws.ts`.
 // Pure helper module (no defineOracle), covering sign-in route branches, CSRF/session-end guards,
 // OAuth issuer/token/verification boundaries (including email_verified:false refusal), and provider checks.
 

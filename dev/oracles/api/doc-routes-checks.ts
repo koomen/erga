@@ -75,7 +75,7 @@ export async function runDocRoutesCase(kind: DocRoutesCase): Promise<boolean> {
           part(linkOut).includes('"ls"'),
         "/s/ has its status line, its hidden sign-in back to /s/, and the script that sends the token to ls"
       );
-      // (POST /s/ is the link's page alone, signed out: dev/oracles/security/security-link-reader.oracle.test.ts.)
+      // (POST /s/ is the link's page alone, signed out: dev/oracles/security/link-reader-laws.ts.)
       const rLinkPost = await runDocRoutes(new Request(`${ROOT}/s/`, { method: "POST", body: "a-token" }), pAda);
       check(
         rLinkPost.status === 403 && (await rLinkPost.text()).includes("Only this site's own pages may do this."),

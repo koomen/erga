@@ -1,5 +1,5 @@
 // Deep security & boundary checks for server/identity/accounts.ts,
-// imported by dev/oracles/security/security-accounts.oracle.test.ts.
+// imported by dev/oracles/security/accounts-laws.ts.
 
 import * as Schema from "effect/Schema";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
