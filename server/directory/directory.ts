@@ -39,8 +39,8 @@
 // and the host reads them afresh when it has none, or an old copy.
 
 import * as Effect from "effect/Effect";
-import { ServerConfig } from "./settings.ts";
-import { AccessRules, type Facts } from "./access.ts";
+import { ServerConfig, type SignInRule } from "./settings.ts";
+import { AccessRules, SIGN_IN_KEY, type Facts } from "./access.ts";
 import { type AccountLookup, People, type Person, personHandle } from "./people.ts";
 import { type Actor, NotAllowed, NotFound, type User, type UserRole, Users } from "./users.ts";
 
@@ -118,7 +118,7 @@ export class Directory {
   readonly activity: Activity;
   /** How each account signs in (its GitHub and Google identities), and usernames. */
   readonly identities: Identities;
-  /** Who may use the server, by group: the access rules (the Access page). */
+  /** Who may use the server, by group: the one group (the Access page). */
   readonly rules: AccessRules;
   /** The people an admin added before their first sign-in (the Access page). */
   readonly people: People;
@@ -175,7 +175,7 @@ export class Directory {
     this.providers = opts.providers ?? [];
     this.sso = this.providers.includes(SSO);
     this.lookup = opts.lookup ?? null;
-    // A user's own access, the group rules, open sign-in or SSO decide who may sign in (Users.allowed, Users.signedIn).
+    // The one rule that is set (anyone, the group, the listed people) or SSO decides who may sign in (Users.allowed, Users.signedIn).
     this.users.gate = (user, opts) => this.maySignIn(user, opts);
     this.users.accessChanged = (login) => {
       if (login) this.known.delete(login.toLowerCase());
@@ -192,11 +192,12 @@ export class Directory {
       locked: opts.locked,
       defaults: opts.defaults,
       changed: async (key) => {
-        if (key == "anyone_sign_in") this.rules.forget();
+        if (key == "sign_in") this.rules.forget();
         await opts.changed?.(key);
-        await this.adminChanged([`setting:${key}`]);
+        await this.adminChanged([`setting:${key}`, ...(key == "sign_in" ? [SIGN_IN_KEY] : [])]);
       },
     });
+    this.identities.signInRead = (stored) => this.config.remember("sign_in", stored);
   }
 
   /**
@@ -639,13 +640,13 @@ export class Directory {
     return this.homeRole(who, { owner }, best);
   }
 
-  // ------------------------------------------------------------ the access rules (server/directory/access.ts)
+  // ------------------------------------------------------------ who can sign in (the group: server/directory/access.ts)
 
-  private known = new Map<string, { may: boolean; at: number; version: number }>();
+  private known = new Map<string, { may: boolean; rule: SignInRule; at: number; version: number }>();
 
-  /** Whether anyone on an enabled sign-in provider may sign in as a user (always true with single sign-on). */
-  async anyoneSignIn(opts?: { fresh?: boolean }): Promise<boolean> {
-    return this.sso || this.config.get("anyone_sign_in", opts);
+  /** Who can sign in as a user: the one rule (the setting sign_in). With single sign-on the provider decides: anyone it admits. */
+  async signIn(opts?: { fresh?: boolean }): Promise<SignInRule> {
+    return this.sso ? "anyone" : this.config.get("sign_in", opts);
   }
 
   /** Whether users may share a document with anyone with the link now: else no such share is made, and none made before counts. */
@@ -653,11 +654,16 @@ export class Directory {
     return this.config.get("public_sharing", opts);
   }
 
-  /** Turns open sign-in on or off (OAuth servers only: with single sign-on, the provider decides who is in). */
-  async setAnyoneSignIn(by: Actor, on: boolean): Promise<boolean> {
-    await this.users.mustAdmin(by);
+  /** Refuses with single sign-on: the provider decides who is in, so the server's own rule and its group don't change. */
+  ownsSignIn(): void {
     if (this.sso) throw new NotAllowed({ message: "With single sign-on, the organization's sign-in decides who is in." });
-    return (await this.config.set(by, "anyone_sign_in", on)).value as boolean;
+  }
+
+  /** Sets who can sign in (OAuth servers only: ownsSignIn). */
+  async setSignIn(by: Actor, rule: SignInRule): Promise<SignInRule> {
+    await this.users.mustAdmin(by);
+    this.ownsSignIn();
+    return (await this.config.set(by, "sign_in", rule)).value as SignInRule;
   }
 
   /** Turns public sharing on or off. */
@@ -667,19 +673,27 @@ export class Directory {
   }
 
   /**
-   * Whether an account may sign in now: always for admins, users with explicit access, and under single sign-on;
-   * otherwise iff open sign-in is on or a group rule matches its groups (remembered a few seconds; `fresh: true` bypasses caches).
+   * Whether an account may sign in now: always for admins and under single sign-on; otherwise by the one rule that is
+   * set (sign_in): anyone; the group's members only; or the listed people only (users.access). No rule but the one set
+   * lets a user in (remembered a few seconds; `fresh: true` bypasses caches).
    */
   async maySignIn(user: User, opts?: { fresh?: boolean }): Promise<boolean> {
-    if (user.role == "admin" || user.access || this.sso) return true;
+    if (user.role == "admin" || this.sso) return true;
+    // (The rule first: it comes with each request's identity (Identities.find), so another isolate's change of it counts at once.)
+    const rule = await this.signIn(opts);
     const had = this.known.get(user.login);
-    if (!opts?.fresh && had && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.may;
+    if (!opts?.fresh && had && had.rule == rule && had.version == this.rules.version && Date.now() - had.at < 10_000) return had.may;
     const version = this.rules.version;
-    const [facts, open] = await Promise.all([this.factsOf(user.login), this.config.get("anyone_sign_in", opts), this.rules.all(opts)]);
-    const may = open || (await this.rules.matches(facts));
+    const may = rule == "anyone" || (rule == "people" ? user.access : await this.inGroup(user.login, opts));
     if (this.known.size > 10_000) this.known.clear();
-    this.known.set(user.login, { may, at: Date.now(), version });
+    this.known.set(user.login, { may, rule, at: Date.now(), version });
     return may;
+  }
+
+  /** Whether the group has an account, by the groups its sign-ins said it is in (both read at once). */
+  private async inGroup(login: string, opts?: { fresh?: boolean }): Promise<boolean> {
+    const [facts] = await Promise.all([this.factsOf(login), this.rules.all(opts)]);
+    return this.rules.matches(facts);
   }
 
   /** Forgets what was remembered of an account's access: a sign-in just recorded what its provider vouches for now. */
@@ -687,12 +701,12 @@ export class Directory {
     this.known.delete(login.toLowerCase());
   }
 
-  /** What the group rules read of an account: the groups its providers said it is in, at its last sign-in. */
+  /** What the group reads of an account: the groups its providers said it is in, at its last sign-in. */
   async factsOf(login: string): Promise<Facts> {
     return { groups: (await this.identities.of(login)).flatMap((i) => i.groups) };
   }
 
-  /** What the group rules read of someone with no account yet, from what their provider vouched for. */
+  /** What the group reads of someone with no account yet, from what their provider vouched for. */
   factsOfVouched(v: Vouched): Facts {
     return { groups: v.groups ?? [] };
   }
@@ -749,23 +763,21 @@ export class Directory {
     );
   }
 
-  /** Whether the rules are as a server starts: no group's rule, and open sign-in is off. */
+  /** Whether the rules are as a server starts: only listed people sign in, and no group is set. */
   async defaultRules(): Promise<boolean> {
-    const [rules, open] = await Promise.all([this.rules.all(), this.anyoneSignIn()]);
-    return !rules.length && !open;
+    const [rules, rule] = await Promise.all([this.rules.all(), this.signIn()]);
+    return !rules.length && rule == "people";
   }
 
   /**
    * What someone with no account yet gets at their first sign-in: the role an admin added them with (`person`), and
-   * whether that, a group rule, open sign-in or single sign-on lets them in at all.
+   * whether they come in at all: an admin always, and a user by the one rule that is set (maySignIn).
    */
   async joining(v: Vouched): Promise<{ may: boolean; person: Person | null }> {
-    const [person, groups, open] = await Promise.all([
-      this.people.match(v),
-      this.rules.matches(this.factsOfVouched(v)),
-      this.anyoneSignIn(),
-    ]);
-    return { may: !!person || groups || open, person };
+    const [person, rule] = await Promise.all([this.people.match(v), this.signIn()]);
+    const may =
+      person?.role == "admin" || rule == "anyone" || (rule == "people" ? !!person : await this.rules.matches(this.factsOfVouched(v)));
+    return { may, person };
   }
 
   /** Whether someone with no account yet may make one at their first sign-in. */
@@ -881,10 +893,9 @@ export class Directory {
    */
   private async adminChanged(keys: string[]): Promise<void> {
     if (!this.news) return;
-    // How a new account gets its username depends on the providers that are on, the group rules and anyone_sign_in
+    // How a new account gets its username depends on the providers that are on, and on who can sign in
     // (server/identity/usernames.ts): its row on the Sign-in page says so again.
-    if (keys.some((k) => k.startsWith("auth:") || k.startsWith("rule:") || k == "setting:anyone_sign_in"))
-      keys = [...keys, "setting:usernames"];
+    if (keys.some((k) => k.startsWith("auth:") || k == SIGN_IN_KEY)) keys = [...keys, "setting:usernames"];
     // The models' boxes on the Agents and models page (server/admin/agents.ts): the Document LLM API's row has a line
     // of boxes for each provider with a key, and each provider's row shows the agents' models.
     if (keys.some((k) => k.startsWith("apikey:"))) keys = [...keys, "setting:document_llm_models"];

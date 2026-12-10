@@ -34,14 +34,15 @@ ${owner} is an admin of this Erga server. For the server (the admin pages, /admi
   /admin/auth, or discards new values that wait for a test sign-in. An app's client ID and
   secret are pasted only on /admin/auth, never here: if ${owner} wants an app set, give
   them the steps and send them to that page.
-- people (op people) reads /admin/access: the users with an explicit role, the group
-  rules, whether anyone can sign in, and whether users can share publicly. op set_user adds a user (a
+- people (op people) reads /admin/access: the one rule that says who can sign in (anyone,
+  only the members of one group, or only the listed people), the group, the admins and the
+  listed people, and whether users can share publicly. op set_user adds a user (a
   GitHub login or a Google email; in the mode gate, provider sso and their email; before
-  their first sign-in too), changes a role, or removes a waiting invite. A user who
-  signed in is never removed: the sign-in decides who comes in. op set_access adds or
-  removes a group rule (a Google Workspace organization, a GitHub organization), turns
-  open sign-in on or off (OAuth servers only; in the mode gate the organization's sign-in
-  decides who is in), or turns public sharing on or off. On the server a person's role is
+  their first sign-in too), changes a role, removes a waiting invite, or takes a user off
+  the list. Admins can always sign in. op set_access sets the rule, sets the group (a
+  Google Workspace organization or a GitHub organization: one, a new one takes its place;
+  OAuth servers only; in the mode gate the organization's sign-in decides who is in), or
+  turns public sharing on or off. On the server a person's role is
   either "Admin" (admin) or "User" (user); each document's own shares decide what they can
   do on it. While public sharing is off, nobody can share a document with anyone with the
   link. Use those words with ${owner}.

@@ -4,16 +4,21 @@
 import { Schema } from "effect";
 import {
   makeToyDir,
+  toyClearGroup,
   toyDirAdd,
   toyDirLocate,
   toyDirRemove,
   toyDirRename,
   toyDirRole,
   toyDirShare,
+  toyInvitedAs,
   toyJoin,
+  toyMayJoin,
   toyMaySignIn,
-  toySetRule,
+  toySetGroup,
   toySharing,
+  toySignIn,
+  type ToyDir,
 } from "./toy.ts";
 
 const DOC_IDS = ["doc00001", "doc00002", "doc00003"] as const;
@@ -51,19 +56,24 @@ const DirOpSchema = Schema.Union([
     owner: Schema.Literals(["alice", "bob"]),
     seg: Schema.Literals([...SLUGS, "alpha-3", "doc00002"]),
   }),
-  Schema.Struct({ t: Schema.Literal("setAnyoneSignIn"), on: Schema.Boolean }),
+  // Who can sign in: the one rule that is set.
+  Schema.Struct({ t: Schema.Literal("signIn"), rule: Schema.Literals(["anyone", "group", "people"]) }),
   Schema.Struct({ t: Schema.Literal("setPublicSharing"), on: Schema.Boolean }),
+  // The one group: this one takes the place of the group before it.
   Schema.Struct({
-    t: Schema.Literal("rule"),
-    op: Schema.Literals(["add", "remove"]),
+    t: Schema.Literal("group"),
     kind: Schema.Literals(["workspace", "github_org"]),
     value: Schema.Literals(["example.com", "acme"]),
   }),
+  // No group: an admin takes the group away.
+  Schema.Struct({ t: Schema.Literal("noGroup") }),
+  // An admin puts Bob or Carol on the people's list, or takes them off it.
+  Schema.Struct({ t: Schema.Literal("list"), who: Schema.Literals(["bob", "carol"]), on: Schema.Boolean }),
   Schema.Struct({
     t: Schema.Literal("share"),
     caller: Schema.Literals(["alice", "bob"]),
     id: Schema.Literals(DOC_IDS),
-    // By username, or by email: carol's (her sign-in verified it), dee's (no account yet), eve's (whom no rule lets in).
+    // By username, or by email: carol's (her sign-in verified it), dee's (no account yet), eve's (whom only "anyone" lets in).
     // Pat's address is two accounts'; Fay's, a person's an admin added; fox, nobody's username; "-bad", neither.
     target: Schema.Literals([
       "alice",
@@ -82,11 +92,16 @@ const DirOpSchema = Schema.Union([
     // Alice is an admin: she may let them sign in first (the Share box's offer).
     add: Schema.optionalKey(Schema.Boolean),
   }),
-  // Dee's first sign-in, with dee@example.com verified, where she may join.
-  // (Unverified: her provider gives the address unverified, beside a noreply one: they claim nothing.)
+  // Dee's first sign-in, with dee@example.com verified, where she may join. Her Workspace is example.com.
+  // (Unverified: her provider gives the address unverified, beside a noreply one: they claim nothing, and match nobody
+  // an admin added, unless an earlier sign-in of hers verified it.)
   Schema.Struct({ t: Schema.Literal("join"), verified: Schema.Boolean }),
-  // An admin adds Fay by her Google address (the Access page's Add user).
-  Schema.Struct({ t: Schema.Literal("invite") }),
+  // An admin adds Fay or Dee by their Google address, as a user or as an admin (the Access page's Add user and Add admin).
+  Schema.Struct({
+    t: Schema.Literal("invite"),
+    who: Schema.Literals(["fay@example.org", "dee@example.com"]),
+    role: Schema.Literals(["user", "admin"]),
+  }),
   Schema.Struct({
     t: Schema.Literal("check"),
     who: Schema.NullOr(Schema.Literals(ACTORS)),
@@ -116,7 +131,8 @@ export function normalizeRuleVal(kind: "workspace" | "github_org", _val: "exampl
   return kind === "workspace" ? "example.com" : "acme";
 }
 
-export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
+/** The directory as each history starts: only the listed people sign in, and no group is set. */
+function startDir(): ToyDir {
   const d = makeToyDir();
   d.users.set("admin", { admin: true, access: true, groups: [] });
   d.users.set("alice", { admin: true, access: true, groups: [] });
@@ -124,7 +140,16 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
   d.users.set("carol", { admin: false, access: false, groups: ["workspace:example.com", "github_org:acme"] });
   d.emails.set("carol@example.com", "carol");
   d.emails.set("pat@example.com", "");
+  return d;
+}
 
+/** Whether Carol (in both groups, not listed at the start) and Bob (listed, in no group) may sign in now. */
+const mayNow = (d: ToyDir) => ({ carolMay: toyMaySignIn(d, "carol"), bobMay: toyMaySignIn(d, "bob") });
+
+const DEE = { login: "dee", email: "dee@example.com", groups: ["workspace:example.com"] };
+
+export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
+  const d = startDir();
   const steps: unknown[] = [];
   for (const op of plan.ops) {
     if (op.t === "add") {
@@ -139,24 +164,21 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
       steps.push({ present: d.docs.has(op.id) });
     } else if (op.t === "locate") {
       steps.push({ found: toyDirLocate(d, op.owner, op.seg) });
-    } else if (op.t === "setAnyoneSignIn") {
-      d.anyoneSignIn = op.on;
-      steps.push({ anyoneSignIn: d.anyoneSignIn, sharing: toySharing(d), carolMay: toyMaySignIn(d, "carol") });
+    } else if (op.t === "signIn") {
+      d.signIn = op.rule;
+      steps.push({ signIn: toySignIn(d), sharing: toySharing(d), ...mayNow(d) });
     } else if (op.t === "setPublicSharing") {
       d.publicSharing = op.on;
       steps.push({ ok: true, sharing: toySharing(d) });
-    } else if (op.t === "rule") {
-      const val = normalizeRuleVal(op.kind, op.value);
-      const key = `${op.kind}:${val}`;
-      if (op.op === "add") {
-        toySetRule(d, op.kind, val, true);
-        steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
-      } else if (!d.rules.has(key)) {
-        steps.push({ ok: false, carolMay: toyMaySignIn(d, "carol") });
-      } else {
-        toySetRule(d, op.kind, val, false);
-        steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
-      }
+    } else if (op.t === "group") {
+      toySetGroup(d, op.kind, normalizeRuleVal(op.kind, op.value));
+      steps.push({ groups: [d.group], ...mayNow(d) });
+    } else if (op.t === "noGroup") {
+      toyClearGroup(d);
+      steps.push({ groups: [], ...mayNow(d) });
+    } else if (op.t === "list") {
+      d.users.get(op.who)!.access = op.on;
+      steps.push({ listed: op.on, ...mayNow(d) });
     } else if (op.t === "share") {
       const r = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role, op.add === true);
       steps.push({
@@ -166,16 +188,15 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
         with: [...(d.perms.get(op.id)?.keys() ?? [])].sort(),
       });
     } else if (op.t === "join") {
-      steps.push({ joined: toyJoin(d, "dee", "dee@example.com", ["workspace:example.com"], op.verified) });
+      const joined = toyJoin(d, DEE.login, DEE.email, DEE.groups, op.verified);
+      const dee = d.users.get(DEE.login);
+      steps.push({ joined, admin: !!dee?.admin, listed: !!dee?.access });
     } else if (op.t === "invite") {
-      d.invited.add("fay@example.org");
+      d.invited.set(op.who, op.role);
       steps.push({ ok: true });
     } else if (op.t === "check") {
       const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
-      steps.push({
-        role: toyDirRole(d, who, op.id),
-        carolMay: toyMaySignIn(d, "carol"),
-      });
+      steps.push({ role: toyDirRole(d, who, op.id), ...mayNow(d) });
     }
   }
   return { steps };
@@ -183,13 +204,20 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
 
 export function dirReaches(plan: DirHistory): Set<string> {
   const r = new Set<string>();
-  const d = makeToyDir();
-  d.users.set("admin", { admin: true, access: true, groups: [] });
-  d.users.set("alice", { admin: true, access: true, groups: [] });
-  d.users.set("bob", { admin: false, access: true, groups: [] });
-  d.users.set("carol", { admin: false, access: false, groups: ["workspace:example.com", "github_org:acme"] });
-  d.emails.set("carol@example.com", "carol");
-  d.emails.set("pat@example.com", "");
+  const d = startDir();
+  /** A change to who can sign in: what it did to Carol and Bob, and what the rule that is now set keeps out. */
+  const signInChanged = (change: () => void) => {
+    const before = mayNow(d);
+    change();
+    const after = mayNow(d);
+    const carol = d.users.get("carol")!;
+    if (!before.carolMay && after.carolMay && toySignIn(d) === "group") r.add("group-rule-admission");
+    // Only the rule that is set lets a user in: the list says nothing under the group, and the group nothing under the list.
+    if (toySignIn(d) === "group" && d.users.get("bob")!.access && !after.bobMay) r.add("listed-out-under-group");
+    if (toySignIn(d) === "people" && d.group !== null && carol.groups.includes(d.group) && !after.carolMay)
+      r.add("member-out-under-people");
+    return { before, after };
+  };
 
   for (const op of plan.ops) {
     if (op.t === "add") {
@@ -204,33 +232,49 @@ export function dirReaches(plan: DirHistory): Set<string> {
     } else if (op.t === "locate") {
       const found = toyDirLocate(d, op.owner, op.seg);
       if (found?.via === "history") r.add("slug-history-redirect");
-    } else if (op.t === "setAnyoneSignIn") {
-      d.anyoneSignIn = op.on;
+    } else if (op.t === "signIn") {
+      signInChanged(() => (d.signIn = op.rule));
     } else if (op.t === "setPublicSharing") {
       const wasSharing = toySharing(d);
       d.publicSharing = op.on;
       if (wasSharing && !toySharing(d)) r.add("public-link-gated");
-    } else if (op.t === "rule") {
-      const val = normalizeRuleVal(op.kind, op.value);
-      const key = `${op.kind}:${val}`;
-      const before = toyMaySignIn(d, "carol");
-      if (op.op === "add") toySetRule(d, op.kind, val, true);
-      else if (op.op === "remove" && d.rules.has(key)) toySetRule(d, op.kind, val, false);
-      if (!before && toyMaySignIn(d, "carol")) r.add("group-rule-admission");
-      if (op.op === "remove") r.add("rule-crud-validation");
+    } else if (op.t === "group") {
+      const had = d.group;
+      signInChanged(() => toySetGroup(d, op.kind, normalizeRuleVal(op.kind, op.value)));
+      if (had !== null && had !== d.group) r.add("group-replaced");
+    } else if (op.t === "noGroup") {
+      const { before, after } = signInChanged(() => toyClearGroup(d));
+      // With the group taken away while only its members sign in, no user does.
+      if (toySignIn(d) === "group" && before.carolMay && !after.carolMay) r.add("no-group-admits-nobody");
+    } else if (op.t === "list") {
+      const { before, after } = signInChanged(() => (d.users.get(op.who)!.access = op.on));
+      const who = op.who === "bob" ? "bobMay" : "carolMay";
+      if (!op.on && before[who] && !after[who]) r.add("unlisted-kept-out");
     } else if (op.t === "invite") {
-      d.invited.add("fay@example.org");
+      d.invited.set(op.who, op.role);
     } else if (op.t === "share") {
       const known = op.target.includes("@") && d.emails.has(op.target.toLowerCase());
+      const invitedAdmin = d.invited.get(op.target.toLowerCase()) === "admin";
       const done = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role, op.add === true);
       if (done === true && op.role && op.target.includes("@")) r.add(known ? "email-to-account" : "email-waits");
       if (done === "ambiguous") r.add("email-ambiguous");
       if (done === true && op.add) r.add("admin-lets-in");
-      if (done === true && op.role && op.target == "fay@example.org" && !d.anyoneSignIn) r.add("email-invited");
+      if (done === true && op.role && op.target == "fay@example.org" && toySignIn(d) === "people") r.add("email-invited");
+      // With a group, no list lets someone else in: an admin gets no offer, and can't add them.
+      if (done === "no-access" && op.caller === "alice" && toySignIn(d) === "group") r.add("group-offers-no-list");
+      // An address an admin added as an admin comes in whatever the rule: a share waits for it under the group too.
+      if (done === true && op.role && !known && invitedAdmin && toySignIn(d) === "group" && d.group !== "workspace:example.com")
+        r.add("invited-admin-address-waits");
     } else if (op.t === "join") {
-      const waited = [...d.perms.values()].some((pm) => pm.has("dee@example.com"));
-      if (toyJoin(d, "dee", "dee@example.com", ["workspace:example.com"], op.verified) && waited)
-        r.add(op.verified ? "email-claimed" : "unverified-claims-nothing");
+      const waited = [...d.perms.values()].some((pm) => pm.has(DEE.email));
+      const first = !d.users.has(DEE.login);
+      const invitedAs = toyInvitedAs(d, DEE.email, op.verified);
+      // What the rule alone would say, with nobody invited.
+      const byRule = toyMayJoin({ ...d, invited: new Map() }, DEE.email, DEE.groups, op.verified);
+      const joined = toyJoin(d, DEE.login, DEE.email, DEE.groups, op.verified);
+      if (joined && waited) r.add(op.verified ? "email-claimed" : "unverified-claims-nothing");
+      if (first && joined && invitedAs === "admin" && !byRule) r.add("invited-admin-joins");
+      if (first && !joined && invitedAs === "user" && toySignIn(d) === "group") r.add("invited-user-outside-group-stays-out");
     } else if (op.t === "check") {
       const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
       const role = toyDirRole(d, who, op.id);

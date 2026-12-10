@@ -2,20 +2,24 @@
 //   - server/directory/identities.ts (full coverage of vouchedEmails, usernameFrom, groupsOf, find, of, byLogin, emails, link, used, usernameProblem, inUse, suggest, createAccount)
 //   - server/documents/routes.ts (PAGES 405/Allow, listDocuments, ergaAddress, documentRoute, /_home, /api/operations|tools|turn-done, AWAITED PUT, WS origin & 101 trackRoom, sandbox/nosniff/OWN_ACCOUNT, forwarded/forwardedAs)
 //   - server/directory/{users,directory}.ts exact TTL (< vs <= 10s), rememberRow/evictBefore, avatars, claimFirstAdmin, addUser, factsOf/forgetAccess
-//   - reuses checkParentFetchBoundaries (pages-origin.ts) and checkGrantsAdmitAndUsers + checkNoAdminRemoveBoundaries (admit/users/directory)
+//   - the one sign-in rule across two isolates: a change of the rule, of the group, or of the list ends a person's access
+//     at once where it was made, and on the other isolate after 10 s at the latest (her place on the list: at once)
+//   - reuses checkParentFetchBoundaries (pages-origin.ts) and checkGrantsAdmitAndUsers + checkOneRuleBoundaries (admit/users/directory)
 
 import { DOC_HEADERS } from "../../../contracts/http/index.ts";
+import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
 import { Directory, NotAllowed } from "../../../server/directory/index.ts";
 import { groupsOf, usernameFrom, vouchedEmails, type Vouched } from "../../../server/directory/identities.ts";
 import { documentRoute, documentRoutes, ergaAddress, forwarded, forwardedAs } from "../../../server/documents/routes.ts";
 import { runOn, toWeb } from "../../../server/http.ts";
+import { sessionOf } from "../../../server/identity/admit.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { checkParentFetchBoundaries } from "../sites/pages-origin-checks.ts";
 import { check, checkGrantsAdmitAndUsers } from "./grants-revocation-checks.ts";
-import { checkNoAdminRemoveBoundaries } from "./sign-in-decides-checks.ts";
+import { checkOneRuleBoundaries } from "./sign-in-decides-checks.ts";
 
 const ROOT = { login: "root", admin: true } as const;
 const REAL_DATE_NOW = Date.now;
@@ -537,7 +541,8 @@ async function checkUsersAndDirTtlEdges(failures: string[]): Promise<void> {
     );
 
     // Directory.maySignIn exact 10s TTL, factsOf, factsOfVouched, forgetAccess
-    await dirA.rules.add(ROOT, { kind: "workspace", value: "example.com" });
+    await dirA.rules.set(ROOT, { kind: "workspace", value: "example.com" });
+    await dirA.setSignIn(ROOT, "group");
     await dirA.users.add(ROOT, "grp", { role: "user", access: false });
     await sql.run(
       "INSERT INTO identities (provider, subject, login, handle, groups, created) VALUES ('google', 'g-grp', 'grp', 'g@example.com', '[\"workspace:example.com\"]', 1)"
@@ -579,14 +584,108 @@ async function checkUsersAndDirTtlEdges(failures: string[]): Promise<void> {
   }
 }
 
+/**
+ * The one sign-in rule on two isolates of one database. A changes the rule, the group and the list; alice, listed and
+ * in workspace:example.com, asks with her browser session and with her agent's grant. Where the change was made the
+ * next request has the new answer; on the other isolate the answer of before lasts 10 s at the most, and a place on
+ * the list taken away refuses her browser's next request there too.
+ */
+async function checkRuleAcrossIsolates(failures: string[]): Promise<void> {
+  let fakeNow = 1_800_000_000_000;
+  Date.now = () => fakeNow;
+  try {
+    const sql = memory();
+    await new Directory(sql, { admins: ["root"] }).users.add(ROOT, "alice", { role: "user" });
+    await sql.run(
+      "INSERT INTO identities (provider, subject, login, handle, groups, created) VALUES ('sso', 'sub-alice', 'alice', 'alice@example.com', '[\"workspace:example.com\"]', 1)"
+    );
+    const dirs = { A: new Directory(sql, { admins: ["root"] }), B: new Directory(sql, { admins: ["root"] }) };
+    type Iso = keyof typeof dirs;
+    const platform = (iso: Iso) =>
+      ({
+        directory: dirs[iso],
+        secret: "secret-".repeat(6),
+        dev: () => false,
+        pagesDomain: () => "pages.example",
+        signIn: { mode: "sso" },
+        grants: { good: async () => ({ id: "g-alice", login: "alice", scope: "documents", label: "Agent" }) },
+      }) as unknown as Platform;
+    const asks = async (iso: Iso, caller: Proven, path: string) =>
+      (await sessionOf(platform(iso), withCaller(new Request(`https://erga.example${path}`), caller))) != null;
+    /** Her browser's next request, with the session she has. */
+    const browser = (iso: Iso) =>
+      asks(
+        iso,
+        { kind: "person", p: "sso", sub: "sub-alice", email: "alice@example.com", name: "Alice", i: fakeNow - 5, e: fakeNow / 1000 + 3600 },
+        "/documents"
+      );
+    /** Her browser session, her agent's grant, and what an open tab's check asks: "in", "out", or which of them. */
+    const seen = async (iso: Iso) => {
+      const parts = {
+        browser: await browser(iso),
+        agent: await asks(iso, { kind: "agent", p: "erga", sub: "sub-alice", g: "g-alice" }, "/mcp"),
+        openTab: await dirs[iso].users.allowed("alice"),
+      };
+      const all = Object.values(parts);
+      return all.every(Boolean) ? "in" : all.some(Boolean) ? JSON.stringify(parts) : "out";
+    };
+    /**
+     * A change on A: A's answer at once, and B's 10 s later (B answered just before the change, so it remembers).
+     * `rule`: a change of the rule itself, which comes with each request's identity: B's answer to her browser's next
+     * request is the new one at once.
+     */
+    const step = async (what: string, change: (dir: Directory) => Promise<unknown>, want: "in" | "out", rule = false) => {
+      await seen("B");
+      fakeNow += 1;
+      await change(dirs.A);
+      const here = await seen("A");
+      check(failures, here === want, `${what}: on the isolate of the change, at once, she is ${here} (expected ${want})`);
+      if (rule) {
+        const there = (await browser("B")) ? "in" : "out";
+        check(
+          failures,
+          there === want,
+          `${what}: on the other isolate, her browser's next request, at once, is ${there} (expected ${want})`
+        );
+      }
+      fakeNow += 10_000;
+      const there = await seen("B");
+      check(failures, there === want, `${what}: on the other isolate, 10 s later, she is ${there} (expected ${want})`);
+    };
+    check(failures, (await seen("A")) === "in" && (await seen("B")) === "in", "listed, under `people`: in on both isolates");
+    await step("the rule is `group`, with no group", (d) => d.setSignIn(ROOT, "group"), "out", true);
+    await step("her group is the group", (d) => d.rules.set(ROOT, { kind: "workspace", value: "example.com" }), "in");
+    await step("another group takes its place", (d) => d.rules.set(ROOT, { kind: "workspace", value: "other.example.com" }), "out");
+    await step("her group again", (d) => d.rules.set(ROOT, { kind: "workspace", value: "example.com" }), "in");
+    await step("the group is taken away", (d) => d.rules.clear(ROOT), "out");
+    await step("the rule is `people`, and she is listed", (d) => d.setSignIn(ROOT, "people"), "in", true);
+    await step("the rule is `anyone`", (d) => d.setSignIn(ROOT, "anyone"), "in", true);
+    await step("the rule is `people` again", (d) => d.setSignIn(ROOT, "people"), "in", true);
+    // Off the list: her browser's next request is refused on the other isolate too, with no wait.
+    await seen("B");
+    fakeNow += 1;
+    await dirs.A.users.unlist(ROOT, "alice");
+    const browserThere = await browser("B");
+    check(failures, (await seen("A")) === "out", "off the list: out at once on the isolate of the change");
+    check(failures, browserThere === false, "off the list: her browser session is refused at once on the other isolate");
+    fakeNow += 10_000;
+    check(failures, (await seen("B")) === "out", "off the list: out on the other isolate 10 s later, her agent's grant too");
+    await step("the rule is `anyone`, and she is not listed", (d) => d.setSignIn(ROOT, "anyone"), "in", true);
+    await step("the rule is `people`, and she is not listed", (d) => d.setSignIn(ROOT, "people"), "out", true);
+  } finally {
+    Date.now = REAL_DATE_NOW;
+  }
+}
+
 export async function checkIsolateCachesBoundaries(): Promise<string | null> {
   const failures: string[] = [];
   await checkIdentitiesBoundaries(failures);
   await checkDocumentRoutesBoundaries(failures);
   await checkUsersAndDirTtlEdges(failures);
+  await checkRuleAcrossIsolates(failures);
   const pfErr = await checkParentFetchBoundaries();
   if (pfErr) failures.push(`pages-origin: ${pfErr}`);
   await checkGrantsAdmitAndUsers("admin", failures);
-  await checkNoAdminRemoveBoundaries(failures);
+  await checkOneRuleBoundaries(failures);
   return failures.length ? failures.join("; ") : null;
 }

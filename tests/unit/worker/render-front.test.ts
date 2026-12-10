@@ -78,7 +78,7 @@ async function front(allow: string[] | null = [], content = "localhost") {
       }),
   });
   const admin = { login: "tester", admin: true };
-  await s.dir.setAnyoneSignIn(admin, true);
+  await s.dir.setSignIn(admin, "anyone");
   await s.dir.config.set(admin, "usernames", "email");
   (s.platform as { signIn: unknown }).signIn = {
     mode: "gate",

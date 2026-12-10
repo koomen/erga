@@ -1,5 +1,7 @@
-// Oracles for three admin pages, each kept because it holds a fix:
-//   - `client.admin.users-page` (client/admin/users.ts): no second prompt when a role goes back to admin after a refusal.
+// Oracles for three admin pages:
+//   - `client.admin.users-page` (client/admin/users.ts): `/admin/access` people, two lists (the listed people, the
+//     admins), each with its own form (Add user: role user; Add admin: role admin) and a Remove on each row (an
+//     invite; a listed user; an admin, who becomes a user).
 //   - `client.admin.deploy-page` (./admin-agents-deploy.ts).
 //   - `client.admin.settings-page` (./admin-settings-feedback.ts).
 
@@ -15,39 +17,21 @@ import { timeAgo } from "../../../shared/time.ts";
 import { defineOracle, type Observation, pass, violation } from "../index.ts";
 import "./admin-agents-deploy.ts";
 import "./admin-settings-feedback.ts";
-import { BASE_NOW, checkEq, type El, el, flush, makeSaveStateEl, mountEnv, saveCardTitles } from "./admin-dom-harness.ts";
+import { BASE_NOW, checkEq, type El, el, flush, makeSaveStateEl, mountEnv } from "./admin-dom-harness.ts";
 
 // ============================================================================
-// Law 3: client/admin/users.ts
+// client/admin/users.ts
 // ============================================================================
 
-const UsersScenarioSchema = Schema.Literals(["addAndRemoveUsers", "roleAutosaveAndSelfDemote"]);
+const UsersScenarioSchema = Schema.Literals(["addToEachList", "removeFromEachList"]);
 type UsersScenario = typeof UsersScenarioSchema.Type;
 
-function makeUserRow(opts: {
-  login?: string;
-  person?: string;
-  role: string;
-  title?: string;
-  withRemove?: boolean;
-  withAriaLabel?: boolean;
-  dateTime?: string;
-}): El {
+function makeUserRow(opts: { login?: string; person?: string; title?: string; dateTime?: string }): El {
   const live = opts.login ? `user:${opts.login}` : `person:${opts.person}`;
-  const sel = el(
-    "select",
-    {
-      className: "role",
-      value: opts.role,
-      attrs: opts.withAriaLabel === false ? undefined : { "aria-label": `Role for ${opts.login ?? opts.person}` },
-    },
-    [el("option", { value: "admin" }), el("option", { value: "user" })]
-  );
   const kids: El[] = [];
   if (opts.title !== undefined) kids.push(el("span", { className: "title", text: opts.title }));
   if (opts.dateTime) kids.push(el("time", { dateTime: opts.dateTime, text: "raw" }));
-  kids.push(sel);
-  if (opts.withRemove) kids.push(el("button", { type: "button", className: "act remove" }));
+  kids.push(el("button", { type: "button", className: "act remove" }));
   return el(
     "li",
     { data: { ...(opts.login ? { login: opts.login } : { person: opts.person! }), live, sort: opts.login ?? `~${opts.person}` } },
@@ -55,16 +39,47 @@ function makeUserRow(opts: {
   );
 }
 
+/** One list of the Access page's people, with the form that adds to it (server/admin/users.ts): the listed people, or the admins. */
+function makeUsersSection(of: "people" | "admins", rows: El[]) {
+  const provSel = el("select", { name: "provider", value: "github" }, [
+    el("option", { value: "github", data: { placeholder: "a GitHub login" } }),
+    el("option", { value: "google", data: { placeholder: "someone@example.com" } }),
+    el("option", { value: "other" }),
+  ]);
+  const handleIn = el("input", { name: "handle", value: "", placeholder: "a GitHub login" });
+  const addForm = el("form", { className: "add-user", data: { role: of == "admins" ? "admin" : "user" } }, [provSel, handleIn]);
+  const hint = el("p", { className: "hint" });
+  const list = el(
+    "ol",
+    { className: "users", data: { liveKind: "user person", liveView: of, liveOrder: "asc", liveAt: String(BASE_NOW) } },
+    rows
+  );
+  const section = el(of == "admins" ? "section" : "div", { className: of == "admins" ? "users-section admins" : "users-section" }, [
+    addForm,
+    hint,
+    list,
+  ]);
+  /** Who has a row in the list (in a fixed order: a row's place is live-rows' own law). */
+  const logins = () => list.children.map((li) => li.dataset.login ?? `#${li.dataset.person}`).sort();
+  return { section, provSel, handleIn, addForm, hint, list, logins };
+}
+
 async function runUsersScenario(scenario: UsersScenario): Promise<string[]> {
   const bad: string[] = [];
   const toolCalls: { name: string; args: Record<string, unknown> }[] = [];
-  const rowKeys: string[] = [];
+  /** Each ask for rows, as "<view> <keys>". */
+  const rowAsks: string[] = [];
   let nextResp: () => Response = () => new Response(JSON.stringify({ result: {} }), { status: 200 });
   const confirmQueue: boolean[] = [];
   const tsSeen = new Date(BASE_NOW - 300_000).toISOString();
+  /** The rows the server has, by list: a key that is not there answers null (the row goes). */
+  const rowsNow: Record<"people" | "admins", Record<string, string>> = { people: {}, admins: {} };
   const templates = new Map<string, () => El>([
-    ["@user:carol", () => makeUserRow({ login: "carol", role: "user", title: "carol", dateTime: tsSeen })],
-    ["@person:42", () => makeUserRow({ person: "42", role: "user", title: "dave@example.com", withRemove: true })],
+    ["@user:carol", () => makeUserRow({ login: "carol", title: "carol", dateTime: tsSeen })],
+    ["@user:bob", () => makeUserRow({ login: "bob", title: "bob" })],
+    ["@user:erin", () => makeUserRow({ login: "erin", title: "erin" })],
+    ["@person:55", () => makeUserRow({ person: "55", title: "new@example.com" })],
+    ["@person:56", () => makeUserRow({ person: "56", title: "admin@example.com" })],
   ]);
 
   const env = mountEnv({
@@ -73,11 +88,13 @@ async function runUsersScenario(scenario: UsersScenario): Promise<string[]> {
     fetch: async (url, init) => {
       const s = String(url);
       if (s.startsWith("/api/news/rows")) {
-        const k = new URL(s, "https://example.com").searchParams.get("keys") ?? "";
-        rowKeys.push(k);
-        const rows: Record<string, { html: string; sort: string }> = {};
-        if (k.includes("user:carol")) rows["user:carol"] = { html: "@user:carol", sort: "carol" };
-        if (k.includes("person:42") && scenario == "roleAutosaveAndSelfDemote") rows["person:42"] = { html: "@person:42", sort: "~42" };
+        const q = new URL(s, "https://example.com").searchParams;
+        const view = q.get("view") as "people" | "admins";
+        const keys = (q.get("keys") ?? "").split(",");
+        rowAsks.push(`${view} ${keys.join(",")}`);
+        const rows = Object.fromEntries(
+          keys.map((k) => [k, rowsNow[view][k] ? { html: rowsNow[view][k], sort: k.replace(/^user:/, "").replace(/^person:/, "~") } : null])
+        );
         return new Response(JSON.stringify({ rows }), { status: 200 });
       }
       toolCalls.push({ name: s.split("/").pop()!, args: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown> });
@@ -86,244 +103,300 @@ async function runUsersScenario(scenario: UsersScenario): Promise<string[]> {
   });
 
   try {
-    const saveEl = makeSaveStateEl();
-    const hint = el("p", { id: "users-hint" });
-    const provSel = el("select", { name: "provider", value: "github" }, [
-      el("option", { value: "github", data: { placeholder: "a GitHub login" } }),
-      el("option", { value: "google", data: { placeholder: "someone@example.com" } }),
-      el("option", { value: "other" }),
-    ]);
-    const handleIn = el("input", { name: "handle", value: "", placeholder: "a GitHub login" });
-    const roleIn = el("select", { name: "role", value: "user" }, [el("option", { value: "user" }), el("option", { value: "admin" })]);
-    const addForm = el("form", { className: "add-user" }, [provSel, handleIn, roleIn]);
-
-    const meRow = makeUserRow({ login: "alice", role: "admin", title: "alice" });
-    const bobRow = makeUserRow({ login: "bob", role: "admin", title: "bob" });
-    const inviteNamed = makeUserRow({ person: "42", role: "user", title: "dave@example.com", withRemove: true });
-    const inviteUnnamed = makeUserRow({ person: "43", role: "user", withRemove: true, withAriaLabel: false });
-    const list = el(
-      "ol",
-      {
-        className: "users",
-        data: { liveKind: "user person", liveView: "users", liveOrder: "asc", liveAt: String(BASE_NOW) },
-      },
-      [meRow, bobRow, inviteNamed, inviteUnnamed]
-    );
-
-    env.body.append(saveEl, hint, addForm, list);
+    const carolRow = makeUserRow({ login: "carol", title: "carol" });
+    const inviteNamed = makeUserRow({ person: "42", title: "dave@example.com" });
+    const inviteUnnamed = makeUserRow({ person: "43" });
+    const meRow = makeUserRow({ login: "alice", title: "alice" });
+    const bobRow = makeUserRow({ login: "bob", title: "bob" });
+    const inviteAdmin = makeUserRow({ person: "44", title: "frank@example.com" });
+    const people = makeUsersSection("people", [carolRow, inviteNamed, inviteUnnamed]);
+    const admins = makeUsersSection("admins", [meRow, bobRow, inviteAdmin]);
+    env.body.append(makeSaveStateEl(), people.section, admins.section);
     adminUsers({ me: "alice" });
+    const hints = () => [
+      people.hint.textContent,
+      people.hint.classList.contains("error"),
+      admins.hint.textContent,
+      admins.hint.classList.contains("error"),
+    ];
 
-    if (scenario == "addAndRemoveUsers") {
-      provSel.value = "google";
-      provSel.dispatch("change");
-      const phGoogle = handleIn.placeholder;
-      provSel.value = "other";
-      provSel.dispatch("change");
-      const phOther = handleIn.placeholder;
-      provSel.value = "github";
-      provSel.dispatch("change");
-      checkEq(bad, "provider-placeholder-updates", [phGoogle, phOther], ["someone@example.com", ""]);
+    if (scenario == "addToEachList") {
+      // Each form's provider shows its own placeholder
+      people.provSel.value = "google";
+      people.provSel.dispatch("change");
+      const phGoogle = [people.handleIn.placeholder, admins.handleIn.placeholder];
+      people.provSel.value = "other";
+      people.provSel.dispatch("change");
+      const phOther = people.handleIn.placeholder;
+      people.provSel.value = "github";
+      people.provSel.dispatch("change");
+      admins.provSel.value = "google";
+      admins.provSel.dispatch("change");
+      checkEq(
+        bad,
+        "provider-placeholder-updates-in-its-own-form",
+        [phGoogle, phOther, people.handleIn.placeholder, admins.handleIn.placeholder],
+        [["someone@example.com", "a GitHub login"], "", "a GitHub login", "someone@example.com"]
+      );
+      admins.provSel.value = "github";
+      admins.provSel.dispatch("change");
 
-      // Add user returning note: synchronous "Adding…", non-error note, keeps handle, no refresh
-      handleIn.value = "  bob  ";
-      nextResp = () => new Response(JSON.stringify({ result: { note: "Already a user." } }), { status: 200 });
-      const ev = addForm.dispatch("submit");
-      const addingText = hint.textContent;
+      // Add user (the people's form) adds with the role user: synchronous "Adding…" under that form; the server's note shows, not as an error
+      people.handleIn.value = "  alice  ";
+      nextResp = () => new Response(JSON.stringify({ result: { note: "alice is already an admin." } }), { status: 200 });
+      const ev = people.addForm.dispatch("submit");
+      const addingText = hints();
       await flush(30);
       checkEq(
         bad,
-        "add-user-note-keeps-handle-and-no-refresh",
-        [addingText, ev.defaultPrevented, hint.textContent, hint.classList.contains("error"), handleIn.value, rowKeys.length, toolCalls[0]],
+        "add-user-sends-role-user-and-shows-note",
+        [addingText, ev.defaultPrevented, hints(), rowAsks.length, toolCalls],
         [
-          "Adding…",
+          ["Adding…", false, "", false],
           true,
-          "Already a user.",
-          false,
-          "  bob  ",
+          ["alice is already an admin.", false, "", false],
           0,
-          { name: "set_user", args: { action: "add", provider: "github", handle: "bob", role: "user" } },
+          [{ name: "set_user", args: { action: "add", provider: "github", handle: "alice", role: "user" } }],
         ]
       );
 
-      // Add user returning existing user: exact keys="user:carol" (no bogus person:undefined!)
-      nextResp = () => new Response(JSON.stringify({ result: { user: { login: "carol" } } }), { status: 200 });
-      addForm.dispatch("submit");
-      await flush(30);
+      // Add user returning an account: each list asks for its row ("user:erin", no bogus person:undefined), and it comes into the people's list
+      rowsNow.people["user:erin"] = "@user:erin";
+      people.handleIn.value = "erin";
+      nextResp = () => new Response(JSON.stringify({ result: { user: { login: "erin" } } }), { status: 200 });
+      people.addForm.dispatch("submit");
+      await flush(40);
       checkEq(
         bad,
         "add-user-existing-refreshes-only-user-and-clears-handle",
-        [hint.textContent, handleIn.value, rowKeys.at(-1)],
-        ["", "", "user:carol"]
+        [hints(), people.handleIn.value, rowAsks, people.logins(), admins.logins()],
+        [["", false, "", false], "", ["people user:erin", "admins user:erin"], ["#42", "#43", "carol", "erin"], ["#44", "alice", "bob"]]
       );
 
-      // Add user returning waiting person: exact keys="person:55" (no bogus user:undefined!)
-      handleIn.value = "new@example.com";
+      // Add user returning a waiting person: exact keys "person:55" (no bogus user:undefined), and the invite comes into the people's list
+      rowsNow.people["person:55"] = "@person:55";
+      people.handleIn.value = "new@example.com";
       nextResp = () => new Response(JSON.stringify({ result: { person: { person: 55 } } }), { status: 200 });
-      addForm.dispatch("submit");
-      await flush(30);
-      checkEq(bad, "add-user-person-refreshes-only-person", [handleIn.value, rowKeys.at(-1)], ["", "person:55"]);
+      people.addForm.dispatch("submit");
+      await flush(40);
+      checkEq(
+        bad,
+        "add-user-person-refreshes-only-person",
+        [people.handleIn.value, rowAsks.slice(2), people.logins()],
+        ["", ["people person:55", "admins person:55"], ["#42", "#43", "#55", "carol", "erin"]]
+      );
 
       // Add user returning non-object person field does not crash or refresh bogus key
-      const keysBeforePrim = rowKeys.length;
-      handleIn.value = "prim";
+      const asksBeforePrim = rowAsks.length;
+      people.handleIn.value = "prim";
       nextResp = () => new Response(JSON.stringify({ result: { person: "not-object" } }), { status: 200 });
-      addForm.dispatch("submit");
+      people.addForm.dispatch("submit");
       await flush(30);
-      checkEq(bad, "add-user-non-object-person-ignored", [handleIn.value, rowKeys.length - keysBeforePrim], ["", 0]);
+      checkEq(bad, "add-user-non-object-person-ignored", [people.handleIn.value, rowAsks.length - asksBeforePrim], ["", 0]);
 
-      // Add user error shows red hint & keeps handle
-      handleIn.value = "bad";
+      // Add user error shows red hint under its own form & keeps handle
+      people.handleIn.value = "bad";
       nextResp = () => new Response(JSON.stringify({ error: "Not found" }), { status: 400 });
-      addForm.dispatch("submit");
+      people.addForm.dispatch("submit");
       await flush(30);
+      checkEq(bad, "add-user-error-sets-red-hint", [hints(), people.handleIn.value], [["Not found", true, "", false], "bad"]);
+
+      // Add admin (the admins' form) adds with the role admin, says so under its own form, and the row comes into the admins' list
+      rowsNow.admins["person:56"] = "@person:56";
+      const callsBeforeAdmin = toolCalls.length;
+      admins.handleIn.value = " admin@example.com ";
+      admins.provSel.value = "google";
+      nextResp = () => new Response(JSON.stringify({ result: { person: { person: 56 } } }), { status: 200 });
+      const evAdmin = admins.addForm.dispatch("submit");
+      const addingAdmin = hints();
+      await flush(40);
       checkEq(
         bad,
-        "add-user-error-sets-red-hint",
-        [hint.textContent, hint.classList.contains("error"), handleIn.value],
-        ["Not found", true, "bad"]
+        "add-admin-sends-role-admin",
+        [
+          addingAdmin,
+          evAdmin.defaultPrevented,
+          toolCalls.slice(callsBeforeAdmin),
+          hints(),
+          admins.handleIn.value,
+          people.handleIn.value,
+          admins.logins(),
+          people.logins(),
+        ],
+        [
+          ["Not found", true, "Adding…", false],
+          true,
+          [{ name: "set_user", args: { action: "add", provider: "google", handle: "admin@example.com", role: "admin" } }],
+          ["Not found", true, "", false],
+          "",
+          "bad",
+          ["#44", "#56", "alice", "bob"],
+          ["#42", "#43", "#55", "carol", "erin"],
+        ]
       );
-
-      // Remove invite: Cancel no-ops; OK refreshes exact person:42; unnamed falls back to "this person"
-      confirmQueue.push(false, true, true);
-      const callsBeforeRm = toolCalls.length;
-      inviteNamed.querySelector(".remove")!.dispatch("click");
-      await flush();
+      // An account made an admin leaves the people's list and comes into the admins'
+      delete rowsNow.people["user:erin"];
+      rowsNow.admins["user:erin"] = "@user:erin";
+      admins.handleIn.value = "erin";
+      nextResp = () => new Response(JSON.stringify({ result: { user: { login: "erin" } } }), { status: 200 });
+      admins.addForm.dispatch("submit");
+      await flush(40);
       checkEq(
         bad,
-        "remove-invite-cancel-no-call",
-        [toolCalls.length - callsBeforeRm, env.confirms.at(-1)?.includes("dave@example.com")],
-        [0, true]
+        "add-admin-moves-a-listed-user",
+        [people.logins(), admins.logins()],
+        [
+          ["#42", "#43", "#55", "carol"],
+          ["#44", "#56", "alice", "bob", "erin"],
+        ]
       );
-
-      nextResp = () => new Response(JSON.stringify({ result: { ok: true } }), { status: 200 });
-      inviteNamed.querySelector(".remove")!.dispatch("click");
-      const removingText = hint.textContent;
-      await flush(30);
-      checkEq(
-        bad,
-        "remove-invite-ok-refreshes-and-keeps-handle",
-        [removingText, toolCalls.at(-1), rowKeys.at(-1), handleIn.value],
-        ["Removing…", { name: "set_user", args: { action: "remove", person: 42 } }, "person:42", "bad"]
-      );
-
-      inviteUnnamed.querySelector(".remove")!.dispatch("click");
-      await flush(30);
-      checkEq(
-        bad,
-        "remove-invite-unnamed-fallback-prompt",
-        [env.confirms.at(-1)?.includes("this person"), toolCalls.at(-1)],
-        [true, { name: "set_user", args: { action: "remove", person: 43 } }]
-      );
-
-      const carolRow = list.querySelector('[data-live="user:carol"]')!;
-      const carolTime = carolRow.querySelector("time[datetime]")!;
-      checkEq(bad, "live-user-row-runs-times", carolTime.textContent, timeAgo(Date.parse(tsSeen)));
       return bad;
     }
 
-    // roleAutosaveAndSelfDemote
-    const meRole = meRow.querySelector("select.role")!;
-    const bobRole = bobRow.querySelector("select.role")!;
-    const inviteRole = inviteNamed.querySelector("select.role")!;
-    const unnamedRole = inviteUnnamed.querySelector("select.role")!;
+    // removeFromEachList
+    const remove = async (row: El) => {
+      row.querySelector(".remove")!.dispatch("click");
+      await flush(40);
+    };
+    const ok = () => new Response(JSON.stringify({ result: { ok: true } }), { status: 200 });
 
-    // 1) Other admin role change with empty note ("") succeeds cleanly, no confirm, refreshes exact "user:bob"
-    nextResp = () => new Response(JSON.stringify({ result: { note: "" } }), { status: 200 });
-    bobRole.value = "user";
-    bobRole.dispatch("change");
-    await flush(30);
+    // Remove on an invite: Cancel no-ops; OK sends remove with the person, and the row goes
+    confirmQueue.push(false, true, true);
+    await remove(inviteNamed);
     checkEq(
       bad,
-      "other-admin-demote-no-confirm-and-empty-note-ok",
-      [env.confirms.length, toolCalls[0], rowKeys.at(-1), bobRole.hasAttribute("aria-invalid"), saveEl.dataset.at],
-      [0, { name: "set_user", args: { action: "role", login: "bob", role: "user" } }, "user:bob", false, "saving"]
+      "remove-invite-cancel-no-call",
+      [toolCalls.length, env.confirms.at(-1)?.includes("Remove the invite of dave@example.com"), people.logins()],
+      [0, true, ["#42", "#43", "carol"]]
     );
-    await env.clock.advance(400);
 
-    // 2) Waiting person role change with non-empty note: treated as refusal, shows red hint & save-card label, NO refresh
-    const keysBeforeRefuse = rowKeys.length;
-    nextResp = () => new Response(JSON.stringify({ result: { note: "Invite already accepted." } }), { status: 200 });
-    inviteRole.value = "admin";
-    inviteRole.dispatch("change");
-    await flush(30);
+    nextResp = ok;
+    people.handleIn.value = "typed";
+    inviteNamed.querySelector(".remove")!.dispatch("click");
+    const removingText = hints();
+    await flush(40);
     checkEq(
       bad,
-      "person-role-note-is-refusal-with-label-no-refresh",
+      "remove-invite-ok-sends-person-and-row-goes",
+      [removingText, toolCalls, rowAsks, people.logins(), people.handleIn.value, hints()],
       [
-        toolCalls[1],
-        hint.textContent,
-        hint.classList.contains("error"),
-        inviteRole.hasAttribute("aria-invalid"),
-        saveCardTitles(saveEl).some((t) => t.includes("Role for 42")),
-        rowKeys.length - keysBeforeRefuse,
-      ],
-      [{ name: "set_user", args: { action: "role", person: 42, role: "admin" } }, "Invite already accepted.", true, true, true, 0]
+        ["Removing…", false, "", false],
+        [{ name: "set_user", args: { action: "remove", person: 42 } }],
+        ["people person:42", "admins person:42"],
+        ["#43", "carol"],
+        "typed",
+        ["", false, "", false],
+      ]
     );
 
-    // Live replacement of person:42 clears its error via mark.set(live, "saved")
-    inviteNamed.removeAttribute("data-unsaved");
-    env.ws()!.onmessage!({ data: JSON.stringify({ changed: [{ key: "person:42", v: 1 }] }) });
-    await flush(30);
-    checkEq(bad, "live-person-rewire-resets-save-mark", saveEl.dataset.at, "saved");
-
-    // 3) Row without aria-label falls back to "Role" in save-card on refusal
-    nextResp = () => new Response(JSON.stringify({ error: "Forbidden" }), { status: 403 });
-    unnamedRole.value = "admin";
-    unnamedRole.dispatch("change");
-    await flush(30);
+    await remove(inviteUnnamed);
     checkEq(
       bad,
-      "role-missing-aria-label-uses-fallback",
-      saveCardTitles(saveEl).some((t) => t.includes("Role")),
-      true
+      "remove-invite-unnamed-fallback-prompt",
+      [env.confirms.at(-1)?.includes("this person"), toolCalls.at(-1)],
+      [true, { name: "set_user", args: { action: "remove", person: 43 } }]
     );
-    unnamedRole.value = "user";
-    unnamedRole.dispatch("change");
-    await flush(30);
 
-    // 4) Self-demotion: Cancel reverts role to "admin" without calling set_user
+    // (An invited admin's Remove deletes the invite too, and says so under the admins' form.)
+    confirmQueue.push(true);
+    await remove(inviteAdmin);
+    checkEq(
+      bad,
+      "remove-invited-admin-sends-person",
+      [env.confirms.at(-1)?.includes("Remove the invite of frank@example.com"), toolCalls.at(-1), admins.logins()],
+      [true, { name: "set_user", args: { action: "remove", person: 44 } }, ["alice", "bob"]]
+    );
+
+    // Remove on a listed user: Cancel no-ops; OK sends remove with the login (never a role), and the row goes
+    confirmQueue.push(false, true);
+    const callsBeforeUser = toolCalls.length;
+    await remove(carolRow);
+    checkEq(
+      bad,
+      "remove-listed-user-cancel-no-call",
+      [toolCalls.length - callsBeforeUser, env.confirms.at(-1), people.logins()],
+      [0, "Remove carol from the list? While only these people can sign in, they can't any more.", ["carol"]]
+    );
+    await remove(carolRow);
+    checkEq(
+      bad,
+      "remove-listed-user-sends-login-and-row-goes",
+      [toolCalls.slice(callsBeforeUser), rowAsks.at(-2), rowAsks.at(-1), people.logins()],
+      [[{ name: "set_user", args: { action: "remove", login: "carol" } }], "people user:carol", "admins user:carol", []]
+    );
+
+    // Remove on another admin: no question; the role becomes user, and the person goes from the admins to the listed people
+    rowsNow.people["user:bob"] = "@user:bob";
+    const confirmsBeforeBob = env.confirms.length;
+    const callsBeforeBob = toolCalls.length;
+    await remove(bobRow);
+    checkEq(
+      bad,
+      "remove-admin-sends-role-user-and-moves-row",
+      [env.confirms.length - confirmsBeforeBob, toolCalls.slice(callsBeforeBob), admins.logins(), people.logins()],
+      [0, [{ name: "set_user", args: { action: "role", login: "bob", role: "user" } }], ["alice"], ["bob"]]
+    );
+    // (There, the row's Remove is a listed user's.)
+    confirmQueue.push(true);
+    delete rowsNow.people["user:bob"];
+    await remove(people.list.querySelector('[data-live="user:bob"]')!);
+    checkEq(
+      bad,
+      "moved-row-is-wired-as-a-listed-user",
+      [env.confirms.at(-1)?.includes("Remove bob from the list?"), toolCalls.at(-1), people.logins()],
+      [true, { name: "set_user", args: { action: "remove", login: "bob" } }, []]
+    );
+
+    // Remove on one's own admin row asks first: Cancel no-ops
     confirmQueue.push(false);
     const callsBeforeSelf = toolCalls.length;
-    meRole.value = "user";
-    meRole.dispatch("change");
-    await flush(30);
+    await remove(meRow);
     checkEq(
       bad,
-      "self-demote-cancel-reverts",
-      [meRole.value, toolCalls.length - callsBeforeSelf, env.confirms.at(-1)?.includes("Stop being an admin")],
-      ["admin", 0, true]
+      "self-demote-cancel-no-call",
+      [toolCalls.length - callsBeforeSelf, env.confirms.at(-1)?.includes("Stop being an admin"), admins.logins()],
+      [0, true, ["alice"]]
     );
-
-    // 5) Self-demotion confirmed but refused by server (e.g. last admin): role stays "user", error shown.
-    //    Reverting own dropdown BACK to "admin" MUST NOT ask "Stop being an admin?" and MUST clear error!
+    // Confirmed but refused by the server (the last admin): the row stays, with the reason under the admins' form
     confirmQueue.push(true);
-    nextResp = () => new Response(JSON.stringify({ error: "You are the last admin." }), { status: 400 });
-    meRole.value = "user";
-    meRole.dispatch("change");
-    await flush(30);
+    rowsNow.admins["user:alice"] = "@user:alice";
+    nextResp = () => new Response(JSON.stringify({ error: "You are the last admin." }), { status: 403 });
+    const asksBeforeRefused = rowAsks.length;
+    await remove(meRow);
     checkEq(
       bad,
-      "self-demote-refused-keeps-choice-and-shows-error",
-      [meRole.value, hint.textContent, meRole.hasAttribute("aria-invalid")],
-      ["user", "You are the last admin.", true]
+      "self-demote-refused-keeps-row-and-shows-error",
+      [toolCalls.at(-1), hints(), admins.logins(), rowAsks.length - asksBeforeRefused],
+      [
+        { name: "set_user", args: { action: "role", login: "alice", role: "user" } },
+        ["", false, "You are the last admin.", true],
+        ["alice"],
+        0,
+      ]
     );
 
-    const confirmsBeforeRevert = env.confirms.length;
-    const callsBeforeRevert = toolCalls.length;
-    meRole.value = "admin";
-    meRole.dispatch("change");
-    await flush(30);
+    // A row that comes in live is wired, and its times are shown
+    rowsNow.people["user:carol"] = "@user:carol";
+    env.ws()!.onmessage!({ data: JSON.stringify({ changed: [{ key: "user:carol", v: 1 }] }) });
+    await flush(40);
+    const liveCarol = people.list.querySelector('[data-live="user:carol"]')!;
+    checkEq(bad, "live-user-row-runs-times", liveCarol.querySelector("time[datetime]")!.textContent, timeAgo(Date.parse(tsSeen)));
+    confirmQueue.push(true);
+    nextResp = ok;
+    delete rowsNow.people["user:carol"];
+    await remove(liveCarol);
     checkEq(
       bad,
-      "revert-self-back-to-admin-no-confirm",
-      [
-        env.confirms.length - confirmsBeforeRevert,
-        toolCalls.length - callsBeforeRevert,
-        meRole.value,
-        hint.textContent,
-        meRole.hasAttribute("aria-invalid"),
-      ],
-      [0, 0, "admin", "", false]
+      "live-inserted-row-wired",
+      [toolCalls.at(-1), people.logins()],
+      [{ name: "set_user", args: { action: "remove", login: "carol" } }, []]
+    );
+    // No row ever makes someone an admin: that is the admins' form alone
+    checkEq(
+      bad,
+      "rows-never-send-role-admin",
+      toolCalls.some((c) => c.args.role == "admin" || c.args.action == "add"),
+      false
     );
   } finally {
     env.restore();
@@ -337,13 +410,13 @@ defineOracle<{ scenario: UsersScenario }, { scenario: UsersScenario }, null>({
   law: {
     id: "client.admin.users-page.law",
     statement:
-      "adminUsers updates provider placeholders, routes add/remove/role set_user actions (handling note refusals, user/person refreshes, and invite confirm fallbacks), prompts self-demotion only when leaving admin (never when reverting back to admin), and wires live rows with times().",
+      "adminUsers wires each list of the Access page with its own form and hint: Add user adds with the role user and Add admin with the role admin (provider placeholders, notes, user/person refreshes, errors under the form that made them); a row's Remove deletes an invite by its person, takes a listed user off the list by their login, and makes an admin a user (asking first only for oneself), each after its own confirm; rows move between the lists as the server has them, and rows that come in live are wired with times().",
     authority: "client/admin/users.ts",
   },
   histories: {
     fixed: [
-      { name: "add-and-remove-users", history: { scenario: "addAndRemoveUsers" } },
-      { name: "role-autosave-and-self-demote", history: { scenario: "roleAutosaveAndSelfDemote" } },
+      { name: "add-to-each-list", history: { scenario: "addToEachList" } },
+      { name: "remove-from-each-list", history: { scenario: "removeFromEachList" } },
     ],
   },
   model: () => null,
@@ -354,11 +427,22 @@ defineOracle<{ scenario: UsersScenario }, { scenario: UsersScenario }, null>({
   },
   calibrations: [
     {
-      name: "catches-revert-to-admin-prompting-stop-being-admin",
+      name: "catches-admin-removed-with-remove-login",
       law: "client.admin.users-page.law",
-      difference: /revert-self-back-to-admin-no-confirm/,
-      history: "role-autosave-and-self-demote",
-      corrupt: (t) => t.map((o) => (o.checkpoint == "failures" ? { ...o, value: ["revert-self-back-to-admin-no-confirm: got [1,0]"] } : o)),
+      difference: /remove-admin-sends-role-user-and-moves-row/,
+      history: "remove-from-each-list",
+      corrupt: (t) =>
+        t.map((o) =>
+          o.checkpoint == "failures" ? { ...o, value: ['remove-admin-sends-role-user-and-moves-row: got [0,[{"action":"remove"}]]'] } : o
+        ),
+    },
+    {
+      name: "catches-add-admin-sending-role-user",
+      law: "client.admin.users-page.law",
+      difference: /add-admin-sends-role-admin/,
+      history: "add-to-each-list",
+      corrupt: (t) =>
+        t.map((o) => (o.checkpoint == "failures" ? { ...o, value: ['add-admin-sends-role-admin: got [{"role":"user"}]'] } : o)),
     },
   ],
   determinism: true,

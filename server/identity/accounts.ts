@@ -52,9 +52,9 @@ export type Outcome =
   | { kind: "refused"; login?: string };
 
 /**
- * Whether someone a provider vouched for may make a new account here: an admin added them (Users), a group rule
- * matches them, or open sign-in / single sign-on lets every account in (Access). Local development stands in for an
- * admin while the rules are as a server starts: everyone may join there. A group's rule decides there as anywhere.
+ * Whether someone a provider vouched for may make a new account here: by the one rule that is set (anyone; the group
+ * has them; an admin listed them), or single sign-on (Access). Local development stands in for an admin while the
+ * rules are as a server starts: everyone may join there. A group, once set, decides there as anywhere.
  */
 export async function mayJoin(platform: Pick<Platform, "dev" | "directory">, url: URL, v: Vouched): Promise<boolean> {
   if (await platform.directory.mayJoin(v)) return true;

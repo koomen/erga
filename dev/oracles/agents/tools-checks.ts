@@ -241,9 +241,7 @@ export async function checkAgentsToolsBoundaries(): Promise<void> {
     peopleProps.days?.type === "number" &&
       JSON.stringify(peopleProps.days?.enum) === JSON.stringify([7, 30, 90]) &&
       peopleProps.action?.type === "string" &&
-      peopleActionEnum.includes("role") &&
-      peopleActionEnum.includes("anyone") &&
-      peopleActionEnum.length === 5 &&
+      [...peopleActionEnum].sort().join(",") === "add,group,public,remove,role,sign_in" &&
       (peopleProps.action?.description ?? "").includes("set_user:") &&
       (peopleProps.action?.description ?? "").includes("\nset_access:"),
     "people.days preserves single numeric enum shape and people.action merges string enums"

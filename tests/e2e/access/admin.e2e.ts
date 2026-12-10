@@ -248,20 +248,24 @@ journey("an admin on the admin pages", () => {
     ).toEqual({ pressAdded: 0, newsPeak: 1 });
   });
 
-  test("Users follows an agent's changes as they are made: a person added, their role, the person removed", async () => {
-    // The same list all along: a reload, even in place, would make the list again without this mark.
+  test("the listed people and the admins follow an agent's changes as they are made: a person added, made an admin, removed", async () => {
+    // The same lists all along: a reload, even in place, would make them again without this mark.
+    const marks = () =>
+      page.evaluate(() => [...document.querySelectorAll<HTMLElement>("ol.users")].map((l) => l.dataset.mark ?? "").join());
     await page.evaluate(() => {
-      document.querySelector<HTMLElement>("ol.users")!.dataset.mark = "same";
+      for (const l of document.querySelectorAll<HTMLElement>("ol.users")) l.dataset.mark = "same";
     });
     const login = unique("u");
-    /** Their row as shown (someone added who hasn't signed in yet): its live key and role, or "" when there's none. */
+    /** Their row as shown (someone added who hasn't signed in yet): its live key and its list, or "" when there's none. */
     const row = () =>
-      page.evaluate((login) => {
-        const li = [...document.querySelectorAll<HTMLElement>("ol.users > li")].find(
-          (li) => li.querySelector<HTMLElement>(".title")!.innerText == login
-        );
-        return li ? `${li.dataset.live} ${li.querySelector<HTMLSelectElement>("select.role")!.value}` : "";
-      }, login);
+      page.evaluate(
+        (login) =>
+          [...document.querySelectorAll<HTMLElement>("ol.users > li")]
+            .filter((li) => li.querySelector<HTMLElement>(".title")!.textContent == login)
+            .map((li) => `${li.dataset.live} ${li.closest("section.admins") ? "admin" : "user"}`)
+            .join(),
+        login
+      );
     const added = await agent<{ person: { person: number } }>("set_user", {
       action: "add",
       provider: "github",
@@ -274,10 +278,10 @@ journey("an admin on the admin pages", () => {
     await soon(row).toBe(`person:${person} admin`);
     await agent("set_user", { action: "remove", person });
     await soon(row).toBe("");
-    expect(await page.evaluate(() => document.querySelector<HTMLElement>("ol.users")!.dataset.mark)).toBe("same");
+    expect(await marks()).toBe("same,same");
   });
 
-  test("Documents, Agents and models and Access follow an agent's changes: a setting's value, No limit, a rule added and removed, Anyone can sign in, the public switch", async () => {
+  test("Documents, Agents and models and Access follow an agent's changes: a setting's value, No limit, the group, who can sign in, the public switch", async () => {
     await go("/admin/documents", 'li[data-live="setting:delete_docs_after_hours"]');
     const hours = () =>
       page.evaluate(
@@ -300,32 +304,42 @@ journey("an admin on the admin pages", () => {
     await agent("set_setting", { key: "agent_daily_tokens", reset: true });
     await soon(() => page.evaluate((s) => document.querySelector<HTMLSelectElement>(`${s} select.mode`)!.value, tokens)).toBe("after");
 
-    // Access: a rule the agent adds comes in at its place; Anyone can sign in and sharing publicly, set by the agent, show so.
+    // Access: the group the agent sets shows in its field; who can sign in and sharing publicly, set by the agent, show so.
     await go("/admin/access", "ol.users > li");
     const org = unique("org");
-    const rules = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>("ol.rules > li .title")].map((t) => t.innerText));
-    /** Everyone else, as the page shows it: Anyone can sign in, and public sharing. */
-    const everyone = () =>
+    const group = () => page.inputValue("form.add-rule input[name=value]");
+    /** As the page shows them: who can sign in (the chosen option, whose fields alone show), and public sharing. */
+    const access = () =>
       page.evaluate(() => {
-        const any = document.getElementById("anyone-sign-in") as HTMLInputElement;
+        const rule = document.querySelector<HTMLInputElement>('input[name="sign-in"]:checked')!.value;
+        const open = [...document.querySelectorAll<HTMLElement>(".choice")].filter(
+          (c) => c.querySelector(".choice-body")?.getClientRects().length
+        );
         const pub = document.getElementById("public-sharing") as HTMLInputElement;
-        return `${any.checked ? "on" : "off"} ${pub.checked ? "on" : "off"}`;
+        return `${rule} ${open.map((c) => c.dataset.rule).join()} ${pub.checked ? "on" : "off"}`;
       });
-    await agent("set_access", { action: "add", kind: "github_org", value: org });
-    await soon(rules).toContain(org);
-    // Local development starts with Anyone can sign in off and public sharing on. They toggle independently.
-    expect(await everyone()).toBe("off on");
-    await agent("set_access", { action: "anyone", on: true });
-    await soon(everyone).toBe("on on");
+    await agent("set_access", { action: "group", kind: "github_org", value: org });
+    await soon(group).toBe(org);
+    // Local development starts with only the listed people signing in, and public sharing on. The two change independently.
+    expect(await access()).toBe("people people on");
+    await agent("set_access", { action: "sign_in", rule: "anyone" });
+    await soon(access).toBe("anyone  on");
     await agent("set_access", { action: "public", on: false });
-    await soon(everyone).toBe("on off");
-    await agent("set_access", { action: "anyone", on: false });
-    await soon(everyone).toBe("off off");
+    await soon(access).toBe("anyone  off");
+    await agent("set_access", { action: "sign_in", rule: "group" });
+    await soon(access).toBe("group group off");
     await agent("set_access", { action: "public", on: true });
-    await soon(everyone).toBe("off on");
-    const id = (await agent<{ rules: { id: number; value: string }[] }>("people")).rules.find((r) => r.value == org)!.id;
-    await agent("set_access", { action: "remove", id });
-    await soon(rules).not.toContain(org);
+    await soon(access).toBe("group group on");
+    // While the person is in the group's field, a group set elsewhere waits; it shows as the focus leaves the field.
+    const other = unique("org");
+    await page.focus("form.add-rule input[name=value]");
+    await agent("set_access", { action: "group", kind: "github_org", value: other });
+    await soon(() => page.evaluate(() => document.querySelector<HTMLElement>("ol.signin-state li")!.dataset.value)).toBe(other);
+    expect(await group()).toBe(org);
+    await page.keyboard.press("Tab");
+    await soon(group).toBe(other);
+    await agent("set_access", { action: "sign_in", rule: "people" });
+    await soon(access).toBe("people people on");
     expect(await stayed()).toBe(true);
   });
 
@@ -391,9 +405,9 @@ journey("an admin on the admin pages", () => {
     const other = unique("u");
     await agent("set_user", { action: "add", provider: "github", handle: other, role: "user" });
     await soon(top).toContain(other);
-    // A group rule's change says which group was added.
+    // The group's change says which group was added.
     const group = unique("org");
-    await agent("set_access", { action: "add", kind: "github_org", value: group });
+    await agent("set_access", { action: "group", kind: "github_org", value: group });
     await soon(top).toContain(`${group} added`);
   });
 

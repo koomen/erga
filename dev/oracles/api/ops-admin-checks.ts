@@ -1,21 +1,20 @@
-// Deep behavioral checks for server/operations/admin.ts wired into api-ops-admin-comments.oracle.test.ts.
+// Deep behavioral checks for server/operations/admin.ts wired into api-ops-admin-comments.oracle.test.ts: settings and
+// set_setting. Those of sign_in, people, set_user and set_access are in ops-admin-people-checks.ts.
 
-import { Directory, KIND_LABEL, ROLE_LABEL } from "../../../server/directory/index.ts";
-import { RULE_ENDS, type AuthOps, type AuthStatus } from "../../../server/identity/index.ts";
+import { Directory } from "../../../server/directory/index.ts";
+import { RULE_ENDS, type AuthStatus } from "../../../server/identity/index.ts";
 import { ADMIN_OPERATIONS } from "../../../server/operations/admin.ts";
 import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
-import { SSO } from "../../../shared/sign-in.ts";
 import { ROOT, server } from "../../../tests/helpers/app.ts";
-import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { disposeServer } from "./fixtures.ts";
 
-const adminOp = (name: string): Operation => {
+export const adminOp = (name: string): Operation => {
   const found = ADMIN_OPERATIONS.find((o) => o.name === name);
   if (!found) throw new Error(`missing admin op ${name}`);
   return found;
 };
 
-async function safe(
+export async function safe(
   fn: () => Promise<unknown>
 ): Promise<{ ok: true; value: unknown } | { ok: false; status: number | null; message: string; err: unknown }> {
   try {
@@ -26,13 +25,13 @@ async function safe(
   }
 }
 
-function assert(cond: unknown, msg: string): asserts cond {
+export function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(msg);
 }
 
-const askText = (op: Operation, args: Record<string, unknown>): string => String(op.asks!(args) ?? "");
+export const askText = (op: Operation, args: Record<string, unknown>): string => String(op.asks!(args) ?? "");
 
-function makeAuthStatus(
+export function makeAuthStatus(
   provider: "github" | "google",
   opts: {
     source?: "page" | "deploy";
@@ -251,12 +250,9 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
   const setOp = adminOp("set_setting");
   assert(askText(setOp, { key: "feedback", reset: true }).includes("back to its default"), "set_setting asks reset");
   assert(!askText(setOp, { key: "feedback", reset: true }).includes("usernames rule"), "set_setting asks no proceed");
-  assert(
-    askText(setOp, { key: "anyone_sign_in", reset: true, proceed: true }).includes("usernames rule"),
-    "set_setting asks reset+proceed"
-  );
+  assert(askText(setOp, { key: "sign_in", reset: true, proceed: true }).includes("usernames rule"), "set_setting asks reset+proceed");
   assert(askText(setOp, { key: "feedback", value: false }).includes("Set the server's setting"), "set_setting asks set");
-  assert(askText(setOp, { key: "anyone_sign_in", value: true, proceed: true }).includes("usernames rule"), "set_setting asks set+proceed");
+  assert(askText(setOp, { key: "sign_in", value: "anyone", proceed: true }).includes("usernames rule"), "set_setting asks set+proceed");
 
   const clearOp = adminOp("clear_api_key");
   assert(askText(clearOp, { name: "anthropic" }).includes("anthropic"), "clear_api_key asks");
@@ -266,10 +262,9 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
 
-    // Configure Google-only OAuth (via platform.own "auth:providers") + 1 workspace rule + anyone_sign_in=false so usernames="email" applies
+    // Configure Google-only OAuth (via platform.own "auth:providers") + the one group, a Workspace, + sign_in=group so usernames="email" applies
     await s.platform.own.put("auth:providers", { github: false, google: true });
-    await s.dir.rules.add({ login: "ada", admin: true }, { kind: "workspace", value: "example.com" });
-    await s.dir.setAnyoneSignIn({ login: "ada", admin: true }, false);
+    await s.dir.rules.set({ login: "ada", admin: true }, { kind: "workspace", value: "example.com" });
     const googleOnlyPlatform = {
       ...s.platform,
       directory: s.dir,
@@ -292,6 +287,14 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
       "usernames without platform 404"
     );
 
+    // ruleApplies: the group is set but the listed people sign in (the rule a server starts with) -> "email" is refused
+    const notGroup = await safe(() => runOperation(setOp, { key: "usernames", value: "email" }, ada));
+    assert(
+      !notGroup.ok && notGroup.status === 400 && notGroup.message.includes("sign-in isn't limited to one group"),
+      "usernames email refused while sign_in is people"
+    );
+    await s.dir.setSignIn({ login: "ada", admin: true }, "group");
+
     // ruleApplies: condition unmet ("github" when only google is on) -> 400
     const unmet = await safe(() => runOperation(setOp, { key: "usernames", value: "  GitHub  " }, ada));
     assert(!unmet.ok && unmet.status === 400 && unmet.message.includes('usernames can\'t be "github" now'), "unmet usernames rule 400");
@@ -306,25 +309,35 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
     const setEmail = (await runOperation(setOp, { key: "usernames", value: "  Email  " }, ada)) as { key: string; value: string };
     assert(setEmail.key === "usernames" && setEmail.value === "email", "set usernames email succeeds");
 
-    // keepsUsernames on set_setting anyone_sign_in=true: 428 without proceed, keeps usernames="email"
-    const blocked428 = await safe(() => runOperation(setOp, { key: "anyone_sign_in", value: true }, ada));
-    assert(!blocked428.ok && blocked428.status === 428 && blocked428.message === RULE_ENDS.email, "anyone_sign_in true 428");
-    assert((await s.dir.config.get("usernames")) === "email", "usernames unchanged after 428");
+    // keepsUsernames on set_setting sign_in=anyone or people: 428 without proceed, keeps usernames="email" and the rule
+    for (const rule of ["anyone", "people"]) {
+      const blocked428 = await safe(() => runOperation(setOp, { key: "sign_in", value: rule }, ada));
+      assert(!blocked428.ok && blocked428.status === 428 && blocked428.message === RULE_ENDS.email, `sign_in ${rule} 428`);
+      assert((await s.dir.config.get("usernames")) === "email", "usernames unchanged after 428");
+      assert((await s.dir.signIn({ fresh: true })) === "group", "sign_in unchanged after 428");
+    }
+    // The rule that is set already, set again: no question.
+    const same = (await runOperation(setOp, { key: "sign_in", value: "group" }, ada)) as { key: string; value: string };
+    assert(same.key === "sign_in" && same.value === "group", "sign_in group again returns entry");
+    assert((await s.dir.config.get("usernames")) === "email", "usernames unchanged by the same rule");
 
-    // Setting anyone_sign_in=true via string "true" coerces via JSON.parse and ALSO triggers 428!
-    const blockedStr428 = await safe(() => runOperation(setOp, { key: "anyone_sign_in", value: "true" }, ada));
-    assert(!blockedStr428.ok && blockedStr428.status === 428, "string true coerces to boolean and triggers 428");
+    // A value that is no rule is refused by the setting (400), and changes nothing
+    const badRule = await safe(() => runOperation(setOp, { key: "sign_in", value: "everyone" }, ada));
+    assert(!badRule.ok && badRule.status === 400 && badRule.message.includes("anyone, group, people"), "sign_in unknown rule 400");
+    const boolRule = await safe(() => runOperation(setOp, { key: "sign_in", value: true }, ada));
+    assert(!boolRule.ok && boolRule.status === 400, "sign_in boolean 400");
+    assert((await s.dir.signIn({ fresh: true })) === "group", "sign_in unchanged after a refused value");
 
     // With proceed: true -> succeeds AND resets usernames to "choose"!
-    const proceeded = (await runOperation(setOp, { key: "anyone_sign_in", value: true, proceed: true }, ada)) as {
+    const proceeded = (await runOperation(setOp, { key: "sign_in", value: "anyone", proceed: true }, ada)) as {
       key: string;
-      value: boolean;
+      value: string;
     };
-    assert(proceeded.key === "anyone_sign_in" && proceeded.value === true, "anyone_sign_in proceed returns entry");
+    assert(proceeded.key === "sign_in" && proceeded.value === "anyone", "sign_in proceed returns entry");
     assert((await s.dir.config.get("usernames")) === "choose", "usernames flipped to choose on proceed");
 
-    // Re-enable usernames="email" with anyone_sign_in=false, test reset anyone_sign_in when default===true vs default===false
-    await s.dir.setAnyoneSignIn(ada.who, false);
+    // Re-enable usernames="email" with sign_in=group, test reset sign_in when its default is another rule vs group
+    await s.dir.setSignIn(ada.who, "group");
     await s.dir.config.set(ada.who, "usernames", "email");
 
     const resetCalls: { n: number } = { n: 0 };
@@ -336,31 +349,46 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
           return typeof v === "function" ? v.bind(target) : v;
         },
       });
-    const defaultTrueDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
-      config: wrapConfig({
-        entry: async (k: string) => {
-          const e = await s.dir.config.entry(k as never);
-          return k === "anyone_sign_in" ? { ...e, default: true } : e;
-        },
-        reset: async (w: unknown, k: string) => {
-          resetCalls.n++;
-          return s.dir.config.reset(w as never, k as never);
-        },
-      }),
-    }) as Directory;
-    const resetBlocked = await safe(() => runOperation(setOp, { key: "anyone_sign_in", reset: true }, { ...ada, dir: defaultTrueDir }));
-    assert(!resetBlocked.ok && resetBlocked.status === 428, "reset anyone_sign_in default=true triggers 428");
-    assert(resetCalls.n === 0, "reset not called when blocked");
-    const resetOk = (await runOperation(setOp, { key: "anyone_sign_in", reset: true, proceed: true }, { ...ada, dir: defaultTrueDir })) as {
-      key: string;
+    const countingDir = (def: string | null) =>
+      Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
+        config: wrapConfig({
+          entry: async (k: string) => {
+            const e = await s.dir.config.entry(k as never);
+            return k === "sign_in" && def ? { ...e, default: def } : e;
+          },
+          reset: async (w: unknown, k: string) => {
+            resetCalls.n++;
+            return s.dir.config.reset(w as never, k as never);
+          },
+        }),
+      }) as Directory;
+    // The default is the group: the reset keeps the usernames rule's condition, so nothing asks and the rule stays.
+    const resetSame = (await runOperation(setOp, { key: "sign_in", reset: true }, { ...ada, dir: countingDir("group") })) as {
       source: string;
     };
-    assert(resetOk.key === "anyone_sign_in" && resetOk.source === "default", "reset anyone_sign_in proceed runs");
+    assert(resetSame.source === "default" && resetCalls.n === 1, "reset sign_in to a default of group asks nothing");
+    assert((await s.dir.config.get("usernames")) === "email", "reset sign_in to a default of group keeps usernames");
+    // The default is people (the server's own): the reset would stop the rule.
+    await s.dir.setSignIn(ada.who, "group");
+    resetCalls.n = 0;
+    const resetBlocked = await safe(() => runOperation(setOp, { key: "sign_in", reset: true }, { ...ada, dir: countingDir(null) }));
+    assert(
+      !resetBlocked.ok && resetBlocked.status === 428 && resetBlocked.message === RULE_ENDS.email,
+      "reset sign_in to people triggers 428"
+    );
+    assert(resetCalls.n === 0, "reset not called when blocked");
+    assert((await s.dir.signIn({ fresh: true })) === "group", "sign_in unchanged by a blocked reset");
+    const resetOk = (await runOperation(setOp, { key: "sign_in", reset: true, proceed: true }, { ...ada, dir: countingDir(null) })) as {
+      key: string;
+      source: string;
+      value: string;
+    };
+    assert(resetOk.key === "sign_in" && resetOk.source === "default" && resetOk.value === "people", "reset sign_in proceed runs");
     assert((resetCalls.n as number) === 1, "reset called once on proceed");
-    assert((await s.dir.config.get("usernames")) === "choose", "reset anyone_sign_in proceed flips usernames to choose");
+    assert((await s.dir.config.get("usernames")) === "choose", "reset sign_in proceed flips usernames to choose");
 
     // Locked usernames entry: keepsUsernames does NOT block or overwrite
-    await s.dir.setAnyoneSignIn(ada.who, false);
+    await s.dir.setSignIn(ada.who, "group");
     await s.dir.config.set(ada.who, "usernames", "email");
     let setUsernamesCalled = false;
     const lockedDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
@@ -375,12 +403,13 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
         },
       }),
     }) as Directory;
-    await runOperation(setOp, { key: "anyone_sign_in", value: true }, { ...ada, dir: lockedDir });
+    await runOperation(setOp, { key: "sign_in", value: "anyone" }, { ...ada, dir: lockedDir });
     assert(!setUsernamesCalled, "locked usernames not overwritten by keepsUsernames");
 
-    // Already unmet usernames rule (anyone_sign_in already true): keepsUsernames does NOT block or overwrite
-    await runOperation(setOp, { key: "anyone_sign_in", value: true }, ada);
+    // Already unmet usernames rule (sign_in already anyone): keepsUsernames does NOT block or overwrite
+    await runOperation(setOp, { key: "sign_in", value: "people" }, ada);
     assert((await s.dir.config.get("usernames")) === "email", "already unmet usernames rule not overwritten");
+    assert((await s.dir.signIn({ fresh: true })) === "people", "sign_in set with no question while the rule was unmet");
 
     // JSON parse retry edge cases:
     // 1. invalid JSON string -> rethrows ConfigError (400)
@@ -453,488 +482,4 @@ export async function runAdminSetSettingAndUsernamesChecks(): Promise<void> {
   } finally {
     await disposeServer(s);
   }
-}
-
-export async function runAdminSignInPeopleAccessChecks(): Promise<void> {
-  // 3. sign_in, set_sign_in, people, analytics, set_user, set_access
-  const signInOp = adminOp("sign_in");
-  const setSignInOp = adminOp("set_sign_in");
-  const peopleOp = adminOp("people");
-  const analyticsOp = adminOp("analytics");
-  const setUserOp = adminOp("set_user");
-  const setAccessOp = adminOp("set_access");
-
-  // asks() checks for set_sign_in, set_user, set_access
-  assert(
-    askText(setSignInOp, { provider: "github", action: "clear", force: true }).includes("even if nobody"),
-    "set_sign_in asks clear force"
-  );
-  assert(!askText(setSignInOp, { provider: "github", action: "clear" }).includes("even if nobody"), "set_sign_in asks clear no force");
-  assert(askText(setSignInOp, { provider: "google", action: "discard" }).includes("Discard the Google"), "set_sign_in asks discard");
-  assert(
-    askText(setSignInOp, { provider: "google", action: "on", proceed: true }).includes("Google on") &&
-      askText(setSignInOp, { provider: "google", action: "on", proceed: true }).includes("usernames rule"),
-    "set_sign_in asks on+proceed"
-  );
-  assert(askText(setSignInOp, { provider: "unknown", action: "off" }).includes("GitHub"), "set_sign_in asks fallback provider");
-
-  assert(
-    askText(setUserOp, { action: "add", handle: "carol" }) === "Add the user carol with the role none",
-    "set_user asks add default role"
-  );
-  assert(
-    askText(setUserOp, { action: "add", handle: "carol", role: "admin" }) === "Add the user carol with the role admin",
-    "set_user asks add role"
-  );
-  assert(askText(setUserOp, { action: "remove", person: 7 }) === "Remove the waiting invite person 7", "set_user asks remove person");
-  assert(
-    askText(setUserOp, { action: "role", login: "bob", role: "admin" }) === "Change the role of the user bob to admin",
-    "set_user asks role login"
-  );
-
-  assert(askText(setAccessOp, { action: "public", on: true }).includes("sharing on"), "set_access asks public on");
-  assert(askText(setAccessOp, { action: "public", on: false }).includes("sharing off"), "set_access asks public off");
-  assert(
-    askText(setAccessOp, { action: "anyone", on: true, proceed: true }).includes("open sign-in on") &&
-      askText(setAccessOp, { action: "anyone", on: true, proceed: true }).includes("usernames rule"),
-    "set_access asks anyone+proceed"
-  );
-  assert(askText(setAccessOp, { action: "anyone", on: false }).includes("off"), "set_access asks anyone off");
-  assert(askText(setAccessOp, { action: "add", kind: "workspace", value: "example.com" }).includes("Add"), "set_access asks add");
-  assert(
-    askText(setAccessOp, { action: "remove", id: 3, proceed: true }).includes("Remove") &&
-      askText(setAccessOp, { action: "remove", id: 3, proceed: true }).includes("usernames rule"),
-    "set_access asks remove"
-  );
-
-  const s = server();
-  try {
-    await s.dir.users.signedIn("ada", "Ada", { create: true });
-    await s.dir.users.signedIn("bob", "Bob", { create: true });
-    await s.dir.users.signedIn("cara", "Cara", { create: true });
-    await s.sql.run("UPDATE users SET access = NULL WHERE login IN ('bob', 'cara')");
-    s.dir.users.forget("bob");
-    s.dir.users.forget("cara");
-    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
-
-    // auth missing -> 404
-    const baseCaller: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
-    const noAuth = await safe(() => runOperation(signInOp, {}, baseCaller));
-    assert(!noAuth.ok && noAuth.status === 404 && noAuth.message.includes("aren't reachable"), "sign_in without auth 404");
-
-    // sign_in gate mode
-    const gateAuth = {
-      status: async () => ({ mode: "gate" as const }),
-    } as unknown as AuthOps;
-    const gateRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: gateAuth })) as { mode: string; note: string };
-    assert(gateRes.mode === "gate" && gateRes.note.includes("gate"), "sign_in gate mode");
-
-    // sign_in oauth mode (exercise page/deploy, dev true/false, pending with/without test, updatedVia present/absent)
-    const calls = { provider: [] as unknown[], clear: [] as unknown[], discard: [] as unknown[] };
-    const oauthAuth = {
-      status: async () => ({
-        mode: "oauth" as const,
-        providers: ["github"],
-        apps: {
-          github: makeAuthStatus("github", {
-            source: "page",
-            dev: true,
-            withPage: true,
-            withPageVia: true,
-            withPending: true,
-            withTest: true,
-          }),
-          google: makeAuthStatus("google", {
-            source: "deploy",
-            dev: false,
-            withPage: true,
-            withPageVia: false,
-            withPending: true,
-            withTest: false,
-          }),
-        },
-      }),
-      setProvider: async (_w: unknown, p: string, on: boolean) => {
-        calls.provider = [p, on];
-        return on ? ["github", p] : [];
-      },
-      discard: async (_w: unknown, p: string) => {
-        calls.discard = [p];
-        return { discarded: true };
-      },
-      clear: async (_w: unknown, force: boolean, p: string) => {
-        calls.clear = [force, p];
-        return { cleared: true, force };
-      },
-    } as unknown as AuthOps;
-    const oauthRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: oauthAuth })) as {
-      mode: string;
-      providersOn: string[];
-      github: Record<string, unknown>;
-      google: Record<string, unknown>;
-      note: string;
-    };
-    assert(
-      oauthRes.mode === "oauth" && oauthRes.providersOn[0] === "github" && oauthRes.note.includes("/admin/auth"),
-      "sign_in oauth header"
-    );
-    assert(oauthRes.github.clientIdFrom === "/admin/auth" && oauthRes.github.localDevelopment === true, "signInOf page + dev");
-    const ghPage = oauthRes.github.setOnPage as Record<string, unknown>;
-    const ghPend = oauthRes.github.waitingForTestSignIn as Record<string, unknown>;
-    assert(ghPage.updatedVia === "web" && ghPend.check === "pending ready" && ghPend.lastTest != null, "signInOf github page/pending");
-    assert(oauthRes.google.clientIdFrom === "the deploy" && oauthRes.google.localDevelopment === undefined, "signInOf deploy + !dev");
-    const goPage = oauthRes.google.setOnPage as Record<string, unknown>;
-    const goPend = oauthRes.google.waitingForTestSignIn as Record<string, unknown>;
-    assert(!("updatedVia" in goPage) && goPend.lastTest === null, "signInOf google omits updatedVia & null lastTest");
-
-    // Also test null page & null pending
-    const emptyOauthAuth = {
-      ...oauthAuth,
-      status: async () => ({
-        mode: "oauth" as const,
-        providers: [],
-        apps: {
-          github: makeAuthStatus("github", { withPage: false, withPending: false }),
-          google: makeAuthStatus("google", { withPage: false, withPending: false }),
-        },
-      }),
-    } as unknown as AuthOps;
-    const emptyRes = (await runOperation(signInOp, {}, { ...baseCaller, auth: emptyOauthAuth })) as {
-      github: { setOnPage: unknown; waitingForTestSignIn: unknown };
-    };
-    assert(emptyRes.github.setOnPage === null && emptyRes.github.waitingForTestSignIn === null, "signInOf null page/pending");
-
-    // set_sign_in validation & keepsUsernames with github usernames rule
-    await s.platform.own.put("auth:providers", { github: true, google: false });
-    const ghOnlyPlatform = {
-      ...s.platform,
-      directory: s.dir,
-    } as unknown as Caller["platform"];
-    const adaAuth: Caller = { ...baseCaller, platform: ghOnlyPlatform, auth: oauthAuth };
-
-    const badProv = await safe(() => runOperation(setSignInOp, { provider: "nope", action: "on" }, adaAuth));
-    assert(!badProv.ok && badProv.status === 400 && badProv.message.includes('"github" or "google"'), "set_sign_in invalid provider 400");
-    const badAct = await safe(() => runOperation(setSignInOp, { provider: "github", action: "bogus" }, adaAuth));
-    assert(
-      !badAct.ok && badAct.status === 400 && badAct.message === "action: on, off, clear or discard.",
-      "set_sign_in invalid action 400"
-    );
-
-    await s.dir.config.set(adaAuth.who, "usernames", "github");
-    // Turning google on while usernames="github" -> 428!
-    const googleOnBlocked = await safe(() => runOperation(setSignInOp, { provider: "google", action: "on" }, adaAuth));
-    assert(
-      !googleOnBlocked.ok && googleOnBlocked.status === 428 && googleOnBlocked.message === RULE_ENDS.github,
-      "set_sign_in google on 428"
-    );
-    // Turning github off while usernames="github" -> 428!
-    const githubOffBlocked = await safe(() => runOperation(setSignInOp, { provider: "github", action: "off" }, adaAuth));
-    assert(!githubOffBlocked.ok && githubOffBlocked.status === 428, "set_sign_in github off 428");
-    // Turning google off while only github is on & usernames="github" keeps github on -> NO 428!
-    const googleOffOk = (await runOperation(setSignInOp, { provider: "google", action: "off" }, adaAuth)) as {
-      providersOn: string[];
-    };
-    assert(
-      Array.isArray(googleOffOk.providersOn) && (await s.dir.config.get("usernames")) === "github",
-      "turning already-off google off keeps github rule"
-    );
-    // Turning google on with proceed: true -> succeeds, sets provider, resets usernames to choose
-    const googleOnOk = (await runOperation(setSignInOp, { provider: "google", action: "on", proceed: true }, adaAuth)) as {
-      providersOn: string[];
-    };
-    assert(googleOnOk.providersOn.includes("google") && calls.provider[0] === "google" && calls.provider[1] === true, "set_sign_in on ok");
-    assert((await s.dir.config.get("usernames")) === "choose", "set_sign_in proceed resets usernames");
-
-    // SSO mode: keepsUsernames leaves ways unchanged (doesn't throw 428 when usernames="email")
-    const ssoPlatform = {
-      ...s.platform,
-      directory: s.dir,
-      signIn: { mode: "gate" as const, provider: SSO, kind: "access" as const },
-    } as unknown as Caller["platform"];
-    await s.dir.config.set(adaAuth.who, "usernames", "email");
-    const ssoOff = (await runOperation(setSignInOp, { provider: "github", action: "off" }, { ...adaAuth, platform: ssoPlatform })) as {
-      providersOn: string[];
-    };
-    assert(Array.isArray(ssoOff.providersOn) && (calls.provider[1] as unknown) === false, "set_sign_in sso keeps email rule");
-    assert((await s.dir.config.get("usernames")) === "email", "sso set_sign_in does not flip usernames");
-
-    // discard & clear (force true vs false)
-    const disc = (await runOperation(setSignInOp, { provider: "github", action: "discard" }, adaAuth)) as {
-      provider: string;
-      discarded: boolean;
-    };
-    assert(disc.provider === "github" && disc.discarded === true && calls.discard[0] === "github", "set_sign_in discard");
-    const clrFalse = (await runOperation(setSignInOp, { provider: "google", action: "clear" }, adaAuth)) as {
-      provider: string;
-      force: boolean;
-    };
-    assert(clrFalse.provider === "google" && clrFalse.force === false && calls.clear[0] === false, "set_sign_in clear default force false");
-    const clrTrue = (await runOperation(setSignInOp, { provider: "google", action: "clear", force: true }, adaAuth)) as {
-      provider: string;
-      force: boolean;
-    };
-    assert(clrTrue.provider === "google" && clrTrue.force === true && (calls.clear[0] as unknown) === true, "set_sign_in clear force true");
-
-    // set_user: add (waiting person + existing user), role (person + login), remove (person), validation
-    const badUserAct = await safe(() => runOperation(setUserOp, { action: "nope" }, baseCaller));
-    assert(
-      !badUserAct.ok && badUserAct.status === 400 && badUserAct.message === "action: add, role or remove.",
-      "set_user bad action exact"
-    );
-    const missHandle = await safe(() => runOperation(setUserOp, { action: "add", provider: "github", role: "user" }, baseCaller));
-    assert(!missHandle.ok && missHandle.status === 400 && missHandle.message === "add needs handle.", "set_user add missing handle");
-    const emptyHandle = await safe(() =>
-      runOperation(setUserOp, { action: "add", provider: "github", handle: "", role: "user" }, baseCaller)
-    );
-    assert(!emptyHandle.ok && emptyHandle.status === 400, "set_user add empty handle");
-
-    // Add waiting invite (via mcp so addedVia is populated!)
-    const adaVia: Caller = { ...baseCaller, who: { login: "ada", admin: true, via: "mcp" } };
-    const addedPerson = (await runOperation(
-      setUserOp,
-      { action: "add", provider: "github", handle: "newhandle", role: "user" },
-      adaVia
-    )) as {
-      person: { person: number; waiting: boolean; role: string; roleLabel: string; addedVia?: string };
-      user?: unknown;
-      note?: string;
-    };
-    assert(
-      addedPerson.person.waiting === true && addedPerson.person.role === "user" && addedPerson.person.roleLabel === ROLE_LABEL.user,
-      "set_user add person"
-    );
-    assert(addedPerson.person.addedVia === "mcp" && !("user" in addedPerson), "set_user add person addedVia & omits user");
-
-    // Change role on waiting person
-    const personRole = (await runOperation(
-      setUserOp,
-      { action: "role", person: addedPerson.person.person, role: "admin" },
-      baseCaller
-    )) as { person: number; role: string; waiting: boolean };
-    assert(
-      personRole.person === addedPerson.person.person && personRole.role === "admin" && personRole.waiting === true,
-      "set_user role person"
-    );
-
-    // Add an existing user (bob has verified google email) -> returns { user } without { person }
-    await s.dir.identities.link("bob", {
-      provider: "google",
-      subject: "bob-go-sub",
-      handle: "bob@example.com",
-      name: "Bob",
-      emails: [{ email: "bob@example.com", verified: true }],
-    });
-    const addedUser = (await runOperation(
-      setUserOp,
-      { action: "add", provider: "google", handle: "bob@example.com", role: "user" },
-      adaVia
-    )) as {
-      user: { login: string; role: string; addedVia?: string };
-      person?: unknown;
-      note?: string;
-    };
-    assert(addedUser.user.login === "bob" && !("person" in addedUser), "set_user add existing user");
-    // Exercise set_user add with and without r.note
-    const noteDir = (note?: string) =>
-      Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
-        addUser: async () => ({
-          user: {
-            login: "bob",
-            name: "Bob",
-            role: "user",
-            access: "user",
-            bootstrap: false,
-            created: 1000,
-            addedBy: "ada",
-            addedVia: "mcp",
-            lastSeen: 2000,
-          },
-          ...(note ? { note } : {}),
-        }),
-      }) as Directory;
-    const withNote = (await runOperation(
-      setUserOp,
-      { action: "add", provider: "google", handle: "bob@example.com", role: "user" },
-      { ...adaVia, dir: noteDir("already a user") }
-    )) as { user: { added: string | null; addedVia?: string }; note?: string };
-    assert(
-      withNote.note === "already a user" && withNote.user.added !== null && withNote.user.addedVia === "mcp",
-      "set_user add includes note & userOf created/addedVia"
-    );
-    const noNote = (await runOperation(
-      setUserOp,
-      { action: "add", provider: "google", handle: "bob@example.com", role: "user" },
-      { ...adaVia, dir: noteDir() }
-    )) as { note?: string };
-    assert(!("note" in noNote), "set_user add omits absent note");
-
-    // people: includes admin (ada), explicit-access user (bob), waiting invite (newhandle), EXCLUDES non-explicit non-admin (cara)!
-    const addedRule = (await runOperation(setAccessOp, { action: "add", kind: "workspace", value: "example.com" }, adaVia)) as {
-      id: number;
-      who: string;
-      added: string | null;
-      addedVia?: string;
-    };
-    assert(
-      addedRule.who === `${KIND_LABEL.workspace}: example.com` && addedRule.added !== null && addedRule.addedVia === "mcp",
-      "ruleOf fields"
-    );
-
-    const ppl = (await runOperation(peopleOp, {}, baseCaller)) as {
-      users: {
-        login?: string;
-        person?: number;
-        accounts?: { provider: string; handle: string }[];
-        added?: string | null;
-        addedVia?: string;
-      }[];
-      rules: { id: number; added: string | null; addedVia?: string }[];
-      anyoneSignIn: boolean;
-      publicSharing: boolean;
-    };
-    const pplAda = ppl.users.find((u) => u.login === "ada");
-    const pplBob = ppl.users.find((u) => u.login === "bob");
-    const pplCara = ppl.users.find((u) => u.login === "cara");
-    const pplWait = ppl.users.find((u) => u.person === addedPerson.person.person);
-    assert(Boolean(pplAda) && Boolean(pplBob) && !pplCara && Boolean(pplWait), "people filters admin || access + waiting");
-    assert(Array.isArray(pplAda!.accounts) && pplAda!.accounts.length === 0, "ada has empty accounts fallback");
-    assert(
-      pplBob!.accounts?.some((a) => a.provider === "google" && a.handle === "bob@example.com"),
-      "bob includes linked identity"
-    );
-
-    // Also verify people formatting when user/rule has created: null and no addedVia
-    const nullMetaDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
-      users: {
-        actsAsAdmin: async () => true,
-        list: async () => [
-          {
-            login: "ada",
-            name: "Ada",
-            role: "admin",
-            access: false,
-            bootstrap: true,
-            created: null,
-            addedBy: null,
-            addedVia: null,
-            lastSeen: null,
-          },
-        ],
-      },
-      people: {
-        list: async () => [{ id: 42, provider: "github", handle: "w", role: "user", created: 1000, addedBy: "ada", addedVia: null }],
-      },
-      identities: { byLogin: async () => new Map() },
-      rules: {
-        list: async () => [{ id: 1, kind: "workspace", value: "example.com", created: null, addedBy: "ada", addedVia: null }],
-        suggestions: async () => [],
-      },
-    }) as Directory;
-    const pplNull = (await runOperation(peopleOp, {}, { ...baseCaller, dir: nullMetaDir })) as {
-      users: Record<string, unknown>[];
-      rules: Record<string, unknown>[];
-    };
-    assert(pplNull.users[0]!.added === null && !("addedVia" in pplNull.users[0]!), "userOf null created & no addedVia");
-    assert(!("addedVia" in pplNull.users[1]!), "personOf no addedVia");
-    assert(pplNull.rules[0]!.added === null && !("addedVia" in pplNull.rules[0]!), "ruleOf null created & no addedVia");
-
-    // Remove waiting person
-    const rmPerson = (await runOperation(setUserOp, { action: "remove", person: addedPerson.person.person }, baseCaller)) as {
-      removed: { person: number };
-    };
-    assert(rmPerson.removed.person === addedPerson.person.person, "set_user remove person");
-
-    // analytics: list="active" with negative offset clamped to 0, valid days=7 vs invalid days=999 -> 30, note non-empty
-    const aActive = (await runOperation(analyticsOp, { list: "active", offset: -5, limit: 5 }, baseCaller)) as { people: unknown[] };
-    assert(Array.isArray(aActive.people), "analytics active list");
-    const a7 = (await runOperation(analyticsOp, { days: 7 }, baseCaller)) as { days: unknown[]; note: string };
-    const aDefault = (await runOperation(analyticsOp, { days: 999 }, baseCaller)) as { days: unknown[]; note: string };
-    assert(a7.days.length === 7 && aDefault.days.length === 30 && a7.note.includes("UTC"), "analytics span 7 vs default 30 & note");
-
-    // set_access: keepsUsernames on add (duplicate vs 2nd rule), remove (existing vs unknown id), anyone, public, validation
-    await s.platform.own.put("auth:providers", { github: false, google: true });
-    const googlePlatform = {
-      ...s.platform,
-      directory: s.dir,
-    } as unknown as Caller["platform"];
-    const adaGo: Caller = { ...baseCaller, platform: googlePlatform };
-    await s.dir.setAnyoneSignIn(adaGo.who, false);
-    await s.dir.config.set(adaGo.who, "usernames", "email");
-
-    // Adding a duplicate of the existing workspace rule should NOT trigger 428 (same 1 rule!)
-    const dupRule = await safe(() => runOperation(setAccessOp, { action: "add", kind: "workspace", value: "EXAMPLE.COM" }, adaGo));
-    assert(dupRule.ok || dupRule.status !== 428, "duplicate workspace rule must not trigger 428");
-
-    // Adding a second workspace rule (same kind, different value) MUST trigger 428!
-    const secondWsBlocked = await safe(() =>
-      runOperation(setAccessOp, { action: "add", kind: "workspace", value: "other.example.com" }, adaGo)
-    );
-    assert(!secondWsBlocked.ok && secondWsBlocked.status === 428, "second workspace rule 428");
-    // Adding a second rule triggers 428 unless proceed: true
-    const secondBlocked = await safe(() => runOperation(setAccessOp, { action: "add", kind: "github_org", value: "other-org" }, adaGo));
-    assert(!secondBlocked.ok && secondBlocked.status === 428 && secondBlocked.message === RULE_ENDS.email, "second rule 428");
-    const secondOk = (await runOperation(setAccessOp, { action: "add", kind: "github_org", value: "other-org", proceed: true }, adaGo)) as {
-      id: number;
-      kind: string;
-    };
-    assert(secondOk.kind === "github_org" && (await s.dir.config.get("usernames")) === "choose", "second rule proceed");
-
-    // Remove second rule, restore email rule, then removing the 1 workspace rule triggers 428!
-    const rmSecond = (await runOperation(setAccessOp, { action: "remove", id: secondOk.id }, adaGo)) as {
-      removed: { id: number; kind: string };
-    };
-    assert(typeof rmSecond.removed === "object" && rmSecond.removed.id === secondOk.id, "remove returns ruleOf(before)");
-    await s.dir.config.set(adaGo.who, "usernames", "email");
-    const rmLastBlocked = await safe(() => runOperation(setAccessOp, { action: "remove", id: addedRule.id }, adaGo));
-    assert(!rmLastBlocked.ok && rmLastBlocked.status === 428, "remove last workspace rule 428");
-
-    // Removing unknown id (when remove succeeds without prior list row) returns numeric id
-    const noBeforeDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
-      rules: Object.assign(Object.create(Object.getPrototypeOf(s.dir.rules)), s.dir.rules, {
-        list: async () => [],
-        remove: async () => {},
-      }),
-    }) as Directory;
-    const rmUnknown = (await runOperation(setAccessOp, { action: "remove", id: 999999 }, { ...adaGo, dir: noBeforeDir })) as {
-      removed: unknown;
-    };
-    assert(rmUnknown.removed === 999999, "remove unknown rule returns numeric id");
-
-    // set_access anyone=true triggers 428 without proceed, succeeds with proceed: true and returns before
-    const any428 = await safe(() => runOperation(setAccessOp, { action: "anyone", on: true }, adaGo));
-    assert(!any428.ok && any428.status === 428, "set_access anyone true 428");
-    const anyOk = (await runOperation(setAccessOp, { action: "anyone", on: true, proceed: true }, adaGo)) as {
-      anyoneSignIn: boolean;
-      before: boolean;
-    };
-    assert(anyOk.anyoneSignIn === true && anyOk.before === false, "set_access anyone returns before");
-
-    // set_access error messages exact
-    const badAnyMsg = await safe(() => runOperation(setAccessOp, { action: "anyone", on: 1 }, adaGo));
-    assert(!badAnyMsg.ok && badAnyMsg.message === "anyone needs on: true or false.", "set_access anyone exact error");
-    const badPubMsg = await safe(() => runOperation(setAccessOp, { action: "public", on: 1 }, adaGo));
-    assert(!badPubMsg.ok && badPubMsg.message === "public needs on: true or false.", "set_access public exact error");
-    const badAccAct = await safe(() => runOperation(setAccessOp, { action: "nope" }, adaGo));
-    assert(!badAccAct.ok && badAccAct.message === "action: add, remove, anyone or public.", "set_access bad action exact error");
-  } finally {
-    await disposeServer(s);
-  }
-}
-
-export async function runAdminMemoryCheck(): Promise<void> {
-  // Verify set_access public before/after in both directions on an isolated Directory
-  const dir = new Directory(memory(), { admins: ["ada"] });
-  await dir.users.signedIn("ada", "Ada", { create: true });
-  const caller: Caller = { dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT };
-  const initial = await dir.sharing();
-  const r1 = (await runOperation(adminOp("set_access"), { action: "public", on: !initial }, caller)) as {
-    publicSharing: boolean;
-    before: boolean;
-  };
-  assert(r1.before === initial && r1.publicSharing === !initial, "set_access public toggle 1");
-  const r2 = (await runOperation(adminOp("set_access"), { action: "public", on: initial }, caller)) as {
-    publicSharing: boolean;
-    before: boolean;
-  };
-  assert(r2.before === !initial && r2.publicSharing === initial, "set_access public toggle 2");
 }

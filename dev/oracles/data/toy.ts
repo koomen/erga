@@ -107,22 +107,40 @@ export const makeToyDir = () => ({
   docs: new Map<string, { id: string; owner: string; slug: string; title: string; slugSet: boolean }>(),
   history: new Map<string, string>(),
   perms: new Map<string, Map<string, Role>>(),
+  /** The accounts. `access`: an admin listed them (the people's list). `groups`: what their providers said they are in. */
   users: new Map<string, { admin: boolean; access: boolean; groups: string[] }>(),
-  rules: new Set<string>(),
-  anyoneSignIn: false,
+  /** Who can sign in as a user: the one rule that is set, and only it lets a user in. */
+  signIn: "people" as ToySignIn,
+  /** The one group (`kind:value`), or null: its members sign in while the rule is `group`, and it decides nothing else. */
+  group: null as string | null,
+  /** Single sign-on: the organization's sign-in decides who is in, and the rule is not asked. */
+  sso: false,
   publicSharing: false,
   /** The addresses accounts' sign-ins verified: address → login ("": more than one account's). */
   emails: new Map<string, string>(),
-  /** The addresses an admin added people by, who wait for their first sign-in. */
-  invited: new Set<string>(),
+  /** The addresses an admin added people by, who wait for their first sign-in: each with the role it gets. */
+  invited: new Map<string, "admin" | "user">(),
+  /** The invited addresses that a sign-in verified once: from then on that provider account is the one invited, verified or not. */
+  matched: new Set<string>(),
 });
 export type ToyDir = ReturnType<typeof makeToyDir>;
+export type ToySignIn = "anyone" | "group" | "people";
 export const toySharing = (d: ToyDir) => d.publicSharing;
+/** The rule that is in effect: with single sign-on, anyone the organization admits. */
+export const toySignIn = (d: ToyDir): ToySignIn => (d.sso ? "anyone" : d.signIn);
+/**
+ * Whether the one rule lets a user in: anyone; the listed people only (a member of the group who is not listed stays
+ * out); or the group's members only (a listed person outside it stays out, and with no group set, nobody comes in).
+ */
+const toyRuleAdmits = (d: ToyDir, who: { listed: boolean; groups: readonly string[] }): boolean => {
+  const rule = toySignIn(d);
+  return rule === "anyone" || (rule === "people" ? who.listed : d.group !== null && who.groups.includes(d.group));
+};
+/** Whether an account may sign in: an admin always; a user by the one rule (its groups say nothing once they are old). */
 export function toyMaySignIn(d: ToyDir, login: string): boolean {
   const u = d.users.get(login.toLowerCase());
   if (!u) return false;
-  if (u.admin || u.access || d.anyoneSignIn) return true;
-  return u.groups.some((g) => d.rules.has(g));
+  return u.admin || toyRuleAdmits(d, { listed: u.access, groups: u.groups });
 }
 function freeSlug(d: ToyDir, owner: string, id: string, base: string, explicit: boolean): string | null {
   const taken = new Set([...d.docs.values()].filter((x) => x.owner === owner && x.id !== id).flatMap((x) => [x.slug, x.id]));
@@ -165,17 +183,39 @@ export function toyDirRole(d: ToyDir, who: { login: string; onlyDoc?: string } |
   const any = toySharing(d) ? (pm.get("*") ?? null) : null;
   return own && any ? (ROLE_RANK[own] >= ROLE_RANK[any] ? own : any) : (own ?? any);
 }
-/** Whether someone with no account yet may join by this address: open sign-in, an admin added it, or a Workspace rule for its domain. */
-export const toyMayJoin = (d: ToyDir, email: string) =>
-  d.anyoneSignIn || d.invited.has(email) || d.rules.has(`workspace:${email.slice(email.indexOf("@") + 1)}`);
 /**
- * Dee signs in, where she may join: her account the first time, and then each time the shares that waited under her
- * address, only while her provider verifies it (an unverified address, or a noreply one, claims nothing).
+ * Whether someone with no account yet may join at their first sign-in, by the groups their provider vouches for now
+ * and the address an admin may have added them by (which counts only while their provider verifies it): an invited
+ * admin always; a user by the one rule, where the listed are the invited.
+ */
+export function toyMayJoin(d: ToyDir, email: string, groups: readonly string[], verified: boolean): boolean {
+  const invitedAs = toyInvitedAs(d, email, verified);
+  return invitedAs === "admin" || toyRuleAdmits(d, { listed: invitedAs !== undefined, groups });
+}
+/** The role an admin added this person with, if their sign-in is the one invited: it verifies the address, or did once. */
+export const toyInvitedAs = (d: ToyDir, email: string, verified: boolean) =>
+  verified || d.matched.has(email) ? d.invited.get(email) : undefined;
+/**
+ * Whether a share may wait under an address with no account yet (never asked while anyone signs in), as its first
+ * sign-in would come in: an admin added it as an admin; else an admin listed it, while the listed people sign in; or
+ * the group is the Workspace of its domain, while the group's members do.
+ */
+const toyAddressJoins = (d: ToyDir, email: string) =>
+  toySignIn(d) === "people"
+    ? d.invited.has(email)
+    : d.invited.get(email) === "admin" || d.group === `workspace:${email.slice(email.indexOf("@") + 1)}`;
+/**
+ * Dee signs in, where she may join: her account the first time (with the role an admin added her with, whose wait
+ * ends), and then each time the shares that waited under her address, only while her provider verifies it (an
+ * unverified address, or a noreply one, claims nothing).
  */
 export function toyJoin(d: ToyDir, login: string, email: string, groups: string[], verified: boolean): boolean {
   if (!d.users.has(login)) {
-    if (!toyMayJoin(d, email)) return false;
-    d.users.set(login, { admin: false, access: false, groups });
+    if (verified && d.invited.has(email)) d.matched.add(email);
+    if (!toyMayJoin(d, email, groups, verified)) return false;
+    const role = toyInvitedAs(d, email, verified);
+    if (role && d.invited.delete(email)) d.matched.delete(email);
+    d.users.set(login, { admin: role === "admin", access: role === "user", groups });
   }
   if (!verified) {
     if (d.emails.get(email) === login) d.emails.delete(email);
@@ -192,7 +232,8 @@ export function toyJoin(d: ToyDir, login: string, email: string, groups: string[
 }
 /**
  * Why a share is refused: a typed name that is neither, an address two accounts have, a username nobody has, someone
- * who can't sign in (to an admin, with the offer to let them in); or another refusal.
+ * who can't sign in (to an admin, with the offer to let them in, while the listed people sign in: with a group, no
+ * list lets someone else in, so there is no offer); or another refusal.
  */
 export type ShareWhy = "invalid" | "ambiguous" | "no-user" | "no-access" | "no-access-offer" | "other";
 /** A share of a username or an email (its account's, or waiting under the address where it may join), or "*". */
@@ -213,16 +254,17 @@ export function toyDirShare(
     if (!email && !/^[a-z0-9][a-z0-9-]{0,38}$/.test(t)) return "invalid";
     const login = email ? d.emails.get(t) : t;
     if (login === "") return "ambiguous";
-    if (role !== null && !d.anyoneSignIn) {
+    if (role !== null && toySignIn(d) !== "anyone") {
       const user = login !== undefined && d.users.has(login);
-      if (user ? !toyMaySignIn(d, login!) : !(email && toyMayJoin(d, t))) {
+      if (user ? !toyMaySignIn(d, login!) : !(email && toyAddressJoins(d, t))) {
         if (!user && !email) return "no-user";
+        if (toySignIn(d) === "group") return "no-access";
         // An admin lets them in, as the Access page's Add user does: an account gets access; an address waits.
         const admin = !!d.users.get(who.login)?.admin;
         if (!add) return admin ? "no-access-offer" : "no-access";
         if (!admin) return "other";
         if (user) d.users.get(login!)!.access = true;
-        else d.invited.add(t);
+        else d.invited.set(t, "user");
       }
     }
     target = login ?? t;
@@ -244,8 +286,10 @@ export function toyDirLocate(d: ToyDir, owner: string, seg: string): { id: strin
   const h = d.history.get(`${owner}/${seg}`);
   return h && d.docs.has(h) ? { id: h, via: "history" } : null;
 }
-export const toySetRule = (d: ToyDir, kind: RuleKind, value: string, on: boolean) =>
-  on ? d.rules.add(`${kind}:${value.toLowerCase()}`) : d.rules.delete(`${kind}:${value.toLowerCase()}`);
+/** Sets the one group: it takes the place of the group before it. */
+export const toySetGroup = (d: ToyDir, kind: RuleKind, value: string) => void (d.group = `${kind}:${value.toLowerCase()}`);
+/** Takes the group away: while the rule is `group`, only admins sign in. */
+export const toyClearGroup = (d: ToyDir) => void (d.group = null);
 export function toyRedirect(rules: readonly { from: string; to: string; status: number }[], path: string, search: string) {
   for (const r of rules) {
     const stem = r.from.endsWith("*") ? r.from.slice(0, -1) : null;

@@ -1,6 +1,6 @@
 // The server's own settings and people, on the admin pages (/admin: each setting is on the page of what it governs): the settings, the API keys and the changelog
 // (read; a key is cleared here, and set only on the page), how people sign in (read, switch, clear: an app's values are
-// set only on the page), the users, and the access rules. Each needs admin power (`admin`), and the directory checks
+// set only on the page), the users, and who can sign in. Each needs admin power (`admin`), and the directory checks
 // who's asking itself (Users.mustAdmin). Reads stay apart from changes: an app may allow the reads with no prompt.
 
 import {
@@ -14,6 +14,8 @@ import {
   roleValue,
   type RuleKind,
   ruleValue,
+  SIGN_IN_RULES,
+  type SignInRule,
   type User,
   USERNAME_RULES,
   type UsernameRule,
@@ -125,24 +127,21 @@ export const ADMIN_OPERATIONS: Operation[] = [
       const key = String(args.key ?? "");
       const set = async (value: unknown) => {
         if (key == "usernames") await ruleApplies(platform, value);
-        if (key == "anyone_sign_in" && typeof value == "boolean")
-          await keepsUsernames(
-            caller,
-            args.proceed,
-            (f) => ({ ...f, anyoneSignIn: value }),
-            () => dir.setAnyoneSignIn(who, value)
-          );
-        else return dir.config.set(who, key, value);
+        // (As the setting reads it, so no spelling of a rule goes around its guards.)
+        const rule = key == "sign_in" && typeof value == "string" ? value.trim().toLowerCase() : null;
+        if (!isSignInRule(rule)) return dir.config.set(who, key, value);
+        await setSignIn(caller, args.proceed, rule);
         return dir.config.entry(key);
       };
       if (args.reset === true) {
-        if (key == "anyone_sign_in") {
-          const def = (await dir.config.entry(key)).default === true;
+        if (key == "sign_in") {
+          dir.ownsSignIn();
+          const def = (await dir.config.entry(key)).default as SignInRule;
           return entryOf(
             await keepsUsernames(
               caller,
               args.proceed,
-              (f) => ({ ...f, anyoneSignIn: def }),
+              (f, rules) => groupNow(def, rules, f),
               () => dir.config.reset(who, key)
             )
           );
@@ -245,10 +244,10 @@ export const ADMIN_OPERATIONS: Operation[] = [
           ),
           ...people.map(personOf),
         ],
-        rules: rules.map(ruleOf),
+        group: rules[0] ? ruleOf(rules[0]) : null,
         suggestions,
         ...everyone,
-        note: "On the server every person is an admin or a user; each document's own shares decide what they can do on it. users: admins and accounts explicitly added by an admin; an account that came in through a group, open sign-in or SSO isn't listed. waiting: added, not signed in yet (use its id as person). bootstrap: the dev server's own admin (DEV_LOGIN), fixed. Tell the user the role labels (Admin, User).",
+        note: "On the server every person is an admin or a user; each document's own shares decide what they can do on it. signIn is the one rule that lets users in: anyone, group (only the members of group) or people (only the users listed here). Admins can always sign in. users: the admins and the people an admin listed; an account that came in through the group, while anyone signs in, or by single sign-on isn't listed. waiting: added, not signed in yet (use its id as person). bootstrap: the dev server's own admin (DEV_LOGIN), fixed. Tell the user the role labels (Admin, User).",
       };
     },
   },
@@ -268,7 +267,8 @@ export const ADMIN_OPERATIONS: Operation[] = [
     asks: (args) => {
       const whom = said(args.handle ?? args.login ?? `person ${args.person}`);
       if (args.action == "add") return `Add the user ${whom} with the role ${said(args.role ?? "none")}`;
-      if (args.action == "remove") return `Remove the waiting invite ${whom}`;
+      if (args.action == "remove")
+        return args.person != null ? `Remove the waiting invite ${whom}` : `Take the user ${whom} off the list of people who can sign in`;
       return `Change the role of the user ${whom} to ${said(args.role)}`;
     },
     run: async (args, { dir, who, platform }) => {
@@ -291,6 +291,7 @@ export const ADMIN_OPERATIONS: Operation[] = [
         return userOf(await dir.users.setRole(who, String(need(args, "login", action)), roleValue(role)));
       }
       if (action == "remove") {
+        if (args.login != null) return userOf(await dir.users.unlist(who, String(args.login)));
         const person = Number(need(args, "person", action));
         await dir.people.remove(who, person);
         return { removed: { person } };
@@ -302,56 +303,43 @@ export const ADMIN_OPERATIONS: Operation[] = [
     ...ADMIN_TOOL_SPECS.set_access,
     asks: (args) => {
       if (args.action == "public") return `Turn public sharing ${args.on ? "on" : "off"} for the whole server`;
-      if (args.action == "anyone") return `Turn open sign-in ${args.on ? "on" : "off"} for the whole server${proceeds(args)}`;
-      if (args.action == "add") return `Add the access rule ${said(args.kind)} ${said(args.value)}${proceeds(args)}`;
-      return `Remove the access rule ${said(args.id)}${proceeds(args)}`;
+      if (args.action == "sign_in")
+        return `Let ${SIGN_IN_ASKS[args.rule as SignInRule] ?? said(args.rule)} sign in to the server${proceeds(args)}`;
+      if (!args.value) return `Take away the group whose members can sign in${proceeds(args)}`;
+      return `Make ${said(args.kind)} ${said(args.value)} the group whose members can sign in${proceeds(args)}`;
     },
     run: async (args, caller) => {
       const { dir, who } = caller;
       const action = args.action;
-      if (action == "add") {
-        const rule = {
-          kind: need<RuleKind>(args, "kind", action),
-          value: need(args, "value", action),
-        };
+      if (action == "group") {
+        dir.ownsSignIn();
+        // No value: no group.
+        if (args.value == null || String(args.value).trim() == "")
+          return keepsUsernames(
+            caller,
+            args.proceed,
+            (f) => ({ ...f, group: null }),
+            async () => {
+              await dir.rules.clear(who);
+              return { group: null };
+            }
+          );
+        const kind = need<RuleKind>(args, "kind", action);
+        const value = ruleValue(kind, need(args, "value", action));
+        const rule = await dir.signIn();
         return keepsUsernames(
           caller,
           args.proceed,
-          (f) => {
-            const value = ruleValue(rule.kind, rule.value);
-            return f.rules.some((r) => r.kind == rule.kind && r.value == value)
-              ? f
-              : { ...f, rules: [...f.rules, { kind: rule.kind, value }] };
-          },
-          async () => ruleOf(await dir.rules.add(who, rule))
+          (f) => groupNow(rule, [{ kind, value }], f),
+          async () => ruleOf(await dir.rules.set(who, { kind, value }))
         );
       }
-      if (action == "remove") {
-        const id = Number(need(args, "id", action));
-        const before = (await dir.rules.list(who)).find((r) => r.id == id);
-        return keepsUsernames(
-          caller,
-          args.proceed,
-          (f) => ({ ...f, rules: f.rules.filter((r) => !(r.kind == before?.kind && r.value == before.value)) }),
-          async () => {
-            await dir.rules.remove(who, id);
-            return { removed: before ? ruleOf(before) : id };
-          }
-        );
-      }
-      if (action == "anyone") {
-        if (typeof args.on != "boolean") throw new OperationError({ message: "anyone needs on: true or false.", status: 400 });
-        const before = await dir.anyoneSignIn();
-        const on = args.on;
-        return keepsUsernames(
-          caller,
-          args.proceed,
-          (f) => ({ ...f, anyoneSignIn: on }),
-          async () => {
-            await dir.setAnyoneSignIn(who, on);
-            return { ...(await everyoneOf(dir)), before };
-          }
-        );
+      if (action == "sign_in") {
+        const rule = need(args, "rule", action);
+        if (!isSignInRule(rule)) throw new OperationError({ message: `rule: ${SIGN_IN_RULES.join(", ")}.`, status: 400 });
+        const before = await dir.signIn();
+        await setSignIn(caller, args.proceed, rule);
+        return { ...(await everyoneOf(dir)), before };
       }
       if (action == "public") {
         if (typeof args.on != "boolean") throw new OperationError({ message: "public needs on: true or false.", status: 400 });
@@ -359,16 +347,39 @@ export const ADMIN_OPERATIONS: Operation[] = [
         await dir.setPublicSharing(who, args.on);
         return { ...(await everyoneOf(dir)), before };
       }
-      throw new OperationError({ message: "action: add, remove, anyone or public.", status: 400 });
+      throw new OperationError({ message: "action: sign_in, group or public.", status: 400 });
     },
   },
 ];
 
-/** Everyone else, as people and set_access answer: whether anyone can sign in, and whether users may share with anyone with the link now. */
+/** The server's own rules, as people and set_access answer: who can sign in, and whether users may share with anyone with the link now. */
 async function everyoneOf(dir: Directory) {
-  const [anyoneSignIn, publicSharing] = await Promise.all([dir.anyoneSignIn(), dir.sharing()]);
-  return { anyoneSignIn, publicSharing };
+  const [signIn, publicSharing] = await Promise.all([dir.signIn(), dir.sharing()]);
+  return { signIn, publicSharing };
 }
+
+const isSignInRule = (v: unknown): v is SignInRule => (SIGN_IN_RULES as readonly unknown[]).includes(v);
+/** Whom each rule lets in, in an agent's question. */
+const SIGN_IN_ASKS: Record<SignInRule, string> = {
+  anyone: "anyone",
+  group: "only the members of the group",
+  people: "only the listed people",
+};
+
+/** The usernames rule's facts with the sign-in rule `rule`: the group counts only while it decides. */
+const groupNow = (rule: SignInRule, rules: Pick<AccessRule, "kind" | "value">[], f: UsernameFacts): UsernameFacts => ({
+  ...f,
+  group: (rule == "group" && rules[0]) || null,
+});
+
+/** Sets who can sign in; a change that stops the usernames rule that is set asks first (keepsUsernames). */
+const setSignIn = (caller: Caller, proceed: unknown, rule: SignInRule) =>
+  keepsUsernames(
+    caller,
+    proceed,
+    (f, rules) => groupNow(rule, rules, f),
+    () => caller.dir.setSignIn(caller.who, rule)
+  );
 
 function entryOf(e: ConfigEntry) {
   const locked = e.locked;
@@ -449,14 +460,14 @@ async function ruleApplies(platform: Caller["platform"], value: unknown): Promis
 async function keepsUsernames<T>(
   caller: Caller,
   proceed: unknown,
-  after: (now: UsernameFacts) => UsernameFacts,
+  after: (now: UsernameFacts, rules: AccessRule[]) => UsernameFacts,
   change: () => Promise<T>
 ): Promise<T> {
   const { dir, who, platform } = caller;
   if (!platform) return change();
-  const [entry, now] = await Promise.all([dir.config.entry("usernames"), usernameFacts(platform)]);
+  const [entry, now, rules] = await Promise.all([dir.config.entry("usernames"), usernameFacts(platform), dir.rules.all()]);
   const rule = entry.value as UsernameRule;
-  const ends = rule != "choose" && !entry.locked && !whyNot(rule, now) && whyNot(rule, after(now)) ? RULE_ENDS[rule] : null;
+  const ends = rule != "choose" && !entry.locked && !whyNot(rule, now) && whyNot(rule, after(now, rules)) ? RULE_ENDS[rule] : null;
   if (ends && proceed !== true) throw new OperationError({ message: ends, status: 428 });
   const done = await change();
   if (ends) await dir.config.set(who, "usernames", "choose");

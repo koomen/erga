@@ -1,14 +1,23 @@
 // Who may use the server: on the server every person is either an admin or a user (server/directory/users.ts,
-// people.ts: added by their GitHub or Google account before their first sign-in too), group rules
-// (server/directory/access.ts: a Google Workspace organization by the hd claim, a GitHub organization), and Anyone can
-// sign in (`anyone_sign_in`) for everyone else. Document shares (by person or "*") decide what someone can do on a
-// document; users share with anyone with the link only while public sharing is on. On an in-memory database with D1's
-// migrations.
+// people.ts: added by their GitHub or Google account before their first sign-in too). Admins always sign in; a user
+// only by the one rule that is set (the setting `sign_in`, Directory.maySignIn): anyone; the members of the one group
+// (server/directory/access.ts: a Google Workspace organization by the hd claim, or a GitHub organization); or the
+// listed people. Document shares (by person or "*") decide what someone can do on a document; users share with anyone
+// with the link only while public sharing is on. On an in-memory database with D1's migrations (what the migrations
+// make of a server that was: access-migrations.test.ts).
 
-import { Database } from "bun:sqlite";
-import { readdirSync, readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
-import { Directory, groupOf, type Vouched } from "../../../server/directory/index.ts";
+import { allTools, runTool } from "../../../agents/tools.ts";
+import {
+  Directory,
+  groupOf,
+  type RuleKind,
+  SIGN_IN_KEY,
+  SIGN_IN_RULES,
+  type SignInRule,
+  type UserRole,
+  type Vouched,
+} from "../../../server/directory/index.ts";
 import { resolve } from "../../../server/identity/accounts.ts";
 import { memory } from "../../helpers/memory-sql.ts";
 import { quietConsole } from "../../helpers/quiet.ts";
@@ -40,52 +49,320 @@ const lookup = async (_provider: string, login: string) =>
 const fresh = () => new Directory(memory(), { admins: ["koomen"], providers: ["github", "google"], lookup });
 /** An account someone made at their first sign-in (no explicit individual access of its own). */
 const joined = (dir: Directory, name: string, v: Vouched) => dir.identities.createAccount(name, v);
+/** The one group whose members sign in, and the rule that makes it decide. */
+const group = async (dir: Directory, kind: RuleKind, value: string) => {
+  const rule = await dir.rules.set(ADMIN, { kind, value });
+  await dir.setSignIn(ADMIN, "group");
+  return rule;
+};
+/** The changelog's lines for the group, oldest first: what happened, and to which group. */
+const groupLog = async (dir: Directory) =>
+  (await dir.config.history(ADMIN, { limit: 100 })).versions
+    .reverse()
+    .flatMap((v) => v.changes)
+    .filter((c) => c.key == "access")
+    .map((c) => `${c.access?.event} ${c.access?.kind}:${c.access?.value}`);
 /** A server whose users share with anyone with the link: public sharing is on. */
 const sharing = async (dir: Directory) => (await dir.setPublicSharing(ADMIN, true), dir);
 
-test("who may sign in: admin, explicit user access, matching group rule, or Anyone can sign in", async () => {
+test("who may sign in: admins always; a user only by the one rule that is set: anyone, the group's members, or the listed people", async () => {
   const dir = fresh();
+  // dee is in the group and not listed; lu is listed and outside the group; mo is both; pat is neither. ann is an
+  // admin outside the group, with an account; koomen is the server's own admin (no account yet).
   await joined(dir, "dee", github(1, "dee", ["acme"]));
-  expect(await dir.users.allowed("dee")).toBe(false);
-  await dir.rules.add(ADMIN, { kind: "github_org", value: "acme" });
-  expect(await dir.users.allowed("dee")).toBe(true);
-  await dir.setAnyoneSignIn(ADMIN, true);
-  expect(await dir.users.allowed("dee")).toBe(true);
-  await dir.setAnyoneSignIn(ADMIN, false);
-  await dir.users.setRole(ADMIN, "dee", "user");
-  expect((await dir.users.get("dee"))?.access).toBe(true);
-  expect(await dir.users.allowed("dee")).toBe(true);
-  // Explicit access cleared: their account stays, and their groups decide.
-  await dir.users.add(ADMIN, "dee", { access: false });
-  expect((await dir.users.get("dee"))?.access).toBe(false);
-  expect(await dir.users.allowed("dee")).toBe(true);
-  // Remove the group rule: nothing lets them in now.
-  await dir.rules.remove(ADMIN, (await dir.rules.list(ADMIN))[0].id);
-  expect(await dir.users.allowed("dee")).toBe(false);
-  expect(await dir.users.allowed("koomen")).toBe(true);
+  await joined(dir, "lu", github(2, "lu", ["other"]));
+  await joined(dir, "mo", github(3, "mo", ["acme"]));
+  await joined(dir, "pat", github(4, "pat"));
+  await joined(dir, "ann", github(5, "ann", ["other"]));
+  await dir.users.setRole(ADMIN, "lu", "user");
+  await dir.users.setRole(ADMIN, "mo", "user");
+  await dir.users.setRole(ADMIN, "ann", "admin");
+  expect([(await dir.users.get("lu"))?.access, (await dir.users.get("dee"))?.access, (await dir.users.get("ann"))?.access]).toEqual([
+    true,
+    false,
+    false,
+  ]);
+  await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+  const PEOPLE = ["dee", "lu", "mo", "pat", "ann", "koomen"];
+  const under = async (rule: SignInRule) => {
+    await dir.setSignIn(ADMIN, rule);
+    const may = await Promise.all(PEOPLE.map((login) => dir.users.allowed(login)));
+    return PEOPLE.filter((_, i) => may[i]);
+  };
+  // As a server starts: the listed people. The group is set, and lets nobody in: its member dee stays out.
+  expect(await dir.signIn()).toBe("people");
+  expect(await under("people")).toEqual(["lu", "mo", "ann", "koomen"]);
+  // The group: its members only. Being listed lets nobody in: lu stays out.
+  expect(await under("group")).toEqual(["dee", "mo", "ann", "koomen"]);
+  expect(await under("anyone")).toEqual(PEOPLE);
+  // A rule that is no longer set lets nobody in, at once: each change decides alone, in any order.
+  for (const rule of ["group", "people", "anyone", "people", "group"] as const)
+    expect(await under(rule)).toEqual(
+      { anyone: PEOPLE, group: ["dee", "mo", "ann", "koomen"], people: ["lu", "mo", "ann", "koomen"] }[rule]
+    );
+  // Under the group, a place on the list changes nothing either way: mo, taken off it, is still in; pat, put on it, still out.
+  await dir.users.add(ADMIN, "mo", { access: false });
+  await dir.users.setRole(ADMIN, "pat", "user");
+  expect(await under("group")).toEqual(["dee", "mo", "ann", "koomen"]);
+  // Another group takes its place: the members of the group before it are out, the new one's are in.
+  await dir.rules.set(ADMIN, { kind: "github_org", value: "other" });
+  expect(await under("group")).toEqual(["lu", "ann", "koomen"]);
+  // An admin made a user is a listed person (setRole): out under the group they aren't in, in under people.
+  await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+  await dir.users.setRole(ADMIN, "ann", "user");
+  expect(await under("group")).toEqual(["dee", "mo", "koomen"]);
+  expect(await under("people")).toEqual(["lu", "pat", "ann", "koomen"]);
 });
 
-test("Anyone can sign in: off by default, on lets every account in, off refuses accounts with no own access or group", async () => {
+test("the sign-in rule: people as a server starts; anyone lets every account in, and any other rule refuses at once whom it doesn't name; admins only", async () => {
   const dir = fresh();
   const pat = github(20, "pat");
   await joined(dir, "pat", pat);
-  const at = async (on: boolean) => {
-    await dir.setAnyoneSignIn(ADMIN, on);
-    return [await dir.anyoneSignIn(), await dir.users.allowed("pat"), await dir.mayJoin(github(21, "new"))];
+  const at = async (rule: SignInRule) => {
+    expect(await dir.setSignIn(ADMIN, rule)).toBe(rule);
+    return [await dir.signIn(), await dir.users.allowed("pat"), await dir.mayJoin(github(21, "new"))];
   };
-  expect(await dir.anyoneSignIn()).toBe(false);
-  expect(await at(false)).toEqual([false, false, false]);
-  expect(await at(true)).toEqual([true, true, true]);
-  // Back off: the account that open sign-in let in signs in nowhere, at once.
-  expect(await at(false)).toEqual([false, false, false]);
+  expect([...SIGN_IN_RULES].sort()).toEqual(["anyone", "group", "people"]);
+  expect(await dir.signIn()).toBe("people");
+  expect(await dir.defaultRules()).toBe(true);
+  expect(await at("people")).toEqual(["people", false, false]);
+  expect(await at("anyone")).toEqual(["anyone", true, true]);
+  expect(await dir.defaultRules()).toBe(false);
+  // Back to the listed people: the account that open sign-in let in signs in nowhere, at once.
+  expect(await at("people")).toEqual(["people", false, false]);
   expect((await resolve(dir, pat, { join: false })).kind).toBe("refused");
-  await expect(dir.setAnyoneSignIn({ login: "pat" }, true)).rejects.toThrow("Only an admin");
-  expect(await dir.anyoneSignIn()).toBe(false);
+  // The group, with no group set: nobody but an admin.
+  await at("anyone");
+  expect(await at("group")).toEqual(["group", false, false]);
+  expect(await dir.users.allowed("koomen")).toBe(true);
+  expect(await dir.defaultRules()).toBe(false);
+  // Only an admin sets it, and only to one of the three.
+  await expect(dir.setSignIn({ login: "pat" }, "anyone")).rejects.toThrow("Only an admin");
+  await expect(dir.setSignIn(ADMIN, "everyone" as SignInRule)).rejects.toThrow("anyone, group, people");
+  await expect(dir.setSignIn(ADMIN, true as unknown as SignInRule)).rejects.toThrow("anyone, group, people");
+  expect(await dir.signIn()).toBe("group");
+  // A group alone, while the rule is people, is not the rules a server starts with.
+  await dir.setSignIn(ADMIN, "people");
+  expect(await dir.defaultRules()).toBe(true);
+  await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+  expect(await dir.defaultRules()).toBe(false);
+});
+
+test("single sign-on: the provider decides, so the rule reads anyone whatever is stored, everyone it admits signs in, and the rule can't be set", async () => {
+  const sql = memory();
+  // The same database, as a server with its own sign-in left it: the listed people only.
+  await new Directory(sql, { admins: ["koomen"], providers: ["github"] }).setSignIn(ADMIN, "people");
+  const dir = new Directory(sql, { admins: ["koomen"], providers: ["sso"] });
+  const pat: Vouched = { provider: "sso", subject: "s-pat", handle: "pat@example.com", name: null, emails: [], groups: [] };
+  expect(await dir.config.get("sign_in")).toBe("people");
+  expect(await dir.signIn()).toBe("anyone");
+  expect(await dir.mayJoin(pat)).toBe(true);
+  await joined(dir, "pat", pat);
+  expect((await dir.users.get("pat"))?.access).toBe(false);
+  expect(await dir.users.allowed("pat")).toBe(true);
+  for (const rule of SIGN_IN_RULES) await expect(dir.setSignIn(ADMIN, rule)).rejects.toThrow("With single sign-on");
+  // The tools too: not the rule, not its default, not the group.
+  const run = (name: string, args: Record<string, unknown>) => runTool(allTools().find((t) => t.name == name)!, args, { dir, who: ADMIN });
+  for (const [name, args] of [
+    ["set_access", { action: "sign_in", rule: "anyone" }],
+    ["set_access", { action: "group", kind: "workspace", value: "example.com" }],
+    ["set_access", { action: "group" }],
+    ["set_setting", { key: "sign_in", value: "anyone" }],
+    ["set_setting", { key: "sign_in", reset: true }],
+  ] as const)
+    await expect(run(name, args)).rejects.toThrow("With single sign-on");
+  expect([await dir.config.get("sign_in", { fresh: true }), await dir.rules.all({ fresh: true })]).toEqual(["people", []]);
+});
+
+test("joining, with no account yet: an invited admin always; a user by the rule that is set alone", async () => {
+  const dir = fresh();
+  await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+  // Invited as an admin and as a user, both outside the group; a member of the group, not invited; and a stranger.
+  const { person: boss } = await dir.addUser(ADMIN, { provider: "github", handle: "boss" }, "admin");
+  const { person: jo } = await dir.addUser(ADMIN, { provider: "github", handle: "jo" }, "user");
+  const WHO: Record<string, Vouched> = {
+    boss: github(Number(boss!.subject), "boss", ["other"]),
+    jo: github(Number(jo!.subject), "jo", ["other"]),
+    member: github(31, "member", ["acme"]),
+    stranger: github(32, "stranger", []),
+  };
+  const invited: Record<string, UserRole> = { boss: "admin", jo: "user" };
+  const under = async (rule: SignInRule) => {
+    await dir.setSignIn(ADMIN, rule);
+    const out: string[] = [];
+    for (const [name, v] of Object.entries(WHO)) {
+      const { may, person } = await dir.joining(v);
+      // The invite is found whatever the rule: it gives the role when they do come in.
+      expect(person?.role ?? null).toBe(invited[name] ?? null);
+      expect(await dir.mayJoin(v)).toBe(may);
+      if (may) out.push(name);
+    }
+    return out;
+  };
+  expect(await under("people")).toEqual(["boss", "jo"]);
+  // The group: the invited user outside it does not join; the invited admin does.
+  expect(await under("group")).toEqual(["boss", "member"]);
+  expect(await under("anyone")).toEqual(["boss", "jo", "member", "stranger"]);
+  // The invite taken away: the admin-to-be is a stranger again.
+  await dir.people.remove(ADMIN, boss!.id);
+  delete invited.boss;
+  expect(await under("group")).toEqual(["member"]);
+  // No group at all: under the group nobody joins but an invited admin.
+  await dir.rules.clear(ADMIN);
+  expect(await under("group")).toEqual([]);
+  await dir.people.setRole(ADMIN, jo!.id, "admin");
+  invited.jo = "admin";
+  expect(await under("group")).toEqual(["jo"]);
+  // Joined so, they sign in as the admin they were invited as.
+  const login = await dir.identities.createAccount("jo", WHO.jo, { role: "admin", waited: jo!.id });
+  expect(await dir.users.allowed(login)).toBe(true);
+});
+
+test("the list of people: unlist takes a user off it, and under people they sign in no more; an admin is refused", async () => {
+  const dir = fresh();
+  await joined(dir, "lu", github(2, "lu", ["acme"]));
+  await dir.users.setRole(ADMIN, "lu", "user");
+  await dir.users.add(ADMIN, "ann", { role: "admin" });
+  expect(await dir.users.allowed("lu")).toBe(true);
+  await expect(dir.users.unlist({ login: "lu" }, "lu")).rejects.toThrow("Only an admin");
+  await expect(dir.users.unlist(ADMIN, "nobody")).rejects.toThrow("nobody isn't a user");
+  await expect(dir.users.unlist(ADMIN, "ann")).rejects.toThrow("ann is an admin: admins can always sign in. Change their role first.");
+  await expect(dir.users.unlist(ADMIN, "koomen")).rejects.toThrow("koomen is an admin");
+  expect([(await dir.users.get("ann"))?.access, await dir.users.allowed("lu")]).toEqual([true, true]);
+  // Off the list: the account stays, a user as before, and it signs in no more, at once.
+  const off = await dir.users.unlist(ADMIN, "Lu");
+  expect(off).toMatchObject({ login: "lu", role: "user", access: false });
+  expect(await dir.users.get("lu")).toMatchObject({ login: "lu", role: "user", access: false });
+  expect(await dir.users.allowed("lu")).toBe(false);
+  expect((await resolve(dir, github(2, "lu", ["acme"]), { join: false })).kind).toBe("refused");
+  expect((await dir.identities.find("github", "2"))?.login).toBe("lu");
+  // The changelog has it, under the admin.
+  const { versions } = await dir.config.history(ADMIN, { limit: 1 });
+  expect(versions[0]).toMatchObject({ by: "koomen", changes: [{ key: "user", user: { login: "lu", event: "removed" } }] });
+  // Not a ban: the group they are in lets them in while it is the rule, and listed again they are in under people.
+  await group(dir, "github_org", "acme");
+  expect(await dir.users.allowed("lu")).toBe(true);
+  await dir.setSignIn(ADMIN, "people");
+  expect(await dir.users.allowed("lu")).toBe(false);
+  await dir.users.setRole(ADMIN, "lu", "user");
+  expect(await dir.users.allowed("lu")).toBe(true);
+  // Off the list twice is off the list.
+  await dir.users.unlist(ADMIN, "lu");
+  expect((await dir.users.unlist(ADMIN, "lu")).access).toBe(false);
+});
+
+test("one group at most: set takes the place of the group before it, clear takes it away, and the changelog has each", async () => {
+  // The open Access page hears each change of the group, by the one key of who can sign in.
+  const heard: string[] = [];
+  const dir = new Directory(memory(), {
+    admins: ["koomen"],
+    providers: ["github", "google"],
+    news: async (news) => void heard.push(...news.map((n) => n.key).filter((k) => !k.startsWith("change:"))),
+  });
+  const take = () => heard.splice(0);
+  // (How a new account gets its username depends on the group: its row on the Sign-in page hears it too.)
+  const HEARD = [SIGN_IN_KEY, "setting:usernames"];
+  const now = async () => (await dir.rules.all({ fresh: true })).map((r) => `${r.kind}:${r.value}`);
+  // Nothing to take away: nothing happens, and nothing is said.
+  await dir.rules.clear(ADMIN);
+  expect([await now(), await groupLog(dir), take()]).toEqual([[], [], []]);
+  const acme = await dir.rules.set(ADMIN, { kind: "github_org", value: "@Acme " });
+  expect(acme).toMatchObject({ kind: "github_org", value: "acme", addedBy: "koomen" });
+  expect([await now(), await groupLog(dir)]).toEqual([["github_org:acme"], ["added github_org:acme"]]);
+  expect(take()).toEqual(HEARD);
+  // The same group again: the rule it is, and no change.
+  expect(await dir.rules.set(ADMIN, { kind: "github_org", value: "ACME" })).toEqual(acme);
+  expect([await now(), await groupLog(dir), take()]).toEqual([["github_org:acme"], ["added github_org:acme"], []]);
+  // Another group: it is the one group, and the log has the one that went and the one that came.
+  const org = await dir.rules.set(ADMIN, { kind: "workspace", value: "Example.com" });
+  expect(org).toMatchObject({ kind: "workspace", value: "example.com" });
+  expect(org.id).not.toBe(acme.id);
+  expect(await dir.rules.list(ADMIN)).toEqual([org]);
+  expect(await now()).toEqual(["workspace:example.com"]);
+  expect(await groupLog(dir)).toEqual(["added github_org:acme", "removed github_org:acme", "added workspace:example.com"]);
+  expect(take()).toEqual(HEARD);
+  // A group that is refused changes nothing: the group before it stays.
+  await expect(dir.rules.set(ADMIN, { kind: "workspace", value: "not a domain" })).rejects.toThrow("isn't a domain");
+  await expect(dir.rules.set({ login: "bo" }, { kind: "github_org", value: "acme" })).rejects.toThrow("Only an admin");
+  expect([await now(), take()]).toEqual([["workspace:example.com"], []]);
+  // Taken away: no group, and while the group is the rule only admins sign in.
+  await dir.setSignIn(ADMIN, "group");
+  expect(take()).toEqual(["setting:sign_in", ...HEARD]);
+  await joined(dir, "eve", google("g-eve", "eve@example.com", "example.com"));
+  await dir.users.setRole(ADMIN, "eve", "user");
+  take();
+  expect([await dir.users.allowed("eve"), await dir.mayJoin(google("g-new", "new@example.com", "example.com"))]).toEqual([true, true]);
+  await expect(dir.rules.clear({ login: "eve" })).rejects.toThrow("Only an admin");
+  expect(await dir.rules.clear(ADMIN)).toBeUndefined();
+  expect(await now()).toEqual([]);
+  expect(await groupLog(dir)).toEqual([
+    "added github_org:acme",
+    "removed github_org:acme",
+    "added workspace:example.com",
+    "removed workspace:example.com",
+  ]);
+  expect(take()).toEqual(HEARD);
+  expect([await dir.users.allowed("eve"), await dir.mayJoin(google("g-new", "new@example.com", "example.com"))]).toEqual([false, false]);
+  expect(await dir.users.allowed("koomen")).toBe(true);
+  expect(await dir.signIn()).toBe("group");
+  // A group set again: its members are in again.
+  await dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" });
+  expect(await dir.users.allowed("eve")).toBe(true);
+});
+
+test("the tools, as an admin's agent has them: set_access sets the rule, sets the group, and with no value takes the group away; set_user takes a user off the list", async () => {
+  const dir = fresh();
+  const run = (name: string, args: Record<string, unknown> = {}, who = ADMIN) =>
+    runTool(allTools().find((t) => t.name == name)!, args, { dir, who }) as Promise<any>;
+  const refused = (running: Promise<unknown>) =>
+    running.then(
+      () => null,
+      (e: { status: number }) => e.status
+    );
+  await joined(dir, "dee", github(1, "dee", ["acme"]));
+  await joined(dir, "lu", github(2, "lu", []));
+  await dir.users.setRole(ADMIN, "lu", "user");
+  const state = async () => {
+    const { signIn, group } = await run("people");
+    return [signIn, group && `${group.kind}:${group.value}`, await dir.users.allowed("dee"), await dir.users.allowed("lu")];
+  };
+  expect(await state()).toEqual(["people", null, false, true]);
+  // The group, then the rule that makes it decide.
+  expect(await run("set_access", { action: "group", kind: "github_org", value: "acme" })).toMatchObject({
+    kind: "github_org",
+    value: "acme",
+  });
+  expect(await state()).toEqual(["people", "github_org:acme", false, true]);
+  expect(await run("set_access", { action: "sign_in", rule: "group" })).toEqual({
+    signIn: "group",
+    publicSharing: false,
+    before: "people",
+  });
+  expect(await state()).toEqual(["group", "github_org:acme", true, false]);
+  // No value: the group is taken away, and the answer says that there is none. Only admins sign in until one is set.
+  expect(await run("set_access", { action: "group" })).toEqual({ group: null });
+  expect(await state()).toEqual(["group", null, false, false]);
+  expect(await dir.users.allowed("koomen")).toBe(true);
+  expect(await groupLog(dir)).toEqual(["added github_org:acme", "removed github_org:acme"]);
+  // Again, with none to take: the same answer, and no line more.
+  expect(await run("set_access", { action: "group", value: "" })).toEqual({ group: null });
+  expect(await groupLog(dir)).toEqual(["added github_org:acme", "removed github_org:acme"]);
+  // A user off the list, by their login: under people they sign in no more.
+  expect(await run("set_access", { action: "sign_in", rule: "people" })).toMatchObject({ signIn: "people", before: "group" });
+  expect(await state()).toEqual(["people", null, false, true]);
+  expect(await run("set_user", { action: "remove", login: "lu" })).toMatchObject({ login: "lu", role: "user" });
+  expect(await state()).toEqual(["people", null, false, false]);
+  expect((await run("people")).users.map((u: { login: string }) => u.login)).toEqual(["koomen"]);
+  // None of it without admin power.
+  for (const args of [{ action: "sign_in", rule: "anyone" }, { action: "group", kind: "github_org", value: "acme" }, { action: "group" }])
+    expect(await refused(run("set_access", args, { login: "lu", admin: false }))).toBe(403);
+  expect(await refused(run("set_user", { action: "remove", login: "dee" }, { login: "lu", admin: false }))).toBe(403);
+  expect(await state()).toEqual(["people", null, false, false]);
 });
 
 test("Google Workspace: the hd claim, never the email's domain; a personal account never matches", async () => {
   const dir = fresh();
-  await dir.rules.add(ADMIN, { kind: "workspace", value: "Example.com" });
+  await group(dir, "workspace", "Example.com");
   expect((await dir.rules.list(ADMIN)).some((r) => r.kind == "workspace" && r.value == "example.com")).toBe(true);
   expect(await dir.mayJoin(google("g1", "a@example.com", "example.com"))).toBe(true);
   // The email says example.com, but no hd: a personal account (or another Workspace's alias). No.
@@ -100,7 +377,7 @@ test("Google Workspace: the hd claim, never the email's domain; a personal accou
 
 test("GitHub organizations: as GitHub answered at each sign-in, recorded on the identity", async () => {
   const dir = fresh();
-  await dir.rules.add(ADMIN, { kind: "github_org", value: "acme" });
+  await group(dir, "github_org", "acme");
   expect(await dir.mayJoin(github(1, "fay", ["acme", "other"]))).toBe(true);
   expect(await dir.mayJoin(github(2, "gus", ["other"]))).toBe(false);
   expect(await dir.mayJoin(github(3, "hal", null))).toBe(false);
@@ -150,7 +427,7 @@ test("users added before their first sign-in: a GitHub account by its id, a Goog
 
 test("document roles are never capped by server role: a regular user owns and edits documents shared with them", async () => {
   const dir = fresh();
-  await dir.setAnyoneSignIn(ADMIN, true);
+  await dir.setSignIn(ADMIN, "anyone");
   await joined(dir, "kit", google("g-kit", "kit@example.com"));
   await dir.add({ id: "aaaaaaaa", owner: "kit", title: "Plan", created: 1, expires: null });
   expect(await dir.access({ login: "kit" }, (await dir.get("aaaaaaaa"))!)).toBe("owner");
@@ -158,54 +435,70 @@ test("document roles are never capped by server role: a regular user owns and ed
   expect(await dir.access({ login: "kit" }, (await dir.get("aaaaaaaa"))!)).toBe("owner");
 });
 
-test("maySignIn evaluates group rules and open sign-in in parallel, and short-circuits for explicit user access", async () => {
+test("maySignIn reads only what the rule that is set decides with; an admin is in with their own row alone", async () => {
   const sql = memory(),
     dir = new Directory(sql, { admins: ["koomen"] });
-  await dir.setAnyoneSignIn(ADMIN, true);
-  await joined(dir, "kit", google("g-kit", "kit@example.com"));
-  await joined(dir, "lee", google("g-lee", "lee@example.com"));
+  await joined(dir, "kit", github(1, "kit", ["acme"]));
+  await joined(dir, "lee", github(2, "lee", ["other"]));
+  await joined(dir, "ann", github(3, "ann", []));
   await dir.users.setRole(ADMIN, "lee", "user");
-  // A second server on the same database, so nothing is remembered yet; each read waits a moment, as D1's do.
-  let open = 0,
-    most = 0,
-    reads = 0;
-  const slow = {
-    ...sql,
-    all: async <T>(q: string, ...p: Parameters<typeof sql.all>[1][]) => {
-      reads++;
-      most = Math.max(most, ++open);
-      await new Promise((r) => setTimeout(r, 0));
-      open--;
-      return sql.all<T>(q, ...p);
-    },
+  await dir.users.setRole(ADMIN, "ann", "admin");
+  await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
+  /** What a server that remembers nothing yet reads to decide, by table: each read waits a moment, as D1's do. */
+  const cold = async (login: string) => {
+    const tables: string[] = [];
+    const slow = {
+      ...sql,
+      all: async <T>(q: string, ...p: Parameters<typeof sql.all>[1][]) => {
+        tables.push(/FROM (\w+)/.exec(q)![1]);
+        await new Promise((r) => setTimeout(r, 0));
+        return sql.all<T>(q, ...p);
+      },
+    };
+    const may = await new Directory(slow, { admins: ["koomen"] }).users.allowed(login);
+    return { may, tables: [...new Set(tables)].sort() };
   };
-  const cold = new Directory(slow, { admins: ["koomen"] });
-  // Account without explicit access evaluates group rules and anyone_sign_in in parallel.
-  expect(await cold.users.allowed("kit")).toBe(true);
-  expect(most).toBeGreaterThanOrEqual(2);
-  // Account with explicit user access short-circuits after reading its user row once.
-  reads = 0;
-  expect(await cold.users.allowed("lee")).toBe(true);
-  expect(reads).toBe(1);
+  // An admin: their row, and nothing more, whatever the rule.
+  for (const rule of SIGN_IN_RULES) {
+    await dir.setSignIn(ADMIN, rule);
+    expect(await cold("ann")).toEqual({ may: true, tables: ["users"] });
+  }
+  // Anyone, and the listed people: the rule, and the row has the rest. No group is read, nor what a sign-in said.
+  await dir.setSignIn(ADMIN, "anyone");
+  expect(await cold("kit")).toEqual({ may: true, tables: ["server_config", "users"] });
+  await dir.setSignIn(ADMIN, "people");
+  expect(await cold("lee")).toEqual({ may: true, tables: ["server_config", "users"] });
+  expect(await cold("kit")).toEqual({ may: false, tables: ["server_config", "users"] });
+  // The group: the group, and the groups their sign-ins said they are in.
+  await dir.setSignIn(ADMIN, "group");
+  const kit = await cold("kit");
+  expect(kit.may).toBe(true);
+  expect(kit.tables).toEqual(expect.arrayContaining(["access_rules", "identities", "server_config", "users"]));
+  expect((await cold("lee")).may).toBe(false);
 });
 
-test("the rules' own rules: admins only; groups only; values checked; explicit access cleared revokes admission", async () => {
+test("the group's own rules: admins only; a Workspace or a GitHub organization only; values checked", async () => {
   const dir = fresh();
-  await expect(dir.rules.add({ login: "bo" }, { kind: "workspace", value: "example.com" })).rejects.toThrow("Only an admin");
+  await expect(dir.rules.set({ login: "bo" }, { kind: "workspace", value: "example.com" })).rejects.toThrow("Only an admin");
   expect(await dir.rules.list(ADMIN)).toEqual([]);
-  await expect(dir.rules.add(ADMIN, { kind: "everybody", value: "" })).rejects.toThrow("isn't a kind of rule");
-  await expect(dir.rules.add(ADMIN, { kind: "account", value: "ada" })).rejects.toThrow("isn't a kind of rule");
-  await expect(dir.rules.add(ADMIN, { kind: "workspace", value: "not a domain" })).rejects.toThrow("isn't a domain");
+  await expect(dir.rules.list({ login: "bo" })).rejects.toThrow("Only an admin");
+  await expect(dir.rules.set(ADMIN, { kind: "everybody", value: "" })).rejects.toThrow("isn't a kind of group");
+  await expect(dir.rules.set(ADMIN, { kind: "account", value: "ada" })).rejects.toThrow("isn't a kind of group");
+  await expect(dir.rules.set(ADMIN, { kind: "workspace", value: "not a domain" })).rejects.toThrow("isn't a domain");
+  await expect(dir.rules.set(ADMIN, { kind: "github_org", value: "not a login" })).rejects.toThrow("isn't a GitHub organization's login");
+  await expect(dir.rules.set(ADMIN, { kind: "github_org" })).rejects.toThrow("Give the GitHub organization's login");
+  expect(await dir.rules.list(ADMIN)).toEqual([]);
   await expect(dir.addUser(ADMIN, { provider: "google", handle: "1+x@users.noreply.github.com" }, "user")).rejects.toThrow(
     "isn't an account's email address"
   );
-  const org = await dir.rules.add(ADMIN, { kind: "github_org", value: "acme" });
+  const org = await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
   expect(org.value).toBe("acme");
-  await dir.rules.remove(ADMIN, org.id);
+  // A Workspace in its place: no organization is the group any more.
+  await dir.rules.set(ADMIN, { kind: "workspace", value: "example.com" });
   expect((await dir.rules.list(ADMIN)).some((r) => r.kind == "github_org")).toBe(false);
   await dir.users.add(ADMIN, "lu");
   expect(await dir.users.allowed("lu")).toBe(true);
-  // Explicit access taken away, with no rule for them: they may not sign in.
+  // Their place on the list taken away, while the listed people sign in: they may not sign in.
   await dir.users.add(ADMIN, "lu", { access: false });
   expect(await dir.users.allowed("lu")).toBe(false);
   expect((await dir.users.get("lu"))?.access).toBe(false);
@@ -292,7 +585,7 @@ test("Add user: GitHub's rate limit is said as such; with the sign-in app, a pas
   }
 });
 
-test("public sharing: off by default, and independent of Anyone can sign in; on, the link opens for people signed in and signed out", async () => {
+test("public sharing: off by default, and independent of who can sign in; on, the link opens for people signed in and signed out", async () => {
   const dir = fresh();
   await dir.users.add(ADMIN, "ada");
   await dir.users.add(ADMIN, "cy");
@@ -303,7 +596,7 @@ test("public sharing: off by default, and independent of Anyone can sign in; on,
   // Off: the share is refused, for the owner and so for their agent (one operation).
   await expect(link()).rejects.toThrow("Public sharing is off on this server");
   expect((await dir.permissions("aaaaaaaa")).some((p) => p.login == "*")).toBe(false);
-  // Can turn public sharing on even while Anyone can sign in is off.
+  // Can turn public sharing on even while only the listed people sign in.
   await dir.setPublicSharing(ADMIN, true);
   await link();
   expect(await dir.isPublic("aaaaaaaa")).toBe(true);
@@ -317,10 +610,9 @@ test("public sharing: off by default, and independent of Anyone can sign in; on,
   expect(await dir.decide({ login: "cy" }, doc, [{ login: "*", role: "viewer" }])).toBe(null);
   expect(await dir.access({ login: "ada" }, doc)).toBe("owner");
   await expect(link()).rejects.toThrow("Public sharing is off");
-  // On again: it works as before, and toggling anyone_sign_in does not turn it off.
+  // On again: it works as before, and no change of who can sign in turns it off.
   await dir.setPublicSharing(ADMIN, true);
-  await dir.setAnyoneSignIn(ADMIN, true);
-  await dir.setAnyoneSignIn(ADMIN, false);
+  for (const rule of ["anyone", "group", "people"] as const) await dir.setSignIn(ADMIN, rule);
   expect(await dir.sharing()).toBe(true);
   expect(await dir.isPublic("aaaaaaaa")).toBe(true);
   expect(await dir.access({ login: "cy" }, doc)).toBe("viewer");
@@ -337,51 +629,108 @@ test("public sharing: anyone with the link as an editor gives any signed-in user
   await dir.add({ id: "bbbbbbbb", owner: "ada", title: "Notes", created: 1, expires: null });
   await dir.share({ login: "ada" }, "bbbbbbbb", "*", "editor");
   await dir.identities.createAccount("dee", google("g-dee", "dee@example.com"));
-  await dir.setAnyoneSignIn(ADMIN, true);
+  await dir.setSignIn(ADMIN, "anyone");
   expect(await dir.access({ login: "dee" }, (await dir.get("bbbbbbbb"))!)).toBe("editor");
 });
 
-test("a share goes only to someone who may sign in, and the page says why not; one made before stays", async () => {
+test("a share goes only to someone who may sign in by the rule that is set, and the page says why not; one made before stays", async () => {
   const dir = fresh();
   await dir.users.add(ADMIN, "ada");
   await dir.add({ id: "cccccccc", owner: "ada", title: "Brief", created: 1, expires: null });
   const shareTo = (login: string) => dir.share({ login: "ada" }, "cccccccc", login, "viewer");
-  // Nobody lets them in: refused, saying so.
-  await expect(shareTo("nobody@example.net")).rejects.toThrow("nobody@example.net doesn't have access to this Erga server yet");
+  const shared = async () => (await dir.permissions("cccccccc")).map((p) => p.login);
+  // An admin's own document: what a refusal offers the admin who shares.
+  await dir.add({ id: "eeeeeeee", owner: "koomen", title: "Notes", created: 1, expires: null });
+  const adminShares = (login: string, o?: { add: boolean }) => dir.share(ADMIN, "eeeeeeee", login, "viewer", o);
+  /** What a refusal says, and what it offers an admin to do instead (none: null). */
+  const refusal = (sharing: Promise<unknown>) =>
+    sharing.then(
+      () => null,
+      (e: { message: string; offer?: string }) => ({ message: e.message, offer: e.offer ?? null })
+    );
+  // The listed people sign in (as a server starts). Nobody lets them in: refused, saying so.
+  await expect(shareTo("nobody@example.net")).rejects.toThrow(
+    "nobody@example.net doesn't have access to this Erga server yet. Ask an admin to add them, then share it again."
+  );
   await expect(shareTo("nobody")).rejects.toThrow("There's no user nobody on this server");
-  // A user with explicit access: yes.
+  // A listed user: yes.
   await dir.identities.createAccount("cal", google("g-cal", "cal@example.com"), { role: "user" });
   await shareTo("cal");
   // By the address their sign-in verified: the share is their account's.
   expect((await shareTo("Cal@Example.com")).map((p) => p.login)).toEqual(["ada", "cal"]);
-  // A user without one, whom no group lets in: no.
+  // A user who isn't listed: no.
   await dir.identities.createAccount("bea", google("g-bea", "bea@example.com"));
   await expect(shareTo("bea")).rejects.toThrow("bea doesn't have access");
-  // An organization's rule: someone whose last sign-in recorded it, yes; someone else, no.
-  await dir.rules.add(ADMIN, { kind: "github_org", value: "acme" });
+  // Never signed in: no username yet, so by their address, if it may join: an admin listed it.
+  await expect(shareTo("fox")).rejects.toThrow("Share it with their email address instead");
+  await expect(shareTo("hal@example.net")).rejects.toThrow("doesn't have access");
+  await dir.addUser(ADMIN, { provider: "google", handle: "hal@example.net" }, "user");
+  await shareTo("hal@example.net");
+  // A group that is set lets nobody get a share while the listed people sign in: not its member, not its domain's address.
+  await dir.rules.set(ADMIN, { kind: "github_org", value: "acme" });
   await dir.identities.createAccount("dan", github(10, "dan", ["acme"]));
+  await expect(shareTo("dan")).rejects.toThrow("dan doesn't have access");
+  await dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" });
+  await expect(shareTo("gil@example.org")).rejects.toThrow("doesn't have access");
+  // To an admin the refusal offers to list them and share; taken, they are listed, and the share is made.
+  expect(await refusal(adminShares("bea"))).toEqual({
+    message: "bea doesn't have access to this Erga server yet.",
+    offer: "Add bea to this server and share",
+  });
+  expect((await adminShares("bea", { add: true })).map((p) => p.login)).toEqual(["koomen", "bea"]);
+  expect((await dir.users.get("bea"))?.access).toBe(true);
+  await shareTo("bea");
+
+  // The group's members sign in: an organization's member, as their last sign-in recorded, yes; someone else, no.
+  await group(dir, "github_org", "acme");
   await shareTo("dan");
   await dir.identities.createAccount("eli", github(11, "eli", ["other"]));
-  await expect(shareTo("eli")).rejects.toThrow("eli doesn't have access");
-  // Never signed in: no username yet, so by their address, if it may join: a Workspace rule for its domain.
+  const GROUP_ONLY = "Only the members of this server's group can sign in.";
+  await expect(shareTo("eli")).rejects.toThrow(`eli doesn't have access to this Erga server yet. ${GROUP_ONLY}`);
+  // A listed person outside the group gets no new share, and an address that waits on the list none either. The
+  // refusal offers an admin nothing, and adds nobody: a place on the list would let nobody in.
+  await dir.identities.createAccount("ned", google("g-ned", "ned@example.com"), { role: "user" });
+  await dir.addUser(ADMIN, { provider: "google", handle: "ivo@example.net" }, "user");
+  const waiting = (await dir.people.list(ADMIN)).map((w) => w.handle);
+  for (const to of ["ned", "eli", "ivo@example.net", "nobody@example.net"]) {
+    const no = { message: `${to} doesn't have access to this Erga server yet. ${GROUP_ONLY}`, offer: null };
+    expect(await refusal(shareTo(to))).toEqual(no);
+    expect(await refusal(adminShares(to))).toEqual(no);
+    expect(await refusal(adminShares(to, { add: true }))).toEqual(no);
+  }
+  expect([(await dir.users.get("eli"))?.access, (await dir.people.list(ADMIN)).map((w) => w.handle)]).toEqual([false, waiting]);
+  expect((await dir.permissions("eeeeeeee")).map((p) => p.login)).toEqual(["koomen", "bea"]);
   await expect(shareTo("fox")).rejects.toThrow("Share it with their email address instead");
-  await expect(shareTo("gil@example.org")).rejects.toThrow("doesn't have access");
-  await dir.rules.add(ADMIN, { kind: "workspace", value: "example.org" });
+  // An address an admin added as an admin joins whatever the rule (Directory.joining): it gets a share.
+  await dir.addUser(ADMIN, { provider: "google", handle: "zoe@example.net" }, "admin");
+  await shareTo("zoe@example.net");
+  await dir.share({ login: "ada" }, "cccccccc", "zoe@example.net", null);
+  // The shares made before stay (sign-in still checks them).
+  expect(await shared()).toEqual(["ada", "bea", "cal", "dan", "hal@example.net"]);
+  // An address joins only when the group is a Workspace with its domain.
+  await expect(shareTo("gil@example.org")).rejects.toThrow(`gil@example.org doesn't have access to this Erga server yet. ${GROUP_ONLY}`);
+  await dir.rules.set(ADMIN, { kind: "workspace", value: "example.org" });
   await shareTo("gil@example.org");
+  await expect(shareTo("gil@example.net")).rejects.toThrow(GROUP_ONLY);
   // Their first sign-in with that address verified takes it.
   const gil = google("g-gil", "gil@example.org", "example.org");
   await dir.identities.createAccount("gil", gil);
   await dir.claimShares("gil", gil);
-  expect((await dir.permissions("cccccccc")).map((p) => p.login)).toEqual(["ada", "cal", "dan", "gil"]);
+  expect(await shared()).toEqual(["ada", "bea", "cal", "dan", "gil", "hal@example.net"]);
   expect(await dir.access({ login: "gil" }, (await dir.get("cccccccc"))!)).toBe("viewer");
   // Anyone may sign in: anyone may get a share.
-  await dir.setAnyoneSignIn(ADMIN, true);
+  await dir.setSignIn(ADMIN, "anyone");
   await shareTo("fox");
-  // Shares made before stay when the rules change (sign-in still checks them).
-  await dir.setAnyoneSignIn(ADMIN, false);
-  expect((await dir.permissions("cccccccc")).map((p) => p.login)).toContain("fox");
-  // Stopping a share is always allowed; so is an admin.
+  await shareTo("eli");
+  // Shares made before stay when the rule changes (sign-in still checks them).
+  await dir.setSignIn(ADMIN, "people");
+  expect(await shared()).toContain("fox");
+  // Stopping a share is always allowed; so is an admin, whatever the rule.
   await dir.share({ login: "ada" }, "cccccccc", "fox", null);
+  await shareTo("koomen");
+  await dir.setSignIn(ADMIN, "group");
+  await dir.share({ login: "ada" }, "cccccccc", "eli", null);
+  await dir.share({ login: "ada" }, "cccccccc", "koomen", null);
   await shareTo("koomen");
 });
 
@@ -389,7 +738,7 @@ test("a share that waits under an address goes only to a sign-in that verified i
   const dir = fresh();
   await dir.users.add(ADMIN, "ada");
   await dir.add({ id: "dddddddd", owner: "ada", title: "Brief", created: 1, expires: null });
-  await dir.setAnyoneSignIn(ADMIN, true);
+  await dir.setSignIn(ADMIN, "anyone");
   for (const to of ["ivy@example.com", "ivy@users.noreply.github.com"]) await dir.share({ login: "ada" }, "dddddddd", to, "viewer");
   const waiting = ["ada", "ivy@example.com", "ivy@users.noreply.github.com"];
   const ivy = (emails: { email: string; verified: boolean }[]): Vouched => ({ ...google("g-ivy", "ivy@example.com"), emails });
@@ -406,89 +755,4 @@ test("a share that waits under an address goes only to a sign-in that verified i
   await dir.claimShares("ivy", ivy([{ email: "ivy@example.com", verified: true }]));
   expect((await dir.permissions("dddddddd")).map((p) => p.login)).toEqual(["ada", "ivy", "ivy@users.noreply.github.com"]);
   expect(await dir.access({ login: "ivy" }, (await dir.get("dddddddd"))!)).toBe("viewer");
-});
-
-test("migration 0004_drop_server_roles converts read/write users, waiting people, group rules, and anyone_access cleanly", async () => {
-  const MIGRATIONS = new URL("../../../server/migrations/", import.meta.url).pathname;
-  const files = readdirSync(MIGRATIONS)
-    .filter((n) => n.endsWith(".sql"))
-    .sort();
-  const runPre0004 = (anyoneAccess: string | null, publicSharing: string | null) => {
-    const db = new Database(":memory:", { strict: true });
-    db.exec("PRAGMA foreign_keys = ON");
-    for (const f of files) {
-      if (f === "0004_drop_server_roles.sql") break;
-      db.exec(readFileSync(MIGRATIONS + f, "utf8"));
-    }
-    db.exec(`
-      INSERT INTO users (login, name, role, access, created) VALUES
-        ('ada', 'Ada', 'admin', NULL, 1),
-        ('bo', 'Bo', 'user', 'read', 2),
-        ('cy', 'Cy', 'user', 'write', 3),
-        ('dee', 'Dee', 'user', NULL, 4);
-      INSERT INTO people (provider, handle, subject, role, created, added_by, login) VALUES
-        ('github', 'eve', '101', 'read', 10, 'ada', NULL),
-        ('google', 'fay@example.com', NULL, 'write', 11, 'ada', NULL),
-        ('google', 'gus@example.com', NULL, 'admin', 12, 'ada', NULL),
-        ('sso', 'bo@example.com', NULL, 'read', 13, 'ada', 'bo');
-      INSERT INTO access_rules (kind, value, access, created, added_by) VALUES
-        ('workspace', 'example.com', 'read', 20, 'ada'),
-        ('github_org', 'acme', 'write', 21, 'ada'),
-        ('github_org', 'blocked', 'none', 22, 'ada'),
-        ('everybody', '', 'read', 23, 'ada');
-    `);
-    if (anyoneAccess !== null) {
-      db.query("INSERT INTO server_config (key, value, updated, updated_by) VALUES ('anyone_access', ?1, 30, 'ada')").run(anyoneAccess);
-    }
-    if (publicSharing !== null) {
-      db.query("INSERT INTO server_config (key, value, updated, updated_by) VALUES ('public_sharing', ?1, 31, 'ada')").run(publicSharing);
-    }
-    db.exec(readFileSync(`${MIGRATIONS}0004_drop_server_roles.sql`, "utf8"));
-    return db;
-  };
-
-  // Case 1: anyone_access = "read" -> anyone_sign_in = true, public_sharing preserved
-  const dbRead = runPre0004('"read"', "true");
-  expect(dbRead.query("SELECT login, role, access FROM users ORDER BY login").all()).toEqual([
-    { login: "ada", role: "admin", access: null },
-    { login: "bo", role: "user", access: "user" },
-    { login: "cy", role: "user", access: "user" },
-    { login: "dee", role: "user", access: null },
-  ]);
-  expect(dbRead.query("SELECT provider, handle, role, login FROM people ORDER BY id").all()).toEqual([
-    { provider: "github", handle: "eve", role: "user", login: null },
-    { provider: "google", handle: "fay@example.com", role: "user", login: null },
-    { provider: "google", handle: "gus@example.com", role: "admin", login: null },
-    { provider: "sso", handle: "bo@example.com", role: "user", login: "bo" },
-  ]);
-  expect(dbRead.query("SELECT kind, value FROM access_rules ORDER BY id").all()).toEqual([
-    { kind: "workspace", value: "example.com" },
-    { kind: "github_org", value: "acme" },
-  ]);
-  expect(dbRead.query("SELECT key, value FROM server_config ORDER BY key").all()).toEqual([
-    { key: "anyone_sign_in", value: "true" },
-    { key: "public_sharing", value: "true" },
-  ]);
-  // CHECK constraints enforce new schema (rejects old 'read'/'write' roles on people)
-  expect(() =>
-    dbRead.exec("INSERT INTO people (provider, handle, role, created) VALUES ('google', 'bad@example.com', 'read', 99)")
-  ).toThrow();
-
-  // Case 2: anyone_access = "none" with public_sharing = true -> anyone_sign_in = false AND public_sharing = false
-  const dbNone = runPre0004('"none"', "true");
-  expect(dbNone.query("SELECT key, value FROM server_config ORDER BY key").all()).toEqual([
-    { key: "anyone_sign_in", value: "false" },
-    { key: "public_sharing", value: "false" },
-  ]);
-
-  // Case 3: anyone_access = "public" with public_sharing = true -> anyone_sign_in = false, public_sharing stays true
-  const dbPub = runPre0004('"public"', "true");
-  expect(dbPub.query("SELECT key, value FROM server_config ORDER BY key").all()).toEqual([
-    { key: "anyone_sign_in", value: "false" },
-    { key: "public_sharing", value: "true" },
-  ]);
-
-  // Case 4: anyone_access = "write" -> anyone_sign_in = true
-  const dbWrite = runPre0004('"write"', null);
-  expect(dbWrite.query("SELECT key, value FROM server_config ORDER BY key").all()).toEqual([{ key: "anyone_sign_in", value: "true" }]);
 });

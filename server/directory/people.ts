@@ -124,9 +124,12 @@ export class People {
     return (await this.sql.all<{ n: number }>("SELECT COUNT(*) AS n FROM people WHERE login IS NULL"))[0]?.n > 0;
   }
 
-  /** Whether someone waits as this address, by any provider (a share with them waits too: sharee.ts). */
-  async waits(email: string): Promise<boolean> {
-    return (await this.sql.all("SELECT 1 FROM people WHERE handle = ?1 AND login IS NULL", email)).length > 0;
+  /** Whether someone waits as this address, by any provider (a share with them waits too: sharee.ts); `admin`: as an admin. */
+  async waits(email: string, admin: boolean): Promise<boolean> {
+    return (
+      (await this.sql.all(`SELECT 1 FROM people WHERE handle = ?1 AND login IS NULL${admin ? " AND role = 'admin'" : ""}`, email)).length >
+      0
+    );
   }
 
   /**

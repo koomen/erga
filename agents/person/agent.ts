@@ -64,9 +64,8 @@ function about(name: string, args: unknown): string | null {
   }
   if (name == "set_access") {
     if (a.action == "public") return `public sharing ${a.on ? "on" : "off"}`;
-    if (a.action == "anyone") return `open sign-in ${a.on ? "on" : "off"}`;
-    if (a.action == "add") return `add ${a.kind} ${a.value}`;
-    return `${a.action} rule ${a.id ?? ""}`;
+    if (a.action == "sign_in") return `sign-in: ${a.rule}`;
+    return `group ${a.kind} ${a.value}`;
   }
   if (/^revoke_/.test(name) && typeof a.id == "string") return a.id;
   if (typeof a.login == "string") return a.login;

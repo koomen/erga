@@ -90,12 +90,14 @@ test("each setting has one place: a page's list, or a control of its own; each p
   for (const gone of ["/admin/settings", "/admin/users"]) expect((await fetch(`http://localhost:${server.port}${gone}`)).status).toBe(404);
 });
 
-test("parseDefaults maps retired anyone_access to anyone_sign_in unless anyone_sign_in is given", () => {
-  expect(parseDefaults('{"anyone_access":"read"}')).toEqual({ anyone_sign_in: true });
-  expect(parseDefaults('{"anyone_access":"write"}')).toEqual({ anyone_sign_in: true });
-  expect(parseDefaults('{"anyone_access":"none"}')).toEqual({ anyone_sign_in: false });
-  expect(parseDefaults('{"anyone_access":"public"}')).toEqual({ anyone_sign_in: false });
-  expect(parseDefaults('{"anyone_access":"write","anyone_sign_in":false}')).toEqual({ anyone_sign_in: false });
-  expect(parseDefaults('{"anyone_access":"none","anyone_sign_in":true}')).toEqual({ anyone_sign_in: true });
-  expect(parseDefaults('{"anyone_access":"unknown","public_sharing":true}')).toEqual({ public_sharing: true });
+test("parseDefaults: the retired anyone_access and anyone_sign_in are ignored, as any retired key; sign_in is one of the three rules", () => {
+  // A retired key sets nothing, and never who can sign in: a server whose deploy still carries one starts with the listed people.
+  for (const level of ["read", "write", "none", "public", "unknown"]) expect(parseDefaults(`{"anyone_access":"${level}"}`)).toEqual({});
+  for (const on of [true, false]) expect(parseDefaults(`{"anyone_sign_in":${on}}`)).toEqual({});
+  expect(parseDefaults('{"anyone_access":"write","anyone_sign_in":true,"public_sharing":true}')).toEqual({ public_sharing: true });
+  expect(parseDefaults('{"anyone_access":"write","anyone_sign_in":true,"sign_in":"group"}')).toEqual({ sign_in: "group" });
+  for (const rule of ["anyone", "group", "people"]) expect(parseDefaults(JSON.stringify({ sign_in: rule }))).toEqual({ sign_in: rule });
+  expect(parseDefaults('{"sign_in":" Anyone "}')).toEqual({ sign_in: "anyone" });
+  for (const bad of [true, false, "everyone", "", 1])
+    expect(() => parseDefaults(JSON.stringify({ sign_in: bad }))).toThrow("anyone, group, people");
 });

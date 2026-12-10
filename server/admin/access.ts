@@ -1,39 +1,26 @@
-// /admin/access, the Access page: who may sign in to this server, and whether users can share by link. Three sections:
-// the groups (each rule: a group whose members may sign in), the users with an explicit role (./users.ts: Admin or
-// User), and everyone else: Anyone can sign in (on OAuth servers; with single sign-on the provider decides who is in),
-// whether users can share with anyone with the link, and the published sites, which are always public
-// (client/admin/access.ts and users.ts change them).
+// /admin/access, the Access page: who may sign in to this server, and what its users can share. Three sections:
+// Sign-in, one choice (anyone; only the people of one group; only the listed people: ./users.ts), which with single
+// sign-on the provider decides; the admins (./users.ts), who can always sign in; and Sharing: whether users can share
+// with anyone with the link (client/admin/access.ts and users.ts change them).
 
-import { type AccessRule, type ConfigEntry, KIND_LABEL, RULE_KINDS, type RuleKind, ruleKey, SETTINGS } from "../directory/index.ts";
+import {
+  type AccessRule,
+  type ConfigEntry,
+  RULE_KINDS,
+  type RuleKind,
+  SETTINGS,
+  SIGN_IN_KEY,
+  SIGN_IN_RULES,
+  type SignInRule,
+} from "../directory/index.ts";
 import { SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
-import { ICON } from "../pages/index.ts";
 import { esc } from "../../shared/html.ts";
 import { type LiveRow, type LiveRows, type Platform, type Session, whoOf } from "../platform.ts";
 import { adminPage } from "./layout.ts";
-import { usersSection } from "./users.ts";
-
-/** A rule's place: the list's order (by kind and value: AccessRules.all). */
-const ruleSort = (r: AccessRule) => `${RULE_KINDS.indexOf(r.kind)}:${r.value}`;
-
-/** One group rule's row: who, and Remove. */
-function ruleRow(r: AccessRule): string {
-  return `  <li data-id="${r.id}" data-kind="${r.kind}" data-live="${esc(ruleKey(r.kind, r.value))}" data-sort="${esc(ruleSort(r))}">
-    <div class="who"><span class="title">${esc(r.value)}</span><span class="kind">${esc(KIND_LABEL[r.kind])}</span></div>
-    <button type="button" class="act remove-rule" aria-label="Remove the rule for ${esc(r.value)}" title="Remove this rule">${ICON.delete}</button>
-  </li>`;
-}
+import { adminsSection, peopleList } from "./users.ts";
 
 /** What the deploy fixes: its control is off, and says why. */
 const fixed = (e: ConfigEntry) => (e.locked ? ` disabled title="Fixed by the deploy"` : "");
-
-/** Open sign-in: the anyone_sign_in setting, on OAuth servers only (with single sign-on, the provider decides who is in). */
-const anyoneRow = (e: ConfigEntry) => {
-  const on = e.value === true;
-  return `<li class="setting" data-live="setting:anyone_sign_in" data-sort="0">
-    <div class="about"><label class="key" for="anyone-sign-in" title="anyone_sign_in">${esc(SETTINGS.anyone_sign_in.label!)}</label><p class="desc">${esc(SETTINGS.anyone_sign_in.description!)}</p></div>
-    <div class="value"><label class="switch"><input type="checkbox" role="switch" id="anyone-sign-in"${on ? " checked" : ""}${fixed(e)}><span class="track" aria-hidden="true"></span><span class="state" aria-hidden="true">${on ? "On" : "Off"}</span></label></div>
-  </li>`;
-};
 
 /** The switch for sharing with anyone with the link: the public_sharing setting, as the Access page shows it. */
 const publicRow = (e: ConfigEntry, gated = false) => {
@@ -48,33 +35,43 @@ const publicRow = (e: ConfigEntry, gated = false) => {
   </li>`;
 };
 
-/** A published document's row: no control. */
-const PUBLISHED_ROW = `<li class="setting" data-sort="2">
-    <div class="about"><p class="key">Published sites</p><p class="desc">A document that an admin publishes to a domain is public on that domain, always.</p></div>
-    <div class="value"><span class="unit">Always public</span></div>
-  </li>`;
-
-/** A kind of group, in the form that adds a rule: its short name, an example, and what the server saw of it. */
+/** A kind of group, in the choice's form: its short name, an example, and what the server saw of it. */
 const GROUP: Record<RuleKind, { name: string; like: string; seen: (s: { workspaces: string[]; orgs: string[] }) => string[] }> = {
   workspace: { name: "Google Workspace", like: "example.com", seen: (s) => s.workspaces },
   github_org: { name: "GitHub org", like: "my-org", seen: (s) => s.orgs },
 };
 
+/** What each rule's option says. */
+const RULE_SAYS: Record<SignInRule, string> = {
+  anyone: "Let anyone sign in",
+  group: "Only people in this group",
+  people: "Only these people",
+};
+
 /**
- * The group rules on the Access page: each rule a row; a form adds one, of the kinds of group that this server's
- * sign-in gives (`providers`: shared/sign-in.ts). A sign-in that gives no groups has no form.
+ * What the choice shows of the server now, for an open page (server/news/): the rule that is set, and the group. The
+ * page's script reads it (client/admin/access.ts): the options and the fields stay as they are, with what is typed.
  */
-function rulesSection(rules: AccessRule[], suggestions: { workspaces: string[]; orgs: string[] }, providers: readonly string[]): string {
-  const kinds = (Object.keys(GROUP) as (keyof typeof GROUP)[]).filter((k) =>
-    providers.some((p) => SIGN_IN_PROVIDERS[p]?.groups?.kind == k)
-  );
-  const form = kinds.length
-    ? `<form class="add-rule">
-      <select name="kind" aria-label="Who">
-        ${kinds.map((k) => `<option value="${k}" data-placeholder="${esc(GROUP[k].like)}">${esc(GROUP[k].name)}</option>`).join("\n        ")}
+const signInRow = (rule: SignInRule, group: AccessRule | undefined) =>
+  `<li hidden data-live="${SIGN_IN_KEY}" data-sort="0" data-rule="${rule}" data-kind="${group?.kind ?? ""}" data-value="${esc(group?.value ?? "")}"></li>`;
+
+/**
+ * The one group, in its option: its kind (of those that this server's sign-in gives: shared/sign-in.ts) and its
+ * domain or organization, which save as they change. A sign-in that gives no groups has no field.
+ */
+function groupForm(
+  group: AccessRule | undefined,
+  suggestions: { workspaces: string[]; orgs: string[] },
+  providers: readonly string[]
+): string {
+  const kinds = RULE_KINDS.filter((k) => providers.some((p) => SIGN_IN_PROVIDERS[p]?.groups?.kind == k));
+  if (!kinds.length) return `<p class="note">This server's sign-in has no groups.</p>`;
+  const kind = group && kinds.includes(group.kind) ? group.kind : kinds[0];
+  return `<form class="add-rule">
+      <select name="kind" aria-label="Kind of group">
+        ${kinds.map((k) => `<option value="${k}" data-placeholder="${esc(GROUP[k].like)}"${k == kind ? " selected" : ""}>${esc(GROUP[k].name)}</option>`).join("\n        ")}
       </select>
-      <input class="input" name="value" list="suggest-${kinds[0]}" placeholder="${esc(GROUP[kinds[0]].like)}" aria-label="The domain or the organization" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore autocapitalize="off" spellcheck="false" required>
-      <button class="new">Add group</button>
+      <input class="input" name="value" list="suggest-${kind}" value="${esc(group?.value ?? "")}" placeholder="${esc(GROUP[kind].like)}" aria-label="The group: the domain or the organization" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore autocapitalize="off" spellcheck="false">
     </form>
     ${kinds
       .map(
@@ -84,65 +81,79 @@ function rulesSection(rules: AccessRule[], suggestions: { workspaces: string[]; 
             .map((v) => `<option value="${esc(v)}">`)
             .join("")}</datalist>`
       )
-      .join("\n    ")}`
-    : `<p class="note">This server's sign-in has no groups.</p>`;
-  return `<section class="rules" aria-labelledby="rules-head">
-    <h3 class="sub-head" id="rules-head">Groups</h3>
-    <p class="lede">Grant access to everyone in your github or google workspace</p>
-    ${form}
-    <p class="hint" id="rules-hint" role="status"></p>
-    <ol class="rows rules" data-live-kind="rule" data-live-view="access" data-live-order="asc" data-live-at="${Date.now()}">
-${rules.map(ruleRow).join("\n")}
-    </ol>
+      .join("\n    ")}
+    <p class="hint" id="rules-hint" role="status"></p>`;
+}
+
+/** Sign-in: with single sign-on, a line that says so; else the choice, each option with what it needs under it. */
+function signInSection(rule: SignInRule | null, locked: boolean, bodies: Partial<Record<SignInRule, string>>, state: string): string {
+  const head = `<h3 class="sub-head" id="signin-head">Sign-in</h3>`;
+  if (!rule)
+    return `<section class="signin" aria-labelledby="signin-head">
+    ${head}
+    <ol class="rows settings"><li class="setting"><div class="about"><p class="key">Single sign-on</p></div><div class="value"><span class="unit">Managed by SSO</span></div></li></ol>
+  </section>`;
+  const option = (r: SignInRule, body = "") =>
+    `<div class="choice${r == rule ? " on" : ""}" data-rule="${r}">
+      <label class="choice-head"><input type="radio" name="sign-in" value="${r}"${r == rule ? " checked" : ""}${locked ? ` disabled title="Fixed by the deploy"` : ""}><span class="what">${RULE_SAYS[r]}</span></label>${body ? `\n      <div class="choice-body">${body}</div>` : ""}
+    </div>`;
+  return `<section class="signin" aria-labelledby="signin-head">
+    ${head}
+    <div class="choices" role="radiogroup" aria-labelledby="signin-head">
+    ${SIGN_IN_RULES.map((r) => option(r, bodies[r])).join("\n    ")}
+    </div>
+    <p class="hint" id="signin-hint" role="status"></p>
+    <ol hidden class="signin-state" data-live-kind="signin" data-live-view="access" data-live-order="asc" data-live-at="${Date.now()}">${state}</ol>
   </section>`;
 }
 
-/** /admin/access: the groups, the users, and everyone else. */
+/** /admin/access: who can sign in, the admins, and what users can share. */
 export async function accessPage(platform: Platform, session: Session) {
   const who = whoOf(session),
     { rules, config } = platform.directory;
   const gated = platform.signIn.mode == "gate";
-  const [list, suggestions, anyone, sharing, users] = await Promise.all([
+  const [list, suggestions, rule, sharing, people, admins] = await Promise.all([
     rules.list(who),
     rules.suggestions(who),
-    gated ? null : config.entry("anyone_sign_in"),
+    gated ? null : config.entry("sign_in"),
     config.entry("public_sharing"),
-    usersSection(platform, session),
+    peopleList(platform, session),
+    adminsSection(platform, session),
   ]);
   return adminPage({
     session,
     title: "Access",
     here: "access",
     body: `
-  ${rulesSection(list, suggestions, platform.directory.providers)}
-  ${users}
+  ${signInSection(
+    rule ? (rule.value as SignInRule) : null,
+    !!rule?.locked,
+    { group: groupForm(list[0], suggestions, platform.directory.providers), people },
+    rule ? signInRow(rule.value as SignInRule, list[0]) : ""
+  )}
+  ${admins}
   <section class="everyone" aria-labelledby="public-head">
-    <h3 class="sub-head" id="public-head">Everyone else</h3>
-    <p class="lede">${gated ? "Anyone who can sign in to this server" : "The general public"}</p>
+    <h3 class="sub-head" id="public-head">Sharing</h3>
     <ol class="rows settings" data-live-kind="setting" data-live-view="access" data-live-order="asc" data-live-at="${Date.now()}">
-    ${anyone ? anyoneRow(anyone) : ""}
     ${publicRow(sharing, gated)}
-    ${PUBLISHED_ROW}
     </ol>
     <p class="hint" id="public-hint" role="status"></p>
   </section>`,
   });
 }
 
-/** The rows of /admin/access that `keys` name ("rule:<kind>:<value>", "setting:anyone_sign_in", "setting:public_sharing"), as they are now (server/news/). */
+/** The rows of /admin/access that `keys` name (the sign-in's state, "setting:public_sharing"), as they are now (server/news/). */
 export const accessRows: LiveRows = async (platform, session, keys) => {
   const out: Record<string, LiveRow> = Object.fromEntries(keys.map((k) => [k, null]));
   const { rules, config } = platform.directory;
+  const gated = platform.signIn.mode == "gate";
   // As the database has them now: the change was likely made in another isolate, whose memory this one doesn't share
   // (the settings: server/news/routes.ts).
-  rules.forget();
-  for (const r of await rules.list(whoOf(session))) {
-    const key = ruleKey(r.kind, r.value);
-    if (key in out) out[key] = { html: ruleRow(r), sort: ruleSort(r) };
+  if (SIGN_IN_KEY in out && !gated) {
+    rules.forget();
+    const [list, rule] = await Promise.all([rules.list(whoOf(session)), config.entry("sign_in", { fresh: true })]);
+    out[SIGN_IN_KEY] = { html: signInRow(rule.value as SignInRule, list[0]), sort: 0 };
   }
-  const gated = platform.signIn.mode == "gate";
-  if ("setting:anyone_sign_in" in out && !gated)
-    out["setting:anyone_sign_in"] = { html: anyoneRow(await config.entry("anyone_sign_in", { fresh: true })), sort: 0 };
   if ("setting:public_sharing" in out)
     out["setting:public_sharing"] = { html: publicRow(await config.entry("public_sharing", { fresh: true }), gated), sort: 1 };
   return out;

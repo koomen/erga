@@ -252,17 +252,31 @@ test("the changelog shows a row of the removed factory as plain values: it has n
     expect(log).not.toContain(gone);
 });
 
-test("the changelog shows anyone_sign_in with the Access page's words, and an old line of everybody's rule as it was", async () => {
-  // Everybody's rule was retired; a line from before still renders cleanly.
+test("the changelog shows who can sign in by the setting's name, the group that came and went, and old lines of everybody's rule and of Anyone can sign in as they were", async () => {
+  // Everybody's rule and the setting anyone_sign_in were retired; a line from before still renders cleanly.
   const old = [
     { key: "access", from: null, to: null, access: { event: "changed", kind: "everybody", value: "", access: "read", from: "none" } },
+    { key: "anyone_sign_in", from: false, to: true },
   ];
   await dir.config.record("ada", old as never, Date.UTC(2026, 9, 2));
-  await dir.setAnyoneSignIn({ login: "ada", admin: true }, true);
+  const ada = { login: "ada", admin: true };
+  await dir.setSignIn(ada, "anyone");
+  await dir.rules.set(ada, { kind: "github_org", value: "acme" });
+  await dir.rules.set(ada, { kind: "workspace", value: "example.com" });
+  await dir.rules.clear(ada);
   const log = await (await fetch(`${origin}/admin/changes`)).text();
+  const to = `<span class="to" aria-label="to">→</span>`;
   expect(log).toContain(
-    `<span class="key" title="anyone_sign_in">Anyone can sign in</span> <span class="was">off</span> <span class="to" aria-label="to">→</span> <span class="was">on</span>`
+    `<span class="key" title="sign_in">Who can sign in</span> <span class="was">“people”</span> ${to} <span class="was">“anyone”</span>`
+  );
+  expect(log).toContain(
+    `<span class="key" title="anyone_sign_in">anyone_sign_in</span> <span class="was">off</span> ${to} <span class="was">on</span>`
   );
   expect(log).toContain(`<span class="key">Access</span> Everybody none → read`);
-  await dir.setAnyoneSignIn({ login: "ada", admin: true }, false);
+  // A line for each group that came, and one for each that went: another took its place, or it was taken away.
+  const acme = `<li><span class="key">Access</span> GitHub organization <span class="title">acme</span>`;
+  const org = `<li><span class="key">Access</span> Google Workspace organization <span class="title">example.com</span>`;
+  for (const line of [`${acme} added`, `${acme} removed`, `${org} added`, `${org} removed`])
+    expect(log.split(`<ul class="what">${line}</li></ul>`).length).toBe(2);
+  await dir.setSignIn(ada, "people");
 });

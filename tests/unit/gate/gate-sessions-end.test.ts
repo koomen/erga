@@ -90,7 +90,7 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
   const sso = ssoOf(JSON.stringify({ oidc: IDP }), "idp-secret", issuer);
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "inside", sso, devLogin: null, encryptionKey: "local:secret" };
   (s.platform.deploy as { app: string | null }).app = SHELL;
-  await s.dir.setAnyoneSignIn(ADMIN, true);
+  await s.dir.setSignIn(ADMIN, "anyone");
   await s.dir.config.set(ADMIN, "usernames", "email");
   const outside: URL[] = [];
   const b = browser(async (request) => {
@@ -121,22 +121,22 @@ test("the gate inside Erga, members only: Ada signs out in another browser, and 
   expect(outside.length).toBe(before + 1);
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(200);
 
-  // Her access taken away (nobody but the admin has any now, and her account has no role of its own): Erga refuses
+  // Her access taken away (only the listed people sign in now, and her account is not on the list): Erga refuses
   // the document's next request, and her next page is Erga's own, which says so: no trip to the issuer, and no loop.
-  await s.dir.setAnyoneSignIn(ADMIN, false);
+  await s.dir.setSignIn(ADMIN, "people");
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(401);
   const trips = outside.length;
   const refused = await b.go(`${ORIGIN}/documents`);
   expect([refused.status, /You need permission to join/.test(await refused.text()), outside.length - trips]).toEqual([403, true, 0]);
   // Added back: her sign-in opens the app, and the document's parent-fetch, again.
-  await s.dir.setAnyoneSignIn(ADMIN, true);
+  await s.dir.setSignIn(ADMIN, "anyone");
   expect((await b.go(`${ORIGIN}/documents`)).status).toBe(200);
   expect((await b.go(fileUrl, { dest: "empty", headers: PF_HEADERS })).status).toBe(200);
 });
 
 test("behind ALB SSO: Erga refuses a person whose access ended on app-origin parent-fetch at the next request", async () => {
   const s = app();
-  await s.dir.setAnyoneSignIn(ADMIN, true);
+  await s.dir.setSignIn(ADMIN, "anyone");
   await s.dir.config.set(ADMIN, "usernames", "email");
   (s.platform as { signIn: unknown }).signIn = {
     mode: "gate",
@@ -167,13 +167,16 @@ test("behind ALB SSO: Erga refuses a person whose access ended on app-origin par
   const id = /<meta name="erga-doc" content="([^"]+)"/.exec(html)![1];
   const file = () => ask(`${ORIGIN}/d/${id}/files/index.html`, ada, PF_HEADERS);
   expect((await file()).status).toBe(200);
-  await s.dir.setAnyoneSignIn(ADMIN, false);
-  expect((await file()).status).toBe(401);
-  await s.dir.setAnyoneSignIn(ADMIN, true);
-  expect((await file()).status).toBe(200);
+  // Each rule that does not name her refuses her at the next request: the listed people, and the group (there is none).
+  for (const rule of ["people", "group"] as const) {
+    await s.dir.setSignIn(ADMIN, rule);
+    expect((await file()).status).toBe(401);
+    await s.dir.setSignIn(ADMIN, "anyone");
+    expect((await file()).status).toBe(200);
+  }
 });
 
-test("where anyone may come in, taking Ada's role away refuses her app-origin parent-fetch at the next request; added back, it opens", async () => {
+test("where the listed people sign in, taking Ada off the list refuses her app-origin parent-fetch at the next request; added back, it opens", async () => {
   const s = app();
   const b = browser((request) => s.fetch(request.url, request));
   expect((await b.go("http://localhost/auth/github?as=ada&next=/documents")).status).toBe(200);
@@ -182,8 +185,9 @@ test("where anyone may come in, taking Ada's role away refuses her app-origin pa
   const file = () => b.go(`http://localhost/d/${id}/files/index.html`, { dest: "empty", headers: PF_HEADERS });
   expect((await file()).status).toBe(200);
 
-  await s.dir.setAnyoneSignIn(ADMIN, false);
-  await s.dir.users.add(ADMIN, "ada", { access: false });
+  // (Local development let her in, as a listed person.)
+  expect([await s.dir.signIn(), (await s.dir.users.get("ada"))?.access]).toEqual(["people", true]);
+  await s.dir.users.unlist(ADMIN, "ada");
   expect((await file()).status).toBe(401);
   await s.dir.users.add(ADMIN, "ada");
   expect((await file()).status).toBe(200);

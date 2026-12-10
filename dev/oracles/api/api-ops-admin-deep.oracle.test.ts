@@ -1,5 +1,5 @@
 // Deep behavioral & fault-injection oracles for server/operations/{admin,deploys,publishing}.ts.
-import { ConfigError } from "../../../server/directory/index.ts";
+import { ConfigError, NotAllowed } from "../../../server/directory/index.ts";
 import { ADMIN_OPERATIONS } from "../../../server/operations/admin.ts";
 import { OperationError, type Caller, type Operation } from "../../../server/operations/operation.ts";
 import type { Platform } from "../../../server/platform.ts";
@@ -10,6 +10,16 @@ const findOp = (list: readonly Operation[], name: string): Operation => {
   if (!op) throw new Error(`missing op ${name}`);
   return op;
 };
+
+/** Whether `fn` was refused because the server's sign-in is single sign-on's (Directory.ownsSignIn). */
+async function refusedBySso(fn: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await fn();
+    return false;
+  } catch (e) {
+    return e instanceof NotAllowed && e.message.startsWith("With single sign-on, ");
+  }
+}
 
 async function expectErr(fn: () => Promise<unknown>, status: number, needle?: string): Promise<boolean> {
   try {
@@ -31,7 +41,9 @@ function makeAdminCaller(
     authMode?: "gate" | "oauth";
     usernamesRule?: string;
     usernamesLocked?: boolean;
-    anyoneSignIn?: boolean;
+    signIn?: "anyone" | "group" | "people";
+    /** Single sign-on: the server's own rule and its group don't change (Directory.ownsSignIn). */
+    sso?: boolean;
     publicSharing?: boolean;
     publicLocked?: boolean;
     providersOn?: string[];
@@ -46,13 +58,16 @@ function makeAdminCaller(
       addedVia?: string;
     }[];
     onSet?: (key: string, val: unknown) => void;
-    onSetAnyone?: (on: boolean) => void;
+    onSetSignIn?: (rule: string) => void;
+    onSetGroup?: (group: { kind: string; value: string } | null) => void;
+    onUnlist?: (login: string) => void;
+    onRemovePerson?: (person: number) => void;
     onSetPublic?: (on: boolean) => void;
     onReset?: (key: string) => void;
   } = {}
 ): Caller {
   let thrownOnce = false;
-  let currentAnyone = overrides.anyoneSignIn ?? false;
+  let currentSignIn = overrides.signIn ?? "people";
   let currentPublic = overrides.publicSharing ?? false;
   let currentUsernames = overrides.usernamesRule ?? "choose";
   const rules = overrides.rules ?? [
@@ -63,9 +78,8 @@ function makeAdminCaller(
     label: `Label ${key}`,
     description: `Desc ${key}`,
     values: key === "usernames" ? ["choose", "email"] : undefined,
-    value:
-      key === "usernames" ? currentUsernames : key === "anyone_sign_in" ? currentAnyone : key === "public_sharing" ? currentPublic : 48,
-    default: key === "anyone_sign_in" ? false : key === "public_sharing" ? true : "choose",
+    value: key === "usernames" ? currentUsernames : key === "sign_in" ? currentSignIn : key === "public_sharing" ? currentPublic : 48,
+    default: key === "sign_in" ? "people" : key === "public_sharing" ? true : "choose",
     source: "default",
     locked:
       key === "usernames" ? (overrides.usernamesLocked ?? false) : key === "public_sharing" ? (overrides.publicLocked ?? false) : false,
@@ -75,13 +89,18 @@ function makeAdminCaller(
     updatedVia: "web",
     ...(overrides.configEntries?.[key] ?? {}),
   });
+  const ownsSignIn = () => {
+    if (overrides.sso) throw new NotAllowed({ message: "With single sign-on, the organization's sign-in decides who is in." });
+  };
   const dir = {
-    anyoneSignIn: async () => currentAnyone,
+    signIn: async () => currentSignIn,
     sharing: async () => currentPublic,
-    setAnyoneSignIn: async (_who: unknown, on: boolean) => {
-      currentAnyone = on;
-      overrides.onSetAnyone?.(on);
-      return on;
+    ownsSignIn,
+    setSignIn: async (_who: unknown, rule: "anyone" | "group" | "people") => {
+      ownsSignIn();
+      currentSignIn = rule;
+      overrides.onSetSignIn?.(rule);
+      return rule;
     },
     setPublicSharing: async (_who: unknown, v: boolean) => {
       currentPublic = v;
@@ -101,7 +120,7 @@ function makeAdminCaller(
       entry: async (k: string) => entryFor(k),
       get: async (k: string) => {
         if (k === "public_sharing") return currentPublic;
-        if (k === "anyone_sign_in") return currentAnyone;
+        if (k === "sign_in") return currentSignIn;
         if (k === "document_llm_daily_usd") return 10;
         if (k === "oauth_providers") return overrides.providersOn ?? ["google"];
         return null;
@@ -117,7 +136,7 @@ function makeAdminCaller(
       },
       reset: async (_who: unknown, k: string) => {
         overrides.onReset?.(k);
-        if (k === "anyone_sign_in") currentAnyone = false;
+        if (k === "sign_in") currentSignIn = "people";
         if (k === "public_sharing") currentPublic = true;
         return entryFor(k);
       },
@@ -179,6 +198,10 @@ function makeAdminCaller(
         addedBy: "ada",
         lastSeen: 2000,
       }),
+      unlist: async (_who: unknown, login: string) => {
+        overrides.onUnlist?.(login);
+        return { login, name: login, role: "user", access: false, bootstrap: false, created: 1000, addedBy: "ada", lastSeen: 2000 };
+      },
       count: async () => 2,
       newest: async () => [{ login: "bob", name: "Bob", created: 2000, lastSeen: 2000 }],
     },
@@ -194,7 +217,9 @@ function makeAdminCaller(
         created: 1000,
         addedBy: "ada",
       }),
-      remove: async () => {},
+      remove: async (_who: unknown, person: number) => {
+        overrides.onRemovePerson?.(person);
+      },
     },
     identities: {
       byLogin: async () => new Map([["ada", [{ provider: "google", handle: "ada@example.com" }]]]),
@@ -203,8 +228,13 @@ function makeAdminCaller(
       all: async () => rules,
       list: async () => rules,
       suggestions: async () => [],
-      add: async (_who: unknown, r: { kind: string; value: string }) => ({ id: 8, ...r, created: 1000, addedBy: "ada" }),
-      remove: async () => {},
+      set: async (_who: unknown, r: { kind: string; value: string }) => {
+        overrides.onSetGroup?.(r);
+        return { id: 8, ...r, created: 1000, addedBy: "ada" };
+      },
+      clear: async () => {
+        overrides.onSetGroup?.(null);
+      },
     },
     deploys: {
       state: async () => ({ tracks: null, look: null, looked: null, auto: "off", latestRelease: null, ask: null, commits: [], jobs: [] }),
@@ -296,7 +326,7 @@ defineOracle<AdminDeepCase>({
   law: {
     id: "API-ADMIN-DEEP-01",
     statement:
-      "ADMIN_OPERATIONS enforce settings history/usage/usernames-inEffect, set_setting reset/JSON-coercion/keepsUsernames-428, sign_in/set_sign_in gate/oauth modes, clear_api_key, people/analytics filtering, and set_user/set_access validation.",
+      "ADMIN_OPERATIONS enforce settings history/usage/usernames-inEffect (email only while the one group, a Workspace, decides who signs in), set_setting reset/JSON-coercion/keepsUsernames-428 for sign_in, sign_in/set_sign_in gate/oauth modes, clear_api_key, people/analytics filtering (one group or none, the one sign-in rule), set_user remove by person (the invite) or login (off the list), and set_access sign_in/group/no-group/public with their 428s and validation.",
     authority: "server/operations/admin.ts",
   },
   histories: {
@@ -324,7 +354,7 @@ defineOracle<AdminDeepCase>({
           };
           const full = (await settingsOp.run(
             {},
-            makeAdminCaller({ usernamesRule: "email", anyoneSignIn: true, providersOn: ["google"] })
+            makeAdminCaller({ usernamesRule: "email", signIn: "anyone", providersOn: ["google"] })
           )) as {
             settings: { key: string; inEffect?: string; note?: string; locked: boolean }[];
             apiKeys: { unreadable?: string; updatedVia?: string }[];
@@ -334,11 +364,26 @@ defineOracle<AdminDeepCase>({
           };
           const noPlat = (await settingsOp.run({}, makeAdminCaller({ withPlatform: false }))) as { about?: unknown };
           const unameEntry = full.settings.find((s) => s.key === "usernames");
+          // The email rule is in effect only while the group (a Workspace here) decides who signs in: not while the
+          // listed people do, though the group is set.
+          const unameWith = async (signIn: "group" | "people") =>
+            (
+              (await settingsOp.run({}, makeAdminCaller({ usernamesRule: "email", signIn, providersOn: ["google"] }))) as {
+                settings: { key: string; inEffect?: string; note?: string }[];
+              }
+            ).settings.find((s) => s.key === "usernames");
+          const unameGroup = await unameWith("group");
+          const unamePeople = await unameWith("people");
           const ok =
             chBefore.total === 1 &&
             chBefore.changes[0]?.via === "mcp" &&
             unameEntry?.inEffect === "choose" &&
             (unameEntry?.note ?? "").includes("Not in effect now") &&
+            unameGroup !== undefined &&
+            !("inEffect" in unameGroup) &&
+            !("note" in unameGroup) &&
+            unamePeople?.inEffect === "choose" &&
+            (unamePeople?.note ?? "").includes("sign-in isn't limited to one group") &&
             typeof full.apiKeys[0]?.unreadable === "string" &&
             full.apiKeys[0]?.updatedVia === "web" &&
             full.documentLlmApiUsage.note.includes("UTC") &&
@@ -351,7 +396,7 @@ defineOracle<AdminDeepCase>({
 
         if (kind === "set-setting-and-usernames") {
           const setOp = findOp(ADMIN_OPERATIONS, "set_setting");
-          const askReset = setOp.asks?.({ key: "anyone_sign_in", reset: true, proceed: true }) ?? "";
+          const askReset = setOp.asks?.({ key: "sign_in", reset: true, proceed: true }) ?? "";
           const askSet = setOp.asks?.({ key: "delete_docs_after_hours", value: 48 }) ?? "";
           const missingVal = await expectErr(() => setOp.run({ key: "delete_docs_after_hours" }, makeAdminCaller()), 400);
           // JSON.parse coercion: "48" -> 48; bad JSON rethrows; "\"str\"" rethrows
@@ -372,44 +417,61 @@ defineOracle<AdminDeepCase>({
           } catch (e) {
             quotedStrThrew = e instanceof ConfigError;
           }
-          // Reset anyone_sign_in (default false) resets anyone_sign_in without touching public_sharing or breaking email usernames
+          // Reset sign_in (default people) while anyone signs in (so email isn't in effect) resets it without touching public_sharing or asking
           let resetKey: string | null = null;
           let pubToggled: boolean | null = null;
           await setOp.run(
-            { key: "anyone_sign_in", reset: true },
+            { key: "sign_in", reset: true },
             makeAdminCaller({
               usernamesRule: "email",
-              anyoneSignIn: true,
+              signIn: "anyone",
               publicSharing: true,
               providersOn: ["google"],
               onReset: (k) => (resetKey = k),
               onSetPublic: (v) => (pubToggled = v),
             })
           );
-          // Reset anyone_sign_in when default is true while usernames="email" returns 428, and falls back to choose with proceed:true
-          const resetDefaultTrue428 = await expectErr(
+          // Reset sign_in to its default (people) while the group decides and usernames="email" returns 428 and resets
+          // nothing, and falls back to choose with proceed:true
+          let resetBlockedRan = false;
+          const resetDefaultPeople428 = await expectErr(
             () =>
               setOp.run(
-                { key: "anyone_sign_in", reset: true },
+                { key: "sign_in", reset: true },
                 makeAdminCaller({
                   usernamesRule: "email",
-                  anyoneSignIn: false,
+                  signIn: "group",
                   providersOn: ["google"],
-                  configEntries: { anyone_sign_in: { default: true } },
+                  onReset: () => (resetBlockedRan = true),
                 })
               ),
             428
           );
           let resetFellBackToChoose = false;
           await setOp.run(
-            { key: "anyone_sign_in", reset: true, proceed: true },
+            { key: "sign_in", reset: true, proceed: true },
             makeAdminCaller({
               usernamesRule: "email",
-              anyoneSignIn: false,
+              signIn: "group",
               providersOn: ["google"],
-              configEntries: { anyone_sign_in: { default: true } },
               onSet: (k, v) => {
                 if (k === "usernames" && v === "choose") resetFellBackToChoose = true;
+              },
+            })
+          );
+          // Reset sign_in when its default is group: the usernames rule holds after it, so nothing asks and nothing falls back
+          let resetToGroupKey: string | null = null;
+          let resetToGroupFellBack = false;
+          await setOp.run(
+            { key: "sign_in", reset: true },
+            makeAdminCaller({
+              usernamesRule: "email",
+              signIn: "group",
+              providersOn: ["google"],
+              configEntries: { sign_in: { default: "group" } },
+              onReset: (k) => (resetToGroupKey = k),
+              onSet: (k) => {
+                if (k === "usernames") resetToGroupFellBack = true;
               },
             })
           );
@@ -419,59 +481,108 @@ defineOracle<AdminDeepCase>({
             { key: "public_sharing", reset: true },
             makeAdminCaller({
               usernamesRule: "email",
-              anyoneSignIn: false,
+              signIn: "group",
               publicSharing: false,
               providersOn: ["google"],
               onReset: (k) => (pubResetKey = k),
             })
           );
-          // usernames rule validation: email rule refused when anyoneSignIn is true (400), and missing platform -> 404
-          const ruleBlocked = await expectErr(
-            () => setOp.run({ key: "usernames", value: "email" }, makeAdminCaller({ anyoneSignIn: true, providersOn: ["google"] })),
-            400,
-            "Nothing changed"
+          // usernames rule validation: email rule refused unless the group decides who signs in (400: anyone, and the
+          // listed people though a Workspace group is set; and a group that is a GitHub organization), and missing platform -> 404
+          const emailRefused = (o: Parameters<typeof makeAdminCaller>[0]) =>
+            expectErr(() => setOp.run({ key: "usernames", value: "email" }, makeAdminCaller(o)), 400, "Nothing changed");
+          const ruleBlocked =
+            (await emailRefused({ signIn: "anyone", providersOn: ["google"] })) &&
+            (await emailRefused({ signIn: "people", providersOn: ["google"] })) &&
+            (await emailRefused({ signIn: "group", providersOn: ["google"], rules: [] })) &&
+            (await emailRefused({
+              signIn: "group",
+              providersOn: ["google"],
+              rules: [{ id: 7, kind: "github_org", value: "example-org", created: 1000, addedBy: "ada" }],
+            }));
+          let emailSet: unknown;
+          await setOp.run(
+            { key: "usernames", value: "email" },
+            makeAdminCaller({ signIn: "group", providersOn: ["google"], onSet: (k, v) => k === "usernames" && (emailSet = v) })
           );
           const ruleNoPlat = await expectErr(
             () => setOp.run({ key: "usernames", value: "email" }, makeAdminCaller({ withPlatform: false })),
             404
           );
-          // keepsUsernames: changing anyone_sign_in from false -> true while usernames="email" applies returns 428, and succeeds with proceed:true!
-          const ends428 = await expectErr(
-            () =>
-              setOp.run(
-                { key: "anyone_sign_in", value: true },
-                makeAdminCaller({ usernamesRule: "email", anyoneSignIn: false, providersOn: ["google"] })
-              ),
-            428
-          );
+          // keepsUsernames: changing sign_in from group to anyone or people while usernames="email" applies returns 428 and
+          // sets nothing, and succeeds with proceed:true!
+          let blockedSet: string | null = null;
+          const blockedBy = (value: string) =>
+            expectErr(
+              () =>
+                setOp.run(
+                  { key: "sign_in", value },
+                  makeAdminCaller({
+                    usernamesRule: "email",
+                    signIn: "group",
+                    providersOn: ["google"],
+                    onSetSignIn: (r) => (blockedSet = r),
+                  })
+                ),
+              428
+            );
+          const ends428 = (await blockedBy("anyone")) && (await blockedBy("people")) && blockedSet === null;
           let fellBackToChoose = false;
-          await setOp.run(
-            { key: "anyone_sign_in", value: true, proceed: true },
+          let ruleSet: string | null = null;
+          const setEntry = (await setOp.run(
+            { key: "sign_in", value: "anyone", proceed: true },
             makeAdminCaller({
               usernamesRule: "email",
-              anyoneSignIn: false,
+              signIn: "group",
               providersOn: ["google"],
+              onSetSignIn: (r) => (ruleSet = r),
               onSet: (k, v) => {
                 if (k === "usernames" && v === "choose") fellBackToChoose = true;
               },
             })
+          )) as { key: string; value: string };
+          // The rule goes through Directory.setSignIn (which refuses it under single sign-on), never the bare setting
+          let bareSet = false;
+          let viaSetSignIn: string | null = null;
+          await setOp.run(
+            { key: "sign_in", value: "group" },
+            makeAdminCaller({ onSet: (k) => k === "sign_in" && (bareSet = true), onSetSignIn: (r) => (viaSetSignIn = r) })
           );
+          // With single sign-on the rule is not the server's: a set and a reset are refused, and nothing is written.
+          let ssoWrote = false;
+          const ssoCaller = () =>
+            makeAdminCaller({
+              sso: true,
+              onSet: () => (ssoWrote = true),
+              onSetSignIn: () => (ssoWrote = true),
+              onReset: () => (ssoWrote = true),
+            });
+          const ssoRefused =
+            (await refusedBySso(() => setOp.run({ key: "sign_in", reset: true }, ssoCaller()))) &&
+            (await refusedBySso(() => setOp.run({ key: "sign_in", reset: true, proceed: true }, ssoCaller()))) &&
+            (await refusedBySso(() => setOp.run({ key: "sign_in", value: "anyone" }, ssoCaller()))) &&
+            !ssoWrote;
           const checks = {
+            ssoRefused,
             askReset: askReset.includes("back to its default") && askReset.includes("usernames rule"),
             askSet: askSet.includes("Set the server's setting"),
             missingVal,
             coerced: coerced === 48,
             badJsonThrew,
             quotedStrThrew,
-            resetKey: resetKey === "anyone_sign_in",
-            resetDefaultTrue428,
+            resetKey: resetKey === "sign_in",
+            resetDefaultPeople428: resetDefaultPeople428 && !resetBlockedRan,
             resetFellBackToChoose,
+            resetToGroup: resetToGroupKey === "sign_in" && !resetToGroupFellBack,
             pubUntouched: pubToggled === null,
             pubResetKey: pubResetKey === "public_sharing",
             ruleBlocked,
+            emailSet: emailSet === "email",
             ruleNoPlat,
             ends428,
             fellBackToChoose,
+            ruleSet: ruleSet === "anyone" && setEntry.key === "sign_in" && setEntry.value === "anyone",
+            viaSetSignIn: viaSetSignIn === "group" && !bareSet,
           };
           const ok = Object.values(checks).every(Boolean);
           observe("result", {
@@ -534,7 +645,14 @@ defineOracle<AdminDeepCase>({
         // people-analytics-users-access
         const peopleRes = (await findOp(ADMIN_OPERATIONS, "people").run({}, makeAdminCaller())) as {
           users: { login?: string; role?: string; roleLabel?: string; waiting?: boolean }[];
-          rules: { who: string; addedVia?: string }[];
+          group: { who: string; kind: string; value: string; addedVia?: string } | null;
+          signIn: string;
+          publicSharing: boolean;
+          note: string;
+        };
+        const peopleNoGroup = (await findOp(ADMIN_OPERATIONS, "people").run({}, makeAdminCaller({ rules: [], signIn: "group" }))) as {
+          group: unknown;
+          signIn: string;
         };
         const anSummary = (await findOp(ADMIN_OPERATIONS, "analytics").run({ days: 7 }, makeAdminCaller())) as { note: string };
         const anActive = (await findOp(ADMIN_OPERATIONS, "analytics").run(
@@ -544,6 +662,7 @@ defineOracle<AdminDeepCase>({
         const userOp = findOp(ADMIN_OPERATIONS, "set_user");
         const uAskAdd = userOp.asks?.({ action: "add", handle: "x@example.com", role: "user" }) ?? "";
         const uAskRem = userOp.asks?.({ action: "remove", person: 1 }) ?? "";
+        const uAskRemLogin = userOp.asks?.({ action: "remove", login: "bob" }) ?? "";
         const uAskRole = userOp.asks?.({ action: "role", person: 1, role: "admin" }) ?? "";
         const uAdd = (await userOp.run(
           { action: "add", provider: "google", handle: "x@example.com", role: "user" },
@@ -553,71 +672,171 @@ defineOracle<AdminDeepCase>({
         };
         const uRolePerson = (await userOp.run({ action: "role", person: 1, role: "admin" }, makeAdminCaller())) as { person: number };
         const uRoleLogin = (await userOp.run({ action: "role", login: "bob", role: "admin" }, makeAdminCaller())) as { role?: string };
-        const uRemPerson = (await userOp.run({ action: "remove", person: 1 }, makeAdminCaller())) as { removed: { person: number } };
-        // Remove is for a waiting invite only: a login is refused, in place.
-        const uRemLogin = await expectErr(() => userOp.run({ action: "remove", login: "bob" }, makeAdminCaller()), 400);
+        // Remove with a person deletes the waiting invite, and takes nobody off the list.
+        const removed: { person: number[]; login: string[] } = { person: [], login: [] };
+        const removing = () => makeAdminCaller({ onRemovePerson: (id) => removed.person.push(id), onUnlist: (l) => removed.login.push(l) });
+        const uRemPerson = (await userOp.run({ action: "remove", person: 1 }, removing())) as { removed: { person: number } };
+        const personOnly = removed.person.join() === "1" && removed.login.length === 0;
+        // Remove with a login takes that user off the list of people who can sign in, and deletes no invite.
+        const uRemLogin = (await userOp.run({ action: "remove", login: "bob" }, removing())) as { login?: string; role?: string };
+        const loginOnly = removed.person.join() === "1" && removed.login.join() === "bob";
+        const uRemNeither = await expectErr(() => userOp.run({ action: "remove" }, removing()), 400, "remove needs person");
         const uMissingArg = await expectErr(() => userOp.run({ action: "add", provider: "google" }, makeAdminCaller()), 400);
         const uBadAct = await expectErr(() => userOp.run({ action: "nope" }, makeAdminCaller()), 400);
 
         const accOp = findOp(ADMIN_OPERATIONS, "set_access");
         const aAskPub = accOp.asks?.({ action: "public", on: true }) ?? "";
         const aAskPubOff = accOp.asks?.({ action: "public", on: false }) ?? "";
-        const aAskAnyOn = accOp.asks?.({ action: "anyone", on: true }) ?? "";
-        const aAskAny = accOp.asks?.({ action: "anyone", on: false }) ?? "";
-        const aAskAdd = accOp.asks?.({ action: "add", kind: "workspace", value: "example.com" }) ?? "";
-        const aAskRem = accOp.asks?.({ action: "remove", id: 7 }) ?? "";
-        const aAdd = (await accOp.run({ action: "add", kind: "workspace", value: "acme.example" }, makeAdminCaller())) as {
+        const aAskAnyone = accOp.asks?.({ action: "sign_in", rule: "anyone" }) ?? "";
+        const aAskGroupRule = accOp.asks?.({ action: "sign_in", rule: "group" }) ?? "";
+        const aAskPeople = accOp.asks?.({ action: "sign_in", rule: "people", proceed: true }) ?? "";
+        const aAskGroup = accOp.asks?.({ action: "group", kind: "workspace", value: "example.com" }) ?? "";
+        const aAskNoGroup = accOp.asks?.({ action: "group" }) ?? "";
+        // The group: tidied, then set as the one group (AccessRules.set); with no value, taken away (AccessRules.clear).
+        const groups: ({ kind: string; value: string } | null)[] = [];
+        const grouping = (o: Parameters<typeof makeAdminCaller>[0] = {}) => makeAdminCaller({ ...o, onSetGroup: (g) => groups.push(g) });
+        const aGroup = (await accOp.run({ action: "group", kind: "workspace", value: " @Acme.Example " }, grouping())) as {
           id: number;
+          who: string;
         };
-        const aRem = (await accOp.run({ action: "remove", id: 7 }, makeAdminCaller())) as { removed: { id: number } };
-        const aAny = (await accOp.run({ action: "anyone", on: true }, makeAdminCaller())) as { before: boolean; anyoneSignIn: boolean };
-        const aPub = (await accOp.run({ action: "public", on: true }, makeAdminCaller())) as { before: boolean; publicSharing: boolean };
-        const aBadAny = await expectErr(() => accOp.run({ action: "anyone", on: "yes" }, makeAdminCaller()), 400, "on: true or false");
-        const aBadPub = await expectErr(() => accOp.run({ action: "public", on: "yes" }, makeAdminCaller()), 400, "on: true or false");
-        const aBadAct = await expectErr(
-          () => accOp.run({ action: "nope" }, makeAdminCaller()),
+        const aNoGroup = await accOp.run({ action: "group" }, grouping());
+        const aBlankGroup = await accOp.run({ action: "group", kind: "github_org", value: "  " }, grouping());
+        const groupsSet = JSON.stringify(groups) === JSON.stringify([{ kind: "workspace", value: "acme.example" }, null, null]);
+        const aGroupNoKind = await expectErr(
+          () => accOp.run({ action: "group", value: "acme.example" }, grouping()),
           400,
-          "action: add, remove, anyone or public"
+          "group needs kind"
         );
+        // While the group decides and usernames="email" applies: a GitHub organization, no group, or another rule
+        // stops it (428, and nothing is set); another Workspace does not.
+        const email: Parameters<typeof makeAdminCaller>[0] = { usernamesRule: "email", signIn: "group", providersOn: ["google"] };
+        const a428 =
+          (await expectErr(() => accOp.run({ action: "group", kind: "github_org", value: "example-org" }, grouping(email)), 428)) &&
+          (await expectErr(() => accOp.run({ action: "group" }, grouping(email)), 428)) &&
+          (await expectErr(() => accOp.run({ action: "sign_in", rule: "people" }, grouping(email)), 428)) &&
+          (await expectErr(() => accOp.run({ action: "sign_in", rule: "anyone" }, grouping(email)), 428)) &&
+          groups.length === 3;
+        let fellBack: unknown[] = [];
+        const falling = () => grouping({ ...email, onSet: (k, v) => k === "usernames" && fellBack.push(v) });
+        await accOp.run({ action: "group", kind: "workspace", value: "other.example.com" }, falling());
+        const otherWorkspaceKeeps = fellBack.length === 0 && groups.length === 4;
+        await accOp.run({ action: "group", proceed: true }, falling());
+        await accOp.run({ action: "group", kind: "github_org", value: "example-org", proceed: true }, falling());
+        const proceeded = fellBack.join() === "choose,choose" && groups.length === 6 && groups[4] === null;
+        fellBack = [];
+        // While the listed people sign in, the group doesn't decide: nothing asks.
+        await accOp.run({ action: "group" }, grouping({ usernamesRule: "email", signIn: "people", providersOn: ["google"] }));
+        const idleGroup = groups.length === 7;
+
+        // With single sign-on the group and the rule are not the server's: set, clear and a rule are refused.
+        const ssoGroups: unknown[] = [];
+        const ssoCaller = () => makeAdminCaller({ sso: true, onSetGroup: (g) => ssoGroups.push(g), onSetSignIn: (r) => ssoGroups.push(r) });
+        const aSso =
+          (await refusedBySso(() => accOp.run({ action: "group", kind: "workspace", value: "example.com" }, ssoCaller()))) &&
+          (await refusedBySso(() => accOp.run({ action: "group" }, ssoCaller()))) &&
+          (await refusedBySso(() => accOp.run({ action: "group", proceed: true }, ssoCaller()))) &&
+          (await refusedBySso(() => accOp.run({ action: "sign_in", rule: "group" }, ssoCaller()))) &&
+          ssoGroups.length === 0;
+
+        const aSignIn = (await accOp.run({ action: "sign_in", rule: "anyone" }, makeAdminCaller())) as { before: string; signIn: string };
+        const aSame = (await accOp.run({ action: "sign_in", rule: "group" }, makeAdminCaller({ signIn: "group" }))) as {
+          before: string;
+          signIn: string;
+        };
+        const aPub = (await accOp.run({ action: "public", on: true }, makeAdminCaller())) as { before: boolean; publicSharing: boolean };
+        const aBadRule =
+          (await expectErr(
+            () => accOp.run({ action: "sign_in", rule: "everyone" }, makeAdminCaller()),
+            400,
+            "rule: anyone, group, people"
+          )) &&
+          (await expectErr(() => accOp.run({ action: "sign_in", rule: true }, makeAdminCaller()), 400, "rule: anyone, group, people")) &&
+          (await expectErr(() => accOp.run({ action: "sign_in" }, makeAdminCaller()), 400, "sign_in needs rule"));
+        const aBadPub = await expectErr(() => accOp.run({ action: "public", on: "yes" }, makeAdminCaller()), 400, "on: true or false");
+        const aBadAct = await expectErr(() => accOp.run({ action: "nope" }, makeAdminCaller()), 400, "action: sign_in, group or public");
+        // The actions of before (add, remove, anyone) are no actions.
+        let retiredRan = false;
+        const retiredCaller = () =>
+          makeAdminCaller({
+            onSetGroup: () => (retiredRan = true),
+            onSetSignIn: () => (retiredRan = true),
+            onSetPublic: () => (retiredRan = true),
+          });
+        const aRetired =
+          (await expectErr(() => accOp.run({ action: "add", kind: "workspace", value: "acme.example" }, retiredCaller()), 400)) &&
+          (await expectErr(() => accOp.run({ action: "remove", id: 7 }, retiredCaller()), 400)) &&
+          (await expectErr(() => accOp.run({ action: "anyone", on: true }, retiredCaller()), 400)) &&
+          !retiredRan;
 
         const adaEntry = peopleRes.users.find((u) => u.login === "ada");
         const bobEntry = peopleRes.users.find((u) => u.login === "bob");
-        const ok =
-          peopleRes.users.length === 3 &&
-          !peopleRes.users.some((u) => u.login === "implicit") &&
-          adaEntry?.role === "admin" &&
-          adaEntry?.roleLabel === "Admin" &&
-          bobEntry?.role === "user" &&
-          bobEntry?.roleLabel === "User" &&
-          peopleRes.rules[0]?.addedVia === "web" &&
-          anSummary.note.includes("UTC") &&
-          anActive != null &&
-          uAskAdd.includes("Add the user") &&
-          uAskRem.includes("Remove the waiting invite") &&
-          uAskRole.includes("Change the role") &&
-          uAdd.person?.waiting === true &&
-          uRolePerson.person === 1 &&
-          uRoleLogin.role === "admin" &&
-          uRemPerson.removed.person === 1 &&
-          uRemLogin &&
-          uMissingArg &&
-          uBadAct &&
-          aAskPub.includes("public sharing on") &&
-          aAskPubOff.includes("public sharing off") &&
-          aAskAnyOn.includes("open sign-in on") &&
-          aAskAny.includes("open sign-in off") &&
-          aAskAdd.includes("Add the access rule") &&
-          aAskRem.includes("Remove the access rule") &&
-          aAdd.id === 8 &&
-          aRem.removed.id === 7 &&
-          aAny.before === false &&
-          aAny.anyoneSignIn === true &&
-          aPub.before === false &&
-          aPub.publicSharing === true &&
-          aBadAny &&
-          aBadPub &&
-          aBadAct;
-        observe("result", { ok });
+        const checks = {
+          peopleUsers: peopleRes.users.length === 3 && !peopleRes.users.some((u) => u.login === "implicit"),
+          adaEntry: adaEntry?.role === "admin" && adaEntry?.roleLabel === "Admin",
+          bobEntry: bobEntry?.role === "user" && bobEntry?.roleLabel === "User",
+          peopleGroup:
+            peopleRes.group?.addedVia === "web" &&
+            peopleRes.group.kind === "workspace" &&
+            peopleRes.group.value === "example.com" &&
+            peopleRes.group.who === "Google Workspace organization: example.com",
+          peopleRule:
+            peopleRes.signIn === "people" && peopleRes.publicSharing === false && peopleRes.note.includes("signIn is the one rule"),
+          peopleNote:
+            peopleRes.note.includes("waiting: added, not signed in yet (use its id as person).") &&
+            peopleRes.note.includes("bootstrap: the dev server's own admin (DEV_LOGIN), fixed.") &&
+            peopleRes.note.endsWith("Tell the user the role labels (Admin, User)."),
+          peopleShape: !("rules" in peopleRes) && !("anyoneSignIn" in peopleRes),
+          peopleNoGroup: peopleNoGroup.group === null && peopleNoGroup.signIn === "group",
+          analytics: anSummary.note.includes("UTC") && anActive != null,
+          uAsks:
+            uAskAdd.includes("Add the user") &&
+            uAskRem === "Remove the waiting invite person 1" &&
+            uAskRemLogin === "Take the user bob off the list of people who can sign in" &&
+            uAskRole.includes("Change the role"),
+          uAdd: uAdd.person?.waiting === true,
+          uRole: uRolePerson.person === 1 && uRoleLogin.role === "admin",
+          uRemPerson: uRemPerson.removed.person === 1 && personOnly,
+          uRemLogin: uRemLogin.login === "bob" && uRemLogin.role === "user" && loginOnly,
+          uRemNeither,
+          uMissingArg,
+          uBadAct,
+          aAsks:
+            aAskPub.includes("public sharing on") &&
+            aAskPubOff.includes("public sharing off") &&
+            aAskAnyone === "Let anyone sign in to the server" &&
+            aAskGroupRule === "Let only the members of the group sign in to the server" &&
+            aAskPeople.startsWith("Let only the listed people sign in to the server") &&
+            aAskPeople.includes("usernames rule") &&
+            aAskGroup === "Make workspace example.com the group whose members can sign in" &&
+            aAskNoGroup === "Take away the group whose members can sign in",
+          aGroup: aGroup.id === 8 && aGroup.who === "Google Workspace organization: acme.example",
+          aNoGroup: JSON.stringify(aNoGroup) === '{"group":null}' && JSON.stringify(aBlankGroup) === '{"group":null}',
+          groupsSet,
+          aGroupNoKind,
+          a428,
+          otherWorkspaceKeeps,
+          proceeded,
+          idleGroup,
+          aSso,
+          aSignIn: aSignIn.before === "people" && aSignIn.signIn === "anyone",
+          aSame: aSame.before === "group" && aSame.signIn === "group",
+          aPub: aPub.before === false && aPub.publicSharing === true,
+          aBadRule,
+          aBadPub,
+          aBadAct,
+          aRetired,
+        };
+        const ok = Object.values(checks).every(Boolean);
+        observe("result", {
+          ok,
+          ...(ok
+            ? {}
+            : {
+                failed: Object.entries(checks)
+                  .filter(([, v]) => !v)
+                  .map(([k]) => k),
+              }),
+        });
       },
     },
   ],

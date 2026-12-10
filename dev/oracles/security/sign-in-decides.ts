@@ -1,13 +1,16 @@
 // Sign-in access & fresh sign-in race oracles, imported by dev/oracles/security/security-admit-caller.oracle.test.ts.
-//   1. No admin removes a user or ends their sessions: there is no endpoint and no `set_user` action for it
-//      (`remove` deletes a waiting invite only). What a person holds stays: their role, their browser session, their
-//      agents' grants and their live sockets. Their own sign-out ends their browser sessions at once and bans nobody:
-//      a fresh sign-in is admitted as before. Only the access rules refuse a sign-in: with the person's own role
-//      cleared, a fresh sign-in is admitted exactly when a domain or Anyone rule admits them.
+//   1. Only the one rule that is set decides who signs in. An admin always does; under `anyone` everybody with an
+//      account; under `people` only the listed; under `group` only the one group's members (no group: admins only).
+//      No other rule lets a person in: a listed person outside the group is out under `group`, and the group's member
+//      who is not listed is out under `people`. An admin takes a user off the list with `set_user`'s `remove` of a
+//      login (an admin stays; there is no endpoint and no remove by an email): the role stays and no session is ended,
+//      and from the next check the person's browser session, their agents' grants and their open tabs count exactly
+//      when the rule still admits them. Every change of the rule or of the group does the same. A person's own
+//      sign-out ends their browser sessions at once and bans nobody: a fresh sign-in is admitted as the rule says.
 //   2. Fresh sign-in race: after a person's sign-out, a fresh sign-in succeeds at once on both Worker and
 //      CloudFront mounts, with no refusal held on by another isolate at `/_edge/callback`; behind single sign-on a
-//      person with no role and no rule still comes in, with read only; and one whom an admin gives access (by role,
-//      Add user, domain rule, or Anyone) has it at once.
+//      person who is not listed, with no group, still comes in, with read only; one whom an admin gives a role (by
+//      role or Add user) has it at once; and a group in the table decides nothing there.
 
 import { Arbitrary, Schema } from "effect";
 import { PersonAgents } from "../../../agents/person/sessions.ts";
@@ -19,30 +22,109 @@ import { type Maker } from "../../../server/identity/grants.ts";
 import { gated } from "../../../server/identity/mount.ts";
 import { VIA } from "../../../shared/attribution.ts";
 import { memory, objectSql } from "../../../tests/helpers/memory-sql.ts";
+import { roomChecks } from "../../../worker/objects/room-checks.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { APP_HOST, asCaller, makeHttpsApp } from "../https-app.ts";
-import { specFreshSignInOutcome, type SpecNoRemoveOutcome, specNoRemoveOutcome } from "../auth-model.ts";
-import { checkNoAdminRemoveBoundaries, checkReAddAndMountBoundaries } from "./sign-in-decides-checks.ts";
+import { specFreshSignInOutcome, specSignInAdmits } from "../auth-model.ts";
+import { checkOneRuleBoundaries } from "./sign-in-decides-checks.ts";
+import { checkReAddAndMountBoundaries } from "./sign-in-mount-checks.ts";
 
 // ============================================================================
-// Oracle 1 [Phase 4]: No Admin Removes A User Or Ends Their Sessions; Their Own Sign-Out Does,
-//                     And Bans Nobody; Only The Access Rules Refuse A Sign-In
+// Oracle 1 [Phase 4]: Only The One Rule That Is Set Decides Who Signs In; Off The List, Or Under Another Rule Or
+//                     Group, A Person's Access Ends On The Next Check; Their Own Sign-Out Bans Nobody
 // ============================================================================
 
-const NoRemoveScenarioSchema = Schema.Struct({
-  accessRule: Schema.Literals(["none", "domain", "anyone", "domain-and-anyone"]),
-  identifier: Schema.Literals(["login", "email"]),
+const ONE_RULE = "SECURITY.ACCESS.ONE_RULE_DECIDES";
+const RULES = ["anyone", "group", "people"] as const;
+const GROUPS = ["none", "theirs", "other"] as const;
+/** Bob's group, as his provider vouched for it, and one he is not in. */
+const THEIRS = "example.com";
+const OTHER = "other.example.com";
+
+const OneRuleScenarioSchema = Schema.Struct({
+  /** The one rule that is set. */
+  rule: Schema.Literals(RULES),
+  /** The one group: none, Bob's own (workspace:example.com), or another. It decides only under `group`. */
+  group: Schema.Literals(GROUPS),
+  /** Bob is an admin, with an admin grant beside his documents grant; else a listed user. */
   hasAdminGrant: Schema.Boolean,
 });
-type NoRemoveScenario = typeof NoRemoveScenarioSchema.Type;
+type OneRuleScenario = typeof OneRuleScenarioSchema.Type;
 
-interface NoRemoveObs extends SpecNoRemoveOutcome {
-  /** The endpoint that removed a user is no address, and `set_user` removes no login and no email. */
-  readonly removeRefused: boolean;
+/** "in": his browser session, his agents' grants and the room's check of his open tab all count; "out": none does. */
+type Seen = string;
+const STEPS = ["anyone", "group:none", "group:theirs", "group:other", "group:cleared", "people"] as const;
+
+interface OneRuleObs {
+  /** POST /api/admin/remove, then set_user's remove by an email, then by the login. */
+  readonly removeStatuses: string;
+  /** After the two ways that are refused: his role, his place on the list, his sessions and his sockets as before. */
+  readonly refusedWaysChangeNothing: boolean;
+  /** After the remove by the login: his role as before, and no session of his ended. */
+  readonly ownRoleKept: boolean;
+  readonly listedAfterRemove: boolean;
+  /** Listed, under the plan's rule and group. */
+  readonly start: Seen;
+  /** His agent's bridge after its hello, under the plan's rule and group: open ("in") or closed ("out"). */
+  readonly bridgeAtHello: Seen;
+  /** After the remove by the login, under the same rule and group, with no new sign-in. */
+  readonly afterRemove: Seen;
+  /** After it, with the rule and the group changed step by step, with no new sign-in. */
+  readonly underEach: Readonly<Record<(typeof STEPS)[number], Seen>>;
+  readonly ownSignOutEndsOldSession: boolean;
+  /** A new sign-in after his own sign-out, under the plan's rule and group. */
+  readonly freshSignIn: Seen;
+  /** A new sign-in as a user on the list, and as one taken off it (Users.unlist), under the plan's rule and group. */
+  readonly freshListed: Seen;
+  readonly freshOffTheList: Seen;
 }
 
-defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
-  id: "security.access.no-admin-remove",
+const word = (may: boolean): Seen => (may ? "in" : "out");
+/** The law's table, written out: who the one rule admits. */
+const admits = (rule: OneRuleScenario["rule"], group: OneRuleScenario["group"], admin: boolean, listed: boolean) =>
+  admin || rule == "anyone" || (rule == "people" ? listed : group == "theirs");
+/** The same of the shared model (dev/oracles/auth-model.ts), for a person in workspace:example.com. */
+const specAdmits = (rule: OneRuleScenario["rule"], group: OneRuleScenario["group"], admin: boolean, listed: boolean) =>
+  specSignInAdmits(
+    { signIn: rule, group: group == "none" ? null : `workspace:${group == "theirs" ? THEIRS : OTHER}`, sso: false },
+    { isAdmin: admin, listed, groups: [`workspace:${THEIRS}`] }
+  );
+
+/** What the law expects of a plan, by a table of who is admitted. An admin stays on the list: the remove is refused. */
+const expectedBy =
+  (table: typeof admits) =>
+  (plan: OneRuleScenario): OneRuleObs => {
+    const admin = plan.hasAdminGrant;
+    const at = (rule: OneRuleScenario["rule"], group: OneRuleScenario["group"]) => word(table(rule, group, admin, admin));
+    return {
+      removeStatuses: admin ? "404,400,403" : "404,400,200",
+      refusedWaysChangeNothing: true,
+      ownRoleKept: true,
+      listedAfterRemove: admin,
+      start: word(table(plan.rule, plan.group, admin, true)),
+      bridgeAtHello: word(table(plan.rule, plan.group, admin, true)),
+      afterRemove: at(plan.rule, plan.group),
+      underEach: {
+        anyone: at("anyone", plan.group),
+        "group:none": at("group", "none"),
+        "group:theirs": at("group", "theirs"),
+        "group:other": at("group", "other"),
+        "group:cleared": at("group", "none"),
+        people: at("people", "none"),
+      },
+      ownSignOutEndsOldSession: true,
+      freshSignIn: at(plan.rule, plan.group),
+      freshListed: word(table(plan.rule, plan.group, false, true)),
+      freshOffTheList: word(table(plan.rule, plan.group, false, false)),
+    };
+  };
+
+const nameOf = (plan: OneRuleScenario) => `${plan.rule}-group-${plan.group}-${plan.hasAdminGrant ? "admin" : "user"}`;
+const corruptObs = (change: (obs: OneRuleObs) => OneRuleObs) => (trace: readonly { checkpoint: string; value: unknown }[]) =>
+  trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: change(o.value as OneRuleObs) } : o));
+
+defineOracle<OneRuleScenario, OneRuleScenario, OneRuleObs>({
+  id: "security.access.one-rule-decides",
   owns: [
     "server/directory/users.ts",
     "server/directory/directory.ts",
@@ -51,62 +133,36 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
     "server/identity/admit.ts",
   ],
   law: {
-    id: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
+    id: ONE_RULE,
     statement:
-      "No admin removes a user or ends their sessions: POST /api/admin/remove is no address, and set_user refuses a 'remove' of a login or an email. The person's role, browser session, agent grants and live bridge and room sockets stay. Their own sign-out ends their browser sessions at once and bans nobody: a fresh sign-in is admitted as before. Only the access rules refuse a sign-in: with the person's own role cleared, a fresh sign-in is admitted exactly when a domain or Anyone rule admits them.",
+      "Only the one rule that is set decides who signs in: an admin always; under 'anyone' everybody with an account; under 'people' only the listed; under 'group' only the one group's members, and with no group only admins. No other rule lets a person in: a listed person outside the group is out under 'group', and the group's member who is not listed is out under 'people'. POST /api/admin/remove is no address and set_user removes nobody by an email; its remove of a login takes a user off the list and refuses an admin (403), keeps the role and ends no session. From the next check, with no new sign-in, the person's browser session, their agents' grants and their open tabs count exactly when the rule admits them (an agent's bridge that says hello stays open only then), after the remove and after every change of the rule or of the group (set_access's group with no value clears it). Their own sign-out ends their browser sessions at once and bans nobody: a fresh sign-in is admitted exactly as the rule says.",
     authority:
       "server/directory/users.ts; server/directory/directory.ts; server/api.ts; server/operations/admin.ts; server/identity/admit.ts",
   },
-  arbitrary: Arbitrary.schema(NoRemoveScenarioSchema),
+  arbitrary: Arbitrary.schema(OneRuleScenarioSchema),
   histories: {
     fixedSeeds: [0, 1],
     runs: 12,
-    constructed: [
-      {
-        name: "no-rules-by-login",
-        enters: ["none", "by-login"],
-        build: () => ({ accessRule: "none", identifier: "login", hasAdminGrant: false }),
-      },
-      {
-        name: "domain-by-email",
-        enters: ["domain", "by-email"],
-        build: () => ({ accessRule: "domain", identifier: "email", hasAdminGrant: true }),
-      },
-      {
-        name: "anyone-by-login",
-        enters: ["anyone", "by-login"],
-        build: () => ({ accessRule: "anyone", identifier: "login", hasAdminGrant: false }),
-      },
-      {
-        name: "domain-and-anyone-by-email",
-        enters: ["domain-and-anyone", "by-email"],
-        build: () => ({ accessRule: "domain-and-anyone", identifier: "email", hasAdminGrant: true }),
-      },
-    ],
+    constructed: RULES.flatMap((rule) =>
+      GROUPS.flatMap((group) =>
+        [false, true].map((hasAdminGrant) => {
+          const plan: OneRuleScenario = { rule, group, hasAdminGrant };
+          return { name: nameOf(plan), enters: [rule, `group-${group}`, hasAdminGrant ? "admin" : "user"], build: () => plan };
+        })
+      )
+    ),
   },
-  states: ["none", "domain", "anyone", "domain-and-anyone", "by-login", "by-email"],
-  reached: (plan) => [plan.accessRule, `by-${plan.identifier}`],
+  states: [...RULES, ...GROUPS.map((g) => `group-${g}`), "admin", "user"],
+  reached: (plan) => [plan.rule, `group-${plan.group}`, plan.hasAdminGrant ? "admin" : "user"],
   determinism: true,
-  model: (plan) => ({
-    removeRefused: true,
-    ownRoleKept: true,
-    browserSessionKept: true,
-    agentGrantsKept: true,
-    liveSocketsKept: true,
-    ownSignOutEndsOldSession: true,
-    freshSignInAdmitted: true,
-    freshSignInAfterRoleCleared: plan.accessRule !== "none",
-  }),
+  model: expectedBy(admits),
   targets: [
     {
       name: "toy",
       kind: "toy",
       drive(plan, observe) {
         observe("failures", []);
-        observe("obs", {
-          removeRefused: true,
-          ...specNoRemoveOutcome({ hasDomainOrAnyoneRule: plan.accessRule !== "none" }),
-        } satisfies NoRemoveObs);
+        observe("obs", expectedBy(specAdmits)(plan));
       },
     },
     {
@@ -164,15 +220,17 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         const bob = await h.seedUser("bob", {
           role: plan.hasAdminGrant ? "admin" : "user",
           email: "bob@example.com",
-          groups: ["workspace:example.com"],
+          groups: [`workspace:${THEIRS}`],
         });
+        const role = plan.hasAdminGrant ? "admin" : "user";
 
-        if (plan.accessRule === "domain" || plan.accessRule === "domain-and-anyone") {
-          await h.dir.rules.add(root, { kind: "workspace", value: "example.com" });
-        }
-        if (plan.accessRule === "anyone" || plan.accessRule === "domain-and-anyone") {
-          await h.dir.config.set(root, "anyone_sign_in", true);
-        }
+        /** The server's rule and group, set as the plan's (or as a step's). */
+        const setGroup = async (group: OneRuleScenario["group"]) => {
+          if (group == "none") await h.dir.rules.clear(root);
+          else await h.dir.rules.set(root, { kind: "workspace", value: group == "theirs" ? THEIRS : OTHER });
+        };
+        await setGroup(plan.group);
+        await h.dir.setSignIn(root, plan.rule);
 
         const maker: Maker = { login: "bob", provider: bob.provider, subject: bob.sub };
         const gDoc = await h.grants.make(maker, "Bob Laptop", { scope: "documents" });
@@ -208,9 +266,59 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
         const nowMs = Date.now();
         const nowS = Math.floor(nowMs / 1000);
         const oldSignInMs = nowMs - 10_000;
-        const target = plan.identifier === "email" ? { email: "bob@example.com" } : { login: "bob" };
 
-        // Admin Ada asks for each way that removed a user: none is there.
+        // Bob's browser session from before, his agents' grants, and the room's check of his open tab.
+        const browserReq = (signedInMs: number) =>
+          asCaller(
+            `https://${APP_HOST}/documents`,
+            {
+              kind: "person",
+              p: bob.provider,
+              sub: bob.sub,
+              email: "bob@example.com",
+              name: "Bob",
+              i: signedInMs,
+              e: Math.floor(signedInMs / 1000) + 7200,
+            },
+            { headers: { "sec-fetch-dest": "document" } }
+          );
+        const browser = async (signedInMs: number) => (await h.platform.sessionOf(browserReq(signedInMs)))?.login === "bob";
+        const room = roomChecks(
+          () => h.grants,
+          () => h.dir
+        );
+        const seen = async (): Promise<Seen> => {
+          const parts: Record<string, boolean> = {
+            browser: await browser(oldSignInMs),
+            agent:
+              (
+                await h.platform.sessionOf(
+                  asCaller(`https://${APP_HOST}/mcp`, { kind: "agent", p: bob.provider, sub: bob.sub, g: gDoc.id }, { method: "POST" })
+                )
+              )?.agent?.id === gDoc.id,
+            openTab: await room.userAllowed("bob"),
+          };
+          if (gAdmin)
+            parts.adminAgent =
+              (
+                await h.platform.sessionOf(
+                  asCaller(
+                    `https://${APP_HOST}/api/tools`,
+                    { kind: "agent", p: bob.provider, sub: bob.sub, g: gAdmin.id },
+                    { method: "GET" }
+                  )
+                )
+              )?.agent?.id === gAdmin.id;
+          const all = Object.values(parts);
+          return all.every(Boolean) ? "in" : all.some(Boolean) ? `in part: ${JSON.stringify(parts)}` : "out";
+        };
+        const start = await seen();
+        // His agent's bridge, joined under the plan's rule, stays open only if the rule admits him.
+        const bridgeAtHello = word(!bridgeClosed);
+        const sockets = () => JSON.stringify([bridgeClosed, agentRoomClosed, humanRoomClosed]);
+        const socketsAtStart = sockets();
+
+        // Admin Ada asks for each way that removed a user.
         const asAda = (path: string, payload: Record<string, unknown>) =>
           h.callApp(
             asCaller(
@@ -234,157 +342,222 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
               }
             )
           );
+        const row = async () => {
+          const user = await h.dir.users.get("bob", { fresh: true });
+          return user ? { role: user.role, access: user.access, ended: user.ended } : null;
+        };
+
+        // 1. No endpoint removes a user, and no remove by an email: nothing of Bob's changes, and no socket closes.
         const statuses = [
-          (await asAda("/api/admin/remove", target)).status,
-          (await asAda("/api/tools/set_user", { action: "remove", ...target })).status,
+          (await asAda("/api/admin/remove", { login: "bob" })).status,
+          (await asAda("/api/tools/set_user", { action: "remove", email: "bob@example.com" })).status,
         ];
+        const refusedWaysChangeNothing =
+          JSON.stringify(await row()) === JSON.stringify({ role, access: true, ended: 0 }) &&
+          (await seen()) === start &&
+          sockets() === socketsAtStart;
 
-        // 0. Bob's own role and access stay as they were.
-        const bobAfter = await h.dir.users.get("bob", { fresh: true });
-        const ownRoleKept =
-          bobAfter != null && bobAfter.role === (plan.hasAdminGrant ? "admin" : "user") && bobAfter.access === true && bobAfter.ended === 0;
+        // 2. The remove by his login takes a user off the list, and refuses an admin. His role stays, no session is
+        // ended, and what he holds counts from now on exactly when the rule admits him.
+        statuses.push((await asAda("/api/tools/set_user", { action: "remove", login: "bob" })).status);
+        const removed = await row();
+        const afterRemove = await seen();
 
-        // 1. His browser session from before still works.
-        const oldBrowserReq = () =>
-          asCaller(
-            `https://${APP_HOST}/documents`,
-            {
-              kind: "person",
-              p: bob.provider,
-              sub: bob.sub,
-              email: "bob@example.com",
-              name: "Bob",
-              i: oldSignInMs,
-              e: nowS + 3600,
-            },
-            { headers: { "sec-fetch-dest": "document" } }
-          );
-        const browserSessionKept = (await h.platform.sessionOf(oldBrowserReq()))?.login === "bob";
+        // 3. Every change of the rule and of the group, with no new sign-in: the one rule decides, on the next check.
+        const underEach: Record<string, Seen> = {};
+        await h.dir.setSignIn(root, "anyone");
+        underEach.anyone = await seen();
+        await h.dir.setSignIn(root, "group");
+        for (const group of GROUPS) {
+          await setGroup(group);
+          underEach[`group:${group}`] = await seen();
+        }
+        // The group taken away with the tool, where it is another's: set_access's group with no value.
+        const cleared = await asAda("/api/tools/set_access", { action: "group" });
+        const clearedTo = cleared.status == 200 ? ((await cleared.json()) as { result?: { group?: unknown } }).result : null;
+        underEach["group:cleared"] =
+          clearedTo && clearedTo.group === null && (await h.dir.rules.all({ fresh: true })).length === 0
+            ? await seen()
+            : `not cleared: ${cleared.status}`;
+        await h.dir.setSignIn(root, "people");
+        underEach.people = await seen();
+        await setGroup(plan.group);
+        await h.dir.setSignIn(root, plan.rule);
 
-        // 2. His agents' grants still work, and his live sockets stay open.
-        const docGrantSess = await h.platform.sessionOf(
-          asCaller(`https://${APP_HOST}/mcp`, { kind: "agent", p: bob.provider, sub: bob.sub, g: gDoc.id }, { method: "POST" })
-        );
-        const adminGrantSess = gAdmin
-          ? await h.platform.sessionOf(
-              asCaller(`https://${APP_HOST}/api/tools`, { kind: "agent", p: bob.provider, sub: bob.sub, g: gAdmin.id }, { method: "GET" })
-            )
-          : null;
-        const agentGrantsKept = docGrantSess?.agent?.id === gDoc.id && (!gAdmin || adminGrantSess?.agent?.id === gAdmin.id);
-        const liveSocketsKept = !bridgeClosed && !agentRoomClosed && !humanRoomClosed;
-
-        // 3. Bob's own sign-out ends his browser session from before at once (even if a domain/Anyone rule applies).
+        // 4. Bob's own sign-out ends his browser session from before at once, whatever the rule.
         await h.dir.users.endSessions("bob", nowMs);
-        const endedReq = oldBrowserReq();
+        const endedReq = browserReq(oldSignInMs);
         const ownSignOutEndsOldSession =
           (await h.platform.sessionOf(endedReq)) === null && signedOut(h.platform, endedReq, text("ok", 200)).headers[ASK] === "out";
 
-        // 4. A FRESH sign-in made AFTER the sign-out is admitted as before: nobody is banned.
+        // 5. A FRESH sign-in made AFTER the sign-out is admitted exactly as the rule says: nobody is banned.
         const freshSignInMs = Date.now() + 5_000;
-        const freshSignIn = () =>
-          h.platform.sessionOf(
-            asCaller(`https://${APP_HOST}/documents`, {
-              kind: "person",
-              p: bob.provider,
-              sub: bob.sub,
-              email: "bob@example.com",
-              name: "Bob",
-              i: freshSignInMs,
-              e: Math.floor(freshSignInMs / 1000) + 3600,
-            })
-          );
-        const freshSess = await freshSignIn();
+        const freshSignIn = word(await browser(freshSignInMs));
 
-        // 5. Only the access rules refuse a sign-in: with Bob's own role cleared, a domain or Anyone rule decides.
-        await h.dir.users.setRole(root, "bob", "user");
-        await h.dir.users.add(root, "bob", { access: false });
-        const freshAfterRoleCleared = await freshSignIn();
+        // 6. As a user on the list, and as one taken off it: only the rule that is set lets him in.
+        if (plan.hasAdminGrant) await h.dir.users.setRole(root, "bob", "user");
+        else await h.dir.users.add(root, "bob");
+        const freshListed = word(await browser(freshSignInMs));
+        await h.dir.users.unlist(root, "bob");
+        const freshOffTheList = word(await browser(freshSignInMs));
 
         const failures: string[] = [];
-        if (plan.accessRule === "none" && plan.identifier === "login" && !plan.hasAdminGrant) {
-          await checkNoAdminRemoveBoundaries(failures);
+        if (plan.rule === "people" && plan.group === "none" && !plan.hasAdminGrant) {
+          await checkOneRuleBoundaries(failures);
         }
         observe("failures", failures);
         observe("obs", {
-          removeRefused: statuses.join() === "404,400",
-          ownRoleKept,
-          browserSessionKept,
-          agentGrantsKept,
-          liveSocketsKept,
+          removeStatuses: statuses.join(),
+          refusedWaysChangeNothing,
+          ownRoleKept: removed?.role === role && removed.ended === 0,
+          listedAfterRemove: removed?.access === true,
+          start,
+          bridgeAtHello,
+          afterRemove,
+          underEach: underEach as OneRuleObs["underEach"],
           ownSignOutEndsOldSession,
-          freshSignInAdmitted: freshSess !== null,
-          freshSignInAfterRoleCleared: freshAfterRoleCleared !== null,
-        } satisfies NoRemoveObs);
+          freshSignIn,
+          freshListed,
+          freshOffTheList,
+        } satisfies OneRuleObs);
       },
     },
   ],
   check: (_plan, trace, expected) =>
-    differs("SECURITY.ACCESS.NO_ADMIN_REMOVE", "failures", trace.find((o) => o.checkpoint === "failures")?.value, []) ??
-    differs("SECURITY.ACCESS.NO_ADMIN_REMOVE", "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ??
+    differs(ONE_RULE, "failures", trace.find((o) => o.checkpoint === "failures")?.value, []) ??
+    differs(ONE_RULE, "obs", trace.find((o) => o.checkpoint === "obs")?.value, expected) ??
     pass,
   calibrations: [
     {
-      name: "catches-an-admin-way-to-remove-a-user",
-      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
-      history: "domain-by-email",
+      name: "catches-an-endpoint-that-removes-a-user",
+      law: ONE_RULE,
+      history: "group-group-theirs-user",
       target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), removeRefused: false } } : o)),
+      corrupt: corruptObs((obs) => ({ ...obs, removeStatuses: "200,400,200" })),
+    },
+    {
+      name: "catches-an-admin-taken-off-the-list",
+      law: ONE_RULE,
+      history: "people-group-none-admin",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, removeStatuses: "404,400,200", listedAfterRemove: false })),
     },
     {
       name: "catches-a-refused-remove-ending-the-session",
-      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
-      history: "no-rules-by-login",
+      law: ONE_RULE,
+      history: "people-group-none-user",
       target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), browserSessionKept: false } } : o)),
+      corrupt: corruptObs((obs) => ({ ...obs, refusedWaysChangeNothing: false })),
     },
     {
-      name: "catches-a-refused-remove-revoking-grants",
-      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
-      history: "domain-and-anyone-by-email",
+      name: "catches-a-user-off-the-list-keeping-their-session-and-grants",
+      law: ONE_RULE,
+      history: "people-group-none-user",
       target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), agentGrantsKept: false } } : o)),
+      corrupt: corruptObs((obs) => ({ ...obs, afterRemove: "in" })),
+    },
+    {
+      name: "catches-a-grant-outliving-its-person's-place-on-the-list",
+      law: ONE_RULE,
+      history: "people-group-other-user",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, afterRemove: 'in part: {"browser":false,"agent":true,"openTab":false}' })),
+    },
+    {
+      name: "catches-a-listed-person-outside-the-group-let-in-under-group",
+      law: ONE_RULE,
+      history: "group-group-other-user",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, start: "in" })),
+    },
+    {
+      name: "catches-a-listed-person-let-in-under-group-with-no-group",
+      law: ONE_RULE,
+      history: "group-group-none-user",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, start: "in" })),
+    },
+    {
+      name: "catches-a-bridge-open-for-a-person-the-rule-refuses",
+      law: ONE_RULE,
+      history: "group-group-other-user",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, bridgeAtHello: "in" })),
+    },
+    {
+      name: "catches-the-group's-member-let-in-under-people",
+      law: ONE_RULE,
+      history: "people-group-theirs-user",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, afterRemove: "in" })),
+    },
+    {
+      name: "catches-a-change-of-the-rule-that-ends-nothing",
+      law: ONE_RULE,
+      history: "anyone-group-theirs-user",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, underEach: { ...obs.underEach, people: "in" } })),
+    },
+    {
+      name: "catches-a-change-of-the-group-that-ends-nothing",
+      law: ONE_RULE,
+      history: "group-group-theirs-user",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, underEach: { ...obs.underEach, "group:other": "in" } })),
+    },
+    {
+      name: "catches-a-cleared-group-that-still-admits",
+      law: ONE_RULE,
+      history: "group-group-theirs-user",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, underEach: { ...obs.underEach, "group:cleared": "in" } })),
+    },
+    {
+      name: "catches-an-admin-locked-out-by-the-rule",
+      law: ONE_RULE,
+      history: "group-group-none-admin",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, underEach: { ...obs.underEach, "group:cleared": "out" } })),
     },
     {
       name: "catches-own-sign-out-leaving-old-session-alive",
-      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
-      history: "domain-by-email",
+      law: ONE_RULE,
+      history: "anyone-group-other-user",
       target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), ownSignOutEndsOldSession: false } } : o)),
+      corrupt: corruptObs((obs) => ({ ...obs, ownSignOutEndsOldSession: false })),
     },
     {
-      name: "catches-sign-out-banning-a-person-with-a-role",
-      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
-      history: "no-rules-by-login",
+      name: "catches-sign-out-banning-a-person-the-rule-admits",
+      law: ONE_RULE,
+      history: "group-group-theirs-user",
       target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), freshSignInAdmitted: false } } : o)),
+      corrupt: corruptObs((obs) => ({ ...obs, freshSignIn: "out" })),
     },
     {
       name: "catches-a-role-taken-away",
-      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
-      history: "no-rules-by-login",
+      law: ONE_RULE,
+      history: "people-group-none-user",
       target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), ownRoleKept: false } } : o)),
+      corrupt: corruptObs((obs) => ({ ...obs, ownRoleKept: false })),
     },
     {
-      name: "catches-no-role-and-no-rule-still-admitted",
-      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
-      history: "no-rules-by-login",
+      name: "catches-off-the-list-and-no-rule-still-admitted",
+      law: ONE_RULE,
+      history: "people-group-theirs-admin",
       target: "toy",
-      corrupt: (trace) =>
-        trace.map((o) =>
-          o.checkpoint === "obs" ? { ...o, value: { ...(o.value as NoRemoveObs), freshSignInAfterRoleCleared: true } } : o
-        ),
+      corrupt: corruptObs((obs) => ({ ...obs, freshOffTheList: "in" })),
+    },
+    {
+      name: "catches-a-listed-user-refused-under-people",
+      law: ONE_RULE,
+      history: "people-group-other-admin",
+      target: "toy",
+      corrupt: corruptObs((obs) => ({ ...obs, freshListed: "out" })),
     },
     {
       name: "catches-admin-api-or-directory-boundary-regression",
-      law: "SECURITY.ACCESS.NO_ADMIN_REMOVE",
-      history: "no-rules-by-login",
+      law: ONE_RULE,
+      history: "people-group-none-user",
       target: "real",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "failures" ? { ...o, value: ["server/api.ts auth/csrf/tools/mcp checks failed"] } : o)),
@@ -399,7 +572,7 @@ defineOracle<NoRemoveScenario, NoRemoveScenario, NoRemoveObs>({
 // ============================================================================
 
 const ReAddScenarioSchema = Schema.Struct({
-  reAddVia: Schema.Literals(["role-user", "role-admin", "add-user", "domain-rule"]),
+  reAddVia: Schema.Literals(["role-user", "role-admin", "add-user", "group"]),
 });
 type ReAddScenario = typeof ReAddScenarioSchema.Type;
 
@@ -408,9 +581,9 @@ interface ReAddObs {
   readonly workerSignedOutAdmittedAtOnce: boolean;
   readonly workerCallbackSucceedsAtOnce: boolean;
   readonly workerFollowUpAdmitted: boolean;
-  /** With no explicit access of their own and no rule, behind single sign-on: the fresh sign-in still comes in. */
+  /** Not on the list and with no group, behind single sign-on: the fresh sign-in still comes in. */
   readonly noRoleComesIn: boolean;
-  /** Their role on the other isolate with no explicit access: user. */
+  /** Their role on the other isolate while not on the list: user. */
   readonly workerNoRole: string;
   /** Their role after the admin updates access/role, read on the other isolate. */
   readonly workerReAddedRole: string;
@@ -484,8 +657,9 @@ async function applyReAdd(
     case "add-user":
       await dir.addUser(root, { provider: "sso", handle: email }, "user");
       break;
-    case "domain-rule":
-      await dir.rules.add(root, { kind: "workspace", value: "example.com" });
+    case "group":
+      // A group in the table. Single sign-on reads none, and set_access sets none there (Directory.ownsSignIn).
+      await dir.rules.set(root, { kind: "workspace", value: "example.com" });
       break;
   }
 }
@@ -502,7 +676,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
   law: {
     id: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
     statement:
-      "After a person's sign-out, their cookie from before stays refused and their fresh sign-in succeeds at once across isolates: their role stays, and no isolate holds a refusal on. Behind single sign-on the sign-in decides who is in: a person with no explicit access and no rule still comes in at once as a user; after an admin updates their role or adds a rule, their fresh sign-in succeeds at once with no cached 403 refusal at /_edge/callback, immediate admission on the redirected page, and their new role read on the other isolate.",
+      "After a person's sign-out, their cookie from before stays refused and their fresh sign-in succeeds at once across isolates: their role stays, and no isolate holds a refusal on. Behind single sign-on the sign-in decides who is in: a person who is not on the list, with no group, still comes in at once as a user; after an admin updates their role, or with a group in the table, their fresh sign-in succeeds at once with no cached 403 refusal at /_edge/callback, immediate admission on the redirected page, and their new role read on the other isolate.",
     authority: "gate/core.ts; server/identity/mount.ts; server/identity/admit.ts; server/directory/users.ts; server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(ReAddScenarioSchema),
@@ -513,10 +687,10 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
       { name: "readd-by-role-user", enters: ["role-user"], build: () => ({ reAddVia: "role-user" }) },
       { name: "readd-by-role-admin", enters: ["role-admin"], build: () => ({ reAddVia: "role-admin" }) },
       { name: "readd-by-add-user", enters: ["add-user"], build: () => ({ reAddVia: "add-user" }) },
-      { name: "readd-by-domain-rule", enters: ["domain-rule"], build: () => ({ reAddVia: "domain-rule" }) },
+      { name: "readd-by-group", enters: ["group"], build: () => ({ reAddVia: "group" }) },
     ],
   },
-  states: ["role-user", "role-admin", "add-user", "domain-rule"],
+  states: ["role-user", "role-admin", "add-user", "group"],
   reached: (plan) => [plan.reAddVia],
   determinism: true,
   model: (plan) => ({
@@ -591,12 +765,12 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         // His role stays: a fresh sign-in on Isolate B, on the next ms, is admitted at once.
         await pastTheEnd(workerIsoA.dir, "bob");
         const signedOutWorker = await runFreshSignIn(workerB, workerOrigin);
-        // His explicit access cleared on Isolate A, with no rule: the sign-in still decides. Bob comes in as user.
-        await workerIsoA.dir.users.add(root, "bob", { access: false });
+        // Taken off the list on Isolate A, with no group: the sign-in still decides. Bob comes in as user.
+        await workerIsoA.dir.users.unlist(root, "bob");
         const noRoleWorker = await runFreshSignIn(workerB, workerOrigin);
         const workerNoRole = await roleOn(workerIsoB.dir, "bob");
 
-        // Role/rule updated on Isolate A: a fresh sign-in on Isolate B is admitted at once with the updated role.
+        // Role or group updated on Isolate A: a fresh sign-in on Isolate B is admitted at once with the updated role.
         await applyReAdd(workerIsoA.dir, plan.reAddVia, "bob", "bob@example.com");
         const workerFresh = await runFreshSignIn(workerB, workerOrigin);
         const workerReAddedRole = await roleOn(workerIsoB.dir, "bob");
@@ -635,7 +809,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     {
       name: "catches-stale-cache-refusing-followup",
       law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
-      history: "readd-by-domain-rule",
+      history: "readd-by-group",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerFollowUpAdmitted: false } } : o)),
@@ -651,7 +825,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
     {
       name: "catches-a-person-with-no-role-given-admin",
       law: "SECURITY.GRANTS.READD_CALLBACK_NO_STALE_REMOVED",
-      history: "readd-by-domain-rule",
+      history: "readd-by-group",
       target: "toy",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint === "obs" ? { ...o, value: { ...(o.value as ReAddObs), workerNoRole: "admin" } } : o)),

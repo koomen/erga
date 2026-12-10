@@ -131,7 +131,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
   law: {
     id: "accounts-lifecycle",
     statement:
-      "resolve binds accounts strictly by (provider, subject), never links across providers by email/login, enforces one-time keeps claim and onlyAdmins guard; usernameStep binds signed join cookie to caller subject + Origin CSRF; devSignIn rejects non-dev hosts and Object.prototype provider names.",
+      "resolve binds accounts strictly by (provider, subject), never links across providers by email/login, enforces one-time keeps claim and onlyAdmins guard; usernameStep binds signed join cookie to caller subject + Origin CSRF; devSignIn rejects non-dev hosts and Object.prototype provider names. Only the one rule that is set lets a person in, at a first sign-in and at each later one: under 'group' an invite makes no account outside the group (an admin's does) and with no group only admins sign in; under 'people' the group's member makes none; and another group, another rule, or a place on the list taken away refuses an account's next sign-in.",
     authority: "server/identity/accounts.ts",
   },
   arbitrary: Arbitrary.schema(AccountPlanSchema),
@@ -226,8 +226,8 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           { provider: "github", subject: "200", handle: "bo", name: "Bo", emails: [{ email: "bo@example.com", verified: true }] },
           { role: "user" }
         );
-        // Bo's access taken away, with no rule that lets him in: his linked identity signs in to nothing.
-        await dir.users.add(ADMIN, "bo", { access: false });
+        // Bo taken off the list, while only the listed people sign in: his linked identity signs in to nothing.
+        await dir.users.unlist(ADMIN, "bo");
         sql.db.exec(
           "INSERT INTO people (provider, handle, subject, role, created, added_by, added_via, login) VALUES ('sso', 'ada@example.com', NULL, 'user', 1, 'koomen', NULL, 'ada')"
         );
@@ -276,7 +276,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           httpStatus = resp.status;
           httpLocation = resp.headers.get("location");
         } else if (plan.scenario.startsWith("usernameFlow")) {
-          await dir.setAnyoneSignIn(ADMIN, true);
+          await dir.setSignIn(ADMIN, "anyone");
           const reqStart = new Request(`${ORIGIN}/auth/callback`, { headers: { cookie: `${SIGNED_OUT}=1` } });
           const end = await runOn(vouchedSignIn(platform, reqStart, baseV, plan.nextUrl, {}), reqStart, platform);
           const endWeb = toWeb(ended(end, reqStart, plan.nextUrl));
@@ -353,7 +353,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
           }
           if (plan.scenario === "newRefused") {
             if (endWeb.status !== 403) throw new Error("refused user must get 403");
-            await dir.setAnyoneSignIn(ADMIN, true);
+            await dir.setSignIn(ADMIN, "anyone");
             await dir.config.set(ADMIN, "usernames", "github");
             const autoV: Vouched = { provider: "github", subject: "auto-1", handle: "zoe", name: "Zoe", emails: [] };
             const autoEnd = await runOn(vouchedSignIn(platform, req, autoV, "/docs", {}), req, platform);
@@ -367,7 +367,7 @@ defineOracle<AccountPlan, AccountPlan, AccountObs>({
             ) {
               throw new Error("auto-assigned username failed or gave explicit access to open-sign-in user");
             }
-            await dir.setAnyoneSignIn(ADMIN, false);
+            await dir.setSignIn(ADMIN, "people");
             // Waiting invited person gets their invited role and their waiting row is removed
             const waitPerson = await dir.people.add(ADMIN, { provider: "github", handle: "waiter", subject: "wait-1" }, "admin");
             const waitV: Vouched = { provider: "github", subject: "wait-1", handle: "waiter", name: "Waiter", emails: [] };

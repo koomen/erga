@@ -1,10 +1,12 @@
 // Dual-target Erga Oracles for System 7 (Storage & Data): SQLite directory & access rules.
+// Survivors: `by.via ?? null` -> `by.via` where a write records who made it (access.ts, users.ts): the test database
+// stores an undefined value as NULL, so both give the same row.
 import { Database } from "bun:sqlite";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { HOME_OWNER, HOME_SLUG } from "../../../document/model/names.ts";
-import { groupOf, ruleKey, ruleValue } from "../../../server/directory/access.ts";
+import { groupOf, ruleValue, SIGN_IN_KEY } from "../../../server/directory/access.ts";
 import { Directory, roleMay } from "../../../server/directory/directory.ts";
 import { NotAllowed } from "../../../server/directory/users.ts";
 import type { Param, Sql, Statement } from "../../../server/directory/index.ts";
@@ -25,7 +27,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
   law: {
     id: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
     statement:
-      "Directory slug allocation/history, sharing permissions (by username, or by an email: its account's, or waiting under the address for the first sign-in that verifies it, only where it may join), AccessRules group admission, independent open sign-in and public-sharing gating, uncapped user document roles, and onlyDoc isolation match the persistence specification.",
+      "Directory slug allocation/history, sharing permissions (by username, or by an email: its account's, or waiting under the address for the first sign-in that verifies it, only where it may join), admission by the one sign-in rule that is set (anyone; the one group's members only; the listed people only), the one group replaced by the next, first sign-ins by that rule (an invited admin always), public-sharing gating independent of it, uncapped user document roles, and onlyDoc isolation match the persistence specification.",
     authority: "server/directory/access.ts & server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(DirHistorySchema),
@@ -83,7 +85,15 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       },
       {
         name: "public-sharing-group-rules-and-uncapped-roles",
-        enters: ["public-link-gated", "group-rule-admission", "user-keeps-doc-role", "only-doc-isolated", "rule-crud-validation"],
+        enters: [
+          "public-link-gated",
+          "group-rule-admission",
+          "user-keeps-doc-role",
+          "only-doc-isolated",
+          "group-replaced",
+          "listed-out-under-group",
+          "member-out-under-people",
+        ],
         build: () => ({
           ops: [
             { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
@@ -92,14 +102,16 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             { t: "check", who: "alice", onlyDoc: "doc00002", id: "doc00001" },
             { t: "setPublicSharing", on: true },
             { t: "share", caller: "alice", id: "doc00001", target: "*", role: "viewer" },
-            { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
             { t: "setPublicSharing", on: false },
-            { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
-            { t: "rule", op: "add", kind: "workspace", value: "example.com" },
+            // Carol's Workspace is the group, and she stays out while the listed people sign in; under the group she
+            // is in and Bob (listed, in no group) is out.
+            { t: "group", kind: "workspace", value: "example.com" },
+            { t: "signIn", rule: "group" },
             { t: "share", caller: "alice", id: "doc00001", target: "carol", role: "editor" },
             { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
-            { t: "setAnyoneSignIn", on: true },
-            { t: "rule", op: "remove", kind: "workspace", value: "example.com" },
+            { t: "group", kind: "github_org", value: "acme" },
+            { t: "signIn", rule: "anyone" },
+            { t: "group", kind: "workspace", value: "example.com" },
           ],
         }),
       },
@@ -107,12 +119,20 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         // A person typed an email in the Share box: an account's goes to it; one of nobody here yet waits, where the
         // address may join, until its first sign-in; one whom nothing lets in is refused.
         name: "shares-by-email",
-        enters: ["email-to-account", "email-waits", "email-claimed", "unverified-claims-nothing", "group-rule-admission"],
+        enters: [
+          "email-to-account",
+          "email-waits",
+          "email-claimed",
+          "unverified-claims-nothing",
+          "group-rule-admission",
+          "group-offers-no-list",
+        ],
         build: () => ({
           ops: [
             { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
             { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "editor" },
-            { t: "rule", op: "add", kind: "workspace", value: "example.com" },
+            { t: "group", kind: "workspace", value: "example.com" },
+            { t: "signIn", rule: "group" },
             { t: "share", caller: "alice", id: "doc00001", target: "carol@example.com", role: "viewer" },
             { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "editor" },
             { t: "share", caller: "alice", id: "doc00001", target: "eve@example.net", role: "viewer" },
@@ -128,7 +148,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       },
       {
         // What else a typed name can be: neither a username nor an email, two accounts' address, nobody's username, an
-        // address an admin added; a waiting share taken away; and open sign-in, which lets every address in.
+        // address an admin added; a waiting share taken away; and "anyone", which lets every address in.
         name: "shares-by-email-edges",
         enters: ["email-ambiguous", "email-invited", "email-waits"],
         build: () => ({
@@ -138,11 +158,11 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             { t: "share", caller: "alice", id: "doc00001", target: "pat@example.com", role: "viewer" },
             { t: "share", caller: "alice", id: "doc00001", target: "fox", role: "viewer" },
             { t: "share", caller: "alice", id: "doc00001", target: "fay@example.org", role: "viewer" },
-            { t: "invite" },
+            { t: "invite", who: "fay@example.org", role: "user" },
             { t: "share", caller: "alice", id: "doc00001", target: "fay@example.org", role: "viewer" },
             { t: "share", caller: "alice", id: "doc00001", target: "fay@example.org", role: null },
             { t: "share", caller: "alice", id: "doc00001", target: "eve@example.net", role: null },
-            { t: "setAnyoneSignIn", on: true },
+            { t: "signIn", rule: "anyone" },
             { t: "share", caller: "alice", id: "doc00001", target: "carol@example.com", role: "viewer" },
             { t: "share", caller: "alice", id: "doc00001", target: "eve@example.net", role: "commenter" },
             { t: "share", caller: "alice", id: "doc00001", target: "fox", role: "viewer" },
@@ -153,9 +173,10 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       },
       {
         // Someone who can't sign in: a member is refused; an admin (Alice) is offered to let them in, and does: an
-        // account gets access, an address waits for its first sign-in. A username nobody has can't be let in.
+        // account gets access, an address waits for its first sign-in. A username nobody has can't be let in. Taken
+        // off the list again, Carol can't sign in.
         name: "an-admin-lets-them-in",
-        enters: ["admin-lets-in"],
+        enters: ["admin-lets-in", "unlisted-kept-out"],
         build: () => ({
           ops: [
             { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
@@ -171,6 +192,47 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             { t: "share", caller: "alice", id: "doc00001", target: "fox", role: "viewer", add: true },
             { t: "share", caller: "bob", id: "doc00002", target: "Dee@Example.com", role: "viewer", add: true },
             { t: "share", caller: "bob", id: "doc00002", target: "fox", role: "viewer", add: true },
+            { t: "list", who: "carol", on: false },
+          ],
+        }),
+      },
+      {
+        // A first sign-in comes in by the rule that is set: with the group, someone an admin added as a user stays out
+        // while they are outside it (and no share waits for them); added as an admin, they come in (and a share waits).
+        name: "first-sign-in-by-the-rule-that-is-set",
+        enters: [
+          "invited-user-outside-group-stays-out",
+          "invited-admin-joins",
+          "invited-admin-address-waits",
+          "group-offers-no-list",
+          "email-claimed",
+        ],
+        build: () => ({
+          ops: [
+            { t: "add", id: "doc00001", owner: "alice", title: "Alpha" },
+            { t: "invite", who: "dee@example.com", role: "admin" },
+            { t: "group", kind: "github_org", value: "acme" },
+            { t: "signIn", rule: "group" },
+            { t: "join", verified: false },
+            { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "viewer" },
+            { t: "invite", who: "dee@example.com", role: "user" },
+            { t: "share", caller: "alice", id: "doc00001", target: "Dee@Example.com", role: "editor" },
+            { t: "join", verified: true },
+            { t: "invite", who: "dee@example.com", role: "admin" },
+            { t: "join", verified: true },
+            { t: "check", who: "dee", onlyDoc: null, id: "doc00001" },
+          ],
+        }),
+      },
+      {
+        name: "the-group-taken-away-admits-no-user",
+        enters: ["group-rule-admission", "no-group-admits-nobody"],
+        build: () => ({
+          ops: [
+            { t: "group", kind: "github_org", value: "acme" },
+            { t: "signIn", rule: "group" },
+            { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
+            { t: "noGroup" },
           ],
         }),
       },
@@ -184,7 +246,15 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "group-rule-admission",
     "user-keeps-doc-role",
     "only-doc-isolated",
-    "rule-crud-validation",
+    "group-replaced",
+    "no-group-admits-nobody",
+    "listed-out-under-group",
+    "member-out-under-people",
+    "unlisted-kept-out",
+    "group-offers-no-list",
+    "invited-user-outside-group-stays-out",
+    "invited-admin-joins",
+    "invited-admin-address-waits",
     "email-to-account",
     "email-waits",
     "email-claimed",
@@ -224,6 +294,12 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             { role: "user" }
           );
 
+        /** Whether Carol and Bob may sign in now, as the directory answers afresh. */
+        const mayNow = async () => ({
+          carolMay: await dir.maySignIn((await dir.users.get("carol"))!, { fresh: true }),
+          bobMay: await dir.maySignIn((await dir.users.get("bob"))!, { fresh: true }),
+        });
+
         let ts = 1_000;
         for (let i = 0; i < plan.ops.length; i++) {
           const op = plan.ops[i]!;
@@ -247,42 +323,24 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           } else if (op.t === "locate") {
             const found = await dir.locate(op.owner, op.seg);
             observe(`step:${i}`, { found: found ? { id: found.doc.id, via: found.via } : null });
-          } else if (op.t === "setAnyoneSignIn") {
-            const on = await dir.setAnyoneSignIn(admin, op.on);
-            const carol = (await dir.users.get("carol"))!;
-            observe(`step:${i}`, { anyoneSignIn: on, sharing: await dir.sharing(), carolMay: await dir.maySignIn(carol) });
+          } else if (op.t === "signIn") {
+            const rule = await dir.setSignIn(admin, op.rule);
+            if (rule !== (await dir.signIn({ fresh: true }))) throw new Error("setSignIn answered another rule than signIn reads");
+            observe(`step:${i}`, { signIn: rule, sharing: await dir.sharing(), ...(await mayNow()) });
           } else if (op.t === "setPublicSharing") {
             await dir.setPublicSharing(admin, op.on);
             observe(`step:${i}`, { ok: true, sharing: await dir.sharing() });
-          } else if (op.t === "rule") {
+          } else if (op.t === "group") {
             const val = normalizeRuleVal(op.kind, op.value);
-            const carol = (await dir.users.get("carol"))!;
-            if (op.op === "add") {
-              const added = await dir.rules.add(admin, {
-                kind: op.kind,
-                value: op.kind === "workspace" ? `@${val.toUpperCase()}` : val,
-              });
-              if (!added || added.kind !== op.kind || added.value !== val) {
-                throw new Error("rules.add returned wrong rule");
-              }
-              observe(`step:${i}`, { ok: true, carolMay: await dir.maySignIn(carol) });
-            } else {
-              const list = await dir.rules.list(admin);
-              const hit = list.find((r) => r.kind === op.kind && r.value === val);
-              if (!hit) {
-                let msg = "";
-                try {
-                  await dir.rules.remove(admin, 99999);
-                } catch (e) {
-                  msg = e instanceof Error ? e.message : String(e);
-                }
-                if (!msg.includes("There's no rule")) throw new Error(`expected NotAllowed for missing rule, got: ${msg}`);
-                observe(`step:${i}`, { ok: false, carolMay: await dir.maySignIn(carol) });
-              } else {
-                await dir.rules.remove(admin, hit.id);
-                observe(`step:${i}`, { ok: true, carolMay: await dir.maySignIn(carol) });
-              }
-            }
+            const set = await dir.rules.set(admin, { kind: op.kind, value: op.kind === "workspace" ? `@${val.toUpperCase()}` : val });
+            if (!set || set.kind !== op.kind || set.value !== val) throw new Error("rules.set returned wrong rule");
+            observe(`step:${i}`, { groups: (await dir.rules.list(admin)).map((r) => `${r.kind}:${r.value}`), ...(await mayNow()) });
+          } else if (op.t === "noGroup") {
+            await dir.rules.clear(admin);
+            observe(`step:${i}`, { groups: (await dir.rules.list(admin)).map((r) => `${r.kind}:${r.value}`), ...(await mayNow()) });
+          } else if (op.t === "list") {
+            const user = op.on ? await dir.users.add(admin, op.who, { role: "user" }) : await dir.users.unlist(admin, op.who);
+            observe(`step:${i}`, { listed: !!user.access, ...(await mayNow()) });
           } else if (op.t === "share") {
             let why: string | null = null;
             try {
@@ -293,7 +351,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
             const logins = (await dir.permissions(op.id)).map((p) => p.login).sort();
             observe(`step:${i}`, { ok: why === null, why, isPublic: await dir.isPublic(op.id), with: logins });
           } else if (op.t === "invite") {
-            await dir.people.add(admin, { provider: "google", handle: "fay@example.org", subject: null }, "user");
+            await dir.people.add(admin, { provider: "google", handle: op.who, subject: null }, op.role);
             observe(`step:${i}`, { ok: true });
           } else if (op.t === "join") {
             // As a sign-in makes an account (server/identity/accounts.ts): where she may join, then the shares she waited for.
@@ -310,28 +368,33 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
                   ],
               groups: [groupOf("workspace", "example.com")],
             };
-            // Her account the first time; then a sign-in again, as accounts.ts's resolve does. Each claims what waited.
+            // Her account the first time, with the role an admin added her with (accounts.ts's makeAccount); then a
+            // sign-in again, as accounts.ts's resolve does. Each claims what waited.
             let joined = !!(await dir.users.get("dee"));
             if (joined) await dir.identities.refreshEmails("dee", v);
-            else if (await dir.mayJoin(v)) {
-              await dir.identities.createAccount("dee", v);
-              joined = true;
+            else {
+              const { may, person } = await dir.joining(v);
+              if (may !== (await dir.mayJoin(v))) throw new Error("mayJoin differs from joining().may");
+              if (may) {
+                await dir.identities.createAccount("dee", v, person ? { role: person.role, waited: person.id } : {});
+                joined = true;
+              }
             }
             if (joined) await dir.claimShares("dee", v);
-            observe(`step:${i}`, { joined });
+            const dee = await dir.users.get("dee");
+            observe(`step:${i}`, { joined, admin: dee?.role === "admin", listed: !!dee?.access });
           } else if (op.t === "check") {
             const doc = await dir.get(op.id);
             const who = op.who ? { login: op.who, ...(op.onlyDoc ? { onlyDoc: op.onlyDoc } : {}) } : null;
             const role = doc ? await dir.access(who, doc) : null;
-            const carol = (await dir.users.get("carol"))!;
-            observe(`step:${i}`, { role, carolMay: await dir.maySignIn(carol) });
+            observe(`step:${i}`, { role, ...(await mayNow()) });
           }
         }
 
         // Where no sign-in adds a person by email (GitHub's alone), an admin can't let an address in: the refusal says
         // what to do instead, with no offer, and add_user changes nothing.
         const byLogin = new Directory(memory(), { admins: ["admin"], providers: ["github"] });
-        await byLogin.rules.add(admin, { kind: "github_org", value: "acme" });
+        await byLogin.rules.set(admin, { kind: "github_org", value: "acme" });
         await byLogin.add({ id: "docgh001", owner: "admin", title: "Mine", created: 1 });
         for (const add of [false, true]) {
           let refused: unknown = null;
@@ -339,13 +402,11 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if (!(refused instanceof NotAllowed) || refused.offer || !refused.message.includes("adds people by login, not email"))
             throw new Error(`a GitHub-only server's admin must be told to add a login, got: ${String(refused)}`);
         }
-        if ((await byLogin.people.waits("eve@example.net")) || (await byLogin.permissions("docgh001")).length != 1)
+        if ((await byLogin.people.waits("eve@example.net", false)) || (await byLogin.permissions("docgh001")).length != 1)
           throw new Error("a refused add_user must change nothing");
 
         // Exercise pure access.ts validation helpers + suggestions + SSO guard so every boundary rule is verified.
-        if (ruleKey("workspace", "example.com") !== "rule:workspace:example.com") {
-          throw new Error("ruleKey() mismatch");
-        }
+        if (SIGN_IN_KEY !== "signin:rule") throw new Error("SIGN_IN_KEY mismatch");
         if (ruleValue("workspace", " @Example.COM ") !== "example.com" || ruleValue("github_org", " Acme ") !== "acme") {
           throw new Error("ruleValue normalization failed");
         }
@@ -364,82 +425,39 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
         assertThrows(() => ruleValue("github_org", "-bad"), "isn't a GitHub");
         let badKindMsg = "";
         try {
-          await dir.rules.add(admin, { kind: "bad", value: "example.com" });
+          await dir.rules.set(admin, { kind: "bad", value: "example.com" });
         } catch (e) {
           badKindMsg = e instanceof Error ? e.message : String(e);
         }
-        if (!badKindMsg.includes("isn't a kind of rule")) throw new Error(`expected invalid kind error, got: ${badKindMsg}`);
+        if (!badKindMsg.includes("isn't a kind of group")) throw new Error(`expected invalid kind error, got: ${badKindMsg}`);
         const sug = await dir.rules.suggestions(admin);
         if (sug.workspaces[0] !== "example.com" || sug.orgs[0] !== "acme") {
           throw new Error("suggestions() mismatch");
         }
 
-        // Verify rule ordering, non-matching isolation, idempotent add, cache hit, SSO guard, and Directory helpers
+        // Verify the SSO guard and Directory helpers (the one group set, replaced and taken away: directory-access-checks.ts)
         if (plan.ops.length >= 14) {
           const ssoDir = new Directory(memory(), { admins: ["admin"], providers: ["sso"] });
-          if (!(await ssoDir.anyoneSignIn())) throw new Error("SSO anyoneSignIn must be true");
-          let ssoRefused = "";
+          if ((await ssoDir.signIn()) !== "anyone") throw new Error("with SSO, signIn must be anyone");
+          for (const rule of ["anyone", "group", "people"] as const) {
+            let ssoRefused = "";
+            try {
+              await ssoDir.setSignIn(admin, rule);
+            } catch (e) {
+              ssoRefused = e instanceof Error ? e.message : String(e);
+            }
+            if (!ssoRefused.includes("single sign-on")) throw new Error(`expected SSO refusal, got: ${ssoRefused}`);
+          }
+          // The refusal is ownsSignIn's (the tools ask it too), nothing was stored, and an OAuth server owns its rule
+          let owns = "";
           try {
-            await ssoDir.setAnyoneSignIn(admin, false);
+            ssoDir.ownsSignIn();
           } catch (e) {
-            ssoRefused = e instanceof Error ? e.message : String(e);
+            owns = e instanceof NotAllowed ? e.message : String(e);
           }
-          if (!ssoRefused.includes("single sign-on")) throw new Error(`expected SSO refusal, got: ${ssoRefused}`);
-
-          const isoSql = memory();
-          let selectRulesCount = 0;
-          const trackedSql = {
-            ...isoSql,
-            all: async <T>(q: string, ...p: (string | number | null)[]) => {
-              if (q.includes("FROM access_rules")) selectRulesCount++;
-              return isoSql.all<T>(q, ...p);
-            },
-          };
-          const isoDir = new Directory(trackedSql, { admins: ["admin"] });
-          const r1 = await isoDir.rules.add(admin, { kind: "github_org", value: "zeta" });
-          const r2 = await isoDir.rules.add(admin, { kind: "github_org", value: "acme" });
-          const r3 = await isoDir.rules.add(admin, { kind: "workspace", value: "z.com" });
-          const r4 = await isoDir.rules.add(admin, { kind: "workspace", value: "a.com" });
-          const r5 = await isoDir.rules.add(admin, { kind: "workspace", value: "m.com" });
-          if (r5.value !== "m.com" || r1.value !== "zeta" || r3.value !== "z.com" || r4.value !== "a.com") {
-            throw new Error("rules.add returned wrong rule among same-kind siblings");
-          }
-          const sorted = (await isoDir.rules.list(admin)).map((r) => `${r.kind}:${r.value}`);
-          if (sorted.join(",") !== "workspace:a.com,workspace:m.com,workspace:z.com,github_org:acme,github_org:zeta") {
-            throw new Error(`rules sort order wrong: ${sorted.join(",")}`);
-          }
-          // Non-matching facts must stay false
-          if (await isoDir.rules.matches({ groups: ["workspace:other.com"] })) {
-            throw new Error("non-matching group rule granted access");
-          }
-          // Verify cache avoids duplicate SELECT until forget()
-          const before = selectRulesCount;
-          await isoDir.rules.all();
-          if (selectRulesCount !== before) throw new Error("AccessRules.all() failed to use cache");
-          // Verify duplicate add() is idempotent and writes no extra changelog entry
-          const dup = await isoDir.rules.add(admin, { kind: "github_org", value: "acme" });
-          if (dup.id !== r2.id) throw new Error("rules.add duplicate failed");
-          const logs = await isoSql.all<{ changes: string }>("SELECT changes FROM server_config_versions ORDER BY n");
-          const events = logs.map((l) => (JSON.parse(l.changes) as [{ access?: { event: string } }])[0]?.access?.event);
-          if (events.join(",") !== "added,added,added,added,added") {
-            throw new Error(`unexpected access changelog events: ${events.join(",")}`);
-          }
-          // Multi-isolate freshness: add() and remove() read fresh rules even when local cache is warm
-          const isoDir2 = new Directory(isoSql, { admins: ["admin"] });
-          await isoDir.rules.all(); // warm isoDir's cache
-          const peerRule = await isoDir2.rules.add(admin, { kind: "github_org", value: "peerorg" });
-          const dupPeer = await isoDir.rules.add(admin, { kind: "github_org", value: "peerorg" });
-          if (dupPeer.id !== peerRule.id) throw new Error("rules.add missed peer isolate's rule due to stale cache");
-          const logsAfterPeerDup = await isoSql.all<{ changes: string }>("SELECT changes FROM server_config_versions ORDER BY n");
-          if (logsAfterPeerDup.length !== logs.length + 1) {
-            throw new Error("rules.add wrote duplicate changelog entry when peer isolate already added rule");
-          }
-          await isoDir.rules.all(); // warm isoDir's cache again
-          const peerRule2 = await isoDir2.rules.add(admin, { kind: "github_org", value: "peerorg2" });
-          await isoDir.rules.remove(admin, peerRule2.id);
-          if ((await isoDir2.rules.all({ fresh: true })).some((r) => r.id === peerRule2.id)) {
-            throw new Error("rules.remove failed against peer isolate's rule");
-          }
+          if (!owns.startsWith("With single sign-on,")) throw new Error(`ownsSignIn must refuse with SSO, got: ${owns}`);
+          if ((await ssoDir.config.stored("sign_in")) !== null) throw new Error("a refused setSignIn stored a rule");
+          dir.ownsSignIn();
 
           // Verify Directory.add prevents id/slug collision, openAs is case-insensitive, and takeHome guards invalid/non-HOME_OWNER ids
           const colDir = new Directory(memory(), {
@@ -525,7 +543,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           });
           const promotedUser = await colDir.addUser(admin, { provider: "github", handle: "existinguser" }, "admin");
           if (promotedUser.user?.role !== "admin") throw new Error("addUser did not promote existing linked user");
-          // whyNoShare: closed by default, allows users who maySignIn, refuses implicit user with no rule, open when anyone_sign_in is on
+          // whyNoShare: the listed people by default, allows users who maySignIn, refuses a user who is not listed, open when anyone signs in
           await colDir.identities.createAccount("implicituser", {
             provider: "google",
             subject: "g-implicituser",
@@ -536,22 +554,26 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           if ((await colDir.whyNoShare("nobody")) === null) throw new Error("whyNoShare must refuse stranger when closed");
           if ((await colDir.whyNoShare("implicituser")) === null) throw new Error("whyNoShare must refuse implicit user with no rule");
           if ((await colDir.whyNoShare("existinguser")) !== null) throw new Error("whyNoShare must allow admin/allowed user");
-          await colDir.setAnyoneSignIn(admin, true);
-          if ((await colDir.whyNoShare("nobody")) !== null) throw new Error("whyNoShare must allow anyone when anyone_sign_in is on");
-          await colDir.setAnyoneSignIn(admin, false);
-          // defaultRules: true iff no group rules and open sign-in is off
+          await colDir.setSignIn(admin, "anyone");
+          if ((await colDir.whyNoShare("nobody")) !== null) throw new Error("whyNoShare must allow anyone when anyone signs in");
+          await colDir.setSignIn(admin, "people");
+          // defaultRules: true iff no group is set and the listed people sign in
           const defDir = new Directory(memory(), { admins: ["admin"] });
-          if ((await defDir.defaultRules()) !== true) throw new Error("defaultRules must be true on fresh dir");
-          await defDir.setAnyoneSignIn(admin, true);
-          if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when anyone_sign_in is on");
-          await defDir.setAnyoneSignIn(admin, false);
-          await defDir.rules.add(admin, { kind: "github_org", value: "acme" });
-          if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when a group rule exists");
+          if ((await defDir.signIn()) !== "people" || (await defDir.defaultRules()) !== true)
+            throw new Error("a fresh dir must have the listed people sign in, and defaultRules true");
+          for (const rule of ["anyone", "group"] as const) {
+            await defDir.setSignIn(admin, rule);
+            if ((await defDir.defaultRules()) !== false) throw new Error(`defaultRules must be false when ${rule} is the rule`);
+          }
+          await defDir.setSignIn(admin, "people");
+          if ((await defDir.defaultRules()) !== true) throw new Error("defaultRules must be true again with the listed people");
+          await defDir.rules.set(admin, { kind: "github_org", value: "acme" });
+          if ((await defDir.defaultRules()) !== false) throw new Error("defaultRules must be false when a group is set");
           const waitGh = await colDir.addUser(admin, { provider: "github", handle: "newdev" }, "user");
           if (!waitGh.person || waitGh.person.subject !== "gh-newdev") throw new Error("addUser github waiting person failed");
           const joined = await colDir.joining({ provider: "github", subject: "gh-newdev", handle: "newdev", name: "New", emails: [] });
           if (!joined.may || joined.person?.id !== waitGh.person.id) throw new Error("joining() did not match waiting person");
-          if (plan.ops.length === 14 && plan.ops[0]?.t === "add" && plan.ops[12]?.t === "setAnyoneSignIn" && plan.ops[13]?.t === "rule") {
+          if (plan.ops.length === 14 && plan.ops[0]?.t === "add" && plan.ops[12]?.t === "signIn" && plan.ops[13]?.t === "group") {
             const dirErr = await checkDirectoryAndAccessBoundaries();
             if (dirErr) throw new Error(`directory-access boundaries: ${dirErr}`);
           }
@@ -590,7 +612,37 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
       history: "public-sharing-group-rules-and-uncapped-roles",
       corrupt(trace) {
-        return trace.map((o) => (o.checkpoint === "step:2" ? { ...o, value: { role: "viewer", carolMay: false } } : o));
+        return trace.map((o) => (o.checkpoint === "step:2" ? { ...o, value: { role: "viewer", carolMay: false, bobMay: true } } : o));
+      },
+    },
+    {
+      // Bob is listed, and in no group: while the group's members sign in, he does not.
+      name: "rejects-a-listed-user-admitted-under-the-group",
+      law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
+      history: "public-sharing-group-rules-and-uncapped-roles",
+      corrupt(trace) {
+        return trace.map((o) =>
+          o.checkpoint === "step:8" ? { ...o, value: { signIn: "group", sharing: false, carolMay: true, bobMay: true } } : o
+        );
+      },
+    },
+    {
+      // Carol's Workspace is the group, and she is not listed: while the listed people sign in, she does not.
+      name: "rejects-a-group-member-admitted-under-the-list",
+      law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
+      history: "public-sharing-group-rules-and-uncapped-roles",
+      corrupt(trace) {
+        return trace.map((o) =>
+          o.checkpoint === "step:7" ? { ...o, value: { groups: ["workspace:example.com"], carolMay: true, bobMay: true } } : o
+        );
+      },
+    },
+    {
+      name: "rejects-an-invited-user-outside-the-group-who-joins",
+      law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
+      history: "first-sign-in-by-the-rule-that-is-set",
+      corrupt(trace) {
+        return trace.map((o) => (o.checkpoint === "step:8" ? { ...o, value: { joined: true, admin: false, listed: true } } : o));
       },
     },
   ],
@@ -772,17 +824,20 @@ defineOracle<TenantScenario, TenantScenario, Record<string, boolean>>({
         const slugsIsolatedAcrossTenants =
           aliceHistory?.doc.id === a1.id && aliceHistory.via === "history" && bobUnchanged?.doc.id === b1.id && bobUnchanged.via === "slug";
 
-        // 5. Public '*' share strictly gated by public_sharing (independent of anyone_sign_in)
+        // 5. Public '*' share strictly gated by public_sharing (independent of the sign-in rule)
         await dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
         await dir.share({ login: "alice" }, a1.id, "*", plan.publicRole);
         const whileOn = await dir.access({ login: "bob" }, a1);
         await dir.config.set({ login: "ada", admin: true }, "public_sharing", false);
         const whileSharingOff = await dir.access({ login: "bob" }, a1);
         await dir.config.set({ login: "ada", admin: true }, "public_sharing", true);
-        await dir.config.set({ login: "ada", admin: true }, "anyone_sign_in", false);
-        const whileAnyoneSignInOff = await dir.access({ login: "bob" }, a1);
+        const whileEachRule: unknown[] = [];
+        for (const rule of ["group", "anyone", "people"] as const) {
+          await dir.config.set({ login: "ada", admin: true }, "sign_in", rule);
+          whileEachRule.push(await dir.access({ login: "bob" }, a1));
+        }
         const publicSharingStrictlyGated =
-          whileOn === plan.publicRole && whileSharingOff === null && whileAnyoneSignInOff === plan.publicRole;
+          whileOn === plan.publicRole && whileSharingOff === null && whileEachRule.every((role) => role === plan.publicRole);
 
         // 6. Delete removes document, slug history, and permissions — zero resurrection
         await dir.remove(a1.id);

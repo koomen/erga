@@ -138,8 +138,9 @@ export const PersonEntrySchema = Schema.Struct({
   addedVia: Schema.optionalKey(Schema.String),
 });
 
+const SIGN_IN_RULE = Schema.Literals(["anyone", "group", "people"]);
 const EveryoneSchema = Schema.Struct({
-  anyoneSignIn: Schema.Boolean,
+  signIn: SIGN_IN_RULE,
   publicSharing: Schema.Boolean,
 });
 
@@ -304,15 +305,15 @@ export const ADMIN_TOOL_SPECS = {
   },
   people: {
     name: "people",
-    ui: "Access (/admin/access): the group rules, the users, and everyone else (Anyone can sign in, public sharing)",
-    label: "Read the users and access rules",
-    activity: "reading the users and access rules",
+    ui: "Access (/admin/access): Sign-in (the one rule, with its group or its people), Admins, and Sharing",
+    label: "Read the users and who can sign in",
+    activity: "reading the users and who can sign in",
     admin: true,
-    description: "The users with a role, the group rules, whether anyone can sign in, and whether public sharing is on.",
+    description: "Who can sign in (anyone, one group's members, or the listed people), the admins, and whether public sharing is on.",
     parameters: Schema.Struct({}),
     result: Schema.Struct({
       users: Schema.Array(Schema.Union([UserEntrySchema, PersonEntrySchema])),
-      rules: Schema.Array(AccessRuleSchema),
+      group: Schema.NullOr(AccessRuleSchema),
       suggestions: Schema.Struct({ workspaces: Schema.Array(Schema.String), orgs: Schema.Array(Schema.String) }),
       ...EveryoneSchema.fields,
       note: Schema.String,
@@ -347,14 +348,15 @@ export const ADMIN_TOOL_SPECS = {
   },
   set_user: {
     name: "set_user",
-    ui: "Access (/admin/access), Users: Add user, a user's role, a waiting person's Remove",
+    ui: "Access (/admin/access): Add user, Add admin, and a row's Remove",
     label: "Change a user",
     activity: "changing a user",
     admin: true,
-    description: "Adds a user, changes a user's role, or removes a waiting invite.",
+    description: "Adds a user or an admin, changes a role, removes a waiting invite, or takes a user off the list.",
     parameters: Schema.Struct({
       action: Schema.Literals(["add", "role", "remove"]).annotate({
-        description: "add (provider, handle, role; before they ever signed in too), role (role), remove (person: deletes a waiting invite)",
+        description:
+          "add (provider, handle, role; before they ever signed in too), role (role), remove (person: deletes a waiting invite; login: takes a user off the list of people who can sign in, their account stays)",
       }),
       provider: Schema.optionalKey(ACCOUNT_PROVIDER),
       handle: Schema.optionalKey(Schema.String.annotate({ description: "add: the account's login (github), or its email (google, sso)" })),
@@ -379,35 +381,39 @@ export const ADMIN_TOOL_SPECS = {
   },
   set_access: {
     name: "set_access",
-    ui: "Access (/admin/access): Add group, Remove a group; Everyone else: Anyone can sign in, and Users can share publicly",
-    label: "Change the access rules",
-    activity: "changing the access rules",
+    ui: "Access (/admin/access): Sign-in (the choice, and the group), and Sharing: Users can share publicly",
+    label: "Change who can sign in",
+    activity: "changing who can sign in",
     admin: true,
-    description: "Adds or removes a group rule, turns open sign-in on or off, or turns public sharing on or off.",
+    description: "Sets who can sign in, sets the one group, or turns public sharing on or off.",
     parameters: Schema.Struct({
-      action: Schema.Literals(["add", "remove", "anyone", "public"]).annotate({
+      action: Schema.Literals(["sign_in", "group", "public"]).annotate({
         description:
-          "add (kind, value: members of the group may sign in), remove (id: the group no longer lets people sign in), anyone (on: let anyone sign in as a user), public (on: let users share by link)",
+          "sign_in (rule: the one rule that lets users in), group (kind, value: the one group, in place of the group before it; no value: no group), public (on: let users share by link)",
       }),
-      kind: Schema.optionalKey(
-        Schema.Literals(["workspace", "github_org"]).annotate({
-          description: "add: workspace (a Google Workspace domain) or github_org (a GitHub organization). A single user: set_user",
+      rule: Schema.optionalKey(
+        SIGN_IN_RULE.annotate({
+          description:
+            "sign_in: anyone (any account on an enabled sign-in provider), group (only the group's members) or people (only the listed people: set_user). Admins can always sign in. Not used with single sign-on",
         })
       ),
-      value: Schema.optionalKey(Schema.String.annotate({ description: "add: the domain or the organization's login" })),
-      id: Schema.optionalKey(Schema.Int.annotate({ description: "remove: the rule's id (people)" })),
+      kind: Schema.optionalKey(
+        Schema.Literals(["workspace", "github_org"]).annotate({
+          description: "group: workspace (a Google Workspace domain) or github_org (a GitHub organization)",
+        })
+      ),
+      value: Schema.optionalKey(Schema.String.annotate({ description: "group: the domain or the organization's login" })),
       on: Schema.optionalKey(
         Schema.Boolean.annotate({
-          description:
-            "anyone: true lets any account on an enabled sign-in provider sign in as a user; false limits sign-in to groups and users (not used with single sign-on). public: true lets users share a document with anyone with the link; false stops such shares",
+          description: "public: true lets users share a document with anyone with the link; false stops such shares",
         })
       ),
       proceed: PROCEED,
     }),
     result: Schema.Union([
       AccessRuleSchema,
-      Schema.Struct({ removed: Schema.Union([AccessRuleSchema, Schema.Number]) }),
-      Schema.Struct({ ...EveryoneSchema.fields, before: Schema.Boolean }),
+      Schema.Struct({ group: Schema.Null }),
+      Schema.Struct({ ...EveryoneSchema.fields, before: Schema.Union([SIGN_IN_RULE, Schema.Boolean]) }),
     ]),
   },
 } as const satisfies Record<string, ToolSpec>;

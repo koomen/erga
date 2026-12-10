@@ -14,4 +14,4 @@ export { feedbackRows } from "./feedback.ts";
 export { deployerNow, machineAuto } from "./deploy.ts";
 export { changesRows } from "./changes.ts";
 export { pageLlmUsage } from "./page-llm.ts";
-export { usersRows } from "./users.ts";
+export { adminsRows, peopleRows } from "./users.ts";

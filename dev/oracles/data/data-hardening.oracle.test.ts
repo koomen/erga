@@ -463,7 +463,7 @@ defineOracle<string>({
   law: {
     id: "data.lists_activity_settings_addresses",
     statement:
-      "Lists enforces ids filtering, admin homepage placement/dedup/view rules, URL/LIKE search escaping, and archive notifications; Activity enforces exact day windows, pagination boundaries, and zero/null defaults; Settings & Directory enforce exact bounds and independent anyone_sign_in/public_sharing notifications; Sites addressesOf/redirectOf/fileOf enforce exact status, splat, query, and traversal rules.",
+      "Lists enforces ids filtering, admin homepage placement/dedup/view rules, URL/LIKE search escaping, and archive notifications; Activity enforces exact day windows, pagination boundaries, and zero/null defaults; Settings & Directory enforce exact bounds and independent sign_in/public_sharing notifications; Sites addressesOf/redirectOf/fileOf enforce exact status, splat, query, and traversal rules.",
     authority:
       "server/directory/lists.ts; server/directory/activity.ts; server/directory/settings.ts; server/directory/directory.ts; server/sites/addresses.ts",
   },
@@ -559,8 +559,8 @@ defineOracle<string>({
         const zoeRow = newestAll.people.find((p) => p.login === "zoe");
         observe("reach", "lists-and-activity");
 
-        // 3. Settings validators & Directory anyone_sign_in / public_sharing independence
-        const cfg = new ServerConfig(sql, dir.users, { defaults: { public_sharing: true, anyone_sign_in: true } });
+        // 3. Settings validators & Directory sign_in / public_sharing independence
+        const cfg = new ServerConfig(sql, dir.users, { defaults: { public_sharing: true, sign_in: "anyone" } });
         const modelKeys = Object.keys(MODELS).slice(0, 2);
         const throwsMsg = (fn: () => unknown): string | null => {
           try {
@@ -596,13 +596,14 @@ defineOracle<string>({
           cfgDefaultPublic: (await cfg.get("public_sharing")) === true,
         };
 
-        // Directory: anyone_sign_in -> false leaves public_sharing untouched and notifies setting:anyone_sign_in + setting:usernames!
-        await dir.setAnyoneSignIn(admin, true);
+        // Directory: another sign-in rule leaves public_sharing untouched and notifies setting:sign_in, the Access page's
+        // key for who can sign in, and setting:usernames!
+        await dir.setSignIn(admin, "anyone");
         await dir.setPublicSharing(admin, true);
         published.length = 0;
-        await dir.setAnyoneSignIn(admin, false);
-        const pubAfterNone = await dir.config.get("public_sharing");
-        const pagesAfterNone = published.map((n) => n.key).filter((k) => k.startsWith("setting:"));
+        await dir.setSignIn(admin, "group");
+        const pubAfterSignIn = await dir.config.get("public_sharing");
+        const pagesAfterSignIn = published.map((n) => n.key).filter((k) => k.startsWith("setting:") || k.startsWith("signin:"));
         published.length = 0;
         await dir.config.set(admin, "sign_in_days", 45);
         const pagesAfterSingle = published.map((n) => n.key).filter((k) => k.startsWith("setting:"));
@@ -681,8 +682,8 @@ defineOracle<string>({
             zoeRow?.edits === 0 &&
             zoeRow?.tokens === 0,
           vChecks,
-          pubAfterNone,
-          pagesAfterNone,
+          pubAfterSignIn,
+          pagesAfterSignIn,
           pagesAfterSingle,
           emptyAddrLen: emptyAddr.redirects.length,
           parsedAddrLen: parsedAddr.redirects.length,
@@ -745,8 +746,8 @@ defineOracle<string>({
       parseDeployedUnknownKey: true,
       cfgDefaultPublic: true,
     },
-    pubAfterNone: true,
-    pagesAfterNone: ["setting:anyone_sign_in", "setting:usernames"],
+    pubAfterSignIn: true,
+    pagesAfterSignIn: ["setting:sign_in", "signin:rule", "setting:usernames"],
     pagesAfterSingle: ["setting:sign_in_days"],
     emptyAddrLen: 0,
     parsedAddrLen: 3,
@@ -789,7 +790,7 @@ defineOracle<string>({
       history: "all-lists-activity-settings-addresses",
       corrupt: (trace) =>
         trace.map((o) =>
-          o.checkpoint === "result" ? { ...o, value: { ...(o.value as Record<string, unknown>), pubAfterNone: false } } : o
+          o.checkpoint === "result" ? { ...o, value: { ...(o.value as Record<string, unknown>), pubAfterSignIn: false } } : o
         ),
     },
   ],
