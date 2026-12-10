@@ -40,6 +40,7 @@ import {
   toyTreeEntries,
 } from "./toy.ts";
 import "./diff-shape.ts";
+import "./rewrite-keeps.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

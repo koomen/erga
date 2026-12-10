@@ -397,12 +397,12 @@ export const SHARED_CASES = {
     content: "<p>We go to Faro in May.</p>\n<p>We go to Lisbon in June.</p>\n<p>Then Porto.</p>\n",
     text: "<p>We go to Faro in May.</p>\n<p>We go to Lisbon in June.</p>\n<p>Then Porto.</p>\n",
   },
-  // Not the same change: the agent did not have their word, so both stay (as before).
+  // Not the same change: the agent did not have their word, so both stay, as two words (merge.ts, apart).
   "another-word-in-the-same-place-keeps-both": {
     base: "<p>one two three</p>\n",
     current: "<p>one TWO three</p>\n",
     content: "<p>one 2 three</p>\n",
-    text: "<p>one TWO2 three</p>\n",
+    text: "<p>one TWO 2 three</p>\n",
   },
   // Their change is not in the agent's content: it stays, with the agent's own.
   "their-word-that-the-agent-does-not-have-stays": {
