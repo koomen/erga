@@ -1,9 +1,6 @@
 // Effect 4 Oracles for the admin's gate and its access, users and sign-in pages.
 // Owned targets: server/admin/{users,access,auth,routes,layout}.ts.
-// The checks are in ./admin-access-users-auth.ts and ./admin-routes-and-gate.ts.
-//
-// Survivors: 101 of the 102 faults that gaps.ts plants in server/admin/users.ts are caught.
-//   - `dir.providers[0] ?? ""` without the `?? ""` (1): no provider and "" both ask for an email address.
+// The checks are in ./admin-access-users-auth.ts, ./admin-access-signin-checks.ts and ./admin-routes-and-gate.ts.
 //
 // Survivors: 136 of the 161 faults that gaps.ts plants in server/admin/routes.ts are caught, and 5 more hang the run.
 //   - Each row's `action`, the sentence that says what a person does there (12): wording. No page and no answer has

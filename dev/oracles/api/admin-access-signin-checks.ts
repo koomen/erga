@@ -22,6 +22,12 @@ function choice(body: string, rule: string): string {
   return at < 0 ? "" : body.slice(at, end < 0 ? body.indexOf(`id="signin-hint"`, at) : end);
 }
 
+/** A user's row on the page: from its `<li>` to the end of it. */
+function rowOf(html: string, login: string): string {
+  const from = html.indexOf(`<li data-login="${login}"`);
+  return from < 0 ? "" : html.slice(from, html.indexOf("</li>", from) + 5);
+}
+
 /** An open page's row of a list is the row a reload shows: null if each of `keys` is, else what differs. */
 async function liveRowsAreThePages(
   platform: Platform,
@@ -39,9 +45,13 @@ async function liveRowsAreThePages(
   return null;
 }
 
-/** A server with these sign-in providers, ada its admin and carol a listed user. */
-async function withProviders<T>(providers: string[], run: (s: ReturnType<typeof server>) => Promise<T>): Promise<T> {
-  const s = server({ providers });
+/** A server with these sign-in providers, ada its admin and carol a listed user. `locked`: what the deploy fixes. */
+async function withProviders<T>(
+  providers: string[],
+  run: (s: ReturnType<typeof server>) => Promise<T>,
+  locked?: Record<string, unknown>
+): Promise<T> {
+  const s = server({ providers, ...(locked ? { locked } : {}) });
   try {
     await s.dir.users.signedIn("ada", "Ada", { create: true });
     await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
@@ -65,8 +75,23 @@ export async function checkSignInChoice(): Promise<CheckResult> {
       return fail("the group and the listed people each show what they need under the option");
     if (!choice(page, "anyone") || choice(page, "anyone").includes("choice-body")) return fail("anyone needs nothing under its option");
 
+    // Sharing, on a server with its own sign-in: the setting's own words, and a switch that works.
+    if (
+      !page.includes(
+        `title="public_sharing">Users can share publicly</label><p class="desc">Users can make documents accessible to anyone with a link</p>`
+      ) ||
+      !/<input type="checkbox" role="switch" id="public-sharing"( checked)?><span class="track"/.test(page)
+    )
+      return fail("the sharing switch says the setting's own words, and is not fixed");
+
     const people = await peopleList(s.platform, session);
     const admins = await adminsSection(s.platform, session);
+    // ada: an admin among two, whom nobody added and who never signed in. Her row says none of what isn't so.
+    await s.sql.run("UPDATE users SET last_seen = NULL, added_by = NULL WHERE login = 'ada'");
+    const adaRow = rowOf(await adminsSection(s.platform, session), "ada");
+    if (!adaRow.includes(`<time class="seen never" title="Never signed in">—</time>`)) return fail("ada's row: never seen");
+    for (const no of ["Added by", "DEV_LOGIN", " disabled", `<time class="seen" `])
+      if (adaRow.includes(no)) return fail(`ada's row: unexpected ${no}`);
     for (const [name, html] of [
       ["people", people],
       ["admins", admins],
@@ -110,6 +135,19 @@ export async function checkSignInChoice(): Promise<CheckResult> {
     return null;
   });
   if (github) return github;
+
+  // What the deploy fixes: the sharing switch is off to the hand, and says why.
+  const fixedByDeploy = await withProviders(
+    ["github"],
+    async (s) =>
+      (await toWeb(await accessPage(s.platform, session)).text()).includes(
+        `id="public-sharing" checked disabled title="Fixed by the deploy"><span class="track"`
+      )
+        ? null
+        : fail("a sharing setting that the deploy fixes shows a switch that is off to the hand"),
+    { public_sharing: true }
+  );
+  if (fixedByDeploy) return fixedByDeploy;
 
   // A sign-in that gives no groups: the option says so, and has no field.
   const none = await withProviders(["oidc"], async (s) => {

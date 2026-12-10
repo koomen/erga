@@ -23,7 +23,7 @@ import { adminsSection, peopleList } from "./users.ts";
 const fixed = (e: ConfigEntry) => (e.locked ? ` disabled title="Fixed by the deploy"` : "");
 
 /** The switch for sharing with anyone with the link: the public_sharing setting, as the Access page shows it. */
-const publicRow = (e: ConfigEntry, gated = false) => {
+const publicRow = (e: ConfigEntry, gated: boolean) => {
   const on = e.value === true;
   const label = gated ? "Users can share by link" : SETTINGS.public_sharing.label!;
   const desc = gated
