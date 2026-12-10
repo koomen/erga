@@ -7,12 +7,17 @@ const AUTH_TRANSIT = /^\/(?:auth\/(?:oidc|sign-in|logout|callback)|_edge\/|oauth
 /** Masks sensitive query parameters (`erga-pass`, `t`, `code`, `state`) in URLs before printing diagnostics. */
 export const maskLiveUrl = (u: string): string => u.replace(/([?&](?:erga-pass|t|code|state)=)[^&#]*/gi, "$1<masked>");
 
+/** A request with no answer for this long is a stalled connection, not a slow page (the checks wait 20 s). */
+export const UNANSWERED_MS = 5000;
+
 /** Lightweight per-page navigation/network trace recorded on live-check pages for first-round failure diagnostics. */
 export interface PageTrace {
   pendingDoc: { url: string; at: number } | null;
   lastDoc: { url: string; status: number; cl: string } | null;
   reqFailed: { type: string; url: string; err: string }[];
   pageErrors: string[];
+  /** Requests the browser sent and has no answer to yet (a stalled connection: its server may have answered long ago). */
+  waiting?: Map<object, { url: string; at: number }>;
 }
 
 export interface PageDomState {
@@ -28,21 +33,24 @@ const traces = new WeakMap<Page, PageTrace>();
 export function watchPage(page: Page): PageTrace {
   const existing = traces.get(page);
   if (existing) return existing;
-  const trace: PageTrace = { pendingDoc: null, lastDoc: null, reqFailed: [], pageErrors: [] };
+  const trace: PageTrace = { pendingDoc: null, lastDoc: null, reqFailed: [], pageErrors: [], waiting: new Map() };
   traces.set(page, trace);
   page.on("request", (req) => {
+    trace.waiting?.set(req, { url: maskLiveUrl(req.url()), at: Date.now() });
     if (req.isNavigationRequest() && req.frame() == page.mainFrame()) {
       trace.pendingDoc = { url: maskLiveUrl(req.url()), at: Date.now() };
     }
   });
   page.on("response", (res) => {
     const req = res.request();
+    trace.waiting?.delete(req);
     if (req.isNavigationRequest() && req.frame() == page.mainFrame()) {
       trace.pendingDoc = null;
       trace.lastDoc = { url: maskLiveUrl(res.url()), status: res.status(), cl: res.headers()["content-length"] ?? "" };
     }
   });
   page.on("requestfailed", (req) => {
+    trace.waiting?.delete(req);
     const url = maskLiveUrl(req.url());
     if (req.isNavigationRequest() && req.frame() == page.mainFrame()) trace.pendingDoc = null;
     if (trace.reqFailed.length < 4) {
@@ -74,6 +82,10 @@ export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | nul
   if (trace?.reqFailed.length) {
     bits.push(`reqfail=[${trace.reqFailed.map((f) => `${f.type} ${f.url}:${f.err}`).join("; ")}]`);
   }
+  // (2026-12-10: the cold link's empty frame was this. Cloudflare's Worker logs had answered each of the page's scripts in
+  // ms, and Firefox had none of them 20 s later, so the viewer that hands the frame its page never ran.)
+  const unanswered = [...(trace?.waiting?.values() ?? [])].filter((w) => now - w.at >= UNANSWERED_MS).sort((a, b) => a.at - b.at);
+  if (unanswered.length) bits.push(`unanswered=${unanswered.length}(oldest ${now - unanswered[0]!.at}ms: ${unanswered[0]!.url})`);
   if (trace?.pageErrors.length) {
     bits.push(`pageerr=[${trace.pageErrors.join("; ")}]`);
   }
