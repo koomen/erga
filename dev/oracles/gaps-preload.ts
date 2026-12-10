@@ -25,12 +25,13 @@ if (planPath) {
   globalThis.__ergaMutantHits = new Set<number>();
 
   if (escaped.length > 0) {
-    const filter = new RegExp(`^(?:${escaped.join("|")})$`);
+    // An oracle may load a target a second time with a query (`settings.ts?fresh=1`): that copy gets the faults too.
+    const filter = new RegExp(`^(?:${escaped.join("|")})(?:\\?.*)?$`);
     Bun.plugin({
       name: "erga-oracle-gaps",
       setup(build) {
         build.onLoad({ filter }, (args) => {
-          const contents = targets[args.path];
+          const contents = targets[args.path.replace(/\?.*$/, "")];
           if (contents === undefined) return;
           return { contents, loader: "js" };
         });
