@@ -54,8 +54,12 @@ export async function runAcpLiveChecks(): Promise<void> {
     { optionId: ALLOW_SESSION_CHOICE, name: "Already session", kind: "allow_always" },
   ]);
   const bareDeny = permissionChoices([{ optionId: "deny" }]);
+  // (A deny that only its kind says: its id is no word for one.)
+  const kindDeny = permissionChoices([{ optionId: "no", kind: "reject_once" }]);
   assert(
     bareDeny.length === 1 &&
+      kindDeny.length === 1 &&
+      kindDeny[0]!.kind === "deny" &&
       bareDeny[0]!.kind === "deny" &&
       bareDeny[0]!.label === "Deny" &&
       pChoices.length === 5 &&
@@ -67,7 +71,7 @@ export async function runAcpLiveChecks(): Promise<void> {
       pChoices.find((c) => c.id === "always_run")!.kind === "always" &&
       pChoices.find((c) => c.id === "always_run")!.label === "Always allow" &&
       pChoices.filter((c) => c.id === ALLOW_SESSION_CHOICE).length === 1,
-    `permissionChoices edge cases: ${JSON.stringify({ pChoices, bareDeny })}`
+    `permissionChoices edge cases: ${JSON.stringify({ pChoices, bareDeny, kindDeny })}`
   );
 
   // 2. Full live session: prompts, steer->held->drain, updates, permissions, setModel, close() with in-flight RPC/perm/held!
