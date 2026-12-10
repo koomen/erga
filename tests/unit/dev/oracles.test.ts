@@ -634,6 +634,57 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     }
   }, 20_000);
 
+  // Was a wrong count (10 December 2026): `a && b` had one fault, `a || b`, which a law catches wherever it lets `a`
+  // alone pass. So a line showed as caught while one of its conditions could go and no law failed.
+  test.concurrent("gaps.ts takes each condition of an && out by itself: one that no law needs shows as a survivor", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "erga-gaps-conditions-"));
+    try {
+      const targetFile = join(dir, "both.ts");
+      const oracleFile = join(dir, "both.oracle.test.ts");
+      writeFileSync(
+        targetFile,
+        ["export function both(a: boolean, b: boolean): number {", "  return a && b ? 1 : 0;", "}"].join("\n"),
+        "utf8"
+      );
+      const indexUrl = resolve(import.meta.dir, "../../../dev/oracles/index.ts");
+      writeFileSync(
+        oracleFile,
+        [
+          `import { defineOracle, differs, pass } from ${JSON.stringify(indexUrl)};`,
+          `import { both } from ${JSON.stringify(targetFile)};`,
+          "defineOracle({",
+          '  id: "selftest:both",',
+          '  law: { id: "both", statement: "1 when both hold", authority: "self-test" },',
+          // (No case has `a` false: the law never needs the check of `a`.)
+          '  histories: { fixed: [{ name: "both", history: [true, true] }, { name: "a-alone", history: [true, false] }] },',
+          "  model: ([a, b]: [boolean, boolean]) => (a && b ? 1 : 0),",
+          '  targets: [{ name: "real", kind: "real", drive([a, b], observe) { observe("out", both(a, b)); } }],',
+          '  check: (_h, t, exp) => differs("both", "out", t[0]?.value, exp) ?? pass,',
+          "});",
+        ].join("\n"),
+        "utf8"
+      );
+      const gapsScript = resolve(import.meta.dir, "../../../dev/oracles/gaps.ts");
+      const proc = Bun.spawn(["bun", gapsScript, targetFile, "--oracle", oracleFile, "--jobs", "1", "--json"], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+      expect(code, `gaps.ts stderr: ${err}`).toBe(0);
+      const parsed = JSON.parse(out) as {
+        gaps: { line: number; op: string; mutated: string; status: string }[];
+        counts: Record<string, number>;
+      };
+      // `a || b` and `a` alone (the check of `b` out) give 1 for (true, false): caught. `b` alone (the check of `a`
+      // out) gives what `a && b` gives in both cases: it survives, and is named.
+      expect(parsed.gaps.filter((g) => g.line == 2 && g.op.startsWith("logic-")).map((g) => [g.op, g.mutated, g.status])).toEqual([
+        ["logic-right", "b", "survived"],
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   test("gaps.ts respawns a fresh worker for one-time lazy module-cache sites (fullSet)", async () => {
     const dir = realpathSync(mkdtempSync(join(tmpdir(), "erga-gaps-lazy-")));
     try {

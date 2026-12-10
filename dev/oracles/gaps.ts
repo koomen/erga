@@ -79,9 +79,12 @@ const __gmAdd = (id, a, b) => {
   }
   return a + b;
 };
-const __gmLogic = (id, op, a, b) => {
-  __gmHit(id);
-  const k = __gmId() === id ? (op === "&&" ? "||" : "&&") : op;
+const __gmLogic = (id, lId, rId, op, a, b) => {
+  __gmHit(id); __gmHit(lId); __gmHit(rId);
+  const m = __gmId();
+  if (m === lId) return a;
+  if (m === rId) return b();
+  const k = m === id ? (op === "&&" ? "||" : "&&") : op;
   return k === "&&" ? (a && b()) : (a || b());
 };
 const __gmNullish = (lId, rId, a, b) => {
@@ -340,7 +343,7 @@ export async function instrumentFile(
       }
     }
 
-    // 6. LogicalExpression: `&&` <-> `||` and `??` -> left / right (when RHS has no await/yield)
+    // 6. LogicalExpression: `&&` <-> `||`, and each of `&&`, `||` and `??` -> left / right (when RHS has no await/yield)
     if (
       node.type === "LogicalExpression" &&
       (node.operator === "&&" || node.operator === "||") &&
@@ -356,7 +359,11 @@ export async function instrumentFile(
       const lRaw = js.slice(node.left.start, node.left.end);
       const rRaw = js.slice(node.right.start, node.right.end);
       const id = addSite(node, "logic-swap", raw, `${lRaw} ${swap} ${rRaw}`);
-      return `__gmLogic(${id}, ${JSON.stringify(op)}, (${left}), () => (${right}))`;
+      // A condition taken out: the left one alone, the right one alone. (`a && b` as `a || b` is true far more often,
+      // and a law catches it where it lets `a` alone pass: a check that can go showed as caught, 10 December 2026.)
+      const lId = addSite(node, "logic-left", raw, lRaw);
+      const rId = addSite(node, "logic-right", raw, rRaw);
+      return `__gmLogic(${id}, ${lId}, ${rId}, ${JSON.stringify(op)}, (${left}), () => (${right}))`;
     }
     if (
       node.type === "LogicalExpression" &&
