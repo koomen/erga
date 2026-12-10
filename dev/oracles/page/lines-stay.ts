@@ -5,7 +5,7 @@
 // apply to it. (Before, the merge threw "Invalid change range" where it left a part of the incoming change out, as a
 // join of two paragraphs beside a paragraph that the other put in between them: the seams of what was left were looked
 // for in the whole incoming text, past its end.)
-// Imported by page-merge-tree.oracle.test.ts.
+// Imported by merge-tree-laws.ts.
 //
 // Survivors (of the 6 faults planted in the lines of rebaseWithDrops that this holds, 2026-12-10): 1, the early answer
 // where nothing is left out, taken away: the kept changes are then all of them, and their text is the incoming text.

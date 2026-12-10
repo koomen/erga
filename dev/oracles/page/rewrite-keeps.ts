@@ -9,7 +9,7 @@
 // her "one" came back; shared/diff.ts, diffWords); the rest is the agent's text (before, a page that came back had a
 // word again that the agent took out beside the one that she took out: "two three four", her "two four" and the
 // agent's "two" gave "two four"); and a line that the agent left alone is hers. Imported by
-// page-merge-tree.oracle.test.ts.
+// merge-tree-laws.ts.
 //
 // Not held: where in a line that both changed her word stands, and the spaces (a second space, or one before "</p>",
 // can stay where both took words out). For a page that comes back, not yet: that the word she took out stays out, and

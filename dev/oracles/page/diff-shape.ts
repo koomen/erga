@@ -1,7 +1,7 @@
 // The shape of a diff (document/model/merge.ts, changesBetween): what one small edit of a page is, as changes. A
 // merge moves a person's caret, a comment's anchor and another's edit by these changes, so their shape is what stays
 // whole beside them: a change is whole words and whole tags, a word is one change, a new paragraph is one change that
-// is the paragraph. Imported by page-merge-tree.oracle.test.ts.
+// is the paragraph. Imported by merge-tree-laws.ts.
 
 import { Text } from "@codemirror/state";
 import { Arbitrary, Schema } from "effect";

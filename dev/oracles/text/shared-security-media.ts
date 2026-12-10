@@ -4,7 +4,7 @@
 //   - shared/page-report.ts
 //   - shared/page-head.ts
 //   - shared/author.ts
-// Imported by dev/oracles/text/text-shared-manuscript-page.oracle.test.ts.
+// Imported by dev/oracles/text/shared-manuscript-page-laws.ts.
 //
 // Survivors: all 8 faults that gaps.ts plants in page-report.ts are caught.
 //

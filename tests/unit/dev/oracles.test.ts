@@ -453,11 +453,11 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       files: { file: string; oracles: { oracleFile: string; ids: string[] }[] }[];
     };
     expect(parsed.areas.length).toBeGreaterThan(10);
-    expect(parsed.totalOracleFiles).toBeGreaterThan(50);
+    expect(parsed.totalOracleFiles).toBeGreaterThan(10);
     expect(parsed.totalLaws).toBeGreaterThan(100);
     expect(parsed.files.length).toBe(2);
     const bytesRow = parsed.files.find((f) => f.file === "shared/bytes.ts");
-    expect(bytesRow?.oracles[0]?.oracleFile).toBe("dev/oracles/text/text-shared-state-format.oracle.test.ts");
+    expect(bytesRow?.oracles[0]?.oracleFile).toBe("dev/oracles/edits/edits.oracle.test.ts");
     expect(bytesRow?.oracles[0]?.ids.length).toBeGreaterThan(0);
     const shellRow = parsed.files.find((f) => f.file === "client/shell/shell-room.ts");
     const editorRef = shellRow?.oracles.find((o) => o.oracleFile === "dev/oracles/client/client-editor-socket.oracle.test.ts");

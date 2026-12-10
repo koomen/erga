@@ -1,7 +1,7 @@
 // The merge's law over histories with paragraphs joined and cut (document/model/merge.ts; the histories and the count
 // of what is wrong: ./merge-histories.ts). It holds the cases of the review of step 66 (the rewrite of rebaseOnce,
 // 2026-12-10): histories and texts that the merge gets right, which a change of it is to keep. Imported by
-// page-merge-tree.oracle.test.ts.
+// merge-tree-laws.ts.
 //
 // HELD: histories as a page that comes back; the merged page has nothing wrong by the history's count of words.
 // TEXTS: the three texts as they are (the base that the room last said, the room's text, the returning page's, as a
@@ -18,7 +18,7 @@
 // The comment over each history: the base + the room's text + the returning side's.
 //
 // Survivors: 140 of the 165 faults that gaps.ts plants in the lines of steps 67 and 68 (merge.ts: innermost, tight,
-// and the gone and split parts of rebaseWithDrops) are caught, by page-merge-tree.oracle.test.ts.
+// and the gone and split parts of rebaseWithDrops) are caught, by merge-tree-laws.ts.
 //   - tight: `blocks` for any change of theirs (1), and the ends of the loops and of the cut (8, 2 of them timeouts):
 //     a cut that the bare check lets through has tags and spaces at its ends, so one more or less of them, or the
 //     change of theirs at an end, gives the same join.
