@@ -52,6 +52,24 @@ function mustNotContain(haystack: string, needles: readonly string[], label: str
   return null;
 }
 
+/** A user's row on the page: from its `<li>` to the end of it. */
+function userRowOf(html: string, login: string): string {
+  const from = html.indexOf(`<li data-login="${login}"`);
+  return from < 0 ? "" : html.slice(from, html.indexOf("</li>", from) + 5);
+}
+
+/** An open page's row (usersRows) is the row a reload shows: null if each of `keys` is, else what differs. */
+async function liveRowsAreThePages(platform: Platform, session: Session, keys: string[], label: string): Promise<CheckResult | null> {
+  const page = await usersSection(platform, session);
+  const live = await usersRows(platform, session, keys, ROOT);
+  for (const k of keys) {
+    const row = live[k];
+    if (!row) return fail(`${label}: no live row for ${k}`);
+    if (!page.includes(row.html)) return fail(`${label}: the live row of ${k} is not the page's row: ${row.html}`);
+  }
+  return null;
+}
+
 const GATE_SIGN_IN = {
   mode: "gate",
   at: "inside",
@@ -77,6 +95,10 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
       await s.sql.run("UPDATE users SET last_seen = NULL WHERE login = 'ada'");
       await s.sql.run(
         "INSERT INTO identities (login, provider, subject, handle, groups, created, last_used) VALUES ('carol', 'google', 'g-1', 'carol@example.com', '[]', 1700000000000, 1700000000000)"
+      );
+      // (carol signs in with two providers' accounts.)
+      await s.sql.run(
+        "INSERT INTO identities (login, provider, subject, handle, groups, created, last_used) VALUES ('carol', 'github', 'gh-9', 'carol-gh', '[]', 1700000000000, 1700000000000)"
       );
       await s.sql.run(
         "INSERT INTO identities (login, provider, subject, handle, groups, created, last_used) VALUES ('ada', 'github', 'gh-1', 'ada', '[\"workspace:acme.example.com\",\"github_org:acme-org\"]', 1700000000000, 1700000000000)"
@@ -116,13 +138,14 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
             `<span class="title">acme-org</span><span class="kind">GitHub organization</span>`,
             `<option value="github" data-placeholder="a GitHub login">GitHub</option>`,
             `<option value="google" data-placeholder="someone@example.com">Google</option>`,
-            `placeholder="a GitHub login"`,
-            `<option value="user" selected>User</option>`,
+            // The Add user form: the first provider's kind of handle, and a new user is a User unless the admin says Admin.
+            `<input class="input" name="handle" placeholder="a GitHub login"`,
+            `<select name="role" aria-label="Role"><option value="admin">Admin</option><option value="user" selected>User</option></select>`,
             `data-login="ada" data-live="user:ada" data-sort="ada"`,
             `<span class="note">Ada Lovelace</span><span class="badge">you</span>`,
             `<time class="seen never" title="Never signed in">—</time>`,
             `data-login="carol" data-live="user:carol" data-sort="carol"`,
-            `Google carol@example.com · Added by ada, via their agent`,
+            `GitHub carol-gh, Google carol@example.com · Added by ada, via their agent`,
             `Joined <time class="joined"`,
             `data-login="tester" data-live="user:tester" data-sort="tester"`,
             `title="DEV_LOGIN">GitHub · Admin by the dev server`,
@@ -159,6 +182,34 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
         );
       if (err) return err;
 
+      // Each user's own row. ada: an admin among two, who never signed in and whom nobody added: her role can change.
+      // carol: a user who signed in an hour after she joined. Neither is the dev server's admin.
+      const adaRow = userRowOf(body, "ada");
+      const carolRow = userRowOf(body, "carol");
+      const rowErr =
+        mustContain(
+          adaRow,
+          [
+            `<span class="added">GitHub · Joined <time class="joined"`,
+            `<time class="seen never" title="Never signed in">—</time>`,
+            `<select class="role" aria-label="Role for ada"><option value="admin" selected>Admin</option><option value="user">User</option></select>`,
+          ],
+          "ada's row"
+        ) ??
+        mustNotContain(adaRow, [`Added by`, `disabled`, `DEV_LOGIN`], "ada's row") ??
+        mustContain(
+          carolRow,
+          [
+            `· Joined <time class="joined" datetime="2023-11-14T22:13:20.000Z">`,
+            `<time class="seen" datetime="2023-11-14T23:13:20.000Z">`,
+            `<select class="role" aria-label="Role for carol"><option value="admin">Admin</option><option value="user" selected>User</option></select>`,
+          ],
+          "carol's row"
+        ) ??
+        mustNotContain(carolRow, [`never`, `disabled`, `DEV_LOGIN`], "carol's row") ??
+        (await liveRowsAreThePages(s.platform, session, ["user:ada", "user:carol", "user:tester", `person:${invited.id}`], "oauth users"));
+      if (rowErr) return rowErr;
+
       // Toggle public_sharing on and off to verify checked/On vs Off
       await s.dir.config.set(admin, "public_sharing", true);
       const htmlOn = await toWeb(await accessPage(s.platform, session)).text();
@@ -190,6 +241,7 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     try {
       const sql = memory();
       await sql.run("INSERT INTO users (login, name, role, created, access) VALUES ('ada', 'Ada', 'admin', 0, 'user')");
+      await sql.run("INSERT INTO users (login, name, role, created, access) VALUES ('cy', 'Cy', 'user', 0, 'user')");
       const soloDir = new Directory(sql, {
         admins: [],
         local: true,
@@ -213,6 +265,34 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
           "single admin self"
         ) ?? mustNotContain(htmlSelf, [`· Joined `, `GitHub`], "single admin self");
       if (errSelf) return errSelf;
+
+      // The lock is the last admin's alone: cy, a user, can be made an admin. An open page's rows say the same.
+      const cyRow = userRowOf(htmlSelf, "cy");
+      const lockErr =
+        mustContain(
+          cyRow,
+          [
+            `<select class="role" aria-label="Role for cy"><option value="admin">Admin</option><option value="user" selected>User</option></select>`,
+          ],
+          "single admin: a user's row"
+        ) ?? (await liveRowsAreThePages(soloPlatform, selfSession, ["user:ada", "user:cy"], "single admin"));
+      if (lockErr) return lockErr;
+
+      // A second admin: nobody is the last one, on the page and in an open page's rows.
+      await sql.run("INSERT INTO users (login, name, role, created, access) VALUES ('bea', 'Bea', 'admin', 0, 'user')");
+      const htmlTwo = await usersSection(soloPlatform, selfSession);
+      const twoErr =
+        mustContain(
+          userRowOf(htmlTwo, "ada"),
+          [
+            `<select class="role" aria-label="Role for ada"><option value="admin" selected>Admin</option><option value="user">User</option></select>`,
+          ],
+          "two admins"
+        ) ??
+        mustNotContain(htmlTwo, [`last admin`, ` disabled`], "two admins") ??
+        (await liveRowsAreThePages(soloPlatform, selfSession, ["user:ada", "user:bea", "user:cy"], "two admins"));
+      if (twoErr) return twoErr;
+      await sql.run("DELETE FROM users WHERE login = 'bea'");
 
       // Another viewer session (not ada) viewing ada as the sole admin -> "The last admin"
       const otherSession: Session = { login: "tester", name: "Tester", admin: true };
@@ -287,6 +367,10 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
     await s.sql.run("UPDATE users SET access = NULL, role = 'user' WHERE login = 'bob'");
     const invited = await s.dir.people.add(admin, { provider: "github", handle: "frank-dev", subject: "4242" }, "user");
+    const notAsked = await s.dir.people.add(admin, { provider: "github", handle: "gina-dev", subject: "4343" }, "user");
+    await s.sql.run(
+      "INSERT INTO identities (login, provider, subject, handle, groups, created, last_used) VALUES ('ada', 'google', 'g-ada', 'ada@example.com', '[]', 1700000000000, 1700000000000)"
+    );
 
     // Prime rules cache via rules.list, then insert a rule directly in SQL so rules.forget() is strictly required!
     await s.dir.rules.list(admin);
@@ -340,6 +424,12 @@ export async function checkAccessAndUsers(p: AccessUsersProbe): Promise<CheckRes
     if (!pRow || pRow.sort != "~github:frank-dev" || !pRow.html.includes(`data-person="${invited.id}"`))
       return fail("usersRows missing invited person row");
     if (uRows["person:99999"] !== null) return fail("usersRows must return null for unknown person");
+    // Only the rows asked for come back: gina's invite, which this page did not ask for, is not among them.
+    if (`person:${notAsked.id}` in uRows || Object.keys(uRows).length != 5) return fail("usersRows answered a row nobody asked for");
+    // ada's row names the account she signs in with, as the page's does.
+    if (!uRows["user:ada"].html.includes(`<span class="added">Google ada@example.com`)) return fail("usersRows lost ada's account");
+    const sameErr = await liveRowsAreThePages(s.platform, session, ["user:ada", `person:${invited.id}`], "live rows");
+    if (sameErr) return sameErr;
 
     return ok();
   } finally {

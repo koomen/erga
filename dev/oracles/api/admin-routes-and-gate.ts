@@ -23,6 +23,7 @@ export const RoutesGateProbeSchema = Schema.Struct({
     "get_all_admin_pages_and_params",
     "post_credentials_and_refusals",
     "post_auth_and_deploy_token",
+    "agent_has_each_page_as_a_tool",
     "deploy_view_and_csrf_methods",
   ]),
 });
@@ -123,6 +124,10 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
         if (appPost.status != 403) return fail(`app POST /admin/credentials as ${label} expected 403, got ${appPost.status}`);
       }
 
+      // The gate is /admin's alone: a user who is no admin still opens their own pages, and only /admin is "not found".
+      const bobsList = await s.fetch("/documents", { headers: { Cookie: bobCookie } });
+      if (bobsList.status != 200) return fail(`app GET /documents as non-admin bob expected 200, got ${bobsList.status}`);
+
       // Real admin browser passes adminGate (returns null)
       const okGate = await runOn(adminGate, calling(`${ROOT}/admin`, adaCaller, { method: "GET" }), s.platform);
       if (okGate !== null) return fail("adminGate blocked real admin browser");
@@ -214,19 +219,50 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
         ["/admin/about", "about"],
         ["/admin/auth", "auth"],
       ];
+      // The name each page has in the sidebar, as the first page links it.
+      let names: string | null = null;
       for (const [path, section] of pages) {
         const res = await s.fetch(path, { headers: { Cookie: adaCookie } });
         if (res.status != 200) return fail(`GET ${path} status ${res.status}`);
         if (res.headers.get("cache-control") != "no-store") return fail(`GET ${path} missing no-store`);
         const html = await res.text();
         if (!html.includes(`data-section="${section}"`)) return fail(`GET ${path} missing data-section="${section}"`);
+        // The sidebar links to all nine pages, and marks the one page this is.
+        const side = html.slice(html.indexOf(`<nav class="admin-side"`), html.indexOf("</nav>", html.indexOf(`<nav class="admin-side"`)));
+        const marked = side.split("<li>").filter((li) => li.includes(`aria-current="page"`));
+        const own = path.split("?")[0];
+        if (side.split("<li>").length != 10 || marked.length != 1 || !marked[0].startsWith(`<a href="${own}" aria-current="page">`))
+          return fail(`GET ${path}: the sidebar does not mark ${own} alone`);
+        // Each page is linked under its own name: the marked link says what the page's heading says, and every page
+        // has the same nine links, so each of the nine names is held on its own page.
+        const heading = /<h2 id="page-head">([^<]+)<\/h2>/.exec(html)?.[1];
+        const label = (li: string) => /<span class="label">([^<]*)<\/span>/.exec(li)?.[1];
+        if (!heading || label(marked[0]) != heading)
+          return fail(
+            `GET ${path}: the sidebar calls the page ${JSON.stringify(label(marked[0]))}, its heading ${JSON.stringify(heading)}`
+          );
+        const links = JSON.stringify(
+          side
+            .split("<li>")
+            .slice(1)
+            .map((li) => [/<a href="([^"]*)"/.exec(li)?.[1], label(li)])
+        );
+        names ??= links;
+        if (links != names) return fail(`GET ${path}: the sidebar's links are ${links}, on /admin ${names}`);
       }
 
       // Verify ?days=7 vs ?days=999 (falls back to 30) actually passes span to analyticsPage
       const html7 = await (await s.fetch("/admin?days=7", { headers: { Cookie: adaCookie } })).text();
       const htmlBad = await (await s.fetch("/admin?days=999", { headers: { Cookie: adaCookie } })).text();
-      if (!html7.includes(`href="/admin?days=7" aria-current="page"`)) return fail("GET /admin?days=7 did not select 7-day span");
-      if (!htmlBad.includes(`href="/admin" aria-current="page"`)) return fail("GET /admin?days=999 did not fall back to 30-day span");
+      // (The span's own links: the sidebar's link to Analytics is marked on every span.)
+      if (!html7.includes(`<a href="/admin?days=7" aria-current="page">7 days</a><a href="/admin">30 days</a>`))
+        return fail("GET /admin?days=7 did not select 7-day span");
+      if (
+        !htmlBad.includes(
+          `<a href="/admin?days=7">7 days</a><a href="/admin" aria-current="page">30 days</a><a href="/admin?days=90">90 days</a>`
+        )
+      )
+        return fail("GET /admin?days=999 did not fall back to 30-day span");
 
       // Verify ?before= passes positive integer to changesPage (make 2 changelog rows, ask before=latest -> excludes newest)
       await s.dir.config.set({ login: "ada", admin: true }, "max_file_mb", 345);
@@ -432,6 +468,44 @@ export async function checkRoutesAndGate(p: RoutesGateProbe): Promise<CheckResul
         return fail(`POST /admin/deploy/token rejection missing message: ${badTok.status}`);
       if (badTokHtml.includes("cf-bad-secret-999")) return fail("POST /admin/deploy/token echoed rejected token in HTML");
 
+      return ok();
+    } finally {
+      await disposeServer(s);
+    }
+  }
+
+  if (p.scenario == "agent_has_each_page_as_a_tool") {
+    // An agent can do what its user can: each page an admin opens names the tool by which the admin's agent reads the
+    // same. The tool is an admin's alone, as the page is; and a POST here sets a secret, which no agent ever does.
+    const { s, bobCookie, adaAdminTok, adaDocsTok } = await setupAdminServer();
+    try {
+      const runTool = async (tool: string, headers: Record<string, string>) => {
+        const res = await s.fetch(`/api/tools/${tool}`, { method: "POST", headers });
+        return { status: res.status, ok: ((await res.json()) as { ok?: boolean }).ok };
+      };
+      for (const row of ROUTES) {
+        const at = `${row.method} ${row.path}`;
+        if (row.domain != "admin") return fail(`${at} is the admin's, but its row says it is ${JSON.stringify(row.domain)}`);
+        if (row.method == "GET") {
+          if (!row.tool) return fail(`${at} is a page, and names no tool for the admin's agent`);
+          const asAdminAgent = await runTool(row.tool, { Authorization: `Bearer ${adaAdminTok}` });
+          if (asAdminAgent.status != 200 || asAdminAgent.ok !== true)
+            return fail(`${at}: the admin's agent cannot run ${row.tool} (${asAdminAgent.status})`);
+          // What the page keeps from everyone but an admin, the tool keeps too.
+          const asDocsAgent = await runTool(row.tool, { Authorization: `Bearer ${adaDocsTok}` });
+          const asBob = await runTool(row.tool, { Cookie: bobCookie, Origin: ROOT });
+          if (asDocsAgent.status != 403 || asBob.status != 403)
+            return fail(`${at}: ${row.tool} answers a document token (${asDocsAgent.status}) or a user who is no admin (${asBob.status})`);
+        } else {
+          if (row.tool || !row.exempt) return fail(`${at} sets a secret: it names a reason, and no tool`);
+          const asAdminAgent = await s.fetch(row.path, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${adaAdminTok}`, Origin: ROOT, "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({ name: "anthropic", value: "sk-test-1234567890", token: "tok-123" }),
+          });
+          if (asAdminAgent.status != 403) return fail(`${at} as the admin's agent expected 403, got ${asAdminAgent.status}`);
+        }
+      }
       return ok();
     } finally {
       await disposeServer(s);

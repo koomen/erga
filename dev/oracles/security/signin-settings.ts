@@ -1,4 +1,23 @@
 // Erga Security Oracle for OAuth & gate sign-in settings (`server/identity/settings.ts`).
+// Imported by dev/oracles/security/security-signin-providers.oracle.test.ts.
+//
+// Survivors: 147 of the 171 faults that gaps.ts plants in server/identity/settings.ts are caught.
+//   - Words of a refusal (6): the gate's message (1), " or " between providers' names (2), the setup page's summary
+//     and reasons (3). The law holds that each is refused, not what it says.
+//   - `e instanceof Error ? e.message : e` in the two lines logged when own storage fails (4): the log's words.
+//   - `if (!on.length)` never (1): with no other provider on, none works either, so the next check refuses it.
+//   - `by.via ?? null` and `by.grant ?? null` without the `?? null` (2): the changelog's record takes nothing as null.
+//   - `by.via ?? undefined` in mustAdmin's actor (2): mustAdmin reads only the login and `admin`.
+//   - "waiting" and "none" as "" (2): testEnded asks only whether the state is "none", and a state with no client ID
+//     matches no test, so it is stale either way.
+//   - `if (effect.do == "note")` always (1): a stale test names values that do not wait, and noteTest writes only for
+//     the values that wait.
+//   - "active" as "" in accountLookup and in setProvider's check (2): any name but "pending" reads the values in use.
+//     It differs only while own storage fails, where signInApp's own answer (the deploy's) is held.
+//   - `?? { clientId: "", secret: "" }` (1): for "active", signInApp gives the values in use or the deploy's, not null.
+//   - `now.source == "page" && deploy.clientId && deploy.secret` in signInApp, always or with `||` (3): a deploy that
+//     lacks a value does not check as working, so the page's values are used either way; only the provider is asked
+//     once more, which this law does not count.
 
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/index.ts";
@@ -43,7 +62,7 @@ defineOracle({
   law: {
     id: "sign-in-settings-fallback-lockout-and-admin-auth",
     statement:
-      "settings enforces gate vs OAuth mode boundaries, admin-only access on every authOps method, automatic fallback to working deploy credentials when page values are misconfigured or storage fails, testedSignIn promotion/note rules, accountLookup provider restrictions, anti-lockout provider toggle rules (working check, at least one working alternative, caller identity protection), and setup app activation.",
+      "settings enforces gate vs OAuth mode boundaries, admin-only access on every authOps method, automatic fallback to working deploy credentials when page values are misconfigured or storage fails, testedSignIn promotion/note rules, accountLookup provider restrictions, anti-lockout provider toggle rules (working check, at least one working alternative, caller identity protection, none of them for turning on), and setup app activation. A provider is asked once a minute for the same values, at its own origin; values saved while a test sign-in ran are not put in use; and each change has one line in the changelog, with who made it and through which agent.",
     authority: "server/identity/settings.ts",
   },
   arbitrary: Arbitrary.schema(SettingsCaseSchema),
@@ -101,10 +120,16 @@ defineOracle({
       staysPageWhenDeployAlsoBroken: "Ov23liPageBad001",
       storageErrorActiveFallsBackToDeploy: "Ov23liDeployOk01",
       storageErrorPendingReturnsNull: true,
+      // The same values again within a minute: no request to the provider.
+      requestsForSameValuesAgain: 0,
+      // A provider at another origin says the page's values work: they are in use there, whatever the first origin said.
+      checkedAtItsOwnOrigin: "Ov23liPageBad001",
     },
     tested: {
       staleReturnsFalse: false,
       nonAdminNotesTestAndFalse: true,
+      // Other values were saved while the test ran: nothing goes in use, and the new values still wait.
+      valuesChangedDuringTest: { inUseNow: false, inUse: "Ov23liPageBad001", waiting: "Ov23liRaceVal001" },
       adminPromotesAndReturnsTrue: true,
       secondPromoteReturnsFalse: false,
     },
@@ -137,6 +162,7 @@ defineOracle({
       turnOffOwnProviderNoIdentityFallbackRefused: true,
       turnOffOwnProviderExplicitIdentityRefused: true,
       turnOffByOtherProviderAdminOk: { github: false, google: true },
+      turnOnOwnProviderOk: { github: true, google: true },
       devModeAllowsTurningOnBroken: true,
     },
     setupAndOps: {
@@ -144,9 +170,25 @@ defineOracle({
       appsSetBefore: { github: true, google: false },
       setUpAppRejectsBroken: true,
       setUpAppActivatesAndEnablesProvider: { github: true, google: true },
+      setUpKeptBy: "setup",
       oauthStatusOkAndSecretFree: true,
       opsSaveDiscardClearWork: true,
     },
+    // Each change to the sign-in, in order: who made it (and through which agent), and what changed. A refusal, a
+    // change to the state there is already, and a test that put nothing in use leave no line.
+    changelog: h.logThrows
+      ? []
+      : [
+          "alice: sign-in github tested Ov23liPageOk0001",
+          "alice: sign-in google on",
+          "bob (their agent, gr-bob-1): sign-in github off",
+          "alice: sign-in github on",
+          "alice: sign-in google on",
+          "setup: sign-in google set 12345678-googleok1234.apps.googleusercontent.com",
+          "alice: sign-in github pending Ov23liPageOk0001",
+          "alice: sign-in github discarded Ov23liPageOk0001",
+          "alice: sign-in google cleared",
+        ],
   }),
   targets: [
     {
@@ -156,6 +198,9 @@ defineOracle({
         const runId = ++settingsRunSeq;
         const ghOrigin = `https://gh-${h.tag}-${runId}.example.com`;
         const ggOrigin = `https://gg-${h.tag}-${runId}.example.com`;
+        // GitHub at another origin (an Enterprise server), where every app works.
+        const ghMoved = `https://ghe-${h.tag}-${runId}.example.com`;
+        const ghRace: AppValues = { clientId: "Ov23liRaceVal001", secret: "gh-race-secret-ok123" };
         const ghDeployOk: AppValues = { clientId: "Ov23liDeployOk01", secret: "gh-deploy-secret-ok1" };
         const ghDeployBad: AppValues = { clientId: "Ov23liDeployBd01", secret: "gh-deploy-secret-bd1" };
         const ghPageOk: AppValues = { clientId: "Ov23liPageOk0001", secret: "gh-page-secret-ok123" };
@@ -180,6 +225,7 @@ defineOracle({
             if (workingSet.has(body.client_secret ?? "")) return Response.json({ error: "bad_verification_code" });
             return Response.json({ error: "incorrect_client_credentials" });
           }
+          if (url === `${ghMoved}/login/oauth/access_token`) return Response.json({ error: "bad_verification_code" });
           if (url === `${ghOrigin}/api/users/octocat`) {
             return Response.json({ id: 42, login: "octocat", type: "User" });
           }
@@ -260,6 +306,7 @@ defineOracle({
 
           const adminAlice = { login: "alice", admin: true };
           const adminBob = { login: "bob", admin: true };
+          const adminBobAgent = { login: "bob", admin: true, via: "their agent", grant: "gr-bob-1" };
           const nonAdminCarol = { login: "carol", admin: false };
           const adminWithFlagFalse = { login: "alice", admin: false };
 
@@ -306,6 +353,10 @@ defineOracle({
           // Misconfigured page values + broken deploy -> stays on page values!
           const pBrokenDeploy = mkPlatform(mem, { ghDeploy: ghDeployBad });
           const staysPageWhenDeployAlsoBroken = (await signInApp(pBrokenDeploy, "active", "github"))?.clientId;
+          const fetchesBeforeRepeat = fetchCount;
+          await signInApp(p, "active", "github");
+          const requestsForSameValuesAgain = fetchCount - fetchesBeforeRepeat;
+          const checkedAtItsOwnOrigin = (await signInApp(mkPlatform(mem, { ghOriginOverride: ghMoved }), "active", "github"))?.clientId;
           // Storage read failure -> active returns deploy, pending returns null!
           mem.setThrowOnGet(true);
           const storageErrorActiveFallsBackToDeploy = (await signInApp(p, "active", "github"))?.clientId;
@@ -320,6 +371,27 @@ defineOracle({
           const pendingReadAfterNote = (await apps.read("github")).pending;
           const nonAdminNotesTestAndFalse =
             nonAdminRes === false && pendingReadAfterNote?.test?.ok === false && pendingReadAfterNote.test.by === "carol";
+          // An admin's test of these values ends; between its read of what waits and putting it in use, another admin's
+          // save of other values lands.
+          let landing: (() => Promise<void>) | null = () => apps.keep("github", "pending", ghRace, adminBob);
+          const racing = {
+            ...mem,
+            storage: {
+              ...mem.storage,
+              get: async (k: string) => {
+                // (A copy, as a server's storage gives: the save that lands does not change what was read.)
+                const read = structuredClone(await mem.storage.get(k));
+                const land = landing;
+                landing = null;
+                await land?.();
+                return read;
+              },
+            },
+          };
+          const inUseNow = await testedSignIn(mkPlatform(racing), ghPageOk.clientId, { kind: "in", login: "alice", admin: true }, "github");
+          const afterRace = await apps.read("github");
+          const valuesChangedDuringTest = { inUseNow, inUse: afterRace.active?.clientId, waiting: afterRace.pending?.clientId };
+          await apps.keep("github", "pending", ghPageOk, adminAlice);
           const adminPromotesAndReturnsTrue = await testedSignIn(
             p,
             ghPageOk.clientId,
@@ -368,7 +440,9 @@ defineOracle({
           const turnOffOwnProviderExplicitIdentityRefused =
             (await catchAuthErr(() => ops.setProvider(adminBob, "google", false)))?.isAuth === true;
           // Bob (google identity) turns off github -> succeeds!
-          const turnOffByOtherProviderAdminOk = await ops.setProvider(adminBob, "github", false);
+          const turnOffByOtherProviderAdminOk = await ops.setProvider(adminBobAgent, "github", false);
+          // Alice, whose account signs in with GitHub, turns GitHub on again: the lock-out rules are for turning off only.
+          const turnOnOwnProviderOk = await ops.setProvider(adminAlice, "github", true);
           // Dev mode allows turning on a broken provider without live check
           const devMem = makeMemoryStorage();
           const devP = mkPlatform(devMem, { devLogin: "alice" });
@@ -386,6 +460,7 @@ defineOracle({
           const setUpAppRejectsBroken = (await catchAuthErr(() => setUpApp(setupP, "google", ggBad)))?.isAuth === true;
           await setUpApp(setupP, "google", ggOk);
           const setUpAppActivatesAndEnablesProvider = await providersOn(setupP);
+          const setUpKeptBy = (await new AuthApps(setupMem.storage, "enc-key-settings-1").read("google")).active?.updatedBy;
 
           const st = await authOps(setupP, "https://erga.example.com").status(adminAlice);
           const stJson = JSON.stringify(st);
@@ -402,6 +477,17 @@ defineOracle({
           const cleared = await setupOps.clear(adminAlice, true, "google");
           const opsSaveDiscardClearWork = saved.kept === "pending" && discarded.discarded === true && cleared.cleared === true;
           observe("reach", "settings-setup-app-and-apps-set");
+
+          // The changelog an admin reads on the admin page, oldest first.
+          const changelog = (await dir.config.history(adminAlice, { limit: 100 })).versions.reverse().flatMap((v) =>
+            v.changes
+              .filter((c) => c.signIn)
+              .map((c) => {
+                const how = v.via ? ` (${v.via}, ${v.grantId ?? "no grant"})` : "";
+                const to = c.signIn?.clientId ? ` ${c.signIn.clientId}` : "";
+                return `${v.by}${how}: ${c.key} ${c.signIn?.provider} ${c.signIn?.event}${to}`;
+              })
+          );
 
           observe("out", {
             gate: {
@@ -425,10 +511,13 @@ defineOracle({
               staysPageWhenDeployAlsoBroken,
               storageErrorActiveFallsBackToDeploy,
               storageErrorPendingReturnsNull,
+              requestsForSameValuesAgain,
+              checkedAtItsOwnOrigin,
             },
             tested: {
               staleReturnsFalse,
               nonAdminNotesTestAndFalse,
+              valuesChangedDuringTest,
               adminPromotesAndReturnsTrue,
               secondPromoteReturnsFalse,
             },
@@ -452,6 +541,7 @@ defineOracle({
               turnOffOwnProviderNoIdentityFallbackRefused,
               turnOffOwnProviderExplicitIdentityRefused,
               turnOffByOtherProviderAdminOk,
+              turnOnOwnProviderOk,
               devModeAllowsTurningOnBroken,
             },
             setupAndOps: {
@@ -459,9 +549,11 @@ defineOracle({
               appsSetBefore,
               setUpAppRejectsBroken,
               setUpAppActivatesAndEnablesProvider,
+              setUpKeptBy,
               oauthStatusOkAndSecretFree,
               opsSaveDiscardClearWork,
             },
+            changelog,
           });
         } finally {
           globalThis.fetch = origFetch;

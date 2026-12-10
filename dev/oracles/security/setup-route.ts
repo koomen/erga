@@ -7,6 +7,27 @@
 //   - Deployer token pass-through (trimmed, never stored locally or echoed, ?skip, ready head slice)
 //   - First-admin claim (session & non-agent enforcement, 409 race, cookie clearing on win)
 //   - OAuth vs Gate (SSO) setup rows & HTML escaping in `tokenSteps` / `TOKEN_FIELD`
+//   - Which step the page opens, each step's chip and title, a refusal in its own row, and what a step offers to do
+//
+// Survivors: 229 of the 264 faults that gaps.ts plants in server/identity/setup.ts are caught.
+//   - The names "setup" and "setup-github" of the two signed kinds (2): a name only keeps one kind of signed string
+//     from opening as another (server/signed.ts signs the name with the claims), and "" is a name no other kind has.
+//   - CHIP's five words (5): the word in a step's chip. The law reads a step's state from `data-state`, not the word.
+//   - `origin + CALLBACK_PATH` (1): the tool counts a `+` only between numbers, so one between strings is never run.
+//   - `return false` as no value in spend (1): its one caller reads `!spend(...)`, and no value is false there too.
+//   - `url.searchParams.get("code") ?? ""` (1): the provider tests the code with a pattern of 8 to 80 characters, and
+//     "null" (4 characters) fails it as "" does.
+//   - `deployer?.ask() ?? null` (1), `deployer && says` as `||` (1): what the deployer says is missing exactly when
+//     the server has no deployer, and the page reads it only with `&&`, `?.` and `!!`.
+//   - `set && mode == "oauth"` as `||` (1): `set` is null exactly when the mode is not "oauth".
+//   - `o.problem.clientId ?? ""` (1): setApp gives a Google problem its client ID always.
+//   - The words of a page that refuses: the two of gone, the two of closed, the two of 409, "Forbidden" and
+//     "Not found" (8). The law holds each one's status.
+//   - The frame of the page: the crumb "Setup" and its list, the title "Setup", the stylesheet's name "setup" (4),
+//     and `agent: false` as true (1): with no session the bars have no agent panel either way.
+//   - Words of a step: the two texts of a done provider, "below" in Google's steps, the admin step's "no admin yet"
+//     and "First set up", and the three of the "later" line (8). The law holds each step's state, its title, which
+//     one is open, its alerts and what it offers to do, not its prose.
 
 import { Arbitrary, Schema } from "effect";
 import { withCaller } from "../../../gate/caller.ts";
@@ -37,13 +58,33 @@ function extractCookiePair(res: Response, name: string): string | null {
   return m ? `${name}=${m[1]}` : null;
 }
 
+/**
+ * The page's steps as the person sees them, in order: each one's chip, which one is open, and a "!" for each alert in
+ * it. The titles, and what the alerts say.
+ */
+function stepsOf(html: string): { rows: string[]; titles: string[]; alerts: string[] } {
+  const steps = html
+    .split('<li><details name="step"')
+    .slice(1)
+    .map((li) => ({
+      head: / data-step="(\w+)" data-state="(\w+)"( open)?>/.exec(li),
+      title: /<h2>([^<]*)<\/h2>/.exec(li)?.[1] ?? "",
+      alerts: [...li.matchAll(/<p class="problem" role="alert">([^<]*)<\/p>/g)].map((m) => m[1]),
+    }));
+  return {
+    rows: steps.map((r) => `${r.head?.[1]} [${r.head?.[2]}]${r.head?.[3] ?? ""}${r.alerts.map(() => " !").join("")}`),
+    titles: steps.map((r) => r.title),
+    alerts: steps.flatMap((r) => r.alerts),
+  };
+}
+
 defineOracle({
   id: "security.identity.setup-route",
   owns: ["server/identity/setup.ts"],
   law: {
     id: "setup-link-one-time-csrf-closure-and-secret-hygiene",
     statement:
-      "setupRoute enforces same-origin on POST, closes with 410 once any admin exists (except dev mode), redeems signed one-time setup links exactly once (capping spent history at 51) into an erga_setup cookie pass, validates GitHub manifest state and Google/deployer inputs without storing deployer tokens or echoing secrets, enforces non-agent person sessions on /setup/admin (clearing the pass on claim and returning 409 on race loss), and HTML-escapes tokenSteps.",
+      "setupRoute enforces same-origin on POST, closes with 410 once any admin exists (except dev mode), redeems signed one-time setup links exactly once (capping spent history at 51) into an erga_setup cookie pass, validates GitHub manifest state and Google/deployer inputs without storing deployer tokens or echoing secrets, enforces non-agent person sessions on /setup/admin (clearing the pass on claim and returning 409 on race loss), and HTML-escapes tokenSteps. A link opens the page at /setup alone, also a new server's first; the page opens the step with a problem, else the first that is next, shows a refusal in its own row, offers a done step nothing to do again, and fails when the failure is no refusal of the values.",
     authority: "server/identity/setup.ts",
   },
   arbitrary: Arbitrary.schema(SetupCaseSchema),
@@ -92,6 +133,46 @@ defineOracle({
       spentWindowCappedAt51: 51,
       headSetup200: 200,
       unknownPath404: 404,
+      // A new server's first link: its storage has no list of used links yet.
+      firstLinkOfANewServer: { status: 302, location: "/setup" },
+      // The link opens the page at /setup alone: at another address it is not used up.
+      linkAtAnotherAddress: { there: 410, thenAtSetup: 302 },
+    },
+    // What the page shows at each point: the open step is the one with a problem, else the first that is next.
+    steps: {
+      titles: ["Set up GitHub sign-in", "Set up Google sign-in", "Turn on automatic updates", "Sign in as the admin"],
+      fresh: ["github [next] open", "google [next]", "deployer [waiting]", "admin [waiting]"],
+      freshOffersNoAdminYet: true,
+      githubAnswerNotForThisPage: {
+        rows: ["github [next] open !", "google [next]", "deployer [waiting]", "admin [waiting]"],
+        alerts: ["That answer from GitHub was not for this page. Try again."],
+      },
+      githubGaveNoCode: {
+        rows: ["github [next] open !", "google [next]", "deployer [waiting]", "admin [waiting]"],
+        // What the provider's own code said of the answer is in the row.
+        alerts: ["GitHub&#39;s answer has no code for the app."],
+      },
+      afterGithub: ["github [done]", "google [optional]", "deployer [next] open", "admin [next]"],
+      // A step that is done offers nothing to do again; the last step's sign-in comes back to /setup/admin.
+      afterGithubOffers: { githubForm: false, googleForm: true, skip: true, skippedNote: false, signInBackToAdmin: true },
+      // Signed in at the provider, with no account here yet: still the provider's button, not the organization's words.
+      providersPersonWithNoAccount: { signInBackToAdmin: true, organizationWords: false, become: false },
+      googleRefused: ["github [done]", "google [optional] open !", "deployer [next]", "admin [next]"],
+      // A failure that is no refusal of the values (own storage is down) is no row's problem: the request fails.
+      storageDownOnSave: "failed",
+      afterGoogleOffersGoogleForm: false,
+      deployerNotReady: { rows: ["github [done]", "google [done]", "deployer [next] open !", "admin [next]"], alerts: ["No token yet"] },
+      deployerRefusedWhileNotReady: {
+        rows: ["github [done]", "google [done]", "deployer [next] open !", "admin [next]"],
+        alerts: ["Token too broad"],
+      },
+      readyWithNoHead: true,
+      noDeployer: ["github [done]", "google [done]", "admin [next] open"],
+      // Another new server, where Google is set up first: GitHub is optional then, and the last step is next.
+      googleFirst: {
+        signedInWithNothingSetUp: { admin: "admin [waiting]", become: false },
+        rows: ["github [optional]", "google [done]", "deployer [done]", "admin [next] open"],
+      },
     },
     oauthFlow: {
       initialStates: { github: "next", google: "next", deployer: "waiting", admin: "waiting" },
@@ -167,23 +248,28 @@ defineOracle({
 
         try {
           const ownMap = new Map<string, unknown>();
-          const own = {
-            get: async (k: string) => ownMap.get(k),
-            put: async (k: string, v: unknown) => void ownMap.set(k, structuredClone(v)),
-            delete: async (k: string) => void ownMap.delete(k),
-          };
+          let ownIsDown = false;
+          const storeOf = (map: Map<string, unknown>) => ({
+            get: async (k: string) => map.get(k),
+            put: async (k: string, v: unknown) => {
+              if (ownIsDown) throw new Error("own storage is down: internal-detail-77");
+              map.set(k, structuredClone(v));
+            },
+            delete: async (k: string) => void map.delete(k),
+          });
+          const own = storeOf(ownMap);
           const dir = new Directory(memory(), { admins: [], providers: ["github", "google", "sso"] });
           let currentSession: Session | null = null;
           let deployerState: DeployerSays = { ok: true, ready: false, head: null, version: "1", renewed: null };
           let deployerReceived: string[] = [];
           let deployerEnabled = true;
 
-          const mkPlatform = (mode: "oauth" | "gate" = "oauth"): Platform =>
+          const mkPlatform = (mode: "oauth" | "gate" = "oauth", store = own): Platform =>
             ({
               secret: "setup-secret-key-01",
               dev: (u: URL) => u.hostname === "localhost",
               directory: dir,
-              own,
+              own: store,
               sessionOf: async () => currentSession,
               deploy: {
                 live: false,
@@ -245,6 +331,15 @@ defineOracle({
           const badLink410 = (await callSetup(p, "/setup?t=tampered.token")).status;
           const settingUpFalseWithoutCookie = await settingUp(p, new Request(`${h.origin}/setup`));
 
+          const firstLink = await SetupLink.seal(p.secret, { n: "nonce-first-0" });
+          const firstLinkRes = await callSetup(p, `/setup?t=${encodeURIComponent(firstLink)}`);
+          const firstLinkOfANewServer = { status: firstLinkRes.status, location: firstLinkRes.headers.get("location") };
+          const otherLink = encodeURIComponent(await SetupLink.seal(p.secret, { n: "nonce-elsewhere-2" }));
+          const linkAtAnotherAddress = {
+            there: (await callSetup(p, `/setup/github?t=${otherLink}`)).status,
+            thenAtSetup: (await callSetup(p, `/setup?t=${otherLink}`)).status,
+          };
+
           // Pre-seed 55 spent links to verify .slice(-50) caps stored history at 51
           ownMap.set(
             "setup:links",
@@ -275,11 +370,17 @@ defineOracle({
           };
           const ghState = /settings\/apps\/new\?state=([^"&]+)/.exec(page0Html)?.[1] ?? "";
           const decodedGhState = decodeURIComponent(ghState);
+          const fresh = stepsOf(page0Html);
+          const freshOffersNoAdminYet = !page0Html.includes('action="/setup/admin"') && !page0Html.includes("/auth/");
 
-          const githubBadState400 = (await callSetup(p, "/setup/github?state=bogus&code=goodcode1234", { headers: { cookie } })).status;
-          const githubBadCode400 = (
-            await callSetup(p, `/setup/github?state=${encodeURIComponent(decodedGhState)}&code=bad`, { headers: { cookie } })
-          ).status;
+          const badStateRes = await callSetup(p, "/setup/github?state=bogus&code=goodcode1234", { headers: { cookie } });
+          const githubBadState400 = badStateRes.status;
+          const badState = stepsOf(await badStateRes.text());
+          const badCodeRes = await callSetup(p, `/setup/github?state=${encodeURIComponent(decodedGhState)}&code=bad`, {
+            headers: { cookie },
+          });
+          const githubBadCode400 = badCodeRes.status;
+          const badCode = stepsOf(await badCodeRes.text());
           const ghFailRes = await callSetup(p, `/setup/github?state=${encodeURIComponent(decodedGhState)}&code=badcheck1234`, {
             headers: { cookie },
           });
@@ -299,6 +400,34 @@ defineOracle({
             admin: stateOf(pageAfterGh, "admin"),
           };
 
+          const signInBackToAdmin = 'href="/auth/github?next=%2Fsetup%2Fadmin"';
+          const afterGithubOffers = {
+            githubForm: pageAfterGh.includes("/settings/apps/new"),
+            googleForm: pageAfterGh.includes('action="/setup/google"'),
+            skip: pageAfterGh.includes('href="/setup?skip"'),
+            skippedNote: pageAfterGh.includes("<b>Skipped.</b>"),
+            signInBackToAdmin: pageAfterGh.includes(signInBackToAdmin),
+          };
+          const noAccountHtml = await (
+            await callSetupReq(
+              p,
+              withCaller(new Request(`${h.origin}/setup`, { headers: { cookie } }), {
+                kind: "person",
+                p: "github",
+                sub: "gh-77",
+                email: "new@example.com",
+                name: "New Person",
+                i: 1,
+                e: 9999999999,
+              })
+            )
+          ).text();
+          const providersPersonWithNoAccount = {
+            signInBackToAdmin: noAccountHtml.includes(signInBackToAdmin),
+            organizationWords: noAccountHtml.includes("organization"),
+            become: noAccountHtml.includes('action="/setup/admin"'),
+          };
+
           const formHeaders = { cookie, origin: h.origin, "content-type": "application/x-www-form-urlencoded" };
           const ggFailRes = await callSetup(p, "/setup/google", {
             method: "POST",
@@ -312,18 +441,45 @@ defineOracle({
             !ggFailHtml.includes(ggBadSec) &&
             ggFailHtml.includes('class="problem"');
 
-          const ggOkRes = await callSetup(p, "/setup/google", {
-            method: "POST",
-            headers: formHeaders,
-            body: new URLSearchParams({ clientId: ggOkId, secret: ggOkSec }).toString(),
-          });
+          const googleRefused = stepsOf(ggFailHtml).rows;
+          const saveGoogle = () =>
+            callSetup(p, "/setup/google", {
+              method: "POST",
+              headers: formHeaders,
+              body: new URLSearchParams({ clientId: ggOkId, secret: ggOkSec }).toString(),
+            });
+          ownIsDown = true;
+          const storageDownOnSave = await saveGoogle().then(
+            (r) => `answered ${r.status}`,
+            () => "failed"
+          );
+          ownIsDown = false;
+          const ggOkRes = await saveGoogle();
           const googleValid303 = ggOkRes.status === 303 && ggOkRes.headers.get("location") === "/setup" ? 303 : 0;
           const pageAfterGg = await (await callSetup(p, "/setup", { headers: { cookie } })).text();
           const afterGoogleStates = {
             github: stateOf(pageAfterGg, "github"),
             google: stateOf(pageAfterGg, "google"),
           };
+          const afterGoogleOffersGoogleForm = pageAfterGg.includes('action="/setup/google"');
           observe("reach", "setup-github-manifest-and-google");
+
+          // The deployer itself says why it is not ready: its row says so. A token that it refuses then shows that
+          // refusal alone.
+          const quiet = deployerState;
+          deployerState = { ok: false, why: "No token yet" };
+          const notReady = stepsOf(await (await callSetup(p, "/setup", { headers: { cookie } })).text());
+          const refusedNotReady = stepsOf(
+            await (
+              await callSetup(p, "/setup/deployer", {
+                method: "POST",
+                headers: { cookie, origin: h.origin, "content-type": "application/x-www-form-urlencoded" },
+                body: new URLSearchParams({ token: "cf-bad-token-secret-abc" }).toString(),
+              })
+            ).text()
+          );
+          deployerState = quiet;
+          deployerReceived = [];
 
           // 3. Deployer flow: ?skip, error without echoing token, valid trimmed token (never stored), ready 12-char head, no deployer
           const skipHtml = await (await callSetup(p, "/setup?skip", { headers: { cookie } })).text();
@@ -356,7 +512,16 @@ defineOracle({
             readyHtml.includes("<code>abcdef012345</code>") &&
             !readyHtml.includes("abcdef0123456789");
 
+          // A deployer that is ready and names no commit, and a server that has no deployer at all.
+          const withHead = deployerState;
+          deployerState = { ok: true, ready: true, head: null, version: "1", renewed: null };
+          const readyWithNoHead = (await (await callSetup(p, "/setup", { headers: { cookie } })).text()).includes(
+            "<p>Ready. New releases deploy automatically."
+          );
+          deployerState = withHead;
+
           deployerEnabled = false;
+          const noDeployer = stepsOf(await (await callSetup(mkPlatform("oauth"), "/setup", { headers: { cookie } })).text()).rows;
           const noDepRes = await callSetup(mkPlatform("oauth"), "/setup/deployer", {
             method: "POST",
             headers: formHeaders,
@@ -372,6 +537,24 @@ defineOracle({
             !escapedSteps.includes("<x>") &&
             TOKEN_FIELD.includes('type="password"');
           observe("reach", "setup-deployer-passthrough-and-skip");
+
+          // Another new server (its own storage), where the person sets up Google first.
+          const second = mkPlatform("oauth", storeOf(new Map()));
+          currentSession = { login: h.adminLogin, name: h.adminLogin, admin: false };
+          const nothingSetHtml = await (await callSetup(second, "/setup", { headers: { cookie } })).text();
+          currentSession = null;
+          await callSetup(second, "/setup/google", {
+            method: "POST",
+            headers: formHeaders,
+            body: new URLSearchParams({ clientId: ggOkId, secret: ggOkSec }).toString(),
+          });
+          const googleFirst = {
+            signedInWithNothingSetUp: {
+              admin: stepsOf(nothingSetHtml).rows.at(-1),
+              become: nothingSetHtml.includes('action="/setup/admin"'),
+            },
+            rows: stepsOf(await (await callSetup(second, "/setup", { headers: { cookie } })).text()).rows,
+          };
 
           // 4. Gate mode (SSO) + logged-in person preview BEFORE claiming admin
           const gateP = mkPlatform("gate");
@@ -467,6 +650,26 @@ defineOracle({
               spentWindowCappedAt51,
               headSetup200,
               unknownPath404,
+              firstLinkOfANewServer,
+              linkAtAnotherAddress,
+            },
+            steps: {
+              titles: fresh.titles,
+              fresh: fresh.rows,
+              freshOffersNoAdminYet,
+              githubAnswerNotForThisPage: { rows: badState.rows, alerts: badState.alerts },
+              githubGaveNoCode: { rows: badCode.rows, alerts: badCode.alerts },
+              afterGithub: stepsOf(pageAfterGh).rows,
+              afterGithubOffers,
+              providersPersonWithNoAccount,
+              googleRefused,
+              storageDownOnSave,
+              afterGoogleOffersGoogleForm,
+              deployerNotReady: { rows: notReady.rows, alerts: notReady.alerts },
+              deployerRefusedWhileNotReady: { rows: refusedNotReady.rows, alerts: refusedNotReady.alerts },
+              readyWithNoHead,
+              noDeployer,
+              googleFirst,
             },
             oauthFlow: {
               initialStates,

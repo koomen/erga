@@ -4,12 +4,19 @@
 //      error forwarding, and timeout (`worker/sandbox.ts`).
 //   2. `worker.core.d1-directory-and-grants`: sqlOn counting + slow-query logging + batch aggregation,
 //      secretsKey resolution, directoryOf memoization/locks/callbacks/news/fallback, and grantsOf
-//      revocation eviction (`worker/d1.ts`).
+//      revocation eviction (`worker/d1.ts`). Through the Worker's own directory: who may get a share where everyone
+//      may sign in (local development only), a public view kept a moment ago that stops when an admin turns public
+//      sharing off, where a new API key is checked, and that a removed document's object is not woken.
+//
+// Survivors: all 52 faults that gaps.ts plants in worker/d1.ts are caught.
 
 import { Arbitrary, Schema } from "effect";
 import { SANDBOX_MAIN } from "../../../document/api/page-api.ts";
 import type { Directory } from "../../../server/directory/index.ts";
+import { locating, viewPublic } from "../../../server/documents/view.ts";
+import { runOn } from "../../../server/http.ts";
 import type { Grants } from "../../../server/identity/index.ts";
+import type { Platform } from "../../../server/platform.ts";
 import { sha256Hex } from "../../../shared/bytes.ts";
 import { counted, SLOW_QUERY_MS, slowQueryLine, tallied } from "../../../worker/timing.ts";
 import { defineOracle, differs, pass } from "../index.ts";
@@ -368,6 +375,48 @@ interface D1Obs {
   directoryMemoAndConfigOk: boolean;
   directoryCallbacksOk: boolean;
   grantsRevokeEvictsOk: boolean;
+  /** A share with a username that has no account here. */
+  strangerShare: "shared" | "refused";
+  /** Each list of permissions the document's object heard, in order. */
+  hostHeard: string[];
+  /** Where a new API key was checked. */
+  keyCheckedAt: string[];
+  /** A signed-out view of the public document, five times: its status (null: not served), and how often its object was asked by then. */
+  publicViews: (number | null)[];
+  hostAsked: number[];
+}
+
+const DEV_ORIGIN = "http://127.0.0.1:4321";
+// A slow batch's line: each statement's first 60 characters, never a parameter (they may be secrets or tokens).
+const SLOW_BATCH_LINE =
+  "slow d1 query: 600ms, sql 29ms, 3 attempts: batch of 2: INSERT INTO users (login, name, role, created) VALUES (?1, ?; " +
+  "INSERT INTO users (login, name, role, created) VALUES (?1, ?";
+
+/**
+ * What the Worker's directory does, by the deploy alone. Local development (DEV_LOGIN) lets a share go to anyone and
+ * checks a key with the dev server's stand-in; a deployed server refuses a stranger and asks the key's own provider.
+ */
+function modelD1(c: D1Case): D1Obs {
+  const local = !!c.devLogin.trim();
+  const stranger = local ? ",stranger:viewer" : "";
+  return {
+    secretsKeyExact: true,
+    sqlOnCountedAndLoggedOk: true,
+    directoryMemoAndConfigOk: true,
+    directoryCallbacksOk: true,
+    grantsRevokeEvictsOk: true,
+    strangerShare: local ? "shared" : "refused",
+    hostHeard: [
+      ...(local ? ["root:owner,stranger:viewer"] : []),
+      `root:owner,bob:editor${stranger}`,
+      `root:owner${stranger}`,
+      `root:owner,*:viewer${stranger}`,
+    ],
+    keyCheckedAt: [local ? `${DEV_ORIGIN}/__providers/openai` : "https://api.openai.com/v1/models"],
+    // Kept after the first; another setting leaves it; open sign-in asks again; public sharing off stops it.
+    publicViews: [200, 200, 200, 200, null],
+    hostAsked: [1, 1, 1, 2, 2],
+  };
 }
 
 async function runD1(c: D1Case): Promise<D1Obs> {
@@ -385,8 +434,13 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   const secretsKeyExact = gotKey === expKey;
 
   // 2. sqlOn: all, run, batch counted in tallied + slow query log (including batch duration/attempts & throw in finally)
+  // (A batch's first statement says no number of attempts: the others' still counts.)
   const { d1: slowD1 } = makeFakeD1({ durationMs: 14.5, attempts: 3 });
-  const sql = sqlOn(slowD1);
+  const sql = sqlOn({
+    prepare: slowD1.prepare,
+    batch: async (stmts: Parameters<typeof slowD1.batch>[0]) =>
+      (await slowD1.batch(stmts)).map((r, i) => (i == 0 ? { meta: { duration: r.meta.duration } } : r)),
+  });
   const logs: string[] = [];
   const origLog = console.log;
   const origNow = Date.now;
@@ -423,7 +477,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
       talliedRes.timing[0]!.startsWith('db;desc="4 queries";dur=');
     const logOk = c.simulateSlow
       ? logs.some((l) => l.includes("INSERT INTO users") && l.includes("3 attempts")) &&
-        logs.some((l) => l.includes("batch of 2:") && l.includes("sql 29ms") && l.includes("3 attempts")) &&
+        logs.includes(SLOW_BATCH_LINE) &&
         logs.some((l) => l.includes("nonexistent_table_xyz"))
       : logs.length === 0;
     sqlOnCountedAndLoggedOk = countedOk && logOk;
@@ -437,6 +491,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   const { d1: otherD1 } = makeFakeD1();
   const permsPushed: { id: string; perms: { login: string; role: string }[] }[] = [];
   const newsPublished: unknown[] = [];
+  const newsHubs: string[] = [];
   const evictedAgents: { name: string; who: string; id: string }[] = [];
 
   const ssoJson = c.hasAlbSso
@@ -450,7 +505,8 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     SECRETS_KEY: "test-secrets-key",
     SESSION_SECRET: "sess-1",
     DEV_LOGIN: c.devLogin || undefined,
-    ERGA_DEV_ORIGIN: c.devLogin.trim() ? "http://127.0.0.1:4321" : undefined,
+    // (Set on every server here: the stand-in for the key's provider is local development's alone.)
+    ERGA_DEV_ORIGIN: DEV_ORIGIN,
     SERVER_CONFIG: JSON.stringify({ sign_in_days: 7 }),
     SERVER_DEFAULTS: JSON.stringify({ public_sharing: false }),
     SSO: ssoJson,
@@ -468,8 +524,9 @@ async function runD1(c: D1Case): Promise<D1Obs> {
       }),
     },
     NEWS: {
-      getByName: (_name: string) => ({
+      getByName: (name: string) => ({
         publish: async (news: unknown) => {
+          newsHubs.push(name);
           newsPublished.push(news);
           return 1;
         },
@@ -484,12 +541,25 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     },
   };
 
-  const dir1 = directoryOf(env);
-  const dir2 = directoryOf(env);
-  const dirOther = directoryOf({ ...env, DB: otherD1 });
-  // Restore env.DB as active cached dir
-  const dir = directoryOf(env);
-  const memoOk = dir1 === dir2 && dir1 !== dirOther && dir !== dirOther;
+  // (The directory's key check takes `fetch` when the directory is made.)
+  const keyCheckedAt: string[] = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    keyCheckedAt.push(String(input));
+    return new Response("{}");
+  }) as typeof fetch;
+  let dir: Directory;
+  let memoOk = false;
+  try {
+    const dir1 = directoryOf(env);
+    const dir2 = directoryOf(env);
+    const dirOther = directoryOf({ ...env, DB: otherD1 });
+    // Restore env.DB as active cached dir
+    dir = directoryOf(env);
+    memoOk = dir1 === dir2 && dir1 !== dirOther && dir !== dirOther;
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 
   mem.db.query("INSERT INTO users (login, name, role, created) VALUES (?1, ?2, ?3, ?4)").run("root", "Root", "admin", 1);
   mem.db.query("INSERT INTO users (login, name, role, created) VALUES (?1, ?2, ?3, ?4)").run("bob", "Bob", "user", 2);
@@ -498,13 +568,16 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     .run("doc-d1-1", "root", "doc-one", "Doc One", 1);
   mem.db.query("INSERT INTO permissions (doc_id, login, role, granted) VALUES (?1, ?2, ?3, ?4)").run("doc-d1-1", "root", "owner", 1);
 
+  const root = { login: "root", admin: true };
   const isLocalDev = !!c.devLogin.trim();
   const isLockedSignIn = dir.config.isLocked("sign_in_days");
   // (A front's session, 24 hours here, is how long a sign-in lasts: it wins over SERVER_CONFIG's 7 days.)
   const signInDays = await dir.config.get("sign_in_days");
   const pubDefault = await dir.config.get("public_sharing");
-  const credList = await dir.credentials.list({ login: "root", admin: true });
+  const credList = await dir.credentials.list(root);
   const hasFallback = credList.find((x) => x.env === "ANTHROPIC_API_KEY")?.fallback ?? false;
+  // A key the deploy does not have stands in for nothing.
+  const othersFallback = credList.filter((x) => x.env !== "ANTHROPIC_API_KEY").map((x) => x.fallback);
   const devAdminLogin = c.devLogin.trim().toLowerCase();
   const bootstrapOk = isLocalDev ? await dir.users.isAdmin(devAdminLogin) : !(await dir.users.isAdmin("ada"));
 
@@ -514,22 +587,75 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     signInDays === (c.hasAlbSso ? 1 : 7) &&
     pubDefault === isLocalDev &&
     hasFallback === !!c.fallbackKey.trim() &&
+    othersFallback.length === 3 &&
+    othersFallback.every((f) => f === false) &&
     bootstrapOk;
+
+  // A new API key is checked before it is kept: with its provider, or in local development with the dev server's stand-in.
+  await dir.credentials.set(root, "openai", "sk-oracle-key-1");
+
+  // A username with no account here: refused on a deployed server; local development lets everyone sign in.
+  const strangerShare = await dir.share(root, "doc-d1-1", "stranger", "viewer").then(
+    () => "shared" as const,
+    () => "refused" as const
+  );
 
   // Callbacks: changed (public_sharing & anyone_sign_in), permissionsChanged (share -> non-empty, unshare -> empty), news
 
-  await dir.config.set({ login: "root", admin: true }, "public_sharing", true);
-  await dir.config.set({ login: "root", admin: true }, "anyone_sign_in", true);
-  await dir.share({ login: "root", admin: true }, "doc-d1-1", "bob", "editor");
-  const pushedAfterShare = permsPushed.length;
-  await dir.share({ login: "root", admin: true }, "doc-d1-1", "bob", null);
+  await dir.config.set(root, "public_sharing", true);
+  // (An admin gives bob access, as the Access page does: a share goes only to someone who may sign in.)
+  await dir.users.setRole(root, "bob", "user");
+  await dir.share(root, "doc-d1-1", "bob", "editor");
+  await dir.share(root, "doc-d1-1", "bob", null);
+  await dir.share(root, "doc-d1-1", "*", "viewer");
+
+  // The document is public now. Someone signed out views it through the page's route; its object says it is quiet, so
+  // the answer is kept for a while. A change of public sharing or of open sign-in ends what was kept, at once.
+  let asked = 0;
+  const background: Promise<unknown>[] = [];
+  const viewPlatform = {
+    secret: "d1-oracle-secret-key-of-32-bytes",
+    signIn: { mode: "oauth" },
+    agents: "oauth",
+    deploy: { app: "d1.example.com", domains: [], version: null },
+    dev: () => false,
+    pagesDomain: () => "pages.example.com",
+    directory: dir,
+    docs: {
+      view: async () => {
+        asked++;
+        return { role: "viewer", ver: "v1", file: "index.html", canonical: "", quiet: true };
+      },
+    },
+    edge: { background: (p: Promise<unknown>) => void background.push(p) },
+  } as unknown as Platform;
+  const publicViews: (number | null)[] = [];
+  const hostAsked: number[] = [];
+  const viewSignedOut = async () => {
+    const url = new URL("https://d1.example.com/root/doc-one");
+    const located = locating(viewPlatform, url, "root", "doc-one");
+    const answer = await runOn(viewPublic("root", "doc-one", "", located), new Request(url), viewPlatform);
+    publicViews.push(answer?.status ?? null);
+    hostAsked.push(asked);
+  };
+  await viewSignedOut();
+  await viewSignedOut();
+  await dir.config.set(root, "feedback", !(await dir.config.get("feedback")));
+  await viewSignedOut();
+  await dir.config.set(root, "anyone_sign_in", true);
+  await viewSignedOut();
+  await dir.config.set(root, "public_sharing", false);
+  await viewSignedOut();
+  await Promise.all(background);
+
+  // A removed document has nobody's permissions: what was decided about it goes, and its object is not woken for it.
+  const hostHeard = permsPushed.map((p) => p.perms.map((x) => `${x.login}:${x.role}`).join(","));
+  await dir.remove("doc-d1-1");
   const directoryCallbacksOk =
-    pushedAfterShare === 1 &&
-    permsPushed[0]!.id === "doc-d1-1" &&
-    permsPushed[0]!.perms.some((p) => p.login === "bob" && p.role === "editor") &&
-    permsPushed.length === 2 &&
-    !permsPushed[1]!.perms.some((p) => p.login === "bob") &&
-    newsPublished.length >= 1;
+    permsPushed.length === hostHeard.length &&
+    permsPushed.every((p) => p.id === "doc-d1-1") &&
+    newsPublished.length >= 1 &&
+    newsHubs.every((name) => name === "news");
 
   // 4. grantsOf: revoking a live grant evicts env.AGENTS.getByName(who).evict(who, id)
   const grants = grantsOf(env);
@@ -553,6 +679,11 @@ async function runD1(c: D1Case): Promise<D1Obs> {
     directoryMemoAndConfigOk,
     directoryCallbacksOk,
     grantsRevokeEvictsOk,
+    strangerShare,
+    hostHeard,
+    keyCheckedAt,
+    publicViews,
+    hostAsked,
   };
 }
 
@@ -595,27 +726,19 @@ const d1FixedCases: readonly { name: string; enters: string[]; history: D1Case }
   },
 ];
 
-const D1_EXPECTED: D1Obs = {
-  secretsKeyExact: true,
-  sqlOnCountedAndLoggedOk: true,
-  directoryMemoAndConfigOk: true,
-  directoryCallbacksOk: true,
-  grantsRevokeEvictsOk: true,
-};
-
 defineOracle({
   id: "worker.core.d1-directory-and-grants",
   owns: ["worker/d1.ts"],
   law: {
     id: "worker-core-d1-directory-and-grants-invariants",
     statement:
-      "sqlOn counts all/run/batch under tallied('db'), logs slow queries >=500 ms (summing batch duration and taking max attempts >=1, even on throws); secretsKey trims SECRETS_KEY else falls back to local:<SESSION_SECRET> only when both ERGA_LINK_SECRET and DEV_LOGIN are set; directoryOf memoizes per DB, locks SERVER_CONFIG and, over it, sign_in_days to the days of a front's session (SSO), applies DEV_LOGIN bootstrap/local/defaults, pushes non-empty permissions to documentOf, publishes news, and checks trimmed fallback keys; grantsOf evicts lowercased AGENTS DO on grant revocation.",
+      "sqlOn counts all/run/batch under tallied('db'), logs slow queries >=500 ms (summing batch duration and taking max attempts >=1, even on throws); secretsKey trims SECRETS_KEY else falls back to local:<SESSION_SECRET> only when both ERGA_LINK_SECRET and DEV_LOGIN are set; directoryOf memoizes per DB, locks SERVER_CONFIG and, over it, sign_in_days to the days of a front's session (SSO), applies DEV_LOGIN bootstrap/local/defaults, pushes non-empty permissions to documentOf and none for a removed document, publishes news to the hub named news, checks trimmed fallback keys, lets a share go to a stranger only in local development, checks a new API key with its provider (the dev stand-in only with DEV_LOGIN), and ends kept public views when public_sharing or anyone_sign_in changes, and for no other setting; grantsOf evicts lowercased AGENTS DO on grant revocation.",
     authority: "worker/d1.ts",
   },
   arbitrary: Arbitrary.schema(D1CaseSchema),
   histories: { fixedSeeds: [5702], runs: 16, fixed: d1FixedCases },
   states: ["d1:sql-and-secrets", "d1:directory-and-grants"],
-  model: () => D1_EXPECTED,
+  model: modelD1,
   targets: [
     {
       name: "real",

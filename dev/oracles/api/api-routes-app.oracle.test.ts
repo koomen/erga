@@ -1,10 +1,18 @@
 // Effect 4 Oracles for HTTP Routing, App Boundaries, Document Routes, and Strict API/MCP Contracts.
 // Owned targets: contracts/http/routes.ts, server/app.ts, server/documents/routes.ts, server/api.ts.
+//
+// Survivors: 36 of the 38 faults that gaps.ts plants in contracts/http/routes.ts are caught.
+//   - the key "erga/Audited" as "" (1): the key only names the service. An endpoint is annotated and auditOf reads
+//     with the same class, so the audit is found under any key.
+//   - `audit._tag == "Some" ? { ...at, ...audit.value } : at` as always the first (1): an endpoint with no audit has
+//     no `value`, and a spread of nothing adds nothing, so the row is `at` either way.
 
 import { Arbitrary, Schema } from "effect";
-import { auditOf, HTTP_APIS, pathPattern, routeAt, routeFor, type Action } from "../../../contracts/http/index.ts";
+import { auditOf, DOCUMENT_ACTIONS, HTTP_APIS, pathPattern, routeAt, routeFor, type Action } from "../../../contracts/http/index.ts";
+import { ROUTES as API_ROUTES } from "../../../server/api.ts";
+import { ROUTES as APP_ROUTES } from "../../../server/app.ts";
 import { ergaAddress, forwardedAs, pagesOrigin } from "../../../server/documents/index.ts";
-import { documentRoute } from "../../../server/documents/routes.ts";
+import { documentRoute, PAGES as DOC_PAGES, ROUTES as DOC_ROUTES } from "../../../server/documents/routes.ts";
 import { DOC_HEADERS } from "../../../contracts/http/document.ts";
 import { mint, ROOT, server, signedOut, signIn } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
@@ -59,9 +67,17 @@ function modelRouteProbe(p: RouteProbe) {
     case "first_match_wins":
       return { forId: "first", atId: "first", params: {} };
     case "audit_reflection":
-      return { allAudited: true, minCount: true };
+      return { allAudited: true, minCount: true, noReason: [] };
   }
 }
+
+/**
+ * An agent can do what its user can, so an action goes without a tool only for a reason: the row says why, in words.
+ * The rows are every HttpApi endpoint's, the document's other actions, and the lists of the files this file's laws own.
+ */
+const withoutReason = (
+  rows: readonly { readonly method: string; readonly path: string; readonly tool?: string; readonly exempt?: string }[]
+) => rows.filter((r) => !r.tool && !/\S\s+\S/.test(r.exempt ?? "")).map((r) => `${r.method} ${r.path}`);
 
 const realRouteProbe: OracleTarget<RouteProbe> = {
   name: "real",
@@ -72,6 +88,7 @@ const realRouteProbe: OracleTarget<RouteProbe> = {
       observe("res", {
         allAudited: reflected.every((r) => "action" in r && typeof r.action === "string" && r.action.length > 0),
         minCount: reflected.length > 20,
+        noReason: withoutReason([...reflected, ...DOCUMENT_ACTIONS, ...APP_ROUTES, ...API_ROUTES, ...DOC_PAGES, ...DOC_ROUTES]),
       });
       return;
     }
@@ -103,7 +120,7 @@ defineOracle({
   law: {
     id: "routes-contract",
     statement:
-      "pathPattern escapes all regex metacharacters, mid-path params match one segment only, trailing params catch nested paths, routeFor enforces method exactness with first-match precedence, routeAt ignores method, and auditOf reflects every HttpApi endpoint with an audit annotation.",
+      "pathPattern escapes all regex metacharacters, mid-path params match one segment only, trailing params catch nested paths, routeFor enforces method exactness with first-match precedence, routeAt ignores method, auditOf reflects every HttpApi endpoint with an audit annotation, and every row that names no agent tool says why in words.",
     authority: "contracts/http/routes.ts",
   },
   arbitrary: Arbitrary.schema(RouteProbeSchema),
@@ -152,7 +169,13 @@ defineOracle({
       name: "catches-unaudited-endpoint",
       law: "routes-contract",
       history: "audit_reflection",
-      corrupt: (t) => t.map((o) => ({ ...o, value: { allAudited: false, minCount: true } })),
+      corrupt: (t) => t.map((o) => ({ ...o, value: { allAudited: false, minCount: true, noReason: [] } })),
+    },
+    {
+      name: "catches-a-row-with-no-tool-and-no-reason",
+      law: "routes-contract",
+      history: "audit_reflection",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { allAudited: true, minCount: true, noReason: ["GET /auth/dev"] } })),
     },
   ],
   determinism: true,

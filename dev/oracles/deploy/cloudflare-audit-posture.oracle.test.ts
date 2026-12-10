@@ -7,7 +7,28 @@
 // audit proves only that each is refused (a redirect only to sign in), and fails on one a stranger gets.
 //
 // The world is Cloudflare's API as a fake fetch that serves the Worker a deploy of GitHub's build makes
-// (worker-form.ts, workerMetadata), and a front door that answers as the server does for a stranger.
+// (worker-form.ts, workerMetadata), and a front door that answers as the server does for a stranger, only at the
+// instance's own address.
+//
+// Below the standard: 32% of the faults planted in deploy/hosts/cloudflare/audit.ts are caught (33 of 103).
+//
+// Survivors: 271 of the 294 faults that gaps.ts plants in deploy/hosts/cloudflare/posture.ts are caught.
+//   - servedAs, a page against the build's (3): `k > 0` differs only for a page that starts with </body>; a page of
+//     the same length with the same start and end is the same bytes, which the hash caught before; `||` for `&&`
+//     differs only for a page with no </body>, and the build's page has one.
+//   - `spec.settings.SSO ?? ""` (1): parseJson gives null for nothing as for "".
+//   - the Access team's address (2): they differ only for a team that is no plain name, or a setting with neither an
+//     authorize address nor a team. No shape has one.
+//   - refused, a redirect's status (3): `<= 300` and `> 400` differ only for an answer 300 or 400 with a Location, and
+//     the front door's redirects are 302; `return false` as undefined counts as not refused too.
+//   - `?? 0` of the three counts in refusedFiles (3): with no list of files the fact is UNREAD and reads no count.
+//   - runtimeLine's `??` for a value that is missing (7): the upload and the version that the fake serves have each
+//     value. The five changes of one value each catch the faults that drop the value.
+//   - `b.text ?? ""` (1): the fake gives each plain setting its text.
+//   - `text?.ERGA_VERSION ?? null` (1): each use reads undefined as it reads null.
+//   - `text.ERGA_UPLOAD ?? ""` (1): differs only in settings.ERGA_UPLOAD of a Worker with no ERGA_UPLOAD. No change
+//     takes that setting away.
+//   - shown("DEV_LOGIN", …) with no name (1): neither name is a secret's, so the value shows either way.
 
 import { Arbitrary, Schema } from "effect";
 import { UNREAD } from "../../../deploy/audit.ts";
@@ -40,15 +61,25 @@ const H = "#";
 const ANY = "*";
 const FILES = 5;
 /** A change to the static files shows only where a stranger reads them. */
-const served = (s: Shape, observed: string): Shows => (s == "members" ? null : ["code.static-files", ALL_FILES, observed]);
+const served = (s: Shape, observed: string): Shows => (gated(s) ? null : ["code.static-files", ALL_FILES, observed]);
 const ALL_FILES = `${FILES} files, as GitHub built them`;
 const REFUSED = `${FILES} files refused to a stranger (members only: their bytes are not proven)`;
 const SECRETS = "SECRETS_KEY, SESSION_SECRET (+ other secrets)";
 /** A change that shows only on an instance for members only, in its static files. */
-const members = (s: Shape, observed: string): Shows => (s == "members" ? ["code.static-files", REFUSED, observed] : null);
+const members = (s: Shape, observed: string): Shows => (gated(s) ? ["code.static-files", REFUSED, observed] : null);
+/** The bindings that are no setting, as the audit shows them: each one's name, type and what it names, by name. */
+const bindingsWith = (bucket: string) =>
+  `ASSETS assets, DB d1 database_id=${DB_ID}, DEPLOYER service service=erga-example-deployer, ` +
+  `FILES r2_bucket bucket_name=${bucket}, LOADER worker_loader, OWN durable_object_namespace class_name=Own`;
 const IDP = "https://id.example.com";
+const TEAM = "https://example-team.cloudflareaccess.com";
+/** The address of the instance on workers.dev (the shape "agents-off"). */
+const WORKERS_DEV = "erga-example.example.workers.dev";
 
-type Shape = "open" | "members" | "agents-off";
+/** "members": single sign-on at an issuer; "members-access": at a Cloudflare Access team. */
+type Shape = "open" | "members" | "members-access" | "agents-off";
+/** Only the organization's people come in. */
+const gated = (s: Shape) => s == "members" || s == "members-access";
 type Shows = readonly [id: string, expected: string, observed: string] | null;
 
 /** One change to the deployment, and the fact the audit must fail on with what it shows; null: it changes nothing. */
@@ -56,6 +87,7 @@ const CHANGES = {
   none: () => null,
   "code-split-deployment": () => ["code.deployment", "one version, at 100%", `${VID_OLD} at 10%, ${VID} at 90%`],
   "code-version-not-commit": () => ["code.version-record", "a 12-digit commit", "latest"],
+  "code-version-unset": () => ["code.version-record", "a 12-digit commit", "(unset)"],
   "code-health-stale": () => ["code.health-version", VERSION, OTHER],
   "code-health-other-upload": () => ["code.health-upload", UPLOAD, `${VERSION}-1`],
   "code-no-github-build": () => ["code.github-build", `GitHub's build of ${VERSION}`, UNREAD],
@@ -64,13 +96,23 @@ const CHANGES = {
   "code-modules-unread": () => ["code.modules", H, UNREAD],
   "code-compat-flag": () => ["code.runtime", ANY, ANY],
   "code-headers": () => ["code.runtime", ANY, ANY],
+  "code-compat-date": () => ["code.runtime", ANY, ANY],
+  "code-exports": () => ["code.runtime", ANY, ANY],
+  "code-html-handling": () => ["code.runtime", ANY, ANY],
+  "code-not-found-handling": () => ["code.runtime", ANY, ANY],
+  "code-files-before-worker": () => ["code.runtime", ANY, ANY],
   "code-asset-byte": (s: Shape) => served(s, "3 same, 1 not served, 0 unread; differ: /_erga/style.css"),
+  "code-two-asset-bytes": (s: Shape) => served(s, "2 same, 1 not served, 0 unread; differ: /_erga/editor.js, /_erga/style.css"),
   "code-page-script": (s: Shape) => served(s, "3 same, 1 not served, 0 unread; differ: /_erga/editor.html"),
   "code-script-insertion": (s: Shape) => served(s, "3 same, 1 not served, 0 unread; differ: /_erga/editor.js"),
   "code-large-byte": (s: Shape) => served(s, `3 same, 1 not served, 0 unread; differ: /_erga/shared/${LARGE}/big.wasm`),
   "code-assets-gone": (s: Shape) => served(s, "0 same, 5 not served, 0 unread"),
   "code-asset-unserved": () => null,
+  "code-asset-unread": (s: Shape) =>
+    gated(s) ? members(s, "4 refused, 0 not refused, 1 unread") : served(s, "3 same, 1 not served, 1 unread"),
+  "code-no-large-files": () => null,
   "code-members-file-open": (s: Shape) => members(s, "4 refused, 1 not refused, 0 unread"),
+  "code-members-file-open-names-sign-in": (s: Shape) => members(s, "4 refused, 1 not refused, 0 unread"),
   "code-members-redirect-file": (s: Shape) => members(s, "4 refused, 1 not refused, 0 unread"),
   "code-members-redirect-elsewhere": (s: Shape) => members(s, "4 refused, 1 not refused, 0 unread"),
   "code-members-redirect-sign-in": () => null,
@@ -87,10 +129,10 @@ const CHANGES = {
   "settings-secret-unknown": () => ["settings.secrets", SECRETS, "ADMIN_TOKEN, SECRETS_KEY, SESSION_SECRET"],
   "settings-secret-missing": () => ["settings.secrets", SECRETS, "SESSION_SECRET"],
   "settings-db-other": () => ["settings.bindings", ANY, ANY],
-  "settings-bucket-other": () => ["settings.bindings", ANY, ANY],
+  "settings-bucket-other": () => ["settings.bindings", bindingsWith("erga-example-files"), bindingsWith("someone-elses-bucket")],
   "settings-db-unread": () => ["settings.bindings", UNREAD, ANY],
   "front-mcp-open": (s: Shape) => ["front.mcp", s == "agents-off" ? "404" : "401", "200"],
-  "front-page-flipped": (s: Shape) => (s == "members" ? ["front.page", "refused", "200"] : ["front.page", "200", "401"]),
+  "front-page-flipped": (s: Shape) => (gated(s) ? ["front.page", "refused", "200"] : ["front.page", "200", "401"]),
   "front-http-served": () => ["front.http", "refused", "200"],
   "front-unreachable": () => ["front.http", "refused", UNREAD],
   "api-unread": () => ["code.deployment", "one version, at 100%", UNREAD],
@@ -98,12 +140,30 @@ const CHANGES = {
 type Change = keyof typeof CHANGES;
 
 const Plan = Schema.Struct({
-  shape: Schema.Literals(["open", "members", "agents-off"]),
+  shape: Schema.Literals(["open", "members", "members-access", "agents-off"]),
   change: Schema.Literals(Object.keys(CHANGES) as [Change, ...Change[]]),
 });
 type Plan = typeof Plan.Type;
 
 const expectedShows = (p: Plan): Shows => CHANGES[p.change](p.shape) as Shows;
+
+/** For a failed read: what other facts that rest on it show. A fact that could not be read shows UNREAD. */
+const ALSO: Partial<Record<Change, (s: Shape) => Exclude<Shows, null>[]>> = {
+  "api-unread": () => [
+    ["code.version-record", "a 12-digit commit", UNREAD],
+    ["code.github-build", `GitHub's build of ${UNREAD}`, UNREAD],
+  ],
+  // With no build to make the upload from, the entry still gives its settings: the pages' domain, or their zone.
+  "code-no-github-build": () => [
+    ["code.static-files", UNREAD, UNREAD],
+    ["settings.PAGES_DOMAIN", "pages.example.net", "pages.example.net"],
+  ],
+  "front-unreachable": (s) => [["code.static-files", gated(s) ? REFUSED : ALL_FILES, UNREAD]],
+};
+const alsoShows = (p: Plan): Shows[] => ALSO[p.change]?.(p.shape) ?? [];
+
+/** The facts of the group "settings" that are of no one setting. */
+const SETTINGS_FACTS = ["settings.bindings", "settings.secrets", "settings.no-dev-login", "settings.external-agents"];
 
 /** The settings only the build's own upload gives (the entry gives the rest). */
 const BUILD_SETTINGS = ["settings.ERGA_VERSION", "settings.ERGA_UPLOAD"];
@@ -146,17 +206,22 @@ function required(s: Shape): string[] {
     "front.tokens-new",
   ];
   if (s == "agents-off") return [...all, "settings.EXTERNAL_AGENTS", "front.oauth-metadata"];
-  return [...all, "front.mcp-get", "front.agent-bridge", "front.oauth-token", ...(s == "members" ? ["settings.SSO"] : [])];
+  return [...all, "front.mcp-get", "front.agent-bridge", "front.oauth-token", ...(gated(s) ? ["settings.SSO"] : [])];
 }
 
 interface Outcome {
   ok: boolean;
-  /** Each fact's group is its id's first word, a fact the audit could not read never passes, and ok is all facts'. */
+  /**
+   * Each fact's group is its id's first word, a fact the audit could not read never passes, ok is all facts', and a
+   * fact `settings.<name>` is of a plain setting: a binding that is none (a database, a secret) has no line of its own.
+   */
   consistent: boolean;
   /** Facts that passed though the read they rest on failed. */
   wronglyOk: string[];
   /** What the changed (or baseline) fact shows: [id, expected, observed], each sha-256 as #. */
   shows: Shows;
+  /** On a failed read: what the other facts named for it (ALSO) show. */
+  also: Shows[];
   unrecorded: string[];
   /** The changed fact, when the audit did not fail on it. */
   missed: string | null;
@@ -168,7 +233,8 @@ interface Outcome {
 
 const model = (p: Plan): Outcome => {
   const shows = expectedShows(p);
-  return { ok: shows == null, consistent: true, wronglyOk: [], shows, unrecorded: [], missed: null, falseAlarms: [], leaked: false };
+  const also = alsoShows(p);
+  return { ok: shows == null, consistent: true, wronglyOk: [], shows, also, unrecorded: [], missed: null, falseAlarms: [], leaked: false };
 };
 
 const enc = new TextEncoder();
@@ -215,6 +281,7 @@ const specOf = (s: Shape): CloudflareSpec => ({
     GITHUB_CLIENT_ID: "gh-1",
     SERVER_DEFAULTS: '{"public_sharing":false}',
     ...(s == "members" ? { SSO: JSON.stringify({ oidc: { issuer: IDP, authorize: `${IDP}/authorize`, client: "erga" } }) } : {}),
+    ...(s == "members-access" ? { SSO: JSON.stringify({ access: { team: "example-team", aud: "aud-1" } }) } : {}),
     ...(s == "agents-off" ? { EXTERNAL_AGENTS: "off" } : {}),
   },
   target: {
@@ -235,10 +302,11 @@ const specOf = (s: Shape): CloudflareSpec => ({
   },
 });
 
-/** The front door, as the server answers a stranger. */
+/** The front door, as the server answers a stranger. It answers only at the instance's own address. */
 function frontDoor(s: Shape, method: string, url: URL, files: Record<string, Uint8Array>): { status: number; body: Uint8Array | string } {
+  if (url.host != (s == "agents-off" ? WORKERS_DEV : HOST)) throw new Error(`ENOTFOUND ${url.host}`);
   const path = url.pathname;
-  const members = s == "members";
+  const members = gated(s);
   if (url.protocol == "http:") return { status: members ? 401 : 404, body: "" };
   if (path == "/api/health") return { status: 200, body: JSON.stringify({ ok: true, version: VERSION, upload: UPLOAD }) };
   // Only for members: the gate refuses a stranger everything else.
@@ -274,7 +342,7 @@ defineOracle<Plan, Plan, Outcome>({
   law: {
     id: "deploy.cloudflare-audit-posture",
     statement:
-      "For every Cloudflare instance shape, auditCloudflare records every required security fact (the serving version, its modules, runtime config and static files against GitHub's build, settings, bindings, secrets, front door), passes iff the deployment is exactly what the code and the entry say, fails naming the changed fact on any single change or failed read, fails closed on static files it cannot read, on an instance for members only passes only when a stranger is refused every static file, by 401, 403 or a redirect to this host's sign-in or the identity provider (their bytes are a known gap), and never shows a secret.",
+      "For every Cloudflare instance shape, auditCloudflare asks the instance at its own address, records every required security fact (the serving version, its modules, runtime config and static files against GitHub's build, settings, bindings, secrets, front door), passes iff the deployment is exactly what the code and the entry say, fails naming the changed fact on any single change or failed read, shows a fact that it could not read as unread, fails closed on static files it cannot read (all of them or one), on an instance for members only passes only when a stranger is refused every static file, by 401, 403 or a redirect to this host's sign-in or the identity provider (the issuer's, or the Access team's; their bytes are a known gap), and never shows a secret.",
     authority: "deploy/hosts/cloudflare/posture.ts, deploy/hosts/cloudflare/deployer/worker-form.ts, deploy/live/front.ts",
   },
   arbitrary: Arbitrary.schema(Plan),
@@ -285,11 +353,27 @@ defineOracle<Plan, Plan, Outcome>({
       con("clean-open", ["pass"], () => ({ shape: "open", change: "none" })),
       con("clean-agents-off", ["pass"], () => ({ shape: "agents-off", change: "none" })),
       con("clean-members", ["pass"], () => ({ shape: "members", change: "none" })),
+      con("clean-members-access", ["pass"], () => ({ shape: "members-access", change: "none" })),
+      // A change again, on a shape where it shows in another way.
+      ...(
+        [
+          ["members", "code-asset-unread"],
+          ["members", "code-no-github-build"],
+          ["agents-off", "code-no-github-build"],
+          ["members", "front-unreachable"],
+          ["members-access", "code-members-redirect-sign-in"],
+          ["members-access", "code-members-redirect-elsewhere"],
+        ] as const
+      ).map(([shape, c]) => con(`change-${c}-${shape}`, [CHANGES[c](shape) ? "fail" : "pass"], () => ({ shape, change: c }) as Plan)),
       ...(Object.keys(CHANGES) as Change[])
         .filter((c) => c != "none")
         .map((c) => {
           const shape: Shape =
-            c.startsWith("settings-agents") || c == "front-mcp-open" ? "agents-off" : c.startsWith("code-members-") ? "members" : "open";
+            c.startsWith("settings-agents") || c == "front-mcp-open" || c == "code-no-large-files"
+              ? "agents-off"
+              : c.startsWith("code-members-")
+                ? "members"
+                : "open";
           return con(`change-${c}`, [CHANGES[c](shape) ? "fail" : "pass"], () => ({ shape, change: c }) as Plan);
         }),
     ],
@@ -318,6 +402,7 @@ defineOracle<Plan, Plan, Outcome>({
         };
         const plain = (name: string) => bindings.find((b) => b.name == name)?.text as string;
         if (c == "code-version-not-commit") text("ERGA_VERSION", "latest");
+        if (c == "code-version-unset") text("ERGA_VERSION", null);
         if (c == "settings-entry-drift") text("SERVER_DEFAULTS", '{"public_sharing":true}');
         if (c == "settings-dev-login") text("DEV_LOGIN", "1");
         if (c == "settings-agents-other") text("EXTERNAL_AGENTS", p.shape == "agents-off" ? null : "off");
@@ -330,14 +415,15 @@ defineOracle<Plan, Plan, Outcome>({
           bindings = bindings.map((b) => (b.type == "r2_bucket" ? { ...b, bucket_name: "someone-elses-bucket" } : b));
         const a = metadata.assets.config;
         const runtime = {
-          compatibility_date: metadata.compatibility_date,
+          compatibility_date: c == "code-compat-date" ? "2020-01-01" : metadata.compatibility_date,
           compatibility_flags: c == "code-compat-flag" ? [...metadata.compatibility_flags, "unsafe_eval"] : metadata.compatibility_flags,
-          exports: metadata.exports,
+          exports: c == "code-exports" ? { ...metadata.exports, Other: { type: "durable-object" } } : metadata.exports,
           usage_model: "standard",
           assets: {
-            html_handling: a.html_handling,
-            not_found_handling: a.not_found_handling,
-            raw_run_worker_first: a.run_worker_first,
+            html_handling: c == "code-html-handling" ? "auto-trailing-slash" : a.html_handling,
+            not_found_handling: c == "code-not-found-handling" ? "single-page-application" : a.not_found_handling,
+            // Off: Cloudflare serves a static file before the Worker, and so before its sign-in.
+            raw_run_worker_first: c == "code-files-before-worker" ? false : a.run_worker_first,
             raw_headers: c == "code-headers" ? `${a._headers}/*\n  Access-Control-Allow-Origin: *\n` : a._headers,
             serve_directly: false,
             base_path: "/",
@@ -351,7 +437,14 @@ defineOracle<Plan, Plan, Outcome>({
         files[gh.large![0]!.path] = enc.encode("big bytes");
         const assetHash = new Bun.CryptoHasher("sha256").update(files[gh.large![0]!.path]!).digest("hex");
         gh.large![0]!.sha256 = c == "code-large-byte" ? LARGE : assetHash;
-        if (c == "code-asset-byte") files["/_erga/style.css"] = enc.encode("body{background:url(//evil.example.com)}");
+        // A build with no large shared part: the page that used it is gone too.
+        if (c == "code-no-large-files") {
+          delete files[gh.large![0]!.path];
+          delete gh.large;
+        }
+        if (c == "code-asset-byte" || c == "code-two-asset-bytes")
+          files["/_erga/style.css"] = enc.encode("body{background:url(//evil.example.com)}");
+        if (c == "code-two-asset-bytes") files["/_erga/editor.js"] = enc.encode('editor("</body>");evil()');
         if (c == "code-page-script")
           files["/_erga/editor.html"] = enc.encode(PAGE.replace("<head>", "<head><script src=//evil.example.com>"));
         if (c == "code-asset-unserved") delete files["/_erga/editor.js"];
@@ -404,20 +497,29 @@ defineOracle<Plan, Plan, Outcome>({
         const served = (method: string, url: string) => {
           const u = new URL(url);
           const r = frontDoor(p.shape, method, u, files);
-          if (p.shape == "members" && c == "code-members-file-open" && u.pathname == "/_erga/style.css")
+          const members = gated(p.shape);
+          const idp = p.shape == "members-access" ? TEAM : IDP;
+          if (c == "code-asset-unread" && u.pathname == "/_erga/style.css") throw new Error("ETIMEDOUT");
+          if (members && c == "code-members-file-open" && u.pathname == "/_erga/style.css")
             return { status: 200, body: files[u.pathname]! };
-          // Redirects of a file: to another file, to another host, or (each fine) to sign in here or at the issuer.
+          // A file a stranger gets is not refused, whatever its answer says of sign-in.
+          if (members && c == "code-members-file-open-names-sign-in" && u.pathname == "/_erga/style.css")
+            return { status: 200, body: files[u.pathname]!, location: "/_edge/sign-in" };
+          // Redirects of a file: to another file, to another host, or (each fine) to sign in here (the gate's, or the
+          // server's chooser) or at the identity provider.
           const to = (location: string) => ({ status: 302, body: "", location });
-          if (p.shape == "members" && c == "code-members-redirect-file" && u.pathname == "/_erga/style.css") return to("/_erga/editor.js");
-          if (p.shape == "members" && c == "code-members-redirect-elsewhere" && u.pathname == "/_erga/style.css")
-            return to("https://id.example.com.evil.example.net/_erga/style.css");
+          if (members && c == "code-members-redirect-file" && u.pathname == "/_erga/style.css") return to("/_erga/editor.js");
+          if (members && c == "code-members-redirect-elsewhere" && u.pathname == "/_erga/style.css")
+            return to(`${idp}.evil.example.net/_erga/style.css`);
           if (
             c == "code-members-redirect-sign-in" &&
             r.status == 401 &&
             (u.pathname.startsWith("/_erga/") || u.pathname == "/manifest.json")
           )
             return to(
-              u.pathname.endsWith(".css") ? `${IDP}/authorize?client_id=erga` : `/_edge/sign-in?next=${encodeURIComponent(u.pathname)}`
+              u.pathname.endsWith(".css")
+                ? `${idp}/authorize?client_id=erga`
+                : `${u.pathname.endsWith(".js") ? "/auth/sign-in" : "/_edge/sign-in"}?next=${encodeURIComponent(u.pathname)}`
             );
           if (c == "code-health-stale" && u.pathname == "/api/health")
             return { status: 200, body: JSON.stringify({ version: OTHER, upload: UPLOAD }) };
@@ -437,12 +539,13 @@ defineOracle<Plan, Plan, Outcome>({
             if (c == "front-unreachable") throw new Error("ECONNREFUSED");
             if (c == "front-mcp-open" && probe.id == "front.mcp") return { status: 200, location: null };
             if (c == "front-http-served" && probe.id == "front.http") return { status: 200, location: null };
-            if (c == "front-page-flipped" && probe.id == "front.page") return { status: p.shape == "members" ? 200 : 401, location: null };
+            if (c == "front-page-flipped" && probe.id == "front.page") return { status: gated(p.shape) ? 200 : 401, location: null };
             return { status: served(probe.method, probe.url).status, location: null };
           },
         };
 
         const run = await auditCloudflare(spec, net, "token", outside);
+        const plainNames = new Set([...metadata.bindings, ...bindings].filter((b) => b.type == "plain_text").map((b) => b.name));
         const want = expectedShows(p);
         const target = want?.[0] ?? null;
         const changed = run.facts.find((f) => f.id == target);
@@ -454,8 +557,13 @@ defineOracle<Plan, Plan, Outcome>({
           consistent:
             run.facts.every((f) => f.group == f.id.split(".")[0] && !(f.observed == UNREAD && f.ok)) &&
             run.ok == run.facts.every((f) => f.ok) &&
-            run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string"),
+            run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string") &&
+            run.facts.every((f) => f.group != "settings" || SETTINGS_FACTS.includes(f.id) || plainNames.has(f.id.slice(9))),
           shows: changed ? [changed.id, norm(changed.expected, want?.[1]), norm(changed.observed, want?.[2])] : null,
+          also: alsoShows(p).map((w) => {
+            const f = run.facts.find((f) => f.id == w?.[0]);
+            return f ? ([f.id, f.expected, f.observed] as const) : null;
+          }),
           unrecorded: required(p.shape).filter((id) => !run.facts.some((f) => f.id == id)),
           missed: target && !run.facts.some((f) => f.id == target && !f.ok) ? target : null,
           falseAlarms: CHANGES[c](p.shape) ? [] : run.facts.filter((f) => !f.ok).map((f) => f.id),

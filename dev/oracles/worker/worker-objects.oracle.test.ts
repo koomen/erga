@@ -6,6 +6,13 @@
 //   3. `worker.objects.own-site-and-news`: OwnStorage KV forwarding, Home publishing DO wiring & alarm/file/testFailures,
 //      and NewsHub WebSocket upgrade, attachment, SQLite publish, since replay, and close safety
 //      (`worker/objects/own.ts`, `worker/objects/site.ts`, `worker/objects/news.ts`).
+//
+// Survivors: 71 of the 76 faults that gaps.ts plants in worker/objects/document-door.ts are caught by this file and
+// ./worker-door-resets.oracle.test.ts together (this file alone: 41, with the list CALLS and the door; that file
+// holds the calls that go again after a reset).
+//   - Five names in AGAIN ("snapshot", "diskPath", "versionsState", "currentFiles", "fileList") as "" (5): with one
+//     of these names gone, that call fails at a reset where it should go again. The reset law's random histories
+//     reset on every call; none of its fixed histories resets on one of these five.
 
 import { Arbitrary, Schema } from "effect";
 import { PING, PONG } from "../../../contracts/room/socket.ts";
