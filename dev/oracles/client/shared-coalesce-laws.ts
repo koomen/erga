@@ -1,4 +1,5 @@
-// Oracle for shared/coalesce.ts (write-coalescing state machine & timer owner).
+// The Client oracle's law for shared/coalesce.ts (write-coalescing state machine & timer owner). (It was among the
+// laws of the shared pure logic, with the Edits oracle.)
 
 import { Arbitrary, Schema } from "effect";
 import {
