@@ -50,6 +50,8 @@
 import { Arbitrary, Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";
 import { RESTORE_KEY, type Saved } from "../../../client/live/restore.ts";
+import { agentPanel } from "../../../server/pages/agent.ts";
+import type { Session } from "../../../server/platform.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import {
   asksDrive,
@@ -553,10 +555,12 @@ defineOracle({
               panel.scrollTop = 180;
               panel.scrollLeft = 12;
 
-              // A panel that keeps its own place (the agent's log: it opens at its newest, client/agent): its scroll is not kept.
+              // The agent's log, with the marks the server's page gives it (server/pages/agent.ts): it keeps its own place
+              // (it opens at its newest, client/agent), so its scroll is not kept.
               const own = env.doc.createElement("div");
-              own.id = "own-log";
-              own.setAttribute("data-live-skip", "");
+              own.id = "agent-log";
+              const marks = /<div [^>]*id="agent-log"[^>]*>/.exec(agentPanel({ login: "ada" } as Session))![0];
+              for (const [, name] of marks.matchAll(/ (data-[a-z-]+)/g)) own.setAttribute(name!, "");
               own.scrollHeight = 800;
               own.clientHeight = 200;
               own.scrollTop = 40;
@@ -598,7 +602,7 @@ defineOracle({
             page.details.some(([k, open]) => k == "#more" && open === true) &&
             page.scroll.some(([k, x, y]) => k == "" && x == 5 && y == 120) &&
             page.scroll.some(([k, x, y]) => k == "#pane" && x == 12 && y == 180) &&
-            !page.scroll.some(([k]) => k == "#own-log") &&
+            !page.scroll.some(([k]) => k == "#agent-log") &&
             page.focus?.key == "#title\\.1" &&
             page.focus.start == 2 &&
             page.focus.end == 6;

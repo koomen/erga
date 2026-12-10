@@ -401,3 +401,18 @@ export const pixel = (page: Page, png: string, x: number, y: number) =>
       }),
     { png, x, y }
   );
+
+/**
+ * Open or closed, as a page showed the panel from when it showed it (server/pages/agent.ts sends it hidden): each
+ * change, in order, noted as it happens. (Not at each frame: a busy machine draws a frame late, or none for a while.)
+ */
+export const PANEL_STATES = `(() => {
+  if (window.top != window) return;
+  const seen = (window.__panelStates = []);
+  new MutationObserver(() => {
+    const a = document.getElementById("agent");
+    if (!a || a.hidden) return;
+    const open = document.body.classList.contains("agent-open");
+    if (seen[seen.length - 1] !== open) seen.push(open);
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "hidden"] });
+})()`;

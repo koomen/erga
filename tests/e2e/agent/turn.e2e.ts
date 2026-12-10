@@ -18,6 +18,7 @@ import {
   calls,
   edit,
   halfInSecondTab,
+  PANEL_STATES,
   paneOpen,
   readerLoadsAgain,
   say,
@@ -574,21 +575,6 @@ journey("a turn of the agent in the editor", () => {
     readerLoadsAgain(page, `${ada.address}?user=${ADA}`));
 });
 
-/**
- * Open or closed, as a page showed the panel from when it showed it (server/pages/agent.ts sends it hidden): each
- * change, in order, noted as it happens. (Not at each frame: a busy machine draws a frame late, or none for a while.)
- */
-const PANEL_STATES = `(() => {
-  if (window.top != window) return;
-  const seen = (window.__panelStates = []);
-  new MutationObserver(() => {
-    const a = document.getElementById("agent");
-    if (!a || a.hidden) return;
-    const open = document.body.classList.contains("agent-open");
-    if (seen[seen.length - 1] !== open) seen.push(open);
-  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ["class", "hidden"] });
-})()`;
-
 /** At each page's first frame that shows the panel open: what its log shows, before the agent's own script loads the conversation. */
 const FIRST_PAINT = `(() => {
   if (window.top != window) return;
@@ -781,8 +767,9 @@ journey("the agent on the documents' list", () => {
   // Was: one value for every page ("whether the agent is expanded or collapsed should be remembered on a document by
   // document basis and also for the whole of the UI that is not a document e.g. the admin pages").
   // Then, of a document with no value: "use the value of the last document you were on; if there is none, open".
-  test("the panel is open or closed as the person left it on each document, and as one on the pages outside a document, from the first frame; a new document takes the last document's", async () => {
-    const [a, b, c, d] = await Promise.all([s.fixture("empty"), s.fixture("empty"), s.fixture("empty"), s.fixture("empty")]);
+  // Then the panel came back closed after a reload, on a document whose value was only the last one's: it keeps it.
+  test("the panel is open or closed as the person left it on each document, and as one on the pages outside a document, from the first frame; a new document takes the last document's, and keeps it", async () => {
+    const [a, b, c, d, e] = await Promise.all(Array.from({ length: 5 }, () => s.fixture("empty")));
     /** The page is open: the panel as it showed since it first did (one value: it never changed in view). */
     const at = async (address: string) => {
       await goto(page, address);
@@ -833,6 +820,11 @@ journey("the agent on the documents' list", () => {
     expect(await at(`${c.address}?user=${LISA}`), "document C").toEqual([true]);
     expect(await at(`${s.root}/admin/deploy`), "another admin page").toEqual([true]);
     expect(await at(docs()), "the list").toEqual([true]);
+    // A document keeps what it showed, after the first time too: E, new, opens as C did, and B (closed) leaves it so.
+    expect(await at(`${e.address}?user=${LISA}`), "document E, new after C").toEqual([true]);
+    expect(await at(`${b.address}?user=${LISA}`), "document B, again").toEqual([false]);
+    expect(await at(`${e.address}?user=${LISA}`), "document E, after B").toEqual([true]);
+    await page.goto(docs());
     await agentOn(page);
   });
 

@@ -433,9 +433,12 @@ journey("a document's page loads one time, for a reader and in the editor", () =
       await ready();
     });
   };
+  /** What the browser keeps, set on the document's page; the panel's value, for this document (it keeps its own). */
   const keep = (kept: Record<string, unknown>) => () =>
     page.evaluate((kept) => {
-      for (const [k, v] of Object.entries(kept)) localStorage.setItem(k, typeof v == "string" ? v : JSON.stringify(v));
+      const doc = document.querySelector<HTMLMetaElement>('meta[name="erga-doc"]')!.content;
+      for (const [k, v] of Object.entries(kept))
+        localStorage.setItem(k == "erga:agent:v1" ? `${k}:${doc}` : k, typeof v == "string" ? v : JSON.stringify(v));
     }, kept);
 
   // Three copies ran the page: the viewer's own, the frame's host page's, and the editor's.

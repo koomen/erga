@@ -2,8 +2,9 @@
 // page drew it (this tab's, so the next page of the same thread shows the same conversation from its first paint),
 // and the message half typed in its box, one for each session (draftStep, at the end).
 // Open or closed is kept as the threads are (agents/person/sessions.ts): one value for each document (OPEN and its
-// id, as the zoom's), and one for every page outside a document (erga:settings:v1). A document with none of its own
-// takes the last document's (LAST: the one the person was on last, or opened or closed it on). In this browser's localStorage, for all its tabs: the page reads it before its first paint
+// id, as the zoom's), and one for every page outside a document (erga:settings:v1). A document new to the person takes
+// the last document's as it is first shown, and keeps it (LAST: the one the person was on last, or opened or closed it
+// on). In this browser's localStorage, for all its tabs: the page reads it before its first paint
 // (client/inline/agent-toggle.ts; on a document's page, client/inline/viewer-layout-early.ts), with no request.
 // client/agent/person-agent.ts keeps the drawn panel as a page goes; sign-out forgets it. The server keeps the
 // conversation itself.
@@ -48,7 +49,8 @@ export const pageDoc = (): string | null => document.querySelector<HTMLMetaEleme
 
 /**
  * Whether the panel is open on `doc`'s pages (null: the pages outside a document, which share one value): as the
- * person left it there; a document they never opened or closed it on, as the last document they were on; open
+ * person left it there, or as it first showed there (panelVisit); a document new to them, as the last document they
+ * were on; open
  * unless closed.
  */
 export function panelOpen(doc: string | null): boolean {
@@ -60,11 +62,15 @@ export function panelOpen(doc: string | null): boolean {
   }
 }
 
-/** The person is on `doc`'s page: the next document with no value of its own takes this one's. */
+/**
+ * The person is on `doc`'s page: the next document with no value of its own takes this one's; and this one, new, keeps
+ * the value it took, so that a panel closed on another document leaves this one as it showed.
+ */
 export function panelVisit(doc: string): void {
   try {
     const own = localStorage.getItem(OPEN + doc);
     if (own) localStorage.setItem(LAST, own);
+    else localStorage.setItem(OPEN + doc, panelOpen(doc) ? "open" : "closed");
   } catch {
     /* no storage */
   }
