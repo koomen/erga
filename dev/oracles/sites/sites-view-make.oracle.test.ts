@@ -6,12 +6,51 @@ import { Directory } from "../../../server/directory/index.ts";
 import { makeDoc, newDoc, scratchDoc, startingFiles, templateFiles } from "../../../server/documents/make.ts";
 import { FILE } from "../../../server/documents/pages-origin.ts";
 import { DECISION_MS, forgetDecisions, locating, viewAddress, viewPublic } from "../../../server/documents/view.ts";
-import { respond, runOn, toWeb } from "../../../server/http.ts";
+import { runOn, toWeb } from "../../../server/http.ts";
 import { BUILD_HEADER, CHECK_HEADER } from "../../../server/live.ts";
 import { OWN_ACCOUNT, TEMPLATES } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
-import { defineOracle, pass, violation } from "../index.ts";
+import { defineOracle, differs, pass, violation } from "../index.ts";
+import { MAKE_CHECK_CASES, type MakeCheckCase, runMakeCheckCase } from "./make-checks.ts";
+import { runRoute as respond, runViewCheckCase, VIEW_CHECK_CASES, type ViewCheckCase } from "./view-cache-checks.ts";
+
+// ============================================================================
+// Oracle 4b: Deep Viewer Cache/Revocation/Role & Document Creation Laws
+// ============================================================================
+
+defineOracle<ViewCheckCase | MakeCheckCase>({
+  id: "sites.view-make-deep",
+  owns: ["server/documents/view.ts", "server/documents/make.ts"],
+  law: {
+    id: "sites-view-make-deep",
+    statement:
+      "view.ts enforces decision TTL/epoch/edge-key invalidation, raw-file PDF/sandbox CSP headers, per-role metadata isolation, and ETag/HEAD/prefetch/activity semantics; make.ts enforces /new and /scratch auth/CSRF/onlyDoc/dev boundaries, expiry/modified/title/slug rules, and bounded retries.",
+    authority: "server/documents/view.ts; server/documents/make.ts",
+  },
+  histories: {
+    fixed: [...VIEW_CHECK_CASES, ...MAKE_CHECK_CASES],
+  },
+  model: () => ({ ok: true }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (kind, observe) => {
+        const ok =
+          kind === "make-newdoc-and-scratchdoc-routes" || kind === "make-doc-expiry-metadata-and-retries"
+            ? await runMakeCheckCase(kind)
+            : await runViewCheckCase(kind);
+        observe("result", { ok });
+      },
+    },
+  ],
+  check: (_c, trace, expected) => {
+    const obs = trace.find((o) => o.checkpoint === "result")?.value;
+    return differs("sites-view-make-deep", "result", obs, expected, "deep view/make check failed") ?? pass;
+  },
+  determinism: false,
+});
 
 const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 
