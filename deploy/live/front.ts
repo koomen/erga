@@ -99,15 +99,22 @@ export function cloudflareProbes(host: string, members: boolean, agents: string)
 const answerText = (a: FrontAnswer | null | undefined) =>
   a == null ? null : a.status >= 300 && a.status < 400 ? `redirect ${a.location ?? ""}` : String(a.status);
 
-/** Each probe's answer as a fact: what it must get beside what it got. */
-export const frontFacts = (probes: FrontProbe[], answers: Record<string, FrontAnswer | null>): Fact[] =>
+/**
+ * Each probe's answer as a fact: what it must get beside what it got. `refusal`: what a "refused" answer must be on
+ * this host, where any 3xx or 4xx is not enough (a redirect elsewhere sends a stranger to another site).
+ */
+export const frontFacts = (
+  probes: FrontProbe[],
+  answers: Record<string, FrontAnswer | null>,
+  refusal?: (p: FrontProbe, a: FrontAnswer) => boolean | undefined
+): Fact[] =>
   probes.map((p) => {
     const a = answers[p.id];
     const got = answerText(a);
     const ok =
       got != null &&
       (p.expect == "refused"
-        ? a!.status >= 300 && a!.status < 500
+        ? (refusal?.(p, a!) ?? (a!.status >= 300 && a!.status < 500))
         : p.expect.startsWith("redirect ")
           ? got.startsWith(p.expect)
           : got == p.expect);

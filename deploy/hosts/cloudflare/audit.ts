@@ -11,7 +11,7 @@ import { hasDeployer } from "./deployer/cloudflare.ts";
 import type { Fetch } from "../../deployer/http.ts";
 import { Cloudflare } from "./deployer/cloudflare-api.ts";
 import type { CloudflareSpec } from "./deployer/worker-form.ts";
-import { agentsOf, type Binding, hostOf, judge, membersOnly, type Observed, releaseFiles, type Served } from "./posture.ts";
+import { agentsOf, type Binding, healthOf, hostOf, judge, membersOnly, type Observed, releaseFiles, type Served } from "./posture.ts";
 
 /** What the audit reads besides Cloudflare's API: GitHub's build of a commit, and a stranger's requests. */
 export interface CloudflareOutside {
@@ -93,12 +93,7 @@ export async function readObserved(spec: CloudflareSpec, net: Fetch, token: stri
         .then((all) => all?.find((d) => d.name == t.database)?.uuid ?? null)
     ),
     orNull(hasDeployer(cf, t)),
-    orNull(
-      outside.get(`https://${host}/api/health`).then((r) => {
-        const h = JSON.parse(new TextDecoder().decode(r.bytes));
-        return typeof h?.version == "string" && typeof h?.upload == "string" ? { version: h.version, upload: h.upload } : null;
-      })
-    ),
+    orNull(outside.get(`https://${host}/api/health`).then(healthOf)),
     Effect.runPromise(
       Effect.forEach(
         cloudflareProbes(host, membersOnly(spec), agentsOf(spec)),
