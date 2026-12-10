@@ -22,6 +22,8 @@ const WHOLE = new Set(["table", "thead", "tbody", "tfoot", "tr", "colgroup", "sv
 /** Elements whose content the binding does not go into. */
 const OPAQUE = new Set(["svg", "math", "select", "template", "noscript", "textarea", "title"]);
 const VOID = /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/;
+/** The page's own parts: in a template the parser drops their tags, so none is made from its tag alone. */
+const TOP = /^(html|head|body|frameset|frame)$/;
 
 type Range = { fa: number; ta: number };
 type ReconcilePlan =
@@ -330,8 +332,9 @@ export class Mirror {
       const w = o && wholeOld.get(o);
       return !!w && w.from == n.from && w.to == n.to;
     };
+    // (And a new <head>, <body> or <html>, in a page that had none: `build` can't make one from its tag alone.)
     const checkFresh = (n: M.ElementNode): boolean =>
-      n.children.every((c) => c.kind == "text" || (RUN.has(c.tag) ? isKept(c) : isKept(c) || checkFresh(c)));
+      n.children.every((c) => c.kind == "text" || (RUN.has(c.tag) || TOP.test(c.tag) ? isKept(c) : isKept(c) || checkFresh(c)));
     if (!checkFresh(fresh)) return null;
     return { kind: "region", target: e, live: liveE, fresh, old, keep, wholeOld };
   }

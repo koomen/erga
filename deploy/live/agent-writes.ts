@@ -2,7 +2,8 @@
 // writes a whole file from what it remembers must not take out what a person typed since, and a line that it writes
 // as a search showed it must not get the person's words two times (document/room/workspace.ts: what the agent has
 // seen is the base of its write). The same holds for the agent's write of many files (document/api/uploads.ts), and
-// a page's new title at once after her typing has her word one time. The person is ada, with real keys in the document's page; the agent is an app that
+// a page's new title at once after her typing has her word one time. A version that the agent restores takes the text's
+// place: the page is that version, also when the agent has read the page and ada typed since. The person is ada, with real keys in the document's page; the agent is an app that
 // ada approves, with its token (revoked at the check's end: checks.ts says why a test person's token is allowed).
 
 import { approveLoopbackOAuth } from "./agents.ts";
@@ -21,8 +22,8 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
     const app = await approveLoopbackOAuth({ origin: c.origin, page, clientName: "Erga live check", until: c.until });
     if (!app) return { ok: null, note: "public OAuth is off here: there is no app's token to be the agent" };
     c.tokens.push((token = app.tokenId));
-    /** A tool call of the agent's, in the document: the answer's text. */
-    const agent = async (name: string, args: Record<string, unknown>): Promise<string> => {
+    /** A tool call of the agent's, in the document: its answer. */
+    const call = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
       const r = await fetch(`${c.origin}/api/tools/${name}`, {
         method: "POST",
         headers: { Authorization: `Bearer ${app.accessToken}`, "Content-Type": "application/json" },
@@ -30,7 +31,12 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
       });
       const body = (await r.json().catch(() => ({}))) as { ok?: boolean; result?: unknown; error?: string };
       if (!r.ok || body.ok === false) throw new Error(`the agent's ${name}: ${r.status} ${body.error ?? ""}`);
-      return Array.isArray(body.result) ? body.result.map((p: { text?: string }) => p.text ?? "").join("") : String(body.result ?? "");
+      return body.result;
+    };
+    /** The same, the answer's text. */
+    const agent = async (name: string, args: Record<string, unknown>): Promise<string> => {
+      const r = await call(name, args);
+      return Array.isArray(r) ? r.map((p: { text?: string }) => p.text ?? "").join("") : String(r ?? "");
     };
     /** The file as the document has it. */
     const stored = async () => {
@@ -46,16 +52,29 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
     if (read != file("Ready to edit.", "Last line.")) return fail(`the agent read another file than it wrote: ${read.slice(0, 200)}`);
 
     await c.gotoPage(page, `${c.origin}${d.address}?edit`);
-    const frame = await c.until(async () => {
-      const f = await c.docFrame(page, d.marker, 2000);
-      const booted =
-        f && (await f.evaluate(() => !!(window as unknown as { ergaFrame?: { page?: unknown } }).ergaFrame?.page).catch(() => false));
-      return booted ? f : null;
-    }, c.waitMs);
-    if (!frame) return fail(`editor did not boot: ${await c.describeFrames(page)}`);
+    /** The page's frame with its editor up. The page loads again for a change that it can't show in place (a new title). */
+    const editor = () =>
+      c.until(async () => {
+        const f = await c.docFrame(page, d.marker, 2000);
+        const booted =
+          f && (await f.evaluate(() => !!(window as unknown as { ergaFrame?: { page?: unknown } }).ergaFrame?.page).catch(() => false));
+        return booted ? f : null;
+      }, c.waitMs);
+    if (!(await editor())) return fail(`editor did not boot: ${await c.describeFrames(page)}`);
     /** Ada types a word at the end of the paragraph; true once the document has it. */
     const types = async (word: string) => {
-      await frame.click("#body");
+      // (A frame that goes at her click is the page loading again: she clicks in the page that comes.)
+      const clicked = await c.until(async () => {
+        const f = await editor();
+        return (
+          f &&
+          (await f.click("#body", { timeout: 5000 }).then(
+            () => true,
+            () => null
+          ))
+        );
+      }, c.waitMs);
+      if (!clicked) return false;
       await page.keyboard.press("End");
       await page.keyboard.type(` ${word}`);
       return c.until(async () => ((await stored()).includes(word) ? true : null), c.waitMs);
@@ -101,18 +120,43 @@ export async function checkAgentWrites(c: FrameCheckDeps & { tokens: string[] })
       return fail(`after a new title at once after ada's typing, her word is there ${times(now, three)} time(s): ${now.slice(0, 400)}`);
 
     // 5. The agent reads the file, ada types, and the agent writes files (the many-files form) from what it read: her
-    // word, which the agent has not seen, stays.
+    // word, which the agent has not seen, stays. She types in a page that waits for the end of the agent's work to
+    // load again with its new <head>: her word goes where her caret is (before, as many characters before it as the
+    // head is long: page-runtime/room/mirror.ts, plan).
     const whole = await agent("read", { path: "index.html" });
     if (!(await types(four))) return fail("ada's fourth word did not reach the document");
+    now = await stored();
+    if (!now.includes(`${three} ${four}</p>`))
+      return fail(`ada's word, typed in the page after its new title, is not at the end of her paragraph: ${now.slice(0, 400)}`);
     await agent("write", { files: { "index.html": whole.replace("Last line, A, B, C.", "Last line, A, B, C, D.") } });
     now = await stored();
     if (times(now, four) != 1 || times(now, three) != 1 || !now.includes("Last line, A, B, C, D."))
       return fail(
         `after a write of files from what the agent read before ada typed, her words are there ${times(now, three)} and ${times(now, four)} time(s): ${now.slice(0, 400)}`
       );
+
+    // 6. The agent reads the page, ada types, and the agent restores an earlier version: the page is that version (a
+    // restore takes the text's place: it is no change of what the agent has read, and her new word goes with the rest).
+    const five = `five-${uniq}`;
+    const { versions } = (await call("versions", { limit: 50 })) as { versions: { id: string }[] };
+    let old: { id: string; text: string } | null = null;
+    for (const v of versions) {
+      const text = await agent("read", { path: "index.html", version: v.id }).catch(() => "");
+      if (text && text != now && !text.includes(four)) old = { id: v.id, text };
+      if (old) break;
+    }
+    if (!old) return fail(`none of the document's ${versions.length} versions has an earlier text of the page to restore`);
+    await agent("read", { path: "index.html" });
+    if (!(await types(five))) return fail("ada's fifth word did not reach the document");
+    await call("restore_version", { version: old.id });
+    now = await stored();
+    if (now != old.text)
+      return fail(
+        `after the agent restored ${old.id}, the page is not that version (ada's last word is there ${times(now, five)} time(s)): ${now.slice(0, 400)}`
+      );
     return {
       ok: true,
-      note: "two writes from memory kept ada's word; a line written as a search showed it, a new title at once after her typing has her word one time; a write of files from memory kept her word",
+      note: "two writes from memory kept ada's word; a line written as a search showed it, a new title at once after her typing has her word one time; her next word is at her caret, and a write of files from memory kept it; a restored version is the page",
     };
   } finally {
     if (token) {

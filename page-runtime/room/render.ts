@@ -388,10 +388,19 @@ export function applyChanges(ed: EditorCore, tr: { changes: ChangeSet }, oldUnit
     return;
   }
   if (!ed.doc || ed.rendering) return;
-  const how =
-    !ed.unshown &&
-    !isStale(ed) &&
-    (reconcile(ed, tr.changes, oldUnits, oldSrc, src(ed)) || (!ed.rendering && reconcileEach(ed, tr.changes, oldSrc)));
+  let how: "text" | "region" | false = false;
+  try {
+    how =
+      !ed.unshown &&
+      !isStale(ed) &&
+      (reconcile(ed, tr.changes, oldUnits, oldSrc, src(ed)) || (!ed.rendering && reconcileEach(ed, tr.changes, oldSrc)));
+  } catch (e) {
+    // A change that stopped half way is one that went into the page wrong: the page loads again from the text, at
+    // once. (Before, the page stayed as it was, with its blocks where the old text had them, and said it was up to
+    // date: the next key went into the file at another place.)
+    console.error(`page editor: a change did not go into the page (${e}); the page loads again`);
+    requestReload(ed, "mismatch");
+  }
   if (how) {
     ed.unshown = false;
     recheck(ed, tr.changes, how == "region");
