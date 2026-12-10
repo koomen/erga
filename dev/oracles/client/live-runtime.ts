@@ -8,7 +8,9 @@ import { Arbitrary, Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";
 import { RESTORE_KEY, type Saved } from "../../../client/live/restore.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { asksDrive, asksFixed, asksModel, AsksSchema, saidDrive, saidFixed, saidModel, SaidSchema } from "./live-asks-histories.ts";
 import { FakeDetailsElement, FakeInputElement, FakeSelectElement, FakeTextAreaElement, withLiveEnv } from "./live-dom-harness.ts";
+import { keptDrive, keptFixed, keptModel, KeptSchema, momentDrive, momentFixed, momentModel, MomentSchema } from "./live-kept-histories.ts";
 
 const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -16,10 +18,14 @@ const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = 
 // ================================================================ 2. Release check, restyle, safe reload, keepAll & savePage/restorePage
 
 const ReloadCaseSchema = Schema.Literals(["restyle-poll-visibility", "blockers-flush-loop-keep", "save-restore-security"]);
-const ReloadHistorySchema = Schema.Struct({
-  kind: ReloadCaseSchema,
-  flag: Schema.Boolean,
-});
+// A history is one of three scripts (below), or one with a model of its own: ./live-asks-histories.ts, ./live-kept-histories.ts.
+const ReloadHistorySchema = Schema.Union([
+  Schema.Struct({ kind: ReloadCaseSchema, flag: Schema.Boolean }),
+  AsksSchema,
+  MomentSchema,
+  KeptSchema,
+  SaidSchema,
+]);
 type ReloadHistory = typeof ReloadHistorySchema.Type;
 
 defineOracle({
@@ -34,8 +40,12 @@ defineOracle({
   arbitrary: Arbitrary.schema(ReloadHistorySchema),
   histories: {
     fixedSeeds: [4503, 4504],
-    runs: 8,
+    runs: 40,
     fixed: [
+      ...asksFixed,
+      ...momentFixed,
+      ...keptFixed,
+      ...saidFixed,
       {
         name: "live-restyle-poll-vis-dataset-for",
         enters: ["live:restyle", "live:poll-vis"],
@@ -68,13 +78,58 @@ defineOracle({
       },
     ],
   },
-  states: ["live:restyle", "live:poll-vis", "live:blockers", "live:reload-keep", "live:save-sec", "live:restore"],
-  model: (h: ReloadHistory) => ({ kind: h.kind }),
+  states: [
+    "live:restyle",
+    "live:poll-vis",
+    "live:blockers",
+    "live:reload-keep",
+    "live:save-sec",
+    "live:restore",
+    "live:asked-and-reloaded",
+    "live:asked-and-restyled",
+    "live:signed-out",
+    "live:waited",
+    "live:held-back",
+    "live:put-back",
+    "live:note",
+  ],
+  model: (h: ReloadHistory): unknown =>
+    h.kind == "asks"
+      ? asksModel(h)
+      : h.kind == "moment"
+        ? momentModel(h)
+        : h.kind == "kept"
+          ? keptModel(h)
+          : h.kind == "said"
+            ? saidModel(h)
+            : { kind: h.kind },
   targets: [
     {
       name: "real",
       kind: "real",
       drive: async (h: ReloadHistory, observe) => {
+        if (h.kind == "asks") {
+          const seen = await asksDrive(h);
+          if (seen.reloads) observe("reach", "live:asked-and-reloaded");
+          else if (seen.sheets.join() != "/_erga/style-aaaa1111.css") observe("reach", "live:asked-and-restyled");
+          if (seen.heard) observe("reach", "live:signed-out");
+          return observe("reload", seen);
+        }
+        if (h.kind == "moment") {
+          const seen = await momentDrive(h);
+          observe("reach", seen.reloadAt == null ? "live:held-back" : "live:waited");
+          return observe("reload", seen);
+        }
+        if (h.kind == "kept") {
+          const seen = await keptDrive(h);
+          if (seen.fields.some((f) => f.inputs) || seen.keeps.some((k) => k != "nothing")) observe("reach", "live:put-back");
+          return observe("reload", seen);
+        }
+        if (h.kind == "said") {
+          const seen = await saidDrive(h);
+          if (seen.seen.some((n) => n)) observe("reach", "live:note");
+          return observe("reload", seen);
+        }
         let kind = "bad";
         if (h.kind == "restyle-poll-visibility") {
           let relStatus = 200;

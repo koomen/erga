@@ -1,5 +1,9 @@
 // Erga Oracle for the Shared Audit Core (deploy/audit.ts): no secret is printed; what was not read fails.
 // Imported by dev/oracles/deploy/deploy-release.oracle.test.ts.
+//
+// Survivors: 76 of the 77 faults that gaps.ts plants in deploy/audit.ts are caught.
+//   - parseJson's `text ? JSON.parse(text) : null` as `JSON.parse(text)` (1): JSON.parse of "" or of nothing throws,
+//     and the catch gives null too.
 
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -19,7 +23,8 @@ import {
   UNREAD,
   writeEvidenceFiles,
 } from "../../../deploy/audit.ts";
-import { scratchRoot } from "../../../deploy/root.ts";
+import { RELEASE_TYPE } from "../../../deploy/deployer/source.ts";
+import { git, scratchRoot } from "../../../deploy/root.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 
 // ============================================================================
@@ -41,7 +46,7 @@ defineOracle({
   law: {
     id: "deploy-audit-shared-core-safety",
     statement:
-      "shown never leaks any secret value matching SECRET|PASSWORD|TOKEN|(^|_)KEY$ (rendering '(set)' or '(unset)'), while printing non-secrets verbatim; fact always fails closed (ok=false, observed=UNREAD) whenever observed is null/undefined even if ok=true is passed; canonical sorts object keys recursively so ERGA_DEPLOY compares equal regardless of key order; settingFacts honors complete=true vs complete=false and never exposes secret values in expected or observed; writeEvidenceFiles writes nested files and sorted SHA256SUMS returning sha256(SHA256SUMS); githubBuild returns null on unknown commits without fetching.",
+      "shown never leaks any secret value matching SECRET|PASSWORD|TOKEN|(^|_)KEY$ (rendering '(set)' or '(unset)'), while printing non-secrets verbatim; fact always fails closed (ok=false, observed=UNREAD) whenever observed is null/undefined even if ok=true is passed; canonical sorts object keys recursively so ERGA_DEPLOY compares equal regardless of key order; settingFacts honors complete=true vs complete=false and never exposes secret values in expected or observed; writeEvidenceFiles writes nested files and sorted SHA256SUMS returning sha256(SHA256SUMS); githubBuild returns null without fetching on a version that is not a commit of this clone, gives the registry's release of the full commit that git names, and null when the registry has none.",
     authority: "deploy/audit.ts",
   },
   arbitrary: Arbitrary.schema(AuditCaseSchema),
@@ -104,6 +109,9 @@ defineOracle({
           SECRETS_REQUIRED.includes("SECRETS_KEY") &&
           SECRETS_REQUIRED.includes("SESSION_SECRET") &&
           SECRET_NAMES.includes("ANTHROPIC_API_KEY") &&
+          // A secret a server may hold is shown only as set, and the ones every server holds are among them.
+          SECRET_NAMES.every((n) => shown(n, h.secretValue) == "(set)") &&
+          SECRETS_REQUIRED.every((n) => SECRET_NAMES.includes(n)) &&
           secretNames.every((n) => shown(n, h.secretValue) == "(set)" && shown(n, undefined) == "(unset)") &&
           shown("KEYBOARD", "qwerty") == "qwerty" &&
           shown("PUBLIC_HOST", "erga.example.com") == "erga.example.com" &&
@@ -156,6 +164,7 @@ defineOracle({
         const settingsOk =
           noSecretLeak &&
           facts.map((f) => f.id).join(",") == [...facts.map((f) => f.id)].sort().join(",") &&
+          facts.every((f) => f.group == "settings") &&
           secretFact.expected == "(set)" &&
           (h.observedMissing
             ? facts.every((f) => !f.ok && f.observed == UNREAD)
@@ -184,13 +193,58 @@ defineOracle({
             sums == expectedSums &&
             rootHash == sha256(expectedSums);
 
-          // Unknown commit prefix returns null cleanly (no network call)
-          const unknownRel = await githubBuild("acme/erga", "main", "000000000000");
-          const ghUnknownOk = unknownRel === null;
-
-          if (check("evidenceOk", evidenceOk) && check("ghUnknownOk", ghUnknownOk)) {
-            observe("reach", "aud:evidence");
+          // githubBuild: this clone's git gives the full commit of a version, and GitHub's registry gives its build. The
+          // registry is a fake, in place of the global fetch: it has one release, of this clone's HEAD on main, and it
+          // answers 404 to every other address. No call leaves this process.
+          const head = git("rev-parse", "HEAD").out;
+          const version = head.slice(0, 12);
+          const bundle = new TextEncoder().encode(
+            JSON.stringify({
+              index: {
+                version,
+                built: "2026-12-01T00:00:00Z",
+                worker: { name: "erga", compatibilityDate: "2026-11-01", env: {} },
+                mainModule: "index.js",
+                modules: ["index.js"],
+                assets: [],
+                migrations: [],
+              },
+              files: { "bundle/index.js": btoa("export default {}") },
+            })
+          );
+          const digest = `sha256:${sha256(bundle)}`;
+          const registry = [
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:example/erga:pull",
+            `https://ghcr.io/v2/example/erga/manifests/${head}`,
+            `https://ghcr.io/v2/example/erga/blobs/${digest}`,
+          ];
+          const answers = [
+            () => Response.json({ token: "tok-1" }),
+            () => Response.json({ layers: [{ mediaType: RELEASE_TYPE, digest, size: bundle.byteLength }] }),
+            () => new Response(bundle),
+          ];
+          const asked: string[] = [];
+          const realFetch = globalThis.fetch;
+          globalThis.fetch = (async (input: RequestInfo | URL) => {
+            asked.push(String(input));
+            return answers[registry.indexOf(String(input))]?.() ?? new Response("not found", { status: 404 });
+          }) as typeof fetch;
+          try {
+            const repo = "github.com/example/erga";
+            // A version that git does not know, and a name that git knows but that is not the commit's digits: no
+            // build, and the registry is not asked.
+            const unknown = [await githubBuild(repo, "main", "000000000000"), await githubBuild(repo, "main", "HEAD")];
+            check("ghUnknownOk", unknown.every((r) => r === null) && asked.length == 0);
+            // The build of HEAD: the registry is asked for the full commit, and its release comes back.
+            const built = await githubBuild(repo, "main", version);
+            check("ghBuiltOk", built?.version == version && asked.join("\n") == registry.join("\n"));
+            // The verify branch's package has no build of it.
+            check("ghNoBuildOk", (await githubBuild(repo, "verify", version)) === null && asked.length == 4);
+          } finally {
+            globalThis.fetch = realFetch;
           }
+
+          if (check("evidenceOk", evidenceOk) && !bad.some((b) => b.startsWith("gh"))) observe("reach", "aud:evidence");
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }

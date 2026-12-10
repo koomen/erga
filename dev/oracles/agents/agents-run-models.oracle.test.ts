@@ -1,6 +1,5 @@
 // Behavioral oracles for System 6 (The Agents): shared/models, agents/models, agents/run, agents/page-llm.
-//
-// Below the standard: 25% of the faults planted in shared/models.ts are caught (29 of 114).
+// The law for shared/models.ts, with its `Survivors:`, is in ./shared-models-selection.ts.
 import { Arbitrary, Effect, Redacted, Schema } from "effect";
 import { AiError, LanguageModel, Prompt, type Response as AiResponse } from "effect/ai";
 import { HttpServerRequest } from "effect/http";
@@ -24,174 +23,12 @@ import { type AgentTool, argumentsSchema, resultImage, resultText, startLoop, to
 import { type CallState, countedTokens } from "../../../server/directory/index.ts";
 import { CurrentPlatform, toWeb } from "../../../server/http.ts";
 import type { Platform } from "../../../server/platform.ts";
-import {
-  DEFAULT_MODEL,
-  fitModel,
-  isModelChoice,
-  MODELS,
-  MODELS_OFF_AT_FIRST,
-  type ModelChoice,
-  PROVIDERS,
-  type Provider,
-  pageLlmChoices,
-  usableModels,
-} from "../../../shared/models.ts";
+import { DEFAULT_MODEL } from "../../../shared/models.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
-import { defineOracle, differs, pass, type Verdict, violation } from "../index.ts";
+import { defineOracle, differs, pass, type Verdict } from "../index.ts";
+import "./shared-models-selection.ts";
 
-// ================================================================ 1. Model Availability & Selection (shared/models.ts)
-
-const ProviderSubset = Schema.Array(Schema.Literals([...PROVIDERS])).check(Schema.isMaxLength(4));
-const ChoiceSchema = Schema.Literals(Object.keys(MODELS) as [ModelChoice, ...ModelChoice[]]);
-
-const KeySetupPlanSchema = Schema.Struct({
-  own: ProviderSubset,
-  server: ProviderSubset,
-  mode: Schema.Literals(["server", "own"]),
-  off: Schema.Array(ChoiceSchema).check(Schema.isMaxLength(5)),
-  wanted: Schema.NullOr(ChoiceSchema),
-  pageOn: Schema.Array(ChoiceSchema).check(Schema.isMaxLength(5)),
-});
-
-type KeySetupPlan = typeof KeySetupPlanSchema.Type;
-
-function modelExpected(p: KeySetupPlan) {
-  const allChoices = Object.keys(MODELS) as ModelChoice[];
-  const ownSet = new Set<Provider>(p.own);
-  const srvSet = new Set<Provider>(p.server);
-  const offSet = new Set<string>(p.off);
-  const onSet = new Set<string>(p.pageOn);
-
-  const usableList = allChoices.flatMap((choice): { choice: ModelChoice; provider: Provider; key: "own" | "server" }[] => {
-    const info = MODELS[choice];
-    if (ownSet.has(info.provider)) return [{ choice, provider: info.provider, key: "own" as const }];
-    if (p.mode === "server" && srvSet.has(info.provider) && !offSet.has(choice)) {
-      return [{ choice, provider: info.provider, key: "server" as const }];
-    }
-    return [];
-  });
-  const names = usableList.map((u) => u.choice);
-  const fitted = p.wanted && names.includes(p.wanted) ? p.wanted : names.includes(DEFAULT_MODEL) ? DEFAULT_MODEL : (names[0] ?? null);
-  const pageChoices = allChoices.filter((m) => p.mode === "server" && srvSet.has(MODELS[m].provider) && onSet.has(m));
-  return { usableList, fitted, pageChoices };
-}
-
-defineOracle<KeySetupPlan>({
-  id: "agents.shared-models.selection",
-  owns: ["shared/models.ts"],
-  law: {
-    id: "AGENTS-MODELS-SEL-01",
-    statement:
-      "usableModels gives own keys precedence over server/off/mode, fitModel picks wanted > DEFAULT_MODEL > first usable > null, pageLlmChoices requires server mode + server key + explicit allowlist (ignoring off and own keys), and MODELS_OFF_AT_FIRST contains exactly the non-default fast models.",
-    authority: "shared/models.ts and tests/unit/agents/model-keys.test.ts",
-  },
-  arbitrary: Arbitrary.schema(KeySetupPlanSchema),
-  histories: {
-    fixedSeeds: [0, 1],
-    runs: 40,
-    constructed: [
-      {
-        name: "own-overrides-mode-and-off",
-        enters: ["own-wins", "wanted-kept"],
-        build: () => ({
-          own: ["anthropic"],
-          server: ["openai"],
-          mode: "own",
-          off: ["opus", "opus-fast"],
-          wanted: "opus",
-          pageOn: ["haiku"],
-        }),
-      },
-      {
-        name: "server-falls-back-to-default",
-        enters: ["fallback-default", "page-choices"],
-        build: () => ({
-          own: [],
-          server: ["anthropic"],
-          mode: "server",
-          off: ["haiku"],
-          wanted: "gpt-6-luna",
-          pageOn: ["haiku", "sonnet"],
-        }),
-      },
-      {
-        name: "server-falls-back-to-first",
-        enters: ["fallback-first"],
-        build: () => ({
-          own: [],
-          server: ["google"],
-          mode: "server",
-          off: [],
-          wanted: "opus",
-          pageOn: ["gemini-4-neon"],
-        }),
-      },
-      {
-        name: "no-keys-returns-null",
-        enters: ["none-usable"],
-        build: () => ({ own: [], server: [], mode: "server", off: [], wanted: "opus", pageOn: ["haiku"] }),
-      },
-    ],
-  },
-  states: ["own-wins", "wanted-kept", "fallback-default", "fallback-first", "none-usable", "page-choices"],
-  model: modelExpected,
-  targets: [
-    {
-      name: "real",
-      kind: "real",
-      drive: (p, observe) => {
-        const list = usableModels(p).map((u) => ({ choice: u.choice, provider: u.provider, key: u.key }));
-        const fitted = fitModel(p, p.wanted);
-        const pageChoices = pageLlmChoices(p, p.pageOn);
-        const fastNonDefault = (Object.keys(MODELS) as ModelChoice[]).filter(
-          (m) => "fast" in MODELS[m] && MODELS[m].fast && m !== DEFAULT_MODEL
-        );
-        const offAtFirstOk = JSON.stringify(MODELS_OFF_AT_FIRST) === JSON.stringify(fastNonDefault);
-        const isChoiceOk = isModelChoice(DEFAULT_MODEL) && !isModelChoice("no-such-model");
-
-        if (list.some((u) => u.key === "own")) observe("reach", "own-wins");
-        if (p.wanted && fitted === p.wanted) observe("reach", "wanted-kept");
-        else if (fitted === DEFAULT_MODEL) observe("reach", "fallback-default");
-        else if (fitted !== null) observe("reach", "fallback-first");
-        else observe("reach", "none-usable");
-        if (pageChoices.length > 0) observe("reach", "page-choices");
-
-        observe("result", { usableList: list, fitted, pageChoices, offAtFirstOk, isChoiceOk });
-      },
-    },
-  ],
-  check: (_p, trace, exp): Verdict => {
-    const res = trace.find((o) => o.checkpoint === "result")?.value as ReturnType<typeof modelExpected> & {
-      offAtFirstOk: boolean;
-      isChoiceOk: boolean;
-    };
-    if (!res.offAtFirstOk) return violation("AGENTS-MODELS-SEL-01", "result", "MODELS_OFF_AT_FIRST mismatch");
-    if (!res.isChoiceOk) return violation("AGENTS-MODELS-SEL-01", "result", "isModelChoice check failed");
-    return (
-      differs(
-        "AGENTS-MODELS-SEL-01",
-        "result",
-        { usableList: res.usableList, fitted: res.fitted, pageChoices: res.pageChoices },
-        exp,
-        "shared/models selection differs from specification"
-      ) ?? pass
-    );
-  },
-  calibrations: [
-    {
-      name: "own-mode-leaks-page-choices",
-      law: "AGENTS-MODELS-SEL-01",
-      difference: "shared/models selection differs",
-      history: "own-overrides-mode-and-off",
-      corrupt: (trace) => {
-        const i = trace.findIndex((o) => o.checkpoint === "result");
-        if (i >= 0) trace[i] = { checkpoint: "result", value: { ...(trace[i]!.value as object), pageChoices: ["haiku"] } };
-        return trace;
-      },
-    },
-  ],
-  determinism: true,
-});
+// 1. Model Availability & Selection (shared/models.ts): in ./shared-models-selection.ts.
 
 // ================================================================ 2. Message Adaptation & Script Model (agents/models.ts)
 

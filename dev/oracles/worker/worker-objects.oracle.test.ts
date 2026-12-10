@@ -6,6 +6,8 @@
 //   3. `worker.objects.own-site-and-news`: OwnStorage KV forwarding, Home publishing DO wiring & alarm/file/testFailures,
 //      and NewsHub WebSocket upgrade, attachment, SQLite publish, since replay, and close safety
 //      (`worker/objects/own.ts`, `worker/objects/site.ts`, `worker/objects/news.ts`).
+//
+// Survivors: all 38 faults that gaps.ts plants in worker/objects/document-door.ts are caught.
 
 import { Arbitrary, Schema } from "effect";
 import { PING, PONG } from "../../../contracts/room/socket.ts";

@@ -10,9 +10,29 @@ import { history } from "../../../page-runtime/room/history.ts";
 import { Page } from "../../../page-runtime/room/page.ts";
 import { createTextEditor } from "../../../templates/shared/text/ui/editor.ts";
 
+/** Listeners by event type; true marks one that hears a single event (`once`). */
+type Heard = Map<string, Map<EventListener, boolean>>;
+function listen(map: Heard, type: string, fn: EventListener, opts?: AddEventListenerOptions | boolean): void {
+  let m = map.get(type);
+  if (!m) map.set(type, (m = new Map()));
+  if (!m.has(fn)) m.set(fn, typeof opts == "object" && !!opts.once);
+  if (typeof opts == "object" && opts.signal) opts.signal.addEventListener("abort", () => map.get(type)?.delete(fn));
+}
+function fire(map: Heard, ev: { type: string }): void {
+  const m = map.get(ev.type);
+  for (const [fn, once] of [...(m ?? [])]) {
+    if (!m!.has(fn)) continue;
+    if (once) m!.delete(fn);
+    fn(ev as unknown as Event);
+  }
+}
+
 export class SimNode {
   parentNode: SimElement | null = null;
   childNodes: SimNode[] = [];
+  /** A shadow root's element (the root has no parent). */
+  host: SimElement | null = null;
+  private heard: Heard = new Map();
   constructor(
     readonly nodeType: number,
     readonly nodeName: string,
@@ -38,10 +58,24 @@ export class SimNode {
     return i > 0 ? (this.parentNode.childNodes[i - 1] ?? null) : null;
   }
   get isConnected(): boolean {
-    for (let cur: SimNode | null = this; cur; cur = cur.parentNode) {
+    for (let cur: SimNode | null = this; cur; cur = cur.parentNode ?? cur.host) {
       if (cur === this.ownerDocument.documentElement) return true;
     }
     return false;
+  }
+  addEventListener(type: string, fn: EventListener, opts?: AddEventListenerOptions | boolean): void {
+    listen(this.heard, type, fn, opts);
+  }
+  removeEventListener(type: string, fn: EventListener): void {
+    this.heard.get(type)?.delete(fn);
+  }
+  /** As a browser does: this node's listeners, then each ancestor's (in a shadow root: up to the root), then the document's. */
+  dispatchEvent(ev: Event): boolean {
+    if (!ev.target) Object.defineProperty(ev, "target", { value: this, configurable: true });
+    let top: SimNode = this;
+    for (let cur: SimNode | null = this; cur; cur = cur.parentNode) fire((top = cur).heard, ev);
+    if (top === this.ownerDocument.documentElement) this.ownerDocument.dispatchEvent(ev);
+    return !ev.defaultPrevented;
   }
   contains(other: SimNode | null): boolean {
     for (let cur = other; cur; cur = cur.parentNode) if (cur === this) return true;
@@ -107,10 +141,23 @@ function matchSelector(el: SimElement, selector: string): boolean {
   return selector.split(",").some((part) => matchSingleSelector(el, part));
 }
 
+/** An element's inline style: its properties by name, as a CSSStyleDeclaration has them. */
+class SimStyle {
+  setProperty(name: string, value: string): void {
+    (this as unknown as Record<string, string>)[name] = value;
+  }
+  getPropertyValue(name: string): string {
+    return (this as unknown as Record<string, string>)[name] ?? "";
+  }
+  removeProperty(name: string): void {
+    delete (this as unknown as Record<string, string>)[name];
+  }
+}
+
 export class SimElement extends SimNode {
   readonly localName: string;
   private attrs = new Map<string, string>();
-  style: Record<string, string> = {};
+  style = new SimStyle() as unknown as Record<string, string>;
   rect: DOMRect | null = null;
   computedStyle: Partial<Record<string, string>> | null = null;
   checked = false;
@@ -155,6 +202,84 @@ export class SimElement extends SimNode {
       },
       [Symbol.iterator]: () => set.values(),
     };
+  }
+  shadowRoot: SimShadowRoot | null = null;
+  attachShadow(_init?: unknown): SimShadowRoot {
+    return (this.shadowRoot = new SimShadowRoot(this));
+  }
+  /** The element's children made from HTML, as the browser's parser makes them. */
+  set innerHTML(html: string) {
+    this.replaceChildren();
+    const cleaned = dropStrayEndTags(html);
+    buildDom(M.parseHtml(cleaned).children, this, cleaned, this.ownerDocument);
+    normalizeText(this);
+  }
+  get id(): string {
+    return this.getAttribute("id") ?? "";
+  }
+  set id(v: string) {
+    this.setAttribute("id", v);
+  }
+  get className(): string {
+    return this.getAttribute("class") ?? "";
+  }
+  set className(v: string) {
+    this.setAttribute("class", v);
+  }
+  get hidden(): boolean {
+    return this.hasAttribute("hidden");
+  }
+  set hidden(on: boolean) {
+    this.toggleAttribute("hidden", !!on);
+  }
+  /** The element's data-* attributes, by their names in camel case. */
+  get dataset(): Record<string, string | undefined> {
+    const attr = (k: string) => "data-" + k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase());
+    return new Proxy(
+      {},
+      {
+        get: (_t, k) => (typeof k == "string" ? (this.getAttribute(attr(k)) ?? undefined) : undefined),
+        set: (_t, k, v) => (this.setAttribute(attr(String(k)), String(v)), true),
+        deleteProperty: (_t, k) => (this.removeAttribute(attr(String(k))), true),
+      }
+    );
+  }
+  /** (No layout here: an element's sizes are its box's, `rect`.) */
+  get offsetWidth(): number {
+    return this.getBoundingClientRect().width;
+  }
+  get offsetHeight(): number {
+    return this.getBoundingClientRect().height;
+  }
+  get clientWidth(): number {
+    return this.getBoundingClientRect().width;
+  }
+  get clientHeight(): number {
+    return this.getBoundingClientRect().height;
+  }
+  get scrollWidth(): number {
+    return this.getBoundingClientRect().width;
+  }
+  get scrollHeight(): number {
+    return this.getBoundingClientRect().height;
+  }
+  getClientRects(): DOMRect[] {
+    return [this.getBoundingClientRect()];
+  }
+  get nextElementSibling(): SimElement | null {
+    for (let n = this.nextSibling; n; n = n.nextSibling) if (n instanceof SimElement) return n;
+    return null;
+  }
+  get previousElementSibling(): SimElement | null {
+    for (let n = this.previousSibling; n; n = n.previousSibling) if (n instanceof SimElement) return n;
+    return null;
+  }
+  after(...nodes: (SimNode | string)[]): void {
+    const next = this.nextSibling;
+    for (const n of nodes) this.parentNode?.insertBefore(typeof n == "string" ? this.ownerDocument.createTextNode(n) : n, next);
+  }
+  click(): void {
+    this.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }));
   }
   get children(): SimElement[] {
     return this.childNodes.filter((n): n is SimElement => n.nodeType === 1);
@@ -207,8 +332,8 @@ export class SimElement extends SimNode {
   appendChild<T extends SimNode>(node: T): T {
     return this.insertBefore(node, null);
   }
-  append(...nodes: SimNode[]): void {
-    for (const n of nodes) this.appendChild(n);
+  append(...nodes: (SimNode | string)[]): void {
+    for (const n of nodes) this.appendChild(typeof n == "string" ? this.ownerDocument.createTextNode(n) : n);
   }
   before(...nodes: SimNode[]): void {
     if (!this.parentNode) return;
@@ -225,9 +350,9 @@ export class SimElement extends SimNode {
   remove(): void {
     this.parentNode?.removeChild(this);
   }
-  replaceChildren(...nodes: SimNode[]): void {
+  replaceChildren(...nodes: (SimNode | string)[]): void {
     for (const c of this.childNodes.splice(0)) c.parentNode = null;
-    for (const n of nodes) this.appendChild(n);
+    this.append(...nodes);
   }
   override get textContent(): string {
     return this.childNodes.map((n) => n.textContent).join("");
@@ -292,6 +417,19 @@ class SimTextArea extends SimElement {
   }
   set innerHTML(html: string) {
     this.value = M.basicDecoder(html);
+  }
+}
+
+/** An element's shadow tree: its nodes are not the document's, and its events stay in it. */
+export class SimShadowRoot extends SimElement {
+  activeElement: SimElement | null = null;
+  adoptedStyleSheets: unknown[] = [];
+  constructor(host: SimElement) {
+    super("#fragment", host.ownerDocument);
+    this.host = host;
+  }
+  getElementById(id: string): SimElement | null {
+    return this.querySelectorAll("*").find((el) => el.id === id) ?? null;
   }
 }
 
@@ -452,6 +590,9 @@ export class SimRange {
   getClientRects(): DOMRect[] {
     return [{ left: 0, top: 0, right: 8, bottom: 16, width: 8, height: 16, x: 0, y: 0, toJSON: () => ({}) }];
   }
+  getBoundingClientRect(): DOMRect {
+    return this.getClientRects()[0];
+  }
 }
 
 export class SimSelection {
@@ -537,18 +678,23 @@ export class SimWindow {
   MutationObserver = NoopObserver;
   ResizeObserver = NoopObserver;
   CSS = { highlights: new Map<string, unknown>() };
-  private listeners = new Map<string, Set<EventListener>>();
+  Element = SimElement;
+  innerWidth = 1000;
+  devicePixelRatio = 1;
+  private listeners: Heard = new Map();
   constructor(readonly document: SimDocument) {}
-  addEventListener(type: string, fn: EventListener): void {
-    let s = this.listeners.get(type);
-    if (!s) this.listeners.set(type, (s = new Set()));
-    s.add(fn);
+  addEventListener(type: string, fn: EventListener, opts?: AddEventListenerOptions | boolean): void {
+    listen(this.listeners, type, fn, opts);
   }
   removeEventListener(type: string, fn: EventListener): void {
     this.listeners.get(type)?.delete(fn);
   }
-  dispatchEvent(ev: { type: string }): void {
-    for (const fn of [...(this.listeners.get(ev.type) ?? [])]) fn(ev as unknown as Event);
+  dispatchEvent(ev: { type: string }): boolean {
+    fire(this.listeners, ev);
+    return true;
+  }
+  getSelection(): SimSelection {
+    return this.document.getSelection();
   }
   focusCalls = 0;
   focus(): void {
@@ -588,7 +734,7 @@ export class SimDocument {
   activeElement: SimElement | null = null;
   readonly defaultView: SimWindow;
   private selection: SimSelection;
-  private listeners = new Map<string, Set<EventListener>>();
+  private listeners: Heard = new Map();
   private focused = true;
 
   constructor(src: string) {
@@ -661,13 +807,15 @@ export class SimDocument {
   querySelector(sel: string): SimElement | null {
     return this.documentElement.querySelector(sel);
   }
-  addEventListener(type: string, fn: EventListener): void {
-    let s = this.listeners.get(type);
-    if (!s) this.listeners.set(type, (s = new Set()));
-    s.add(fn);
+  addEventListener(type: string, fn: EventListener, opts?: AddEventListenerOptions | boolean): void {
+    listen(this.listeners, type, fn, opts);
   }
   removeEventListener(type: string, fn: EventListener): void {
     this.listeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(ev: { type: string }): boolean {
+    fire(this.listeners, ev);
+    return true;
   }
   dispatch(ev: Omit<SimEvent, "defaultPrevented" | "preventDefault" | "stopPropagation">): SimEvent {
     const full: SimEvent = {
@@ -678,7 +826,7 @@ export class SimDocument {
       },
       stopPropagation() {},
     };
-    for (const fn of [...(this.listeners.get(full.type) ?? [])]) fn(full as unknown as Event);
+    fire(this.listeners, full);
     return full;
   }
 }
@@ -739,6 +887,79 @@ export interface MountedSim {
   }): void;
 }
 
+/** What a browser does with one input: beforeinput, then (if nothing prevented it) its own change to the DOM, and input. */
+export function browserInput(doc: SimDocument, opts: Parameters<MountedSim["browserInput"]>[0]): void {
+  const cancelable = opts.cancelable ?? true;
+  const sel = doc.getSelection();
+  const targetRange = opts.range
+    ? [
+        {
+          startContainer: opts.range.node,
+          startOffset: opts.range.start,
+          endContainer: opts.range.node,
+          endOffset: opts.range.end,
+        },
+      ]
+    : sel.anchorNode && sel.focusNode
+      ? [
+          {
+            startContainer: sel.anchorNode,
+            startOffset: sel.anchorOffset,
+            endContainer: sel.focusNode,
+            endOffset: sel.focusOffset,
+          },
+        ]
+      : [];
+  const dataTransfer =
+    opts.dataTransferText !== undefined ? { getData: (t: string) => (t === "text/plain" ? opts.dataTransferText! : "") } : null;
+  const ev = doc.dispatch({
+    type: "beforeinput",
+    target: doc.body,
+    cancelable,
+    isComposing: opts.isComposing ?? false,
+    inputType: opts.inputType,
+    data: opts.data,
+    dataTransfer,
+    getTargetRanges: () => targetRange,
+  });
+  if (!ev.defaultPrevented) {
+    if (opts.mutateDom) {
+      opts.mutateDom();
+    } else {
+      const text = opts.data ?? opts.dataTransferText ?? "";
+      const r = opts.range;
+      if (r && r.node.isConnected) {
+        const s = Math.min(r.start, r.node.nodeValue.length);
+        const e = Math.min(Math.max(s, r.end), r.node.nodeValue.length);
+        r.node.nodeValue = r.node.nodeValue.slice(0, s) + text + r.node.nodeValue.slice(e);
+        sel.collapse(r.node, s + text.length);
+      } else if (sel.anchorNode instanceof SimText && sel.anchorNode.isConnected) {
+        const t = sel.anchorNode;
+        const s = Math.min(sel.anchorOffset, t.nodeValue.length);
+        const e = sel.focusNode === t ? Math.min(sel.focusOffset, t.nodeValue.length) : s;
+        const lo = Math.min(s, e);
+        const hi = Math.max(s, e);
+        if (opts.inputType.startsWith("delete") && lo === hi && lo > 0) {
+          t.nodeValue = t.nodeValue.slice(0, lo - 1) + t.nodeValue.slice(lo);
+          sel.collapse(t, lo - 1);
+        } else {
+          t.nodeValue = t.nodeValue.slice(0, lo) + text + t.nodeValue.slice(hi);
+          sel.collapse(t, lo + text.length);
+        }
+      }
+    }
+    doc.dispatch({
+      type: "input",
+      target: doc.body,
+      cancelable: false,
+      isComposing: opts.isComposing ?? false,
+      inputType: opts.inputType,
+      data: opts.data,
+      dataTransfer,
+    });
+  }
+}
+
 /** Mounts the real `Page` + `createTextEditor` onto a `SimDocument` with full `attach()` + `bind()`. */
 export function mountSimEditor(html: string, beforeAttach?: (doc: SimDocument) => void): MountedSim {
   const doc = new SimDocument(html);
@@ -767,77 +988,5 @@ export function mountSimEditor(html: string, beforeAttach?: (doc: SimDocument) =
     page.editor!.focus();
   }
 
-  const browserInput: MountedSim["browserInput"] = (opts) => {
-    const cancelable = opts.cancelable ?? true;
-    const sel = doc.getSelection();
-    const targetRange = opts.range
-      ? [
-          {
-            startContainer: opts.range.node,
-            startOffset: opts.range.start,
-            endContainer: opts.range.node,
-            endOffset: opts.range.end,
-          },
-        ]
-      : sel.anchorNode && sel.focusNode
-        ? [
-            {
-              startContainer: sel.anchorNode,
-              startOffset: sel.anchorOffset,
-              endContainer: sel.focusNode,
-              endOffset: sel.focusOffset,
-            },
-          ]
-        : [];
-    const dataTransfer =
-      opts.dataTransferText !== undefined ? { getData: (t: string) => (t === "text/plain" ? opts.dataTransferText! : "") } : null;
-    const ev = doc.dispatch({
-      type: "beforeinput",
-      target: doc.body,
-      cancelable,
-      isComposing: opts.isComposing ?? false,
-      inputType: opts.inputType,
-      data: opts.data,
-      dataTransfer,
-      getTargetRanges: () => targetRange,
-    });
-    if (!ev.defaultPrevented) {
-      if (opts.mutateDom) {
-        opts.mutateDom();
-      } else {
-        const text = opts.data ?? opts.dataTransferText ?? "";
-        const r = opts.range;
-        if (r && r.node.isConnected) {
-          const s = Math.min(r.start, r.node.nodeValue.length);
-          const e = Math.min(Math.max(s, r.end), r.node.nodeValue.length);
-          r.node.nodeValue = r.node.nodeValue.slice(0, s) + text + r.node.nodeValue.slice(e);
-          sel.collapse(r.node, s + text.length);
-        } else if (sel.anchorNode instanceof SimText && sel.anchorNode.isConnected) {
-          const t = sel.anchorNode;
-          const s = Math.min(sel.anchorOffset, t.nodeValue.length);
-          const e = sel.focusNode === t ? Math.min(sel.focusOffset, t.nodeValue.length) : s;
-          const lo = Math.min(s, e);
-          const hi = Math.max(s, e);
-          if (opts.inputType.startsWith("delete") && lo === hi && lo > 0) {
-            t.nodeValue = t.nodeValue.slice(0, lo - 1) + t.nodeValue.slice(lo);
-            sel.collapse(t, lo - 1);
-          } else {
-            t.nodeValue = t.nodeValue.slice(0, lo) + text + t.nodeValue.slice(hi);
-            sel.collapse(t, lo + text.length);
-          }
-        }
-      }
-      doc.dispatch({
-        type: "input",
-        target: doc.body,
-        cancelable: false,
-        isComposing: opts.isComposing ?? false,
-        inputType: opts.inputType,
-        data: opts.data,
-        dataTransfer,
-      });
-    }
-  };
-
-  return { doc, win, page, notices, reloads, browserInput };
+  return { doc, win, page, notices, reloads, browserInput: (opts) => browserInput(doc, opts) };
 }

@@ -1,7 +1,6 @@
 // Erga Oracle for Page Runtime offline IndexedDB replica store (`page-runtime/room/kept.ts`).
 //
-// Survivors: 143 of the 178 faults that gaps.ts plants in kept.ts are caught.
-//   - ROOMS, UPDATES, BASES (3): the stores' names run when the file loads; the tool plants no fault there.
+// Survivors: 146 of the 178 faults that gaps.ts plants in kept.ts are caught.
 //   - The upgrade's guards, lines 61 and 65 (4): a new database has no room to move, and a v1 one has no `bases`
 //     store: the same result.
 //   - The end of the cursor and a v1 room with no texts (2): the callback throws, and the fake database goes on.

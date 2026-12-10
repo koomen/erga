@@ -3,6 +3,26 @@
 //   - `page-runtime/reader/parent-fetch.ts` (SW port recovery throttle, controllerchange bypass, handPortToWorker)
 //   - `page-runtime/reader/page-view.ts` (viewOf/showView/readView/initView, scrollRestoration=manual, caps)
 //   - `page-runtime/reader/page-files.ts` (static vs fetched tracking, 500-entry eviction, overflow, CSSOM restyle)
+//
+// Survivors: 90 of the 94 faults that gaps.ts plants in page-view.ts are caught.
+//   - `text.length < STATE_MOST` as <= (1): only a state of exactly 100 000 characters differs. The file's comment
+//     says "at most" that many are kept, the code keeps fewer than that many: no law holds either.
+//   - `text ?? "null"` as "" or as text (2): JSON.parse of "" throws and of null gives null; both end as no view.
+//   - `"scrollRestoration" in w.history` (1): in a browser without it, the property that is set then does nothing.
+//
+// Survivors: 98 of the 111 faults that gaps.ts plants in page-files.ts are caught.
+//   - the two joins of an address, `files + path...` and `location.origin + opts.prefix()` (2): the tool plants a
+//     fault only in a sum of numbers, never in the joining of two texts. A history reads the fetched address whole.
+//   - `if (!p) return` and `if (p) used.add(p)` (2): a null in a set matches no changed path.
+//   - `if (!href) return` (1): an empty address resolves to the page itself, and nobody asks page-files.ts about a
+//     page (shared/browser/live-scope.ts keeps pages apart for both callers).
+//   - `if (first != null)` as true (1): the set is full there, so it has a first.
+//   - `typeof PerformanceObserver == "function"` as true (1): `new` of what is not there throws into the same catch.
+//   - `Promise.resolve(true)` as false (1): the first link of the chain; nobody reads its value.
+//   - `return false` as undefined, three times (3): the caller only asks whether it is true.
+//   - `if (done.some((d) => !d)) return false` as if (false) (1): taking the null apart throws into the catch below,
+//     which gives false too.
+//   - `decision.action != "reload"` (1): a reload never comes with data paths (shared/browser/live-scope.ts).
 
 import { Arbitrary, Schema } from "effect";
 import { mountPageFiles } from "../../../page-runtime/reader/page-files.ts";
@@ -26,10 +46,13 @@ const PortViewFilesSchema = Schema.Struct({
     "restyle-ok",
     "restyle-import",
     "restyle-404",
+    "restyle-offline",
+    "restyle-unlinked",
     "reload-static",
     "overflow",
   ]),
-  observerFails: Schema.Boolean,
+  // The browser's PerformanceObserver: it works, its observe() throws (no "resource" type), or there is none.
+  observer: Schema.Literals(["works", "throws", "none"]),
 });
 type PortViewFilesCase = typeof PortViewFilesSchema.Type;
 
@@ -140,6 +163,7 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
       }
 
       // ---- 2. page-view.ts ----
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
       const makeBox = (tagName: string, parent: unknown, isConnected = true) => {
         const box = {
           tagName,
@@ -163,9 +187,24 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
       const bodyEl = makeBox("BODY", htmlEl);
       const scrollerA = makeBox("DIV", bodyEl);
       const scrollerZero = makeBox("DIV", bodyEl);
+      const scrollerDown = makeBox("DIV", bodyEl);
+      const scrollerAcross = makeBox("DIV", bodyEl);
       const disconnected = makeBox("SECTION", null, false);
-      scrollerA.scrollLeft = 15;
-      scrollerA.scrollTop = 240;
+      // The page's scrolled elements, where they are scrolled to: both ways, down only, across only, and <html> itself.
+      const places: [ReturnType<typeof makeBox>, number, number][] = [
+        [scrollerA, 15, 240],
+        [scrollerDown, 0, 80],
+        [scrollerAcross, 30, 0],
+        [htmlEl, 0, 7],
+      ];
+      const place = (at: "scrolled" | "start") => {
+        for (const [box, left, top] of places) {
+          box.scrollLeft = at == "scrolled" ? left : 0;
+          box.scrollTop = at == "scrolled" ? top : 0;
+        }
+      };
+      const elScrollCalls = () => places.map(([box]) => box.scrollToCalls);
+      place("scrolled");
       disconnected.scrollTop = 99;
 
       const histState =
@@ -184,8 +223,16 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
       let winScrollX = 0;
       let winScrollY = 0;
       let winScrollCalls = 0;
+      // How far down the page goes yet (its content may still be coming).
+      let winMaxY = Number.POSITIVE_INFINITY;
       let replacedState: unknown = Symbol("unset");
       const storage = new Map<string, string>();
+      const sessionStorage = {
+        getItem: (k: string) => storage.get(k) ?? null,
+        setItem: (k: string, v: string) => void storage.set(k, v),
+        removeItem: (k: string) => void storage.delete(k),
+      };
+      const href = "https://doc.pages.example.com/alice/demo/";
       const fakeWin = {
         get scrollX() {
           return winScrollX;
@@ -196,10 +243,10 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
         scrollTo(x: number, y: number) {
           winScrollCalls++;
           winScrollX = x;
-          winScrollY = y;
+          winScrollY = Math.min(y, winMaxY);
         },
         document: { documentElement: htmlEl },
-        location: { href: "https://doc.pages.example.com/alice/demo/" },
+        location: { href },
         history: {
           scrollRestoration: "auto",
           state: histState,
@@ -207,60 +254,93 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
             replacedState = st;
           },
         },
-        sessionStorage: {
-          getItem: (k: string) => storage.get(k) ?? null,
-          setItem: (k: string, v: string) => void storage.set(k, v),
-          removeItem: (k: string) => void storage.delete(k),
-        },
+        sessionStorage,
       } as unknown as Window;
 
       winScrollX = 12;
       winScrollY = 350;
-      const tracked = new Set<Element>([
-        scrollerA as unknown as Element,
-        scrollerZero as unknown as Element,
-        disconnected as unknown as Element,
-      ]);
+      const tracked = new Set<Element>(
+        [scrollerA, scrollerZero, disconnected, scrollerDown, scrollerAcross, htmlEl].map((b) => b as unknown as Element)
+      );
       const v = viewOf(fakeWin, tracked);
       check("viewOfScrollAndPrune", v.x === 12 && v.y === 350 && !tracked.has(disconnected as unknown as Element));
-      check("viewOfEls", v.els.length === 1 && v.els[0]![0] === "0/0" && v.els[0]![1] === "DIV" && v.els[0]![3] === 240);
-      check("viewOfState", c.stateKind == "plain" ? (v.state as { page?: number })?.page === 2 : v.state === undefined);
-
-      // readView validation (valid + invalid JSON + non-finite + >40 els + bad tuple)
-      const parsed = readView(JSON.stringify(v));
-      const tooManyEls = readView(JSON.stringify({ x: 0, y: 0, els: Array.from({ length: 41 }, (_, i) => [`0/${i}`, "DIV", 0, 1]) }));
-      const badTuple = readView(JSON.stringify({ x: 0, y: 0, els: [["0/0", "DIV", "bad", 1]] }));
-      const badJson = readView("{broken");
-      const nullText = readView(null);
+      // Each element that is not at its start, by its path from <html> ("" is <html> itself); the one at its start is not kept.
       check(
-        "readViewValidation",
-        parsed != null && parsed.y === 350 && tooManyEls === null && badTuple === null && badJson === null && nullText === null
+        "viewOfEls",
+        same(v.els, [
+          ["0/0", "DIV", 15, 240],
+          ["0/2", "DIV", 0, 80],
+          ["0/3", "DIV", 30, 0],
+          ["", "HTML", 0, 7],
+        ])
       );
+      check("viewOfState", c.stateKind == "plain" ? same(v.state, { page: 2, filter: "open" }) : v.state === undefined);
+      // Of 45 scrolled elements the first 40 are kept, and that view is still one that reads back.
+      const crowd = Array.from({ length: 45 }, () => Object.assign(makeBox("P", bodyEl), { scrollTop: 5 }));
+      const crowded = viewOf(fakeWin, new Set(crowd.map((b) => b as unknown as Element)));
+      check("viewOfKeepsAtMost40", crowded.els.length === 40 && same(crowded.els[39], ["0/43", "P", 0, 5]));
+      check("readViewTakes40", readView(JSON.stringify(crowded))?.els.length === 40);
 
-      // showView: scroll to target, skip scrollTo when within <2px, false when element out of reach
+      // readView: what viewOf wrote reads back whole; anything else is no view.
+      const parsed = readView(JSON.stringify(v));
+      check("readViewRoundTrip", same(parsed, v));
+      const notViews: Record<string, string | null> = {
+        tooManyEls: JSON.stringify({ x: 0, y: 0, els: Array.from({ length: 41 }, (_, i) => [`0/${i}`, "DIV", 0, 1]) }),
+        badTuple: JSON.stringify({ x: 0, y: 0, els: [["0/0", "DIV", "bad", 1]] }),
+        badJson: "{broken",
+        nullText: null,
+        xNotFinite: '{"x":1e999,"y":0,"els":[]}',
+        xNotNumber: JSON.stringify({ x: "12", y: 0, els: [] }),
+        yNotNumber: JSON.stringify({ x: 0, y: null, els: [] }),
+        elsNotList: JSON.stringify({ x: 0, y: 0, els: {} }),
+        elNotList: JSON.stringify({ x: 0, y: 0, els: [{ 0: "0/0", 1: "DIV", 2: 0, 3: 1 }] }),
+        pathNotText: JSON.stringify({ x: 0, y: 0, els: [[5, "DIV", 0, 1]] }),
+        tagNotText: JSON.stringify({ x: 0, y: 0, els: [["0/0", 5, 0, 1]] }),
+      };
+      for (const [name, text] of Object.entries(notViews)) check(`readViewRefuses:${name}`, readView(text) === null);
+
+      // showView: scrolls the window and each element to its place, each once; says true when all are there.
       winScrollX = 0;
       winScrollY = 0;
-      scrollerA.scrollLeft = 0;
-      scrollerA.scrollTop = 0;
+      place("start");
       const targetSet = new Set<Element>();
       const ok1 = showView(fakeWin, v, targetSet);
-      const callsAfterFirst = winScrollCalls;
-      winScrollY = 349; // within 1px (<2): must NOT call scrollTo again
+      check(
+        "showViewRestoresAll",
+        ok1 === true &&
+          same([winScrollX, winScrollY, winScrollCalls], [12, 350, 1]) &&
+          same(
+            places.map(([box]) => [box.scrollLeft, box.scrollTop]),
+            places.map(([, left, top]) => [left, top])
+          ) &&
+          same(elScrollCalls(), [1, 1, 1, 1]) &&
+          targetSet.size === 4 &&
+          [...targetSet].every((el, i) => el === (places[i]![0] as unknown as Element))
+      );
+      // Within 1px of its place is there: nothing scrolls again.
+      winScrollY = 349;
       const ok2 = showView(fakeWin, v, targetSet);
+      check("showViewNearIsThere", ok2 === true && winScrollCalls === 1 && same(elScrollCalls(), [1, 1, 1, 1]));
+      // 2px away is not, on either axis alone: the window scrolls.
+      winScrollY = 348;
+      const okDown = showView(fakeWin, v, targetSet);
+      winScrollX = 10;
+      const okAcross = showView(fakeWin, v, targetSet);
+      check("showViewScrollsOneAxis", okDown === true && okAcross === true && same([winScrollX, winScrollY, winScrollCalls], [12, 350, 3]));
+      // The page is still short: the window can't go down to its place yet, and showView says so until it can.
+      winMaxY = 100;
+      winScrollY = 0;
+      const okShort = showView(fakeWin, v, targetSet);
+      winMaxY = Number.POSITIVE_INFINITY;
+      const okGrown = showView(fakeWin, v, targetSet);
+      check("showViewWaitsForWindow", okShort === false && okGrown === true && winScrollY === 350);
       scrollerA.maxScroll = 50; // clamp below 240 -> returns false
       scrollerA.scrollTop = 0;
       const okClamped = showView(fakeWin, v, targetSet);
+      // An element that is no longer where the view says (another tag there): not there, and it is not added.
       const wrongTagView: View = { x: 12, y: 350, els: [["0/0", "SPAN", 0, 50]] };
       const okWrongTag = showView(fakeWin, wrongTagView, targetSet);
-      check(
-        "showViewExact",
-        ok1 === true &&
-          ok2 === true &&
-          winScrollCalls === callsAfterFirst &&
-          targetSet.has(scrollerA as unknown as Element) &&
-          okClamped === false &&
-          okWrongTag === false
-      );
+      check("showViewExact", okClamped === false && okWrongTag === false && targetSet.size === 4 && [...targetSet].every(Boolean));
 
       // initView: keeping=true sets scrollRestoration="manual" & restores state; keeping=false removes storage key
       storage.set("k-view", JSON.stringify(v));
@@ -268,13 +348,44 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
       if (c.keeping) {
         check(
           "initViewKeep",
-          initRes != null &&
+          same(initRes, v) &&
             fakeWin.history.scrollRestoration === "manual" &&
-            (c.stateKind == "plain" ? (replacedState as { page?: number })?.page === 2 : typeof replacedState === "symbol")
+            (c.stateKind == "plain" ? same(replacedState, { page: 2, filter: "open" }) : typeof replacedState === "symbol")
         );
       } else {
         check("initViewDrop", initRes === null && !storage.has("k-view") && fakeWin.history.scrollRestoration === "auto");
       }
+      // The state goes back with the browser's own replaceState (same state, no title, the page's address), not with
+      // one that a script has put on the page's history.
+      const ownReplace: unknown[][] = [];
+      let pageReplace = 0;
+      const patchedHistory = {
+        scrollRestoration: "auto",
+        state: null,
+        replaceState() {
+          pageReplace++;
+        },
+      };
+      const patchedWin = {
+        History: {
+          prototype: {
+            replaceState(this: unknown, ...args: unknown[]) {
+              ownReplace.push([this === patchedHistory, ...args]);
+            },
+          },
+        },
+        history: patchedHistory,
+        location: { href },
+        sessionStorage,
+      } as unknown as Window;
+      storage.set("k-patched", JSON.stringify({ x: 1, y: 2, els: [], state: { page: 3 } }));
+      const patchedRes = initView(patchedWin, "k-patched", true);
+      check(
+        "initViewOwnReplaceState",
+        same(patchedRes, { x: 1, y: 2, els: [], state: { page: 3 } }) &&
+          same(ownReplace, [[true, { page: 3 }, "", href]]) &&
+          pageReplace === 0
+      );
 
       // ---- 3. page-files.ts ----
       const origin = "https://doc.pages.example.com";
@@ -284,45 +395,63 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
         value: { origin, href: `${origin}${prefix}index.html`, pathname: `${prefix}index.html` },
       });
 
-      const sheetRules: string[] = ["h1 { color: black; }"];
-      const fakeSheet = {
+      const makeSheet = (rules: string[]) => ({
+        rules,
         get cssRules() {
-          return sheetRules.map((cssText) => ({ cssText }));
+          return rules.map((cssText) => ({ cssText }));
         },
         deleteRule(i: number) {
-          sheetRules.splice(i, 1);
+          rules.splice(i, 1);
         },
         insertRule(r: string, i: number) {
-          sheetRules.splice(i, 0, r);
-        },
-      };
-      const fakeLink = {
-        href: `${origin}${prefix}style.css`,
-        sheet: fakeSheet,
-        hasAttribute: () => false,
-        getAttribute: (a: string) => (a == "href" ? "style.css" : null),
-      };
-      const fakeErgaScript = {
-        hasAttribute: (a: string) => a == "data-erga",
-        getAttribute: (a: string) => (a == "src" ? "erga-ignored.js" : null),
-      };
-      const fakeImg = {
-        hasAttribute: () => false,
-        getAttribute: (a: string) => (a == "src" ? "hero.png" : a == "srcset" ? "pic-1x.png 1x, pic-2x.png 2x" : null),
-      };
-      Object.defineProperty(globalThis, "document", {
-        configurable: true,
-        value: {
-          querySelectorAll(sel: string) {
-            if (sel.includes("stylesheet")) return [fakeLink];
-            if (sel.includes("srcset")) return [fakeImg];
-            return [fakeLink, fakeErgaScript, fakeImg];
-          },
+          rules.splice(i, 0, r);
         },
       });
+      // The page's elements that name a file: two linked stylesheets (one in a folder, a space in its name), one of
+      // Erga's own scripts, a picture with a srcset, an <object>.
+      const el = (tag: string, attrs: Record<string, string>, more: Record<string, unknown> = {}) => ({
+        tag,
+        hasAttribute: (a: string) => a in attrs,
+        getAttribute: (a: string) => attrs[a] ?? null,
+        ...more,
+      });
+      const styleSheet = makeSheet(["h1 { color: black; }"]);
+      const mainSheet = makeSheet(["p { margin: 0; }"]);
+      const pageEls = [
+        el("link", { rel: "stylesheet", href: "style.css" }, { href: `${origin}${prefix}style.css`, sheet: styleSheet }),
+        el(
+          "link",
+          { rel: "Stylesheet alternate", href: "css/main style.css" },
+          { href: `${origin}${prefix}css/main%20style.css`, sheet: mainSheet }
+        ),
+        el("script", { "data-erga": "", src: "erga-ignored.js" }),
+        el("img", { src: "hero.png", srcset: "pic-1x.png 1x, pic-2x.png 2x" }),
+        el("object", { data: "chart.svg" }),
+      ];
+      // As much of a selector as a browser needs for page-files.ts: `tag[attr]`, `tag[attr~="word" i]`, lists of them.
+      const matches = (e: (typeof pageEls)[number], sel: string) =>
+        sel.split(",").some((part) => {
+          const m = /^\s*(\w+)((?:\[[^\]]+\])+)\s*$/.exec(part);
+          return (
+            m?.[1] == e.tag &&
+            [...m[2]!.matchAll(/\[([\w-]+)(?:~="([^"]*)"(?: i)?)?\]/g)].every(
+              ([, name, word]) =>
+                e.hasAttribute(name!) && (word == null || e.getAttribute(name!)!.toLowerCase().split(/\s+/).includes(word.toLowerCase()))
+            )
+          );
+        });
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: { querySelectorAll: (sel: string) => pageEls.filter((e) => matches(e, sel)) },
+      });
 
+      type Entry = { name: string; initiatorType: string };
+      const entry = (path: string, initiatorType: string): Entry => ({ name: `${origin}${prefix}${path}`, initiatorType });
+      // The browser's buffer of what the page loaded: a data file its script fetched, a script another script added,
+      // and a stylesheet that style.css imports (no element names either of the last two).
+      const buffer: Entry[] = [entry("data.json", "fetch"), entry("lazy.js", "script"), entry("theme.css", "css")];
+      const clearThrows = c.fileScenario == "overflow" && c.observer == "works";
       const perfListeners = new Map<string, (() => void)[]>();
-      const perfEntries: { name: string; initiatorType: string }[] = [{ name: `${origin}${prefix}data.json`, initiatorType: "fetch" }];
       let perfCleared = false;
       Object.defineProperty(globalThis, "performance", {
         configurable: true,
@@ -332,29 +461,38 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
             if (!arr) perfListeners.set(type, (arr = []));
             arr.push(fn);
           },
-          getEntriesByType() {
-            return perfEntries;
-          },
+          getEntriesByType: (type: string) => (type == "resource" ? [...buffer] : []),
           clearResourceTimings() {
-            if (c.fileScenario == "overflow" && !c.observerFails) throw new Error("clear failed");
+            if (clearThrows) throw new Error("clear failed");
+            buffer.length = 0;
             perfCleared = true;
           },
         },
       });
 
-      let poCallback: ((list: { getEntries: () => { name: string; initiatorType: string }[] }) => void) | null = null;
-      g.PerformanceObserver = class FakePO {
-        constructor(cb: typeof poCallback) {
-          poCallback = cb;
-        }
-        observe() {
-          if (c.observerFails) throw new Error("unsupported");
-        }
+      // An observer hears of the entries of the type it asked for, and of those from before it only if it asked for
+      // the buffered ones.
+      let poCallback: ((list: { getEntries: () => Entry[] }) => void) | null = null;
+      let poAsked: { type?: string; buffered?: boolean } = {};
+      if (c.observer == "none") delete g.PerformanceObserver;
+      else
+        g.PerformanceObserver = class FakePO {
+          constructor(cb: typeof poCallback) {
+            poCallback = cb;
+          }
+          observe(o: { type?: string; buffered?: boolean }) {
+            if (c.observer == "throws") throw new Error("unsupported");
+            poAsked = o;
+          }
+        };
+      const observed = (entries: Entry[], early: boolean) => {
+        if (poCallback && poAsked.type == "resource" && (!early || poAsked.buffered)) poCallback({ getEntries: () => entries });
       };
       g.CSSStyleSheet = class FakeCSSStyleSheet {
         cssRules: { cssText: string }[] = [];
         replaceSync(t: string) {
-          this.cssRules = t.trim() ? [{ cssText: t.trim() }] : [];
+          const text = String(t).trim();
+          this.cssRules = text ? [{ cssText: text }] : [];
         }
       };
 
@@ -363,10 +501,14 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
         dispatchedEvents.push({ type: ev.type, detail: ev.detail });
         return true;
       };
-      globalThis.fetch = (async (input: string | URL | Request) => {
+      const fetched: [string, string | undefined][] = [];
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
         const u = String(input);
+        fetched.push([u, init?.cache]);
+        if (c.fileScenario == "restyle-offline") throw new TypeError("Failed to fetch");
         if (c.fileScenario == "restyle-404") return new Response("missing", { status: 404 });
         if (c.fileScenario == "restyle-import") return new Response('@import "other.css"; body { color: red; }', { status: 200 });
+        if (u.endsWith("main%20style.css")) return new Response("p { margin: 1em; }", { status: 200 });
         if (u.endsWith("style.css")) return new Response("h1 { color: teal; }", { status: 200 });
         return new Response("ok", { status: 200 });
       }) as unknown as typeof fetch;
@@ -375,44 +517,75 @@ async function runPortViewFiles(c: PortViewFilesCase): Promise<PortViewFilesObs>
       const pf = mountPageFiles({ prefix: () => prefix, dirty: () => dirtyCalls++ });
       check("pfDocPath", pf.docPath(`${origin}${prefix}sub/a.css`) === "sub/a.css" && pf.docPath("https://other.example/a.css") === null);
 
-      // Push >500 fetched entries through PerformanceObserver to exercise FETCHED_MAX eviction
-      if (!c.observerFails && poCallback) {
-        const cb = poCallback as (list: { getEntries: () => { name: string; initiatorType: string }[] }) => void;
-        cb({
-          getEntries: () => [
-            ...Array.from({ length: 502 }, (_, i) => ({ name: `${origin}${prefix}d${i}.json`, initiatorType: "fetch" })),
-            { name: `${origin}${prefix}data.json`, initiatorType: "fetch" },
-          ],
-        });
-      }
+      // What the observer hears: a picture that a stylesheet loaded before this script ran, then 502 data files and
+      // data.json that the page's script fetched (more than the 500 that are remembered).
+      observed([entry("bg.png", "css")], true);
+      observed([...Array.from({ length: 502 }, (_, i) => entry(`d${i}.json`, "fetch")), entry("data.json", "fetch")], false);
+      const changedEvents = () => dispatchedEvents.filter((e) => e.type == "erga-files-changed").map((e) => e.detail);
+      const untouched = () => same([styleSheet.rules, mainSheet.rules, dirtyCalls], [["h1 { color: black; }"], ["p { margin: 0; }"], 0]);
       if (c.fileScenario == "overflow") {
+        // The buffer is full and can't be read into an observer's record (none, or the clear fails): from then on
+        // nothing is known to be unused.
         for (const fn of perfListeners.get("resourcetimingbufferfull") ?? []) fn();
         const r = await pf.applyFiles(["unused-during-overflow.js"]);
         check("pfOverflowReloads", r === "reload");
       } else {
-        if (!c.observerFails) {
+        if (c.observer == "works") {
           for (const fn of perfListeners.get("resourcetimingbufferfull") ?? []) fn();
-          check("pfBufferCleared", perfCleared);
+          check("pfBufferCleared", perfCleared && buffer.length === 0);
         }
         if (c.fileScenario == "skip-unused") {
           const r = await pf.applyFiles(["unrelated.js", "erga-ignored.js"]);
           check("pfSkipUnused", r === "skip" && dispatchedEvents.length === 0);
         } else if (c.fileScenario == "data-fetched") {
           const r = await pf.applyFiles(["data.json"]);
-          const ev = dispatchedEvents.find((e) => e.type == "erga-files-changed");
-          check("pfDataEmits", r === "skip" && ((ev?.detail as { paths?: string[] })?.paths ?? []).includes("data.json"));
+          check("pfDataEmits", r === "skip" && same(changedEvents(), [{ paths: ["data.json"] }]));
+          if (c.observer == "works") {
+            // Of the files fetched, the 500 newest are remembered: d0..d2 are forgotten (no event for them).
+            const r2 = await pf.applyFiles(["d0.json", "d2.json", "d3.json", "d501.json"]);
+            check("pfRemembers500Fetched", r2 === "skip" && same(changedEvents()[1], { paths: ["d3.json", "d501.json"] }));
+          }
         } else if (c.fileScenario == "restyle-ok") {
           const r = await pf.applyFiles(["style.css"]);
-          check("pfRestyled", r === "restyled" && dirtyCalls === 1 && sheetRules[0] === "h1 { color: teal; }");
+          check(
+            "pfRestyled",
+            r === "restyled" &&
+              dirtyCalls === 1 &&
+              same(styleSheet.rules, ["h1 { color: teal; }"]) &&
+              same(fetched, [[`${origin}${prefix}style.css`, "no-store"]])
+          );
+          // A stylesheet in a folder, from the address the viewer gives for the files: each part of the path is encoded.
+          const r2 = await pf.applyFiles(["css/main style.css"], "https://files.example.com/v2/");
+          check(
+            "pfRestyledFromGivenFiles",
+            r2 === "restyled" &&
+              dirtyCalls === 2 &&
+              same(mainSheet.rules, ["p { margin: 1em; }"]) &&
+              same(fetched[1], ["https://files.example.com/v2/css/main%20style.css", "no-store"])
+          );
         } else if (c.fileScenario == "restyle-import") {
           const r = await pf.applyFiles(["style.css"]);
-          check("pfImportReloads", r === "reload" && dirtyCalls === 0);
+          check("pfImportReloads", r === "reload" && untouched());
         } else if (c.fileScenario == "restyle-404") {
           const r = await pf.applyFiles(["style.css"]);
-          check("pf404Reloads", r === "reload" && dirtyCalls === 0);
+          check("pf404Reloads", r === "reload" && untouched());
+        } else if (c.fileScenario == "restyle-offline") {
+          const r = await pf.applyFiles(["style.css"]);
+          check("pfOfflineReloads", r === "reload" && fetched.length === 1 && untouched());
+        } else if (c.fileScenario == "restyle-unlinked") {
+          // A stylesheet the page uses through another one's @import has no <link> to restyle: the page loads again.
+          const r = await pf.applyFiles(["theme.css"]);
+          check("pfUnlinkedCssReloads", r === "reload" && fetched.length === 0 && untouched());
         } else {
-          const r = await pf.applyFiles(["pic-2x.png"]);
-          check("pfStaticReloads", r === "reload");
+          // A file the page uses that is no linked stylesheet: known from the browser's buffer (asked first: the
+          // buffer is read at the ask), an element's src, srcset or data, or the observer alone.
+          const fromBuffer = await pf.applyFiles(["lazy.js"]);
+          const fromSrc = await pf.applyFiles(["hero.png"]);
+          const fromSrcset = await pf.applyFiles(["pic-2x.png"]);
+          const fromData = await pf.applyFiles(["chart.svg"]);
+          const fromObserver = c.observer == "works" ? await pf.applyFiles(["bg.png"]) : "reload";
+          check("pfStaticReloads", same([fromBuffer, fromSrc, fromSrcset, fromData, fromObserver], Array(5).fill("reload")));
+          check("pfStaticNoEvent", dispatchedEvents.length === 0);
         }
       }
     } finally {
@@ -445,12 +618,12 @@ const pvfFixed: readonly { name: string; enters: string[]; history: PortViewFile
   {
     name: "pvf-sw-ctrl-keep-plain-restyle",
     enters: ["reader:port", "reader:view", "reader:files"],
-    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "restyle-ok", observerFails: false },
+    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "restyle-ok", observer: "works" },
   },
   {
     name: "pvf-sw-ready-drop-huge-data",
     enters: ["reader:port", "reader:view", "reader:files"],
-    history: { hasSw: true, hasController: false, keeping: false, stateKind: "huge", fileScenario: "data-fetched", observerFails: false },
+    history: { hasSw: true, hasController: false, keeping: false, stateKind: "huge", fileScenario: "data-fetched", observer: "works" },
   },
   {
     name: "pvf-nosw-keep-circular-import",
@@ -461,33 +634,63 @@ const pvfFixed: readonly { name: string; enters: string[]; history: PortViewFile
       keeping: true,
       stateKind: "circular",
       fileScenario: "restyle-import",
-      observerFails: true,
+      observer: "throws",
     },
   },
   {
     name: "pvf-overflow-no-observer",
     enters: ["reader:port", "reader:view", "reader:files"],
-    history: { hasSw: true, hasController: true, keeping: true, stateKind: "null", fileScenario: "overflow", observerFails: true },
+    history: { hasSw: true, hasController: true, keeping: true, stateKind: "null", fileScenario: "overflow", observer: "throws" },
   },
   {
     name: "pvf-overflow-clear-throws",
     enters: ["reader:port", "reader:view", "reader:files"],
-    history: { hasSw: true, hasController: false, keeping: false, stateKind: "plain", fileScenario: "overflow", observerFails: false },
+    history: { hasSw: true, hasController: false, keeping: false, stateKind: "plain", fileScenario: "overflow", observer: "works" },
   },
   {
     name: "pvf-skip-unused-and-404-and-static",
     enters: ["reader:port", "reader:view", "reader:files"],
-    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "skip-unused", observerFails: false },
+    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "skip-unused", observer: "works" },
   },
   {
     name: "pvf-restyle-404",
     enters: ["reader:port", "reader:view", "reader:files"],
-    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "restyle-404", observerFails: false },
+    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "restyle-404", observer: "works" },
   },
   {
     name: "pvf-reload-static",
     enters: ["reader:port", "reader:view", "reader:files"],
-    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "reload-static", observerFails: false },
+    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "reload-static", observer: "works" },
+  },
+  {
+    name: "pvf-reload-static-from-buffer",
+    enters: ["reader:port", "reader:view", "reader:files"],
+    history: { hasSw: false, hasController: false, keeping: false, stateKind: "null", fileScenario: "reload-static", observer: "throws" },
+  },
+  {
+    name: "pvf-data-fetched-from-buffer",
+    enters: ["reader:port", "reader:view", "reader:files"],
+    history: { hasSw: true, hasController: false, keeping: true, stateKind: "huge", fileScenario: "data-fetched", observer: "throws" },
+  },
+  {
+    name: "pvf-overflow-no-observer-class",
+    enters: ["reader:port", "reader:view", "reader:files"],
+    history: { hasSw: true, hasController: true, keeping: false, stateKind: "circular", fileScenario: "overflow", observer: "none" },
+  },
+  {
+    name: "pvf-restyle-unlinked",
+    enters: ["reader:port", "reader:view", "reader:files"],
+    history: { hasSw: true, hasController: true, keeping: true, stateKind: "plain", fileScenario: "restyle-unlinked", observer: "works" },
+  },
+  {
+    name: "pvf-restyle-unlinked-from-buffer",
+    enters: ["reader:port", "reader:view", "reader:files"],
+    history: { hasSw: false, hasController: false, keeping: true, stateKind: "null", fileScenario: "restyle-unlinked", observer: "none" },
+  },
+  {
+    name: "pvf-restyle-offline",
+    enters: ["reader:port", "reader:view", "reader:files"],
+    history: { hasSw: true, hasController: false, keeping: false, stateKind: "plain", fileScenario: "restyle-offline", observer: "works" },
   },
 ];
 
@@ -497,7 +700,7 @@ defineOracle({
   law: {
     id: "page-runtime-reader-port-view-and-files-invariants",
     statement:
-      "watchParentFetchPort throttles erga-pf-need-port at 150 ms while resetting on controllerchange and handPortToWorker transfers port to controller or ready.active; viewOf/showView/readView/initView serialize scroll & plain JSON state (<100 KB, <=40 elements), set scrollRestoration=manual when keeping, and drop storage when not keeping; mountPageFiles skips unused files, emits erga-files-changed for runtime-fetched files, hot-swaps linked CSS without @import, and reloads on overflow, @import, HTTP failure, or static media.",
+      "watchParentFetchPort throttles erga-pf-need-port at 150 ms while resetting on controllerchange and handPortToWorker transfers port to controller or ready.active; viewOf/showView/readView/initView serialize scroll & plain JSON state (<100 KB, <=40 elements), refuse a kept view of any other shape, scroll the window and each element (also <html>) back until all are within 2px, set scrollRestoration=manual and restore state with the browser's own replaceState when keeping, and drop storage when not keeping; mountPageFiles skips unused files, emits erga-files-changed for runtime-fetched files (the 500 newest), hot-swaps linked CSS without @import from the files address it is given, and reloads on overflow, @import, HTTP or network failure, CSS that no <link> names, or static media (known from an element, the resource buffer or the observer).",
     authority: "page-runtime/reader/parent-fetch.ts, page-runtime/reader/page-view.ts, page-runtime/reader/page-files.ts",
   },
   arbitrary: Arbitrary.schema(PortViewFilesSchema),

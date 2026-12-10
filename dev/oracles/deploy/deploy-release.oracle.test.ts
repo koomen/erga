@@ -2,6 +2,14 @@
 //   - deploy/deployer/registry.ts
 //   - deploy/deployer/source.ts
 //   - deploy/audit.ts (imported from pipeline-and-audit.ts)
+//
+// Survivors: 64 of the 77 faults that gaps.ts plants in deploy/deployer/registry.ts are caught.
+//   - `return yield*` of a refusal as `return undefined` (8): the refusal ends the call before the return has a value,
+//     so the fault never runs.
+//   - ghcrUrl's "blob" as "" (1): any name but "token" and "manifest" gives the blob's address.
+//   - the catch around unpackRelease (4): unpackRelease refused each bad bundle that was tried (not JSON, no
+//     release.json, missing fields, a missing or unreadable file, bad base64) with a DeployError, which passes through
+//     as it is or as a new one with the same message; no bundle was found that makes it fail with another error.
 
 import { Arbitrary, Effect, Schema } from "effect";
 import { Base64 } from "effect/encoding";
@@ -29,8 +37,10 @@ const COMMIT_OTHER = "fedcba9876543210fedcba9876543210fedcba98";
 const RegistryHistorySchema = Schema.Struct({
   branch: Schema.Literals(["main", "verify"]),
   commitKind: Schema.Literals(["valid", "short", "upper"]),
-  tokenStatus: Schema.Literals([200, 404, 401, 403, 429, 500, 400]),
-  manifestStatus: Schema.Literals([200, 404, 503]),
+  // A status is the registry's answer. "drops": the call fails with an Error; "drops-text": with a text; "not-json":
+  // it answers 200 with a body that is not JSON.
+  tokenStatus: Schema.Literals([200, 404, 401, 403, 429, 500, 400, "drops", "drops-text", "not-json"]),
+  manifestStatus: Schema.Literals([200, 404, 503, "not-json"]),
   manifestShape: Schema.Literals([
     "valid",
     "wrong-type",
@@ -42,8 +52,19 @@ const RegistryHistorySchema = Schema.Struct({
     "zero-size",
     "over-max-size",
   ]),
-  blobKind: Schema.Literals(["valid", "404", "wrong-digest", "wrong-size-only", "wrong-version", "short-version", "corrupt-json"]),
+  // "wrong-digest": another release of the same commit, of the same size; "stops": the bundle's bytes end in a fault.
+  blobKind: Schema.Literals(["valid", "404", "wrong-digest", "wrong-size-only", "wrong-version", "short-version", "corrupt-json", "stops"]),
 });
+type RegistryHistory = typeof RegistryHistorySchema.Type;
+
+const happy: RegistryHistory = {
+  branch: "main",
+  commitKind: "valid",
+  tokenStatus: 200,
+  manifestStatus: 200,
+  manifestShape: "valid",
+  blobKind: "valid",
+};
 
 defineOracle({
   id: "deploy-registry-integrity",
@@ -143,6 +164,32 @@ defineOracle({
           blobKind: "valid",
         },
       },
+      { name: "bundle-gone", enters: ["state:released", "fetch:deploy-error"], history: { ...happy, blobKind: "404" } },
+      {
+        name: "bundle-of-another-size",
+        enters: ["state:released", "fetch:deploy-error"],
+        history: { ...happy, blobKind: "wrong-size-only" },
+      },
+      { name: "bundle-not-a-release", enters: ["state:released", "fetch:deploy-error"], history: { ...happy, blobKind: "corrupt-json" } },
+      {
+        name: "bundle-of-another-commit",
+        enters: ["state:released", "fetch:deploy-error"],
+        history: { ...happy, blobKind: "wrong-version" },
+      },
+      {
+        name: "bundle-with-a-short-version",
+        enters: ["state:released", "fetch:deploy-error"],
+        history: { ...happy, blobKind: "short-version" },
+      },
+      { name: "bundle-stops", enters: ["state:released", "fetch:try-later"], history: { ...happy, branch: "verify", blobKind: "stops" } },
+      { name: "token-call-drops", enters: ["state:try-later", "fetch:try-later"], history: { ...happy, tokenStatus: "drops" } },
+      {
+        name: "token-call-drops-with-text",
+        enters: ["state:try-later", "fetch:try-later"],
+        history: { ...happy, tokenStatus: "drops-text" },
+      },
+      { name: "token-not-json", enters: ["state:try-later", "fetch:try-later"], history: { ...happy, tokenStatus: "not-json" } },
+      { name: "manifest-not-json", enters: ["state:try-later", "fetch:try-later"], history: { ...happy, manifestStatus: "not-json" } },
     ],
   },
   states: [
@@ -156,22 +203,31 @@ defineOracle({
     "state:try-later",
   ],
   measured: ["state:deploy-error"],
-  model: (h) => {
+  model: (h: RegistryHistory) => {
+    // What a person reads when the registry gave no answer to use: the release's address, and why.
+    const said = (why: string) =>
+      `GitHub's registry did not give the release ghcr.io/example/erga${h.branch == "verify" ? "-verify" : ""}:${COMMIT_OK}: ${why}. Try again in a moment.`;
+    const later = (why: string) => ({ state: "try-later", fetch: "try-later", later: said(why) });
     if (h.commitKind !== "valid") return { state: "deploy-error", fetch: "deploy-error" };
+    if (h.tokenStatus === "drops") return later("connection reset");
+    if (h.tokenStatus === "drops-text") return later("no route");
     if (h.tokenStatus === 404) return { state: "none", fetch: "null" };
-    if (h.tokenStatus === 429 || h.tokenStatus >= 500) return { state: "try-later", fetch: "try-later" };
+    if (h.tokenStatus === "not-json") return later("its token stopped");
+    if (h.tokenStatus === 429 || h.tokenStatus >= 500) return later(`it answered ${h.tokenStatus}`);
     if (h.tokenStatus !== 200) return { state: "deploy-error", fetch: "deploy-error" };
     if (h.manifestStatus === 404) return { state: "none", fetch: "null" };
-    if (h.manifestStatus >= 500) return { state: "try-later", fetch: "try-later" };
+    if (h.manifestStatus === "not-json") return later("its manifest stopped");
+    if (h.manifestStatus >= 500) return later(`it answered ${h.manifestStatus}`);
     if (h.manifestShape !== "valid") return { state: "refused", fetch: "deploy-error" };
     if (h.blobKind === "valid") return { state: "released", fetch: "ok" };
+    if (h.blobKind === "stops") return { state: "released", fetch: "try-later", later: said("its bundle stopped") };
     return { state: "released", fetch: "deploy-error" };
   },
   targets: [
     {
       name: "real",
       kind: "real",
-      drive: async (h, observe) => {
+      drive: async (h: RegistryHistory, observe) => {
         const spec = { repo: "github.com/Example/Erga", branch: h.branch };
         const commit = h.commitKind === "valid" ? COMMIT_OK : h.commitKind === "short" ? COMMIT_OK.slice(0, 12) : COMMIT_OK.toUpperCase();
 
@@ -198,25 +254,27 @@ defineOracle({
             : h.blobKind === "short-version"
               ? COMMIT_OK.slice(0, 8)
               : COMMIT_OK.slice(0, 12);
-        const goodBundleBytes = new TextEncoder().encode(
-          JSON.stringify({
-            index: {
-              version: bundleVersion,
-              built: "2026-12-01T00:00:00Z",
-              worker: { name: "erga", compatibilityDate: "2026-11-01", env: {} },
-              mainModule: "index.js",
-              modules: ["index.js"],
-              assets: [],
-              migrations: [],
-            },
-            files: { "bundle/index.js": Base64.encode(new TextEncoder().encode("export default {}")) },
-          })
-        );
+        const bundleBuilt = (built: string) =>
+          new TextEncoder().encode(
+            JSON.stringify({
+              index: {
+                version: bundleVersion,
+                built,
+                worker: { name: "erga", compatibilityDate: "2026-11-01", env: {} },
+                mainModule: "index.js",
+                modules: ["index.js"],
+                assets: [],
+                migrations: [],
+              },
+              files: { "bundle/index.js": Base64.encode(new TextEncoder().encode("export default {}")) },
+            })
+          );
+        const goodBundleBytes = bundleBuilt("2026-12-01T00:00:00Z");
         const blobBytes =
           h.blobKind === "corrupt-json"
             ? new TextEncoder().encode("{bad")
             : h.blobKind === "wrong-digest"
-              ? new Uint8Array(goodBundleBytes.map((b, i) => (i === 0 ? b ^ 1 : b)))
+              ? bundleBuilt("2026-12-02T00:00:00Z")
               : goodBundleBytes;
         const manifestBytes = h.blobKind === "wrong-digest" ? goodBundleBytes : blobBytes;
         const goodDigest = `sha256:${await sha256Hex(manifestBytes)}`;
@@ -266,13 +324,21 @@ defineOracle({
         const mockFetch: Fetch = async (input) => {
           const url = String(input);
           if (url.includes("/token?")) {
+            if (h.tokenStatus === "drops") throw new Error("connection reset");
+            if (h.tokenStatus === "drops-text") return Promise.reject("no route");
+            if (h.tokenStatus === "not-json") return new Response("<html>busy</html>", { status: 200 });
             return h.tokenStatus === 200 ? Response.json({ token: "tok-1" }) : new Response("err", { status: h.tokenStatus });
           }
           if (url.includes("/manifests/")) {
+            if (h.manifestStatus === "not-json") return new Response("<html>busy</html>", { status: 200 });
             return h.manifestStatus === 200 ? Response.json(manifestBody) : new Response("err", { status: h.manifestStatus });
           }
           if (url.includes("/blobs/")) {
             if (h.blobKind === "404") return new Response("missing", { status: 404 });
+            if (h.blobKind === "stops") {
+              const cut = new ReadableStream({ start: (c) => c.error(new Error("cut")) });
+              return new Response(cut, { status: 200 });
+            }
             return new Response(blobBytes, { status: 200 });
           }
           return new Response("unexpected", { status: 404 });
@@ -307,7 +373,7 @@ defineOracle({
             ) || errMsg.includes("not its bundle"),
         });
 
-        observe("outcome", { state: stTag, fetch: fetchTag });
+        observe("outcome", { state: stTag, fetch: fetchTag, ...(fetchTag == "try-later" ? { later: errMsg } : {}) });
       },
     },
   ],

@@ -4,16 +4,16 @@
 // to add someone who can't sign in. It holds the fix of that cache.
 // Imported by dev/oracles/client/client-auth-tools.oracle.test.ts.
 //
-// Survivors: 168 of the 193 faults that gaps.ts plants in share-list.ts are caught, and 5 more hang the run.
-//   - ROLES and LOADING (11): code that runs when the file loads; the tool plants no fault there. The first history
-//     reads the three role names and "Loading…" off the page all the same.
+// Survivors: 179 of the 193 faults that gaps.ts plants in share-list.ts are caught, and 5 more hang the run.
 //   - `notUsers ?? []` (1): a Set made from nothing is empty too.
 //   - `before.permissions ?? []` (1): no history changes a share after an answer that has no list.
-//   - `at <= 0` (1): differs only for a change to the first row; in the histories that is the owner's, which has no menu.
+//   - `at <= 0` (1): differs only for a change to the first row; in the histories that is the owner's, which has
+//     no menu.
 //   - `role != "none"` in the wait's line (2): the answer to a removal has no row for that address, so the line is
 //     empty either way.
 //   - `return false` as undefined (2): callers only ask whether it is true.
-//   - `again` not reset, or set without a change on its way (2): one read more or one read later; the list ends the same.
+//   - `again` not reset, or set without a change on its way (2): one read more or one read later; the list ends
+//     the same.
 
 import { Schema } from "effect";
 import { shareList } from "../../../client/common/share-list.ts";
@@ -348,6 +348,20 @@ async function runShareScenario(scenario: ShareScenario): Promise<string[]> {
           "pending",
           "can't sign in yet",
           "Not a user of this server: an admin can add them",
+        ]
+      );
+      // In the menu each role's words name what that role may do, and no other's: who picks "view" gives viewing.
+      checkEq(
+        bad,
+        "role-menu-words-name-the-role",
+        bobSel.children.map((o) => [
+          (o as MiniOption).value,
+          ...[/edit/i, /comment/i, /view/i].map((re) => re.test((o as MiniOption).text)),
+        ]),
+        [
+          ["editor", true, false, false],
+          ["commenter", false, true, false],
+          ["viewer", false, false, true],
         ]
       );
 

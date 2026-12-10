@@ -1,7 +1,30 @@
-// Erga Oracle for Page Runtime room drag/drop signs (`page-runtime/room/drop.ts`).
+// Erga Oracle for Page Runtime room drag/drop signs (`page-runtime/room/drop.ts`): which files a drag carries, what
+// the page's own place (`window.ergaDrop`) is asked and what of its answer is kept, the sign a person sees (its kind,
+// icon and words), who gets a drop (the page before the text, else the document's files), what `onDropFiles` is
+// called with, a drop while the page loads again (refused, with the message), a drop with no file (nothing), and the
+// page's own edit for a dropped file.
+// Imported by dev/oracles/page/page-runtime.oracle.test.ts.
+//
+// Survivors: 301 of the 328 faults that gaps.ts plants in drop.ts are caught.
+//   - LOADING_AGAIN's words as "" (1): the law holds that a drop while the page loads again is refused with
+//     LOADING_AGAIN, not what it says.
+//   - `part(…) + chip(…)` at lines 195, 205 and 213 (3): the tool counts a `+` only between numbers, and these join
+//     two strings.
+//   - Where the sign is drawn (18): the outline's one pixel inside what takes the file (4, line 177); the limits by
+//     which a place's label goes under, beside or over its box (5, line 188: the three histories are far from them);
+//     a neighbour that touches the block exactly and a block exactly 186px from the left (3, lines 143, 144, 203);
+//     the "no place" label's offset from the pointer (2, line 197: the history's pointer is in the window's corner,
+//     where the label is held inside the window); the link label's place by its bar (4, lines 211 and 213: the
+//     histories read the bar, not that label's place).
+//   - `return` of a call that gives nothing, lines 209, 295 and 301 (3): the call is made either way, and no caller
+//     reads what a listener or showDropSign returns.
+//   - `files.length || draggedFiles(e)` (1): differs only for a drag with no items, 0 for 1, and every label asks
+//     only whether the count is above 1.
+//   - `"input.drop"` (1): the name only keeps the window from scrolling to the caret (change.ts), which needs a drawn
+//     page; the histories' pages are not drawn.
 
 import { EditorState } from "@codemirror/state";
-import { Arbitrary, Schema } from "effect";
+import { Arbitrary } from "effect";
 import { createCore, type EditorCore } from "../../../page-runtime/room/core.ts";
 import {
   askPage,
@@ -22,192 +45,21 @@ import {
 } from "../../../page-runtime/room/drop.ts";
 import { KEPT, LOOK } from "../../../shared/browser/look.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
+import {
+  chipOf,
+  darkBeforeTold,
+  type DropScenario,
+  DropScenarioSchema,
+  dragTypesOf,
+  FakeDropElement,
+  kindsOf,
+  makeFakeDropEnv,
+  makeFile,
+  signShown,
+} from "./room-drop-page.ts";
 import { flushMicrotasks } from "./room-helpers.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
-
-function makeFile(name: string, type: string, rel?: string): File {
-  const f = new File(["data"], name, { type });
-  if (rel) Object.defineProperty(f, "rel", { value: rel, configurable: true });
-  return f;
-}
-
-// ===========================================================================
-// ORACLE 2: `drop.ts` (drag inspection, askPage, drop signs, bindDrops, dropEdit)
-// ===========================================================================
-
-class FakeClassList {
-  private s = new Set<string>();
-  toggle(name: string, force?: boolean): boolean {
-    const on = force === undefined ? !this.s.has(name) : force;
-    if (on) this.s.add(name);
-    else this.s.delete(name);
-    return on;
-  }
-  contains(name: string): boolean {
-    return this.s.has(name);
-  }
-}
-
-class FakeDropElement {
-  nodeType = 1;
-  tagName: string;
-  parentElement: FakeDropElement | null = null;
-  children: FakeDropElement[] = [];
-  shadowRoot: FakeShadowRoot | null = null;
-  dataset: Record<string, string> = {};
-  classList = new FakeClassList();
-  style: Record<string, string> = {};
-  offsetWidth = 140;
-  offsetHeight = 24;
-  innerHTMLWrites = 0;
-  private _html = "";
-  private rect = { left: 100, top: 100, right: 300, bottom: 140, width: 200, height: 40 };
-  previousElementSibling: FakeDropElement | null = null;
-  nextElementSibling: FakeDropElement | null = null;
-
-  constructor(tag: string, rect?: { left: number; top: number; right: number; bottom: number; width: number; height: number }) {
-    this.tagName = tag.toUpperCase();
-    if (rect) this.rect = rect;
-  }
-  get innerHTML() {
-    return this._html;
-  }
-  set innerHTML(v: string) {
-    this.innerHTMLWrites++;
-    this._html = v;
-  }
-  appendChild(child: FakeDropElement) {
-    child.parentElement = this;
-    this.children.push(child);
-    return child;
-  }
-  remove() {
-    if (!this.parentElement) return;
-    this.parentElement.children = this.parentElement.children.filter((c) => c !== this);
-    this.parentElement = null;
-  }
-  attachShadow(_init: { mode: string }) {
-    this.shadowRoot = new FakeShadowRoot();
-    return this.shadowRoot;
-  }
-  getBoundingClientRect() {
-    return this.rect;
-  }
-  querySelector(sel: string): FakeDropElement | null {
-    if (sel === ".chip" && this._html.includes('class="chip"')) {
-      if (!this.children.find((c) => c.tagName === "CHIP")) {
-        const chip = new FakeDropElement("chip");
-        chip.offsetWidth = 140;
-        chip.offsetHeight = 24;
-        this.children.push(chip);
-      }
-      return this.children.find((c) => c.tagName === "CHIP") ?? null;
-    }
-    return this.children.find((c) => c.tagName === sel.toUpperCase()) ?? null;
-  }
-}
-
-class FakeShadowRoot {
-  firstChild: FakeDropElement | null = null;
-  listeners: Map<string, ((e: { stopPropagation: () => void }) => void)[]> = new Map();
-  private box: FakeDropElement | null = null;
-  private _html = "";
-  get innerHTML() {
-    return this._html;
-  }
-  set innerHTML(v: string) {
-    this._html = v;
-    this.box = new FakeDropElement("div");
-    this.firstChild = this.box;
-  }
-  addEventListener(type: string, fn: (e: { stopPropagation: () => void }) => void) {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-  querySelector(sel: string) {
-    return sel === ".c" ? this.box : null;
-  }
-}
-
-function makeFakeDropEnv(winOpts: { innerWidth: number; innerHeight: number; scrollX: number; scrollY: number }) {
-  const docEl = new FakeDropElement("html");
-  const docListeners = new Map<string, { fn: EventListener; capture: boolean }[]>();
-  const consoleErrors: unknown[][] = [];
-  const computedStyles = new WeakMap<object, { boxShadow: string; backgroundColor: string; borderRadius: string }>();
-
-  const win = {
-    Element: FakeDropElement,
-    scrollX: winOpts.scrollX,
-    scrollY: winOpts.scrollY,
-    innerWidth: winOpts.innerWidth,
-    innerHeight: winOpts.innerHeight,
-    ergaDrop: undefined as unknown,
-    console: {
-      error(...args: unknown[]) {
-        consoleErrors.push(args);
-      },
-    },
-    getComputedStyle(el: object) {
-      return computedStyles.get(el) ?? { boxShadow: "none", backgroundColor: "transparent", borderRadius: "0px" };
-    },
-  };
-
-  const doc = {
-    documentElement: docEl,
-    defaultView: win,
-    createElement(tag: string) {
-      return new FakeDropElement(tag);
-    },
-    querySelector(sel: string) {
-      return docEl.children.find((c) => c.tagName === sel.toUpperCase()) ?? null;
-    },
-    addEventListener(type: string, fn: EventListener, capture?: boolean) {
-      const list = docListeners.get(type) ?? [];
-      list.push({ fn, capture: !!capture });
-      docListeners.set(type, list);
-    },
-    removeEventListener(type: string, fn: EventListener, capture?: boolean) {
-      const list = docListeners.get(type) ?? [];
-      docListeners.set(
-        type,
-        list.filter((l) => !(l.fn === fn && l.capture === !!capture))
-      );
-    },
-    dispatch(type: string, event: Record<string, unknown>) {
-      for (const l of [...(docListeners.get(type) ?? [])]) l.fn(event as unknown as Event);
-    },
-  };
-
-  return { win, doc, docEl, docListeners, consoleErrors, computedStyles };
-}
-
-const DropScenarioSchema = Schema.Struct({
-  signMode: Schema.Literals([
-    "place-below-own",
-    "place-beside-clear",
-    "place-above-files",
-    "none",
-    "spot-margin-before-sib",
-    "spot-narrow-after-nosib",
-    "spot-before-nosib",
-    "spot-after-sib",
-    "range-client-rect",
-    "range-bounding-zero-h",
-    "range-parent-fallback",
-    "range-null-clears",
-  ]),
-  dark: Schema.Boolean,
-  count: Schema.Literals([1, 3]),
-  images: Schema.Boolean,
-  readOnly: Schema.Boolean,
-  rendering: Schema.Boolean,
-  dropTarget: Schema.Literals(["page", "text", "none", "folder"]),
-  dropEditMode: Schema.Literals(["no-fn", "error", "changed-in-flight", "ok-changes", "ok-empty", "ok-stale"]),
-});
-
-type DropScenario = typeof DropScenarioSchema.Type;
 
 defineOracle<DropScenario>({
   id: "page.room-drop",
@@ -215,7 +67,7 @@ defineOracle<DropScenario>({
   law: {
     id: "room-drop-ask-signs-bind-and-edit",
     statement:
-      "hasFiles/draggedImages/draggedFiles classify drags; askPage validates and clamps window.ergaDrop answers; partsLayer attaches shadow host with KEPT stopPropagation; showDropSign renders and positions place/none/spot/range signs and dark mode; bindDrops wires dragover/dragleave/drop honoring readOnly, rendering, placeAt, text.dropAt, and folder async drops; dropEdit applies atomic input.drop edits and triggers reload when stale/unshown.",
+      "hasFiles/draggedImages/draggedFiles classify drags; askPage validates and clamps window.ergaDrop answers, and the page's console has why one is refused; partsLayer attaches shadow host with KEPT stopPropagation; showDropSign renders and positions place/none/spot/range signs (kind, icon, words) and dark mode, light until the page is said to be dark; bindDrops wires dragover/dragleave/drop honoring readOnly, rendering, placeAt, text.dropAt, and folder async drops: the page is asked first with the files' kinds, then the text, a drop of no file does nothing, one while the page loads again is refused, and onDropFiles gets the files and their place; dropEdit applies atomic input.drop edits and triggers reload when stale/unshown.",
     authority: "page-runtime/room/drop.ts",
   },
   arbitrary: Arbitrary.schema(DropScenarioSchema),
@@ -390,6 +242,34 @@ defineOracle<DropScenario>({
         },
       },
       {
+        name: "range-window-corner-page-before-text",
+        enters: ["ask-valid-and-invalid", "sign-range", "sign-cleared", "bind-drag-and-drop", "drop-edit-applied"],
+        history: {
+          signMode: "range-window-corner",
+          dark: false,
+          count: 3,
+          images: false,
+          readOnly: false,
+          rendering: false,
+          dropTarget: "page-and-text",
+          dropEditMode: "ok-changes",
+        },
+      },
+      {
+        name: "range-element-fallback-text-while-loading-again",
+        enters: ["ask-valid-and-invalid", "sign-range", "sign-cleared", "bind-drag-and-drop", "drop-edit-applied"],
+        history: {
+          signMode: "range-element-fallback",
+          dark: true,
+          count: 1,
+          images: true,
+          readOnly: false,
+          rendering: true,
+          dropTarget: "page-and-text",
+          dropEditMode: "ok-empty",
+        },
+      },
+      {
         name: "range-null-clears-case",
         enters: ["ask-valid-and-invalid", "sign-range", "sign-cleared", "bind-drag-and-drop", "drop-edit-applied"],
         history: {
@@ -417,8 +297,9 @@ defineOracle<DropScenario>({
         removed: false,
         dark: h.dark,
         hasInto: true,
-        hasBorderRadius: true,
-        hasGhost: true,
+        intoRadius: "12px",
+        ghostIcon: "image",
+        chipIcon: h.images ? "image" : "link",
         chipText: h.images ? (h.count > 1 ? `${h.count} images` : "Image") : h.count > 1 ? `${h.count} files` : "File",
         escapedLabel: "A &#60;b&#62; &#38; &#34;c&#34;",
         chipLeft: px(130 + scrollX),
@@ -431,8 +312,9 @@ defineOracle<DropScenario>({
         removed: false,
         dark: h.dark,
         hasInto: true,
-        hasBorderRadius: false,
-        hasGhost: true,
+        intoRadius: "",
+        ghostIcon: "image",
+        chipIcon: h.images ? "image" : "link",
         chipText: h.images ? (h.count > 1 ? `${h.count} images` : "Image") : h.count > 1 ? `${h.count} files` : "File",
         escapedLabel: "plain",
         chipLeft: px(312 + scrollX),
@@ -445,8 +327,9 @@ defineOracle<DropScenario>({
         removed: false,
         dark: h.dark,
         hasInto: false,
-        hasBorderRadius: false,
-        hasGhost: true,
+        intoRadius: "",
+        ghostIcon: "image",
+        chipIcon: h.images ? "image" : "link",
         chipText: h.images ? (h.count > 1 ? `${h.count} images` : "Image") : h.count > 1 ? `${h.count} files` : "File",
         escapedLabel: "top",
         chipLeft: px(530 + scrollX),
@@ -458,9 +341,10 @@ defineOracle<DropScenario>({
       expectedSign = {
         removed: false,
         dark: h.dark,
-        hasInto: true,
-        hasFolderIcon: true,
-        hasNoPlaceText: true,
+        outlineInWindow: true,
+        chipIcon: "folder",
+        chipText: "To this document’s files",
+        chipSub: "this page has no place for it",
         chipLeft: px(648 + scrollX),
         chipTop: px(564 + scrollY),
         dedupedSecondWrite: true,
@@ -473,7 +357,9 @@ defineOracle<DropScenario>({
         lineTop: px(90 - 1 + scrollY),
         chipLeft: px(200 - 178 + scrollX),
         chipTop: px(90 - 12 + scrollY),
+        chipIcon: "image",
         chipText: h.count > 1 ? `${h.count} images` : "Image",
+        chipSub: "as wide as the text",
         dedupedSecondWrite: true,
       };
     } else if (h.signMode === "spot-narrow-after-nosib") {
@@ -484,7 +370,9 @@ defineOracle<DropScenario>({
         lineTop: px(146 - 1 + scrollY),
         chipLeft: px(40 + 12 + scrollX),
         chipTop: px(146 + 9 + scrollY),
+        chipIcon: "image",
         chipText: h.count > 1 ? `${h.count} images` : "Image",
+        chipSub: "as wide as the text",
         dedupedSecondWrite: true,
       };
     } else if (h.signMode === "spot-before-nosib") {
@@ -495,7 +383,9 @@ defineOracle<DropScenario>({
         lineTop: px(94 - 1 + scrollY),
         chipLeft: px(200 - 178 + scrollX),
         chipTop: px(94 - 12 + scrollY),
+        chipIcon: "image",
         chipText: h.count > 1 ? `${h.count} images` : "Image",
+        chipSub: "as wide as the text",
         dedupedSecondWrite: true,
       };
     } else if (h.signMode === "spot-after-sib") {
@@ -506,7 +396,9 @@ defineOracle<DropScenario>({
         lineTop: px(150 - 1 + scrollY),
         chipLeft: px(40 + 12 + scrollX),
         chipTop: px(150 + 9 + scrollY),
+        chipIcon: "image",
         chipText: h.count > 1 ? `${h.count} images` : "Image",
+        chipSub: "as wide as the text",
         dedupedSecondWrite: true,
       };
     } else if (h.signMode === "range-client-rect") {
@@ -514,17 +406,25 @@ defineOracle<DropScenario>({
       expectedSign = {
         removed: false,
         dark: h.dark,
+        barLeft: px(50 - 1 + scrollX),
+        barTop: px(80 + scrollY),
         barHeight: "height:20px",
+        chipIcon: "link",
         chipText: h.count > 1 ? `Links to ${h.count} files` : "Link to the file",
+        chipSub: "in this line",
         dedupedSecondWrite: true,
       };
     } else if (h.signMode === "range-bounding-zero-h") {
-      // bounding rect: left=50, top=80, height=0 -> fallback height=16
+      // The range has no rects; its bounding rect: left=0, top=80, height=0 -> there, with the fallback height 16
       expectedSign = {
         removed: false,
         dark: h.dark,
+        barLeft: px(0 - 1 + scrollX),
+        barTop: px(80 + scrollY),
         barHeight: "height:16px",
+        chipIcon: "link",
         chipText: h.count > 1 ? `Links to ${h.count} files` : "Link to the file",
+        chipSub: "in this line",
         dedupedSecondWrite: true,
       };
     } else if (h.signMode === "range-parent-fallback") {
@@ -532,8 +432,38 @@ defineOracle<DropScenario>({
       expectedSign = {
         removed: false,
         dark: h.dark,
+        barLeft: px(10 - 1 + scrollX),
+        barTop: px(20 + scrollY),
         barHeight: "height:24px",
+        chipIcon: "link",
         chipText: h.count > 1 ? `Links to ${h.count} files` : "Link to the file",
+        chipSub: "in this line",
+        dedupedSecondWrite: true,
+      };
+    } else if (h.signMode === "range-window-corner") {
+      // rect: left=0, top=0, height=20 (a caret in the window's corner): the bar is there, not at the element's box
+      expectedSign = {
+        removed: false,
+        dark: h.dark,
+        barLeft: px(0 - 1 + scrollX),
+        barTop: px(0 + scrollY),
+        barHeight: "height:20px",
+        chipIcon: "link",
+        chipText: h.count > 1 ? `Links to ${h.count} files` : "Link to the file",
+        chipSub: "in this line",
+        dedupedSecondWrite: true,
+      };
+    } else if (h.signMode === "range-element-fallback") {
+      // a range with no box at an element (not a text node): the element's rect, left=30, top=40, height=10
+      expectedSign = {
+        removed: false,
+        dark: h.dark,
+        barLeft: px(30 - 1 + scrollX),
+        barTop: px(40 + scrollY),
+        barHeight: "height:10px",
+        chipIcon: "link",
+        chipText: h.count > 1 ? `Links to ${h.count} files` : "Link to the file",
+        chipSub: "in this line",
         dedupedSecondWrite: true,
       };
     } else {
@@ -541,30 +471,64 @@ defineOracle<DropScenario>({
       expectedSign = { removed: true };
     }
 
-    const expectedDropResult = h.readOnly
-      ? { refused: null, filesCount: 0, toKind: "none" }
-      : h.rendering
-        ? { refused: LOADING_AGAIN, filesCount: 0, toKind: "none" }
-        : h.dropTarget === "page"
-          ? { refused: null, filesCount: 1, toKind: "point" }
-          : h.dropTarget === "text"
-            ? { refused: null, filesCount: 1, toKind: "at" }
-            : h.dropTarget === "folder"
-              ? { refused: null, filesCount: 2, toKind: "point" }
-              : { refused: null, filesCount: 1, toKind: "point" };
+    // The drag and the drop. The page is asked first (not while it loads again: then nobody asks it), then the text;
+    // a page with neither has no place, and the files go to the document's files (the point).
+    const types = dragTypesOf(h),
+      kinds = kindsOf(types),
+      images = types.every((t) => t.startsWith("image/"));
+    const pageTakes = (h.dropTarget === "page" || h.dropTarget === "page-and-text") && !h.rendering;
+    const textTakes = (h.dropTarget === "text" || h.dropTarget === "page-and-text") && !pageTakes;
+    const shown = (imgs: boolean, n: number) =>
+      h.readOnly
+        ? null
+        : pageTakes
+          ? {
+              kind: "place",
+              icon: imgs ? "image" : "link",
+              text: imgs ? (n > 1 ? `${n} images` : "Image") : n > 1 ? `${n} files` : "File",
+              sub: "slot",
+            }
+          : textTakes
+            ? imgs
+              ? { kind: "spot", icon: "image", text: n > 1 ? `${n} images` : "Image", sub: "as wide as the text" }
+              : { kind: "range", icon: "link", text: n > 1 ? `Links to ${n} files` : "Link to the file", sub: "in this line" }
+            : { kind: "none", icon: "folder", text: "To this document’s files", sub: "this page has no place for it" };
+    const goesIn = !h.readOnly && !h.rendering;
+    // A drag that tells no items, the drag twice, the drop: each asks once.
+    const asked = [
+      { x: 5, y: 6, files: [], final: false },
+      { x: 25, y: 35, files: kinds, final: false },
+      { x: 25, y: 35, files: kinds, final: false },
+      { x: 40, y: 50, files: kinds, final: false },
+    ];
+    const expectedDrop = {
+      pageAsked: goesIn ? asked : [],
+      textAsked: h.readOnly || !textTakes ? [] : h.rendering ? [false, images, images] : [false, images, images, images],
+      dropped: goesIn
+        ? [
+            {
+              names: h.dropTarget === "folder" ? ["a.png", "b.png"] : types.map((_, i) => `f${i}`),
+              folders: h.dropTarget === "folder" ? ["dir/", "dir/"] : types.map(() => null),
+              to: textTakes ? { at: 3 } : { point: { x: 40, y: 50 } },
+            },
+          ]
+        : [],
+      refused: !h.readOnly && h.rendering ? [LOADING_AGAIN] : [],
+    };
 
+    const editAsked = { html: "<p>hello</p>", edit: "put", input: { a: 1 } };
     const expectedEdit =
       h.dropEditMode === "no-fn"
-        ? { err: "this editor can't make the page's own edits", doc: "<p>hello</p>", reloaded: null }
+        ? { err: "this editor can't make the page's own edits", doc: "<p>hello</p>", reloaded: null, asked: null, heard: 0 }
         : h.dropEditMode === "error"
-          ? { err: "bad edit", doc: "<p>hello</p>", reloaded: null }
+          ? { err: "bad edit", doc: "<p>hello</p>", reloaded: null, asked: editAsked, heard: 0 }
           : h.dropEditMode === "changed-in-flight"
-            ? { err: "the page changed while its edit was made", doc: "<p>drifted</p>", reloaded: null }
+            ? { err: "the page changed while its edit was made", doc: "<p>drifted</p>", reloaded: null, asked: editAsked, heard: 0 }
             : h.dropEditMode === "ok-empty"
-              ? { err: null, doc: "<p>hello</p>", reloaded: null }
+              ? { err: null, doc: "<p>hello</p>", reloaded: null, asked: editAsked, heard: 0 }
               : h.dropEditMode === "ok-stale"
-                ? { err: null, doc: "<p>updated</p>", reloaded: "drop" }
-                : { err: null, doc: "<p>updated</p>", reloaded: null };
+                ? { err: null, doc: "<p>updated</p>", reloaded: "drop", asked: editAsked, heard: 1 }
+                : { err: null, doc: "<p>updated</p>", reloaded: null, asked: editAsked, heard: 1 };
 
     return {
       constantsOk: PARTS.includes(LOOK) && ICON.image.includes("<svg") && ICON.link.includes("<svg") && ICON.folder.includes("<svg"),
@@ -575,14 +539,19 @@ defineOracle<DropScenario>({
         imgsOnly: 2,
         imgsMixed: 0,
         imgsEmpty: 0,
+        imgsNoTransfer: 0,
         filesCount: 2,
         filesFallback: 1,
+        filesNoTransfer: 1,
       },
       askChecks: {
         noHook: null,
         nullAnswer: null,
-        badBoxErrCount: 4,
+        quietErrCount: 0,
+        badBoxErrCount: 5,
+        badBoxSaysWhy: true,
         throwErrCount: 1,
+        throwSays: ["window.ergaDrop:", "boom"],
         validEditLen: 80,
         validLabelLen: 80,
         validHasInto: true,
@@ -594,14 +563,20 @@ defineOracle<DropScenario>({
       partsLayerKeptStopped: KEPT.length,
       partsLayerReused: true,
       sign: expectedSign,
+      signLightUntilTold: true,
       clearedHost: true,
       bindChecks: {
         nonFileIgnored: true,
+        bareDragSign: shown(false, 1),
         dragoverEffect: h.readOnly ? "none" : "copy",
-        dragoverSignShown: !h.readOnly,
+        dragoverSign: shown(images, types.length),
         dragleaveWithRelatedKept: !h.readOnly,
         dragleaveNullCleared: true,
-        dropResult: expectedDropResult,
+        nonFileDropIgnored: true,
+        signKeptAtNonFileDrop: !h.readOnly,
+        emptyDropPrevented: true,
+        signClearedAtDrop: true,
+        drop: expectedDrop,
         cleanedUp: 0,
       },
       dropEdit: expectedEdit,
@@ -641,6 +616,9 @@ defineOracle<DropScenario>({
             )
           ),
           imgsEmpty: draggedImages(mkEv(["Files"], [])),
+          // (A drag event with no dataTransfer carries nothing: no images, and the count's floor of one.)
+          imgsNoTransfer: draggedImages({} as DragEvent),
+          filesNoTransfer: draggedFiles({} as DragEvent),
           filesCount: draggedFiles(
             mkEv(
               ["Files"],
@@ -660,9 +638,12 @@ defineOracle<DropScenario>({
         const noHook = askPage(env.win as unknown as Window, askArg);
         env.win.ergaDrop = () => null;
         const nullAnswer = askPage(env.win as unknown as Window, askArg);
+        // A page with no hook, or one that says "not here", is no error: its console stays empty.
+        const quietErrCount = env.consoleErrors.length;
         env.consoleErrors.length = 0;
         const badAnswers: unknown[] = [
           { box: { x: 0, y: 0, width: 0, height: 10 }, edit: "e" },
+          { box: { x: 0, y: 0, width: 10, height: 0 }, edit: "e" },
           { box: { x: Number.NaN, y: 0, width: 10, height: 10 }, edit: "e" },
           { box: { x: 0, y: 0, width: 10, height: 10 }, edit: "" },
           { edit: "e" },
@@ -672,12 +653,17 @@ defineOracle<DropScenario>({
           if (askPage(env.win as unknown as Window, askArg) !== null) throw new Error("expected null for bad answer");
         }
         const badBoxErrCount = env.consoleErrors.length;
+        // The page's console has why: the hook's name, and the answer it must give.
+        const badBoxSaysWhy = env.consoleErrors.every(
+          ([name, e]) => name === "window.ergaDrop:" && e instanceof Error && e.message.includes("{ box: { x, y, width, height }")
+        );
         env.consoleErrors.length = 0;
         env.win.ergaDrop = () => {
           throw new Error("boom");
         };
         if (askPage(env.win as unknown as Window, askArg) !== null) throw new Error("expected null on throw");
         const throwErrCount = env.consoleErrors.length;
+        const throwSays = [env.consoleErrors[0]?.[0], (env.consoleErrors[0]?.[1] as Error | undefined)?.message];
 
         const intoEl = new FakeDropElement("div");
         env.win.ergaDrop = () => ({
@@ -785,8 +771,8 @@ defineOracle<DropScenario>({
           } else if (h.signMode === "range-bounding-zero-h") {
             fakeRange = {
               getClientRects: () => [],
-              getBoundingClientRect: () => ({ left: 50, top: 80, height: 0 }),
-              startContainer: { nodeType: 1, getBoundingClientRect: () => ({ left: 0, top: 0, height: 0 }) },
+              getBoundingClientRect: () => ({ left: 0, top: 80, height: 0 }),
+              startContainer: { nodeType: 1, getBoundingClientRect: () => ({ left: 300, top: 300, height: 30 }) },
             };
           } else if (h.signMode === "range-parent-fallback") {
             const parent = new FakeDropElement("p", { left: 10, top: 20, right: 110, bottom: 60, width: 100, height: 40 });
@@ -794,6 +780,18 @@ defineOracle<DropScenario>({
               getClientRects: () => [],
               getBoundingClientRect: () => ({ left: 0, top: 0, height: 0 }),
               startContainer: { nodeType: 3, parentElement: parent },
+            };
+          } else if (h.signMode === "range-window-corner") {
+            fakeRange = {
+              getClientRects: () => [{ left: 0, top: 0, height: 20 }],
+              getBoundingClientRect: () => ({ left: 0, top: 0, height: 20 }),
+              startContainer: { nodeType: 1, getBoundingClientRect: () => ({ left: 300, top: 300, height: 30 }) },
+            };
+          } else if (h.signMode === "range-element-fallback") {
+            fakeRange = {
+              getClientRects: () => [],
+              getBoundingClientRect: () => ({ left: 0, top: 0, height: 0 }),
+              startContainer: { nodeType: 1, getBoundingClientRect: () => ({ left: 30, top: 40, height: 10 }) },
             };
           } else {
             fakeRange = {
@@ -818,27 +816,39 @@ defineOracle<DropScenario>({
           const dedupedSecondWrite = box.innerHTMLWrites === writesBefore;
           const chipEl = box.querySelector(".chip");
           const html = box.innerHTML;
+          const chip = chipOf(html);
           if (h.signMode.startsWith("place-")) {
-            const m = /<div class="chip"[^>]*>.*?<\/svg>([^<]*)<span>([^<]*)<\/span>/.exec(html);
+            // The outline of what takes the file has that thing's own corners only if it has a look of its own; the
+            // box where the file will show has the picture's icon in it.
+            const ghost = /<div class="ghost"[^>]*>(.*?)<\/div>/.exec(html)?.[1];
             signObs = {
               removed: false,
               dark: box.classList.contains("dark"),
               hasInto: html.includes('class="into"'),
-              hasBorderRadius: html.includes("border-radius:12px"),
-              hasGhost: html.includes('class="ghost"'),
-              chipText: m?.[1] ?? "",
-              escapedLabel: m?.[2] ?? "",
+              intoRadius: /<div class="into" style="[^"]*border-radius:([^;"]*)/.exec(html)?.[1] ?? "",
+              ghostIcon: Object.entries(ICON).find(([, svg]) => svg === ghost)?.[0] ?? "",
+              chipIcon: chip.icon,
+              chipText: chip.text,
+              escapedLabel: chip.sub,
               chipLeft: chipEl?.style.left ?? "",
               chipTop: chipEl?.style.top ?? "",
               dedupedSecondWrite,
             };
           } else if (h.signMode === "none") {
+            // The outline that says "nowhere on this page" is all inside the window.
+            const [l = -1, t = -1, w = 0, ht = 0] = (
+              /<div class="into" style="left:([-\d.]+)px;top:([-\d.]+)px;width:([-\d.]+)px;height:([-\d.]+)px/.exec(html)?.slice(1) ?? []
+            ).map(Number);
+            const left = l - env.win.scrollX,
+              top = t - env.win.scrollY;
             signObs = {
               removed: false,
               dark: box.classList.contains("dark"),
-              hasInto: html.includes('class="into"'),
-              hasFolderIcon: html.includes(ICON.folder),
-              hasNoPlaceText: html.includes("To this document’s files"),
+              outlineInWindow:
+                left >= 0 && top >= 0 && w > 0 && ht > 0 && left + w <= env.win.innerWidth && top + ht <= env.win.innerHeight,
+              chipIcon: chip.icon,
+              chipText: chip.text,
+              chipSub: chip.sub,
               chipLeft: chipEl?.style.left ?? "",
               chipTop: chipEl?.style.top ?? "",
               dedupedSecondWrite,
@@ -846,24 +856,29 @@ defineOracle<DropScenario>({
           } else if (h.signMode.startsWith("spot-")) {
             const lineM = /class="line" style="left:[^;]+;top:([^;]+);/.exec(html);
             const chipPosM = /class="chip" style="left:([^;]+);top:([^;]+);/.exec(html);
-            const textM = /class="chip"[^>]*>.*?<\/svg>([^<]*)<span>/.exec(html);
             signObs = {
               removed: false,
               dark: box.classList.contains("dark"),
               lineTop: lineM?.[1] ?? "",
               chipLeft: chipPosM?.[1] ?? "",
               chipTop: chipPosM?.[2] ?? "",
-              chipText: textM?.[1] ?? "",
+              chipIcon: chip.icon,
+              chipText: chip.text,
+              chipSub: chip.sub,
               dedupedSecondWrite,
             };
           } else {
-            const barM = /class="bar" style="[^"]*(height:\d+px)/.exec(html);
-            const textM = /class="chip"[^>]*>.*?<\/svg>([^<]*)<span>/.exec(html);
+            // The bar is the caret where the link goes: at the range's own place.
+            const barM = /class="bar" style="left:([^;]+);top:([^;]+);(height:[^;"]+)/.exec(html);
             signObs = {
               removed: false,
               dark: box.classList.contains("dark"),
-              barHeight: barM?.[1] ?? "",
-              chipText: textM?.[1] ?? "",
+              barLeft: barM?.[1] ?? "",
+              barTop: barM?.[2] ?? "",
+              barHeight: barM?.[3] ?? "",
+              chipIcon: chip.icon,
+              chipText: chip.text,
+              chipSub: chip.sub,
               dedupedSecondWrite,
             };
           }
@@ -875,35 +890,38 @@ defineOracle<DropScenario>({
 
         // 5. bindDrops + placeAt
         const bindEnv = makeFakeDropEnv({ innerWidth: 800, innerHeight: 600, scrollX: 0, scrollY: 0 });
-        if (h.dropTarget === "page") {
-          bindEnv.win.ergaDrop = () => ({
-            box: { x: 10, y: 10, width: 80, height: 60 },
-            label: "slot",
-            edit: "put-img",
-            input: {},
-          });
-        }
-        let dropRefused: string | null = null;
-        let droppedGot: { count: number; toKind: string } = { count: 0, toKind: "none" };
+        // The page's hook: it places the files itself, or says "not here" (null). What it is asked is kept.
+        const pagePlaces = h.dropTarget === "page" || h.dropTarget === "page-and-text";
+        const pageAsked: unknown[] = [];
+        bindEnv.win.ergaDrop = (ask: unknown) => {
+          pageAsked.push(ask);
+          return pagePlaces ? { box: { x: 10, y: 10, width: 80, height: 60 }, label: "slot", edit: "put-img", input: {} } : null;
+        };
+        // The text's half: images go between blocks, other files in the line. What it is asked (`images`) is kept.
+        const textAsked: boolean[] = [];
+        const dropAt = (_e: DragEvent, images: boolean) => {
+          textAsked.push(images);
+          return {
+            pos: 3,
+            sign: images
+              ? { spot: { el: new FakeDropElement("p") as unknown as Element, side: "before" as const, pos: 3 } }
+              : { range: { getClientRects: () => [{ left: 50, top: 80, height: 20 }] } as unknown as Range },
+          };
+        };
+        const refused: string[] = [];
+        const droppedCalls: { names: string[]; folders: (string | null)[]; to: unknown }[] = [];
         const ed = createCore(
           {
             state: EditorState.create({ doc: "<p>hello</p>" }),
             win: bindEnv.win as unknown as Window,
             onDropFiles(files, to) {
-              droppedGot = { count: files.length, toKind: "at" in to ? "at" : "point" };
+              droppedCalls.push({ names: files.map((f) => f.name), folders: files.map((f) => (f as { rel?: string }).rel ?? null), to });
             },
             onDropRefused(why) {
-              dropRefused = why;
+              refused.push(why);
             },
           },
-          h.dropTarget === "text"
-            ? ({
-                dropAt: () => ({
-                  pos: 3,
-                  sign: { spot: { el: new FakeDropElement("p") as unknown as Element, side: "before" as const, pos: 3 } },
-                }),
-              } as unknown as EditorCore["text"])
-            : null
+          h.dropTarget === "text" || h.dropTarget === "page-and-text" ? ({ dropAt } as unknown as EditorCore["text"]) : null
         );
         ed.doc = bindEnv.doc as unknown as Document;
         ed.readOnly = h.readOnly;
@@ -921,30 +939,60 @@ defineOracle<DropScenario>({
             nonFilePrevented = true;
           },
         });
-        const dtOver = {
-          types: ["Files"],
-          items: [{ kind: "file", type: "image/png" }],
-          dropEffect: "",
-        };
+        // A drag that tells no items at all still gets a sign, for one file.
         bindEnv.doc.dispatch("dragover", {
-          dataTransfer: dtOver,
-          clientX: 25,
-          clientY: 35,
+          dataTransfer: { types: ["Files"], dropEffect: "" },
+          clientX: 5,
+          clientY: 6,
           preventDefault() {},
         });
-        const dragoverSignShown = bindEnv.doc.querySelector("erga-drop") !== null;
+        const bareDragSign = signShown(bindEnv.doc);
+        const types = dragTypesOf(h);
+        const dtOver = {
+          types: ["Files"],
+          items: types.map((type) => ({ kind: "file", type })),
+          dropEffect: "",
+        };
+        const over = { dataTransfer: dtOver, clientX: 25, clientY: 35, preventDefault() {} };
+        bindEnv.doc.dispatch("dragover", over);
+        const dragoverSign = signShown(bindEnv.doc);
         bindEnv.doc.dispatch("dragleave", { dataTransfer: dtOver, relatedTarget: {} });
         const dragleaveWithRelatedKept = bindEnv.doc.querySelector("erga-drop") !== null;
         bindEnv.doc.dispatch("dragleave", { dataTransfer: dtOver, relatedTarget: null });
         const dragleaveNullCleared = bindEnv.doc.querySelector("erga-drop") === null;
 
-        const file1 = makeFile("a.png", "image/png");
-        const file2 = makeFile("b.png", "image/png");
+        // A drop that carries no files (dragged text) is not the editor's: the browser and the page keep it, and the
+        // sign stays. A drop of files is always taken from the browser, which would open one; the sign goes. With
+        // no file in it, nobody hears of it.
+        bindEnv.doc.dispatch("dragover", over);
+        let nonFileDropPrevented = false;
+        bindEnv.doc.dispatch("drop", {
+          dataTransfer: { types: ["text/plain"], files: [], items: [] },
+          clientX: 40,
+          clientY: 50,
+          preventDefault() {
+            nonFileDropPrevented = true;
+          },
+        });
+        const signKeptAtNonFileDrop = bindEnv.doc.querySelector("erga-drop") !== null;
+        let emptyDropPrevented = false;
+        bindEnv.doc.dispatch("drop", {
+          dataTransfer: { types: ["Files"], files: [], items: [] },
+          clientX: 40,
+          clientY: 50,
+          preventDefault() {
+            emptyDropPrevented = true;
+          },
+        });
+        const signClearedAtDrop = bindEnv.doc.querySelector("erga-drop") === null;
+
+        // The drop: the files as the browser gives them, or a folder (one entry with no type, its two files read after).
+        const inFolder = [makeFile("a.png", "image/png"), makeFile("b.png", "image/png")];
         const dropDt =
           h.dropTarget === "folder"
             ? {
                 types: ["Files"],
-                files: [file1],
+                files: [makeFile("dir", "")],
                 items: [
                   {
                     kind: "file",
@@ -959,10 +1007,14 @@ defineOracle<DropScenario>({
                           readEntries(ok: (entries: unknown[]) => void) {
                             if (done) return ok([]);
                             done = true;
-                            ok([
-                              { isFile: true, isDirectory: false, name: "a.png", file: (cb: (f: File) => void) => cb(file1) },
-                              { isFile: true, isDirectory: false, name: "b.png", file: (cb: (f: File) => void) => cb(file2) },
-                            ]);
+                            ok(
+                              inFolder.map((f) => ({
+                                isFile: true,
+                                isDirectory: false,
+                                name: f.name,
+                                file: (cb: (f: File) => void) => cb(f),
+                              }))
+                            );
                           },
                         };
                       },
@@ -972,13 +1024,13 @@ defineOracle<DropScenario>({
               }
             : {
                 types: ["Files"],
-                files: [file1],
-                items: [{ kind: "file", type: "image/png" }],
+                files: types.map((type, i) => makeFile(`f${i}`, type)),
+                items: types.map((type) => ({ kind: "file", type })),
               };
         bindEnv.doc.dispatch("drop", {
           dataTransfer: dropDt,
-          clientX: 25,
-          clientY: 35,
+          clientX: 40,
+          clientY: 50,
           preventDefault() {},
         });
         await flushMicrotasks(20);
@@ -988,17 +1040,24 @@ defineOracle<DropScenario>({
 
         // 6. dropEdit
         let reloadedReason: string | null = null;
+        // What the page's edit is asked, and how many changes the page's listeners hear of. (The core is not headless:
+        // one that is never asks for a reload, so it could not tell an edit on a page that is up to date from a stale one.)
+        let editAsked: unknown = null;
+        let heard = 0;
         const editCore = createCore(
           {
             state: EditorState.create({ doc: "<p>hello</p>" }),
-            headless: h.dropEditMode !== "ok-stale",
             onReload(_view, reason) {
               reloadedReason = reason ?? null;
+            },
+            onUpdate() {
+              heard++;
             },
             pageEdit:
               h.dropEditMode === "no-fn"
                 ? undefined
-                : async () => {
+                : async (html, edit, input) => {
+                    editAsked = { html, edit, input };
                     if (h.dropEditMode === "error") return { error: "bad edit" };
                     if (h.dropEditMode === "changed-in-flight") {
                       editCore.state = EditorState.create({ doc: "<p>drifted</p>" });
@@ -1023,8 +1082,11 @@ defineOracle<DropScenario>({
           askChecks: {
             noHook,
             nullAnswer,
+            quietErrCount,
             badBoxErrCount,
+            badBoxSaysWhy,
             throwErrCount,
+            throwSays,
             validEditLen: valid1.edit.length,
             validLabelLen: valid1.label.length,
             validHasInto: valid1.into === (intoEl as unknown as Element),
@@ -1036,20 +1098,28 @@ defineOracle<DropScenario>({
           partsLayerKeptStopped: stopped,
           partsLayerReused: layer1 === layer2,
           sign: signObs,
+          signLightUntilTold: !darkBeforeTold(),
           clearedHost,
           bindChecks: {
             nonFileIgnored: !nonFilePrevented,
+            bareDragSign,
             dragoverEffect: dtOver.dropEffect,
-            dragoverSignShown,
+            dragoverSign,
             dragleaveWithRelatedKept,
             dragleaveNullCleared,
-            dropResult: { refused: dropRefused, filesCount: droppedGot.count, toKind: droppedGot.toKind },
+            nonFileDropIgnored: !nonFileDropPrevented,
+            signKeptAtNonFileDrop,
+            emptyDropPrevented,
+            signClearedAtDrop,
+            drop: { pageAsked, textAsked, dropped: droppedCalls, refused },
             cleanedUp,
           },
           dropEdit: {
             err: editErr,
             doc: editCore.state.doc.toString(),
             reloaded: reloadedReason,
+            asked: editAsked,
+            heard,
           },
         });
       },

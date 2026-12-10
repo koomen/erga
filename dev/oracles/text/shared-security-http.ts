@@ -3,6 +3,8 @@
 //   - shared/http.ts
 //   - shared/sign-in.ts
 //   - shared/machine.ts
+//
+// Survivors: all 35 faults that gaps.ts plants in shared/sign-in.ts are caught.
 
 import { Arbitrary, Schema } from "effect";
 import { callerAddress, isLocal, overHttps } from "../../../shared/http.ts";

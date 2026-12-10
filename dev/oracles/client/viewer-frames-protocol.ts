@@ -7,288 +7,75 @@
 //   - Frame swap & shell API: from/send/src/scale/ergaEditAddress/ergaWithEdit, watchLoad silent-error retry backoff & fail alert
 //     with "Try again", erga-pf-error/erga-missing/erga-unavailable, reload mount/erga-leave/erga-placed/abort/erga-reload-stop,
 //     deep location.replace, and focus-crossing handoff with fixing & focusSeq loop guards.
-// Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts.
+//   - The scripted histories of viewer-frames-histories.ts, each with the facts it must show: who may speak to the
+//     viewer, what each request asks of the app, the headers, bodies and cancels of an answer; the person's copy of
+//     the document's files (what unlocks it, what it answers, what goes into it, what clears it); loads, swaps, focus.
+// Imported by dev/oracles/client/client-parent-fetch-offline.oracle.test.ts. The fake tab is viewer-frames-harness.ts.
 //
-// Below the standard: 59% of the faults planted in client/inline/viewer-frames.ts are caught (436 of 728).
+// Survivors: 660 of the 728 faults that gaps.ts plants in viewer-frames.ts are caught, and 1 more hangs the run.
+//   - Text joined with `+` (15: the meta's selector, `?user=`, the prefix's "/", src, the reload's key and address,
+//     "px", ergaWithEdit): the tool plants a fault only where two numbers are added.
+//   - `typeof … "undefined"` as "" (5: indexedDB, caches three times, navigator): a browser has them all.
+//   - `return fail(…)` as undefined (6): fail returns nothing.
+//   - The transfer lists `[body]`, `[buf]` (3), toBuf's choice of the buffer itself (2), `bufs.length == 1` (1): the
+//     same bytes arrive, copied where they were moved.
+//   - `?.content ?? ""` (1): the metas that can be missing (erga-person, erga-doc) are only asked whether they are
+//     empty.
+//   - isSignedOut's and sameOrigin's `return false` as undefined (2): callers only ask whether it is true.
+//   - clearDocCache's `!docId || no caches` (2): a document's page has both, so it goes on either way.
+//   - The prefix to keep, `keepVer && person` (2): with no version it ends in "undefined/", which no address starts
+//     with: all go, as with no prefix.
+//   - notePf's `uncontrolled = false` (1): every caller gives it.
+//   - pagesPrefix's first "/" (1): an empty prefix gets its "/" at the return.
+//   - `if (map)` at a port's close, `if (evict)` (2): a port in the set has its map; of four ports one is always found.
+//   - `subCacheKey || caches` (1): a lookup with no address finds nothing.
+//   - `if (cur)` before pfBooted.delete, twice (2): taking nothing out of a WeakSet does nothing.
+//   - The write's `!cached || …`, `… || subVer` (2): an answer from the copy has no version header, and fails the
+//     version test two lines on. `cache-control ?? ""` (1): "no-store" is not found in nothing either.
+//   - sameOrigin's `if (!w)` (3): #frame has a window; without one the next line throws and is caught: false.
+//   - clearRetry's `if (retryTimer !== undefined)` as true (1): clearTimeout(undefined) does nothing.
+//   - `cloneNode(false)` as true, twice (2): an iframe has no children.
+//   - cloneTo's `return to` (1): no caller reads it.
+//   - showFailed's guard (2): it runs only at "fail", when the state is "failed" and the frame is there.
+//   - The button's `type: "button"` (1), the "-" in the reload's key (1): looks and wording.
+//   - `if (transfer?.length)` as true (1): postMessage with no transfer list given is the same call.
+//   - `RETRY_MS.length - 1` (1): a load is tried again twice at most, so the index never reaches the end.
+//   - `if (old)` at "abort" (1), `effect == "show"` (1): "abort" comes only with an old frame; "show" is the last
+//     effect in the chain.
+//   - The `true` of the blur listener (1): the fake window has no capture phase.
+//   - `if (!d)`, `if (!st)` in the port's handler (2): the next line throws, the handler ends, and the port serves on.
 
 import viewerFrames from "../../../client/inline/viewer-frames.ts";
 import { PF_HEADER } from "../../../shared/offline.ts";
-import { defineOracle, pass, violation } from "../index.ts";
+import { defineOracle, pass, sameData, violation } from "../index.ts";
+import { APP, makeFakeDom, openPortFor, PAGES } from "./viewer-frames-harness.ts";
+import { EXPECTED, HISTORIES } from "./viewer-frames-histories.ts";
 
-const APP = "https://erga.example";
-const PAGES = "https://abcd1234-ada.pages.example";
+type Facts = Record<string, unknown>;
+type ViewerFramesScenario = "parentFetchStreamingAndPorts" | "frameSwapRetryFocusAndHelpers" | keyof typeof HISTORIES;
+const LAW = "client.viewer-frames-protocol.law";
 
-type ViewerFramesScenario = "parentFetchStreamingAndPorts" | "frameSwapRetryFocusAndHelpers";
-
-const ENV_KEYS = [
-  "window",
-  "document",
-  "location",
-  "addEventListener",
-  "fetch",
-  "caches",
-  "navigator",
-  "indexedDB",
-  "getComputedStyle",
-  "setTimeout",
-  "clearTimeout",
-] as const;
-
-interface FakeEl {
-  id: string;
-  tag: string;
-  className: string;
-  textContent: string;
-  type: string;
-  src: string;
-  attrs: Record<string, string>;
-  style: Record<string, string>;
-  offsetWidth: number;
-  offsetHeight: number;
-  offsetLeft: number;
-  offsetTop: number;
-  rectWidth: number;
-  sameOriginFlag: boolean;
-  removed: boolean;
-  layoutReads: number;
-  blurred: number;
-  focused: number;
-  replacedUrls: string[];
-  posted: { msg: any; origin: string; transfer?: Transferable[] }[];
-  listeners: Map<string, ((e?: any) => void)[]>;
-  children: FakeEl[];
-  contentWindow: any;
-  cloneNode: () => FakeEl;
-  removeAttribute: (name: string) => void;
-  setAttribute: (name: string, val: string) => void;
-  addEventListener: (type: string, fn: (e?: any) => void) => void;
-  getBoundingClientRect: () => { width: number };
-  replaceWith: (next: FakeEl) => void;
-  before: (next: FakeEl) => void;
-  remove: () => void;
-  append: (...els: FakeEl[]) => void;
-  blur: () => void;
-  focus: () => void;
-}
-
-function makeFakeDom(opts: { metas: Record<string, string>; search?: string; hash?: string; onFrameFocus?: (el: FakeEl) => void }) {
-  const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, Object.getOwnPropertyDescriptor(globalThis, k)]));
-  const winListeners = new Map<string, ((e?: any) => void)[]>();
-  const domNodes: FakeEl[] = [];
-  let activeElement: any = null;
-
-  const makeEl = (tag: string, id = "", sameOriginFlag = false): FakeEl => {
-    const el: FakeEl = {
-      id,
-      tag,
-      className: "",
-      textContent: "",
-      type: "",
-      src: "",
-      attrs: {},
-      style: { cssText: "", opacity: "" },
-      offsetWidth: 400,
-      offsetHeight: 300,
-      offsetLeft: 10,
-      offsetTop: 20,
-      rectWidth: 200,
-      sameOriginFlag,
-      removed: false,
-      layoutReads: 0,
-      blurred: 0,
-      focused: 0,
-      replacedUrls: [],
-      posted: [],
-      listeners: new Map(),
-      children: [],
-      contentWindow: null,
-      cloneNode() {
-        const c = makeEl(el.tag, el.id, false);
-        c.src = el.src;
-        return c;
-      },
-      removeAttribute(name: string) {
-        if (name == "id") el.id = "";
-        if (name == "src") el.src = "";
-        delete el.attrs[name];
-      },
-      setAttribute(name: string, val: string) {
-        el.attrs[name] = val;
-      },
-      addEventListener(type: string, fn: (e?: any) => void) {
-        const list = el.listeners.get(type) ?? [];
-        list.push(fn);
-        el.listeners.set(type, list);
-      },
-      getBoundingClientRect() {
-        return { width: el.rectWidth };
-      },
-      replaceWith(next: FakeEl) {
-        const idx = domNodes.indexOf(el);
-        if (idx >= 0) domNodes.splice(idx, 1, next);
-        else domNodes.push(next);
-        el.removed = true;
-      },
-      before(next: FakeEl) {
-        const idx = domNodes.indexOf(el);
-        if (idx >= 0) domNodes.splice(idx, 0, next);
-        else domNodes.unshift(next);
-      },
-      remove() {
-        const idx = domNodes.indexOf(el);
-        if (idx >= 0) domNodes.splice(idx, 1);
-        el.removed = true;
-      },
-      append(...els: FakeEl[]) {
-        el.children.push(...els);
-      },
-      blur() {
-        el.blurred++;
-      },
-      focus() {
-        el.focused++;
-        activeElement = el;
-        opts.onFrameFocus?.(el);
-      },
-    };
-    let ow = el.offsetWidth;
-    Object.defineProperty(el, "offsetWidth", {
-      get() {
-        el.layoutReads++;
-        return ow;
-      },
-      set(v: number) {
-        ow = v;
-      },
-      configurable: true,
-    });
-    el.contentWindow = {
-      get location() {
-        if (!el.sameOriginFlag) throw new DOMException("cross-origin");
-        return {
-          href: el.src || "about:blank",
-          replace(u: string) {
-            el.replacedUrls.push(u);
-          },
-        };
-      },
-      postMessage(msg: any, origin: string, transfer?: Transferable[]) {
-        el.posted.push({ msg, origin, transfer });
-      },
-    };
-    return el;
-  };
-
-  const initialFrame = makeEl("iframe", "frame", false);
-  domNodes.push(initialFrame);
-  const body = makeEl("body");
-  body.append = (...els: FakeEl[]) => {
-    for (const c of els) {
-      body.children.push(c);
-      domNodes.push(c);
-    }
-  };
-  const win: Record<string, any> = {};
-  const set = (k: (typeof ENV_KEYS)[number], value: unknown) =>
-    Object.defineProperty(globalThis, k, { value, configurable: true, writable: true });
-
-  set("window", win);
-  set("location", new URL(`${APP}/ada/notes${opts.search ?? ""}${opts.hash ?? ""}`));
-  set("document", {
-    get activeElement() {
-      return activeElement;
-    },
-    set activeElement(v: any) {
-      activeElement = v;
-    },
-    body,
-    createElement: (tag: string) => makeEl(tag),
-    getElementById: (id: string) => domNodes.find((n) => n.id == id) ?? null,
-    querySelector: (sel: string) => {
-      const m = /meta\[name="([^"]+)"\]/.exec(sel);
-      if (m) return m[1]! in opts.metas ? { content: opts.metas[m[1]!] } : null;
-      if (sel.startsWith(".")) {
-        const cls = sel.slice(1);
-        return domNodes.find((n) => n.className == cls) ?? null;
-      }
-      return null;
-    },
-  });
-  set("addEventListener", (type: string, fn: (e?: any) => void) => {
-    const list = winListeners.get(type) ?? [];
-    list.push(fn);
-    winListeners.set(type, list);
-  });
-  set("getComputedStyle", () => ({
-    transform: "none",
-    transformOrigin: "0px 0px",
-    clipPath: "none",
-    zIndex: "2",
-    visibility: "visible",
-  }));
-  set("caches", {
-    keys: async () => [],
-    match: async () => undefined,
-    open: async () => ({ match: async () => undefined, put: async () => {}, keys: async () => [], delete: async () => false }),
-    delete: async () => false,
-  });
-  set("indexedDB", { databases: async () => [] });
-  set("navigator", { serviceWorker: { controller: {} } });
-
-  const emitWin = (type: string, ev: any = {}) => {
-    for (const fn of winListeners.get(type) ?? []) fn(ev);
-  };
-  const emitEl = (el: FakeEl, type: string, ev: any = {}) => {
-    for (const fn of el.listeners.get(type) ?? []) fn(ev);
-  };
-
-  return {
-    win,
-    domNodes,
-    initialFrame,
-    curFrame: () => domNodes.find((n) => n.id == "frame") ?? null,
-    setActive: (v: any) => {
-      activeElement = v;
-    },
-    set,
-    emitWin,
-    emitEl,
-    restore() {
-      for (const k of ENV_KEYS) {
-        const desc = saved[k];
-        if (desc) Object.defineProperty(globalThis, k, desc);
-        else delete (globalThis as Record<string, unknown>)[k];
-      }
-    },
-  };
-}
-
-function openPortFor(dom: ReturnType<typeof makeFakeDom>, el: FakeEl): MessagePort {
-  const before = el.posted.length;
-  dom.emitWin("message", { origin: PAGES, source: el.contentWindow, data: { type: "erga-pf-ready" } });
-  const msg = el.posted.slice(before).find((p) => p.msg?.type == "erga-pf-port");
-  if (!msg?.transfer?.[0]) throw new Error("expected erga-pf-port");
-  const port = msg.transfer[0] as MessagePort;
-  port.start();
-  return port;
-}
-
-defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenario }, null>({
+defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenario }, Facts | null>({
   id: "client.viewer-frames-protocol",
   owns: ["client/inline/viewer-frames.ts"],
   law: {
     id: "client.viewer-frames-protocol.law",
     statement:
-      "viewerFrames enforces parent-fetch method/path/origin security, header sanitization & CSP mapping, Range/HEAD/204/304 & multi-chunk/slice handling, prefetch matching/abort, >256KiB streaming with backpressure/cancel/error, idle-first 4-port eviction & pagehide teardown, frame-swap mount/show/abort/retry/deep-replace, and focus-crossing loop guards.",
+      "viewerFrames enforces parent-fetch method/path/origin security, header sanitization & CSP mapping, Range/HEAD/204/304 & multi-chunk/slice handling, prefetch matching/abort, >256KiB streaming with backpressure/cancel/error, idle-first 4-port eviction & pagehide teardown, frame-swap mount/show/abort/retry/deep-replace, focus-crossing loop guards, and a copy of the document's files that only a live page answer's version unlocks, for one person, and that a refusal, a new version or a sign-out clears.",
     authority: "client/inline/viewer-frames.ts",
   },
   histories: {
     fixed: [
       { name: "parent-fetch-methods-paths-headers-streaming-and-eviction", history: { scenario: "parentFetchStreamingAndPorts" } },
       { name: "frame-swap-retry-focus-and-url-helpers", history: { scenario: "frameSwapRetryFocusAndHelpers" } },
+      { name: "requests-headers-bodies-and-cancels", history: { scenario: "requestsAndBodies" } },
+      { name: "document-copy-unlock-read-write-and-clear", history: { scenario: "documentCopy" } },
+      { name: "loads-retries-swaps-and-focus", history: { scenario: "loadsAndSwaps" } },
     ],
   },
-  model: () => null,
+  // The scripted histories of viewer-frames-histories.ts come with the facts they must show; the two older ones check
+  // themselves as they go.
+  model: (plan) => (plan.scenario in EXPECTED ? EXPECTED[plan.scenario as keyof typeof EXPECTED] : null),
   targets: [
     {
       name: "real",
@@ -296,7 +83,9 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
       async drive(plan, observe) {
         const ok = (cond: boolean, detail: string) => observe("check", { ok: cond, detail: cond ? "ok" : detail });
 
-        if (plan.scenario == "parentFetchStreamingAndPorts") {
+        if (plan.scenario in HISTORIES) {
+          observe("facts", await HISTORIES[plan.scenario as keyof typeof HISTORIES]());
+        } else if (plan.scenario == "parentFetchStreamingAndPorts") {
           // 1. Missing docId refuses parent-fetch with 400.
           const noDocDom = makeFakeDom({ metas: { "erga-pages": `${PAGES}/ada/notes` } });
           let noDoc400 = false;
@@ -928,7 +717,15 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
       },
     },
   ],
-  check: (_plan, trace) => {
+  check: (_plan, trace, expected) => {
+    if (expected) {
+      const facts = trace.find((o) => o.checkpoint == "facts")?.value as Facts | undefined;
+      if (!facts) return violation(LAW, "facts", "the history did not reach its end");
+      const wrong = [...new Set([...Object.keys(expected), ...Object.keys(facts)])].filter((k) => !sameData(facts[k], expected[k]));
+      if (wrong.length == 0) return pass;
+      const only = (all: Facts) => Object.fromEntries(wrong.map((k) => [k, all[k]]));
+      return violation(LAW, "facts", `differs: ${wrong.join(", ")}`, { actual: only(facts), expected: only(expected) });
+    }
     const c = trace.find((o) => o.checkpoint == "check")?.value as { ok: boolean; detail: string } | undefined;
     if (!c) return violation("client.viewer-frames-protocol.law", "check", "missing check observation");
     return c.ok ? pass : violation("client.viewer-frames-protocol.law", "check", c.detail, { actual: c, expected: { ok: true } });
@@ -940,6 +737,15 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
       history: "parent-fetch-methods-paths-headers-streaming-and-eviction",
       corrupt: (trace) =>
         trace.map((o) => (o.checkpoint == "check" ? { ...o, value: { ok: false, detail: "bad origin port granted" } } : o)),
+    },
+    {
+      name: "catches-a-copy-that-answers-while-signed-out",
+      law: LAW,
+      history: "document-copy-unlock-read-write-and-clear",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "facts" ? { ...o, value: { ...(o.value as Facts), signedOut: { read: "copy: css", caches: [], next: "" } } } : o
+        ),
     },
   ],
   determinism: true,

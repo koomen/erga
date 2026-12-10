@@ -1,0 +1,624 @@
+// Histories of `client.live.release-and-reload` (./live-runtime.ts), each with its model: the moment a page whose code
+// is stale reloads ("moment"), and what it keeps as it goes and the next page puts back ("kept").
+
+import { Schema } from "effect";
+import { mountLive } from "../../../client/live/live.ts";
+import { RESTORE_KEY, type restored, type restoredFor, type Saved } from "../../../client/live/restore.ts";
+import {
+  type FakeDocument,
+  FakeDetailsElement,
+  FakeElement,
+  FakeInputElement,
+  FakeSelectElement,
+  FakeTextAreaElement,
+  type LiveHarness,
+  withLiveEnv,
+} from "./live-dom-harness.ts";
+
+const jsonRes = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+const RELOADS_AT = "erga:live:reloads";
+/** The page learns that its code is stale this long after it loaded. */
+const STALE_AT = 5000;
+
+/** A page that uses the main.js of the build `has`, and a server whose release names the main.js of `build()`. */
+const withPage = <T>(
+  opts: { has: string; build: () => string; idle?: boolean; early?: ((l: ReturnType<LiveHarness["api"]>) => void)[] },
+  fn: (env: LiveHarness) => Promise<T>
+): Promise<T> =>
+  withLiveEnv(
+    {
+      url: "https://app.example.com/board?task=7",
+      pollMs: 600_000,
+      withIdle: opts.idle ?? false,
+      preQueue: opts.early,
+      fetchImpl: async () => jsonRes({ version: "v1", files: { "main.js": `/_erga/main-${opts.build()}.js` } }),
+    },
+    async (env) => {
+      const script = env.doc.createElement("script");
+      script.setAttribute("src", `/_erga/main-${opts.has}.js`);
+      env.doc.head.append(script);
+      return await fn(env);
+    }
+  );
+
+// ================================================================ moment
+
+const AGES = {
+  none: [],
+  one: [5000],
+  two: [100_000, 5000],
+  "a quarter of an hour": [900_000, 5000],
+  "long ago": [1_200_000],
+  many: [2_400_000, 2_200_000, 2_000_000, 1_800_000, 1_600_000, 1_400_000, 1_200_000],
+} as const;
+
+export const MomentSchema = Schema.Struct({
+  kind: Schema.Literal("moment"),
+  /** The reloads for a release that this tab made before (a deploy that rolls out answers from two versions). */
+  recent: Schema.Literals(["none", "one", "two", "a quarter of an hour", "long ago", "many"]),
+  hidden: Schema.Boolean,
+  /** The browser has no idle callback; or says at once that it is idle; or is busy, and says so after the longest wait. */
+  idle: Schema.Literals(["no api", "at once", "busy"]),
+  /** What the page holds for the server: nothing; sent; sent at the second try; a save that fails; one that never ends. */
+  flush: Schema.Literals(["nothing", "sent", "not yet", "fails", "hangs"]),
+  /** What the person and the page's scripts do, in ms after the page learned that it is stale (negative: before). */
+  does: Schema.Array(
+    Schema.Struct({
+      at: Schema.Literals([-2100, -1000, 0, 300, 1100, 2900, 5000, 13_000, 14_900, 16_000, 36_000]),
+      what: Schema.Literals([
+        "keydown",
+        "input",
+        "wheel",
+        "touchmove",
+        "keys in a frame",
+        "pointerdown",
+        "pointerup",
+        "pointercancel",
+        "blur",
+        "compositionstart",
+        "compositionend",
+        "hold",
+        "let go",
+      ]),
+    })
+  ).check(Schema.isMaxLength(6)),
+});
+export type Moment = typeof MomentSchema.Type;
+
+const MOMENT_WATCH_MS = 60_000;
+const inOrder = (h: Moment) => [...h.does].sort((a, b) => a.at - b.at);
+
+/**
+ * A stale page reloads at the first safe moment. It first waits out the delay of a tab that reloaded in the last quarter
+ * of an hour (20 s after the last of one, 40 s of two). Then it looks every 0.4 s: not while the person composes,
+ * holds the pointer down, did anything in the last 2.5 s, or a script holds the page (a hidden tab is always free); then
+ * once the browser is idle and the person still isn't busy; then once what the page holds is on the server (2 s
+ * later again if not; a save that doesn't end counts as not, after 10 s).
+ */
+export function momentModel(h: Moment) {
+  const does = inOrder(h);
+  const ages: readonly number[] = AGES[h.recent];
+  const fresh = ages.filter((a) => a < 900_000);
+  const delay = fresh.length ? Math.min(600_000, 10_000 * 2 ** fresh.length) - fresh[fresh.length - 1]! : 0;
+  const idleMs = !h.hidden && h.idle == "busy" ? 1000 : 0;
+  const busyAt = (t: number) => {
+    let active = Number.NEGATIVE_INFINITY;
+    let pressed = false;
+    let composing = false;
+    let held = false;
+    for (const d of does) {
+      if (d.at >= t) break;
+      if (d.what == "pointerdown") pressed = true;
+      if (d.what == "pointerup" || d.what == "pointercancel" || d.what == "blur") pressed = false;
+      if (d.what == "compositionstart") composing = true;
+      if (d.what == "compositionend") composing = false;
+      if (d.what == "hold") held = true;
+      if (d.what == "let go") held = false;
+      if (!["pointerup", "pointercancel", "blur", "compositionstart", "hold", "let go"].includes(d.what)) active = d.at;
+    }
+    return !h.hidden && (composing || pressed || held || t - active < 2500);
+  };
+  let flushes = 0;
+  let reloadAt: number | null = null;
+  for (let t = Math.max(0, delay); t <= MOMENT_WATCH_MS; ) {
+    if (busyAt(t)) {
+      t += 400;
+      continue;
+    }
+    t += idleMs;
+    if (t > MOMENT_WATCH_MS) break;
+    if (idleMs && busyAt(t)) {
+      t += 400;
+      continue;
+    }
+    if (h.flush != "nothing") flushes++;
+    if (h.flush == "fails" || (h.flush == "not yet" && flushes == 1)) t += 2000;
+    else if (h.flush == "hangs") t += 12_000;
+    else {
+      reloadAt = t;
+      break;
+    }
+  }
+  const before = ages.map((a) => -a);
+  return { reloadAt, flushes, reloads: reloadAt == null ? before : [...before.slice(-5), reloadAt] };
+}
+
+export async function momentDrive(h: Moment): Promise<ReturnType<typeof momentModel>> {
+  let build = "11111111";
+  return await withPage({ has: build, build: () => build, idle: h.idle != "no api" }, async (env) => {
+    const g = globalThis as { requestIdleCallback?: unknown };
+    if (h.idle != "no api") {
+      const whenIdle = (fn: () => void, opts?: { timeout?: number }) => setTimeout(fn, h.idle == "busy" ? (opts?.timeout ?? 50) : 0);
+      g.requestIdleCallback = whenIdle;
+      env.win.requestIdleCallback = whenIdle;
+    }
+    const stale = env.nowMs() + STALE_AT;
+    const ages: readonly number[] = AGES[h.recent];
+    if (ages.length) env.storage.set(RELOADS_AT, JSON.stringify(ages.map((a) => stale - a)));
+    let reloadAt: number | null = null;
+    const reload = env.location.reload;
+    env.location.reload = () => {
+      reloadAt = env.nowMs() - stale;
+      reload();
+    };
+
+    mountLive(() => null);
+    await env.flushMicrotasks();
+    const api = env.api();
+    let held = false;
+    let flushes = 0;
+    api.hold(() => null);
+    api.hold(() => {
+      throw new Error("a broken hold");
+    });
+    api.hold(() => (held ? "a drag" : null));
+    if (h.flush != "nothing")
+      api.flush(() => {
+        flushes++;
+        if (h.flush == "fails") return Promise.reject(new Error("offline"));
+        if (h.flush == "hangs") return new Promise<boolean>(() => {});
+        return Promise.resolve(h.flush == "sent" || flushes > 1);
+      });
+    if (h.hidden) env.doc.visibilityState = "hidden";
+
+    // (In steps of 0.1 s, each with time for a save's answer to arrive: a reload is seen at the moment it happens.)
+    const to = async (t: number) => {
+      while (env.nowMs() < stale + t) {
+        await env.advance(Math.min(100, stale + t - env.nowMs()));
+        await env.flushMicrotasks(20);
+      }
+    };
+    const act = (what: Moment["does"][number]["what"]) => {
+      if (what == "keys in a frame") api.activity();
+      else if (what == "hold") held = true;
+      else if (what == "let go") held = false;
+      else env.win.dispatchEvent({ type: what });
+    };
+    const does = inOrder(h);
+    for (const d of does.filter((d) => d.at < 0)) {
+      await to(d.at);
+      act(d.what);
+    }
+    await to(0);
+    build = "22222222";
+    api.check("shown");
+    await env.flushMicrotasks(20);
+    await env.advance(0);
+    await env.flushMicrotasks(20);
+    for (const d of does.filter((d) => d.at >= 0)) {
+      await to(d.at);
+      act(d.what);
+    }
+    await to(MOMENT_WATCH_MS);
+    const reloads = (JSON.parse(env.storage.get(RELOADS_AT) ?? "[]") as number[]).map((t) => t - stale);
+    return { reloadAt, flushes, reloads };
+  });
+}
+
+// ================================================================ kept
+
+const FieldSchema = Schema.Struct({
+  type: Schema.Literals([
+    "text",
+    "textarea",
+    "checkbox",
+    "radio",
+    "select",
+    "password",
+    "file",
+    "hidden",
+    "submit",
+    "button",
+    "reset",
+    "image",
+  ]),
+  /** How the page tells the field from the others: by its id, by its box's id, by its place alone, or by its place though it has an id (another element has the same). */
+  place: Schema.Literals(["its id", "a box's id", "no id", "a shared id"]),
+  /** The person changed it. */
+  typed: Schema.Boolean,
+  /** In a part of the page that asked not to be kept. */
+  skip: Schema.Boolean,
+  /** On the next page: there as the page starts; a moment later; after the 8 s; with another value from the server; changed by the person already; not at all; another element in its place. */
+  then: Schema.Literals(["there", "late", "too late", "another default", "typed again", "gone", "something else"]),
+});
+type Field = typeof FieldSchema.Type;
+
+export const KeptSchema = Schema.Struct({
+  kind: Schema.Literal("kept"),
+  /** The page goes for a new release, or the person reloads it. */
+  leave: Schema.Literals(["a release", "by hand"]),
+  /** How the next page loads. */
+  load: Schema.Literals(["reload", "navigate"]),
+  fields: Schema.Array(FieldSchema).check(Schema.isMaxLength(5)),
+  scroll: Schema.Literals(["top", "down", "down and across"]),
+  /** The next page is long enough from the start; a moment later; never. */
+  room: Schema.Literals(["ready", "grows", "short"]),
+  pane: Schema.Literals(["top", "down", "down and across"]),
+  /** The next page's panel scrolls from the start; once it is long enough; once it is shown; to 2 px short of where it is told. */
+  paneThen: Schema.Literals(["ready", "grows", "not yet", "snaps"]),
+  more: Schema.Literals(["absent", "open", "closed"]),
+  focus: Schema.Literals(["nothing", "the search field", "a button", "the frame", "the page"]),
+  focusThen: Schema.Literals(["at once", "shown later", "takes later"]),
+  /** What the person does on the next page, 0.15 s in. */
+  touch: Schema.Literals(["none", "keydown", "pointerdown", "wheel", "touchmove"]),
+  keeps: Schema.Array(
+    Schema.Struct({
+      name: Schema.Literals(["editor", "agent", "board"]),
+      holds: Schema.Literals(["a little", "a lot", "to the brim", "nothing", "throws"]),
+      /** Kept for a reload by hand too. */
+      every: Schema.Boolean,
+      /** Asked before live.js loaded. */
+      early: Schema.Boolean,
+    })
+  ).check(Schema.isMaxLength(3)),
+  /** The tab's storage takes everything; no more than 205,000 characters in one entry; nothing. */
+  storage: Schema.Literals(["plenty", "tight", "none"]),
+});
+export type Kept = typeof KeptSchema.Type;
+
+const SCROLL = { top: [0, 0], down: [0, 120], "down and across": [5, 120] } as const;
+const PANE = { top: [0, 0], down: [0, 180], "down and across": [12, 180] } as const;
+const TICKS = ["checkbox", "radio"];
+const KEPT_TYPES = ["text", "textarea", "checkbox", "radio", "select"];
+const NAMES = ["editor", "agent", "board"] as const;
+/** The first look of the next page after the person's touch, and after everything late is there. */
+const LATE_MS = 500;
+const TOUCH_MS = 150;
+type Value = string | boolean | null;
+
+/** What a field shows: on the page that goes (`then` undefined), or on the next one before anything is put back. */
+function shows(f: Field, i: number, then?: Field["then"]): { was: Value; value: Value } {
+  const typed = then ? then == "typed again" : f.typed;
+  const moved = then == "another default" || then == "typed again";
+  if (TICKS.includes(f.type)) return then ? { was: moved, value: then == "another default" } : { was: false, value: typed };
+  if (f.type == "select") return { was: then == "another default" ? "admin" : "read", value: then && moved ? "admin" : typed ? "edit" : "read" };
+  const was = then == "another default" ? `server ${i}` : `was ${i}`;
+  return { was, value: typed ? (then ? `mine ${i}` : `typed ${i}`) : was };
+}
+
+/** What the tab's storage has of the keepers after the page went, by name; null: no entry at all. */
+function keptOf(h: Kept): Map<string, Kept["keeps"][number]["holds"]> | null {
+  const asked = new Map([...h.keeps.filter((k) => k.early), ...h.keeps.filter((k) => !k.early)].map((k) => [k.name, k]));
+  const named = [...asked.values()].filter((k) => h.leave == "a release" || k.every);
+  if (h.storage == "none" || (h.leave == "by hand" && !named.length)) return null;
+  const kept = named.filter((k) => k.holds != "throws" && k.holds != "nothing");
+  const fits = (list: typeof kept) => h.storage == "plenty" || list.filter((k) => k.holds != "a little").length <= 1;
+  const rest = kept.filter((k) => k.holds != "a lot");
+  const stored = fits(kept) ? kept : fits(rest) ? rest : null;
+  return stored && new Map(stored.map((k) => [k.name, k.holds]));
+}
+
+/**
+ * A page that reloads for a release keeps its scroll, its panels' scroll, the fields the person changed (never a
+ * password, a file, a hidden field, a button, or one in a part that asked not to be kept), the open and closed
+ * details, the focus with its caret, and what each script keeps; a page reloaded by hand keeps them when a script asked
+ * for that, and only what those scripts keep. When the storage is full, what is over 200,000 characters goes first.
+ * The next page puts all of it back as each part arrives, for 8 s: a field only where the person hasn't typed since,
+ * the scroll once there is room (to a pixel) and the focus once it takes, neither after the person touched the page.
+ */
+export function keptModel(h: Kept) {
+  const kept = keptOf(h);
+  const back = kept != null && (h.leave == "a release" || h.load == "reload");
+  const fields = h.fields.map((f, i) => {
+    if (f.then == "gone" || f.then == "something else") return { value: null, inputs: 0 };
+    const now = shows(f, i, f.then).value;
+    const put = back && KEPT_TYPES.includes(f.type) && f.typed && !f.skip && f.then != "too late" && f.then != "typed again";
+    return { value: put ? shows(f, i).value : now, inputs: put ? 1 : 0 };
+  });
+  const untouched = (at: number) => at < TOUCH_MS || h.touch == "none";
+  const [x, y] = SCROLL[h.scroll];
+  const winAt = h.room == "ready" ? 0 : h.room == "grows" ? LATE_MS : 8000;
+  const win = (t: number) => (back && h.scroll != "top" && t >= winAt && untouched(winAt) ? [x, y] : [0, 0]);
+  const [px, py] = PANE[h.pane];
+  const paneAt = h.paneThen == "ready" || h.paneThen == "snaps" ? 0 : LATE_MS;
+  const paneBack = (t: number) => back && h.pane != "top" && t >= paneAt && untouched(paneAt);
+  const pane = (t: number) => (paneBack(t) ? [px, h.paneThen == "snaps" ? py - 2 : py] : [0, 0]);
+  const focusAt = h.focusThen == "at once" ? 0 : LATE_MS;
+  const focused = back && (h.focus == "the search field" || h.focus == "a button") && untouched(focusAt);
+  return {
+    reloads: h.leave == "a release" ? 1 : 0,
+    fields,
+    more: h.more == "absent" ? null : back ? h.more == "open" : h.more != "open",
+    soon: { win: win(250), pane: pane(250) },
+    settled: {
+      win: win(700),
+      pane: pane(700),
+      active: focused ? (h.focus == "a button" ? "go" : "q") : "none",
+      caret: focused && h.focus == "the search field" ? [1, 3] : null,
+    },
+    // (By then the page's own code moved the panel and the focus: nothing put them back a second time.)
+    end: { win: win(9000), pane: [paneBack(9000) ? px : 0, 7], active: "ok" },
+    keeps: NAMES.map((n) => {
+      const holds = back ? kept?.get(n) : undefined;
+      return holds == "a little" ? { n: 1 } : holds == "a lot" ? 200_001 : holds == "to the brim" ? 199_998 : "nothing";
+    }),
+  };
+}
+
+/** A panel that scrolls only once it is shown (`deaf` until then), or stops 2 px short. */
+class Pane extends FakeElement {
+  top = 0;
+  left = 0;
+  deaf = false;
+  snaps = false;
+  constructor(doc: FakeDocument) {
+    super(doc, "div");
+    Object.defineProperty(this, "scrollTop", {
+      get: () => this.top,
+      set: (v: number) => {
+        if (!this.deaf) this.top = this.snaps && v ? v - 2 : v;
+      },
+    });
+    Object.defineProperty(this, "scrollLeft", {
+      get: () => this.left,
+      set: (v: number) => {
+        if (!this.deaf) this.left = v;
+      },
+    });
+  }
+}
+
+function fieldOf(doc: FakeDocument, f: Field, i: number, then?: Field["then"]): FakeElement {
+  if (then == "something else") return doc.createElement("div");
+  const { was, value } = shows(f, i, then);
+  if (f.type == "select") {
+    const el = new FakeSelectElement(doc);
+    el.options = ["read", "edit", "admin"].map((v) => ({ value: v, selected: v == value, defaultSelected: v == was }));
+    return el;
+  }
+  const el = f.type == "textarea" ? new FakeTextAreaElement(doc) : new FakeInputElement(doc, f.type);
+  if (el instanceof FakeInputElement && typeof value == "boolean") {
+    el.defaultChecked = was === true;
+    el.checked = value;
+  } else {
+    el.defaultValue = String(was);
+    el.value = String(value);
+  }
+  return el;
+}
+
+interface Built {
+  /** Puts field `i` in its box (on the next page, when it arrives). */
+  arrive: (i: number) => void;
+  fields: (FakeElement | null)[];
+  inputs: number[];
+  pane: Pane;
+  more: FakeDetailsElement | null;
+  q: FakeInputElement;
+  go: FakeElement;
+  frame: FakeElement;
+  ok: FakeElement;
+}
+
+/** The page's parts, in the same places on both pages: a box for each field, the panel, the search field, a button, the document's frame, a dialog's button. */
+function build(env: LiveHarness, h: Kept, next: boolean): Built {
+  const doc = env.doc;
+  const named = (el: FakeElement, id: string) => {
+    el.id = id;
+    return el;
+  };
+  const fields: (FakeElement | null)[] = h.fields.map(() => null);
+  const inputs = h.fields.map(() => 0);
+  const boxes = h.fields.map((f, i) => {
+    const box = doc.createElement("div");
+    if (f.place == "a box's id") box.id = `box${i}`;
+    if (f.skip) box.setAttribute("data-live-skip", "");
+    return box;
+  });
+  const arrive = (i: number) => {
+    const f = h.fields[i]!;
+    const el = fieldOf(doc, f, i, next ? f.then : undefined);
+    if (f.place == "its id") el.id = `f${i}`;
+    if (f.place == "a shared id") el.id = "twin";
+    el.addEventListener("input", () => inputs[i]!++);
+    boxes[i]!.append(el);
+    fields[i] = el;
+  };
+  const pane = named(new Pane(doc), "pane") as Pane;
+  pane.scrollHeight = 800;
+  pane.clientHeight = 200;
+  const q = named(new FakeInputElement(doc, "text"), "q") as FakeInputElement;
+  q.defaultValue = q.value = "find";
+  const go = named(doc.createElement("button"), "go");
+  const frame = named(doc.createElement("iframe"), "doc");
+  const ok = named(doc.createElement("button"), "ok");
+  doc.body.append(...boxes, pane, q, go, frame, ok, named(doc.createElement("div"), "twin"));
+  const more = h.more == "absent" ? null : (named(new FakeDetailsElement(doc), "more") as FakeDetailsElement);
+  return { arrive, fields, inputs, pane, more, q, go, frame, ok };
+}
+
+let loads = 0;
+/** restore.ts as a page that just loaded has it: a copy of its own, which has read nothing yet. */
+const freshRestore = (): Promise<{ restored: typeof restored; restoredFor: typeof restoredFor }> => {
+  const path = "../../../client/live/restore.ts";
+  return import(`${path}?page=${++loads}`);
+};
+
+export async function keptDrive(h: Kept): Promise<ReturnType<typeof keptModel>> {
+  const say = (k: Kept["keeps"][number]) => () => {
+    if (k.holds == "throws") throw new Error("a broken keeper");
+    return k.holds == "a little" ? { n: 1 } : k.holds == "nothing" ? undefined : "x".repeat(k.holds == "a lot" ? 200_001 : 199_998);
+  };
+  const storage = (env: LiveHarness) => {
+    if (h.storage == "tight") env.storageRejectAbove = 205_000;
+    if (h.storage == "none") env.storageThrow = true;
+  };
+  let release = "11111111";
+  const early = h.keeps.filter((k) => k.early).map((k) => (l: ReturnType<LiveHarness["api"]>) => l.keep(k.name, say(k), { everyReload: k.every }));
+
+  // The page that goes.
+  const went = await withPage({ has: release, build: () => release, early }, async (env) => {
+    storage(env);
+    const page = build(env, h, false);
+    h.fields.forEach((_, i) => page.arrive(i));
+    env.setWindowScroll(...SCROLL[h.scroll]);
+    [page.pane.left, page.pane.top] = PANE[h.pane];
+    if (page.more) {
+      page.more.open = h.more == "open";
+      env.doc.body.append(page.more);
+    }
+    page.q.selectionStart = 1;
+    page.q.selectionEnd = 3;
+    env.doc.activeElement = { nothing: null, "the search field": page.q, "a button": page.go, "the frame": page.frame, "the page": env.doc.body }[h.focus];
+    mountLive(() => null);
+    await env.flushMicrotasks();
+    for (const k of h.keeps.filter((k) => !k.early)) env.api().keep(k.name, say(k), { everyReload: k.every });
+    await env.advance(STALE_AT);
+    if (h.leave == "a release") {
+      release = "22222222";
+      env.api().check("shown");
+      await env.flushMicrotasks(20);
+      await env.advance(0);
+      await env.flushMicrotasks(20);
+    }
+    env.win.dispatchEvent({ type: "pagehide" });
+    return { reloads: env.reloaded, tab: new Map(env.storage) };
+  });
+
+  // The page that comes.
+  const g = globalThis as { performance: unknown };
+  const performance = g.performance;
+  try {
+    return await withPage({ has: release, build: () => release }, async (env) => {
+      storage(env);
+      for (const [k, v] of went.tab) env.storage.set(k, v);
+      const entry = went.tab.get(RESTORE_KEY);
+      const savedAt = entry ? (JSON.parse(entry) as Saved).at : env.nowMs();
+      g.performance = { timeOrigin: savedAt + 300, getEntriesByType: (type: string) => (type == "navigation" ? [{ type: h.load }] : []) };
+      const restore = await freshRestore();
+      const page = build(env, h, true);
+      const start = env.nowMs();
+      const to = async (t: number) => {
+        while (env.nowMs() < start + t) await env.advance(Math.min(2000, start + t - env.nowMs()));
+      };
+      const arrive = (when: Field["then"][]) => h.fields.forEach((f, i) => when.includes(f.then) && page.arrive(i));
+      const whole = env.doc.scrollingElement;
+      whole.clientHeight = 300;
+      whole.scrollHeight = 300 + SCROLL[h.scroll][1] - (h.room == "ready" ? 1 : 2);
+      env.doc.body.offsetParent = null;
+      page.pane.snaps = h.paneThen == "snaps";
+      page.pane.deaf = h.paneThen == "not yet";
+      if (h.paneThen == "grows") page.pane.scrollHeight = 200 + PANE[h.pane][1] - 2;
+      // (A browser that focuses an element scrolls to it, unless told not to; the search field and the button are far down.)
+      let takes = h.focusThen != "takes later";
+      for (const el of [page.q, page.go]) {
+        const focus = el.focus.bind(el);
+        el.focus = (opts?: unknown) => {
+          if (!takes) return;
+          if (!(opts as { preventScroll?: boolean } | undefined)?.preventScroll) scrollTo(0, 999);
+          focus(opts);
+        };
+        if (h.focusThen == "shown later") el.offsetParent = null;
+      }
+      const where = () => ({ win: [whole.scrollLeft, whole.scrollTop], pane: [page.pane.left, page.pane.top] });
+      const active = () => env.doc.activeElement?.id || "none";
+
+      arrive(["there", "another default", "typed again", "something else"]);
+      mountLive(restore.restored);
+      await to(TOUCH_MS);
+      if (h.touch != "none") env.win.dispatchEvent({ type: h.touch });
+      await to(250);
+      const soon = where();
+      await to(300);
+      arrive(["late"]);
+      if (page.more) {
+        page.more.open = h.more != "open";
+        env.doc.body.append(page.more);
+      }
+      await to(400);
+      if (h.room == "grows") whole.scrollHeight = 2000;
+      page.pane.scrollHeight = 800;
+      page.pane.deaf = false;
+      takes = true;
+      page.q.offsetParent = page.q;
+      page.go.offsetParent = page.go;
+      await to(700);
+      const settled = { ...where(), active: active(), caret: active() == "q" ? page.q.selectionSet : null };
+      await to(1000);
+      page.pane.top = 7;
+      page.ok.focus();
+      await to(8050);
+      arrive(["too late"]);
+      await to(9000);
+      return {
+        reloads: went.reloads,
+        fields: page.fields.map((el, i) => {
+          const at = el as { checked?: boolean; value?: string } | null;
+          const tick = el instanceof FakeInputElement && TICKS.includes(el.type);
+          return { value: (tick ? at?.checked : at?.value) ?? null, inputs: page.inputs[i]! };
+        }),
+        more: page.more ? page.more.open : null,
+        soon,
+        settled,
+        end: { ...where(), active: active() },
+        keeps: NAMES.map((n) => {
+          const v = restore.restoredFor<unknown>(n);
+          return v === undefined ? "nothing" : typeof v == "string" ? v.length : v;
+        }),
+      };
+    });
+  } finally {
+    g.performance = performance;
+  }
+}
+
+// ================================================================ the histories that are always run
+
+const moment = (does: Moment["does"], rest: Partial<Moment> = {}): Moment => ({
+  kind: "moment",
+  recent: "none",
+  hidden: false,
+  idle: "no api",
+  flush: "nothing",
+  does,
+  ...rest,
+});
+const named = <H>(prefix: string, list: readonly [string, readonly string[], H][]) =>
+  list.map(([name, enters, history]) => ({ name: `${prefix}-${name}`, enters, history }));
+
+export const momentFixed = named<Moment>("moment", [
+  ["waits-for-the-typing-to-end", ["live:waited"], moment([{ at: -1000, what: "keydown" }])],
+  ["never-while-the-pointer-is-down", ["live:held-back"], moment([{ at: -1000, what: "pointerdown" }])],
+]);
+
+const field = (type: Field["type"], rest: Partial<Field> = {}): Field => ({ type, place: "its id", typed: true, skip: false, then: "there", ...rest });
+const kept = (rest: Partial<Kept> = {}): Kept => ({
+  kind: "kept",
+  leave: "a release",
+  load: "reload",
+  fields: [],
+  scroll: "top",
+  room: "ready",
+  pane: "top",
+  paneThen: "ready",
+  more: "absent",
+  focus: "nothing",
+  focusThen: "at once",
+  touch: "none",
+  keeps: [],
+  storage: "plenty",
+  ...rest,
+});
+export const keptFixed = named<Kept>("kept", [
+  ["what-was-typed-comes-back", ["live:put-back"], kept({ fields: [field("text"), field("textarea"), field("checkbox"), field("radio"), field("select")] })],
+]);

@@ -1,6 +1,12 @@
 // Erga Oracle for two of the Page Runtime's inline boot scripts (`page-runtime/inline/`):
 //   - page-runtime/inline/page-problems.ts (`pageProblems` error/rejection/resource capture & replay)
 //   - page-runtime/inline/page-text-guard.ts (`pageTextGuard` capture-phase press isolation & pan guard)
+//
+// Survivors: 62 of the 64 faults that gaps.ts plants in page-problems.ts are caught.
+//   - `if (!u) return` on a load (1): a problem with a file always has an address, so a load without one finds
+//     nothing to take out either way.
+//   - `"Unhandled promise rejection: " + ...` (1): the tool plants a fault only in a sum of numbers, never in the
+//     joining of two texts. The histories read the joined message all the same.
 
 import { Arbitrary, Schema } from "effect";
 import pageProblems from "../../../page-runtime/inline/page-problems.ts";
@@ -45,7 +51,7 @@ defineOracle({
   law: {
     id: "inline-problems-capture-replay-and-text-guard-isolation",
     statement:
-      "pageProblems captures script errors, unhandled rejections, and resource load failures (capped at 100), clears recovered resources on document capture load, posts to parent at shell origin with directory base, and replays only on parent/shell erga-mode(edit) or erga-sync; pageTextGuard installs capture passive:false listeners for GUARD_DOWN/MOVE/UP, takes presses on GUARD_TEXT (not GUARD_NOT_TEXT) with stopImmediatePropagation and isolated listener errors until GUARD_END, and calls preventDefault on mousedown over grab/touch-action:none non-interactive elements.",
+      "pageProblems captures script errors, unhandled rejections, and resource load failures (capped at 100), clears recovered resources on document capture load, posts each whole to parent at shell origin with directory base (to nobody when the page has no parent or no shell origin), and replays only on parent/shell erga-mode(edit) or erga-sync; pageTextGuard installs capture passive:false listeners for GUARD_DOWN/MOVE/UP, takes presses on GUARD_TEXT (not GUARD_NOT_TEXT) with stopImmediatePropagation and isolated listener errors until GUARD_END, and calls preventDefault on mousedown over grab/touch-action:none non-interactive elements.",
     authority: "page-runtime/inline/page-problems.ts & page-runtime/inline/page-text-guard.ts",
   },
   arbitrary: Arbitrary.schema(ProblemsGuardSchema),
@@ -77,22 +83,31 @@ defineOracle({
     const base = h.pathname.slice(0, h.pathname.lastIndexOf("/") + 1);
     return {
       problems: {
-        base,
         errorCapture: true,
         loadCapture: true,
-        initialKinds: [
-          "resource:img:pic.png",
-          "resource:link:a.css",
-          "script:Boom",
-          "script:Script error",
-          "script:Unhandled promise rejection: rej-err",
-          "script:Unhandled promise rejection: plain-rej",
-        ],
+        // Each problem goes to the viewer at once, at the viewer's origin, with the page's folder.
+        told: [
+          { kind: "resource", tag: "img", url: "pic.png" },
+          { kind: "resource", tag: "link", url: "a.css" },
+          { kind: "script", message: "Boom", file: "a.js", line: 7, stack: "stk" },
+          { kind: "script", message: "Script error", file: "", line: 0, stack: "" },
+          { kind: "script", message: "Unhandled promise rejection: rej-err", file: "", line: 0, stack: "rej-stk" },
+          { kind: "script", message: "Unhandled promise rejection: plain-rej", file: "", line: 0, stack: "" },
+        ].map((problem) => ({ msg: { type: "erga-problem", problem, base }, origin: h.shell })),
         replayIgnoredBadMessages: 0,
-        replayAfterLoadRemovedPic: 5,
+        // The picture loaded after all: the viewer hears of the others again, in their order.
+        replayAfterLoadRemovedPic: [
+          "link:a.css",
+          "Boom",
+          "Script error",
+          "Unhandled promise rejection: rej-err",
+          "Unhandled promise rejection: plain-rej",
+        ],
         replayOnSyncCount: 5,
         capAt100ReplayCount: 100,
         postThrowSafe: true,
+        // A page that is open on its own, or that has no viewer's origin, tells nobody.
+        toldWithoutViewer: { topWindow: 0, noShell: 0 },
       },
       guard: {
         allOptsCaptureNonPassive: true,
@@ -121,37 +136,54 @@ defineOracle({
         const globals = saveGlobals(["window", "parent", "location", "document", "addEventListener", "getComputedStyle", "setTimeout"]);
         try {
           // --- 1. page-problems.ts ---
-          const winListeners: { type: string; fn: (e: unknown) => void; capture: boolean }[] = [];
-          const docListeners: { type: string; fn: (e: unknown) => void; capture: boolean }[] = [];
-          const posted: { msg: { type: string; problem: Record<string, unknown>; base: string }; origin: string }[] = [];
+          type Posted = { msg: { type: string; problem: Record<string, unknown>; base: string }; origin: string };
+          type Listener = { type: string; fn: (e: unknown) => void; capture: boolean };
           let throwPost = false;
-          const fakeParent = {
-            postMessage(msg: { type: string; problem: Record<string, unknown>; base: string }, origin: string) {
+          // One page with the script in it. `shell` is the viewer's origin from the page's first script; `top` is a
+          // page that is open on its own (its parent is itself).
+          const install = (shell: string | undefined, top: boolean) => {
+            const winListeners: Listener[] = [];
+            const docListeners: Listener[] = [];
+            const posted: Posted[] = [];
+            const postMessage = (msg: Posted["msg"], origin: string) => {
               if (throwPost) throw new Error("blocked");
               posted.push({ msg, origin });
-            },
+            };
+            const fakeWin: Record<string, unknown> = { __ergaReader: shell ? { config: { shell } } : undefined, postMessage };
+            const fakeParent = top ? fakeWin : { postMessage };
+            globals.set("window", fakeWin);
+            globals.set("parent", fakeParent);
+            globals.set("location", { pathname: h.pathname });
+            globals.set("document", {
+              addEventListener(type: string, fn: (e: unknown) => void, capture?: boolean) {
+                docListeners.push({ type, fn, capture: Boolean(capture) });
+              },
+            });
+            globals.set("addEventListener", (type: string, fn: (e: unknown) => void, capture?: boolean) => {
+              winListeners.push({ type, fn, capture: Boolean(capture) });
+            });
+            pageProblems();
+            const fireWin = (type: string, e: unknown) => {
+              for (const l of winListeners) if (l.type === type) l.fn(e);
+            };
+            const fireDoc = (type: string, e: unknown) => {
+              for (const l of docListeners) if (l.type === type) l.fn(e);
+            };
+            return { winListeners, docListeners, posted, fakeWin, fakeParent, fireWin, fireDoc };
           };
-          const fakeWin: Record<string, unknown> = { __ergaReader: { config: { shell: h.shell } } };
-          const fakeDoc = {
-            addEventListener(type: string, fn: (e: unknown) => void, capture?: boolean) {
-              docListeners.push({ type, fn, capture: Boolean(capture) });
-            },
-          };
-          globals.set("window", fakeWin);
-          globals.set("parent", fakeParent);
-          globals.set("location", { pathname: h.pathname });
-          globals.set("document", fakeDoc);
-          globals.set("addEventListener", (type: string, fn: (e: unknown) => void, capture?: boolean) => {
-            winListeners.push({ type, fn, capture: Boolean(capture) });
-          });
+          const toldWithoutViewer = { topWindow: -1, noShell: -1 };
+          for (const [key, shell, top] of [
+            ["topWindow", h.shell, true],
+            ["noShell", undefined, false],
+          ] as const) {
+            const alone = install(shell, top);
+            alone.fireWin("error", { target: alone.fakeWin, message: "Boom", filename: "a.js", lineno: 7, error: { stack: "stk" } });
+            alone.fireWin("unhandledrejection", { reason: "plain-rej" });
+            alone.fireWin("message", { source: alone.fakeParent, origin: shell, data: { type: "erga-sync" } });
+            toldWithoutViewer[key] = alone.posted.length;
+          }
 
-          pageProblems();
-          const fireWin = (type: string, e: unknown) => {
-            for (const l of winListeners) if (l.type === type) l.fn(e);
-          };
-          const fireDoc = (type: string, e: unknown) => {
-            for (const l of docListeners) if (l.type === type) l.fn(e);
-          };
+          const { winListeners, docListeners, posted, fakeWin, fakeParent, fireWin, fireDoc } = install(h.shell, false);
 
           const errorCapture = winListeners.find((l) => l.type === "error")?.capture === true;
           const loadCapture = docListeners.find((l) => l.type === "load")?.capture === true;
@@ -162,14 +194,10 @@ defineOracle({
           fireWin("error", { target: { tagName: "DIV", getAttribute: () => null } });
           fireWin("error", { target: fakeWin, message: "Boom", filename: "a.js", lineno: 7, error: { stack: "stk" } });
           fireWin("error", { target: null, message: "", filename: "", lineno: 0, error: null });
-          fireWin("unhandledrejection", { reason: new Error("rej-err") });
+          fireWin("unhandledrejection", { reason: { message: "rej-err", stack: "rej-stk" } });
           fireWin("unhandledrejection", { reason: "plain-rej" });
 
-          const initialKinds = posted.map((p) => {
-            const pr = p.msg.problem;
-            return pr.kind === "resource" ? `resource:${pr.tag}:${pr.url}` : `script:${pr.message}`;
-          });
-          const base = posted[0]?.msg.base ?? "";
+          const told = posted.map((p) => ({ msg: p.msg, origin: p.origin }));
 
           // Bad replay messages ignored
           const beforeBad = posted.length;
@@ -184,7 +212,10 @@ defineOracle({
           fireDoc("load", { target: { getAttribute: (a: string) => (a === "src" ? "pic.png" : null) } });
           const beforeMode = posted.length;
           fireWin("message", { source: fakeParent, origin: h.shell, data: { type: "erga-mode", mode: "edit" } });
-          const replayAfterLoadRemovedPic = posted.length - beforeMode;
+          const replayAfterLoadRemovedPic = posted.slice(beforeMode).map((p) => {
+            const pr = p.msg.problem;
+            return pr.kind === "resource" ? `${pr.tag}:${pr.url}` : pr.message;
+          });
 
           const beforeSync = posted.length;
           fireWin("message", { source: fakeParent, origin: h.shell, data: { type: "erga-sync" } });
@@ -317,15 +348,15 @@ defineOracle({
 
           observe("out", {
             problems: {
-              base,
               errorCapture,
               loadCapture,
-              initialKinds,
+              told,
               replayIgnoredBadMessages,
               replayAfterLoadRemovedPic,
               replayOnSyncCount,
               capAt100ReplayCount,
               postThrowSafe: true,
+              toldWithoutViewer,
             },
             guard: {
               allOptsCaptureNonPassive,

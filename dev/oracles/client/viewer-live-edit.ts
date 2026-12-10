@@ -1,10 +1,26 @@
 // Oracle for client/viewer/live.ts (`client.viewer.live`). It holds the fix of the reload race.
 // Imported by dev/oracles/client/client-viewer.oracle.test.ts.
+//
+// Survivors: 214 of the 227 faults that gaps.ts plants in live.ts are caught.
+//   - `"?erga-v=" + targetVer` and `base + "/api/room?watch=view"` (2): the tool plants a fault only in a sum of
+//     numbers, never in the joining of two texts. The histories read both whole addresses all the same.
+//   - `removeEventListener("message", heard)` (1): an answer that is heard twice resolves a promise that has
+//     resolved; nothing shows.
+//   - `return reload()` as undefined (1): reload() runs all the same, and nobody reads what show() gives back.
+//   - the three `valid` checks of an answer as `r` (3): contracts/page/messages.ts has made every other answer
+//     "reload" before live.ts reads it.
+//   - `Promise.resolve("skip")` as "" (1): only "reload" is asked for.
+//   - `?? ""` after the erga-pages meta (1): the document's page always has that meta (server/documents/view.ts).
+//   - `if (!pill) return` (1): the first change makes the pill, and no timer runs before a change.
+//   - `text ?? ""` (1): a browser shows a textContent of null as "", and the pill is hidden then.
+//   - `typeof e.data != "string"` (1): JSON.parse of what is no text fails, and the catch below drops it.
+//   - `if (want == active) return` (1): a start of a socket that runs, or a stop of one that is stopped, does nothing
+//     (shared/socket-phase.ts).
 
 import { Arbitrary, Schema } from "effect";
 import { DONE_MS, QUIET_MS } from "../../../client/common/writer-phase.ts";
 import { viewerLive } from "../../../client/viewer/live.ts";
-import { DELETED_NOTE } from "../../../contracts/room/socket.ts";
+import { DELETED_NOTE, PING } from "../../../contracts/room/socket.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { createViewerEnv, makeEvent } from "./viewer-dom-harness.ts";
 
@@ -17,9 +33,13 @@ const LiveCaseSchema = Schema.Literals([
   "check-css-reload",
   "patch-html-only-ok",
   "patch-html-and-css-ok",
+  "patch-html-ok-css-unused",
+  "patch-html-ok-css-reload",
   "patch-timeout-reloads",
   "reload-script-and-throttle",
   "digest-reconnect-diff",
+  "digest-lost-and-found",
+  "odd-socket-messages",
   "hidden-catches-up-on-visible",
   "commenting-pauses-live",
   "edit-race-while-patch-in-flight",
@@ -34,13 +54,28 @@ const LiveHistorySchema = Schema.Struct({
 });
 type LiveHistory = typeof LiveHistorySchema.Type;
 
+const PAGES = "https://d-live.pages.example/";
+const WATCH = "wss://erga.example.com/d/d-live/api/room?watch=view";
+const WRITING = "Ada is writing… (on)";
+const UPDATED = "Updated now";
+const filesAsk = (id: number, ...paths: string[]) => ({ type: "erga-files", paths, files: PAGES, id });
+const patchAsk = (id: number) => ({ type: "erga-patch", page: "guide.html", files: PAGES, id });
+const problemFrame = (message: string, line: number) => ({
+  type: "problem",
+  kind: "script",
+  path: "app.js",
+  line,
+  message,
+  page: "guide.html",
+});
+
 defineOracle({
   id: "client.viewer.live",
   owns: ["client/viewer/live.ts"],
   law: {
     id: "viewer-live-updates-and-race-safety",
     statement:
-      "viewerLive scopes version updates (skip/check/patch/reload), diffs digests across reconnects, throttles reloads by 2s, pauses in hidden tabs and edit/comment mode, caps offline queued page problems at 10 and flushes on connect, clears cache on 4403/4404, and never reloads the frame after entering edit/comment mode or navigating away while an async frame check is in flight.",
+      "viewerLive watches <base>/api/room?watch=view (a ping as it opens), scopes version updates (skip/check/patch/reload) and reloads only on the frame's word or its 3 s of silence, diffs digests across reconnects, throttles reloads by 2s, names the writer for QUIET_MS and says 'Updated now' for DONE_MS, pauses in hidden tabs and edit/comment mode, sends the frame's own page problems in the document's terms (at most 10 kept while offline, flushed on connect), clears cache on 4403/4404, and never reloads the frame after entering edit/comment mode or navigating away while an async frame check is in flight.",
     authority: "client/viewer/live.ts",
   },
   arbitrary: Arbitrary.schema(LiveHistorySchema),
@@ -65,7 +100,7 @@ defineOracle({
       },
       {
         name: "live-check-css-reload",
-        enters: ["live:reloaded", "live:writer-pill"],
+        enters: ["live:reloaded"],
         history: { kind: "check-css-reload", queueProblemOffline: false },
       },
       {
@@ -77,6 +112,16 @@ defineOracle({
         name: "live-patch-html-and-css-ok",
         enters: ["live:patched"],
         history: { kind: "patch-html-and-css-ok", queueProblemOffline: false },
+      },
+      {
+        name: "live-patch-html-ok-css-unused",
+        enters: ["live:patched"],
+        history: { kind: "patch-html-ok-css-unused", queueProblemOffline: false },
+      },
+      {
+        name: "live-patch-html-ok-css-reload",
+        enters: ["live:reloaded"],
+        history: { kind: "patch-html-ok-css-reload", queueProblemOffline: false },
       },
       {
         name: "live-patch-timeout-reloads",
@@ -92,6 +137,16 @@ defineOracle({
         name: "live-digest-reconnect-diff",
         enters: ["live:patched"],
         history: { kind: "digest-reconnect-diff", queueProblemOffline: false },
+      },
+      {
+        name: "live-digest-lost-and-found",
+        enters: ["live:patched", "live:reloaded"],
+        history: { kind: "digest-lost-and-found", queueProblemOffline: false },
+      },
+      {
+        name: "live-odd-socket-messages",
+        enters: ["live:ignored", "live:reloaded"],
+        history: { kind: "odd-socket-messages", queueProblemOffline: true },
       },
       {
         name: "live-hidden-catches-up",
@@ -131,39 +186,74 @@ defineOracle({
     "live:patched",
     "live:reloaded",
     "live:throttled",
-    "live:writer-pill",
+    "live:ignored",
     "live:commenting-paused",
     "live:race-aborted",
     "live:ended",
   ],
-  model: (h: LiveHistory) => ({
-    reloads:
-      h.kind == "check-css-reload" || h.kind == "patch-timeout-reloads" || h.kind == "hidden-catches-up-on-visible"
-        ? ["?erga-v=v2"]
-        : h.kind == "reload-script-and-throttle"
-          ? ["?erga-v=v2", "?erga-v=v3"]
-          : [],
-    askFilesSent:
-      h.kind == "check-css-skip" || h.kind == "check-css-restyled" || h.kind == "check-css-reload" || h.kind == "patch-html-and-css-ok"
-        ? 1
-        : 0,
-    writerPillLifecycleOk: h.kind == "check-css-reload" || h.kind == "reload-script-and-throttle",
-    writerPillHiddenAfterDone: true,
-    queuedProblemsFlushed: h.queueProblemOffline && h.kind != "commenting-pauses-live" ? 10 : 0,
-    onlineProblemSent:
-      h.kind != "close-4404-deleted" &&
-      h.kind != "close-4403-unshared" &&
-      h.kind != "commenting-pauses-live" &&
-      h.kind != "edit-race-while-patch-in-flight",
-    clearedDocCache: h.kind == "close-4404-deleted" || h.kind == "close-4403-unshared" ? 1 : 0,
-    endedNote:
-      h.kind == "close-4404-deleted"
-        ? DELETED_NOTE
-        : h.kind == "close-4403-unshared"
-          ? "This document is no longer shared with you."
+  model: (h: LiveHistory) => {
+    const k = h.kind;
+    const paused = k == "commenting-pauses-live";
+    const ended = k == "close-4404-deleted" || k == "close-4403-unshared";
+    const patchAndCss = k == "patch-html-and-css-ok" || k == "patch-html-ok-css-unused" || k == "patch-html-ok-css-reload";
+    return {
+      // The watch socket: one as the page opens, one more when the editor closes again. None for a commenter.
+      sockets: paused ? [] : [WATCH, WATCH],
+      connections: paused ? [] : ["view"],
+      firstFrame: paused ? null : PING,
+      reloads:
+        k == "check-css-reload" || k == "patch-html-ok-css-reload" || k == "patch-timeout-reloads" || k == "odd-socket-messages"
+          ? ["?erga-v=v2"]
+          : k == "reload-script-and-throttle"
+            ? ["?erga-v=v2", "?erga-v=v3"]
+            : k == "hidden-catches-up-on-visible"
+              ? ["?erga-v=v3"]
+              : k == "digest-lost-and-found"
+                ? ["?erga-v=v4", "?erga-v=v5"]
+                : [],
+      // What the frame is asked, in order.
+      asks:
+        k == "check-css-skip" || k == "check-css-restyled" || k == "check-css-reload"
+          ? [filesAsk(1, "style.css")]
+          : k == "patch-html-only-ok" ||
+              k == "patch-timeout-reloads" ||
+              k == "edit-race-while-patch-in-flight" ||
+              k == "nav-race-while-patch-in-flight"
+            ? [patchAsk(1)]
+            : patchAndCss
+              ? [patchAsk(1), filesAsk(2, "style.css")]
+              : k == "digest-reconnect-diff"
+                ? [filesAsk(1, "old.css", "style.css"), patchAsk(2)]
+                : k == "digest-lost-and-found"
+                  ? [filesAsk(1, "style.css"), patchAsk(2)]
+                  : [],
+      // What the pill says at each look (see the drive): the writer until QUIET_MS after the last reload, then
+      // "Updated now" for DONE_MS, then nothing.
+      pill:
+        k == "check-css-reload"
+          ? [WRITING, WRITING, UPDATED, UPDATED, ""]
+          : k == "reload-script-and-throttle"
+            ? [WRITING, WRITING, WRITING, UPDATED, UPDATED, ""]
+            : k == "patch-html-ok-css-reload" || k == "hidden-catches-up-on-visible" || k == "digest-lost-and-found"
+              ? [WRITING]
+              : [],
+      pillElement:
+        k == "check-css-reload" ||
+        k == "reload-script-and-throttle" ||
+        k == "patch-html-ok-css-reload" ||
+        k == "hidden-catches-up-on-visible" ||
+        k == "digest-lost-and-found"
+          ? ["P", "status"]
           : null,
-    socketStoppedOnEdit: true,
-  }),
+      // The first 10 problems of the frame's own page, kept until the socket opens; then each as it comes.
+      queuedProblems: h.queueProblemOffline && !paused ? Array.from({ length: 10 }, (_, i) => problemFrame(`Err ${i}`, i + 1)) : [],
+      onlineProblems: !ended && !paused && k != "edit-race-while-patch-in-flight" ? [problemFrame("OnlineErr", 9)] : [],
+      clearedDocCache: ended ? 1 : 0,
+      endedNote:
+        k == "close-4404-deleted" ? DELETED_NOTE : k == "close-4403-unshared" ? "This document is no longer shared with you." : null,
+      socketStoppedOnEdit: true,
+    };
+  },
   targets: [
     {
       name: "real",
@@ -173,133 +263,215 @@ defineOracle({
           docId: "d-live",
           ver: "v1",
           page: "guide.html",
-          pagesOrigin: "https://d-live.pages.example/",
+          pagesOrigin: PAGES,
           fakeTimers: true,
           mockWs: true,
         });
         try {
+          // The browser tells an observer only of the changes it asked for: here, a change of the body's class.
+          const observers: { cb: () => void; target: unknown; opts: MutationObserverInit }[] = [];
+          class ClassObserver {
+            constructor(private cb: () => void) {}
+            observe(target: unknown, opts: MutationObserverInit = {}) {
+              observers.push({ cb: this.cb, target, opts });
+            }
+            disconnect() {}
+          }
+          Object.defineProperty(globalThis, "MutationObserver", { value: ClassObserver, configurable: true, writable: true });
+          const setBodyClass = (name: string, on: boolean) => {
+            env.doc.body.classList.toggle(name, on);
+            for (const o of observers) {
+              const hears = o.opts.attributes ?? Boolean(o.opts.attributeFilter);
+              if (o.target == env.doc.body && hears && (!o.opts.attributeFilter || o.opts.attributeFilter.includes("class"))) o.cb();
+            }
+          };
+          const settle = async () => {
+            for (let i = 0; i < 8; i++) await Promise.resolve();
+          };
+          const view = (m: Record<string, unknown>) => ws?.emitMessage(JSON.stringify({ type: "view", ...m }));
+          const asked = (type: string) =>
+            env.sent
+              .map((s) => s.msg as { type: string; id: number })
+              .filter((m) => m.type == type && !answered.has(m.id))
+              .at(-1);
+          const answered = new Set<number>();
+          // The frame's answer to the last question of that kind (none, when the question was never asked).
+          const answer = (type: "erga-files" | "erga-patch", result: string, trusted = true) => {
+            const ask = asked(type);
+            if (!ask) return;
+            if (trusted) answered.add(ask.id);
+            env.dispatchPageMessage({ type: `${type}-done`, id: ask.id, result }, trusted);
+          };
+          const pillLog: string[] = [];
+          const lookAtPill = () => {
+            const p = env.doc.getElementById("erga-writer");
+            pillLog.push(!p || p.hidden ? "" : `${p.textContent}${p.classList.contains("on") ? " (on)" : ""}`);
+          };
+          const problem = (message: string, line: number, trusted = true, file = `${PAGES}app.js`) =>
+            env.dispatchPageMessage({ type: "erga-problem", base: "/", problem: { kind: "script", message, file, line } }, trusted);
+          // A problem that says nothing (another site's script), a stranger's, one of the viewer's own script (a file
+          // in its folder) and a message of no known kind: none of them goes to the document.
+          const noise = () => {
+            env.dispatchPageMessage({
+              type: "erga-problem",
+              base: "/",
+              problem: { kind: "script", message: "Script error.", file: "", line: 0 },
+            });
+            problem("A stranger's", 1, false);
+            problem("The viewer's own", 2, true, new URL("../../../client/viewer/frames.js", import.meta.url).href);
+            env.dispatchPageMessage({ type: "erga-unknown" });
+          };
+          const problemsSent = (from: number) =>
+            (ws?.sent.slice(from) ?? []).filter((s) => s != PING).map((s) => (typeof s == "string" ? JSON.parse(s) : s));
+
           if (h.kind == "commenting-pauses-live") env.doc.body.classList.add("erga-commenting");
           viewerLive("/d/d-live");
           const ws = env.sockets[0];
 
-          // Queue 12 problems BEFORE socket opens -> cap must hold exactly 10!
+          // 12 problems BEFORE the socket opens: the first 10 are kept.
           if (h.queueProblemOffline && ws) {
-            for (let i = 0; i < 12; i++) {
-              env.dispatchPageMessage({
-                type: "erga-problem",
-                base: "https://d-live.pages.example/",
-                problem: { kind: "script", message: `Err ${i}`, file: "https://d-live.pages.example/app.js", line: i + 1 },
-              });
-            }
-            // Untrusted & unknown & unnormalized problems ignored
-            env.dispatchPageMessage(
-              { type: "erga-problem", base: "", problem: { kind: "script", message: "bad", file: "", line: 1 } },
-              false
-            );
-            env.dispatchPageMessage({ type: "erga-unknown" });
+            noise();
+            for (let i = 0; i < 12; i++) problem(`Err ${i}`, i + 1);
           }
           ws?.emitOpen();
-          const queuedProblemsFlushed = ws ? ws.sent.filter((s) => typeof s == "string" && s.includes('"type":"problem"')).length : 0;
+          const firstFrame = ws?.sent[0] ?? null;
+          const queuedProblems = problemsSent(0);
 
-          let writerPillLifecycleOk = false;
           if (h.kind == "commenting-pauses-live") {
             if (!ws) observe("reach", "live:commenting-paused");
           } else if (ws && h.kind == "skip-sibling-page") {
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", by: "Ada", paths: ["other.html"] }));
+            view({ ver: "v2", by: "Ada", paths: ["other.html"] });
             if (env.sent.length == 0 && env.reloads.length == 0) observe("reach", "live:skipped");
           } else if (ws && (h.kind == "check-css-skip" || h.kind == "check-css-restyled")) {
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", by: "Ada", paths: ["style.css"] }));
-            const ask = env.sent.find((s) => (s.msg as { type: string }).type == "erga-files")?.msg as { id: number };
-            // Untrusted reply and wrong-type reply must be ignored before real reply
-            env.dispatchPageMessage({ type: "erga-files-done", id: ask.id, result: "reload" }, false);
-            env.dispatchPageMessage({ type: "erga-patch-done", id: ask.id, result: "reload" });
-            env.dispatchPageMessage({ type: "erga-files-done", id: ask.id, result: h.kind == "check-css-skip" ? "skip" : "restyled" });
-            await Promise.resolve();
+            view({ ver: "v2", by: "Ada", paths: ["style.css"] });
+            // A stranger's answer, an answer to another kind of question and an unknown message are not the answer.
+            answer("erga-files", "reload", false);
+            env.dispatchPageMessage({ type: "erga-patch-done", id: asked("erga-files")?.id, result: "reload" });
+            env.dispatchPageMessage({ type: "erga-unknown" });
+            answer("erga-files", h.kind == "check-css-skip" ? "skip" : "restyled");
+            await settle();
+            // The frame has answered: its 3 s of silence don't come.
+            env.advanceTimers(3000);
+            await settle();
             observe("reach", "live:checked-no-reload");
           } else if (ws && h.kind == "check-css-reload") {
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", by: "Ada", paths: ["style.css"] }));
-            const ask = env.sent.find((s) => (s.msg as { type: string }).type == "erga-files")?.msg as { id: number };
-            env.dispatchPageMessage({ type: "erga-files-done", id: ask.id, result: "reload" });
-            await Promise.resolve();
-            const pill = env.doc.getElementById("erga-writer");
-            const sawWriting =
-              Boolean(pill) &&
-              pill!.tagName == "P" &&
-              pill!.getAttribute("role") == "status" &&
-              !pill!.hidden &&
-              pill!.classList.contains("on") &&
-              pill!.textContent.includes("Ada");
-            env.advanceTimers(QUIET_MS);
-            const sawDone = Boolean(pill) && !pill!.hidden && !pill!.classList.contains("on") && pill!.textContent == "Updated now";
-            env.advanceTimers(DONE_MS);
-            writerPillLifecycleOk = sawWriting && sawDone && Boolean(pill?.hidden);
-            if (writerPillLifecycleOk) observe("reach", "live:writer-pill");
+            view({ ver: "v2", by: "Ada", paths: ["style.css"] });
+            answer("erga-files", "reload");
+            await settle();
+            lookAtPill();
+            env.advanceTimers(QUIET_MS - 1);
+            lookAtPill();
+            env.advanceTimers(1);
+            lookAtPill();
+            env.advanceTimers(DONE_MS - 1);
+            lookAtPill();
+            env.advanceTimers(1);
+            lookAtPill();
             observe("reach", "live:reloaded");
-          } else if (ws && (h.kind == "patch-html-only-ok" || h.kind == "patch-html-and-css-ok")) {
-            const paths = h.kind == "patch-html-only-ok" ? ["guide.html"] : ["guide.html", "style.css"];
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", by: "Ada", paths }));
-            const pAsk = env.sent.find((s) => (s.msg as { type: string }).type == "erga-patch")?.msg as { id: number };
-            const fAsk = env.sent.find((s) => (s.msg as { type: string }).type == "erga-files")?.msg as { id: number } | undefined;
-            env.dispatchPageMessage({ type: "erga-patch-done", id: pAsk.id, result: "patched" });
-            if (fAsk) env.dispatchPageMessage({ type: "erga-files-done", id: fAsk.id, result: "restyled" });
-            await Promise.resolve();
-            await Promise.resolve();
-            observe("reach", "live:patched");
-          } else if (ws && h.kind == "patch-timeout-reloads") {
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", paths: ["guide.html"] }));
+          } else if (ws && (h.kind == "patch-html-only-ok" || h.kind == "patch-html-and-css-ok" || h.kind == "patch-html-ok-css-unused")) {
+            view({ ver: "v2", by: "Ada", paths: h.kind == "patch-html-only-ok" ? ["guide.html"] : ["guide.html", "style.css"] });
+            answer("erga-patch", "patched");
+            answer("erga-files", h.kind == "patch-html-ok-css-unused" ? "skip" : "restyled");
+            await settle();
             env.advanceTimers(3000);
-            await Promise.resolve();
-            await Promise.resolve();
+            await settle();
+            observe("reach", "live:patched");
+          } else if (ws && h.kind == "patch-html-ok-css-reload") {
+            // The page's text is patched, but a file it uses needs the page again.
+            view({ ver: "v2", by: "Ada", paths: ["guide.html", "style.css"] });
+            answer("erga-patch", "patched");
+            answer("erga-files", "reload");
+            await settle();
+            lookAtPill();
+            observe("reach", "live:reloaded");
+          } else if (ws && h.kind == "patch-timeout-reloads") {
+            view({ ver: "v2", paths: ["guide.html"] });
+            env.advanceTimers(3000);
+            await settle();
             observe("reach", "live:reloaded");
           } else if (ws && h.kind == "reload-script-and-throttle") {
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", by: "Ada" }));
-            const pill = env.doc.getElementById("erga-writer");
-            const sawWriting = Boolean(pill && !pill.hidden && pill.classList.contains("on") && pill.textContent.includes("Ada"));
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v3", by: "Ada" }));
-            const throttled = env.reloads.length == 1;
-            if (throttled) observe("reach", "live:throttled");
-            env.advanceTimers(2000);
-            env.advanceTimers(QUIET_MS);
-            const sawDone = Boolean(pill && !pill.hidden && pill.textContent == "Updated now");
-            env.advanceTimers(DONE_MS);
-            writerPillLifecycleOk = sawWriting && sawDone && Boolean(pill?.hidden);
+            view({ ver: "v2", by: "Ada" });
+            lookAtPill();
+            view({ ver: "v3", by: "Ada" });
+            env.advanceTimers(1999);
+            if (env.reloads.length == 1) observe("reach", "live:throttled");
+            env.advanceTimers(1);
+            lookAtPill();
+            // The second reload is a change too: the pill's wait starts again from it.
+            env.advanceTimers(QUIET_MS - 1);
+            lookAtPill();
+            env.advanceTimers(1);
+            lookAtPill();
+            env.advanceTimers(DONE_MS - 1);
+            lookAtPill();
+            env.advanceTimers(1);
+            lookAtPill();
             if (env.reloads.length == 2) observe("reach", "live:reloaded");
           } else if (ws && h.kind == "digest-reconnect-diff") {
-            // Greet with digests -> delta update deleting & adding -> full digest reconnect diffing only guide.html!
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v1", digests: { "guide.html": "d1", "old.html": "o1" } }));
-            ws.emitMessage(
-              JSON.stringify({ type: "view", ver: "v1b", paths: ["old.html"], digests: { "old.html": null, "other.html": "x1" } })
-            );
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", digests: { "guide.html": "d2", "other.html": "x1" } }));
-            const pAsk = env.sent.find((s) => (s.msg as { type: string }).type == "erga-patch")?.msg as { id: number } | undefined;
-            if (pAsk) {
-              env.dispatchPageMessage({ type: "erga-patch-done", id: pAsk.id, result: "patched" });
-              await Promise.resolve();
-              await Promise.resolve();
-              observe("reach", "live:patched");
-            }
+            // A greet with every file's digest; a change that names its files (one gone, one new text, one other
+            // page); then, as after a reconnect, every digest again: only this page's file differs from what is known.
+            view({ ver: "v1", digests: { "guide.html": "d1", "old.css": "o1", "style.css": "s1", "other.html": "x0" } });
+            view({
+              ver: "v1b",
+              paths: ["old.css", "style.css", "other.html"],
+              digests: { "old.css": null, "style.css": "s2", "other.html": "x1" },
+            });
+            answer("erga-files", "skip");
+            await settle();
+            view({ ver: "v2", digests: { "guide.html": "d2", "style.css": "s2", "other.html": "x1" } });
+            answer("erga-patch", "patched");
+            await settle();
+            if (env.reloads.length == 0) observe("reach", "live:patched");
+          } else if (ws && h.kind == "digest-lost-and-found") {
+            // A change that names its files without digests leaves the known digests as they are: the next full set
+            // still tells what changed.
+            view({ ver: "v1", digests: { "guide.html": "d1", "other.html": "x1" } });
+            view({ ver: "v2", paths: ["style.css"] });
+            answer("erga-files", "skip");
+            await settle();
+            view({ ver: "v3", digests: { "guide.html": "d2", "other.html": "x1" } });
+            answer("erga-patch", "patched");
+            await settle();
+            if (env.reloads.length == 0) observe("reach", "live:patched");
+            // A change that says neither files nor digests: what changed is not known (reload), and the digests
+            // known are worth nothing, so the next full set can't be compared either (reload again, 2 s later).
+            view({ ver: "v4", by: "Ada" });
+            lookAtPill();
+            view({ ver: "v5", digests: { "guide.html": "d2", "other.html": "x2" } });
+            env.advanceTimers(2000);
+            if (env.reloads.length == 2) observe("reach", "live:reloaded");
+          } else if (ws && h.kind == "odd-socket-messages") {
+            // Not text, not JSON, another type with a version, a view without one: the page stays as it is.
+            ws.emitMessage(new Uint8Array([123, 125]));
+            ws.emitMessage("{not json");
+            ws.emitMessage(JSON.stringify({ type: "hello", ver: "v9" }));
+            view({});
+            if (env.reloads.length == 0 && env.sent.length == 0) observe("reach", "live:ignored");
+            // An author that is no text is no author: the change still shows, with no pill.
+            view({ ver: "v2", by: 7 });
+            if (env.reloads.length == 1) observe("reach", "live:reloaded");
           } else if (ws && h.kind == "hidden-catches-up-on-visible") {
+            // Two changes while the tab is hidden; the second doesn't say who. One reload when it shows, of the last
+            // version, and the pill names the writer it knows.
             env.doc.hidden = true;
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2" }));
+            view({ ver: "v2", by: "Ada" });
+            view({ ver: "v3" });
             const beforeShow = env.reloads.length;
             env.doc.hidden = false;
             env.doc.dispatchEvent(makeEvent("visibilitychange"));
+            lookAtPill();
             if (beforeShow == 0 && env.reloads.length == 1) observe("reach", "live:reloaded");
           } else if (ws && h.kind == "edit-race-while-patch-in-flight") {
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", by: "Ada", paths: ["guide.html"] }));
-            const pAsk = env.sent.find((s) => (s.msg as { type: string }).type == "erga-patch")?.msg as { id: number };
-            env.doc.body.classList.add("erga-editing");
-            env.triggerMutation();
-            env.dispatchPageMessage({ type: "erga-patch-done", id: pAsk.id, result: "reload" });
-            await Promise.resolve();
-            await Promise.resolve();
+            view({ ver: "v2", by: "Ada", paths: ["guide.html"] });
+            setBodyClass("erga-editing", true);
+            answer("erga-patch", "reload");
+            await settle();
             if (env.reloads.length == 0) observe("reach", "live:race-aborted");
           } else if (ws && h.kind == "nav-race-while-patch-in-flight") {
-            ws.emitMessage(JSON.stringify({ type: "view", ver: "v2", by: "Ada", paths: ["guide.html"] }));
+            view({ ver: "v2", by: "Ada", paths: ["guide.html"] });
             env.dispatchPageMessage({ type: "erga-nav", path: "other.html" });
             env.advanceTimers(3000);
-            await Promise.resolve();
-            await Promise.resolve();
+            await settle();
             if (env.reloads.length == 0) observe("reach", "live:race-aborted");
           } else if (ws && h.kind == "close-4404-deleted") {
             ws.emitClose(4404);
@@ -309,37 +481,31 @@ defineOracle({
             observe("reach", "live:ended");
           }
 
-          // Online problem send when socket is open and not editing
+          // A problem while the socket is open and the page is not edited goes at once.
           const sentBeforeOnline = ws ? ws.sent.length : 0;
           if (ws && ws.readyState == 1 && !env.doc.body.classList.contains("erga-editing")) {
-            env.dispatchPageMessage({
-              type: "erga-problem",
-              base: "https://d-live.pages.example/",
-              problem: { kind: "script", message: "OnlineErr", file: "https://d-live.pages.example/app.js", line: 9 },
-            });
+            noise();
+            problem("OnlineErr", 9);
           }
-          const onlineProblemSent =
-            Boolean(ws && ws.sent.length > sentBeforeOnline) &&
-            Boolean(ws?.sent.slice(sentBeforeOnline).some((s) => typeof s == "string" && s.includes("OnlineErr")));
+          const onlineProblems = problemsSent(sentBeforeOnline);
 
-          // Toggle erga-editing stops socket cleanly
-          if (!env.doc.body.classList.contains("erga-editing")) {
-            env.doc.body.classList.add("erga-editing");
-            env.triggerMutation();
-          }
+          // The editor opens in this page (the body's class): the watch socket closes. It opens again as the editor closes.
+          setBodyClass("erga-editing", true);
           const socketStoppedOnEdit = !ws || ws.readyState == 3;
-          const pillEnd = env.doc.getElementById("erga-writer");
-          const writerPillHiddenAfterDone = !pillEnd || pillEnd.hidden;
+          setBodyClass("erga-editing", false);
+          const pillEl = env.doc.getElementById("erga-writer");
           const goneConn = env.liveConnections.find((c) => c.state == "gone");
-          const askFilesSent = env.sent.filter((s) => (s.msg as { type: string }).type == "erga-files").length;
 
           observe("live", {
+            sockets: env.sockets.map((s) => s.url),
+            connections: [...new Set(env.liveConnections.map((c) => c.name))],
+            firstFrame,
             reloads: env.reloads,
-            askFilesSent,
-            writerPillLifecycleOk,
-            writerPillHiddenAfterDone,
-            queuedProblemsFlushed,
-            onlineProblemSent,
+            asks: env.sent.map((s) => s.msg),
+            pill: pillLog,
+            pillElement: pillEl ? [pillEl.tagName, pillEl.getAttribute("role")] : null,
+            queuedProblems,
+            onlineProblems,
             clearedDocCache: env.clearedDocCache,
             endedNote: goneConn?.note ?? null,
             socketStoppedOnEdit,

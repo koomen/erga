@@ -1,707 +1,589 @@
 // Erga Oracle for Page Runtime room frame coordinator (`page-runtime/room/frame.ts`).
 //
-// Below the standard: 27% of the faults planted in page-runtime/room/frame.ts are caught (222 of 811).
+// Below the standard: 45% of the faults planted in page-runtime/room/frame.ts are caught (373 of 811).
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import type { Hello } from "../../../contracts/http/document.ts";
-import type { EditMode } from "../../../contracts/page/mode.ts";
-import { encodeStart } from "../../../contracts/room/socket.ts";
-import {
-  Awareness,
-  Encoder,
-  MSG_AWARENESS,
-  MSG_SYNC,
-  SYNC_STEP2,
-  encodeAwarenessUpdate,
-  writeUpdate,
-} from "../../../contracts/room/yjs.ts";
-import { files, introduce, roomInfo } from "../../../document/model/content.ts";
-import type { Author } from "../../../shared/author.ts";
-import { sourceDigest } from "../../../shared/page-html.ts";
+import { Awareness } from "../../../contracts/room/yjs.ts";
+import { files, introduce } from "../../../document/model/content.ts";
 import { defineOracle, differs, type Observation, pass } from "../index.ts";
-import { flushMicrotasks, saveGlobals, withFakeTimers } from "./room-helpers.ts";
+import {
+  answer,
+  BOT,
+  CARRY,
+  encodeAw,
+  encodeStep2,
+  FakePort,
+  loadFrame,
+  makeEditMode,
+  makeHarness,
+  makeServerDoc,
+  type Mode,
+  PAGE,
+  remote,
+  SHELL,
+  textOf,
+} from "./room-frame-page.ts";
+import { playText, TEXT_EXPECTED, TEXT_MODES, type TextMode } from "./room-frame-text.ts";
+import { flushMicrotasks, withFakeTimers } from "./room-helpers.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 
-const SHELL = "https://app.example.com";
 const DOC_HTML = `<!doctype html><html><head><meta name="erga-api" content="api.js"></head><body><p id="a">Hello</p></body></html>`;
-const DOC_HTML_IMG = `<!doctype html><html><head></head><body><p>Pic</p><img src="images/pic.png"></body></html>`;
+const IMG = `<img src="images/pic.png">`;
+const DOC_HTML_IMG = `<!doctype html><html><head></head><body><p>Pic</p><img src="../images/pic.png"></body></html>`;
 const API_JS = `export default {
   apply(html, edit, input) {
-    if (edit === "add-img") {
-      return [{ op: "replace", el: "#a", html: '<p id="a"><img src="' + input.file.src + '"></p>' }];
-    }
+    if (edit === "add-img") return [{ op: "insert", after: "#a", html: '<p><img src="' + input.file.src + '"></p>' }];
+    if (edit === "add") return [{ op: "insert", after: "#a", html: "<p>" + input.text + "</p>" }];
+    if (edit === "refuse") return { refused: "not today" };
     return [{ op: "replace", el: "#a", html: '<p id="a">Edited</p>' }];
   },
 };`;
 
-const ADA: Author = { user: "ada", name: "Ada", kind: "person", color: "#2563eb" };
-const BOT: Author = { user: "ada", name: "Ada, via their agent", kind: "agent", color: "#9333ea", via: "their agent" };
+type Call = (edit: string, input?: unknown) => Promise<{ ok: boolean; error?: string }>;
 
-function toBuf(b: Uint8Array): ArrayBuffer {
-  return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer;
-}
-
-function makeHello(epoch: string): Hello {
-  return {
-    type: "hello",
-    epoch,
-    info: { name: "Doc", path: "index.html", dir: "", user: "ada", userId: "ada", writeDelay: 200, canEdit: true },
-    tree: { entries: [{ path: "index.html", type: "file" }], canEdit: true, moved: [], pages: 1 },
-  };
-}
-
-function makeServerDoc(epoch: string, pageFiles: Record<string, string>): Y.Doc {
-  const doc = new Y.Doc();
-  doc.transact(() => {
-    roomInfo(doc).set("epoch", epoch);
-    for (const [k, v] of Object.entries(pageFiles)) {
-      const t = new Y.Text();
-      t.insert(0, v);
-      files(doc).set(k, t);
-    }
-  });
-  return doc;
-}
-
-function encodeStep2(doc: Y.Doc): ArrayBuffer {
-  const e = new Encoder();
-  e.writeUint(MSG_SYNC);
-  e.writeUint(SYNC_STEP2);
-  e.writeBytes(Y.encodeStateAsUpdate(doc));
-  return toBuf(e.toBytes());
-}
-
-function encodeUpd(upd: Uint8Array): ArrayBuffer {
-  const e = new Encoder();
-  e.writeUint(MSG_SYNC);
-  writeUpdate(e, upd);
-  return toBuf(e.toBytes());
-}
-
-function encodeAw(aw: Awareness, clients: number[]): ArrayBuffer {
-  const e = new Encoder();
-  e.writeUint(MSG_AWARENESS);
-  e.writeBytes(encodeAwarenessUpdate(aw, clients));
-  return toBuf(e.toBytes());
-}
-
-class FakePort {
-  onmessage: ((e: { data: unknown }) => void) | null = null;
-  sent: unknown[] = [];
-  postMessage(msg: unknown) {
-    this.sent.push(msg);
-  }
-  deliver(data: unknown) {
-    this.onmessage?.({ data });
-  }
-}
-
-class FakeClassList {
-  private s = new Set<string>();
-  add(...names: string[]) {
-    for (const n of names) this.s.add(n);
-  }
-  remove(...names: string[]) {
-    for (const n of names) this.s.delete(n);
-  }
-  toggle(name: string, force?: boolean) {
-    const on = force === undefined ? !this.s.has(name) : force;
-    if (on) this.s.add(name);
-    else this.s.delete(name);
-    return on;
-  }
-  contains(name: string) {
-    return this.s.has(name);
-  }
-}
-
-class FakeFrameText {
-  nodeType = 3;
-  nodeValue: string;
-  parentNode: FakeFrameEl | null = null;
-  constructor(text: string) {
-    this.nodeValue = text;
-  }
-  get textContent() {
-    return this.nodeValue;
-  }
-  set textContent(v: string) {
-    this.nodeValue = v;
-  }
-  get data() {
-    return this.nodeValue;
-  }
-  set data(v: string) {
-    this.nodeValue = v;
-  }
-  get parentElement() {
-    return this.parentNode;
-  }
-  get isConnected(): boolean {
-    return this.parentNode?.isConnected ?? false;
-  }
-  remove() {
-    if (!this.parentNode) return;
-    this.parentNode.childNodes = this.parentNode.childNodes.filter((c) => c !== this);
-    this.parentNode = null;
-  }
-}
-
-class FakeFrameEl {
-  nodeType = 1;
-  localName: string;
-  tagName: string;
-  parentNode: FakeFrameEl | null = null;
-  childNodes: (FakeFrameEl | FakeFrameText)[] = [];
-  attrs = new Map<string, string>();
-  classList = new FakeClassList();
-  dataset: Record<string, string> = {};
-  style: Record<string, string> & { cssText: string } = { cssText: "" };
-  shadowRoot: FakeFrameShadow | null = null;
-  textContent = "";
-  private _innerHTML = "";
-  title = "";
-  href = "";
-  rel = "";
-  src = "";
-  hidden = false;
-  offsetWidth = 100;
-  offsetHeight = 24;
-  ownerDocument: unknown = null;
-  private listeners = new Map<string, EventListener[]>();
-
-  constructor(tag: string) {
-    this.localName = tag.toLowerCase();
-    this.tagName = tag.toUpperCase();
-  }
-  get innerHTML() {
-    return this._innerHTML;
-  }
-  set innerHTML(v: string) {
-    this._innerHTML = v;
-  }
-  get content() {
-    const tagMatch = /<([a-zA-Z][a-zA-Z0-9-]*)/.exec(this._innerHTML);
-    const child = new FakeFrameEl(tagMatch?.[1] ?? "div");
-    return { firstElementChild: child, childNodes: [child] };
-  }
-  get parentElement() {
-    return this.parentNode;
-  }
-  get children(): FakeFrameEl[] {
-    return this.childNodes.filter((c): c is FakeFrameEl => c instanceof FakeFrameEl);
-  }
-  get firstChild() {
-    return this.childNodes[0] ?? null;
-  }
-  get firstElementChild() {
-    return this.children[0] ?? null;
-  }
-  get nextSibling(): FakeFrameEl | FakeFrameText | null {
-    if (!this.parentNode) return null;
-    const i = this.parentNode.childNodes.indexOf(this);
-    return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
-  }
-  get isConnected(): boolean {
-    let cur: FakeFrameEl | null = this;
-    while (cur) {
-      if (cur.localName === "html") return true;
-      cur = cur.parentNode;
-    }
-    return false;
-  }
-  append(...nodes: (FakeFrameEl | FakeFrameText)[]) {
-    for (const n of nodes) {
-      n.parentNode = this;
-      this.childNodes.push(n);
-    }
-  }
-  appendChild<T extends FakeFrameEl | FakeFrameText>(n: T): T {
-    this.append(n);
-    return n;
-  }
-  insertBefore<T extends FakeFrameEl | FakeFrameText>(n: T, ref: FakeFrameEl | FakeFrameText | null): T {
-    n.remove();
-    n.parentNode = this;
-    if (!ref) this.childNodes.push(n);
-    else {
-      const i = this.childNodes.indexOf(ref);
-      if (i >= 0) this.childNodes.splice(i, 0, n);
-      else this.childNodes.push(n);
-    }
-    return n;
-  }
-  replaceChild<T extends FakeFrameEl | FakeFrameText>(next: T, old: FakeFrameEl | FakeFrameText): FakeFrameEl | FakeFrameText {
-    next.remove();
-    const i = this.childNodes.indexOf(old);
-    if (i >= 0) {
-      old.parentNode = null;
-      next.parentNode = this;
-      this.childNodes[i] = next;
-    }
-    return old;
-  }
-  removeChild<T extends FakeFrameEl | FakeFrameText>(child: T): T {
-    this.childNodes = this.childNodes.filter((c) => c !== child);
-    child.parentNode = null;
-    return child;
-  }
-  replaceChildren(...nodes: (FakeFrameEl | FakeFrameText)[]) {
-    for (const c of this.childNodes) c.parentNode = null;
-    this.childNodes = [];
-    this.append(...nodes);
-  }
-  remove() {
-    if (!this.parentNode) return;
-    this.parentNode.childNodes = this.parentNode.childNodes.filter((c) => c !== this);
-    this.parentNode = null;
-  }
-  setAttribute(k: string, v: string) {
-    this.attrs.set(k, v);
-  }
-  getAttribute(k: string) {
-    return this.attrs.get(k) ?? null;
-  }
-  hasAttribute(k: string) {
-    return this.attrs.has(k);
-  }
-  removeAttribute(k: string) {
-    this.attrs.delete(k);
-  }
-  toggleAttribute(k: string, force?: boolean) {
-    const on = force === undefined ? !this.attrs.has(k) : force;
-    if (on) this.attrs.set(k, "");
-    else this.attrs.delete(k);
-    return on;
-  }
-  attachShadow(_init: { mode: string }) {
-    this.shadowRoot = new FakeFrameShadow();
-    return this.shadowRoot;
-  }
-  addEventListener(type: string, fn: EventListener) {
-    const list = this.listeners.get(type) ?? [];
-    list.push(fn);
-    this.listeners.set(type, list);
-  }
-  removeEventListener(type: string, fn: EventListener) {
-    this.listeners.set(
-      type,
-      (this.listeners.get(type) ?? []).filter((f) => f !== fn)
-    );
-  }
-  contains(n: unknown): boolean {
-    return this === n || this.childNodes.some((c) => (c instanceof FakeFrameEl ? c.contains(n) : c === n));
-  }
-  closest(sel: string): FakeFrameEl | null {
-    if (sel.includes(this.localName)) return this;
-    return this.parentNode?.closest(sel) ?? null;
-  }
-  querySelector(sel: string): FakeFrameEl | null {
-    for (const c of this.children) {
-      if (c.localName === sel.toLowerCase() || (sel.startsWith(".") && c.classList.contains(sel.slice(1)))) return c;
-      const d = c.querySelector(sel);
-      if (d) return d;
-    }
-    return null;
-  }
-  querySelectorAll(_sel: string): FakeFrameEl[] {
-    return [];
-  }
-  getBoundingClientRect() {
-    return { left: 10, top: 20, right: 210, bottom: 60, width: 200, height: 40 };
-  }
-  focus() {}
-  blur() {}
-}
-
-class FakeFrameShadow {
-  firstChild: FakeFrameEl | null = null;
-  private box = new FakeFrameEl("div");
-  private byId = new Map<string, FakeFrameEl>();
-  private _html = "";
-  get innerHTML() {
-    return this._html;
-  }
-  set innerHTML(v: string) {
-    this._html = v;
-    this.firstChild = this.box;
-    this.byId.clear();
-    this.byId.set("c", this.box);
-    for (const id of ["pill", "undo", "cbtn"]) this.byId.set(id, new FakeFrameEl("div"));
-  }
-  getElementById(id: string) {
-    let el = this.byId.get(id);
-    if (!el) {
-      el = new FakeFrameEl("div");
-      this.byId.set(id, el);
-    }
-    return el;
-  }
-  addEventListener() {}
-  removeEventListener() {}
-  querySelector(_sel: string) {
-    return this.box;
-  }
-  querySelectorAll() {
-    return [];
-  }
-}
-
-interface FrameHarness {
-  win: Record<string, unknown>;
-  doc: Record<string, unknown>;
-  html: FakeFrameEl;
-  head: FakeFrameEl;
-  body: FakeFrameEl;
-  parent: { postMessage: (msg: unknown, origin: string) => void };
-  posted: { msg: unknown; origin: string }[];
-  storage: Map<string, string>;
-  rafs: (() => void)[];
-  dispatchedEvents: { type: string; detail?: unknown }[];
-  reloads: number;
-  placedCalls: number;
-  applyFilesResult: "skip" | "restyled" | "reload";
-  readerConfig: { shell: string; prefix: string; src: string; worker?: boolean; editor?: { fonts?: string } };
-  fireWin(type: string, ev?: Record<string, unknown>): void;
-  fireDoc(type: string, ev?: Record<string, unknown>): void;
-  sendShell(data: unknown): void;
-  flushRafs(): void;
-  resetRun(htmlSrc: string, port: FakePort): void;
-  install(): () => void;
-}
-
-let cachedHarness: FrameHarness | null = null;
-let frameLoaded = false;
-let initialUploadsAsked = false;
-
-function getHarness(): FrameHarness {
-  if (cachedHarness) return cachedHarness;
-
-  const winListeners = new Map<string, { fn: EventListener; capture: boolean; once: boolean }[]>();
-  const docListeners = new Map<string, { fn: EventListener; capture: boolean; once: boolean }[]>();
-  const posted: { msg: unknown; origin: string }[] = [];
-  const storage = new Map<string, string>();
-  const rafs: (() => void)[] = [];
-  const dispatchedEvents: { type: string; detail?: unknown }[] = [];
-  const html = new FakeFrameEl("html");
-  const head = new FakeFrameEl("head");
-  const body = new FakeFrameEl("body");
-  html.append(head, body);
-
-  const addL = (
-    map: Map<string, { fn: EventListener; capture: boolean; once: boolean }[]>,
-    type: string,
-    fn: EventListener,
-    o?: AddEventListenerOptions | boolean
-  ) => {
-    const capture = typeof o === "boolean" ? o : !!o?.capture;
-    const once = typeof o === "object" && !!o?.once;
-    const list = map.get(type) ?? [];
-    list.push({ fn, capture, once });
-    map.set(type, list);
-    if (typeof o === "object" && o?.signal) {
-      o.signal.addEventListener("abort", () => remL(map, type, fn, capture));
-    }
-  };
-  const remL = (
-    map: Map<string, { fn: EventListener; capture: boolean; once: boolean }[]>,
-    type: string,
-    fn: EventListener,
-    o?: EventListenerOptions | boolean
-  ) => {
-    const capture = typeof o === "boolean" ? o : !!o?.capture;
-    const list = map.get(type) ?? [];
-    map.set(
-      type,
-      list.filter((l) => !(l.fn === fn && l.capture === capture))
-    );
-  };
-  const fireL = (map: Map<string, { fn: EventListener; capture: boolean; once: boolean }[]>, type: string, ev: Record<string, unknown>) => {
-    for (const l of [...(map.get(type) ?? [])]) {
-      if (l.once) remL(map, type, l.fn, l.capture);
-      l.fn(ev as unknown as Event);
-    }
-  };
-
-  const parent = {
-    postMessage(msg: unknown, origin: string) {
-      posted.push({ msg, origin });
-    },
-  };
-
-  const harness: FrameHarness = {
-    win: {},
-    doc: {},
-    html,
-    head,
-    body,
-    parent,
-    posted,
-    storage,
-    rafs,
-    dispatchedEvents,
-    reloads: 0,
-    placedCalls: 0,
-    applyFilesResult: "restyled",
-    readerConfig: { shell: SHELL, prefix: "/d/doc1/", src: sourceDigest(DOC_HTML), editor: { fonts: "/erga/fonts.css" } },
-    fireWin(type, ev = {}) {
-      fireL(winListeners, type, { type, ...ev });
-    },
-    fireDoc(type, ev = {}) {
-      fireL(docListeners, type, { type, ...ev });
-    },
-    sendShell(data) {
-      fireL(winListeners, "message", { type: "message", source: parent, origin: SHELL, data });
-    },
-    flushRafs() {
-      for (let i = 0; i < 6 && rafs.length > 0; i++) {
-        for (const fn of rafs.splice(0)) fn();
-      }
-    },
-    resetRun(htmlSrc: string, port: FakePort) {
-      posted.length = 0;
-      storage.clear();
-      rafs.length = 0;
-      dispatchedEvents.length = 0;
-      harness.reloads = 0;
-      harness.placedCalls = 0;
-      harness.applyFilesResult = "restyled";
-      harness.readerConfig.src = sourceDigest(htmlSrc);
-      html.attrs.clear();
-      head.childNodes = [];
-      body.childNodes = [];
-      const pEl = new FakeFrameEl("p");
-      pEl.setAttribute("id", "a");
-      pEl.append(new FakeFrameText("Hello"));
-      body.append(pEl);
-      harness.win.ergaDrop = undefined;
-      (harness.win.__ergaReader as Record<string, unknown>).roomPort = port;
-      ((harness.win.__ergaReader as Record<string, unknown>).keys as { held: unknown[] }).held.length = 0;
-    },
-    install() {
-      const saved = saveGlobals([
-        "window",
-        "document",
-        "location",
-        "sessionStorage",
-        "Element",
-        "MutationObserver",
-        "ResizeObserver",
-        "matchMedia",
-        "getComputedStyle",
-        "getSelection",
-        "requestAnimationFrame",
-        "cancelAnimationFrame",
-        "addEventListener",
-        "removeEventListener",
-        "dispatchEvent",
-        "setInterval",
-        "clearInterval",
-        "scrollX",
-        "scrollY",
-        "innerWidth",
-        "innerHeight",
-        "performance",
-        "createImageBitmap",
-      ]);
-      saved.set("window", harness.win);
-      saved.set("document", harness.doc);
-      saved.set("location", harness.win.location);
-      saved.set("sessionStorage", harness.win.sessionStorage);
-      saved.set("Element", FakeFrameEl);
-      saved.set(
-        "MutationObserver",
-        class {
-          observe() {}
-          disconnect() {}
-        }
-      );
-      saved.set(
-        "ResizeObserver",
-        class {
-          observe() {}
-          disconnect() {}
-        }
-      );
-      saved.set("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-      saved.set("getComputedStyle", harness.win.getComputedStyle);
-      saved.set("getSelection", harness.doc.getSelection);
-      saved.set("requestAnimationFrame", (fn: () => void) => {
-        rafs.push(fn);
-        return rafs.length;
-      });
-      saved.set("cancelAnimationFrame", () => {});
-      saved.set("addEventListener", harness.win.addEventListener);
-      saved.set("removeEventListener", harness.win.removeEventListener);
-      saved.set("dispatchEvent", harness.win.dispatchEvent);
-      saved.set("setInterval", () => 1);
-      saved.set("clearInterval", () => {});
-      saved.set("scrollX", 0);
-      saved.set("scrollY", 0);
-      saved.set("innerWidth", 1000);
-      saved.set("innerHeight", 800);
-      saved.set("performance", { mark() {}, getEntriesByType: () => [{ domContentLoadedEventStart: 10 }] });
-      saved.set("createImageBitmap", async () => ({ width: 320, height: 200, close() {} }));
-      return () => saved.restore();
-    },
-  };
-
-  const docObj: Record<string, unknown> = {
-    documentElement: html,
-    head,
-    body,
-    defaultView: null as unknown,
-    readyState: "complete",
-    hidden: false,
-    visibilityState: "visible",
-    activeElement: null,
-    hasFocus: () => true,
-    createElement: (tag: string) => {
-      const el = new FakeFrameEl(tag);
-      el.ownerDocument = docObj;
-      return el;
-    },
-    createTextNode: (text: string) => new FakeFrameText(text),
-    createRange: () => ({
-      setStart() {},
-      setEnd() {},
-      getClientRects: () => [{ left: 10, top: 20, width: 2, height: 16 }],
-      getBoundingClientRect: () => ({ left: 10, top: 20, width: 2, height: 16 }),
-    }),
-    getSelection: () => ({ focusNode: null, focusOffset: 0, isCollapsed: true, removeAllRanges() {} }),
-    querySelector: (sel: string) => html.querySelector(sel),
-    querySelectorAll: (sel: string) => html.querySelectorAll(sel),
-    addEventListener: (t: string, fn: EventListener, o?: AddEventListenerOptions | boolean) => addL(docListeners, t, fn, o),
-    removeEventListener: (t: string, fn: EventListener, o?: EventListenerOptions | boolean) => remL(docListeners, t, fn, o),
-  };
-
-  const locObj = {
-    origin: "https://pages.example.com",
-    pathname: "/d/doc1/index.html",
-    search: "",
-    hash: "",
-    href: "https://pages.example.com/d/doc1/index.html",
-    reload() {
-      harness.reloads++;
-    },
-  };
-
-  const FakeObs = class {
-    observe() {}
-    disconnect() {}
-  };
-  const winObj: Record<string, unknown> = {
-    parent,
-    document: docObj,
-    location: locObj,
-    Element: FakeFrameEl,
-    ResizeObserver: FakeObs,
-    MutationObserver: FakeObs,
-    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    requestAnimationFrame: (fn: () => void) => {
-      rafs.push(fn);
-      return rafs.length;
-    },
-    cancelAnimationFrame: () => {},
-    getSelection: docObj.getSelection,
-    scrollX: 0,
-    scrollY: 0,
-    innerWidth: 1000,
-    innerHeight: 800,
-    CSS: { highlights: new Map() },
-    console,
-    sessionStorage: {
-      getItem: (k: string) => storage.get(k) ?? null,
-      setItem: (k: string, v: string) => storage.set(k, v),
-      removeItem: (k: string) => storage.delete(k),
-    },
-    setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
-    clearTimeout: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
-    setInterval: () => 1,
-    clearInterval: () => {},
-    addEventListener: (t: string, fn: EventListener, o?: AddEventListenerOptions | boolean) => addL(winListeners, t, fn, o),
-    removeEventListener: (t: string, fn: EventListener, o?: EventListenerOptions | boolean) => remL(winListeners, t, fn, o),
-    dispatchEvent: (ev: Event) => {
-      dispatchedEvents.push({ type: ev.type, detail: (ev as CustomEvent).detail });
-      fireL(winListeners, ev.type, ev as unknown as Record<string, unknown>);
-      return true;
-    },
-    getComputedStyle: () => ({
-      backgroundColor: "rgb(255, 255, 255)",
-      backgroundImage: "none",
-      boxShadow: "none",
-      borderRadius: "0px",
-    }),
-    __ergaText: () => false,
-    __ergaReader: {
-      config: harness.readerConfig,
-      keys: { held: [], letGo() {} },
-      roomPort: null as unknown,
-      applyFiles: async () => harness.applyFilesResult,
-      placed: () => {
-        harness.placedCalls++;
-      },
-    },
-  };
-  docObj.defaultView = winObj;
-  harness.win = winObj;
-  harness.doc = docObj;
-  cachedHarness = harness;
-  return harness;
-}
-
-async function ensureFrameLoaded(h: FrameHarness) {
-  if (frameLoaded) return;
-  frameLoaded = true;
-  await import("../../../page-runtime/room/frame.ts");
-  initialUploadsAsked = h.posted.some((p) => (p.msg as { type: string }).type === "erga-uploads-ask");
-}
-
-function makeEditMode(overrides: Partial<EditMode & { mode: "edit" | "standby" }> = {}): EditMode {
-  return {
-    type: "erga-mode",
-    mode: "edit",
-    doc: "d1",
-    path: "index.html",
-    me: ADA,
-    tab: "t1",
-    notes: 12,
-    corners: [10, 20],
-    ...overrides,
-  } as EditMode;
-}
-
-async function bootEdit(
-  h: FrameHarness,
-  serverDoc: Y.Doc,
-  epoch: string,
-  modeOverrides: Partial<EditMode & { mode: "edit" | "standby" }> = {}
-) {
-  const port = new FakePort();
-  h.resetRun(files(serverDoc).get("index.html")!.toString(), port);
-  h.sendShell(makeEditMode(modeOverrides));
-  await flushMicrotasks(24);
-  const startBytes = encodeStart(makeHello(epoch), Y.encodeStateAsUpdate(serverDoc));
-  port.deliver({ type: "start", bytes: toBuf(startBytes) });
-  port.deliver({ type: "open" });
-  port.deliver(encodeStep2(serverDoc));
-  await flushMicrotasks(40);
-  h.flushRafs();
-  return port;
-}
-
-const FrameModeSchema = Schema.Struct({
-  mode: Schema.Literals([
-    "edit-lifecycle-and-remote",
-    "commenter-uploads-and-remove",
-    "drop-files-and-page-place",
-    "reload-flush-keep-pagehide-stale",
-  ]),
-});
+const OWN_MODES = [
+  "edit-lifecycle-and-remote",
+  "commenter-uploads-and-remove",
+  "drop-files-and-page-place",
+  "reload-flush-keep-pagehide-stale",
+  "own-edits-undo-and-standby",
+  "carry-into-the-next-page",
+  "first-word-retry-and-signed-out",
+] as const;
+type OwnMode = (typeof OWN_MODES)[number];
+/** The histories: on a page with an editor of its own (here), and on one whose text people type in (room-frame-text.ts). */
+const MODES = [...OWN_MODES, ...TEXT_MODES] as const;
+const FrameModeSchema = Schema.Struct({ mode: Schema.Literals(MODES) });
 
 type FrameMode = typeof FrameModeSchema.Type;
+
+/** What each history shows, if frame.ts is right. */
+const EXPECTED: Record<OwnMode, Record<string, unknown>> = {
+  "edit-lifecycle-and-remote": {
+    asked: 1,
+    handle: [true, "hi!", "hi!", "top", null],
+    modKey: [true, false, false],
+    zoom: 1.5,
+    context: true,
+    agentEdit: [true, true],
+    modes: [true, true, true, true],
+    toShellOnly: true,
+  },
+  "commenter-uploads-and-remove": {
+    commenter: [true, 1, 1, false, 0],
+    filesApplied: [[["notes/style.css"]], false],
+    removed: [true, true, true, true],
+    caret: null,
+  },
+  "drop-files-and-page-place": {
+    placed: ["images/drop.png", false, { x: 20, y: 30 }, true],
+    asked: [
+      { x: 20, y: 30, files: [{ kind: "image", type: "image/png", name: "drop.png", width: 320, height: 200 }], final: true },
+      { x: 20, y: 30, files: [{ kind: "file", type: "application/pdf", name: "no.pdf" }], final: true },
+    ],
+    named: ["images/drop-2.png", "files/spec-2.pdf", "", "not today", true, 0],
+    gone: [{ type: "erga-upload-act", path: "images/drop.png", action: "gone" }],
+  },
+  "reload-flush-keep-pagehide-stale": {
+    waitsForAgent: [0, false],
+    reloading: [[{ type: "erga-reload", reason: "render" }], true, [PAGE, null, [], false, "ep-f4"], true],
+    refusedDrop: [[["error", "upload"]], 0, false],
+    stopped: [1, false, false, false, 1],
+    outOfDate: [2, true, "error", "editor", "reload-stopped", true],
+    pagehideSavedCarry: [PAGE, null, "ep-f4"],
+    staleInEditReloaded: 1,
+    staleInStandbyStopped: true,
+  },
+  "own-edits-undo-and-standby": {
+    present: ["ada", "t1", 0, 0],
+    keysTaken: [0, 1],
+    ownEdit: [true, true, true, true],
+    ownEditTold: [["edit"], ["saving"], ["ergaedit"]],
+    caret: PAGE,
+    saved: ["saving", "saved"],
+    refused: [false, true, "error", "editor", "not today", true],
+    remoteEdit: [true, false, 1, ["ergaedit", { remote: true, undo: false }]],
+    undo: [true, true, true, ["ergaedit", { remote: false, undo: true }]],
+    redo: [true, true],
+    standby: [true, null, 2, 0],
+    backIn: [true, "t1"],
+    undoAfterStandby: [true, true, true],
+    view: [["detach"], null],
+  },
+  "carry-into-the-next-page": { next: [true, true, false, true, true] },
+  "first-word-retry-and-signed-out": {
+    standbyWaits: [false, true, 0, 2],
+    editWaits: [1, 0],
+    opened: [true, 0, 1.25, 0],
+    triesAgain: true,
+    signedOut: [false, false],
+    keysBack: [0, 1, true],
+  },
+};
+
+type Timers = Parameters<Parameters<typeof withFakeTimers>[0]>[0];
+const isText = (mode: FrameMode["mode"]): mode is TextMode => (TEXT_MODES as readonly string[]).includes(mode);
+
+/** One history, on a page of its own: what it shows. */
+async function play(mode: OwnMode, timers: Timers): Promise<Record<string, unknown>> {
+  let harness = makeHarness(mode === "commenter-uploads-and-remove" ? DOC_HTML_IMG : DOC_HTML);
+  let restore = harness.install();
+  try {
+    /** Time passes: every wait of up to `ms` ends. */
+    const elapse = async (ms: number) => {
+      for (const e of timers.pending()) if (e.delay <= ms) (e.fired = true), e.fn();
+      await flushMicrotasks(30);
+    };
+    const say = (m: unknown) => harness.sendShell(m);
+    /** The viewer's word. */
+    const word = async (mode: Mode | "view") => {
+      say(mode === "view" ? { type: "erga-mode", mode } : makeEditMode(mode));
+      await flushMicrotasks(24);
+    };
+    /** What the page told the viewer, of one type. */
+    const told = (type: string) => harness.told(type);
+    const fh = () => harness.frame();
+    const shown = () => harness.shown();
+    const call: Call = (edit, input) => (harness.win.__ergaCall as Call)(edit, input);
+    /** The viewer's word (edit, if no other), and the room's answer on a new port. */
+    const boot = async (room: Y.Doc, epoch: string, mode: Mode = {}) => {
+      const port = new FakePort();
+      harness.resetRun(port);
+      await word(mode);
+      answer(port, room, epoch);
+      await flushMicrotasks(40);
+      harness.flushRafs();
+      return port;
+    };
+    /** The page's presence, as the room has it from what the page sent. */
+    const aw = new Awareness(new Y.Doc());
+    const presence = () => [...aw.getStates().values()].find((s) => s.tab) ?? null;
+    const sync = async (port: FakePort, room: Y.Doc) => {
+      await flushMicrotasks(20);
+      return port.take(room, aw);
+    };
+    const dropOn = (name: string, type: string) =>
+      harness.fireDoc("drop", {
+        dataTransfer: { types: ["Files"], files: [new File(["x"], name, { type })], items: [{ kind: "file", type }] },
+        clientX: 20,
+        clientY: 30,
+        preventDefault() {},
+      });
+    const first = mode === "first-word-retry-and-signed-out";
+    const port0 = new FakePort();
+    // (The word and the zoom that loaded the script: the page's first script kept them.)
+    if (first) {
+      harness.resetRun(port0);
+      harness.readyState = "loading";
+      Object.assign(harness.win.__ergaReader as object, {
+        mode: makeEditMode({ mode: "standby" }),
+        zoomed: { type: "erga-zoomed", zoom: 1.25, shows: { left: 0, right: 500 } },
+      });
+    }
+    await loadFrame();
+    const asked = told("erga-uploads-ask").length;
+    let out: Record<string, unknown>;
+
+    if (mode === "edit-lifecycle-and-remote") {
+      const room = makeServerDoc("ep-f1", { [PAGE]: DOC_HTML, "notes/api.js": API_JS, "notes/data.txt": "hi", "data.txt": "top" });
+      const port = await boot(room, "ep-f1");
+      // The page's script gets the files of the page's own folder, and none outside the document; what it
+      // writes goes to that file in the room.
+      const file = harness.win.__ergaFile as (p: string) => { text: string; replace(a: number, b: number, s: string): void } | null;
+      const data = file("data.txt");
+      data?.replace(2, 2, "!");
+      await sync(port, room);
+      const handle = [!!fh()?.page, data?.text, textOf(room, "notes/data.txt"), textOf(room, "data.txt"), file("../../data.txt")];
+
+      // The key that follows a link is held: only the viewer's own word counts.
+      const mod = () => harness.html.hasAttribute("data-erga-mod");
+      say({ type: "erga-mod", on: true });
+      const modKey = [mod()];
+      say({ type: "erga-mod", on: false });
+      modKey.push(mod());
+      harness.fireWin("message", {
+        source: harness.parent,
+        origin: "https://evil.example.com",
+        data: { type: "erga-mod", on: true },
+      });
+      harness.fireWin("message", { source: { other: true }, origin: SHELL, data: { type: "erga-mod", on: true } });
+      modKey.push(mod());
+
+      say({ type: "erga-zoomed", zoom: 1.5, shows: { left: 0, right: 600 } });
+      const zoom = fh()!.zoom;
+
+      // An agent's edit shows on the page.
+      remote(port, room, () => {
+        introduce(room, BOT);
+        files(room)
+          .get(PAGE)!
+          .insert(DOC_HTML.indexOf("Hello") + 5, " world");
+      });
+      await flushMicrotasks(20);
+      const agentEdit = [
+        shown()!.includes("Hello world"),
+        harness.events.some((e) => e.type === "erga-edited" && (e.detail as { remote?: boolean })?.remote === true),
+      ];
+
+      // standby -> edit -> view: out of the room, the page's script has no file, also not by the handle's maker it had.
+      await word({ mode: "standby" });
+      const modes = [fh()!.page === null && !!fh()!.collab];
+      await word({});
+      modes.push(!!fh()!.page && !fh()!.reloading);
+      await word("view");
+      modes.push(harness.win.ergaFrame === undefined && harness.win.__ergaFile === undefined, file("data.txt") === null);
+      const toShellOnly = harness.posted.every((p) => p.origin === SHELL);
+      out = { asked, handle, modKey, zoom, context: told("erga-context").length > 0, agentEdit, modes, toShellOnly };
+    } else if (mode === "commenter-uploads-and-remove") {
+      // (The picture is on three files: this page, in a folder; a page at the top; and a file that is no page.)
+      const room = makeServerDoc("ep-f2", {
+        [PAGE]: DOC_HTML_IMG,
+        "index.html": `<p>x</p>${IMG}`,
+        "notes/note.txt": DOC_HTML_IMG,
+        "notes/style.css": "p{}",
+      });
+      const port = await boot(room, "ep-f2", { comment: true } as Mode);
+      const readOnly = fh()!.page!.readOnly;
+      // (The room says that the comments changed: the page asks the viewer for them again.)
+      const lists = told("erga-comment-op").length;
+      port.deliver({ type: "text", data: `{"type":"comments"}` });
+
+      // Files on their way, the others' and this person's: when they come, their elements load them. Any other
+      // file of the folder that is no page is the page's first script's to apply; a new look needs no reload.
+      say({
+        type: "erga-uploads-of",
+        files: { "images/other.png": { size: 10, login: "bob", name: "Bob", until: Date.now() + 5000 } },
+      });
+      say({
+        type: "erga-uploads",
+        files: [{ path: "images/pic.png", phase: "sending", sent: 5, size: 10 }],
+        landed: ["images/other.png"],
+      });
+      remote(port, room, () => {
+        for (const path of ["images/other.png", "images/pic.png", "notes/b.html"]) files(room).set(path, new Y.Text());
+        files(room).get("notes/style.css")!.insert(0, "/*v2*/");
+      });
+      await flushMicrotasks(20);
+      const filesApplied = [harness.applied, fh()!.reloading];
+
+      // The viewer takes a file's element out of each page that shows it, by the page's own address of it.
+      say({ type: "erga-upload-remove", path: "images/pic.png" });
+      await sync(port, room);
+      const removed = [
+        textOf(room) === DOC_HTML_IMG.replace(`<img src="../images/pic.png">`, ""),
+        textOf(room, "index.html") === "<p>x</p>",
+        textOf(room, "notes/note.txt") === DOC_HTML_IMG,
+        shown() === textOf(room),
+      ];
+      // (A commenter's caret is not shown to the others.)
+      harness.flushRafs();
+      await sync(port, room);
+      const caret = presence()?.cursor ?? null;
+      // (This page names no API of its own: its script's edit is refused, and a commenter hears nothing of it.)
+      const none = await call("add");
+      const commenter = [
+        readOnly,
+        told("erga-commenting").length,
+        told("erga-comment-op").length - lists,
+        none.ok,
+        told("erga-alert").length,
+      ];
+
+      await word("view");
+      // (Out of the room, there is nothing to take out, and nothing breaks.)
+      say({ type: "erga-upload-remove", path: "images/pic.png" });
+      out = { commenter, filesApplied, removed, caret };
+    } else if (mode === "drop-files-and-page-place") {
+      const room = makeServerDoc("ep-f3", { [PAGE]: DOC_HTML, "notes/api.js": API_JS, "files/Spec.pdf": "x" });
+      await boot(room, "ep-f3");
+      const asks: unknown[] = [];
+      const place = (edit: string) => (ask: unknown) => {
+        asks.push(ask);
+        return { box: { x: 10, y: 10, width: 100, height: 80 }, label: "slot", edit, input: { slot: 1 } };
+      };
+      const drop = async (name: string, type: string, n: number) => {
+        dropOn(name, type);
+        for (let i = 0; i < 200 && told("erga-upload").length < n; i++) await flushMicrotasks(8);
+        return told("erga-upload")[n - 1] as { files: { path: string; noPlace?: string }[]; point?: unknown };
+      };
+      const img = (path: string) => `<p><img src="../${path}"></p>`;
+
+      // The page places the file itself (window.ergaDrop): one of its own edits puts it there, by its address from this page.
+      harness.win.ergaDrop = place("add-img");
+      const up1 = await drop("drop.png", "image/png", 1);
+      const one = DOC_HTML.replace("</p>", `</p>${img("images/drop.png")}`);
+      const placed = [up1.files[0].path, "noPlace" in up1.files[0], up1.point, shown() === one];
+      // A second file of that name gets a path of its own; it lands, and the first is still on its way.
+      const sending = { type: "erga-uploads", files: [{ path: "images/drop.png", phase: "sending", sent: 1, size: 9 }] };
+      say(sending);
+      const up2 = await drop("drop.png", "image/png", 2);
+      say(sending);
+      // A file with no place on the page (and a name that the document has, in other letters) goes to the files all the same.
+      harness.win.ergaDrop = undefined;
+      const up3 = await drop("spec.pdf", "application/pdf", 3);
+      // The page's API refuses the edit: the file has no place, and the viewer hears why.
+      harness.win.ergaDrop = place("refuse");
+      const up4 = await drop("no.pdf", "application/pdf", 4);
+      const two = one.replace("</p>", `</p>${img("images/drop-2.png")}`);
+      const named: unknown[] = [up2.files[0].path, up3.files[0].path, up3.files[0].noPlace, up4.files[0].noPlace, shown() === two];
+      named.push(told("erga-upload-act").length);
+
+      // Undo takes the second picture out (it has landed), then the first: its upload stops.
+      fh()!.page!.undo();
+      fh()!.page!.undo();
+      const gone = told("erga-upload-act");
+      await word("view");
+      out = { placed, asked: JSON.parse(JSON.stringify([asks[1], asks.at(-1)])), named, gone };
+    } else if (mode === "reload-flush-keep-pagehide-stale") {
+      const serverDoc = makeServerDoc("ep-f4", { [PAGE]: DOC_HTML, "notes/app.js": "console.log(1)" });
+      const port = await boot(serverDoc, "ep-f4");
+      // (A page whose first script applies no files loads again for each one.)
+      (harness.win.__ergaReader as { applyFiles?: unknown }).applyFiles = undefined;
+      const carry = () => JSON.parse(harness.storage.get(CARRY) ?? "{}");
+
+      // While an agent works, the page waits with the reload; once it is done, the page loads again.
+      const dBot = new Y.Doc();
+      const awBot = new Awareness(dBot);
+      awBot.setLocalState({ user: BOT, busy: true });
+      port.deliver(encodeAw(awBot, [dBot.clientID]));
+      remote(port, serverDoc, () => files(serverDoc).get("notes/app.js")!.insert(0, "/*2*/"));
+      await elapse(300);
+      const waitsForAgent = [told("erga-reload").length, fh()!.reloading];
+      awBot.setLocalState({ user: BOT, busy: false });
+      port.deliver(encodeAw(awBot, [dBot.clientID]));
+      for (let i = 0; i < 4; i++) await elapse(300);
+      // What it keeps for the page that comes: its text with the undo history, and what it holds of the room.
+      const kept = carry();
+      const reloading = [
+        told("erga-reload"),
+        fh()!.reloading,
+        [kept.path, kept.view, kept.held, kept.focus, kept.room?.epoch],
+        kept.state?.doc === textOf(serverDoc),
+      ];
+
+      // A file dropped now has nowhere to go in: an alert says so. And the page that goes keeps nothing more.
+      dropOn("late.png", "image/png");
+      await flushMicrotasks(20);
+      harness.storage.clear();
+      harness.fireWin("pagehide");
+      const refusedDrop = [
+        told("erga-alert").map((a) => [a.alert.kind, a.alert.source]),
+        told("erga-upload").length,
+        harness.storage.has(CARRY),
+      ];
+
+      // The viewer stops the reload: the page stays as it is, in the editor, and what it kept is dropped.
+      say({ type: "erga-leave" });
+      harness.storage.set(CARRY, JSON.stringify(kept));
+      say({ type: "erga-reload-stop" });
+      await flushMicrotasks(16);
+      const stopped = [harness.placedCalls, harness.storage.has(CARRY), fh()!.reloading, fh()!.page!.readOnly, told("erga-alert").length];
+
+      // A change that the page can't show in place (a script) asks for the reload too; stopped again, the page
+      // is out of date: nobody may edit it, and an alert says so.
+      remote(port, serverDoc, () => files(serverDoc).get(PAGE)!.insert(DOC_HTML.indexOf("</body>"), "<script>1</script>"));
+      for (let i = 0; i < 4; i++) await elapse(300);
+      say({ type: "erga-reload-stop" });
+      await flushMicrotasks(16);
+      const { kind, source, key } = told("erga-alert").at(-1)?.alert ?? {};
+      const outOfDate = [told("erga-reload").length, fh()!.page!.readOnly, kind, source, key];
+      // (Out of the editor and back in, the page is still not the text's: it asks to load again.)
+      await word({ mode: "standby" });
+      await word({});
+      outOfDate.push(fh()!.reloading);
+      say({ type: "erga-reload-stop" });
+
+      harness.fireWin("pagehide");
+      const pagehideSavedCarry = [carry().path, carry().view, carry().room?.epoch];
+
+      // The room is of another history now (4409). Editing, the page opens again; standing by, it leaves the room.
+      port.deliver({ type: "close", code: 4409 });
+      await flushMicrotasks(24);
+      const staleInEditReloaded = harness.reloads;
+      await word("view");
+
+      const port2 = await boot(serverDoc, "ep-f4", { mode: "standby" });
+      port2.deliver({ type: "close", code: 4409 });
+      await flushMicrotasks(24);
+      const staleInStandbyStopped = harness.win.ergaFrame === undefined;
+      await word("view");
+
+      out = {
+        waitsForAgent,
+        reloading,
+        refusedDrop,
+        stopped,
+        outOfDate,
+        pagehideSavedCarry,
+        staleInEditReloaded,
+        staleInStandbyStopped,
+      };
+    } else if (mode === "own-edits-undo-and-standby") {
+      // An edit of the page's own goes to the room once, in the page's file; undo takes back that edit alone.
+      const room = makeServerDoc("ep-f5", { [PAGE]: DOC_HTML, "notes/api.js": API_JS, "index.html": DOC_HTML });
+      const port = await boot(room, "ep-f5");
+      const heard = () =>
+        harness.events
+          .splice(0)
+          .filter((e) => e.type !== "erga-editing")
+          .map((e) => e.detail ?? e.type);
+      await sync(port, room);
+      const present = [presence()?.user.user, presence()?.tab, heard().length, told("erga-commenting").length];
+      const keysTaken = [harness.held.length, harness.letGo];
+
+      const made = await call("add", { text: "mine" });
+      await sync(port, room);
+      harness.flushRafs();
+      await sync(port, room);
+      const A = DOC_HTML.replace("</p>", "</p><p>mine</p>");
+      const ownEdit = [made.ok, shown() === A, textOf(room) === A, textOf(room, "index.html") === DOC_HTML];
+      const saves = () => told("erga-save").map((m) => m.at);
+      const activity = () => told("erga-activity").map((m) => m.kind);
+      const ownEditTold = [activity(), saves(), heard()];
+      const caret = presence()?.cursor?.path;
+      // (The room has the edit: the save mark says so once the socket has sent it.)
+      await elapse(150);
+      const saved = saves();
+      // An edit that the page's API refuses is not made at all, and an alert says why, with a fix to ask for.
+      const no = await call("refuse");
+      const { kind, source, detail, fix } = told("erga-alert").at(-1)?.alert ?? {};
+      const refused = [no.ok, shown() === A, kind, source, detail, !!fix];
+
+      remote(port, room, () => files(room).get(PAGE)!.insert(textOf(room).indexOf("Hello"), "Oh, "));
+      await sync(port, room);
+      const B = A.replace("Hello", "Oh, Hello");
+      const remoteEdit = [shown() === B, fh()!.reloading, activity().length, heard()];
+
+      const mine = "<p>mine</p>";
+      const undo = [fh()!.page!.undo(), shown() === B.replace(mine, ""), false, heard()];
+      await sync(port, room);
+      undo[2] = textOf(room) === shown();
+      fh()!.page!.redo();
+      await sync(port, room);
+      const redo = [shown() === B, textOf(room) === B];
+
+      // Standby: the editor is off the page and nobody sees it in the room; what others write meanwhile is the
+      // page's text on the way back in, and is none of this editor's to undo.
+      await word({ mode: "standby" });
+      await sync(port, room);
+      remote(port, room, () => {
+        files(room).get(PAGE)!.insert(textOf(room).indexOf("Hello"), "my ");
+        files(room).get("notes/api.js")!.insert(0, " ");
+      });
+      const standby = [fh()!.page === null, presence(), harness.letGo, harness.applied.length];
+      const C = B.replace("Hello", "my Hello");
+      await word({});
+      await sync(port, room);
+      const backIn = [shown() === C, presence()?.tab];
+      const undone = fh()!.page!.undo();
+      await sync(port, room);
+      const undoAfterStandby = [undone, shown() === C.replace(mine, ""), textOf(room) === shown()];
+
+      say({ type: "erga-mode", mode: "view" });
+      const view = [await sync(port, room), presence()];
+      out = {
+        present,
+        keysTaken,
+        ownEdit,
+        ownEditTold,
+        caret,
+        saved,
+        refused,
+        remoteEdit,
+        undo,
+        redo,
+        standby,
+        backIn,
+        undoAfterStandby,
+        view,
+      };
+    } else if (mode === "carry-into-the-next-page") {
+      // The tab goes (a new release) with an edit that the room never got: the page keeps its editor for the
+      // page that comes in its place.
+      const room = makeServerDoc("ep-f6", { [PAGE]: DOC_HTML, "notes/api.js": API_JS });
+      await boot(room, "ep-f6");
+      await call("add", { text: "mine" });
+      harness.fireWin("pagehide");
+      const kept = harness.storage.get(CARRY)!;
+      // The page that comes, in a window of its own; someone wrote meanwhile.
+      restore();
+      room.transact(() => files(room).get(PAGE)!.insert(DOC_HTML.indexOf("Hello"), "Oh, "));
+      harness = makeHarness(textOf(room));
+      restore = harness.install();
+      await loadFrame();
+      harness.storage.set(CARRY, kept);
+      const port = await boot(room, "ep-f6");
+      await sync(port, room);
+      // The edit is back, on the page and in the room, and it is still this editor's to undo: it alone.
+      const B = DOC_HTML.replace("Hello</p>", "Oh, Hello</p><p>mine</p>");
+      const next = [shown() === B, textOf(room) === B, harness.storage.has(CARRY), fh()!.page!.undo()];
+      next.push(shown() === B.replace("<p>mine</p>", ""));
+      await word("view");
+      out = { next };
+    } else {
+      // Loaded by the word "standby": the page goes to the room once it has loaded. The room doesn't answer:
+      // nobody waits for the editor, so nothing says so.
+      const room = makeServerDoc("ep-f7", { [PAGE]: DOC_HTML });
+      const notes = () => harness.html.children.filter((c) => c.localName === "erga-note").length;
+      const atPort = async () => {
+        await flushMicrotasks(24);
+        return port0.onmessage !== null;
+      };
+      const standbyWaits: unknown[] = [await atPort()];
+      harness.readyState = "complete";
+      harness.fireWin("load");
+      standbyWaits.push(await atPort());
+      await elapse(8000);
+      standbyWaits.push(notes(), harness.held.length);
+      // "edit": now someone waits, and a note says that the room didn't answer, until the viewer says standby.
+      await word({});
+      await elapse(1000);
+      await elapse(8000);
+      const editWaits = [notes()];
+      await word({ mode: "standby" });
+      editWaits.push(notes());
+      // The room answers: the editor opens at the next try, at the zoom the page was loaded with.
+      await word({});
+      answer(port0, room, "ep-f7");
+      await elapse(1000);
+      const opened = [!!fh()?.page, notes(), fh()?.zoom, harness.held.length];
+      // A socket that closes is tried again: until the viewer says that this browser is signed out.
+      port0.sent.length = 0;
+      port0.deliver({ type: "close", code: 1006 });
+      await elapse(60_000);
+      const triesAgain = port0.take(room).includes("attach");
+      port0.deliver({ type: "open" });
+      port0.deliver(encodeStep2(room));
+      await flushMicrotasks(20);
+      say({ type: "erga-out" });
+      port0.deliver({ type: "close", code: 1006 });
+      await elapse(60_000);
+      const signedOut = [port0.take(room).includes("attach")];
+      // (Signed out is for the page's life: the room it joins next is not tried again either.)
+      await word("view");
+      const port1 = await boot(room, "ep-f7");
+      port1.sent.length = 0;
+      port1.deliver({ type: "close", code: 1006 });
+      await elapse(60_000);
+      signedOut.push(port1.take(room).includes("attach"));
+      await word("view");
+      // "view" before the editor is up: the keys held for it go back to the page, and a late answer opens nothing.
+      const port2 = new FakePort();
+      harness.resetRun(port2);
+      await word({});
+      await word("view");
+      answer(port2, room, "ep-f7");
+      await flushMicrotasks(40);
+      const keysBack = [harness.held.length, harness.letGo, harness.win.ergaFrame === undefined];
+      out = { standbyWaits, editWaits, opened, triesAgain, signedOut, keysBack };
+    }
+    return out;
+  } finally {
+    restore();
+  }
+}
 
 defineOracle<FrameMode>({
   id: "page.room-frame",
@@ -713,336 +595,27 @@ defineOracle<FrameMode>({
     authority: "page-runtime/room/frame.ts",
   },
   arbitrary: Arbitrary.schema(FrameModeSchema),
-  states: ["edit-and-remote-synced", "commenter-and-uploads-removed", "drop-placed-and-uploaded", "reload-keep-pagehide-and-stale"],
+  states: MODES,
   histories: {
     fixedSeeds: [0, 1],
     runs: 8,
-    fixed: [
-      { name: "edit-lifecycle-and-remote", enters: ["edit-and-remote-synced"], history: { mode: "edit-lifecycle-and-remote" } },
-      {
-        name: "commenter-uploads-and-remove",
-        enters: ["commenter-and-uploads-removed"],
-        history: { mode: "commenter-uploads-and-remove" },
-      },
-      { name: "drop-files-and-page-place", enters: ["drop-placed-and-uploaded"], history: { mode: "drop-files-and-page-place" } },
-      {
-        name: "reload-flush-keep-pagehide-stale",
-        enters: ["reload-keep-pagehide-and-stale"],
-        history: { mode: "reload-flush-keep-pagehide-stale" },
-      },
-    ],
+    fixed: MODES.map((mode) => ({ name: mode, enters: [mode], history: { mode } })),
   },
-  model: (h) => {
-    switch (h.mode) {
-      case "edit-lifecycle-and-remote":
-        return {
-          initialUploadsAsked: true,
-          frameExposed: true,
-          fileHandleValid: true,
-          fileHandleEscapeNull: true,
-          modAttrSet: true,
-          modAttrCleared: true,
-          wrongOriginAndSourceIgnored: true,
-          zoomUpdated: 1.5,
-          contextPosted: true,
-          remoteTextApplied: true,
-          remoteEventFired: true,
-          standbyKeptCollab: true,
-          reenteredEdit: true,
-          viewStoppedAll: true,
-        };
-      case "commenter-uploads-and-remove":
-        return {
-          commenterReadOnly: true,
-          commentingPosted: true,
-          uploadImgRemoved: true,
-          nonHtmlRestyled: true,
-          signedOutSent: true,
-        };
-      case "drop-files-and-page-place":
-        return {
-          dropUploadPosted: true,
-          dropImagePlacedInDoc: true,
-          noPlaceDropUploadPosted: true,
-          noPlaceFlagSet: true,
-        };
-      case "reload-flush-keep-pagehide-stale":
-        return {
-          reloadPosted: true,
-          carriedSavedOnReload: true,
-          keepCalledPlaced: true,
-          pagehideSavedCarry: true,
-          staleInEditReloaded: 1,
-          staleInStandbyStopped: true,
-        };
-    }
-  },
+  model: (h) => (isText(h.mode) ? TEXT_EXPECTED[h.mode] : EXPECTED[h.mode]),
   targets: [
     {
       name: "real",
       kind: "real",
       async drive(h, observe) {
-        const harness = getHarness();
-        const restore = harness.install();
         const origErr = console.error;
         console.error = () => {};
         try {
-          await withFakeTimers(async (timers) => {
-            await ensureFrameLoaded(harness);
-
-            if (h.mode === "edit-lifecycle-and-remote") {
-              const serverDoc = makeServerDoc("ep-f1", { "index.html": DOC_HTML, "api.js": API_JS, "data.txt": "hi" });
-              const port = await bootEdit(harness, serverDoc, "ep-f1");
-              const fh = harness.win.ergaFrame as
-                | { page: { state: { doc: { toString(): string } } } | null; collab: unknown; zoom: number }
-                | undefined;
-              const frameExposed = !!fh?.page && !!fh?.collab;
-              const fileFn = harness.win.__ergaFile as (p: string) => unknown;
-              const fileHandleValid = fileFn("data.txt") !== null;
-              const fileHandleEscapeNull = fileFn("../secret.txt") === null;
-
-              harness.sendShell({ type: "erga-mod", on: true });
-              const modAttrSet = harness.html.hasAttribute("data-erga-mod");
-              harness.sendShell({ type: "erga-mod", on: false });
-              const modAttrCleared = !harness.html.hasAttribute("data-erga-mod");
-              harness.fireWin("message", {
-                source: harness.parent,
-                origin: "https://evil.example.com",
-                data: { type: "erga-mod", on: true },
-              });
-              harness.fireWin("message", { source: { other: true }, origin: SHELL, data: { type: "erga-mod", on: true } });
-              const wrongOriginAndSourceIgnored = !harness.html.hasAttribute("data-erga-mod");
-
-              harness.sendShell({
-                type: "erga-zoomed",
-                zoom: 1.5,
-                shows: { left: 0, right: 600 },
-                keep: "width",
-                lay: { w: 1, h: 1 },
-                off: false,
-                pinched: false,
-              });
-              const zoomUpdated = fh!.zoom;
-              harness.sendShell({ type: "erga-notes", notes: 24 });
-              harness.sendShell({ type: "erga-corners", corners: [8, 16] });
-              harness.sendShell({ type: "erga-comments", show: false });
-              harness.sendShell({ type: "erga-comment-op-answer", id: 999, ok: true, result: [] });
-              const contextPosted = harness.posted.some((p) => (p.msg as { type: string }).type === "erga-context");
-
-              // Remote edit from an agent
-              const beforeVec = Y.encodeStateVector(serverDoc);
-              serverDoc.transact(() => {
-                introduce(serverDoc, BOT);
-                const t = files(serverDoc).get("index.html")!;
-                const idx = t.toString().indexOf("Hello");
-                t.insert(idx + 5, " world");
-              });
-              port.deliver(encodeUpd(Y.encodeStateAsUpdate(serverDoc, beforeVec)));
-              await flushMicrotasks(20);
-              const remoteTextApplied = fh!.page!.state.doc.toString().includes("Hello world");
-              const remoteEventFired = harness.dispatchedEvents.some(
-                (e) => e.type === "erga-edited" && (e.detail as { remote?: boolean })?.remote === true
-              );
-
-              // standby -> edit -> view
-              harness.sendShell(makeEditMode({ mode: "standby" }));
-              await flushMicrotasks(16);
-              const standbyKeptCollab = fh!.page === null && fh!.collab !== null;
-
-              harness.sendShell(makeEditMode({ mode: "edit" }));
-              await flushMicrotasks(24);
-              const reenteredEdit = fh!.page !== null;
-
-              harness.sendShell({ type: "erga-mode", mode: "view" });
-              await flushMicrotasks(16);
-              const viewStoppedAll = harness.win.ergaFrame === undefined && harness.win.__ergaFile === undefined;
-
-              observe("reach", "edit-and-remote-synced");
-              observe("out", {
-                initialUploadsAsked,
-                frameExposed,
-                fileHandleValid,
-                fileHandleEscapeNull,
-                modAttrSet,
-                modAttrCleared,
-                wrongOriginAndSourceIgnored,
-                zoomUpdated,
-                contextPosted,
-                remoteTextApplied,
-                remoteEventFired,
-                standbyKeptCollab,
-                reenteredEdit,
-                viewStoppedAll,
-              });
-            } else if (h.mode === "commenter-uploads-and-remove") {
-              const serverDoc = makeServerDoc("ep-f2", { "index.html": DOC_HTML_IMG, "style.css": "p{}" });
-              const port = await bootEdit(harness, serverDoc, "ep-f2", { comment: true } as Partial<EditMode & { mode: "edit" }>);
-              const fh = harness.win.ergaFrame as { page: { readOnly: boolean }; collab: { current(): string } };
-              const commenterReadOnly = fh.page.readOnly;
-              const commentingPosted = harness.posted.some((p) => (p.msg as { type: string }).type === "erga-commenting");
-
-              // Uploads messages & removal of image from Y.Text
-              harness.sendShell({
-                type: "erga-uploads-of",
-                files: { "images/other.png": { size: 10, login: "bob", name: "Bob", until: Date.now() + 5000 } },
-              });
-              harness.sendShell({
-                type: "erga-uploads",
-                files: [{ path: "images/pic.png", phase: "sending", sent: 5, size: 10 }],
-                landed: ["images/other.png"],
-              });
-              harness.sendShell({ type: "erga-upload-remove", path: "images/pic.png" });
-              await flushMicrotasks(16);
-              const uploadImgRemoved = !fh.collab.current().includes("images/pic.png");
-
-              // Non-HTML file change -> restyled via __ergaReader.applyFiles
-              const beforeCss = Y.encodeStateVector(serverDoc);
-              serverDoc.transact(() => files(serverDoc).get("style.css")!.insert(0, "/*v2*/"));
-              port.deliver(encodeUpd(Y.encodeStateAsUpdate(serverDoc, beforeCss)));
-              await flushMicrotasks(20);
-              const nonHtmlRestyled = harness.reloads === 0;
-
-              // erga-out
-              harness.sendShell({ type: "erga-out" });
-              const signedOutSent = true;
-
-              harness.sendShell({ type: "erga-mode", mode: "view" });
-              await flushMicrotasks(16);
-              observe("reach", "commenter-and-uploads-removed");
-              observe("out", {
-                commenterReadOnly,
-                commentingPosted,
-                uploadImgRemoved,
-                nonHtmlRestyled,
-                signedOutSent,
-              });
-            } else if (h.mode === "drop-files-and-page-place") {
-              const serverDoc = makeServerDoc("ep-f3", { "index.html": DOC_HTML, "api.js": API_JS });
-              await bootEdit(harness, serverDoc, "ep-f3");
-              const fh = harness.win.ergaFrame as { page: { state: { doc: { toString(): string } } } };
-
-              // Drop 1: window.ergaDrop provides a valid PagePlace -> runs api.js "add-img"
-              harness.win.ergaDrop = () => ({
-                box: { x: 10, y: 10, width: 100, height: 80 },
-                label: "slot",
-                edit: "add-img",
-                input: { slot: 1 },
-              });
-              const pic = new File(["png"], "drop-slot.png", { type: "image/png" });
-              harness.fireDoc("drop", {
-                dataTransfer: { types: ["Files"], files: [pic], items: [{ kind: "file", type: "image/png" }] },
-                clientX: 20,
-                clientY: 20,
-                preventDefault() {},
-              });
-              await flushMicrotasks(40);
-              const waitUpload = async (minCount: number) => {
-                for (let i = 0; i < 40; i++) {
-                  if (harness.posted.filter((p) => (p.msg as { type: string }).type === "erga-upload").length >= minCount) break;
-                  await new Promise<void>((r) => queueMicrotask(r));
-                  await flushMicrotasks(8);
-                }
-              };
-              await waitUpload(1);
-              const uploads1 = harness.posted.filter((p) => (p.msg as { type: string }).type === "erga-upload");
-              const dropUploadPosted = uploads1.length >= 1;
-              const dropImagePlacedInDoc = /images\/drop-slot(-\d+)?\.png/.test(fh.page.state.doc.toString());
-
-              // Drop 2: no window.ergaDrop -> noPlace: ""
-              harness.win.ergaDrop = undefined;
-              const doc2 = new File(["pdf"], "spec.pdf", { type: "application/pdf" });
-              harness.fireDoc("drop", {
-                dataTransfer: { types: ["Files"], files: [doc2], items: [{ kind: "file", type: "application/pdf" }] },
-                clientX: 30,
-                clientY: 30,
-                preventDefault() {},
-              });
-              await flushMicrotasks(40);
-              const uploads2 = harness.posted.filter((p) => (p.msg as { type: string }).type === "erga-upload");
-              const lastUpload = uploads2[uploads2.length - 1]?.msg as { files?: { noPlace?: string }[] } | undefined;
-              const noPlaceDropUploadPosted = uploads2.length >= 2;
-              const noPlaceFlagSet = lastUpload?.files?.[0]?.noPlace === "";
-
-              harness.sendShell({ type: "erga-mode", mode: "view" });
-              await flushMicrotasks(16);
-              observe("reach", "drop-placed-and-uploaded");
-              observe("out", {
-                dropUploadPosted,
-                dropImagePlacedInDoc,
-                noPlaceDropUploadPosted,
-                noPlaceFlagSet,
-              });
-            } else {
-              // reload-flush-keep-pagehide-stale
-              const serverDoc = makeServerDoc("ep-f4", { "index.html": DOC_HTML, "app.js": "console.log(1)" });
-              const port = await bootEdit(harness, serverDoc, "ep-f4");
-              harness.applyFilesResult = "reload";
-
-              // Add a busy agent briefly so refreshSoon waits 300ms, then clear busy so it reloads!
-              const dBot = new Y.Doc();
-              const awBot = new Awareness(dBot);
-              awBot.setLocalState({ user: BOT, busy: true });
-              port.deliver(encodeAw(awBot, [dBot.clientID]));
-
-              const beforeJs = Y.encodeStateVector(serverDoc);
-              serverDoc.transact(() => files(serverDoc).get("app.js")!.insert(0, "/*2*/"));
-              port.deliver(encodeUpd(Y.encodeStateAsUpdate(serverDoc, beforeJs)));
-              await flushMicrotasks(24);
-              // Clear busy agent & fire 300ms refreshSoon timer -> reload() -> flush() -> reloadNow()
-              awBot.setLocalState({ user: BOT, busy: false });
-              port.deliver(encodeAw(awBot, [dBot.clientID]));
-              timers.fireAll();
-              await flushMicrotasks(30);
-              timers.fireAll();
-              await flushMicrotasks(30);
-              timers.fireAll();
-              await flushMicrotasks(30);
-
-              const reloadPosted = harness.posted.some((p) => (p.msg as { type: string }).type === "erga-reload");
-              const carriedSavedOnReload = harness.storage.has("erga:carry:/d/doc1/index.html");
-
-              // erga-leave + erga-reload-stop (keep)
-              harness.sendShell({ type: "erga-leave" });
-              harness.sendShell({ type: "erga-reload-stop" });
-              await flushMicrotasks(16);
-              const keepCalledPlaced = harness.placedCalls >= 1;
-
-              // pagehide while editing saves carry
-              harness.storage.clear();
-              harness.fireWin("pagehide");
-              const pagehideSavedCarry = harness.storage.has("erga:carry:/d/doc1/index.html");
-
-              // Stale 4409 in edit mode -> location.reload()
-              port.deliver({ type: "close", code: 4409 });
-              await flushMicrotasks(24);
-              const staleInEditReloaded = harness.reloads;
-
-              harness.sendShell({ type: "erga-mode", mode: "view" });
-              await flushMicrotasks(16);
-
-              // Stale 4409 in standby mode -> transitions to view (clears ergaFrame)
-              const port2 = await bootEdit(harness, serverDoc, "ep-f4", { mode: "standby" });
-              port2.deliver({ type: "close", code: 4409 });
-              await flushMicrotasks(24);
-              const staleInStandbyStopped = harness.win.ergaFrame === undefined;
-
-              harness.sendShell({ type: "erga-mode", mode: "view" });
-              await flushMicrotasks(16);
-
-              observe("reach", "reload-keep-pagehide-and-stale");
-              observe("out", {
-                reloadPosted,
-                carriedSavedOnReload,
-                keepCalledPlaced,
-                pagehideSavedCarry,
-                staleInEditReloaded,
-                staleInStandbyStopped,
-              });
-            }
-          });
+          const mode = h.mode;
+          const out = await withFakeTimers((timers) => (isText(mode) ? playText(mode, timers) : play(mode, timers)));
+          observe("reach", h.mode);
+          observe("out", out);
         } finally {
           console.error = origErr;
-          restore();
         }
       },
     },
@@ -1058,7 +631,7 @@ defineOracle<FrameMode>({
       corrupt: (trace) =>
         trace.map((o) =>
           o.checkpoint === "out"
-            ? { checkpoint: o.checkpoint, value: { ...(o.value as Record<string, unknown>), fileHandleEscapeNull: false } }
+            ? { checkpoint: o.checkpoint, value: { ...(o.value as Record<string, unknown>), handle: [true, "hi!", "hi!", "top", {}] } }
             : o
         ),
     },

@@ -1,8 +1,8 @@
 // Erga Sites Oracle 1: Pages-Origin Isolation, Rogue SW / Direct-File Boundaries & Parent-Fetch File Endpoint.
 // Owns: server/documents/pages-origin.ts, server/app.ts, server/pages/worker.ts.
 //
-// Below the standard: 26% of the faults planted in server/app.ts are caught (98 of 373); 51% together with
-// api/api-routes-app-deep.oracle.test.ts (191).
+// server/app.ts: the `Survivors:` comment at the top of api/api-routes-app-deep.oracle.test.ts counts this file and
+// that one together.
 
 import { Arbitrary, Schema } from "effect";
 import { FILE, isPagesSite, pagesHost, pagesOrigin, serveParentFetchFile } from "../../../server/documents/pages-origin.ts";
@@ -11,7 +11,7 @@ import type { Platform, Session } from "../../../server/platform.ts";
 import { PAGE_HEADER } from "../../../shared/offline.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import "./pages-origin-frames.ts";
-import { makeHttpsApp, PAGES_DOMAIN } from "../https-app.ts";
+import { APP_HOST, makeHttpsApp, PAGES_DOMAIN } from "../https-app.ts";
 import { specPagesOrigin } from "../auth-model.ts";
 import { checkParentFetchBoundaries, checkWorkerEndpoints } from "./pages-origin-checks.ts";
 import { toyIsPagesSite, toyPagesHost, toyPagesOrigin, type ToyPagesPlatform } from "./toy.ts";
@@ -436,9 +436,27 @@ defineOracle<ParentFetchPlan, ParentFetchPlan, null>({
 // ============================================================================
 
 const PagesProbeSchema = Schema.Struct({
-  kind: Schema.Literals(["erga-sw", "rogue-sw-root", "rogue-sw-nested", "direct-css", "direct-js", "direct-html-fetch"]),
+  kind: Schema.Literals([
+    "erga-sw",
+    "rogue-sw-root",
+    "rogue-sw-nested",
+    "direct-css",
+    "direct-js",
+    "direct-html-fetch",
+    "loader",
+    "navigate",
+    "into-iframe",
+    "into-frame",
+    "into-document",
+    "editor-file",
+    "library",
+  ]),
   method: Schema.Literals(["GET", "HEAD"]),
   docSuffix: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 50 })),
+  /** The host a service worker's script is asked at. Every other probe is a pages origin's. */
+  host: Schema.Literals(["pages", "app", "stray", "domain"]),
+  /** Whether the deploy names the app's host. */
+  appKnown: Schema.Boolean,
 });
 type PagesProbe = typeof PagesProbeSchema.Type;
 
@@ -446,29 +464,126 @@ interface PagesProbeObs {
   readonly status: number;
   readonly setsCookie: boolean;
   readonly leakedBody: boolean;
-  readonly isJs: boolean;
+  /** The Content-Type, without its charset. */
+  readonly type: string;
+  readonly cache: string | null;
+  readonly nosniff: boolean;
+  /** Service-Worker-Allowed: the scope a pages origin's worker may take. */
+  readonly swScope: string | null;
+  /** Whether a cache keeps the answer apart from a service worker's request (Vary). */
+  readonly variesBySw: boolean;
   readonly workerError: string | null;
 }
 
 const SECRET_BODY = "TOP-SECRET-DOCUMENT-CONTENT";
+const SITE_DOMAIN = "site.example.org";
 
-function probePath(plan: PagesProbe): { path: string; swHeader: "script" | ""; dest: "script" | "style" | "empty" } {
+type Mode = "same-origin" | "navigate";
+type Dest = "script" | "style" | "empty" | "iframe" | "frame" | "document";
+
+function probePath(plan: PagesProbe): {
+  path: string;
+  swHeader: "script" | "";
+  dest: Dest;
+  mode: Mode;
+  method: string;
+  host: PagesProbe["host"];
+} {
   const slug = `doc-${plan.docSuffix}`;
+  const sw = (path: string) => ({
+    path,
+    swHeader: "script" as const,
+    dest: "script" as const,
+    mode: "same-origin" as const,
+    method: plan.method,
+    host: plan.host,
+  });
+  const file = (path: string, dest: Dest) => ({
+    path,
+    swHeader: "" as const,
+    dest,
+    mode: "same-origin" as const,
+    method: plan.method,
+    host: "pages" as const,
+  });
+  const page = `/ada/${slug}/index.html`;
   switch (plan.kind) {
     case "erga-sw":
-      return { path: "/erga-sw.js", swHeader: "script", dest: "script" };
+      return sw("/erga-sw.js");
     case "rogue-sw-root":
-      return { path: `/ada/${slug}/sw.js`, swHeader: "script", dest: "script" };
+      return sw(`/ada/${slug}/sw.js`);
     case "rogue-sw-nested":
-      return { path: `/ada/${slug}/sub/evil-sw.js`, swHeader: "script", dest: "script" };
+      return sw(`/ada/${slug}/sub/evil-sw.js`);
     case "direct-css":
-      return { path: `/ada/${slug}/style.css`, swHeader: "", dest: "style" };
+      return file(`/ada/${slug}/style.css`, "style");
     case "direct-js":
-      return { path: `/ada/${slug}/app.js`, swHeader: "", dest: "script" };
+      return file(`/ada/${slug}/app.js`, "script");
     case "direct-html-fetch":
-      return { path: `/ada/${slug}/index.html`, swHeader: "", dest: "empty" };
+      return file(page, "empty");
+    // A browser opens a page with a GET, so the loader's probes are GETs. (To a HEAD the model gives the loader and
+    // the server a 403: not held here.)
+    case "loader":
+      return { ...file("/erga-loader", "empty"), method: "GET" };
+    case "navigate":
+      return { ...file(page, "empty"), mode: "navigate", method: "GET" };
+    case "into-iframe":
+      return { ...file(page, "iframe"), method: "GET" };
+    case "into-frame":
+      return { ...file(page, "frame"), method: "GET" };
+    case "into-document":
+      return { ...file(page, "document"), method: "GET" };
+    case "editor-file":
+      return file("/_erga/main-aaaa1111.js", "script");
+    case "library":
+      return file("/erga/room.js", "script");
   }
 }
+
+/**
+ * What a probe gets. A service worker's script is Erga's own only (/erga-sw.js): on a pages origin, and on the app's
+ * host (where the deploy names none, on any host of the Erga domain), never on a custom domain. Erga's own files (the
+ * editor's, the libraries) are public on a pages origin too. The rest is the pages origin's rule (specPagesOrigin).
+ */
+function specProbe(plan: PagesProbe): PagesProbeObs {
+  const p = probePath(plan);
+  const answer = (status: number, type: string, cache: string, more: Partial<PagesProbeObs> = {}): PagesProbeObs => ({
+    status,
+    setsCookie: false,
+    leakedBody: false,
+    type,
+    cache,
+    nosniff: true,
+    swScope: null,
+    variesBySw: true,
+    workerError: null,
+    ...more,
+  });
+  if (p.host !== "pages")
+    return p.path === "/erga-sw.js" && p.host !== "domain" && (p.host === "app" || !plan.appKnown)
+      ? answer(200, "text/javascript", "no-cache")
+      : answer(403, "text/plain", "no-store");
+  // (These static files have no type of their own.)
+  if (plan.kind === "editor-file") return answer(200, "", "public, max-age=31536000, immutable", { variesBySw: false });
+  if (plan.kind === "library") return answer(200, "text/javascript", "no-cache", { variesBySw: false });
+  const d = specPagesOrigin({
+    path: p.path,
+    method: p.method,
+    secFetchMode: p.mode,
+    secFetchDest: p.dest,
+    serviceWorkerHeader: p.swHeader,
+    hasCookieOrPass: false,
+  });
+  const more = { setsCookie: d.setsCookie, leakedBody: d.exposesDocumentBytes };
+  if (d.kind === "sw") return answer(d.status, "text/javascript", "no-cache", { ...more, swScope: "/" });
+  if (d.kind === "loader") return answer(d.status, "text/html", "public, no-cache", more);
+  return answer(d.status, "text/plain", "no-store", more);
+}
+
+const probe = (kind: PagesProbe["kind"], o: Partial<PagesProbe> = {}) => ({
+  name: [kind, o.host, o.appKnown === false ? "no-app" : "", o.method === "HEAD" ? "head" : ""].filter(Boolean).join("-"),
+  enters: [kind] as readonly string[],
+  build: (): PagesProbe => ({ kind, method: "GET", docSuffix: 7, host: "pages", appKnown: true, ...o }),
+});
 
 defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
   id: "sites.pages-rogue-sw-and-direct-file",
@@ -476,7 +591,7 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
   law: {
     id: "pages-rogue-sw-and-direct-file",
     statement:
-      "On a document's pages origin, /erga-sw.js returns 200 JS without cookies, any other path with Service-Worker: script returns 403, and any unauthenticated direct non-navigation file request returns 403 without leaking document bytes.",
+      "On a document's pages origin, /erga-sw.js returns 200 JS without cookies, any other path with Service-Worker: script returns 403, a navigation gets the one public loader, Erga's own files are public, and any other direct file request returns 403 without leaking document bytes. Off the pages origins a service worker's script is /erga-sw.js on the app's host only.",
     authority: "server/app.ts; server/documents/pages-origin.ts; server/pages/worker.ts",
   },
   arbitrary: Arbitrary.schema(PagesProbeSchema),
@@ -484,65 +599,55 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
     fixedSeeds: [0, 1],
     runs: 24,
     constructed: [
-      {
-        name: "erga-sw-get",
-        enters: ["erga-sw"],
-        build: () => ({ kind: "erga-sw", method: "GET", docSuffix: 1 }),
-      },
-      {
-        name: "rogue-sw-root",
-        enters: ["rogue-sw-root"],
-        build: () => ({ kind: "rogue-sw-root", method: "GET", docSuffix: 2 }),
-      },
-      {
-        name: "rogue-sw-nested",
-        enters: ["rogue-sw-nested"],
-        build: () => ({ kind: "rogue-sw-nested", method: "GET", docSuffix: 3 }),
-      },
-      {
-        name: "direct-css-403",
-        enters: ["direct-css"],
-        build: () => ({ kind: "direct-css", method: "GET", docSuffix: 4 }),
-      },
-      {
-        name: "direct-js-head-403",
-        enters: ["direct-js"],
-        build: () => ({ kind: "direct-js", method: "HEAD", docSuffix: 5 }),
-      },
-      {
-        name: "direct-html-fetch-403",
-        enters: ["direct-html-fetch"],
-        build: () => ({ kind: "direct-html-fetch", method: "GET", docSuffix: 6 }),
-      },
+      { ...probe("erga-sw"), name: "erga-sw-get" },
+      { ...probe("rogue-sw-root"), name: "rogue-sw-root" },
+      { ...probe("rogue-sw-nested"), name: "rogue-sw-nested" },
+      { ...probe("direct-css"), name: "direct-css-403" },
+      { ...probe("direct-js", { method: "HEAD" }), name: "direct-js-head-403" },
+      { ...probe("direct-html-fetch"), name: "direct-html-fetch-403" },
+      // What opens a page gets the loader: its own address, a navigation, a frame's or a tab's request.
+      probe("loader"),
+      probe("navigate"),
+      probe("into-iframe"),
+      probe("into-frame"),
+      probe("into-document"),
+      // Erga's own files, a HEAD too.
+      probe("editor-file"),
+      probe("library", { method: "HEAD" }),
+      // A service worker's script off the pages origins.
+      probe("erga-sw", { host: "app", method: "HEAD" }),
+      probe("rogue-sw-root", { host: "app" }),
+      probe("erga-sw", { host: "stray" }),
+      probe("erga-sw", { host: "stray", appKnown: false }),
+      probe("erga-sw", { host: "domain" }),
+      probe("erga-sw", { host: "domain", appKnown: false }),
     ],
   },
-  states: ["erga-sw", "rogue-sw-root", "rogue-sw-nested", "direct-css", "direct-js", "direct-html-fetch"],
+  states: [
+    "erga-sw",
+    "rogue-sw-root",
+    "rogue-sw-nested",
+    "direct-css",
+    "direct-js",
+    "direct-html-fetch",
+    "loader",
+    "navigate",
+    "into-iframe",
+    "into-frame",
+    "into-document",
+    "editor-file",
+    "library",
+  ],
   determinism: true,
-  model: (plan) => {
-    const p = probePath(plan);
-    const d = specPagesOrigin({
-      path: p.path,
-      method: plan.method,
-      secFetchMode: "same-origin",
-      secFetchDest: p.dest,
-      serviceWorkerHeader: p.swHeader,
-      hasCookieOrPass: false,
-    });
-    return {
-      status: d.status,
-      setsCookie: d.setsCookie,
-      leakedBody: d.exposesDocumentBytes,
-      isJs: d.kind === "sw",
-      workerError: null,
-    };
-  },
+  model: specProbe,
   targets: [
     {
       name: "real",
       kind: "real",
       async drive(plan, observe) {
         observe("reach", plan.kind);
-        const h = makeHttpsApp();
+        const h = makeHttpsApp({ appHost: plan.appKnown ? APP_HOST : "" });
+        Object.assign(h.platform.deploy, { domains: [SITE_DOMAIN] });
         await h.seedUser("ada");
         const docId = `doc${String(plan.docSuffix).padStart(5, "0")}`;
         const slug = `doc-${plan.docSuffix}`;
@@ -555,21 +660,24 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
         });
         const p = probePath(plan);
         const headers: Record<string, string> = {
-          "sec-fetch-mode": "same-origin",
+          "sec-fetch-mode": p.mode,
           "sec-fetch-dest": p.dest,
           "sec-fetch-site": "same-origin",
         };
         if (p.swHeader) headers["service-worker"] = p.swHeader;
-        const url = `https://${docId}-ada.${PAGES_DOMAIN}${p.path}`;
-        const res = await h.callApp(new Request(url, { method: plan.method, headers }));
+        const hosts = { pages: `${docId}-ada.${PAGES_DOMAIN}`, app: APP_HOST, stray: "stray.example.org", domain: SITE_DOMAIN };
+        const res = await h.callApp(new Request(`https://${hosts[p.host]}${p.path}`, { method: p.method, headers }));
         const body = await res.text();
-        const ct = res.headers.get("content-type") ?? "";
         const workerError = plan.kind === "erga-sw" ? await checkWorkerEndpoints() : null;
         observe("result", {
           status: res.status,
           setsCookie: res.headers.getSetCookie().length > 0,
           leakedBody: body.includes(SECRET_BODY),
-          isJs: /javascript/.test(ct),
+          type: (res.headers.get("content-type") ?? "").split(";")[0]!,
+          cache: res.headers.get("cache-control"),
+          nosniff: res.headers.get("x-content-type-options") === "nosniff",
+          swScope: res.headers.get("service-worker-allowed"),
+          variesBySw: (res.headers.get("vary") ?? "").includes("Service-Worker"),
           workerError,
         } satisfies PagesProbeObs);
       },
@@ -579,22 +687,7 @@ defineOracle<PagesProbe, PagesProbe, PagesProbeObs>({
       kind: "toy",
       drive(plan, observe) {
         observe("reach", plan.kind);
-        const p = probePath(plan);
-        const d = specPagesOrigin({
-          path: p.path,
-          method: plan.method,
-          secFetchMode: "same-origin",
-          secFetchDest: p.dest,
-          serviceWorkerHeader: p.swHeader,
-          hasCookieOrPass: false,
-        });
-        observe("result", {
-          status: d.status,
-          setsCookie: d.setsCookie,
-          leakedBody: d.exposesDocumentBytes,
-          isJs: d.kind === "sw",
-          workerError: null,
-        } satisfies PagesProbeObs);
+        observe("result", specProbe(plan));
       },
     },
   ],
@@ -643,13 +736,13 @@ const ClearOriginPlanSchema = Schema.Struct({
 });
 type ClearOriginPlan = Schema.Schema.Type<typeof ClearOriginPlanSchema>;
 
-defineOracle<ClearOriginPlan, ClearOriginPlan, { status: number; expectedCsp: string; expectedArg: string }>({
+defineOracle<ClearOriginPlan, ClearOriginPlan, { status: number; expectedCsp: string; expectedCall: string }>({
   id: "sites.pages-clear-and-loader-origin",
   owns: ["server/app.ts", "server/pages/worker.ts"],
   law: {
     id: "pages-clear-and-loader-origin",
     statement:
-      "On a document's pages origin, /erga-clear and /erga-loader preserve http and port when served locally with deploy.app set, fall back to localhost/127.0.0.1 when unset, and use https://<deploy.app> on non-local hosts.",
+      "On a document's pages origin, /erga-clear and /erga-loader preserve http and port when served locally with deploy.app set, fall back to localhost/127.0.0.1 when unset, and use https://<deploy.app> on non-local hosts. Their script gets the app's origin, or the local port alone when the deploy names no app: never both.",
     authority: "server/app.ts; server/pages/worker.ts",
   },
   arbitrary: Arbitrary.schema(ClearOriginPlanSchema),
@@ -687,11 +780,11 @@ defineOracle<ClearOriginPlan, ClearOriginPlan, { status: number; expectedCsp: st
       return {
         status: 200,
         expectedCsp: `frame-ancestors http://localhost${plan.port} http://127.0.0.1${plan.port}`,
-        expectedArg: JSON.stringify(plan.port),
+        expectedCall: `("",${JSON.stringify(plan.port)});`,
       };
     }
     const origin = local ? `${plan.scheme}://${plan.appHost}${plan.port}` : `https://${plan.appHost}`;
-    return { status: 200, expectedCsp: `frame-ancestors ${origin}`, expectedArg: JSON.stringify(origin) };
+    return { status: 200, expectedCsp: `frame-ancestors ${origin}`, expectedCall: `(${JSON.stringify(origin)},"");` };
   },
   targets: [
     {
@@ -715,7 +808,7 @@ defineOracle<ClearOriginPlan, ClearOriginPlan, { status: number; expectedCsp: st
     if (!r) return violation("pages-clear-and-loader-origin", "res", "missing response");
     if (r.status !== expected.status) return differs("pages-clear-and-loader-origin", "status", r.status, expected.status)!;
     if (!r.csp.includes(expected.expectedCsp)) return differs("pages-clear-and-loader-origin", "csp", r.csp, expected.expectedCsp)!;
-    if (!r.body.includes(expected.expectedArg)) return differs("pages-clear-and-loader-origin", "body", r.body, expected.expectedArg)!;
+    if (!r.body.includes(expected.expectedCall)) return differs("pages-clear-and-loader-origin", "body", r.body, expected.expectedCall)!;
     return pass;
   },
 });

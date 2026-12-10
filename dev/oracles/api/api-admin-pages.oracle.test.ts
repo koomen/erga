@@ -1,5 +1,28 @@
 // Effect 4 Oracles for the admin's gate and its access, users and sign-in pages.
 // Owned targets: server/admin/{users,access,auth,routes,layout}.ts.
+// The checks are in ./admin-access-users-auth.ts and ./admin-routes-and-gate.ts.
+//
+// Survivors: 101 of the 102 faults that gaps.ts plants in server/admin/users.ts are caught.
+//   - `dir.providers[0] ?? ""` without the `?? ""` (1): no provider and "" both ask for an email address.
+//
+// Survivors: 136 of the 161 faults that gaps.ts plants in server/admin/routes.ts are caught, and 5 more hang the run.
+//   - Each row's `action`, the sentence that says what a person does there (12): wording. No page and no answer has
+//     it: only tests/rules/agent-actions.test.ts reads it, to name the row in a failure.
+//   - The service's key "erga/AdminCall" (1): a name. The handler asks for the service by the key it was put under,
+//     whatever the key says.
+//   - `searchParams.get("days") ?? 30` without the `?? 30` (1): no ?days is then 0, which is no span, so 30 days.
+//   - `deployView ? null : routeFor(...)` as always routeFor (1): ROUTES has no row at /admin/deploy/view.
+//   - A HEAD of /admin/deploy/view made a GET (5): the API's handler answers a HEAD as its GET with no body, so the
+//     status and the headers are the same when the HEAD goes to it as it came; and a request made with the method ""
+//     is a GET.
+//
+// Survivors: 62 of the 73 faults that gaps.ts plants in server/admin/layout.ts are caught.
+//   - `url.pathname + url.search` (1): the tool counts a `+` only between numbers, so it never runs this fault. The
+//     law holds the redirect's address with its query.
+//   - The frame's own HTML (10): the crumb "Admin" and its link, the list of crumbs, the heading's tag, the save mark,
+//     the stylesheet's and the script's names and how the script loads, the lede, and `data-section` of a page with no
+//     section (each of the nine pages has one). Not held: these laws say who gets an admin page, and that the sidebar
+//     links each page under its name and marks it, not how its bars look.
 
 import { Arbitrary } from "effect";
 import { defineOracle, differs, type OracleTarget, pass } from "../index.ts";
@@ -39,7 +62,7 @@ defineOracle({
   law: {
     id: "admin-access-users",
     statement:
-      "Access and Users pages render only explicit-role users and invited people, enforce DEV_LOGIN and last-admin locks, switch wording/controls between OAuth and gate modes, and forget cached rules/config before building live rows.",
+      "Access and Users pages render only explicit-role users and invited people, enforce DEV_LOGIN and last-admin locks (the last admin's role alone is fixed; with a second admin, nobody's), switch wording/controls between OAuth and gate modes, and forget cached rules/config before building live rows. An open page's row of a user or an invite is the row a reload shows, and only the rows asked for come back.",
     authority: "server/admin/access.ts",
   },
   arbitrary: Arbitrary.schema(AccessUsersProbeSchema),
@@ -124,6 +147,7 @@ const ROUTES_GATE_SCENARIOS = [
   "get_all_admin_pages_and_params",
   "post_credentials_and_refusals",
   "post_auth_and_deploy_token",
+  "agent_has_each_page_as_a_tool",
   "deploy_view_and_csrf_methods",
 ] as const;
 
@@ -133,7 +157,7 @@ defineOracle({
   law: {
     id: "admin-routes-gate",
     statement:
-      "adminGate and adminRoutes restrict every /admin GET and secret-setting POST to real browser admins (never unauthenticated callers, non-admins, or admin-scoped agent tokens), enforce same-origin CSRF on POST, map typed refusals without leaking secrets or defects, and serve all admin pages and /admin/deploy/view.",
+      "adminGate and adminRoutes restrict every /admin GET and secret-setting POST to real browser admins (never unauthenticated callers, non-admins, or admin-scoped agent tokens), enforce same-origin CSRF on POST, map typed refusals without leaking secrets or defects, and serve all admin pages (each marks itself alone in the sidebar, which links every page under the name of its heading) and /admin/deploy/view. Each page's row names a tool that the admin's agent runs and that refuses a document token and a user who is no admin; a row that sets a secret names none, and refuses the admin's agent. The gate is /admin's alone: a user who is no admin still opens their own pages.",
     authority: "server/admin/routes.ts",
   },
   arbitrary: Arbitrary.schema(RoutesGateProbeSchema),

@@ -1,6 +1,28 @@
 // Oracles for deploy/own/store.ts (local secrets store & namesAt) and deploy/root.ts
 // (repo root, Spotlight no-index markers, scratchRoot, sh/git helpers, CLI output/fail).
 // Imported by dev/oracles/deploy/deploy-own-facts.oracle.test.ts.
+//
+// Survivors: 11 of the 13 faults that gaps.ts plants in deploy/own/store.ts are caught.
+//   - an AWS entry passed on to namesOf (1): an AWS entry read from config.json has no `worker` and no `database`
+//     (deploy/cli/config.ts drops keys its schema does not name), so the names are the address's either way.
+//   - readFileSync's "utf8" as "" (1): JSON.parse reads the bytes as the same text.
+//
+// Below the standard: 72% of the faults planted in deploy/root.ts are caught (73 of 101).
+// Survivors: 73 of the 101 faults that gaps.ts plants in deploy/root.ts are caught.
+//   - CLT_BIN's choice (18): whether git is a Mac's command line tools' is decided one time, when the file loads,
+//     by this machine's files and PATH; a history cannot give the file another machine. Each fault leaves CLT_BIN
+//     as it is here or empty, and the law holds both: it reads the choice from GIT_BIN, then asks for the tools'
+//     folder first on PATH, or for plain `git` and the PATH as given.
+//   - GIT_BIN's plain "git" (2): this Mac has the command line tools, so CLT_BIN is set: the name is never taken,
+//     and `join(CLT_BIN, "git")` with no condition is the same path.
+//   - `if (!CLT_BIN) return env` (2): this Mac has the command line tools, so CLT_BIN is set and the line never
+//     returns. On a machine without them the history checks that fastGitEnv gives the PATH back as it is.
+//   - markErgaNoIndex's own `process.platform != "darwin"` (1): off a Mac, markNoIndex refuses each folder too.
+//   - `main != repoRoot` as true (1): the repo's folders are marked a second time, and a marker that is there stays.
+//   - scratchRoot's `return "/private/tmp"` (2): runs only if /private/tmp/erga.noindex cannot be made; a test cannot
+//     cause that on the real path.
+//   - stdin of no bytes for "ignore" (1): a command that reads gets the end of input at once either way.
+//   - `o.env ?? process.env` as `o.env` (1): Bun.spawnSync with no env gives the child process.env too.
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -239,7 +261,7 @@ defineOracle({
   law: {
     id: "deploy-root-helpers",
     statement:
-      "ROOT points to the repo, forbidRealErga refuses writes inside ERGA_NO_REAL_ERGA (and its subdirectories) across writeConfig/saveSecrets/putSecret/keepLast/writePlan while allowing temp and prefix-lookalike dirs, markNoIndex/markErgaNoIndex stamp only existing known folders without throwing on read-only paths, scratchRoot provides an indexed-excluded temp folder, sh/git capture trimmed stdio/exit codes, and say/pass/fail format output and exit 1.",
+      "ROOT points to the repo, forbidRealErga refuses writes inside ERGA_NO_REAL_ERGA (and its subdirectories) across writeConfig/saveSecrets/putSecret/keepLast/writePlan while allowing temp and prefix-lookalike dirs, markNoIndex/markErgaNoIndex stamp only existing known folders without throwing on read-only paths and stamp nothing off a Mac, scratchRoot provides an indexed-excluded temp folder on a Mac and the system's temp folder elsewhere, sh/git capture trimmed stdio/exit codes, a git command runs the resolved git and needs no PATH for it, and say/pass/fail format output and exit 1.",
     authority: "deploy/root.ts",
   },
   arbitrary: Arbitrary.schema(RootHistorySchema),
@@ -273,12 +295,14 @@ defineOracle({
     noIndexReadOnlySafe: true,
     ergaMarkedExpected: true,
     scratchValid: true,
+    offMac: { marked: [], scratchIsSystemTemp: true },
     shResult:
       h.shExitCode == 0
         ? { ok: true, code: 0, out: "in-data|env-ok", err: "warn-err" }
         : { ok: false, code: 7, out: "out-line", err: "err-line" },
     shDefaultCwdIsRoot: true,
     gitInsideRepo: true,
+    gitNeedsNoPath: true,
     fastGitOk: true,
     sayLogs: ["", "hello", "PASS  done"],
     failLogs: h.failWithNext ? ["FAIL  bad thing", "NEXT  try again"] : ["FAIL  bad thing"],
@@ -402,6 +426,25 @@ defineOracle({
             ? sr == "/private/tmp/erga.noindex" && existsSync(sr) && existsSync(join(sr, ".metadata_never_index"))
             : sr == tmpdir();
 
+          // Off a Mac: no marker in any folder, and the scratch folder is the system's. The platform is another one only
+          // inside this block, which waits for nothing, so no other code sees it.
+          const offMacRepo = join(base, "off-mac");
+          for (const d of allKnown) mkdirSync(join(offMacRepo, d), { recursive: true });
+          const platform = Object.getOwnPropertyDescriptor(process, "platform") as PropertyDescriptor;
+          let offMacScratch: string;
+          try {
+            Object.defineProperty(process, "platform", { ...platform, value: "linux" });
+            markNoIndex(offMacRepo);
+            markErgaNoIndex(offMacRepo, join(offMacRepo, ".erga"));
+            offMacScratch = scratchRoot();
+          } finally {
+            Object.defineProperty(process, "platform", platform);
+          }
+          const offMac = {
+            marked: ["", ...allKnown].filter((d) => existsSync(join(offMacRepo, d, ".metadata_never_index"))),
+            scratchIsSystemTemp: offMacScratch == tmpdir(),
+          };
+
           // sh & git
           const shResult =
             h.shExitCode == 0
@@ -431,6 +474,9 @@ defineOracle({
           const gitInsideRepo = gitRes.ok && gitRes.out == "true";
           const cltDir = "/Library/Developer/CommandLineTools/usr/bin";
           const cltActive = GIT_BIN == join(cltDir, "git");
+          // With the command line tools, a git command runs their git by its path: a PATH with no git in it is no obstacle.
+          const gitNeedsNoPath =
+            !cltActive || sh(["git", "--version"], { env: { PATH: join(base, "no-bin") } }).out.startsWith("git version");
           const fastGitOk = (() => {
             if (!cltActive) return GIT_BIN == "git" && fastGitEnv({ PATH: "/usr/bin" }).PATH == "/usr/bin";
             const alreadyExact = { PATH: cltDir, KEEP: "1" };
@@ -494,9 +540,11 @@ defineOracle({
             noIndexReadOnlySafe,
             ergaMarkedExpected,
             scratchValid,
+            offMac,
             shResult,
             shDefaultCwdIsRoot,
             gitInsideRepo,
+            gitNeedsNoPath,
             fastGitOk,
             sayLogs,
             failLogs,
