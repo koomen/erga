@@ -569,7 +569,8 @@ export function mountLive(restore: () => Saved | null = restored): void {
             el.scrollLeft = x;
             el.scrollTop = y;
           } else scrollTo(x, y);
-          if (Math.abs(el.scrollTop - y) <= 2 || last) scrolls.delete(k);
+          // (Done once it is there across too: a panel may have the room and take no scroll yet.)
+          if ((Math.abs(el.scrollTop - y) <= 2 && Math.abs(el.scrollLeft - x) <= 2) || last) scrolls.delete(k);
         }
       if (focus && !touched) {
         const el = find(focus.key) as HTMLElement | null;

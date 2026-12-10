@@ -1,15 +1,19 @@
 // Erga Oracle: what live.ts keeps across a reload, and what its note says (client/live/live.ts). It holds the fixes of
-// three bugs (oracle-layout's report):
+// four bugs (oracle-layout's report):
 //   - Storage too tight for the scripts' keeps: nothing was kept, not even the page's fields and scroll.
 //   - A panel scrolled only sideways, its content still loading: its scroll was given up at once (only the height was
 //     waited for), so it came back at the start.
+//   - A panel scrolled only sideways with the room for it but taking no scroll yet: given up at once, since it was as
+//     far down as it had been (0).
 //   - The note kept an older connection's words for up to 4 s after that one was back, while a newer one was down.
 // Imported by dev/oracles/client/client-machines.oracle.test.ts.
 //
-// Survivors (on the lines of the fixes, 25 of 27 caught; the rest of live.ts is client.live.release-and-reload's):
+// Survivors (on the lines of the fixes: 25 of 27 caught for the first three; the fourth's lines, 562 and 573 of
+// live.ts, 9 of 11; the rest of live.ts is client.live.release-and-reload's):
 //   - `v ?? null` in the size of a keep: these scripts keep a value, never undefined.
 //   - The room down as scrollHeight + clientHeight: a scroll set too soon is tried again until it's there, so the
 //     panel ends where it was all the same.
+//   - The done check's two `<= 2` as `< 2`: these panels land where they were or a pixel short, never two.
 
 import { Arbitrary, Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";
@@ -37,6 +41,12 @@ const HistorySchema = Schema.Union([
     y: Schema.Literals([0, 120]),
     after: Schema.Literals([0, 300, 2000]),
     short: Schema.Literals([0, 1]),
+    // Until `stiff` ms into the restore the panel takes no scroll, room or not (its styles may still be loading).
+    stiff: Schema.Literals([0, 300, 2000]),
+    // Then the page's own script moves the panel back to its start: once the scroll is back, the restore lets it be.
+    moves: Schema.Boolean,
+    // The person turns the wheel 50 ms after the content came, before the restore's next try: the scroll is theirs.
+    person: Schema.Boolean,
   }),
   // Connections going down and up, each with its own words or none, and time passing.
   Schema.Struct({
@@ -64,8 +74,8 @@ function model(h: History): unknown {
     const kept = sum(h.sizes) <= h.limit ? names(h.sizes) : sum(small) <= h.limit ? names(small) : [];
     return { kept: kept.sort(), field: "draft" };
   }
-  // Put back as soon as there's room, a pixel short or not: looked at 200 ms after the content came.
-  if (h.kind == "sideways") return [Math.max(0, h.x - h.short), Math.max(0, h.y - h.short)];
+  // Put back as soon as there's room and the panel takes it, a pixel short or not: looked at 200 ms after that.
+  if (h.kind == "sideways") return h.moves || h.person ? [0, 0] : [Math.max(0, h.x - h.short), Math.max(0, h.y - h.short)];
   const conns = new Map<string, { state: string; since: number; words: string | undefined }>();
   let t = 0;
   const out: (string | null)[] = [];
@@ -80,7 +90,7 @@ function model(h: History): unknown {
 }
 
 /** A panel that scrolls no further than its content lets it, as a browser's does. */
-function panel(doc: FakeDocument): FakeElement & { scrollWidth: number; clientWidth: number } {
+function panel(doc: FakeDocument, takes: () => boolean = () => true): FakeElement & { scrollWidth: number; clientWidth: number } {
   const el = Object.assign(new FakeElement(doc, "div"), { scrollWidth: 100, clientWidth: 100, scrollHeight: 100, clientHeight: 100 });
   let left = 0,
     top = 0;
@@ -88,13 +98,13 @@ function panel(doc: FakeDocument): FakeElement & { scrollWidth: number; clientWi
   Object.defineProperty(el, "scrollLeft", {
     get: () => left,
     set: (v: number) => {
-      left = Math.max(0, Math.min(v, el.scrollWidth - el.clientWidth));
+      if (takes()) left = Math.max(0, Math.min(v, el.scrollWidth - el.clientWidth));
     },
   });
   Object.defineProperty(el, "scrollTop", {
     get: () => top,
     set: (v: number) => {
-      top = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
+      if (takes()) top = Math.max(0, Math.min(v, el.scrollHeight - el.clientHeight));
     },
   });
   return el;
@@ -121,7 +131,8 @@ async function drive(h: History): Promise<unknown> {
     });
   if (h.kind == "sideways")
     return withLiveEnv({ url: "https://app.example.com/board", pollMs: 600_000, fetchImpl: release }, async (env) => {
-      const lanes = panel(env.doc);
+      const from = env.nowMs();
+      const lanes = panel(env.doc, () => env.nowMs() - from >= h.stiff);
       lanes.id = "lanes";
       env.doc.body.append(lanes);
       const saved: Saved = {
@@ -134,7 +145,16 @@ async function drive(h: History): Promise<unknown> {
       await env.advance(h.after);
       lanes.scrollWidth = 100 + Math.max(0, h.x - h.short);
       lanes.scrollHeight = 100 + Math.max(0, h.y - h.short);
-      await env.advance(200);
+      if (h.person) {
+        await env.advance(50);
+        env.win.dispatchEvent({ type: "wheel" });
+      }
+      await env.advance(Math.max(0, h.stiff - h.after) + 200);
+      if (h.moves) {
+        lanes.scrollLeft = 0;
+        lanes.scrollTop = 0;
+        await env.advance(500);
+      }
       return [lanes.scrollLeft, lanes.scrollTop];
     });
   return withLiveEnv({ url: "https://app.example.com/docs", pollMs: 600_000, fetchImpl: release }, async (env) => {
@@ -161,7 +181,7 @@ defineOracle<History>({
     authority: "client/live/live.ts",
   },
   arbitrary: Arbitrary.schema(HistorySchema),
-  states: ["keeps-dropped", "sideways-late", "note-after-other-back"],
+  states: ["keeps-dropped", "sideways-late", "sideways-stiff", "note-after-other-back"],
   histories: {
     fixedSeeds: [31, 32],
     runs: 12,
@@ -179,12 +199,27 @@ defineOracle<History>({
       {
         name: "sideways-panel-whose-lanes-come-late",
         enters: ["sideways-late"],
-        history: { kind: "sideways", x: 300, y: 0, after: 300, short: 0 },
+        history: { kind: "sideways", x: 300, y: 0, after: 300, short: 0, stiff: 0, moves: false, person: false },
       },
       {
         name: "sideways-panel-a-little-way-across",
         enters: ["sideways-late"],
-        history: { kind: "sideways", x: 40, y: 0, after: 300, short: 0 },
+        history: { kind: "sideways", x: 40, y: 0, after: 300, short: 0, stiff: 0, moves: false, person: false },
+      },
+      {
+        name: "a-panel-put-back-is-the-page-s-to-move",
+        enters: ["sideways-late"],
+        history: { kind: "sideways", x: 40, y: 120, after: 300, short: 1, stiff: 0, moves: true, person: false },
+      },
+      {
+        name: "the-person-s-wheel-before-the-lanes-come-keeps-their-scroll",
+        enters: ["sideways-late"],
+        history: { kind: "sideways", x: 300, y: 120, after: 300, short: 0, stiff: 0, moves: false, person: true },
+      },
+      {
+        name: "sideways-panel-with-room-that-takes-no-scroll-yet",
+        enters: ["sideways-stiff"],
+        history: { kind: "sideways", x: 300, y: 0, after: 0, short: 0, stiff: 300, moves: false, person: false },
       },
       {
         name: "note-goes-when-its-connection-is-back",
@@ -208,6 +243,7 @@ defineOracle<History>({
     const s = new Set<string>();
     if (h.kind == "keep" && h.sizes.length && h.sizes.reduce((a, b) => a + b, 0) > h.limit) s.add("keeps-dropped");
     if (h.kind == "sideways" && h.after > 0 && h.x > 0) s.add("sideways-late");
+    if (h.kind == "sideways" && h.stiff > h.after && h.x > 0 && h.y == 0) s.add("sideways-stiff");
     if (
       h.kind == "note" &&
       h.ops.some(
