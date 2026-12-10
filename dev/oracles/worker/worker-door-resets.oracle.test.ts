@@ -2,11 +2,36 @@
 // callsThrough): the call goes again only if it reads (or is create), through a new door, three tries at most; never
 // an overloaded object's. Why it stays: a person's agent got "500 The tool failed: Durable Object reset because its code
 // was updated" at a deploy (2026-12-10), and a write that went again could land twice.
-// Survivors: document-door.ts `if (!answer.ok)` (an object behind a deploy): worker-objects.oracle.test.ts's door law holds it.
 
 import { Arbitrary, Schema } from "effect";
-import { AGAIN, CALLS, type Call, type CallAnswer, callsThrough } from "../../../worker/objects/document-door.ts";
+import { AGAIN, CALLS, type Call, type CallAnswer, callsThrough, type Door } from "../../../worker/objects/document-door.ts";
+import { DocumentBehind, DocumentReset } from "../../../server/platform.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { workerMod } from "./worker-harness.ts";
+
+// Its shape, written out: its type would bring the Worker's own types into this program (tsconfig.workers.json has them).
+type DocumentStubMod = {
+  documentOf: (env: { DOCUMENTS: { getByName: (id: string) => Pick<Door, "call"> } }, id: string) => Record<Call, () => Promise<unknown>>;
+};
+
+/** The Worker's stub (document-stub.ts) gives a reset that does not go again as DocumentReset (a 503, "try again"), and only that. */
+async function stubAnswersReset(op: Call): Promise<boolean> {
+  const { documentOf } = (await import(workerMod("objects/document-stub.ts"))) as DocumentStubMod;
+  const reset = () => Object.assign(new Error("Durable Object reset because its code was updated."), { retryable: true });
+  const door = { call: () => Promise.reject(reset()), fetch: () => Promise.reject(reset()) };
+  const stub = documentOf({ DOCUMENTS: { getByName: () => door } }, "doc-a1");
+  const e = await (stub[op] as () => Promise<unknown>)().then(
+    () => null,
+    (x: unknown) => x
+  );
+  // And an object behind a deploy (it doesn't know the call) is DocumentBehind, not a reset.
+  const behind = documentOf({ DOCUMENTS: { getByName: () => ({ call: async () => ({ ok: false, unknown: op }) }) } }, "doc-a1");
+  const b = await (behind[op] as () => Promise<unknown>)().then(
+    () => null,
+    (x: unknown) => x
+  );
+  return e instanceof DocumentReset && e.status == 503 && e.request == op && b instanceof DocumentBehind && !(b instanceof DocumentReset);
+}
 
 const ResetCaseSchema = Schema.Struct({
   callIndex: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: CALLS.length - 1 })),
@@ -39,7 +64,8 @@ function resetModel(c: ResetCase): ResetObs {
     const value = op == "create" ? (c.resets > 0 ? true : !c.taken) : op;
     return { answer: value, error: null, opened: fails + 1, calls: fails + 1, pauses };
   }
-  return { answer: null, error: c.kind, opened: fails, calls: fails, pauses };
+  // A reset that does not go again is the caller's `behind(op, true)` (DocumentReset: a 503); any other error, itself.
+  return { answer: null, error: c.kind == "reset" ? `reset:${op}` : c.kind, opened: fails, calls: fails, pauses };
 }
 
 async function runResets(c: ResetCase): Promise<ResetObs> {
@@ -65,7 +91,7 @@ async function runResets(c: ResetCase): Promise<ResetObs> {
   };
   const stub = callsThrough(
     open,
-    (o) => new Error(`behind:${o}`),
+    (o, reset) => new Error(`${reset ? "reset" : "behind"}:${o}`),
     async (ms) => void pauses.push(ms)
   );
   try {
@@ -90,7 +116,7 @@ defineOracle({
   law: {
     id: "worker-objects-door-resets-again",
     statement:
-      "A call that fails with a reset (retryable, not overloaded) goes again through a new door after 100 ms, then 200 ms, three tries at most, only if it reads or is create; create's false after a reset is true (its own document); a write, an overloaded object or a plain error fails at once.",
+      "A call that fails with a reset (retryable, not overloaded) goes again through a new door after 100 ms, then 200 ms, three tries at most, only if it reads or is create; create's false after a reset is true (its own document); a reset that does not go again (a write, or the third try) fails as the caller's reset error (DocumentReset, a 503); an overloaded object or a plain error fails at once, as itself.",
     authority: "worker/objects/document-door.ts",
   },
   arbitrary: Arbitrary.schema(ResetCaseSchema),
@@ -104,13 +130,15 @@ defineOracle({
       drive: async (h, observe) => {
         const obs = await runResets(h);
         observe("reach", obs.error == null ? "reset:again" : "reset:fails");
-        observe("reset", { ...obs, again: AGAIN.length == READS_AND_CREATE.length });
+        // A write, which the stub does not send again: no pause, so no wait.
+        const stubReset = await stubAnswersReset(AGAIN.includes(CALLS[h.callIndex]!) ? "write" : CALLS[h.callIndex]!);
+        observe("reset", { ...obs, again: AGAIN.length == READS_AND_CREATE.length, stubReset });
       },
     },
   ],
   check: (_h, trace, expected) => {
     const actual = trace.find((o) => o.checkpoint == "reset")?.value;
-    return differs("worker-objects-door-resets-again", "reset", actual, { ...expected, again: true }) ?? pass;
+    return differs("worker-objects-door-resets-again", "reset", actual, { ...expected, again: true, stubReset: true }) ?? pass;
   },
   calibrations: [
     {

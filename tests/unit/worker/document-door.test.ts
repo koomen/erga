@@ -92,7 +92,7 @@ test("a deploy resets the object: a call that only reads, or create, goes again 
   const pauses: number[] = [];
   const calls = callsThrough(
     open,
-    (op) => new Error(`behind: ${op}`),
+    (op, reset) => new Error(`${reset ? "reset" : "behind"}: ${op}`),
     async (ms) => void pauses.push(ms)
   );
   expect(await calls.paths()).toBe("paths");
@@ -100,11 +100,11 @@ test("a deploy resets the object: a call that only reads, or create, goes again 
   expect(sent).toEqual(["paths", "paths", "create", "create"]);
   expect(opened.length).toBe(4);
   expect(pauses).toEqual([100, 100]);
+  // A reset that does not go again (a write; a read three times) is the caller's `behind(op, true)`: a 503, try again.
   fails = 1;
-  await expect(calls.write()).rejects.toThrow("reset");
-  // Three tries at most; an overloaded object is not asked again.
+  await expect(calls.write()).rejects.toThrow("reset: write");
   fails = 5;
-  await expect(calls.tree()).rejects.toThrow("reset");
+  await expect(calls.tree()).rejects.toThrow("reset: tree");
   const busy = callsThrough(
     () => ({ call: () => Promise.reject(Object.assign(new Error("overloaded"), { retryable: true, overloaded: true })) }),
     (op) => new Error(op),

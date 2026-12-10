@@ -67,12 +67,13 @@ export const isReset = (e: unknown): boolean =>
 
 /**
  * The caller's side of the door: a function for each call, which sends its name and arguments through the door that
- * `open` gives and gives the method's answer. An object that doesn't know the call fails with `behind(op)`. A call of
- * AGAIN that fails with a reset goes again, through a new door (a stub that threw may stay broken), TRIES times at most.
+ * `open` gives and gives the method's answer. An object that doesn't know the call fails with `behind(op, false)`. A call
+ * of AGAIN that fails with a reset goes again, through a new door (a stub that threw may stay broken), TRIES times at
+ * most; a reset that does not go again fails with `behind(op, true)`.
  */
 export function callsThrough(
   open: () => Pick<Door, "call">,
-  behind: (op: Call) => Error,
+  behind: (op: Call, reset: boolean) => Error,
   pause: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))
 ): Record<Call, (...args: unknown[]) => Promise<unknown>> {
   const through =
@@ -82,14 +83,15 @@ export function callsThrough(
         const answer = await open()
           .call(op, args)
           .catch((e: unknown) => {
-            if (tries < TRIES && AGAIN.includes(op) && isReset(e)) return null;
-            throw e;
+            if (!isReset(e)) throw e;
+            if (tries < TRIES && AGAIN.includes(op)) return null;
+            throw behind(op, true);
           });
         if (answer == null) {
           await pause(100 * tries);
           continue;
         }
-        if (!answer.ok) throw behind(op);
+        if (!answer.ok) throw behind(op, false);
         // create answers false when the id is taken: after a reset, that is the first try's own document.
         return op == "create" && tries > 1 && answer.value === false ? true : answer.value;
       }

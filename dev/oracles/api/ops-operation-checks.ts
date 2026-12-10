@@ -23,7 +23,7 @@ import {
   type Caller,
   type Operation,
 } from "../../../server/operations/operation.ts";
-import { DocumentBehind } from "../../../server/platform.ts";
+import { DocumentBehind, DocumentReset } from "../../../server/platform.ts";
 import { ROOT, server } from "../../../tests/helpers/app.ts";
 import { disposeServer } from "./fixtures.ts";
 
@@ -289,6 +289,19 @@ export async function runOperationCoreChecks(): Promise<void> {
       )
     );
     assert(!tBehind.ok && tBehind.status === 503 && tBehind.message.includes("before the last update"), "DocumentBehind -> 503");
+    // A deploy reset a document during a write (worker/objects/document-door.ts): try again, not "The tool failed" (500).
+    const tReset = await safe(() =>
+      runOperation(
+        mkOp({
+          run: async () => {
+            throw new DocumentReset("write");
+          },
+        }),
+        {},
+        ada
+      )
+    );
+    assert(!tReset.ok && tReset.status === 503 && tReset.message.includes("restarted for an update"), "DocumentReset -> 503");
     const tRaw = await safe(() =>
       runOperation(
         mkOp({

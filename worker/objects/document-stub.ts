@@ -8,13 +8,14 @@
 // deploy answers that it doesn't know the request, and the caller gets DocumentBehind (server/platform.ts), which an
 // operation answers as a 503 to try again (server/operations/operation.ts).
 // A deploy also resets an object while a call is on its way: a call that only reads goes again (AGAIN, document-door.ts),
-// where the caller got "500 The tool failed: Durable Object reset because its code was updated" (2026-12-10).
+// where the caller got "500 The tool failed: Durable Object reset because its code was updated" (2026-12-10). One that
+// does not go again is DocumentReset: a 503, try again.
 // Trap: a request whose ARGUMENTS change still reaches the old code with the new arguments. Add a new request instead.
 
 import type { DocumentObject } from "./document";
 import type { Env } from "../env";
 import { callsThrough, type Call, type Door } from "./document-door";
-import { DocumentBehind } from "../../server/platform.ts";
+import { DocumentBehind, DocumentReset } from "../../server/platform.ts";
 
 /** A document's object as its callers see it (Cloudflare's own stub type loses the shape of a union answer). */
 export type DocumentHost = {
@@ -27,7 +28,7 @@ export type DocumentHost = {
 export function documentOf(env: Pick<Env, "DOCUMENTS">, id: string): DocumentHost {
   const door = () => env.DOCUMENTS.getByName(id) as unknown as Door;
   return Object.assign(
-    callsThrough(door, (op) => new DocumentBehind(op)),
+    callsThrough(door, (op, reset) => (reset ? new DocumentReset(op) : new DocumentBehind(op))),
     {
       fetch: (request: Request) => door().fetch(request),
     }
