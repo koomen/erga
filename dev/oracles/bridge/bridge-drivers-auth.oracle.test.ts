@@ -38,6 +38,10 @@ import { ALLOW_SESSION_CHOICE, createAcpDriver, permissionChoices } from "../../
 import { detectAgents, parseCommandString, resolveAgentPreset } from "../../../bridge/drivers/presets.ts";
 import { attachmentNote, type DriverEvent, extractToolPath } from "../../../bridge/drivers/stdio.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import { runAttachDriverDetectChecks } from "./attach-driver-detect-checks.ts";
+import { runAttachTranscriptChecks } from "./attach-transcript-checks.ts";
+import { settleFast } from "./drivers-acp-checks.ts";
+import { runBridgeDriversChecks } from "./drivers-checks.ts";
 import { createVirtualWatcher, flushTurns, withEnv, withFetchStub, withTempDir, withVirtualAcpSpawn } from "./helpers.ts";
 import { TOY_WAITER_INIT, toyWaiterStep } from "./toy.ts";
 
@@ -70,10 +74,13 @@ defineOracle({
           (msg, server) => {
             if (msg.method === "initialize") server.send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
             else if (msg.method === "session/new") server.send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s1" } });
+            else if (msg.id !== undefined) server.send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "unexpected" } });
           },
           async (server) => {
-            const drv = createAcpDriver({ id: "fake", label: "Fake", command: "fake", args: [] });
-            const handle = await drv.open({ cwd: "/doc" });
+            const drv = createAcpDriver({ id: "fake", label: "Fake", command: "fake", args: [], initTimeoutMs: 150 });
+            const openR = await settleFast(drv.open({ cwd: "/doc" }), "acp-and-presets open", 250);
+            if (!openR.ok) throw openR.error;
+            const handle = openR.value;
             const evs: DriverEvent[] = [];
             handle.onEvent((e) => evs.push(e));
             handle.onClose(() => {
@@ -96,11 +103,8 @@ defineOracle({
 
             await handle.close();
             const beforeClosed = evs.length;
-            try {
-              await handle.prompt({ text: "after close" });
-            } catch {
-              closedPromptRejected = true;
-            }
+            const postClosePrompt = await settleFast(handle.prompt({ text: "after close" }), "closed prompt", 200);
+            closedPromptRejected = !postClosePrompt.ok;
             const afterEvs = evs.slice(beforeClosed);
             closedPromptNoOrphanBusy = !afterEvs.some((e) => e.t === "busy");
           }
@@ -998,6 +1002,87 @@ defineOracle({
         trace.map((o) =>
           o.checkpoint === "result" ? { ...o, value: { ...(o.value as Record<string, unknown>), loopbackEscapedXss: false } } : o
         ),
+    },
+  ],
+});
+
+// ================================================================ 5. Deep ACP, presets & stdio contracts
+
+defineOracle({
+  id: "bridge-drivers-deep",
+  owns: ["bridge/drivers/acp.ts", "bridge/drivers/presets.ts", "bridge/drivers/stdio.ts"],
+  law: {
+    id: "bridge.drivers.deep_contracts",
+    statement:
+      "ACP driver, presets, and stdio JSON-lines helpers enforce spawn flags, resume fallbacks, timeout/abort cleanup, turn steering/holding, update translation, permission choices/auto-approve, model/mode fallbacks, and clean EOF teardown.",
+    authority: "bridge/drivers/acp.ts; bridge/drivers/presets.ts; bridge/drivers/stdio.ts",
+  },
+  states: ["drivers-deep"],
+  histories: {
+    fixed: [{ name: "all-drivers-deep", history: "run", enters: ["drivers-deep"] }],
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (_h, observe) => {
+        await runBridgeDriversChecks();
+        observe("reach", "drivers-deep");
+        observe("res", { ok: true });
+      },
+    },
+  ],
+  model: () => ({ ok: true }),
+  check: (_h, trace, expected) =>
+    differs("bridge.drivers.deep_contracts", "res", trace.find((o) => o.checkpoint === "res")?.value, expected) ?? pass,
+  determinism: false,
+  calibrations: [
+    {
+      name: "rejects-drivers-deep-failure",
+      law: "bridge.drivers.deep_contracts",
+      history: "all-drivers-deep",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "res" ? { ...o, value: { ok: false } } : o)),
+    },
+  ],
+});
+
+// ================================================================ 6. Deep attach transcript, driver & detect contracts
+
+defineOracle({
+  id: "bridge-attach-deep",
+  owns: ["bridge/attach/transcript.ts", "bridge/attach/driver.ts", "bridge/attach/detect.ts"],
+  law: {
+    id: "bridge.attach.deep_contracts",
+    statement:
+      "Attach transcript mirroring (Claude/Antigravity/Codex + tailer), caller detection/transcript path lookup, and live attached handle delivery/liveness/waiter lifecycles enforce every documented contract.",
+    authority: "bridge/attach/transcript.ts; bridge/attach/driver.ts; bridge/attach/detect.ts",
+  },
+  states: ["attach-deep"],
+  histories: {
+    fixed: [{ name: "all-attach-deep", history: "run", enters: ["attach-deep"] }],
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (_h, observe) => {
+        await runAttachTranscriptChecks();
+        await runAttachDriverDetectChecks();
+        observe("reach", "attach-deep");
+        observe("res", { ok: true });
+      },
+    },
+  ],
+  model: () => ({ ok: true }),
+  check: (_h, trace, expected) =>
+    differs("bridge.attach.deep_contracts", "res", trace.find((o) => o.checkpoint === "res")?.value, expected) ?? pass,
+  determinism: false,
+  calibrations: [
+    {
+      name: "rejects-attach-deep-failure",
+      law: "bridge.attach.deep_contracts",
+      history: "all-attach-deep",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "res" ? { ...o, value: { ok: false } } : o)),
     },
   ],
 });

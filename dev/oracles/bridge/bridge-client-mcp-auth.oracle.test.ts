@@ -15,15 +15,10 @@ import {
 import { ErgaBridgeClient } from "../../../bridge/core/bridge-client.ts";
 import { runMcpServer } from "../../../bridge/core/mcp-server.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import {
-  flushTurns,
-  VirtualWebSocket,
-  withControlledTimers,
-  withEnv,
-  withFetchStub,
-  withTempDir,
-  withVirtualWebSocket,
-} from "./helpers.ts";
+import { runBridgeAuthDeepChecks } from "./bridge-auth-checks.ts";
+import { runBridgeClientDeepChecks, settleFast } from "./bridge-client-checks.ts";
+import { runBridgeMcpDeepChecks, withMcpFetchStub } from "./bridge-mcp-checks.ts";
+import { flushTurns, VirtualWebSocket, withControlledTimers, withEnv, withTempDir, withVirtualWebSocket } from "./helpers.ts";
 
 // ================================================================ 3. bridge-client.ts error+close zombie reconnect & stale socket isolation
 
@@ -67,7 +62,8 @@ defineOracle<string>({
                 onMessage: () => {},
               });
               try {
-                await client.start();
+                const s = await settleFast(client.start(), "initial-fail start");
+                if ("error" in s) initialRejected = true;
               } catch {
                 initialRejected = true;
               }
@@ -113,9 +109,9 @@ defineOracle<string>({
                 onStatus: (s) => statuses.push(s),
               });
               sendWhileClosed = client.sendEvent("d1", { t: "text", delta: "drop" });
-              await client.start();
+              await settleFast(client.start(), "client start");
               // start() when already connected is a no-op
-              await client.start();
+              await settleFast(client.start(), "client start noop");
               const sentBindInitial = sockets[0]!.sentText.map((s) => JSON.parse(s) as Record<string, unknown>);
               const initialHello = sentBindInitial.find((f) => f.type === "hello");
               client.bind("d1", { label: "Doc", sessionId: "s1", threadId: "t1" });
@@ -153,7 +149,7 @@ defineOracle<string>({
                 token: async () => "tok",
                 onMessage: () => {},
               });
-              await fast.start();
+              await settleFast(fast.start(), "fast start");
               sockets.at(-1)!.serverClose(1006, "fast-drop");
               const customReconnectMs = timers.delays()[0];
               fast.stop();
@@ -259,7 +255,9 @@ defineOracle<string>({
         const frames: Record<string, unknown>[] = [];
         await withTempDir("erga-mcp-rt-", async (home) => {
           await withEnv({ ERGA_HOME: home, ERGA_TOKEN: "tok-1" }, async () => {
-            await withFetchStub(
+            await withMcpFetchStub(
+              home,
+              (path) => (path === "/status" ? { ok: true, mounts: [] } : { ok: true, needsAuth: true }),
               async (_input, init) => {
                 const body = JSON.parse(String(init?.body ?? "{}")) as { method?: string; params?: { name?: string } };
                 if (body.method === "initialize") {
@@ -639,6 +637,52 @@ defineOracle<string>({
         trace.map((o) =>
           o.checkpoint === "result" ? { ...o, value: { ...(o.value as Record<string, unknown>), clearedAfter401: false } } : o
         ),
+    },
+  ],
+});
+
+// ================================================================ 7. Deep behavioral checks across bridge-client, mcp-server & auth
+
+defineOracle<"client" | "mcp" | "auth", "client" | "mcp" | "auth", { ok: boolean }>({
+  id: "bridge-client-mcp-auth-deep",
+  owns: ["bridge/core/bridge-client.ts", "bridge/core/mcp-server.ts", "bridge/core/auth.ts"],
+  law: {
+    id: "bridge.client_mcp_auth_deep",
+    statement:
+      "ErgaBridgeClient buffers/coalesces/replays busy frames and isolates stale sockets; runMcpServer routes origins, caches catalogs, and triggers daemon auth; auth.ts enforces PKCE/state/HTML-escaping across loopback and remote OAuth flows.",
+    authority: "bridge/core/bridge-client.ts; bridge/core/mcp-server.ts; bridge/core/auth.ts",
+  },
+  histories: {
+    enumerated: [
+      { name: "client", history: "client" },
+      { name: "mcp", history: "mcp" },
+      { name: "auth", history: "auth" },
+    ],
+  },
+  model: () => ({ ok: true }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(h, observe) {
+        if (h === "client") await runBridgeClientDeepChecks();
+        else if (h === "mcp") await runBridgeMcpDeepChecks();
+        else await runBridgeAuthDeepChecks();
+        observe("res", { ok: true });
+      },
+    },
+  ],
+  check: (_h, trace, expected) => {
+    const obs = trace.find((o) => o.checkpoint === "res")?.value;
+    return differs("bridge.client_mcp_auth_deep", "res", obs, expected) ?? pass;
+  },
+  determinism: true,
+  calibrations: [
+    {
+      name: "catches-deep-failure",
+      law: "bridge.client_mcp_auth_deep",
+      history: "client",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "res" ? { ...o, value: { ok: false } } : o)),
     },
   ],
 });

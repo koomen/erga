@@ -10,6 +10,7 @@ import { manualClock } from "../../../tests/helpers/clock.ts";
 import { MemoryBlobs, MemoryStorage } from "../../../tests/helpers/memory-store.ts";
 import { until } from "../../../tests/helpers/until.ts";
 import { defineOracle, differs, pass, scheduleFrom, type OracleTarget } from "../index.ts";
+import { runLifeDocumentDeepChecks } from "./life-document-checks.ts";
 import { initialToyDoc, toyDocExpiry, toyLater } from "./toy.ts";
 
 // ============================================================================
@@ -727,7 +728,7 @@ const realDocRaceTarget: OracleTarget<DocRaceCase> = {
     doc.flushFailNext = true;
     await Effect.runPromise(doc.reopen());
     await Effect.runPromise(doc.hold(Effect.void));
-    await until(() => !doc.isOpen());
+    await until(() => !doc.isOpen(), 400);
     observe("out", { ok: !doc.isOpen() && doc.closedCbCount === 1 });
   },
 };
@@ -762,4 +763,31 @@ defineOracle<DocRaceCase, DocRaceCase, { ok: boolean }>({
   model: () => ({ ok: true }),
   check: (_p, trace, expected) =>
     differs("workspace.life-races", "out", trace.find((o) => o.checkpoint === "out")?.value, expected) ?? pass,
+  determinism: false,
+});
+
+defineOracle<"run", "run", { ok: boolean }>({
+  id: "workspace.life-document-deep",
+  owns: ["document/life/document.ts"],
+  law: {
+    id: "workspace.life-document-deep",
+    statement:
+      "Document record caching, updateInfo writes, blob/batch creation, link/addRow fields, keep/wake/destroy hooks, phase current/settled/shutDown guards, directory sync/pageText matrix, and idle-close recovery hold across every branch.",
+    authority: "document/life/document.ts",
+  },
+  histories: { fixed: [{ name: "all-life-document-deep", history: "run" }] },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (_h, observe) => {
+        await runLifeDocumentDeepChecks();
+        observe("out", { ok: true });
+      },
+    },
+  ],
+  model: () => ({ ok: true }),
+  check: (_p, trace, expected) =>
+    differs("workspace.life-document-deep", "out", trace.find((o) => o.checkpoint === "out")?.value, expected) ?? pass,
+  determinism: false,
 });

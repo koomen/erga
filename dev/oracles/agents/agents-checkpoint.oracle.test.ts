@@ -12,7 +12,7 @@ import {
 } from "../../../agents/checkpoint.ts";
 import { emptyLog, type Log, type LogItem } from "../../../contracts/http/agent-log.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
-import { defineOracle, differs, pass, type Verdict } from "../index.ts";
+import { defineOracle, differs, type FixedHistory, pass, type Verdict, violation } from "../index.ts";
 import { toyRestoredLog } from "./toy.ts";
 
 // ================================================================ 1. Checkpoint Transcript Restoration (agents/checkpoint.ts)
@@ -691,4 +691,278 @@ defineOracle<WakePlan>({
     },
   ],
   determinism: true,
+});
+
+// ================================================================ 4. Deep Checkpoint & ChatStore Boundaries
+
+type DeepCase = "checkpoint-coalesce-null-store-and-errors" | "chatstore-boundaries-orphans-and-wake";
+
+const DEEP_CASES: readonly FixedHistory<DeepCase>[] = [
+  { name: "checkpoint-coalesce-null-store-and-errors", history: "checkpoint-coalesce-null-store-and-errors" },
+  { name: "chatstore-boundaries-orphans-and-wake", history: "chatstore-boundaries-orphans-and-wake" },
+];
+
+function check(cond: unknown, label: string): void {
+  if (!cond) throw new Error(`assertion failed: ${label}`);
+}
+
+defineOracle<DeepCase, DeepCase, { ok: true }>({
+  id: "agents.checkpoint-chatstore-deep",
+  owns: ["agents/checkpoint.ts", "agents/chat-store.ts"],
+  law: {
+    id: "AGENTS-CKPT-STORE-DEEP",
+    statement:
+      "Checkpoints coalesces idle logged() microtasks via pending flag, skips work cleanly for null stores, and logs Error/non-Error store failures without breaking chains; ChatTables enforces running||queued flags, exact 512 KB chunk boundaries, kind='l' log persistence, orphan/missing-scope handling, clear(), and strict STALE_MS/GIVE_UP_MS wakeRuns boundaries.",
+    authority: "agents/checkpoint.ts; agents/chat-store.ts",
+  },
+  histories: { fixed: DEEP_CASES },
+  model: () => ({ ok: true as const }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(kind, observe) {
+        if (kind === "checkpoint-coalesce-null-store-and-errors") {
+          // 1. pending=true coalescing: a second logged() before the first microtask runs MUST NOT schedule a second microtask!
+          const log = emptyLog();
+          log.items.push({ kind: "user", text: "v0" });
+          let saves = 0;
+          const store: ChatStore = {
+            load: async () => null,
+            save: async () => {
+              saves++;
+            },
+            clear: async () => {},
+          };
+          const ckpt = new Checkpoints(store, {
+            log,
+            messages: () => [],
+            busy: () => false,
+            model: () => "opus",
+            bound: () => null,
+            meta: {},
+          });
+          await ckpt.save();
+          saves = 0;
+          log.items[0] = { kind: "user", text: "v1" };
+          ckpt.logged(0); // schedules microtask #1
+          queueMicrotask(() => {
+            // runs right after microtask #1; adds an item so a spurious microtask #2 (when pending=false) triggers a 2nd save!
+            log.items.push({ kind: "assistant", text: "v2" });
+          });
+          // Second logged(0) BEFORE microtask #1 runs -> ignored because pending=true; under pending=false schedules microtask #2!
+          ckpt.logged(0);
+          await new Promise<void>((r) => setImmediate(r));
+          check(saves === 1, "two idle logged() calls before microtask flush trigger exactly one save (pending=true)");
+
+          // 2. Null store: save() does NOT run change() (model stays null) and clear() does NOT log errors!
+          const logs: string[] = [];
+          const realLog = console.log;
+          console.log = (...args: unknown[]) => {
+            logs.push(args.map(String).join(" "));
+          };
+          try {
+            const nullCkpt = new Checkpoints(null, {
+              log: emptyLog(),
+              messages: () => [{ role: "user", content: [{ type: "text", text: "x" }] }],
+              busy: () => false,
+              model: () => "opus",
+              bound: () => null,
+              meta: {},
+            });
+            await nullCkpt.save();
+            check(
+              nullCkpt.current.model === null && logs.length === 0,
+              "null store save() returns early without mutating model or logging"
+            );
+            await nullCkpt.clear();
+            check(logs.length === 0, "null store clear() returns early without logging");
+
+            // 3. Flaky store throwing Error vs raw string: formats Error.message and raw value cleanly without breaking chain
+            let saveErr: unknown = new Error("disk-err");
+            let clearErr: unknown = new Error("clear-err");
+            let okAfter = false;
+            const flaky: ChatStore = {
+              load: async () => null,
+              save: async () => {
+                if (saveErr !== null) {
+                  const err = saveErr;
+                  saveErr = null;
+                  throw err;
+                }
+                okAfter = true;
+              },
+              clear: async () => {
+                if (clearErr !== null) {
+                  const err = clearErr;
+                  clearErr = null;
+                  throw err;
+                }
+              },
+            };
+            const fCkpt = new Checkpoints(flaky, {
+              log: emptyLog(),
+              messages: () => [],
+              busy: () => false,
+              model: () => null,
+              bound: () => null,
+              meta: {},
+            });
+            await fCkpt.started();
+            saveErr = "raw-save-fail";
+            await fCkpt.ended();
+            await fCkpt.started();
+            await fCkpt.clear();
+            clearErr = "raw-clear-fail";
+            await fCkpt.clear();
+            check(
+              okAfter &&
+                logs.some((l) => l.includes("couldn't save") && l.includes("disk-err") && !l.includes("Error: disk-err")) &&
+                logs.some((l) => l.includes("couldn't save") && l.includes("raw-save-fail")) &&
+                logs.some((l) => l.includes("couldn't clear") && l.includes("clear-err") && !l.includes("Error: clear-err")) &&
+                logs.some((l) => l.includes("couldn't clear") && l.includes("raw-clear-fail")),
+              "Checkpoints logs Error.message and non-Error values cleanly on save/clear failures"
+            );
+          } finally {
+            console.log = realLog;
+          }
+          observe("result", { ok: true });
+          return;
+        }
+
+        // chatstore-boundaries-orphans-and-wake
+        const sql = objectSql();
+        const tables = new ChatTables(sql);
+        const now = 50_000_000;
+        const baseState = { model: "opus", bound: null, stable: 1, meta: { login: "ada" }, calls: {} };
+        const qMsg: ChatMessage = { role: "user", content: [{ type: "text", text: "queued-1" }] };
+
+        // 1. Missing scope, orphan chat_parts without state ('s:0'), orphan chats row, and stop() on missing scope
+        check(tables.load("missing") === null, "load(missing) returns null");
+        sql.exec("INSERT INTO chat_parts (scope, kind, seq, part, body) VALUES (?, 'm', 0, 0, ?)", "no-state", JSON.stringify(qMsg));
+        check(tables.load("no-state") === null, "load() returns null when state s:0 row is missing");
+        sql.exec("INSERT INTO chats (scope, running, at) VALUES (?, 1, ?)", "orphan-chat", now);
+        check(tables.running().length === 0, "running() skips chats rows whose load() has no state");
+        tables.stop("never-existed");
+
+        // 2. running || queued: running=true & queued=[], running=false & queued=[qMsg], and running=false & queued=[]
+        const savedFlags: boolean[] = [];
+        const sRunOnly = tableStore(tables, "run-only", (r) => savedFlags.push(r));
+        await sRunOnly.save({
+          messages: { from: 0, items: [] },
+          log: { from: 0, items: [{ kind: "user", text: "log-item-1" }] },
+          state: { ...baseState, running: true, queued: [], at: now },
+        });
+        const sQueuedOnly = tableStore(tables, "queued-only", (r) => savedFlags.push(r));
+        await sQueuedOnly.save({
+          messages: { from: 0, items: [] },
+          log: { from: 0, items: [{ kind: "assistant", text: "log-item-2" }] },
+          state: { ...baseState, running: false, queued: [qMsg], at: now },
+        });
+        const sIdle = tableStore(tables, "idle-scope", (r) => savedFlags.push(r));
+        await sIdle.save({
+          messages: { from: 0, items: [] },
+          log: { from: 0, items: [] },
+          state: { ...baseState, running: false, queued: [], at: now },
+        });
+        const runningScopes = tables
+          .running()
+          .map((r) => r.scope)
+          .sort();
+        const loadedRun = await sRunOnly.load();
+        const logKindRows = sql.exec<{ kind: string }>("SELECT kind FROM chat_parts WHERE scope = ? AND kind = 'l'", "run-only");
+        check(
+          savedFlags[0] === true &&
+            savedFlags[1] === true &&
+            savedFlags[2] === false &&
+            runningScopes.length === 2 &&
+            runningScopes[0] === "queued-only" &&
+            runningScopes[1] === "run-only" &&
+            loadedRun?.log.length === 1 &&
+            loadedRun.log[0]!.kind === "user" &&
+            logKindRows.length === 1,
+          "running||queued flags, tableStore saved callback, and kind='l' log persistence work for each branch"
+        );
+
+        // 3. Exact 512 KB chunk boundary (body.length === 524288 -> exactly 1 part, NOT 2!) and tableStore.clear()
+        const exactBodyStr = "a".repeat(512 * 1024 - 2);
+        const sChunk = tableStore(tables, "exact-chunk");
+        await sChunk.save({
+          messages: { from: 0, items: [exactBodyStr as unknown as ChatMessage] },
+          log: { from: 0, items: [] },
+          state: { ...baseState, running: false, queued: [], at: now },
+        });
+        const chunkParts = sql.exec<{ part: number }>(
+          "SELECT part FROM chat_parts WHERE scope = ? AND kind = 'm' AND seq = 0",
+          "exact-chunk"
+        );
+        check(chunkParts.length === 1 && chunkParts[0]!.part === 0, "exact 512 KB JSON body stores in 1 part (p * PART < body.length)");
+        await sChunk.clear();
+        check((await sChunk.load()) === null, "tableStore.clear() removes chat_parts and chats");
+
+        // 4. Exact STALE_MS and GIVE_UP_MS strict boundaries (> not >=), plus wake error isolation and default Date.now()
+        await sRunOnly.clear();
+        await sQueuedOnly.clear();
+        await sIdle.clear();
+        const saveAt = (scope: string, at: number) =>
+          tables.save(scope, {
+            messages: { from: 0, items: [] },
+            log: { from: 0, items: [] },
+            state: { ...baseState, running: true, queued: [], at },
+          });
+        saveAt("at-stale-eq", now - STALE_MS);
+        saveAt("at-stale-gt", now - STALE_MS - 1);
+        saveAt("at-giveup-eq", now - GIVE_UP_MS);
+        saveAt("at-giveup-gt", now - GIVE_UP_MS - 1);
+
+        const woke: string[] = [];
+        const wakeLogs: string[] = [];
+        const realLog = console.log;
+        console.log = (...args: unknown[]) => {
+          wakeLogs.push(args.map(String).join(" "));
+        };
+        try {
+          const more = await wakeRuns(
+            tables,
+            async (scope) => {
+              woke.push(scope);
+              if (scope === "at-stale-gt") throw new Error("wake-boom");
+              if (scope === "at-giveup-eq") throw "wake-str-boom";
+            },
+            now
+          );
+          check(
+            more === true &&
+              !woke.includes("at-stale-eq") &&
+              woke.includes("at-stale-gt") &&
+              woke.includes("at-giveup-eq") &&
+              !woke.includes("at-giveup-gt") &&
+              tables.load("at-giveup-eq")!.state.running === true &&
+              tables.load("at-giveup-gt")!.state.running === false &&
+              wakeLogs.some((l) => l.includes("wake-boom") && !l.includes("Error: wake-boom")) &&
+              wakeLogs.some((l) => l.includes("wake-str-boom")),
+            "wakeRuns enforces strict > STALE_MS / > GIVE_UP_MS boundaries and catches Error/non-Error wake throws"
+          );
+
+          // Default now=Date.now() parameter in wakeRuns
+          tables.clear("at-stale-eq");
+          tables.clear("at-stale-gt");
+          tables.clear("at-giveup-eq");
+          tables.clear("at-giveup-gt");
+          saveAt("live-stale", Date.now() - STALE_MS - 5000);
+          const wokeLive: string[] = [];
+          const moreLive = await wakeRuns(tables, async (scope) => {
+            wokeLive.push(scope);
+          });
+          check(moreLive === true && wokeLive.includes("live-stale"), "wakeRuns default clock uses Date.now()");
+        } finally {
+          console.log = realLog;
+        }
+        observe("result", { ok: true });
+      },
+    },
+  ],
+  check(_input, trace) {
+    return (trace[0]?.value as { ok?: boolean })?.ok ? pass : violation("AGENTS-CKPT-STORE-DEEP", "result", "deep check failed");
+  },
 });

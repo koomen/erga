@@ -25,7 +25,9 @@ import type { Platform } from "../../../server/platform.ts";
 import { pageToken } from "../../../server/sites/index.ts";
 import { DEFAULT_PAGE_LLM_MODEL, MODELS } from "../../../shared/models.ts";
 import { PICTURES } from "../../../shared/picture.ts";
-import { defineOracle, differs, pass, type Verdict } from "../index.ts";
+import { defineOracle, differs, type FixedHistory, pass, type Verdict, violation } from "../index.ts";
+import { MODELS_DEEP_CASES, type ModelsDeepCase, runModelsDeepCase } from "./models-checks.ts";
+import { PAGELLM_DEEP_CASES, type PageLlmDeepCase, runPageLlmDeepCase } from "./page-llm-checks.ts";
 
 function sseText(text: string, stopReason = "end_turn"): string {
   return (
@@ -892,4 +894,38 @@ defineOracle<PageLlmMatrixCase>({
     return differs("AGENTS-PAGELLM-02", "result", res, exp, "page-llm matrix check failed") ?? pass;
   },
   determinism: true,
+});
+
+// ================================================================ 3. Deep Models & Page-LLM Contracts
+
+type DeepCase = ModelsDeepCase | PageLlmDeepCase;
+
+const DEEP_CASES: readonly FixedHistory<DeepCase>[] = [...MODELS_DEEP_CASES, ...PAGELLM_DEEP_CASES];
+
+defineOracle<DeepCase, DeepCase, { ok: true }>({
+  id: "agents.models-pagellm-deep",
+  owns: ["agents/models.ts", "agents/page-llm.ts"],
+  law: {
+    id: "AGENTS-MODELS-PAGELLM-DEEP",
+    statement:
+      "agents/models.ts enforces settings/fit/descriptionKey, exact provider payloads/headers/efforts, thinkingFrom/messagesFor cross-provider filtering and ID rewriting, fitPictures thresholds, passing/modelError/cutShort, and scriptModel; agents/page-llm.ts enforces visitor vs guest limits, config/status/origin/method errors, prompt forwarding, and SSE stream failure/usage accounting.",
+    authority: "agents/models.ts; agents/page-llm.ts",
+  },
+  histories: { fixed: DEEP_CASES },
+  model: () => ({ ok: true as const }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(kind, observe) {
+        const ok = kind.startsWith("models-")
+          ? await runModelsDeepCase(kind as ModelsDeepCase)
+          : await runPageLlmDeepCase(kind as PageLlmDeepCase);
+        observe("result", { ok });
+      },
+    },
+  ],
+  check(_input, trace) {
+    return (trace[0]?.value as { ok?: boolean })?.ok ? pass : violation("AGENTS-MODELS-PAGELLM-DEEP", "result", "deep check failed");
+  },
 });

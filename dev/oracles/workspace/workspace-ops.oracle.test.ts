@@ -4,13 +4,14 @@
 import * as Effect from "effect/Effect";
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
-import { NoSuchOperation, runOperation, runTreeOp, type Reach } from "../../../document/api/operations.ts";
-import { assets as yAssets, files as yFiles } from "../../../document/model/content.ts";
+import { NoSuchOperation, runOperation, runTreeOp } from "../../../document/api/operations.ts";
+import { files as yFiles } from "../../../document/model/content.ts";
 import { TreeError } from "../../../document/model/pages.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
-import { Workspace } from "../../../document/room/workspace.ts";
 import { StoreError } from "../../../document/store/storage.ts";
 import { defineOracle, differs, pass, type OracleTarget } from "../index.ts";
+import { driveMoreOps, MORE_OPS_SCENARIOS } from "./ops-more-scenarios.ts";
+import { makeReach, txt } from "./ops-reach.ts";
 
 // ============================================================================
 // 1. Document operations & Tree ops (`document/api/operations.ts`)
@@ -30,177 +31,15 @@ const OpsScenarioSchema = Schema.Struct({
     "diff-versions-context-and-path",
     "open-page-and-unknown-and-validation",
     "tree-ops-all-paths-and-nested-index",
+    ...MORE_OPS_SCENARIOS,
   ]),
 });
 type OpsScenario = typeof OpsScenarioSchema.Type;
-
-function makePng(width: number, height: number): Uint8Array {
-  const b = new Uint8Array(33);
-  b.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
-  const dv = new DataView(b.buffer);
-  dv.setUint32(16, width);
-  dv.setUint32(20, height);
-  b.set([8, 6, 0, 0, 0], 24);
-  return b;
-}
-
-function makeReach(opts?: { canEdit?: boolean; apiMode?: "none" | "ok" | "missing"; pending?: boolean; statsFail?: boolean }) {
-  const doc = new Y.Doc();
-  const canEdit = opts?.canEdit ?? true;
-  const apiMeta = opts?.apiMode && opts.apiMode !== "none" ? `<meta name="erga-api" content="api.js">` : "";
-  const html = `<!doctype html><html><head>${apiMeta}</head><body><h1>Title</h1><p id="p1">Alpha beta</p><style>.box { color: red; }</style></body></html>`;
-  doc.transact(() => {
-    yFiles(doc).set("index.html", new Y.Text(html));
-    yFiles(doc).set("sub/notes.html", new Y.Text("<p>Alpha note</p>\n<p>Line 2</p>"));
-    yFiles(doc).set("style.css", new Y.Text(".box { color: red; }\n"));
-    if (opts?.apiMode === "ok") yFiles(doc).set("api.js", new Y.Text("/* api */"));
-    yAssets(doc).set("img.png", "h1");
-    yAssets(doc).set("huge.png", "h2");
-    yAssets(doc).set("tall.png", "h3");
-    yAssets(doc).set("data.bin", "h4");
-    yAssets(doc).set("missing-asset.bin", "h5");
-  });
-  const p: Participant = {
-    act: { login: "ada" },
-    author: { user: "ada", name: "Ada", color: "#12a594", kind: "person" },
-    canEdit: () => canEdit,
-  };
-  const room = {
-    doc,
-    as: (_part: Participant, fn: () => void) => doc.transact(fn),
-    refusal: (part: Participant) => (part.canEdit() ? null : { why: "view", message: "read only" }),
-  } as unknown as Room;
-  const ws = new Workspace(room, p);
-  const editedCalls: { path: string; at: number }[] = [];
-  const tinyPng = makePng(1, 1);
-  const tallPng = makePng(4000, 4000);
-  let lastTurnId: string | null = "v1";
-  let stateShouldFail = false;
-  const v1Files = new Map<string, Uint8Array>([
-    ["index.html", new TextEncoder().encode("<p>Old version</p>")],
-    ["sub/notes.html", new TextEncoder().encode("<p>Old note</p>")],
-    ["img.png", tinyPng],
-    ["bad.bin", new Uint8Array([0xff, 0xfe, 0xfd])],
-  ]);
-
-  const reach: Reach = {
-    user: { id: "ada", name: "Ada" },
-    ws,
-    canEdit: () => canEdit,
-    view: async () => ({ errors: [] }),
-    live: async () => ({ value: undefined }),
-    open: async (path) => ({ path, tabs: 1, message: `Opened ${path}.` }),
-    readAsset: async (path) => {
-      if (path === "img.png") return tinyPng;
-      if (path === "huge.png") return new Uint8Array(3_750_001);
-      if (path === "tall.png") return tallPng;
-      if (path === "data.bin") return new Uint8Array([1, 2, 3]);
-      return null;
-    },
-    edited: (path, at) => editedCalls.push({ path, at }),
-    versions: {
-      state: async () => {
-        if (stateShouldFail) throw new Error("state down");
-        return {
-          current: {
-            id: "v3",
-            n: 3,
-            at: new Date(Date.now() + 6000).toISOString(),
-            authors: [],
-            description: "Restored index.html from version 1",
-            files: 2,
-          },
-          pending: opts?.pending ?? true,
-          versions: [
-            {
-              id: "v3",
-              n: 3,
-              at: new Date(Date.now() + 6000).toISOString(),
-              authors: [],
-              description: "Restored index.html from version 1",
-              files: 2,
-            },
-            {
-              id: "v2",
-              n: 2,
-              at: new Date(Date.now() + 5000).toISOString(),
-              authors: ["bo", "cy"],
-              description: "Restored version 1",
-              files: 2,
-            },
-            { id: "v1", n: 1, at: new Date(1000).toISOString(), authors: ["ada"], description: "Initial", files: 2 },
-          ],
-          total: 3,
-          hasMore: false,
-        };
-      },
-      version: async (ref) =>
-        ref === "v1"
-          ? {
-              id: "v1",
-              n: 1,
-              at: new Date(1000).toISOString(),
-              authors: ["ada"],
-              description: "Initial",
-              files: ["index.html"],
-              index: "index.html",
-            }
-          : null,
-      files: async (ref) => (ref === "v1" ? v1Files : null),
-      current: async () =>
-        new Map([
-          ["index.html", new TextEncoder().encode(yFiles(doc).get("index.html")!.toString())],
-          ["sub/notes.html", new TextEncoder().encode(yFiles(doc).get("sub/notes.html")!.toString())],
-        ]),
-    },
-    lastTurn: async () => lastTurnId,
-    files: {
-      stats: async () => {
-        if (opts?.statsFail) throw new Error("no stats");
-        return new Map([["data.bin", { size: 3, at: 1000, kind: "file", type: "application/octet-stream" }]]);
-      },
-      writeBytes: async (path, bytes) => ({
-        kind: path.endsWith(".txt") ? "text" : "file",
-        replaced: path === "data.bin" && bytes.length > 0,
-      }),
-    },
-    sandbox: async (_code, call) => {
-      if (call.op === "describe") {
-        return {
-          name: "custom",
-          description: "Custom API",
-          edits: [
-            {
-              name: "set_p",
-              description: "Set p1",
-              input: { type: "object", required: ["text"], properties: { text: { type: "string" } } },
-            },
-          ],
-        };
-      }
-      const inp = call.input as { text: string };
-      if (inp.text === "REFUSE") return { refused: "refused by api" };
-      return [{ op: "replace", el: "#p1", html: `<p id="p1">${inp.text}</p>` }];
-    },
-    during: async (_call, fn) => fn(),
-  };
-  return {
-    doc,
-    reach,
-    editedCalls,
-    setLastTurn: (v: string | null) => (lastTurnId = v),
-    setStateFail: (v: boolean) => (stateShouldFail = v),
-  };
-}
 
 const realOpsTarget: OracleTarget<OpsScenario> = {
   name: "real",
   kind: "real",
   async drive(c, observe) {
-    const txt = (res: { type: string; text?: string }[]) => {
-      if (res[0]?.type !== "text") throw new Error(`expected text content, got ${res[0]?.type}`);
-      return (res[0] as { text: string }).text;
-    };
     switch (c.scenario) {
       case "read-text-and-offset-and-selector": {
         const { reach } = makeReach();
@@ -587,6 +426,8 @@ const realOpsTarget: OracleTarget<OpsScenario> = {
         });
         return;
       }
+      default:
+        observe("out", await driveMoreOps(c.scenario));
     }
   },
 };
@@ -617,6 +458,7 @@ defineOracle<OpsScenario, OpsScenario, { ok: boolean }>({
       { name: "diff-versions-context-and-path", history: { scenario: "diff-versions-context-and-path" } },
       { name: "open-page-and-unknown-and-validation", history: { scenario: "open-page-and-unknown-and-validation" } },
       { name: "tree-ops-all-paths-and-nested-index", history: { scenario: "tree-ops-all-paths-and-nested-index" } },
+      ...MORE_OPS_SCENARIOS.map((scenario) => ({ name: scenario, history: { scenario } })),
     ],
   },
   targets: [realOpsTarget],

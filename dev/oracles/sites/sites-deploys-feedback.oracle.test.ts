@@ -6,7 +6,7 @@ import { DEPLOYER_MS, Deploys } from "../../../server/directory/deploys.ts";
 import { contextOf, Feedback } from "../../../server/directory/feedback.ts";
 import { ConfigError, Directory, NotAllowed, NotFound } from "../../../server/directory/index.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
-import { defineOracle, differs, pass, violation } from "../index.ts";
+import { defineOracle, differs, type FixedHistory, pass, violation } from "../index.ts";
 import { TOY_DEPLOYER_MS, TOY_LEASE_MS, ToyDeploys, ToyFeedback, toyContextOf } from "./toy.ts";
 
 const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
@@ -485,5 +485,155 @@ defineOracle<FeedbackPlan, FeedbackPlan, FeedbackObs>({
         return violation("feedback-context-ordering-and-limits", "truncation", "context truncation mismatch", { actual: c, expected });
     }
     return differs("feedback-context-ordering-and-limits", "feedback", o, expected) ?? pass;
+  },
+});
+
+// ============================================================================
+// Oracle 15: Deep Deploys & Feedback Defaults, Null-Params & Fallbacks
+// ============================================================================
+
+type DeepCase = "deploys-defaults-null-ask-and-db-error" | "feedback-defaults-null-params-and-corrupt-ctx";
+
+const DEEP_CASES: readonly FixedHistory<DeepCase>[] = [
+  { name: "deploys-defaults-null-ask-and-db-error", history: "deploys-defaults-null-ask-and-db-error" },
+  { name: "feedback-defaults-null-params-and-corrupt-ctx", history: "feedback-defaults-null-params-and-corrupt-ctx" },
+];
+
+function check(cond: unknown, label: string): void {
+  if (!cond) throw new Error(`assertion failed: ${label}`);
+}
+
+defineOracle<DeepCase, DeepCase, { ok: true }>({
+  id: "sites.deploys-feedback-deep",
+  owns: ["server/directory/deploys.ts", "server/directory/feedback.ts"],
+  law: {
+    id: "deploys-feedback-deep",
+    statement:
+      "Deploys handles default Date.now() clocks, non-admin state rejection, DB errors in repo(), and null ask_by/ask_at/bogus ask fields; Feedback binds explicit null/timestamp SQL parameters, supports default list() arguments, and handles corrupt stored context JSON.",
+    authority: "server/directory/deploys.ts; server/directory/feedback.ts",
+  },
+  histories: { fixed: DEEP_CASES },
+  model: () => ({ ok: true as const }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(kind, observe) {
+        if (kind === "deploys-defaults-null-ask-and-db-error") {
+          const sql = memory();
+          const dir = new Directory(sql, { admins: ["ada"] });
+          await dir.users.add({ login: "ada", admin: true }, "bo");
+          const deploys = new Deploys(sql, dir.users);
+          const admin = { login: "ada", admin: true };
+
+          // Non-admin rejected from state()
+          let stateDenied = false;
+          try {
+            await deploys.state({ login: "bo" });
+          } catch (e) {
+            stateDenied = e instanceof NotAllowed;
+          }
+          check(stateDenied, "Deploys.state rejects non-admin with NotAllowed");
+
+          // Default now=Date.now() across hasDeployer(), repo(), state(), ask()
+          const now = Date.now();
+          await sql.run(
+            "INSERT INTO deploy_spec (id, spec, at) VALUES (1, ?1, ?2)",
+            JSON.stringify({ repo: "github.com/example/erga", branch: "main" }),
+            now
+          );
+          await sql.run(
+            "INSERT INTO deploy_control (id, auto, auto_mode, ask, ask_by, ask_at, looked, head, error, commits, latest_release) VALUES (1, 1, 'commits', 'rollback', NULL, NULL, ?1, NULL, NULL, '[]', NULL)",
+            now
+          );
+          check((await deploys.hasDeployer()) === true, "hasDeployer() default clock sees recent look");
+          check((await deploys.repo()) === "github.com/example/erga", "repo() default clock reads spec");
+
+          // Null ask_by -> "" (strict string), null ask_at -> 0, auto=1 & auto_mode=null -> "commits"
+          const stNullAsk = await deploys.state(admin);
+          check(
+            stNullAsk.auto === "commits" &&
+              stNullAsk.ask?.kind === "rollback" &&
+              stNullAsk.ask.by === "" &&
+              stNullAsk.ask.at === 0 &&
+              stNullAsk.ask.sha === null,
+            "state() normalizes null ask_by to '' and null ask_at to 0"
+          );
+
+          // Unrecognized ask string produces null ask
+          await sql.run("UPDATE deploy_control SET ask = 'bogus' WHERE id = 1");
+          const stBogus = await deploys.state(admin);
+          check(stBogus.ask === null, "state() treats unrecognized ask as null");
+
+          // ask() with default now=Date.now() writes current timestamp
+          const beforeAsk = Date.now();
+          await deploys.ask(admin, { kind: "rollback" });
+          const stAfterAsk = await deploys.state(admin);
+          check(
+            stAfterAsk.ask?.kind === "rollback" &&
+              stAfterAsk.ask.by === "ada" &&
+              stAfterAsk.ask.at >= beforeAsk &&
+              stAfterAsk.ask.at <= Date.now() + 1000,
+            "ask() default clock uses Date.now()"
+          );
+
+          // repo() tolerates DB read failure (.catch(() => [])) without throwing or caching failure
+          let failOnce = true;
+          const flakySql = {
+            ...sql,
+            all: async <T>(q: string, ...params: (string | number | null)[]) => {
+              if (failOnce && q.includes("deploy_spec")) {
+                failOnce = false;
+                throw new Error("d1 blip");
+              }
+              return sql.all<T>(q, ...params);
+            },
+          };
+          const flakyDeploys = new Deploys(flakySql, dir.users);
+          check((await flakyDeploys.repo()) === null, "repo() returns null on DB error");
+          check((await flakyDeploys.repo()) === "github.com/example/erga", "repo() recovers after DB error");
+          observe("result", { ok: true });
+          return;
+        }
+
+        // feedback-defaults-null-params-and-corrupt-ctx
+        const sql = memory();
+        const dir = new Directory(sql, { admins: ["ada"] });
+        const admin = { login: "ada", admin: true };
+        const seenRuns: Array<{ q: string; params: unknown[] }> = [];
+        const spySql = {
+          ...sql,
+          run: async (q: string, ...params: (string | number | null)[]) => {
+            seenRuns.push({ q, params });
+            return sql.run(q, ...params);
+          },
+        };
+        const fb = new Feedback(spySql, dir.users);
+
+        const before = Date.now();
+        const id = await fb.add({ login: "Ada" }, { text: "plain feedback" });
+        const ins = seenRuns.find((r) => r.q.includes("INSERT INTO feedback"))!;
+        check(
+          ins.params[3] === null &&
+            ins.params[4] === null &&
+            typeof ins.params[5] === "number" &&
+            (ins.params[5] as number) >= before &&
+            ins.params[6] === null,
+          "Feedback.add binds explicit null for omitted via/page/context and Date.now() for omitted at"
+        );
+
+        // Corrupt stored context JSON decodes to null without throwing; default list() args return unresolved (up to 100)
+        await sql.run("UPDATE feedback SET context = '{not-json' WHERE id = ?1", id);
+        const defList = await fb.list(admin);
+        check(
+          defList.length === 1 && defList[0]!.id === id && defList[0]!.status === "unresolved" && defList[0]!.context === null,
+          "Feedback.list default args return unresolved rows and handle corrupt context JSON safely"
+        );
+        observe("result", { ok: true });
+      },
+    },
+  ],
+  check(_input, trace) {
+    return (trace[0]?.value as { ok?: boolean })?.ok ? pass : violation("deploys-feedback-deep", "result", "deep check failed");
   },
 });

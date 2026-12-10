@@ -10,6 +10,8 @@ import { join, resolve } from "node:path";
 import { managedBaseDir, managedDocDir, stamp, YjsDiskSync, type SyncProblem } from "../../../bridge/core/yjs-sync.ts";
 import { assets, folders } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass, scheduleFrom } from "../index.ts";
+import { pumpUnsynced, runSyncDiskAndAdoptChecks } from "./bridge-sync-disk-checks.ts";
+import { runSyncNetworkAndEpochChecks, settleTurns } from "./bridge-sync-net-checks.ts";
 import {
   createVirtualWatcher,
   flushTurns,
@@ -19,6 +21,16 @@ import {
   withTempDir,
   withVirtualWebSocket,
 } from "./helpers.ts";
+
+const startFast = async (s: YjsDiskSync, label = "sync.start"): Promise<void> => {
+  const r = await settleTurns(s.start(), label);
+  if ("error" in r) throw r.error;
+};
+
+const flushFast = async (s: YjsDiskSync, label = "sync.flush"): Promise<void> => {
+  const r = await settleTurns(s.flush(), label);
+  if ("error" in r) throw r.error;
+};
 
 // ================================================================ 1. Managed directory path confinement (F8b)
 
@@ -146,7 +158,7 @@ defineOracle({
                       watch: createVirtualWatcher().watch,
                     });
                     try {
-                      await sync.start();
+                      await startFast(sync);
                       await sync.flush();
                       room.setText("100%.md", "REMOTE-100");
                       room.setText("foo%20bar.md", "REMOTE-20");
@@ -189,7 +201,7 @@ defineOracle({
                       watch: createVirtualWatcher().watch,
                     });
                     try {
-                      await sync.start();
+                      await startFast(sync);
                       await flushTurns(4);
                       observe("result", {
                         uploadedToServer: room.binaryFiles.has("offline.bin"),
@@ -224,7 +236,7 @@ defineOracle({
                       watch: createVirtualWatcher().watch,
                     });
                     try {
-                      await sync.start();
+                      await startFast(sync);
                       await flushTurns(4);
                       writeFileSync(join(dir, "big.txt"), "x".repeat(513 * 1024));
                       await sync.flush();
@@ -265,7 +277,7 @@ defineOracle({
                     onProblem: (p) => problems.push(p.lost),
                   });
                   try {
-                    await sync.start();
+                    await startFast(sync);
                     await flushTurns(4);
                     rmSync(join(dir, "a.md"));
                     rmSync(join(dir, "b.md"));
@@ -387,20 +399,20 @@ defineOracle<RaceHistory>({
                         onStatus: (s) => statuses.push(s),
                       });
                       try {
-                        await sync.start();
-                        await sync.flush();
+                        await startFast(sync);
+                        await flushFast(sync);
                         room.startStatus = 503;
                         room.resetEpoch("ep-2", { "index.html": "v2\n" });
-                        await saw503;
-                        await sync.flush();
+                        await settleTurns(saw503, "saw503");
+                        await flushFast(sync);
                         const sawReconnecting = statuses.at(-1) === "reconnecting";
                         const scheduledRetry = timers.count() > 0;
                         room.startStatus = 200;
                         writeFileSync(join(dir, "index.html"), "v1\nlocal after 503");
-                        await sync.flush();
+                        await flushFast(sync);
                         timers.fireAll();
-                        await saw200Retry;
-                        await sync.flush();
+                        await settleTurns(saw200Retry, "saw200Retry");
+                        await flushFast(sync);
                         await flushTurns(4);
                         observe("result", {
                           sawReconnecting,
@@ -450,10 +462,10 @@ defineOracle<RaceHistory>({
                     },
                   });
                   const starting = sync.start().catch(() => {});
-                  await tokenRequested;
+                  await settleTurns(tokenRequested, "tokenRequested");
                   const stopping = sched.schedule(undefined, "stop call", "stop").then(() => sync.stop());
-                  await sched.waitIdle();
-                  await Promise.allSettled([starting, stopping]);
+                  await settleTurns(sched.waitIdle(), "sched.waitIdle");
+                  await settleTurns(Promise.allSettled([starting, stopping]), "stop-during-token settle");
                   await flushTurns(4);
                   const rel = sched.released();
                   const openAfterStop = hub.sockets.filter((s) => s.readyState === s.OPEN).length;
@@ -551,8 +563,8 @@ defineOracle<string>({
                       onStatus: (s) => statuses.push(s),
                     });
                     try {
-                      await sync.start();
-                      await sync.flush();
+                      await startFast(sync);
+                      await flushFast(sync);
 
                       // Write EVERY ignored artifact type + a real nested file
                       mkdirSync(join(dir, ".git"), { recursive: true });
@@ -582,14 +594,14 @@ defineOracle<string>({
                       vw.emit("change", null);
                       timers.fireAll();
                       await flushTurns(6);
-                      await sync.flush();
+                      await flushFast(sync);
 
                       // Remote edit drains to disk, then local edit syncs back cleanly
                       room.setText("a.md", "hello world!");
-                      await sync.flush();
+                      await flushFast(sync);
                       await flushTurns(4);
                       writeFileSync(join(dir, "a.md"), "HELLO world!");
-                      await sync.flush();
+                      await flushFast(sync);
                       await flushTurns(4);
 
                       // Remote delete of text & binary removes local disk files
@@ -597,14 +609,14 @@ defineOracle<string>({
                       room.binaryFiles.delete("img/pic.png");
                       room.doc.transact(() => assets(room.doc).delete("img/pic.png"), "server");
                       await flushTurns(6);
-                      await sync.flush();
+                      await flushFast(sync);
 
                       // Delete 1 of 4 files (<= 50%) -> allowed & deletes remotely!
                       rmSync(join(dir, "rescan.md"));
-                      await sync.flush();
+                      await flushFast(sync);
                       await flushTurns(4);
 
-                      const unsyncedWhileKept = await sync.unsynced();
+                      const unsyncedWhileKept = await pumpUnsynced(sync, timers);
                       const syncedPaths = sync.paths();
                       const remoteKeys = Object.keys(room.snapshotTexts()).sort();
 
@@ -677,7 +689,7 @@ defineOracle<string>({
                     watch: createVirtualWatcher({ throwOnWatch: true }).watch, // exercises watch() catch fallback!
                   });
                   try {
-                    await sync.start();
+                    await startFast(sync);
                     await flushTurns(4);
                     offlineChecks = {
                       mergedContainsAll:
@@ -708,7 +720,7 @@ defineOracle<string>({
                     watch: createVirtualWatcher().watch,
                   });
                   try {
-                    await sync2.start();
+                    await startFast(sync2);
                     offlineChecks.unknownKeptAside =
                       sync2.kept.length === 1 &&
                       sync2.kept[0]!.startsWith("stay.md.offline-") &&
@@ -748,7 +760,7 @@ defineOracle<string>({
                     onProblem: (p) => problems.push(p),
                   });
                   try {
-                    await sync.start();
+                    await startFast(sync);
                     await sync.flush();
                     // Replace dir with a fresh directory at the same path (different inode!)
                     renameSync(dir, join(home, "docs-moved"));
@@ -826,6 +838,50 @@ defineOracle<string>({
               }
             : o
         ),
+    },
+  ],
+});
+
+// ================================================================ 5. Deep behavioral checks across YjsDiskSync
+
+defineOracle<"net" | "disk", "net" | "disk", { ok: boolean }>({
+  id: "bridge-sync-deep",
+  owns: ["bridge/core/yjs-sync.ts"],
+  law: {
+    id: "bridge.sync.deep_contracts",
+    statement:
+      "YjsDiskSync enforces socket lifecycle/backoff/4404/awareness/runtime-problems/reAdoptEpoch and disk polling/rebase/binary-upload/50%-delete-guard/adoptDisk/rooted/unsynced contracts.",
+    authority: "bridge/core/yjs-sync.ts",
+  },
+  histories: {
+    enumerated: [
+      { name: "net", history: "net" },
+      { name: "disk", history: "disk" },
+    ],
+  },
+  model: () => ({ ok: true }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(h, observe) {
+        if (h === "net") await runSyncNetworkAndEpochChecks();
+        else await runSyncDiskAndAdoptChecks();
+        observe("res", { ok: true });
+      },
+    },
+  ],
+  check: (_h, trace, expected) => {
+    const obs = trace.find((o) => o.checkpoint === "res")?.value;
+    return differs("bridge.sync.deep_contracts", "res", obs, expected) ?? pass;
+  },
+  determinism: false,
+  calibrations: [
+    {
+      name: "catches-sync-deep-failure",
+      law: "bridge.sync.deep_contracts",
+      history: "net",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "res" ? { ...o, value: { ok: false } } : o)),
     },
   ],
 });

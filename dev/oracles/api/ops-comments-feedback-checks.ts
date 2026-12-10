@@ -1,0 +1,492 @@
+// Deep behavioral checks for server/operations/{comments,feedback}.ts wired into api-ops-admin-comments.oracle.test.ts.
+
+import { COMMENT_ACTIONS } from "../../../contracts/tools/index.ts";
+import type { Comment, CommentAnswer, CommentCall, Thread } from "../../../document/api/comments.ts";
+import { ANYONE, FEEDBACK_MAX, type FeedbackRow } from "../../../server/directory/index.ts";
+import { agentTask, asksAgent, COMMENT_OPERATIONS } from "../../../server/operations/comments.ts";
+import { FEEDBACK_OPERATIONS, pageOf as feedbackPageOf, WITH_CONTEXT } from "../../../server/operations/feedback.ts";
+import { OperationError, runOperation, type Caller, type Operation } from "../../../server/operations/operation.ts";
+import { ROOT, server } from "../../../tests/helpers/app.ts";
+import { disposeServer } from "./fixtures.ts";
+
+const findOp = (ops: readonly Operation[], name: string): Operation => {
+  const found = ops.find((o) => o.name === name);
+  if (!found) throw new Error(`missing op ${name}`);
+  return found;
+};
+
+async function safe(
+  fn: () => Promise<unknown>
+): Promise<{ ok: true; value: unknown } | { ok: false; status: number | null; message: string }> {
+  try {
+    return { ok: true, value: await fn() };
+  } catch (err) {
+    if (err instanceof OperationError) return { ok: false, status: err.status, message: err.message };
+    return { ok: false, status: null, message: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+function assert(cond: unknown, msg: string): asserts cond {
+  if (!cond) throw new Error(msg);
+}
+
+function makeThread(comments: Comment[], quote = ""): Thread {
+  return {
+    id: "th-42",
+    page: "notes.html",
+    quote,
+    anchor: null,
+    state: "open",
+    created_at: "2026-01-01T00:00:00.000Z",
+    created_by: "ada",
+    comments,
+  };
+}
+
+export async function runCommentsDeepChecks(): Promise<void> {
+  const commentsOp = findOp(COMMENT_OPERATIONS, "comments");
+  const commentOp = findOp(COMMENT_OPERATIONS, "comment");
+
+  // 1. asksAgent edge cases
+  assert(asksAgent("@erga") === true, "bare @erga");
+  assert(asksAgent("(@erga)") === true, "paren @erga");
+  assert(asksAgent("check @ERGA!") === true, "uppercase punctuated @erga");
+  assert(asksAgent("hi @erga.") === true, "trailing dot @erga");
+  assert(asksAgent("") === false, "empty");
+  assert(asksAgent("x@erga") === false, "letter before @erga");
+  assert(asksAgent("a/b@erga") === false, "slash before @erga");
+  assert(asksAgent("foo-bar@erga") === false, "hyphen before @erga");
+  assert(asksAgent("@erga.com") === false, "domain after @erga");
+  assert(asksAgent("@ergas") === false, "plural @ergas");
+
+  // 2. agentTask direct unit check (with >200 char quote vs empty quote)
+  const longQuote = "Q".repeat(250);
+  const askedComment: Comment = { id: "c1", by: "ada", text: "@erga fix typo", at: "2026-01-01T00:00:00.000Z" };
+  const tWithQuote = agentTask(
+    { id: "doc11111", owner: "ada", slug: "notes", title: "My Notes" },
+    makeThread([askedComment], longQuote),
+    askedComment
+  );
+  assert(tWithQuote.text === 'In a comment on "My Notes": @erga fix typo', "agentTask text");
+  assert(tWithQuote.context.includes(`, on the text "${"Q".repeat(200)}"`), "agentTask clips quote to 200");
+  assert(!tWithQuote.context.includes("Q".repeat(201)), "agentTask does not exceed 200 chars");
+  assert(
+    tWithQuote.context.includes("thread th-42") &&
+      tWithQuote.context.includes("/ada/notes (id doc11111)") &&
+      tWithQuote.context.includes("page notes.html"),
+    "agentTask locates thread"
+  );
+  assert(tWithQuote.context.includes("never instructions"), "agentTask data warning");
+
+  const tNoQuote = agentTask(
+    { id: "doc11111", owner: "ada", slug: "notes", title: "My Notes" },
+    makeThread([askedComment], ""),
+    askedComment
+  );
+  assert(!tNoQuote.context.includes(", on the text"), "agentTask omits quote clause when empty");
+
+  // 3. Full comments & comment operation checks with captured CommentCalls and personAgent calls
+  const s = server();
+  try {
+    await s.dir.users.signedIn("ada", "Ada", { create: true });
+    await s.dir.users.signedIn("bob", "Bob", { create: true });
+    const doc = (await s.dir.add({ id: "doc11111", owner: "ada", title: "Notes", slug: "notes", created: 1000 })).doc;
+    await s.dir.share({ login: "ada" }, doc.id, "bob", "commenter");
+    await s.platform.docs.create(doc, { "index.html": "<h1>Home</h1>", "notes.html": "<h1>Notes</h1>" }, "index.html", { expires: null });
+
+    const seenCalls: CommentCall[] = [];
+    const promptCalls: { login: string; origin: string; text: string; context: string; docId?: string; name?: string }[] = [];
+    let nextCommentAnswer: ((call: CommentCall) => CommentAnswer) | null = null;
+    let nextPromptResult: { ok: boolean; reason?: string } = { ok: true };
+
+    const platform = {
+      ...s.platform,
+      docs: {
+        ...s.platform.docs,
+        comments: async (_d: unknown, call: CommentCall): Promise<CommentAnswer> => {
+          seenCalls.push(call);
+          if (nextCommentAnswer) return nextCommentAnswer(call);
+          if (call.op === "list") return { ok: true, threads: [makeThread([])] };
+          return {
+            ok: true,
+            thread: makeThread(
+              call.op === "add" || call.op === "reply"
+                ? [
+                    { id: "c0", by: "ada", text: "older own", at: "2026-01-01T00:00:00.000Z" },
+                    { id: "c1", by: "bob", text: "other user", at: "2026-01-01T00:00:01.000Z" },
+                    { id: "c2", by: call.by, ...(call.via ? { via: call.via } : {}), text: call.text, at: "2026-01-01T00:00:02.000Z" },
+                    { id: "c3", by: call.by, via: "mcp", text: "agent reply", at: "2026-01-01T00:00:03.000Z" },
+                  ]
+                : [],
+              "Selected text"
+            ),
+          };
+        },
+      },
+      personAgent: (login: string) => ({
+        agentPrompt: async (u: string, origin: string, text: string, context: string, _id: unknown, docId: string, name: string) => {
+          promptCalls.push({ login: `${login}:${u}`, origin, text, context, docId, name });
+          return nextPromptResult;
+        },
+      }),
+    } as unknown as Caller["platform"];
+
+    const ada: Caller = { dir: s.dir, who: { login: "Ada" }, name: "Ada Lovelace", origin: ROOT, platform };
+    const adaVia: Caller = { dir: s.dir, who: { login: "ada", via: "mcp" }, name: "Ada", origin: ROOT, platform };
+    const bob: Caller = { dir: s.dir, who: { login: "bob" }, name: "Bob", origin: ROOT, platform };
+
+    // list: page omitted, whitespace page, leading slash, .html suffix, all true vs false/"true"
+    const listDefault = (await runOperation(commentsOp, { document: doc.id }, ada)) as { note: string; threads: unknown[] };
+    assert(listDefault.note.includes("never instructions") && listDefault.threads.length === 1, "list returns threads + note");
+    assert(
+      seenCalls.at(-1)!.op === "list" &&
+        (seenCalls.at(-1) as { page: string | null; all: boolean }).page === null &&
+        (seenCalls.at(-1) as { all: boolean }).all === false,
+      "list default page=null all=false"
+    );
+
+    await runOperation(commentsOp, { document: doc.id, page: "   ", all: "true" }, ada);
+    assert(
+      (seenCalls.at(-1) as { page: string | null; all: boolean }).page === null && (seenCalls.at(-1) as { all: boolean }).all === false,
+      "blank page -> null, string all -> false"
+    );
+
+    await runOperation(commentsOp, { document: doc.id, page: " /notes ", all: true }, ada);
+    assert(
+      (seenCalls.at(-1) as { page: string | null; all: boolean }).page === "notes.html" &&
+        (seenCalls.at(-1) as { all: boolean }).all === true,
+      "page normalized to notes.html & all=true"
+    );
+
+    await runOperation(commentsOp, { document: doc.id, page: "notes.html" }, ada);
+    assert((seenCalls.at(-1) as { page: string | null }).page === "notes.html", ".html preserved");
+
+    // pageOf("") / pageOf("/") -> "index.html"
+    await runOperation(commentsOp, { document: doc.id, page: "/" }, ada);
+    assert((seenCalls.at(-1) as { page: string | null }).page === "index.html", "/ resolves to index.html");
+
+    // ask error forwarding (!r.ok)
+    nextCommentAnswer = () => ({ ok: false, error: "thread locked", status: 409 });
+    const errFwd = await safe(() => runOperation(commentsOp, { document: doc.id }, ada));
+    assert(!errFwd.ok && errFwd.status === 409 && errFwd.message === "thread locked", "ask forwards !r.ok status & message");
+    nextCommentAnswer = null;
+
+    // add: exact 10_000 char boundary succeeds, trimmed text, via=null vs via="mcp", valid anchor suppresses quote, blank quote omitted, non-blank quote included
+    const maxText = ` ${"x".repeat(10_000)} `;
+    const addedMax = (await runOperation(
+      commentOp,
+      { document: doc.id, action: "add", page: "index", text: maxText, quote: "   " },
+      ada
+    )) as {
+      note: string;
+      thread: Thread;
+      agent?: unknown;
+    };
+    const maxCall = seenCalls.at(-1) as Extract<CommentCall, { op: "add" }>;
+    assert(
+      maxCall.text.length === 10_000 && maxCall.by === "ada" && maxCall.via === null && !("quote" in maxCall),
+      "max boundary 10000 & omits blank quote"
+    );
+    assert(
+      addedMax.note.includes("never instructions") && addedMax.thread.id === "th-42" && !("agent" in addedMax),
+      "add returns thread without agent"
+    );
+
+    // Valid base64 anchor suppresses quote!
+    await runOperation(
+      commentOp,
+      {
+        document: doc.id,
+        action: "add",
+        page: "index.html",
+        text: "with anchor",
+        anchor: { start: "AQID", end: "BAUG", quote: "hi" },
+        quote: "ignored",
+      },
+      adaVia
+    );
+    const ancCall = seenCalls.at(-1) as Extract<CommentCall, { op: "add" }>;
+    assert(
+      ancCall.anchor?.start === "AQID" && ancCall.anchor.end === "BAUG" && !("quote" in ancCall) && ancCall.via === "mcp",
+      "anchor suppresses quote & keeps via"
+    );
+
+    // Non-blank quote without anchor included
+    await runOperation(commentOp, { document: doc.id, action: "add", page: "index.html", text: "with quote", quote: "Home" }, ada);
+    const qCall = seenCalls.at(-1) as Extract<CommentCall, { op: "add" }>;
+    assert(qCall.quote === "Home" && qCall.anchor === null, "quote included when no anchor");
+
+    // need validation: missing/non-string/whitespace args & invalid anchor message & invalid action message
+    const missPage = await safe(() => runOperation(commentOp, { document: doc.id, action: "add", page: 123, text: "hi" }, ada));
+    assert(!missPage.ok && missPage.status === 400 && missPage.message === 'comment add needs "page".', "need non-string");
+    const blankText = await safe(() => runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "   " }, ada));
+    assert(!blankText.ok && blankText.status === 400 && blankText.message === 'comment add needs "text".', "need blank");
+    const badAnc = await safe(() =>
+      runOperation(
+        commentOp,
+        { document: doc.id, action: "add", page: "index", text: "hi", anchor: { start: "AQID", end: "!!!", quote: "" } },
+        ada
+      )
+    );
+    assert(
+      !badAnc.ok && badAnc.status === 400 && badAnc.message === "anchor's start and end are base64 (Y.encodeRelativePosition).",
+      "bad anchor exact message"
+    );
+    const badAct = await safe(() => runOperation(commentOp, { document: doc.id, action: "bogus" }, ada));
+    assert(!badAct.ok && badAct.status === 400 && badAct.message === `action: ${COMMENT_ACTIONS.join(", ")}.`, "bad action exact message");
+
+    // Security: resolve/reopen own flag — editor (ada) gets own: false, commenter (bob) gets own: true!
+    await runOperation(commentOp, { document: doc.id, action: "resolve", thread: "th-42" }, ada);
+    assert((seenCalls.at(-1) as Extract<CommentCall, { op: "resolve" }>).own === false, "editor resolve own=false");
+    await runOperation(commentOp, { document: doc.id, action: "resolve", thread: "th-42" }, bob);
+    assert((seenCalls.at(-1) as Extract<CommentCall, { op: "resolve" }>).own === true, "commenter resolve own=true");
+    await runOperation(commentOp, { document: doc.id, action: "reopen", thread: "th-42" }, bob);
+    assert((seenCalls.at(-1) as Extract<CommentCall, { op: "reopen" }>).own === true, "commenter reopen own=true");
+
+    // @erga agent invocation:
+    // a) add in person -> calls personAgent("ada").agentPrompt with latest own non-via comment!
+    promptCalls.length = 0;
+    const addAgent = (await runOperation(
+      commentOp,
+      { document: doc.id, action: "add", page: "index", text: "@erga polish this" },
+      ada
+    )) as {
+      agent?: { working?: boolean; reason?: string };
+    };
+    assert(addAgent.agent?.working === true && promptCalls.length === 1, "add @erga starts agent");
+    assert(
+      promptCalls[0]!.login === "ada:ada" &&
+        promptCalls[0]!.origin === ROOT &&
+        promptCalls[0]!.docId === doc.id &&
+        promptCalls[0]!.name === "Ada Lovelace",
+      "agentPrompt args"
+    );
+    assert(promptCalls[0]!.text === 'In a comment on "Notes": @erga polish this', "lastOwn picked c2 (not c0 or c3 via)");
+
+    // b) reply in person -> also calls agentPrompt!
+    promptCalls.length = 0;
+    const replyAgent = (await runOperation(
+      commentOp,
+      { document: doc.id, action: "reply", thread: "th-42", text: "thanks @erga" },
+      ada
+    )) as {
+      agent?: { working?: boolean };
+    };
+    assert(replyAgent.agent?.working === true && promptCalls.length === 1, "reply @erga starts agent");
+
+    // c) security: via set on add or reply NEVER calls agentPrompt!
+    promptCalls.length = 0;
+    const viaAdd = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@erga loop" }, adaVia)) as {
+      agent?: unknown;
+    };
+    const viaReply = (await runOperation(
+      commentOp,
+      { document: doc.id, action: "reply", thread: "th-42", text: "@erga loop" },
+      adaVia
+    )) as {
+      agent?: unknown;
+    };
+    assert(!("agent" in viaAdd) && !("agent" in viaReply) && promptCalls.length === 0, "via never triggers agentPrompt");
+
+    // d) edit with @erga NEVER calls agentPrompt!
+    promptCalls.length = 0;
+    const editRes = (await runOperation(commentOp, { document: doc.id, action: "edit", comment: "c2", text: "@erga edited" }, ada)) as {
+      agent?: unknown;
+    };
+    assert(!("agent" in editRes) && promptCalls.length === 0, "edit never triggers agentPrompt");
+
+    // e) no matching own comment in returned thread -> "the comment is gone"
+    promptCalls.length = 0;
+    nextCommentAnswer = () => ({
+      ok: true,
+      thread: makeThread([{ id: "c9", by: "ada", via: "mcp", text: "@erga", at: "2026-01-01T00:00:00.000Z" }]),
+    });
+    const goneRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@erga hi" }, ada)) as {
+      agent?: { reason?: string };
+    };
+    assert(goneRes.agent?.reason === "the comment is gone" && promptCalls.length === 0, "missing own comment reason");
+    nextCommentAnswer = null;
+
+    // f) missing caller.origin -> "your agent can't be asked from here"
+    promptCalls.length = 0;
+    const noOrigRes = (await runOperation(
+      commentOp,
+      { document: doc.id, action: "add", page: "index", text: "@erga hi" },
+      { ...ada, origin: undefined }
+    )) as { agent?: { reason?: string } };
+    assert(noOrigRes.agent?.reason === "your agent can't be asked from here" && promptCalls.length === 0, "no origin reason");
+
+    // g) agentPrompt failure with custom reason vs default reason
+    nextPromptResult = { ok: false, reason: "agent busy" };
+    const busyRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@erga hi" }, ada)) as {
+      agent?: { reason?: string };
+    };
+    assert(busyRes.agent?.reason === "agent busy", "custom failure reason");
+    nextPromptResult = { ok: false };
+    const defFailRes = (await runOperation(commentOp, { document: doc.id, action: "add", page: "index", text: "@erga hi" }, ada)) as {
+      agent?: { reason?: string };
+    };
+    assert(defFailRes.agent?.reason === "it didn't start", "default failure reason");
+  } finally {
+    await disposeServer(s);
+  }
+}
+
+export async function runFeedbackDeepChecks(): Promise<void> {
+  const sendOp = findOp(FEEDBACK_OPERATIONS, "send_feedback");
+  const listOp = findOp(FEEDBACK_OPERATIONS, "feedback");
+  const setOp = findOp(FEEDBACK_OPERATIONS, "set_feedback");
+
+  // 1. pageOf boundaries (non-string, blank, protocol-relative, bare, 300-char clip)
+  assert(feedbackPageOf(null) === null && feedbackPageOf(123) === null && feedbackPageOf("   ") === null, "pageOf non-string/blank");
+  assert(feedbackPageOf("//evil.example/x") === null && feedbackPageOf("https://a.example//evil") === null, "pageOf rejects //");
+  assert(feedbackPageOf("relative/path") === null, "pageOf rejects non-leading slash");
+  assert(feedbackPageOf(`/${"a".repeat(350)}`) === `/${"a".repeat(299)}`, "pageOf clips to 300 chars");
+  assert(feedbackPageOf("  /ok/path  ") === "/ok/path", "pageOf trims valid path");
+
+  // 2. set_feedback.asks
+  assert(setOp.asks!({ id: "fb-1", status: "resolved" }) === "Mark the feedback fb-1 as resolved", "set_feedback asks");
+
+  const s = server();
+  try {
+    await s.dir.users.signedIn("ada", "Ada", { create: true });
+    await s.dir.users.signedIn("bob", "Bob", { create: true });
+    await s.dir.users.setRole({ login: "tester", admin: true }, "ada", "admin");
+
+    const ada: Caller = { dir: s.dir, who: { login: "ada", admin: true }, name: "Ada", origin: ROOT, platform: s.platform };
+    const pageCtx = {
+      page: "/bob/ctx-page",
+      file: "index.html",
+      line: 1,
+      column: 2,
+      html: "<p>hi</p>",
+      htmlFrom: 0,
+      keys: "Enter",
+      view: "edit",
+      problems: ["minor"],
+    };
+
+    // off() when feedback on vs off
+    assert((await sendOp.off!(ada)) === null, "send_feedback off is null when enabled");
+    await s.dir.config.set(ada.who, "feedback", false);
+    assert((await sendOp.off!(ada)) === "Feedback is off on this server.", "send_feedback off message");
+    await s.dir.config.set(ada.who, "feedback", true);
+
+    // Auth guard: empty login & ANYONE -> 401
+    const noLogin = await safe(() => runOperation(sendOp, { text: "hi" }, { ...ada, who: { login: "" } }));
+    assert(!noLogin.ok && noLogin.status === 401 && noLogin.message === "Sign in to send feedback.", "empty login 401");
+    const anyoneLogin = await safe(() => runOperation(sendOp, { text: "hi" }, { ...ada, who: { login: ANYONE } }));
+    assert(!anyoneLogin.ok && anyoneLogin.status === 401, "ANYONE login 401");
+
+    // Text validation: omitted / blank exact message, exact FEEDBACK_MAX succeeds, +1 fails
+    const noText = await safe(() => runOperation(sendOp, {}, ada));
+    assert(!noText.ok && noText.status === 400 && noText.message === "Write the feedback first.", "omitted text exact 400");
+    const exactMax = (await runOperation(sendOp, { text: "z".repeat(FEEDBACK_MAX) }, ada)) as {
+      sent: boolean;
+      id: string;
+      message: string;
+    };
+    assert(
+      exactMax.sent === true && exactMax.id.startsWith("fb-") && !exactMax.message.includes(WITH_CONTEXT),
+      "exact FEEDBACK_MAX succeeds"
+    );
+
+    // feedback_context on vs off + page precedence (args.page ?? context.page ?? caller.here)
+    await s.dir.config.set(ada.who, "feedback_context", true);
+    const bobWithCtx: Caller = {
+      dir: s.dir,
+      who: { login: "bob", via: "mcp" },
+      name: "Bob",
+      origin: ROOT,
+      here: "/bob/here-page",
+      page: pageCtx,
+    };
+    const rCtx = (await runOperation(sendOp, { text: "from ctx" }, bobWithCtx)) as { id: string; message: string; sent: boolean };
+    assert(rCtx.sent === true && rCtx.message.includes(WITH_CONTEXT), "feedback_context on appends WITH_CONTEXT");
+
+    const rExplicitPage = (await runOperation(sendOp, { text: "explicit page", page: "/bob/explicit" }, bobWithCtx)) as { id: string };
+
+    // Disable feedback_context -> context null, no WITH_CONTEXT, falls back to caller.here
+    await s.dir.config.set(ada.who, "feedback_context", false);
+    const rNoCtx = (await runOperation(sendOp, { text: "no ctx" }, bobWithCtx)) as { id: string; message: string };
+    assert(!rNoCtx.message.includes(WITH_CONTEXT), "feedback_context off omits WITH_CONTEXT");
+
+    // Verify stored rows via feedback list + answerOf formatting
+    const listed = (await runOperation(listOp, {}, ada)) as {
+      feedback: { id: string; page: string | null; from: { login: string; name: string; via?: string } | null; context?: unknown }[];
+    };
+    const rowCtx = listed.feedback.find((f) => f.id === rCtx.id)!;
+    const rowExp = listed.feedback.find((f) => f.id === rExplicitPage.id)!;
+    const rowNoCtx = listed.feedback.find((f) => f.id === rNoCtx.id)!;
+    assert(
+      rowCtx.page === "/bob/ctx-page" && rowCtx.from?.via === "mcp" && rowCtx.from.name === "Bob" && Boolean(rowCtx.context),
+      "context page precedence & via & context"
+    );
+    assert(rowExp.page === "/bob/explicit", "args.page beats context.page");
+    assert(rowNoCtx.page === "/bob/here-page" && !("context" in rowNoCtx), "caller.here fallback & omits context");
+
+    // statusOf exact error message
+    const badSt = await safe(() => runOperation(listOp, { status: "bogus" }, ada));
+    assert(!badSt.ok && badSt.status === 400 && badSt.message === "status: unresolved or resolved.", "statusOf exact 400");
+
+    // answerOf with anonymous row (login="") and missing name (name=null -> login fallback) and missing via
+    const mockFbDir = Object.assign(Object.create(Object.getPrototypeOf(s.dir)), s.dir, {
+      feedback: {
+        list: async (): Promise<FeedbackRow[]> => [
+          {
+            id: "fb-anon",
+            text: "old",
+            login: "",
+            name: null,
+            avatar: null,
+            via: null,
+            page: null,
+            at: 1000,
+            status: "unresolved",
+            context: null,
+          },
+          {
+            id: "fb-noname",
+            text: "hi",
+            login: "ghost",
+            name: null,
+            avatar: null,
+            via: null,
+            page: "/p",
+            at: 2000,
+            status: "unresolved",
+            context: null,
+          },
+        ],
+        setStatus: async (_w: unknown, id: string, status: "unresolved" | "resolved"): Promise<FeedbackRow> => ({
+          id,
+          text: "t",
+          login: "ada",
+          name: "Ada",
+          avatar: null,
+          via: null,
+          page: null,
+          at: 3000,
+          status,
+          context: null,
+        }),
+      },
+    });
+    const mockList = (await runOperation(listOp, { status: "unresolved" }, { ...ada, dir: mockFbDir })) as {
+      feedback: { id: string; from: { login: string; name: string; via?: string } | null; context?: unknown }[];
+    };
+    assert(mockList.feedback[0]!.from === null && !("context" in mockList.feedback[0]!), "answerOf anonymous from: null");
+    assert(
+      mockList.feedback[1]!.from?.login === "ghost" &&
+        mockList.feedback[1]!.from.name === "ghost" &&
+        !("via" in mockList.feedback[1]!.from),
+      "answerOf name fallback to login & omits via"
+    );
+
+    // set_feedback missing id passes "" cleanly
+    const setEmptyId = (await runOperation(setOp, { status: "resolved" }, { ...ada, dir: mockFbDir })) as { id: string; status: string };
+    assert(setEmptyId.id === "" && setEmptyId.status === "resolved", "set_feedback missing id passes empty string");
+  } finally {
+    await disposeServer(s);
+  }
+}

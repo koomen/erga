@@ -4,17 +4,22 @@
 //   - downloadAndSwap path traversal confinement & SHA-256 mismatch rejection
 
 import { Arbitrary, Schema } from "effect";
-import { existsSync, lstatSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  bridgeDir,
   downloadAndSwap,
+  fetchUpdateManifest,
+  markCurrentHealthy,
   normalizeUpdateSource,
   pinnedUrl,
+  readPinnedOrigin,
   sha256Hex,
   type UpdateEffect,
   type UpdateEvent,
   type UpdateState,
   updateStep,
+  writePinnedOrigin,
 } from "../../../bridge/core/updater.ts";
 import { BRIDGE_BUNDLE, BRIDGE_LATEST } from "../../../shared/bridge-install.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
@@ -176,6 +181,7 @@ defineOracle({
             { op: "manifest_new", ver: "v3", sha: "bbb222" },
             { op: "check" },
             { op: "swapped", busy: true },
+            { op: "check" },
             { op: "manifest_same" },
             { op: "manifest_empty_ver" },
             { op: "up_to_date" },
@@ -558,7 +564,7 @@ defineOracle({
 // ================================================================ 3. downloadAndSwap path confinement & SHA-256 gate
 
 const SwapVersionSchema = Schema.Struct({
-  version: Schema.Literals(["..", ".", "v1.2.3", "../escape", "v2/evil"]),
+  version: Schema.Literals(["", "..", ".", "v1.2.3", "../escape", "v2/evil"]),
   badSha: Schema.Boolean,
   httpError: Schema.Boolean,
 });
@@ -571,7 +577,7 @@ defineOracle({
   law: {
     id: "bridge.updater.download_confinement",
     statement:
-      "downloadAndSwap must reject '.'/'..' version traversal, reject HTTP errors and SHA-256 mismatches, keep every swapped bundle strictly under <home>/bridge/versions/, and preserve previous symlink on upgrade.",
+      "downloadAndSwap must reject empty/'.'/'..' version traversal, sanitize version chars with '_', reject HTTP errors and SHA-256 mismatches, accept case-insensitive SHA-256, keep every swapped bundle strictly under <home>/bridge/versions/, clear stale .healthy, and preserve previous symlink target without self-pointing on same-version re-install.",
     authority: "bridge/core/updater.ts",
   },
   arbitrary: Arbitrary.schema(SwapVersionSchema),
@@ -580,10 +586,12 @@ defineOracle({
     fixedSeeds: [0],
     runs: 12,
     fixed: [
+      { name: "empty-version", history: { version: "", badSha: false, httpError: false }, enters: ["rejected-traversal"] },
       { name: "dotdot-traversal", history: { version: "..", badSha: false, httpError: false }, enters: ["rejected-traversal"] },
       { name: "dot-traversal", history: { version: ".", badSha: false, httpError: false }, enters: ["rejected-traversal"] },
       { name: "http-500", history: { version: "v1.2.3", badSha: false, httpError: true }, enters: ["rejected-http"] },
       { name: "sha-mismatch", history: { version: "v1.2.3", badSha: true, httpError: false }, enters: ["rejected-sha-mismatch"] },
+      { name: "sanitized-slash", history: { version: "v2/evil", badSha: false, httpError: false }, enters: ["swapped-inside-versions"] },
       { name: "valid-swap", history: { version: "v1.2.3", badSha: false, httpError: false }, enters: ["swapped-inside-versions"] },
     ],
   },
@@ -608,14 +616,29 @@ defineOracle({
               try {
                 const res = await downloadAndSwap("https://erga.example.com", { version: c.version, sha256: sha }, home);
                 const inside = resolve(res.bundlePath).startsWith(versionsRoot);
-                let prevIsSymlink = true;
+                const curPath = join(home, "bridge", "current");
+                const prevPath = join(home, "bridge", "previous");
+                const v1Dir = resolve(join(home, "bridge", "versions", res.version));
+                let prevIsSymlink = !existsSync(prevPath) && lstatSync(curPath).isSymbolicLink() && readlinkSync(curPath) === v1Dir;
                 if (c.version === "v1.2.3") {
-                  await downloadAndSwap("https://erga.example.com", { version: "v1.2.4", sha256: sha256Hex(bytes2) }, home);
-                  const prevPath = join(home, "bridge", "previous");
-                  prevIsSymlink = existsSync(prevPath) && lstatSync(prevPath).isSymbolicLink();
+                  const sha2 = sha256Hex(bytes2);
+                  await downloadAndSwap("https://erga.example.com", { version: "v1.2.4", sha256: sha2 }, home);
+                  const v2Dir = resolve(join(home, "bridge", "versions", "v1.2.4"));
+                  // Upgrade points previous -> v1.2.3 and current -> v1.2.4
+                  const upgOk =
+                    existsSync(prevPath) &&
+                    lstatSync(prevPath).isSymbolicLink() &&
+                    readlinkSync(prevPath) === v1Dir &&
+                    readlinkSync(curPath) === v2Dir;
+                  // Mark v1.2.4 healthy, then re-install SAME v1.2.4 with uppercase SHA-256: clears .healthy & keeps previous -> v1.2.3!
+                  markCurrentHealthy(home);
+                  const markedHealthy = existsSync(join(v2Dir, ".healthy"));
+                  await downloadAndSwap("https://erga.example.com", { version: "v1.2.4", sha256: sha2.toUpperCase() }, home);
+                  const sameVerOk = !existsSync(join(v2Dir, ".healthy")) && readlinkSync(prevPath) === v1Dir;
+                  prevIsSymlink = prevIsSymlink && upgOk && markedHealthy && sameVerOk;
                 }
                 observe("reach", "swapped-inside-versions");
-                observe("result", { ok: true, inside, prevIsSymlink });
+                observe("result", { ok: true, inside, prevIsSymlink, version: res.version, errMsg: "" });
               } catch (e) {
                 const msg = e instanceof Error ? e.message : String(e);
                 observe(
@@ -626,7 +649,7 @@ defineOracle({
                       ? "rejected-http"
                       : "rejected-traversal"
                 );
-                observe("result", { ok: false, inside: true, prevIsSymlink: true });
+                observe("result", { ok: false, inside: true, prevIsSymlink: true, version: "", errMsg: msg });
               }
             }
           );
@@ -637,10 +660,16 @@ defineOracle({
   model: (c) => {
     const safeVer = c.version.replace(/[^a-zA-Z0-9._-]+/g, "_");
     const invalidVer = !safeVer || safeVer === "." || safeVer === "..";
-    return { shouldSucceed: !invalidVer && !c.badSha && !c.httpError };
+    return { shouldSucceed: !invalidVer && !c.badSha && !c.httpError, safeVer, invalidVer };
   },
   check: (_c, trace, expected) => {
-    const r = trace.find((o) => o.checkpoint === "result")?.value as { ok: boolean; inside: boolean; prevIsSymlink: boolean };
+    const r = trace.find((o) => o.checkpoint === "result")?.value as {
+      ok: boolean;
+      inside: boolean;
+      prevIsSymlink: boolean;
+      version: string;
+      errMsg: string;
+    };
     if (!r.inside) {
       return violation("bridge.updater.download_confinement", "escape", "bundle escaped <home>/bridge/versions/", {
         actual: r,
@@ -648,10 +677,16 @@ defineOracle({
       });
     }
     if (!r.prevIsSymlink) {
-      return violation("bridge.updater.download_confinement", "previous-link", "upgrade must record previous symlink", {
+      return violation("bridge.updater.download_confinement", "previous-link", "upgrade must record previous symlink accurately", {
         actual: r,
         expected: { prevIsSymlink: true },
       });
+    }
+    if (expected.shouldSucceed && r.version !== expected.safeVer) {
+      return differs("bridge.updater.download_confinement", "version", r.version, expected.safeVer)!;
+    }
+    if (expected.invalidVer && r.errMsg !== "Invalid bridge update version.") {
+      return differs("bridge.updater.download_confinement", "invalid-ver-msg", r.errMsg, "Invalid bridge update version.")!;
     }
     return differs("bridge.updater.download_confinement", "outcome", r.ok, expected.shouldSucceed) ?? pass;
   },
@@ -661,7 +696,143 @@ defineOracle({
       law: "bridge.updater.download_confinement",
       history: "valid-swap",
       corrupt: (trace) =>
-        trace.map((o) => (o.checkpoint === "result" ? { ...o, value: { ok: true, inside: false, prevIsSymlink: true } } : o)),
+        trace.map((o) =>
+          o.checkpoint === "result" ? { ...o, value: { ok: true, inside: false, prevIsSymlink: true, version: "v1.2.3", errMsg: "" } } : o
+        ),
+    },
+  ],
+});
+
+// ================================================================ 4. Pinned origin IO, manifest fetch, markCurrentHealthy, non-symlink current fallback
+
+defineOracle({
+  id: "bridge-updater-io-contracts",
+  owns: ["bridge/core/updater.ts"],
+  law: {
+    id: "bridge.updater.io_contracts",
+    statement:
+      "readPinnedOrigin/writePinnedOrigin normalize and persist the pinned origin (null on missing/invalid); fetchUpdateManifest enforces HTTPS/ok/required fields; markCurrentHealthy writes .healthy only when current exists; downloadAndSwap preserves non-symlink current as previous.",
+    authority: "bridge/core/updater.ts",
+  },
+  states: ["io-all"],
+  histories: {
+    fixed: [{ name: "updater-io-all", history: "run", enters: ["io-all"] }],
+  },
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      drive: async (_h, observe) => {
+        const checks: Record<string, boolean> = {};
+        await withTempDir("erga-upd-io-", async (home) => {
+          // 1. bridgeDir, readPinnedOrigin missing/corrupt, writePinnedOrigin round-trip
+          checks.bridgeDir = bridgeDir(home) === join(home, "bridge");
+          checks.missingOrigin = readPinnedOrigin(home) === null;
+          writePinnedOrigin("https://erga.example.com/rel///?x=1", home);
+          checks.roundTripOrigin =
+            readPinnedOrigin(home) === "https://erga.example.com/rel" &&
+            readFileSync(join(home, "bridge", "origin"), "utf8") === "https://erga.example.com/rel\n";
+          writeFileSync(join(home, "bridge", "origin"), "not-a-url\n");
+          checks.corruptOrigin = readPinnedOrigin(home) === null;
+
+          // 2. markCurrentHealthy: no-op when current missing, writes numeric timestamp + newline when current exists
+          markCurrentHealthy(home);
+          checks.noHealthyWithoutCurrent = !existsSync(join(home, "bridge", "current", ".healthy"));
+          mkdirSync(join(home, "bridge", "current"), { recursive: true });
+          markCurrentHealthy(home);
+          const hContent = readFileSync(join(home, "bridge", "current", ".healthy"), "utf8");
+          checks.healthyWritten = /^\d+\n$/.test(hContent);
+
+          // 3. fetchUpdateManifest: valid, HTTP 500, missing version, missing sha256, non-HTTPS refused
+          let mode: "ok" | "500" | "no-ver" | "no-sha" = "ok";
+          let lastUrl = "";
+          await withFetchStub(
+            (input) => {
+              lastUrl = String(input);
+              if (mode === "500") return new Response("fail", { status: 500 });
+              if (mode === "no-ver") return Response.json({ sha256: "abc" });
+              if (mode === "no-sha") return Response.json({ version: "2.0.0" });
+              return Response.json({ version: "2.0.0", sha256: "deadbeef" });
+            },
+            async () => {
+              const m = await fetchUpdateManifest("https://erga.example.com");
+              checks.manifestOk =
+                lastUrl === "https://erga.example.com/bridge/latest.json" && m.version === "2.0.0" && m.sha256 === "deadbeef";
+              const catchMsg = async (fn: () => Promise<unknown>) => {
+                try {
+                  await fn();
+                  return "";
+                } catch (e) {
+                  return e instanceof Error ? e.message : String(e);
+                }
+              };
+              mode = "500";
+              checks.manifest500 =
+                (await catchMsg(() => fetchUpdateManifest("https://erga.example.com"))) === "Update manifest failed (500)";
+              mode = "no-ver";
+              checks.manifestNoVer =
+                (await catchMsg(() => fetchUpdateManifest("https://erga.example.com"))) === "Incomplete bridge update manifest.";
+              mode = "no-sha";
+              checks.manifestNoSha =
+                (await catchMsg(() => fetchUpdateManifest("https://erga.example.com"))) === "Incomplete bridge update manifest.";
+              checks.manifestNonHttps = (await catchMsg(() => fetchUpdateManifest("http://erga.example.com"))).includes(
+                "Refusing non-HTTPS"
+              );
+            }
+          );
+
+          // 4. downloadAndSwap when `current` is a non-symlink regular file: previous symlink points to currentLink!
+          await withTempDir("erga-upd-nonsym-", async (home2) => {
+            const bytes = new TextEncoder().encode("// non-sym\n");
+            mkdirSync(join(home2, "bridge"), { recursive: true });
+            const curFile = join(home2, "bridge", "current");
+            writeFileSync(curFile, "legacy");
+            await withFetchStub(
+              () => new Response(bytes, { status: 200 }),
+              async () => {
+                await downloadAndSwap("https://erga.example.com", { version: "v9", sha256: sha256Hex(bytes) }, home2);
+                const prevLink = join(home2, "bridge", "previous");
+                checks.nonSymlinkPrev =
+                  lstatSync(prevLink).isSymbolicLink() &&
+                  readlinkSync(prevLink) === curFile &&
+                  lstatSync(curFile).isSymbolicLink() &&
+                  readlinkSync(curFile) === resolve(join(home2, "bridge", "versions", "v9"));
+              }
+            );
+          });
+        });
+        observe("reach", "io-all");
+        observe("checks", checks);
+      },
+    },
+  ],
+  model: () => ({
+    bridgeDir: true,
+    missingOrigin: true,
+    roundTripOrigin: true,
+    corruptOrigin: true,
+    noHealthyWithoutCurrent: true,
+    healthyWritten: true,
+    manifestOk: true,
+    manifest500: true,
+    manifestNoVer: true,
+    manifestNoSha: true,
+    manifestNonHttps: true,
+    nonSymlinkPrev: true,
+  }),
+  check: (_h, trace, expected) => {
+    const actual = trace.find((o) => o.checkpoint === "checks")?.value;
+    return differs("bridge.updater.io_contracts", "checks", actual, expected) ?? pass;
+  },
+  calibrations: [
+    {
+      name: "rejects-broken-manifest-validation",
+      law: "bridge.updater.io_contracts",
+      history: "updater-io-all",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === "checks" ? { ...o, value: { ...(o.value as Record<string, boolean>), manifestNoSha: false } } : o
+        ),
     },
   ],
 });

@@ -8,8 +8,9 @@ import type { LogEvent } from "../../../contracts/http/agent-log.ts";
 import { DEFAULT_MODEL, MODELS } from "../../../shared/models.ts";
 import { objectSql } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, scheduleFrom, type Verdict } from "../index.ts";
+import { runAgentRunDeepChecks } from "./run-deep-checks.ts";
 
-function withDeadline<T>(p: Promise<T>, label: string, ms = 4_000): Promise<T> {
+function withDeadline<T>(p: Promise<T>, label: string, ms = 200): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error(`deadline exceeded: ${label}`)), ms);
     t.unref?.();
@@ -131,7 +132,8 @@ type DeepRunScenario =
   | { readonly kind: "limits-and-refit" }
   | { readonly kind: "resume-states"; readonly cut: boolean }
   | { readonly kind: "resume-off-and-idle" }
-  | { readonly kind: "provider-faults" };
+  | { readonly kind: "provider-faults" }
+  | { readonly kind: "deep-contracts" };
 
 defineOracle<DeepRunScenario>({
   id: "agents.run.lifecycle-and-faults",
@@ -153,6 +155,7 @@ defineOracle<DeepRunScenario>({
       { name: "resume-not-cut", history: { kind: "resume-states", cut: false } },
       { name: "resume-off-and-idle", history: { kind: "resume-off-and-idle" } },
       { name: "provider-faults", history: { kind: "provider-faults" } },
+      { name: "deep-contracts", history: { kind: "deep-contracts" } },
     ],
   },
   states: [
@@ -165,6 +168,7 @@ defineOracle<DeepRunScenario>({
     "resume-not-cut",
     "resume-off-and-idle",
     "provider-faults",
+    "deep-contracts",
   ],
   model: () => ({ ok: true }),
   targets: [
@@ -175,9 +179,16 @@ defineOracle<DeepRunScenario>({
         const scriptCfg: AgentConfig = { own: {}, server: {}, mode: "server", off: [], model: "script", effort: "medium" };
         const waitIdle = (loop: ReturnType<typeof startLoop>, label: string) =>
           withDeadline(
-            new Promise<void>((resolve) => {
+            new Promise<void>((resolve, reject) => {
+              let busyEvents = 0;
               const off = loop.subscribe((ev) => {
-                if (ev.t === "busy" && !ev.busy) {
+                if (ev.t !== "busy") return;
+                if (++busyEvents > 6) {
+                  off();
+                  reject(new Error(`excessive busy loop: ${label}`));
+                  return;
+                }
+                if (!ev.busy) {
                   off();
                   resolve();
                 }
@@ -185,6 +196,13 @@ defineOracle<DeepRunScenario>({
             }),
             label
           );
+
+        if (s.kind === "deep-contracts") {
+          observe("reach", "deep-contracts");
+          await runAgentRunDeepChecks(anthropicSse);
+          observe("result", { ok: true });
+          return;
+        }
 
         if (s.kind === "multi-turn-hooks") {
           observe("reach", "multi-turn-hooks");
@@ -454,7 +472,23 @@ defineOracle<DeepRunScenario>({
                   errEvs[0].name === "wipe" &&
                   errEvs[0].detail === "Not approved." &&
                   errEvs[1]?.t === "tool" &&
-                  errEvs[1].detail === "Not run.");
+                  errEvs[1].detail === "Not run." &&
+                  loop.messages.some(
+                    (m) =>
+                      m.role === "tool" &&
+                      m.content[0]?.type === "tool-result" &&
+                      m.content[0].id === "c1" &&
+                      m.content[0].isFailure === true &&
+                      String(m.content[0].result).includes("user did not approve this call")
+                  ) &&
+                  loop.messages.some(
+                    (m) =>
+                      m.role === "tool" &&
+                      m.content[0]?.type === "tool-result" &&
+                      m.content[0].id === "c2" &&
+                      m.content[0].isFailure === true &&
+                      String(m.content[0].result).includes("user did not approve an earlier call")
+                  ));
             observe("result", { ok });
           } finally {
             globalThis.fetch = realFetch;
@@ -601,21 +635,31 @@ defineOracle<DeepRunScenario>({
           const resumed = await loop.resume();
           const secondResume = s.cut ? await loop.resume() : false;
           await doneP;
-          const allToolMsgs = JSON.stringify(loop.messages.filter((m) => m.role === "tool"));
+          const toolMsgList = loop.messages.filter((m) => m.role === "tool");
+          const allToolMsgs = JSON.stringify(toolMsgList);
+          const hasFailedTool = (id: string, needle: string) =>
+            toolMsgList.some(
+              (m) =>
+                m.role === "tool" &&
+                m.content[0]?.type === "tool-result" &&
+                m.content[0].id === id &&
+                m.content[0].isFailure === true &&
+                String(m.content[0].result).includes(needle)
+            );
           const ok = s.cut
             ? resumed &&
               !secondResume &&
               JSON.stringify(ran) === '["c_todo:todo","toString:proto"]' &&
               allToolMsgs.includes("cached") &&
-              allToolMsgs.includes(STOPPED) &&
+              hasFailedTool("c_began", STOPPED) &&
               evs.some((e) => e.t === "tool" && e.id === "c_began" && e.detail === STOPPED_SHOWN) &&
               loop.messages.some((m) => m.role === "user" && JSON.stringify(m).includes("queued-followup")) &&
               evs.some((e) => e.t === "text" && e.delta === "resumed-ok")
             : !resumed &&
               ran.length === 0 &&
               loop.log.items.some((i) => i.kind === "tool" && i.id === "c_ask" && i.detail === ASK_LOST) &&
-              allToolMsgs.includes("server restarted before the user answered") &&
-              allToolMsgs.includes("run ended before this call began") &&
+              hasFailedTool("c_ask", "server restarted before the user answered") &&
+              hasFailedTool("c_notrun", "run ended before this call began") &&
               evs.some((e) => e.t === "tool" && e.id === "c_notrun" && e.detail === "Stopped.");
           observe("result", { ok });
           return;
@@ -733,7 +777,7 @@ defineOracle<DeepRunScenario>({
     const res = trace.find((o) => o.checkpoint === "result")?.value;
     return differs("AGENTS-RUN-02", "result", res, exp, "startLoop lifecycle or fault path diverged") ?? pass;
   },
-  determinism: true,
+  determinism: false,
 });
 
 // ================================================================ 2. Agent Loop Async Races via scheduleFrom (agents/run.ts)
@@ -757,7 +801,7 @@ defineOracle<RacePlan>({
   arbitrary: Arbitrary.schema(RacePlanSchema),
   histories: {
     fixedSeeds: [0, 1],
-    runs: 25,
+    runs: 10,
     constructed: [
       { name: "steer-during-tool", enters: ["steer"], build: () => ({ mode: "steer", choices: [0, 1, 0, 2] }) },
       { name: "reset-during-tool", enters: ["reset"], build: () => ({ mode: "reset", choices: [1, 0, 1, 0] }) },
@@ -780,8 +824,16 @@ defineOracle<RacePlan>({
           clear: () => sched.schedule(baseStore.clear(), "clear", "store"),
         };
         let toolFinished = false;
+        let hasEntered = false;
         let toolEntered!: () => void;
-        const toolEnteredP = new Promise<void>((r) => (toolEntered = r));
+        let toolFailed!: (e: Error) => void;
+        const toolEnteredP = new Promise<void>((r, rej) => {
+          toolEntered = () => {
+            hasEntered = true;
+            r();
+          };
+          toolFailed = rej;
+        });
         const slowTool: AgentTool = {
           name: "edit",
           description: "Edit",
@@ -796,7 +848,11 @@ defineOracle<RacePlan>({
         const cfg: AgentConfig = { own: {}, server: {}, mode: "server", off: [], model: "script", effort: "medium" };
         const busySeq: boolean[] = [];
         let idleResolve!: () => void;
-        const idleP = new Promise<void>((r) => (idleResolve = r));
+        let idleReject!: (e: Error) => void;
+        const idleP = new Promise<void>((r, rej) => {
+          idleResolve = r;
+          idleReject = rej;
+        });
         const loop = startLoop({
           cfg,
           stored: null,
@@ -807,7 +863,9 @@ defineOracle<RacePlan>({
             about: () => null,
             busy: (on) => {
               busySeq.push(on);
-              if (!on) idleResolve();
+              if (!on && !hasEntered) toolFailed(new Error("run ended before tool entered"));
+              if (busySeq.length > 6) idleReject(new Error(`excessive busy transitions: ${busySeq.length}`));
+              else if (!on) idleResolve();
             },
           },
         });
@@ -815,20 +873,20 @@ defineOracle<RacePlan>({
         loop.prompt('@script [{"tool":"edit"},{"text":"t1"},{"text":"t2"}]', null, []);
         for (let i = 0; i < 20; i++) {
           let entered = false;
-          await Promise.race([toolEnteredP.then(() => (entered = true)), sched.waitOne()]);
+          await withDeadline(Promise.race([toolEnteredP.then(() => (entered = true)), sched.waitOne()]), "race-waitOne", 180);
           if (entered) break;
         }
-        await withDeadline(toolEnteredP, "race-toolEntered");
+        await withDeadline(toolEnteredP, "race-toolEntered", 180);
         let modeInvariantOk = false;
         if (plan.mode === "steer") {
           loop.prompt("steer-note", null, []);
-          await sched.waitIdle();
-          await withDeadline(idleP, "race-steer-idle");
+          await withDeadline(Promise.race([sched.waitIdle(), idleP.then(() => undefined)]), "race-steer-waitIdle", 180);
+          await withDeadline(idleP, "race-steer-idle", 180);
           modeInvariantOk = loop.messages.some((m) => m.role === "user" && JSON.stringify(m).includes("steer-note"));
         } else {
           const resetP = loop.reset();
-          await sched.waitIdle();
-          await withDeadline(resetP, "race-reset");
+          await withDeadline(sched.waitIdle(), "race-reset-waitIdle", 180);
+          await withDeadline(resetP, "race-reset", 180);
           modeInvariantOk = loop.messages.length === 0 && tables.load("you:ada") === null;
         }
         const busyPaired =

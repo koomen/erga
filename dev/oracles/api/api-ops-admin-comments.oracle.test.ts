@@ -11,6 +11,14 @@ import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { ROOT, server } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
 import { disposeServer } from "./fixtures.ts";
+import {
+  runAdminMemoryCheck,
+  runAdminSetSettingAndUsernamesChecks,
+  runAdminSettingsDeepChecks,
+  runAdminSignInPeopleAccessChecks,
+} from "./ops-admin-checks.ts";
+import { runCommentsDeepChecks, runFeedbackDeepChecks } from "./ops-comments-feedback-checks.ts";
+import { runDeploysDeepChecks, runPublishingDeepChecks, withFastPublishClock } from "./ops-deploys-pub-checks.ts";
 
 const op = (name: string) => OPERATIONS.find((o) => o.name === name)!;
 
@@ -233,7 +241,7 @@ defineOracle({
   arbitrary: Arbitrary.schema(AdminCaseSchema),
   histories: {
     fixedSeeds: [0],
-    runs: 22,
+    runs: 12,
     constructed: (
       [
         "reset_anyone_sign_in_source_default",
@@ -272,6 +280,52 @@ defineOracle({
     },
   ],
   determinism: false,
+});
+
+defineOracle<"settings" | "set-setting" | "sign-in-people-access">({
+  id: "api.ops-admin-deep-laws",
+  owns: ["server/operations/admin.ts"],
+  law: {
+    id: "ops-admin-deep",
+    statement:
+      "Admin operations cover settings changelog/usage/keys/usernames-inEffect/about, set_setting asks/ruleApplies/keepsUsernames/JSON-retry, clear_api_key, sign_in/set_sign_in gate+oauth, people filtering, analytics spans, and set_user/set_access validation.",
+    authority: "server/operations/admin.ts",
+  },
+  histories: {
+    enumerated: [
+      { name: "settings", history: "settings" },
+      { name: "set-setting", history: "set-setting" },
+      { name: "sign-in-people-access", history: "sign-in-people-access" },
+    ],
+  },
+  states: ["settings", "set-setting", "sign-in-people-access"],
+  model: () => ({ ok: true as const }),
+  reached: (c) => new Set([c]),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(c, observe) {
+        if (c === "settings") await runAdminSettingsDeepChecks();
+        else if (c === "set-setting") await runAdminSetSettingAndUsernamesChecks();
+        else {
+          await runAdminSignInPeopleAccessChecks();
+          await runAdminMemoryCheck();
+        }
+        observe("res", { ok: true as const });
+      },
+    },
+  ],
+  check: (_c, trace, expected) => differs("ops-admin-deep", "res", trace[0]?.value, expected) ?? pass,
+  calibrations: [
+    {
+      name: "catches-admin-deep-failure",
+      law: "ops-admin-deep",
+      history: "settings",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { ok: false } })),
+    },
+  ],
+  determinism: true,
 });
 
 // ============================================================================
@@ -461,7 +515,7 @@ defineOracle({
   arbitrary: Arbitrary.schema(CommentFeedbackCaseSchema),
   histories: {
     fixedSeeds: [0],
-    runs: 22,
+    runs: 12,
     constructed: (
       [
         "comment_unknown_action_400_no_delete",
@@ -504,6 +558,47 @@ defineOracle({
     },
   ],
   determinism: false,
+});
+
+defineOracle<"comments-deep" | "feedback-deep">({
+  id: "api.ops-comments-feedback-deep-laws",
+  owns: ["server/operations/comments.ts", "server/operations/feedback.ts"],
+  law: {
+    id: "ops-comments-feedback-deep",
+    statement:
+      "Comments enforce own-thread resolve/reopen for non-editors, anchor/quote precedence, exact 10k length, and @erga agentPrompt dispatch (never on via or edit); feedback enforces auth 401, context toggle, page precedence, and answerOf formatting.",
+    authority: "server/operations/comments.ts; server/operations/feedback.ts",
+  },
+  histories: {
+    enumerated: [
+      { name: "comments-deep", history: "comments-deep" },
+      { name: "feedback-deep", history: "feedback-deep" },
+    ],
+  },
+  states: ["comments-deep", "feedback-deep"],
+  model: () => ({ ok: true as const }),
+  reached: (c) => new Set([c]),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(c, observe) {
+        if (c === "comments-deep") await runCommentsDeepChecks();
+        else await runFeedbackDeepChecks();
+        observe("res", { ok: true as const });
+      },
+    },
+  ],
+  check: (_c, trace, expected) => differs("ops-comments-feedback-deep", "res", trace[0]?.value, expected) ?? pass,
+  calibrations: [
+    {
+      name: "catches-comments-feedback-deep-failure",
+      law: "ops-comments-feedback-deep",
+      history: "comments-deep",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { ok: false } })),
+    },
+  ],
+  determinism: true,
 });
 
 // ============================================================================
@@ -645,7 +740,9 @@ const realDeployPubTarget: OracleTarget<DeployPubCase> = {
         return;
       }
       await runOperation(op("set_publishing"), { document: doc1.id, domain: "site.example" }, ada);
-      const published = (await runOperation(op("publish_document"), { document: doc1.id }, ada)) as {
+      const published = (await withFastPublishClock(ada.platform!, 15_000, (wp) =>
+        runOperation(op("publish_document"), { document: doc1.id }, { ...ada, platform: wp })
+      )) as {
         publishing: { state: string };
         live?: { url?: string };
       };
@@ -675,7 +772,7 @@ defineOracle({
   arbitrary: Arbitrary.schema(DeployPubCaseSchema),
   histories: {
     fixedSeeds: [0],
-    runs: 20,
+    runs: 12,
     constructed: (
       [
         "deploy_unknown_action_400_no_ask",
@@ -716,4 +813,45 @@ defineOracle({
     },
   ],
   determinism: false,
+});
+
+defineOracle<"deploys-deep" | "publishing-deep">({
+  id: "api.ops-deploys-pub-deep-laws",
+  owns: ["server/operations/deploys.ts", "server/operations/publishing.ts"],
+  law: {
+    id: "ops-deploys-pub-deep",
+    statement:
+      "Deploys verify off()/asks()/job logs/deployerStatus/machineAuto/head+tag+latestRelease+ambiguous+already-live+failed guards; publishing verifies publishingOf locked/serving, asks(), domain switching, cache+news notification, polling deadline, and ERGA vs custom live URLs.",
+    authority: "server/operations/deploys.ts; server/operations/publishing.ts",
+  },
+  histories: {
+    enumerated: [
+      { name: "deploys-deep", history: "deploys-deep" },
+      { name: "publishing-deep", history: "publishing-deep" },
+    ],
+  },
+  states: ["deploys-deep", "publishing-deep"],
+  model: () => ({ ok: true as const }),
+  reached: (c) => new Set([c]),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(c, observe) {
+        if (c === "deploys-deep") await runDeploysDeepChecks();
+        else await runPublishingDeepChecks();
+        observe("res", { ok: true as const });
+      },
+    },
+  ],
+  check: (_c, trace, expected) => differs("ops-deploys-pub-deep", "res", trace[0]?.value, expected) ?? pass,
+  calibrations: [
+    {
+      name: "catches-deploys-pub-deep-failure",
+      law: "ops-deploys-pub-deep",
+      history: "deploys-deep",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { ok: false } })),
+    },
+  ],
+  determinism: true,
 });

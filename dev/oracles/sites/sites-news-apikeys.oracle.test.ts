@@ -4,6 +4,7 @@
 import { Database } from "bun:sqlite";
 import { Arbitrary, Schema } from "effect";
 import {
+  CREDENTIALS,
   checkKey,
   CredentialError,
   Credentials,
@@ -13,9 +14,9 @@ import {
   PersonKeys,
 } from "../../../server/directory/api-keys.ts";
 import { Directory, NotAllowed } from "../../../server/directory/index.ts";
-import { Hub, KEEP_MS, type Listener, type Said } from "../../../server/news/hub.ts";
+import { Hub, type HubSql, KEEP_MS, type Listener, type Said } from "../../../server/news/hub.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
-import { defineOracle, differs, pass, violation } from "../index.ts";
+import { defineOracle, differs, type FixedHistory, pass, violation } from "../index.ts";
 import { ToyCredentials, ToyHub, ToyKeyBox, toyCheckKey } from "./toy.ts";
 
 const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
@@ -634,5 +635,289 @@ defineOracle<ApiKeyPlan, ApiKeyPlan, ApiKeyObs>({
     if (!o.lockedWhenNoSecret)
       return violation("api-keys-encryption-and-rbac", "locked", "locked() must be true without SECRETS_KEY", { actual: o, expected });
     return differs("api-keys-encryption-and-rbac", "api-keys", o, expected) ?? pass;
+  },
+});
+
+// ============================================================================
+// Oracle 13: Deep News Hub & API Keys Edge Contracts (`hub.ts`, `api-keys.ts`)
+// ============================================================================
+
+type DeepCase = "hub-defaults-and-empty-sql" | "apikeys-providers-crypto-news-and-person";
+
+const DEEP_CASES: readonly FixedHistory<DeepCase>[] = [
+  { name: "hub-defaults-and-empty-sql", history: "hub-defaults-and-empty-sql" },
+  { name: "apikeys-providers-crypto-news-and-person", history: "apikeys-providers-crypto-news-and-person" },
+];
+
+function check(cond: unknown, label: string): void {
+  if (!cond) throw new Error(`assertion failed: ${label}`);
+}
+
+defineOracle<DeepCase, DeepCase, { ok: true }>({
+  id: "sites.news-apikeys-deep",
+  owns: ["server/news/hub.ts", "server/directory/api-keys.ts"],
+  law: {
+    id: "news-apikeys-deep",
+    statement:
+      "Hub handles default Date.now clock and empty SELECT MAX(v) rows; api-keys enforces all four provider ask() URLs/headers, exact checkKey/nameOf/keyCheck errors, erga-credentials KeyBox purpose, fallback/updatedVia/pagesChanged/clear/locked/decrypt contracts, and PersonKeys unreadable/invalid-name/no-secret isolation.",
+    authority: "server/news/hub.ts; server/directory/api-keys.ts",
+  },
+  histories: { fixed: DEEP_CASES },
+  model: () => ({ ok: true as const }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(kind, observe) {
+        if (kind === "hub-defaults-and-empty-sql") {
+          // Default now=Date.now parameter
+          const db = new Database(":memory:");
+          const before = Date.now();
+          const hubDefaultNow = new Hub({ exec: (q, ...params) => db.query(q).all(...params) as never }, () => []);
+          const vReal = hubDefaultNow.publish([{ key: "doc:1", to: ["ada"] }]);
+          check(vReal >= before && vReal <= Date.now() + 1000, "Hub default clock uses Date.now");
+
+          // Empty SELECT MAX(v) result row -> this.last starts at 0 (not undefined -> NaN!)
+          const emptySql: HubSql = { exec: () => [] };
+          const hubEmpty = new Hub(
+            emptySql,
+            () => [],
+            () => 0
+          );
+          const vEmpty = hubEmpty.publish([{ key: "doc:1", to: ["ada"] }]);
+          check(vEmpty === 1 && Number.isFinite(vEmpty), "Hub with empty MAX(v) row initializes last=0 (produces v=1, not NaN)");
+          observe("result", { ok: true });
+          return;
+        }
+
+        // apikeys-providers-crypto-news-and-person
+        // 1. All 4 CREDENTIALS.*.ask() URLs & headers via keyCheck(null, fakeFetch), plus broken body stream & replaceAll scrubbing
+        const seen: Array<{ url: string; headers: Record<string, string> }> = [];
+        let fetchMode: "ok" | "echoTwice" | "badBody" = "ok";
+        const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const hdrs: Record<string, string> = {};
+          new Headers(init?.headers).forEach((v, k) => {
+            hdrs[k.toLowerCase()] = v;
+          });
+          seen.push({ url: String(input), headers: hdrs });
+          if (fetchMode === "echoTwice") {
+            return Response.json({ error: { message: "bad sk-k1 and sk-k1 again" } }, { status: 403 });
+          }
+          if (fetchMode === "badBody") {
+            return { ok: false, status: 502, text: () => Promise.reject(new Error("stream broke")) } as unknown as Response;
+          }
+          return new Response("{}", { status: 200 });
+        }) as typeof fetch;
+
+        const liveCheck = keyCheck(null, fakeFetch);
+        for (const [name, expectedUrl, hdrName, hdrVal] of [
+          ["anthropic", "https://api.anthropic.com/v1/models?limit=1", "x-api-key", "sk-anth"],
+          ["openai", "https://api.openai.com/v1/models", "authorization", "Bearer sk-oai"],
+          ["google", "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1", "x-goog-api-key", "sk-goog"],
+          ["openrouter", "https://openrouter.ai/api/v1/key", "authorization", "Bearer sk-or"],
+        ] as const) {
+          seen.length = 0;
+          const rawKey = hdrVal.replace(/^Bearer /, "");
+          await liveCheck(name, rawKey);
+          check(
+            seen.length === 1 &&
+              seen[0]!.url === expectedUrl &&
+              seen[0]!.headers[hdrName] === hdrVal &&
+              (name !== "anthropic" || seen[0]!.headers["anthropic-version"] === "2023-06-01"),
+            `keyCheck sends exact live URL and headers for ${name}`
+          );
+        }
+
+        fetchMode = "echoTwice";
+        let errEcho = "";
+        try {
+          await liveCheck("openai", "sk-k1");
+        } catch (e) {
+          errEcho = e instanceof CredentialError ? e.message : "";
+        }
+        check(
+          !errEcho.includes("sk-k1") && errEcho.includes("bad … and … again") && errEcho.includes("OpenAI refuses"),
+          "keyCheck scrubs ALL occurrences of key in provider refusal"
+        );
+
+        fetchMode = "badBody";
+        let errBadBody = "";
+        try {
+          await liveCheck("google", "sk-g1");
+        } catch (e) {
+          errBadBody = e instanceof CredentialError ? e.message : "";
+        }
+        check(
+          errBadBody.includes("HTTP 502") && errBadBody.includes("Google refuses"),
+          "keyCheck falls back to HTTP status if text() rejects"
+        );
+
+        // 2. checkKey exact error distinction (empty vs invalid shape) & nameOf error lists all providers
+        let emptyErr = "";
+        try {
+          checkKey("anthropic", "   \t\n ");
+        } catch (e) {
+          emptyErr = e instanceof CredentialError ? e.message : "";
+        }
+        let shapeErr = "";
+        try {
+          checkKey("anthropic", "has space");
+        } catch (e) {
+          shapeErr = e instanceof CredentialError ? e.message : "";
+        }
+        check(
+          emptyErr.includes("Paste the Anthropic API key") && shapeErr.includes("one line of 400 characters"),
+          "checkKey distinguishes empty key message from bad-shape message"
+        );
+
+        const sql = memory();
+        const dir = new Directory(sql, { admins: ["ada"], credentialSecret: "sec-main" });
+        await dir.users.add({ login: "ada", admin: true }, "bo");
+        const admin = { login: "ada", admin: true };
+        const newsKeys: string[][] = [];
+        dir.users.pagesChanged = async (keys) => {
+          newsKeys.push(keys);
+        };
+
+        let unknownNameErr = "";
+        try {
+          await dir.credentials.set(admin, "bogus", "sk-1234");
+        } catch (e) {
+          unknownNameErr = e instanceof CredentialError ? e.message : "";
+        }
+        check(
+          unknownNameErr.includes(Object.keys(CREDENTIALS).join(", ")) && unknownNameErr.includes('"bogus"'),
+          "nameOf error lists comma-space joined provider names"
+        );
+
+        // 3. Credentials default fallback=() => false, default check=noop, locked()=false when DB empty & secret=null,
+        //    updatedVia===null when omitted, pagesChanged(['apikey:openai']), exact clear() return entry, and KeyBox purpose='erga-credentials'
+        const noSecCreds = new Credentials(sql, dir.users, null);
+        check((await noSecCreds.locked()) === false, "locked() is false with null secret when both tables are empty");
+
+        const defaultCreds = new Credentials(sql, dir.users, "sec-main");
+        const initList = await defaultCreds.list(admin);
+        check(
+          initList.every((e) => e.fallback === false && e.updatedVia === null && e.set === false),
+          "Credentials default fallback returns false and unset entries have updatedVia===null"
+        );
+
+        newsKeys.length = 0;
+        const setRes = await defaultCreds.set(admin, "openai", "sk-oai-9876");
+        check(
+          setRes.name === "openai" &&
+            setRes.set === true &&
+            setRes.last4 === "9876" &&
+            setRes.updatedVia === null &&
+            newsKeys.length === 1 &&
+            newsKeys[0]!.length === 1 &&
+            newsKeys[0]![0] === "apikey:openai",
+          "Credentials.set sets updatedVia===null when omitted and fires pagesChanged(['apikey:openai'])"
+        );
+
+        // Verify stored ciphertext opens with explicit KeyBox("sec-main", "erga-credentials") -> kills purpose="" mutant!
+        const [credRow] = await sql.all<{ iv: string; data: string }>("SELECT iv, data FROM credentials WHERE name = ?1", "openai");
+        const explicitBox = new KeyBox("sec-main", "erga-credentials");
+        check((await explicitBox.open("openai", credRow!)) === "sk-oai-9876", "Credentials seals with purpose 'erga-credentials'");
+
+        // With null secret and row present: locked()===true, opened() returns unreadable without throwing, list() marks unreadable!
+        check((await noSecCreds.locked()) === true, "locked() is true with null secret when credentials has a row");
+        check((await defaultCreds.locked()) === false, "locked() is false when secret is present");
+        const noSecOpened = await noSecCreds.opened("openai");
+        const noSecEntry = (await noSecCreds.list(admin)).find((e) => e.name === "openai")!;
+        check(
+          noSecOpened.key === null && noSecOpened.unreadable === true && noSecEntry.unreadable === true && noSecEntry.set === true,
+          "Credentials with null secret marks stored row unreadable without throwing"
+        );
+
+        // clear() notifies pagesChanged(['apikey:openai']) and returns the exact cleared openai entry; clearing unset key emits no news
+        newsKeys.length = 0;
+        const cleared = await defaultCreds.clear(admin, "openai");
+        check(
+          cleared !== undefined &&
+            cleared.name === "openai" &&
+            cleared.set === false &&
+            cleared.last4 === null &&
+            newsKeys.length === 1 &&
+            newsKeys[0]!.length === 1 &&
+            newsKeys[0]![0] === "apikey:openai",
+          "Credentials.clear returns cleared openai entry and fires pagesChanged(['apikey:openai'])"
+        );
+        newsKeys.length = 0;
+        const clearedAgain = await defaultCreds.clear(admin, "openai");
+        check(clearedAgain.name === "openai" && newsKeys.length === 0, "clearing already-empty key returns entry and fires no news");
+
+        // 4. PersonKeys: KeyBox purpose='erga-credentials', locked() via person_keys alone, clear() exact provider entry,
+        //    null-secret & wrong-secret unreadable in list(), opened() skips null secret, unknown provider name, and undecryptable rows!
+        const pks = new PersonKeys(sql, "sec-main");
+        const pkSet = await pks.set({ login: "Bo" }, "openai", "sk-bo-5555");
+        check(pkSet.name === "openai" && pkSet.set === true && pkSet.last4 === "5555", "PersonKeys.set stores openai key");
+
+        const [pkRow] = await sql.all<{ iv: string; data: string }>(
+          "SELECT iv, data FROM person_keys WHERE login = ?1 AND name = ?2",
+          "bo",
+          "openai"
+        );
+        check(
+          (await explicitBox.open("person:bo:openai", pkRow!)) === "sk-bo-5555",
+          "PersonKeys seals with purpose 'erga-credentials' and label 'person:<login>:<name>'"
+        );
+        check((await noSecCreds.locked()) === true, "locked() is true with null secret when only person_keys has a row");
+
+        // PersonKeys with null secret: list() shows openai set+unreadable & anthropic unset+!unreadable; opened() returns {} without throwing
+        const noSecPks = new PersonKeys(sql, null);
+        const noSecPkList = await noSecPks.list({ login: "bo" });
+        const noSecPkOpen = noSecPkList.find((e) => e.name === "openai")!;
+        const noSecPkUnset = noSecPkList.find((e) => e.name === "anthropic")!;
+        check(
+          noSecPkOpen.set === true &&
+            noSecPkOpen.unreadable === true &&
+            noSecPkUnset.set === false &&
+            noSecPkUnset.unreadable === false &&
+            Object.keys(await noSecPks.opened("bo")).length === 0,
+          "PersonKeys with null secret reports unreadable accurately and opened() returns {}"
+        );
+
+        // PersonKeys with wrong secret: list() marks openai unreadable, opened() omits openai (does NOT insert openai: null!)
+        const wrongSecPks = new PersonKeys(sql, "wrong-sec");
+        const wrongList = await wrongSecPks.list({ login: "bo" });
+        const wrongOpened = await wrongSecPks.opened("bo");
+        check(
+          wrongList.find((e) => e.name === "openai")!.unreadable === true &&
+            wrongList.find((e) => e.name === "anthropic")!.unreadable === false &&
+            !("openai" in wrongOpened),
+          "PersonKeys with wrong secret marks row unreadable and opened() omits null entries"
+        );
+
+        // Insert corrupt/unknown provider name row into person_keys -> opened() skips unknown names instead of decrypting/returning them!
+        const bogSealed = await explicitBox.seal("person:bo:bogus", "sk-bogus");
+        await sql.run(
+          "INSERT INTO person_keys (login, name, iv, data, last4, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+          "bo",
+          "bogus",
+          bogSealed.iv,
+          bogSealed.data,
+          "ogus",
+          Date.now()
+        );
+        const openedWithBogus = await pks.opened("bo");
+        check(
+          openedWithBogus.openai === "sk-bo-5555" && !("bogus" in openedWithBogus),
+          "PersonKeys.opened skips unknown provider rows in person_keys"
+        );
+
+        // PersonKeys.clear("openai") returns the exact openai entry (kills e.name != n)!
+        const pkCleared = await pks.clear({ login: "Bo" }, "openai");
+        check(
+          pkCleared.name === "openai" && pkCleared.set === false && pkCleared.last4 === null,
+          "PersonKeys.clear returns exact cleared entry"
+        );
+
+        observe("result", { ok: true });
+      },
+    },
+  ],
+  check(_input, trace) {
+    return (trace[0]?.value as { ok?: boolean })?.ok ? pass : violation("news-apikeys-deep", "result", "deep check failed");
   },
 });

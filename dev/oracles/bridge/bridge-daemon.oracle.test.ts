@@ -26,6 +26,8 @@ import { ErgaDaemon } from "../../../bridge/core/daemon.ts";
 import { runMcpServer } from "../../../bridge/core/mcp-server.ts";
 import { sha256Hex, writePinnedOrigin } from "../../../bridge/core/updater.ts";
 import { defineOracle, differs, pass, scheduleFrom } from "../index.ts";
+import { runDaemonCoreChecks } from "./daemon-core-checks.ts";
+import { runDaemonIoChecks } from "./daemon-io-checks.ts";
 import {
   createStubDriver,
   createVirtualWatcher,
@@ -1064,6 +1066,46 @@ defineOracle({
         trace.map((o) =>
           o.checkpoint === "result" ? { ...o, value: { hasInstalled: true, installedEndsWithLauncher: true, selfUsesBun: true } } : o
         ),
+    },
+  ],
+});
+
+defineOracle<"io" | "core", "io" | "core", { ok: boolean }>({
+  id: "bridge-daemon-deep",
+  owns: ["bridge/core/daemon.ts", "bridge/core/daemon-io.ts", "bridge/core/cli.ts"],
+  law: {
+    id: "bridge.daemon.deep_contracts",
+    statement:
+      "ErgaDaemon, daemon-io helpers, and CLI command resolution enforce lock/ownership, RPC routes, mounts, bridge messages, unmount/trash, restore, and turn-safe update contracts.",
+    authority: "bridge/core/daemon.ts",
+  },
+  histories: {
+    enumerated: [
+      { name: "io", history: "io" },
+      { name: "core", history: "core" },
+    ],
+  },
+  model: () => ({ ok: true }),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(h, observe) {
+        if (h === "io") await runDaemonIoChecks();
+        else await runDaemonCoreChecks();
+        observe("res", { ok: true });
+      },
+    },
+  ],
+  check: (_h, trace, expected) =>
+    differs("bridge.daemon.deep_contracts", "res", trace.find((o) => o.checkpoint === "res")?.value, expected) ?? pass,
+  determinism: false,
+  calibrations: [
+    {
+      name: "catches-daemon-deep-failure",
+      law: "bridge.daemon.deep_contracts",
+      history: "io",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint === "res" ? { ...o, value: { ok: false } } : o)),
     },
   ],
 });

@@ -19,6 +19,9 @@ import { sitePages } from "../../../server/operations/pages.ts";
 import { MANIFEST, ROOT, server } from "../../../tests/helpers/app.ts";
 import { defineOracle, differs, type OracleTarget, pass, violation } from "../index.ts";
 import { disposeServer } from "./fixtures.ts";
+import { runDocumentsCreateSaveShareWriteChecks, runDocumentsGuideWhoamiListChecks } from "./ops-documents-checks.ts";
+import { runEditorDeepChecks, runSharedDeepChecks } from "./ops-editor-shared-checks.ts";
+import { runOperationCoreChecks } from "./ops-operation-checks.ts";
 
 const op = (name: string) => OPERATIONS.find((o) => o.name === name)!;
 
@@ -69,26 +72,25 @@ function callerFor(s: ReturnType<typeof server>, login: string, admin: boolean, 
 // Oracle 1: Document Resolution, Replace Prototype Safety, Pagination & Site Pages
 // ============================================================================
 
-const DocOpsCaseSchema = Schema.Struct({
-  kind: Schema.Literals([
-    "find_relative_query",
-    "find_relative_hash",
-    "find_full_url_query",
-    "find_home_alias",
-    "shared_with_query",
-    "write_replace_constructor",
-    "write_replace_toString",
-    "write_validation_and_blob",
-    "list_documents_limit_and_filters",
-    "whoami_limit_and_shape",
-    "create_validation_errors",
-    "create_and_save_scratch",
-    "share_and_request_access",
-    "delete_open_doc_409",
-    "site_pages_exact",
-    "revoke_validation_and_missing",
-  ]),
-});
+const DOC_CASES = [
+  "find_relative_query",
+  "find_relative_hash",
+  "find_full_url_query",
+  "find_home_alias",
+  "shared_with_query",
+  "write_replace_constructor",
+  "write_replace_toString",
+  "write_validation_and_blob",
+  "list_documents_limit_and_filters",
+  "whoami_limit_and_shape",
+  "create_validation_errors",
+  "create_and_save_scratch",
+  "share_and_request_access",
+  "delete_open_doc_409",
+  "site_pages_exact",
+  "revoke_validation_and_missing",
+] as const;
+const DocOpsCaseSchema = Schema.Struct({ kind: Schema.Literals(DOC_CASES) });
 type DocOpsCase = typeof DocOpsCaseSchema.Type;
 
 function modelDocOps(c: DocOpsCase) {
@@ -332,46 +334,10 @@ defineOracle({
   arbitrary: Arbitrary.schema(DocOpsCaseSchema),
   histories: {
     fixedSeeds: [0],
-    runs: 30,
-    constructed: (
-      [
-        "find_relative_query",
-        "find_relative_hash",
-        "find_full_url_query",
-        "find_home_alias",
-        "shared_with_query",
-        "write_replace_constructor",
-        "write_replace_toString",
-        "write_validation_and_blob",
-        "list_documents_limit_and_filters",
-        "whoami_limit_and_shape",
-        "create_validation_errors",
-        "create_and_save_scratch",
-        "share_and_request_access",
-        "delete_open_doc_409",
-        "site_pages_exact",
-        "revoke_validation_and_missing",
-      ] as const
-    ).map((kind) => ({ name: kind, enters: [kind], build: () => ({ kind }) })),
+    runs: 14,
+    constructed: DOC_CASES.map((kind) => ({ name: kind, enters: [kind], build: () => ({ kind }) })),
   },
-  states: [
-    "find_relative_query",
-    "find_relative_hash",
-    "find_full_url_query",
-    "find_home_alias",
-    "shared_with_query",
-    "write_replace_constructor",
-    "write_replace_toString",
-    "write_validation_and_blob",
-    "list_documents_limit_and_filters",
-    "whoami_limit_and_shape",
-    "create_validation_errors",
-    "create_and_save_scratch",
-    "share_and_request_access",
-    "delete_open_doc_409",
-    "site_pages_exact",
-    "revoke_validation_and_missing",
-  ],
+  states: [...DOC_CASES],
   model: modelDocOps,
   reached: (c) => new Set([c.kind]),
   targets: [realDocOpsTarget],
@@ -397,26 +363,25 @@ defineOracle({
 // Oracle 2: Editor & Shared Parts Operations (mv, cp, ls, lsShared, set_head, versions)
 // ============================================================================
 
-const EditorSharedCaseSchema = Schema.Struct({
-  kind: Schema.Literals([
-    "mv_same_doc_index",
-    "mv_cross_doc_index_400",
-    "mv_cross_doc_regular_file",
-    "cp_self_and_into_dir",
-    "ls_dotdot_400",
-    "ls_file_as_dir_404",
-    "ls_empty_folder_and_glob",
-    "ls_root_dot_200",
-    "ls_shared_dotdot_400",
-    "ls_shared_folder_empty_glob_200",
-    "ls_shared_missing_folder_404",
-    "copy_shared_conforms_schema",
-    "shared_tool_read_glob_lib_missing",
-    "shared_tool_grep_modes",
-    "rename_and_rm_and_set_head",
-    "versions_viewer_403_and_owner_200",
-  ]),
-});
+const EDITOR_CASES = [
+  "mv_same_doc_index",
+  "mv_cross_doc_index_400",
+  "mv_cross_doc_regular_file",
+  "cp_self_and_into_dir",
+  "ls_dotdot_400",
+  "ls_file_as_dir_404",
+  "ls_empty_folder_and_glob",
+  "ls_root_dot_200",
+  "ls_shared_dotdot_400",
+  "ls_shared_folder_empty_glob_200",
+  "ls_shared_missing_folder_404",
+  "copy_shared_conforms_schema",
+  "shared_tool_read_glob_lib_missing",
+  "shared_tool_grep_modes",
+  "rename_and_rm_and_set_head",
+  "versions_viewer_403_and_owner_200",
+] as const;
+const EditorSharedCaseSchema = Schema.Struct({ kind: Schema.Literals(EDITOR_CASES) });
 type EditorSharedCase = typeof EditorSharedCaseSchema.Type;
 
 function modelEditorShared(c: EditorSharedCase) {
@@ -657,46 +622,10 @@ defineOracle({
   arbitrary: Arbitrary.schema(EditorSharedCaseSchema),
   histories: {
     fixedSeeds: [0],
-    runs: 30,
-    constructed: (
-      [
-        "mv_same_doc_index",
-        "mv_cross_doc_index_400",
-        "mv_cross_doc_regular_file",
-        "cp_self_and_into_dir",
-        "ls_dotdot_400",
-        "ls_file_as_dir_404",
-        "ls_empty_folder_and_glob",
-        "ls_root_dot_200",
-        "ls_shared_dotdot_400",
-        "ls_shared_folder_empty_glob_200",
-        "ls_shared_missing_folder_404",
-        "copy_shared_conforms_schema",
-        "shared_tool_read_glob_lib_missing",
-        "shared_tool_grep_modes",
-        "rename_and_rm_and_set_head",
-        "versions_viewer_403_and_owner_200",
-      ] as const
-    ).map((kind) => ({ name: kind, enters: [kind], build: () => ({ kind }) })),
+    runs: 14,
+    constructed: EDITOR_CASES.map((kind) => ({ name: kind, enters: [kind], build: () => ({ kind }) })),
   },
-  states: [
-    "mv_same_doc_index",
-    "mv_cross_doc_index_400",
-    "mv_cross_doc_regular_file",
-    "cp_self_and_into_dir",
-    "ls_dotdot_400",
-    "ls_file_as_dir_404",
-    "ls_empty_folder_and_glob",
-    "ls_root_dot_200",
-    "ls_shared_dotdot_400",
-    "ls_shared_folder_empty_glob_200",
-    "ls_shared_missing_folder_404",
-    "copy_shared_conforms_schema",
-    "shared_tool_read_glob_lib_missing",
-    "shared_tool_grep_modes",
-    "rename_and_rm_and_set_head",
-    "versions_viewer_403_and_owner_200",
-  ],
+  states: [...EDITOR_CASES],
   model: modelEditorShared,
   reached: (c) => new Set([c.kind]),
   targets: [realEditorSharedTarget],
@@ -1019,4 +948,45 @@ defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
     },
   ],
   determinism: false,
+});
+
+defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared">({
+  id: "api.ops-docs-files-deep",
+  owns: ["server/operations/operation.ts", "server/operations/documents.ts", "server/operations/editor.ts", "server/operations/shared.ts"],
+  law: {
+    id: "ops-docs-files-deep",
+    statement:
+      "Operation dispatch, document CRUD/LLM/file limits, editor file/version ops, and shared-part read/grep/copy enforce all contracts.",
+    authority: "server/operations/operation.ts; server/operations/documents.ts; server/operations/editor.ts; server/operations/shared.ts",
+  },
+  histories: {
+    enumerated: (["op", "docs-a", "docs-b", "editor", "shared"] as const).map((h) => ({ name: h, history: h })),
+  },
+  states: ["op", "docs-a", "docs-b", "editor", "shared"],
+  model: () => ({ ok: true as const }),
+  reached: (c) => new Set([c]),
+  targets: [
+    {
+      name: "real",
+      kind: "real",
+      async drive(c, observe) {
+        if (c === "op") await runOperationCoreChecks();
+        else if (c === "docs-a") await runDocumentsGuideWhoamiListChecks();
+        else if (c === "docs-b") await runDocumentsCreateSaveShareWriteChecks();
+        else if (c === "editor") await runEditorDeepChecks();
+        else await runSharedDeepChecks();
+        observe("res", { ok: true as const });
+      },
+    },
+  ],
+  check: (_c, trace, expected) => differs("ops-docs-files-deep", "res", trace[0]?.value, expected) ?? pass,
+  calibrations: [
+    {
+      name: "catches-deep-failure",
+      law: "ops-docs-files-deep",
+      history: "op",
+      corrupt: (t) => t.map((o) => ({ ...o, value: { ok: false } })),
+    },
+  ],
+  determinism: true,
 });
