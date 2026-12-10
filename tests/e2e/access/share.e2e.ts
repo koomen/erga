@@ -716,6 +716,12 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     await page.focus("#signed-out-links");
     await page.keyboard.press("Space");
     await soon(offAsked).toContain("Existing link-shared documents will become viewable without signing in.");
+    // While it asks, the setting is saved elsewhere, as it is: its row comes to the page again. The row waits until the
+    // question ends, or Escape would give the focus back to a switch that is gone, and Space would do nothing (in two
+    // loaded gates, 2026-12-10: the page heard the change it made a moment before, as it loaded).
+    const heard = page.waitForResponse((r) => r.url().includes("/api/news/rows") && r.url().includes("signed_out_links"));
+    expect((await runTool(root, "set_access", { action: "signed_out", on: false })).status).toBe(200);
+    await heard;
     await page.keyboard.press("Escape");
     await soon(offAsked).toBe("");
     expect(await reads()).toBe(false);

@@ -13,8 +13,12 @@ import { liveList } from "../common/live-rows";
 
 type Rule = NonNullable<ToolArgs<"set_access">["rule"]>;
 
-/** Asks before a switch of Sharing changes (`ok`: its button's words, red where it deletes): true, go on. */
-async function asks(title: string, text: string, ok: string, danger = false): Promise<boolean> {
+/**
+ * Asks before a switch of Sharing changes (`ok`: its button's words, red where it deletes): true, go on. Meanwhile its
+ * row is unsaved, so a change heard from the server waits (client/common/live-rows.ts): a row that came again would
+ * take the switch that the question gives the focus back to.
+ */
+async function asks(row: HTMLElement, title: string, text: string, ok: string, danger = false): Promise<boolean> {
   const d = Object.assign(document.createElement("dialog"), { className: "proceed links-off" });
   d.setAttribute("aria-labelledby", "links-off-title");
   d.innerHTML = `<h2 id="links-off-title"></h2><p></p><form method="dialog" class="buttons"><button value="" autofocus>Cancel</button><button${danger ? ' class="danger"' : ""} value="ok"></button></form>`;
@@ -22,20 +26,23 @@ async function asks(title: string, text: string, ok: string, danger = false): Pr
   d.querySelector("p")!.textContent = text;
   d.querySelector("button[value=ok]")!.textContent = ok;
   document.body.append(d);
+  row.toggleAttribute("data-unsaved", true);
   d.showModal();
   await new Promise((closed) => d.addEventListener("close", closed, { once: true }));
   d.remove();
+  row.removeAttribute("data-unsaved");
   return d.returnValue == "ok";
 }
 
 /** Asks before link sharing goes off, which deletes every share link: true, turn it off. */
-async function linksOff(): Promise<boolean> {
+async function linksOff(row: HTMLElement): Promise<boolean> {
   const n = await runTool("people", {}).then(
     (r) => r.shareLinks,
     () => null
   );
   const again = "If turned back on later, users must create new links and reshare.";
   return asks(
+    row,
     "Turn off link sharing?",
     n === 0
       ? again
@@ -75,7 +82,7 @@ export default function adminAccess(): void {
       // Off deletes every share link: asked first, in a dialog that says how many (people: shareLinks).
       if (!publicBox.checked && auto.saved == "true") {
         publicBox.checked = true;
-        if (!(await linksOff())) return;
+        if (!(await linksOff(li))) return;
         publicBox.checked = false;
       }
       shown();
@@ -105,7 +112,7 @@ export default function adminAccess(): void {
       if (box.checked && auto.saved == "false") {
         box.checked = false;
         const text = "Existing link-shared documents will become viewable without signing in.";
-        if (!(await asks("Allow signed-out reading?", text, "Turn on"))) return;
+        if (!(await asks(li, "Allow signed-out reading?", text, "Turn on"))) return;
         box.checked = true;
       }
       state.textContent = box.checked ? "On" : "Off";
