@@ -51,9 +51,9 @@ export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
   "text-the-tab-goes-with-the-readers-place": {
     top: ["notes/index.html", true, null, "ep-m2"],
     down: [true, -10],
-    came: [true, true, false, true, [{ type: "erga-reload", reason: "source-mismatch" }], true],
+    came: [true, true, false, true, [{ type: "erga-reload", reason: "source-mismatch" }], true, [true, -10]],
     waits: [false, false, true],
-    there: [true, "true", false, 0],
+    there: [true, "true", false, 0, [70]],
   },
   "text-a-page-takes-an-editor-of-its-own": {
     asText: [["erga-controls", "erga-slash", "erga-comments", "erga-caret"], [["https://pages.example.com/erga/fonts.css", true]], "true"],
@@ -182,9 +182,9 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       await s.sync(port, room);
       const came: unknown[] = [h().shown() === typed, textOf(room) === typed, h().storage.has(CARRY), h().frame()!.reloading];
       for (let i = 0; i < 4; i++) await s.elapse(300);
-      came.push(told("erga-reload"), carry()?.state.doc === typed);
+      came.push(told("erga-reload"), carry()?.state.doc === typed, [carry()?.view?.pos === at("World"), carry()?.view?.top]);
       // The page made from the room's text now shows the letter, and is the text's to type in: once its own scripts
-      // have run (they may register an editor of the page's own), and it has loaded.
+      // have run (they may register an editor of the page's own), and it has loaded. It scrolls to the reader's place.
       await s.next(textOf(room));
       h().layout();
       h().readyState = "loading";
@@ -198,7 +198,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       waits.push(await atPort(port3));
       await loaded(port3, room, "ep-m2");
       waits.push(!!port3.onmessage);
-      const there = [h().shown() === typed, inText()[0], h().storage.has(CARRY), told("erga-reload").length];
+      const there = [h().shown() === typed, inText()[0], h().storage.has(CARRY), told("erga-reload").length, h().scrolls];
       await s.word("view");
       return { top, down, came, waits, there };
     }
