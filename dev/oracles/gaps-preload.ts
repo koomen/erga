@@ -21,7 +21,9 @@ if (planPath) {
   const escaped = Object.keys(targets).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
 
   globalThis.__ergaGapsSilent = true;
-  globalThis.__ergaMutantId = -1;
+  // (A load-time worker of gaps.ts starts with its fault in place, before the first import.)
+  const preset = Number(process.env.ERGA_GAPS_MUTANT ?? -1);
+  globalThis.__ergaMutantId = Number.isInteger(preset) ? preset : -1;
   globalThis.__ergaMutantHits = new Set<number>();
 
   if (escaped.length > 0) {
