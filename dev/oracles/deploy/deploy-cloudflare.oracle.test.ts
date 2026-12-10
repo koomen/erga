@@ -3,10 +3,10 @@
 //      Differential real-vs-toy law against a strict full-replacement Cloudflare PUT /access/apps/<id>
 //      server model: ensures Managed OAuth + DCR (720h/15m grants, preserving extra allowed_uris and adding
 //      /oauth/device/done), preserves every existing app field (allowed_idps, oauth_configuration, tags,
-//      cookie/redirect flags, reusable policies) across EVERY PUT (including --recheck-hours session_duration
-//      updates), narrows the open-paths Bypass app strictly to ACCESS_OPEN with an everyone bypass policy,
-//      guarantees idempotence (zero writes on repeat), rejects missing/mismatched Zero Trust teams and unknown
-//      explicit AUDs, and warns when session_duration != 24h without explicit hours.
+//      cookie/redirect flags, reusable policies) across EVERY PUT (including --sign-in-days updates), sets the
+//      application's session and its grant's session to the days given and leaves both alone without them, narrows
+//      the open-paths Bypass app strictly to ACCESS_OPEN with an everyone bypass policy, guarantees idempotence
+//      (zero writes on repeat), and rejects missing/mismatched Zero Trust teams and unknown explicit AUDs.
 
 import { Arbitrary, Schema } from "effect";
 import { type AccessApp, accessBypassDomains, accessOAuthConfig, ensureAccessApps } from "../../../deploy/hosts/cloudflare/access.ts";
@@ -31,7 +31,7 @@ const ExistingMainKindSchema = Schema.Literals([
   "oauthReadyExtraUri",
 ]);
 const ExistingBypassKindSchema = Schema.Literals(["none", "legacyWide", "missingDomains", "exact"]);
-const HoursOptSchema = Schema.Literals([0, 8, 24, 48]);
+const DaysOptSchema = Schema.Literals([0, 1, 2, 30]);
 
 const AccessScenarioSchema = Schema.Struct({
   host: HostSchema,
@@ -40,7 +40,9 @@ const AccessScenarioSchema = Schema.Struct({
   existingMain: ExistingMainKindSchema,
   explicitAud: Schema.Literals(["none", "match", "missing"]),
   existingDuration: Schema.Literals(["", "12h", "24h", "48h"]),
-  hours: HoursOptSchema,
+  /** The grant's session of an application whose Managed OAuth is ready. */
+  existingGrant: Schema.Literals(["720h", "24h", "48h"]),
+  days: DaysOptSchema,
   hasIdps: Schema.Boolean,
   hasReusablePolicy: Schema.Boolean,
   hasNonReusablePolicy: Schema.Boolean,
@@ -71,7 +73,8 @@ interface AccessOutcome {
   readonly bypassDefaultsOk: boolean;
   readonly bypassIdps: readonly string[] | null;
   readonly bypassHasEveryonePolicy: boolean;
-  readonly notedNonDefaultDuration: boolean;
+  /** How long setup said a sign-in lasts now ("": it said nothing of it). */
+  readonly saidSignInLasts: string;
   readonly secondRunWrites: number;
 }
 
@@ -138,9 +141,10 @@ function buildInitialApps(s: AccessScenario): AccessApp[] {
                     allow_any_on_loopback: false,
                   },
                 }
-              : s.existingMain == "oauthReady"
-                ? accessOAuthConfig(host)
-                : accessOAuthConfig(host, [EXTRA_URI]);
+              : {
+                  ...accessOAuthConfig(host, s.existingMain == "oauthReady" ? [] : [EXTRA_URI]),
+                  grant: { session_duration: s.existingGrant, access_token_lifetime: "15m" },
+                };
     const mainDomain = s.matchBySelfHostedAlias ? `alias-${host}` : host;
     apps.push({
       id: "app-main-1",
@@ -290,7 +294,7 @@ function specAccessOutcome(s: AccessScenario): AccessOutcome {
     bypassDefaultsOk: true,
     bypassIdps: null,
     bypassHasEveryonePolicy: false,
-    notedNonDefaultDuration: false,
+    saidSignInLasts: "",
     secondRunWrites: 0,
   };
   if (!s.orgTeam) return { ...empty, error: "The Cloudflare account has no Zero Trust team configured yet." };
@@ -309,16 +313,20 @@ function specAccessOutcome(s: AccessScenario): AccessOutcome {
     s.existingMain == "oauthDisabledDcrOn" ||
     s.existingMain == "oauthNoLocalhost" ||
     s.existingMain == "oauthPartialDcr";
-  const effectiveBeforeHours = oauthNeedsUpdate ? s.existingDuration || "24h" : s.existingDuration;
-  const hoursNeedUpdate = hasMain && s.hours > 0 && effectiveBeforeHours != `${s.hours}h`;
-  const mainUpdated = hasMain && (oauthNeedsUpdate || hoursNeedUpdate);
-  const wantDuration = mainCreated ? `${s.hours || 24}h` : hoursNeedUpdate ? `${s.hours}h` : effectiveBeforeHours || null;
+  // The days given are the application's session and its grant's; with none, a new application has a day and 30
+  // days, and an existing one keeps both (but a grant that enabling Managed OAuth writes: 30 days).
+  const lasts = `${s.days * 24}h`;
+  const sessionBefore = oauthNeedsUpdate ? s.existingDuration || "24h" : s.existingDuration;
+  const grantBefore = oauthNeedsUpdate ? (s.days ? lasts : "720h") : s.existingGrant;
+  const lastsNeedUpdate = hasMain && s.days > 0 && (sessionBefore != lasts || grantBefore != lasts);
+  const mainUpdated = hasMain && (oauthNeedsUpdate || lastsNeedUpdate);
+  const wantDuration = mainCreated ? `${(s.days || 1) * 24}h` : lastsNeedUpdate ? lasts : sessionBefore || null;
+  const wantGrant = s.days ? lasts : mainCreated ? "720h" : grantBefore;
 
   const extraUris = s.existingMain == "oauthReadyExtraUri" || s.existingMain == "oauthDisabled" ? [EXTRA_URI] : [];
   const mainAllowedUris = [...extraUris, `https://${host}${DEVICE_DONE}`];
   const bypassCreated = s.existingBypass == "none";
   const bypassUpdated = s.existingBypass == "legacyWide" || s.existingBypass == "missingDomains";
-  const notedNonDefaultDuration = !s.hours && Boolean(wantDuration) && wantDuration != "24h";
   const mainIdps = hasMain && s.hasIdps ? ["idp-1", "idp-2"] : null;
   const bypassIdps = s.existingBypass != "none" ? (s.hasIdps ? ["idp-1", "idp-2"] : null) : mainIdps;
 
@@ -331,7 +339,7 @@ function specAccessOutcome(s: AccessScenario): AccessOutcome {
     needsAllowPolicy: mainCreated,
     mainType: "self_hosted",
     mainOAuthEnabled: true,
-    mainGrantDurations: ["720h", "15m"],
+    mainGrantDurations: [wantGrant, "15m"],
     mainAllowedUris,
     mainDuration: wantDuration,
     mainIdps,
@@ -343,7 +351,7 @@ function specAccessOutcome(s: AccessScenario): AccessOutcome {
     bypassDefaultsOk: true,
     bypassIdps,
     bypassHasEveryonePolicy: true,
-    notedNonDefaultDuration,
+    saidSignInLasts: lastsNeedUpdate ? (s.days == 1 ? "1 day" : `${s.days} days`) : "",
     secondRunWrites: 0,
   };
 }
@@ -357,7 +365,7 @@ async function driveRealAccess(s: AccessScenario, observe: (cp: string, v: unkno
     host: s.host,
     ...(s.reqTeam ? { team: s.reqTeam } : {}),
     ...(aud ? { aud } : {}),
-    ...(s.hours ? { hours: s.hours } : {}),
+    ...(s.days ? { days: s.days } : {}),
     print: (l: string) => lines.push(l),
   };
 
@@ -446,7 +454,8 @@ async function driveRealAccess(s: AccessScenario, observe: (cp: string, v: unkno
       bypassDefaultsOk,
       bypassIdps: bypass.allowed_idps ?? null,
       bypassHasEveryonePolicy,
-      notedNonDefaultDuration: lines.some((l) => l.includes("NOTE: the session of")),
+      saidSignInLasts:
+        / lasts (\d+ days?) now, for browsers and for agents\.$/.exec(lines.find((l) => l.includes(" lasts ")) ?? "")?.[1] ?? "",
       secondRunWrites,
     } satisfies AccessOutcome);
   } catch (e) {
@@ -471,7 +480,7 @@ async function driveRealAccess(s: AccessScenario, observe: (cp: string, v: unkno
       bypassDefaultsOk: true,
       bypassIdps: null,
       bypassHasEveryonePolicy: false,
-      notedNonDefaultDuration: false,
+      saidSignInLasts: "",
       secondRunWrites: 0,
     } satisfies AccessOutcome);
   }
@@ -483,7 +492,7 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
   law: {
     id: "deploy.cloudflare.access-apps.law",
     statement:
-      "ensureAccessApps creates or reconciles Cloudflare Access main and bypass apps under strict full-replacement PUT semantics: enabling Managed OAuth + DCR (720h/15m grants, preserving extra allowed_uris), preserving allowed_idps, oauth_configuration, extra flags, and reusable policies across every PUT (including session_duration updates), narrowing bypass strictly to ACCESS_OPEN with an everyone policy, staying idempotent on repeat runs, and failing cleanly on missing/mismatched team or unknown explicit AUD.",
+      "ensureAccessApps creates or reconciles Cloudflare Access main and bypass apps under strict full-replacement PUT semantics: enabling Managed OAuth + DCR (720h/15m grants, preserving extra allowed_uris), preserving allowed_idps, oauth_configuration, extra flags, and reusable policies across every PUT, setting the application's session and its grant's session to the days given (and saying so) while leaving both alone without them, narrowing bypass strictly to ACCESS_OPEN with an everyone policy, staying idempotent on repeat runs, and failing cleanly on missing/mismatched team or unknown explicit AUD.",
     authority: "deploy/hosts/cloudflare/access.ts",
   },
   arbitrary: Arbitrary.schema(AccessScenarioSchema),
@@ -493,7 +502,7 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
     random: true,
     fixed: [
       {
-        name: "recheck-hours-update-preserves-oauth-configuration-on-strict-put",
+        name: "sign-in-days-update-preserves-oauth-configuration-on-strict-put",
         history: {
           host: "erga.example.com",
           orgTeam: "acme",
@@ -501,7 +510,8 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
           existingMain: "oauthReadyExtraUri",
           explicitAud: "match",
           existingDuration: "24h",
-          hours: 48,
+          existingGrant: "720h",
+          days: 2,
           hasIdps: true,
           hasReusablePolicy: true,
           hasNonReusablePolicy: false,
@@ -511,7 +521,7 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
         },
       },
       {
-        name: "simultaneous-oauth-enable-and-hours-update-keeps-both",
+        name: "simultaneous-oauth-enable-and-days-update-keeps-both",
         history: {
           host: "Docs.Example.Net",
           orgTeam: "acme",
@@ -519,7 +529,8 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
           existingMain: "oauthDisabled",
           explicitAud: "none",
           existingDuration: "12h",
-          hours: 48,
+          existingGrant: "720h",
+          days: 1,
           hasIdps: true,
           hasReusablePolicy: true,
           hasNonReusablePolicy: true,
@@ -537,7 +548,8 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
           existingMain: "oauthDisabledDcrOn",
           explicitAud: "none",
           existingDuration: "",
-          hours: 0,
+          existingGrant: "720h",
+          days: 0,
           hasIdps: false,
           hasReusablePolicy: false,
           hasNonReusablePolicy: false,
@@ -547,7 +559,7 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
         },
       },
       {
-        name: "fresh-creation-with-explicit-hours-and-default-bypass",
+        name: "fresh-creation-with-explicit-days-and-default-bypass",
         history: {
           host: "erga.example.com",
           orgTeam: "acme",
@@ -555,7 +567,8 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
           existingMain: "none",
           explicitAud: "none",
           existingDuration: "24h",
-          hours: 8,
+          existingGrant: "720h",
+          days: 1,
           hasIdps: false,
           hasReusablePolicy: false,
           hasNonReusablePolicy: false,
@@ -573,7 +586,8 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
           existingMain: "oauthNoLocalhost",
           explicitAud: "match",
           existingDuration: "24h",
-          hours: 0,
+          existingGrant: "720h",
+          days: 0,
           hasIdps: false,
           hasReusablePolicy: true,
           hasNonReusablePolicy: false,
@@ -591,12 +605,70 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
           existingMain: "oauthPartialDcr",
           explicitAud: "match",
           existingDuration: "48h",
-          hours: 0,
+          existingGrant: "720h",
+          days: 0,
           hasIdps: true,
           hasReusablePolicy: false,
           hasNonReusablePolicy: false,
           hasExtraFlags: false,
           existingBypass: "none",
+          matchBySelfHostedAlias: false,
+        },
+      },
+      {
+        name: "session-already-right-and-grant-long-shortens-the-grant",
+        history: {
+          host: "erga.example.com",
+          orgTeam: "acme",
+          reqTeam: "acme",
+          existingMain: "oauthReady",
+          explicitAud: "match",
+          existingDuration: "48h",
+          existingGrant: "720h",
+          days: 2,
+          hasIdps: true,
+          hasReusablePolicy: true,
+          hasNonReusablePolicy: false,
+          hasExtraFlags: false,
+          existingBypass: "exact",
+          matchBySelfHostedAlias: false,
+        },
+      },
+      {
+        name: "no-days-keeps-a-short-grant-and-a-long-session",
+        history: {
+          host: "erga.example.com",
+          orgTeam: "acme",
+          reqTeam: "acme",
+          existingMain: "oauthReadyExtraUri",
+          explicitAud: "match",
+          existingDuration: "48h",
+          existingGrant: "24h",
+          days: 0,
+          hasIdps: false,
+          hasReusablePolicy: false,
+          hasNonReusablePolicy: false,
+          hasExtraFlags: false,
+          existingBypass: "exact",
+          matchBySelfHostedAlias: false,
+        },
+      },
+      {
+        name: "fresh-creation-with-no-days-lasts-a-day-and-its-grant-30",
+        history: {
+          host: "erga.example.com",
+          orgTeam: "acme",
+          reqTeam: "acme",
+          existingMain: "none",
+          explicitAud: "none",
+          existingDuration: "",
+          existingGrant: "24h",
+          days: 0,
+          hasIdps: false,
+          hasReusablePolicy: false,
+          hasNonReusablePolicy: false,
+          hasExtraFlags: false,
+          existingBypass: "exact",
           matchBySelfHostedAlias: false,
         },
       },
@@ -609,7 +681,8 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
           existingMain: "none",
           explicitAud: "missing",
           existingDuration: "24h",
-          hours: 0,
+          existingGrant: "720h",
+          days: 0,
           hasIdps: false,
           hasReusablePolicy: false,
           hasNonReusablePolicy: false,
@@ -633,13 +706,23 @@ defineOracle<AccessScenario, AccessScenario, AccessOutcome>({
   },
   calibrations: [
     {
-      name: "catches-dropped-oauth-on-hours-put",
+      name: "catches-dropped-oauth-on-days-put",
       law: "deploy.cloudflare.access-apps.law",
       difference: /diverged/,
-      history: "recheck-hours-update-preserves-oauth-configuration-on-strict-put",
+      history: "sign-in-days-update-preserves-oauth-configuration-on-strict-put",
       corrupt: (t) =>
         t.map((o) =>
           o.checkpoint == "outcome" ? { ...o, value: { ...(o.value as AccessOutcome), mainOAuthEnabled: false, mainAllowedUris: [] } } : o
+        ),
+    },
+    {
+      name: "catches-a-grant-left-at-30-days",
+      law: "deploy.cloudflare.access-apps.law",
+      difference: /diverged/,
+      history: "session-already-right-and-grant-long-shortens-the-grant",
+      corrupt: (t) =>
+        t.map((o) =>
+          o.checkpoint == "outcome" ? { ...o, value: { ...(o.value as AccessOutcome), mainGrantDurations: ["720h", "15m"] } } : o
         ),
     },
   ],

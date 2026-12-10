@@ -109,7 +109,7 @@ export async function firstDeploy(o: First): Promise<string> {
       host: a.host,
       team: a.team,
       aud: a.aud || undefined,
-      hours: Number(a.recheckHours) || undefined,
+      days: Number(a.signInDays) || undefined,
       print,
     });
     a = { ...a, team: access.team, aud: access.aud };
@@ -241,7 +241,7 @@ export async function moveDeploy(
       host: answers.host,
       team: answers.team,
       aud: answers.aud || undefined,
-      hours: Number(answers.recheckHours) || undefined,
+      days: Number(answers.signInDays) || undefined,
       print: o.print ?? console.log,
     });
     answers = { ...answers, team: access.team, aud: access.aud };

@@ -4,14 +4,15 @@
 // - Narrows a legacy 7-path open-paths Bypass app to /_edge/vouch while preserving its reusable bypass policy.
 // - Completely idempotent on a second run (zero PUT/POST mutations).
 // - Fails cleanly on team mismatch or unknown explicit --aud.
-// - --recheck-hours: the session's length of the application, which the server's sign-in setting carries too.
+// - --sign-in-days: how long a sign-in lasts at the application (its session, and its agents' grant), which the server's
+//   sign-in setting carries too.
 
 import { describe, expect, test } from "bun:test";
 import { accessBypassDomains, accessOAuthConfig, ensureAccessApps } from "../../../deploy/hosts/cloudflare/access.ts";
 import { Cloudflare } from "../../../deploy/hosts/cloudflare/deployer/cloudflare-api.ts";
 import { readOptions } from "../../../deploy/own/cli.ts";
 import { missing, nothingSeen, planText, type Seen, step } from "../../../deploy/own/flow.ts";
-import { ssoSetting, varsOf } from "../../../deploy/own/plan.ts";
+import { ssoAnswers, ssoSetting, varsOf } from "../../../deploy/own/plan.ts";
 import { ACCOUNT_ID, mockCloudflare } from "../../mocks/mock-cloudflare.ts";
 
 const HOST = "erga.example.com";
@@ -134,38 +135,48 @@ describe("ensureAccessApps", () => {
     expect(bypass.policies).toEqual([{ id: "pol-bypass-reusable", decision: "bypass", reusable: true, precedence: 1 }]);
   });
 
-  test("--recheck-hours sets the session's length of the application, new or existing, and nothing else of it; without it the session stays", async () => {
+  test("--sign-in-days sets how long a sign-in lasts at the application, new or existing: its session for a browser and its grant's for an agent, and nothing else of it; without it both stay", async () => {
     const mock = mockCloudflare();
     const cf = new Cloudflare("mock-token", mock.fetch);
-    // A new application lasts the hours given.
-    const first = await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", hours: 8 });
+    // A new application lasts the days given, for a browser and for an agent.
+    const first = await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", days: 1 });
     const main = () => (mock.state.accessApps ?? []).find((a) => a.id == first.mainId)!;
-    expect([first.mainCreated, main().session_duration]).toEqual([true, "8h"]);
-    // The same hours again: no write.
+    const lasts = () => [main().session_duration, main().oauth_configuration.grant.session_duration];
+    expect([first.mainCreated, ...lasts()]).toEqual([true, "24h", "24h"]);
+    // The same days again: no write.
     let before = mock.state.calls.length;
-    expect((await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", aud: first.aud, hours: 8 })).mainUpdated).toBe(false);
+    expect((await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", aud: first.aud, days: 1 })).mainUpdated).toBe(false);
     expect(mock.state.calls.slice(before).filter((c) => !c.startsWith("GET "))).toEqual([]);
-    // Other hours: one write, which keeps the application's Managed OAuth.
+    // Other days: one write, which keeps the rest of the application's Managed OAuth.
     const oauth = main().oauth_configuration;
     const lines: string[] = [];
     const again = await ensureAccessApps(cf, ACCOUNT_ID, {
       host: HOST,
       team: "acme",
       aud: first.aud,
-      hours: 48,
+      days: 2,
       print: (l) => lines.push(l),
     });
-    expect([again.mainUpdated, main().session_duration, main().oauth_configuration]).toEqual([true, "48h", oauth]);
-    expect(lines).toEqual([`Access: the session of ${HOST} lasts 48 hours now.`]);
-    // A run with no hours leaves the session as it is, and says that the server shows a day.
+    expect([again.mainUpdated, ...lasts()]).toEqual([true, "48h", "48h"]);
+    expect(main().oauth_configuration).toEqual({ ...oauth, grant: { session_duration: "48h", access_token_lifetime: "15m" } });
+    expect(mock.state.calls.slice(before).filter((c) => !c.startsWith("GET ")).length).toBe(1);
+    expect(lines).toEqual([`Access: a sign-in at ${HOST} lasts 2 days now, for browsers and for agents.`]);
+    // A run with no days leaves both as they are, and says nothing.
     before = mock.state.calls.length;
     lines.length = 0;
     await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", aud: first.aud, print: (l) => lines.push(l) });
     expect(mock.state.calls.slice(before).filter((c) => !c.startsWith("GET "))).toEqual([]);
-    expect(main().session_duration).toBe("48h");
-    expect(lines).toEqual([
-      `NOTE: the session of ${HOST} at Cloudflare Access lasts 48h, and Erga's Sign-in page shows the re-check as 24 hours: run setup with --recheck-hours to set both.`,
-    ]);
+    expect([...lasts(), lines]).toEqual(["48h", "48h", []]);
+    // An application whose session is right and whose grant is not: the grant changes too.
+    main().oauth_configuration.grant.session_duration = "720h";
+    await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", aud: first.aud, days: 2, print: (l) => lines.push(l) });
+    expect([...lasts(), lines]).toEqual(["48h", "48h", [`Access: a sign-in at ${HOST} lasts 2 days now, for browsers and for agents.`]]);
+    // One day reads as one day.
+    lines.length = 0;
+    await ensureAccessApps(cf, ACCOUNT_ID, { host: HOST, team: "acme", aud: first.aud, days: 1, print: (l) => lines.push(l) });
+    expect(lines).toEqual([`Access: a sign-in at ${HOST} lasts 1 day now, for browsers and for agents.`]);
+    // With no days, a new application's agents are asked again after 30 days: what the server shows then.
+    expect(accessOAuthConfig(HOST).grant).toEqual({ session_duration: "720h", access_token_lifetime: "15m" });
   });
 
   test("rejects mismatched team name or unknown explicit AUD", async () => {
@@ -180,7 +191,7 @@ describe("ensureAccessApps", () => {
   });
 });
 
-test("--recheck-hours is an answer of the sign-in with Cloudflare Access: the server's setting carries it, a run that gives another changes it, and a run that names no sign-in keeps it", () => {
+test("--sign-in-days is an answer of the sign-in with Cloudflare Access: the server's setting carries it in hours, a run that gives another changes it, and a run that names no sign-in keeps it", () => {
   const options = (...args: string[]) => readOptions(HOST, args);
   const AUD = "f".repeat(64);
   const access = [
@@ -198,14 +209,18 @@ test("--recheck-hours is an answer of the sign-in with Cloudflare Access: the se
     "local",
   ];
   const a = options(...access).answers;
-  const eight = options(...access, "--recheck-hours", "8").answers;
-  expect(eight.recheckHours).toBe("8");
-  for (const bad of ["0", "721", "1.5", "day"])
-    expect(options("--recheck-hours", bad).problems).toEqual([`--recheck-hours: "${bad}" isn't a whole number of hours from 1 to 720.`]);
+  const eight = options(...access, "--sign-in-days", "8").answers;
+  expect(eight.signInDays).toBe("8");
+  for (const bad of ["0", "31", "100", "1.5", "day"])
+    expect(options("--sign-in-days", bad).problems).toEqual([`--sign-in-days: "${bad}" isn't a whole number of days from 1 to 30.`]);
+  for (const good of ["1", "9", "10", "30"]) expect(options("--sign-in-days", good).problems).toEqual([]);
   // Left out, the setting says nothing of it: an instance from before stays as it is.
   expect(JSON.parse(ssoSetting(a)!)).toEqual({ access: { team: "acme", aud: AUD } });
-  expect(JSON.parse(ssoSetting(eight)!)).toEqual({ access: { team: "acme", aud: AUD, hours: 8 } });
-  // An instance that runs with the first setting: the hours change the sign-in's setting, with an admin too.
+  expect(JSON.parse(ssoSetting(eight)!)).toEqual({ access: { team: "acme", aud: AUD, hours: 192 } });
+  // Hours that are no whole days (a setting from before) read as the days that hold them.
+  expect(ssoAnswers(JSON.stringify({ access: { team: "acme", aud: AUD, hours: 25 } })).signInDays).toBe("2");
+  expect(ssoAnswers(JSON.stringify({ access: { team: "acme", aud: AUD, hours: 24 } })).signInDays).toBe("1");
+  // An instance that runs with the first setting: the days change the sign-in's setting, with an admin too.
   const built: Seen = {
     ...nothingSeen,
     login: { ok: true },
@@ -221,16 +236,16 @@ test("--recheck-hours is an answer of the sign-in with Cloudflare Access: the se
   };
   expect(at(eight, built).state).toEqual({ at: "update", vars: ["SSO"] });
   expect(at(eight, { ...built, admin: true }).state).toEqual({ at: "move", vars: ["SSO"], pages: null });
-  // An instance with an admin keeps its hours in a run that names no sign-in.
+  // An instance with an admin keeps its days in a run that names no sign-in.
   const bare = options("--host", "cloudflare", "--pages", "example-pages.com", "--deploys", "local").answers;
   const kept = at(bare, { ...built, vars: varsOf(eight, undefined), admin: true });
-  expect([kept.answers.recheckHours, kept.state]).toEqual(["8", { at: "done" }]);
-  expect(planText(eight, built).join("\n")).toContain(
-    "(the team acme; Access's session lasts 8 hours, and a sign-in is checked again then)"
-  );
+  expect([kept.answers.signInDays, kept.state]).toEqual(["8", { at: "done" }]);
+  expect(planText(eight, built).join("\n")).toContain("(the team acme; a sign-in lasts 8 days)");
+  expect(planText({ ...eight, signInDays: "1" }, built).join("\n")).toContain("(the team acme; a sign-in lasts 1 day)");
+  expect(planText(a, built).join("\n")).toContain("(the team acme)");
   // Only Cloudflare Access holds the session: an issuer's sign-in on Cloudflare, and no single sign-on, say why.
   const only =
-    "--recheck-hours is only where Cloudflare Access holds the session (--sign-in sso --team): leave it out. Elsewhere an admin sets the re-check on the server's Sign-in page.";
+    "--sign-in-days is only where Cloudflare Access holds the session (--sign-in sso --team): leave it out. Elsewhere an admin sets how long a sign-in lasts on the server's Sign-in page.";
   expect(missing({ ...eight, team: "", aud: "", issuer: "https://idp.example.com", client: "c" })).toEqual([only]);
-  expect(missing({ ...eight, signIn: "", team: "", aud: "", given: ["recheckHours"] })).toEqual([only]);
+  expect(missing({ ...eight, signIn: "", team: "", aud: "", given: ["signInDays"] })).toEqual([only]);
 });

@@ -30,8 +30,8 @@
 //                                          user types the client's secret
 //         --logout-param <name>            with --issuer: query parameter for the return URL on end_session_endpoint
 //                                          (default: post_logout_redirect_uri; e.g. logout_uri)
-//         --recheck-hours <hours>          with --team: Cloudflare Access's session, from 1 to 720 (default: the
-//                                          application's own, 24 for a new one)
+//         --sign-in-days <days>            with --team: how long a sign-in lasts at Cloudflare Access, for browsers
+//                                          and for agents, from 1 to 30 (default: the application's own)
 //       --agents off|bridge|oauth        external agents: off, bridge (local OAuth, hosted connectors off), or oauth
 //                                        (full MCP OAuth, default).
 //       --oauth-redirect <uri>           extra allowed OAuth redirect URI for an external agent service (repeatable)
