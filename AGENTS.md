@@ -27,13 +27,15 @@ with requests.
    mark `knownBug`.
 5. A passing local test is not proof that a fix works live on `erga.dev`. Run the real flow there, end to end. If you need
    an admin credential you don't have, say so.
-6. Behavioral laws and executable toy models live in `dev/oracles/` (Effect 4 `Arbitrary` + `bun:test`, zero extra deps):
-   every `*.oracle.test.ts` runs in `bun run test` and `bun run check`. Keep one oracle per area of the code:
-   `dev/oracles/<area>/` mirrors the source folders. New behaviour in a file that already has an oracle adds a law
-   there; add a new oracle only for a new module, a new boundary, or `dev/oracles/composition/` for laws across
-   modules. `dev/oracles/security/` holds only attacker-view laws across areas. Run `bun dev/oracles/map.ts` to see
-   which oracles own each file (with `--scores` for mutation scores) and `bun dev/oracles/gaps.ts --oracle <file>` on
-   demand to check mutation gaps.
+6. An oracle (`dev/oracles/<area>/`: Effect 4 `Arbitrary` + `bun:test`, zero extra deps) holds one system's small model
+   and its laws; random histories run the model and the real code side by side. Every `*.oracle.test.ts` runs in
+   `bun run test` and `bun run check`. A system gets an oracle when its failure loses a person's work, shows it to the
+   wrong person, or leaves two people with different text. Other code gets none, except a law that guards something of
+   that kind or holds the fix of a bug, with the reason at the top of its file. Change a system that an oracle covers
+   together with its oracle: new behaviour adds or changes a law there. An oracle catches at least 80% of the faults
+   planted in its files; a survivor is fixed, or listed with its reason under `Survivors:` at the top of the oracle's
+   file. `composition/` and `security/` hold laws across systems. `bun dev/oracles/map.ts` shows which oracles own
+   each file (`--scores` for strength); `bun dev/oracles/gaps.ts <files> --oracle <file>` plants the faults.
 
 Tests run with no model in the loop. A new check replaces a weaker one.
 
