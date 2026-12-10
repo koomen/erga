@@ -66,8 +66,11 @@ export const text = (body: string, status = 200, headers: Record<string, string>
 export const html = (body: string, status = 200, headers: Record<string, string> = {}) =>
   HttpServerResponse.text(body, { status, contentType: "text/html; charset=utf-8", headers });
 
-/** A web Response, as it is: its body, its headers, and a WebSocket's upgrade (which a copy would lose). */
-export const fromWeb = (response: Response) => HttpServerResponse.raw(response);
+/**
+ * A web Response, as it is: its body, its headers, and a WebSocket's upgrade (which a copy would lose). With its status,
+ * for what reads the answer's (signedOut, app.ts's 101): raw's own is 200, whatever the Response's.
+ */
+export const fromWeb = (response: Response) => HttpServerResponse.raw(response, { status: response.status });
 
 /** An answer as a web Response (for code that reads or rewrites one: the page's corner, live.js, the security headers). */
 export const toWeb = (response: HttpServerResponse.HttpServerResponse) => HttpServerResponse.toWeb(response);

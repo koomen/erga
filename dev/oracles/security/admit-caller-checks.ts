@@ -4,7 +4,7 @@
 import { HttpServerResponse } from "effect/http";
 import { type Proven, withCaller } from "../../../gate/caller.ts";
 import { ACCESS_SIGN_OUT, ASK, CALLBACK, SIGN_IN, SIGNED_OUT_AT } from "../../../gate/core.ts";
-import { toWeb } from "../../../server/http.ts";
+import { fromWeb, toWeb } from "../../../server/http.ts";
 import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
 import { DEV, edgeKey, gateConfig, signedOutAt, vouchedOf, wantsGroups } from "../../../server/identity/caller.ts";
 import type { Provider } from "../../../server/identity/providers.ts";
@@ -115,6 +115,15 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
         out401.headers.get(ASK) === "out",
       "signedOut on 400+ page redirect sets Cache-Control: no-store and x-erga-ask: out"
     );
+
+    // An answer that is a web Response (fromWeb: a document's, a site's) has its own status: a refusal gets no ask, as
+    // above (CloudFront's trap, admit.ts). It read 200 once (HttpServerResponse.raw's default), so a 404 asked "out".
+    const web404 = toWeb(signedOut(platform, reqEqSess, fromWeb(new Response("gone", { status: 404 }))));
+    check(web404.status === 302 && web404.headers.get(ASK) === "out", "signedOut on a web 404 page redirects and asks");
+    const reqEqSessFetch = withCaller(new Request(`${ORIGIN}/d/x/files/a.png`), personCaller(BASE_T));
+    check((await sessionOf(platform, reqEqSessFetch)) === null, "ended file request rejected");
+    const web403 = toWeb(signedOut(platform, reqEqSessFetch, fromWeb(new Response("no", { status: 403 }))));
+    check(web403.status === 403 && web403.headers.get(ASK) === null, "signedOut on a web 403 non-page keeps its refusal, with no ask");
 
     // Same ended request behind Cloudflare Access mode: page redirects to ACCESS_SIGN_OUT?returnTo=..., non-page returns answer unchanged!
     const accessSignIn = {
