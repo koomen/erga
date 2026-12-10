@@ -68,13 +68,16 @@ export interface AccessSetupResult {
   needsAllowPolicy: boolean;
 }
 
-/** Desired Cloudflare Access Managed OAuth configuration for `host`, preserving any extra allowed redirect URIs. */
-export function accessOAuthConfig(host: string, existingUris: readonly string[] = []): AccessOAuthConfig {
+/**
+ * Desired Cloudflare Access Managed OAuth configuration for `host`, preserving any extra allowed redirect URIs. An
+ * agent's grant there lasts `days`: Access asks the person again then (30: what the server shows with no --sign-in-days).
+ */
+export function accessOAuthConfig(host: string, existingUris: readonly string[] = [], days = 30): AccessOAuthConfig {
   const done = `https://${host}${DEVICE_DONE}`;
   const allowed_uris = [...new Set([...existingUris.filter(Boolean), done])];
   return {
     enabled: true,
-    grant: { session_duration: "720h", access_token_lifetime: "15m" },
+    grant: { session_duration: `${days * 24}h`, access_token_lifetime: "15m" },
     dynamic_client_registration: {
       enabled: true,
       allowed_uris,
@@ -133,7 +136,7 @@ function putBodyOf(app: AccessApp, patch: Record<string, unknown>): Record<strin
 export async function ensureAccessApps(
   cf: Cloudflare,
   accountId: string,
-  opts: { host: string; team?: string; aud?: string; hours?: number; print?: (line: string) => void }
+  opts: { host: string; team?: string; aud?: string; days?: number; print?: (line: string) => void }
 ): Promise<AccessSetupResult> {
   const acc = `/accounts/${accountId}`;
   const host = opts.host.toLowerCase();
@@ -157,8 +160,9 @@ export async function ensureAccessApps(
   if (!main && opts.aud) {
     throw new DeployError({ message: `No Cloudflare Access application in team ${team} has Audience tag ${opts.aud}.` });
   }
+  const oauthFor = (app?: AccessApp) =>
+    accessOAuthConfig(host, app?.oauth_configuration?.dynamic_client_registration?.allowed_uris, opts.days);
   if (!main) {
-    const oauth = accessOAuthConfig(host);
     main = (await cf.call<AccessApp>("POST", `${acc}/access/apps`, `create the Access application for ${host}`, {
       name: host,
       type: "self_hosted",
@@ -166,15 +170,15 @@ export async function ensureAccessApps(
       self_hosted_domains: [host],
       destinations: [{ type: "public", uri: host }],
       app_launcher_visible: false,
-      session_duration: `${opts.hours ?? 24}h`,
+      session_duration: `${(opts.days ?? 1) * 24}h`,
       http_only_cookie_attribute: true,
       same_site_cookie_attribute: "lax",
-      oauth_configuration: oauth,
+      oauth_configuration: oauthFor(),
     }))!;
     mainCreated = true;
     print(`Access: created application ${host} (Managed OAuth enabled, aud ${main.aud}).`);
   } else {
-    const wantOAuth = accessOAuthConfig(host, main.oauth_configuration?.dynamic_client_registration?.allowed_uris ?? []);
+    const wantOAuth = oauthFor(main);
     if (!sameOAuthConfig(main.oauth_configuration, wantOAuth)) {
       main = (await cf.call<AccessApp>(
         "PUT",
@@ -187,22 +191,19 @@ export async function ensureAccessApps(
     }
   }
 
-  // The session's length is the re-check of a sign-in here (--recheck-hours): only a run that gives it changes it.
-  if (opts.hours && main.session_duration != `${opts.hours}h`) {
+  // How long a sign-in lasts here (--sign-in-days): the application's session for a browser, and the grant's session
+  // for an agent. Only a run that gives it changes them.
+  const lasts = opts.days ? `${opts.days * 24}h` : "";
+  if (lasts && (main.session_duration != lasts || main.oauth_configuration?.grant?.session_duration != lasts)) {
     main = (await cf.call<AccessApp>(
       "PUT",
       `${acc}/access/apps/${main.id}`,
-      `set the session's length of Access application ${main.name}`,
-      putBodyOf(main, { session_duration: `${opts.hours}h` })
+      `set how long a sign-in lasts at Access application ${main.name}`,
+      putBodyOf(main, { session_duration: lasts, oauth_configuration: oauthFor(main) })
     ))!;
     mainUpdated = true;
-    print(`Access: the session of ${main.name} lasts ${opts.hours} hours now.`);
+    print(`Access: a sign-in at ${main.name} lasts ${opts.days} ${opts.days == 1 ? "day" : "days"} now, for browsers and for agents.`);
   }
-
-  if (!opts.hours && main.session_duration && main.session_duration != "24h")
-    print(
-      `NOTE: the session of ${main.name} at Cloudflare Access lasts ${main.session_duration}, and Erga's Sign-in page shows the re-check as 24 hours: run setup with --recheck-hours to set both.`
-    );
 
   // 2. Tiny Bypass app for ACCESS_OPEN (`["<host>/_edge/vouch", "<host>/api/health"]`)
   const wantBypass = accessBypassDomains(host);

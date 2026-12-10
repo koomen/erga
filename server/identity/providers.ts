@@ -9,10 +9,9 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { CALLBACK } from "../../gate/core.ts";
-import { refreshAnswer } from "../../gate/oidc.ts";
 import { githubAvatar, googleAvatar } from "../../shared/avatars.ts";
 import { SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
-import { groupOf, NotAllowed, type Renewed, type Vouched } from "../directory/index.ts";
+import { groupOf, NotAllowed, type Vouched } from "../directory/index.ts";
 
 /** Where every provider sends a person back: the gate's callback (gate/core.ts). */
 export const CALLBACK_PATH = CALLBACK;
@@ -37,7 +36,7 @@ export interface AppCheck {
 }
 
 /** What a provider's token exchange answers. */
-export type Token = { access_token?: string; refresh_token?: string; error?: string; error_description?: string };
+export type Token = { access_token?: string; error?: string; error_description?: string };
 
 /** What a call to a provider may be told: a fetch (the tests'), and how long to wait. */
 type Ask = { fetch?: typeof fetch; timeoutMs?: number };
@@ -75,20 +74,12 @@ export interface OAuthProvider {
   check(v: AppValues, o?: Ask & { origin?: string | null }): Promise<AppCheck>;
   /** Where a browser goes to sign in. */
   authorizeUrl(origin: string | null): string;
-  /**
-   * Its scope, and what else that address takes besides the gate's own values (the client, the callback, the state,
-   * PKCE). `groups`: a rule reads its groups. `refresh`: the sign-in is the one more that brings a refresh token (the
-   * silent re-check: directory/recheck.ts), for the person at this address ("": unknown); null: a plain sign-in.
-   */
-  authorize(o: { groups: boolean; refresh: string | null }): { scope: string } & Record<string, string>;
+  /** Its scope, and what else that address takes besides the gate's own values (the client, the callback, the state, PKCE). `groups`: a rule reads its groups. */
+  authorize(o: { groups: boolean }): { scope: string } & Record<string, string>;
   /** Its token for the callback's code, traded with the app's secret and the sign-in's PKCE verifier. */
   token(origin: string | null, app: AppValues, code: string, redirect: string, verifier: string): Promise<Token>;
-  /** Who the token's person is; null: it didn't say. */
+  /** Who the token's person is; null: it didn't say. The token is used here once, and never stored. */
   who(origin: string | null, token: string, o: { groups: boolean }): Promise<Vouched | null>;
-  /** What of a sign-in's token answer the silent re-check asks with later (directory/recheck.ts); null: nothing. */
-  kept(token: Token): string | null;
-  /** Whether that is still its person's, as the provider answers now, and with `groups` their groups there. */
-  renew(origin: string | null, app: AppValues, kept: string, o: { groups: boolean }): Promise<Renewed>;
   /**
    * An account by its login, as the provider answers now (for a person added by a login); null: no such account.
    * `app`: the sign-in app, which the provider counts the lookups against. Absent: it has no logins to look up.
@@ -120,16 +111,16 @@ const GITHUB_HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "E
 /**
  * The organizations someone is an active member of, private memberships too, as GitHub answers their token
  * (/user/memberships/orgs). An OAuth app's token needs read:org, and an organization that restricts OAuth apps must
- * have approved it; a GitHub App's token sees the organizations it's installed on, with Members (read). null: no
- * answer.
+ * have approved it; a GitHub App's token sees the organizations it's installed on, with Members (read). No answer:
+ * none, so a rule that needs one refuses them, and says why.
  */
-export async function memberships(api: string, token: string): Promise<string[] | null> {
+export async function memberships(api: string, token: string): Promise<string[]> {
   const r = await fetch(`${api}/user/memberships/orgs?state=active&per_page=100`, {
     headers: { Authorization: `Bearer ${token}`, ...GITHUB_HEADERS },
   }).catch(() => null);
   if (!r?.ok) {
-    console.log(`GitHub's /user/memberships/orgs answered ${r?.status ?? "nothing"}: no organizations from it`);
-    return null;
+    console.log(`GitHub's /user/memberships/orgs answered ${r?.status ?? "nothing"}: no organizations for this sign-in`);
+    return [];
   }
   const list = (await r.json().catch(() => [])) as { state?: string; organization?: { login?: string } }[];
   return Array.isArray(list)
@@ -238,8 +229,8 @@ const github: OAuthProvider = {
     if (!user.login || typeof user.id != "number") return null;
     const login = user.login.toLowerCase();
     // No email: GitHub's profile email isn't one it vouches for. Its organizations, when a rule names any: asked now,
-    // with their token. No answer: none, so a rule that needs one refuses them, and says why.
-    const orgs = groups ? ((await memberships(api, token)) ?? []) : null;
+    // with their token.
+    const orgs = groups ? await memberships(api, token) : null;
     return {
       provider: "github",
       subject: String(user.id),
@@ -249,46 +240,6 @@ const github: OAuthProvider = {
       groups: orgs?.map((o) => groupOf("github_org", o)) ?? null,
       picture: githubAvatar(user.id),
     };
-  },
-  // A GitHub App's sign-in gives a refresh token (ghr_…: its tokens for a person end after 8 hours); an OAuth app's
-  // token has no end, and is kept itself.
-  kept: (t) => t.refresh_token || t.access_token || null,
-  // GitHub trades a refresh token for a new pair, one time (bad_refresh_token: its no). Of an OAuth app's token it
-  // says whether it still works (POST /applications/<client id>/token, as the app: 404 is its no): no longer once
-  // the person, or GitHub, took it back. Then their organizations, with the token, when a rule names any: with no
-  // answer there, the person's has none (a new refresh token is kept all the same).
-  async renew(origin, app, kept, { groups }) {
-    const api = githubApi(origin);
-    const signal = AbortSignal.timeout(5000);
-    const post = (url: string, body: unknown, headers: Record<string, string>) =>
-      fetch(url, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body), signal }).catch(
-        () => null
-      );
-    let token = kept;
-    let refresh: string | null = null;
-    if (kept.startsWith("ghr_")) {
-      const r = await post(
-        `${githubWww(origin)}/login/oauth/access_token`,
-        { client_id: app.clientId, client_secret: app.secret, grant_type: "refresh_token", refresh_token: kept },
-        { Accept: "application/json", "User-Agent": "Erga" }
-      );
-      const said = ((await r?.json().catch(() => null)) ?? {}) as Token;
-      if (said.error == "bad_refresh_token") return { is: "gone" };
-      if (!r?.ok || !said.access_token || !said.refresh_token) return { is: "unknown" };
-      token = said.access_token;
-      refresh = said.refresh_token;
-    } else {
-      const r = await post(
-        `${api}/applications/${app.clientId}/token`,
-        { access_token: kept },
-        { Authorization: `Basic ${btoa(`${app.clientId}:${app.secret}`)}`, ...GITHUB_HEADERS }
-      );
-      if (r?.status == 404) return { is: "gone" };
-      if (r?.status != 200) return { is: "unknown" };
-    }
-    const orgs = groups ? await memberships(api, token) : [];
-    if (!orgs) return refresh ? { is: "unknown", refresh } : { is: "unknown" };
-    return { is: "good", refresh, ...(groups ? { groups: orgs.map((o) => groupOf("github_org", o)) } : {}) };
   },
   // GitHub's public users API (GET /users/<login>): asked as the sign-in app, so GitHub counts the lookups against the
   // app's 5,000 an hour, not the 60 an hour of the server's IP, which other Cloudflare Workers share.
@@ -333,12 +284,12 @@ const googleEndpoints = (origin: string | null) =>
         userinfo: "https://openidconnect.googleapis.com/v1/userinfo",
       };
 
-/** Google's token endpoint: a form (a sign-in's code, unless the body says another grant). */
+/** Google's token exchange: a form. */
 const googleExchange = (origin: string | null, body: Record<string, string>, signal?: AbortSignal, f: typeof fetch = fetch) =>
   f(googleEndpoints(origin).token, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-    body: new URLSearchParams({ grant_type: "authorization_code", ...body }).toString(),
+    body: new URLSearchParams({ ...body, grant_type: "authorization_code" }).toString(),
     signal,
   });
 
@@ -401,14 +352,7 @@ const google: OAuthProvider = {
     );
   },
   authorizeUrl: (origin) => googleEndpoints(origin).authorize,
-  // Google gives a refresh token with access_type=offline, at a person's first consent only: so the one more sign-in
-  // that brings it goes through Google's consent page.
-  authorize: ({ refresh }) => ({
-    scope: "openid email profile",
-    ...(refresh == null
-      ? { prompt: "select_account" }
-      : { prompt: "consent", access_type: "offline", ...(refresh ? { login_hint: refresh } : {}) }),
-  }),
+  authorize: () => ({ scope: "openid email profile", prompt: "select_account" }),
   token: (origin, app, code, redirect, verifier) =>
     googleExchange(origin, {
       client_id: app.clientId,
@@ -445,18 +389,6 @@ const google: OAuthProvider = {
       picture: googleAvatar(user.picture),
     };
   },
-  kept: (t) => t.refresh_token || null,
-  // Google's no (invalid_grant): the token ended, the person took Erga's access away, or "the user account may have
-  // been deleted or disabled". The token is its person's by Google's own word: the answer's ID token is not read.
-  renew: (origin, app, refresh) =>
-    googleExchange(
-      origin,
-      { grant_type: "refresh_token", refresh_token: refresh, client_id: app.clientId, client_secret: app.secret },
-      AbortSignal.timeout(5000)
-    ).then(
-      async (r) => refreshAnswer(r.status, (await r.json().catch(() => null)) as Record<string, unknown> | null),
-      () => ({ is: "unknown" })
-    ),
 };
 
 /** The OAuth providers, by id. */

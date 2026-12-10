@@ -25,6 +25,10 @@
 //   its plain text (list items as "- " and "1. ", no Markdown, no "> "); pasted back, that copy gives the same blocks
 //   and copies the same again. Another app's HTML pasted in keeps only its structure and basic formatting, none of its
 //   look; plain text pasted in is that text, its lines and paragraphs.
+//
+// Law (`editor-key-at-the-caret-after-a-change-from-elsewhere`, in editor-change-from-elsewhere.ts):
+//   A change from elsewhere that the page can't show in place (a <head> put into a page that has none) leaves a page
+//   that says it lacks the change, and a key typed at a paragraph's end goes there in the file.
 
 import { Arbitrary } from "effect";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
@@ -39,6 +43,7 @@ import {
   expectedPlainPaste,
 } from "./editor-clipboard.ts";
 import { driveEditorFileSync, type SyncHistory, SyncHistorySchema, type SyncObservation } from "./editor-file-sync-drive.ts";
+import "./editor-change-from-elsewhere.ts";
 
 const obsOf = (trace: readonly Observation[], checkpoint: string) => trace.find((o) => o.checkpoint === checkpoint)?.value;
 

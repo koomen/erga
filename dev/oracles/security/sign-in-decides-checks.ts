@@ -12,7 +12,6 @@ import {
   type Req as GateRequest,
   PRIVATE,
   RESOURCE,
-  SIGN_IN,
   after,
   edge,
   gate,
@@ -370,35 +369,6 @@ async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<void> {
     const blankName = await sessionOf(h.platform, pReq(bob.provider, bob.sub, "   "));
     const unkSess = await sessionOf(h.platform, pReq("github", "no-such-sub", ""));
 
-    // tooOld: hours = 2 -> 1h page redirected, 1.5h /auth & API admitted, 2h API refused, gate mode redirects to SIGN_IN.
-    await h.dir.config.set(root, "sign_in_recheck_hours", 2);
-    await h.dir.identities.link("bob", {
-      provider: "sso",
-      subject: bob.sub,
-      handle: "bob@example.com",
-      name: "Bob",
-      emails: [{ email: "bob@example.com", verified: true }],
-      groups: [],
-    });
-    const halfPageReq = pReq(bob.provider, bob.sub, "Bob", "/documents", "GET", "document", now - 3_600_000);
-    const halfPageSess = await sessionOf(h.platform, halfPageReq);
-    const halfPageResp = signedOut(h.platform, halfPageReq, text("ok", 200));
-    const midAuthSess = await sessionOf(
-      h.platform,
-      pReq(bob.provider, bob.sub, "Bob", "/auth/github", "GET", "document", now - 90 * 60_000)
-    );
-    const midApiSess = await sessionOf(h.platform, pReq(bob.provider, bob.sub, "Bob", "/api/tools", "GET", undefined, now - 90 * 60_000));
-    const exactApiReq = pReq(bob.provider, bob.sub, "Bob", "/api/tools", "GET", undefined, now - 2 * 3_600_000);
-    const exactApiSess = await sessionOf(h.platform, exactApiReq);
-    const gatePlat = {
-      ...h.platform,
-      signIn: makeHttpsApp({ signInMode: "gate" }).platform.signIn,
-    };
-    const gateOldReq = pReq(bob.provider, bob.sub, "Bob", "/documents", "GET", "document", now - 2 * 3_600_000);
-    await sessionOf(gatePlat, gateOldReq);
-    const gateOldResp = signedOut(gatePlat, gateOldReq, text("ok", 200));
-    await h.dir.config.set(root, "sign_in_recheck_hours", null);
-
     // Exact sessionsEnded before signedIn + independent user.ended race + signedOut 200/400/POST/Access.
     await h.dir.users.endSessions("bob", now);
     let siCalls = 0;
@@ -458,14 +428,6 @@ async function checkUsersDirectoryAdmitCore(failures: string[]): Promise<void> {
         nonEndOut.headers[ASK] === undefined &&
         blankName?.name === "bob" &&
         unkSess === null &&
-        halfPageSess === null &&
-        halfPageResp.status === 302 &&
-        Boolean(halfPageResp.headers.location?.startsWith("/auth/github?next=")) &&
-        midAuthSess?.login === "bob" &&
-        midApiSess?.login === "bob" &&
-        exactApiSess === null &&
-        gateOldResp.status === 302 &&
-        Boolean(gateOldResp.headers.location?.startsWith(`${SIGN_IN}?next=`)) &&
         endPageSess === null &&
         siOnEnded === 0 &&
         endOut200.headers[ASK] === "out" &&

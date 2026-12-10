@@ -21,7 +21,6 @@ import {
 import type { Platform } from "../../../server/platform.ts";
 import { memory } from "../../../tests/helpers/memory-sql.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
-import { githubKeptOk, googleRefreshOk } from "./signin-kept-token-checks.ts";
 import { checkSignInAndProvidersBoundaries, runRoute } from "./signin-providers-checks.ts";
 import "./signin-apps.ts";
 import "./signin-settings.ts";
@@ -48,15 +47,6 @@ const SignInProvPlanSchema = Schema.Struct({
     "exchangeGithubTokenFail",
     "exchangeGithubPendingFail",
     "exchangeOidcFail",
-    "exchangeGoogleConsentOnce",
-    "exchangeGoogleConsentDone",
-    "exchangeGoogleTokenKept",
-    "exchangeGoogleRecheckOff",
-    "exchangeGoogleKeepsOld",
-    "exchangeGithubTokenKept",
-    "exchangeGithubRecheckOff",
-    "exchangeGithubTestKeepsNone",
-    "exchangeGoogleNoKey",
     "ssoSignInValid",
     "ssoSignInNoPerson",
     "ssoInOauth404",
@@ -91,8 +81,6 @@ const SignInProvPlanSchema = Schema.Struct({
     "manifestBadCode",
     "manifestValid",
     "membershipsDedupe",
-    "googleRefreshToken",
-    "githubKeptToken",
   ]),
 });
 type SignInProvPlan = Schema.Schema.Type<typeof SignInProvPlanSchema>;
@@ -102,8 +90,6 @@ interface SignInProvObs {
   readonly signInAsk: string | null;
   readonly signInLocation: string | null;
   readonly sessionsEnded: boolean;
-  /** How many refresh tokens the server keeps afterwards. */
-  readonly signInKept: number;
   readonly providerOk: boolean;
   readonly providerState: string;
 }
@@ -114,7 +100,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
   law: {
     id: "sign-in-and-providers",
     statement:
-      "sign-in routes enforce mode boundaries, safeNext, RFC 9207 issuer mix-up checks, secret-free error pages, and CSRF confirmation on /auth/logout; providers handle non-JSON 502/null/non-OK responses without crashing and reject prototype keys and invalid manifest codes; Google's sign-in asks for a refresh token, through its consent page, only in the one more sign-in that brings it, and of its answers to a refresh token only its own invalid_grant is a no; with the re-check on, a Google sign-in that brought no refresh token, of a person with none here, goes once more through Google's consent page, and one that brought a token keeps it, encrypted; a GitHub sign-in goes straight on, and its token is the one kept (a GitHub App's refresh token, else the token itself), but a test sign-in's; a server with no key for the tokens asks for none; of GitHub's answers about a kept token only its own no is one (404 for a token, bad_refresh_token for a refresh token), and the person's organizations are read again with the token, where no answer is no answer at all.",
+      "sign-in routes enforce mode boundaries, safeNext, RFC 9207 issuer mix-up checks, secret-free error pages, and CSRF confirmation on /auth/logout; providers handle non-JSON 502/null/non-OK responses without crashing and reject prototype keys and invalid manifest codes.",
     authority: "server/identity/sign-in.ts & server/identity/providers.ts",
   },
   arbitrary: Arbitrary.schema(SignInProvPlanSchema),
@@ -122,46 +108,6 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
     fixedSeeds: [0, 1],
     runs: 30,
     constructed: [
-      con("google-refresh-token-asked-and-answered", [], () => ({
-        signInCase: "startOauthOk",
-        providerCase: "googleRefreshToken",
-      })),
-      con("google-no-token-goes-by-consent-once", [], () => ({
-        signInCase: "exchangeGoogleConsentOnce",
-        providerCase: "membershipsDedupe",
-      })),
-      con("google-no-token-after-consent-signs-in", [], () => ({
-        signInCase: "exchangeGoogleConsentDone",
-        providerCase: "membershipsDedupe",
-      })),
-      con("google-token-is-kept", [], () => ({
-        signInCase: "exchangeGoogleTokenKept",
-        providerCase: "membershipsDedupe",
-      })),
-      con("google-no-token-keeps-the-one-there", [], () => ({
-        signInCase: "exchangeGoogleKeepsOld",
-        providerCase: "membershipsDedupe",
-      })),
-      con("github-token-is-kept", [], () => ({
-        signInCase: "exchangeGithubTokenKept",
-        providerCase: "githubKeptToken",
-      })),
-      con("github-recheck-off-keeps-nothing", [], () => ({
-        signInCase: "exchangeGithubRecheckOff",
-        providerCase: "membershipsDedupe",
-      })),
-      con("github-test-sign-in-keeps-nothing", [], () => ({
-        signInCase: "exchangeGithubTestKeepsNone",
-        providerCase: "membershipsDedupe",
-      })),
-      con("google-no-key-makes-no-detour", [], () => ({
-        signInCase: "exchangeGoogleNoKey",
-        providerCase: "membershipsDedupe",
-      })),
-      con("google-recheck-off-keeps-and-asks-nothing", [], () => ({
-        signInCase: "exchangeGoogleRecheckOff",
-        providerCase: "membershipsDedupe",
-      })),
       con("providers-html-502-token-no-crash", [], () => ({
         signInCase: "exchangeGoogleIssMixup",
         providerCase: "tokenHtml502",
@@ -230,24 +176,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
       name: "real",
       kind: "real",
       drive: async (plan, observe) => {
-        // (The directory, as the Worker makes it where anyone may come in: Google and GitHub are asked of a person who
-        // is away. In one case with no key for their tokens: then it asks nobody.)
-        const sql = memory();
-        const unknown = async () => ({ is: "unknown" as const });
-        const dir = new Directory(sql, {
-          admins: ["koomen"],
-          providers: ["github", "google", "sso"],
-          renewal: { secret: plan.signInCase === "exchangeGoogleNoKey" ? null : "enc-key", ask: { google: unknown, github: unknown } },
-        });
-        const googleCase = plan.signInCase.startsWith("exchangeGoogle") && plan.signInCase !== "exchangeGoogleIssMixup";
-        const githubCase =
-          plan.signInCase === "exchangeGithubTokenKept" ||
-          plan.signInCase === "exchangeGithubRecheckOff" ||
-          plan.signInCase === "exchangeGithubTestKeepsNone";
-        if ((googleCase || githubCase) && !plan.signInCase.endsWith("RecheckOff"))
-          await dir.config.set({ login: "koomen", admin: true }, "sign_in_recheck_hours", 8);
-        // (A token is there from the person's sign-in before.)
-        if (plan.signInCase === "exchangeGoogleKeepsOld") await dir.recheck.keep("google", "g-new", "rt-1");
+        const dir = new Directory(memory(), { admins: ["koomen"], providers: ["github", "google", "sso"] });
         await dir.identities.createAccount(
           "ada",
           {
@@ -278,8 +207,8 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
           delete: async (k: string) => void ownMap.delete(k),
         };
         if (!githubOn) ownMap.set("auth:providers", { github: false, google: false });
-        if (plan.signInCase === "chooseDocumentShowsPath" || googleCase) ownMap.set("auth:providers", { github: true, google: true });
-        if (plan.signInCase === "exchangeGithubPendingFail" || plan.signInCase === "exchangeGithubTestKeepsNone") {
+        if (plan.signInCase === "chooseDocumentShowsPath") ownMap.set("auth:providers", { github: true, google: true });
+        if (plan.signInCase === "exchangeGithubPendingFail") {
           await new AuthApps(own, "enc-key").keep(
             "github",
             "pending",
@@ -308,7 +237,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
                 apps: {
                   github: hasGithubApp ? { clientId: "Ov23liTestApp0001", secret: "sec-gh" } : { clientId: "", secret: "" },
                   google:
-                    plan.signInCase === "chooseDocumentShowsPath" || googleCase
+                    plan.signInCase === "chooseDocumentShowsPath"
                       ? { clientId: "1234-abcdefgh.apps.googleusercontent.com", secret: "sec-g" }
                       : { clientId: "", secret: "" },
                 },
@@ -379,51 +308,6 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
               platform
             );
             signResp = toWeb(r as never);
-          } else if (githubCase) {
-            // GitHub's token is the one kept: its sign-in goes straight on. A test sign-in's (the values under
-            // test) is not.
-            globalThis.fetch = (async (url: unknown) =>
-              String(url).endsWith("/user")
-                ? Response.json({ id: 5, login: "newgh", name: "New" })
-                : Response.json({ access_token: "gho_rt-1" })) as unknown as typeof fetch;
-            const r = await runOn(
-              exchange({
-                do: "exchange",
-                idp: "github",
-                code: "c",
-                redirect: `${ORIGIN}/_edge/callback`,
-                verifier: "v",
-                next: "/docs",
-                x: plan.signInCase === "exchangeGithubTestKeepsNone" ? "pending" : "",
-              }),
-              new Request(`${ORIGIN}/_edge/callback`),
-              platform
-            );
-            signResp = "identity" in r ? new Response(null, { status: 200 }) : toWeb(r as never);
-          } else if (googleCase) {
-            // Google's answers to a sign-in's code: a refresh token only in the one case, and who signed in.
-            globalThis.fetch = (async (url: unknown) =>
-              String(url).endsWith("/token")
-                ? Response.json({
-                    access_token: "tok",
-                    ...(plan.signInCase === "exchangeGoogleTokenKept" ? { refresh_token: "rt-1" } : {}),
-                  })
-                : Response.json({ sub: "g-new", email: "new@example.com", email_verified: true, name: "New" })) as unknown as typeof fetch;
-            const r = await runOn(
-              exchange({
-                do: "exchange",
-                idp: "google",
-                code: "c",
-                redirect: `${ORIGIN}/_edge/callback`,
-                verifier: "v",
-                next: "/docs",
-                x: plan.signInCase === "exchangeGoogleConsentDone" ? "consent" : "",
-              }),
-              new Request(`${ORIGIN}/_edge/callback`),
-              platform
-            );
-            // (A person for the gate to sign in is no page: 200 here.)
-            signResp = "identity" in r ? new Response(null, { status: 200 }) : toWeb(r as never);
           } else if (plan.signInCase === "exchangeOidcFail") {
             const r = await runOn(
               exchange({ do: "exchange", idp: "oidc", code: "c", redirect: `${ORIGIN}/_edge/callback`, verifier: "v", next: "/", x: "" }),
@@ -555,14 +439,6 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
             case "googleCheck429":
               providerState = (await PROVIDERS.google.check(ggApp, { fetch: fakeFetch(new Response("{}", { status: 429 })) })).state;
               break;
-            case "googleRefreshToken":
-              providerOk = providerOk && (await googleRefreshOk(ggApp, ORIGIN));
-              providerState = "refresh-ok";
-              break;
-            case "githubKeptToken":
-              providerOk = providerOk && (await githubKeptOk(ghApp, platform, dir));
-              providerState = "github-kept";
-              break;
             case "tokenHtml502": {
               globalThis.fetch = fakeFetch(new Response("<html>502 Bad Gateway</html>", { status: 502 }));
               const t1 = await PROVIDERS.github.token("https://gh.test", ghApp, "c", `${ORIGIN}/cb`, "v");
@@ -683,7 +559,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
               const ggSetup = PROVIDERS.google.setup({ name: "Erga", origin: ORIGIN, pagePlace: "below" });
               providerOk =
                 providerOk &&
-                m?.length === 1 &&
+                m.length === 1 &&
                 m[0] === "acme" &&
                 ghWho?.subject === "77" &&
                 ghWho.handle === "ada" &&
@@ -693,9 +569,9 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
                 ggWho.groups?.[0] === "workspace:example.com" &&
                 ghTok.access_token === "tok-ok" &&
                 ggTok.access_token === "tok-ok" &&
-                PROVIDERS.github.authorize({ groups: true, refresh: null }).scope === "read:user read:org" &&
-                PROVIDERS.github.authorize({ groups: false, refresh: null }).scope === "read:user" &&
-                PROVIDERS.google.authorize({ groups: false, refresh: null }).scope === "openid email profile" &&
+                PROVIDERS.github.authorize({ groups: true }).scope === "read:user read:org" &&
+                PROVIDERS.github.authorize({ groups: false }).scope === "read:user" &&
+                PROVIDERS.google.authorize({ groups: false }).scope === "openid email profile" &&
                 PROVIDERS.github.authorizeUrl(null) === "https://github.com/login/oauth/authorize" &&
                 PROVIDERS.google.authorizeUrl(null) === "https://accounts.google.com/o/oauth2/v2/auth" &&
                 PROVIDERS.github.manifest!.action(null) === "https://github.com/settings/apps/new" &&
@@ -713,10 +589,7 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
         if (plan.signInCase === "startOauthOk" && plan.providerCase === "githubCheckWorking") {
           await checkSignInAndProvidersBoundaries();
         }
-        const tokens = await sql.all<{ refresh: string }>("SELECT refresh FROM sign_in_tokens");
-        if (tokens.some((t) => t.refresh.includes("rt-1"))) throw new Error("a refresh token is kept in the clear");
         observe("signin-prov", {
-          signInKept: tokens.length,
           signInStatus: signResp.status,
           signInAsk: signResp.headers.get(ASK),
           signInLocation: signResp.headers.get("location"),
@@ -766,15 +639,6 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
       exchangeGithubTokenFail: 400,
       exchangeGithubPendingFail: 400,
       exchangeOidcFail: 400,
-      exchangeGoogleConsentOnce: 302,
-      exchangeGoogleConsentDone: 200,
-      exchangeGoogleTokenKept: 200,
-      exchangeGoogleRecheckOff: 200,
-      exchangeGoogleKeepsOld: 200,
-      exchangeGithubTokenKept: 200,
-      exchangeGithubRecheckOff: 200,
-      exchangeGithubTestKeepsNone: 200,
-      exchangeGoogleNoKey: 200,
       ssoSignInValid: 302,
       ssoSignInNoPerson: 400,
       ssoInOauth404: 404,
@@ -796,18 +660,6 @@ defineOracle<SignInProvPlan, SignInProvPlan, { ok: true }>({
     if (plan.signInCase === "startOidcOk") {
       return differs("start-oidc", "signInLocation", obs.signInLocation, `${SIGN_IN}?idp=oidc&next=%2Fdocs`) ?? pass;
     }
-    // With the re-check on, a Google sign-in that brought no refresh token, of a person with none here, goes once
-    // more, through Google's consent page; one that brought a token keeps it, encrypted; nothing else keeps one.
-    // A sign-in that brought none, of a person with one here, keeps that one and goes straight on. GitHub's token is
-    // kept itself, so its sign-in goes straight on; a test sign-in's is not kept. With no key, nothing is.
-    const kept = ["exchangeGoogleTokenKept", "exchangeGoogleKeepsOld", "exchangeGithubTokenKept"].includes(plan.signInCase) ? 1 : 0;
-    if (obs.signInKept !== kept) return differs("refresh-token-kept", "signInKept", obs.signInKept, kept) ?? pass;
-    if (plan.signInCase === "exchangeGoogleConsentOnce") {
-      const to = `${SIGN_IN}?idp=google&x=consent&hint=new%40example.com&next=%2Fdocs`;
-      return differs("google-consent-once", "signInLocation", obs.signInLocation, to) ?? pass;
-    }
-    if ((plan.signInCase.startsWith("exchangeGoogle") || plan.signInCase.startsWith("exchangeGithub")) && obs.signInLocation !== null)
-      return differs("google-no-sign-in-more", "signInLocation", obs.signInLocation, null) ?? pass;
     if (plan.signInCase === "ssoSignInValid") {
       return differs("sso-valid", "signInLocation", obs.signInLocation, "/docs") ?? pass;
     }

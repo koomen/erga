@@ -208,8 +208,8 @@ async function claims() {
     ["no email_verified", {}],
     ["email_verified false", { email_verified: false }],
   ] as const)
-    cases.push([`the provider's ID token: ${name}`, (await oidc({ ...good, ...more }))?.who.email ? "the address went on as checked" : ""]);
-  if ((await oidc({ ...good, email_verified: true }))?.who.email != ADA.email)
+    cases.push([`the provider's ID token: ${name}`, (await oidc({ ...good, ...more }))?.email ? "the address went on as checked" : ""]);
+  if ((await oidc({ ...good, email_verified: true }))?.email != ADA.email)
     cases.push(["the provider's ID token: a checked address", "lost"]);
   for (const [name, why, change] of WRONG_CLAIMS)
     cases.push([`the provider's ID token: ${name}`, (await oidc(change(good, IDP.client))) ? `accepted with ${why}` : ""]);

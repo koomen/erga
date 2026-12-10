@@ -48,9 +48,6 @@ const DirOpSchema = Schema.Union([
     kind: Schema.Literals(["workspace", "github_org"]),
     value: Schema.Literals(["example.com", "acme"]),
   }),
-  // The re-check of sign-ins (off, or every 8 hours), and how many hours ago Carol's provider last answered (0: no
-  // time is kept, which is as an old answer).
-  Schema.Struct({ t: Schema.Literal("checked"), hours: Schema.Literals([0, 8]), ago: Schema.Literals([0, 1, 8, 9]) }),
   Schema.Struct({
     t: Schema.Literal("share"),
     caller: Schema.Literals(["alice", "bob"]),
@@ -149,9 +146,6 @@ export function modelDirectory(plan: DirHistory): { steps: unknown[] } {
         toySetRule(d, op.kind, val, false);
         steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
       }
-    } else if (op.t === "checked") {
-      d.oldGroups = op.hours > 0 && (!op.ago || op.ago >= op.hours);
-      steps.push({ ok: true, carolMay: toyMaySignIn(d, "carol") });
     } else if (op.t === "share") {
       const r = toyDirShare(d, { login: op.caller }, op.id, op.target, op.role, op.add === true);
       steps.push({
@@ -213,10 +207,6 @@ export function dirReaches(plan: DirHistory): Set<string> {
       else if (op.op === "remove" && d.rules.has(key)) toySetRule(d, op.kind, val, false);
       if (!before && toyMaySignIn(d, "carol")) r.add("group-rule-admission");
       if (op.op === "remove") r.add("rule-crud-validation");
-    } else if (op.t === "checked") {
-      const before = toyMaySignIn(d, "carol");
-      d.oldGroups = op.hours > 0 && (!op.ago || op.ago >= op.hours);
-      if (before && !toyMaySignIn(d, "carol")) r.add("old-groups-admit-nobody");
     } else if (op.t === "invite") {
       d.invited.add("fay@example.org");
     } else if (op.t === "share") {

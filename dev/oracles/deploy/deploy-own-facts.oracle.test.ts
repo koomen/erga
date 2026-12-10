@@ -27,7 +27,7 @@ const ParseHistorySchema = Schema.Struct({
   valid: Schema.Boolean,
   branchCase: Schema.Literals(["main", "release/v1.0", "a..b", "../evil", ".hidden", "_under", "a".repeat(201), "a".repeat(200)]),
   keepCase: Schema.Literals(["Ada=Ada@Example.com", "bad=a=b@example.com", "-bad=a@example.com", "ada=not-an-email"]),
-  recheckHours: Schema.Literals(["1", "24", "720", "721", "0", "-1", "abc"]),
+  signInDays: Schema.Literals(["1", "9", "10", "30", "31", "100", "0", "-1", "abc"]),
   team: Schema.Literals(["Acme.cloudflareaccess.com", "my-team", "-bad", ""]),
   issuer: Schema.Literals(["https://idp.example.com/", "http://insecure.example.com", "https://idp.example.com/a/b"]),
   where: Schema.Literals(["cloudflare"]),
@@ -41,7 +41,7 @@ type ParseHistory = typeof ParseHistorySchema.Type;
 type ParseModel = {
   branchValid: boolean;
   keepValid: boolean;
-  hoursValid: boolean;
+  daysValid: boolean;
   teamValid: boolean;
   issuerValid: boolean;
 };
@@ -67,7 +67,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           valid: false,
           branchCase: "../evil",
           keepCase: "Ada=Ada@Example.com",
-          recheckHours: "720",
+          signInDays: "30",
           team: "Acme.cloudflareaccess.com",
           issuer: "https://idp.example.com/",
           where: "cloudflare",
@@ -84,7 +84,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           valid: true,
           branchCase: "a".repeat(201),
           keepCase: "bad=a=b@example.com",
-          recheckHours: "721",
+          signInDays: "31",
           team: "-bad",
           issuer: "http://insecure.example.com",
           where: "cloudflare",
@@ -101,7 +101,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           valid: true,
           branchCase: "release/v1.0",
           keepCase: "Ada=Ada@Example.com",
-          recheckHours: "24",
+          signInDays: "9",
           team: "my-team",
           issuer: "https://idp.example.com/a/b",
           where: "cloudflare",
@@ -117,7 +117,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
   model: (h) => ({
     branchValid: h.branchCase === "main" || h.branchCase === "release/v1.0" || h.branchCase === "a".repeat(200),
     keepValid: h.keepCase === "Ada=Ada@Example.com",
-    hoursValid: h.recheckHours === "1" || h.recheckHours === "24" || h.recheckHours === "720",
+    daysValid: ["1", "9", "10", "30"].includes(h.signInDays),
     teamValid: h.team === "Acme.cloudflareaccess.com" || h.team === "my-team",
     issuerValid: h.issuer.startsWith("https://"),
   }),
@@ -187,6 +187,8 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           zoneOf("other.net", ["example.com", "sub.example.com"]) === null;
 
         // ssoSetting, ssoAnswers, varsOf, namesOf, setupEntry
+        const d = parseAnswer("signInDays", h.signInDays);
+        const days = "value" in d ? d.value : "";
         const ans: Answers = {
           ...noAnswers("erga.example.com"),
           where: h.where,
@@ -196,8 +198,12 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           aud: h.ssoMode === "access" ? "a".repeat(64) : "",
           issuer: h.ssoMode === "oidc" ? "https://idp.example.com" : "",
           client: h.ssoMode === "oidc" ? "cli-1" : "",
+          signInDays: days,
           pages: h.pagesVal,
         };
+        // The days of a sign-in at Access are in its setting as hours, and come back as the days that hold them.
+        const settingHours = (JSON.parse(ssoSetting(ans) ?? "null") as { access?: { hours?: number } } | null)?.access?.hours;
+        const daysOf = (hours: unknown) => ssoAnswers(JSON.stringify({ access: { team: "acme", aud: "a".repeat(64), hours } })).signInDays;
         const oidc = {
           authorize: "https://idp.example.com/auth",
           token: "https://idp.example.com/tok",
@@ -221,7 +227,6 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
         );
 
         const k = parseKeep(h.keepCase);
-        const d = parseAnswer("recheckHours", h.recheckHours);
         const t = parseAnswer("team", h.team);
         const iss = parseAnswer("issuer", h.issuer);
         observe("parsed", {
@@ -230,7 +235,7 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           all17Ok,
           zoneLongest,
           keepAccepted: "value" in k,
-          hoursAccepted: "value" in d,
+          daysAccepted: "value" in d,
           teamAccepted: "value" in t,
           issuerAccepted: "value" in iss,
           issuerNoTrailingSlash: "value" in iss ? !iss.value.endsWith("/") : true,
@@ -241,6 +246,14 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
               : h.ssoMode === "access"
                 ? backAns.signIn === "sso" && backAns.team === "acme" && backAns.aud === "a".repeat(64)
                 : backAns.signIn === "sso" && backAns.issuer === "https://idp.example.com" && backAns.client === "cli-1",
+          daysOk:
+            settingHours === (h.ssoMode === "access" && days ? Number(days) * 24 : undefined) &&
+            backAns.signInDays === (h.ssoMode === "access" && days ? days : undefined) &&
+            daysOf(24) === "1" &&
+            daysOf(25) === "2" &&
+            daysOf(720) === "30" &&
+            daysOf(0) === undefined &&
+            daysOf(undefined) === undefined,
           badSsoEmpty: Object.keys(badBack).length === 0 && Object.keys(emptyBack).length === 0,
           varsOk:
             vars.GITHUB_CLIENT_ID === (h.ssoMode === "none" ? "gh-1" : "") && vars.SERVER_DEFAULTS === JSON.stringify(defaultsOf(ans)),
@@ -271,12 +284,13 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
       !p.zoneLongest ||
       !p.settingNullCorrect ||
       !p.ssoRoundtripOk ||
+      !p.daysOk ||
       !p.badSsoEmpty ||
       !p.varsOk ||
       !p.namesOk ||
       !p.entryOk ||
       p.keepAccepted !== expected.keepValid ||
-      p.hoursAccepted !== expected.hoursValid ||
+      p.daysAccepted !== expected.daysValid ||
       p.teamAccepted !== expected.teamValid ||
       p.issuerAccepted !== expected.issuerValid ||
       !p.issuerNoTrailingSlash

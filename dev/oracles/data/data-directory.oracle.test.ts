@@ -25,7 +25,7 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
   law: {
     id: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
     statement:
-      "Directory slug allocation/history, sharing permissions (by username, or by an email: its account's, or waiting under the address for the first sign-in that verifies it, only where it may join), AccessRules group admission (with the re-check of sign-ins on, only by groups that a provider said within its hours), independent open sign-in and public-sharing gating, uncapped user document roles, and onlyDoc isolation match the persistence specification.",
+      "Directory slug allocation/history, sharing permissions (by username, or by an email: its account's, or waiting under the address for the first sign-in that verifies it, only where it may join), AccessRules group admission, independent open sign-in and public-sharing gating, uncapped user document roles, and onlyDoc isolation match the persistence specification.",
     authority: "server/directory/access.ts & server/directory/directory.ts",
   },
   arbitrary: Arbitrary.schema(DirHistorySchema),
@@ -145,23 +145,6 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
           ],
         }),
       },
-      {
-        name: "old-groups-admit-nobody-with-the-re-check-on",
-        enters: ["group-rule-admission", "old-groups-admit-nobody"],
-        build: () => ({
-          ops: [
-            { t: "rule", op: "add", kind: "github_org", value: "acme" },
-            { t: "checked", hours: 8, ago: 1 },
-            { t: "checked", hours: 8, ago: 9 },
-            { t: "check", who: "carol", onlyDoc: null, id: "doc00001" },
-            { t: "checked", hours: 8, ago: 8 },
-            { t: "checked", hours: 0, ago: 9 },
-            { t: "checked", hours: 8, ago: 0 },
-            { t: "checked", hours: 0, ago: 0 },
-            { t: "checked", hours: 8, ago: 1 },
-          ],
-        }),
-      },
     ],
   },
   states: [
@@ -172,7 +155,6 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
     "group-rule-admission",
     "user-keeps-doc-role",
     "only-doc-isolated",
-    "old-groups-admit-nobody",
     "rule-crud-validation",
     "email-to-account",
     "email-waits",
@@ -272,13 +254,6 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
                 observe(`step:${i}`, { ok: true, carolMay: await dir.maySignIn(carol) });
               }
             }
-          } else if (op.t === "checked") {
-            await dir.config.set(admin, "sign_in_recheck_hours", op.hours || null);
-            await sql.run("UPDATE identities SET last_used = ?1 WHERE login = 'carol'", op.ago ? Date.now() - op.ago * 3_600_000 : null);
-            // (The access remembered for ten seconds is over.)
-            dir.forgetAccess("carol");
-            const carol = (await dir.users.get("carol"))!;
-            observe(`step:${i}`, { ok: true, carolMay: await dir.maySignIn(carol) });
           } else if (op.t === "share") {
             let why: string | null = null;
             try {
@@ -579,14 +554,6 @@ defineOracle<DirHistory, DirHistory, { steps: unknown[] }>({
       history: "slugs-collisions-reserved-and-history",
       corrupt(trace) {
         return trace.map((o) => (o.checkpoint === "step:4" ? { ...o, value: { found: null } } : o));
-      },
-    },
-    {
-      name: "rejects-old-groups-that-admit",
-      law: "DATA.DIRECTORY_ACCESS_CONSISTENCY",
-      history: "old-groups-admit-nobody-with-the-re-check-on",
-      corrupt(trace) {
-        return trace.map((o) => (o.checkpoint === "step:2" ? { ...o, value: { ok: true, carolMay: true } } : o));
       },
     },
     {

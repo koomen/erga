@@ -120,7 +120,7 @@ export async function gateConfig(platform: Platform, url: URL): Promise<Config> 
   const id = providerOf(asked);
   if (id && platform.signIn.mode == "oauth") {
     const app = await signInApp(platform, url.searchParams.get("x") == "pending" ? "pending" : "active", id);
-    if (app?.clientId) idp[id] = await issuerOf(platform, id, app.clientId, url.searchParams);
+    if (app?.clientId) idp[id] = await issuerOf(platform, id, app.clientId);
   }
   // The deploy's issuer beside the providers (mode.ts). (It asks which account only after a sign-out: gate/core.ts.)
   const issuer = platform.signIn.mode == "oauth" ? platform.signIn.issuer : null;
@@ -173,12 +173,10 @@ export async function wantsGroups(platform: Pick<Platform, "directory">, provide
 }
 
 /** A provider as the gate's issuer: where its sign-in is, this server's client there, and what the sign-in asks. */
-async function issuerOf(platform: Platform, id: Provider, client: string, asked: URLSearchParams) {
+async function issuerOf(platform: Platform, id: Provider, client: string) {
   const p = PROVIDERS[id];
   const origin = platform.signIn.mode == "oauth" ? platform.signIn.origins[id] : null;
-  // (x=consent: the one more sign-in that brings the provider's refresh token, for the person at `hint`: sign-in.ts.)
-  const refresh = asked.get("x") == "consent" ? (asked.get("hint") ?? "") : null;
-  const { scope, ...more } = p.authorize({ groups: await wantsGroups(platform, id), refresh });
+  const { scope, ...more } = p.authorize({ groups: await wantsGroups(platform, id) });
   return { authorize: p.authorizeUrl(origin), client, scope, more };
 }
 

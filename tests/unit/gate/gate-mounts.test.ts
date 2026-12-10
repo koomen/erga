@@ -388,28 +388,28 @@ describe("the code exchange with an OIDC issuer", () => {
   const withToken = (claims: Record<string, unknown> | null): typeof fetch =>
     (async () => (claims ? Response.json({ id_token: idToken(claims) }) : new Response("{}", { status: 400 }))) as unknown as typeof fetch;
   const oidc = { ...IDP, secret: "idp-secret" };
-  /** Who the exchange says signed in. */
-  const signedIn = async (...a: Parameters<typeof oidcExchange>) => (await oidcExchange(...a))?.who ?? null;
 
   test("the ID token's claims name the person", async () => {
-    expect(await signedIn("sso", oidc, X, issuer())).toEqual({ p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada" });
+    expect(await oidcExchange("sso", oidc, X, issuer())).toEqual({ p: "sso", sub: "sub-ada", email: "ada@example.com", name: "Ada" });
   });
 
   test("refused: the issuer's no, another issuer's token, another client's, an ended one, no subject", async () => {
     const ada = { sub: "sub-ada", email: "ada@example.com" };
-    expect(await signedIn("sso", oidc, X, withToken(null))).toBeNull();
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, iss: "https://evil.example.org" }))).toBeNull();
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, aud: "another-client" }))).toBeNull();
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, exp: Date.now() / 1000 - 1 }))).toBeNull();
-    expect(await signedIn("sso", oidc, X, withToken({ email: "ada@example.com" }))).toBeNull();
-    expect(await signedIn("sso", oidc, X, (async () => Response.json({ id_token: "not-a-jwt" })) as unknown as typeof fetch)).toBeNull();
-    expect(await signedIn("sso", oidc, X, (async () => Promise.reject(new Error("down"))) as unknown as typeof fetch)).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken(null))).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, iss: "https://evil.example.org" }))).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, aud: "another-client" }))).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, exp: Date.now() / 1000 - 1 }))).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken({ email: "ada@example.com" }))).toBeNull();
+    expect(
+      await oidcExchange("sso", oidc, X, (async () => Response.json({ id_token: "not-a-jwt" })) as unknown as typeof fetch)
+    ).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, (async () => Promise.reject(new Error("down"))) as unknown as typeof fetch)).toBeNull();
   });
 
   test("an address counts only when the issuer says it verified it; the person still signs in by their subject", async () => {
     const emailWith = async (claims: Record<string, unknown>) =>
-      (await signedIn("sso", oidc, X, withToken({ sub: "s", email: "x@example.com", ...claims })))!.email;
-    expect(await signedIn("sso", oidc, X, withToken({ sub: "s", email: "x@example.com", email_verified: false }))).toEqual({
+      (await oidcExchange("sso", oidc, X, withToken({ sub: "s", email: "x@example.com", ...claims })))!.email;
+    expect(await oidcExchange("sso", oidc, X, withToken({ sub: "s", email: "x@example.com", email_verified: false }))).toEqual({
       p: "sso",
       sub: "s",
       email: "",
@@ -425,16 +425,16 @@ describe("the code exchange with an OIDC issuer", () => {
     const ada = { sub: "sub-ada", email: "ada@example.com" };
     const soon = Math.floor(Date.now() / 1000);
     // Not valid for another hour (RFC 7519 4.1.5). The issuer's clock may be a little ahead of this server's.
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, nbf: soon + 3600 }))).toBeNull();
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, nbf: soon + 30 }))).toMatchObject({ sub: "sub-ada" });
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, nbf: soon - 30 }))).toMatchObject({ sub: "sub-ada" });
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, nbf: soon + 3600 }))).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, nbf: soon + 30 }))).toMatchObject({ sub: "sub-ada" });
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, nbf: soon - 30 }))).toMatchObject({ sub: "sub-ada" });
     // Several audiences: the authorized party is this client (OpenID Connect Core 3.1.3.7, 4 and 5).
     const both = [IDP.client, "another-client"];
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, aud: both }))).toBeNull();
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, aud: both, azp: "another-client" }))).toBeNull();
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, azp: "another-client" }))).toBeNull();
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, aud: both, azp: IDP.client }))).toMatchObject({ sub: "sub-ada" });
-    expect(await signedIn("sso", oidc, X, withToken({ ...ada, azp: IDP.client }))).toMatchObject({ sub: "sub-ada" });
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, aud: both }))).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, aud: both, azp: "another-client" }))).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, azp: "another-client" }))).toBeNull();
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, aud: both, azp: IDP.client }))).toMatchObject({ sub: "sub-ada" });
+    expect(await oidcExchange("sso", oidc, X, withToken({ ...ada, azp: IDP.client }))).toMatchObject({ sub: "sub-ada" });
   });
 
   test("a callback that names another issuer is a mix-up: nothing is traded; this issuer's name, or none, is traded", async () => {
@@ -443,10 +443,10 @@ describe("the code exchange with an OIDC issuer", () => {
       asked++;
       return issuer()(...args);
     }) as typeof fetch;
-    expect(await signedIn("sso", oidc, { ...X, iss: "https://evil.example.org" }, counting)).toBeNull();
+    expect(await oidcExchange("sso", oidc, { ...X, iss: "https://evil.example.org" }, counting)).toBeNull();
     expect(asked).toBe(0);
-    expect(await signedIn("sso", oidc, { ...X, iss: IDP.issuer }, counting)).toMatchObject({ sub: "sub-ada" });
-    expect(await signedIn("sso", oidc, X, counting)).toMatchObject({ sub: "sub-ada" });
+    expect(await oidcExchange("sso", oidc, { ...X, iss: IDP.issuer }, counting)).toMatchObject({ sub: "sub-ada" });
+    expect(await oidcExchange("sso", oidc, X, counting)).toMatchObject({ sub: "sub-ada" });
     expect(asked).toBe(2);
   });
 });

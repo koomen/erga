@@ -59,7 +59,7 @@ const FlowScenarioSchema = Schema.Struct({
   aud: Schema.Literals(["", "a".repeat(64)]),
   issuer: Schema.Literals(["", "https://idp.example.com"]),
   client: Schema.Literals(["", "client-1"]),
-  recheckHours: Schema.Literals(["", "168", "336"]),
+  signInDays: Schema.Literals(["", "7", "14"]),
   agents: Schema.Literals(["", "off", "oauth"]),
   pages: Schema.Literals(["", "shared", "pages.example.com", "example-pages.com", "example.com"]),
   deploys: Schema.Literals(["", "cloud", "local"]),
@@ -116,7 +116,7 @@ function buildAnswersAndSeen(sc: FlowScenario): { answers: Answers; seen: Seen }
     aud: sc.signIn === "sso" && useAccess ? sc.aud : "",
     issuer: sc.signIn === "sso" && useOidc ? sc.issuer : "",
     client: sc.signIn === "sso" && useOidc ? sc.client : "",
-    recheckHours: sc.recheckHours,
+    signInDays: sc.signInDays,
     agents: sc.agents,
     pages: sc.pages,
     deploys: sc.deploys,
@@ -230,7 +230,7 @@ function classifyMissingLines(lines: readonly string[]): string[] {
     if (l.startsWith("For Cloudflare Access:")) return "access-steps";
     if (l.startsWith("--issuer <URL>:")) return "issuer";
     if (l.startsWith("--client <ID>:")) return "client";
-    if (l.startsWith("--recheck-hours")) return "recheck-hours";
+    if (l.startsWith("--sign-in-days")) return "sign-in-days";
     if (l.startsWith("--logout-param")) return "logout-param-access";
     if (l.startsWith("--agent-service-url <origin>:")) return "agent-service-url";
     if (l.includes("with --embedded-agent service only")) return "idle-agent-service";
@@ -299,7 +299,7 @@ function driveFlow(kind: "real" | "toy", sc: FlowScenario, observe: (cp: string,
     finalState,
     finalAccount: cur.account,
     finalAud: cur.aud,
-    finalRecheckHours: cur.recheckHours,
+    finalSignInDays: cur.signInDays,
     finalPages: cur.pages,
     missCodes,
     change,
@@ -359,7 +359,7 @@ const BASE_SC: FlowScenario = {
   aud: "",
   issuer: "",
   client: "",
-  recheckHours: "",
+  signInDays: "",
   agents: "",
   pages: "example-pages.com",
   deploys: "local",
@@ -571,7 +571,7 @@ defineOracle<FlowScenario, FlowScenario>({
       {
         name: "stop-when-taken-and-keep-without-admin",
         enters: ["state:stop"],
-        history: { ...BASE_SC, taken: "other-worker", recheckHours: "336", keepAda: true, auto: "commits" },
+        history: { ...BASE_SC, taken: "other-worker", signInDays: "14", keepAda: true, auto: "commits" },
       },
       {
         name: "autofill-accessAud-and-single-account",
@@ -612,7 +612,7 @@ defineOracle<FlowScenario, FlowScenario>({
           aud: "",
           issuer: "https://idp.example.com",
           client: "",
-          recheckHours: "336",
+          signInDays: "14",
           pages: "pages.example.com",
           deploys: "cloud",
           auto: "commits",

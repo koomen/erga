@@ -220,7 +220,7 @@ test("suggestions: the Workspace domains and GitHub organizations of people who 
   expect(await dir.rules.suggestions(ADMIN)).toEqual({ workspaces: ["example.com"], orgs: ["acme", "zeta"] });
 });
 
-test("a GitHub sign-in's organizations: active memberships only, as the pretend GitHub answers the person's token; no answer when it can't", async () => {
+test("a GitHub sign-in's organizations: active memberships only, as the pretend GitHub answers the person's token; none when it can't", async () => {
   const { mockGithub } = await import("../../mocks/github-mock");
   const { memberships } = await import("../../../server/identity/providers");
   const gh = mockGithub({
@@ -242,7 +242,7 @@ test("a GitHub sign-in's organizations: active memberships only, as the pretend 
       .then((r) => r ?? new Response("", { status: 404 }))) as typeof fetch;
   try {
     expect(await memberships("https://gh.test/api", "ghu_ada")).toEqual(["acme", "other"]);
-    expect(await memberships("https://gh.test/api", "ghu_unknown")).toBeNull();
+    expect(await memberships("https://gh.test/api", "ghu_unknown")).toEqual([]);
   } finally {
     globalThis.fetch = real;
   }

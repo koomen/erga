@@ -44,10 +44,10 @@ export interface Answers {
   /** --logout-param <name>: query parameter for the return address on the issuer's end_session_endpoint ("": post_logout_redirect_uri). */
   logoutParam: string;
   /**
-   * --recheck-hours <hours> (Cloudflare Access): how long the Access application's session lasts (1 to 720; "": the
-   * application's own, a day for a new one).
+   * --sign-in-days <days> (Cloudflare Access): how long a sign-in lasts there, for a browser (the application's session)
+   * and for an agent (its grant's), 1 to 30. "": the application's own (a day for a new one, and 30 days for agents).
    */
-  recheckHours: string;
+  signInDays: string;
   /** --agents: external agents switch ("off", "bridge", or "oauth"; "": default "oauth"). */
   agents: AgentMode | "";
   /** --oauth-redirect <uri> (repeatable): extra allowed OAuth redirect URIs for external agent services. */
@@ -111,7 +111,7 @@ export const noAnswers = (host: string): Answers => ({
   issuer: "",
   client: "",
   logoutParam: "",
-  recheckHours: "",
+  signInDays: "",
   agents: "",
   oauthRedirects: [],
   trustedRedirects: [],
@@ -191,11 +191,11 @@ export function parseAnswer(key: TextAnswer, raw: string): { value: string } | {
       return is(/^[\w.~-]{1,128}$/.test(v), v, `"${v}" isn't a client ID.`);
     case "logoutParam":
       return is(LOGOUT_PARAM.test(v) && v != "client_id", v, `"${v}" isn't a sign-out query parameter name (e.g. logout_uri).`);
-    case "recheckHours":
+    case "signInDays":
       return is(
-        /^[1-9]\d{0,2}$/.test(v) && Number(v) <= ACCESS_SESSION_HOURS_MAX,
+        /^[1-9]\d?$/.test(v) && Number(v) <= ACCESS_SIGN_IN_DAYS_MAX,
         v,
-        `"${v}" isn't a whole number of hours from 1 to ${ACCESS_SESSION_HOURS_MAX}.`
+        `"${v}" isn't a whole number of days from 1 to ${ACCESS_SIGN_IN_DAYS_MAX}.`
       );
     case "agents":
       return is(low == "off" || low == "bridge" || low == "oauth", low, "agents is off, bridge, or oauth.");
@@ -244,7 +244,7 @@ export function parseKeep(raw: string): { value: Keep } | { problem: string } {
  */
 export function ssoAnswers(
   setting: string | undefined
-): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "recheckHours">> {
+): Partial<Pick<Answers, "signIn" | "team" | "aud" | "issuer" | "client" | "logoutParam" | "signInDays">> {
   try {
     const o = JSON.parse(setting || "null") as {
       access?: { team?: string; aud?: string; hours?: number };
@@ -256,7 +256,7 @@ export function ssoAnswers(
         signIn: "sso",
         team: o.access.team ?? "",
         aud: o.access.aud ?? "",
-        ...(o.access.hours ? { recheckHours: String(o.access.hours) } : {}),
+        ...(o.access.hours ? { signInDays: String(Math.ceil(o.access.hours / 24)) } : {}),
       };
     if (o?.oidc)
       return {
@@ -355,9 +355,9 @@ export interface Endpoints {
 /** Single sign-on setting for Erga on Cloudflare (`SSO`, gate/sso.ts). */
 export function ssoSetting(a: Answers, oidc?: Endpoints | null): string | null {
   if (!sso(a)) return null;
-  // (With --recheck-hours, Access's session for the application: deploy/hosts/cloudflare/access.ts sets it.)
+  // (With --sign-in-days, the hours of Access's session, which deploy/hosts/cloudflare/access.ts sets: the server shows them.)
   if (viaAccess(a))
-    return JSON.stringify({ access: { team: a.team, aud: a.aud, ...(a.recheckHours ? { hours: Number(a.recheckHours) } : {}) } });
+    return JSON.stringify({ access: { team: a.team, aud: a.aud, ...(a.signInDays ? { hours: Number(a.signInDays) * 24 } : {}) } });
   const end = oidc?.end ? { end: oidc.end } : {};
   const logoutParam = a.logoutParam ? { logoutParam: a.logoutParam } : {};
   return JSON.stringify({
@@ -365,8 +365,8 @@ export function ssoSetting(a: Answers, oidc?: Endpoints | null): string | null {
   });
 }
 
-/** The longest session of a Cloudflare Access application that setup sets, in hours (--recheck-hours): 30 days. */
-export const ACCESS_SESSION_HOURS_MAX = 720;
+/** The longest that setup makes a sign-in at Cloudflare Access last, in days (--sign-in-days). */
+const ACCESS_SIGN_IN_DAYS_MAX = 30;
 
 /** The names of the plain settings that varsOf gives: what the answers decide in an entry. */
 export const ANSWER_VARS = ["GITHUB_CLIENT_ID", "SSO", "EXTERNAL_AGENTS", "OAUTH_REDIRECTS", "OAUTH_TRUSTED_REDIRECTS", "SERVER_DEFAULTS"];

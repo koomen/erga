@@ -404,7 +404,11 @@ class SimTemplate extends SimElement {
   set innerHTML(html: string) {
     this.content.replaceChildren();
     // Simulate real browser HTML parser dropping stray end tags (e.g. `</h2>` inside `<p>`) and merging adjacent text.
-    const cleaned = dropStrayEndTags(html);
+    // In a template it makes no <html>, <head> or <body> either: their tags are dropped, and what they hold stays.
+    // And an <image> is an <img> to it.
+    const cleaned = dropStrayEndTags(html)
+      .replace(/<\/?(?:html|head|body)(?=[\s/>])[^>]*>/gi, "")
+      .replace(/<image(?=[\s/>])/gi, "<img");
     const parsed = M.parseHtml(cleaned);
     buildDom(parsed.children, this.content, cleaned, this.ownerDocument);
     normalizeText(this.content);

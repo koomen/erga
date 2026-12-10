@@ -604,8 +604,11 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
             const staleLoadIgnored = timers.size == 0;
             dom.setActive(postAgainFrame);
             const focusBeforeHello = newFrame1.focused;
+            const pressBeforeHello = postAgainFrame.style.pointerEvents;
             dom.emitWin("message", { origin: PAGES, source: newFrame1.contentWindow, data: { type: "erga-hello", deep: false } });
             const oldGotLeave = postAgainFrame.posted.some((p) => p.msg?.type == "erga-leave");
+            // (A press goes through the old page to the new one, which has the keys: steady.e2e.ts has the lost keys.)
+            const oldTakesNoPress = pressBeforeHello != "none" && postAgainFrame.style.pointerEvents == "none";
             const newFocusedFromOld = newFrame1.focused == focusBeforeHello + 1;
             // Mismatched keep is ignored; matching keep removes old and shows newFrame1!
             dom.emitWin("message", { origin: PAGES, source: newFrame1.contentWindow, data: { type: "erga-placed", keep: "wrong" } });
@@ -615,6 +618,7 @@ defineOracle<{ scenario: ViewerFramesScenario }, { scenario: ViewerFramesScenari
               mountedOk &&
               staleLoadIgnored &&
               oldGotLeave &&
+              oldTakesNoPress &&
               newFocusedFromOld &&
               stillHasOld &&
               postAgainFrame.removed &&

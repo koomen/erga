@@ -315,13 +315,19 @@ export class Collab {
     const was = new Y.Doc();
     Y.applyUpdate(was, k.update);
     this.doc.transact(() => {
+      let inserted = false,
+        deleted = false;
       for (const [path, text] of files(was)) {
         const base = bases[path],
           ours = text.toString(),
           t = files(this.doc).get(path);
         if (base == null || ours == base || !t) continue;
-        applyChanges(t, rebaseOnce(base, t.toString(), ours));
+        const did = applyChanges(t, rebaseOnce(base, t.toString(), ours));
+        inserted ||= did.inserted;
+        deleted ||= did.deleted;
       }
+      // (An update that only deletes moves no clock: stamped, it has one, so the base takes it once the files do.)
+      if (deleted && !inserted) stamp(this.doc, this.me!);
     }, "kept");
     was.destroy();
   }
@@ -575,6 +581,8 @@ export class Collab {
    * loads in its place puts its edits in (adopt).
    */
   private stale(): void {
+    // (The base that waits for a pause goes with it: the next adopt works against it.)
+    this.baseLater?.now();
     const keeping = this.keeping;
     this.keeping = null;
     void (keeping?.stop() ?? Promise.resolve()).then(() => this.opts.onStale());

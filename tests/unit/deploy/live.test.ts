@@ -776,6 +776,17 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   expect(trace.pendingDoc).toBeNull();
   expect(trace.lastDoc).toEqual({ url: "https://app.example.com/cy/doc", status: 200, cl: "1234" });
 
+  // A request the browser has no answer to after UNANSWERED_MS shows in the trace: a stalled connection, named.
+  const script = { isNavigationRequest: () => false, frame: () => main, url: () => "https://app.example.com/_erga/viewer.js?t=x" };
+  const early = Date.now();
+  emit("request", script);
+  expect(formatPageTrace(trace, null, early + 4000)).not.toContain("unanswered");
+  expect(formatPageTrace(trace, null, early + 20_000)).toMatch(
+    /unanswered=1\(oldest \d+ms: https:\/\/app\.example\.com\/_erga\/viewer\.js\?t=<masked>\)/
+  );
+  emit("response", { request: () => script, url: () => script.url(), status: () => 200, headers: () => ({}) });
+  expect(formatPageTrace(trace, null, early + 20_000)).not.toContain("unanswered");
+
   emit("requestfailed", navReq);
   emit("pageerror", new Error("bad\nsecond line"));
   expect(trace.reqFailed).toEqual([{ type: "document", url: "https://app.example.com/cy/doc?t=<masked>", err: "net::ERR_ABORTED" }]);

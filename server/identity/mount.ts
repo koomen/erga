@@ -28,7 +28,6 @@ import { fromAlb } from "../../gate/alb.ts";
 import { type Exchanged, handle, type Mount, parseCookies } from "../../gate/mounts/web.ts";
 import { webPort } from "../../gate/port.ts";
 import { fromPrivate, isPrivateRequest } from "../../gate/private.ts";
-import { SSO } from "../../shared/sign-in.ts";
 import { runOn, toWeb } from "../http.ts";
 import type { Platform } from "../platform.ts";
 import { DEV, edgeKey, gateConfig, SIGNED_OUT, signInCookiesFor } from "./caller.ts";
@@ -108,11 +107,8 @@ export async function gated(platform: Platform, request: Request, erga: (request
     exchange: sso
       ? // The organization's issuer: the gate's own exchange. Who signed in, or the page that says it didn't work.
         async (x): Promise<Exchanged> => {
-          const signedIn = await sso.exchange(x);
-          if (!signedIn) return toWeb(signInFailed("the organization's sign-in gave no person for the code"));
-          // (The issuer's refresh token: the silent re-check asks with it. A person's first sign-in here has no account yet.)
-          await platform.directory.recheck.keep(SSO, signedIn.who.sub, signedIn.refresh).catch(() => {});
-          return { identity: signedIn.who };
+          const identity = await sso.exchange(x);
+          return identity ? { identity } : toWeb(signInFailed("the organization's sign-in gave no person for the code"));
         }
       : // The callback's code, traded by the provider's own entry: who signed in, or the page that says why not.
         async (x, r): Promise<Exchanged> => {

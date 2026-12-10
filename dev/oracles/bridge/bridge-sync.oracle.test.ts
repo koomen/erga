@@ -12,6 +12,7 @@ import { assets, folders } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass, scheduleFrom } from "../index.ts";
 import { pumpUnsynced, runSyncDiskAndAdoptChecks } from "./bridge-sync-disk-checks.ts";
 import { runSyncNetworkAndEpochChecks, settleTurns } from "./bridge-sync-net-checks.ts";
+import "./bridge-sync-crossing.ts";
 import {
   createVirtualWatcher,
   flushTurns,

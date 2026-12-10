@@ -120,8 +120,7 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     "createAccount no role skips accessChanged"
   );
 
-  // 4. find(): full hydration (all fields + recheck) vs null fields vs partial/orphan eviction
-  await sql.run("INSERT INTO server_config (key, value, updated) VALUES ('sign_in_recheck_hours', '24', 1)");
+  // 4. find(): full hydration (all fields) vs null fields vs partial/orphan eviction
   await sql.run("UPDATE users SET added_by = 'root', added_via = 'web', sessions = 900 WHERE login = 'ada'");
   users.forget("ada");
   const fFull = await ids.find("github", "gh-ada");
@@ -132,7 +131,6 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
       fFull.handle === null &&
       fFull.lastUsed != null &&
       fFull.sessionsEnded === 900 &&
-      fFull.recheck === "24" &&
       fFull.groups.join(",") === "org:acme" &&
       uFull?.name === "A".repeat(100) &&
       uFull?.access === true &&
@@ -144,7 +142,6 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     "identities.find full hydration"
   );
 
-  await sql.run("DELETE FROM server_config WHERE key = 'sign_in_recheck_hours'");
   await sql.run(
     "UPDATE users SET access = NULL, added_by = NULL, added_via = NULL, last_seen = NULL, avatar = NULL, sessions = 0 WHERE login = 'ada'"
   );
@@ -157,7 +154,6 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     fNull != null &&
       fNull.lastUsed === null &&
       fNull.sessionsEnded === 0 &&
-      fNull.recheck === null &&
       uNull?.access === false &&
       uNull?.addedBy === null &&
       uNull?.addedVia === null &&
@@ -330,17 +326,6 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
   );
   await expectError(failures, () => SETTINGS.sign_in_days.parse(0), ConfigError, "sign_in_days < 1");
 
-  assert(
-    failures,
-    SETTINGS.sign_in_recheck_hours.parse(null) === null &&
-      SETTINGS.sign_in_recheck_hours.parse(" NEVER ") === null &&
-      SETTINGS.sign_in_recheck_hours.parse(1) === 1 &&
-      SETTINGS.sign_in_recheck_hours.parse(SIGN_IN_DAYS_MAX * 24) === SIGN_IN_DAYS_MAX * 24,
-    "sign_in_recheck_hours valid"
-  );
-  await expectError(failures, () => SETTINGS.sign_in_recheck_hours.parse(0), ConfigError, "sign_in_recheck_hours < 1");
-  await expectError(failures, () => SETTINGS.sign_in_recheck_hours.parse("bad"), ConfigError, "sign_in_recheck_hours bad");
-
   assert(failures, SETTINGS.agent_keys.parse(" SERVER ") === "server" && SETTINGS.agent_keys.parse("own") === "own", "agent_keys valid");
   await expectError(failures, () => SETTINGS.agent_keys.parse(123), ConfigError, "agent_keys non-string");
 
@@ -507,13 +492,6 @@ export async function checkSettingsBoundaries(): Promise<string | null> {
       (m) => m.includes(", ")
     );
     await expectError(failures, () => cfg.entry("toString"), ConfigError, "entry proto key");
-
-    // ofRow: locked wins, valid JSON parsed, bad JSON / bad value falls back to default, null falls back to default
-    assert(failures, cfg.ofRow("locked_k", "5") === 99, "ofRow locked wins");
-    assert(failures, cfg.ofRow("bare", "42") === 42, "ofRow valid JSON");
-    assert(failures, cfg.ofRow("bare", "{bad") === 20, "ofRow invalid JSON -> default");
-    assert(failures, cfg.ofRow("bare", '"str"') === 20, "ofRow invalid value -> default");
-    assert(failures, cfg.ofRow("bare", null) === 20, "ofRow null -> default");
 
     // set() with via/grant & without via/grant, return value, changed hook (incl. throwing hook), reset() changelog flag, idempotent set/reset
     const setRes = await cfg.set({ login: "ROOT", admin: true, via: "their agent", grant: "g-set" }, "bare", 30);

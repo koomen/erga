@@ -795,12 +795,12 @@ export async function checkAuthPage(p: AuthPageProbe): Promise<CheckResult> {
     await s.sql.run(
       "INSERT INTO access_rules (kind, value, created, added_by) VALUES ('workspace', 'acme.example.com', 1700000000000, 'ada')"
     );
-    const withUsernames = await authSettingsRows(s.platform, adminSession, ["setting:usernames", "setting:sign_in_recheck_hours"], ROOT);
+    const withUsernames = await authSettingsRows(s.platform, adminSession, ["setting:usernames", "setting:sign_in_days"], ROOT);
     const uRow = withUsernames["setting:usernames"];
     if (!uRow || uRow.sort != -1 || !uRow.html.includes(`<label class="choice"><input type="radio" name="value" value="email">`))
       return fail("authSettingsRows did not forget rules cache for setting:usernames");
-    if (!withUsernames["setting:sign_in_recheck_hours"] || withUsernames["setting:sign_in_recheck_hours"].sort != 1)
-      return fail("authSettingsRows missing setting:sign_in_recheck_hours");
+    if (!withUsernames["setting:sign_in_days"] || withUsernames["setting:sign_in_days"].sort != 0)
+      return fail("authSettingsRows missing setting:sign_in_days");
 
     // authRows in OAuth mode
     const oauthRows = await authRows(s.platform, adminSession, ["auth:github", "auth:google", "auth:bogus"], ROOT);

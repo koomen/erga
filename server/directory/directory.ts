@@ -53,7 +53,6 @@ import { Lists } from "./lists.ts";
 import { Requests } from "./requests.ts";
 import { Identities, type SignInProvider, type Vouched, vouchedEmails } from "./identities.ts";
 import { sharee } from "./sharee.ts";
-import { Recheck, type Renewal } from "./recheck.ts";
 import { providerName, SIGN_IN_PROVIDERS, SSO } from "../../shared/sign-in.ts";
 import { PROVIDERS } from "../../shared/models.ts";
 import { SLUG_MAX, slugify } from "../../document/model/pages.ts";
@@ -119,8 +118,6 @@ export class Directory {
   readonly activity: Activity;
   /** How each account signs in (its GitHub and Google identities), and usernames. */
   readonly identities: Identities;
-  /** The re-check of a sign-in with its provider (recheck.ts). */
-  readonly recheck: Recheck;
   /** Who may use the server, by group: the access rules (the Access page). */
   readonly rules: AccessRules;
   /** The people an admin added before their first sign-in (the Access page). */
@@ -156,10 +153,6 @@ export class Directory {
       locked?: Record<string, unknown>;
       defaults?: Record<string, unknown>;
       local?: boolean;
-      /** A front's own session is the re-check of a sign-in (recheck.ts). */
-      frontSession?: boolean;
-      /** The silent check of a person who is away, where this server's sign-in has an issuer to ask (recheck.ts). */
-      renewal?: Renewal | null;
       providers?: readonly SignInProvider[];
       lookup?: AccountLookup;
       changed?: (key: string) => Promise<void>;
@@ -204,7 +197,6 @@ export class Directory {
         await this.adminChanged([`setting:${key}`]);
       },
     });
-    this.recheck = new Recheck(sql, this.config, !!opts.frontSession, opts.renewal ?? null);
   }
 
   /**
@@ -694,13 +686,9 @@ export class Directory {
     this.known.delete(login.toLowerCase());
   }
 
-  /**
-   * What the group rules read of an account: the groups each of its providers said it is in, at its last sign-in or
-   * silent check there. With the re-check on, an answer older than its hours says nothing (recheck.ts).
-   */
-  async factsOf(login: string, now = Date.now()): Promise<Facts> {
-    const [identities, oldest] = await Promise.all([this.identities.of(login), this.recheck.oldest(now)]);
-    return { groups: identities.filter((i) => oldest == null || (i.lastUsed ?? 0) > oldest).flatMap((i) => i.groups) };
+  /** What the group rules read of an account: the groups its providers said it is in, at its last sign-in. */
+  async factsOf(login: string): Promise<Facts> {
+    return { groups: (await this.identities.of(login)).flatMap((i) => i.groups) };
   }
 
   /** What the group rules read of someone with no account yet, from what their provider vouched for. */

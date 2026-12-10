@@ -31,6 +31,7 @@ import {
   images,
   IMG,
   lockNote,
+  oldPageShows,
   openDropPage,
   pageStill,
   pasteFiles,
@@ -251,6 +252,16 @@ journey("a page with parts of its own: keys go where the caret is", () => {
     await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toContain(`${NOW}!</p>`);
     expect(ed.disk()).toContain(SCRIPT);
     expect(ed.disk()).toMatch(/<p id="last">[^<]*ZY<\/p>/);
+  });
+
+  // A click in the old page took the focus, and the keys after it were lost (the live check's lost word: oldPageShows).
+  test("a click and keys while the old page still shows over the one that loads again: every key is in the text", async () => {
+    const r = await ed.rectOf("#last", 0.98);
+    const show = await oldPageShows(ed);
+    await ed.page.mouse.click(r.x + 2, r.y);
+    for (const key of "67") await ed.page.keyboard.press(key);
+    await show();
+    await expect.poll(() => ed.disk(), { timeout: DISK_MS }).toMatch(/<p id="last">[^<]*ZY67<\/p>/);
   });
 });
 

@@ -135,7 +135,7 @@ export async function runOperation(op: Operation, args: Record<string, unknown>,
       e instanceof AuthError
     )
       throw new OperationError({ message: e.message, status: e.status, ...(e instanceof NotAllowed && e.offer ? { offer: e.offer } : {}) });
-    // (A document open since before a deploy: worker/objects/document-stub.ts.)
+    // (A document open since before a deploy, or reset by one: DocumentReset is one too. worker/objects/document-stub.ts.)
     if (e instanceof DocumentBehind) throw new OperationError({ message: e.message, status: e.status });
     throw e;
   }

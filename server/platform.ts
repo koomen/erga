@@ -259,6 +259,17 @@ export class DocumentBehind extends Error {
   }
 }
 
+/**
+ * The document's object restarted for an update while it ran a call that does not go again by itself (a write, or one
+ * that failed three times: worker/objects/document-door.ts). A 503 too, as DocumentBehind: try again, after a look.
+ */
+export class DocumentReset extends DocumentBehind {
+  constructor(request: string) {
+    super(request);
+    this.message = "This document restarted for an update during the call, which may or may not have been done. Look, then try again.";
+  }
+}
+
 /** Who a session is, to the directory's `may`. */
 export const whoOf = (session: Session): Who => ({
   login: session.login.toLowerCase(),

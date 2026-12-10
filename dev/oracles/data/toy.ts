@@ -111,8 +111,6 @@ export const makeToyDir = () => ({
   rules: new Set<string>(),
   anyoneSignIn: false,
   publicSharing: false,
-  /** The re-check is on, and the providers' answers about people's groups are older than its hours. */
-  oldGroups: false,
   /** The addresses accounts' sign-ins verified: address → login ("": more than one account's). */
   emails: new Map<string, string>(),
   /** The addresses an admin added people by, who wait for their first sign-in. */
@@ -124,7 +122,7 @@ export function toyMaySignIn(d: ToyDir, login: string): boolean {
   const u = d.users.get(login.toLowerCase());
   if (!u) return false;
   if (u.admin || u.access || d.anyoneSignIn) return true;
-  return !d.oldGroups && u.groups.some((g) => d.rules.has(g));
+  return u.groups.some((g) => d.rules.has(g));
 }
 function freeSlug(d: ToyDir, owner: string, id: string, base: string, explicit: boolean): string | null {
   const taken = new Set([...d.docs.values()].filter((x) => x.owner === owner && x.id !== id).flatMap((x) => [x.slug, x.id]));

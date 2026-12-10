@@ -292,11 +292,11 @@ test("a new server's settings: public sharing on for OAuth, off for single sign-
   ]);
   // No single sign-on: no such setting.
   expect(ssoSetting(a)).toBeNull();
-  expect(options("--recheck-hours", "5").answers.recheckHours).toBe("5");
-  for (const bad of ["0", "721", "1.5", "week"])
-    expect(options("--recheck-hours", bad).problems).toEqual([`--recheck-hours: "${bad}" isn't a whole number of hours from 1 to 720.`]);
-  expect(missing({ ...a, pages: "example-pages.com", recheckHours: "5", deploys: "local" })).toEqual([
-    "--recheck-hours is only where Cloudflare Access holds the session (--sign-in sso --team): leave it out. Elsewhere an admin sets the re-check on the server's Sign-in page.",
+  expect(options("--sign-in-days", "5").answers.signInDays).toBe("5");
+  for (const bad of ["0", "31", "1.5", "week"])
+    expect(options("--sign-in-days", bad).problems).toEqual([`--sign-in-days: "${bad}" isn't a whole number of days from 1 to 30.`]);
+  expect(missing({ ...a, pages: "example-pages.com", signInDays: "5", deploys: "local" })).toEqual([
+    "--sign-in-days is only where Cloudflare Access holds the session (--sign-in sso --team): leave it out. Elsewhere an admin sets how long a sign-in lasts on the server's Sign-in page.",
   ]);
 });
 

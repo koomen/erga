@@ -22,7 +22,7 @@ import { access, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "n
 import { dirname, join, sep } from "node:path";
 import * as Y from "yjs";
 import { applyChanges, assets, files, folders, isTextPath, roomInfo } from "../../document/model/content.ts";
-import { rebaseOnce, rebaseWithDrops } from "../../document/model/merge.ts";
+import { rebaseOnce, rebaseWithDrops, withShared } from "../../document/model/merge.ts";
 import { cleanPath, ignored } from "../../document/model/pages.ts";
 import { decodeStart, PING, PONG } from "../../contracts/room/socket.ts";
 import { COALESCE_DEBOUNCE_MS, COALESCE_MAX_WAIT_MS, createCoalescer, type Coalescer } from "../../shared/coalesce.ts";
@@ -596,7 +596,22 @@ export class YjsDiskSync {
       }
       const content = yText.toString();
       this.remoteBase.set(rel, content);
-      if (this.diskBase.get(rel) === content && existsSync(abs)) continue;
+      const base = this.diskBase.get(rel);
+      if (base === content && existsSync(abs)) continue;
+      // The file has a change that the document has not yet (an agent wrote it a moment ago): the document's text does
+      // not take its place. The folder's pass merges the two, and writes what comes of it (applyDiskChanges).
+      const disk =
+        base == null
+          ? null
+          : await readFile(abs).then(
+              (b) => decodeUtf8(new Uint8Array(b)),
+              () => null
+            );
+      if (disk != null && disk !== base && disk !== content) {
+        this.dirty.add(rel);
+        this.scheduleDiskPass();
+        continue;
+      }
       await writeAtomic(abs, content);
       await this.setBase(rel, content);
       await this.stampFile(rel);
@@ -740,8 +755,9 @@ export class YjsDiskSync {
             nt.insert(0, text);
             files(this.doc).set(rel, nt);
           } else {
-            const base = prev ?? existing.toString();
-            const { changes, dropped } = rebaseWithDrops(base, existing.toString(), text);
+            // (A change that the document has too goes in one time: withShared, as for a file that arrives whole in the room.)
+            const theirs = existing.toString();
+            const { changes, dropped } = rebaseWithDrops(withShared(prev ?? theirs, theirs, text), theirs, text);
             if (!changes.empty) applyChanges(existing, changes);
             if (dropped.length)
               this.log(

@@ -5,7 +5,7 @@ import { PersonAgents, type BridgeSocketEntry, type PanelSocketEntry } from "../
 import { PING, PONG } from "../../../contracts/room/socket.ts";
 import { Participants, type Tab, type TabSocket } from "../../../document/room/participants.ts";
 import type { Proven } from "../../../gate/caller.ts";
-import { ACCESS_SIGN_OUT, ASK, SIGN_IN } from "../../../gate/core.ts";
+import { ACCESS_SIGN_OUT, ASK } from "../../../gate/core.ts";
 import { NotAllowed } from "../../../server/directory/users.ts";
 import { text } from "../../../server/http.ts";
 import { accessAgentLabel, actingAdmin, refusedAgent, sessionOf, signedOut, viewRequest } from "../../../server/identity/admit.ts";
@@ -95,7 +95,7 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
       "grants check/make/maxDays/publish boundaries failed"
     );
 
-    // 2. good() + live(): provider/subject/scope/recheck/TOUCH_MS/code-replay-revocation.
+    // 2. good() + live(): provider/subject/scope/TOUCH_MS/code-replay-revocation.
     const goodWrongP = await h.grants.good({ p: "other", sub: bob.sub, g: gBlank.id }, now);
     const goodWrongSub = await h.grants.good({ p: bob.provider, sub: "wrong", g: gBlank.id }, now);
     const liveEmpty = await h.grants.live("bob", "", now);
@@ -141,81 +141,12 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
       "grants code-exchange replay revocation failed"
     );
 
-    // sign_in_recheck_hours enforced by both good() and live(), and browser tooOld() (page hours/2 vs API hours, /auth exempt, gate mode).
-    await h.dir.config.set(root, "sign_in_recheck_hours", 2);
-    await h.sql.run("UPDATE identities SET last_used = ?1 WHERE login = 'bob'", now - 3 * 3_600_000);
-    const goodStale = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gBlank.id }, now);
-    const liveStale = await h.grants.live("bob", gBlank.id, now);
-    const makeBobPersonReq = (url: string, issuedAt: number, dest?: string) =>
-      asCaller(
-        url,
-        {
-          kind: "person",
-          p: bob.provider,
-          sub: bob.sub,
-          email: "bob@example.com",
-          name: "Bob Builder",
-          i: issuedAt,
-          e: PLAN_NOW_S + 3600,
-        },
-        dest ? { headers: { "sec-fetch-dest": dest } } : undefined
-      );
-    const youngDocSess = await sessionOf(h.platform, makeBobPersonReq(`https://${APP_HOST}/documents`, now - 30 * 60_000, "document"));
-    const halfDocReq = makeBobPersonReq(`https://${APP_HOST}/documents`, now - 3_600_000, "document");
-    const halfDocSess = await sessionOf(h.platform, halfDocReq);
-    const halfDocResp = signedOut(h.platform, halfDocReq, text("ok", 200));
-    const midAuthSess = await sessionOf(h.platform, makeBobPersonReq(`https://${APP_HOST}/auth/github`, now - 90 * 60_000, "document"));
-    const midApiSess = await sessionOf(h.platform, makeBobPersonReq(`https://${APP_HOST}/api/tools`, now - 90 * 60_000));
-    const exactApiReq = makeBobPersonReq(`https://${APP_HOST}/api/tools`, now - 2 * 3_600_000);
-    const exactApiSess = await sessionOf(h.platform, exactApiReq);
-    const exactApiResp = signedOut(h.platform, exactApiReq, text("ok", 200));
-    await h.dir.identities.link("bob", {
-      provider: "sso",
-      subject: bob.sub,
-      handle: "bob@example.com",
-      name: "Bob",
-      emails: [{ email: "bob@example.com", verified: true }],
-      groups: [],
-    });
-    const gatePlat = {
-      ...h.platform,
-      signIn: {
-        mode: "gate" as const,
-        at: "inside" as const,
-        sso: {
-          idp: { sso: { authorize: "https://idp.example.com/auth", client: "c", scope: "openid" } },
-          exchange: async () => null,
-        },
-        devLogin: null,
-        encryptionKey: null,
-      },
-    };
-    const gateOldReq = makeBobPersonReq(`https://${APP_HOST}/documents`, now - 2 * 3_600_000, "document");
-    await sessionOf(gatePlat, gateOldReq);
-    const gateOldResp = signedOut(gatePlat, gateOldReq, text("ok", 200));
+    // The age of its person's last sign-in stops no grant: only its own end, or a revoke, does.
+    await h.sql.run("UPDATE identities SET last_used = ?1 WHERE login = 'bob'", now - 400 * 86_400_000);
+    const goodOld = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gBlank.id }, now);
+    const liveOld = await h.grants.live("bob", gBlank.id, now);
     await h.sql.run("UPDATE identities SET last_used = ?1 WHERE login = 'bob'", now);
-    const goodFresh = await h.grants.good({ p: bob.provider, sub: bob.sub, g: gBlank.id }, now);
-    const liveFresh = await h.grants.live("bob", gBlank.id, now);
-    await h.dir.config.set(root, "sign_in_recheck_hours", null);
-    check(
-      failures,
-      goodStale === null &&
-        liveStale === false &&
-        youngDocSess?.login === "bob" &&
-        halfDocSess === null &&
-        halfDocResp.status === 302 &&
-        halfDocResp.headers["cache-control"] === "no-store" &&
-        Boolean(halfDocResp.headers.location?.startsWith("/auth/github?next=")) &&
-        midAuthSess?.login === "bob" &&
-        midApiSess?.login === "bob" &&
-        exactApiSess === null &&
-        exactApiResp.status === 200 &&
-        gateOldResp.status === 302 &&
-        Boolean(gateOldResp.headers.location?.startsWith(`${SIGN_IN}?next=`)) &&
-        goodFresh?.id === gBlank.id &&
-        liveFresh === true,
-      "sign_in_recheck_hours enforcement on grants & admit failed"
-    );
+    check(failures, goodOld?.id === gBlank.id && liveOld === true, "a grant must not follow the age of its person's last sign-in");
 
     // 3. list(), setScope(), revoke(), forAccessClient(), and OAuth handoffs.
     const listed1 = await h.grants.list("bob", 1, 0, now);
