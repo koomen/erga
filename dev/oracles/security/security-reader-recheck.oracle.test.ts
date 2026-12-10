@@ -10,7 +10,8 @@
 // fresh yes (RoomSocketQueue.admits): what the app remembers can't bring them back. The refusals are kept in the
 // object's storage for REFUSED_MS: an object that sleeps and wakes in that time (a new queue) still refuses; after it,
 // the app's word is fresh. The law holds that length with its own number (30 s), and that a directory error lets no
-// refused person in again (admits' catch), while the room's own check before a send keeps sending on one. The page's view (refusedViewer) and its socket (refusedRequest) are asked as
+// refused person in again (admits' catch), and closes the tab of one whose check it errs on, to come back (1013), with
+// no refusal kept: that page is let in again as the app lets it. The page's view (refusedViewer) and its socket (refusedRequest) are asked as
 // worker/objects/document.ts asks them, from the request's headers.
 //
 // The real Room and Participants, with the real RoomSocketQueue in front of the sockets as worker/objects/document.ts
@@ -87,17 +88,20 @@ function model(h: History) {
   let personAt: number | null = null,
     tokenAt: number | null = null;
   let asks = "";
-  // (The room's own check keeps sending when the directory errors: a send never waits on it. Letting a refused
-  // person in again does not: an error is a no.)
+  // (A check the directory doesn't answer fails closed: the tab closes to come back, and nothing is refused, so the
+  // page that comes back is let in as the app lets it. Letting a refused person in again: an error is a no.)
   const check = () => {
     if (revoked || t - last < ROOM_CHECK_MS) return;
     if (h.grant) asks += "g";
-    if (h.grant && !live && !down) {
+    if (down) {
+      if (!h.grant) asks += "u";
+      revoked = true;
+    } else if (h.grant && !live) {
       revoked = true;
       tokenAt = t;
     } else {
       asks += "u";
-      if (allowed || down) last = t;
+      if (allowed) last = t;
       else {
         revoked = true;
         personAt = t;
@@ -340,6 +344,39 @@ defineOracle<History>({
         },
       },
       {
+        // (The manager's question of 2026-12-10: the room's check before a send took a directory error as a yes, so a
+        // removed reader kept getting edits for as long as the directory erred.) Now the tab closes to come back, and
+        // the next edit doesn't reach it; given back with the directory up, the page that comes back gets it all.
+        name: "a-removed-reader-gets-nothing-more-while-the-directory-errs",
+        enters: ["refused-reader-comes-back"],
+        history: {
+          grant: false,
+          steps: [
+            { act: "remove", wait: 0 },
+            { act: "down", wait: 4000 },
+            { act: "edit", wait: 4000 },
+            { act: "edit", wait: 4000 },
+            { act: "speak", wait: 1000 },
+            { act: "allow", wait: 0 },
+            { act: "up", wait: 0 },
+            { act: "reconnect", wait: 4000 },
+            { act: "edit", wait: 0 },
+          ],
+        },
+      },
+      {
+        name: "a-tokens-tab-gets-nothing-more-while-the-directory-errs",
+        enters: ["removed-reader-cut-off"],
+        history: {
+          grant: true,
+          steps: [
+            { act: "down", wait: 4000 },
+            { act: "edit", wait: 4000 },
+            { act: "edit", wait: 0 },
+          ],
+        },
+      },
+      {
         name: "a-refused-tokens-page-is-not-let-in-on-a-directory-error",
         enters: ["refused-reader-comes-back"],
         history: {
@@ -435,6 +472,7 @@ defineOracle<History>({
               if (down) throw new Error("D1 is down");
               return allowed;
             },
+            onUnsure: (who, grant) => void participants.recheck(who, grant),
             onRevoked: (who, grant) => {
               const theirs = [...socks].filter((s) => s.tab.who?.login == who && (grant == null || s.tab.grant == grant));
               queue.markEvicted(who, grant, theirs);

@@ -223,6 +223,7 @@ test("the age of a person's last sign-in stops nothing of theirs: an agent's tok
         () => grants,
         () => dir
       ),
+      onUnsure: () => {},
       onRevoked: () => void seen.closed++,
     });
     await queue.message(

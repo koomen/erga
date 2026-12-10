@@ -67,6 +67,9 @@ export class DocumentObject extends DurableObject<Env> {
     onRevoked: (who, grant) => {
       void this.evict(who, grant);
     },
+    onUnsure: (who, grant) => {
+      this.tabs.recheck(who, grant);
+    },
     refusals: sqlRefusals(
       <T>(query: string, ...params: (string | number)[]) => this.ctx.storage.sql.exec(query, ...params).toArray() as T[]
     ),

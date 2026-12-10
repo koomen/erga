@@ -46,6 +46,7 @@ test("room frames stay in strict FIFO order under shuffled D1 delays and async r
     refusals: memoryRefusals(),
     grantLive: () => defer(() => grantLive),
     userAllowed: () => defer(() => userAllowed),
+    onUnsure: () => {},
     onRevoked: (login, grant) => {
       revokedEvents.push(grant != null ? { login, grant } : { login });
     },

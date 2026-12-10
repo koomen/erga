@@ -8,6 +8,10 @@
 // request is let in again only on a fresh yes (`admits`), asked then. The refusals are kept in the object's storage
 // (`refusals`): an object that sleeps and wakes, or restarts, within the isolates' memory still refuses. Each lasts
 // REFUSED_MS, the isolates' 10 s with a margin: after it, what the app says is fresh.
+// A check the directory doesn't answer (an error) fails closed: the person's tabs close to come back (`onUnsure`,
+// 1013), and are let in again as the app and this queue decide then. Not a pause: the room doesn't keep what it
+// would have sent, so a paused reader would miss edits; a tab that comes back gets the document whole. Not a refusal:
+// a reader who may read loses nothing but the reconnect. In `admits`, an error is a no.
 
 export const ROOM_CHECK_MS = 3_000;
 /** How long the room refuses someone it refused without asking again: more than an isolate remembers a yes (10 s). */
@@ -35,6 +39,8 @@ export interface RoomSocketQueueDeps {
   grantLive: (login: string, grantId: string, now: number) => Promise<boolean>;
   userAllowed: (login: string) => Promise<boolean>;
   onRevoked: (login: string, grantId?: string) => void;
+  /** The directory didn't answer for them: close their tabs (or the token's), to come back, with no refusal kept. */
+  onUnsure: (login: string, grantId?: string) => void;
   refusals: Refusals;
   now?: () => number;
 }
@@ -132,14 +138,15 @@ export class RoomSocketQueue<S extends object> {
 
   /** The directory's answer for the person (and the grant): false, refused (stillAllowed marks the socket). */
   private async ask(ws: S, who: string, grant: string | undefined, key: string, now: number): Promise<boolean> {
-    if (grant && !(await this.deps.grantLive(who, grant, now).catch(() => true))) {
+    const answer = async () => {
+      if (grant && !(await this.deps.grantLive(who, grant, now))) return "token";
+      return (await this.deps.userAllowed(who)) ? "yes" : "person";
+    };
+    const said = await answer().catch(() => "unsure" as const);
+    if (said != "yes") {
       this.checkedAt.delete(key);
-      this.deps.onRevoked(who, grant);
-      return false;
-    }
-    if (!(await this.deps.userAllowed(who).catch(() => true))) {
-      this.checkedAt.delete(key);
-      this.deps.onRevoked(who);
+      if (said == "unsure") this.deps.onUnsure(who, grant);
+      else this.deps.onRevoked(who, said == "token" ? grant : undefined);
       return false;
     }
     // Push evict() may have revoked this socket while D1 was in flight: never re-populate checkedAt or re-join the room.
