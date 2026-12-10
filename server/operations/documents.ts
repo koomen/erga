@@ -79,7 +79,7 @@ export async function guideFor(caller: Caller): Promise<string> {
     `Erga${origin ? ` (${origin})` : ""} as ${name ?? who.login} (${who.login}): their documents, and any document they may edit`,
     admin === true ? "; as they're an admin, the server too: its settings, users and sign-in, and what is published to its domains" : "",
     ".",
-    who.onlyDoc != null ? ` This token reaches one document only (id ${who.onlyDoc}).` : "",
+    who.onlyDoc != null ? ` This token reaches one document only (id ${who.onlyDoc}), and shares it only with people by name.` : "",
     admin == "locked"
       ? accessMode
         ? " They're an admin, but this agent has Documents only access: they can grant Admin power in Settings."
@@ -342,6 +342,10 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
       const { shares } = found;
       // (Someone with no role in it is not told whether its editors may.)
       if (login && !shares) throw new OperationError({ message: noShare(found.role ? found.doc : null), status: 403 });
+      // A document token shares it with people by name, and takes shares away: no wider (AGENTS.md rule 1), also not
+      // by letting its editors share. Nobody asks its person first, as their own agent does (asks).
+      const wider = (!isPerson(login) && (args.role != "none" || resets(args))) || args.add_user === true || editors === true;
+      if (caller.who.onlyDoc != null && wider) throw new OperationError({ message: TOKEN_ASKS, status: 403 });
       const doc = editors == null ? found.doc : { ...found.doc, editorsShare: editors };
       const llm = args.llm_api != null || args.llm_api_model != null || args.llm_api_who != null;
       if (!login && !llm && editors == null)
@@ -453,6 +457,9 @@ export const DOCUMENT_OPERATIONS: Operation[] = [
     },
   },
 ];
+
+/** What a document token is told for a share with everyone, by link, or with add_user (share_document). */
+const TOKEN_ASKS = "A document token shares a document only with people by name: ask the person to do this in the document's Share dialog.";
 
 /** Whether share_document's arguments reset the share link (reset_link with "/s", in any spelling the share reads). */
 const resets = (args: Record<string, unknown>) => args.reset_link === true && shareLogin(args.login) == LINK;

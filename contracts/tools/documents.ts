@@ -200,11 +200,11 @@ export const DOCUMENT_TOOL_SPECS = {
       document: DOCUMENT,
       login: Schema.optionalKey(
         str(
-          'A username or an email address; "*" for everyone who can sign in to this server (they open it at its address, signed in; refused where anyone may sign in: ls: access.organization is null there); or "/s" for the share link, whose role everyone who opens it signed in has (the link shows in the Share dialog of who may share it; only while the server lets users share by link: ls: access.publicSharing). An email of nobody here yet who may sign in waits under the address until their first sign-in.'
+          'A username or an email address; "*" for everyone who can sign in to this server (they open it at its address, signed in; refused where anyone may sign in: ls: access.organization is null there); or "/s" for the share link, whose role everyone who opens it signed in has (the link shows in the Share dialog of who may share it; a document token shares neither with "*" nor by "/s", only takes them away; only while the server lets users share by link: ls: access.publicSharing). An email of nobody here yet who may sign in waits under the address until their first sign-in.'
         )
       ),
       add_user: bool(
-        "Admins: first let someone who can't sign in here yet do so, as the Access page's Add user does (an address waits for its first sign-in)."
+        "Admins: first let someone who can't sign in here yet do so, as the Access page's Add user does (an address waits for its first sign-in). Not with a document token."
       ),
       role: Schema.optionalKey(Schema.Literals(["editor", "commenter", "viewer", "none"]).annotate({ description: "none stops sharing." })),
       from_role: Schema.optionalKey(
@@ -217,7 +217,7 @@ export const DOCUMENT_TOOL_SPECS = {
         'With "/s": a new share link in its place, with the role the link has (a role sent with it is ignored; with no link it is refused). The old one stops working, and nobody who opened it keeps its role.'
       ),
       editors_share: bool(
-        "Owner: whether the editors the document is shared with by name may share it too (on at the start; ls: access.editorsShare). Off, only the owner shares it."
+        "Owner: whether the editors the document is shared with by name may share it too (on at the start; ls: access.editorsShare). Off, only the owner shares it. A document token only turns it off."
       ),
       llm_api: bool("The Document LLM API: its script may call a model as each viewer (window.ergaLLM)."),
       llm_api_model: Schema.optionalKey(

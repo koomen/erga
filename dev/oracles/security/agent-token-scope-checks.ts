@@ -2,6 +2,7 @@
 // Pure helper module (no defineOracle), imported only by `dev/oracles/security/agent-auth-fixes-laws.ts`.
 // Exercises `server/operations/operation.ts`, `agents/tools.ts`, and (via `grants-revocation-checks.ts`) `grants.ts` + `admit.ts`.
 
+import { checkDocumentTokenShares } from "./document-token-shares-checks.ts";
 import * as Schema from "effect/Schema";
 import {
   agentTools,
@@ -840,4 +841,5 @@ export async function checkAgentTokenAndDocScopeBoundaries(failures: string[]): 
   await checkOperationBoundaries(failures);
   await checkAgentsToolsBoundaries(failures);
   await checkGrantsAdmitAndUsers("document", failures);
+  await checkDocumentTokenShares(failures);
 }

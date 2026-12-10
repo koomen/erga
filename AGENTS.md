@@ -44,7 +44,7 @@ Tests run with no model in the loop. A new check replaces a weaker one.
 1. **An agent can do what its user can.** A user's action is an
    operation (`server/operations/`), which the pages call and every agent
    has as a tool. Three exceptions: an agent with a document token never
-   has admin power; a secret is set only on the page, never in a
+   has admin power, and shares its document only with people by name; a secret is set only on the page, never in a
    conversation; and an agent never makes a token of any kind, also not
    with the user's approval (but `bun erga live`'s test people on a test
    instance, revoked in the same run: `deploy/live/checks.ts`). Agents act only on what their user asks,

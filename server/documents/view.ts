@@ -582,9 +582,7 @@ async function render(
     `<meta name="erga-address" content="${esc(address)}"><meta name="erga-page" content="${esc(d.file)}"><meta name="erga-pages" content="${esc(files)}">` +
     (session && !session.agent && !session.view ? `<meta name="erga-person" content="${esc(session.login.toLowerCase())}">` : "") +
     (llmToken ? `<meta name="erga-llm-token" content="${esc(llmToken)}">` : "") +
-    (canEdit && session
-      ? `<meta name="erga-base" content="/d/${d.id}">${accountMeta(session, admin && !session.agent, feedback, feedbackContext)}`
-      : "");
+    (canEdit ? `<meta name="erga-base" content="/d/${d.id}">${accountMeta(session!, admin, feedback, feedbackContext)}` : "");
   const shell = viewerPage({
     title: d.title,
     head: d.head ?? {},
