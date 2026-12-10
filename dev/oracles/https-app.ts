@@ -233,7 +233,7 @@ export function makeHttpsApp(
     docs: {
       create: (doc, files, index, o = { expires: null }) => hostOf(doc).create(doc.owner, doc.id, files, index, o),
       keep: (doc) => hostOf(doc).keep(),
-      write: (doc, files, remove, by, writer) => hostOf(doc).write(files, remove, by, writer),
+      write: (doc, files, remove, by, writer, from) => hostOf(doc).write(files, remove, by, writer, from),
       paths: (doc) => hold(doc, (d) => d.paths()),
       index: (doc) => hostOf(doc).index(),
       snapshot: (doc) => hold(doc, (d) => d.snapshot()),

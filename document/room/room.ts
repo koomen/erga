@@ -731,9 +731,16 @@ export class Room {
    * An edit that arrives as a whole file (an upload): written to storage
    * and merged into the room in one turn of the queue. With `ifMatch` (an
    * etag from `etag`), it's refused if storage has moved on since, so a
-   * file based on an old version can't undo newer edits.
+   * file based on an old version can't undo newer edits. `from`: the text
+   * it was made from, when its sender knows (else: what storage holds).
    */
-  push(path: string, text: string, ifMatch: string | null = null, by: Participant | null = null): Effect.Effect<PushResult, StoreError> {
+  push(
+    path: string,
+    text: string,
+    ifMatch: string | null = null,
+    by: Participant | null = null,
+    from: string | null = null
+  ): Effect.Effect<PushResult, StoreError> {
     const self = this;
     return this.inTurn(
       by,
@@ -748,7 +755,7 @@ export class Room {
         if (current == digest(bytes) && self.text(path) == text) return { ok: true, etag: current } as const;
         // The file was made from what storage holds: the room's edits since (not written yet) stay, merged with it.
         // (One made from the room's text has them already: they are in one time. withShared.)
-        const base = before && self.asText(path, before);
+        const base = from ?? (before && self.asText(path, before));
         if (base != null) self.stored.set(path, withShared(base, self.text(path) ?? base, text));
         const dropped = self.takeText(path, text);
         yield* self.write(true);

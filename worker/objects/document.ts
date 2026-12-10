@@ -213,8 +213,8 @@ export class DocumentObject extends DurableObject<Env> {
     return run(this.document.link(owner, id, index, disk));
   }
   // (Each call that opens the document holds it open until it's done: it doesn't close for being idle meanwhile.)
-  write(files: Record<string, FileData>, remove: string[], by?: Act, writer?: Writer) {
-    return run(this.document.write(files, remove, by, writer));
+  write(files: Record<string, FileData>, remove: string[], by?: Act, writer?: Writer, from?: Record<string, string>) {
+    return run(this.document.write(files, remove, by, writer, from));
   }
   paths(): Promise<string[]> {
     return run(this.document.hold(this.document.paths()));

@@ -201,9 +201,17 @@ export interface Platform {
     /**
      * Files arriving whole into an existing document (an upload): written,
      * and merged into its room as edits; `remove` deletes files; `by`: who, and how when not in person.
-     * `writer`: who wrote, when their write may wait for a file's bytes (document/api/waits.ts).
+     * `writer`: who wrote, when their write may wait for a file's bytes (document/api/waits.ts). `from`: the text that
+     * a file was made from (what snapshot gave), so what others typed since stays.
      */
-    write(doc: Route, files: Record<string, FileData>, remove: string[], by?: Act, writer?: Writer): Promise<Written>;
+    write(
+      doc: Route,
+      files: Record<string, FileData>,
+      remove: string[],
+      by?: Act,
+      writer?: Writer,
+      from?: Record<string, string>
+    ): Promise<Written>;
     /** Every file a document holds. */
     paths(doc: Route): Promise<string[]>;
     /** A document's page, or null if it has no host. */

@@ -15,6 +15,7 @@ import { Schema } from "effect";
 import * as Y from "yjs";
 import { type Reach, runOperation } from "../../../document/api/operations.ts";
 import { files as yFiles } from "../../../document/model/content.ts";
+import { withShared } from "../../../document/model/merge.ts";
 import type { Participant, Room } from "../../../document/room/room.ts";
 import { Workspace } from "../../../document/room/workspace.ts";
 
@@ -280,6 +281,21 @@ export async function driveMerges(h: MergeHistory): Promise<{ outcomes: MergeOut
 // room's (the person told it), writes `content`. `text` is the file after the write: their change one time.
 
 export const SHARED_CASES = {
+  // The same text taken out by both is shared; a text that one took out and the other changed, or took out with
+  // more, is not. (`agreed`: the base that withShared gives, where the written text alone does not tell.)
+  "a-word-taken-out-by-the-others-and-changed-by-the-agent": {
+    base: "<p>one</p>\n<p>NEW</p>\n",
+    current: "<p>one</p>\n<p></p>\n",
+    content: "<p>one</p>\n<p>OLD</p>\n",
+    text: "<p>one</p>\n<p>OLD</p>\n",
+    agreed: "<p>one</p>\n<p>NEW</p>\n",
+  },
+  "two-words-taken-out-by-the-others-and-the-first-of-them-by-the-agent": {
+    base: "<p>one NEW point five</p>\n",
+    current: "<p>one five</p>\n",
+    content: "<p>one point five</p>\n",
+    text: "<p>one five</p>\n",
+  },
   // (Each took out a word of its own, of the same length: neither removal is the other's, and neither word comes back.)
   "two-words-of-one-length-taken-out-each-by-one": {
     base: "<p>one NEW point old five</p>\n",
@@ -440,8 +456,8 @@ export function agentOn(
 }
 
 /** The case on a real Workspace: the file after the agent's write, and what the write said. */
-export async function driveShared(name: SharedCase): Promise<{ text: string; said: string }> {
-  const c = SHARED_CASES[name];
+export async function driveShared(name: SharedCase): Promise<{ text: string; said: string; agreed?: string }> {
+  const c: { base: string; current: string; content: string; agreed?: string } = SHARED_CASES[name];
   const { t, doc, call } = agentOn(c.base);
   await call("read", { path: "index.html" });
   doc.transact(() => {
@@ -449,5 +465,6 @@ export async function driveShared(name: SharedCase): Promise<{ text: string; sai
     t.insert(0, c.current);
   });
   const said = await call("write", { path: "index.html", content: c.content });
-  return { text: t.toString(), said: said.split(".")[0]! };
+  const agreed = c.agreed != null ? { agreed: withShared(c.base, c.current, c.content) } : {};
+  return { text: t.toString(), said: said.split(".")[0]!, ...agreed };
 }

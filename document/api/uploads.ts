@@ -181,13 +181,15 @@ export class Uploads {
    * push; others (images) are stored and the room told. `remove` deletes
    * files. Says what it did with each. `by`: who the edits are by (a user, and how they act when not in person: the
    * caller checked that they may edit); none: nobody named ("files uploaded"). `writer`: who wrote, when their write may wait
-   * for a file's bytes (a blob's ref with a size, whose bytes Erga doesn't keep: waits.ts).
+   * for a file's bytes (a blob's ref with a size, whose bytes Erga doesn't keep: waits.ts). `from`: the text that a
+   * file was made from (the room's, as the server read it): the file changes that text, and what others typed since stays.
    */
   write(
     files: Record<string, FileData>,
     remove: string[],
     by?: Act | Participant,
-    writer?: Writer
+    writer?: Writer,
+    from?: Record<string, string>
   ): Effect.Effect<Written, StoreError | NoSuchDocument> {
     const self = this;
     return this.host.hold(
@@ -195,7 +197,7 @@ export class Uploads {
         const opened = yield* io(() => self.host.room());
         if (!opened) return yield* new NoSuchDocument({ message: "There's no such document." });
         const who = !by ? null : "author" in by ? by : opened.participants.of({ id: by.login, name: by.login }, by.via, true, by.grant);
-        return yield* io(() => self.writeNow(opened, files, remove, who, writer));
+        return yield* io(() => self.writeNow(opened, files, remove, who, writer, from));
       })
     );
   }
@@ -205,7 +207,8 @@ export class Uploads {
     files: Record<string, FileData>,
     remove: string[],
     by: Participant | null,
-    writer?: Writer
+    writer?: Writer,
+    from?: Record<string, string>
   ): Promise<Written> {
     const info = (await this.host.info())!;
     const out: Written = { written: [], removed: [], refused: [] };
@@ -268,7 +271,8 @@ export class Uploads {
       if (text != null && isTextPath(path) && (!blobs || new TextEncoder().encode(text).length <= TEXT_MAX)) {
         // A writer that has read the file (an agent) changes the text that it saw, as its write of one file does: what
         // others typed since stays (workspace.ts). Else the file takes the place of the text that is there.
-        const ws = by?.author.kind == "agent" ? opened.participants.workspace(by) : null;
+        const made = from && Object.hasOwn(from, path) ? from[path] : null;
+        const ws = made == null && by?.author.kind == "agent" ? opened.participants.workspace(by) : null;
         const r =
           ws && ws.seenAt(path) != null
             ? await Effect.runPromise(
@@ -277,7 +281,7 @@ export class Uploads {
                   onFailure: (e) => ({ ok: false as const, reason: e.message }),
                 })
               )
-            : await Effect.runPromise(opened.room.push(path, text, null, by));
+            : await Effect.runPromise(opened.room.push(path, text, null, by, made));
         if (r.ok) {
           out.written.push(path);
           if (r.unapplied?.length) for (const u of r.unapplied) unapplied.push({ path, ...u });

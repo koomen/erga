@@ -148,7 +148,7 @@ export function buildFullStack() {
     docs: {
       create: (doc, files, index, opts) => slotOf(doc.id).host.create(doc.owner, doc.id, files, index, opts),
       keep: (doc) => slotOf(doc.id).host.keep(),
-      write: (doc, files, remove, by, writer) => slotOf(doc.id).host.write(files, remove, by, writer),
+      write: (doc, files, remove, by, writer, from) => slotOf(doc.id).host.write(files, remove, by, writer, from),
       paths: (doc) => hold(doc, (d) => d.paths()),
       index: (doc) => slotOf(doc.id).host.index(),
       snapshot: (doc) => hold(doc, (d) => d.snapshot()),

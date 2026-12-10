@@ -217,7 +217,7 @@ export function server(o: ServerOptions = {}) {
     docs: {
       create: (doc, files, index, opts) => host(doc).create(doc.owner, doc.id, files, index, opts),
       keep: (doc) => host(doc).keep(),
-      write: (doc, files, remove, by, writer) => host(doc).write(files, remove, by, writer),
+      write: (doc, files, remove, by, writer, from) => host(doc).write(files, remove, by, writer, from),
       paths: (doc) => hold(doc, (d) => d.paths()),
       index: (doc) => host(doc).index(),
       snapshot: (doc) => hold(doc, (d) => d.snapshot()),

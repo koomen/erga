@@ -682,7 +682,7 @@ defineOracle<MergeHistory, MergeHistory, ReturnType<typeof modelMerges>>({
       : (differs("workspace.write-merges", "merged", trace.find((o) => o.checkpoint === "merged")?.value, expected) ?? pass),
 });
 
-defineOracle<{ name: SharedCase }, { name: SharedCase }, { text: string; said: string }>({
+defineOracle<{ name: SharedCase }, { name: SharedCase }, { text: string; said: string; agreed?: string }>({
   id: "workspace.write-shared-change",
   owns: ["document/room/workspace.ts", "document/model/merge.ts"],
   law: {
@@ -695,8 +695,12 @@ defineOracle<{ name: SharedCase }, { name: SharedCase }, { text: string; said: s
   histories: { fixedSeeds: [0], runs: 5, fixed: SHARED_CASE_NAMES.map((name) => ({ name, history: { name } })) },
   targets: [{ name: "real", kind: "real", drive: async (h, observe) => observe("written", await driveShared(h.name)) }],
   model: (h) => {
-    const c = SHARED_CASES[h.name];
-    return { text: c.text, said: c.text == c.current ? "No change to index" : "Wrote index" };
+    const c: { text: string; current: string; agreed?: string } = SHARED_CASES[h.name];
+    return {
+      text: c.text,
+      said: c.text == c.current ? "No change to index" : "Wrote index",
+      ...(c.agreed != null ? { agreed: c.agreed } : {}),
+    };
   },
   check: (_p, trace, expected) =>
     differs("workspace.write-shared-change", "written", trace.find((o) => o.checkpoint === "written")?.value, expected) ?? pass,

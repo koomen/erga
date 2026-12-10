@@ -217,7 +217,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
     docs: {
       create: (doc, files, index, opts) => counted("doc", () => host(doc).create(doc.owner, doc.id, files, index, opts)),
       keep: (doc) => counted("doc", () => host(doc).keep()),
-      write: (doc, files, remove, by, writer) => counted("doc", () => host(doc).write(files, remove, by, writer)),
+      write: (doc, files, remove, by, writer, from) => counted("doc", () => host(doc).write(files, remove, by, writer, from)),
       paths: (doc) => counted("doc", () => host(doc).paths()),
       index: (doc) => counted("doc", () => host(doc).index()),
       snapshot: (doc) => counted("doc", () => host(doc).snapshot()),

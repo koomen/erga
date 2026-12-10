@@ -15,8 +15,14 @@ const VIA = "their agent";
 const file = (body: string, last: string) => `<h1>T</h1>\n<p id="body">${body}</p>\n<p>${last}</p>\n`;
 const BASE = file("Ready to edit.", "Last line.");
 
-/** `read`: who reads the file first; then a person types WORD after "edit."; then `by` sends each of `writes` whole. */
-export const FILES_CASES = {
+/**
+ * `read`: who reads the file first; then a person types WORD after "edit."; then `by` sends each of `writes` whole
+ * (`from`: with the text before the typing as what the file was made from).
+ */
+export const FILES_CASES: Record<
+  string,
+  { read: "agent" | "person" | null; by: "agent" | "person"; from?: true; writes: readonly string[]; text: string }
+> = {
   "an-agents-files-keep-what-a-person-typed-since-its-read": {
     read: "agent",
     by: "agent",
@@ -53,9 +59,24 @@ export const FILES_CASES = {
     writes: [file("Ready to edit.", "Last line, D.")],
     text: file("Ready to edit.", "Last line, D."),
   },
-} as const;
+  // The server's own file (a page's new title), with the text that it was made from: that text is the base.
+  "a-file-with-the-text-it-was-made-from-keeps-what-a-person-typed-since": {
+    read: null,
+    by: "person",
+    from: true,
+    writes: [file("Ready to edit.", "Last line, D.")],
+    text: file("Ready to edit. WORD", "Last line, D."),
+  },
+  "an-agents-file-with-the-text-it-was-made-from-keeps-it-too": {
+    read: null,
+    by: "agent",
+    from: true,
+    writes: [file("Ready to edit.", "Last line, D.")],
+    text: file("Ready to edit. WORD", "Last line, D."),
+  },
+};
 
-export type FilesCase = keyof typeof FILES_CASES;
+export type FilesCase = string;
 export const FILES_CASE_NAMES = Object.keys(FILES_CASES) as [FilesCase, ...FilesCase[]];
 
 /** The real host: the read as an operation, the typing in the room, the files through the host's write. */
@@ -93,7 +114,13 @@ export async function driveFiles(name: FilesCase): Promise<{ text: string; writt
   let refused = 0;
   for (const content of c.writes) {
     const w = await Effect.runPromise(
-      host.write({ "index.html": content }, [], { login: "ada", ...(c.by == "agent" ? { via: VIA } : {}) })
+      host.write(
+        { "index.html": content },
+        [],
+        { login: "ada", ...(c.by == "agent" ? { via: VIA } : {}) },
+        undefined,
+        c.from ? { "index.html": BASE } : undefined
+      )
     );
     written.push(...w.written);
     refused += w.refused.length;

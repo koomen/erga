@@ -416,6 +416,26 @@ export async function runEditorDeepChecks(): Promise<void> {
     } as unknown as Caller["platform"];
     await runOperation(headOp, { document: doc1.id, title: "SameTab" }, { ...ada, platform: countHeadPlat });
     assert(headWriteCalls === 0, "set_head skips write when head unchanged");
+    // Its file goes with the text that it was made from (what snapshot gave): what a person types meanwhile stays.
+    let headRead: unknown = null,
+      headFrom: unknown = null;
+    const fromPlat = {
+      ...s.platform,
+      docs: {
+        ...s.platform.docs,
+        snapshot: async (...a: Parameters<typeof s.platform.docs.snapshot>) => {
+          const r = await s.platform.docs.snapshot(...a);
+          headRead = r?.files["index.html"];
+          return r;
+        },
+        write: async (...a: Parameters<typeof s.platform.docs.write>) => {
+          headFrom = a[5]?.["index.html"];
+          return s.platform.docs.write(...a);
+        },
+      },
+    } as unknown as Caller["platform"];
+    await runOperation(headOp, { document: doc1.id, title: "FromTab" }, { ...ada, platform: fromPlat });
+    assert(typeof headRead == "string" && headFrom === headRead, "set_head sends the text it read as the base of its file");
 
     const hRef = await safe(() =>
       runOperation(headOp, { document: doc1.id, title: "Changed1" }, { ...ada, platform: partialPlat([{ path: "index.html", why: "no" }]) })

@@ -233,7 +233,7 @@ export const EDITOR_OPERATIONS: Operation[] = [
       // The page's <head> as it should be: only its differences reach the room, as an edit (open editors show it).
       const now = withHead(text, changes);
       if (now != text) {
-        const r = await platform.docs.write(doc, { [path]: now }, [], actOf(caller));
+        const r = await platform.docs.write(doc, { [path]: now }, [], actOf(caller), undefined, { [path]: text });
         if (r.refused.length) throw new OperationError({ message: r.refused[0].why, status: 409 });
         if (r.unapplied?.length)
           return { document: described(doc, caller), path, head: headOf(now), partial: true as const, unapplied: r.unapplied };
