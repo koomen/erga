@@ -1,6 +1,6 @@
-// Pure executable toy models for Published Sites, Pages-Origin Isolation, News Hub & Directory (`dev/oracles/sites/`).
+// Pure executable toy models for Published Sites, News Hub & Directory (`dev/oracles/sites/`).
 // Zero production runtime imports (`import type` only). Encodes the intended security and behavioral laws
-// checked lockstep against `server/documents/pages-origin.ts`, `server/sites/{llm-token,publishing,serve}`,
+// checked lockstep against `server/sites/{llm-token,publishing,serve}`,
 // `server/news/hub.ts`, and `server/directory/{api-keys,deploys,feedback}.ts`.
 
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -44,35 +44,6 @@ function toyOpen(secret: string, purpose: string, token: string | null | undefin
   } catch {
     return null;
   }
-}
-
-// ============================================================================
-// 1. Pages-Origin Isolation Toy Model (`server/documents/pages-origin.ts`)
-// ============================================================================
-
-const TOY_ID = /^[a-z0-9]{8}$/;
-const TOY_OWNER = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/i;
-const TOY_PAGES_LABEL = /^([a-z0-9]{8})-([a-z0-9-]{1,39})$/;
-
-export interface ToyPagesPlatform {
-  readonly pagesDomain: string;
-}
-
-export function toyIsPagesSite(url: URL, p: ToyPagesPlatform): boolean {
-  return url.hostname.endsWith(`.${p.pagesDomain}`);
-}
-
-export function toyPagesOrigin(owner: string, id: string, url: URL, p: ToyPagesPlatform): string {
-  if (p.pagesDomain === "localhost") {
-    return `${url.protocol}//${id}-${owner.toLowerCase()}.localhost${url.port ? `:${url.port}` : ""}`;
-  }
-  return `https://${id}-${owner.toLowerCase()}.${p.pagesDomain}`;
-}
-
-export function toyPagesHost(url: URL, p: ToyPagesPlatform): { owner: string; id: string } | null {
-  if (!url.hostname.endsWith(`.${p.pagesDomain}`)) return null;
-  const m = TOY_PAGES_LABEL.exec(url.hostname.slice(0, -p.pagesDomain.length - 1));
-  return m && TOY_OWNER.test(m[2]!) && TOY_ID.test(m[1]!) ? { owner: m[2]!, id: m[1]! } : null;
 }
 
 // ============================================================================

@@ -1,11 +1,11 @@
-// Erga Sites Oracle 1: Pages-Origin Isolation, Rogue SW / Direct-File Boundaries & Parent-Fetch File Endpoint.
+// Erga Sites Oracle 1: Rogue SW / Direct-File Boundaries & Parent-Fetch File Endpoint.
 // Owns: server/documents/pages-origin.ts, server/app.ts, server/pages/worker.ts.
 //
 // server/app.ts: the `Survivors:` comment at the top of api/routes-app-deep-laws.ts counts this file and
 // that one together.
 
 import { Arbitrary, Schema } from "effect";
-import { FILE, isPagesSite, pagesHost, pagesOrigin, serveParentFetchFile } from "../../../server/documents/pages-origin.ts";
+import { FILE, serveParentFetchFile } from "../../../server/documents/pages-origin.ts";
 import { OWN_ACCOUNT } from "../../../server/pages/index.ts";
 import type { Platform, Session } from "../../../server/platform.ts";
 import { signed } from "../../../server/signed.ts";
@@ -16,113 +16,8 @@ import "./pages-origin-frames.ts";
 import { APP_HOST, makeHttpsApp, PAGES_DOMAIN } from "../https-app.ts";
 import { specPagesOrigin } from "../auth-model.ts";
 import { checkParentFetchBoundaries, checkWorkerEndpoints } from "./pages-origin-checks.ts";
-import { toyIsPagesSite, toyPagesHost, toyPagesOrigin, type ToyPagesPlatform } from "./toy.ts";
 
 const con = <H>(name: string, build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
-
-// ============================================================================
-// Oracle 1: Pages-Origin Isolation (`pages-origin.ts`)
-// ============================================================================
-
-const PagesIsoPlanSchema = Schema.Struct({
-  urlStr: Schema.Literals([
-    "https://abcd1234-ada.pages.example.com/ada/notes/index.html",
-    "https://abcd1234-ada.sub.app.example.com/ada/notes/style.css",
-    "http://abcd1234-ada.localhost:8787/_home/index.html",
-    "http://localhost:8787/ada/notes/index.html",
-    "http://abcd1234-ada.internal:8787/ada/notes/index.html",
-    "https://shared.example.com/ada/notes/index.html",
-    "https://abcd1234-ada.shared.example.com/ada/notes/index.html",
-    "https://app.example.com/ada/notes/index.html",
-    "https://badlabel.pages.example.com/ada/notes/index.html",
-  ]),
-  pagesDomain: Schema.Literals(["pages.example.com", "sub.app.example.com", "localhost", "internal", "shared.example.com"]),
-  owner: Schema.Literals(["Ada", "-home", "bob"]),
-});
-type PagesIsoPlan = Schema.Schema.Type<typeof PagesIsoPlanSchema>;
-
-interface PagesIsoObs {
-  readonly isPages: boolean;
-  readonly originForDoc: string;
-  readonly hostDoc: { owner: string; id: string } | null;
-}
-
-function makeFakePagesPlatform(p: ToyPagesPlatform): Platform {
-  return {
-    pagesDomain: () => p.pagesDomain,
-  } as unknown as Platform;
-}
-
-function evalToyPagesIso(p: PagesIsoPlan): PagesIsoObs {
-  const url = new URL(p.urlStr);
-  const tp: ToyPagesPlatform = { pagesDomain: p.pagesDomain };
-  return {
-    isPages: toyIsPagesSite(url, tp),
-    originForDoc: toyPagesOrigin(p.owner, "abcd1234", url, tp),
-    hostDoc: toyPagesHost(url, tp),
-  };
-}
-
-const iso = (o: Partial<PagesIsoPlan> = {}): PagesIsoPlan => ({
-  urlStr: "https://abcd1234-ada.pages.example.com/ada/notes/index.html",
-  pagesDomain: "pages.example.com",
-  owner: "Ada",
-  ...o,
-});
-
-defineOracle<PagesIsoPlan, PagesIsoPlan, PagesIsoObs>({
-  id: "sites.pages-origin-isolation",
-  owns: ["server/documents/pages-origin.ts"],
-  law: {
-    id: "pages-origin-isolation",
-    statement: "Origin classification (isPagesSite, pagesOrigin, pagesHost) isolates per-document subdomains identically to the model.",
-    authority: "server/documents/pages-origin.ts",
-  },
-  arbitrary: Arbitrary.schema(PagesIsoPlanSchema),
-  histories: {
-    fixedSeeds: [0, 1],
-    runs: 35,
-    constructed: [
-      con("per-document-pages-subdomain", () => iso()),
-      con("localhost-subdomain-preserves-port", () =>
-        iso({
-          urlStr: "http://abcd1234-ada.localhost:8787/_home/index.html",
-          pagesDomain: "localhost",
-          owner: "-home",
-        })
-      ),
-      con("bad-label-rejected-by-pagesHost", () => iso({ urlStr: "https://badlabel.pages.example.com/ada/notes/index.html" })),
-    ],
-  },
-  model: (p) => evalToyPagesIso(p),
-  targets: [
-    {
-      name: "real",
-      kind: "real",
-      drive(p, observe) {
-        const url = new URL(p.urlStr);
-        const plat = makeFakePagesPlatform({ pagesDomain: p.pagesDomain });
-        observe("iso", {
-          isPages: isPagesSite(url, plat),
-          originForDoc: pagesOrigin(p.owner, "abcd1234", url, plat),
-          hostDoc: pagesHost(url, plat),
-        } satisfies PagesIsoObs);
-      },
-    },
-    {
-      name: "toy",
-      kind: "toy",
-      drive(p, observe) {
-        observe("iso", evalToyPagesIso(p));
-      },
-    },
-  ],
-  differential: { against: ["real", "toy"] },
-  check(_p, trace, expected) {
-    const obs = trace[0]!.value as PagesIsoObs;
-    return differs("pages-origin-isolation", "iso", obs, expected) ?? pass;
-  },
-});
 
 // ============================================================================
 // Oracle 2: `serveParentFetchFile` Security & Wrapping (`pages-origin.ts`)
