@@ -267,6 +267,7 @@ defineOracle({
 const HttpCaseSchema = Schema.Struct({
   scheme: Schema.Literals(["http", "https", "ftp"]),
   host: Schema.Literals(["localhost", "doc.localhost", "127.0.0.1", "[::1]", "notlocalhost", "localhost.example.com", "example.com"]),
+  cloudflare: Schema.Boolean,
   cfIp: Schema.Literals(["", "203.0.113.5"]),
   xff: Schema.Literals(["", "198.51.100.1", "198.51.100.1, 198.51.100.2 ", "198.51.100.1,   "]),
 });
@@ -282,7 +283,7 @@ defineOracle({
   law: {
     id: "SHARED.HTTP_LOCAL_HTTPS_AND_CALLER",
     statement:
-      "isLocal recognizes localhost, *.localhost, 127.0.0.1, and [::1] only; overHttps upgrades non-local http:// URLs to https:// and returns null otherwise; callerAddress prefers cf-connecting-ip over the trimmed last entry of x-forwarded-for.",
+      "isLocal recognizes localhost, *.localhost, 127.0.0.1, and [::1] only; overHttps upgrades non-local http:// URLs to https:// and returns null otherwise; callerAddress reads cf-connecting-ip only where Cloudflare is the server's front (a caller writes it elsewhere), and there nothing else; elsewhere the trimmed last entry of x-forwarded-for.",
     authority: "shared/http.ts",
   },
   arbitrary: Arbitrary.schema(HttpCaseSchema),
@@ -293,28 +294,40 @@ defineOracle({
       {
         name: "remote-http-and-xff-tail",
         enters: ["remote-upgrade", "xff-last"],
-        history: { scheme: "http", host: "example.com", cfIp: "", xff: "198.51.100.1, 198.51.100.2 " },
+        history: { scheme: "http", host: "example.com", cloudflare: false, cfIp: "", xff: "198.51.100.1, 198.51.100.2 " },
       },
       {
         name: "local-cf-ip",
         enters: ["local", "cf-ip"],
-        history: { scheme: "http", host: "doc.localhost", cfIp: "203.0.113.5", xff: "198.51.100.1" },
+        history: { scheme: "http", host: "doc.localhost", cloudflare: true, cfIp: "203.0.113.5", xff: "198.51.100.1" },
       },
       {
         name: "https-no-ip",
         enters: ["no-ip"],
-        history: { scheme: "https", host: "example.com", cfIp: "", xff: "" },
+        history: { scheme: "https", host: "example.com", cloudflare: false, cfIp: "", xff: "" },
+      },
+      {
+        name: "a-callers-own-cf-ip-behind-another-front",
+        enters: ["cf-ip-not-read", "xff-last"],
+        history: { scheme: "https", host: "example.com", cloudflare: false, cfIp: "203.0.113.5", xff: "198.51.100.1" },
+      },
+      {
+        name: "cloudflare-reads-no-xff",
+        enters: ["xff-not-read", "no-ip"],
+        history: { scheme: "https", host: "example.com", cloudflare: true, cfIp: "", xff: "198.51.100.1" },
       },
     ],
   },
-  states: ["local", "remote-upgrade", "cf-ip", "xff-last", "no-ip"],
+  states: ["local", "remote-upgrade", "cf-ip", "xff-last", "no-ip", "cf-ip-not-read", "xff-not-read"],
   reached(c: HttpCase) {
     const r = new Set<string>();
     if (modelIsLocal(c.host)) r.add("local");
     if (c.scheme === "http" && !modelIsLocal(c.host)) r.add("remote-upgrade");
-    if (c.cfIp) r.add("cf-ip");
-    else if (c.xff.split(",").at(-1)?.trim()) r.add("xff-last");
+    const last = c.xff.split(",").at(-1)?.trim();
+    if (c.cloudflare ? c.cfIp : last) r.add(c.cloudflare ? "cf-ip" : "xff-last");
     else r.add("no-ip");
+    if (!c.cloudflare && c.cfIp) r.add("cf-ip-not-read");
+    if (c.cloudflare && last) r.add("xff-not-read");
     return r;
   },
   model(c: HttpCase) {
@@ -322,7 +335,7 @@ defineOracle({
     return {
       local,
       https: c.scheme === "http" && !local ? `https://${c.host}/p?a=1#h` : null,
-      caller: c.cfIp || c.xff.split(",").at(-1)?.trim() || null,
+      caller: (c.cloudflare ? c.cfIp : c.xff.split(",").at(-1)?.trim()) || null,
     };
   },
   targets: [
@@ -337,7 +350,7 @@ defineOracle({
         observe("http", {
           local: isLocal(new URL(addr)),
           https: overHttps(addr),
-          caller: callerAddress(headers),
+          caller: callerAddress(headers, c.cloudflare),
         });
       },
     },
@@ -353,6 +366,16 @@ defineOracle({
       corrupt(trace) {
         return trace.map((o) =>
           o.checkpoint === "http" ? { ...o, value: { ...(o.value as Record<string, unknown>), caller: "198.51.100.1" } } : o
+        );
+      },
+    },
+    {
+      name: "rejects-a-callers-own-cf-ip-behind-another-front",
+      law: "SHARED.HTTP_LOCAL_HTTPS_AND_CALLER",
+      history: "a-callers-own-cf-ip-behind-another-front",
+      corrupt(trace) {
+        return trace.map((o) =>
+          o.checkpoint === "http" ? { ...o, value: { ...(o.value as Record<string, unknown>), caller: "203.0.113.5" } } : o
         );
       },
     },

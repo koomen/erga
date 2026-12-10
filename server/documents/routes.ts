@@ -201,7 +201,7 @@ const openLink = Effect.gen(function* () {
   const { request, url, platform } = yield* ctx;
   const no = (error: string, status: number) => plainJson({ ok: false, error }, status, { "Cache-Control": "no-store" });
   if (request.headers.get("origin") != url.origin) return no("Only this site's own pages may do this.", 403);
-  if (!mayTry(request)) return no("Too many tries: wait a minute.", 429);
+  if (!mayTry(request, platform.deploy.cloudflare)) return no("Too many tries: wait a minute.", 429);
   const token = (yield* call(() => request.text())).trim();
   const opened = yield* call(() => openSignedOut(platform, request, token));
   if (!opened) return no("Sign in to open this document.", 401);

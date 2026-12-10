@@ -183,7 +183,7 @@ journey("custom domains, from a new server on", () => {
     expect((await at("/_erga/x.html")).status).toBe(404);
     expect((await at("/_erga/x")).status).toBe(404);
     // A guest, from the page, with its token: answered. From another site, or with no token: no.
-    const ip = { "cf-connecting-ip": "203.0.113.9" };
+    const ip = { "x-forwarded-for": "203.0.113.9" };
     const llm = (o: Record<string, unknown>, headers: Record<string, string> = {}) =>
       at("/_erga/api/llm", { method: "POST", headers: { ...json, ...ip, ...headers }, body: body(o) });
     const id = site.id;

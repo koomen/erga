@@ -186,7 +186,7 @@ export function makeHttpsApp(
     pagesDomain: () => pagesDom,
     secret: PLAN_SECRET,
     grants,
-    deploy: { version: null, domains: [], app: appHost, deployer: null },
+    deploy: { version: null, domains: [], app: appHost, cloudflare: false, deployer: null },
     signIn:
       opts.signInMode == "gate"
         ? {

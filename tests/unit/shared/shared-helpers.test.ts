@@ -144,9 +144,13 @@ test("a deployed server's address is https, whatever its listener hears; this ma
   ]);
 });
 
-test("the caller's address: Cloudflare's header, else the last one the edge added to X-Forwarded-For", () => {
-  expect(callerAddress(new Headers({ "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": "198.51.100.1" }))).toBe("203.0.113.7");
+test("the caller's address: Cloudflare's header behind Cloudflare only, else the last one the front added to X-Forwarded-For", () => {
+  const both = new Headers({ "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": "198.51.100.1" });
+  expect(callerAddress(both, true)).toBe("203.0.113.7");
+  // Behind another front a caller writes Cloudflare's header itself: it is not read.
+  expect(callerAddress(both, false)).toBe("198.51.100.1");
   // A caller's own entry comes first; the proxy adds the address it saw last.
-  expect(callerAddress(new Headers({ "x-forwarded-for": "10.0.0.1, 203.0.113.9" }))).toBe("203.0.113.9");
-  expect(callerAddress(new Headers())).toBeNull();
+  expect(callerAddress(new Headers({ "x-forwarded-for": "10.0.0.1, 203.0.113.9" }), false)).toBe("203.0.113.9");
+  expect(callerAddress(new Headers({ "x-forwarded-for": "10.0.0.1, 203.0.113.9" }), true)).toBeNull();
+  expect([callerAddress(new Headers(), true), callerAddress(new Headers(), false)]).toEqual([null, null]);
 });

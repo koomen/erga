@@ -509,6 +509,7 @@ defineOracle<PageLlmMatrixCase>({
           const makePlatform = (
             overrides: {
               domains?: string[];
+              cloudflare?: boolean;
               liveDocId?: string | null;
               session?: { login: string; name: string } | null;
               docFound?: boolean;
@@ -529,7 +530,7 @@ defineOracle<PageLlmMatrixCase>({
           ) =>
             ({
               secret: "test-secret",
-              deploy: { domains: overrides.domains ?? [] },
+              deploy: { domains: overrides.domains ?? [], cloudflare: overrides.cloudflare ?? false },
               edge: { cache: null, siteRecheckMs: 60_000, background: () => {} },
               site: () => ({
                 served: async () =>
@@ -682,17 +683,27 @@ defineOracle<PageLlmMatrixCase>({
           if (kind === "guest-full-flow") {
             const tok = await pageToken("test-secret", "doc1", Date.now());
             const startedLogins: string[] = [];
-            const pTracked = makePlatform({
-              session: null,
-              isPublic: true,
-              guestsOn: true,
-              setting: { on: true, model: "haiku", who: "all" },
-            });
-            (pTracked.directory.pageLlm as unknown as { start: (a: { login: string }) => Promise<string> }).start = async (a) => {
-              startedLogins.push(a.login);
-              return "call-1";
+            /** A server with guests on, behind Cloudflare or another front: each call it starts says who is counted. */
+            const tracked = (cloudflare: boolean, logins: string[]) => {
+              const p = makePlatform({
+                session: null,
+                isPublic: true,
+                guestsOn: true,
+                cloudflare,
+                setting: { on: true, model: "haiku", who: "all" },
+              });
+              (p.directory.pageLlm as unknown as { start: (a: { login: string }) => Promise<string> }).start = async (a) => {
+                logins.push(a.login);
+                return "call-1";
+              };
+              return p;
             };
-            const post = (headers: Record<string, string>, token?: string, maxTokens?: number) =>
+            const pTracked = tracked(true, startedLogins);
+            // Behind another front a guest writes Cloudflare's header itself: it is not read, so a new address in it
+            // is no new guest. The guest is the last address of X-Forwarded-For, which that front adds.
+            const proxied: string[] = [];
+            const pProxied = tracked(false, proxied);
+            const post = (headers: Record<string, string>, token?: string, maxTokens?: number, p = pTracked) =>
               callRoute(
                 pageLlmApi,
                 new Request("https://erga.example/api/llm", {
@@ -705,8 +716,14 @@ defineOracle<PageLlmMatrixCase>({
                     ...(maxTokens != null ? { max_tokens: maxTokens } : {}),
                   }),
                 }),
-                pTracked
+                p
               );
+            for (const [own, forwarded] of [
+              ["203.0.113.5", "198.51.100.1, 198.51.100.9"],
+              ["203.0.113.6", "198.51.100.2, 198.51.100.9"],
+              ["203.0.113.7", "198.51.100.9, 198.51.100.8"],
+            ])
+              await post({ "CF-Connecting-IP": own, "X-Forwarded-For": forwarded }, tok, undefined, pProxied);
             const rCrossSite = await post({ "Sec-Fetch-Site": "cross-site" }, tok);
             const rBadTok = await post({ "Sec-Fetch-Site": "same-origin" }, "bad-token");
             const rOk = await post({ "Sec-Fetch-Site": "same-origin", "CF-Connecting-IP": "203.0.113.5" }, tok, 128);
@@ -749,6 +766,10 @@ defineOracle<PageLlmMatrixCase>({
               startedLogins[0]!.startsWith("ip:") &&
               startedLogins[1]!.startsWith("ip:") &&
               startedLogins[0] !== startedLogins[1] &&
+              proxied.length === 3 &&
+              proxied[0] === proxied[1] &&
+              proxied[0] !== proxied[2] &&
+              !startedLogins.includes(proxied[0]!) &&
               rAgentTok.status === 401 &&
               rWhoSignedIn.status === 401 &&
               rWhoSignedIn.body?.code === "sign_in" &&

@@ -11,7 +11,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { type Route } from "../server/directory/index.ts";
-import { appOf, type DeployerSays, type Platform } from "../server/platform";
+import { appOf, cloudflareOf, type DeployerSays, type Platform } from "../server/platform";
 import {
   allowsPrivateAgent,
   parseAgentMode,
@@ -195,6 +195,7 @@ export const platform = (env: Env, ctx?: ExecutionContext): Platform => {
       version: settings.version || null,
       domains: domainsOf(settings.deployFacts),
       app: appOf(settings.deployFacts),
+      cloudflare: cloudflareOf(settings.deployFacts),
       deployer: deployerOf(env, settings.deployFacts),
     },
     signIn: { ...signIn, devLogin: settings.devLogin || null, encryptionKey: secretsKey(env) },

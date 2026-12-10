@@ -262,7 +262,7 @@ journey("a published site's model, for a visitor signed out", () => {
     const token = await tokenIn(s, "/essays/essay.html");
     expect(token).toBeTruthy();
     expect(await tokenIn(s, "/")).toBeTruthy();
-    const ip = { "cf-connecting-ip": `203.0.113.${Math.floor(Math.random() * 250)}` };
+    const ip = { "x-forwarded-for": `203.0.113.${Math.floor(Math.random() * 250)}` };
     // From the page: answered.
     expect(await call(s, { document: home, token }, ip)).toEqual({ status: 200, text: "Hi." });
     // From another site: Origin, or the browser's Sec-Fetch-Site.
@@ -298,7 +298,7 @@ journey("a published site's model, for a visitor signed out", () => {
     expect(await call(s, long, ip)).toEqual({ status: 200, text: "Long." });
     expect(await call(s, { document: home, token }, ip)).toMatchObject({ status: 429, code: "limit" });
     // Another visitor (another IP address) still may.
-    expect(await call(s, { document: home, token }, { "cf-connecting-ip": "198.51.100.7" })).toEqual({ status: 200, text: "Hi." });
+    expect(await call(s, { document: home, token }, { "x-forwarded-for": "198.51.100.7" })).toEqual({ status: 200, text: "Hi." });
   });
 
   test("every page of the published site has ergaLLM, which answers where the document's API is on", async ({ tab }) => {

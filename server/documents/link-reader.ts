@@ -124,10 +124,14 @@ export function tried(was: { since: number; n: number } | undefined, now: number
   return { ...next, ok: next.n <= TRIES };
 }
 
-/** Whether this request may try a token now (TRIES a minute from one address, as the front that this server trusts names it). */
-export function mayTry(request: Request, now = Date.now()): boolean {
-  const key = callerAddress(request.headers);
-  if (tries.size > 5000) tries.clear();
+/**
+ * Whether this request may try a token now: TRIES a minute from one address, as the server's front names it
+ * (`cloudflare`: Platform.deploy). Past 5,000 addresses the counts that refuse nobody yet go, and those whose minute
+ * is over: an address that is refused stays refused for its minute, however many others try.
+ */
+export function mayTry(request: Request, cloudflare: boolean, now = Date.now()): boolean {
+  const key = callerAddress(request.headers, cloudflare);
+  if (tries.size > 5000) for (const [k, t] of tries) if (t.n < TRIES || now - t.since >= 60_000) tries.delete(k);
   const { ok, ...count } = tried(tries.get(key), now);
   tries.set(key, count);
   return ok;

@@ -2,7 +2,7 @@
 
 import { expect, test } from "bun:test";
 
-test("share-link is skipped where users may not share by link; else the link is off at the end, and no line of it has a token", async () => {
+test("share-link is skipped where users may not share by link; else the link is off at the end, signed-out reading is as it was, and no line of it has a token", async () => {
   const { checkShareLink } = await import("../../../../deploy/live/share-link.ts");
   const origin = "https://staging.example.com";
   const doc = `${origin}/ada/doc`;
@@ -14,7 +14,10 @@ test("share-link is skipped where users may not share by link; else the link is 
     signedOut?: boolean;
     offOpens?: boolean;
     resetKeepsReader?: boolean;
+    switchStuck?: "off" | "on";
   }) => {
+    /** The admins' switch: a link opens signed out. */
+    let signedOut = !!o.signedOut;
     let made = 0;
     let link: string | null = null;
     let holds = false;
@@ -37,13 +40,30 @@ test("share-link is skipped where users may not share by link; else the link is 
       url: () => reader.at,
       innerText: async () => (reader.at.startsWith(`${origin}/s/`) ? "Sign in to open this document." : ""),
     };
-    const anonReads = () => !!o.offOpens || (reader.opened != null && (reader.opened == link || !!o.resetKeepsReader));
+    const world = {
+      get signedOut() {
+        return signedOut;
+      },
+    };
+    const anonReads = () =>
+      (!!o.offOpens && !signedOut) || (signedOut && reader.opened != null && (reader.opened == link || !!o.resetKeepsReader));
     const deps = {
       origin,
       waitMs: 10,
       tool: async (name: string, args: Record<string, unknown>) => {
-        calls.push(name == "people" ? name : `${name}:${args.role}${args.reset_link ? ":reset" : ""}`);
-        if (name == "people") return { publicSharing: o.sharing !== false, signedOutLinks: !!o.signedOut };
+        calls.push(
+          name == "people"
+            ? name
+            : name == "set_access"
+              ? `signed_out:${args.on}`
+              : `${name}:${args.role}${args.reset_link ? ":reset" : ""}`
+        );
+        if (name == "people") return { publicSharing: o.sharing !== false, signedOutLinks: signedOut };
+        if (name == "set_access") {
+          if (args.action != "signed_out") throw new Error(`set_access ${args.action}`);
+          if (o.switchStuck != (signedOut ? "on" : "off")) signedOut = args.on === true;
+          return { signedOutLinks: signedOut };
+        }
         if (args.role == "none") return ((link = null), (holds = false), {});
         if (!link || args.reset_link) {
           link = `${origin}/s/#${`token${++made}`.padEnd(43, "x")}`;
@@ -56,7 +76,7 @@ test("share-link is skipped where users may not share by link; else the link is 
       signIn: async () => ({ page, form: true }),
       gotoPage: async (p: unknown, url: string) => {
         if (p == anon) {
-          if (url == link && o.signedOut) reader.opened = link;
+          if (url == link && signedOut) reader.opened = link;
           reader.at = url == link && anonReads() ? doc : url;
           return;
         }
@@ -67,7 +87,7 @@ test("share-link is skipped where users may not share by link; else the link is 
       describeFrames: async (p: unknown) => `${p == anon ? reader.at : at} ["…"]`,
       until: async (ready: () => unknown) => (await ready()) ?? null,
     } as unknown as Parameters<typeof checkShareLink>[0];
-    return { deps, calls };
+    return { deps, calls, world };
   };
   const end = ["share_document:none", "closed", "closed"];
 
@@ -75,18 +95,28 @@ test("share-link is skipped where users may not share by link; else the link is 
   expect((await checkShareLink(off.deps)).ok).toBeNull();
   expect(off.calls).toEqual(["people"]);
 
+  // Signed-out reading off (as a server starts): the link asks for a sign-in; the check turns it on, reads, and turns it
+  // off again at the end.
   const good = world({});
   expect(await checkShareLink(good.deps)).toEqual({
     ok: true,
-    note: "Bob opened it, and was out 0 s after the reset; signed out, the link asked for a sign-in (signed-out reading is off here)",
+    note: "Bob opened it, and was out 0 s after the reset; signed out, the link asked for a sign-in; with signed-out reading on for this check, the link opened it until the reset",
   });
-  expect(good.calls).toEqual(["people", "share_document:viewer", "share_document:viewer:reset", ...end]);
+  expect(good.calls).toEqual([
+    "people",
+    "share_document:viewer",
+    "signed_out:true",
+    "share_document:viewer:reset",
+    ...end,
+    "signed_out:false",
+  ]);
+  expect(good.world.signedOut).toBe(false);
 
   // A reset that leaves Bob in fails, and a link that opens nothing: the page's address has the token, the line has not.
   const kept = world({ resetKeepsBob: true });
   const stays = await checkShareLink(kept.deps);
   expect(stays).toMatchObject({ ok: false, note: expect.stringContaining("Bob still reads the document 0 s after its link was reset") });
-  expect(kept.calls.slice(-3)).toEqual(end);
+  expect(kept.calls.slice(-4)).toEqual([...end, "signed_out:false"]);
   const dead = world({ linkOpensNothing: true });
   expect(await checkShareLink(dead.deps)).toEqual({
     ok: false,
@@ -94,17 +124,37 @@ test("share-link is skipped where users may not share by link; else the link is 
   });
   expect(dead.calls.slice(-3)).toEqual(end);
 
-  // Someone who isn't signed in: where a link opens so, they read until the reset; where it doesn't, they read nothing.
-  expect(await checkShareLink(world({ signedOut: true }).deps)).toEqual({
+  // Someone who isn't signed in. Where a link opens so already, they read until the reset, and the check leaves the
+  // switch as it is.
+  const on = world({ signedOut: true });
+  expect(await checkShareLink(on.deps)).toEqual({
     ok: true,
     note: "Bob opened it, and was out 0 s after the reset; signed out, the link opened it until the reset",
   });
-  expect(await checkShareLink(world({ signedOut: true, resetKeepsReader: true }).deps)).toEqual({
+  expect([on.calls.some((c) => c.startsWith("signed_out")), on.world.signedOut]).toEqual([false, true]);
+  // A reader who reads on after the reset fails, and the switch is off again all the same.
+  const reads = world({ resetKeepsReader: true });
+  expect(await checkShareLink(reads.deps)).toEqual({
     ok: false,
     note: "someone who is not signed in still reads the document after its link was reset",
   });
-  expect(await checkShareLink(world({ offOpens: true }).deps)).toEqual({
+  expect([reads.calls.at(-1), reads.world.signedOut]).toEqual(["signed_out:false", false]);
+  // Off, the document opens for nobody signed out: a failure before the check changes any setting.
+  const open = world({ offOpens: true });
+  expect(await checkShareLink(open.deps)).toEqual({
     ok: false,
     note: `signed out, the link's page did not ask for a sign-in: ${doc} ["…"]`,
   });
+  expect(open.calls.some((c) => c.startsWith("signed_out"))).toBe(false);
+  // The switch that doesn't turn on fails; one that doesn't turn off again is the check's answer, whatever else it saw.
+  expect(await checkShareLink(world({ switchStuck: "off" }).deps)).toEqual({
+    ok: false,
+    note: "set_access did not turn signed-out reading on",
+  });
+  const stuck = world({ switchStuck: "on" });
+  expect(await checkShareLink(stuck.deps)).toEqual({
+    ok: false,
+    note: "signed-out reading is still on, which this check turned on: turn it off on the Access page",
+  });
+  expect(stuck.calls.at(-1)).toBe("signed_out:false");
 });

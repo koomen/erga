@@ -126,7 +126,7 @@ export function buildFullStack() {
     pagesDomain: () => "pages.example.com",
     secret: "composition-server-secret-0123456789abcdef",
     grants: new Grants(sql, dir),
-    deploy: { version: null, domains: [], app: SHELL_HOST, deployer: null },
+    deploy: { version: null, domains: [], app: SHELL_HOST, cloudflare: false, deployer: null },
     signIn: {
       mode: "gate",
       at: "inside",

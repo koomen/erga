@@ -14,7 +14,8 @@ import {
   privateAgentNginxConf,
   provisionScript,
 } from "../../../deploy/hosts/aws/machine";
-import { appOf } from "../../../server/platform";
+import { deployFacts } from "../../../deploy/hosts/cloudflare/deployer/worker-form";
+import { appOf, cloudflareOf } from "../../../server/platform";
 
 test("private agent EC2 listener config allows only agent paths, strips gate and ALB headers, and injects private secret", () => {
   const re = new RegExp(PRIVATE_AGENT_LOCATIONS);
@@ -124,7 +125,7 @@ print(json.dumps({"ok": True, "version": "v1", "upload": upload, "checks": {}}))
   }
 });
 
-test("appOf reads AWS deploy.app from awsVars ERGA_DEPLOY so private listener advertises the public shell", () => {
+test("appOf reads AWS deploy.app from awsVars ERGA_DEPLOY so private listener advertises the public shell; cloudflareOf is true for a Cloudflare deploy's facts only", () => {
   const vars = awsVars(
     {
       kind: "aws",
@@ -146,4 +147,26 @@ test("appOf reads AWS deploy.app from awsVars ERGA_DEPLOY so private listener ad
   expect(appOf({ app: { kind: "workers.dev" }, worker: "erga", subdomain: "team" })).toBe("erga.team.workers.dev");
   expect(appOf({ aws: { app: "" } })).toBeNull();
   expect(appOf(null)).toBeNull();
+  // Only a Cloudflare deploy's facts say that Cloudflare is the server's front (its header names the caller there
+  // only: shared/http.ts): AWS's facts, a caller's guess and none at all don't.
+  const cloudflare = deployFacts(
+    {
+      kind: "cloudflare",
+      account: "a".repeat(32),
+      worker: "erga",
+      database: "d",
+      app: { kind: "domain", hostname: "erga.example.com" },
+      pages: { kind: "domain", domain: "pages.example.net" },
+    } as never,
+    {}
+  );
+  expect([cloudflare, JSON.parse(vars.ERGA_DEPLOY), { account: 1 }, { aws: {} }, {}, "account", null].map(cloudflareOf)).toEqual([
+    true,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+  ]);
 });

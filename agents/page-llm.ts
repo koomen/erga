@@ -94,8 +94,8 @@ const NOT_ON = "The author of this document didn't turn the Document LLM API on.
 const BAD_BODY = "The body must be { document, system?, messages: [{ role, content }], max_tokens? }.";
 
 /** Who a signed-out visitor is counted as: "ip:" and a hash of their IP address (the log never keeps the address). */
-async function guestOf(request: Request): Promise<string> {
-  const ip = callerAddress(request.headers) ?? "unknown";
+async function guestOf(request: Request, cloudflare: boolean): Promise<string> {
+  const ip = callerAddress(request.headers, cloudflare) ?? "unknown";
   return "ip:" + hex((await sha256(ip)).slice(0, 8));
 }
 
@@ -178,7 +178,7 @@ const askHandler = ({ payload: ask }: { readonly payload: LlmAskBody }) =>
     if (wrong) return yield* Effect.fail({ status: 400 as const, error: wrong, code: "error" as const });
     const pageLlm = platform.directory.pageLlm,
       at = Date.now();
-    const login = visitor ? visitor.login : yield* call(() => guestOf(request));
+    const login = visitor ? visitor.login : yield* call(() => guestOf(request, platform.deploy.cloudflare));
     const [mine, guests, all, budget] = yield* call(() =>
       Promise.all([
         pageLlm.used(at, login),

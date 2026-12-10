@@ -139,6 +139,8 @@ export interface Platform {
     domains: string[];
     /** The app's own host in the deploy facts (app), or null: where a custom domain sends a visitor to sign in. */
     app: string | null;
+    /** Whether Cloudflare's edge is this server's front (`cloudflareOf`): only there its header names a request's caller (shared/http.ts). */
+    cloudflare: boolean;
     /**
      * The instance's deployer in the cloud, where the deploy bound one (Cloudflare: deploy/hosts/cloudflare/deployer/worker.ts); null:
      * none (a machine deploys it; AWS's deployer has no token). `account`, `worker`: what a person makes the
@@ -284,6 +286,12 @@ export const whoOf = (session: Session): Who => ({
   // The server's browser runs an agent's code: an agent's too.
   ...(session.agent ? { via: VIA.token(session.agent.label), grant: session.agent.id } : session.view ? { via: VIA.view } : {}),
 });
+
+/**
+ * Whether the deploy facts are a Cloudflare deploy's (they name its account; AWS's name `aws`): Cloudflare's edge is in
+ * front of the server then. With no facts, no: a server run any other way trusts no header of Cloudflare's.
+ */
+export const cloudflareOf = (facts: unknown): boolean => typeof (facts as { account?: unknown } | null)?.account == "string";
 
 /** The app's host in the deploy facts (ERGA_DEPLOY JSON: Cloudflare domain/workers.dev or AWS aws.app), or null. */
 export const appOf = (facts: unknown): string | null => {

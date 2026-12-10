@@ -18,9 +18,10 @@ export function overHttps(address: string): string | null {
 }
 
 /**
- * The address a request came from, as the edge in front of the server saw it: Cloudflare's header (which can't be
- * sent from outside), else the last address of X-Forwarded-For, which the edge adds itself (AWS's proxy,
- * CloudFront: the server's port is open to them only). Null with neither (local development).
+ * The address a request came from, as the edge in front of the server saw it. `cloudflare`: that edge is Cloudflare's,
+ * and its header says it (nobody outside sends that header there). Behind any other front a caller writes that header
+ * itself, so it is never read: the address is the last of X-Forwarded-For, which the front adds itself (AWS's proxy,
+ * CloudFront: the server's port is open to them only). Null with none (local development).
  */
-export const callerAddress = (headers: Headers): string | null =>
-  headers.get("cf-connecting-ip") ?? (headers.get("x-forwarded-for")?.split(",").at(-1)?.trim() || null);
+export const callerAddress = (headers: Headers, cloudflare: boolean): string | null =>
+  (cloudflare ? headers.get("cf-connecting-ip") : headers.get("x-forwarded-for")?.split(",").at(-1)?.trim()) || null;

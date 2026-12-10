@@ -193,7 +193,7 @@ export function server(o: ServerOptions = {}) {
     pagesDomain: () => "localhost",
     secret: "session-secret",
     grants: new Grants(sql, dir),
-    deploy: { version: null, domains: o.domains ?? [], app: null, deployer: null },
+    deploy: { version: null, domains: o.domains ?? [], app: null, cloudflare: false, deployer: null },
     signIn: {
       mode: "oauth",
       apps: { github: { clientId: "", secret: "" }, google: { clientId: "", secret: "" } },

@@ -4,9 +4,15 @@
 // reset or a switch, shows the document to the wrong person: nobody is signed in, so nothing else stops it.
 // Each history runs with every answer of the documents' hosts quiet, so the viewer keeps each decision it would keep.
 //
+// A decision, held here as a state (the-switch-on-again-reads-again): signed-out reading turned off and on again lets a
+// cookie made before read again. The link's token opens again then too, so the cookie gives nothing the link does not;
+// a reset of the link ends both.
+//
 // Survivors:
 // - openSignedOut, `!link || !doc` as `!link && !doc`: a link's row goes with its document (a foreign key), so a link
 //   with no document is there only between the two statements of a delete; no test makes that moment.
+// - mayTry, the sweep's `|| now - t.since >= 60_000` taken out: a count whose minute is over refuses nobody (`tried`
+//   starts it again), so keeping it costs memory only.
 
 import { Arbitrary, Schema } from "effect";
 import { Directory } from "../../../server/directory/directory.ts";
@@ -64,6 +70,8 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
   const jars = new Map<string, Map<string, number | "other">>(BROWSERS.map((b) => [b, new Map()]));
   const steps: unknown[] = [];
   const reached = new Set<string>();
+  /** The cookies (browser and document) that the switch, off, kept from reading. */
+  const ended = new Set<string>();
   const drop = (id: string) => {
     links.delete(id);
     holders.get(id)!.clear();
@@ -116,12 +124,15 @@ function model(plan: History): { steps: unknown[]; reached: Set<string> } {
       const has = jar!.get(op.id);
       const link = has != null && has === links.get(op.id) && sharing && signedOut;
       if (link && !open) reached.add("the-link-reads");
+      if (link && ended.has(op.browser + op.id)) reached.add("the-switch-on-again-reads-again");
       if (!open && !link) {
         if (has == "other") reached.add("another-documents-cookie-reads-nothing");
         else if (has != null && !links.has(op.id)) reached.add("a-link-turned-off-or-deleted-ends-it");
         else if (has != null && has !== links.get(op.id)) reached.add("a-reset-ends-it");
-        else if (has != null && !signedOut) reached.add("the-switch-off-ends-it");
-        else if (links.has(op.id) && signedOut) {
+        else if (has != null && !signedOut) {
+          reached.add("the-switch-off-ends-it");
+          ended.add(op.browser + op.id);
+        } else if (links.has(op.id) && signedOut) {
           reached.add("no-cookie-reads-nothing");
           if ([...jars.values()].some((j) => j.get(op.id) === links.get(op.id))) reached.add("anothers-reading-opens-nothing");
         }
@@ -208,7 +219,7 @@ async function world() {
     async open(jar: Jar, token: string, headers: Record<string, string> = {}, at = "/s/") {
       const r = await s.fetch(at, {
         method: "POST",
-        headers: { Origin: new URL(at, ROOT).origin, "cf-connecting-ip": from, Cookie: jar.header(NOBODY), ...headers },
+        headers: { Origin: new URL(at, ROOT).origin, "x-forwarded-for": from, Cookie: jar.header(NOBODY), ...headers },
         body: token,
       });
       jar.take(r);
@@ -278,6 +289,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
           "a-reset-ends-it",
           "a-link-turned-off-or-deleted-ends-it",
           "the-switch-off-ends-it",
+          "the-switch-on-again-reads-again",
           "an-old-link-opens-nothing",
           "sharing-switched-turns-signed-out-reading-off",
           "not-while-sharing-is-off",
@@ -357,6 +369,7 @@ defineOracle<History, History, ReturnType<typeof model>>({
     "a-reset-ends-it",
     "a-link-turned-off-or-deleted-ends-it",
     "the-switch-off-ends-it",
+    "the-switch-on-again-reads-again",
     "a-link-opens-nothing-while-the-switch-is-off",
     "an-old-link-opens-nothing",
     "sharing-switched-turns-signed-out-reading-off",
@@ -601,21 +614,45 @@ async function checks(kind: (typeof CHECKS)[number]): Promise<void> {
         !JSON.stringify(ok.body).includes(token) && ![...ok.r.headers].join().includes(token) && !logged.join().includes(token),
         "the token is in no answer and no log line"
       );
-      // 30 tries a minute from one address; another address has its own count; a minute later it starts again.
-      const count = async (from: string) => {
+      // 30 tries a minute from one address; another address has its own count; a minute later it starts again. The
+      // address is the one the server's front names. Behind Cloudflare that is its header, which nobody outside sends.
+      const front = s.platform.deploy as { cloudflare: boolean };
+      const count = async (n: number, headers: (i: number) => Record<string, string>) => {
         const seen: number[] = [];
-        for (let i = 0; i < 32; i++) seen.push((await w.open(new Jar(), token, { "cf-connecting-ip": from })).status);
+        for (let i = 0; i < n; i++) seen.push((await w.open(new Jar(), token, headers(i))).status);
         return seen.filter((x) => x == 200).length + "/" + seen.filter((x) => x == 429).length + ":" + seen.at(-1);
       };
-      assert((await count(`${w.from}:a`)) == "30/2:429", "30 tries a minute");
-      const late = await w.open(new Jar(), token, { "cf-connecting-ip": `${w.from}:a` });
+      front.cloudflare = true;
+      const a = { "cf-connecting-ip": `${w.from}:a` };
+      // (What it says in X-Forwarded-For counts for nothing there.)
+      assert((await count(32, (i) => ({ ...a, "x-forwarded-for": `198.51.100.${i}` }))) == "30/2:429", "30 tries a minute");
+      const late = await w.open(new Jar(), token, a);
       assert(late.body?.error == "Too many tries: wait a minute." && late.r.headers.get("cache-control") == "no-store", "it says so");
       assert((await w.open(new Jar(), token, { "cf-connecting-ip": `${w.from}:b` })).status == 200, "another address has its own");
-      // (With no Cloudflare in front, the address the last proxy saw: the one a caller can't choose.)
-      const viaProxy = (first: string) => new Request(`${ROOT}/s/`, { headers: { "x-forwarded-for": `${first}, ${w.from}:c` } });
-      for (let i = 0; i < 30; i++) assert(mayTry(viaProxy(`198.51.100.${i}`)), "30 from one proxy's address");
-      assert(!mayTry(viaProxy("198.51.100.77")), "the 31st is refused, whatever it says before the proxy's address");
-      assert(mayTry(viaProxy("198.51.100.77"), Date.now() + 61_000), "a minute later it may again");
+      // Behind another front (AWS's proxy, CloudFront) a caller writes Cloudflare's header itself: it is not read, and
+      // a new address in it for each try gives no count of its own. The address is the last of X-Forwarded-For, which
+      // that front adds: the one a caller can't choose.
+      front.cloudflare = false;
+      const proxied = (i: number) => ({ "cf-connecting-ip": `203.0.113.${i}`, "x-forwarded-for": `198.51.100.${i}, ${w.from}:c` });
+      const own = await count(40, proxied);
+      assert(own == "30/10:429", `a caller's own header: ${own}`);
+      const viaProxy = (first: string, from = "c") =>
+        new Request(`${ROOT}/s/`, { headers: { "x-forwarded-for": `${first}, ${w.from}:${from}` } });
+      assert(!mayTry(viaProxy("198.51.100.77"), false), "the 31st is refused, whatever it says before the proxy's address");
+      assert(mayTry(viaProxy("198.51.100.77"), false, Date.now() + 61_000), "a minute later it may again");
+      // However many other addresses try in its minute (an IPv6 network has that many), a refused address stays
+      // refused: past 5,000 counts only those that refuse nobody yet go, and those whose minute is over.
+      const at = Date.now() + 200_000;
+      for (let i = 0; i < 30; i++) assert(mayTry(viaProxy("x", "d"), false, at), "30 tries");
+      for (let i = 0; i < 31; i++) mayTry(viaProxy("x", "e"), false, at);
+      for (let i = 0; i < 29; i++) mayTry(viaProxy("x", "f"), false, at);
+      for (let i = 0; i < 5002; i++) mayTry(viaProxy("x", `2001:db8::${i.toString(16)}`), false, at + 1000);
+      assert(!mayTry(viaProxy("x", "d"), false, at + 2000), "30 tries used, then 5,002 other addresses: the 31st is refused");
+      assert(!mayTry(viaProxy("x", "e"), false, at + 2000), "a refused address, then 5,002 others: still refused");
+      // (A count that refused nobody yet went: that address starts again, which gives it no more than a new address has.)
+      for (let i = 0; i < 30; i++) assert(mayTry(viaProxy("x", "f"), false, at + 2000), "29 tries, then 5,002 others: a new count");
+      assert(!mayTry(viaProxy("x", "f"), false, at + 2000), "and its 31st is refused");
+      assert(mayTry(viaProxy("x", "e"), false, at + 60_000), "its minute over, it may again");
       const first = tried(undefined, 1000);
       assert(JSON.stringify(first) == '{"since":1000,"n":1,"ok":true}', "the first try");
       assert(JSON.stringify(tried({ since: 1000, n: 30 }, 60_999)) == '{"since":1000,"n":31,"ok":false}', "the 31st in the minute");
