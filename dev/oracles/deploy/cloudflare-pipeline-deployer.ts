@@ -1,6 +1,6 @@
 // Oracle for deploy/hosts/cloudflare/deployer.ts (`deploy.cloudflare.deployer-install`): never over a stranger's
 // Worker, secrets kept on an upgrade.
-// Imported by dev/oracles/deploy/deploy-cloudflare.oracle.test.ts.
+// Imported by dev/oracles/deploy/cloudflare-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
 import { DeployError } from "../../../deploy/deployer/http.ts";

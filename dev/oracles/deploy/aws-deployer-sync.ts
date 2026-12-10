@@ -3,12 +3,12 @@
 // three ERGA_ variables when one differs, keeping every other variable; the role's inline policy when it names another
 // machine, another place of it, or another bucket, keeping every other statement and any NotResource as it was. Why a
 // law: a deployer left with the old machine sends every deploy to a machine that is gone, and one given a wider policy
-// than its own breaks the least-privilege role. Imported by dev/oracles/deploy/deploy-aws-cli.oracle.test.ts.
+// than its own breaks the least-privilege role. Imported by dev/oracles/deploy/aws-cli-laws.ts.
 //
 // The world: a fake aws that answers the reads from the plan and records each call; the uploaded zip's hash is the
 // one a fixed bundle has (two golden values below, made once with zipOne and checked with `unzip -l`).
 //
-// Strength and survivors: in deploy-aws-cli.oracle.test.ts's header.
+// Strength and survivors: in aws-cli-laws.ts's header.
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";

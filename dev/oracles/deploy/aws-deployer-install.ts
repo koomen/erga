@@ -4,9 +4,9 @@
 //   - deploy/hosts/aws/terraform.ts (parseTerraformBootstrap, awsEntryFromTerraform, terraformDiff,
 //     auditShapeFromTerraform, missingBootstrapSecrets, secretsForBootstrap, bootstrapTerraformMachine fail-closed SSM,
 //     PRIVATE_AGENT_KEY written once into its empty secret, & EC2 replacement sync)
-// Imported by dev/oracles/deploy/deploy-aws-cli.oracle.test.ts.
+// Imported by dev/oracles/deploy/aws-cli-laws.ts.
 //
-// Strength and survivors: in deploy-aws-cli.oracle.test.ts's header.
+// Strength and survivors: in aws-cli-laws.ts's header.
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";

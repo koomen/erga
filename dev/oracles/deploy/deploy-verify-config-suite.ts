@@ -1,7 +1,7 @@
 // Oracle for deploy/verify/config.ts (`deploy.verify.config`): localOf validation matrix (including non-object JSON
 // like "null"), hostsOf, siteOf, readLocal, tokenOf (0600 permission & empty checks), and dedicatedEnv. It holds the
 // fix of the null-JSON crash.
-// Imported by dev/oracles/deploy/deploy-verify-safe.oracle.test.ts.
+// Imported by dev/oracles/deploy/verify-safe-laws.ts.
 
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

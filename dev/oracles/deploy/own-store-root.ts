@@ -1,6 +1,6 @@
 // Oracles for deploy/own/store.ts (local secrets store & namesAt) and deploy/root.ts
 // (repo root, Spotlight no-index markers, scratchRoot, sh/git helpers, CLI output/fail).
-// Imported by dev/oracles/deploy/deploy-own-facts.oracle.test.ts.
+// Imported by dev/oracles/deploy/own-facts-laws.ts.
 //
 // Survivors: 11 of the 13 faults that gaps.ts plants in deploy/own/store.ts are caught.
 //   - an AWS entry passed on to namesOf (1): an AWS entry read from config.json has no `worker` and no `database`

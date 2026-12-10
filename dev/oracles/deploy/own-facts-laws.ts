@@ -1,7 +1,7 @@
 // Erga Oracles for Setup Plan Parsers (deploy/own/plan.ts), the setup's store and the repo's root (./own-store-root.ts)
 // and an instance's removal (./own-browser-remove-first.ts).
 //
-// Survivors of deploy/own/plan.ts: with the laws of ./deploy-own-flow.oracle.test.ts, and listed at its top.
+// Survivors of deploy/own/plan.ts: with the laws of ./own-flow-laws.ts, and listed at its top.
 
 import { Arbitrary, Effect, Schema } from "effect";
 import { type CloudflareEntry, DEFAULT_REPO } from "../../../deploy/cli/config.ts";

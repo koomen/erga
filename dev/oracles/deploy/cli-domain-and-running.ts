@@ -1,6 +1,6 @@
 // Oracle for a Cloudflare custom domain's removal (deploy/cli/remove-domain.ts): only the domains bound to this
 // instance's Worker go.
-// Imported by dev/oracles/deploy/deploy-cli-flow.oracle.test.ts.
+// Imported by dev/oracles/deploy/cli-flow-laws.ts.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

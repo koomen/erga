@@ -2,7 +2,7 @@
 //   - deploy/deployer/look.ts (`isGateRefusal`, `due`, `look`)
 //   - deploy/deployer/instance.ts (`readLookJobs` preserving full failure reason up to MAX_STATE)
 //   - deploy/hosts/aws/deployer/aws-cloud.ts (`cloudAws` `gateUpdatedAt` via SSM `LastModifiedDate`)
-// Imported by `deploy-instance-look.oracle.test.ts`.
+// Imported by `instance-look-laws.ts`.
 
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";

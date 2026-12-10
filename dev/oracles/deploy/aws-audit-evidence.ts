@@ -1,5 +1,5 @@
 // The evidence folder of an AWS audit (`deploy/hosts/aws/audit.ts`, writeEvidence), for the law
-// `deploy.aws-audit-posture` in ./aws-audit-posture.oracle.test.ts, which imports it: the folder that `bun erga audit`
+// `deploy.aws-audit-posture` in ./aws-audit-posture-laws.ts, which imports it: the folder that `bun erga audit`
 // leaves backs each fact with what the audit read, each file under its sha-256, and shows no secret.
 
 import { readdirSync, readFileSync } from "node:fs";

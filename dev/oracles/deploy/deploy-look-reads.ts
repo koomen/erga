@@ -4,7 +4,7 @@
 // last look did not know it (the head, and in releases mode the newest tag's commit, again while they have none);
 // an error keeps what the last look wrote, with the error; an admin's ask runs one time, only for a commit the look
 // saw, and waits while a job runs; and auto-deploy deploys only what its mode names, once it has a release.
-// Imported by `deploy-instance-look.oracle.test.ts`.
+// Imported by `instance-look-laws.ts`.
 
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";

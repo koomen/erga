@@ -14,11 +14,11 @@
 // AWS's answers or the bundle; the others are in the drive below.
 //
 // Survivors: 485 of the 589 faults that gaps.ts plants in deploy/hosts/aws/audit.ts are caught (520 with the laws
-// of aws-audit-bundle.oracle.test.ts and aws-audit-units.oracle.test.ts, which own parts of the file).
+// of aws-audit-bundle-laws.ts and aws-audit-units-laws.ts, which own parts of the file).
 //   - `realOutside` (16): the real public DNS, fetch and GitHub; the oracle gives the audit its own outside and never
 //     reaches a network.
 //   - compareAuditBundle's `ok` and `diffs` (13): the audit takes only its local errors and hashes the live units
-//     itself (bundleFacts); the diffs are the law of aws-audit-bundle.oracle.test.ts.
+//     itself (bundleFacts); the diffs are the law of aws-audit-bundle-laws.ts.
 //   - canonicalAlbFor's refusal of a session or a signed-out page that AWS would not take (6): the shapes here are
 //     valid, as the module's own validation makes them (variables.tf).
 //   - `"utf8"` as "" (7): with no encoding the read gives the bytes, which parse, hash, compare and are written the

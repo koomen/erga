@@ -1,7 +1,7 @@
 // Oracle for deploy/hosts/cloudflare/deployer/token.ts (`deploy.cloudflare.deployer-token`): tokenProblem
 // verification/scope refusal matrix, AES-GCM seal/open (including malformed base64 returning null), and answer()
 // POST/GET token handling without leaking secrets. It holds the fix of open().
-// Imported by dev/oracles/deploy/deploy-cloudflare.oracle.test.ts.
+// Imported by dev/oracles/deploy/cloudflare-laws.ts.
 
 import { Schema } from "effect";
 import { answer, open, seal, tokenProblem } from "../../../deploy/hosts/cloudflare/deployer/token.ts";

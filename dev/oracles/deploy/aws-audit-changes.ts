@@ -1,4 +1,4 @@
-// The changes of aws-audit-posture's world (aws-audit-posture.oracle.test.ts) that edit AWS's answers (a source of the
+// The changes of aws-audit-posture's world (aws-audit-posture-laws.ts) that edit AWS's answers (a source of the
 // machine's firewall, a rule or a listener of the load balancer), have AWS refuse one read of a unit (the audit then
 // shows that unit as one it could not read, and goes on), or edit the audit bundle on the auditor's disk: each with
 // what the audit must then show.

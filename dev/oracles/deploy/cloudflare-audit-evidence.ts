@@ -1,5 +1,5 @@
 // The evidence folder of a Cloudflare audit (`deploy/hosts/cloudflare/audit.ts`, writeCloudflareEvidence), for the law
-// `deploy.cloudflare-audit-posture` in ./cloudflare-audit-posture.oracle.test.ts, which imports it: the folder that
+// `deploy.cloudflare-audit-posture` in ./cloudflare-audit-posture-laws.ts, which imports it: the folder that
 // `bun erga audit` leaves holds what the audit read, each file under its sha-256, and no secret.
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";

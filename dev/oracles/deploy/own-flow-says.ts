@@ -3,7 +3,7 @@
 // is a command line, as the user types it (deploy/own/cli.ts, readOptions), and what the command saw; it names the
 // words that the command says there. The situations are in ./own-flow-says-new.ts (an instance with no admin yet) and
 // ./own-flow-says-admin.ts (an instance with an admin).
-// Imported by dev/oracles/deploy/deploy-own-flow.oracle.test.ts, whose top lists the survivors of both files.
+// Imported by dev/oracles/deploy/own-flow-laws.ts, whose top lists the survivors of both files.
 
 import { readOptions } from "../../../deploy/own/cli.ts";
 import {

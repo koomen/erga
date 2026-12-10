@@ -22,7 +22,7 @@
 //     accountsText has no line either way.
 //
 // Survivors: 302 of the 312 faults that gaps.ts plants in deploy/own/plan.ts are caught: by this file's laws (229) or
-// by the plan parsers' law in ./deploy-own-facts.oracle.test.ts (231); a fault counts as caught if either catches it.
+// by the plan parsers' law in ./own-facts-laws.ts (231); a fault counts as caught if either catches it.
 //   - agentsOf's "oauth" (1): only for no --agents, where the plan has no line for it, and allowedRedirect takes
 //     "" as it takes "oauth" (neither "off" nor "bridge").
 //   - the ", " between AGENT_SERVICE_KINDS, in the problem of --agent-service-kind (1): there is one kind.

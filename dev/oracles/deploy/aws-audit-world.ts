@@ -1,4 +1,4 @@
-// The AWS world the audit oracles drive (aws-audit-bundle.oracle.test.ts, aws-audit-posture.oracle.test.ts): one
+// The AWS world the audit oracles drive (aws-audit-bundle-laws.ts, aws-audit-posture-laws.ts): one
 // Terraform ALB shape with or without PrivateLink, and AWS's answers for what the stack's own template deploys. The
 // answers are read from the template (terraform/alb.tf: the listeners and their rules, the idle timeout;
 // terraform/machine.tf: the machine's firewall), never from the audit's canonical spec, which the audit compares them

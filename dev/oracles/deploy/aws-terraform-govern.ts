@@ -6,11 +6,11 @@
 // 0600 that it removes; it then provisions the machine and syncs the deployer. The OIDC client secret goes in through
 // a file as well, restored first when it was deleted. Why a law: a bootstrap that writes over SECRETS_KEY or
 // SESSION_SECRET loses every person's sessions and stored secrets, and an entry that drops its variables or live mark
-// sends the next deploy to the wrong place. Imported by dev/oracles/deploy/deploy-aws-cli.oracle.test.ts.
+// sends the next deploy to the wrong place. Imported by dev/oracles/deploy/aws-cli-laws.ts.
 //
 // The world: a fake aws that answers from the plan and records each call (secrets by the file they come from).
 //
-// Strength and survivors: in deploy-aws-cli.oracle.test.ts's header.
+// Strength and survivors: in aws-cli-laws.ts's header.
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

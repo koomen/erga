@@ -1,4 +1,4 @@
-// AWS CloudFront Function size/syntax & inline pages-loader oracles, imported by dev/oracles/deploy/aws-audit-bundle.oracle.test.ts.
+// AWS CloudFront Function size/syntax & inline pages-loader oracles, imported by dev/oracles/deploy/aws-audit-bundle-laws.ts.
 //   1. Every AWS CloudFront Function fits strictly under 10,240 B (`FUNCTION_MAX`) with `refused(code) == []`,
 //      and `refused()` itself catches every forbidden cloudfront-js-2.0 construct.
 //   2. AWS inline pages-loader CloudFront Function fits strictly under 10,240 B with refused()==0,

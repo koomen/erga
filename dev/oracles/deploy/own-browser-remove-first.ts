@@ -1,5 +1,5 @@
 // Oracle for an instance's removal on Cloudflare (deploy/own/remove.ts): only what this instance's setup made goes.
-// Imported by dev/oracles/deploy/deploy-own-facts.oracle.test.ts.
+// Imported by dev/oracles/deploy/own-facts-laws.ts.
 
 import { Arbitrary, Schema } from "effect";
 import { type CloudflareEntry } from "../../../deploy/cli/config.ts";

@@ -1,5 +1,5 @@
 // Erga Oracle for the Shared Audit Core (deploy/audit.ts): no secret is printed; what was not read fails.
-// Imported by dev/oracles/deploy/deploy-release.oracle.test.ts.
+// Imported by dev/oracles/deploy/release-laws.ts.
 //
 // Survivors: 76 of the 77 faults that gaps.ts plants in deploy/audit.ts are caught.
 //   - parseJson's `text ? JSON.parse(text) : null` as `JSON.parse(text)` (1): JSON.parse of "" or of nothing throws,
