@@ -62,6 +62,7 @@ export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
     said: [false, ["Nothing to undo — another edit replaced your last change."], []],
   },
   "text-no-mouse-or-no-focus": {
+    loads: [false, true],
     touch: [
       ["true", 0],
       ["true", 1],
@@ -81,6 +82,7 @@ export const MORE_EXPECTED: Record<MoreMode, Record<string, unknown>> = {
     follows: ["151px 46px", "151px 36px", "151px 26px", "151px 21px"],
     letter: [true, ["add", "Hello"]],
     slash: [true, false],
+    none: [1, true, 0, 0],
   },
 };
 
@@ -102,6 +104,20 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
         .html.children.map((c) => c.localName)
         .filter((n) => n.startsWith("erga-") && n !== "erga-note");
     const inText = () => [h().doc.body.getAttribute("contenteditable"), h().doc.getSelection().rangeCount];
+    /** Whether the page is at its port to the room, a while on. */
+    const atPort = async (port: FakePort) => {
+      for (let i = 0; i < 50; i++) await new Promise<void>((r) => setImmediate(r));
+      return !!port.onmessage;
+    };
+    /** The page has loaded: it goes to the room, and the room answers. */
+    const loaded = async (port: FakePort, room: Y.Doc, epoch: string) => {
+      h().readyState = "complete";
+      h().fireWin("load");
+      await until(() => !!port.onmessage);
+      answer(port, room, epoch);
+      await flushMicrotasks(40);
+      h().flushRafs();
+    };
     await loadFrame();
 
     if (mode === "text-an-agent-writes-as-typing") {
@@ -176,21 +192,12 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       const port3 = new FakePort();
       h().resetRun(port3, []);
       await s.word({});
-      const atPort = async () => {
-        for (let i = 0; i < 50; i++) await new Promise<void>((r) => setImmediate(r));
-        return !!port3.onmessage;
-      };
-      const waits = [await atPort()];
+      const waits = [await atPort(port3)];
       h().scriptsRanAt = 10;
       h().fireDoc("DOMContentLoaded", { cancelable: false });
-      waits.push(await atPort());
-      h().readyState = "complete";
-      h().fireWin("load");
-      await until(() => !!port3.onmessage);
+      waits.push(await atPort(port3));
+      await loaded(port3, room, "ep-m2");
       waits.push(!!port3.onmessage);
-      answer(port3, room, "ep-m2");
-      await flushMicrotasks(40);
-      h().flushRafs();
       const there = [h().shown() === typed, inText()[0], h().storage.has(CARRY), told("erga-reload").length];
       await s.word("view");
       return { top, down, came, waits, there };
@@ -261,7 +268,15 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       // On a device with no mouse, the text takes no focus by itself (the keyboard would come up): a tap on it does.
       const room = makeServerDoc("ep-m4", { [PAGE]: TEXT_HTML });
       h().touch = true;
-      await s.boot(room, "ep-m4");
+      // (The page's own scripts had run before the viewer's word came, and it has not loaded yet: the editor waits
+      // for the load alone.)
+      h().readyState = "interactive";
+      const port = new FakePort();
+      h().resetRun(port, []);
+      await s.word({});
+      const loads = [await atPort(port)];
+      await loaded(port, room, "ep-m4");
+      loads.push(!!port.onmessage);
       const touch: unknown[] = [inText()];
       h().click(at("Hello") + 1);
       touch.push(inText());
@@ -277,7 +292,7 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
       h().touch = false;
       const mouse = [await again(false), await again(true)];
       await s.word("view");
-      return { touch, mouse };
+      return { loads, touch, mouse };
     }
 
     // The page's own script keeps its presses and keys from going up the page (a game, a deck): the editor has them
@@ -370,8 +385,19 @@ async function play(mode: MoreMode, timers: Timers): Promise<Record<string, unkn
     const slash = [menu()];
     h().click(at("Hello") + 1);
     slash.push(menu());
+    // "Image" in the menu asks for files. The person closes the picker with none: nothing is added, the viewer hears
+    // of no file, and no alert is raised.
+    h().click(at("/</p>") + 1);
+    h().type("im");
+    h().key("Enter");
+    await flushMicrotasks(20);
+    const picker = h().pickers.at(-1) as unknown as EventTarget;
+    const before = h().shown();
+    picker.dispatchEvent(new Event("cancel"));
+    await flushMicrotasks(20);
+    const none = [h().pickers.length, h().shown() === before, told("erga-upload").length, told("erga-alert").length];
     await s.word("view");
-    return { press, used, pan, follows, letter, slash };
+    return { press, used, pan, follows, letter, slash, none };
   } finally {
     s.close();
   }

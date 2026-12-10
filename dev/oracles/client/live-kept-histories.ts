@@ -269,11 +269,11 @@ export const KeptSchema = Schema.Struct({
   /** How the next page loads. */
   load: Schema.Literals(["reload", "navigate"]),
   fields: Schema.Array(FieldSchema).check(Schema.isMaxLength(5)),
-  scroll: Schema.Literals(["top", "down", "down and across"]),
-  /** The next page is long enough from the start; a moment later; never. */
+  scroll: Schema.Literals(["top", "down", "across", "down and across"]),
+  /** The next page is long and wide enough from the start; a moment later; never. */
   room: Schema.Literals(["ready", "grows", "short"]),
-  pane: Schema.Literals(["top", "down", "down and across"]),
-  /** The next page's panel scrolls from the start; once it is long enough; once it is shown; to 2 px short of where it is told. */
+  pane: Schema.Literals(["top", "down", "across", "down and across"]),
+  /** The next page's panel scrolls from the start; once it is long and wide enough; once it is shown; to 2 px short of where it is told. */
   paneThen: Schema.Literals(["ready", "grows", "not yet", "snaps"]),
   more: Schema.Literals(["absent", "open", "closed"]),
   focus: Schema.Literals(["nothing", "the search field", "a button", "the frame", "the page"]),
@@ -290,23 +290,25 @@ export const KeptSchema = Schema.Struct({
       early: Schema.Boolean,
     })
   ).check(Schema.isMaxLength(3)),
-  /** The tab's storage takes everything; no more than 650,000 characters in one entry; nothing. */
-  storage: Schema.Literals(["plenty", "tight", "none"]),
+  /** The tab's storage takes everything; no more than 420,000 characters in one entry; no more than 20,000; nothing. */
+  storage: Schema.Literals(["plenty", "tight", "scant", "none"]),
 });
 export type Kept = typeof KeptSchema.Type;
 
-const SCROLL = { top: [0, 0], down: [0, 120], "down and across": [5, 120] } as const;
-const PANE = { top: [0, 0], down: [0, 180], "down and across": [12, 180] } as const;
+const SCROLL = { top: [0, 0], down: [0, 120], across: [5, 0], "down and across": [5, 120] } as const;
+const PANE = { top: [0, 0], down: [0, 180], across: [12, 0], "down and across": [12, 180] } as const;
 const TICKS = ["checkbox", "radio"];
 const KEPT_TYPES = ["text", "textarea", "checkbox", "radio", "select"];
 const NAMES = ["editor", "agent", "board"] as const;
 /** The first look of the next page after the person's touch, and after everything late is there. */
 const LATE_MS = 500;
 const TOUCH_MS = 150;
-/** What a keeper keeps, in characters: far over the 200,000 that a full storage still takes, and exactly that many once quoted. */
-const A_LOT = 400_001;
+/** What a keeper keeps, in characters: over the 200,000 that may stay when the storage is full, and exactly that many once quoted. */
+const A_LOT = 250_000;
 const BRIM = 199_998;
-const TIGHT = 650_000;
+const LIMIT = { tight: 420_000, scant: 20_000 } as const;
+/** A panel that was scrolled only sideways and takes no scroll yet: the law says nothing of where it ends (see keptModel). */
+const unsure = (h: Kept) => h.pane == "across" && h.paneThen == "not yet";
 /** Where the next page is as it starts, and where its own code scrolled its list: 40 px down. */
 const OWN_PLACE = 40;
 type Value = string | boolean | null;
@@ -328,20 +330,27 @@ function keptOf(h: Kept): Map<string, Kept["keeps"][number]["holds"]> | null {
   const named = [...asked.values()].filter((k) => h.leave == "a release" || k.every);
   if (h.storage == "none" || (h.leave == "by hand" && !named.length)) return null;
   const kept = named.filter((k) => k.holds != "throws" && k.holds != "nothing");
-  // (The entry's other parts are under 2,000 characters; three keepers that are not over 200,000 each always fit.)
-  const size = kept.reduce((n, k) => n + (k.holds == "a lot" ? A_LOT + 2 : k.holds == "to the brim" ? 200_000 : 8), 2000);
-  const stored = h.storage == "plenty" || size <= TIGHT ? kept : kept.filter((k) => k.holds != "a lot");
-  return new Map(stored.map((k) => [k.name, k.holds]));
+  // (The entry's other parts are under 2,000 characters.)
+  const limit = h.storage == "plenty" ? Number.POSITIVE_INFINITY : LIMIT[h.storage];
+  const fits = (ks: typeof kept) =>
+    ks.reduce((n, k) => n + (k.holds == "a lot" ? A_LOT + 2 : k.holds == "to the brim" ? 200_000 : 8), 2000) <= limit;
+  // Too much for the storage: what is over 200,000 characters goes; still too much: all that the scripts keep goes.
+  const rest = kept.filter((k) => k.holds != "a lot");
+  return new Map((fits(kept) ? kept : fits(rest) ? rest : []).map((k) => [k.name, k.holds]));
 }
 
 /**
  * A page that reloads for a release keeps its scroll, its panels' scroll, the fields the person changed (never a
  * password, a file, a hidden field, a button, or one in a part that asked not to be kept), the open and closed
  * details, the focus with its caret, and what each script keeps; a page reloaded by hand keeps them when a script asked
- * for that, and only what those scripts keep. When the storage is full, what is over 200,000 characters goes first.
+ * for that, and only what those scripts keep. When the storage is full, what is over 200,000 characters goes first, then
+ * all that the scripts keep: the page's own fields and scroll stay while the storage takes them.
  * The next page puts all of it back as each part arrives, for 8 s: a field only where the person hasn't typed since,
- * the scroll once there is room (to a pixel) and the focus once it takes, neither after the person touched the page.
- * What wasn't scrolled stays where the next page has it.
+ * the scroll once there is room down and across (to a pixel) and the focus once it takes, neither after the person
+ * touched the page. What wasn't scrolled stays where the next page has it.
+ * Not held: a panel scrolled only sideways that has the room but takes no scroll yet (`unsure`). live.ts takes a scroll
+ * as done when the panel is as far down as it was, so it gives that one up at once; a panel scrolled down too is tried
+ * again until it takes.
  */
 export function keptModel(h: Kept) {
   const kept = keptOf(h);
@@ -359,7 +368,7 @@ export function keptModel(h: Kept) {
   const [px, py] = PANE[h.pane];
   const paneAt = h.paneThen == "ready" || h.paneThen == "snaps" ? 0 : LATE_MS;
   const paneBack = (t: number) => back && h.pane != "top" && t >= paneAt && untouched(paneAt);
-  const pane = (t: number) => (paneBack(t) ? [px, h.paneThen == "snaps" ? py - 2 : py] : [0, 0]);
+  const pane = (t: number) => (unsure(h) ? null : paneBack(t) ? [px, h.paneThen == "snaps" && py ? py - 2 : py] : [0, 0]);
   const focusAt = h.focusThen == "at once" ? 0 : LATE_MS;
   const focused = back && (h.focus == "the search field" || h.focus == "a button") && untouched(focusAt);
   return {
@@ -374,7 +383,7 @@ export function keptModel(h: Kept) {
       caret: focused && h.focus == "the search field" ? [1, 3] : null,
     },
     // (By then the page's own code moved the panel and the focus: nothing put them back a second time.)
-    end: { win: win(9000), pane: [paneBack(9000) ? px : 0, 7], list: OWN_PLACE, active: "ok" },
+    end: { win: win(9000), pane: unsure(h) ? null : [paneBack(9000) ? px : 0, 7], list: OWN_PLACE, active: "ok" },
     keeps: NAMES.map((n) => {
       const holds = back ? kept?.get(n) : undefined;
       return holds == "a little" ? { n: 1 } : holds == "a lot" ? A_LOT : holds == "to the brim" ? BRIM : "nothing";
@@ -382,10 +391,26 @@ export function keptModel(h: Kept) {
   };
 }
 
-/** A panel that scrolls only once it is shown (`deaf` until then), or stops 2 px short. */
+/** What a history of this kind comes to, beside what the next page shows: the oracle's states. */
+export function keptStates(h: Kept): string[] {
+  const kept = keptOf(h);
+  const asked = h.keeps.filter((k) => (h.leave == "a release" || k.every) && k.holds != "throws" && k.holds != "nothing");
+  const late = keptModel(h).settled.pane?.[0] && h.pane == "across" && h.paneThen == "grows";
+  return [
+    ...(kept && kept.size < new Set(asked.map((k) => k.name)).size ? ["live:keepers-dropped"] : []),
+    ...(late ? ["live:sideways-late"] : []),
+  ];
+}
+
+/**
+ * A panel that scrolls no further than its content lets it, as a browser's does; only once it is shown (`deaf` until
+ * then); or one that stops 2 px short.
+ */
 class Pane extends FakeElement {
   top = 0;
   left = 0;
+  scrollWidth = 800;
+  clientWidth = 200;
   deaf = false;
   snaps = false;
   constructor(doc: FakeDocument) {
@@ -393,13 +418,14 @@ class Pane extends FakeElement {
     Object.defineProperty(this, "scrollTop", {
       get: () => this.top,
       set: (v: number) => {
-        if (!this.deaf) this.top = this.snaps && v ? v - 2 : v;
+        const to = Math.min(v, Math.max(0, this.scrollHeight - this.clientHeight));
+        if (!this.deaf) this.top = this.snaps && to ? to - 2 : to;
       },
     });
     Object.defineProperty(this, "scrollLeft", {
       get: () => this.left,
       set: (v: number) => {
-        if (!this.deaf) this.left = v;
+        if (!this.deaf) this.left = Math.min(v, Math.max(0, this.scrollWidth - this.clientWidth));
       },
     });
   }
@@ -491,7 +517,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
     return k.holds == "a little" ? { n: 1 } : k.holds == "nothing" ? undefined : "x".repeat(k.holds == "a lot" ? A_LOT : BRIM);
   };
   const storage = (env: LiveHarness) => {
-    if (h.storage == "tight") env.storageRejectAbove = TIGHT;
+    if (h.storage == "tight" || h.storage == "scant") env.storageRejectAbove = LIMIT[h.storage];
     if (h.storage == "none") env.storageThrow = true;
   };
   let release = "11111111";
@@ -552,13 +578,20 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
         while (env.nowMs() < start + t) await env.advance(Math.min(2000, start + t - env.nowMs()));
       };
       const arrive = (when: Field["next"][]) => h.fields.forEach((f, i) => when.includes(f.next) && page.arrive(i));
-      const whole = env.doc.scrollingElement;
+      // (The page has room for its scroll to a pixel, or 2 px too little; down and across, where it was scrolled.)
+      const whole = env.doc.scrollingElement as FakeElement & { scrollWidth: number; clientWidth: number };
+      const less = h.room == "ready" ? 1 : 2;
       whole.clientHeight = 300;
-      whole.scrollHeight = 300 + SCROLL[h.scroll][1] - (h.room == "ready" ? 1 : 2);
+      whole.clientWidth = 400;
+      whole.scrollHeight = Math.max(300, 300 + SCROLL[h.scroll][1] - less);
+      whole.scrollWidth = Math.max(400, 400 + SCROLL[h.scroll][0] - less);
       env.doc.body.offsetParent = null;
       page.pane.snaps = h.paneThen == "snaps";
       page.pane.deaf = h.paneThen == "not yet";
-      if (h.paneThen == "grows") page.pane.scrollHeight = 200 + PANE[h.pane][1] - 2;
+      if (h.paneThen == "grows") {
+        page.pane.scrollHeight = Math.max(200, 200 + PANE[h.pane][1] - 2);
+        page.pane.scrollWidth = Math.max(200, 200 + PANE[h.pane][0] - 2);
+      }
       // (A browser that focuses an element scrolls to it, unless told not to; the search field and the button are far down.)
       let takes = h.focusThen != "takes later";
       for (const el of [page.q, page.go]) {
@@ -570,7 +603,7 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
         };
         if (h.focusThen == "shown later") el.offsetParent = null;
       }
-      const where = () => ({ win: [whole.scrollLeft, whole.scrollTop], pane: [page.pane.left, page.pane.top] });
+      const where = () => ({ win: [whole.scrollLeft, whole.scrollTop], pane: unsure(h) ? null : [page.pane.left, page.pane.top] });
       const active = () => env.doc.activeElement?.id || "none";
 
       arrive(["there", "another default", "typed again", "something else"]);
@@ -590,8 +623,8 @@ export async function keptDrive(h: Kept): Promise<Omit<ReturnType<typeof keptMod
         env.doc.body.append(page.more);
       }
       await to(400);
-      if (h.room == "grows") whole.scrollHeight = 2000;
-      page.pane.scrollHeight = 800;
+      if (h.room == "grows") whole.scrollHeight = whole.scrollWidth = 2000;
+      page.pane.scrollHeight = page.pane.scrollWidth = 800;
       page.pane.deaf = false;
       takes = true;
       page.q.offsetParent = page.q;
@@ -724,6 +757,7 @@ const keeps = (holds: Kept["keeps"][number]["holds"], name: Kept["keeps"][number
   early,
 });
 const BACK = ["live:put-back"];
+const DROPPED = ["live:put-back", "live:keepers-dropped"];
 const all = (rest: Partial<Field>) => [
   field("text", rest),
   field("textarea", rest),
@@ -769,7 +803,13 @@ export const keptFixed = named<Kept>("kept", [
     kept({ scroll: "down", room: "grows", pane: "down", paneThen: "grows", touch: "wheel" }),
   ],
   ["the-scroll-that-was-back-before-a-key", [], kept({ scroll: "down", pane: "down", focus: "a button", touch: "keydown" })],
+  ["the-page-scrolled-only-sideways", [], kept({ scroll: "across" })],
+  ["the-page-scrolled-only-sideways-once-it-is-wide-enough", [], kept({ scroll: "across", room: "grows" })],
   ["a-panel-s-scroll", [], kept({ pane: "down" })],
+  ["a-panel-s-scroll-once-it-is-long-enough", [], kept({ pane: "down", paneThen: "grows" })],
+  ["a-panel-scrolled-only-sideways", [], kept({ pane: "across" })],
+  ["a-panel-scrolled-only-sideways-whose-content-comes-late", ["live:sideways-late"], kept({ pane: "across", paneThen: "grows" })],
+  ["a-panel-scrolled-only-sideways-that-stops-short", [], kept({ pane: "across", paneThen: "snaps" })],
   ["a-panel-s-scroll-once-it-is-shown", [], kept({ pane: "down and across", paneThen: "not yet" })],
   ["a-panel-that-stops-two-pixels-short", [], kept({ pane: "down", paneThen: "snaps" })],
   ["not-a-panel-s-scroll-after-a-touch", [], kept({ pane: "down", paneThen: "not yet", touch: "touchmove" })],
@@ -793,13 +833,44 @@ export const keptFixed = named<Kept>("kept", [
   ],
   [
     "a-full-storage-drops-the-largest",
-    BACK,
+    DROPPED,
     kept({ keeps: [keeps("a lot"), keeps("a lot", "agent"), keeps("to the brim", "board")], storage: "tight" }),
   ],
   [
+    "a-full-storage-keeps-the-largest-that-may-stay",
+    DROPPED,
+    kept({ leave: "by hand", keeps: [keeps("to the brim", "editor", true), keeps("a lot", "agent", true)], storage: "tight" }),
+  ],
+  [
     "a-full-storage-and-a-script-that-keeps-nothing",
-    BACK,
+    DROPPED,
     kept({ fields: [field("text")], keeps: [keeps("nothing"), keeps("a lot", "agent"), keeps("a lot", "board")], storage: "tight" }),
+  ],
+  ["two-that-fill-the-storage-and-fit", BACK, kept({ keeps: [keeps("to the brim"), keeps("to the brim", "agent")], storage: "tight" })],
+  [
+    "three-that-may-each-stay-but-are-too-much-together",
+    DROPPED,
+    kept({
+      fields: [field("text")],
+      scroll: "down",
+      keeps: [keeps("to the brim"), keeps("to the brim", "agent"), keeps("to the brim", "board")],
+      storage: "tight",
+    }),
+  ],
+  [
+    "a-storage-too-small-for-what-a-script-keeps-keeps-the-page",
+    DROPPED,
+    kept({ leave: "by hand", fields: [field("text")], scroll: "down", keeps: [keeps("to the brim", "editor", true)], storage: "scant" }),
+  ],
+  [
+    "a-small-storage-keeps-the-little-there-is",
+    DROPPED,
+    kept({ fields: [field("text")], keeps: [keeps("a little"), keeps("a lot", "agent")], storage: "scant" }),
+  ],
+  [
+    "a-small-storage-and-one-that-may-not-go-alone",
+    DROPPED,
+    kept({ fields: [field("text")], keeps: [keeps("a little"), keeps("to the brim", "agent")], storage: "scant" }),
   ],
   ["a-script-that-fails-to-keep", BACK, kept({ keeps: [keeps("throws"), keeps("a little", "agent")] })],
   [

@@ -5,14 +5,34 @@
 // entry say; any one change to the Worker, a setting, a binding or a front door answer, or a read that fails, makes it
 // fail and name that fact. On an instance for members only, a stranger reads no static file: a known gap, where the
 // audit proves only that each is refused (a redirect only to sign in), and fails on one a stranger gets.
+// The audit only reads: GETs with the token at the instance's own addresses of the API, GitHub's build of the commit
+// that the Worker names, and a stranger's requests at the front door, which follow no redirect. A read that is refused,
+// fails or answers in another shape fails its facts, and the rest of the report stands. The evidence folder holds what
+// the audit read, each file under its sha-256, and no secret (./cloudflare-audit-evidence.ts).
 //
 // The world is Cloudflare's API as a fake fetch that serves the Worker a deploy of GitHub's build makes
 // (worker-form.ts, workerMetadata), and a front door that answers as the server does for a stranger, only at the
-// instance's own address.
+// instance's own address: a second fake fetch, so the requests are the audit's own (realCloudflareOutside's `get` and
+// `request`).
 //
-// Below the standard: 32% of the faults planted in deploy/hosts/cloudflare/audit.ts are caught (33 of 103).
+// Trap: nothing here may leave the process, also not with a fault that gaps.ts plants (its workers run without
+// tests/helpers/no-network.ts). realCloudflareOutside's `github` runs git and asks ghcr.io: the drive never calls it,
+// and gives the audit the world's release. Its `get` and `request` call the global fetch as their first step, before
+// any await: the drive puts the fake in the global's place only for that step (asStranger), so no late request and no
+// other test ever meets it. If they come to ask after an await, give them a fetch of their own before you change this.
 //
-// Survivors: 271 of the 294 faults that gaps.ts plants in deploy/hosts/cloudflare/posture.ts are caught.
+// Survivors: 96 of the 103 faults that gaps.ts plants in deploy/hosts/cloudflare/audit.ts are caught.
+//   - `r?.deployments ?? []` and `latest ? … : null` (2): with no list, or no deployment in it, the fault throws in
+//     the read, and orNull gives null, as the code does for no deployment (api-no-deployment).
+//   - `latest.versions ?? []` (1): for a deployment that lists no version, code.deployment fails either way: it shows
+//     nothing, or UNREAD with the fault (api-deployment-no-versions).
+//   - `script_runtime ?? {}` (1): for a version with no runtime config, code.runtime fails either way: it shows each
+//     value as missing, or UNREAD with the fault (code-no-runtime).
+//   - "find the database" (1): words of an error that orNull drops.
+//   - `?.uuid ?? null` (1): with no database of that name, judge reads undefined as it reads null (settings-db-gone).
+//   - `o.version?.bindings ?? null` in the evidence (1): each use reads undefined as it reads null.
+//
+// Survivors: 272 of the 294 faults that gaps.ts plants in deploy/hosts/cloudflare/posture.ts are caught.
 //   - servedAs, a page against the build's (3): `k > 0` differs only for a page that starts with </body>; a page of
 //     the same length with the same start and end is the same bytes, which the hash caught before; `||` for `&&`
 //     differs only for a page with no </body>, and the build's page has one.
@@ -20,10 +40,11 @@
 //   - the Access team's address (2): they differ only for a team that is no plain name, or a setting with neither an
 //     authorize address nor a team. No shape has one.
 //   - refused, a redirect's status (3): `<= 300` and `> 400` differ only for an answer 300 or 400 with a Location, and
-//     the front door's redirects are 302; `return false` as undefined counts as not refused too.
+//     the front door's redirects of a file are 302; `return false` as undefined counts as not refused too.
 //   - `?? 0` of the three counts in refusedFiles (3): with no list of files the fact is UNREAD and reads no count.
-//   - runtimeLine's `??` for a value that is missing (7): the upload and the version that the fake serves have each
-//     value. The five changes of one value each catch the faults that drop the value.
+//   - runtimeLine's `??` for a value that is missing (6): the upload has each value, and so does the version, but in
+//     code-no-runtime, where the line differs from the build's either way. The five changes of one value each catch
+//     the faults that drop the value.
 //   - `b.text ?? ""` (1): the fake gives each plain setting its text.
 //   - `text?.ERGA_VERSION ?? null` (1): each use reads undefined as it reads null.
 //   - `text.ERGA_UPLOAD ?? ""` (1): differs only in settings.ERGA_UPLOAD of a Worker with no ERGA_UPLOAD. No change
@@ -34,12 +55,7 @@ import { Arbitrary, Schema } from "effect";
 import { UNREAD } from "../../../deploy/audit.ts";
 import type { CloudflareEntry } from "../../../deploy/cli/config.ts";
 import type { Release } from "../../../deploy/deployer/release-format.ts";
-import {
-  auditCloudflare,
-  type CloudflareAuditRun,
-  type CloudflareOutside,
-  realCloudflareOutside,
-} from "../../../deploy/hosts/cloudflare/audit.ts";
+import { auditCloudflare, type CloudflareOutside, realCloudflareOutside } from "../../../deploy/hosts/cloudflare/audit.ts";
 import { releaseBindings } from "../../../deploy/hosts/cloudflare/deployer/bindings.ts";
 import {
   type CloudflareSpec,
@@ -62,7 +78,7 @@ const DB_ID = "2cf77b0c-99f2-4b80-9d4a-127bc807676f";
 const HOST = "erga.example.com";
 const API = "https://api.cloudflare.com/client/v4";
 const SCRIPT = "/accounts/acc1/workers/scripts/erga-example";
-/** Each address the audit of this instance may ask Cloudflare's API: its account's, its Worker's, its serving version's. */
+/** Each address the audit of this instance may ask Cloudflare's API: its account's, its Worker's, its version's. */
 const READS = [
   `${SCRIPT}/deployments`,
   `${SCRIPT}/versions/${VID}`,
@@ -70,7 +86,7 @@ const READS = [
   "/accounts/acc1/d1/database?name=erga-example",
   "/accounts/acc1/workers/scripts",
 ].map((path) => API + path);
-/** The API token and a secret's value: neither shows in a fact or in the evidence, and the token goes only to the API. */
+/** The API token and a secret's value: neither shows in a fact or in the evidence; the token goes only to the API. */
 const TOKEN = "cf-token-never-shown";
 const SECRET = "s3cr3t-value-never-shown";
 const LARGE = "7".repeat(64);
@@ -161,6 +177,7 @@ const CHANGES = {
   "settings-db-other": () => ["settings.bindings", ANY, ANY],
   "settings-bucket-other": () => ["settings.bindings", bindingsWith("erga-example-files"), bindingsWith("someone-elses-bucket")],
   "settings-db-unread": () => ["settings.bindings", UNREAD, ANY],
+  "settings-db-gone": () => ["settings.bindings", UNREAD, ANY],
   "front-mcp-open": (s: Shape) => ["front.mcp", s == "agents-off" ? "404" : "401", "200"],
   "front-page-flipped": (s: Shape) => (gated(s) ? ["front.page", "refused", "200"] : ["front.page", "200", "401"]),
   "front-http-served": () => ["front.http", "refused", "200"],
@@ -168,14 +185,15 @@ const CHANGES = {
   "front-probe-unread": (s: Shape) => ["front.mcp", s == "agents-off" ? "404" : "401", UNREAD],
   // Plain HTTP that only sends a stranger to HTTPS is not served.
   "front-http-redirects": () => null,
-  "front-page-redirects": (s: Shape) => (gated(s) ? null : ["front.page", "200", "redirect https://elsewhere.example.net/"]),
+  // The page sends a stranger to sign in: as it may for members only, and as an open instance never does.
+  "front-page-to-sign-in": (s: Shape) => (gated(s) ? null : ["front.page", "200", "redirect /_edge/sign-in?next=%2F"]),
   "api-unread": () => ["code.deployment", "one version, at 100%", UNREAD],
   "api-unreachable": () => ["code.deployment", "one version, at 100%", UNREAD],
   "api-not-json": () => ["code.deployment", "one version, at 100%", UNREAD],
   "api-no-deployment": () => ["code.deployment", "one version, at 100%", UNREAD],
   "api-deployment-no-versions": () => ["code.deployment", "one version, at 100%", ANY],
   "api-version-unread": () => ["code.version-record", "a 12-digit commit", UNREAD],
-  "api-version-other-shape": () => ["code.version-record", "a 12-digit commit", UNREAD],
+  "api-version-no-bindings": () => ["code.version-record", "a 12-digit commit", UNREAD],
   "api-deployer-unread": () => ["settings.bindings", UNREAD, ANY],
 } satisfies Record<string, (s: Shape) => Shows>;
 type Change = keyof typeof CHANGES;
@@ -209,7 +227,7 @@ const ALSO: Partial<Record<Change, Also>> = {
   "api-no-deployment": noVersion,
   "api-deployment-no-versions": noVersion,
   "api-version-unread": versionUnread,
-  "api-version-other-shape": versionUnread,
+  "api-version-no-bindings": versionUnread,
   "code-split-deployment": topVersion,
   "code-split-top-first": topVersion,
   "code-no-github-build": noBuild,
@@ -226,13 +244,13 @@ const SETTINGS_FACTS = ["settings.bindings", "settings.secrets", "settings.no-de
 /** The settings only the build's own upload gives (the entry gives the rest). */
 const BUILD_SETTINGS = ["settings.ERGA_VERSION", "settings.ERGA_UPLOAD"];
 
-/** For a failed read: the facts that rest on it, which must all fail. */
 const onVersion = (id: string) => id.startsWith("code.") || id.startsWith("settings.");
 const onBuild = (id: string) =>
   [...BUILD_SETTINGS, "code.modules", "code.server-module", "code.runtime", "code.static-files", "settings.bindings"].includes(id);
 const onHealth = (id: string) => id.startsWith("code.health");
 const onModules = (id: string) => ["code.modules", "code.server-module"].includes(id);
 const onUpload = (id: string) => [...BUILD_SETTINGS, "code.runtime", "settings.bindings"].includes(id);
+/** For a failed read: the facts that rest on it, which must all fail. */
 const RESTS_ON: Partial<Record<Change, (id: string) => boolean>> = {
   "api-unread": onVersion,
   "api-unreachable": onVersion,
@@ -240,7 +258,7 @@ const RESTS_ON: Partial<Record<Change, (id: string) => boolean>> = {
   "api-no-deployment": onVersion,
   "api-deployment-no-versions": onVersion,
   "api-version-unread": onVersion,
-  "api-version-other-shape": onVersion,
+  "api-version-no-bindings": onVersion,
   "code-no-github-build": onBuild,
   "code-github-fails": onBuild,
   "code-health-garbage": onHealth,
@@ -249,6 +267,7 @@ const RESTS_ON: Partial<Record<Change, (id: string) => boolean>> = {
   "code-modules-unread": onModules,
   "code-modules-refused-body": onModules,
   "settings-db-unread": onUpload,
+  "settings-db-gone": onUpload,
   "api-deployer-unread": onUpload,
   "front-unreachable": (id) => id.startsWith("front.") || id.startsWith("code.health") || id == "code.static-files",
 };
@@ -294,7 +313,7 @@ interface Outcome {
   wronglyOk: string[];
   /** What the changed (or baseline) fact shows: [id, expected, observed], each sha-256 as #. */
   shows: Shows;
-  /** On a failed read: what the other facts named for it (ALSO) show. */
+  /** What the other facts named for the change (ALSO) show. */
   also: Shows[];
   unrecorded: string[];
   /** The changed fact, when the audit did not fail on it. */
@@ -457,9 +476,9 @@ defineOracle<Plan, Plan, Outcome>({
           ["members", "front-unreachable"],
           ["members-access", "code-members-redirect-sign-in"],
           ["members-access", "code-members-redirect-elsewhere"],
-          ["members", "front-page-redirects"],
+          ["members", "front-page-to-sign-in"],
           ["agents-off", "front-probe-unread"],
-          ["members", "api-version-other-shape"],
+          ["members", "api-version-no-bindings"],
         ] as const
       ).map(([shape, c]) => con(`change-${c}-${shape}`, [CHANGES[c](shape) ? "fail" : "pass"], () => ({ shape, change: c }) as Plan)),
       ...(Object.keys(CHANGES) as Change[])
@@ -580,7 +599,8 @@ defineOracle<Plan, Plan, Outcome>({
           }
           if (path == `${SCRIPT}/versions/${VID}`) {
             if (c == "api-version-unread") return denied();
-            if (c == "api-version-other-shape") return ok({ id: VID });
+            // An answer of another shape: a version with no list of bindings.
+            if (c == "api-version-no-bindings") return ok({ id: VID, resources: { script_runtime: runtime } });
             return ok({ id: VID, resources: c == "code-no-runtime" ? { bindings } : { bindings, script_runtime: runtime } });
           }
           if (path == `${SCRIPT}/content/v2` && url.searchParams.get("version") == VID) {
@@ -593,10 +613,9 @@ defineOracle<Plan, Plan, Outcome>({
           }
           if (path == "/accounts/acc1/d1/database") {
             if (c == "settings-db-unread") return denied();
-            return ok([
-              { uuid: "other-db", name: `${url.searchParams.get("name")}-old` },
-              { uuid: DB_ID, name: url.searchParams.get("name") },
-            ]);
+            // The account's databases whose name has the one asked for; with the change, the instance's own is gone.
+            const old = { uuid: "other-db", name: `${url.searchParams.get("name")}-old` };
+            return ok(c == "settings-db-gone" ? [old] : [old, { uuid: DB_ID, name: url.searchParams.get("name") }]);
           }
           if (path == "/accounts/acc1/workers/scripts")
             return c == "api-deployer-unread" ? denied() : ok([{ id: deployerName("erga-example"), tags: [DEPLOYER_TAG] }]);
@@ -613,7 +632,7 @@ defineOracle<Plan, Plan, Outcome>({
           if (c == "front-http-served" && u.protocol == "http:") return { status: 200, body: "" };
           if (c == "front-http-redirects" && u.protocol == "http:") return { ...to(`https://${u.host}${u.pathname}`), status: 301 };
           if (c == "front-page-flipped" && u.protocol == "https:" && u.pathname == "/") return { status: members ? 200 : 401, body: "" };
-          if (c == "front-page-redirects" && u.protocol == "https:" && u.pathname == "/") return to("https://elsewhere.example.net/");
+          if (c == "front-page-to-sign-in" && u.protocol == "https:" && u.pathname == "/") return to("/_edge/sign-in?next=%2F");
           if (c == "code-asset-unread" && u.pathname == "/_erga/style.css") throw new Error("ETIMEDOUT");
           if (members && c == "code-members-file-open" && u.pathname == "/_erga/style.css")
             return { status: 200, body: files[u.pathname]! };
@@ -644,8 +663,8 @@ defineOracle<Plan, Plan, Outcome>({
             return { status: 200, body: JSON.stringify({ ok: true, version: VERSION }) };
           return r;
         };
-        // The network as a stranger has it, in place of the global fetch while the audit runs: only the instance answers,
-        // and a redirect is followed unless the request says not to (as fetch does). No call leaves this process.
+        // The network as a stranger has it: only the instance answers, and a redirect is followed unless the request
+        // says not to (as fetch does).
         const stranger = (async (input: string | URL | Request, init?: RequestInit) => {
           const u = new URL(String(input));
           const method = init?.method ?? "GET";
@@ -658,24 +677,32 @@ defineOracle<Plan, Plan, Outcome>({
           return new Response(r.body as BodyInit, { status: r.status, headers: r.location ? { location: r.location } : {} });
         }) as typeof fetch;
         const entry = { host, worker: spec.target.worker, repo: "github.com/example/erga", branch: "main" } as CloudflareEntry;
+        // The audit's own requests at the front door, each with the stranger's network as the global fetch for the
+        // moment of its call (see the Trap at the top). No call leaves this process.
+        const asStranger =
+          <A extends unknown[], R>(ask: (...a: A) => R) =>
+          (...a: A): R => {
+            const before = globalThis.fetch;
+            globalThis.fetch = stranger;
+            try {
+              return ask(...a);
+            } finally {
+              globalThis.fetch = before;
+            }
+          };
+        const real = realCloudflareOutside(entry);
         const outside: CloudflareOutside = {
-          ...realCloudflareOutside(entry),
           // GitHub's build of the commit is the release above: neither git nor GitHub's registry is asked.
           github: async (v) => {
             if (typeof v != "string" || v != plain("ERGA_VERSION")) reads.add(`asked GitHub for ${v}`);
             if (c == "code-github-fails") throw new Error("ECONNRESET");
             return c == "code-no-github-build" || v != VERSION ? null : gh;
           },
+          get: asStranger(real.get),
+          request: asStranger(real.request),
         };
 
-        const realFetch = globalThis.fetch;
-        globalThis.fetch = stranger;
-        let run: CloudflareAuditRun;
-        try {
-          run = await auditCloudflare(spec, net, TOKEN, outside);
-        } finally {
-          globalThis.fetch = realFetch;
-        }
+        const run = await auditCloudflare(spec, net, TOKEN, outside);
         const written = evidence(entry, run, [SECRET, TOKEN]);
         const plainNames = new Set([...metadata.bindings, ...bindings].filter((b) => b.type == "plain_text").map((b) => b.name));
         const want = expectedShows(p);

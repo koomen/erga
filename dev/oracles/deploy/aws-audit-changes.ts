@@ -42,6 +42,11 @@ const OTHER_TARGET = "arn:aws:elasticloadbalancing:us-west-2:999988887777:target
 /** The machine's permission for celld's port: AWS keeps every source of one port in one permission. */
 const celld = (i: Infra) => i.ipPermissions[0]!;
 const rules = (i: Infra, listener: "HttpListener" | "HttpsListener") => i.rulesByArn.get(i.physByLogical.get(listener)!)!;
+/** A condition of one of the HTTPS listener's rules, by the rule's priority and the condition's field. */
+const condition = (i: Infra, priority: string, field: string) =>
+  rules(i, "HttpsListener")
+    .find((r) => r.Priority == priority)!
+    .Conditions.find((c: { Field: string }) => c.Field == field);
 /** An action of the HTTPS listener's rule that signs people in for the pages (priority 30). */
 const pages = (i: Infra, type: string) =>
   rules(i, "HttpsListener")
@@ -93,6 +98,35 @@ export const EDITS = {
     shows: drifts(ALB),
     infra: (i) => {
       redirect(i).Query = "next=https://attacker.example.com";
+    },
+  },
+  // A rule that no longer holds what it held: the API's rule for another host or without the agents' path, the
+  // changes' rule without DELETE, the forged host's rule for a header nobody sends.
+  "network-alb-rule-host": {
+    shows: drifts(ALB),
+    infra: (i) => {
+      const host = condition(i, "20", "host-header");
+      host.Values = host.HostHeaderConfig.Values = ["other.example.com"];
+    },
+  },
+  "network-alb-rule-path": {
+    shows: drifts(ALB),
+    infra: (i) => {
+      const path = condition(i, "20", "path-pattern");
+      path.Values = path.PathPatternConfig.Values = path.Values.filter((v: string) => v != "/mcp*");
+    },
+  },
+  "network-alb-rule-method": {
+    shows: drifts(ALB),
+    infra: (i) => {
+      const method = condition(i, "22", "http-request-method").HttpRequestMethodConfig;
+      method.Values = method.Values.filter((v: string) => v != "DELETE");
+    },
+  },
+  "network-alb-rule-header": {
+    shows: drifts(ALB),
+    infra: (i) => {
+      condition(i, "1", "http-header").HttpHeaderConfig.HttpHeaderName = "X-Forwarded-Hos";
     },
   },
   "network-alb-other-target": {

@@ -219,8 +219,9 @@ export function makeLiveInfraFromShape(shape: AwsAuditShape) {
     const [kind, [part]] = Object.entries(c.blocks)[0] as [string, Block[]];
     // AWS keeps no order of a condition's values.
     const Values = (of(part!, "values") as string[]).toReversed();
-    if (kind == "host_header") return { Field: "host-header", HostHeaderConfig: { Values } };
-    if (kind == "path_pattern") return { Field: "path-pattern", PathPatternConfig: { Values } };
+    // (A host or a path comes twice: AWS still fills the field `Values` that it had before the configs.)
+    if (kind == "host_header") return { Field: "host-header", Values, HostHeaderConfig: { Values } };
+    if (kind == "path_pattern") return { Field: "path-pattern", Values, PathPatternConfig: { Values } };
     if (kind == "http_request_method") return { Field: "http-request-method", HttpRequestMethodConfig: { Values } };
     if (kind == "http_header") return { Field: "http-header", HttpHeaderConfig: { HttpHeaderName: of(part!, "http_header_name"), Values } };
     throw new Error(`A condition of the template that this world cannot read: ${kind}`);

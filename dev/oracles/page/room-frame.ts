@@ -1,6 +1,41 @@
 // Erga Oracle for Page Runtime room frame coordinator (`page-runtime/room/frame.ts`).
 //
-// Below the standard: 45% of the faults planted in page-runtime/room/frame.ts are caught (373 of 811).
+// Survivors: 143 of the 814 faults planted in page-runtime/room/frame.ts are not caught (671 are: 82%).
+//   4  The tool plants none and counts them: a `+` between two strings stays as it is (gaps.ts, __gmAdd).
+//      Lines 126, 189, 533, 694.
+//   8  A page on an origin of its own (reader.worker: 291, 308, 349, 387). Its copy of the page and its kept
+//      replica need IndexedDB (kept.ts, shared/browser/offline.ts), which the page of these histories has not.
+//   6  The text editor's half fails to load (319-324). Here it is loaded before the page asks, and no network fails.
+//   8  Words for a person at DevTools, which no code reads: the performance marks (84, 305, 582), the error on a
+//      page that is no document's (88), the log line of a stopped reload (903).
+//   9  When the text editor's half loads, not whether the page gets it (299, 300, 312, 314): loaded early, edit()
+//      asks the page again (line 484); `once: false` leaves a listener whose promise is settled; and a page that
+//      is "complete" has a DOMContentLoaded time, so either half of line 299's test says so.
+//  15  undefined for null, or a return value that no caller reads (101, 206, 350, 396, 460, 563, 614, 644, 682,
+//      700, 703, 798, 831, 879, 1022): each reader takes both the same way (`?.`, `!x`, `== null`).
+//  19  A second guard holds. The state machine drops what is not of its run and phase (frame-state.ts: 421, 816,
+//      835, 850). send() takes the room's note down in the step that made it when nobody edits (416). A timer or
+//      a listener that outlives the editor finds no page and no editor (602, 928, 952, 957). A second refresh
+//      loop ends in a reload that reload() refuses (784, 793). collab and me are there together (184).
+//  38  The same value, or the same picture. 0 for a size under 0, "" for no corner (144-151). At the edge the page
+//      moves by 0 (265). `base` is read by no code, and the folders count the same (96). "idle" is never compared
+//      (99). The comments know their own words (201). A timescale never set reads as 1 (207). What is in place
+//      is placed again (239, 377, 614, 985-1000; 1035, 1039: the moves watcher hears the same scroll). The inner
+//      test decides (474, 498, 505). The part is gone, or the next mount replaces it (553, 559, 577, 609).
+//      Set.delete of what is not there (689). fileHandle answers null for no path (396).
+//  15  Always so while a page is edited: the viewer's port (352-355), the room (288, 563, 651, 879), the page
+//      (871), a list of held keys (833), a reload's reason (884: render.ts names one each time), the page's
+//      folder under the prefix (692), `collab == c` while its watcher lives (453). A notice with a fix has ": "
+//      (645: change.ts, refuse). A commenter makes no edit to watch (451).
+//  17  Not played. A caret whose range has no box (262, 263: each has one on this page). The editor's text and
+//      the room's apart after an own edit (498, 501: only if a change of the room's never reached the page; 453:
+//      its watcher asked after the room changed). A picture of the page that changes and was not on its way
+//      (372). The editor stopped in the task that rendered it, or while a dropped file is measured (530, 690).
+//      A file pasted where the page has no point (733). A "/" choice in a paragraph that is no "/" any more
+//      (739). A page that is no document's (88).
+//   3  Throws in a task or a listener of its own where the original does nothing, and nothing shown, sent or
+//      stored changes: no first word or zoom to read (271, 273), a change of the room's while standing by (361).
+//   1  The same on a Mac, where the suite runs (619: isMac ? e.metaKey : e.ctrlKey).
 
 import { Arbitrary, Schema } from "effect";
 import * as Y from "yjs";
@@ -674,7 +709,7 @@ defineOracle<FrameMode>({
   law: {
     id: "room-frame-coordinator-lifecycle-uploads-drops-and-reload",
     statement:
-      "frame.ts coordinates room sync over the shell MessagePort, exposes ergaFrame and __ergaFile, applies remote/agent edits and file restyles, enforces commenter read-only and upload removal, routes dropped files through placeAt/dropEdit/erga-upload, handles reload/flush/keep/pagehide carry state, and reacts to stale epochs per mode.",
+      "frame.ts coordinates room sync over the shell MessagePort, exposes ergaFrame and __ergaFile, applies remote/agent edits and file restyles, enforces commenter read-only and upload removal, routes dropped files through placeAt/dropEdit/erga-upload, handles reload/flush/keep/pagehide carry state, and reacts to stale epochs per mode; with the text editor on the page, the keys held while it loads, typing, carets, comments, bars and files at the caret go through it the same way.",
     authority: "page-runtime/room/frame.ts",
   },
   arbitrary: Arbitrary.schema(FrameModeSchema),

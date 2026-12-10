@@ -7,9 +7,12 @@
 //     while a script holds it back, and only after what they wrote was sent.
 //   - kept (./live-kept-histories.ts): what the page that goes keeps (fields, scroll, focus, what scripts ask it to
 //     keep) and what the page that comes puts back, never over what the person did since.
+// It holds the fixes of three bugs: a storage too small for what the scripts keep kept nothing, not even the page's
+// fields and scroll (kept); a panel scrolled only sideways came back at the start when its content came late (kept);
+// the note went on with the words of a connection that was back while a newer one was down (said).
 // Imported by dev/oracles/client/client-machines.oracle.test.ts.
 //
-// Survivors: 502 of the 557 faults that gaps.ts plants in client/live/live.ts are caught.
+// Survivors: 509 of the 563 faults that gaps.ts plants in client/live/live.ts are caught.
 //   - text joined with `+` (6): the tool's fault changes only a sum of numbers, so these run as written.
 //   - `return false`, `return {}` and `return 0` as undefined (3): the caller asks only whether it is true, spreads
 //     it (nothing adds nothing), or does not read it.
@@ -17,8 +20,6 @@
 //     down writes it again.
 //   - `if (out) return` in signedOut (1): the second time the list of listeners is empty and the note has its link.
 //   - the note's link made again each time (1): the note ends with the same words and the same link.
-//   - `"online"` (1): when the browser is online again with a connection still down, the note is already shown; the
-//     call only sets a timer for it.
 //   - how the note and its link look (4): the oracle does not read their styles.
 //   - `passive`, and `once` and `passive` of the next page's touch listeners (3): no listener here stops an event,
 //     and a second touch sets the same mark.
@@ -49,9 +50,29 @@ import { Arbitrary, Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";
 import { RESTORE_KEY, type Saved } from "../../../client/live/restore.ts";
 import { defineOracle, differs, pass } from "../index.ts";
-import { asksDrive, asksFixed, asksModel, AsksSchema, saidDrive, saidFixed, saidModel, SaidSchema } from "./live-asks-histories.ts";
+import {
+  asksDrive,
+  asksFixed,
+  asksModel,
+  AsksSchema,
+  backWhileAnotherIsDown,
+  saidDrive,
+  saidFixed,
+  saidModel,
+  SaidSchema,
+} from "./live-asks-histories.ts";
 import { FakeDetailsElement, FakeInputElement, FakeSelectElement, FakeTextAreaElement, withLiveEnv } from "./live-dom-harness.ts";
-import { keptDrive, keptFixed, keptModel, KeptSchema, momentDrive, momentFixed, momentModel, MomentSchema } from "./live-kept-histories.ts";
+import {
+  keptDrive,
+  keptFixed,
+  keptModel,
+  KeptSchema,
+  keptStates,
+  momentDrive,
+  momentFixed,
+  momentModel,
+  MomentSchema,
+} from "./live-kept-histories.ts";
 
 const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -75,7 +96,7 @@ defineOracle({
   law: {
     id: "client-live-restyle-safe-reload-and-state-restore",
     statement:
-      "An open page asks the server about its code as it loads, every minute while it is shown, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. The page that comes puts them back, never over what the person did since. While a connection stays down, or the person is signed out, a note at the foot of the page says so.",
+      "An open page asks the server about its code as it loads, every minute while it is shown, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. When the storage is too small, what the scripts keep goes first, the largest before the rest, and the page's own fields and scroll stay. The page that comes puts them back, never over what the person did since, and a scroll once there is room for it down and across. While a connection stays down, or the person is signed out, a note at the foot of the page says so; it does not go on with the words of a connection that is back.",
     authority: "client/live/live.ts",
   },
   arbitrary: Arbitrary.schema(ReloadHistorySchema),
@@ -133,6 +154,9 @@ defineOracle({
     "live:held-back",
     "live:put-back",
     "live:note",
+    "live:keepers-dropped",
+    "live:sideways-late",
+    "live:note-after-another-is-back",
   ],
   model: (h: ReloadHistory): unknown =>
     h.kind == "asks"
@@ -164,11 +188,13 @@ defineOracle({
         if (h.kind == "kept") {
           const seen = await keptDrive(h);
           if (seen.fields.some((f) => f.inputs) || seen.keeps.some((k) => k != "nothing")) observe("reach", "live:put-back");
+          for (const state of keptStates(h)) observe("reach", state);
           return observe("reload", seen);
         }
         if (h.kind == "said") {
           const seen = await saidDrive(h);
           if (seen.seen.some((n) => n)) observe("reach", "live:note");
+          if (backWhileAnotherIsDown(h)) observe("reach", "live:note-after-another-is-back");
           return observe("reload", seen);
         }
         let kind = "bad";

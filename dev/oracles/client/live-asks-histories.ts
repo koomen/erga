@@ -289,9 +289,10 @@ const signedOutAfter = (h: Said) =>
   h.signedOut == "never" ? -1 : h.signedOut == "midway" ? Math.floor((h.steps.length - 1) / 2) : h.steps.length - 1;
 
 /**
- * One line in the corner while a connection that was up is down: after 4 s, at once when the browser is offline; at
- * once and for good for one that is gone. It says what the first such connection asked for, else "Reconnecting…"; a
- * connection that asked for silence doesn't count. It goes when none is left. Signed out, it says so, with the way in.
+ * One line in the corner while a connection that was up is down: once the one longest down has been so for 4 s, at
+ * once when the browser is offline; at once and for good for one that is gone. It says what the first such connection
+ * asked for, else "Reconnecting…"; a connection that asked for silence doesn't count. It goes when none is left, and
+ * until the 4 s have passed again when the one that was down for long is back. Signed out, it says so, with the way in.
  */
 export function saidModel(h: Said) {
   let now = 0;
@@ -310,8 +311,10 @@ export function saidModel(h: Said) {
       return;
     }
     const wait = out || !online || gone.length ? 0 : Math.min(...down.map((c) => c.since)) + 4000 - now;
-    if (wait > 0) due = now + wait;
-    else if (out) shown = { text: "You are signed out. Sign in", role: "alert", clickable: true };
+    if (wait > 0) {
+      due = now + wait;
+      shown = null;
+    } else if (out) shown = { text: "You are signed out. Sign in", role: "alert", clickable: true };
     else shown = { text: down.find((c) => c.note)?.note ?? "Reconnecting…", role: "status", clickable: false };
   };
   const pass = (ms: number) => {
@@ -348,6 +351,17 @@ export function saidModel(h: Said) {
   seen.push(shown);
   const next = `/auth/sign-in?next=${encodeURIComponent("/docs/42?tab=edit#sec")}`;
   return { seen, link: out ? ["/auth/sign-in", next] : null };
+}
+
+/** A connection that was down is back while another is still down. */
+export function backWhileAnotherIsDown(h: Said): boolean {
+  const at = new Map<string, string>();
+  return h.steps.some((s) => {
+    const back = s.what == "up" && at.get(s.name) == "down" && [...at].some(([name, state]) => name != s.name && state == "down");
+    if (s.what == "left") at.delete(s.name);
+    else if (s.what != "offline" && s.what != "online") at.set(s.name, s.what);
+    return back;
+  });
 }
 
 export async function saidDrive(h: Said): Promise<ReturnType<typeof saidModel>> {
@@ -541,6 +555,24 @@ export const saidFixed = named<Said>("said", [
     "the-first-with-words-of-its-own-speaks",
     NOTE,
     said([step(0, "down"), step(1000, "down", { ...events, ...own }), step(4000, "up"), step(1000, "online")]),
+  ],
+  [
+    "an-older-connection-s-words-go-when-it-is-back",
+    [...NOTE, "live:note-after-another-is-back"],
+    said([
+      step(0, "up"),
+      step(0, "down", own),
+      step(6000, "up", events),
+      step(0, "down", { ...events, ...own }),
+      step(0, "up"),
+      step(1000, "up"),
+      step(4000, "online"),
+    ]),
+  ],
+  [
+    "the-usual-words-go-too-when-their-connection-is-back",
+    [...NOTE, "live:note-after-another-is-back"],
+    said([step(0, "down"), step(4000, "down", events), step(1000, "up"), step(3999, "online")]),
   ],
   ["down-after-gone-was-never-up", NOTE, said([step(0, "gone"), step(0, "down"), step(6000, "online")])],
   ["up-all-along", [], said([step(0, "up"), step(6000, "up", events), step(6000, "online")])],

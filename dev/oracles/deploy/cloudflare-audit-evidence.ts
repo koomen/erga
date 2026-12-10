@@ -67,7 +67,7 @@ export function evidence(entry: CloudflareEntry, run: CloudflareAuditRun, never:
         names
           .filter((n) => n != "SHA256SUMS")
           .map((n) => `${sha256(text[n]!)}  ${n}\n`)
-          .join("") && hash == sha256(text.SHA256SUMS)
+          .join("") && hash == sha256(text.SHA256SUMS ?? "")
     );
     hold(
       "facts.json holds each fact of the run, and facts.txt says PASS or FAIL for each",

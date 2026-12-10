@@ -1,12 +1,15 @@
 // Oracle: `bun erga audit` is a complete answer for an AWS instance (`deploy/hosts/aws/audit.ts` auditInstance,
-// `deploy/hosts/aws/posture.ts`). For every deploy shape the audit records the full set of security facts (the code
+// `deploy/hosts/aws/posture.ts`). For every deploy shape the audit records exactly the shape's security facts (the code
 // that runs, the edge, the settings, the network, the front door) and passes on a deployment that is exactly what the
-// code and the entry say; any one change to a deployed unit, a setting, a network rule or a front door answer, or a
-// read that fails, makes it fail and name that fact.
+// Terraform module, the code and the entry say, audited with an intact audit bundle; any one change to a deployed unit,
+// a setting, a network rule, a front door answer or the bundle on disk, or a read that fails, makes it fail and name
+// that fact (a refused read of an edge or network unit stops it with AWS's error). The evidence folder it leaves backs
+// each fact (aws-audit-evidence.ts).
 //
-// The world is real AWS answers from the stack's own template (aws-audit-world.ts), a machine that loaded GitHub's
-// build of the commit with the entry's settings (deployer/aws.ts awsVars, celld.ts celldProject), and a front door
-// that answers as the load balancer's rules (or the open server) do.
+// The world is AWS's answers for the stack's own template (aws-audit-world.ts reads alb.tf and machine.tf), a machine
+// that loaded GitHub's build of the commit with the entry's settings (deployer/aws.ts awsVars, celld.ts celldProject),
+// and a front door that answers as the load balancer's rules do. aws-audit-changes.ts holds the changes that edit
+// AWS's answers or the bundle; the others are in the drive below.
 //
 // Below the standard: 55% of the faults planted in deploy/hosts/aws/audit.ts are caught (327 of 588).
 
@@ -26,6 +29,7 @@ import { UNREAD } from "../../../deploy/audit.ts";
 import type { FrontAnswer, FrontProbe } from "../../../deploy/live/front.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { EDITS, type Edit, H, type Shows, writtenOtherwise } from "./aws-audit-changes.ts";
+import { evidenceWrong } from "./aws-audit-evidence.ts";
 import { type AuditFront, getShape, makeLiveInfraFromShape, OIDC } from "./aws-audit-world.ts";
 
 const con = <H>(name: string, enters: readonly string[], build: () => H) => ({ name, bases: 1, enters, build });
@@ -203,7 +207,10 @@ interface Outcome {
   ok: boolean;
   /** The error the audit stops with, when it gives no facts. */
   stops: string | null;
-  /** Each fact's group is its id's first word, a fact the audit could not read never passes, and ok is all facts'. */
+  /**
+   * Each fact's group is its id's first word and it says what was expected and what was observed, a fact the audit
+   * could not read never passes, and ok is all facts'.
+   */
   consistent: boolean;
   /** Facts that passed, or failed without a word of it, though the read they rest on failed. */
   wronglyOk: string[];
@@ -219,9 +226,20 @@ interface Outcome {
   falseAlarms: string[];
   /** AWS calls the audit made that the auditor policy (terraform/audit.tf) does not allow, AWS-RunShellScript among them. */
   outsidePolicy: string[];
+  /** What does not hold of the evidence folder the audit leaves (aws-audit-evidence.ts). */
+  evidence: string[];
 }
 
-const quiet = { consistent: true, wronglyOk: [], unrecorded: [], unexpected: [], missed: null, falseAlarms: [], outsidePolicy: [] };
+const quiet = {
+  consistent: true,
+  wronglyOk: [],
+  unrecorded: [],
+  unexpected: [],
+  missed: null,
+  falseAlarms: [],
+  outsidePolicy: [],
+  evidence: [],
+};
 const model = (p: Plan): Outcome => {
   const shows = CHANGES[p.change](p.front) as Shows;
   if (shows && "stops" in shows) return { ...quiet, ok: false, stops: shows.stops, shows: null };
@@ -505,7 +523,8 @@ defineOracle<Plan, Plan, Outcome>({
             }
             if (svc == "ec2" && op == "describe-security-groups") {
               if (args.includes("--filters")) return { SecurityGroups: p.front == "alb-priv" ? [{ GroupId: "sg-nlb-3333" }] : [] };
-              if (arg(args, "--group-ids") != "sg-fw-1111") throw new Error("InvalidGroup.NotFound");
+              const group = arg(args, "--group-ids");
+              if (group != "sg-fw-1111") throw new Error(group?.startsWith("sg-") ? "InvalidGroup.NotFound" : "InvalidGroupId.Malformed");
               const open =
                 c == "network-fw-open" ? [{ IpProtocol: "tcp", FromPort: 8080, ToPort: 8080, IpRanges: [{ CidrIp: "0.0.0.0/0" }] }] : [];
               return { SecurityGroups: [{ IpPermissions: [...infra.ipPermissions, ...open] }] };
@@ -516,12 +535,12 @@ defineOracle<Plan, Plan, Outcome>({
               return { LoadBalancers: [{ LoadBalancerArn: ALB_ARN, SecurityGroups: ["sg-alb-2222"] }] };
             }
             // Every other call of the load balancer names it.
+            if (op == "describe-load-balancer-attributes") albAttrsCalled = true;
             if (svc == "elbv2" && op != "describe-rules" && arg(args, "--load-balancer-arn") != ALB_ARN) throw new Error("ValidationError");
             if (svc == "elbv2" && op == "describe-target-groups") {
               return { TargetGroups: [{ TargetGroupArn: infra.physByLogical.get("TargetGroup") }] };
             }
             if (svc == "elbv2" && op == "describe-load-balancer-attributes") {
-              albAttrsCalled = true;
               if (c == "network-alb-idle-unread") throw new Error("AccessDenied");
               if (c == "network-alb-idle-missing")
                 return { Attributes: infra.albAttributes.filter((a) => a.Key != "idle_timeout.timeout_seconds") };
@@ -605,13 +624,14 @@ defineOracle<Plan, Plan, Outcome>({
               albAttrsCalled == (c != "network-alb-unread") &&
               run.facts.every((f) => f.group == f.id.split(".")[0] && !(f.observed == UNREAD && f.ok)) &&
               run.ok == run.facts.every((f) => f.ok) &&
-              run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string"),
+              run.facts.every((f) => typeof f.expected == "string" && typeof f.observed == "string" && !!f.expected && !!f.observed),
             shows: changed ? [changed.id, hash(changed.id, changed.expected), hash(changed.id, changed.observed)] : null,
             unrecorded: required(p.front).filter((id) => !ids.has(id)),
             unexpected: [...ids].filter((id) => !ofShape.has(id) && !settings.test(id)),
             missed: target && !run.facts.some((f) => f.id == target && !f.ok) ? target : null,
             falseAlarms: want ? [] : run.facts.filter((f) => !f.ok).map((f) => f.id),
             outsidePolicy: outsidePolicy(),
+            evidence: evidenceWrong(entry, run, bundle, join(dir, "evidence"), ["leaked-secret-value"]),
           } satisfies Outcome);
         } finally {
           rmSync(dir, { recursive: true, force: true });
