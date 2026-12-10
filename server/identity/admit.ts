@@ -32,7 +32,7 @@ import { type Platform, type Session, whoOf } from "../platform.ts";
 import { redirect } from "../http.ts";
 import { safeNext } from "../pages/index.ts";
 import { asking, callerOf, DEV, providerFor } from "./caller.ts";
-import { agentModeOf, isAccessMode } from "./mode.ts";
+import { agentModeOf, isAccessMode, isAlbMode } from "./mode.ts";
 
 /** Asked more than once for one request (the route, then the account corner): worked out once. */
 const sessions = new WeakMap<Request, Promise<Session | null>>();
@@ -58,6 +58,8 @@ async function admit(platform: Platform, request: Request): Promise<Session | nu
   if (who.kind == "person") return person(platform, request, who, url);
   return null;
 }
+
+const DAY = 24 * 3_600_000;
 
 /** The requests that came with a sign-in from before their person's last sign-out. */
 const ended = new WeakSet<Request>();
@@ -127,9 +129,18 @@ async function person(platform: Platform, request: Request, who: Extract<Proven,
     return null;
   }
   const as = dev ? url.searchParams.get("user")?.trim().slice(0, 40) : null;
+  // When the sign-in ends, for what it opens that stays open. Behind the load balancer a proof ends minutes after its
+  // request, and the session's end is the load balancer's alone to know: there, a whole sign-in's length from now.
+  // (Not local development's issuer, whose sign-in is made anew for each request.)
+  const ends = ofDev(platform, who)
+    ? null
+    : isAlbMode(platform.signIn)
+      ? Date.now() + (await platform.directory.config.get("sign_in_days")) * DAY
+      : who.e * 1000;
   return {
     login: user.login,
     name,
+    ...(ends != null ? { ends } : {}),
     // A signed-in browser session comes with admin power: Users.isAdmin decides whether that's any.
     admin: true,
     ...(as ? { as } : {}),
@@ -166,6 +177,7 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
       login: grant.login,
       name: (await users.get(grant.login))?.name || grant.login,
       agent: grant,
+      ends: grant.expires,
       ...(grant.scope == "admin" ? { admin: true } : {}),
     };
   }
@@ -176,6 +188,7 @@ async function agent(platform: Platform, request: Request, who: Extract<Proven, 
     login: grant.login,
     name: (await users.get(grant.login))?.name || grant.login,
     agent: grant,
+    ends: grant.expires,
     // Admin power only with the admin scope (Users.isAdmin still decides); a document grant, its one document.
     ...(grant.scope == "admin" ? { admin: true } : {}),
     ...(grant.scope == "document" ? { onlyDoc: grant.docId ?? "-" } : {}),

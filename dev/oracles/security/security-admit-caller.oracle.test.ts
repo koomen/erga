@@ -27,7 +27,16 @@ import { defineOracle, differs, pass, violation } from "../index.ts";
 import { checkAdmitSecurityBoundaries, checkCallerSecurityBoundaries } from "./admit-caller-checks.ts";
 import "./header-stripping.ts";
 import "./sign-in-decides.ts";
-import { toyAccessAgentLabel, toyAdmit, type ToyAdmitState, toyIsLocal, toyProviderFor, toySignedOutAction } from "./toy.ts";
+import {
+  TOY_ACCESS_ENDS,
+  TOY_GRANT_ENDS,
+  toyAccessAgentLabel,
+  toyAdmit,
+  type ToyAdmitState,
+  toyIsLocal,
+  toyProviderFor,
+  toySignedOutAction,
+} from "./toy.ts";
 
 const con = <H>(name: string, _enters: readonly string[], build: () => H) => ({ name, bases: 1, enters: [] as readonly string[], build });
 let edgeProbe = 0;
@@ -82,6 +91,8 @@ interface AdmitObs {
     as?: string;
     avatar?: string;
     agentScope?: string;
+    /** An agent's session ends when its token does: what it opens that stays open (a document's room) ends then. */
+    agentEnds?: number;
   } | null;
   readonly refusedAgent: boolean;
   readonly actingAdmin: boolean;
@@ -275,7 +286,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
   law: {
     id: "admit-sessions",
     statement:
-      "sessionOf admits only valid persons, live grants within scope, or isolate-marked viewRequests on their single document; rejects ended sessions and triggers safe non-open-redirect signedOut cookies clearing; viewRequest strips all forged edge/auth headers.",
+      "sessionOf admits only valid persons, live grants within scope (an agent's session ends when its grant does, a grant's own end or the one an approval through Cloudflare Access gave it), or isolate-marked viewRequests on their single document; rejects ended sessions and triggers safe non-open-redirect signedOut cookies clearing; viewRequest strips all forged edge/auth headers.",
     authority: "server/identity/admit.ts",
   },
   arbitrary: Arbitrary.schema(AdmitPlanSchema),
@@ -465,6 +476,8 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
                 },
           directory: {
             users,
+            // (Behind the load balancer a browser's session ends the setting's days from now: admit.ts.)
+            config: { get: async () => 7 },
             identities: {
               find: async (p: string, sub: string) => {
                 const login = f.baseState.identities[`${p}:${sub}`];
@@ -479,7 +492,9 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
           grants: {
             good: async (who: { g: string }) => {
               const g = f.baseState.grants[who.g];
-              return g && g.active ? { id: g.id, login: g.login, label: "agent", scope: g.scope, docId: g.docId ?? null } : null;
+              return g && g.active
+                ? { id: g.id, login: g.login, label: "agent", scope: g.scope, docId: g.docId ?? null, expires: TOY_GRANT_ENDS }
+                : null;
             },
             forAccessClient: async (_who: unknown, login: string, label: string) => ({
               id: "gAccess",
@@ -487,6 +502,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
               scope: "documents" as const,
               docId: null,
               label,
+              expires: TOY_ACCESS_ENDS,
             }),
           },
         } as unknown as Platform;
@@ -608,7 +624,7 @@ defineOracle<AdmitPlan, AdmitPlan, AdmitObs>({
                 ...(s1.view ? { view: true } : {}),
                 ...(s1.as ? { as: s1.as } : {}),
                 ...(s1.avatar ? { avatar: s1.avatar } : {}),
-                ...(s1.agent ? { agentScope: s1.agent.scope } : {}),
+                ...(s1.agent ? { agentScope: s1.agent.scope, agentEnds: s1.ends ?? 0 } : {}),
               }
             : null,
           refusedAgent: refAgent,

@@ -311,6 +311,7 @@ defineOracle<DocRoutesCase>({
             [DOC_HEADERS.who]: '{"login":"evil","admin":true}',
             [DOC_HEADERS.checked]: "files",
             [DOC_HEADERS.access]: "edit",
+            [DOC_HEADERS.ends]: "1",
             "x-erga-shares": "0",
           },
         });
@@ -322,6 +323,8 @@ defineOracle<DocRoutesCase>({
           "files"
         );
         const fwdNoSess = forwardedAs(spoof, new URL(spoof.url), "/api/files", null, null);
+        // A browser's session brings its sign-in's end to the document; an agent's, nobody's, and the browser's own header do not.
+        const fwdBrowser = forwarded(spoof, new URL(spoof.url), "/api/room", { login: "Ada", name: "Åda", ends: 1_800_000_000_000 });
         const ok =
           eaNamed.named === true &&
           eaDoc.named === false &&
@@ -339,6 +342,11 @@ defineOracle<DocRoutesCase>({
           (fwd.headers.get(DOC_HEADERS.person) ?? "").includes("\\u00c5da") &&
           fwd.headers.get(DOC_HEADERS.checked) === "files" &&
           fwd.headers.get(DOC_HEADERS.via) !== null &&
+          fwd.headers.get(DOC_HEADERS.grant) === TEST_GRANT.id &&
+          fwdBrowser.headers.get(DOC_HEADERS.grant) === null &&
+          fwdBrowser.headers.get(DOC_HEADERS.ends) === "1800000000000" &&
+          fwd.headers.get(DOC_HEADERS.ends) === null &&
+          fwdNoSess.headers.get(DOC_HEADERS.ends) === null &&
           fwdNoSess.headers.get(DOC_HEADERS.person) === null &&
           fwdNoSess.headers.get(DOC_HEADERS.who) === null &&
           fwdNoSess.headers.get(DOC_HEADERS.checked) === null &&

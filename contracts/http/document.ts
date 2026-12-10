@@ -39,6 +39,8 @@ export const DOC_HEADERS = {
   via: "x-erga-via",
   turn: "x-erga-turn",
   grant: "x-erga-grant",
+  /** When a browser's sign-in ends, or an agent's token (ms): a document's room closes the tab it opened then (an agent's, unless renewed). */
+  ends: "x-erga-ends",
   checked: "x-erga-checked",
   access: "x-erga-access",
   view: "x-erga-view",

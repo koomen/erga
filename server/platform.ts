@@ -45,6 +45,11 @@ export interface Session {
   view?: boolean;
   /** Their picture (users.avatar, shared/avatars.ts), read with their row at each request; absent: none. */
   avatar?: string;
+  /**
+   * When what the caller came with ends (ms): a browser's sign-in, an agent's token. What it opened that stays open,
+   * a document's room, closes then; an agent's, unless its token was renewed meanwhile.
+   */
+  ends?: number;
 }
 
 /** A document as its owner's list shows it. */

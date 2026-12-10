@@ -2,15 +2,18 @@
 // every isolate, and bans nobody. A role taken away, and given back, counts at once on every isolate too.
 
 import { expect, setSystemTime, test } from "bun:test";
+import { DOC_HEADERS } from "../../../contracts/http/document.ts";
+import { endsFrom } from "../../../document/model/access.ts";
 import { type Caller, withCaller } from "../../../gate/caller.ts";
 import { ASK } from "../../../gate/core.ts";
 import { Directory, type Param, type Sql } from "../../../server/directory/index.ts";
+import { forwarded } from "../../../server/documents/routes.ts";
 import { text } from "../../../server/http.ts";
 import { sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import { Grants } from "../../../server/identity/grants.ts";
 import { frontSignInDays, isAccessMode, isAlbMode, signInOf } from "../../../server/identity/mode.ts";
 import type { Platform } from "../../../server/platform.ts";
-import { roomChecks } from "../../../worker/objects/room-checks.ts";
+import { grantEnds, roomChecks, tabFrom } from "../../../worker/objects/room-checks.ts";
 import { RoomSocketQueue } from "../../../worker/objects/room-socket-queue.ts";
 import { ROOT, server as app, signIn } from "../../helpers/app.ts";
 import { memory } from "../../helpers/memory-sql.ts";
@@ -240,6 +243,75 @@ test("the age of a person's last sign-in stops nothing of theirs: an agent's tok
   } finally {
     setSystemTime();
   }
+});
+
+test("a sign-in says when it ends, and its document hears it: the gate's end; behind the load balancer a sign-in's length from now; an agent's token's end, which the room reads again when it comes; nobody's request and what a browser claims say none", async () => {
+  const sql = memory();
+  // (The load balancer's session is locked into the setting: two days here.)
+  const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, locked: { sign_in_days: 2 } });
+  await dir.users.add({ login: "root", admin: true }, "bob", { role: "user" });
+  const id = { provider: "sso", subject: "sub-bob" };
+  await dir.identities.link("bob", {
+    ...id,
+    handle: "bob@example.com",
+    name: "Bob",
+    emails: [{ email: "bob@example.com", verified: true }],
+  });
+  const grants = new Grants(sql, dir);
+  const grant = await grants.make({ login: "bob", ...id }, "Claude Code", { scope: "documents" });
+  const platform = (at: "inside" | "alb") =>
+    ({
+      dev: () => false,
+      signIn: { mode: "gate", at, sso: { idp: "oidc" } },
+      directory: dir,
+      grants,
+      pagesDomain: () => "pages.example.com",
+    }) as unknown as Platform;
+  const url = new URL("https://erga.example.com/d/abc/api/room");
+  // The browser's own request claims an end: never what the document hears (the tab that its object makes).
+  const request = (caller: Caller) => withCaller(new Request(url, { headers: { [DOC_HEADERS.ends]: "9" } }), caller);
+  const heard = (session: Awaited<ReturnType<typeof sessionOf>>) =>
+    tabFrom(forwarded(request({ kind: "none" }), url, "/api/room", session)).ends;
+  const now = Date.now();
+  const end = Math.floor(now / 1000) + 300;
+  const bob = (at: "inside" | "alb") =>
+    sessionOf(
+      platform(at),
+      request({ kind: "person", p: "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: now - 1000, e: end })
+    );
+  // Erga's own gate (and Cloudflare Access): the end that the gate gave the sign-in.
+  const own = await bob("inside");
+  expect([own?.login, own?.ends, heard(own)]).toEqual(["bob", end * 1000, end * 1000]);
+  // The load balancer's proof ends in minutes: what opens now ends the setting's two days from now.
+  const DAY = 24 * 3_600_000;
+  const before = Date.now();
+  const alb = await bob("alb");
+  expect(alb!.ends! >= before + 2 * DAY && alb!.ends! <= Date.now() + 2 * DAY).toBe(true);
+  expect(heard(alb)).toBe(alb!.ends!);
+  // An agent's request says its token's end. When that comes the room asks the server for the end now (grantEnds):
+  // the same one until then, a later one after a renewal, and none once the token has ended or was revoked, for
+  // another person, or with no token.
+  const agent = await sessionOf(platform("inside"), request({ kind: "agent", p: "sso", sub: "sub-bob", g: grant.id }));
+  expect([agent?.agent?.id, agent?.ends, heard(agent)]).toEqual([grant.id, grant.expires, grant.expires]);
+  const ends = grantEnds(() => grants);
+  expect([await ends("bob", grant.id), await ends("BOB", grant.id), await ends("root", grant.id), await ends("bob", "")]).toEqual([
+    grant.expires,
+    grant.expires,
+    null,
+    null,
+  ]);
+  expect([await grants.ends("bob", grant.id, grant.expires - 1), await grants.ends("bob", grant.id, grant.expires)]).toEqual([
+    grant.expires,
+    null,
+  ]);
+  await sql.run("UPDATE agent_grants SET expires = ?1 WHERE id = ?2", grant.expires + DAY, grant.id);
+  expect(await grants.ends("bob", grant.id, grant.expires)).toBe(grant.expires + DAY);
+  await grants.revoke("bob", grant.id);
+  expect(await ends("bob", grant.id)).toBeNull();
+  expect(heard(null)).toBeUndefined();
+  // The header: a number of milliseconds, or none.
+  const read = (v?: string) => endsFrom(new Headers(v == null ? {} : { [DOC_HEADERS.ends]: v }));
+  expect([read(), read(""), read("soon"), read("1700000000000")]).toEqual([undefined, undefined, undefined, 1_700_000_000_000]);
 });
 
 test("where a front holds the session (Cloudflare Access, the load balancer), a sign-in lasts the days of its hours, else what setup makes; elsewhere the admins say", () => {

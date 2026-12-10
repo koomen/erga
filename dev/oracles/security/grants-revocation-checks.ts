@@ -148,6 +148,17 @@ export async function checkGrantsAdmitAndUsers(scope: "document" | "documents" |
     await h.sql.run("UPDATE identities SET last_used = ?1 WHERE login = 'bob'", now);
     check(failures, goodOld?.id === gBlank.id && liveOld === true, "a grant must not follow the age of its person's last sign-in");
 
+    // A grant's end, as a room reads it again for an agent's open connection: its row's, and none once it is over.
+    check(
+      failures,
+      (await h.grants.ends("Bob", gBlank.id, now)) === gBlank.expires &&
+        (await h.grants.ends("bob", gBlank.id, gBlank.expires - 1)) === gBlank.expires &&
+        (await h.grants.ends("bob", gBlank.id, gBlank.expires)) === null &&
+        (await h.grants.ends("ada", gBlank.id, now)) === null &&
+        (await h.grants.ends("bob", "", now)) === null,
+      "a grant's end must be its row's, and none once it has ended, for another person, or with no id"
+    );
+
     // 3. list(), setScope(), revoke(), forAccessClient(), and OAuth handoffs.
     const listed1 = await h.grants.list("bob", 1, 0, now);
     const listedAll = await h.grants.list("bob", 10, 0, now);

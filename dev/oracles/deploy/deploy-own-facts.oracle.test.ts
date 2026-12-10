@@ -178,6 +178,9 @@ defineOracle<ParseHistory, ParseHistory, ParseModel>({
           !("value" in parseAnswer("client", "bad space")) &&
           !("value" in parseAnswer("pages", "shared")) &&
           "value" in parseAnswer("pages", "example-pages.com") &&
+          "value" in parseAnswer("signInDays", "30") &&
+          !("value" in parseAnswer("signInDays", "31")) &&
+          !("value" in parseAnswer("signInDays", "99")) &&
           !("value" in parseAnswer("pages", "bad"));
 
         // Longest-match zoneOf

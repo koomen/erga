@@ -253,6 +253,10 @@ export function toyProviderFor(mode: "oauth" | "gate", p: string): string {
   return mode === "gate" ? "sso" : p;
 }
 
+/** When an agent's token ends: its session's end (a grant's own; an approval through Cloudflare Access, made or renewed now). */
+export const TOY_GRANT_ENDS = 1_900_000_000_000;
+export const TOY_ACCESS_ENDS = 1_900_086_400_000;
+
 export function toyAdmit(
   state: ToyAdmitState,
   req: {
@@ -273,6 +277,7 @@ export function toyAdmit(
     as?: string;
     avatar?: string;
     agentScope?: string;
+    agentEnds?: number;
   } | null;
   ended: boolean;
   refusedAgent: boolean;
@@ -311,7 +316,7 @@ export function toyAdmit(
       const u = login ? state.users[login] : undefined;
       if (!u || !u.allowed) return { session: null, ended: false, refusedAgent: true };
       return {
-        session: { login: u.login, name: u.name || u.login, agentScope: "documents" },
+        session: { login: u.login, name: u.name || u.login, agentScope: "documents", agentEnds: TOY_ACCESS_ENDS },
         ended: false,
         refusedAgent: false,
       };
@@ -326,6 +331,7 @@ export function toyAdmit(
         login: grant.login,
         name: u?.name || grant.login,
         agentScope: grant.scope,
+        agentEnds: TOY_GRANT_ENDS,
         ...(grant.scope === "admin" ? { admin: true } : {}),
         ...(grant.scope === "document" ? { onlyDoc: grant.docId ?? "-" } : {}),
       },

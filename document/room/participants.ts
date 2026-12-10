@@ -49,6 +49,7 @@ import type { Asker, Person, Role } from "../model/access.ts";
 import { files } from "../model/content.ts";
 import { colorFor, sameAuthor, type Author } from "../../shared/author.ts";
 import type { StoreError } from "../store/storage.ts";
+import { Ends } from "./ends.ts";
 import { isAwareness, presenceAs, type Connection, type Participant, type Room } from "./room.ts";
 import { Workspace } from "./workspace.ts";
 
@@ -161,6 +162,8 @@ export type Tab = {
   via?: string;
   /** The grant id (x-erga-grant) that opened this socket, if any: used to evict its live sockets on revoke. */
   grant?: string;
+  /** When what opened this socket ends (x-erga-ends, ms): a sign-in, or an agent's token as the server said last (ends.ts). */
+  ends?: number;
   events: boolean;
   /** A viewer's page: it hears what every tab hears, first the version to show, and never joins the room. */
   watch?: boolean;
@@ -236,6 +239,8 @@ export interface ParticipantsHost {
   greet(tell: (msg: { ver: string; digests?: Record<string, string> }) => void): void;
   /** A person's picture, as their tabs know it. */
   avatarOf(person: Person): string | undefined;
+  /** When an agent's grant ends, as the server has it now; null: it is not live. None: an agent's tab ends as a browser's. */
+  grantEnds?(login: string, grant: string): Promise<number | null>;
   /** What a tab hears first: the document's details as its user sees them, and its tree. */
   hello(person: Person, canEdit: boolean): Promise<unknown>;
   /** A tab that hears events joined: what else it hears first (the files on their way). */
@@ -264,10 +269,15 @@ export class Participants<S extends TabSocket = TabSocket> {
   /** The open document's room; null while the document is closed. `only`: a single file's one path. */
   private open: { room: Room; only: string | null } | null = null;
 
+  /** Each message for a tab goes through it: none once the tab's sign-in or token has ended (ends.ts). */
+  private ends: Ends<S>;
+
   constructor(
     private sockets: Sockets<S>,
     private host: ParticipantsHost
-  ) {}
+  ) {
+    this.ends = new Ends<S>(sockets, host, this);
+  }
 
   private get room(): Room {
     if (!this.open) throw new Error("the document is closed");
@@ -310,7 +320,7 @@ export class Participants<S extends TabSocket = TabSocket> {
   join(socket: S, tab = this.sockets.tabOf(socket)): boolean {
     if (!tab || !this.open || this.connOf(tab)) return true;
     const { room } = this.open;
-    const send = (m: string | Uint8Array) => quietly(() => socket.send(m));
+    const send = (m: string | Uint8Array) => this.ends.say(socket, tab, m);
     const json = (msg: unknown) => send(JSON.stringify(msg));
     // A watcher (a viewer's page): first the version to show; it never joins the room.
     if (tab.watch) {
@@ -372,7 +382,7 @@ export class Participants<S extends TabSocket = TabSocket> {
         // (Still closed: with no version kept, working it out opened the document.)
         if (!self.host.isOpen()) {
           const socket = accept();
-          quietly(() => socket.send(JSON.stringify({ type: "view", ...got })));
+          self.ends.say(socket, tab, JSON.stringify({ type: "view", ...got }));
           return socket;
         }
       }
@@ -388,7 +398,9 @@ export class Participants<S extends TabSocket = TabSocket> {
     const self = this;
     return Effect.gen(function* () {
       const tab = self.sockets.tabOf(socket);
-      if (!tab) return;
+      // (An agent's tab past the end it knew says on once the server answers that its token lives.)
+      const over = tab && self.ends.over(socket, tab);
+      if (!tab || (over && !(yield* Effect.promise(() => over)))) return;
       if (typeof data == "string") {
         if (data == PING) {
           quietly(() => socket.send(PONG));
@@ -522,13 +534,16 @@ export class Participants<S extends TabSocket = TabSocket> {
   /** A message for every tab that hears events, whoever's (a new version, a rename, its publishing state). Opens nothing. */
   tellAll(msg: unknown): void {
     const text = JSON.stringify(msg);
-    for (const socket of this.sockets.all()) if (this.sockets.tabOf(socket)?.events) quietly(() => socket.send(text));
+    for (const socket of this.sockets.all()) {
+      const tab = this.sockets.tabOf(socket);
+      if (tab?.events) this.ends.say(socket, tab, text);
+    }
   }
 
   /** A message for a user's own tabs (an editor's: not a watcher, which hears only what every tab does). */
   tell(login: string, msg: unknown): void {
     const text = JSON.stringify(msg);
-    for (const socket of this.tabsOf(login)) quietly(() => socket.send(text));
+    for (const socket of this.tabsOf(login)) this.ends.say(socket, this.sockets.tabOf(socket), text);
   }
 
   /** A user's own tabs: the sockets that hear their events. */
@@ -541,8 +556,10 @@ export class Participants<S extends TabSocket = TabSocket> {
 
   /** The document's comments changed: the tabs that hear it read them again. Opens nothing. */
   commentsChanged(): void {
-    for (const socket of this.sockets.all())
-      if (this.sockets.tabOf(socket)?.comments) quietly(() => socket.send(JSON.stringify({ type: "comments" })));
+    for (const socket of this.sockets.all()) {
+      const tab = this.sockets.tabOf(socket);
+      if (tab?.comments) this.ends.say(socket, tab, JSON.stringify({ type: "comments" }));
+    }
   }
 
   private broadcastPresence(room: Room): void {
@@ -573,14 +590,14 @@ export class Participants<S extends TabSocket = TabSocket> {
     const text = JSON.stringify({ type: "presence", list });
     if (text == this.lastShellPresence) return;
     this.lastShellPresence = text;
-    for (const socket of shells) quietly(() => socket.send(text));
+    for (const socket of shells) this.ends.say(socket, this.sockets.tabOf(socket), text);
   }
 
   private relay(from: S, id: string, data: Uint8Array): void {
     for (const socket of this.sockets.all()) {
       if (socket === from) continue;
       const tab = this.sockets.tabOf(socket);
-      if (tab && tab.id != id && !tab.watch && (!tab.shell || tab.relay)) quietly(() => socket.send(data));
+      if (tab && tab.id != id && !tab.watch && (!tab.shell || tab.relay)) this.ends.say(socket, tab, data);
     }
   }
 
