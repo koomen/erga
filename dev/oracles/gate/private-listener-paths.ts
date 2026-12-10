@@ -1,4 +1,4 @@
-// Standalone private agent listener oracle (`gate/private.ts`), imported by `gate-private-split.oracle.test.ts`.
+// Standalone private agent listener oracle (`gate/private.ts`), imported by `private-split-laws.ts`.
 // Holds every boundary of `isPrivateRequest`, `parsePrivateAuthorize`, `finishPrivateAuthorize`, and `fromPrivate`:
 // shared-secret validation, path allowlist (refusing `/oauth/refresh` and every non-agent path with 404), consistent
 // `privateHost` RFC 9728/8414 metadata, configured-only DCR, PKCE S256 token exchange & live-checked refresh,

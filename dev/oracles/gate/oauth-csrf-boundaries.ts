@@ -1,4 +1,4 @@
-// Adversarial OAuth 2.1/PKCE, RFC 9728 & CSRF gate boundaries oracle, imported by dev/oracles/gate/gate-oauth.oracle.test.ts.
+// Adversarial OAuth 2.1/PKCE, RFC 9728 & CSRF gate boundaries oracle, imported by dev/oracles/gate/oauth-laws.ts.
 // Derived independently from AGENTS.md Rule 1, RFC 6749, RFC 7636, RFC 8414, RFC 9207, RFC 9728,
 // and Fetch Metadata CSRF specs against Erga's public gate interfaces.
 

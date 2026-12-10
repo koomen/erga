@@ -1,5 +1,5 @@
 // Three-way external-agent switch, grant lifetime cap, and trusted-client silent authorize oracles,
-// imported by dev/oracles/gate/gate-agent-auth.oracle.test.ts.
+// imported by dev/oracles/gate/agent-auth-laws.ts.
 //   1. Three-way external-agent switch (`off | bridge | oauth`) against the independent spec model.
 //   2. Grant lifetime strictly capped at the server's sign-in length (`signInDays`).
 //   3. Trusted-client silent authorize (`documents` scope only, never `admin`) + untrusted consent + disallowed 400 + Rule 1.

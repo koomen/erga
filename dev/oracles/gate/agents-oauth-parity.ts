@@ -1,5 +1,5 @@
 // OAuth mode end-to-end flow, redirect allowlist + Rule 1, and token decision parity oracles,
-// imported by dev/oracles/gate/gate-agents-core.oracle.test.ts.
+// imported by dev/oracles/gate/agents-core-laws.ts.
 //   1. OAuth mode end-to-end flow on `gate/mounts/web.ts`.
 //   2. Allowed/disallowed redirects, consent page on untrusted redirects, and AGENTS.md Rule 1 (no agent authorizes or mints tokens).
 //   3. Token decisions and cross-instance PKCE code exchange on `gate/mounts/web.ts`.
