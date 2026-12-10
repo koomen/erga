@@ -11,7 +11,8 @@
 // A site that runs only while the files load (a file's constants) is tested in a process of its own, with the fault
 // in place before the first import.
 // With ERGA_GAPS_ALL=1 a fault does not stop at the first law that catches it: each site of --json's `sites` names
-// every law that does (`killers`), which shows the laws with no catch of their own.
+// every law that does by a fixed case (`killers`), which shows the laws with no catch of their own, and apart the laws
+// that caught it only by a random history (`byChance`: another run may not).
 
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -408,6 +409,8 @@ interface SiteResult {
   readonly killedBy?: string;
   /** With ERGA_GAPS_ALL: every law that catches the fault (the others stop at the first). */
   readonly killers?: string[];
+  /** With ERGA_GAPS_ALL: the laws that caught the fault by a random history only (another run may not). */
+  readonly byChance?: string[];
 }
 
 const MARKER = "__ERGA_GAPS_JSON__";
@@ -566,6 +569,7 @@ async function runWorker(): Promise<void> {
       // ERGA_GAPS_ALL: no stop at the first law that catches the fault; each law that does is named (`killers`).
       const all = !!process.env.ERGA_GAPS_ALL;
       const killers = new Set<string>();
+      const byChance = new Set<string>();
       const sayAt = (ci: number) => writeSync(1, `${MARKER}${JSON.stringify({ op: "at", ci, killedBy, killers: [...killers] })}\n`);
       if (req.full) {
         for (const o of oracles) {
@@ -605,13 +609,18 @@ async function runWorker(): Promise<void> {
         // (Whether the one law's catch is its own: the other laws' random histories say.)
         if (all && killers.size == 1) {
           sayAt(-1);
-          for (const o of hitOracles()) if (!killers.has(o.id) && !(await o.runRandom(targetFilter)).ok) killers.add(o.id);
+          for (const o of hitOracles()) if (!killers.has(o.id) && !(await o.runRandom(targetFilter)).ok) byChance.add(o.id);
         }
         globalThis.__ergaMutantId = -1;
         const dirty = killedCase ? (await killedCase.run()) !== null : false;
         sendMsg({
           op: "result",
-          result: { id, status: "killed", killedBy, ...(all ? { killers: [...killers] } : {}) } satisfies SiteResult,
+          result: {
+            id,
+            status: "killed",
+            killedBy,
+            ...(all ? { killers: [...killers], ...(byChance.size ? { byChance: [...byChance] } : {}) } : {}),
+          } satisfies SiteResult,
           dirty,
         });
         continue;
@@ -633,7 +642,7 @@ async function runWorker(): Promise<void> {
         if (!r.ok) {
           randomKill = true;
           killedBy ??= `${o.id} [random] ${r.failure?.classKey ?? "fail"}`;
-          killers.add(o.id);
+          byChance.add(o.id);
           if (!all) break;
         }
       }
@@ -644,7 +653,7 @@ async function runWorker(): Promise<void> {
           id,
           status: randomKill ? "random-only" : "survived",
           ...(killedBy ? { killedBy } : {}),
-          ...(all && killers.size ? { killers: [...killers] } : {}),
+          ...(all && byChance.size ? { byChance: [...byChance] } : {}),
         } satisfies SiteResult,
         dirty: false,
       });
@@ -1020,7 +1029,13 @@ async function runCoordinator(): Promise<void> {
           let caught: { killedBy: string; killers: Set<string> } | null = null;
           const withCaught = (r: SiteResult): SiteResult =>
             caught
-              ? { id, status: "killed", killedBy: caught.killedBy, killers: [...new Set([...caught.killers, ...(r.killers ?? [])])] }
+              ? {
+                  id,
+                  status: "killed",
+                  killedBy: caught.killedBy,
+                  killers: [...new Set([...caught.killers, ...(r.killers ?? [])])],
+                  ...(r.byChance ? { byChance: r.byChance } : {}),
+                }
               : hung && r.status == "survived"
                 ? { id, status: "timeout" }
                 : r;

@@ -550,7 +550,7 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
     }
   }, 20_000);
 
-  test.concurrent("gaps.ts names every law that catches a fault, goes past a case that waits for ever, and reads a file with a #! line", async () => {
+  test.concurrent("gaps.ts names every law that catches a fault (a chance catch apart), goes past a case that waits for ever, and reads a file with a #! line", async () => {
     const dir = mkdtempSync(join(tmpdir(), "erga-gaps-all-"));
     try {
       const targetFile = join(dir, "wait.ts");
@@ -583,11 +583,21 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       writeFileSync(
         oracleFile,
         [
+          `import { Arbitrary, Schema } from ${JSON.stringify(Bun.resolveSync("effect", import.meta.dir))};`,
           `import { defineOracle, differs, pass } from ${JSON.stringify(indexUrl)};`,
           `import { next } from ${JSON.stringify(targetFile)};`,
           // (The first law's input waits for ever under `if (true)`; the second law's catches that fault.)
           ...law("waits", 1),
           ...law("catches", 2),
+          // (`x > 100` as `x >= 100` shows at 100 alone: this law's fixed case is 100; the next law's is 3, and only
+          // its random histories, 99 to 101, meet 100.)
+          ...law("edge", 100),
+          ...law("chance", 3).map((l) =>
+            l.includes("histories:")
+              ? "  arbitrary: Arbitrary.schema(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 99, maximum: 101 })))),\n" +
+                '  histories: { fixed: [{ name: "one", history: 3 }], fixedSeeds: [], runs: 40 },'
+              : l
+          ),
         ].join("\n"),
         "utf8"
       );
@@ -601,18 +611,24 @@ describe("dev/oracles/gaps AST instrumentation and CLI", () => {
       expect(code, `gaps.ts stderr: ${err}`).toBe(0);
       const parsed = JSON.parse(out) as {
         counts: { killed: number; timeout: number };
-        sites: { line: number; mutated: string; status: string; killedBy?: string; killers?: string[] }[];
+        sites: { line: number; op: string; status: string; killers?: string[]; byChance?: string[] }[];
       };
       // `if (x > 100)` as `if (true)`: the first law waits for ever, and the second is still asked: it catches the fault.
-      const hung = parsed.sites.find((s) => s.line == 3 && s.status == "killed" && s.killedBy?.startsWith("selftest:catches"));
-      expect(hung, JSON.stringify(parsed.sites.filter((s) => s.line == 3))).toBeDefined();
+      const hung = parsed.sites.find((s) => s.line == 3 && s.op == "branch-true" && s.status == "killed");
+      expect(hung?.killers, JSON.stringify(parsed.sites.filter((s) => s.line == 3))).toContain("selftest:catches");
       expect(parsed.counts.timeout).toBe(0);
-      // `x + 1` as `x - 1`: both laws catch it, and both are named.
-      const both = parsed.sites.find((s) => s.line == 7 && (s.killers?.length ?? 0) == 2);
-      expect(both?.killers?.sort(), JSON.stringify(parsed.sites.filter((s) => s.line == 7))).toEqual([
+      // `x + 1` as `x - 1`: every law catches it by its fixed case, and each is named.
+      const each = parsed.sites.find((s) => s.line == 7 && (s.killers?.length ?? 0) > 1);
+      expect(each?.killers?.sort(), JSON.stringify(parsed.sites.filter((s) => s.line == 7))).toEqual([
         "selftest:catches",
+        "selftest:chance",
+        "selftest:edge",
         "selftest:waits",
       ]);
+      // `x > 100` as `x >= 100`: one law catches it by a fixed case; the law that met it by a random history is apart.
+      const edge = parsed.sites.find((s) => s.line == 3 && s.op == "comparison-swap");
+      expect(edge?.killers, JSON.stringify(edge)).toEqual(["selftest:edge"]);
+      expect(edge?.byChance).toEqual(["selftest:chance"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
