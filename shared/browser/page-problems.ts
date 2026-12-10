@@ -2,6 +2,7 @@
 // `{ kind, path, line, message, page }` payloads for reporting to the document host from both editor and viewer tabs.
 
 import type { PageProblem as RawProblem } from "../../contracts/page/messages";
+import { ASSET_PREFIX, LIBRARIES, SHARED_PREFIX } from "../assets";
 
 export interface NormalizedPageProblem {
   kind: "script" | "resource";
@@ -53,8 +54,34 @@ function lineFromStack(stack: string | undefined, pagesUrl: string): { path: str
 }
 
 /**
+ * What a file that didn't load is, by its element and its name: a link is a stylesheet, or the script that it fetches
+ * ahead (modulepreload), or an image (an icon).
+ */
+export function fileKind(tag: string, url: string): "stylesheet" | "script" | "image" | "file" {
+  const named = (exts: string) => tag == "link" && new RegExp(`\\.(${exts})(?:[?#]|$)`, "i").test(url);
+  if (tag == "script" || named("m?js")) return "script";
+  if (tag == "img" || named("png|svg|ico|jpe?g|gif|webp|avif")) return "image";
+  return tag == "link" ? "stylesheet" : "file";
+}
+
+/**
+ * Whether a file that didn't load is one of Erga's release (the editor's files, named by their hash, and the libraries
+ * that import them), on the page's origin (`at`: its address; the viewer relays them there): no page names one by
+ * mistake. It fails as a release rolls out (the page asks one version, the file another) or after one (the release
+ * before's files are gone): the tab is on another release than the server, and loads again (Live.stale,
+ * client/live/live.ts).
+ */
+export function isReleaseFile(url: string, at: string): boolean {
+  const u = URL.canParse(url, at) ? new URL(url, at) : null;
+  return (
+    u?.origin == new URL(at).origin &&
+    (u.pathname.startsWith(ASSET_PREFIX) || (u.pathname.startsWith(SHARED_PREFIX) && u.pathname.slice(SHARED_PREFIX.length) in LIBRARIES))
+  );
+}
+
+/**
  * Normalizes a raw `erga-problem` event for reporting to DocumentObject; returns null for opaque cross-origin
- * errors, ResizeObserver notices, or errors originating in Erga's own scripts (`ownPrefix`).
+ * errors, ResizeObserver notices, errors originating in Erga's own scripts (`ownPrefix`), or a file of Erga's release.
  */
 export function normalizePageProblem(
   raw: RawProblem,
@@ -64,7 +91,8 @@ export function normalizePageProblem(
   ownPrefix: string
 ): NormalizedPageProblem | null {
   if (raw.kind == "resource") {
-    const what = raw.tag == "link" ? "stylesheet" : raw.tag == "script" ? "script" : raw.tag == "img" ? "image" : "file";
+    if (isReleaseFile(raw.url, rootUrl(pagesUrl).origin + base)) return null;
+    const what = fileKind(raw.tag, raw.url);
     const path = docRelativePath(raw.url, base, pagesUrl);
     return {
       kind: "resource",

@@ -28,7 +28,10 @@
 // (`keep`: the editor's caret and view, the open task on the board, the files
 // attached to the agent's next message). The reloaded page puts it all back.
 // A page that keeps reloading (two versions answering at once, while a
-// deploy rolls out) waits longer each time.
+// deploy rolls out) waits longer each time. A script that finds the page on
+// another release for sure (one of the editor's files didn't load in the
+// document's frame: client/shell/main.ts) says so (`stale`): the page
+// reloads the same way, with no ask.
 
 import { RESTORE_KEY, restored, type Saved } from "./restore";
 import type { ConnectionState, Live } from "./client";
@@ -133,6 +136,10 @@ export function mountLive(restore: () => Saved | null = restored): void {
       showNote();
     },
     check: (why) => check(why),
+    stale(why) {
+      console.info(`erga: ${why}: this page reloads at the next quiet moment`);
+      reloadSoon();
+    },
     signedOut(fn) {
       if (out) fn();
       else outHeard.push(fn);

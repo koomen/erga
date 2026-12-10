@@ -69,6 +69,8 @@ export const AsksSchema = Schema.Struct({
       was: Schema.Literals(["new", "up", "down", "gone"]),
       now: Schema.Literals(["up", "down", "gone", "left"]),
     }),
+    /** A script says the page's code is another release than the server's (one of the editor's files didn't load). */
+    Schema.Struct({ what: Schema.Literal("stale") }),
     Schema.Struct({
       what: Schema.Literal("request"),
       to: Schema.Literals(["api", "page", "elsewhere"]),
@@ -91,7 +93,8 @@ const newFrom = (h: Asks) => (h.answers == "old first" ? reasonAt(h) + ROLLS_OUT
  * (then again 10 s and 60 s later), and when a request fails as a server going away fails. It asks for the page's own
  * inline code too only for the last two reasons or when the release's name changed. A new stylesheet alone is taken in
  * place; any other change of a file it uses, or of its inline code, reloads it; an answer that fails does nothing. A
- * 401 to the page's own request, made as the signed-in person, signs the page out.
+ * 401 to the page's own request, made as the signed-in person, signs the page out. A script that says the page is stale
+ * (one of the editor's files didn't load: Pete's, 2026-12-10) reloads it, with no ask: whatever the server answers.
  */
 export function asksModel(h: Asks) {
   const at = reasonAt(h);
@@ -99,6 +102,7 @@ export function asksModel(h: Asks) {
   let signedOut = false;
   let gave: string | null = null;
   const by = h.by;
+  if (by.what == "stale") return { asked: 0, pageAsks: 0, reloads: 1, sheets: [OLD["style.css"]], gave, heard: 0, late: 0 };
   if (by.what == "poll") for (let t = at; t <= at + WATCH_MS; t += pollMs(h)) asks.push({ at: t, strong: false });
   else if (by.what == "shown") {
     if (by.hiddenMs > 30_000) asks.push({ at, strong: false });
@@ -242,6 +246,10 @@ export async function asksDrive(h: Asks): Promise<ReturnType<typeof asksModel>> 
         await to(at);
         before = asks;
         api.connection("room", by.now == "left" ? null : by.now, null);
+      } else if (by.what == "stale") {
+        await to(at);
+        before = asks;
+        api.stale("an editor file didn't load");
       } else {
         await to(at);
         before = asks;
@@ -460,6 +468,8 @@ export const asksFixed = named<Asks>("asks", [
   ["an-answer-that-fails-changes-nothing", [], asks({ what: "poll", every: "minute" }, { main: true }, { answers: "error" })],
   ["shown-after-more-than-half-a-minute", RELOADS, asks({ what: "shown", hiddenMs: 30_001 }, { frame: true })],
   ["shown-after-half-a-minute", [], asks({ what: "shown", hiddenMs: 30_000 }, { main: true })],
+  ["a-script-says-the-page-is-stale-with-no-new-release", RELOADS, asks({ what: "stale" }, {}, { answers: "error" })],
+  ["a-script-says-the-page-is-stale", RELOADS, asks({ what: "stale" }, { main: true })],
   ["a-connection-back-up-asks-again-later", RELOADS, asks(down("down", "up"), { main: true }, { answers: "old first" })],
   ["a-connection-back-up-asks-for-the-page-too", RELOADS, asks(down("down", "up"), { page: true, version: false })],
   ["a-connection-back-up-to-a-server-that-fails", [], asks(down("down", "up"), { main: true }, { answers: "error" })],

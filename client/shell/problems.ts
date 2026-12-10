@@ -1,6 +1,8 @@
 // Problems with the page that the page itself reports (a script error, a file that didn't load: the page's problem
 // watch, page-runtime/inline/page-problems.ts, tells the viewer each), in words: each is an alert (shared/browser/alerts.ts).
 
+import { fileKind, isReleaseFile } from "../../shared/browser/page-problems";
+
 /** Something wrong with the document that the user can see, and how the agent could fix it. */
 export interface PageProblem {
   /** Identifies the problem across renders (the same error, the same missing file). */
@@ -42,7 +44,9 @@ export function describeProblem(raw: RawProblem, base: string, origin: string): 
     }
   };
   if (raw.kind == "resource") {
-    const what = raw.tag == "link" ? "stylesheet" : raw.tag == "script" ? "script" : raw.tag == "img" ? "image" : `file`;
+    // (One of Erga's release: the tab loads again, client/shell/main.ts. Not the page's, and the agent can't fix it.)
+    if (isReleaseFile(raw.url, origin + base)) return null;
+    const what = fileKind(raw.tag, raw.url);
     const name = local(raw.url);
     return {
       key: `resource:${name}`,

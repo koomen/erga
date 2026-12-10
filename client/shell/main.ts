@@ -14,7 +14,7 @@ import { mountCommentBox } from "../common/comment-box";
 import { isMac, type Keys } from "../../shared/browser/app-keys";
 import { describeProblem } from "./problems";
 import { mountProblemHold } from "./problem-hold";
-import { normalizePageProblem } from "../../shared/browser/page-problems";
+import { isReleaseFile, normalizePageProblem } from "../../shared/browser/page-problems";
 import { colorFor, type Author } from "../../shared/author";
 import type { Attachment } from "../../shared/attach";
 import { isPage, pageUrl, resolvePage } from "../../document/model/pages";
@@ -362,6 +362,9 @@ const TITLE_NOT_SAVED = {
     // still broken after, it says so again). Also reports runtime problems to the host for agent attribution, and
     // holds back transient popups right after an agent's save (problem-hold.ts).
     onProblem: (raw, base) => {
+      // One of Erga's release files didn't load: the tab is on another release than the server. It loads again.
+      if (raw.kind == "resource" && isReleaseFile(raw.url, pagesOrigin + base))
+        return live((l) => l.stale(`the page's editor file ${raw.url} didn't load`));
       const p = describeProblem(raw, base, pagesOrigin);
       if (!p) return;
       const ownPrefix = new URL(".", import.meta.url).href;

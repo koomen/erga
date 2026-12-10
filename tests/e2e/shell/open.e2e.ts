@@ -3,7 +3,7 @@
 // open_page on a document of several pages, and a deck: a refused edit key, full screen, a reload.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "playwright-core";
+import type { Page, Request } from "playwright-core";
 import { editor, F, openEditor, type Editor } from "../helpers/editor";
 import { ROOT } from "../helpers/env";
 import { expect, journey, servers, test, until } from "../helpers/fixtures";
@@ -672,6 +672,46 @@ journey("a document of several pages: the pencil, Back, and an agent's open_page
       heldStart.release();
       page.off("request", onReq);
       await page.setViewportSize(prev);
+    }
+  });
+
+  // Was a bug (Pete's, 2026-12-10): a release rolled out while the tab was open in the editor. The page in the frame
+  // loaded again, and the editor's files that it named (frame-<hash>.js and a chunk, the new release's) were not served
+  // to the tab at that moment; after a release, the files of the release before are gone the same way. The tab said
+  // "The stylesheet “/_erga/frame-….js” didn't load", as the page's problem, with a button to have the agent fix it.
+  // Now no alert: the tab loads again at a quiet moment, in the editor, and the editor works.
+  test("a release while the tab is in the editor: the editor's files that the page names are gone, and the tab loads again instead of an alert", async ({
+    tab,
+  }) => {
+    await page.goto(`${address}?edit`);
+    await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
+    const ed = editor(page, { address, dir, file: join(dir, "index.html") });
+    // The release: the files the page names are gone, until the tab loads again (its page then names the new ones).
+    let gone = true;
+    const reloaded = (r: Request) => {
+      if (r.isNavigationRequest() && r.frame() == page.mainFrame()) gone = false;
+    };
+    page.on("request", reloaded);
+    await page.context().route(/\/_erga\/frame-[^/]*\.js/, (route) => (gone ? route.fulfill({ status: 404, body: "" }) : route.continue()));
+    try {
+      // (The tab's copies of the editor's files: a new release's are not among them.)
+      await page.evaluate(`window.__before = true; caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))`);
+      await docFrame(page)!.evaluate(() => location.reload());
+      await soon(
+        async () => (await ed.alerts()).alerts.map((a) => a.title).join() || (await page.evaluate<boolean>(`window.__before !== true`)),
+        15_000
+      ).toBe(true);
+      await soon(async () => `${await where(page)} ${await editorUp(page)}`, 10_000).toBe(`${path()}?edit true`);
+      expect((await ed.alerts()).alerts.map((a) => a.title)).toEqual([]);
+      // The editor works: typing goes to the file.
+      await page.frameLocator("#frame").locator("h1").click();
+      await page.keyboard.press("End");
+      await page.keyboard.type("?");
+      await soon(() => ed.disk()).toContain("<h1>Field guide!?</h1>");
+      // (The files that the test took away, as the browser reports them: on purpose.)
+      tab.errors.splice(0, tab.errors.length, ...tab.errors.filter((e) => !/status of 404/.test(e)));
+    } finally {
+      page.off("request", reloaded);
     }
   });
 });

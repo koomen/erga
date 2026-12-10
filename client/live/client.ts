@@ -28,6 +28,12 @@ export interface Live {
   /** Asks the server whether this page's code is still current (a request failed oddly, a connection came back). */
   check(why: string): void;
   /**
+   * This page's code is another release than the server's, for sure (one of the editor's files didn't load: the
+   * release before's are gone, or the server rolls out a new one): it reloads at the next safe moment, as for a new
+   * release that a check found.
+   */
+  stale(why: string): void;
+  /**
    * `fn` runs when the server says that this browser is signed out (a 401 to a page made for someone signed in), one
    * time; at once if it said so before. From then on the page says "Sign in", and nothing asks the server again by
    * itself: each owner of a loop stops it here.

@@ -11,10 +11,11 @@
 // hash. Someone who can edit has no version in the files' address, so the version goes in the query too (?erga-v).
 
 import { decodeFromPage } from "../../contracts/page/messages";
+import { live } from "../live/client";
 import { liveSocket } from "../live/socket";
 import { DELETED_NOTE } from "../../contracts/room/socket";
 import { diffDigests, normalizePagePath, scopeViewPaths } from "../../shared/browser/live-scope";
-import { normalizePageProblem } from "../../shared/browser/page-problems";
+import { isReleaseFile, normalizePageProblem } from "../../shared/browser/page-problems";
 import { DONE_MS, QUIET_MS, writerName, writerStep, writerText, type WriterEvent, type WriterPhase } from "../common/writer-phase";
 
 const OWN = new URL(".", import.meta.url).href;
@@ -134,6 +135,10 @@ export function viewerLive(base: string): void {
     }
     if (m.type == "erga-problem" && !editing()) {
       const pagesUrl = document.querySelector<HTMLMetaElement>('meta[name="erga-pages"]')?.content ?? "";
+      // One of Erga's release files didn't load (the editor's, into the page): the tab loads again (as main.ts does).
+      const p = m.problem;
+      if (p.kind == "resource" && isReleaseFile(p.url, new URL(pagesUrl, location.href).origin + m.base))
+        return live((l) => l.stale(`the page's editor file ${p.url} didn't load`));
       const norm = normalizePageProblem(m.problem, m.base, pagesUrl, currentPage(), OWN);
       if (!norm) return;
       const frame = JSON.stringify({ type: "problem", ...norm });

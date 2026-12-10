@@ -236,6 +236,22 @@ defineOracle({
         },
         resImg: 'Failed to load image "pic.png"',
         resOther: 'Failed to load file "font.woff2"',
+        // (Pete's, 2026-12-10: a <link rel=modulepreload> of a script was "a stylesheet", and Erga's own release files
+        // were the page's problem. A link names a script, a stylesheet or an image by its file; a file of Erga's release,
+        // on the page's origin or under the library that imports it, is none of the page's.)
+        resPreload: 'Failed to load script "js/app.js"',
+        resIcon: 'Failed to load image "icon.svg"',
+        resReleaseDropped: [null, null, null],
+        resSharedPartKept: 'Failed to load stylesheet "/erga/look.css"',
+        resOtherOriginKept: 'Failed to load script "https://cdn.example.com/_erga/frame-1a2b.js"',
+        resNotALibraryKept: 'Failed to load script "/xrga/room.js"',
+        resNoTypeByTag: [
+          'Failed to load file "clip.js"',
+          'Failed to load file "poster.png"',
+          'Failed to load stylesheet "theme"',
+          'Failed to load image "LOGO.PNG"',
+          'Failed to load stylesheet "http://[::1"',
+        ],
         scriptOpaqueDropped: null,
         scriptOpaqueWithFileKept: true,
         scriptResizeDropped: null,
@@ -371,6 +387,33 @@ defineOracle({
           resImg: normalizePageProblem({ kind: "resource", tag: "img", url: "pic.png" }, base, pagesUrl, "index.html", own)?.message ?? "",
           resOther:
             normalizePageProblem({ kind: "resource", tag: "audio", url: "font.woff2" }, base, pagesUrl, "index.html", own)?.message ?? "",
+          resPreload:
+            normalizePageProblem({ kind: "resource", tag: "link", url: "js/app.js" }, base, pagesUrl, "index.html", own)?.message ?? "",
+          resIcon:
+            normalizePageProblem({ kind: "resource", tag: "link", url: "icon.svg" }, base, pagesUrl, "index.html", own)?.message ?? "",
+          resReleaseDropped: ["/_erga/frame-3a2njn1k.js", "https://pages.example.com/_erga/chunk-14207ejs.js", "/erga/room.js"].map((url) =>
+            normalizePageProblem({ kind: "resource", tag: "link", url }, base, pagesUrl, "index.html", own)
+          ),
+          resSharedPartKept:
+            normalizePageProblem({ kind: "resource", tag: "link", url: "/erga/look.css" }, base, pagesUrl, "index.html", own)?.message ??
+            "",
+          resNotALibraryKept:
+            normalizePageProblem({ kind: "resource", tag: "link", url: "/xrga/room.js" }, base, pagesUrl, "index.html", own)?.message ?? "",
+          resNoTypeByTag: [
+            ["audio", "clip.js"],
+            ["video", "poster.png"],
+            ["link", "theme"],
+            ["link", "LOGO.PNG"],
+            ["link", "http://[::1"],
+          ].map(([tag, url]) => normalizePageProblem({ kind: "resource", tag, url }, base, pagesUrl, "index.html", own)?.message ?? ""),
+          resOtherOriginKept:
+            normalizePageProblem(
+              { kind: "resource", tag: "link", url: "https://cdn.example.com/_erga/frame-1a2b.js" },
+              base,
+              pagesUrl,
+              "index.html",
+              own
+            )?.message ?? "",
           scriptOpaqueDropped: normalizePageProblem(
             { kind: "script", message: "Script error.", file: "", line: 0, stack: "" },
             base,
