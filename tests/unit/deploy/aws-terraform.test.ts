@@ -2,7 +2,7 @@
 // (`deploy/hosts/aws/terraform.ts`, `deploy/hosts/aws/audit.ts`, `deploy/cli/running.ts`).
 
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "bun:test";
@@ -125,6 +125,20 @@ test("awsEntryFromTerraform builds ALB SSO entry and preserves existing custom v
     existing: { ...first, vars: { ...first.vars, OAUTH_REDIRECTS: '["https://agent.example.com/cb"]' } },
   });
   expect(updated.vars.OAUTH_REDIRECTS).toBe('["https://agent.example.com/cb"]');
+});
+
+test("the module plans with a read-only role: no ephemeral resource, no secret value, no generated password", () => {
+  const tf = readdirSync(TF_DIR)
+    .filter((f) => f.endsWith(".tf"))
+    .map((f) => readFileSync(join(TF_DIR, f), "utf8"))
+    .join("\n")
+    .replace(/^\s*#.*$/gm, "");
+  expect(tf).not.toMatch(/^\s*ephemeral\s+"/m);
+  expect(tf).not.toMatch(/^\s*(resource|data)\s+"(aws_secretsmanager_secret_version|aws_secretsmanager_random_password|random_\w+)"/m);
+  expect(tf).not.toMatch(/^\s*data\s+"aws_(ssm_parameters_by_path|kms_secrets?|lambda_invocation)"/m);
+  expect(tf).toMatch(
+    /removed\s*\{\s*from\s*=\s*aws_secretsmanager_secret_version\.private_agent_key\s*lifecycle\s*\{\s*destroy\s*=\s*false/
+  );
 });
 
 test("missingBootstrapSecrets generates only absent required secrets", () => {
@@ -366,6 +380,7 @@ test("EC2 replacement syncs new instance id in entry, reprovisions new machine o
       return {
         Parameters: [{ Name: `/erga/${next.aws.stack}/SESSION_SECRET` }, { Name: `/erga/${next.aws.stack}/SECRETS_KEY` }],
       };
+    if (op == "secretsmanager describe-secret") return { VersionIdsToStages: { v1: ["AWSCURRENT"] } };
     if (op == "s3api head-object") return {};
     if (op == "ssm describe-instance-information") return { InstanceInformationList: [{ PingStatus: "Online" }] };
     if (op == "ssm send-command") {

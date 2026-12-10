@@ -74,7 +74,8 @@ Terraform owns the AWS infrastructure (including the CloudFront edge functions a
    ```
 2. Register the instance and write its local audit bundle (add `--bootstrap` on a fresh machine — or after Terraform
    replaces the EC2 instance — to install `celld`, headless Chrome, optional PrivateLink nginx, generate missing
-   `SESSION_SECRET`/`SECRETS_KEY` in Parameter Store, and sync the Lambda deployer code/policy if `enable_deployer = true`):
+   `SESSION_SECRET`/`SECRETS_KEY` in Parameter Store and a missing `PRIVATE_AGENT_KEY` in its Secrets Manager secret,
+   and sync the Lambda deployer code/policy if `enable_deployer = true`):
    ```sh
    bun erga register erga.example.com --host aws --profile <profile> --terraform erga-bootstrap.json --bootstrap
    ```
@@ -95,6 +96,14 @@ Parameter Store secrets and failing closed if SSM read fails), refreshes `.erga/
 deployer Lambda's `ERGA_MACHINE` environment variable and scoped IAM policy to the new instance ARN. Because the
 deployer Lambda has `lifecycle { ignore_changes = [filename, source_code_hash] }`, subsequent `terraform plan` runs
 report zero drift after code uploads.
+
+## Planning with a read-only role
+
+The module generates no secret and writes nothing at plan time, so `terraform plan` works with AWS's `ReadOnlyAccess`
+policy (CI). Terraform makes the PrivateLink key's secret empty; `bun erga register ... --bootstrap` fills it with a
+random value when it has none, and never overwrites one. `ReadOnlyAccess` cannot read a secret's value, so the root
+module passes `oidc_client_secret` in from CI's own secret store, not from an `aws_secretsmanager_secret_version` data
+source. With an S3 backend's lock, add `-lock=false` (or give the role the lock's write).
 
 ## Keeping generated artifacts in sync
 

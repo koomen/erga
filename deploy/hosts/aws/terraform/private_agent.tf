@@ -1,9 +1,6 @@
-ephemeral "aws_secretsmanager_random_password" "private_agent_key" {
-  count               = var.private_agent != null ? 1 : 0
-  password_length     = 64
-  exclude_punctuation = true
-}
-
+# The key's value is not Terraform's: `bun erga register --terraform ... --bootstrap` writes a random one into this
+# empty secret when it has none, and never overwrites one. So `terraform plan` makes no call that writes or generates,
+# and plans with a read-only role (ReadOnlyAccess).
 resource "aws_secretsmanager_secret" "private_agent_key" {
   count       = var.private_agent != null ? 1 : 0
   name_prefix = "erga-private-key-${var.stack}-"
@@ -12,11 +9,13 @@ resource "aws_secretsmanager_secret" "private_agent_key" {
   tags = local.common_tags
 }
 
-resource "aws_secretsmanager_secret_version" "private_agent_key" {
-  count                    = var.private_agent != null ? 1 : 0
-  secret_id                = aws_secretsmanager_secret.private_agent_key[0].id
-  secret_string_wo         = ephemeral.aws_secretsmanager_random_password.private_agent_key[0].random_password
-  secret_string_wo_version = var.private_agent_key_version
+# Installs made before the key left Terraform keep their key: the version leaves the state, and its value stays.
+removed {
+  from = aws_secretsmanager_secret_version.private_agent_key
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "aws_acm_certificate" "private_agent" {

@@ -2,12 +2,12 @@
 //   - deploy/hosts/aws/deployer.ts & deploy/hosts/aws/deployer-entry.ts (zipOne, roleStatements, documentContent,
 //     reconcileDeployerPolicy, hasDeployer, setAuto, syncDeployer, deployerCode)
 //   - deploy/hosts/aws/terraform.ts (parseTerraformBootstrap, awsEntryFromTerraform, terraformDiff,
-//     auditShapeFromTerraform, missingBootstrapSecrets, secretsForBootstrap, bootstrapTerraformMachine fail-closed SSM
-//     & EC2 replacement sync)
+//     auditShapeFromTerraform, missingBootstrapSecrets, secretsForBootstrap, bootstrapTerraformMachine fail-closed SSM,
+//     PRIVATE_AGENT_KEY written once into its empty secret, & EC2 replacement sync)
 // Imported by dev/oracles/deploy/deploy-aws-cli.oracle.test.ts.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
@@ -46,6 +46,7 @@ const DeployerCaseSchema = Schema.Literals([
   "sync-deployer-absent-and-set-auto",
   "terraform-entry-diff-secrets-and-audit-bundle",
   "terraform-bootstrap-fail-closed-and-ec2-replacement",
+  "terraform-private-agent-key-write-once",
 ]);
 const DeployerHistorySchema = Schema.Struct({
   kind: DeployerCaseSchema,
@@ -98,7 +99,7 @@ defineOracle({
   law: {
     id: "aws-deployer-sync-and-terraform-bootstrap",
     statement:
-      "deployer.ts builds deterministic zip archives, least-privilege IAM role statements, fixed SSM document content, and syncDeployer uploads code and reconciles ERGA_MACHINE/ERGA_BUCKET and IAM EC2 instance ARNs; terraform.ts decodes Terraform bootstrap outputs, preserves live/vars/upstream across re-registers, persists generated bootstrap secrets without overwriting held SSM values, fails closed when SSM read fails, and reprovisions + syncs the deployer on EC2 replacement.",
+      "deployer.ts builds deterministic zip archives, least-privilege IAM role statements, fixed SSM document content, and syncDeployer uploads code and reconciles ERGA_MACHINE/ERGA_BUCKET and IAM EC2 instance ARNs; terraform.ts decodes Terraform bootstrap outputs, preserves live/vars/upstream across re-registers, persists generated bootstrap secrets without overwriting held SSM values, fails closed when SSM read fails, writes a random PRIVATE_AGENT_KEY (through a file, never an argument) only into its empty secret, never over a value and never after a failed read, and reprovisions + syncs the deployer on EC2 replacement.",
     authority: "deploy/hosts/aws/deployer.ts; deploy/hosts/aws/deployer-entry.ts; deploy/hosts/aws/terraform.ts",
   },
   arbitrary: Arbitrary.schema(DeployerHistorySchema),
@@ -131,6 +132,11 @@ defineOracle({
         enters: ["tf:fail-closed", "tf:ec2-replace"],
         history: { kind: "terraform-bootstrap-fail-closed-and-ec2-replacement", withPrivateAgent: true },
       },
+      {
+        name: "terraform-private-agent-key-write-once",
+        enters: ["tf:key-written", "tf:key-kept", "tf:key-fail-closed"],
+        history: { kind: "terraform-private-agent-key-write-once", withPrivateAgent: true },
+      },
     ],
   },
   states: [
@@ -144,6 +150,9 @@ defineOracle({
     "tf:secrets-bundle",
     "tf:fail-closed",
     "tf:ec2-replace",
+    "tf:key-written",
+    "tf:key-kept",
+    "tf:key-fail-closed",
   ],
   model: (h) => ({ outcome: h.kind }),
   targets: [
@@ -373,6 +382,66 @@ defineOracle({
               manifest.front == "alb";
             if (secretsBundleOk) observe("reach", "tf:secrets-bundle");
             if (entryOk && secretsBundleOk) outcome = h.kind;
+          } else if (h.kind == "terraform-private-agent-key-write-once") {
+            // The PrivateLink key's secret is Terraform's, empty; the bootstrap fills it once, never over a value.
+            const b = sampleBootstrap(h.withPrivateAgent);
+            const e = awsEntryFromTerraform(b, { profile: "ops" });
+            let secret: "empty" | "held" | "unreadable" = "empty";
+            const writes: { argv: string; value: string }[] = [];
+            let describes = 0;
+            pretendAws((args): Ended => {
+              const op = `${args[0]} ${args[1]}`;
+              if (op == "ssm get-parameters-by-path")
+                return okJson({ Parameters: [{ Name: `/erga/${b.stack}/SESSION_SECRET` }, { Name: `/erga/${b.stack}/SECRETS_KEY` }] });
+              if (op == "secretsmanager describe-secret") {
+                describes++;
+                if (secret == "unreadable") return failErr("AccessDeniedException: secretsmanager:DescribeSecret");
+                return okJson(
+                  secret == "held"
+                    ? { ARN: b.private_agent?.key, VersionIdsToStages: { v1: ["AWSCURRENT"] } }
+                    : { ARN: b.private_agent?.key }
+                );
+              }
+              if (op == "secretsmanager put-secret-value") {
+                const uri = args[args.indexOf("--secret-string") + 1]!;
+                writes.push({ argv: args.join(" "), value: uri.startsWith("file://") ? readFileSync(uri.slice(7), "utf8") : "" });
+                return okJson({});
+              }
+              if (op == "s3api head-object") return okJson({});
+              if (op == "ssm describe-instance-information") return okJson({ InstanceInformationList: [{ PingStatus: "Online" }] });
+              if (op == "ssm send-command") return okJson({ Command: { CommandId: "c-key" } });
+              if (op == "ssm get-command-invocation")
+                return okJson({ Status: "Success", StandardOutputContent: "ok\n", StandardErrorContent: "" });
+              if (op == "lambda get-function-configuration") return failErr("ResourceNotFoundException: Function not found");
+              return failErr(`unexpected: ${args.join(" ")}`);
+            });
+            const aws = awsCli({ profile: "ops", region: "us-west-2" });
+            const boot = () => bootstrapTerraformMachine(e, () => {}, { aws, dir, deployerCodeBytes: new TextEncoder().encode("x") });
+
+            const first = await boot();
+            const writtenOk = h.withPrivateAgent
+              ? writes.length == 1 &&
+                /^[0-9a-f]{64}$/.test(writes[0]!.value) &&
+                !writes[0]!.argv.includes(writes[0]!.value) &&
+                first.secretsWritten.includes("PRIVATE_AGENT_KEY")
+              : writes.length == 0 && describes == 0 && !first.secretsWritten.includes("PRIVATE_AGENT_KEY");
+            if (writtenOk) observe("reach", "tf:key-written");
+
+            secret = "held";
+            const again = await boot();
+            const keptOk = writes.length == (h.withPrivateAgent ? 1 : 0) && !again.secretsWritten.includes("PRIVATE_AGENT_KEY");
+            if (keptOk) observe("reach", "tf:key-kept");
+
+            secret = "unreadable";
+            let closedOk = !h.withPrivateAgent;
+            try {
+              await boot();
+            } catch (err) {
+              closedOk = (err as Error).message.includes("AccessDeniedException");
+            }
+            closedOk &&= writes.length == (h.withPrivateAgent ? 1 : 0);
+            if (closedOk) observe("reach", "tf:key-fail-closed");
+            if (writtenOk && keptOk && closedOk) outcome = h.kind;
           } else {
             // bootstrapTerraformMachine: SSM read error fails closed; EC2 replacement reprovisions new machine & syncs deployer
             const bOld = sampleBootstrap(h.withPrivateAgent, "i-0123456789abcdef0");
@@ -395,6 +464,8 @@ defineOracle({
                   Parameters: [{ Name: `/erga/${bNew.stack}/SESSION_SECRET` }, { Name: `/erga/${bNew.stack}/SECRETS_KEY` }],
                 });
               }
+              if (args[0] == "secretsmanager" && args[1] == "describe-secret")
+                return okJson({ VersionIdsToStages: { v1: ["AWSCURRENT"] } });
               if (args[0] == "ssm" && args[1] == "put-parameter") {
                 putSecretsCalled = true;
                 return okJson({});
@@ -484,6 +555,12 @@ defineOracle({
       name: "catches-ssm-read-error-silently-overwriting-secrets",
       law: "aws-deployer-sync-and-terraform-bootstrap",
       history: "terraform-bootstrap-fail-closed-and-replacement",
+      corrupt: (trace) => trace.map((o) => (o.checkpoint == "deployer" ? { ...o, value: { outcome: "bad" } } : o)),
+    },
+    {
+      name: "catches-private-agent-key-overwritten",
+      law: "aws-deployer-sync-and-terraform-bootstrap",
+      history: "terraform-private-agent-key-write-once",
       corrupt: (trace) => trace.map((o) => (o.checkpoint == "deployer" ? { ...o, value: { outcome: "bad" } } : o)),
     },
   ],

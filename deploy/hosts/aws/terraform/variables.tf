@@ -109,12 +109,6 @@ variable "private_agent" {
   default = null
 }
 
-variable "private_agent_key_version" {
-  description = "Bump this integer to rotate the ephemeral PrivateAgentKey secret stored in AWS Secrets Manager."
-  type        = number
-  default     = 1
-}
-
 variable "enable_deployer" {
   description = "Whether to provision the least-privilege in-account auto-deployer Lambda (<stack>-deployer), SSM document, and 1-minute EventBridge schedule."
   type        = bool

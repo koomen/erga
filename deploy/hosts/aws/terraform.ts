@@ -1,6 +1,6 @@
 // Governs an AWS Erga instance whose infrastructure is managed by Terraform (deploy/hosts/aws/terraform/):
 // parses `terraform output -json erga_bootstrap`, syncs `.erga/config.json` and `.erga/aws/<stack>-audit/`,
-// bootstraps or reprovisions the EC2 machine (`celld`, headless Chrome, optional PrivateLink nginx, and missing
+// bootstraps or reprovisions the EC2 machine (`celld`, headless Chrome, optional PrivateLink nginx and its key, and missing
 // Parameter Store secrets), and reconciles the cloud deployer Lambda's code, `ERGA_MACHINE`, and IAM instance ARN.
 
 import { randomBytes } from "node:crypto";
@@ -194,16 +194,25 @@ export async function writeTerraformAuditBundle(dir: string, b: TerraformBootstr
   return writeAuditBundle(dir, auditShapeFromTerraform(b, pages), b.region);
 }
 
+/** Runs `use` with `file://<path>` of a mode-0600 temp file that holds `value`: a secret is never a command-line argument. */
+async function withSecretFile<T>(dir: string, value: string, use: (uri: string) => Promise<T>): Promise<T> {
+  const file = join(dir, `secret-${process.pid}-${randomBytes(4).toString("hex")}.tmp`);
+  writeFileSync(file, value, { mode: 0o600 });
+  try {
+    return await use(`file://${file}`);
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
 /**
  * Writes the OIDC client secret into AWS Secrets Manager (`erga-gate/<stack>/idp-secret`) via a mode-0600 temp file
  * (never a command-line argument). Used by `bun erga live setup` for AWS test instances.
  */
 export async function putOidcSecret(where: Where, stack: string, value: string, dir = DIR): Promise<void> {
-  const file = join(dir, `oidc-${process.pid}.tmp`);
-  writeFileSync(file, value, { mode: 0o600 });
-  try {
-    const cli = awsCli(where);
-    const name = albIdpSecretName(stack);
+  const cli = awsCli(where);
+  const name = albIdpSecretName(stack);
+  await withSecretFile(dir, value, async (uri) => {
     try {
       await cli(
         "secretsmanager",
@@ -213,7 +222,7 @@ export async function putOidcSecret(where: Where, stack: string, value: string, 
         "--description",
         `Erga ${stack}: OIDC client secret for AWS ALB`,
         "--secret-string",
-        `file://${file}`,
+        uri,
         "--tags",
         `Key=erga,Value=${stack}`
       );
@@ -221,11 +230,26 @@ export async function putOidcSecret(where: Where, stack: string, value: string, 
       if (!/ResourceExistsException|already exists|scheduled for deletion/i.test((e as Error).message)) throw e;
       const desc = await cli<{ DeletedDate?: unknown }>("secretsmanager", "describe-secret", "--secret-id", name).catch(() => null);
       if (desc?.DeletedDate) await cli("secretsmanager", "restore-secret", "--secret-id", name);
-      await cli("secretsmanager", "put-secret-value", "--secret-id", name, "--secret-string", `file://${file}`);
+      await cli("secretsmanager", "put-secret-value", "--secret-id", name, "--secret-string", uri);
     }
-  } finally {
-    rmSync(file, { force: true });
-  }
+  });
+}
+
+/**
+ * Whether the PrivateLink key's secret (Terraform makes it empty, so a plan needs no write) has no value yet. Any
+ * version counts as a value. An error of the read throws: a bootstrap that can not read never writes.
+ */
+async function privateAgentKeyMissing(aws: Aws, arn: string): Promise<boolean> {
+  const d = await aws<{ VersionIdsToStages?: Record<string, string[]> }>("secretsmanager", "describe-secret", "--secret-id", arn);
+  return Object.keys(d?.VersionIdsToStages ?? {}).length == 0;
+}
+
+/** A random PRIVATE_AGENT_KEY into its empty secret. */
+async function putPrivateAgentKey(aws: Aws, arn: string, dir: string, log: (l: string) => void) {
+  await withSecretFile(dir, randomBytes(32).toString("hex"), (uri) =>
+    aws("secretsmanager", "put-secret-value", "--secret-id", arn, "--secret-string", uri)
+  );
+  log(`PRIVATE_AGENT_KEY is in Secrets Manager (${arn}).`);
 }
 
 /** Each missing secret into Parameter Store under `/erga/<stack>/`, encrypted with `alias/erga-<stack>`. */
@@ -315,7 +339,8 @@ export interface BootstrapOptions {
  * Bootstraps or reconciles a Terraform-provisioned AWS instance:
  *   1. Reads existing Parameter Store secrets under `/erga/<stack>/` (failing closed on AWS errors so existing
  *      `SECRETS_KEY`/`SESSION_SECRET` are never overwritten).
- *   2. Generates and uploads only absent required secrets (persisting generated values to `.erga/secrets.json`).
+ *   2. Generates and uploads only absent required secrets (persisting generated values to `.erga/secrets.json`), and
+ *      a random PRIVATE_AGENT_KEY when its secret has no value (never over a value; a read error stops it too).
  *   3. Uploads `celld`/Chrome programs if absent and runs idempotent machine provisioning over SSM on `entry.aws.machine`.
  *   4. If the `<stack>-deployer` Lambda exists, uploads current deployer code and updates `ERGA_MACHINE`/`ERGA_BUCKET`
  *      and the IAM role's `ssm:SendCommand` EC2 instance ARN to match `entry.aws.machine`.
@@ -330,8 +355,11 @@ export async function bootstrapTerraformMachine(
   // Never swallow SSM read errors: an auth/permission/network error must fail closed rather than overwriting SECRETS_KEY.
   const params = await aws<{ Parameters?: { Name: string }[] }>("ssm", "get-parameters-by-path", "--path", paramPath(entry.aws.stack));
   const held = (params?.Parameters ?? []).map((p) => p.Name.split("/").at(-1)!);
+  const key = entry.aws.privateAgent?.key;
+  const keyMissing = key ? await privateAgentKeyMissing(aws, key) : false;
   const secrets = secretsForBootstrap(opts.dir, entry.host, held);
+  if (key && keyMissing) await putPrivateAgentKey(aws, key, opts.dir ?? DIR, print);
   await prepareMachine(entry, secrets, print, aws);
   const deployer = await syncDeployer(entry, print, aws, opts.deployerCodeBytes);
-  return { secretsWritten: Object.keys(secrets).sort(), deployer };
+  return { secretsWritten: [...Object.keys(secrets), ...(keyMissing ? ["PRIVATE_AGENT_KEY"] : [])].sort(), deployer };
 }
