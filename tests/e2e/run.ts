@@ -170,7 +170,7 @@ const erga = (() => {
 })();
 if (erga) {
   turn = await takeTurn({ dir: erga, what: `bun run test in ${ROOT}`, log: console.log });
-  if (!turn.inherited) heavyGuard = pauseHeavyJobs({ dir: erga, log: console.log });
+  if (!turn.inherited) heavyGuard = pauseHeavyJobs({ dir: erga, log: console.log, what: "bun run test:e2e" });
 }
 // Measure load once the run actually starts (after any wait for the turn), and scale both per-test limits and the
 // 60 s whole-suite limit by the same factor (1 on a quiet 16-core machine).

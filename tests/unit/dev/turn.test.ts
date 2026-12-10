@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { markErgaNoIndex, markNoIndex, scratchRoot } from "../../../deploy/root";
+import { markPaused, takePauseNote } from "../../../dev/paused";
 import { lockPath, takeLock } from "../../../dev/workflow/jobs";
 import { ownStart } from "../../../dev/workflow/pid";
 import { recordLoadSpike, telemetryPath } from "../../../dev/workflow/telemetry";
@@ -290,32 +291,36 @@ test("pauseHeavyJobs pauses initial and mid-gate heavy jobs and resumes every PI
     pollMs: 15,
     readPs,
     signal: (pid, sig) => events.push(`${sig}:${pid}`),
+    mark: (pid, by) => events.push(`mark:${pid}:${by}`),
+    what: "bun erga test: a branch",
   });
   expect(guard.pausedCount()).toBe(2);
-  expect(events).toEqual(["SIGSTOP:9001", "SIGSTOP:9002"]);
+  expect(events).toEqual(["mark:9001:bun erga test: a branch", "SIGSTOP:9001", "mark:9002:bun erga test: a branch", "SIGSTOP:9002"]);
+  events.length = 0;
   // Wait for one periodic sweep to catch late-arriving PID 9003 mid-gate.
   const deadline = Date.now() + 2000;
   while (guard.pausedCount() < 3 && Date.now() < deadline) await Bun.sleep(5);
   expect(guard.pausedCount()).toBe(3);
-  expect(events).toEqual(["SIGSTOP:9001", "SIGSTOP:9002", "SIGSTOP:9003"]);
+  expect(events).toEqual(["mark:9003:bun erga test: a branch", "SIGSTOP:9003"]);
   expect(guard.pausedCommands().length).toBe(2);
 
   guard.resume();
   guard.resume(); // idempotent
-  expect(events).toEqual(["SIGSTOP:9001", "SIGSTOP:9002", "SIGSTOP:9003", "SIGCONT:9001", "SIGCONT:9002", "SIGCONT:9003"]);
+  expect(events).toEqual(["mark:9003:bun erga test: a branch", "SIGSTOP:9003", "SIGCONT:9001", "SIGCONT:9002", "SIGCONT:9003"]);
   expect(logs.some((l) => l.includes("Paused 2 unslotted heavy"))).toBe(true);
   expect(logs.some((l) => l.includes("Resumed 3 paused heavy"))).toBe(true);
 });
 
-test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess without stranding it", async () => {
+test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess without stranding it, and the run says it was paused", async () => {
   if (process.platform == "win32") return;
   const d = dir();
   // Spawn a real benign bun subprocess whose argv matches a test command (sleeps until signaled to exit).
-  const child = Bun.spawn(["bun", "-e", 'console.log("up"); setInterval(() => console.log("tick"), 30);', "--", "dev/oracles/gaps.ts"], {
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "ignore",
-  });
+  // It loads the unit tests' preload that tells a paused run (tests/helpers/paused-note.ts).
+  const preload = join(import.meta.dirname, "../../helpers/paused-note.ts");
+  const child = Bun.spawn(
+    ["bun", "--preload", preload, "-e", 'console.log("up"); setInterval(() => console.log("tick"), 30);', "--", "dev/oracles/gaps.ts"],
+    { stdin: "ignore", stdout: "pipe", stderr: "pipe" }
+  );
   try {
     const reader = child.stdout.getReader();
     const first = await reader.read();
@@ -324,6 +329,7 @@ test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess witho
     const guard = pauseHeavyJobs({
       dir: d,
       log: () => {},
+      what: "bun erga test: a branch",
       pollMs: 5000,
       readPs: () => `  ${child.pid}     1 S    bun dev/oracles/gaps.ts --oracle fake.oracle.test.ts\n`,
     });
@@ -343,6 +349,15 @@ test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess witho
     while (Date.now() < deadline && (!statAfter || statAfter.includes("T"))) await Bun.sleep(5).then(() => (statAfter = readStat()));
     expect(statAfter).not.toContain("T");
     reader.releaseLock();
+    const errs = child.stderr.getReader();
+    let said = "";
+    while (!said.includes("\n")) {
+      const { value, done } = await errs.read();
+      if (done) break;
+      said += new TextDecoder().decode(value);
+    }
+    expect(said).toMatch(/^NOTE {2}paused \d+ s by a gate \(bun erga test: a branch\): a test's time limit counted those \d+ s too\.\n/);
+    errs.releaseLock();
   } finally {
     try {
       process.kill(child.pid, "SIGCONT");
@@ -350,6 +365,16 @@ test("pauseHeavyJobs really SIGSTOPs and SIGCONT-resumes a live subprocess witho
     child.kill("SIGKILL");
     await child.exited;
   }
+});
+
+test("a paused run's note says how long and by what, one time", () => {
+  const d = dir();
+  markPaused(4242, "bun erga test: a branch", 1_000, d);
+  expect(takePauseNote(4242, 50_400, d)).toBe(
+    "NOTE  paused 49 s by a gate (bun erga test: a branch): a test's time limit counted those 49 s too."
+  );
+  expect(takePauseNote(4242, 60_000, d)).toBeNull();
+  expect(takePauseNote(4243, 60_000, d)).toBeNull();
 });
 
 test("heavyProcessesToPause skips check slots that declare yields:true while still pausing non-yielding checks", () => {
@@ -432,6 +457,7 @@ test("pauseHeavyJobs logs cooperative yielding slots once and pauses unslotted t
         " 8002     1 R    /repo/node_modules/@typescript/typescript-darwin-arm64/lib/tsc --noEmit",
       ].join("\n"),
     signal: (pid, sig) => events.push(`${sig}:${pid}`),
+    mark: () => {},
   });
   expect(events).toEqual(["SIGSTOP:8002"]);
   expect(logs.some((l) => l.includes("Cooperative gaps job during gate (yielded): 8001"))).toBe(true);

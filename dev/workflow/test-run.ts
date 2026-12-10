@@ -169,7 +169,7 @@ export async function testRun(o: {
   const guard: PauseGuard = o.pauseHeavy
     ? o.pauseHeavy()
     : !o.suite && !process.env.ERGA_TEST_RUN
-      ? pauseHeavyJobs({ dir: o.dir, log: o.log })
+      ? pauseHeavyJobs({ dir: o.dir, log: o.log, what: `bun erga test: ${o.what}` })
       : { pausedCount: () => 0, pausedCommands: () => [], resume() {} };
   recordLoadSpike(o.dir, { trigger: "gate:start", active: machineActive(o.dir) });
   const key = o.tree.slice(0, 12);

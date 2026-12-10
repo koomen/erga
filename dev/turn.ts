@@ -12,6 +12,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { scratchRoot } from "../deploy/root";
+import { markPaused } from "./paused";
 import { lockPath, takeLock } from "./workflow/jobs";
 import { alive, ownStart } from "./workflow/pid";
 
@@ -519,6 +520,9 @@ export interface PauseGuard {
 export function pauseHeavyJobs(o: {
   dir: string;
   log: (line: string) => void;
+  /** What pauses them (a gate), told to each paused run at its resume (dev/paused.ts). */
+  what?: string;
+  mark?: (pid: number, by: string) => void;
   pollMs?: number;
   readPs?: () => string;
   signal?: (pid: number, sig: "SIGSTOP" | "SIGCONT") => void;
@@ -584,7 +588,10 @@ export function pauseHeavyJobs(o: {
     if (!fresh.length) return;
     for (const p of fresh) paused.add(p);
     ensureWatchdog();
-    for (const p of fresh) sendSig(p, "SIGSTOP");
+    for (const p of fresh) {
+      (o.mark ?? markPaused)(p, o.what ?? `the gate of pid ${process.pid}`);
+      sendSig(p, "SIGSTOP");
+    }
     const newRoots = roots.filter((r) => !loggedRoots.has(r.pid));
     for (const r of newRoots) {
       loggedRoots.add(r.pid);
