@@ -3,15 +3,18 @@
 // that runs, the edge, the settings, the network, the front door) and passes on a deployment that is exactly what the
 // Terraform module, the code and the entry say, audited with an intact audit bundle; any one change to a deployed unit,
 // a setting, a network rule, a front door answer or the bundle on disk, or a read that fails, makes it fail and name
-// that fact (a refused read of an edge or network unit stops it with AWS's error). The evidence folder it leaves backs
-// each fact (aws-audit-evidence.ts).
+// that fact. No failed read stops it: a unit whose read AWS refuses is that unit's fact that could not be read, a
+// bundle with no readable manifest gives each unit of the shape such a fact, and every other fact is still recorded.
+// When the audit's Systems Manager document is not in the account, and only then, the run also says to apply the
+// Terraform module (`hints`). The evidence folder it leaves backs each fact (aws-audit-evidence.ts).
 //
 // The world is AWS's answers for the stack's own template (aws-audit-world.ts reads alb.tf and machine.tf), a machine
 // that loaded GitHub's build of the commit with the entry's settings (deployer/aws.ts awsVars, celld.ts celldProject),
 // and a front door that answers as the load balancer's rules do. aws-audit-changes.ts holds the changes that edit
 // AWS's answers or the bundle; the others are in the drive below.
 //
-// Survivors: 488 of the 590 faults that gaps.ts plants in deploy/hosts/aws/audit.ts are caught.
+// Survivors: 485 of the 589 faults that gaps.ts plants in deploy/hosts/aws/audit.ts are caught (520 with the laws
+// of aws-audit-bundle.oracle.test.ts and aws-audit-units.oracle.test.ts, which own parts of the file).
 //   - `realOutside` (16): the real public DNS, fetch and GitHub; the oracle gives the audit its own outside and never
 //     reaches a network.
 //   - compareAuditBundle's `ok` and `diffs` (13): the audit takes only its local errors and hashes the live units
@@ -27,11 +30,13 @@
 //     sources (so no "none"), a group's `IpPermissions`, a single forward's target outside `ForwardConfig`, an
 //     action's `Order`, a listener's rules, "default" as the default rule's priority, a parameter's value, the
 //     folder's `Parameters`.
-//   - The same value either way (14): `?? null` and `?? {}` where the machine's script writes all four fields or
+//   - The same value either way (12): `?? null` and `?? {}` where the machine's script writes all four fields or
 //     undefined is read as null (parseMachineRelease 4, the load balancer's ARN 1, writeEvidence's settings 3); no
-//     instance read as a failed read (1); an unresolved id never looked up (1); the resolved ids, there whenever a
-//     unit needs them (2); a manifest that is not there read anyway, which fails as no manifest (1); SSO's
-//     `"null"` (1).
+//     instance read as a failed read (1); an unresolved id never looked up (1); a manifest that is not there read
+//     anyway, which fails as no manifest (1); SSO's `"null"` (1).
+//   - A guard in a unit's read (readDeployedEdgeCode) for what is not there (4): no resolved id (2), no group and no
+//     listeners in AWS's answer (2). Without the guard AWS refuses the call or the read crashes, and the unit's own
+//     catch makes of either the same fact that could not be read.
 //   - `machine ?`, `albArnHint ?` twice, `signerHint ?`, and the signer as a non-empty text (6): every entry names its
 //     machine and its load balancer (terraform.ts writes SSO's `alb.signer`).
 //   - `needsResources` (5): every bundle has a firewall and a listeners unit, and one of the two tests is enough.
@@ -90,8 +95,9 @@ const HTTPS = "redirect https://erga.example.com";
 const LARGE = "7".repeat(64);
 const BIG = `/_erga/shared/${LARGE}/big.wasm`;
 
-const DOCUMENT_MISSING =
-  "The audit's Systems Manager document erga-alb-priv-audit is not in the account: apply the Terraform module (audit.tf).";
+/** What the run says to do when the audit's Systems Manager document is not in the account. */
+const documentMissing = (front: AuditFront) =>
+  `The audit's Systems Manager document erga-${front}-audit is not in the account: apply the Terraform module (audit.tf).`;
 const CONF_DENIED = "cat: /etc/nginx/erga-private-agent.conf: Permission denied";
 
 /** One change to the deployment, and what the audit must then show (aws-audit-changes.ts, Shows). */
@@ -115,9 +121,9 @@ const CHANGES = {
   "edge-sw-byte": () => ["edge.GatePagesSw", H, H],
   "edge-nginx-changed": (f: AuditFront) => (f == "alb-priv" ? ["edge.PrivateAgentNginx", H, H] : null),
   "edge-nginx-gone": (f: AuditFront) => (f == "alb-priv" ? ["edge.PrivateAgentNginx", H, UNREAD] : null),
-  // The audit's reads on the machine go through its own document: with none, the audit says what to apply.
-  "edge-nginx-unread": (f: AuditFront) => (f == "alb-priv" ? { stops: `on the machine (Failed): ${CONF_DENIED}` } : null),
-  "edge-no-audit-document": (f: AuditFront) => (f == "alb-priv" ? { stops: DOCUMENT_MISSING } : ["code.machine-loaded", VERSION, UNREAD]),
+  "edge-nginx-unread": (f: AuditFront) => (f == "alb-priv" ? ["edge.PrivateAgentNginx", H, UNREAD] : null),
+  // The audit's reads on the machine go through its own document: with none, each is unread (and the run says what to apply).
+  "edge-no-audit-document": () => ["code.machine-loaded", VERSION, UNREAD],
   "settings-agents-oauth": () => ["settings.agents-off", "off", "oauth"],
   "settings-agents-unset": () => ["settings.agents-off", "off", "(unset)"],
   "settings-dev-login": () => ["settings.no-dev-login", "(unset)", "1"],
@@ -160,8 +166,6 @@ const CHANGES = {
   ...(Object.fromEntries(Object.entries(EDITS).map(([name, e]) => [name, e.shows])) as Record<keyof typeof EDITS, Edit["shows"]>),
 } satisfies Record<string, (f: AuditFront) => Shows>;
 type Change = keyof typeof CHANGES;
-/** A manifest that cannot be read names no unit: the audit records that, and no fact of a unit. */
-const NO_UNITS: Change[] = ["bundle-no-manifest", "bundle-manifest-broken"];
 
 const Plan = Schema.Struct({
   front: Schema.Literals(["alb", "alb-priv"]),
@@ -169,41 +173,53 @@ const Plan = Schema.Struct({
 });
 type Plan = typeof Plan.Type;
 
+/** The facts of the audit bundle's units, one for each; the last only with a private agent host. */
+const UNITS = ["edge.GatePages", "edge.GatePagesSw", "network.Firewall", "network.AlbListeners", "edge.PrivateAgentNginx"];
+
 const onMachine = (id: string) =>
   (id.startsWith("code.") && !["code.live-record", "code.github-build"].includes(id)) ||
   (id.startsWith("settings.") && id != "settings.parameter-store");
 
+/** The facts that need GitHub's build, and those that need the live record's commit. */
+const ofBuild = (id: string) =>
+  ["code.files", "code.server-module", "code.server-config", "edge.installed-build", "settings.ERGA_SITE_RECHECK_MS"].includes(id);
+const ofLive = (id: string) => ["code.machine-loaded", "code.health-version", "code.github-build", "settings.ERGA_VERSION"].includes(id);
+/** The setting that a fact of the settings judges: it differs when the fact does. */
+const also = (setting: string) => (id: string) => id == `settings.${setting}` && "differs";
+
 /**
- * For a failed read: the facts that rest on it. Each must fail and say that something could not be read; "differs":
- * it must fail, and it shows another value.
+ * The other facts that fail with a change, and no more than these. Those that rest on a failed read must fail and
+ * say that something could not be read; "differs": it must fail, and it shows another value.
  */
 const RESTS_ON: Partial<Record<Change, (id: string) => boolean | "differs">> = {
   "code-machine-unread": onMachine,
-  "edge-no-audit-document": onMachine,
+  "edge-no-audit-document": (id) => onMachine(id) || id == "edge.PrivateAgentNginx",
+  "edge-cf-denied": (id) => id == "edge.GatePages" || id == "edge.GatePagesSw",
   "code-no-kept-release": (id) =>
     id == "code.files" ? "differs" : onMachine(id) && !["code.machine-loaded", "code.health-version"].includes(id),
-  "code-no-github-build": (id) =>
-    ["code.files", "code.server-module", "code.server-config", "edge.installed-build", "settings.ERGA_SITE_RECHECK_MS"].includes(id),
-  "code-no-live-record": (id) => ["code.machine-loaded", "code.health-version", "code.github-build", "settings.ERGA_VERSION"].includes(id),
+  "code-no-github-build": ofBuild,
+  "code-no-live-record": (id) => ofBuild(id) || ofLive(id),
+  // (GitHub has no build of what is not a commit; the machine and the settings show their own.)
+  "code-live-not-commit": (id) => ofBuild(id) || id == "code.github-build" || (ofLive(id) && "differs"),
+  // (The server's module is a file of the release too.)
+  "code-server-module": (id) => id == "code.files" && "differs",
+  "settings-agents-oauth": also("EXTERNAL_AGENTS"),
+  "settings-agents-unset": also("EXTERNAL_AGENTS"),
+  "settings-dev-login": also("DEV_LOGIN"),
+  "settings-sso-signer": also("SSO"),
+  "settings-sso-unset": also("SSO"),
+  "settings-private-host": also("PRIVATE_AGENT_HOST"),
   // (The firewall's rule names the load balancer's group, which the audit then cannot tell from any other.)
   "network-alb-unread": (id) =>
     id == "network.Firewall" ? "differs" : id == "settings.sso-signer" || id == "network.alb-idle-timeout" || id == "network.AlbListeners",
   "network-machine-unread": (id) => id == "network.machine-public-address" || id == "network.Firewall",
   "front-unreachable": (id) => id.startsWith("front."),
-  "bundle-no-manifest": (id) => id == "edge.units",
-  "bundle-manifest-broken": (id) => id == "edge.units",
+  // A manifest that cannot be read names no unit: each unit of the shape is a fact that could not be read.
+  "bundle-no-manifest": (id) => UNITS.includes(id),
+  "bundle-manifest-broken": (id) => UNITS.includes(id),
   "bundle-unit-hash": (id) => id == "edge.GatePages" && "differs",
   "bundle-conf-path": (id) => id == "edge.PrivateAgentNginx",
 };
-
-/** The facts of the audit bundle's units, one for each. */
-const unitFacts = (front: AuditFront) => [
-  "edge.GatePages",
-  "edge.GatePagesSw",
-  "network.Firewall",
-  "network.AlbListeners",
-  ...(front == "alb-priv" ? ["edge.PrivateAgentNginx"] : []),
-];
 
 /** The facts every audit of a shape records, whatever the deployment shows; its settings come each with one more. */
 function required(front: AuditFront): string[] {
@@ -227,7 +243,7 @@ function required(front: AuditFront): string[] {
   ];
   const alb = [
     ...all,
-    ...unitFacts(front),
+    ...UNITS.slice(0, front == "alb-priv" ? 5 : 4),
     "network.alb-idle-timeout",
     "settings.SSO",
     "settings.agents-off",
@@ -250,14 +266,14 @@ function required(front: AuditFront): string[] {
 
 interface Outcome {
   ok: boolean;
-  /** The error the audit stops with, when it gives no facts. */
-  stops: string | null;
+  /** What the run says to do so that a read it could not make can be made. */
+  hints: string[];
   /**
    * Each fact's group is its id's first word and it says what was expected and what was observed, a fact the audit
    * could not read never passes, and ok is all facts'.
    */
   consistent: boolean;
-  /** Facts that passed, or failed without a word of it, though the read they rest on failed. */
+  /** Facts that passed, or failed without a word of it, though the read they rest on failed (RESTS_ON). */
   wronglyOk: string[];
   /** What the changed fact shows: [id, expected, observed], each sha-256 as #. */
   shows: readonly [id: string, expected: string, observed: string] | null;
@@ -267,7 +283,7 @@ interface Outcome {
   unexpected: string[];
   /** The changed fact, when the audit did not fail on it. */
   missed: string | null;
-  /** On no change: the facts that failed anyway. */
+  /** The facts that failed though they are neither the changed one nor one that fails with it (RESTS_ON). */
   falseAlarms: string[];
   /** AWS calls the audit made that the auditor policy (terraform/audit.tf) does not allow, AWS-RunShellScript among them. */
   outsidePolicy: string[];
@@ -275,32 +291,23 @@ interface Outcome {
   evidence: string[];
 }
 
-const quiet = {
-  consistent: true,
-  wronglyOk: [],
-  unrecorded: [],
-  unexpected: [],
-  missed: null,
-  falseAlarms: [],
-  outsidePolicy: [],
-  evidence: [],
-};
 const model = (p: Plan): Outcome => {
   const shows = CHANGES[p.change](p.front) as Shows;
-  if (shows && "stops" in shows) return { ...quiet, ok: false, stops: shows.stops, shows: null };
-  const noUnits = NO_UNITS.includes(p.change);
   return {
-    ...quiet,
     ok: shows == null,
-    stops: null,
+    hints: p.change == "edge-no-audit-document" ? [documentMissing(p.front)] : [],
+    consistent: true,
+    wronglyOk: [],
     shows,
-    unrecorded: noUnits ? unitFacts(p.front) : [],
-    unexpected: noUnits ? ["edge.units"] : [],
+    unrecorded: [],
+    unexpected: [],
+    missed: null,
+    falseAlarms: [],
+    outsidePolicy: [],
+    evidence: [],
   };
 };
 
-/** The state a change brings the audit to. */
-const reaches = (shows: Shows) => (shows == null ? "pass" : "stops" in shows ? "stop" : "fail");
 /** An argument of an AWS CLI call. */
 const arg = (call: string[], flag: string) => (call.includes(flag) ? call[call.indexOf(flag) + 1] : undefined);
 /** AWS takes its time to answer: no answer is there before the audit waits for it. */
@@ -395,7 +402,7 @@ defineOracle<Plan, Plan, Outcome>({
   law: {
     id: "deploy.aws-audit-posture",
     statement:
-      "For every AWS deploy shape, auditInstance records exactly the shape's security facts (running code against GitHub's build, edge, settings, network, front door), passes iff the deployment is exactly what the Terraform module, the code and the entry say and the audit bundle on disk is intact, fails naming the changed fact on any single change or failed read (a refused read of an edge or network unit stops it with AWS's error instead), and makes only the calls the auditor policy allows: its reads on the machine through the audit's Systems Manager document, never AWS-RunShellScript.",
+      "For every AWS deploy shape, auditInstance records exactly the shape's security facts (running code against GitHub's build, edge, settings, network, front door), passes iff the deployment is exactly what the Terraform module, the code and the entry say and the audit bundle on disk is intact, fails naming the changed fact on any single change or failed read and still records every other fact (a unit whose read AWS refuses, and each unit of a bundle with no readable manifest, is a fact that could not be read), says to apply the Terraform module exactly when its Systems Manager document is not in the account, and makes only the calls the auditor policy allows: its reads on the machine through the audit's Systems Manager document, never AWS-RunShellScript.",
     authority:
       "deploy/hosts/aws/audit.ts, deploy/hosts/aws/posture.ts, deploy/hosts/aws/deployer/aws.ts, deploy/hosts/aws/terraform/audit.tf, deploy/hosts/aws/terraform/alb.tf, deploy/hosts/aws/terraform/machine.tf",
   },
@@ -410,11 +417,14 @@ defineOracle<Plan, Plan, Outcome>({
         .filter((c) => c != "none")
         .map((c) => {
           const front: AuditFront = CHANGES[c]("alb-priv") || !CHANGES[c]("alb") ? "alb-priv" : "alb";
-          return con(`change-${c}`, [reaches(CHANGES[c](front))], () => ({ front, change: c }) as Plan);
+          return con(`change-${c}`, [CHANGES[c](front) ? "fail" : "pass"], () => ({ front, change: c }) as Plan);
         }),
+      // The shape with no private agent host has no such unit to show, and is told of its missing document as well.
+      con("alb-no-manifest", ["fail"], () => ({ front: "alb", change: "bundle-no-manifest" })),
+      con("alb-no-audit-document", ["fail"], () => ({ front: "alb", change: "edge-no-audit-document" })),
     ],
   },
-  states: ["pass", "fail", "stop"],
+  states: ["pass", "fail"],
   targets: [
     {
       name: "real",
@@ -633,15 +643,9 @@ defineOracle<Plan, Plan, Outcome>({
             },
           };
 
-          const outsidePolicy = () => [...calls].filter((a) => !AUDITOR.has(a));
-          const run = await auditInstance(entry, dir, mainAws, edgeAws, outside).catch((e: Error) => e);
-          if (run instanceof Error) {
-            observe("reach", "stop");
-            observe("outcome", { ...quiet, ok: false, stops: run.message, shows: null, outsidePolicy: outsidePolicy() } satisfies Outcome);
-            return;
-          }
+          const run = await auditInstance(entry, dir, mainAws, edgeAws, outside);
           const want = CHANGES[c](p.front) as Shows;
-          const target = want && !("stops" in want) ? want[0] : null;
+          const target = want ? want[0] : null;
           // A sha-256 as #; the bundle's fact names its folder and the first digits of hashes, and a parser's own words.
           const hash = (id: string, v: string) =>
             id != "edge.setup-bundle"
@@ -657,7 +661,7 @@ defineOracle<Plan, Plan, Outcome>({
           observe("reach", run.ok ? "pass" : "fail");
           observe("outcome", {
             ok: run.ok,
-            stops: null,
+            hints: run.hints,
             wronglyOk: run.facts
               .filter((f) => {
                 const rests = RESTS_ON[c]?.(f.id);
@@ -674,8 +678,8 @@ defineOracle<Plan, Plan, Outcome>({
             unrecorded: required(p.front).filter((id) => !ids.has(id)),
             unexpected: [...ids].filter((id) => !ofShape.has(id) && !settings.test(id)),
             missed: target && !run.facts.some((f) => f.id == target && !f.ok) ? target : null,
-            falseAlarms: want ? [] : run.facts.filter((f) => !f.ok).map((f) => f.id),
-            outsidePolicy: outsidePolicy(),
+            falseAlarms: run.facts.filter((f) => !f.ok && f.id != target && !RESTS_ON[c]?.(f.id)).map((f) => f.id),
+            outsidePolicy: [...calls].filter((a) => !AUDITOR.has(a)),
             evidence: evidenceWrong(entry, run, bundle, join(dir, "evidence"), ["leaked-secret-value"]),
           } satisfies Outcome);
         } finally {

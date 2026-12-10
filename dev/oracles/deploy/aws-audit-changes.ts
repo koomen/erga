@@ -1,6 +1,7 @@
 // The changes of aws-audit-posture's world (aws-audit-posture.oracle.test.ts) that edit AWS's answers (a source of the
-// machine's firewall, a rule or a listener of the load balancer), have AWS refuse one read of a unit, or edit the audit
-// bundle on the auditor's disk: each with what the audit must then show.
+// machine's firewall, a rule or a listener of the load balancer), have AWS refuse one read of a unit (the audit then
+// shows that unit as one it could not read, and goes on), or edit the audit bundle on the auditor's disk: each with
+// what the audit must then show.
 
 import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,9 +13,9 @@ export const H = "#";
 
 /**
  * What the audit must show after one change to the deployment: the fact it fails on with what that fact shows
- * (expected, observed); `stops`: no facts, the audit stops with this error; null: the change touches nothing there.
+ * (expected, observed); null: the change touches nothing there.
  */
-export type Shows = readonly [id: string, expected: string, observed: string] | { readonly stops: string } | null;
+export type Shows = readonly [id: string, expected: string, observed: string] | null;
 
 type Infra = ReturnType<typeof makeLiveInfraFromShape>;
 
@@ -30,7 +31,6 @@ export interface Edit {
 
 const drifts = (id: string) => () => [id, H, H] as const;
 const unread = (id: string) => () => [id, H, UNREAD] as const;
-const stops = (error: string) => () => ({ stops: error });
 const refuse = (op: string, error: string, flag?: string) => (call: readonly string[]) =>
   call[1] == op && (!flag || call.includes(flag)) && error;
 
@@ -76,12 +76,13 @@ export const EDITS = {
   },
   "network-fw-gone": { shows: unread(FIREWALL), refuses: refuse("describe-security-groups", "InvalidGroup.NotFound", "--group-ids") },
   "network-fw-denied": {
-    shows: stops("UnauthorizedOperation"),
+    shows: unread(FIREWALL),
     refuses: refuse("describe-security-groups", "UnauthorizedOperation", "--group-ids"),
   },
 
   // The load balancer: plain HTTP sent elsewhere, the pages' rule forwarding elsewhere or signing in another way, a rule
-  // or a listener that lets a request past the sign-in, old TLS; and the load balancer gone, or its read refused.
+  // or a listener that lets a request past the sign-in, old TLS; and the load balancer gone, or the read of its
+  // listeners or of their rules refused.
   "network-alb-redirect-host": {
     shows: drifts(ALB),
     infra: (i) => {
@@ -186,14 +187,15 @@ export const EDITS = {
     },
   },
   "network-alb-gone": { shows: unread(ALB), refuses: refuse("describe-listeners", "LoadBalancerNotFound") },
-  "network-alb-denied": { shows: stops("AccessDenied"), refuses: refuse("describe-listeners", "AccessDenied") },
+  "network-alb-denied": { shows: unread(ALB), refuses: refuse("describe-listeners", "AccessDenied") },
+  "network-alb-rules-denied": { shows: unread(ALB), refuses: refuse("describe-rules", "AccessDenied") },
 
-  // The documents' edge functions: one gone, or its read refused.
+  // The documents' edge functions: one gone, or the read of both refused.
   "edge-cf-gone": {
     shows: unread("edge.GatePagesSw"),
     refuses: (call) => call.some((a) => a.endsWith("-pages-sw")) && "NoSuchFunctionExists",
   },
-  "edge-cf-denied": { shows: stops("AccessDenied"), refuses: refuse("get-function", "AccessDenied") },
+  "edge-cf-denied": { shows: unread("edge.GatePages"), refuses: refuse("get-function", "AccessDenied") },
 
   // The audit bundle on the auditor's disk: a file of it gone or edited, or its manifest saying something else.
   "bundle-no-manifest": { shows: tampered("missing manifest.json"), bundle: (dir) => rmSync(join(dir, "manifest.json")) },
