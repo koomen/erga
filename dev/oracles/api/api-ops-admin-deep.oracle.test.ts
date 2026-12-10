@@ -95,6 +95,7 @@ function makeAdminCaller(
   const dir = {
     signIn: async () => currentSignIn,
     sharing: async () => currentPublic,
+    links: { count: async () => 3 },
     ownsSignIn,
     setSignIn: async (_who: unknown, rule: "anyone" | "group" | "people") => {
       ownsSignIn();
@@ -648,6 +649,7 @@ defineOracle<AdminDeepCase>({
           group: { who: string; kind: string; value: string; addedVia?: string } | null;
           signIn: string;
           publicSharing: boolean;
+          shareLinks: number;
           note: string;
         };
         const peopleNoGroup = (await findOp(ADMIN_OPERATIONS, "people").run({}, makeAdminCaller({ rules: [], signIn: "group" }))) as {
@@ -780,7 +782,10 @@ defineOracle<AdminDeepCase>({
             peopleRes.group.value === "example.com" &&
             peopleRes.group.who === "Google Workspace organization: example.com",
           peopleRule:
-            peopleRes.signIn === "people" && peopleRes.publicSharing === false && peopleRes.note.includes("signIn is the one rule"),
+            peopleRes.signIn === "people" &&
+            peopleRes.publicSharing === false &&
+            peopleRes.shareLinks === 3 &&
+            peopleRes.note.includes("signIn is the one rule"),
           peopleNote:
             peopleRes.note.includes("waiting: added, not signed in yet (use its id as person).") &&
             peopleRes.note.includes("bootstrap: the dev server's own admin (DEV_LOGIN), fixed.") &&

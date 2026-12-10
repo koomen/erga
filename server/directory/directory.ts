@@ -46,6 +46,7 @@ import { type Actor, NotAllowed, NotFound, type User, type UserRole, Users } fro
 
 import { Credentials, PersonKeys, type KeyCheck } from "./api-keys.ts";
 import { PageLlm } from "./page-llm.ts";
+import { Links } from "./links.ts";
 import { Deploys } from "./deploys.ts";
 import { Feedback } from "./feedback.ts";
 import { Activity } from "./activity.ts";
@@ -64,6 +65,8 @@ import {
   type DocRow,
   fromRow,
   idShaped,
+  isPerson,
+  LINK,
   NO_LINK_SHARING,
   type NewDoc,
   type News,
@@ -110,6 +113,8 @@ export class Directory {
   readonly personKeys: PersonKeys;
   /** The Document LLM API (a document's script calls a model as its viewer): each document's setting, and the log of the calls. */
   readonly pageLlm: PageLlm;
+  /** Each document's share link, and who holds it. */
+  readonly links: Links;
   /** The feedback people sent, and the status of each. */
   readonly feedback: Feedback;
   /** The instance's deploys and rollbacks, and what it and its deployer tell each other (the Deploy page). */
@@ -185,6 +190,7 @@ export class Directory {
     this.credentials = new Credentials(sql, this.users, opts.credentialSecret ?? null, opts.fallback, opts.keyCheck);
     this.personKeys = new PersonKeys(sql, opts.credentialSecret ?? null, opts.keyCheck);
     this.pageLlm = new PageLlm(sql);
+    this.links = new Links(sql, opts.credentialSecret);
     this.feedback = new Feedback(sql, this.users);
     this.deploys = new Deploys(sql, this.users);
     this.activity = new Activity(sql, this.users);
@@ -193,6 +199,9 @@ export class Directory {
       defaults: opts.defaults,
       changed: async (key) => {
         if (key == "sign_in") this.rules.forget();
+        // Users may share by link no more: every link goes, so turning it on again brings none back.
+        if (key == "public_sharing" && !(await this.sharing()))
+          for (const id of await this.links.allGone()) await this.tell(id, await this.permissions(id));
         await opts.changed?.(key);
         await this.adminChanged([`setting:${key}`, ...(key == "sign_in" ? [SIGN_IN_KEY] : [])]);
       },
@@ -312,18 +321,24 @@ export class Directory {
          UNION ALL SELECT d.*, 2 AS via FROM slug_history h JOIN documents d ON d.id = h.doc_id WHERE h.owner = ?1 AND h.slug = ?2
          ORDER BY via LIMIT 1`;
     const login = who.login.toLowerCase();
-    const [row] = await this.sql.all<Row & { own: Role | null; anyone: Role | null }>(
+    const [row] = await this.sql.all<Row & Record<"own" | "anyone" | "link", Role | null>>(
       `SELECT x.*, (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?3) AS own,
-         (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?4) AS anyone
+         (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?4) AS anyone,
+         (SELECT p.role FROM permissions p WHERE p.doc_id = x.id AND p.login = ?5) AS link
        FROM (${found}) x`,
       ownerLow,
       segment.toLowerCase(),
       login,
-      ANYONE
+      ANYONE,
+      LINK
     );
     if (!row) return null;
     const doc = fromRow(row);
-    const permissions = [...(row.own ? [{ login, role: row.own }] : []), ...(row.anyone ? [{ login: ANYONE, role: row.anyone }] : [])];
+    const permissions = [
+      { login, role: row.own },
+      { login: ANYONE, role: row.anyone },
+      { login: LINK, role: row.link },
+    ].filter((p): p is { login: string; role: Role } => p.role != null);
     return { doc, role: await this.decide(who, doc, permissions) };
   }
 
@@ -582,6 +597,7 @@ export class Directory {
     await this.sql.batch([
       ["DELETE FROM slug_history WHERE doc_id = ?1", id],
       ["DELETE FROM permissions WHERE doc_id = ?1", id],
+      ...this.links.gone(id),
       ["DELETE FROM documents WHERE id = ?1", id],
     ]);
     // Nobody may do anything with it now: whatever was decided about it goes.
@@ -600,25 +616,26 @@ export class Directory {
   }
 
   /**
-   * What someone may do with a document, as a role: the better of their own
-   * permission and anyone's ("*"). A document token's
+   * What someone may do with a document, as a role: the best of their own
+   * permission, anyone's ("*") and the share link's, if they hold it. A document token's
    * person (`onlyDoc`) has nothing on any other document. Null: nothing at all.
    */
   async access(who: Who | null, doc: { id: string; owner: string }): Promise<Role | null> {
     if (!who || (who.onlyDoc != null && who.onlyDoc != doc.id)) return this.decide(who, doc, []);
     const rows = await this.sql.all<{ login: string; role: Role }>(
-      "SELECT login, role FROM permissions WHERE doc_id = ?1 AND login IN (?2, ?3)",
+      "SELECT login, role FROM permissions WHERE doc_id = ?1 AND login IN (?2, ?3, ?4)",
       doc.id,
       who.login.toLowerCase(),
-      ANYONE
+      ANYONE,
+      LINK
     );
     return this.decide(who, doc, rows);
   }
 
   /**
    * `access`'s rule, on permissions already at hand (`access` reads them here; a document's host keeps a copy:
-   * document/life/document.ts). Only the default homepage's rule may ask the database (homeRole: its users, remembered a
-   * few seconds).
+   * document/life/document.ts). Only two rules may ask the database: the default homepage's (homeRole: its users,
+   * remembered a few seconds), and the share link's, where it would give more: whether `who` holds it (Links.holds).
    */
   async decide(
     who: Who | null,
@@ -628,12 +645,15 @@ export class Directory {
     if (!who) return null;
     if (who.onlyDoc != null && who.onlyDoc != doc.id) return null;
     const login = who.login.toLowerCase();
-    // Anyone's permission counts only while users may share with anyone with the link (asked only where there is one).
-    const link = permissions.some((p) => p.login == ANYONE) && (await this.sharing());
-    const best = permissions.reduce<Role | null>(
-      (b, p) => ((p.login != login && !(link && p.login == ANYONE)) || (b && RANK[b] >= RANK[p.role]) ? b : p.role),
-      null
-    );
+    // Anyone's permission and the share link's count only while users may share by link (asked only where there is one).
+    const shared = permissions.some((p) => !isPerson(p.login)) && (await this.sharing());
+    const top = (roles: Role[]) => roles.sort((a, b) => RANK[b] - RANK[a])[0] ?? null;
+    const mine = permissions.filter((p) => p.login == login || (shared && p.login == ANYONE)).map((p) => p.role);
+    const own = top(mine);
+    // The share link's role, for who holds it: asked only where it would give them more.
+    const link = shared ? permissions.filter((p) => p.login == LINK).map((p) => p.role) : [];
+    const most = top([...mine, ...link]);
+    const best = most != own && (await this.links.holds(doc.id, login)) ? most : own;
     // The owner as the permissions say: a host's copy of its owner is the one it was made with, and on a server older
     // than /_home, the default homepage was an admin's document first, so its host still names that admin.
     const owner = permissions.find((p) => p.role == "owner")?.login ?? doc.owner;
@@ -840,14 +860,15 @@ export class Directory {
   }
 
   /**
-   * Gives someone (by username or email: sharee.ts; "*": anyone who has the link; signed out, they view it only) a
+   * Gives someone (by username or email: sharee.ts; "*": anyone who has the address; signed out, they view it only;
+   * "/s": whoever opens its share link signed in, links.ts; `reset`: a new link in its place) a
    * role on a document, or takes theirs away (null), as `who`, whom `may` must allow
    * to share it. The owner's own permission can't be changed. A share with
    * anyone is refused while users may not share so (sharing); one made before
    * stays, and counts for nothing until they may again. `add`: an admin lets them sign in first. Returns everyone's
    * permissions now.
    */
-  async share(who: Who, id: string, typed: string, role: Grant | null, o: { add?: boolean } = {}): Promise<Permission[]> {
+  async share(who: Who, id: string, typed: string, role: Grant | null, o: { add?: boolean; reset?: boolean } = {}): Promise<Permission[]> {
     const doc = await this.get(id);
     if (!doc) throw new NotFound({ message: "There's no such document." });
     if (!(await this.may(who, "share", doc))) throw new NotAllowed({ message: "Only its owner can share a document." });
@@ -855,8 +876,14 @@ export class Directory {
     // A person: by username or email, only one who may sign in (sharee.ts). A share made before stays: sign-in checks them anyway.
     const login = await sharee(this, typed, role != null, who, !!o.add);
     if (login == doc.owner) throw new NotAllowed({ message: "The owner's own permission can't be changed." });
-    if (login == ANYONE && role != null && !(await this.sharing())) throw new NotAllowed({ message: NO_LINK_SHARING });
-    if (role == null) await this.sql.run("DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login);
+    if (!isPerson(login) && role != null && !(await this.sharing())) throw new NotAllowed({ message: NO_LINK_SHARING });
+    // The link itself: there with its role, new with `reset`, gone with it.
+    if (login == LINK && role != null) await this.links.make(id, !!o.reset);
+    if (role == null)
+      await this.sql.batch([
+        ["DELETE FROM permissions WHERE doc_id = ?1 AND login = ?2", id, login],
+        ...(login == LINK ? this.links.gone(id) : []),
+      ]);
     else
       await this.sql.run(
         `INSERT INTO permissions (doc_id, login, role, granted, granted_by, granted_via) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -869,11 +896,23 @@ export class Directory {
         who.via ?? null
       );
     // The person's request for access, if they asked: answered (requests.ts).
-    if (login != ANYONE) await this.requests.answered(id, login, role != null);
+    await this.requests.answered(id, login, role != null);
     const now = await this.permissions(id);
     await this.tell(id, now);
     await this.docChanged(id, [login]);
     return now;
+  }
+
+  /**
+   * `who` opens a share link (links.ts), and holds it from now: the link's role is theirs at the document's own
+   * address. The document; null: no such link.
+   */
+  async openLink(who: Who, token: string): Promise<DocRow | null> {
+    const at = await this.links.open(token, who.login);
+    if (!at) return null;
+    // What was decided about them and this document a moment ago no longer holds.
+    if (!at.held) await this.tell(at.id, await this.permissions(at.id));
+    return this.get(at.id);
   }
 
   /**
@@ -899,15 +938,15 @@ export class Directory {
   /** Who has a permission of their own on a document: whose lists show it ("*" has no list). */
   private async readers(id: string): Promise<string[]> {
     if (!this.news) return [];
-    return (await this.sql.all<{ login: string }>("SELECT login FROM permissions WHERE doc_id = ?1 AND login != ?2", id, ANYONE)).map(
-      (r) => r.login
-    );
+    return (await this.sql.all<{ login: string }>("SELECT login FROM permissions WHERE doc_id = ?1", id))
+      .map((r) => r.login)
+      .filter(isPerson);
   }
 
   /** Document `id`'s row changed (or went): the lists that show it hear, and `also`, who just lost it. A failure is logged. */
   private async docChanged(id: string, also: string[] = []): Promise<void> {
     if (!this.news) return;
-    const to = [...new Set([...(await this.readers(id)), ...also])].filter((l) => l != ANYONE);
+    const to = [...new Set([...(await this.readers(id)), ...also])].filter(isPerson);
     await this.publish([{ key: `doc:${id}`, to }]);
   }
 

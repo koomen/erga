@@ -316,6 +316,7 @@ export const ADMIN_TOOL_SPECS = {
       group: Schema.NullOr(AccessRuleSchema),
       suggestions: Schema.Struct({ workspaces: Schema.Array(Schema.String), orgs: Schema.Array(Schema.String) }),
       ...EveryoneSchema.fields,
+      shareLinks: Schema.Number,
       note: Schema.String,
     }),
   },

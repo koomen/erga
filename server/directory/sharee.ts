@@ -11,7 +11,7 @@
 // (`offer`: the Share box's button; `add`: what it does), as the Access page's Add user does, and then to share: while
 // the listed people are who signs in (with a group, only its members do, and no list lets someone else in).
 
-import { ANYONE } from "./model.ts";
+import { isPerson } from "./model.ts";
 import type { Directory } from "./directory.ts";
 import { EMAIL, LOGIN } from "./people.ts";
 import { groupOf } from "./access.ts";
@@ -24,7 +24,7 @@ import { providerName, SIGN_IN_PROVIDERS } from "../../shared/sign-in.ts";
  */
 export async function sharee(dir: Directory, typed: string, giving: boolean, who: Actor | null = null, add = false): Promise<string> {
   const t = typed.trim().toLowerCase().replace(/^@/, "");
-  if (t == ANYONE) return t;
+  if (!isPerson(t)) return t;
   const email = EMAIL.test(t);
   if (!email && !LOGIN.test(t))
     throw new NotAllowed({ message: `"${t}" isn't a username or an email address (or "*" for anyone with the link).` });

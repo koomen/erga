@@ -226,13 +226,14 @@ export const ADMIN_OPERATIONS: Operation[] = [
   {
     ...ADMIN_TOOL_SPECS.people,
     run: async (_args, { dir, who }) => {
-      const [users, people, ids, rules, suggestions, everyone] = await Promise.all([
+      const [users, people, ids, rules, suggestions, everyone, shareLinks] = await Promise.all([
         dir.users.list(who),
         dir.people.list(who),
         dir.identities.byLogin(),
         dir.rules.list(who),
         dir.rules.suggestions(who),
         everyoneOf(dir),
+        dir.links.count(),
       ]);
       return {
         users: [
@@ -247,6 +248,8 @@ export const ADMIN_OPERATIONS: Operation[] = [
         group: rules[0] ? ruleOf(rules[0]) : null,
         suggestions,
         ...everyone,
+        // (How many documents have a share link: what public sharing turned off would delete.)
+        shareLinks,
         note: "On the server every person is an admin or a user; each document's own shares decide what they can do on it. signIn is the one rule that lets users in: anyone, group (only the members of group) or people (only the users listed here). Admins can always sign in. users: the admins and the people an admin listed; an account that came in through the group, while anyone signs in, or by single sign-on isn't listed. waiting: added, not signed in yet (use its id as person). bootstrap: the dev server's own admin (DEV_LOGIN), fixed. Tell the user the role labels (Admin, User).",
       };
     },

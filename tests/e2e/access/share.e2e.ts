@@ -554,6 +554,22 @@ journey("the Access page: users can share publicly, and who can sign in", () => 
     expect(await signedIn(open.address)).toBe(200);
   });
 
+  test("a share link opens the document for whoever opens it signed in, and it is theirs at its own address from then on; a link that is none says so in place", async () => {
+    const made = await runTool<{ link: string }>(root, "share_document", { document: closed.id, login: "/s", role: "viewer" });
+    expect(made.status).toBe(200);
+    expect(await signedIn(closed.address)).toBe(403);
+    // Cy opens the link: the page sends its token and goes on to the document's own address, which has no token.
+    await page.goto((made.result?.link ?? "").replace("/s/#", `/s/?user=${cy}#`));
+    await page.waitForURL((u) => u.pathname == closed.address);
+    expect(page.url()).toBe(`${root}${closed.address}?user=${cy}`);
+    expect(await signedIn(closed.address)).toBe(200);
+    // A link that is none: the page says so, and offers no sign-in to someone who is signed in.
+    await page.goto(`${root}/s/?user=${cy}#not-a-link`);
+    await soon(() => page.textContent("#open-link")).toBe("That share link doesn't work: it was reset or turned off, or it isn't whole.");
+    expect(await page.isVisible("#open-link-sign-in")).toBe(false);
+    await access();
+  });
+
   test("Sign-in's choice changes independently of public sharing", async () => {
     // As a server starts: only the listed people. Down from the last option is the first: anyone.
     expect(await rule()).toBe("people");

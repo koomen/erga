@@ -32,7 +32,7 @@ import {
   type Who,
 } from "../directory/index.ts";
 import { AuthError, type AuthOps, type Grant } from "../identity/index.ts";
-import { forwardedAs } from "../documents/index.ts";
+import { forgetDecisions, forwardedAs } from "../documents/index.ts";
 import { DocumentBehind, type Platform } from "../platform.ts";
 import { SHARED_DOCUMENT } from "../pages/index.ts";
 import { ANY_DOCUMENT, DOCUMENT, LOGIN, str, type ToolContent, type ToolSpec } from "../../contracts/tools/index.ts";
@@ -196,6 +196,15 @@ async function named(caller: Caller, ref: unknown): Promise<{ doc: DocRow; role:
   if ((ref == null || ref === "") && caller.here) ref = caller.here;
   if (typeof ref != "string" || !ref.trim())
     throw new OperationError({ message: "Name the document: its address (/<owner>/<slug>), URL or id.", status: 400 });
+  // A share link (/s/#<token>): the caller opens it, and holds it from now (Directory.openLink). No answer repeats it.
+  const link = /^(?:https?:\/\/[^/]+)?\/s\/?#(.*)$/.exec(ref.trim());
+  if (link) {
+    const doc = who.onlyDoc == null ? await dir.openLink(who, link[1]) : null;
+    if (!doc)
+      throw new OperationError({ message: "That share link doesn't work: it was reset or turned off, or it isn't whole.", status: 404 });
+    await forgetDecisions(doc.id, caller.platform, { origin: caller.origin, address: nameOf(doc).address, who });
+    return { doc, role: await dir.access(who, doc) };
+  }
   const parts = refPath(ref).split("/").filter(Boolean);
   // The document and the caller's role on it, in one query.
   const byId = (id: string) => (ID.test(id) ? dir.openAs(who, "d", id) : null);

@@ -22,6 +22,7 @@ import { disposeServer } from "./fixtures.ts";
 import { runDocumentsCreateSaveShareWriteChecks, runDocumentsGuideWhoamiListChecks } from "./ops-documents-checks.ts";
 import { runEditorDeepChecks, runSharedDeepChecks } from "./ops-editor-shared-checks.ts";
 import { runOperationCoreChecks } from "./ops-operation-checks.ts";
+import { runShareLinkChecks } from "./ops-share-link-checks.ts";
 
 const op = (name: string) => OPERATIONS.find((o) => o.name === name)!;
 
@@ -958,19 +959,19 @@ defineOracle<FlagsPlan, FlagsPlan, FlagsNow[]>({
   determinism: false,
 });
 
-defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared">({
+defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared" | "links">({
   id: "api.ops-docs-files-deep",
   owns: ["server/operations/operation.ts", "server/operations/documents.ts", "server/operations/editor.ts", "server/operations/shared.ts"],
   law: {
     id: "ops-docs-files-deep",
     statement:
-      "Operation dispatch, document CRUD/LLM/file limits, editor file/version ops, and shared-part read/grep/copy enforce all contracts.",
+      "Operation dispatch, document CRUD/LLM/file limits, editor file/version ops, shared-part read/grep/copy, and a document's share link (who reads it, whom it opens for) enforce all contracts.",
     authority: "server/operations/operation.ts; server/operations/documents.ts; server/operations/editor.ts; server/operations/shared.ts",
   },
   histories: {
-    enumerated: (["op", "docs-a", "docs-b", "editor", "shared"] as const).map((h) => ({ name: h, history: h })),
+    enumerated: (["op", "docs-a", "docs-b", "editor", "shared", "links"] as const).map((h) => ({ name: h, history: h })),
   },
-  states: ["op", "docs-a", "docs-b", "editor", "shared"],
+  states: ["op", "docs-a", "docs-b", "editor", "shared", "links"],
   model: () => ({ ok: true as const }),
   reached: (c) => new Set([c]),
   targets: [
@@ -982,6 +983,7 @@ defineOracle<"op" | "docs-a" | "docs-b" | "editor" | "shared">({
         else if (c === "docs-a") await runDocumentsGuideWhoamiListChecks();
         else if (c === "docs-b") await runDocumentsCreateSaveShareWriteChecks();
         else if (c === "editor") await runEditorDeepChecks();
+        else if (c === "links") await runShareLinkChecks();
         else await runSharedDeepChecks();
         observe("res", { ok: true as const });
       },

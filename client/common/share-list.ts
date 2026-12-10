@@ -82,6 +82,8 @@ export function shareList(o: ShareList) {
         all = p.role;
         continue;
       }
+      // The share link's permission (server/directory/links.ts) is no person's row.
+      if (p.login == "/s") continue;
       const face = el("span", { className: "face", textContent: p.login.slice(0, 1).toUpperCase() });
       face.setAttribute("aria-hidden", "true");
       if (o.look.color) face.style.setProperty("--c", o.look.color(p.login));
