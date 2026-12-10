@@ -96,10 +96,37 @@ export function diffLists<T>(
 /** Words, runs of spaces, line breaks and single other characters. */
 const TOKENS = /\r?\n|[\p{L}\p{N}_]+|[^\S\r\n]+|[^\p{L}\p{N}_]/gu;
 
-/** The diff of two texts word by word, spaces included; undefined past `maxEdits` tokens. */
+/** A text in units: each word, line break or other character with the spaces after it (spaces at the start are a unit too). */
+function unitsOf(text: string): string[] {
+  const units: string[] = [];
+  for (const token of text.match(TOKENS) ?? [])
+    if (units.length && /^[^\S\r\n]/.test(token)) units[units.length - 1] += token;
+    else units.push(token);
+  return units;
+}
+/** A unit without the spaces after it. */
+const bare = (unit: string) => unit.replace(/(?<=[\S\r\n])[^\S\r\n]+$/, "");
+
+/**
+ * The diff of two texts word by word, spaces included; undefined past `maxEdits` words. A word is the same word with
+ * other spaces after it, and those spaces are a change of their own: so the words that the two texts share are found
+ * first, and never a space between two words that both changed in their places ("one two" to "NEW one" keeps "one",
+ * not the space).
+ */
 export function diffWords(a: string, b: string, maxEdits?: number): { value: string; added?: boolean; removed?: boolean }[] | undefined {
-  const parts = diffLists(a.match(TOKENS) ?? [], b.match(TOKENS) ?? [], { maxEdits });
-  return parts?.map((p) => ({ ...p, value: p.value.join("") }));
+  const [ua, ub] = [unitsOf(a), unitsOf(b)];
+  let i = 0,
+    j = 0;
+  return diffLists(ua.map(bare), ub.map(bare), { maxEdits })?.flatMap((part) => {
+    if (part.removed) return [{ value: ua.slice(i, (i += part.value.length)).join(""), removed: true }];
+    if (part.added) return [{ value: ub.slice(j, (j += part.value.length)).join(""), added: true }];
+    return part.value.flatMap((word) => {
+      const [x, y] = [ua[i++], ub[j++]];
+      return x == y
+        ? [{ value: x }]
+        : [{ value: word }, { value: x.slice(word.length), removed: true }, { value: y.slice(word.length), added: true }];
+    });
+  });
 }
 
 /** A text's lines, each with its line break. */

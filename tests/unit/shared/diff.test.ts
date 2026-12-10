@@ -22,6 +22,18 @@ test("a word diff keeps the spaces, and removals come before additions", () => {
   ]);
 });
 
+// (Before, a space was a word of its own: "one two" to "NEW one" kept the space, and both words read as changed.)
+test("a word diff finds the words that both texts have before the spaces between them", () => {
+  expect(diffWords("one two", "NEW one")).toEqual([
+    { value: "NEW ", added: true },
+    { value: "one" },
+    { value: " ", removed: true },
+    { value: "", added: true },
+    { value: "two", removed: true },
+  ]);
+  expect(diffWords("a b", "x y", 1)).toBeUndefined();
+});
+
 test("a diff of more edits than allowed gives up", () => {
   expect(
     diffLists(

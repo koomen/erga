@@ -63,13 +63,19 @@ function diff(a: string, change: Hunk, lo: number, hi: number, byLine = true): H
   }
   // Give up on a diff that would be big (a rewrite) and replace the middle
   // whole: past 2000 edits, the diff stops.
-  const parts = from < to && insert ? diffWords(a.slice(from, to), insert, 2000) : undefined;
+  // (From whole words: the trim may stop in a word, "two" and "three" share their "t", and what is left of the two
+  // words is then no word that the other text has.)
+  let start = from,
+    end = to;
+  while (start > lo && INSIDE.test(a.slice(start - 1, start + 1))) start--;
+  while (end < hi && INSIDE.test(a.slice(end - 1, end + 1))) end++;
+  const parts = from < to && insert ? diffWords(a.slice(start, end), a.slice(start, from) + insert + a.slice(to, end), 2000) : undefined;
   // Gather the parts into hunks (a stretch of a replaced by a stretch of b).
   const hunks: Hunk[] = [];
   if (!parts) {
     hunks.push({ from, to, insert });
   } else {
-    let pos = from;
+    let pos = start;
     let open: Hunk | null = null;
     for (const p of parts) {
       if (!p.added && !p.removed) {
@@ -243,6 +249,8 @@ function joinHunks(a: string, hunks: Hunk[]): void {
 }
 
 const WORD = /[\p{L}\p{N}_]/u;
+/** Two characters of one word. */
+const INSIDE = /^[\p{L}\p{N}_]{2}$/u;
 /**
  * Text that starts with an opening bracket and ends with a closing one, white space at its ends aside: a tag, an
  * element, a mark, a block with the line break that parts it from the next. An insertion or a deletion that can be
