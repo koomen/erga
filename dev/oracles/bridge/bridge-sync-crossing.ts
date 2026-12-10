@@ -6,10 +6,11 @@
 // the folder and never reached the document. Each case here runs the real YjsDiskSync on a real folder, with a room
 // and timers that the case holds. The same for a file that one of them removed while the other changed it: before,
 // the pass that came first decided, and the document's pass removed the agent's changed file, the folder's pass the
-// file with the person's new words. Not held here: both make a new file of one name at the same moment (the pass that
-// comes first decides whose text stays). Imported by bridge-sync.oracle.test.ts.
+// file with the person's new words. And for a new file of one name that both made, with other text: before, the pass
+// that came first decided whose text stayed, and the other's was gone. Not held here: two such files that cross in
+// the room itself, before the bridge has both (Yjs keeps one). Imported by bridge-sync.oracle.test.ts.
 
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Arbitrary, Schema } from "effect";
 import { YjsDiskSync } from "../../../bridge/core/yjs-sync.ts";
@@ -29,6 +30,13 @@ import {
 const WAS = "line one\nline two\nline three\n";
 const AGENT = WAS.replace("line three", "line three AGENT");
 const BOTH = `PERSON ${AGENT}`;
+const TWO_COPIES = {
+  "a.md": WAS,
+  "b.md": "The person's new file.\n",
+  "b (agent copy).md": "An older copy.\n",
+  "b (agent copy 2).md": "The agent's new file.\n",
+};
+const COPY = { "a.md": WAS, "b.md": "The person's new file.\n", "b (agent copy).md": "The agent's new file.\n" };
 
 /**
  * `steps`, in order: "person" types in the document, "agent" writes the file in the folder ("unseen": with no word of
@@ -36,7 +44,7 @@ const BOTH = `PERSON ${AGENT}`;
  * no word of the watcher), "stop" and "start": the bridge goes, and mounts the folder again, "reset": the host makes
  * the document again from its files ("behind": from files that lack the person's change), "timer" lets the pass that
  * waits longest run, "timers" every pass that waits, until none does, "flush" is the bridge's flush. "removes": the
- * agent removes the file, "person-removes": the person does, in the document. "makes": the agent makes a new file
+ * agent removes the file, "person-removes": the person does, in the document. "makes": the agent makes a new file ("makes-unseen": with no word of the watcher; "makes-same": with the person's text)
  * b.md, "person-makes": the person does, with another text. `files`: the document's files and the folder's,
  * afterwards.
  */
@@ -85,6 +93,30 @@ const CASES = {
   "the-host-starts-again-from-files-without-the-persons-change": {
     steps: ["person", "timers", "behind", "timers", "flush"],
     files: { "a.md": WAS },
+  },
+  // Both make a file of one name, with other text: the document's keeps the name, the folder's goes beside it.
+  "both-make-a-file-of-one-name-and-the-documents-pass-first": { steps: ["person-makes", "makes", "timers"], files: COPY },
+  "both-make-a-file-of-one-name-and-the-folders-pass-first": { steps: ["makes", "person-makes", "timers"], files: COPY },
+  "both-make-a-file-of-one-name-and-a-flush-before-the-watchers-word": {
+    steps: ["person-makes", "makes-unseen", "flush", "timers"],
+    files: COPY,
+  },
+  // (The copy's name is taken, in the document only or in the folder only: the next one. A file in a folder with a dot in its name.)
+  "both-make-a-file-of-one-name-and-the-document-has-its-copys-name": {
+    steps: ["makes", "copy-there", "person-makes", "timers"],
+    files: TWO_COPIES,
+  },
+  "both-make-a-file-of-one-name-and-the-folder-has-its-copys-name": {
+    steps: ["copy-unseen", "makes", "person-makes", "timers", "flush"],
+    files: TWO_COPIES,
+  },
+  "both-make-a-file-of-one-name-in-a-folder": {
+    steps: ["person-makes-deep", "makes-deep", "timers"],
+    files: { "a.md": WAS, "v1.2/b.md": "The person's new file.\n", "v1.2/b (agent copy).md": "The agent's new file.\n" },
+  },
+  "both-make-a-file-of-one-name-with-one-text": {
+    steps: ["person-makes", "makes-same", "timers"],
+    files: { "a.md": WAS, "b.md": "The person's new file.\n" },
   },
   "the-agent-removes-the-file-alone": { steps: ["removes", "timers"], files: {} },
   "the-person-removes-the-file-alone": { steps: ["person-removes", "timers"], files: {} },
@@ -136,10 +168,19 @@ function drive(name: Name): Promise<Seen> {
                 if (step == "person") room.doc.transact(() => files(room.doc).get("a.md")!.insert(0, "PERSON "), "server");
                 else if (step == "person-removes") room.doc.transact(() => files(room.doc).delete("a.md"), "server");
                 else if (step == "person-makes") room.setText("b.md", "The person's new file.\n");
-                else if (step == "removes" || step == "makes") {
-                  if (step == "removes") rmSync(join(dir, "a.md"));
-                  else writeFileSync(join(dir, "b.md"), "The agent's new file.\n");
-                  watcher.emit("rename", step == "removes" ? "a.md" : "b.md");
+                else if (step == "person-makes-deep") room.setText("v1.2/b.md", "The person's new file.\n");
+                else if (step == "copy-there") room.setText("b (agent copy).md", "An older copy.\n");
+                else if (step == "copy-unseen") writeFileSync(join(dir, "b (agent copy).md"), "An older copy.\n");
+                else if (step == "makes-deep") {
+                  mkdirSync(join(dir, "v1.2"), { recursive: true });
+                  writeFileSync(join(dir, "v1.2/b.md"), "The agent's new file.\n");
+                  watcher.emit("rename", "v1.2/b.md");
+                } else if (step == "removes") {
+                  rmSync(join(dir, "a.md"));
+                  watcher.emit("rename", "a.md");
+                } else if (step.startsWith("makes")) {
+                  writeFileSync(join(dir, "b.md"), step == "makes-same" ? "The person's new file.\n" : "The agent's new file.\n");
+                  if (step != "makes-unseen") watcher.emit("rename", "b.md");
                 } else if (step == "flush") await settled(sync.flush(), "flush");
                 else if (step == "stop") await sync.stop();
                 else if (step == "reset" || step == "behind") {
@@ -154,8 +195,8 @@ function drive(name: Name): Promise<Seen> {
                 }
               }
               await settled(idle(), "the last pass");
-              const folder = readdirSync(dir)
-                .filter((f) => /^[ab]\.md/.test(f))
+              const folder = (readdirSync(dir, { recursive: true }) as string[])
+                .filter((f) => /^(a|b|v1\.2\/b)[. ]/.test(f) && statSync(join(dir, f)).isFile())
                 .sort()
                 .map((f) => [f.replace(/\.offline-.*$/, ".offline"), readFileSync(join(dir, f), "utf8")]);
               const { "y.md": _y, "z.md": _z, ...document } = room.snapshotTexts();
@@ -175,7 +216,7 @@ defineOracle<{ name: Name }, { name: Name }, Seen>({
   law: {
     id: "bridge.sync.crossing-changes-keep-both",
     statement:
-      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only.",
+      "A person's change in the document and an agent's change of the same file in its folder, at other lines, are both in the document and in the folder afterwards, whichever of the bridge's two passes comes first, with the watcher's word or with none, and at a flush with both waiting. A file that one of them removed and the other changed stays in both, with the change. A new file of one name that both made, with other text, is two files in both: the document's under the name, the folder's beside it as \"<name> (agent copy).<ext>\". A mount of the folder, and a host that makes the document again from its files, have a change of both one time; that host gets from the bridge the folder's own changes only.",
     authority: "bridge/core/yjs-sync.ts",
   },
   arbitrary: Arbitrary.schema(Schema.Struct({ name: Schema.Literals(NAMES) })),

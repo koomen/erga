@@ -593,16 +593,13 @@ export class YjsDiskSync {
       if (content != null) this.remoteBase.set(rel, content);
       const base = this.diskBase.get(rel);
       if (base === content && existsSync(abs)) continue;
-      // The file has a change that the document has not yet (an agent wrote it a moment ago): the document's text does
-      // not take its place, and a file that the document dropped stays. The folder's pass merges the two, and writes
-      // what comes of it, or puts the file back in the document (applyDiskChanges).
-      const disk =
-        base == null
-          ? null
-          : await readFile(abs).then(
-              (b) => decodeUtf8(new Uint8Array(b)),
-              () => null
-            );
+      // The file has a change that the document has not yet (an agent wrote it a moment ago, or made it): the
+      // document's text does not take its place, and a file that the document dropped stays. The folder's pass merges
+      // the two, and writes what comes of it, or puts the file back in the document, or keeps both (applyDiskChanges).
+      const disk = await readFile(abs).then(
+        (b) => decodeUtf8(new Uint8Array(b)),
+        () => null
+      );
       if (disk != null && disk !== base && disk !== content) {
         this.dirty.add(rel);
         this.scheduleDiskPass();
@@ -748,6 +745,11 @@ export class YjsDiskSync {
       if (text != null) {
         const prev = this.diskBase.get(rel);
         if (prev === text) continue;
+        const theirs = files(this.doc).get(rel)?.toString();
+        if (prev == null && theirs != null && theirs !== text) {
+          await this.keepBoth(rel, text, theirs);
+          continue;
+        }
         await this.setBase(rel, text);
         let merged = text;
         this.doc.transact(() => {
@@ -969,6 +971,31 @@ export class YjsDiskSync {
     for (const rel of [...this.assetHashes.keys()]) if (!held(rel)) this.assetHashes.delete(rel);
     await this.saveAssets();
     if (this.merged.length) this.log(`merged what changed while unmounted: ${this.merged.join(", ")}`);
+  }
+
+  /**
+   * The document and the folder each made a file of one name, with other text, and the bridge has synced neither: no
+   * text is the older one, so no merge is right. The document's file keeps the name; the folder's goes beside it,
+   * as "<name> (agent copy).<ext>", in the document and in the folder.
+   */
+  private async keepBoth(rel: string, text: string, theirs: string): Promise<void> {
+    // (A text file's name has an ending: isTextPath.)
+    const cut = rel.lastIndexOf(".");
+    const taken = (p: string) => files(this.doc).has(p) || assets(this.doc).has(p) || existsSync(join(this.opts.dir, p));
+    let copy = `${rel.slice(0, cut)} (agent copy)${rel.slice(cut)}`;
+    for (let n = 2; taken(copy); n++) copy = `${rel.slice(0, cut)} (agent copy ${n})${rel.slice(cut)}`;
+    const made = new Y.Text();
+    made.insert(0, text);
+    this.doc.transact(() => files(this.doc).set(copy, made), this.LOCAL);
+    for (const [path, its] of [
+      [copy, text],
+      [rel, theirs],
+    ]) {
+      await writeAtomic(join(this.opts.dir, path), its);
+      await this.setBase(path, its);
+      await this.stampFile(path);
+    }
+    this.log(`${rel} was made in the document and in the folder at once: the folder's text is kept as ${copy}`);
   }
 
   /** A file of the folder that no merge can take stays, under another name beside its own: it never syncs. */

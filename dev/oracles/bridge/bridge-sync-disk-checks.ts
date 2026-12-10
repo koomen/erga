@@ -463,14 +463,18 @@ export async function runSyncDiskAndAdoptChecks(): Promise<void> {
                     "conflicting HTML edits log both tagged and untagged drops joined by ', '"
                   );
 
-                  // Remote-created file not yet in diskBase: (a) local text uses prev ?? existing.toString() (L743); (b) local binary deletes remote Y.Text (L765)!
+                  // Remote-created file not yet in diskBase: (a) local text of another kind is kept beside it (keepBoth); (b) local binary deletes remote Y.Text (L765)!
                   timers.fireAll();
                   writeFileSync(join(dir, "race-t2.md"), "local-race");
                   vw.emit("change", "race-t2.md");
                   room.setText("race-t2.md", "remote-race");
                   timers.fireNext();
                   await settleTurns(sync.flush(), "race-t2 flush");
-                  assert(room.snapshotTexts()["race-t2.md"] === "local-race", "missing prev falls back to existing.toString()");
+                  assert(
+                    room.snapshotTexts()["race-t2.md"] === "remote-race" &&
+                      room.snapshotTexts()["race-t2 (agent copy).md"] === "local-race",
+                    "a file that both made stays as two: the document's under the name, the folder's as its agent copy"
+                  );
 
                   writeFileSync(join(dir, "race-b2.md"), new Uint8Array([0, 1, 2, 255]));
                   vw.emit("change", "race-b2.md");
