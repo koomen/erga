@@ -44,7 +44,7 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
   check(failures, groupsOf("{bad-json").length === 0 && groupsOf('{"a":1}').length === 0, "groupsOf invalid/non-array");
   check(failures, JSON.stringify(groupsOf('["g1", 2]')) === JSON.stringify(["g1", "2"]), "groupsOf array stringify");
 
-  // 2. Identities class: find (full row, nullish fields, orphan eviction, recheck), of, byLogin, emails, link, used, usernameProblem, inUse, suggest, createAccount
+  // 2. Identities class: find (full row, nullish fields, orphan eviction), of, byLogin, emails, link, used, usernameProblem, inUse, suggest, createAccount
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"], providers: ["github", "google"] });
   const ids = dir.identities;
@@ -130,8 +130,7 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
   const grpUser = await dir.users.get(grpLogin, { fresh: true });
   check(failures, grpUser?.role === "user" && grpUser?.access === false, "createAccount group-only user has access=false");
 
-  // find() hydrates every field of Users.known & returns live recheck setting
-  await dir.config.set(ROOT, "sign_in_recheck_hours", 12);
+  // find() hydrates every field of Users.known
   await sql.run(
     "UPDATE users SET added_by = 'root', added_via = 'web', sessions = 555, avatar = 'https://avatars.githubusercontent.com/u/101' WHERE login = 'ada'"
   );
@@ -145,7 +144,6 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
       foundAda.handle === "AdaGH" &&
       foundAda.lastUsed != null &&
       foundAda.sessionsEnded === 555 &&
-      foundAda.recheck === "12" &&
       JSON.stringify(foundAda.groups) === JSON.stringify(["org:acme"]) &&
       hydratedAda?.name === "Ada Lovelace" &&
       hydratedAda?.addedBy === "root" &&
@@ -153,11 +151,10 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
       hydratedAda?.avatar === "https://avatars.githubusercontent.com/u/101" &&
       hydratedAda?.lastSeen != null &&
       hydratedAda?.ended === 555,
-    "identities.find full hydration & recheck"
+    "identities.find full hydration"
   );
 
-  // find() with null u_last_seen / last_used / added_by / added_via / avatar / null recheck
-  await sql.run("DELETE FROM server_config WHERE key = 'sign_in_recheck_hours'");
+  // find() with null u_last_seen / last_used / added_by / added_via / avatar
   await sql.run("UPDATE users SET last_seen = NULL, sessions = 0, added_by = NULL, added_via = NULL, avatar = NULL WHERE login = 'ada'");
   await sql.run("UPDATE identities SET last_used = NULL WHERE provider = 'github' AND subject = 'gh-100'");
   dir.users.forget("ada");
@@ -168,7 +165,6 @@ async function checkIdentitiesBoundaries(failures: string[]): Promise<void> {
     foundNulls != null &&
       foundNulls.lastUsed === null &&
       foundNulls.sessionsEnded === 0 &&
-      foundNulls.recheck === null &&
       hydratedNulls?.name === "Ada Lovelace" &&
       hydratedNulls?.lastSeen === null &&
       hydratedNulls?.addedBy === null &&

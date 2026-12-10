@@ -3,13 +3,12 @@
 // its button beside GitHub's, a sign-in from start to the gate's cookie, the issuer's own session (no page the second
 // time), and its account chooser after a sign-out. A server without the setting has GitHub alone, as before.
 
-import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import issuerWorker from "../../../deploy/verify/idp.ts";
 import { Directory } from "../../../server/directory/index.ts";
 import { respond, type Route, text } from "../../../server/http.ts";
-import { Grants } from "../../../server/identity/grants.ts";
-import { renewalOf, signInOf } from "../../../server/identity/mode.ts";
+import { signInOf } from "../../../server/identity/mode.ts";
 import { gated } from "../../../server/identity/mount.ts";
 import { chooseSignIn, startIssuerSignIn, startSignIn } from "../../../server/identity/sign-in.ts";
 import type { Platform } from "../../../server/platform";
@@ -22,11 +21,6 @@ const GITHUB_APP = { clientId: "Ov23liGoodApp00000001", secret: "a".repeat(40) }
 
 let env: Parameters<typeof issuerWorker.fetch>[1];
 const realFetch = globalThis.fetch;
-/**
- * The issuer's refresh tokens (the test issuer gives none): the one that a sign-in's code gets (null: none), what the
- * issuer answers a question with one ("down": it does not answer), and the questions that it got, each one's form.
- */
-const refresh = { given: null as string | null, answer: "good" as "good" | "gone" | "down", asked: [] as URLSearchParams[] };
 beforeEach(async () => {
   const pair = await crypto.subtle.generateKey(
     { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
@@ -42,26 +36,13 @@ beforeEach(async () => {
     KEY: "code-key",
     SIGNING_KEY: JSON.stringify(key),
   };
-  Object.assign(refresh, { given: null, answer: "good", asked: [] });
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const request = new Request(input, init);
-    if (!request.url.startsWith(ISSUER)) return realFetch(input, init);
-    if (request.url != `${ISSUER}/token`) return issuerWorker.fetch(request, env);
-    const form = new URLSearchParams(await request.clone().text());
-    if (form.get("grant_type") == "refresh_token") {
-      refresh.asked.push(form);
-      if (refresh.answer == "down") return new Response("busy", { status: 503 });
-      if (refresh.answer == "gone") return Response.json({ error: "invalid_grant" }, { status: 400 });
-      return Response.json({ access_token: "at", token_type: "Bearer", refresh_token: `${form.get("refresh_token")}+` });
-    }
-    const answer = await issuerWorker.fetch(request, env);
-    if (!answer.ok || !refresh.given) return answer;
-    return Response.json({ ...((await answer.json()) as object), refresh_token: refresh.given });
+    return request.url.startsWith(ISSUER) ? issuerWorker.fetch(request, env) : realFetch(input, init);
   }) as typeof fetch;
 });
 afterEach(() => {
   globalThis.fetch = realFetch;
-  setSystemTime();
 });
 
 const SETTING = JSON.stringify({
@@ -77,6 +58,12 @@ async function server(oidc = SETTING) {
     put: async (k: string, v: unknown) => void m.set(k, v),
     delete: async (k: string) => void m.delete(k),
   };
+  const directory = new Directory(memory(), { admins: ["koomen"], providers: ["github", "google", "oidc"] });
+  await directory.identities.createAccount(
+    "ada",
+    { provider: "oidc", subject: "sub-ada", handle: "ada@example.com", name: "Ada", emails: [] },
+    { role: "user" }
+  );
   const signIn = signInOf({
     sso: "",
     ssoSecret: "",
@@ -85,26 +72,11 @@ async function server(oidc = SETTING) {
     apps: { github: GITHUB_APP, google: none },
     origins: { github: null, google: null },
   });
-  // (The directory, as the Worker makes it: with the issuer to ask of a person who is away, worker/d1.ts.)
-  const sql = memory();
-  const renewal = renewalOf(signIn);
-  const directory = new Directory(sql, {
-    admins: ["koomen"],
-    providers: ["github", "google", "oidc"],
-    renewal: { ask: renewal, secret: "secrets-key" },
-  });
-  await directory.identities.createAccount(
-    "ada",
-    { provider: "oidc", subject: "sub-ada", handle: "ada@example.com", name: "Ada", emails: [] },
-    { role: "user" }
-  );
   return {
     secret: "session-secret",
     dev: () => false,
     own,
-    sql,
     directory,
-    grants: new Grants(sql, directory),
     signIn: { ...signIn, devLogin: null, encryptionKey: "secrets-key" },
     deploy: { version: null, domains: [], app: null },
     pagesDomain: () => "pages.example",
@@ -191,70 +163,4 @@ test("a sign-in at the issuer ends signed in; the issuer remembers them, and ask
   b.jar.set("__Host-out", "1");
   const chooser = await b.go("/auth/oidc?next=/documents");
   expect(chooser.form).toBe(true);
-});
-
-test("with the re-check on, the sign-in's refresh token is kept, and Erga asks the issuer of a person who is away: their agent goes on", async () => {
-  const platform = await server();
-  const { directory, grants } = platform;
-  const sql = (platform as unknown as { sql: ReturnType<typeof memory> }).sql;
-  const kept = async () =>
-    (await sql.all<{ refresh: string | null }>("SELECT refresh FROM sign_in_tokens WHERE subject = 'sub-ada'"))[0]?.refresh ?? null;
-  const HOUR = 3_600_000;
-  const start = Date.now();
-  // The re-check is off: a sign-in's refresh token is not kept.
-  refresh.given = "rt-ada";
-  await browser(platform).go("/auth/oidc?next=/documents", "ada");
-  expect(await kept()).toBeNull();
-  // On, every 8 hours: the next sign-in's token is kept, encrypted.
-  await directory.config.set({ login: "koomen", admin: true }, "sign_in_recheck_hours", 8);
-  // (A token that nothing renewed for longer than a sign-in lasts goes with the next sign-in; a younger one stays.)
-  for (const [subject, days] of [
-    ["sub-old", 46],
-    ["sub-young", 44],
-  ] as const)
-    await sql.run(
-      "INSERT INTO sign_in_tokens (provider, subject, refresh, at) VALUES ('oidc', ?1, 'x', ?2)",
-      subject,
-      start - days * 24 * HOUR
-    );
-  await browser(platform).go("/auth/oidc?next=/documents", "ada");
-  expect((await sql.all<{ subject: string }>("SELECT subject FROM sign_in_tokens ORDER BY subject")).map((r) => r.subject)).toEqual([
-    "sub-ada",
-    "sub-young",
-  ]);
-  expect(await kept()).toBeTruthy();
-  expect(await kept()).not.toContain("rt-ada");
-  const grant = await grants.make({ login: "ada", provider: "oidc", subject: "sub-ada" }, "Claude Code", { scope: "documents" });
-  const agent = () => grants.live("ada", grant.id);
-  // Ada goes away. Before half of the 8 hours, nobody is asked.
-  setSystemTime(new Date(start + 3 * HOUR));
-  expect([await agent(), refresh.asked.length]).toEqual([true, 0]);
-  // From half on, her agent's next request asks the issuer, one time, as this client and with her token.
-  setSystemTime(new Date(start + 4 * HOUR + 1000));
-  expect([await agent(), await agent(), refresh.asked.length]).toEqual([true, true, 1]);
-  expect(Object.fromEntries(refresh.asked[0])).toEqual({
-    grant_type: "refresh_token",
-    refresh_token: "rt-ada",
-    client_id: "erga",
-    client_secret: "client-secret",
-  });
-  // Four days later she has loaded no page, and her agent still works: the issuer said yes again, to its new token.
-  setSystemTime(new Date(start + 100 * HOUR));
-  expect([await agent(), refresh.asked.length, refresh.asked[1]?.get("refresh_token")]).toEqual([true, 2, "rt-ada+"]);
-  // The issuer does not answer: her check is as it was, and the token stays. At 8 hours her agent stops.
-  refresh.answer = "down";
-  setSystemTime(new Date(start + 105 * HOUR));
-  expect([await agent(), refresh.asked.length, !!(await kept())]).toEqual([true, 3, true]);
-  setSystemTime(new Date(start + 108 * HOUR + 1000));
-  expect([await agent(), refresh.asked.length]).toEqual([false, 4]);
-  // It answers again: her agent works again, by itself.
-  refresh.answer = "good";
-  setSystemTime(new Date(start + 109 * HOUR));
-  expect([await agent(), refresh.asked.length]).toEqual([true, 5]);
-  // The issuer refuses her token (she is disabled there): the token is dropped, and her agent stops at 8 hours.
-  refresh.answer = "gone";
-  setSystemTime(new Date(start + 114 * HOUR));
-  expect([await agent(), refresh.asked.length, await kept()]).toEqual([true, 6, null]);
-  setSystemTime(new Date(start + 117 * HOUR + 1000));
-  expect([await agent(), refresh.asked.length]).toEqual([false, 6]);
 });

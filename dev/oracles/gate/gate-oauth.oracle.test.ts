@@ -4,7 +4,7 @@
 
 import { Arbitrary, Schema } from "effect";
 import { accessCaller, accessOf } from "../../../gate/access.ts";
-import { oidcExchange, oidcRefresh } from "../../../gate/oidc.ts";
+import { oidcExchange } from "../../../gate/oidc.ts";
 import { ISSUER, oidcOf, ssoOf } from "../../../gate/sso.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import "./oauth-csrf-boundaries.ts";
@@ -446,7 +446,6 @@ const IdpScenarioSchema = Schema.Struct({
     "accessJwksRotationAndCache",
     "oidcStrictJwtAndNbf",
     "oidcOutboundContract",
-    "oidcRefreshAnswers",
     "ssoAccessAndOidcValid",
     "ssoFailClosed",
   ]),
@@ -469,8 +468,8 @@ defineOracle<IdpScenarioPlan, IdpScenarioPlan, { ok: true }>({
   law: {
     id: "gate.idp-protocols",
     statement:
-      "accessOf verifies RS256 signatures, JWKS caching/rotation/skew, iss/aud/exp/nbf, and preserves JWT iat for endSessions; oidcExchange enforces RFC 9207 mix-up, POST form contract, 3-part JWS, and numeric nbf, and gives the issuer's refresh token only where it gave one; oidcRefresh takes only the issuer's 200 with an access token as a yes (never one whose new ID token names another person or issuer), only its 400 invalid_grant as a no, and every other answer, or none, as no answer; ssoOf/oidcOf fail closed on invalid JSON, bad team/aud, missing secrets, or whitespace/CRLF URLs.",
-    authority: "gate/access.ts, gate/oidc.ts, gate/sso.ts, RFC 7519, RFC 9207, RFC 6749 §5.2 and §6, OIDC Core §3.1.3.7 and §12.2",
+      "accessOf verifies RS256 signatures, JWKS caching/rotation/skew, iss/aud/exp/nbf, and preserves JWT iat for endSessions; oidcExchange enforces RFC 9207 mix-up, POST form contract, 3-part JWS, and numeric nbf; ssoOf/oidcOf fail closed on invalid JSON, bad team/aud, missing secrets, or whitespace/CRLF URLs.",
+    authority: "gate/access.ts, gate/oidc.ts, gate/sso.ts, RFC 7519, RFC 9207, OIDC Core §3.1.3.7",
   },
   arbitrary: Arbitrary.schema(IdpScenarioSchema),
   histories: {
@@ -483,7 +482,6 @@ defineOracle<IdpScenarioPlan, IdpScenarioPlan, { ok: true }>({
       con("access-jwks-rotation", ["accessJwksRotationAndCache"], () => ({ scenario: "accessJwksRotationAndCache", variant: 0 })),
       con("oidc-strict-jwt-nbf", ["oidcStrictJwtAndNbf"], () => ({ scenario: "oidcStrictJwtAndNbf", variant: 0 })),
       con("oidc-outbound-contract", ["oidcOutboundContract"], () => ({ scenario: "oidcOutboundContract", variant: 0 })),
-      con("oidc-refresh-answers", ["oidcRefreshAnswers"], () => ({ scenario: "oidcRefreshAnswers", variant: 0 })),
       con("sso-valid-configs", ["ssoAccessAndOidcValid"], () => ({ scenario: "ssoAccessAndOidcValid", variant: 0 })),
       con("sso-fail-closed", ["ssoFailClosed"], () => ({ scenario: "ssoFailClosed", variant: 1 })),
     ],
@@ -495,7 +493,6 @@ defineOracle<IdpScenarioPlan, IdpScenarioPlan, { ok: true }>({
     "accessJwksRotationAndCache",
     "oidcStrictJwtAndNbf",
     "oidcOutboundContract",
-    "oidcRefreshAnswers",
     "ssoAccessAndOidcValid",
     "ssoFailClosed",
   ],
@@ -702,14 +699,12 @@ defineOracle<IdpScenarioPlan, IdpScenarioPlan, { ok: true }>({
             let method = "";
             let redirect = "";
             let ct = "";
-            let accept = "";
             let formBody = "";
             const ask = (async (_url: string, init?: RequestInit) => {
               called++;
               method = init?.method ?? "";
               redirect = String(init?.redirect ?? "");
               ct = (init?.headers as Record<string, string>)?.["content-type"] ?? "";
-              accept = (init?.headers as Record<string, string>)?.accept ?? "";
               formBody = String(init?.body ?? "");
               const jwt = `${b64u({ alg: "RS256" })}.${b64u({ iss: o.issuer, aud: o.client, sub: "u1", email: "a@example.com", email_verified: "true", name: "Ada", exp: nowS + 600 })}.sig`;
               return new Response(JSON.stringify({ id_token: jwt }), { status: 200 });
@@ -739,94 +734,12 @@ defineOracle<IdpScenarioPlan, IdpScenarioPlan, { ok: true }>({
                 method === "POST" &&
                 redirect === "manual" &&
                 ct === "application/x-www-form-urlencoded" &&
-                accept === "application/json" &&
                 parsed.get("grant_type") === "authorization_code" &&
                 parsed.get("code") === "c1" &&
                 parsed.get("code_verifier") === "v1" &&
                 parsed.get("client_secret") === "sec" &&
-                ok?.who.email === "a@example.com" &&
-                ok.who.name === "Ada"
-            );
-            break;
-          }
-          case "oidcRefreshAnswers": {
-            const o = { issuer: "https://idp.example.com", token: "https://idp.example.com/token", client: "cid", secret: "sec" };
-            const idToken = (claims: object) => `${b64u({ alg: "RS256" })}.${b64u(claims)}.sig`;
-            const sent: { url: string; method: string; redirect: string; headers: Headers; form: URLSearchParams }[] = [];
-            const answers = (status: number, body: unknown) =>
-              (async (url: unknown, init?: RequestInit) => {
-                sent.push({
-                  url: String(url),
-                  method: init?.method ?? "",
-                  redirect: String(init?.redirect),
-                  headers: new Headers(init?.headers),
-                  form: new URLSearchParams(String(init?.body)),
-                });
-                return new Response(typeof body == "string" ? body : JSON.stringify(body), { status });
-              }) as unknown as typeof fetch;
-            const asked = (status: number, body: unknown) => oidcRefresh(o, { refresh: "rt-1", sub: "u1" }, answers(status, body));
-            const good = { access_token: "at" };
-            const cases: [Promise<unknown>, unknown][] = [
-              // The issuer's yes: with the token to ask with next, where it gave a new one.
-              [asked(200, good), { is: "good", refresh: null }],
-              [asked(200, { ...good, refresh_token: "rt-2" }), { is: "good", refresh: "rt-2" }],
-              [asked(200, { ...good, refresh_token: "" }), { is: "good", refresh: null }],
-              [asked(200, { ...good, id_token: idToken({ iss: o.issuer, sub: "u1" }) }), { is: "good", refresh: null }],
-              // The issuer's own no, and nothing else, is a no.
-              [asked(400, { error: "invalid_grant" }), { is: "gone" }],
-              [asked(401, { error: "invalid_grant" }), { is: "unknown" }],
-              [asked(400, { error: "invalid_client" }), { is: "unknown" }],
-              [asked(400, { error: "invalid_request" }), { is: "unknown" }],
-              [asked(200, { error: "invalid_grant" }), { is: "unknown" }],
-              // No answer: the issuer is down, or says nothing that is a token.
-              [asked(500, good), { is: "unknown" }],
-              [asked(503, "busy"), { is: "unknown" }],
-              [asked(302, good), { is: "unknown" }],
-              [asked(200, {}), { is: "unknown" }],
-              [asked(200, { access_token: "" }), { is: "unknown" }],
-              [asked(200, "not json"), { is: "unknown" }],
-              [
-                oidcRefresh(o, { refresh: "rt-1", sub: "u1" }, (async () => Promise.reject(new Error("down"))) as unknown as typeof fetch),
-                { is: "unknown" },
-              ],
-              // A yes that names another person, or another issuer, is none.
-              [asked(200, { ...good, id_token: idToken({ iss: o.issuer, sub: "u2" }) }), { is: "unknown" }],
-              [asked(200, { ...good, id_token: idToken({ iss: "https://evil.example.org", sub: "u1" }) }), { is: "unknown" }],
-              [asked(200, { ...good, id_token: "not-a-jwt" }), { is: "unknown" }],
-              [asked(200, { ...good, id_token: 7 }), { is: "unknown" }],
-            ];
-            const got = await Promise.all(cases.map(([p]) => p));
-            // The exchange of a sign-in's code gives the issuer's refresh token only where it gave one.
-            const base = { iss: o.issuer, aud: o.client, sub: "u1", exp: nowS + 600 };
-            const signIn = (more: object) =>
-              oidcExchange(
-                "sso",
-                o,
-                { code: "c", verifier: "v", redirect: "https://erga.example.com/_edge/callback" },
-                (async () =>
-                  new Response(JSON.stringify({ id_token: idToken(base), ...more }), { status: 200 })) as unknown as typeof fetch,
-                nowMs
-              );
-            const kept = [await signIn({ refresh_token: "rt-1" }), await signIn({}), await signIn({ refresh_token: 7 })].map(
-              (x) => x?.refresh
-            );
-            observe(
-              "ok",
-              got.every((g, i) => JSON.stringify(g) === JSON.stringify(cases[i]![1])) &&
-                JSON.stringify(kept) === JSON.stringify(["rt-1", null, null]) &&
-                sent.length > 0 &&
-                sent.every(
-                  (r) =>
-                    r.url === o.token &&
-                    r.method === "POST" &&
-                    r.redirect === "manual" &&
-                    r.headers.get("content-type") === "application/x-www-form-urlencoded" &&
-                    r.headers.get("accept") === "application/json" &&
-                    r.form.get("grant_type") === "refresh_token" &&
-                    r.form.get("refresh_token") === "rt-1" &&
-                    r.form.get("client_id") === "cid" &&
-                    r.form.get("client_secret") === "sec"
-                )
+                ok?.email === "a@example.com" &&
+                ok.name === "Ada"
             );
             break;
           }
@@ -917,12 +830,6 @@ defineOracle<IdpScenarioPlan, IdpScenarioPlan, { ok: true }>({
       name: "catches Access iat ignored (endSessions bypass)",
       law: "gate.idp-protocols",
       history: "access-valid-and-iat",
-      corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
-    },
-    {
-      name: "catches a refresh answer misread",
-      law: "gate.idp-protocols",
-      history: "oidc-refresh-answers",
       corrupt: (trace) => trace.map((o) => (o.checkpoint === "ok" ? { checkpoint: o.checkpoint, value: false } : o)),
     },
     {

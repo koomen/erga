@@ -20,7 +20,7 @@
 // (signInChoices, settings.ts), the status (authOps), and the providers an admin adds a person by (providersOf).
 
 import { type Alb, ALB_SIGN_IN_DAYS_MAX, parseAlbSetting } from "../../gate/alb.ts";
-import type { AgentMode } from "../../gate/core.ts";
+import { type AgentMode, SIGN_IN_DAYS, SIGN_IN_DAYS_MAX } from "../../gate/core.ts";
 import { oidcOf, type Sso, ssoOf } from "../../gate/sso.ts";
 import { OIDC, SSO } from "../../shared/sign-in.ts";
 import { type AppValues, type Provider, PROVIDERS } from "./providers.ts";
@@ -36,7 +36,7 @@ export interface OAuthSignIn {
 }
 
 /** An OIDC issuer beside the OAuth providers: its button's label, and the gate's sign-in with it (under the name OIDC). */
-export type Issuer = { label: string } & Pick<Sso, "idp" | "exchange"> & Required<Pick<Sso, "refresh">>;
+export type Issuer = { label: string } & Pick<Sso, "idp" | "exchange">;
 
 /** Only the organization's people: behind AWS ALB OIDC, or inside this Worker. */
 export type GateSignIn = { mode: "gate"; at: "alb"; alb: Alb; ask?: typeof fetch } | { mode: "gate"; at: "inside"; sso: Sso };
@@ -88,15 +88,6 @@ function issuerOf(value: string, secret: string): Issuer {
   return { label, ...oidcOf(OIDC, o.oidc as Record<string, unknown>, secret, { setting: "OIDC_PROVIDER", secret: "OIDC_CLIENT_SECRET" }) };
 }
 
-/**
- * Where Erga runs the sign-in with an issuer: that issuer's name among the identities, with the question of a
- * sign-in's refresh token to it (the silent re-check of a person who is away: server/directory/recheck.ts).
- */
-export const renewalOf = (signIn: SignIn): Record<string, NonNullable<Sso["refresh"]>> => {
-  if (signIn.mode == "oauth") return signIn.issuer ? { [OIDC]: signIn.issuer.refresh } : {};
-  return signIn.at == "inside" && signIn.sso.refresh ? { [SSO]: signIn.sso.refresh } : {};
-};
-
 /** The providers whose accounts sign in here, by id (shared/sign-in.ts has each one's name): those an admin adds a person by. */
 export const providersOf = (signIn: SignIn): string[] =>
   signIn.mode == "gate" ? [SSO] : [...Object.keys(PROVIDERS), ...(signIn.issuer ? [OIDC] : [])];
@@ -108,25 +99,23 @@ export const isAccessMode = (signIn: SignIn | null | undefined): boolean =>
 /** Whether an AWS Application Load Balancer is in front of this server. */
 export const isAlbMode = (signIn: SignIn | null | undefined): boolean => signIn?.mode == "gate" && signIn.at == "alb";
 
-/** A new Cloudflare Access application's session, in hours (deploy/hosts/cloudflare/access.ts makes it so). */
-export const ACCESS_SESSION_HOURS = 24;
-
 /**
- * Where a front's own session is the re-check of a sign-in (Cloudflare Access, the load balancer), its hours: the
- * admins' setting sign_in_recheck_hours is locked to them, and Erga refuses nobody for the age of a check
- * (server/directory/recheck.ts). Setup writes them in SSO ("hours": deploy/own/plan.ts, ssoSetting); a setting from
- * before has what setup made then (a day at Access, the load balancer's most). Null: the sign-in is Erga's own.
+ * Where a front holds the session (Cloudflare Access, the load balancer), how many days a sign-in lasts there: the
+ * admins' setting sign_in_days is locked to it. Setup writes the front's hours in SSO ("hours": deploy/own/plan.ts,
+ * ssoSetting; deploy/hosts/aws/terraform.ts). A setting with none has what setup makes by itself: at Access, the 30
+ * days of an agent's approval there (deploy/hosts/cloudflare/access.ts), and the load balancer's most. Null: the
+ * sign-in is Erga's own, and the admins set it.
  */
-export function frontSessionHours(sso: string): number | null {
-  let o: { access?: { hours?: unknown }; alb?: { hours?: unknown } } | null = null;
+export function frontSignInDays(sso: string | undefined): number | null {
+  let o: { access?: { hours?: number }; alb?: { hours?: number } } | null = null;
   try {
-    o = JSON.parse(sso.trim() || "null");
+    o = JSON.parse(String(sso));
   } catch {}
   const front = o?.access ?? o?.alb;
-  if (!front || typeof front != "object") return null;
-  const { hours } = front;
-  if (typeof hours == "number" && Number.isInteger(hours) && hours > 0) return hours;
-  return o?.access ? ACCESS_SESSION_HOURS : ALB_SIGN_IN_DAYS_MAX * 24;
+  if (!front) return null;
+  const hours = Number.isInteger(front.hours) ? front.hours! : 0;
+  if (hours > 0) return Math.min(Math.ceil(hours / 24), SIGN_IN_DAYS_MAX);
+  return o?.access ? SIGN_IN_DAYS : ALB_SIGN_IN_DAYS_MAX;
 }
 
 /** Whether a sign-in mode allows the AWS PrivateLink agent listener (only AWS ALB SSO). */

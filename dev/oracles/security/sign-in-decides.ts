@@ -570,7 +570,7 @@ defineOracle<ReAddScenario, ReAddScenario, ReAddObs>({
         // Worker mount (two isolates sharing one SQL DB: Isolate A = admin, Isolate B = primed cache + callback)
         const workerSql = memory();
         const bobIdentity = { p: "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob" };
-        const ssoExchange = async () => ({ who: bobIdentity, refresh: null });
+        const ssoExchange = async () => bobIdentity;
         const workerIsoA = makeHttpsApp({ sql: workerSql, signInMode: "gate", ssoExchange });
         await workerIsoA.seedUser("bob", {
           role: "user",

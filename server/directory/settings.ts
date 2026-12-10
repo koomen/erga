@@ -200,22 +200,10 @@ export const SETTINGS = {
   sign_in_days: setting<number>({
     label: "A sign-in lasts",
     description:
-      "How long a person stays signed in. A change applies to new sign-ins. With single sign-on on AWS, the gate's deploy sets it instead; behind Cloudflare Access, Access's own session sets it.",
+      "How long a person stays signed in, and the longest that an agent's token lasts. A change applies to new sign-ins and new tokens. Behind Cloudflare Access and AWS's load balancer the deploy sets it, and it is locked here: the front's own session may ask a browser sooner.",
     values: `Days, from 1 to ${SIGN_IN_DAYS_MAX}. A person who is signed in keeps the end they have. Agent grants are capped at this length too (at most 30 days).`,
     default: SIGN_IN_DAYS,
     parse: integer(1, SIGN_IN_DAYS_MAX),
-  }),
-  sign_in_recheck_hours: setting<number | null>({
-    label: "Re-check sign-in with the provider",
-    description:
-      "A sign-in older than this stops counting: the person's next page goes through the provider and straight back, if the provider still lets them in. While they are away, Erga asks the provider by itself (Google, GitHub, and an organization's provider that gives a refresh token): their agents and open documents go on while it says yes, and stop once its last yes is older than this. Where it cannot ask, they wait for the person's next page. Behind Cloudflare Access and AWS's load balancer the session is theirs: its length is the re-check, setup sets it, and it is locked here.",
-    values: `Hours, from 1 to ${SIGN_IN_DAYS_MAX * 24}, or null: never.`,
-    default: null,
-    // null, or "never" (as an agent or a deploy might say it), is never.
-    parse: (v) => {
-      if (v === null || (typeof v == "string" && v.trim().toLowerCase() == "never")) return null;
-      return integer(1, SIGN_IN_DAYS_MAX * 24)(v);
-    },
   }),
   agent_keys: setting<"server" | "own">({
     label: "Whose keys the agents use",
@@ -530,22 +518,6 @@ export class ServerConfig<S extends Settings = typeof SETTINGS> {
   /** A setting's value now (for the server's own use: anyone may read). */
   async get<K extends keyof S & string>(key: K, opts?: { fresh?: boolean }): Promise<ValueOf<S[K]>> {
     return (await this.entry(key, opts)).value as ValueOf<S[K]>;
-  }
-
-  /**
-   * A setting's value from its stored row's text (null: no row), which another query read with its own rows
-   * (Identities.find): the deploy's value, else the row's, else the default, as `entry` has it.
-   */
-  ofRow<K extends keyof S & string>(key: K, text: string | null): ValueOf<S[K]> {
-    const s = this.setting(key);
-    if (this.isLocked(key)) return this.locked[key] as ValueOf<S[K]>;
-    if (text != null)
-      try {
-        return s.parse(JSON.parse(text)) as ValueOf<S[K]>;
-      } catch {
-        /* a value an older or newer version took: the default stands */
-      }
-    return s.default as ValueOf<S[K]>;
   }
 
   /** A setting as an admin sees it. */

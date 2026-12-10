@@ -8,7 +8,7 @@ import { Directory, type Param, type Sql } from "../../../server/directory/index
 import { text } from "../../../server/http.ts";
 import { sessionOf, signedOut } from "../../../server/identity/admit.ts";
 import { Grants } from "../../../server/identity/grants.ts";
-import { frontSessionHours, isAccessMode, isAlbMode, signInOf } from "../../../server/identity/mode.ts";
+import { frontSignInDays, isAccessMode, isAlbMode, signInOf } from "../../../server/identity/mode.ts";
 import type { Platform } from "../../../server/platform.ts";
 import { roomChecks } from "../../../worker/objects/room-checks.ts";
 import { RoomSocketQueue } from "../../../worker/objects/room-socket-queue.ts";
@@ -162,83 +162,7 @@ test("a sign-out ends pre-existing browser sessions immediately across isolates 
   expect((await sessionOf(platformB, reqFor(openOut + 1_000)))?.login).toBe("bob");
 });
 
-test("the re-check (sign_in_recheck_hours): a sign-in older than its hours opens nothing, and its page goes by the provider and back; off, a sign-in's age refuses nobody; never behind Cloudflare Access or the load balancer", async () => {
-  const root = { login: "root", admin: true };
-  const sql = memory();
-  const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
-  await dir.users.add(root, "bob", { role: "user" });
-  for (const provider of ["sso", "github"])
-    await dir.identities.link("bob", {
-      provider,
-      subject: "sub-bob",
-      handle: "bob@example.com",
-      name: "Bob",
-      emails: [{ email: "bob@example.com", verified: true }],
-    });
-  const on = (signIn: unknown, directory = dir) =>
-    ({ dev: () => false, signIn, directory, pagesDomain: () => "pages.example.com" }) as unknown as Platform;
-  const gate = on({ mode: "gate", at: "inside", sso: { idp: "oidc" } });
-  const open = on({ mode: "oauth", issuer: null });
-  const HOUR = 3_600_000;
-  // A request with a sign-in made `hours` ago: a page load (`dest` document), or a page's own request.
-  const req = (hours: number, o: { path?: string; dest?: string; p?: string; host?: string } = {}) =>
-    withCaller(
-      new Request(`https://${o.host ?? "erga.example.com"}${o.path ?? "/ada/notes?x=1"}`, {
-        headers: o.dest ? { "sec-fetch-dest": o.dest } : undefined,
-      }),
-      { kind: "person", p: o.p ?? "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: Date.now() - hours * HOUR, e: 1e12 }
-    );
-  const answer = (platform: Platform, r: Request): (number | string | null)[] => {
-    const a = signedOut(platform, r, text("for nobody", 401));
-    return [a.status, a.headers.location ?? null, a.headers[ASK] ?? null];
-  };
-
-  // Off (the default): a sign-in of 89 days is its person's.
-  expect((await sessionOf(gate, req(89 * 24, { dest: "document" })))?.login).toBe("bob");
-
-  await dir.config.set(root, "sign_in_recheck_hours", 8);
-  // Younger than half: in, on a page and on a request.
-  expect((await sessionOf(gate, req(3, { dest: "document" })))?.login).toBe("bob");
-  expect((await sessionOf(gate, req(7)))?.login).toBe("bob");
-  // From half on, a page load goes by the provider early (the gate's own sign-in, back to the same address); a
-  // page's own request is still its person's.
-  const early = req(5, { dest: "document" });
-  expect(await sessionOf(gate, early)).toBeNull();
-  expect(answer(gate, early)).toEqual([302, "/_edge/sign-in?next=%2Fada%2Fnotes%3Fx%3D1", null]);
-  expect((await sessionOf(gate, req(5)))?.login).toBe("bob");
-  // Older than its hours: nobody, whatever it asks. A request keeps the answer that nobody gets, with no ask of the gate.
-  for (const dest of [undefined, "empty", "iframe"]) {
-    const r = req(9, { dest });
-    expect(await sessionOf(gate, r)).toBeNull();
-    expect(answer(gate, r)).toEqual([401, null, null]);
-  }
-  // Where anyone may come in, the page goes to the same provider's sign-in, with Erga's checks of it.
-  const again = req(9, { dest: "document", p: "github" });
-  expect(await sessionOf(open, again)).toBeNull();
-  expect(answer(open, again)).toEqual([302, "/auth/github?next=%2Fada%2Fnotes%3Fx%3D1", null]);
-  // A step of the sign-in itself, and a document's own origin, are never sent on: nobody's answer stays.
-  for (const o of [{ path: "/auth/sign-in?canceled" }, { host: "abcd1234-ada.pages.example.com" }]) {
-    const r = req(9, { dest: "document", ...o });
-    expect(await sessionOf(gate, r)).toBeNull();
-    expect(answer(gate, r)).toEqual([401, null, null]);
-  }
-  // A new sign-in is in at once.
-  expect((await sessionOf(gate, req(0, { dest: "document" })))?.login).toBe("bob");
-  // Behind Cloudflare Access and the load balancer the session is theirs (the server's directory knows it from the
-  // sign-in's setting): Erga refuses none for its age.
-  const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, frontSession: true });
-  for (const signIn of [
-    { mode: "gate", at: "inside", sso: { idp: "access" } },
-    { mode: "gate", at: "alb", alb: {} },
-  ])
-    expect((await sessionOf(on(signIn, fronts), req(89 * 24, { dest: "document" })))?.login).toBe("bob");
-  // Off again: age refuses nobody.
-  await dir.config.set(root, "sign_in_recheck_hours", null);
-  dir.config.forget();
-  expect((await sessionOf(gate, req(89 * 24)))?.login).toBe("bob");
-});
-
-test("the re-check follows a person: their agents' tokens and open connections count only while their last sign-in is younger than its hours, and again after the next one", async () => {
+test("the age of a person's last sign-in stops nothing of theirs: an agent's token and an open tab go on until the token ends, a revoke, or a role taken away", async () => {
   const root = { login: "root", admin: true };
   const sql = memory();
   const dir = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false } });
@@ -263,20 +187,20 @@ test("the re-check follows a person: their agents' tokens and open connections c
   const start = Date.now();
   const request = (caller: Caller) => withCaller(new Request("https://erga.example.com/api/tools/documents"), caller);
   const agent = () => sessionOf(platform, request({ kind: "agent", p: "sso", sub: "sub-bob", g: grant.id }));
-  // Bob's browser, with a sign-in made `hours` ago.
+  // Bob's browser, with a sign-in made `hours` ago (the gate ends a sign-in's cookie; the server asks no age).
   const bob = (hours: number) =>
     sessionOf(
       platform,
       request({ kind: "person", p: "sso", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: Date.now() - hours * HOUR, e: 1e12 })
     );
-  // Bob's browser's open tab sends a message to its document's room, with the room's own checks: whether the room takes
-  // it. (It closes the tab when it does not.)
-  const room = async (of: Directory = dir, agent?: string) => {
+  // An open tab sends a message to its document's room, with the room's own checks: whether the room takes it. (It
+  // closes the tab when it does not.)
+  const room = async (agent?: string) => {
     const seen = { taken: false, closed: 0 };
     const queue = new RoomSocketQueue<object>({
       ...roomChecks(
         () => grants,
-        () => of
+        () => dir
       ),
       onRevoked: () => void seen.closed++,
     });
@@ -288,104 +212,29 @@ test("the re-check follows a person: their agents' tokens and open connections c
     expect(seen.closed).toBe(seen.taken ? 0 : 1);
     return seen.taken;
   };
-  // Their agent's token, its open connection (the room's and the bridge's ask `live`), and a browser's open tab.
-  const counts = async () => [(await agent())?.agent?.id ?? null, await grants.live("bob", grant.id), await room()];
-  const all = [grant.id, true, true];
-  const none = [null, false, false];
-  // What the database is asked of the identities' checks: each write of a last check, and each read of one for a connection.
-  const asked = { writes: 0, reads: 0 };
-  const { run, all: read } = sql;
-  sql.run = (q, ...p) => {
-    if (q.startsWith("UPDATE identities SET last_used")) asked.writes++;
-    return run.call(sql, q, ...p);
-  };
-  sql.all = ((q: string, ...p: Parameters<typeof read> extends [string, ...infer P] ? P : never) => {
-    if (q.startsWith("SELECT MAX(COALESCE(last_used")) asked.reads++;
-    return read.call(sql, q, ...p);
-  }) as typeof read;
   try {
-    // Off: a last sign-in of 20 days counts.
+    // 20 days after his last sign-in: his agent's token, its open connection and his browser's open tab all go on.
     setSystemTime(new Date(start + 20 * 24 * HOUR));
-    expect(await counts()).toEqual(all);
-
-    // On, at 8 hours: nothing of Bob's counts, since his last sign-in is 20 days old.
-    await dir.config.set(root, "sign_in_recheck_hours", 8);
-    expect(await counts()).toEqual(none);
-    // His old browser gives him no new check, whatever it asks.
-    expect(await bob(20 * 24)).toBeNull();
-    expect(await counts()).toEqual(none);
-
-    // He signs in again (the gate made the sign-in by itself: its first request here is his check): all count again,
-    // with no new token. That is the one write of a check so far.
-    expect(asked.writes).toBe(0);
-    expect((await bob(0))?.login).toBe("bob");
-    expect(asked.writes).toBe(1);
-    expect(await counts()).toEqual(all);
-    // 7 hours later they still count. A request of the same sign-in writes nothing, and a connection's check asks
-    // the database nothing while the check it has is young.
-    setSystemTime(new Date(Date.now() + 7 * HOUR));
-    const reads = asked.reads;
-    expect((await bob(7))?.login).toBe("bob");
-    expect(await counts()).toEqual(all);
-    expect([asked.writes, asked.reads - reads]).toEqual([1, 0]);
-    // After 8 hours without him, they stop again: at 8 hours to the millisecond, not before.
-    const signedIn = Date.now() - 7 * HOUR;
-    expect([await dir.recheck.lately("bob", signedIn + 8 * HOUR - 1), await dir.recheck.lately("bob", signedIn + 8 * HOUR)]).toEqual([
+    expect([(await agent())?.agent?.id ?? null, await grants.live("bob", grant.id), await room(), await room(grant.id)]).toEqual([
+      grant.id,
       true,
+      true,
+      true,
+    ]);
+    expect((await bob(20 * 24))?.login).toBe("bob");
+    // The token's own end stops the agent and its tab, and not his browser's.
+    setSystemTime(new Date(grant.expires));
+    expect([(await agent())?.agent?.id ?? null, await grants.live("bob", grant.id), await room(grant.id), await room()]).toEqual([
+      null,
       false,
-    ]);
-    expect([dir.recheck.counts(signedIn, "8", signedIn + 8 * HOUR - 1), dir.recheck.counts(signedIn, "8", signedIn + 8 * HOUR)]).toEqual([
-      true,
       false,
-    ]);
-    setSystemTime(new Date(Date.now() + HOUR));
-    expect(await counts()).toEqual(none);
-    // A sign-in within a minute of the check kept is the same one (the callback wrote it): no write.
-    await dir.recheck.passed("sso", "sub-bob", signedIn + 59_000, signedIn);
-    expect(asked.writes).toBe(1);
-
-    // A person with no identity (local development's people) has no provider to check with: they count.
-    expect(await dir.recheck.lately("root")).toBe(true);
-    // Where a front's own session is the re-check, Erga refuses none for the age of a check.
-    const fronts = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, frontSession: true });
-    expect([await new Grants(sql, fronts).live("bob", grant.id), await fronts.recheck.lately("bob"), await room(fronts)]).toEqual([
-      true,
-      true,
       true,
     ]);
-    expect((await new Grants(sql, fronts).good({ p: "sso", sub: "sub-bob", g: grant.id }))?.id).toBe(grant.id);
-    // (Each request is a new sign-in there: none is written as a check.)
-    await fronts.recheck.passed("sso", "sub-bob", Date.now(), 0);
-    expect(asked.writes).toBe(1);
-    // Behind Cloudflare Access, Bob's agent (Access signs it in by itself), its connection and his open tab work with
-    // an old check, and go on after his session at Access ends: none of them waits for a page that he loads.
-    const locked = { sign_in_recheck_hours: 8 };
-    const access = new Directory(sql, { admins: ["root"], defaults: { anyone_sign_in: false }, locked, frontSession: true });
-    const signIn = { mode: "gate", at: "inside", sso: { idp: "access" } };
-    const behind = { ...platform, signIn, directory: access, grants: new Grants(sql, access) } as unknown as Platform;
-    const viaAccess = async () => [
-      (await sessionOf(behind, request({ kind: "agent", p: "access", sub: "sub-bob", g: "", c: "client-1" })))?.login ?? null,
-      await behind.grants.live("bob", grant.id),
-      await room(access),
-    ];
-    expect(await viaAccess()).toEqual(["bob", true, true]);
-    // His browser comes by Access, with a session of an hour: it is written as no check.
-    const e = Math.floor(Date.now() / 1000) + 3600;
-    const caller = { kind: "person", p: "access", sub: "sub-bob", email: "bob@example.com", name: "Bob", i: Date.now(), e } as const;
-    expect((await sessionOf(behind, request(caller)))?.login).toBe("bob");
-    expect(asked.writes).toBe(1);
-    setSystemTime(new Date(Date.now() + 2 * HOUR));
-    expect(await viaAccess()).toEqual(["bob", true, true]);
-
-    // Off again: all count.
-    await dir.config.set(root, "sign_in_recheck_hours", null);
-    dir.config.forget();
-    expect(await counts()).toEqual(all);
-    // (The room's other checks stay. An agent's tab is its grant's: revoked, the room closes it, and not Bob's browser's.
-    // A person whose role is taken away loses their open tab.)
-    expect(await room(dir, grant.id)).toBe(true);
+    // A revoke closes the agent's tab, and not his browser's. A role taken away closes his browser's.
+    setSystemTime(new Date(start));
+    expect(await room(grant.id)).toBe(true);
     await grants.revoke("bob", grant.id);
-    expect([await room(dir, grant.id), await room()]).toEqual([false, true]);
+    expect([await room(grant.id), await room()]).toEqual([false, true]);
     await dir.users.add(root, "bob", { access: false });
     expect(await room()).toBe(false);
   } finally {
@@ -393,7 +242,7 @@ test("the re-check follows a person: their agents' tokens and open connections c
   }
 });
 
-test("a front's own session is the re-check exactly where the sign-in is Cloudflare Access or the load balancer; its hours are the sign-in setting's, else what setup makes", () => {
+test("where a front holds the session (Cloudflare Access, the load balancer), a sign-in lasts the days of its hours, else what setup makes; elsewhere the admins say", () => {
   const oidc = {
     issuer: "https://id.example.com",
     authorize: "https://id.example.com/a",
@@ -405,17 +254,24 @@ test("a front's own session is the re-check exactly where the sign-in is Cloudfl
     issuer: "https://id.example.com",
     client: "erga",
   };
+  const access = { team: "example", aud: "a".repeat(64) };
   const cases: [string, number | null][] = [
     ["", null],
     [JSON.stringify({ oidc }), null],
-    [JSON.stringify({ access: { team: "example", aud: "a".repeat(64) } }), 24],
-    [JSON.stringify({ access: { team: "example", aud: "a".repeat(64), hours: 8 } }), 8],
-    [JSON.stringify({ alb }), 168],
-    [JSON.stringify({ alb: { ...alb, hours: 48 } }), 48],
-    [JSON.stringify({ access: { team: "example", aud: "a".repeat(64), hours: "8" } }), 24],
+    [JSON.stringify({ access }), 30],
+    [JSON.stringify({ access: { ...access, hours: 8 } }), 1],
+    [JSON.stringify({ access: { ...access, hours: 24 } }), 1],
+    [JSON.stringify({ access: { ...access, hours: 25 } }), 2],
+    [JSON.stringify({ access: { ...access, hours: 720 } }), 30],
+    [JSON.stringify({ alb }), 7],
+    [JSON.stringify({ alb: { ...alb, hours: 48 } }), 2],
+    [JSON.stringify({ access: { ...access, hours: "8" } }), 30],
+    [JSON.stringify({ access: { ...access, hours: 0 } }), 30],
+    [JSON.stringify({ access: { ...access, hours: 1.5 } }), 30],
+    [JSON.stringify({ access: { ...access, hours: 99_999 } }), 90],
   ];
-  for (const [sso, hours] of cases) {
-    expect(frontSessionHours(sso)).toBe(hours);
+  for (const [sso, days] of cases) {
+    expect(frontSignInDays(sso)).toBe(days);
     const signIn = signInOf({
       sso,
       ssoSecret: "secret",
@@ -424,8 +280,8 @@ test("a front's own session is the re-check exactly where the sign-in is Cloudfl
       apps: { github: { clientId: "", secret: "" }, google: { clientId: "", secret: "" } },
       origins: { github: null, google: null },
     });
-    expect(isAccessMode(signIn) || isAlbMode(signIn)).toBe(hours != null);
+    expect(isAccessMode(signIn) || isAlbMode(signIn)).toBe(days != null);
   }
   // Not JSON at all: no front's session (and the server does not come up: signInOf throws).
-  expect(frontSessionHours("{")).toBeNull();
+  expect(frontSignInDays("{")).toBeNull();
 });

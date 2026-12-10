@@ -2,7 +2,6 @@
 // and server/sites/addresses.ts, imported by dev/oracles/data/data-hardening.oracle.test.ts.
 
 import { HOME_OWNER } from "../../../document/model/names.ts";
-import { SIGN_IN_DAYS_MAX } from "../../../gate/core.ts";
 import { Activity, DAY_MS, dayOf } from "../../../server/directory/activity.ts";
 import { Directory } from "../../../server/directory/directory.ts";
 import { vouchedEmails } from "../../../server/directory/identities.ts";
@@ -172,7 +171,6 @@ export async function checkPeopleIdentitiesUsersHardening(): Promise<string | nu
     { role: "user" }
   );
   await sql.run("UPDATE identities SET last_used = NULL WHERE subject = 'gh-carol'");
-  await sql.run("INSERT INTO server_config (key, value, updated, updated_by) VALUES ('sign_in_recheck_hours', '12', 1, 'root')");
   await sql.run(
     "UPDATE users SET last_seen = 12345, sessions = 500, access = 'write', added_by = 'root', added_via = 'setup', avatar = 'https://avatars.githubusercontent.com/u/77' WHERE login = 'carol'"
   );
@@ -197,7 +195,6 @@ export async function checkPeopleIdentitiesUsersHardening(): Promise<string | nu
     !foundHit ||
     foundHit.lastUsed !== null ||
     foundHit.sessionsEnded !== 500 ||
-    foundHit.recheck !== "12" ||
     !hydrated ||
     hydrated.login !== "carol" ||
     hydrated.name !== "Carol" ||
@@ -347,16 +344,6 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     return fail("usernames parser");
 
   if (
-    SETTINGS.sign_in_recheck_hours.parse(null) !== null ||
-    SETTINGS.sign_in_recheck_hours.parse(" never ") !== null ||
-    SETTINGS.sign_in_recheck_hours.parse(1) !== 1 ||
-    SETTINGS.sign_in_recheck_hours.parse(SIGN_IN_DAYS_MAX * 24) !== SIGN_IN_DAYS_MAX * 24 ||
-    !errMsg(() => SETTINGS.sign_in_recheck_hours.parse(0)) ||
-    !errMsg(() => SETTINGS.sign_in_recheck_hours.parse(SIGN_IN_DAYS_MAX * 24 + 1))
-  )
-    return fail("sign_in_recheck_hours parser");
-
-  if (
     SETTINGS.agent_daily_tokens.parse(null) !== null ||
     SETTINGS.agent_daily_tokens.parse(100_000_000_000) !== 100_000_000_000 ||
     errMsg(() => SETTINGS.agent_daily_tokens.parse(100_000_000_001))?.msg !==
@@ -417,14 +404,6 @@ export async function checkSettingsActivityListsDirectoryHardening(): Promise<st
     },
   });
   if (!cfg.isLocked("max_file_mb") || cfg.isLocked("max_project_gb")) return fail("isLocked");
-  if (
-    cfg.ofRow("max_file_mb", "10") !== 250 ||
-    cfg.ofRow("max_project_gb", "40") !== 40 ||
-    cfg.ofRow("max_project_gb", "not-json") !== 20 ||
-    cfg.ofRow("max_project_gb", null) !== 20
-  )
-    return fail("ofRow locked/valid/corrupt/null");
-
   const lockedEntry = await cfg.entry("max_file_mb");
   if (lockedEntry.source !== "locked" || !lockedEntry.locked || lockedEntry.deployed !== 250) return fail("locked entry");
   if ((await asyncErr(() => cfg.list(nonAdmin)))?.cls !== "NotAllowed") return fail("config.list admin-only");

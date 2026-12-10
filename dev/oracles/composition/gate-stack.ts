@@ -132,7 +132,7 @@ export function buildFullStack() {
       at: "inside",
       sso: {
         idp: { oidc: { authorize: "https://idp.example.com/auth", client: "erga-test", scope: "openid email profile" } },
-        exchange: async (x) => (identities[x.code] ? { who: identities[x.code]!, refresh: null } : null),
+        exchange: async (x) => identities[x.code] ?? null,
       },
       devLogin: null,
       encryptionKey: "composition:secret",

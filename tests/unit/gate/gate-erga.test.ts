@@ -9,7 +9,7 @@
 // a new server with no admin: the setup page (server/identity/setup.ts) behind the gate, with an issuer and behind
 // Access: its link, the deployer's token, and the button that makes the admin.
 
-import { expect, setSystemTime, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { ACCESS_OPEN } from "../../../gate/core.ts";
 import { ssoOf } from "../../../gate/sso.ts";
 import { makeHome } from "../../../server/documents/index.ts";
@@ -33,8 +33,7 @@ const FORM_POST = { "content-type": "application/x-www-form-urlencoded", origin:
 
 /** A new server whose people come in by `sso` only, each with an account named from their address. */
 async function serverWith(sso: ReturnType<typeof ssoOf>) {
-  // (The directory has the issuer to ask of a person who is away, as the Worker gives it: worker/d1.ts.)
-  const s = app(sso.refresh ? { renewal: { ask: { sso: sso.refresh }, secret: "local:secret" } } : {});
+  const s = app();
   (s.platform as { signIn: unknown }).signIn = { mode: "gate", at: "inside", sso, devLogin: null, encryptionKey: "local:secret" };
   // The app's host, as the deploy's facts name it: the gate's shell, on a document's host too.
   (s.platform.deploy as { app: string | null }).app = SHELL;
@@ -302,58 +301,6 @@ async function behindAccess() {
   };
   return { s, behind, proof, ada, access, pair };
 }
-
-test("the re-check: after its hours a page goes by the issuer and back with a new sign-in, and asks no account; the old sign-in's requests open nothing, and her agent's token stops until she is back", async () => {
-  const { s, b, phone, outside } = await setUp();
-  const HOUR = 3_600_000;
-  const signIn = async (browser: typeof b) => {
-    await browser.go(`${ORIGIN}/documents`);
-    return browser.go(`${ORIGIN}/_edge/callback?code=ada&state=${outside.at(-1)!.searchParams.get("state")}`);
-  };
-  expect([(await signIn(b)).status, (await signIn(phone)).status]).toEqual([200, 200]);
-  const whoami = (browser: typeof b) =>
-    browser.go(`${ORIGIN}/api/tools/whoami`, { method: "POST", headers: JSON_POST, body: "{}", dest: "empty" });
-  // Her agent's token, made in person.
-  const made = await b.go(`${ORIGIN}/tokens/new`, {
-    method: "POST",
-    dest: "empty",
-    headers: JSON_POST,
-    body: JSON.stringify({ label: "Script", scope: "documents" }),
-  });
-  const agent = () =>
-    s.fetch(`${ORIGIN}/api/tools/whoami`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${made.headers.get("x-erga-token")}`, "content-type": "application/json" },
-      body: "{}",
-    });
-  await s.dir.config.set({ login: "tester", admin: true }, "sign_in_recheck_hours", 8);
-  expect([(await whoami(b)).status, (await agent()).status]).toEqual([200, 200]);
-  setSystemTime(Date.now() + 9 * HOUR);
-  try {
-    // Her sign-in is 9 hours old: a request of it is nobody's, with no ask of the gate (its cookie stays).
-    expect((await whoami(b)).status).toBe(401);
-    // Her agent's token stops with it: her last sign-in is that old.
-    expect((await agent()).status).toBe(401);
-    expect(b.cookie("__Host-erga", SHELL)).toBeDefined();
-    // Her page goes to the gate's sign-in and on to the issuer, which is not asked which account.
-    const seen = outside.length;
-    b.trail.length = 0;
-    await b.go(`${ORIGIN}/documents?tab=mine`);
-    expect(b.trail).toEqual([`${SHELL}/documents`, `${SHELL}/_edge/sign-in`, "idp.example.com/authorize"]);
-    expect([outside.length - seen, outside.at(-1)!.searchParams.get("prompt")]).toEqual([1, null]);
-    // The issuer still knows her: back, the same address opens, and her requests are hers again.
-    b.trail.length = 0;
-    const back = await b.go(`${ORIGIN}/_edge/callback?code=ada&state=${outside.at(-1)!.searchParams.get("state")}`);
-    expect([back.status, b.trail]).toEqual([200, [`${SHELL}/_edge/callback`, `${SHELL}/documents`]]);
-    expect((await whoami(b)).status).toBe(200);
-    // And her agent's, with the same token.
-    expect((await agent()).status).toBe(200);
-    // Her phone, which the issuer does not sign in again: nothing opens there.
-    expect((await whoami(phone)).status).toBe(401);
-  } finally {
-    setSystemTime();
-  }
-});
 
 test("the gate inside, behind Cloudflare Access: Access's proof is the sign-in; the paths that Access lets through take the gate's own values", async () => {
   const { s, behind, proof, ada } = await behindAccess();
@@ -712,54 +659,4 @@ test("behind Cloudflare Access, another browser of a person who signed out goes 
   expect((await whoami(fresh)).status).toBe(200);
   const b2 = browser(behind(fresh));
   expect([(await b2.go(`${ORIGIN}/documents`)).status, b2.trail]).toEqual([200, [`${SHELL}/documents`]]);
-});
-
-test("the gate inside, with an issuer and the re-check on: the callback keeps the sign-in's refresh token, and an agent of a person who is away goes on", async () => {
-  const asked: string[] = [];
-  const issuer = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const sent = new URLSearchParams(String(init?.body));
-    if (String(input) != IDP.token) return new Response("{}", { status: 400 });
-    if (sent.get("grant_type") == "refresh_token") {
-      asked.push(sent.get("refresh_token") ?? "");
-      return Response.json({ access_token: "at" });
-    }
-    const claims = {
-      iss: ISSUER,
-      aud: "client-1",
-      exp: Date.now() / 1000 + 300,
-      sub: "sub-ada",
-      email: "ada@example.com",
-      email_verified: true,
-    };
-    return Response.json({ id_token: `${b64({ alg: "RS256" })}.${b64(claims)}.sig`, refresh_token: "rt-ada" });
-  }) as typeof fetch;
-  const s = await serverWith(ssoOf(JSON.stringify({ oidc: IDP }), "idp-secret", issuer));
-  await s.dir.config.set({ login: "tester", admin: true }, "sign_in_recheck_hours", 8);
-  const outside: URL[] = [];
-  const net = async (request: Request) => {
-    const url = new URL(request.url);
-    if (url.host != "idp.example.com") return s.fetch(request.url, request);
-    outside.push(url);
-    return new Response("outside");
-  };
-  const signIn = async () => {
-    const b = browser(net);
-    await b.go(`${ORIGIN}/documents`);
-    return b.go(`${ORIGIN}/_edge/callback?code=ada&state=${outside.at(-1)!.searchParams.get("state")}`);
-  };
-  const kept = async () =>
-    (await s.sql.all<{ refresh: string | null }>("SELECT refresh FROM sign_in_tokens WHERE provider = 'sso' AND subject = 'sub-ada'"))[0]
-      ?.refresh;
-  // Her first sign-in makes her account, after the callback: its token is kept already, encrypted.
-  expect((await signIn()).status).toBe(200);
-  expect(await kept()).toBeTruthy();
-  expect(await kept()).not.toContain("rt-ada");
-  // Four days later she has loaded no page: her agent's connection asks the issuer, with her token, and goes on.
-  const grant = await s.platform.grants.make({ login: "ada", provider: "sso", subject: "sub-ada" }, "Claude Code", { scope: "documents" });
-  try {
-    setSystemTime(new Date(Date.now() + 100 * 3_600_000));
-    expect([await s.platform.grants.live("ada", grant.id), asked]).toEqual([true, ["rt-ada"]]);
-  } finally {
-    setSystemTime();
-  }
 });

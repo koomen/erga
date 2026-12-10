@@ -15,8 +15,8 @@ import { setAt, shown } from "./parts.ts";
  * control of its own on its page (OWN): tests/unit/server/settings.test.ts holds this, so a new setting gets a place.
  */
 export const PAGE_SETTINGS = {
-  /** Sign-in: how long a sign-in lasts, and its re-check (after the row of how a new account gets its username: ./auth.ts, usernamesRow). */
-  auth: ["sign_in_days", "sign_in_recheck_hours"],
+  /** Sign-in: how long a sign-in lasts (after the row of how a new account gets its username: ./auth.ts, usernamesRow). */
+  auth: ["sign_in_days"],
   /** Documents: new documents, and the files' limits. */
   documents: ["delete_docs_after_hours", "max_file_mb", "max_project_gb"],
   /** Agents and models: the sidebar agent mode, external service settings, built-in limits, and Document LLM API. */

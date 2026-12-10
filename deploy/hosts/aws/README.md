@@ -44,7 +44,7 @@ grouped by trust boundary. Notice that `gate/core.ts`, `gate/agents.ts`, `gate/m
 | `gate/alb.ts` | Direct EC2 `:8080` ALB admission boundary: VPC/loopback `/api/health`, `x-amzn-oidc-data` ES256 verification against AWS regional keys, `SameSite=None` cross-site guard, header/cookie scrubbing, and 4-shard cookie clearing (`Max-Age=-1`) |
 | `gate/private.ts` | Standalone zero-dependency agent OAuth 2.1 + PKCE and Bearer verification module: PrivateLink `:8082` (`fromPrivate`) and browser `/oauth/authorize` code/deny signing |
 | `server/identity/mount.ts` | Request entry router: dispatches PrivateLink (`:8082`) to `gate/private.ts`, ALB (`:8080`) to `gate/alb.ts`, and open/Cloudflare modes to `gate/mounts/web.ts` |
-| `server/identity/mode.ts` | Parses `SSO` (`alb`, `access`, `oidc`), `EXTERNAL_AGENTS`, `frontSessionHours`, `allowsPrivateAgent`, `privateAgentOf`, and `pastedTokensOn` (always off behind ALB) |
+| `server/identity/mode.ts` | Parses `SSO` (`alb`, `access`, `oidc`), `EXTERNAL_AGENTS`, `frontSignInDays`, `allowsPrivateAgent`, `privateAgentOf`, and `pastedTokensOn` (always off behind ALB) |
 | `server/identity/caller.ts` | Reads in-memory verified caller from `gate/caller.ts`, derives `edgeKey` (HMAC-SHA256 of `SESSION_SECRET`), and marks `x-erga-gate` directives |
 | `server/identity/admit.ts` | Resolves verified caller to `Session`: enforces live DB user membership, `users.sessions` sign-out cutoff, grant liveness/scope on every agent request, and in-memory `viewRequest` isolation |
 
@@ -125,7 +125,8 @@ bun erga deploy <host>
   - Optional private internal agents (`private_agent`) expose a separate PrivateLink internal NLB -> EC2 nginx `:8082`
     -> `gate/private.ts` path restricted strictly to configured `OAUTH_REDIRECTS` (with optional silent document-scope
     approval via `OAUTH_TRUSTED_REDIRECTS`).
-  - Session re-check is controlled by `recheck_hours` (1 to 168, default `168`, AWS ALB's `SessionTimeout` maximum).
+  - A sign-in lasts `oidc.session_hours` (1 to 168, default `168`: AWS ALB's `SessionTimeout` and its maximum). The
+    server shows it, in days, as "A sign-in lasts" on its Sign-in page, locked, and no agent's token lasts longer.
 - **Isolated documents host (`*.<pages>`).** Origin-less `PagesDistribution` (`no-origin.invalid`, `NO_CACHE`) with
   two CloudFront Functions: `GatePages` (`*`, loader HTML + `/erga-clear` with `frame-ancestors https://<app>`) and
   `GatePagesSw` (`/erga-sw.js` with `Service-Worker-Allowed: /`). Zero cookies and zero document bytes ever touch the

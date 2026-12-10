@@ -500,8 +500,8 @@ async function runD1(c: D1Case): Promise<D1Obs> {
 
   const isLocalDev = !!c.devLogin.trim();
   const isLockedSignIn = dir.config.isLocked("sign_in_days");
-  const isLockedRecheck = dir.config.isLocked("sign_in_recheck_hours");
-  const recheckVal = await dir.config.get("sign_in_recheck_hours");
+  // (A front's session, 24 hours here, is how long a sign-in lasts: it wins over SERVER_CONFIG's 7 days.)
+  const signInDays = await dir.config.get("sign_in_days");
   const pubDefault = await dir.config.get("public_sharing");
   const credList = await dir.credentials.list({ login: "root", admin: true });
   const hasFallback = credList.find((x) => x.env === "ANTHROPIC_API_KEY")?.fallback ?? false;
@@ -511,8 +511,7 @@ async function runD1(c: D1Case): Promise<D1Obs> {
   const directoryMemoAndConfigOk =
     memoOk &&
     isLockedSignIn &&
-    isLockedRecheck === c.hasAlbSso &&
-    (!c.hasAlbSso || recheckVal === 24) &&
+    signInDays === (c.hasAlbSso ? 1 : 7) &&
     pubDefault === isLocalDev &&
     hasFallback === !!c.fallbackKey.trim() &&
     bootstrapOk;
@@ -610,7 +609,7 @@ defineOracle({
   law: {
     id: "worker-core-d1-directory-and-grants-invariants",
     statement:
-      "sqlOn counts all/run/batch under tallied('db'), logs slow queries >=500 ms (summing batch duration and taking max attempts >=1, even on throws); secretsKey trims SECRETS_KEY else falls back to local:<SESSION_SECRET> only when both ERGA_LINK_SECRET and DEV_LOGIN are set; directoryOf memoizes per DB, locks SERVER_CONFIG and SSO frontSession hours, applies DEV_LOGIN bootstrap/local/defaults, pushes non-empty permissions to documentOf, publishes news, and checks trimmed fallback keys; grantsOf evicts lowercased AGENTS DO on grant revocation.",
+      "sqlOn counts all/run/batch under tallied('db'), logs slow queries >=500 ms (summing batch duration and taking max attempts >=1, even on throws); secretsKey trims SECRETS_KEY else falls back to local:<SESSION_SECRET> only when both ERGA_LINK_SECRET and DEV_LOGIN are set; directoryOf memoizes per DB, locks SERVER_CONFIG and, over it, sign_in_days to the days of a front's session (SSO), applies DEV_LOGIN bootstrap/local/defaults, pushes non-empty permissions to documentOf, publishes news, and checks trimmed fallback keys; grantsOf evicts lowercased AGENTS DO on grant revocation.",
     authority: "worker/d1.ts",
   },
   arbitrary: Arbitrary.schema(D1CaseSchema),

@@ -617,7 +617,7 @@ export const realHelperTarget: OracleTarget<HelperHistory> = {
       fakeFetch,
       BASE_NOW_MS
     );
-    observe("oidc", id ? { sub: id.who.sub, email: id.who.email } : null);
+    observe("oidc", id ? { sub: id.sub, email: id.email } : null);
 
     const accReq = makeReq({
       host: cfgAcc.shell,

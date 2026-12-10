@@ -88,12 +88,7 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
       const dir = new Directory(sql, {
         admins: ["koomen"],
         providers: ["github", "google", "sso"],
-        renewal: {
-          secret: "enc-key",
-          ask: { google: async () => ({ is: "unknown" }), github: async () => ({ is: "unknown" }), oidc: async () => ({ is: "unknown" }) },
-        },
       });
-      await dir.config.set({ login: "koomen", admin: true }, "sign_in_recheck_hours", 8);
       await dir.identities.createAccount(
         "ada",
         { provider: "github", subject: "101", handle: "ada", name: "Ada", emails: [{ email: "ada@example.com", verified: true }] },
@@ -260,10 +255,7 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
         issuer: {
           label: "Corp",
           idp: {},
-          exchange: async () => ({
-            who: { p: "oidc", sub: "oidc-1", email: "ada@example.com", name: "Ada" },
-            refresh: "oidc-rt-1",
-          }),
+          exchange: async () => ({ p: "oidc", sub: "oidc-1", email: "ada@example.com", name: "Ada" }),
         },
       });
       const rOidc = await runRoute(startIssuerSignIn, new Request(`${ORIGIN}/auth/oidc?next=/docs`), pOidc);
@@ -275,28 +267,24 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
       );
 
       // 1d. exchange():
-      //     - OIDC success in oauth mode returns identity and stores refresh token
+      //     - OIDC success in oauth mode returns identity
       //     - OIDC idp in gate mode (even with decoy issuer) -> 404
       //     - GitHub idp when oauth issuer is present -> runs GitHub, NOT OIDC
       //     - Unknown idp in oauth mode -> 404; GitHub idp in gate mode -> 404
       //     - Missing active app -> 503; missing pending app -> 404
       //     - Pending test sign-in uses pending clientId, handles all failure reason fallbacks (who null, error only, empty token, error_description),
       //       records testedSignIn, and promotes pending on admin success (while normal sign-in does NOT promote pending)
-      //     - Google consent redirect with empty emails uses empty hint="" (not "undefined")
+      //     - A Google sign-in with no refresh token goes on: nothing sends it round for consent
       const rOidcEx = await runOn(
         exchange({ do: "exchange", idp: "oidc", code: "c", redirect: `${ORIGIN}/cb`, verifier: "v", next: "/docs", x: "" }),
         new Request(`${ORIGIN}/_edge/callback`),
         pOidc
       );
-      const oidcTokRows = await sql.all<{ provider: string }>("SELECT provider FROM sign_in_tokens WHERE provider = 'oidc'");
-      check(
-        "identity" in rOidcEx && oidcTokRows.length === 1,
-        "OIDC exchange success must return identity and store encrypted refresh token"
-      );
+      check("identity" in rOidcEx, "OIDC exchange success must return identity");
 
       const pGateDecoy = makePlatform(dir, ownMap, {
         mode: "gate",
-        issuer: { label: "Decoy", idp: {}, exchange: async () => ({ who: { p: "oidc", sub: "x", email: "", name: "X" }, refresh: null }) },
+        issuer: { label: "Decoy", idp: {}, exchange: async () => ({ p: "oidc", sub: "x", email: "", name: "X" }) },
       });
       const rGateOidc = toWeb(
         (await runOn(
@@ -448,21 +436,19 @@ export async function checkSignInAndProvidersBoundaries(): Promise<void> {
         "admin pending test sign-in must promote pending app to active"
       );
 
-      // Google consent redirect with empty emails uses empty hint="" (NOT "undefined").
+      // A Google sign-in that brought no refresh token is not sent round for consent.
       globalThis.fetch = (async (u: unknown) =>
         String(u).endsWith("/token")
           ? Response.json({ access_token: "gtok" })
           : Response.json({ sub: "g-no-email", name: "NoMail" })) as unknown as typeof fetch;
-      const rNoEmailConsent = toWeb(
-        (await runOn(
-          exchange({ do: "exchange", idp: "google", code: "c", redirect: `${ORIGIN}/cb`, verifier: "v", next: "/docs", x: "" }),
-          new Request(`${ORIGIN}/_edge/callback`),
-          pOidc
-        )) as never
+      const rNoToken = await runOn(
+        exchange({ do: "exchange", idp: "google", code: "c", redirect: `${ORIGIN}/cb`, verifier: "v", next: "/docs", x: "" }),
+        new Request(`${ORIGIN}/_edge/callback`),
+        pOidc
       );
       check(
-        rNoEmailConsent.status === 302 && rNoEmailConsent.headers.get("location") === `${SIGN_IN}?idp=google&x=consent&hint=&next=%2Fdocs`,
-        `Google consent with no email must send empty hint= (got ${rNoEmailConsent.headers.get("location")})`
+        "identity" in rNoToken || !(toWeb(rNoToken as never).headers.get("location") ?? "").includes("x=consent"),
+        "a Google sign-in with no refresh token must not be sent to consent"
       );
 
       // 1e. signOut security boundaries:

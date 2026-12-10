@@ -59,7 +59,7 @@ export function insideMount(o: {
     config: () => config,
     port,
     exchange: async (x) => {
-      const identity = (await sso.exchange(x))?.who;
+      const identity = await sso.exchange(x);
       return identity ? { identity } : new Response("Sign-in didn't work. Try again.", { status: 400 });
     },
     ...(sso.access ? { access: sso.access } : {}),

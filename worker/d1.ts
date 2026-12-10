@@ -11,7 +11,7 @@ import {
   type Permission,
   type Sql,
 } from "../server/directory/index.ts";
-import { accountLookup, frontSessionHours, Grants, providersOf, renewals } from "../server/identity/index.ts";
+import { accountLookup, frontSignInDays, Grants, providersOf } from "../server/identity/index.ts";
 import { forgetDecisions } from "../server/documents/index.ts";
 
 import type { Env } from "./env";
@@ -93,14 +93,11 @@ export function directoryOf(env: Env): Directory {
       forgetDecisions(id);
       if (permissions.length) await documentOf(env, id).setPermissions(permissions.map((p) => ({ login: p.login, role: p.role })));
     };
-    // A front's own session is the re-check of a sign-in there: the setting shows its hours, locked.
-    const front = frontSessionHours(env.SSO ?? "");
+    // Where a front holds the session, the deploy says how long a sign-in lasts: the setting shows it, locked.
+    const front = frontSignInDays(env.SSO);
     const dir = new Directory(sqlOn(env.DB), {
       admins: adminsOf(env),
-      locked: { ...parseDeployed(env.SERVER_CONFIG), ...(front != null ? { sign_in_recheck_hours: front } : {}) },
-      frontSession: front != null,
-      // Where Erga runs the sign-in: the silent re-check of a person who is away asks their provider.
-      renewal: { ask: renewals(signInOfEnv(env), () => platform(env)), secret: secretsKey(env) },
+      locked: { ...parseDeployed(env.SERVER_CONFIG), ...(front != null ? { sign_in_days: front } : {}) },
       // Local development: everyone may sign in there (server/identity/accounts.ts, mayJoin), so anyone may get a share.
       ...(env.DEV_LOGIN?.trim() ? { local: true } : {}),
       // The deploy's defaults (an instance's preset: SERVER_DEFAULTS). Locally users share with anyone with the link,

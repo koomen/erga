@@ -123,7 +123,7 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
   let fakeNow = 1_800_000_000_000;
   Date.now = () => fakeNow;
   try {
-    // 1. Constructor wiring: frontSession, credentialSecret, changed hook, rules.forget on anyone_sign_in vs non-anyone_sign_in, news/adminChanged/publish
+    // 1. Constructor wiring: credentialSecret, changed hook, rules.forget on anyone_sign_in vs non-anyone_sign_in, news/adminChanged/publish
     const sql = memory();
     let sqlReads = 0;
     const trackedSql: Sql = {
@@ -141,7 +141,6 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
 
     const dir = new Directory(trackedSql, {
       admins: ["admin"],
-      frontSession: false,
       providers: ["github", "google"],
       credentialSecret: "s".repeat(32),
       keyCheck: async () => {},
@@ -161,9 +160,6 @@ async function checkDirectoryBoundaries(failures: string[]): Promise<void> {
         newsEvents.push(items);
       },
     });
-    assert(failures, dir.recheck.hours("12") === 12, "Directory frontSession=false enables recheck");
-    const frontDir = new Directory(memory(), { admins: ["admin"], frontSession: true });
-    assert(failures, frontDir.recheck.hours("12") === null, "Directory frontSession=true disables recheck");
 
     // credentialSecret wired into both credentials and personKeys
     await dir.credentials.set(ADMIN, "anthropic", "sk-ant-123456");

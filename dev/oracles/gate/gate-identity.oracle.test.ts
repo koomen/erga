@@ -4,7 +4,7 @@ import { Database } from "bun:sqlite";
 import { Arbitrary, Schema } from "effect";
 import type { Directory, Sql } from "../../../server/directory/index.ts";
 import { CODE_USED_TWICE, GRANT_DAYS, Grants, HANDOFF_TTL_MS, NOT_FOR_AGENTS, ScopeError } from "../../../server/identity/grants.ts";
-import { allowsPrivateAgent, isAccessMode, isAlbMode, providersOf, signInOf } from "../../../server/identity/mode.ts";
+import { allowsPrivateAgent, frontSignInDays, isAccessMode, isAlbMode, providersOf, signInOf } from "../../../server/identity/mode.ts";
 import { assigned, RULE_ABOUT, RULE_ENDS, RULE_LABEL, ruleNow, whyNot } from "../../../server/identity/usernames.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { BASE_NOW_MS } from "./harness.ts";
@@ -31,6 +31,8 @@ const ModeAndUsernamesSchema = Schema.Struct({
     "badOidcLabel41",
     "badOidcEmptyLabel",
   ]),
+  /** The hours of a front's session, as setup writes them in SSO (null: none written; 0, -24 and 1.5 are no hours). */
+  frontHours: Schema.NullOr(Schema.Literals([0, -24, 1.5, 1, 24, 25, 168, 720, 5000])),
   usernameRule: Schema.Literals(["github", "email", "choose"]),
   waysKind: Schema.Literals(["githubOnly", "googleOnly", "both", "ssoOnly", "mixedGoogleSso", "empty"]),
   rulesKind: Schema.Literals(["none", "oneWorkspace", "oneGithubOrg", "twoWorkspaces"]),
@@ -56,6 +58,7 @@ defineOracle<
   {
     modeThrows: boolean;
     expectedMode: { mode: string; at: string | null; access: boolean; alb: boolean; priv: boolean; providers: string[] } | null;
+    expectedDays: number | null;
     expectedReasonNull: boolean;
     expectedAssigned: string | null;
   }
@@ -65,7 +68,7 @@ defineOracle<
   law: {
     id: "identity.mode-usernames",
     statement:
-      "signInOf fails closed on conflicting, malformed, or retired-GATE_KEY-without-SSO deploy settings (never coming up open) and accurately classifies providersOf/isAccessMode; whyNot/ruleNow/assigned enforce sole-provider/SSO/Workspace preconditions without ever crashing on mixed ways.",
+      "signInOf fails closed on conflicting, malformed, or retired-GATE_KEY-without-SSO deploy settings (never coming up open) and accurately classifies providersOf/isAccessMode; frontSignInDays gives the days that a sign-in lasts where a front holds the session (its hours as setup wrote them, else setup's own), and none where the admins say; whyNot/ruleNow/assigned enforce sole-provider/SSO/Workspace preconditions without ever crashing on mixed ways.",
     authority: "server/identity/mode.ts & server/identity/usernames.ts",
   },
   arbitrary: Arbitrary.schema(ModeAndUsernamesSchema),
@@ -75,6 +78,7 @@ defineOracle<
     constructed: [
       con("oauth-and-github-rule", ["mode-ok", "username-assigned"], () => ({
         modeKind: "oauthPlain",
+        frontHours: null,
         usernameRule: "github",
         waysKind: "githubOnly",
         rulesKind: "none",
@@ -85,6 +89,7 @@ defineOracle<
       })),
       con("alb-gate-and-sso-github-blocked", ["mode-ok", "username-null"], () => ({
         modeKind: "gateSsoAlb",
+        frontHours: 25,
         usernameRule: "github",
         waysKind: "ssoOnly",
         rulesKind: "none",
@@ -95,6 +100,7 @@ defineOracle<
       })),
       con("sso-access-and-email-rule", ["mode-access", "username-assigned"], () => ({
         modeKind: "gateSsoAccess",
+        frontHours: 24,
         usernameRule: "email",
         waysKind: "ssoOnly",
         rulesKind: "none",
@@ -105,6 +111,7 @@ defineOracle<
       })),
       con("google-workspace-email", ["mode-oidc", "username-assigned"], () => ({
         modeKind: "oauthWithOidcMax40",
+        frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "oneWorkspace",
@@ -115,6 +122,7 @@ defineOracle<
       })),
       con("google-workspace-outside-group-or-domain", ["mode-oidc", "username-null"], () => ({
         modeKind: "oauthWithOidc",
+        frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "oneWorkspace",
@@ -125,6 +133,7 @@ defineOracle<
       })),
       con("google-workspace-wrong-group", ["mode-ok", "username-null"], () => ({
         modeKind: "gateSsoOidc",
+        frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "oneWorkspace",
@@ -135,6 +144,7 @@ defineOracle<
       })),
       con("mixed-google-sso-no-crash", ["mode-throws", "username-null"], () => ({
         modeKind: "conflictOidc",
+        frontHours: null,
         usernameRule: "email",
         waysKind: "mixedGoogleSso",
         rulesKind: "none",
@@ -145,6 +155,7 @@ defineOracle<
       })),
       con("bad-oidc-label-41", ["mode-throws", "username-null"], () => ({
         modeKind: "badOidcLabel41",
+        frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "twoWorkspaces",
@@ -155,6 +166,7 @@ defineOracle<
       })),
       con("bad-oidc-empty-label", ["mode-throws", "username-null"], () => ({
         modeKind: "badOidcEmptyLabel",
+        frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "oneGithubOrg",
@@ -165,6 +177,7 @@ defineOracle<
       })),
       con("bad-oidc-json-and-front", ["mode-throws", "username-null"], () => ({
         modeKind: "badOidcJson",
+        frontHours: null,
         usernameRule: "email",
         waysKind: "googleOnly",
         rulesKind: "none",
@@ -175,6 +188,7 @@ defineOracle<
       })),
       con("retired-gate-key-fails-closed", ["mode-throws", "username-null"], () => ({
         modeKind: "retiredGateKeyNoSso",
+        frontHours: null,
         usernameRule: "email",
         waysKind: "ssoOnly",
         rulesKind: "none",
@@ -185,6 +199,7 @@ defineOracle<
       })),
       con("retired-gate-key-whitespace-open", ["mode-ok", "username-assigned"], () => ({
         modeKind: "retiredGateKeyWhitespace",
+        frontHours: null,
         usernameRule: "github",
         waysKind: "githubOnly",
         rulesKind: "none",
@@ -193,8 +208,31 @@ defineOracle<
         inGroup: false,
         domainMatch: false,
       })),
+      con("access-hours-that-are-no-hours", ["mode-access", "username-assigned"], () => ({
+        modeKind: "gateSsoAccess",
+        frontHours: 1.5,
+        usernameRule: "email",
+        waysKind: "ssoOnly",
+        rulesKind: "none",
+        anyoneSignIn: true,
+        verified: true,
+        inGroup: false,
+        domainMatch: false,
+      })),
+      con("alb-hours-that-are-no-hours", ["mode-ok", "username-null"], () => ({
+        modeKind: "gateSsoAlb",
+        frontHours: -24,
+        usernameRule: "github",
+        waysKind: "ssoOnly",
+        rulesKind: "none",
+        anyoneSignIn: false,
+        verified: true,
+        inGroup: false,
+        domainMatch: false,
+      })),
       con("retired-gate-key-with-alb-sso", ["mode-ok", "username-null"], () => ({
         modeKind: "retiredGateKeyWithAlbSso",
+        frontHours: null,
         usernameRule: "github",
         waysKind: "ssoOnly",
         rulesKind: "none",
@@ -213,6 +251,7 @@ defineOracle<
       drive(plan, observe) {
         const aud = "a".repeat(64);
         const albArn = "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/erga/0123456789abcdef";
+        const hours = plan.frontHours == null ? {} : { hours: plan.frontHours };
         const modeInput =
           plan.modeKind === "oauthPlain"
             ? { sso: "", ssoSecret: "", oidc: "", oidcSecret: "", apps: EMPTY_APPS, origins: EMPTY_ORIGINS }
@@ -236,7 +275,7 @@ defineOracle<
                   }
                 : plan.modeKind === "gateSsoAlb"
                   ? {
-                      sso: JSON.stringify({ alb: { signer: albArn, issuer: VALID_OIDC.issuer, client: VALID_OIDC.client, hours: 168 } }),
+                      sso: JSON.stringify({ alb: { signer: albArn, issuer: VALID_OIDC.issuer, client: VALID_OIDC.client, ...hours } }),
                       ssoSecret: "",
                       oidc: "",
                       oidcSecret: "",
@@ -245,7 +284,7 @@ defineOracle<
                     }
                   : plan.modeKind === "gateSsoAccess"
                     ? {
-                        sso: JSON.stringify({ access: { team: "acme", aud } }),
+                        sso: JSON.stringify({ access: { team: "acme", aud, ...hours } }),
                         ssoSecret: "",
                         oidc: "",
                         oidcSecret: "",
@@ -284,7 +323,7 @@ defineOracle<
                           : plan.modeKind === "retiredGateKeyWithAlbSso"
                             ? {
                                 sso: JSON.stringify({
-                                  alb: { signer: albArn, issuer: VALID_OIDC.issuer, client: VALID_OIDC.client, hours: 168 },
+                                  alb: { signer: albArn, issuer: VALID_OIDC.issuer, client: VALID_OIDC.client, ...hours },
                                 }),
                                 ssoSecret: "",
                                 gateKey: "stray-retired-gate-key-32-chars-000",
@@ -360,6 +399,7 @@ defineOracle<
               (plan.modeKind !== "retiredGateKeyNoSso" || (errText.includes("GATE_KEY") && errText.includes("bun erga setup")))),
           summary: modeSummary,
           nullAccess: isAccessMode(null),
+          days: frontSignInDays(modeInput.sso),
         });
 
         const ways =
@@ -441,6 +481,17 @@ defineOracle<
             : plan.modeKind === "gateSsoAccess"
               ? { mode: "gate", at: "inside", access: true, alb: false, priv: false, providers: ["sso"] }
               : { mode: "gate", at: "inside", access: false, alb: false, priv: false, providers: ["sso"] };
+    // Where a front holds the session, a sign-in lasts the days of its hours (90 at most), else what setup makes by
+    // itself: 30 at Cloudflare Access, 7 at the load balancer. Elsewhere the admins say (null).
+    const written = Number.isInteger(plan.frontHours) && plan.frontHours! > 0 ? Math.min(Math.ceil(plan.frontHours! / 24), 90) : null;
+    const expectedDays =
+      plan.modeKind === "gateSsoAlb" || plan.modeKind === "retiredGateKeyWithAlbSso"
+        ? (written ?? 7)
+        : plan.modeKind === "gateSsoAccess"
+          ? (written ?? 30)
+          : plan.modeKind === "conflictOidc"
+            ? 30
+            : null;
     const reasonNull =
       plan.usernameRule === "choose" ||
       (plan.usernameRule === "github" && plan.waysKind === "githubOnly") ||
@@ -452,7 +503,7 @@ defineOracle<
       if (plan.waysKind === "ssoOnly") expectedAssigned = "ada-l";
       else if (plan.waysKind === "googleOnly" && plan.inGroup && plan.domainMatch) expectedAssigned = "ada-l";
     }
-    return { modeThrows, expectedMode, expectedReasonNull: reasonNull, expectedAssigned };
+    return { modeThrows, expectedMode, expectedDays, expectedReasonNull: reasonNull, expectedAssigned };
   },
   check: (_plan, trace, expected) => {
     const m = trace.find((o) => o.checkpoint === "mode")?.value as Record<string, any>;
@@ -462,6 +513,7 @@ defineOracle<
       differs("identity.mode-usernames", "mode.errNonEmpty", m?.errNonEmpty, true) ??
       differs("identity.mode-usernames", "mode.summary", m?.summary, expected.expectedMode) ??
       differs("identity.mode-usernames", "mode.nullAccess", m?.nullAccess, false) ??
+      differs("identity.mode-usernames", "mode.days", m?.days, expected.expectedDays) ??
       differs("identity.mode-usernames", "usernames.reasonNull", u?.reasonNull, expected.expectedReasonNull) ??
       differs("identity.mode-usernames", "usernames.reasonTextOk", u?.reasonTextOk, true) ??
       differs("identity.mode-usernames", "usernames.effMatches", u?.effMatches, true) ??
@@ -518,8 +570,6 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
       code TEXT, expires INTEGER NOT NULL, created INTEGER NOT NULL
     );
     CREATE TABLE oauth_handoffs (handoff_hash TEXT PRIMARY KEY, outcome TEXT NOT NULL, expires INTEGER NOT NULL, created INTEGER NOT NULL);
-    CREATE TABLE identities (provider TEXT NOT NULL, subject TEXT NOT NULL, login TEXT NOT NULL, last_used INTEGER);
-    CREATE TABLE server_config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE server_config_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, by TEXT NOT NULL, changes TEXT NOT NULL, via TEXT, grant_id TEXT);
   `);
   const sql: Sql = {
@@ -540,8 +590,6 @@ function makeGrantsEnv(opts: { isAdmin: boolean; docReadable: boolean }) {
       },
     },
     config: { get: async () => GRANT_DAYS },
-    // (The re-check is off here: nothing is asked again, and every check counts.)
-    recheck: { counts: () => true, hours: () => null, renewed: async (_login: string, checked: number | null) => checked },
     find: async (id: string) => (id === "doc-1" ? { id: "doc-1" } : null),
     access: async () => opts.docReadable,
     publish: async (items: { key: string }[]) => {

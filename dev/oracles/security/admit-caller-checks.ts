@@ -40,7 +40,6 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
           signedIn: async () => null,
           actsAsAdmin: async () => false,
         },
-        recheck: { hours: () => null, passed: async () => {} },
         find: async () => null,
       },
       grants: { good: async () => null },
@@ -50,12 +49,10 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
     check((await actingAdmin(platform.directory.users, null)) === false, "actingAdmin(null) is false");
   }
 
-  // 2. Exact sessionsEnded / user.ended boundaries (<= vs <), dev vs non-dev name/as/recheck.passed,
-  //    Access-mode signedOut redirect vs non-page, non-Access 400+ page redirect no-store, and tooOld()!
+  // 2. Exact sessionsEnded / user.ended boundaries (<= vs <), dev vs non-dev name/as,
+  //    Access-mode signedOut redirect vs non-page, non-Access 400+ page redirect no-store, and a sign-in's age!
   {
     const signedInCalls: { login: string; name: string | null; create?: boolean }[] = [];
-    const passedCalls: { provider: string; sub: string; i: number; checked: number | null }[] = [];
-    let recheckHours: number | null = null;
     let sessionsEnded = 0;
     let userEnded = 0;
     let avatar: string | null = null;
@@ -67,7 +64,6 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
       issuer: null,
       devLogin: "dev",
     } as unknown as Platform["signIn"];
-    let rejectPassed = false;
 
     const platform = {
       secret: "s",
@@ -78,8 +74,7 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
       pagesDomain: () => "pages.example.com",
       directory: {
         identities: {
-          find: async (_p: string, sub: string) =>
-            sub === "sub-ada" ? { login: "ada", sessionsEnded, recheck: "8", lastUsed: BASE_T - 1000 } : null,
+          find: async (_p: string, sub: string) => (sub === "sub-ada" ? { login: "ada", sessionsEnded, lastUsed: BASE_T - 1000 } : null),
         },
         users: {
           allowed: async (login: string) => login === "ada" || login === "devuser",
@@ -89,13 +84,6 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
             return { login, name: name || login, ended: userEnded, avatar };
           },
           actsAsAdmin: async () => true,
-        },
-        recheck: {
-          hours: (raw: string | null) => (raw ? recheckHours : null),
-          passed: async (provider: string, sub: string, i: number, checked: number | null) => {
-            passedCalls.push({ provider, sub, i, checked });
-            if (rejectPassed) throw new Error("recheck write failed");
-          },
         },
         find: async (ref: string) => (ref === "/ada/notes" || ref === "/_home" ? { id: "doc1" } : null),
       },
@@ -149,10 +137,8 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
       "signedOut in Access mode leaves non-page answer unchanged"
     );
 
-    // `who.i === account.sessionsEnded + 1` MUST succeed, call `recheck.passed`, omit `as` & `avatar` keys, and pass `name=null` to `signedIn` on non-dev host!
+    // `who.i === account.sessionsEnded + 1` MUST succeed, omit `as` & `avatar` keys, and pass `name=null` to `signedIn` on non-dev host!
     signedInCalls.length = 0;
-    passedCalls.length = 0;
-    rejectPassed = true;
     const reqAfterSess = withCaller(new Request(`${ORIGIN}/documents?user=victim`), personCaller(BASE_T + 1));
     const sesOk = await sessionOf(platform, reqAfterSess);
     check(
@@ -162,12 +148,9 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
         !("as" in sesOk) &&
         !("avatar" in sesOk) &&
         signedInCalls.at(-1)?.name === null &&
-        signedInCalls.at(-1)?.create === false &&
-        passedCalls.length === 1 &&
-        passedCalls[0]!.i === BASE_T + 1,
-      "admitted non-dev person ignores ?user=, omits absent avatar/as keys, passes null name to signedIn, and calls recheck.passed even on rejection"
+        signedInCalls.at(-1)?.create === false,
+      "admitted non-dev person ignores ?user=, omits absent avatar/as keys, and passes null name to signedIn"
     );
-    rejectPassed = false;
 
     // 2b. Exact `who.i <= user.ended` (with `sessionsEnded = 0` so account check passes and reaches user.ended check!):
     sessionsEnded = 0;
@@ -179,13 +162,11 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
     const reqAfterUser = withCaller(new Request(`${ORIGIN}/documents`), personCaller(BASE_T + 1));
     check((await sessionOf(platform, reqAfterUser)) !== null, "who.i === user.ended + 1 admitted");
 
-    // 2c. Dev issuer (`p: DEV`) on dev host skips sessionsEnded, user.ended, tooOld, AND recheck.passed, passes dev name to signedIn!
+    // 2c. Dev issuer (`p: DEV`) on dev host skips sessionsEnded and user.ended, passes dev name to signedIn!
     devHost = true;
     sessionsEnded = BASE_T + 9999;
     userEnded = BASE_T + 9999;
-    recheckHours = 1;
     signedInCalls.length = 0;
-    passedCalls.length = 0;
     const reqDev = withCaller(new Request("http://localhost:4712/documents?user=Guest"), personCaller(1000, DEV, "devuser"));
     const sesDev = await sessionOf(platform, reqDev);
     check(
@@ -193,83 +174,24 @@ export async function checkAdmitSecurityBoundaries(): Promise<void> {
         sesDev.login === "devuser" &&
         sesDev.as === "Guest" &&
         signedInCalls.at(-1)?.name === "Ada Lovelace" &&
-        signedInCalls.at(-1)?.create === true &&
-        passedCalls.length === 0,
-      "dev issuer on localhost skips ended/tooOld/recheck.passed and forwards name + ?user="
+        signedInCalls.at(-1)?.create === true,
+      "dev issuer on localhost skips ended and forwards name + ?user="
     );
     devHost = false;
     sessionsEnded = 0;
     userEnded = 0;
 
-    // 2d. tooOld() + signedOut() re-check boundaries (page half-hours vs non-page full-hours, /auth/ & pagesDomain exemption, oauth vs gate SIGN_IN)
-    const origNow = Date.now;
-    Date.now = () => BASE_T;
-    try {
-      recheckHours = 8;
-      // Page GET at exact half-life (4h): MUST be tooOld and signedOut redirects to /auth/github?next=... with no-store
-      const reqPageHalf = withCaller(
-        new Request(`${ORIGIN}/ada/notes?x=1`, { headers: { "sec-fetch-dest": "document" } }),
-        personCaller(BASE_T - 4 * HOUR)
-      );
-      check((await sessionOf(platform, reqPageHalf)) === null, "page GET at exact hours/2 is tooOld");
-      const redirOauth = toWeb(signedOut(platform, reqPageHalf, HttpServerResponse.empty({ status: 401 })));
-      check(
-        redirOauth.status === 302 &&
-          redirOauth.headers.get("location") === `/auth/github?next=${encodeURIComponent("/ada/notes?x=1")}` &&
-          redirOauth.headers.get("cache-control") === "no-store",
-        "tooOld page in oauth mode redirects to /auth/<p>?next=... with no-store"
-      );
-
-      // Page GET 1 ms before half-life: NOT tooOld!
-      const reqPageBefore = withCaller(
-        new Request(`${ORIGIN}/ada/notes`, { headers: { "sec-fetch-dest": "document" } }),
-        personCaller(BASE_T - 4 * HOUR + 1)
-      );
-      check((await sessionOf(platform, reqPageBefore)) !== null, "page GET 1ms before hours/2 is still admitted");
-
-      // /auth/ path at 4h (half-life): NOT treated as page, so NOT tooOld until full 8h; at 8h returns null AND signedOut does NOT redirect!
-      const reqAuthHalf = withCaller(
-        new Request(`${ORIGIN}/auth/sign-in`, { headers: { "sec-fetch-dest": "document" } }),
-        personCaller(BASE_T - 4 * HOUR)
-      );
-      check((await sessionOf(platform, reqAuthHalf)) !== null, "/auth/ path is not treated as page (allowed at hours/2)");
-      const reqAuthFull = withCaller(
-        new Request(`${ORIGIN}/auth/sign-in`, { headers: { "sec-fetch-dest": "document" } }),
-        personCaller(BASE_T - 8 * HOUR)
-      );
-      check((await sessionOf(platform, reqAuthFull)) === null, "/auth/ path at full hours is tooOld");
-      const authOut = toWeb(signedOut(platform, reqAuthFull, HttpServerResponse.empty({ status: 401 })));
-      check(
-        authOut.status === 401 && authOut.headers.get("location") === null,
-        "tooOld non-page keeps original answer without redirecting"
-      );
-
-      // Document subdomain (*.pages.example.com) at 4h is NOT a page (allowed at 4h, rejected without redirect at 8h)
-      const reqDocSubHalf = withCaller(
-        new Request("https://abc-ada.pages.example.com/index.html", { headers: { "sec-fetch-dest": "document" } }),
-        personCaller(BASE_T - 4 * HOUR)
-      );
-      check((await sessionOf(platform, reqDocSubHalf)) !== null, "pagesDomain subdomain is not treated as page (allowed at hours/2)");
-
-      // Gate mode tooOld page redirects to SIGN_IN?next=...
-      signInMode = {
-        mode: "gate",
-        at: "inside",
-        sso: { idp: { sso: { authorize: "https://idp.example.com", client: "c", scope: "openid" } } },
-      } as unknown as Platform["signIn"];
-      const reqGateOld = withCaller(
-        new Request(`${ORIGIN}/documents`, { headers: { "sec-fetch-dest": "document" } }),
-        personCaller(BASE_T - 4 * HOUR, "sso")
-      );
-      check((await sessionOf(platform, reqGateOld)) === null, "gate mode page at hours/2 is tooOld");
-      const redirGate = toWeb(signedOut(platform, reqGateOld, HttpServerResponse.empty({ status: 401 })));
-      check(
-        redirGate.status === 302 && redirGate.headers.get("location") === `${SIGN_IN}?next=${encodeURIComponent("/documents")}`,
-        "tooOld page in gate mode redirects to SIGN_IN?next=..."
-      );
-    } finally {
-      Date.now = origNow;
-    }
+    // 2d. A sign-in's age alone refuses nobody, and sends no page to the provider: only its own end does (the gate's).
+    const reqOld = withCaller(
+      new Request(`${ORIGIN}/ada/notes?x=1`, { headers: { "sec-fetch-dest": "document" } }),
+      personCaller(BASE_T - 89 * 24 * HOUR)
+    );
+    check((await sessionOf(platform, reqOld))?.login === "ada", "a sign-in 89 days old is still its person's");
+    const oldOut = toWeb(signedOut(platform, reqOld, HttpServerResponse.empty({ status: 200 })));
+    check(
+      oldOut.status === 200 && oldOut.headers.get("location") === null && oldOut.headers.get(ASK) === null,
+      "an old sign-in's answer is not changed"
+    );
 
     // 3. agentModeOf(platform) == "off" && !onPrivate blocks agents; privateHost admits agents even when agents="off"!
     const offPlat = {
@@ -412,7 +334,7 @@ export async function checkCallerSecurityBoundaries(): Promise<void> {
       "gateConfig ignores ?idp on non-SIGN_IN path, forwards redirects/trustedRedirects, and skips sign_in_days"
     );
 
-    // 2b. SIGN_IN with ?idp=github uses active app + custom origin; ?idp=google tests x=consent&hint= refresh consent params
+    // 2b. SIGN_IN with ?idp=github uses active app + custom origin; ?idp=google never asks for a refresh token, whatever the address says
     const cfgGh = await gateConfig(mkPlat(), new URL(`https://app.example.com${SIGN_IN}?idp=github`));
     const ghIdp = typeof cfgGh.idp === "object" ? cfgGh.idp.github : undefined;
     check(
@@ -431,14 +353,12 @@ export async function checkCallerSecurityBoundaries(): Promise<void> {
     const goNoHint = typeof cfgGoConsentNoHint.idp === "object" ? cfgGoConsentNoHint.idp.google : undefined;
     check(
       goPlain !== undefined &&
-        goPlain.more?.prompt !== "consent" &&
         goHint !== undefined &&
-        goHint.more?.prompt === "consent" &&
-        goHint.more?.login_hint === "ada@example.com" &&
         goNoHint !== undefined &&
-        goNoHint.more?.prompt === "consent" &&
-        goNoHint.more?.login_hint === undefined,
-      "gateConfig issuerOf forwards refresh consent + login_hint strictly when x=consent"
+        [goPlain, goHint, goNoHint].every(
+          (g) => g.more?.prompt !== "consent" && g.more?.access_type === undefined && g.more?.login_hint === undefined
+        ),
+      "gateConfig issuerOf must ask Google for no refresh token and no consent, whatever x= and hint= say"
     );
 
     // 2c. SIGN_IN with ?idp=google when clientId is empty "" MUST NOT add google to idp!
