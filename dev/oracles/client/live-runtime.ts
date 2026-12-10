@@ -1,6 +1,8 @@
 // Oracle for client/live/live.ts (`client.live.release-and-reload`): release checks, CSS hot-swap restyle, blockers,
 // loopDelay, flush, keepAll/pagehide, savePage/restorePage. A reload for a new release waits while a person types.
 // Imported by dev/oracles/client/client-machines.oracle.test.ts.
+//
+// Below the standard: 53% of the faults planted in client/live/live.ts are caught (300 of 557).
 
 import { Arbitrary, Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";

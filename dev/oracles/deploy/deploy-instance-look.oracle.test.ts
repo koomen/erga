@@ -1,6 +1,9 @@
 // Stateful SQLite Erga Oracles for Deploy Instance Writer & Look Stale-Job Recovery:
 //   - deploy/deployer/instance.ts
 //   - deploy/deployer/look.ts
+//
+// Below the standard: 55% of the faults planted in deploy/deployer/look.ts are caught (141 of 254), and 76% of those
+// in deploy/deployer/instance.ts (165 of 217).
 
 import { Database } from "bun:sqlite";
 import { readFileSync } from "node:fs";

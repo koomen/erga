@@ -5,6 +5,9 @@
 //     auditShapeFromTerraform, missingBootstrapSecrets, secretsForBootstrap, bootstrapTerraformMachine fail-closed SSM,
 //     PRIVATE_AGENT_KEY written once into its empty secret, & EC2 replacement sync)
 // Imported by dev/oracles/deploy/deploy-aws-cli.oracle.test.ts.
+//
+// Below the standard: 61% of the faults planted in deploy/hosts/aws/deployer.ts are caught (153 of 249), and 36% of
+// those in deploy/hosts/aws/terraform.ts (72 of 195).
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";

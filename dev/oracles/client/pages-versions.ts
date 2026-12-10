@@ -1,5 +1,7 @@
 // Erga Oracle for Client Pages Versions List Window (client/pages/settings.ts, client/pages/versions.ts).
 // Imported by dev/oracles/client/client-pages.oracle.test.ts.
+//
+// Below the standard: 40% of the faults planted in client/pages/settings.ts are caught (166 of 405).
 
 import { Arbitrary, Schema } from "effect";
 import {

@@ -2,6 +2,8 @@
 //   - client/live/release-state.ts (dual real <-> toy)
 //   - client/live/client.ts & client/live/restore.ts (real-only)
 //   - client/live/live.ts (./live-runtime.ts)
+//
+// Below the standard: 52% of the faults planted in client/live/restore.ts are caught (30 of 57).
 
 import { Arbitrary, Schema } from "effect";
 import { backoff, live, transient, type Live } from "../../../client/live/client.ts";

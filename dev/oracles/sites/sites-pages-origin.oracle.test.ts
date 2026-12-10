@@ -1,5 +1,8 @@
 // Erga Sites Oracle 1: Pages-Origin Isolation, Rogue SW / Direct-File Boundaries & Parent-Fetch File Endpoint.
 // Owns: server/documents/pages-origin.ts, server/app.ts, server/pages/worker.ts.
+//
+// Below the standard: 26% of the faults planted in server/app.ts are caught (98 of 373); 51% together with
+// api/api-routes-app-deep.oracle.test.ts (191).
 
 import { Arbitrary, Schema } from "effect";
 import { FILE, isPagesSite, pagesHost, pagesOrigin, serveParentFetchFile } from "../../../server/documents/pages-origin.ts";

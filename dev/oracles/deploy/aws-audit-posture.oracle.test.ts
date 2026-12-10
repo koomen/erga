@@ -7,6 +7,8 @@
 // The world is real AWS answers from the stack's own template (aws-audit-world.ts), a machine that loaded GitHub's
 // build of the commit with the entry's settings (deployer/aws.ts awsVars, celld.ts celldProject), and a front door
 // that answers as the load balancer's rules (or the open server) do.
+//
+// Below the standard: 55% of the faults planted in deploy/hosts/aws/audit.ts are caught (327 of 588).
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
