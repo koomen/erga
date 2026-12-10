@@ -220,6 +220,7 @@ async function merge(args: string[]) {
     instances,
     runOf: ghRun(repo),
     ask: (host) => ask(entries.find((e) => e.host == host)!),
+    deploying: (host) => record(entries.find((e) => e.host == host)!).then((d) => d.last?.at == "running"),
     onReleased: async (hosts) => {
       // Kick AWS deployer Lambdas asynchronously right on release instead of waiting up to 60 s for EventBridge cron.
       await Promise.allSettled(

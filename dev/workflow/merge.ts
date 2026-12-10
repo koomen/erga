@@ -245,6 +245,13 @@ export async function watchRelease(o: {
   runOf: (sha: string) => Promise<ReleaseRun>;
   /** What an instance runs now, and its health. */
   ask: (host: string) => Promise<Answer>;
+  /**
+   * Whether the instance's deploy job still runs (a job that can't be read counts as running). An instance runs the
+   * commit only once its job ended and then it answers as the commit, healthy: on AWS the job writes the release that
+   * runs before its last steps, and tf.aws answered healthy at 15:54:50Z on 2026-12-10, then gave no answer for a minute
+   * while its job (81 s) still ran.
+   */
+  deploying?: (host: string) => Promise<boolean>;
   /** How many of the branch's last commits have no release. */
   waiting: () => Promise<number>;
   /** Optional best-effort hook called once GitHub finishes publishing the release (e.g. kick AWS deployer Lambda). */
@@ -341,14 +348,19 @@ export async function watchRelease(o: {
   // Each instance that deploys every commit, until it runs this one (skipping hosts that already verified healthy).
   const deployStart = now();
   const hostDeploySec: Record<string, number> = {};
-  const done = new Map<string, { host: string } & Answer>();
+  const done = new Map<string, { host: string; busy: boolean } & Answer>();
   for (let since = deployStart; ; await pause(LOOK_MS)) {
     const pending = auto.filter((i) => !done.has(i.host));
-    const polled = await Promise.all(pending.map(async ({ host }) => ({ host, ...(await o.ask(host)) })));
+    const polled = await Promise.all(
+      pending.map(async ({ host }) => {
+        const busy = o.deploying ? await o.deploying(host).catch(() => true) : false;
+        return { host, busy, ...(await o.ask(host)) };
+      })
+    );
     const elapsed = Math.max(0, Math.round((now() - deployStart) / 1000));
     const latest = new Map(polled.map((a) => [a.host, a]));
     for (const a of polled) {
-      if (a.version && o.sha.startsWith(a.version) && a.healthy) {
+      if (!a.busy && a.version && o.sha.startsWith(a.version) && a.healthy) {
         done.set(a.host, a);
         hostDeploySec[a.host] ??= elapsed;
       }
@@ -364,7 +376,9 @@ export async function watchRelease(o: {
         ? (a.error ?? "it gave no answer")
         : !o.sha.startsWith(a.version)
           ? `it runs ${a.version}`
-          : `it is not healthy${a.health ? ` (${a.health})` : ""}`;
+          : a.busy && a.healthy
+            ? "its deploy job still runs"
+            : `it is not healthy${a.health ? ` (${a.health})` : ""}`;
       log(`FAIL  ${a.host} does not run ${short}, ${DEPLOY_MS / 60_000} minutes after its release: ${said}. bun erga status says why.`);
     }
     for (const b of blocked) log(`FAIL  ${b.host} did not auto-deploy ${short}: ${b.needsSetup}.`);

@@ -367,6 +367,37 @@ test("the watch fails when an instance does not run the commit 5 minutes after i
   ]);
 });
 
+test("merge of stray-text on 2026-12-10: an instance that answers healthy while its deploy job still runs is not done until the job ends", async () => {
+  // tf.aws answered as the commit, healthy, 10 s into its deploy job; the job ran 81 s, and the server gave no answer
+  // for a minute of it. The watch says PASS for it only after its job ended, from a health read after that.
+  const order: string[] = [];
+  let looks = 0;
+  const r = await watch({
+    sha: GOOD,
+    runOf: async () => GOOD_RUN,
+    instances: [{ host: "aws.example.com", mode: "commits" }],
+    deploying: async () => (order.push("job"), ++looks <= 3),
+    ask: async () => (order.push("health"), { version: GOOD.slice(0, 12), healthy: true }),
+  });
+  expect(r.ok).toBe(true);
+  expect(r.said.at(-1)).toBe("PASS  aws.example.com runs b18e82a54a3e, healthy.");
+  expect(looks).toBe(4);
+  expect(order.slice(-2)).toEqual(["job", "health"]);
+  // A job that never ends in 5 minutes, or that can't be read, fails the watch and says so.
+  for (const deploying of [async () => true, () => Promise.reject(new Error("no answer"))]) {
+    const stuck = await watch({
+      sha: GOOD,
+      runOf: async () => GOOD_RUN,
+      instances: [{ host: "aws.example.com", mode: "commits" }],
+      deploying,
+    });
+    expect([stuck.ok, stuck.said.at(-1)]).toEqual([
+      false,
+      "FAIL  aws.example.com does not run b18e82a54a3e, 5 minutes after its release: its deploy job still runs. bun erga status says why.",
+    ]);
+  }
+});
+
 test("watchRelease overlaps async instances lookup with GitHub polling, triggers onReleased once, and stops polling healthy hosts", async () => {
   const order: string[] = [];
   let resolveInstances!: (xs: { host: string; mode: "commits" | "off"; needsSetup?: string }[]) => void;
