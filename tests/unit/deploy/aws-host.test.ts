@@ -34,14 +34,20 @@ test("celld has a listener of its own on the loopback, and the machine's setup f
   expect(script).toContain(`listens || { echo "celld doesn't start:`);
 });
 
-test("celld runs more runtime threads than the machine has cores, so a blocking isolate build can't starve its lease", () => {
+test("celld gives cells back at 40% of the machine's memory, and runs more runtime threads than cores", () => {
   const script = provisionScript({ bucket: "bucket", region: "us-west-2" });
   const unit = script.slice(
     script.indexOf("cat > /etc/systemd/system/celld.service"),
     script.indexOf("cat > /etc/systemd/system/chrome.service")
   );
-  expect(unit).toContain("\nEnvironment=CELLD_TOKIO_THREADS=6\n");
-  expect(unit.indexOf("CELLD_TOKIO_THREADS")).toBeLessThan(unit.indexOf("ExecStart=/usr/local/bin/celld"));
+  expect(unit).toContain("\nEnvironment=CELLD_TOKIO_THREADS=6 CELLD_MAX_RSS_MB=$celld_mb\n");
+  expect(unit.indexOf("CELLD_MAX_RSS_MB")).toBeLessThan(unit.indexOf("ExecStart=/usr/local/bin/celld"));
+  // The setup's own line, run on a t4g.small's /proc/meminfo: 1,885,000 kB.
+  const line = script.split("\n").find((l) => l.startsWith("celld_mb="));
+  const dir = mkdtempSync(join(tmpdir(), "erga-meminfo-"));
+  writeFileSync(join(dir, "meminfo"), "MemTotal:        1885000 kB\nMemFree:          553000 kB\n");
+  const run = Bun.spawnSync(["bash", "-c", `${line?.replace("/proc/meminfo", join(dir, "meminfo"))}; echo $celld_mb`]);
+  expect(run.stdout.toString().trim()).toBe("736");
   // Setup writes the unit, then restarts celld with it.
   expect(script.indexOf("systemctl restart celld chrome")).toBeGreaterThan(script.indexOf("cat > /etc/systemd/system/celld.service"));
 });
