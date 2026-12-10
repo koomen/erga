@@ -396,7 +396,8 @@ export function isHeavyJobCommand(args: string): boolean {
 /**
  * Pure selection of heavy process roots and all their descendants to pause (SIGSTOP) during a gate run:
  * excludes `selfPid` (its ancestors and descendants), live `tests.lock` / `live.slots` trees, cooperative
- * `yields: true` slot holders, and processes already stopped (`T`) or zombie (`Z`). Returns PIDs parent-first.
+ * `yields: true` slot holders, runs waiting in `tests.queue/` (with their callers), and processes already stopped (`T`)
+ * or zombie (`Z`). Returns PIDs parent-first.
  */
 export function heavyProcessesToPause(o: {
   entries: readonly PsEntry[];
@@ -447,6 +448,19 @@ export function heavyProcessesToPause(o: {
     }
   }
   for (const pid of protect) addDescendants(pid, excluded);
+  // A run that waits in the tests' queue uses nothing: paused, an agent's shell lost it (exit 143). It and its callers stay.
+  if (o.dir && !o.protectedPids) {
+    const isAlive = o.isAlive ?? alive;
+    const queue = join(o.dir, "jobs", "tests.queue");
+    for (const name of existsSync(queue) ? readdirSync(queue) : []) {
+      try {
+        const t = JSON.parse(readFileSync(join(queue, name), "utf8")) as { pid: number; pidStart: string | null };
+        if (!isAlive(t.pid, t.pidStart)) continue;
+        addDescendants(t.pid, excluded);
+        for (let p = byPid.get(t.pid)?.ppid ?? 0, steps = 0; p > 1 && steps < 64; steps++, p = byPid.get(p)?.ppid ?? 0) excluded.add(p);
+      } catch {}
+    }
+  }
 
   const matched = new Map<number, PsEntry>();
   for (const e of o.entries) {

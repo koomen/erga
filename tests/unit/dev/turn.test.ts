@@ -385,6 +385,25 @@ test("heavyProcessesToPause skips check slots that declare yields:true while sti
   expect(res.pids).toEqual([7002, 7012]);
 });
 
+test("heavyProcessesToPause leaves a run that waits in the tests' queue: it uses nothing, and an agent's shell lost it", () => {
+  // (2026-12-10: runs of `bun run test <file>` in the queue, paused by a gate, ended with 143 in agents' shells.)
+  const d = dir();
+  const queue = join(d, "jobs", "tests.queue");
+  mkdirSync(queue, { recursive: true });
+  writeFileSync(join(queue, "000001796900000-9002"), JSON.stringify({ pid: 9002, pidStart: null }));
+  const entries = parsePsTable(
+    [
+      "  100     1 S    bun deploy/cli/main.ts test dev-velocity",
+      " 9001     1 S    bun run test tests/e2e/shell/offline.e2e.ts",
+      " 9002  9001 S    bun tests/e2e/run.ts tests/e2e/shell/offline.e2e.ts",
+      " 9101     1 S    bun run test tests/e2e/agent/tools.e2e.ts",
+      " 9102  9101 S    bun tests/e2e/run.ts tests/e2e/agent/tools.e2e.ts",
+    ].join("\n")
+  );
+  const res = heavyProcessesToPause({ entries, selfPid: 100, dir: d, isAlive: () => true });
+  expect(res.pids).toEqual([9101, 9102]);
+});
+
 test("pauseHeavyJobs logs cooperative yielding slots once and pauses unslotted tsc/biome jobs", () => {
   const d = dir();
   const gapsFolder = join(d, "jobs", "gaps.slots");

@@ -5,8 +5,8 @@
 
 import type { Env, State } from "./worker";
 
-/** How long a run's lock holds when the run stopped with no end. A deploy may wait up to PROPAGATE_MS + HEALTH_MS. */
-export const LOCK_MS = 5 * 60_000;
+/** How long a run's lock holds when the run stopped with no end: past its longest (GitHub's waits, upload, health). */
+export const LOCK_MS = 6 * 60_000;
 
 /** The last update of the deployer's own code (worker.ts, renew): when, to which release's code, and why not (null: done). */
 export interface Renewed {
