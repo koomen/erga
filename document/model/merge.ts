@@ -708,18 +708,14 @@ export function rebaseWithDrops(base: string, current: string, incoming: string)
  * text ("onex": "onexx", and "onex HERS" give "onexx HERS", not "onex HERSx").
  */
 function atWordEnd(side: ChangeSet, own: string, other: ChangeSet): ChangeSet {
-  // (A change that also takes out text there is one hunk with the text it puts in: not a place it only put a text in.)
+  // (A change that takes text out there, of either side, puts its text in at the same place, glued or not.)
   const at: number[] = [];
-  other.iterChanges((from, to) => from == to && at.push(from));
+  other.iterChanges((from) => at.push(from));
   const hunks: Hunk[] = [];
   side.iterChanges((from, to, fromB, _tb, text) => {
     const insert = text.toString();
     const glue =
-      at.includes(to) &&
-      from == to &&
-      WORD.test(own.charAt(fromB - 1)) &&
-      WORD.test(insert.charAt(0)) &&
-      !WORD.test(own.charAt(fromB + insert.length));
+      at.includes(to) && WORD.test(own.charAt(fromB - 1)) && WORD.test(insert.charAt(0)) && !WORD.test(own.charAt(fromB + insert.length));
     hunks.push(glue ? { from: from - 1, to, insert: own[fromB - 1] + insert } : { from, to, insert });
   });
   return ChangeSet.of(hunks, side.length);

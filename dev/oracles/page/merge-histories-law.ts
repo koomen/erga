@@ -521,6 +521,19 @@ const TEXTS: Record<string, { base: string; room: string; back: string; want?: s
       { base: p("onex"), room: p("onex HERS"), back: p("onexx"), want: p("onexx HERS"), path },
     ])
   ),
+  // Only there: after a mark, or inside a word, the room's text comes first, as everywhere (merge.ts, atWordEnd).
+  ...Object.fromEntries(
+    (["once", "write", "whole"] as const).flatMap((path) => [
+      [
+        `${path}-a-word-that-each-typed-after-a-comma-the-rooms-first`,
+        { base: p("one, two"), room: p("one,HERS two"), back: p("one,x two"), want: p("one,HERS x two"), path },
+      ],
+      [
+        `${path}-letters-that-each-typed-inside-a-word-the-rooms-first`,
+        { base: p("one two"), room: p("oxne two"), back: p("osne two"), want: p("oxsne two"), path },
+      ],
+    ])
+  ),
   "her-word-typed-after-a-join-that-both-have-is-kept": {
     base: p("one two", "three"),
     room: p("one two three"),
