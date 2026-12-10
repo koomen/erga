@@ -1,7 +1,10 @@
-// Erga Oracles for Release Format & Registry Verification:
+// Erga Oracles for Release Format, Registry Verification, Shared Audit Core & Build Pipelines:
 //   - deploy/deployer/release-format.ts
 //   - deploy/deployer/registry.ts
 //   - deploy/deployer/source.ts
+//   - deploy/audit.ts (imported from pipeline-and-audit.ts)
+//   - deploy/pipeline/bridge-release.ts (imported from pipeline-and-audit.ts)
+//   - deploy/pipeline/build.ts (imported from pipeline-and-audit.ts)
 
 import { Arbitrary, Effect, Schema } from "effect";
 import { Base64 } from "effect/encoding";
@@ -23,6 +26,7 @@ import {
 } from "../../../deploy/deployer/source.ts";
 import { defineOracle, differs, pass, violation } from "../index.ts";
 import "./deployer-http-github.ts";
+import "./pipeline-and-audit.ts";
 
 // ================================================================ 1. Release Format & Tampered Bundles
 
