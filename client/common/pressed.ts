@@ -33,6 +33,10 @@ export function presses(target: Pick<EventTarget, "addEventListener">, later: (r
   // page's own, with dragend; one that leaves the window says dragleave with nothing it goes to.)
   for (const name of ["pointerup", "pointercancel", "dragend", "drop"]) target.addEventListener(name, end, true);
   target.addEventListener("dragleave", (e) => void ((e as DragEvent).relatedTarget == null && end()), true);
+  // Space on a switch or a button clicks at the key's release, as a pointer does: held the same way. (Enter clicks at
+  // its press.)
+  target.addEventListener("keydown", (e) => void ((e as KeyboardEvent).key == " " && (held = e.target)), true);
+  target.addEventListener("keyup", (e) => void ((e as KeyboardEvent).key == " " && end()), true);
   // A window that loses the focus may never hear the release.
   // Trap: only the window's own blur. A press moves the focus to what it is on, and the element that had the focus
   // says blur too, right after the press's start: with that one, the wait ended as each real press began.

@@ -787,6 +787,21 @@ test("live page trace records main-doc status, pending nav, request failures, pa
   );
   emit("response", { request: () => script, url: () => script.url(), status: () => 200, headers: () => ({}) });
   expect(formatPageTrace(trace, null, early + 20_000)).not.toContain("unanswered");
+  // A document whose connection was lost (WebKit's words) had no answer either: a stall, counted the same.
+  const frameDoc = {
+    isNavigationRequest: () => true,
+    frame: () => ({}),
+    url: () => "https://ab12cd34-cy.pages.example.net/cy/doc/index.html",
+    resourceType: () => "document",
+    failure: () => ({ errorText: "The network connection was lost." }),
+  };
+  emit("request", frameDoc);
+  emit("requestfailed", frameDoc);
+  expect(formatPageTrace(trace, null, early + 20_000)).toContain(
+    "unanswered=1(connection lost: https://ab12cd34-cy.pages.example.net/cy/doc/index.html)"
+  );
+  trace.lost = [];
+  trace.reqFailed.length = 0;
 
   emit("requestfailed", navReq);
   emit("pageerror", new Error("bad\nsecond line"));

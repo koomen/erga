@@ -10,6 +10,9 @@ export const maskLiveUrl = (u: string): string => u.replace(/([?&](?:erga-pass|t
 /** A request with no answer for this long is a stalled connection, not a slow page (the checks wait 20 s). */
 export const UNANSWERED_MS = 5000;
 
+/** A document's request that failed so had no answer either: the connection broke under it (a stall, as above). */
+const LOST = /The network connection was lost/i;
+
 /** Lightweight per-page navigation/network trace recorded on live-check pages for first-round failure diagnostics. */
 export interface PageTrace {
   pendingDoc: { url: string; at: number } | null;
@@ -18,6 +21,8 @@ export interface PageTrace {
   pageErrors: string[];
   /** Requests the browser sent and has no answer to yet (a stalled connection: its server may have answered long ago). */
   waiting?: Map<object, { url: string; at: number }>;
+  /** Documents whose connection broke with no answer ("The network connection was lost": WebKit's word for it). */
+  lost?: string[];
 }
 
 export interface PageDomState {
@@ -53,6 +58,7 @@ export function watchPage(page: Page): PageTrace {
     trace.waiting?.delete(req);
     const url = maskLiveUrl(req.url());
     if (req.isNavigationRequest() && req.frame() == page.mainFrame()) trace.pendingDoc = null;
+    if (req.resourceType() == "document" && LOST.test(req.failure()?.errorText ?? "")) (trace.lost ??= []).push(url);
     if (trace.reqFailed.length < 4) {
       trace.reqFailed.push({ type: req.resourceType(), url, err: (req.failure()?.errorText ?? "failed").slice(0, 80) });
     }
@@ -84,8 +90,13 @@ export function formatPageTrace(trace: PageTrace | null, dom: PageDomState | nul
   }
   // (2026-12-10: the cold link's empty frame was this. Cloudflare's Worker logs had answered each of the page's scripts in
   // ms, and Firefox had none of them 20 s later, so the viewer that hands the frame its page never ran.)
+  // A document whose connection was lost had no answer too, and counts as one (the merger counts unanswered= as a stall).
   const unanswered = [...(trace?.waiting?.values() ?? [])].filter((w) => now - w.at >= UNANSWERED_MS).sort((a, b) => a.at - b.at);
-  if (unanswered.length) bits.push(`unanswered=${unanswered.length}(oldest ${now - unanswered[0]!.at}ms: ${unanswered[0]!.url})`);
+  const lost = trace?.lost ?? [];
+  if (unanswered.length || lost.length)
+    bits.push(
+      `unanswered=${unanswered.length + lost.length}(${unanswered.length ? `oldest ${now - unanswered[0]!.at}ms: ${unanswered[0]!.url}` : `connection lost: ${lost[0]}`})`
+    );
   if (trace?.pageErrors.length) {
     bits.push(`pageerr=[${trace.pageErrors.join("; ")}]`);
   }
