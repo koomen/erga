@@ -3,7 +3,9 @@
 //   - client/live/client.ts & client/live/restore.ts (real-only)
 //   - client/live/live.ts (./live-runtime.ts)
 //
-// Below the standard: 52% of the faults planted in client/live/restore.ts are caught (30 of 57).
+// Survivors: 55 of the 57 faults that gaps.ts plants in client/live/restore.ts are caught.
+//   - text joined with `+` (1): the tool's fault changes only a sum of numbers, so it runs as written.
+//   - `if (!raw)` never taken (1): JSON.parse of nothing gives null and of "" throws; both are refused the same way.
 
 import { Arbitrary, Schema } from "effect";
 import { backoff, live, transient, type Live } from "../../../client/live/client.ts";
@@ -20,7 +22,7 @@ import {
   type ReloadEvent,
   type ReloadState,
 } from "../../../client/live/release-state.ts";
-import { RESTORE_KEY, restored, restoredFor } from "../../../client/live/restore.ts";
+import type { restored, restoredFor } from "../../../client/live/restore.ts";
 import { defineOracle, differs, type Observation, pass, violation } from "../index.ts";
 import "./live-runtime.ts";
 import { TOY_CHECK_START, toyCheckStep, toyIsStrong, toyReloadStep } from "./toy.ts";
@@ -232,11 +234,119 @@ defineOracle<ReleaseHistory, ReleasePlan, ReturnType<typeof runRelease>>({
   determinism: true,
 });
 
-let freshRestoreMod: { restored: typeof restored; restoredFor: typeof restoredFor } | null = null;
-
 // ===========================================================================
 // ORACLE 6: Live client & restore (`client/live/client.ts`, `client/live/restore.ts`)
 // ===========================================================================
+
+/** Where a page's kept state is in the tab's storage (the document's page reads it there too: server/pages/viewer.ts). */
+const KEPT_AT = "erga:live:restore";
+const PAGE = { pathname: "/d/1", search: "?edit=1" };
+const HERE = PAGE.pathname + PAGE.search;
+const START = 500_000;
+/** The first page goes this long after its start; as it goes it may keep the editor's state for a reload by hand. */
+const STAYS_MS = 5000;
+
+// The tab's entry as a page starts, the page that reads it, and the load after that one.
+const KeptSchema = Schema.Struct({
+  entry: Schema.Literals(["none", "kept", "broken", "null", "no-time", "no-address", "no-keep", "keep-list", "keep-text"]),
+  from: Schema.Literals(["here", "another-path", "another-query"]),
+  /** How long before the page's start it was saved, in ms (negative: after it). */
+  age: Schema.Literals([-1001, -1000, 0, 400, 60_000, 60_001]),
+  used: Schema.Literals(["no", "by-this-page", "by-another"]),
+  hand: Schema.Boolean,
+  nav: Schema.Literals(["reload", "navigate", "unknown"]),
+  storage: Schema.Literals(["works", "off", "full"]),
+  leaves: Schema.Boolean,
+  next: Schema.Struct({ after: Schema.Literals([200, 61_000]), nav: Schema.Literals(["reload", "navigate"]) }),
+});
+type Kept = typeof KeptSchema.Type;
+
+interface PageLoad {
+  readonly start: number;
+  readonly nav: string;
+  readonly storage: Kept["storage"];
+}
+type Entry = Record<string, unknown>;
+
+function entryOf(k: Kept): string | null {
+  if (k.entry == "none") return null;
+  if (k.entry == "broken") return "{not json";
+  if (k.entry == "null") return "null";
+  const url = k.from == "here" ? HERE : k.from == "another-path" ? `/d/2${PAGE.search}` : PAGE.pathname;
+  const e: Entry = { url, at: START - k.age, keep: { editor: { caret: 4 } } };
+  if (k.entry == "no-time") delete e.at;
+  if (k.entry == "no-address") e.url = 7;
+  if (k.entry == "no-keep") delete e.keep;
+  if (k.entry == "keep-list") e.keep = [{ caret: 4 }];
+  if (k.entry == "keep-text") e.keep = "editor";
+  if (k.used != "no") e.used = k.used == "by-this-page" ? START : START - 9000;
+  if (k.hand) e.hand = true;
+  return JSON.stringify(e);
+}
+/** What live.ts writes as a page goes, for a reload by hand. */
+const handEntry = () => JSON.stringify({ url: HERE, at: START + STAYS_MS, keep: { editor: { caret: 9 } }, hand: true });
+const pagesOf = (k: Kept): [PageLoad, PageLoad] => [
+  { start: START, nav: k.nav, storage: k.storage },
+  { start: START + STAYS_MS + k.next.after, nav: k.next.nav, storage: k.storage },
+];
+
+/**
+ * restore.ts's rule, written again. A page gets the tab's entry only when it is whole, was kept at this address no more
+ * than a minute before the page started (and not by the page itself, later), no other page read it first, and, kept
+ * for a reload by hand, the load is a reload. The first reader marks it with its start, so no later load gets it.
+ */
+function toyRestored(raw: string | null, p: PageLoad): { got: Entry | null; raw: string | null } {
+  const none = { got: null, raw };
+  if (p.storage == "off" || raw == null) return none;
+  let e: Entry;
+  try {
+    e = JSON.parse(raw) as Entry;
+  } catch {
+    return none;
+  }
+  if (typeof e != "object" || e === null || typeof e.at != "number" || typeof e.url != "string") return none;
+  if (typeof e.keep != "object" || e.keep === null || Array.isArray(e.keep)) return none;
+  if (e.used != null && e.used != p.start) return none;
+  if (e.url != HERE || e.at - p.start > 1000 || p.start - e.at > 60_000) return none;
+  if (e.hand && p.nav != "reload") return none;
+  if (e.used != null) return { got: e, raw };
+  if (p.storage == "full") return none;
+  const marked = { ...e, used: p.start };
+  return { got: marked, raw: JSON.stringify(marked) };
+}
+const toyRestoredFor = (got: Entry | null, name: string): unknown => {
+  const keep = (got?.keep ?? {}) as Entry;
+  return Object.keys(keep).includes(name) ? keep[name] : undefined;
+};
+const parsed = (raw: string | null): unknown => {
+  try {
+    return raw == null ? null : JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+};
+function keptModel(k: Kept, name: string) {
+  const [one, two] = pagesOf(k);
+  const first = toyRestored(entryOf(k), one);
+  const left = k.leaves && k.storage == "works" ? handEntry() : first.raw;
+  const next = toyRestored(left, two);
+  return {
+    first: first.got,
+    forName: toyRestoredFor(first.got, name),
+    stored: parsed(first.raw),
+    again: first.got,
+    next: next.got,
+    nextStored: parsed(next.raw),
+  };
+}
+
+type RestoreModule = { restored: typeof restored; restoredFor: typeof restoredFor };
+let loads = 0;
+/** restore.ts as a page that just loaded has it: a copy of its own, which has read nothing yet. */
+const freshRestore = (): Promise<RestoreModule> => {
+  const path = "../../../client/live/restore.ts";
+  return import(`${path}?load=${++loads}`) as Promise<RestoreModule>;
+};
 
 const LiveClientHistorySchema = Schema.Struct({
   attempt: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(20)),
@@ -244,37 +354,84 @@ const LiveClientHistorySchema = Schema.Struct({
   errName: Schema.Literals(["Error", "TypeError", "AbortError"]),
   hasLive: Schema.Boolean,
   restoreKey: Schema.Literals(["editor", "toString", "__proto__", "missing"]),
+  kept: KeptSchema,
 });
 type LiveClientHistory = typeof LiveClientHistorySchema.Type;
+const keptAsWritten: Kept = {
+  entry: "kept",
+  from: "here",
+  age: 400,
+  used: "no",
+  hand: false,
+  nav: "reload",
+  storage: "works",
+  leaves: false,
+  next: { after: 200, nav: "reload" },
+};
+const aPage = (kept: Kept): LiveClientHistory => ({ attempt: 0, status: 200, errName: "Error", hasLive: true, restoreKey: "editor", kept });
 
-defineOracle<LiveClientHistory, LiveClientHistory, null>({
+defineOracle<LiveClientHistory, LiveClientHistory, ReturnType<typeof keptModel>>({
   id: "client.live.client-and-restore",
   owns: ["client/live/client.ts", "client/live/restore.ts"],
   law: {
     id: "client.live.client-and-restore.law",
     statement:
-      "backoff stays within [0.75*base, 1.25*base] ms for n>=0, transient classifies 502/503/504 and non-AbortError, live queues or invokes ergaLive, and restoredFor never leaks Object.prototype keys.",
+      "backoff stays within [0.75*base, 1.25*base] ms for n>=0, transient classifies 502/503/504 and non-AbortError, live queues or invokes ergaLive; a page gets what was kept for it only from a whole entry, kept at its address within the minute before it started, that no other page read first (and one kept for a reload by hand only on a reload), it marks the entry so no later load gets it, it answers the same for as long as it lives, and restoredFor never leaks Object.prototype keys.",
     authority: "client/live/client.ts, client/live/restore.ts",
   },
   arbitrary: Arbitrary.schema(LiveClientHistorySchema),
   histories: {
-    fixedSeeds: [91],
-    runs: 25,
+    fixedSeeds: [91, 92],
+    runs: 60,
     fixed: [
       {
         name: "live-queue-and-restore-proto-guard",
-        enters: ["queued", "immediate", "proto-safe"],
-        history: { attempt: 3, status: 503, errName: "AbortError", hasLive: false, restoreKey: "toString" },
+        enters: ["queued", "immediate", "restored", "used-up"],
+        history: { attempt: 3, status: 503, errName: "AbortError", hasLive: false, restoreKey: "toString", kept: keptAsWritten },
       },
       {
         name: "live-immediate-and-editor-restore",
-        enters: ["immediate", "proto-safe"],
-        history: { attempt: 10, status: 200, errName: "TypeError", hasLive: true, restoreKey: "editor" },
+        enters: ["immediate", "restored", "used-up"],
+        history: { attempt: 10, status: 200, errName: "TypeError", hasLive: true, restoreKey: "editor", kept: keptAsWritten },
       },
+      {
+        name: "kept-by-hand-comes-back-on-a-reload-only",
+        enters: ["ignored", "restored"],
+        history: aPage({ ...keptAsWritten, hand: true, nav: "navigate", next: { after: 200, nav: "reload" } }),
+      },
+      {
+        name: "the-page-keeps-its-answer-while-it-keeps-anew",
+        enters: ["restored", "ignored"],
+        history: aPage({ ...keptAsWritten, age: 60_000, leaves: true, next: { after: 200, nav: "navigate" } }),
+      },
+      ...(["broken", "null", "no-time", "no-address", "no-keep", "keep-list", "keep-text"] as const).map((entry) => ({
+        name: `an-entry-that-is-not-whole-is-ignored-${entry}`,
+        enters: ["ignored"],
+        history: aPage({ ...keptAsWritten, entry }),
+      })),
+      ...(
+        [
+          { from: "another-path" },
+          { from: "another-query" },
+          { age: 60_001 },
+          { age: -1001 },
+          { age: -1000 },
+          { used: "by-another" },
+          { used: "by-this-page", storage: "full" },
+          { storage: "full" },
+          { storage: "off" },
+          { hand: true, nav: "unknown" },
+          { hand: true, nav: "reload" },
+        ] as const
+      ).map((change, i) => ({
+        name: `kept-elsewhere-or-at-another-time-${i}`,
+        enters: [],
+        history: aPage({ ...keptAsWritten, ...change }),
+      })),
     ],
   },
-  states: ["queued", "immediate", "proto-safe"],
-  model: () => null,
+  states: ["queued", "immediate", "restored", "ignored", "used-up"],
+  model: (plan) => keptModel(plan.kept, plan.restoreKey),
   targets: [
     {
       name: "real",
@@ -318,36 +475,45 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
             live(() => called++);
             obs("reach", "immediate");
           }
+          obs("out", { samples, scaledSample, respTransient, errTransient, queuedLen, called });
 
-          const store = new Map<string, string>();
-          const origin = 500_000;
-          store.set(RESTORE_KEY, JSON.stringify({ url: "/d/1", at: origin - 100, keep: { editor: { caret: 4 } } }));
-          g.location = { pathname: "/d/1", search: "" };
+          // The tab: its storage outlives the page; each load has its own start, its own kind, and its own restore.ts.
+          const k = plan.kept;
+          const tab = new Map<string, string>();
+          const first = entryOf(k);
+          if (first != null) tab.set(KEPT_AT, first);
+          g.location = PAGE;
           g.sessionStorage = {
-            getItem: (k: string) => store.get(k) ?? null,
-            setItem: (k: string, v: string) => void store.set(k, v),
+            getItem: (key: string) => {
+              if (k.storage == "off") throw new Error("storage is off");
+              return tab.get(key) ?? null;
+            },
+            setItem: (key: string, v: string) => {
+              if (k.storage != "works") throw new Error("storage takes nothing");
+              tab.set(key, v);
+            },
           };
-          g.performance = { timeOrigin: origin, getEntriesByType: () => [{ type: "navigate" }] };
-          let mod = { restored, restoredFor };
-          if ((globalThis as Record<string, unknown>).__ergaRestoreMemoUsed) {
-            const p = "../../../client/live/restore.ts";
-            freshRestoreMod ??= (await import(`${p}?client-machines=1`)) as typeof mod;
-            mod = freshRestoreMod;
-          }
-          const saved = mod.restored();
-          const val = mod.restoredFor(plan.restoreKey);
-          obs("reach", "proto-safe");
-          obs("out", {
-            samples,
-            scaledSample,
-            respTransient,
-            errTransient,
-            queuedLen,
-            called,
-            hasSaved: saved !== null,
-            restoreVal: val === undefined ? null : val,
-            usedStamped: saved?.used === origin,
-          });
+          const load = async (p: PageLoad) => {
+            g.performance = {
+              timeOrigin: p.start,
+              getEntriesByType: (type: string) => (type == "navigation" && p.nav != "unknown" ? [{ type: p.nav }] : []),
+            };
+            return await freshRestore();
+          };
+          const [one, two] = pagesOf(k);
+          const page = await load(one);
+          const got = page.restored();
+          const forName = page.restoredFor(plan.restoreKey);
+          const stored = parsed(tab.get(KEPT_AT) ?? null);
+          if (k.leaves && k.storage == "works") tab.set(KEPT_AT, handEntry());
+          const again = page.restored();
+          const next = (await load(two)).restored();
+          obs("kept", { first: got, forName, stored, again, next, nextStored: parsed(tab.get(KEPT_AT) ?? null) });
+          if (got) obs("reach", "restored");
+          else if (first != null) obs("reach", "ignored");
+          if (next) obs("reach", "restored");
+          else if (got && !k.leaves) obs("reach", "used-up");
+          else obs("reach", "ignored");
         } finally {
           Math.random = origRand;
           g.window = origWin;
@@ -358,7 +524,7 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
       },
     },
   ],
-  check: (plan, trace) => {
+  check: (plan, trace, expected) => {
     const out = obsOf(trace, "out") as {
       samples: number[];
       scaledSample: number;
@@ -366,9 +532,6 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
       errTransient: boolean;
       queuedLen: number;
       called: number;
-      hasSaved: boolean;
-      restoreVal: unknown;
-      usedStamped: boolean;
     };
     const base = Math.min(10_000, 500 * 2 ** plan.attempt);
     const wantSamples = [0, 0.5, 0.9999].map((r) => base * (0.75 + r * 0.5));
@@ -404,16 +567,15 @@ defineOracle<LiveClientHistory, LiveClientHistory, null>({
         actual: out.called,
         expected: 1,
       });
-    const wantVal = plan.restoreKey === "editor" ? { caret: 4 } : null;
-    const d = differs("client.live.client-and-restore.law", "out", out.restoreVal, wantVal, `restoredFor(${plan.restoreKey}) mismatch`);
-    if (d) return d;
-    if (!out.hasSaved || !out.usedStamped)
-      return violation("client.live.client-and-restore.law", "out", "restore failed to stamp used", {
-        actual: out,
-        expected: "usedStamped=true",
-      });
-    return pass;
+    return (
+      differs(
+        "client.live.client-and-restore.law",
+        "kept",
+        obsOf(trace, "kept"),
+        expected,
+        "what the pages got back differs from the rule"
+      ) ?? pass
+    );
   },
   determinism: true,
 });
-import "./live-fixes.ts";

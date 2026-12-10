@@ -1,7 +1,34 @@
-// Erga Oracle for Client Pages Versions List Window (client/pages/settings.ts, client/pages/versions.ts).
-// Imported by dev/oracles/client/client-pages.oracle.test.ts.
+// Erga Oracle for the Document settings panel (client/pages/settings.ts, client/pages/versions.ts): the Versions
+// list's window, and the rest of the panel: Viewer settings (with a toy), Page details, Restore and Undo, what it says
+// when a read fails, and the popover. The panel's histories are in ./pages-settings-panel.ts and
+// ./pages-settings-flows.ts. Imported by dev/oracles/client/client-pages.oracle.test.ts.
 //
-// Below the standard: 40% of the faults planted in client/pages/settings.ts are caught (166 of 405).
+// Survivors: 378 of the 410 faults that gaps.ts plants in settings.ts are caught, by this law and the law of the
+// failed reads (./pages-settings-errors.ts) together.
+//   - The style sheet, and the popover's tag and class names (7): no history reads the CSS, each one mounts on a new
+//     page (where there is no style sheet yet), and the fake page takes any tag.
+//   - `?? null` and `?? ""` where undefined does the same (5): the current version for Publish (`now != null`), the
+//     published version (`published == null`, and no row's number equals undefined), ls's publishing (`!pub`) and
+//     access (`!access`), and the <meta> that names the page (`"" || index`).
+//   - `if (vstate.data) render()` as always, after a change of publishing and after ls (2): with no versions read,
+//     render draws the placeholder or the load error, which a popover that opens draws too.
+//   - Show older versions' first line (3): no versions and no oldest row come together; and `oldest.n <= 1` matters
+//     only at version 1, where the footer with the button is hidden.
+//   - The answer of the read around a published version (3): after a refusal the changed line throws in a promise
+//     that nothing waits for, and the list and the error line are the same; an answer for another published version
+//     is refused by applyAround itself.
+//   - Edit's first line (2): it differs with no page shown, and then the section with Edit is hidden.
+//   - `if (back == null) return` not taken (1): it writes the text of a note that is hidden. `if (undoTo)` as always
+//     (1): with nothing to undo the note with Undo is hidden.
+//   - `{ block: "nearest" }` (1): the fake page's scrollIntoView takes no options.
+//   - The `+` between the gap's row and a version's row (1): the tool changes a `+` of numbers only; these are strings.
+//   - `?? 1` for the oldest row of an empty list (1): `undefined > 1` is false too. The focused button's index with no
+//     button focused (1): indexOf gives -1 too.
+//   - Focus and scroll kept while the popover is hidden (3): nothing in a hidden popover has the focus, and the scroll
+//     position written back is the one just read.
+//   - `if (!pop.hidden) position()` as always at a resize (1): a hidden popover is placed again as it opens.
+//
+// Survivors: all 100 faults that gaps.ts plants in versions.ts are caught.
 
 import { Arbitrary, Schema } from "effect";
 import {
@@ -20,14 +47,21 @@ import {
 import { EDITORS_READ_VERSIONS } from "../../../document/model/content.ts";
 import { defineOracle, differs, pass } from "../index.ts";
 import { flush, mountEnv } from "./admin-dom-harness.ts";
+import { errorsScene, popoverScene, restoreScene } from "./pages-settings-flows.ts";
+import { type Check, pageScene, type ViewerRow, viewerScene, viewerToy } from "./pages-settings-panel.ts";
 import { getSettingsMount, jsonRes, makePub, makeVersion, withPagesLock } from "./pages-settings.ts";
 
+/** The histories of the rest of the panel (./pages-settings-panel.ts, ./pages-settings-flows.ts), by mode. */
+const SCENES = { page: pageScene, restore: restoreScene, errors: errorsScene, popover: popoverScene };
+
 const VersionsWindowSchema = Schema.Struct({
-  mode: Schema.Literals(["normal", "apart", "jump", "scroll-focus"]),
+  mode: Schema.Literals(["normal", "apart", "jump", "scroll-focus", "viewer", "page", "restore", "errors", "popover"]),
   startTotal: Schema.Int.check(Schema.isBetween({ minimum: 18, maximum: 55 })),
   refreshesBefore: Schema.Int.check(Schema.isBetween({ minimum: 3, maximum: 18 })),
   olderPresses: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3 })),
   refreshesAfter: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 12 })),
+  /** Mode "viewer": what the person and the server do, in order (./pages-settings-panel.ts, viewerToy). */
+  steps: Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 9 }))).check(Schema.isMaxLength(24)),
 });
 type VersionsWindowHistory = typeof VersionsWindowSchema.Type;
 
@@ -37,7 +71,7 @@ defineOracle({
   law: {
     id: "client-pages-settings-versions-bounded-window",
     statement:
-      "Refreshes of Document settings (channel versions events and 2s pointerenter/focus pre-refreshes) never grow the Versions list on their own: shown count stays at RECENT (10) until Show older versions is pressed, grows by RECENT per press (staying contiguous and bounded across subsequent refreshes, concurrent loadOlder races, and large version jumps), keeps an apart published version at 5 latest + gap + 5 around + explicitly loaded older versions (collapsing cleanly without holes on publish), and preserves popover scroll position and sane focus on redraw.",
+      "Refreshes of Document settings (channel versions events and 2s pointerenter/focus pre-refreshes) never grow the Versions list on their own: shown count stays at RECENT (10) until Show older versions is pressed, grows by RECENT per press (staying contiguous and bounded across subsequent refreshes, concurrent loadOlder races, and large version jumps), keeps an apart published version at 5 latest + gap + 5 around + explicitly loaded older versions (collapsing cleanly without holes on publish), and preserves popover scroll position and sane focus on redraw. The rest of the panel holds too: each Viewer settings control sends only its own change, and then shows what the server answered or its refusal (the toy: viewerToy); Page details show the page open now, and Edit opens that page's; Restore sends that version, offers Undo for 10 seconds, and Undo restores the version from just before; a read that fails says so under the list, and a late answer never writes over a newer one; Escape or a press outside closes the popover.",
     authority: "client/pages/settings.ts, client/pages/versions.ts",
   },
   arbitrary: Arbitrary.schema(VersionsWindowSchema),
@@ -48,27 +82,93 @@ defineOracle({
       {
         name: "busy-doc-2433-refreshes-stay-at-recent",
         enters: ["win:normal"],
-        history: { mode: "normal", startTotal: 2400, refreshesBefore: 33, olderPresses: 2, refreshesAfter: 12 },
+        history: { mode: "normal", startTotal: 2400, refreshesBefore: 33, olderPresses: 2, refreshesAfter: 12, steps: [] },
       },
       {
         name: "apart-published-refreshes-and-publish-collapse",
         enters: ["win:apart"],
-        history: { mode: "apart", startTotal: 35, refreshesBefore: 12, olderPresses: 1, refreshesAfter: 8 },
+        history: { mode: "apart", startTotal: 35, refreshesBefore: 12, olderPresses: 1, refreshesAfter: 8, steps: [] },
       },
       {
         name: "concurrent-older-race-and-large-jump",
         enters: ["win:jump"],
-        history: { mode: "jump", startTotal: 25, refreshesBefore: 4, olderPresses: 1, refreshesAfter: 5 },
+        history: { mode: "jump", startTotal: 25, refreshesBefore: 4, olderPresses: 1, refreshesAfter: 5, steps: [] },
       },
       {
         name: "scroll-and-focus-preserved-across-refreshes",
         enters: ["win:scroll-focus"],
-        history: { mode: "scroll-focus", startTotal: 22, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 2 },
+        history: { mode: "scroll-focus", startTotal: 22, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 2, steps: [] },
+      },
+      {
+        // Off, for signed-in viewers, on a server that lets no one else: every rule of the toy, a refusal, a re-open.
+        name: "viewer-settings-send-one-change-and-show-the-answer",
+        enters: ["win:viewer"],
+        history: {
+          mode: "viewer",
+          startTotal: 20,
+          refreshesBefore: 3,
+          olderPresses: 1,
+          refreshesAfter: 1,
+          steps: [0, 2, 5, 2, 5, 1, 6, 1, 3, 0, 8, 4, 0, 0, 4, 7, 0, 7, 2, 0, 2, 2],
+        },
+      },
+      {
+        // On, on a server that lets everyone: all viewers, then the server stops that; a model change refused.
+        name: "viewer-settings-all-viewers-and-a-refused-model",
+        enters: ["win:viewer"],
+        history: {
+          mode: "viewer",
+          startTotal: 21,
+          refreshesBefore: 3,
+          olderPresses: 1,
+          refreshesAfter: 1,
+          steps: [9, 5, 2, 2, 6, 3, 1, 1, 4, 0, 7, 7, 4, 0, 9],
+        },
+      },
+      {
+        name: "page-details-of-the-document's-page-edited-and-saved",
+        enters: ["win:page"],
+        history: { mode: "page", startTotal: 20, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 1, steps: [] },
+      },
+      {
+        name: "page-details-of-another-page-read-only",
+        enters: ["win:page"],
+        history: { mode: "page", startTotal: 21, refreshesBefore: 3, olderPresses: 2, refreshesAfter: 1, steps: [] },
+      },
+      {
+        name: "page-details-of-a-page-made-since",
+        enters: ["win:page"],
+        history: { mode: "page", startTotal: 22, refreshesBefore: 3, olderPresses: 3, refreshesAfter: 1, steps: [] },
+      },
+      {
+        name: "restore-undo-and-refusal-with-edits-since",
+        enters: ["win:restore"],
+        history: { mode: "restore", startTotal: 24, refreshesBefore: 3, olderPresses: 2, refreshesAfter: 1, steps: [] },
+      },
+      {
+        name: "restore-undo-and-refusal-of-a-clean-document",
+        enters: ["win:restore"],
+        history: { mode: "restore", startTotal: 31, refreshesBefore: 4, olderPresses: 1, refreshesAfter: 1, steps: [] },
+      },
+      {
+        name: "failed-reads-say-so-where-they-failed",
+        enters: ["win:errors"],
+        history: { mode: "errors", startTotal: 22, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 1, steps: [] },
+      },
+      {
+        name: "popover-gear-escape-outside-press-events-publish",
+        enters: ["win:popover"],
+        history: { mode: "popover", startTotal: 30, refreshesBefore: 3, olderPresses: 1, refreshesAfter: 4, steps: [] },
       },
     ],
   },
-  states: ["win:normal", "win:apart", "win:jump", "win:scroll-focus"],
-  model: () => ({ ok: true }),
+  states: ["win:normal", "win:apart", "win:jump", "win:scroll-focus", "win:viewer", "win:page", "win:restore", "win:errors", "win:popover"],
+  // Viewer settings have a toy (viewerToy): what the panel sends and shows after each step. The rest is checked as it
+  // runs.
+  model: (h): { window: { ok: true }; viewer: ViewerRow[] | null } => ({
+    window: { ok: true },
+    viewer: h.mode == "viewer" ? viewerToy(h) : null,
+  }),
   targets: [
     {
       name: "real",
@@ -76,9 +176,15 @@ defineOracle({
       drive: async (h: VersionsWindowHistory, observe) => {
         const result = await withPagesLock(async () => {
           const bad: string[] = [];
-          const check = (cond: boolean, msg: string) => {
+          const check: Check = (cond, msg) => {
             if (!cond) bad.push(msg);
           };
+          if (h.mode == "viewer" || h.mode in SCENES) {
+            if (h.mode == "viewer") observe("viewer", await viewerScene(h, check));
+            else await SCENES[h.mode as keyof typeof SCENES](h, check);
+            if (bad.length == 0) observe("reach", `win:${h.mode}`);
+            return bad.length == 0 ? { ok: true } : { ok: false, bad };
+          }
           const range = (from: number, count: number, descOf?: (n: number) => string | null): Version[] => {
             const out: Version[] = [];
             for (let n = from; n >= 1 && out.length < count; n--) {
@@ -352,6 +458,10 @@ defineOracle({
                 const exp = [...expectedContig(total, 5), ...aroundExpected];
                 check(listed().join(",") == exp.join(","), `apart refresh #${i + 1}: ${listed().length}`);
                 check(q("ds-list").querySelectorAll(".ds-gap").length == 1, `apart gap #${i + 1}`);
+                // The gap says how many versions it stands for, and the footer how many of all are shown.
+                const between = total - 4 - (pub + 2) - 1;
+                check(q("ds-list").querySelector(".ds-gap")!.textContent == `… ${between} more`, `apart gap #${i + 1} count`);
+                check(q("ds-foot-text").textContent == `${exp.length} of ${total}.`, `apart footer #${i + 1}`);
               }
               check(aroundCalls == callsAfterInit, `loadAround re-fetched ${aroundCalls - callsAfterInit} extra times`);
               check(
@@ -603,8 +713,12 @@ defineOracle({
     },
   ],
   check: (_h, trace, expected) => {
-    const actual = trace.find((o) => o.checkpoint == "window")?.value;
-    return differs("client-pages-settings-versions-bounded-window", "window", actual, expected) ?? pass;
+    const at = (checkpoint: string) => trace.find((o) => o.checkpoint == checkpoint)?.value ?? null;
+    return (
+      differs("client-pages-settings-versions-bounded-window", "viewer", at("viewer"), expected.viewer) ??
+      differs("client-pages-settings-versions-bounded-window", "window", at("window"), expected.window) ??
+      pass
+    );
   },
   calibrations: [
     {
@@ -612,6 +726,23 @@ defineOracle({
       law: "client-pages-settings-versions-bounded-window",
       history: "busy-doc-2433-refreshes-stay-at-recent",
       corrupt: (trace) => trace.map((o) => (o.checkpoint == "window" ? { ...o, value: { ok: false, bad: ["grew"] } } : o)),
+    },
+    {
+      // A panel that sent the switch together with the model, where the toy sends each change alone.
+      name: "viewer-change-sent-with-another-caught",
+      law: "client-pages-settings-versions-bounded-window",
+      history: "viewer-settings-send-one-change-and-show-the-answer",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "viewer"
+            ? {
+                ...o,
+                value: (o.value as ViewerRow[]).map((r) =>
+                  r.sent ? { ...r, sent: { ...r.sent, body: { ...r.sent.body, llm_api_model: "haiku" } } } : r
+                ),
+              }
+            : o
+        ),
     },
   ],
 });

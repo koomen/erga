@@ -1,14 +1,79 @@
-// Oracle for client/live/live.ts (`client.live.release-and-reload`): release checks, CSS hot-swap restyle, blockers,
-// loopDelay, flush, keepAll/pagehide, savePage/restorePage. A reload for a new release waits while a person types.
+// Oracle for client/live/live.ts (`client.live.release-and-reload`): what keeps a person's open page in step with a
+// new release. Three scripts (below), and four kinds of history that each have a small model:
+//   - asks (./live-asks-histories.ts): when the page asks the server about its code, and what it does with the
+//     answer: nothing, a new stylesheet in place, or a reload.
+//   - said (./live-asks-histories.ts): the note in the corner while a connection is down or the person is signed out.
+//   - moment (./live-kept-histories.ts): when the reload comes: not while the person types, points or composes, not
+//     while a script holds it back, and only after what they wrote was sent.
+//   - kept (./live-kept-histories.ts): what the page that goes keeps (fields, scroll, focus, what scripts ask it to
+//     keep) and what the page that comes puts back, never over what the person did since.
+// It holds the fixes of four bugs: a storage too small for what the scripts keep kept nothing, not even the page's
+// fields and scroll (kept); a panel scrolled only sideways came back at the start when its content came late (kept),
+// and when it had the room but took no scroll yet (kept); the note went on with the words of a connection that was
+// back while a newer one was down (said).
 // Imported by dev/oracles/client/client-machines.oracle.test.ts.
 //
-// Below the standard: 53% of the faults planted in client/live/live.ts are caught (300 of 557).
+// Survivors: 512 of the 566 faults that gaps.ts plants in client/live/live.ts are caught.
+//   - text joined with `+` (6): the tool's fault changes only a sum of numbers, so these run as written.
+//   - `return false`, `return {}` and `return 0` as undefined (3): the caller asks only whether it is true, spreads
+//     it (nothing adds nothing), or does not read it.
+//   - `wasUp` of a connection first heard of as up (1): it is read only while the connection is down, and going
+//     down writes it again.
+//   - `if (out) return` in signedOut (1): the second time the list of listeners is empty and the note has its link.
+//   - the note's link made again each time (1): the note ends with the same words and the same link.
+//   - how the note and its link look (4): the oracle does not read their styles.
+//   - `passive`, and `once` and `passive` of the next page's touch listeners (3): no listener here stops an event,
+//     and a second touch sets the same mark.
+//   - the two guards of inUse (2): no address gives a path outside /_erga/, and such a path is in the list but
+//     never looked up: the server names only files under /_erga/.
+//   - the names of the reasons "later", "loaded" (2), "shown" and "every minute" (5): only "a request failed" and
+//     "reconnected" change a check, and a check for "loaded" runs before the page knows any release.
+//   - the console line's words (2): the oracle does not read the console.
+//   - `version ?? null` (1): undefined is "not known yet" too.
+//   - `|| "[]"` (2): JSON.parse of "" throws, and the catch leaves the empty list.
+//   - loopDelay with no reload before (1): the result is not a number, and a timer set for that fires at once, as
+//     for 0.
+//   - keyOf's `if (!p)` and last `null`, and the four `if (k)` of its callers (6): every element under the body has
+//     a parent, so keyOf always gives a key.
+//   - the size test of a scrolled element (2): differs only for an element with a pixel or less to scroll.
+//   - `instanceof HTMLDetailsElement` when saving (1): the next page opens only a real details element.
+//   - the caret read for an element that is no field (1): it has none, and JSON drops the two undefined values.
+//   - `typeof v == "string"` (1): differs only when a kept tick meets a field of another kind; no history has one.
+//   - `bubbles` (1): the histories listen on the field itself.
+//   - the caret's guards and `focus.end ?? focus.start` (3): differ only for a focused field with no caret (a
+//     checkbox), where the browser refuses the call inside the try.
+//   - `!touched` in the test for another step (2): more steps follow with nothing left to do; the page ends the
+//     same.
+//   - `readyState == "loading"` and its `once` (3): no history loads live.ts into a document that is still loading.
+//   - `typeof document != "undefined"` (2): every history has a document.
 
 import { Arbitrary, Schema } from "effect";
 import { mountLive } from "../../../client/live/live.ts";
 import { RESTORE_KEY, type Saved } from "../../../client/live/restore.ts";
 import { defineOracle, differs, pass } from "../index.ts";
+import {
+  asksDrive,
+  asksFixed,
+  asksModel,
+  AsksSchema,
+  backWhileAnotherIsDown,
+  saidDrive,
+  saidFixed,
+  saidModel,
+  SaidSchema,
+} from "./live-asks-histories.ts";
 import { FakeDetailsElement, FakeInputElement, FakeSelectElement, FakeTextAreaElement, withLiveEnv } from "./live-dom-harness.ts";
+import {
+  keptDrive,
+  keptFixed,
+  keptModel,
+  KeptSchema,
+  keptStates,
+  momentDrive,
+  momentFixed,
+  momentModel,
+  MomentSchema,
+} from "./live-kept-histories.ts";
 
 const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -16,10 +81,14 @@ const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = 
 // ================================================================ 2. Release check, restyle, safe reload, keepAll & savePage/restorePage
 
 const ReloadCaseSchema = Schema.Literals(["restyle-poll-visibility", "blockers-flush-loop-keep", "save-restore-security"]);
-const ReloadHistorySchema = Schema.Struct({
-  kind: ReloadCaseSchema,
-  flag: Schema.Boolean,
-});
+// A history is one of three scripts (below), or one with a model of its own: ./live-asks-histories.ts, ./live-kept-histories.ts.
+const ReloadHistorySchema = Schema.Union([
+  Schema.Struct({ kind: ReloadCaseSchema, flag: Schema.Boolean }),
+  AsksSchema,
+  MomentSchema,
+  KeptSchema,
+  SaidSchema,
+]);
 type ReloadHistory = typeof ReloadHistorySchema.Type;
 
 defineOracle({
@@ -28,14 +97,18 @@ defineOracle({
   law: {
     id: "client-live-restyle-safe-reload-and-state-restore",
     statement:
-      "live.ts hot-swaps CSS-only release changes via restyle() without reloading, skips X-Erga-Check on initial load and checks MADE_FOR on version change or strong trigger, respects visibilitychange (>30s) and visible-only polling, defers reloads while composing/pointerHeld/active/held or when flush() fails (bypassing blockers when hidden), applies exponential loopDelay backoff, prunes >200KB keepers on storage quota failure, saves only everyReload keepers on pagehide, excludes password/file/hidden/default/[data-live-skip] fields in savePage(), and restores delayed fields/details/scroll/focus without overwriting user edits or fighting user touch.",
+      "An open page asks the server about its code as it loads, every minute while it is shown, when it is shown again after more than half a minute, when a connection that was down is back, and when a request fails as a server that is going away fails. A new stylesheet alone is taken in place. Any other change reloads the page at the first safe moment: not while the person types, points or composes, not while a script holds it back, and only after what they wrote was sent; a hidden page does not wait for the person. A page that reloaded a moment ago waits longer each time. The page that goes keeps the fields the person changed, the scroll, the focus and what scripts asked it to keep, but no password, file, hidden field or field marked to skip. When the storage is too small, what the scripts keep goes first, the largest before the rest, and the page's own fields and scroll stay. The page that comes puts them back, never over what the person did since, and a scroll once there is room for it down and across, again until the panel takes it. While a connection stays down, or the person is signed out, a note at the foot of the page says so; it does not go on with the words of a connection that is back.",
     authority: "client/live/live.ts",
   },
   arbitrary: Arbitrary.schema(ReloadHistorySchema),
   histories: {
     fixedSeeds: [4503, 4504],
-    runs: 8,
+    runs: 40,
     fixed: [
+      ...asksFixed,
+      ...momentFixed,
+      ...keptFixed,
+      ...saidFixed,
       {
         name: "live-restyle-poll-vis-dataset-for",
         enters: ["live:restyle", "live:poll-vis"],
@@ -68,13 +141,64 @@ defineOracle({
       },
     ],
   },
-  states: ["live:restyle", "live:poll-vis", "live:blockers", "live:reload-keep", "live:save-sec", "live:restore"],
-  model: (h: ReloadHistory) => ({ kind: h.kind }),
+  states: [
+    "live:restyle",
+    "live:poll-vis",
+    "live:blockers",
+    "live:reload-keep",
+    "live:save-sec",
+    "live:restore",
+    "live:asked-and-reloaded",
+    "live:asked-and-restyled",
+    "live:signed-out",
+    "live:waited",
+    "live:held-back",
+    "live:put-back",
+    "live:note",
+    "live:keepers-dropped",
+    "live:sideways-late",
+    "live:sideways-stiff",
+    "live:note-after-another-is-back",
+  ],
+  model: (h: ReloadHistory): unknown =>
+    h.kind == "asks"
+      ? asksModel(h)
+      : h.kind == "moment"
+        ? momentModel(h)
+        : h.kind == "kept"
+          ? keptModel(h)
+          : h.kind == "said"
+            ? saidModel(h)
+            : { kind: h.kind },
   targets: [
     {
       name: "real",
       kind: "real",
       drive: async (h: ReloadHistory, observe) => {
+        if (h.kind == "asks") {
+          const seen = await asksDrive(h);
+          if (seen.reloads) observe("reach", "live:asked-and-reloaded");
+          else if (seen.sheets.join() != "/_erga/style-aaaa1111.css") observe("reach", "live:asked-and-restyled");
+          if (seen.heard) observe("reach", "live:signed-out");
+          return observe("reload", seen);
+        }
+        if (h.kind == "moment") {
+          const seen = await momentDrive(h);
+          observe("reach", seen.reloadAt == null ? "live:held-back" : "live:waited");
+          return observe("reload", seen);
+        }
+        if (h.kind == "kept") {
+          const seen = await keptDrive(h);
+          if (seen.fields.some((f) => f.inputs) || seen.keeps.some((k) => k != "nothing")) observe("reach", "live:put-back");
+          for (const state of keptStates(h)) observe("reach", state);
+          return observe("reload", seen);
+        }
+        if (h.kind == "said") {
+          const seen = await saidDrive(h);
+          if (seen.seen.some((n) => n)) observe("reach", "live:note");
+          if (backWhileAnotherIsDown(h)) observe("reach", "live:note-after-another-is-back");
+          return observe("reload", seen);
+        }
         let kind = "bad";
         if (h.kind == "restyle-poll-visibility") {
           let relStatus = 200;
@@ -554,6 +678,30 @@ defineOracle({
     return differs("client-live-restyle-safe-reload-and-state-restore", "reload", actual, expected) ?? pass;
   },
   calibrations: [
+    {
+      name: "a-reload-while-the-person-types-is-caught",
+      law: "client-live-restyle-safe-reload-and-state-restore",
+      history: "moment-waits-for-the-typing-to-end",
+      corrupt: (trace) =>
+        trace.map((o) => (o.checkpoint == "reload" ? { ...o, value: { ...(o.value as object), reloadAt: 0, reloads: [0] } } : o)),
+    },
+    {
+      name: "a-field-put-back-over-what-the-person-typed-since-is-caught",
+      law: "client-live-restyle-safe-reload-and-state-restore",
+      history: "kept-fields-typed-in-again-are-left-alone",
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint == "reload"
+            ? {
+                ...o,
+                value: {
+                  ...(o.value as object),
+                  fields: (o.value as { fields: object[] }).fields.map((f) => ({ ...f, value: "typed 0", inputs: 1 })),
+                },
+              }
+            : o
+        ),
+    },
     {
       name: "password-field-saved-caught",
       law: "client-live-restyle-safe-reload-and-state-restore",
